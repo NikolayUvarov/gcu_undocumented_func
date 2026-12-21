@@ -1,6 +1,6 @@
 # 310-STO-0064 — The index kept on the medium, so a mount reads it and the records after it
 
-**Type:** storage · **Owner:** `STO` · **Priority:** P3 · **Status:** in progress (2026-12-21: option A chosen by the maintainer; built, host-tested, run in QEMU on x86) · **Blocked by:** for landing, UPD's guard against an unattended update that changes the store's layout, in a release first (`requests-UPD.md`, 2026-12-21) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-4.6, MC-4.8, MC-9.3, MC-12.3, MC-12.4
+**Type:** storage · **Owner:** `STO` · **Priority:** P3 · **Status:** in progress (2026-12-21: option A chosen by the maintainer; built, host-tested, run in QEMU on x86 and aarch64) · **Blocked by:** for landing, UPD's guard against an unattended update that changes the store's layout, in a release first (`requests-UPD.md`, 2026-12-21) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-4.6, MC-4.8, MC-9.3, MC-12.3, MC-12.4
 
 Everything below is a plan, not a guarantee (MC-12.3).
 
@@ -82,8 +82,9 @@ Built on `claude/relaxed-meitner-5bmhpz`, not merged into `fast-test` and not in
 - **Host tests** (`tests/blockstore_host.rs`): the acceptance criteria's first group, listed in `docs/storage` (The kept index). 117 pass, and every other host test that builds `store.rs`.
 - **QEMU:** `tests/qemu_smoke.py` reads `FIRST` and the layout from `store.rs`, and so do `aarch64_smoke.py` and `usb_image_smoke.py`. In the `store` suite the copy's check waits for both disks to keep their index after its repairs, then damages a record before it on each and reboots: both mount from their index, and the damage is found by a read and by the scrub. The rebuild's check finds the copy's damaged chunk among the records after its index, and the refused-flush check finds no index kept there.
   - x86, 2026-12-21, this session's container (QEMU 8.2.2 under TCG, 4 CPUs), 1e8ccaf78: `store` and `storefaults`, 44 checks passed.
+  - aarch64, 2026-12-21, the same container and QEMU, 1e8ccaf78 (`scripts/build_aarch64.sh --fixtures`): `store` and `storefaults`, 49 checks passed and the SHA instructions check skipped as x86's. In the copy's check both disks mounted from their index of generation 4 after the reboot, 289 sectors in 3 calls, 271 ms; the partitions on NVMe and AHCI and the rebuild's copy mounted from theirs too.
   - The mount's time, the same configuration: at 1 GiB 548 ms from the index against 29.7 s by a full pass, at 4 GiB 607 ms against 101 s; both from the index read 2310 sectors in 19 calls. The table is in `docs/storage` (The kept index).
-- **Left:** the `store` and `storefaults` suites on aarch64; the "previous release" suite, whose release 6 meets the store release 5 wrote, of layout 4, and which UPD's guard will change; then the landing request.
+- **Left:** the "previous release" suite, whose release 6 meets the store release 5 wrote, of layout 4, and which UPD's guard will change; then the landing request.
 
 ## Acceptance criteria (when it is built)
 
