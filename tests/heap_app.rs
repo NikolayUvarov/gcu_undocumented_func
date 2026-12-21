@@ -51,13 +51,14 @@ unsafe fn checks(mb: *mut SyscallMailbox) {
     assert_eq!(call(mb, 3, p + PAGE * 2 - 1, 2), usize::MAX);
     free(mb, q);
     free(mb, p);
-    let mut blocks = [0; HEAP_MAX_BLOCKS];
-    for block in &mut blocks {
+    static mut BLOCKS: [usize; HEAP_MAX_BLOCKS] = [0; HEAP_MAX_BLOCKS];
+    let blocks = &mut *core::ptr::addr_of_mut!(BLOCKS);
+    for block in blocks.iter_mut() {
         *block = allocate(mb, 1);
         assert_ne!(*block, 0);
     }
     assert_eq!(allocate(mb, 1), 0);
-    for block in blocks {
+    for &block in blocks.iter() {
         free(mb, block);
     }
     let full = allocate(mb, HEAP_MAX_BYTES);

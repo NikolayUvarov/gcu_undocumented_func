@@ -235,7 +235,7 @@ fn each_call_does_what_vfs_wit_says() {
         for bad in ["", "a/b", "seventeen-bytes-x", "a b"] { assert_eq!(fs.root(s, USER, bad, writable), Err(Error::NotFound), "{bad:?}"); }
         // vfs_server's volumes are not storefs's, whatever their case: a files client asks vfs_server first.
         for theirs in ["ram", "log", "models", "RAM", "Models"] { assert_eq!(fs.root(s, USER, theirs, writable), Err(Error::NotFound), "{theirs}"); }
-        assert_eq!(fs::VFS_VOLUMES, ["ram", "log", "models"]);
+        assert_eq!(fs::VFS_VOLUMES, ["ram", "log", "models", "apps"]);
         assert_eq!(fs.held(), (1, 1, 0, 0));
 
         // Directories: those made on the way with `create` are one publication; a path without names is the directory.

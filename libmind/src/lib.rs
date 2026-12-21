@@ -84,6 +84,8 @@ pub mod rtc;
 pub mod sha256; // the portable sha256.rs and the processor's instructions (310-STO-0058, 0059)
 pub mod stat;
 pub mod sys;
+pub mod thread;
+pub mod thread_local;
 pub mod time;
 pub mod tls; // the TLS service's client, connects waited for on the program's side (801-NET-0110)
 pub mod wallclock;
@@ -165,18 +167,35 @@ mod global {
         fn free(&mut self, address: usize, _bytes: usize) { crate::sys::call(SYSCALL_FREE, address, 0); }
     }
 
-    pub struct Global(UnsafeCell<Heap<Kernel>>);
-    unsafe impl Sync for Global {} // processes are single-threaded
+    pub struct Global {
+        lock: crate::thread::RawMutex,
+        heap: UnsafeCell<Heap<Kernel>>,
+    }
+    unsafe impl Sync for Global {}
     unsafe impl GlobalAlloc for Global {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 { (*self.0.get()).alloc(layout) }
-        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) { (*self.0.get()).dealloc(pointer, layout) }
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            self.lock.lock();
+            let ptr = (*self.heap.get()).alloc(layout);
+            self.lock.unlock();
+            ptr
+        }
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            self.lock.lock();
+            (*self.heap.get()).dealloc(pointer, layout);
+            self.lock.unlock();
+        }
     }
 
     #[global_allocator]
-    static HEAP: Global = Global(UnsafeCell::new(Heap::new(Kernel)));
+    static HEAP: Global = Global { lock: crate::thread::RawMutex::new(), heap: UnsafeCell::new(Heap::new(Kernel)) };
 
     /// Arenas, large blocks and pages in use by this program's heap.
-    pub fn stats() -> Stats { unsafe { (*HEAP.0.get()).stats() } }
+    pub fn stats() -> Stats {
+        HEAP.lock.lock();
+        let s = unsafe { (*HEAP.heap.get()).stats() };
+        HEAP.lock.unlock();
+        s
+    }
 }
 #[cfg(feature = "alloc")]
 pub use global::stats as heap_stats;
@@ -190,6 +209,7 @@ macro_rules! entry {
         pub extern "C" fn _start(info: &'static $crate::abi::BootInfo, mailbox: *mut $crate::abi::SyscallMailbox) -> ! {
             unsafe { $crate::sys::init(mailbox) };
             $crate::process::check_abi(info);
+            let _tls = $crate::thread_local::init_main();
             $crate::sha256::tell(info.cpu_features & $crate::abi::FEATURE_SHA2 != 0); // aarch64's SHA2 (310-STO-0059)
             $crate::log::prepare();
             $crate::output::prepare();

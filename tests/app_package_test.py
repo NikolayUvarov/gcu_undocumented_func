@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Tests of the signing tool for application packages (scripts/app_package.py, 750-UPD-0019, contract draft 0.1): it
-builds apppkg/tests/fixture's MANIFEST and MANIFEST.SIG again byte for byte (the device's check, `apppkg`, verifies
-that fixture in its own tests); its checker refuses a changed file, a changed manifest, another key, a signature
-without the package prefix, another architecture and a release too old."""
+"""Tests of the signing tool for application packages (scripts/app_package.py, 750-UPD-0019, 264-UPD-0058): it builds
+apppkg/tests/fixture's MANIFEST (format 2) and MANIFEST.SIG again byte for byte (the device's check, `apppkg`, verifies
+that fixture in its own tests); its checker refuses version 1 with its name, a helper naming a file not in the package,
+a changed file, a changed manifest, another key, a signature without the package prefix, another architecture and a
+release too old."""
 import shutil
 import sys
 import tempfile
@@ -34,6 +35,31 @@ class AppPackage(unittest.TestCase):
             self.assertEqual((pkg / "MANIFEST.SIG").read_bytes(), (FIXTURE / "MANIFEST.SIG").read_bytes())
             self.assertIsNone(ap.check(pkg, PUBLIC, "x86_64", 7))
 
+    def test_version_1_is_refused_with_its_name_and_helpers_are_checked(self):
+        with tempfile.TemporaryDirectory() as where:
+            pkg = self.copy(where)
+            (pkg / "bin/worker.elf").write_bytes(b"helper")
+            text = ap.build(pkg, "hello", 3, "x86_64", 7, ap.TEST_SEED, helpers=["bin/worker.elf", "bin/hello"])
+            self.assertIn(b"\nhelper bin/hello\nhelper bin/worker.elf\n", text)
+            self.assertIsNone(ap.check(pkg, PUBLIC, "x86_64", 7))
+
+            # Build refuses a helper that is not a file of the package.
+            with self.assertRaises(ValueError):
+                ap.build(pkg, "hello", 3, "x86_64", 7, ap.TEST_SEED, helpers=["bin/missing.elf"])
+
+            # Checker refuses a signed manifest whose helper names a file not in the package's file lines.
+            forged = text + b"helper bin/zzz.elf\n"
+            (pkg / "MANIFEST").write_bytes(forged)
+            (pkg / "MANIFEST.SIG").write_bytes(sm.sign(ap.TEST_SEED, ap.PREFIX + forged))
+            self.assertEqual(ap.check(pkg, PUBLIC), "MISSING HELPER: bin/zzz.elf")
+
+            # Format 1 is refused with its name.
+            v1 = text.replace(b"MIND-APP-MANIFEST 2\n", b"MIND-APP-MANIFEST 1\n", 1)
+            (pkg / "MANIFEST").write_bytes(v1)
+            (pkg / "MANIFEST.SIG").write_bytes(sm.sign(ap.TEST_SEED, b"MIND application package 1\0" + v1))
+            reason = ap.check(pkg, PUBLIC)
+            self.assertIn("MIND-APP-MANIFEST 1", reason)
+
     def test_the_checker_refuses_what_the_device_refuses(self):
         with tempfile.TemporaryDirectory() as where:
             pkg = self.copy(where)
@@ -46,7 +72,6 @@ class AppPackage(unittest.TestCase):
             text = (pkg / "MANIFEST").read_bytes()
             (pkg / "MANIFEST").write_bytes(text.replace(b"version 3", b"version 4"))
             self.assertEqual(ap.check(pkg, PUBLIC), "SIGNATURE")
-            # A signature over the manifest alone, as a boot manifest's is, does not pass.
             (pkg / "MANIFEST").write_bytes(text)
             (pkg / "MANIFEST.SIG").write_bytes(sm.sign(ap.TEST_SEED, text))
             self.assertEqual(ap.check(pkg, PUBLIC), "SIGNATURE")
