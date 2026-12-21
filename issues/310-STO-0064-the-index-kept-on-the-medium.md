@@ -1,6 +1,6 @@
 # 310-STO-0064 — The index kept on the medium, so a mount reads it and the records after it
 
-**Type:** storage · **Owner:** `STO` · **Priority:** P3 · **Status:** in progress (2026-12-21: option A chosen by the maintainer; built and host-tested, QEMU to run) · **Blocked by:** for landing, UPD's guard against an unattended update that changes the store's layout, in a release first (`requests-UPD.md`, 2026-12-21) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-4.6, MC-4.8, MC-9.3, MC-12.3, MC-12.4
+**Type:** storage · **Owner:** `STO` · **Priority:** P3 · **Status:** in progress (2026-12-21: option A chosen by the maintainer; built, host-tested, run in QEMU on x86) · **Blocked by:** for landing, UPD's guard against an unattended update that changes the store's layout, in a release first (`requests-UPD.md`, 2026-12-21) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-4.6, MC-4.8, MC-9.3, MC-12.3, MC-12.4
 
 Everything below is a plan, not a guarantee (MC-12.3).
 
@@ -80,8 +80,10 @@ Built on `claude/relaxed-meitner-5bmhpz`, not merged into `fast-test` and not in
 - **`main.rs`:** the index kept at a pause in requests, at most once a minute, as `docs/storage` says; never on a RAM disk; the copy on a second medium keeps its own; the first scrub 10 minutes after a mount from an index; the log lines.
 - **Found on the way:** [312-STO-0065](../issues-done/312-STO-0065-a-domains-records-before-its-key-record-and-after-its-term-record.done), a domain's records between its term record and its key record counted corrupt at a mount and freed by the next collection, on layout 4 as well. The random model's full pass disagreed with its mount from the index. Fixed on its own, for landing before this task.
 - **Host tests** (`tests/blockstore_host.rs`): the acceptance criteria's first group, listed in `docs/storage` (The kept index). 117 pass, and every other host test that builds `store.rs`.
-- **QEMU:** `tests/qemu_smoke.py` reads `FIRST` and the layout from `store.rs`. In the `store` suite the copy's check waits for both disks to keep their index after its repairs, then damages a record before it on each and reboots: both mount from their index, and the damage is found by a read and by the scrub. The rebuild's check finds the copy's damaged chunk among the records after its index, and the refused-flush check finds no index kept there. Not run yet.
-- **Left:** the `store` and `storefaults` suites on x86 and aarch64; the mount's time at 1 GiB and 4 GiB; the "previous release" suite, whose release 6 meets the store release 5 wrote, of layout 4, and which UPD's guard will change; then the landing request.
+- **QEMU:** `tests/qemu_smoke.py` reads `FIRST` and the layout from `store.rs`, and so do `aarch64_smoke.py` and `usb_image_smoke.py`. In the `store` suite the copy's check waits for both disks to keep their index after its repairs, then damages a record before it on each and reboots: both mount from their index, and the damage is found by a read and by the scrub. The rebuild's check finds the copy's damaged chunk among the records after its index, and the refused-flush check finds no index kept there.
+  - x86, 2026-12-21, this session's container (QEMU 8.2.2 under TCG, 4 CPUs), 1e8ccaf78: `store` and `storefaults`, 44 checks passed.
+  - The mount's time, the same configuration: at 1 GiB 548 ms from the index against 29.7 s by a full pass, at 4 GiB 607 ms against 101 s; both from the index read 2310 sectors in 19 calls. The table is in `docs/storage` (The kept index).
+- **Left:** the `store` and `storefaults` suites on aarch64; the "previous release" suite, whose release 6 meets the store release 5 wrote, of layout 4, and which UPD's guard will change; then the landing request.
 
 ## Acceptance criteria (when it is built)
 

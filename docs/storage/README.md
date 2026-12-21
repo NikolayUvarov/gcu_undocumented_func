@@ -361,7 +361,7 @@ On the platform, the QEMU `store` suite (x86 and aarch64) checks:
 
 This is damage to the medium's bytes between writes and reads, made by the test, not a failure of a real device. A torn write ends as one of the outcomes injected here (a frame whose seal does not open); a device stopping in the middle of a write is tested on the host only. The outcomes are those of the host tests for the same damage; they say nothing about other media or other kinds of fault (MC-12.1).
 
-## The kept index — host-tested (310-STO-0064)
+## The kept index — host-tested, run in QEMU on x86 (310-STO-0064)
 
 A full pass reads the whole medium, so its time grows with the medium, not with what was written since the last mount (above: 35 s for 1 GiB and 292 s for 4 GiB under TCG). The store keeps an index of itself on the medium, and a mount reads that and the records written after it.
 
@@ -383,7 +383,23 @@ Evidence: `tests/blockstore_host.rs`, host tests of the logic on a simulated med
 - `a_cut_at_any_write_while_an_index_is_kept_or_read_loses_nothing_acknowledged`: a stop at each of 154 writes while an index is written and after it leaves every acknowledged write found;
 - `the_root_says_none_before_anything_is_freed_and_after_a_write_failed`, `a_record_after_the_index_torn_or_freed_makes_it_a_full_pass`, `a_damaged_root_or_part_makes_it_a_full_pass`, `a_drive_that_refuses_flushes_keeps_no_index`, `a_block_put_again_after_its_kept_copy_was_found_damaged_is_read_from_its_new_place`, `a_list_of_runs_that_left_one_out_says_so_until_a_pass_finds_every_run`.
 
-Not done: the QEMU suites on this layout and the mount's time at 1 GiB and 4 GiB with an index are still to be run (310-STO-0064's acceptance criteria). No machine has mounted one.
+On the platform, x86 QEMU 8.2.2 under TCG, 4 CPUs, this session's container (the `store` and `storefaults` suites, 44 checks passed on 2026-12-21):
+- the RAM disk keeps no index, and every mount of it is a full pass;
+- the copy's check: once both disks kept their index again after the scrub's repairs, a chunk written before it is damaged on each disk and the machine rebooted. Both mount from their index (8 MiB each: 289 sectors in 3 calls, 381 ms, where the first mount's pass read 32765 in 256), and the damage is found by a read, repaired from the copy, and by the scrub, repaired from the store;
+- the rebuild's check: the copy mounts from the index it kept at its first pause and finds the damaged chunk among the records written after it, as a full pass would;
+- a drive that refuses flushes: no index kept, and the reboot's mount is a full pass.
+
+**What a mount costs with it.** The same configuration, a blank VirtIO disk, an object of 1 MB put and published after the index was kept, then a reboot; then the same image with its two roots zeroed on the host, mounted by a new QEMU (`THE MOUNT READ …`; a one-off measurement, its script not kept):
+
+| | 1 GiB | 4 GiB |
+|---|---|---|
+| first mount: the blank check, the format and the scan | 52 s | 208 s |
+| a mount from the kept index, its 2 parts and the 64 records after it | 2310 sectors, 19 calls, 548 ms | 2310 sectors, 19 calls, 607 ms |
+| a full pass, the roots zeroed | 2097283 sectors, 16386 calls, 29.7 s | 8388739 sectors, 65538 calls, 101 s |
+
+- A mount from the index reads its parts and the records written after it, whatever the medium's size. A full pass reads every sector once.
+- The full passes took less than the same sizes on 2026-11-09 (35 s and 292 s, above): the same container's load differs between runs.
+- Not measured: an index of many blocks (here it held none, the object lying after it), aarch64, and any real machine (MC-12.1).
 
 ## Scrub — run on the platform, on request (309-STO-0025)
 
