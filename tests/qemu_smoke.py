@@ -3817,6 +3817,7 @@ def smp_suite(vm):
     require(vm.service_logs("init", "rtc RESTARTED"), "rtc RESTARTED")
     assert heap_used(vm) == baseline
     workers_check(vm)
+    lazy_pages_check(vm)  # here, as this suite runs on both architectures and on one CPU (000-KRN-0431)
     nnd_check(vm)
     kept, idle = ("register", "WFI") if vm.arch == "aarch64" else ("SIMD", "HLT")
     if vm.arch == "aarch64":
@@ -4674,7 +4675,6 @@ def heap_suite(vm):
     vm.command("kill 1")
     assert heap_used(vm) == baseline
     mappings_check(vm)
-    lazy_pages_check(vm)
     print(f"PASS: private heaps on {vm.cpus} CPUs; zero/reuse/limits/invalid free; page-table reclamation; concurrent allocator; NX/guards/stale TLB; OOM recovery; exit/kill/fault cleanup", flush=True)
 
 
