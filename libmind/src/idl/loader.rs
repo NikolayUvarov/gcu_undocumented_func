@@ -6,7 +6,8 @@
 //! may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
 //! at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416). A
 //! running installed package may start the helper programs its signed manifest names, with only the capabilities it lends
-//! and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358).
+//! and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). `linux` runs a
+//! session's program, a static-pie Linux x86_64 ELF, under the runtime `linuxrt` in its own task (1.15, 000-LNK-0064).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -16,7 +17,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:loader";
-pub const VERSION: (u8, u8, u8) = (1, 14, 0);
+pub const VERSION: (u8, u8, u8) = (1, 15, 0);
 const MAJOR: usize = 1;
 
 /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
@@ -139,6 +140,17 @@ pub fn abort(endpoint: Endpoint, session: u32) -> Result<core::result::Result<()
     Ok(Ok(()))
 }
 
+/// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
+/// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
+/// where the kernel has no runtimes (aarch64) and on a helper's session (1.15, 000-LNK-0064).
+pub fn linux(endpoint: Endpoint, session: u32, list_capabilities: bool) -> Result<core::result::Result<(), Error>> {
+    let words = [7 | MAJOR << 8 | ((session) as usize) << 16 | ((list_capabilities) as usize) << 48, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// What the program `name` requests (1.1).
 pub fn inspect(endpoint: Endpoint, name: &str) -> Result<core::result::Result<Needs, Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
@@ -147,7 +159,7 @@ pub fn inspect(endpoint: Endpoint, name: &str) -> Result<core::result::Result<Ne
         codec::encode_str::<64>(name, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 7 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 8 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 6, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -162,7 +174,7 @@ pub fn inspect_requests(endpoint: Endpoint, name: &str) -> Result<core::result::
         codec::encode_str::<64>(name, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 8 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 9 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 4, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -173,7 +185,7 @@ pub fn inspect_requests(endpoint: Endpoint, name: &str) -> Result<core::result::
 /// SLOT_DISPLAY alone (issue u014, 1.3); on a `begin-helper` session, any memory lease the caller holds in any fixed
 /// slot 1..SLOT_DYNAMIC except SLOT_FIRMWARE (1.14).
 pub fn grant_memory(endpoint: Endpoint, session: u32, slot: u8, cap: usize) -> Result<core::result::Result<(), Error>> {
-    let words = [9 | MAJOR << 8 | ((session) as usize) << 16 | ((slot) as usize) << 48, 0];
+    let words = [10 | MAJOR << 8 | ((session) as usize) << 16 | ((slot) as usize) << 48, 0];
     let reply = wire::call(endpoint, words, Some((cap, false)))?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -184,7 +196,7 @@ pub fn grant_memory(endpoint: Endpoint, session: u32, slot: u8, cap: usize) -> R
 /// `rights` when the caller is not in front: nothing starts and the session stays open for `commit`. A console
 /// program starts as with `commit` (issue 160, 1.5). Refused with `rights` on a `begin-helper` session (1.14).
 pub fn commit_in_front(endpoint: Endpoint, session: u32) -> Result<core::result::Result<u64, Error>> {
-    let words = [10 | MAJOR << 8 | ((session) as usize) << 16, 0];
+    let words = [11 | MAJOR << 8 | ((session) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let _ = wire::check_reply(&reply, [0x0, 0xffffffffffffffff], false)?;
@@ -194,7 +206,7 @@ pub fn commit_in_front(endpoint: Endpoint, session: u32) -> Result<core::result:
 /// Gives the new program a copy of the firmware variable privilege `cap` in SLOT_FIRMWARE, where a launcher lends
 /// it with the user's consent for REQUEST_FIRMWARE (351-KRN-0027, 1.6).
 pub fn grant_firmware(endpoint: Endpoint, session: u32, cap: usize) -> Result<core::result::Result<(), Error>> {
-    let words = [11 | MAJOR << 8 | ((session) as usize) << 16, 0];
+    let words = [12 | MAJOR << 8 | ((session) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, Some((cap, false)))?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -206,7 +218,7 @@ pub fn grant_firmware(endpoint: Endpoint, session: u32, cap: usize) -> Result<co
 /// endpoints of its own, 2 MiB of memory. It serves that endpoint alone and ends when told or left idle; a caller
 /// may have 4 at once (`limit`). Returns its PID.
 pub fn helper(endpoint: Endpoint, which: HelperKind, served: usize) -> Result<core::result::Result<u64, Error>> {
-    let words = [12 | MAJOR << 8 | ((which) as usize) << 16, 0];
+    let words = [13 | MAJOR << 8 | ((which) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, Some((served, false)))?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let _ = wire::check_reply(&reply, [0x0, 0xffffffffffffffff], false)?;
@@ -217,7 +229,7 @@ pub fn helper(endpoint: Endpoint, which: HelperKind, served: usize) -> Result<co
 /// the writer of that input (`mind::io::Writer`), whose `CAP_INFO` names the program's PID. The program reads it with
 /// `mind::io` to its end, which comes when the writer closes it or no copy of the writer is left.
 pub fn commit_with_input(endpoint: Endpoint, session: u32, front: bool, receive: usize) -> Result<core::result::Result<(), Error>> {
-    let words = [13 | MAJOR << 8 | ((session) as usize) << 16 | ((front) as usize) << 48, 0];
+    let words = [14 | MAJOR << 8 | ((session) as usize) << 16 | ((front) as usize) << 48, 0];
     let (reply, received) = wire::call_receiving(endpoint, words, None, receive)?;
     match wire::check_cap_reply(&reply, received, receive)? {
         None => Ok(Ok(())),
@@ -229,7 +241,7 @@ pub fn commit_with_input(endpoint: Endpoint, session: u32, front: bool, receive:
 /// receive (`rights`): when it ends, a receive there gets msg[1] = MSG_FLAG_EXIT, data = [PID, reason] (TASK_WATCH,
 /// sender PID 0). The loader keeps the copy until the commit or `abort` (1.11, 800-KRN-0138).
 pub fn watch(endpoint: Endpoint, session: u32, notices: usize) -> Result<core::result::Result<(), Error>> {
-    let words = [14 | MAJOR << 8 | ((session) as usize) << 16, 0];
+    let words = [15 | MAJOR << 8 | ((session) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, Some((notices, false)))?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -239,7 +251,7 @@ pub fn watch(endpoint: Endpoint, session: u32, notices: usize) -> Result<core::r
 /// Ends program `pid`, which the loader started for the caller (`run` or a commit); `not-found` for any other task
 /// or one that has ended (1.11, 800-KRN-0138).
 pub fn stop(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<(), Error>> {
-    let words = [15 | MAJOR << 8, ((pid) as usize) << 0];
+    let words = [16 | MAJOR << 8, ((pid) as usize) << 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -257,7 +269,7 @@ pub fn list_after(endpoint: Endpoint, name: &str, size: u64) -> Result<List<Prog
         size.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 16 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 17 | MAJOR << 8, &buffer, length)?;
     let length = wire::buffer_reply(&reply, 1730, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Program, 64> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
@@ -272,7 +284,7 @@ pub fn inspect_more_requests(endpoint: Endpoint, name: &str) -> Result<core::res
         codec::encode_str::<64>(name, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 17 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 18 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 4, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -293,7 +305,7 @@ pub fn begin_helper(endpoint: Endpoint, helper: &str, args: &str, memory_mib: u1
         memory_mib.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 18 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 19 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 4, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -303,7 +315,7 @@ pub fn begin_helper(endpoint: Endpoint, helper: &str, args: &str, memory_mib: u1
 /// Caps the CPU time of the helper `session` starts to `budget-us` microseconds per `period-us` (>= 10 000, or 0 for
 /// no extra cap beyond the caller's own budget; `invalid` on a `begin` session or out-of-range period) (1.14, 264-KRN-0358).
 pub fn limit_cpu(endpoint: Endpoint, session: u32, budget_us: u32, period_us: u32) -> Result<core::result::Result<(), Error>> {
-    let words = [19 | MAJOR << 8 | ((session) as usize) << 16, ((budget_us) as usize) << 0 | ((period_us) as usize) << 32];
+    let words = [20 | MAJOR << 8 | ((session) as usize) << 16, ((budget_us) as usize) << 0 | ((period_us) as usize) << 32];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -319,7 +331,7 @@ pub fn program_of(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<T
         pid.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 20 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 21 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 66, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -335,6 +347,7 @@ pub enum Request {
     Grant { session: u32, slot: u8, cap: usize },
     Commit { session: u32 },
     Abort { session: u32 },
+    Linux { session: u32, list_capabilities: bool },
     Inspect { name: Text<64> },
     InspectRequests { name: Text<64> },
     GrantMemory { session: u32, slot: u8, cap: usize },
@@ -396,6 +409,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             Ok((Request::Abort { session: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
         }
         7 => {
+            wire::body(request, cap, [0x1ffffffff0000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::Linux { session: wire::field(&words, 0, 16, 32) as u32, list_capabilities: wire::field(&words, 0, 48, 1) != 0 }, Call::words(request, cap)))
+        }
+        8 => {
             let mut copy = [0u8; 66];
             let (call, length) = wire::take_buffer(request, cap, 6, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
@@ -403,7 +420,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Inspect { name }, call))
         }
-        8 => {
+        9 => {
             let mut copy = [0u8; 66];
             let (call, length) = wire::take_buffer(request, cap, 4, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
@@ -411,36 +428,36 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::InspectRequests { name }, call))
         }
-        9 => {
+        10 => {
             wire::body(request, cap, [0xffffffffff0000, 0x0], CAP_KIND_MEMORY, true)?;
             Ok((Request::GrantMemory { session: wire::field(&words, 0, 16, 32) as u32, slot: wire::field(&words, 0, 48, 8) as u8, cap: cap }, Call::words(request, cap)))
         }
-        10 => {
+        11 => {
             wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::CommitInFront { session: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
         }
-        11 => {
+        12 => {
             wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_FIRMWARE, true)?;
             Ok((Request::GrantFirmware { session: wire::field(&words, 0, 16, 32) as u32, cap: cap }, Call::words(request, cap)))
         }
-        12 => {
+        13 => {
             wire::body(request, cap, [0xff0000, 0x0], CAP_KIND_ENDPOINT, true)?;
             let Some(which) = HelperKind::from_code(wire::field(&words, 0, 16, 8)) else { wire::discard(request, cap); return Err(Reject::Invalid) };
             Ok((Request::Helper { which, served: cap }, Call::words(request, cap)))
         }
-        13 => {
+        14 => {
             wire::body(request, cap, [0x1ffffffff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::CommitWithInput { session: wire::field(&words, 0, 16, 32) as u32, front: wire::field(&words, 0, 48, 1) != 0 }, Call::words(request, cap)))
         }
-        14 => {
+        15 => {
             wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_ENDPOINT, true)?;
             Ok((Request::Watch { session: wire::field(&words, 0, 16, 32) as u32, notices: cap }, Call::words(request, cap)))
         }
-        15 => {
+        16 => {
             wire::body(request, cap, [0x0, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
             Ok((Request::Stop { pid: wire::field(&words, 1, 0, 64) as u64 }, Call::words(request, cap)))
         }
-        16 => {
+        17 => {
             let mut copy = [0u8; 26];
             let (call, length) = wire::take_buffer(request, cap, 1730, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
@@ -449,7 +466,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::ListAfter { name, size }, call))
         }
-        17 => {
+        18 => {
             let mut copy = [0u8; 66];
             let (call, length) = wire::take_buffer(request, cap, 4, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
@@ -457,7 +474,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::InspectMoreRequests { name }, call))
         }
-        18 => {
+        19 => {
             let mut copy = [0u8; 1158];
             let (call, length) = wire::take_buffer(request, cap, 4, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
@@ -467,11 +484,11 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::BeginHelper { helper, args, memory_mib }, call))
         }
-        19 => {
+        20 => {
             wire::body(request, cap, [0xffffffff0000, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
             Ok((Request::LimitCpu { session: wire::field(&words, 0, 16, 32) as u32, budget_us: wire::field(&words, 1, 0, 32) as u32, period_us: wire::field(&words, 1, 32, 32) as u32 }, Call::words(request, cap)))
         }
-        20 => {
+        21 => {
             let mut copy = [0u8; 8];
             let (call, length) = wire::take_buffer(request, cap, 66, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
@@ -503,6 +520,10 @@ pub fn reply_commit(call: Call, value: core::result::Result<u64, Error>) -> Resu
     wire::finish(call, [0, ((value) as usize) << 0])
 }
 pub fn reply_abort(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_linux(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, 0])
 }

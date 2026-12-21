@@ -48,6 +48,29 @@ Not proved (left open): `decode(encode(x)) == x`, and CRC-32C against a bitwise 
 - **No proof survives being called from Rust:** a program that foreign code calls into needs `proved = False`, and a verdict refuses `extern "C" fn` exports (`ffi/README.md`, "With a verdict"). So a proved Rattle module cannot be linked into our Rust crates with its guarantee.
 - The other direction works: a Rattle program can call Rust (`extern "Rust"`, `rust_deps`), with the Rust side's contract taken as an axiom.
 
+## Running its programs on MIND Core under linuxrt (000-LNK-0064, verified 2026-12-22)
+
+Since 000-KRN-0430 (ABI 56) and [000-LNK-0064](../issues/000-LNK-0064-linuxrt-linux-programs-under-a-runtime.md), the binaries Rattle makes run on MIND Core x86-64 as applications. The shell's `linux <path>` starts the program in its own task with the runtime `linuxrt` beside it. Each `syscall` instruction is an invalid opcode under MIND (`EFER.SCE` stays clear). The kernel hands it to the runtime, which translates it into native calls and resumes the program. Measured on QEMU under TCG on LEG9, not on hardware (`~/mind-wt/lnk0064-work/g64/linux/`):
+
+- What a Rattle program needs, seen in its binaries (`readelf -lW`) and in the calls linuxrt translated:
+  - a static-pie ELF with no relocations left to do;
+  - a writable segment of 256 MiB that is nearly all `.bss` (its heap arena), which only 0431's lazy pages make affordable;
+  - `rt_sigprocmask` probing the stack 8 MiB below its top, which must answer `-EINVAL` where the address is readable;
+  - `clone` with flags 0x50f00 (no `SETTLS`, no `CHILD_CLEARTID`), joined by futex;
+  - a `write` that never answers 0, or its `cat` loops.
+- Its code uses AVX2 without asking the CPU. On QEMU's `qemu64` the first VEX instruction is an invalid opcode: linuxrt names it, says that the CPU has no AVX2, and the task ends as a fault of vector 6.
+- Results: Rattle's `cat`, `cobscrc` (linkproto's `cobs.rs` and `crc.rs`), `heaponly` and `threads` gave the same output as on Linux, with exit status 0, under `-cpu max` on 4 CPUs and on one.
+- Cost of one translated call (`clock_gettime`, 100 000 times, timed by the program itself), against `kbench syscall --quick`'s native empty call:
+
+| QEMU | lxprobe | Rattle's `callcost` | native call |
+|---|---|---|---|
+| `-cpu max`, 4 CPUs | 5061 ns | 5012 ns | 1.94 µs |
+| `-cpu max`, 1 CPU | 4457 ns | 4856 ns | 1.92 µs |
+| `qemu64`, 4 CPUs | 3529 ns | — | 1.42 µs |
+
+  That is about 2.5 times a native call under TCG. In 000-LNK-0063's prototype, with the table in the kernel, it was 1.7 times. The extra cost is the second trip: the #UD, the runtime's entry, the native call and the resume in user mode. TCG timings say little about hardware.
+- These results are from tests, not proofs. Rattle's proofs hold against its model of x86 and Linux, and linuxrt is not that Linux (MC-12.1, MC-12.2, MC-12.9).
+
 ## How it can serve us now
 
 As a **host-side reference**: a proved model of a small, self-contained part of a protocol, kept next to the Rust code, with the same tests run on both (as `proved_kat` does), and, later, a Rattle test harness calling the Rust crate through `extern "Rust"` to compare them on generated inputs. Candidates beyond COBS and CRC: `linkproto`'s frame parsing, the NPU's weight encoder (`178-DRV-0154`). Nothing here is a guarantee for MIND Core's binaries (MC-12.1).

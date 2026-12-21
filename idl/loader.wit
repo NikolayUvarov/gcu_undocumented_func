@@ -5,8 +5,9 @@
 /// may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
 /// at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416). A
 /// running installed package may start the helper programs its signed manifest names, with only the capabilities it lends
-/// and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358).
-package mind:loader@1.14.0;
+/// and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). `linux` runs a
+/// session's program, a static-pie Linux x86_64 ELF, under the runtime `linuxrt` in its own task (1.15, 000-LNK-0064).
+package mind:loader@1.15.0;
 
 interface loader {
     /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
@@ -34,6 +35,10 @@ interface loader {
     commit: func(session: u32) -> result<u64, error>;
     /// Drops a session and the capabilities granted to it (1.1).
     abort: func(session: u32) -> result<_, error>;
+    /// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
+    /// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
+    /// where the kernel has no runtimes (aarch64) and on a helper's session (1.15, 000-LNK-0064).
+    linux: func(session: u32, list-capabilities: bool) -> result<_, error>;
     /// What the program `name` requests (1.1).
     inspect: func(name: string<64>) -> result<needs, error>;
     /// The raw request flags of `name` (`mind::process::REQUEST_*`), including flags `needs` has no field for (1.2).

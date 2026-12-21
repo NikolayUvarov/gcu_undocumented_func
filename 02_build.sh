@@ -164,6 +164,7 @@ USER_CRATES=(
     "ask:ask:ask.elf"
     "agent:agent:agent.elf"
     "uptime:uptime:uptime.elf"
+    "linuxrt:linuxrt:linuxrt.elf"
     "monitor:top:top.elf"
     "monitor:memmap:memmap.elf"
     "monitor:load:load.elf"

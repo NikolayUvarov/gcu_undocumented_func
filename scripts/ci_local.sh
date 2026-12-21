@@ -99,6 +99,8 @@ X86_GROUPS=(
     "x86: AVX state|$X86 --cpu-model max --suites busy,smp"
     "x86: AVX state, one CPU|$X86 --cpu-model max --cpus 1 --suites busy,smp"
     "x86: no PIT|$X86 --machine pit=off --suites normal,busy"
+    # Rattle's Linux programs under linuxrt (000-LNK-0064): AVX2 on 4 CPUs and on one, then qemu64 without it; skipped without Rattle.
+    "x86: Linux programs under linuxrt|scripts/rattle_programs.sh && $X86 --cpu-model max --suites linux && $X86 --cpu-model max --cpus 1 --suites linux && $X86 --suites linux"
     "x86: x2APIC|$X86 --cpu-model max --kernel $MIND_TEST_OUT/mind-x2apic-target/x86_64-unknown-none/release/kernel --suites normal,busy,smp,isolation"
     "x86: padded vector area|$X86 --cpu-model max --kernel $MIND_TEST_OUT/mind-xsave-pad-target/x86_64-unknown-none/release/kernel --suites busy,smp,isolation"
     "x86: protection probes|$X86 --cpu-model max --kernel $MIND_TEST_OUT/mind-protection-target/x86_64-unknown-none/release/kernel --suites isolation"

@@ -914,6 +914,108 @@ def pool_covers_free_ram(vm):
     return ranges
 
 
+def rattle_programs():
+    """000-LNK-0064: where scripts/rattle_programs.sh put the Rattle programs, if it did."""
+    out = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "rattle"
+    return out if all((out / name).exists() for name in RATTLE_PROGRAMS) else None
+
+
+RATTLE_PROGRAMS = ("cat", "cobscrc", "heaponly", "threads", "callcost")
+LINUX_TEXT = "".join(f"line {n:03} of a text that Rattle's cat copies {'.' * (n % 40)}\n" for n in range(120))
+LINUX_FRAME = bytes([0x11, 0x22, 0x00, 0x33]) + bytes(range(1, 255)) + bytes(300) + b"123456789"
+LXPROBE_FLAGS = ["-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fPIE", "-nostdlib", "-static-pie",
+                 "-Wl,-z,max-page-size=4096", "-Wl,-z,noexecstack", "-Wl,--build-id=none"]
+
+
+def lxprobe():
+    """000-LNK-0064: tests/linux/lxprobe.c built by the host's gcc as a static-pie Linux x86-64 program with no libc
+    (build-essential, which scripts/setup_build_env.sh installs); a failure is a failure, never a skip."""
+    out = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "linux" / "lxprobe"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(["gcc", *LXPROBE_FLAGS, "-o", str(out), str(ROOT / "tests/linux/lxprobe.c")], capture_output=True, text=True)
+    assert done.returncode == 0, f"gcc -static-pie -nostdlib could not build lxprobe (build-essential): {done.stderr[-1500:]}"
+    return out
+
+
+def linux_programs(disk):
+    """000-LNK-0064: lxprobe, Rattle's programs where they were built, and their inputs under data/linux/."""
+    (disk / "data/linux").mkdir(parents=True)
+    shutil.copyfile(lxprobe(), disk / "data/linux/lxprobe")
+    if (out := rattle_programs()) is not None:
+        for name in RATTLE_PROGRAMS:
+            shutil.copyfile(out / name, disk / "data/linux" / name)
+    (disk / "data/linux/text.txt").write_text(LINUX_TEXT)
+    (disk / "data/linux/frame.bin").write_bytes(LINUX_FRAME)
+    (disk / "data/linux/nine.txt").write_bytes(b"123456789")
+
+
+def linux_suite(vm):
+    """000-KRN-0430, 000-LNK-0064: static-pie Linux x86-64 programs run under linuxrt in their own task (`linux` in the
+    shell), their output and exit status the same as on Linux. Always: lxprobe (gcc, no libc) checks the initial stack,
+    read/write/exit_group, mmap/mremap/madvise/munmap, a 64 MiB lazy .bss, clone+futex threads and clock_gettime; its
+    exit code; an invalid opcode that is no call, named and ended as a fault of vector 6; the capabilities the task holds
+    (the loader's five standard clients); and 100 000 translated calls timed beside kbench's native ones. Then, where
+    Rattle's programs were built, Rattle's proved `cat`, `cobscrc`, `heaponly` and `threads`; without AVX2 (QEMU's
+    qemu64) Rattle's code ends at its first AVX2 instruction, named. Tests, not proofs."""
+    def host(path, args, data):
+        done = subprocess.run([str(path), *args], input=data, capture_output=True, timeout=60)
+        return done.stdout.decode(), done.returncode
+    def lines(text):
+        return [l.strip() for l in text.replace("\r", "").split("\n") if l.strip() and not l.startswith(("MIND>", "STARTED PID=", "linux ", "LINUXRT: CAPABILITIES"))
+                and "EXITED. SHELL RESUMED" not in l and "EXITED." not in l]
+    def status(command):
+        output = vm.command(f'msh -c "{command} or {{ print(error) }}"', timeout=120)
+        return output, re.search(r"linux (exited with \d+|ended with a fault \(vector \d+\))", output)
+    probe = lxprobe()
+    expected, code = host(probe, ["all", "a", "b"], LINUX_TEXT.encode())
+    output = vm.command("linux data/linux/lxprobe all a b < data/linux/text.txt", timeout=120)
+    assert code == 0 and "DONE" in expected and "=NO" not in expected, expected
+    assert lines(output) == lines(expected) and "NOT TRANSLATED" not in output, (output[-2500:], expected)
+    output, ended = status("linux data/linux/lxprobe code")
+    assert host(probe, ["code"], b"")[1] == 42 and "CODE 42" in output and ended and ended[1] == "exited with 42", output[-1500:]
+    output, ended = status("linux data/linux/lxprobe ud")
+    assert host(probe, ["ud"], b"")[1] == -4 and ended and ended[1] == "ended with a fault (vector 6)", output[-1500:]  # SIGILL on Linux
+    require_all(output, "UD next", "LINUXRT: INVALID OPCODE AT", ": 0f 0b ", "NO LINUX CALL: THE PROGRAM ENDS")
+    # The task holds what its launcher granted and nothing else: the loader's five standard clients (and the log in debug mode).
+    output = vm.command("linux --caps data/linux/lxprobe code", timeout=60)
+    held = re.search(r"LINUXRT: CAPABILITIES([^\n\r]*)", output)
+    assert held and set(held[1].split()) - {"12=1"} == {f"{slot}=1" for slot in (2, 3, 4, 5, 6)}, output[-1500:]
+    # What a translated call costs (#UD, the runtime's entry, a native call, the resume) beside kbench's native calls.
+    cost = re.search(r"COST calls=100000 ns=(\d+) per_call=(\d+)", vm.command("linux data/linux/lxprobe cost", timeout=600))
+    assert cost, "no COST line"
+    vm.send("kbench syscall --quick\n")
+    native = [l.strip() for l in vm.expect("MIND> ", timeout=600, after="kbench syscall --quick\n").replace("\r", "").split("\n") if re.search(r"uptime|monotonic|alive", l)]
+    print(f"LINUX CALL COST (QEMU {vm.cpus} CPUs, TCG, -cpu {vm.args.cpu_model or 'qemu64'}): {cost[2]} ns a call; kbench syscall --quick: {native}", flush=True)
+    print(f"PASS: lxprobe under linuxrt gave Linux's output (stack, read/write, mappings, a 64 MiB lazy .bss, four threads, the clock) "
+          f"and exit code 42; its ud2 was named and ended as a fault of vector 6; the task held its five grants alone ({held[1].strip()}) (000-LNK-0064)", flush=True)
+    rattle = rattle_programs()
+    if rattle is None:
+        print("SKIP: Rattle's programs (no Rattle toolchain at RATTLE_HOME; tools/rattle/setup.sh, then scripts/rattle_programs.sh); lxprobe ran", flush=True)
+        return
+    if vm.args.cpu_model is None:
+        output, ended = status("linux data/linux/cat < data/linux/text.txt")
+        require_all(output, "LINUXRT: INVALID OPCODE AT", "NO LINUX CALL: THE PROGRAM ENDS", "LINUXRT: THIS CPU HAS NO AVX2, WHICH THE PROGRAM USES")
+        assert ended and ended[1] == "ended with a fault (vector 6)", output[-1500:]
+        print("PASS: without AVX2 Rattle's cat under linuxrt ended at its first AVX2 instruction, named, as a fault of vector 6 (000-LNK-0064)", flush=True)
+        return
+    for name, data, source in (("cat", LINUX_TEXT.encode(), " < data/linux/text.txt"), ("cobscrc", LINUX_FRAME, " < data/linux/frame.bin"),
+                               ("cobscrc", b"123456789", " < data/linux/nine.txt"), ("heaponly", b"", ""), ("threads", b"", "")):
+        expected, code = host(rattle / name, [], data)
+        output = vm.command(f"linux data/linux/{name}{source}", timeout=120)
+        assert code == 0 and lines(output) == lines(expected), (name, output[-1500:], expected)
+    output, ended = status("linux data/linux/threads")
+    assert ended is None, output[-1500:]
+    rcost = re.search(r"calls (\d+) ns (\d+) per call (\d+)", vm.command("linux data/linux/callcost", timeout=600))
+    assert rcost and rcost[1] == "100000", "no callcost line"
+    # Without its runtime the same file runs as a MIND program and faults before any call: the launcher's choice alone.
+    started = int(re.search(r"STARTED PID=(\d+)", vm.command("run data/linux/cat"))[1])
+    time.sleep(1)
+    task = re.findall(r"^FAULT PID=(\d+) CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
+    assert any(int(p) == started for p, _ in task), (started, task)
+    print(f"PASS: Rattle's cat, cobscrc, heaponly and threads under linuxrt gave Linux's output and status 0; Rattle's callcost "
+          f"{rcost[3]} ns a call; `run` alone faulted (000-LNK-0064)", flush=True)
+
+
 def runtime_refusals_check(vm):
     """000-KRN-0430: UD_ENTRY is refused to a task without a runtime (on aarch64 to every task), and a native program's own
     invalid opcode still ends it as EXIT_FAULT; on aarch64 SPAWN_RUNTIME is refused as invalid before any right."""
@@ -922,6 +1024,8 @@ def runtime_refusals_check(vm):
     vector = "6" if vm.arch == "x86_64" else None
     faults = re.findall(r"^FAULT PID=\d+ CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
     assert faults and (vector is None or faults[-1] == vector), faults
+    if vm.arch == "aarch64":  # the shell's `linux` (000-LNK-0064) says why it is refused
+        require(vm.command("linux udprobe"), "LINUX PROGRAMS RUN ON X86-64 ONLY")
     print(f"PASS: UD_ENTRY refused without a runtime{', SPAWN_RUNTIME refused as invalid' if vm.arch == 'aarch64' else ''}; a native invalid opcode faulted (vector {faults[-1]}) (000-KRN-0430)", flush=True)
 
 
@@ -29803,6 +29907,9 @@ def main():
         if suite == "disk":
             disk_suite(args)
             continue
+        if suite == "linux" and args.arch != "x86_64":
+            print("SKIP: the linux suite is x86-64's alone (aarch64 refuses `linux` by name: runtime_refusals_check)", flush=True)
+            continue
         with tempfile.TemporaryDirectory(prefix="smoke-", dir=ROOT / IMAGE) as temp:
             disk = Path(temp)
             (disk / "EFI/BOOT").mkdir(parents=True)
@@ -29925,6 +30032,8 @@ def main():
                 shutil.copyfile(args.isolation_elf, disk / "app2.elf")
             elif suite == "heap":
                 shutil.copyfile(args.heap_elf, disk / "app2.elf")
+            elif suite == "linux":
+                linux_programs(disk)
             elif suite == "memory":
                 large_bss(disk / "app2.elf")
                 large_image(disk / "clock.elf", disk / "bigclock.elf", 72 << 20, 6 << 20)  # 262-KRN-0292
@@ -30131,7 +30240,7 @@ def main():
                 else:
                     {"normal": normal_suite, "busy": busy_suite, "memory": memory_suite,
                      "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite, "ladybird_kernel": ladybird_kernel_suite,
-                     "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
+                     "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "linux": linux_suite, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
             finally:
                 vm.close()
                 log = Path(tempfile.gettempdir()) / f"mind-core-{suite}-{args.cpus}cpu.log"
