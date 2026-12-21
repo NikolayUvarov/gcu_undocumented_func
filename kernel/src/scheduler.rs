@@ -8,6 +8,7 @@ use crate::{context, cpu, elf, interrupts, paging, pci, platform, port, serial_w
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
+mod linux; // PROTOTYPE (000-LNK-0063): the Linux personality (SPAWN_LINUX)
 mod stat;
 mod tree;
 use tree::{At, Revocation};
@@ -130,6 +131,7 @@ struct Task {
     handed_by: Option<(usize, u64)>, // the task in front that started it with SPAWN_FOREGROUND: the focus returns there (issue 160)
     program: Option<Program>, // its program, kept for its workers (SPAWN_WORKERS)
     worker_of: Option<(usize, u64)>, // the task this one is a worker of (WORKER_START): it ends with it
+    linux: Option<alloc::boxed::Box<linux::Linux>>, // PROTOTYPE (000-LNK-0063): the Linux personality's state (SPAWN_LINUX)
 }
 // What a task's kernel structures take of the frame pool: the task itself, its context, exit and info pages, its page
 // tables and its capability table (171-KRN-0032).
@@ -621,6 +623,7 @@ impl Scheduler {
 
     // Common exit path (exit, kill, exception): wakes clients waiting for a reply from the task.
     fn terminate(&mut self, slot: usize, notify: bool, reason: usize) {
+        self.linux_ended(slot, reason); // PROTOTYPE (000-LNK-0063): a Linux task's calls, in the kernel's log
         let task = self.tasks[slot].as_mut().unwrap(); let pid = task.pid; task.state = State::Exited; let send = task.pending_cap.take(); task.exit_reason = reason;
         reap_soon();
         // The console's channel ends with the last live task that holds it: the kernel's line and log are its own again.
@@ -667,7 +670,7 @@ impl Scheduler {
         // The task's own memory, image, stack, screen and kernel structures included, leaves its payers' accounts (what it keeps referenced is bounded by DETACHED_MAX_BYTES);
         // its children's memory is paid from now on by its payer, which already counts it.
         let task = self.tasks[slot].as_ref().unwrap(); let payer = task.payer;
-        let own = task.heap.bytes() + task.heap.retained + task._image.len() + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(task) + task.kernel;
+        let own = task.heap.bytes() + task.heap.retained + task._image.len() + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(task) + task.kernel + linux::bytes(task);
         if let Some(up) = self.payer_of(slot) { self.uncharge(up, own); }
         for child in self.tasks.iter_mut().flatten() { if child.payer == Some((slot, pid)) { child.payer = payer; } }
         let task = self.tasks[slot].as_mut().unwrap(); task.payer = None; task.memory_tree = 0;
@@ -1149,17 +1152,21 @@ impl Scheduler {
         let pid = self.next_pid; let next_pid = pid.checked_add(1).ok_or("PID SPACE EXHAUSTED")?;
         let file = match source { Source::Boot(index) => { let image = self.boot.image(index).ok_or("UNKNOWN PROGRAM")?; if image.len == 0 { return Err("UNKNOWN PROGRAM"); } unsafe { core::slice::from_raw_parts(image.data, image.len) } } Source::Image(bytes) => bytes };
         let elf = elf::Image::parse(file)?;
+        // PROTOTYPE (000-LNK-0063): a Linux task's image holds its file data alone; the rest of it comes on first touch.
+        let linux = flags & SPAWN_LINUX != 0;
+        if linux && (!cfg!(target_arch = "x86_64") || service || worker.is_some() || flags & SPAWN_WORKERS != 0) { return Err("LINUX PERSONALITY REFUSED FOR THIS TASK"); }
+        let image_bytes = if linux { elf.eager() } else { elf.size.div_ceil(4096) * 4096 };
         let screen_bytes = if has_screen { frame_bytes(&self.boot) } else { 0 };
-        let stack_bytes = worker.map_or(elf.stack, |w| if w.stack == 0 { elf.stack } else { w.stack });
+        let stack_bytes = if linux { linux::stack_eager().1 } else { worker.map_or(elf.stack, |w| if w.stack == 0 { elf.stack } else { w.stack }) };
         let kept = match source { Source::Image(bytes) if flags & SPAWN_WORKERS != 0 => bytes.len().div_ceil(4096) * 4096, _ => 0 };
-        if !self.leaves_reserve(!service, elf.size.div_ceil(4096) * 4096 + stack_bytes + kept + screen_bytes + core::mem::size_of::<Task>() + 3 * 4096 + context::size()) { return Err("OUT OF MEMORY: RECOVERY RESERVE"); }
+        if !self.leaves_reserve(!service, image_bytes + stack_bytes + kept + screen_bytes + core::mem::size_of::<Task>() + 3 * 4096 + context::size()) { return Err("OUT OF MEMORY: RECOVERY RESERVE"); }
         let program = if flags & SPAWN_WORKERS == 0 { None } else { Some(match source {
             Source::Boot(index) => Program::Boot(index),
             Source::Image(bytes) => { let mut copy = Region::task(kept, 4096)?; copy.bytes_mut()[..bytes.len()].copy_from_slice(bytes); Program::File(copy, bytes.len()) }
         }) };
-        let mut image = Region::task(elf.size.div_ceil(4096) * 4096, 4096)?; let entry = elf.load(image.bytes_mut(), paging::USER_IMAGE)?;
+        let mut image = Region::task(image_bytes, 4096)?; let entry = elf.load(image.bytes_mut(), paging::USER_IMAGE)?;
         let mut space = paging::Space::new()?;
-        for (offset, size, flags) in elf.segments() { space.map(paging::USER_IMAGE + offset, image.ptr() as usize + offset, size, flags & 2 != 0, flags & 1 != 0)?; }
+        for (offset, size, flags) in elf.segments() { let size = if linux { size.min(image_bytes.saturating_sub(offset)) } else { size }; if size > 0 { space.map(paging::USER_IMAGE + offset, image.ptr() as usize + offset, size, flags & 2 != 0, flags & 1 != 0)?; } }
         let stack = Region::task(stack_bytes, 4096)?; let abi = Region::task(8192, 4096)?;
         let text = if flags & SPAWN_TEXT != 0 { Some(alloc::boxed::Box::try_new_in(Text::new(), Frames).map_err(|_| "OUT OF MEMORY: TEXT")?) } else { None };
         let screen = if has_screen { Some(Region::task(screen_bytes, 4096)?) } else { None };
@@ -1175,8 +1182,8 @@ impl Scheduler {
         let args = &args[..args.len().min(ARGS_MAX)];
         unsafe { let page = core::slice::from_raw_parts_mut(abi.ptr().add(ARGS_OFFSET), 2 + ARGS_MAX); page[..2].copy_from_slice(&(args.len() as u16).to_le_bytes()); page[2..2 + args.len()].copy_from_slice(args); }
         if let Some(w) = worker { unsafe { let at = abi.ptr().add(WORKER_OFFSET) as *mut u64; at.write(w.index); at.add(1).write(w.argument); } }
-        let exit = Region::task(4096, 4096)?; let stub = context::exit_stub(paging::USER_MAILBOX as u64); unsafe { core::ptr::copy_nonoverlapping(stub.as_ptr(), exit.ptr(), stub.len()); } cpu::code_written(); let user_sp = unsafe { context::prepare_stack(stack.ptr() as usize, stack.len()) };
-        space.map(paging::USER_STACK, stack.ptr() as usize, stack.len(), true, false)?;
+        let exit = Region::task(4096, 4096)?; let stub = context::exit_stub(paging::USER_MAILBOX as u64); unsafe { core::ptr::copy_nonoverlapping(stub.as_ptr(), exit.ptr(), stub.len()); } cpu::code_written(); let user_sp = if linux { linux::prepare_stack(stack.ptr() as usize, &name.bytes[..name.len as usize], args, crate::random::words()) } else { unsafe { context::prepare_stack(stack.ptr() as usize, stack.len()) } };
+        space.map(if linux { linux::stack_eager().0 } else { paging::USER_STACK }, stack.ptr() as usize, stack.len(), true, false)?;
         if let Some(screen) = &screen { space.map(paging::USER_SCREEN, screen.ptr() as usize, screen.len(), true, false)?; }
         space.map(paging::USER_INFO, abi.ptr() as usize, 4096, false, false)?; space.map(paging::USER_MAILBOX, abi.ptr() as usize + 4096, 4096, true, false)?; space.map(paging::USER_EXIT, exit.ptr() as usize, 4096, false, true)?;
         let context = Region::task(context::size(), 64)?; let sp = context.ptr() as usize; unsafe { context::initial(sp, entry, user_sp); }
@@ -1193,7 +1200,8 @@ impl Scheduler {
         if cspace.try_reserve_exact(CAP_SLOTS).is_err() || generations.try_reserve_exact(CAP_SLOTS).is_err() || table.try_reserve_exact(CAP_SLOTS).is_err() { return Err("OUT OF MEMORY: CAPABILITY TABLE"); }
         cspace.extend_from_slice(&caps); cspace.resize(CAP_SLOTS, None); generations.resize(CAP_SLOTS, 1); table.extend_from_slice(&nodes); table.resize(CAP_SLOTS, Node::default());
         let nodes = table;
-        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer: parent, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
+        let linux = if linux { Some(alloc::boxed::Box::try_new(linux::new(elf.lazy())).map_err(|_| "OUT OF MEMORY: LINUX")?) } else { None };
+        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer: parent, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), kernel: 0, ran_out: true, home: cpu, linux }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
         // Image, stack, screen and the task's kernel structures are charged to the spawner and every payer above it,
         // after the last fallible step (issue 168, 171-KRN-0032).
         task.kernel = kernel_bytes(&task);
@@ -1719,6 +1727,29 @@ impl Scheduler {
         Ok(now as usize)
     }
 
+    // LOG's bytes from `slot`'s memory, kept twice: LOGS drains `log`, the focus owner mirrors `console` of the focused task.
+    // A console its reader drained within the last second takes only what fits; the caller sends the rest again.
+    // So does one whose reader is ready but has had under a second of the CPU since (000-KRN-0277): slow, not gone.
+    unsafe fn log_bytes(&mut self, slot: usize, address: usize, asked: usize) -> Result<usize, usize> {
+        let tasks: *mut Table<TaskBox> = &mut self.tasks; let task = (*(*tasks).ptr(slot)).as_mut().unwrap();
+        let (at, pid, ran) = task.console_reader;
+        let waiting = at != slot && (*(*tasks).ptr(at)).as_ref().is_some_and(|r| r.pid == pid && r.state == State::Ready && r.run_ns.saturating_sub(ran) < CONSOLE_READER_NS);
+        let reader = task.console_read_ns != 0 && (crate::clock::now_ns().saturating_sub(task.console_read_ns) < CONSOLE_READER_NS || waiting);
+        let length = if reader { asked.min(4096).min(task.console.room()) } else { asked.min(4096) };
+        if !task.space.validate_read(address, length) { return Err(ERR_INVALID); }
+        // Until a task takes the screen, logs also go there in chunks (211-KRN-0017): a machine without COM1
+        // shows how far the services got.
+        let (mut shown, mut kept, showing) = ([0u8; 256], 0, crate::screen::showing());
+        for i in 0..length {
+            let physical = task.space.readable(address + i).unwrap(); let byte = core::ptr::read_volatile(physical as *const u8);
+            task.log.push(byte); task.console.push(byte);
+            if MIRROR_LOGS.load(Ordering::Relaxed) { if byte == b'\n' { serial_write_byte(b'\r'); } serial_write_byte(byte); }
+            if showing { shown[kept] = byte; kept += 1; if kept == shown.len() { crate::screen::print_bytes(&shown); kept = 0; } }
+        }
+        if kept > 0 { crate::screen::print_bytes(&shown[..kept]); }
+        Ok(length)
+    }
+
     unsafe fn syscall(&mut self, slot: usize, sp: usize, cpu: usize) -> usize {
         let ptr = self.mailbox(slot); let request = core::ptr::read_volatile(ptr);
         self.settle_kernel(slot);
@@ -1748,28 +1779,7 @@ impl Scheduler {
             SYSCALL_READ_KEY => Ok(loop { match task.input.pop() { None => break 0, Some(event) if event_byte(event) != 0 && event_key(event) != KEY_POINTER => break event_byte(event) as usize, Some(_) => {} } }),
             SYSCALL_READ_INPUT => Ok(task.input.pop().unwrap_or(0)),
             SYSCALL_INPUT_POINTER => { task.pointer = request.arg1 != 0; Ok(0) }
-            SYSCALL_LOG => {
-                // Kept twice: LOGS drains `log`, the focus owner mirrors `console` of the focused task.
-                // A console its reader drained within the last second takes only what fits; the caller sends the rest again.
-                // So does one whose reader is ready but has had under a second of the CPU since (000-KRN-0277): slow, not gone.
-                let (at, pid, ran) = task.console_reader;
-                let waiting = at != slot && (*(*tasks).ptr(at)).as_ref().is_some_and(|r| r.pid == pid && r.state == State::Ready && r.run_ns.saturating_sub(ran) < CONSOLE_READER_NS);
-                let reader = task.console_read_ns != 0 && (crate::clock::now_ns().saturating_sub(task.console_read_ns) < CONSOLE_READER_NS || waiting);
-                let length = if reader { request.arg2.min(4096).min(task.console.room()) } else { request.arg2.min(4096) };
-                if !task.space.validate_read(request.arg1, length) { Err(ERR_INVALID) } else {
-                    // Until a task takes the screen, logs also go there in chunks (211-KRN-0017): a machine without COM1
-                    // shows how far the services got.
-                    let (mut shown, mut kept, showing) = ([0u8; 256], 0, crate::screen::showing());
-                    for i in 0..length {
-                        let physical = task.space.readable(request.arg1 + i).unwrap(); let byte = core::ptr::read_volatile(physical as *const u8);
-                        task.log.push(byte); task.console.push(byte);
-                        if MIRROR_LOGS.load(Ordering::Relaxed) { if byte == b'\n' { serial_write_byte(b'\r'); } serial_write_byte(byte); }
-                        if showing { shown[kept] = byte; kept += 1; if kept == shown.len() { crate::screen::print_bytes(&shown); kept = 0; } }
-                    }
-                    if kept > 0 { crate::screen::print_bytes(&shown[..kept]); }
-                    Ok(length)
-                }
-            }
+            SYSCALL_LOG => self.log_bytes(slot, request.arg1, request.arg2),
             SYSCALL_TEXT_WRITE => match self.cap(slot, request.arg1) {
                 Some(Capability::Text(target, pid)) if self.tasks[target].as_ref().is_some_and(|t| t.pid == pid && t.state != State::Exited) => {
                     let length = request.msg[1].min(TEXT_QUEUE);
@@ -2249,6 +2259,8 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
                         let mapped = if write { space.writable(address as usize) } else { space.readable(address as usize) };
                         if mapped.is_some() { space.forget_cached(); return sp; }
                     }
+                    // PROTOTYPE (000-LNK-0063): a Linux task's `syscall` (#UD) or the first touch of one of its lazy pages.
+                    if let Some(next) = s.linux_fault(slot, sp, cpu, code, error, address) { return next; }
                     let pid = s.tasks[slot].as_ref().unwrap().pid; let at = s.fault_cursor % s.faults.len();
                     s.faults[at] = Some(FaultInfo { pid, cpu: cpu as u64, vector: code, error, rip: pc, address });
                     s.fault_cursor += 1; s.terminate(slot, true, EXIT_FAULT | (code as usize) << 8); s.select(sp, cpu)

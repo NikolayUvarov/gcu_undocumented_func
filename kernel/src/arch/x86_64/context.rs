@@ -149,6 +149,8 @@ pub const IRQ_LINES: [u8; 11] = [1, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14];
 pub unsafe fn registers(sp: usize) -> &'static [u64; 22] {
     &*(*(sp as *const usize) as *const [u64; 22])
 }
+// PROTOTYPE (000-LNK-0063): the saved registers, to change; r15..rax at 0..14, then vector, error, rip, cs, rflags, rsp, ss.
+pub unsafe fn registers_mut(sp: usize) -> &'static mut [u64; 22] { &mut *(*(sp as *const usize) as *mut [u64; 22]) }
 // The interrupted kernel code resumes at `pc` with RAX and RDX zero (a checked MSR read that faulted).
 pub unsafe fn resume_at(sp: usize, pc: u64) {
     let registers = *(sp as *const usize) as *mut u64;

@@ -99,11 +99,12 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // and every mapping of it elsewhere becomes the borrower's own zeroed pages (205-KRN-0396).
 // ABI 49 moves SLOT_DYNAMIC to 49 for SLOT_BENCH, the shell's client of the Effector gateway badged BADGE_BENCH, which a
 // launcher may fill (100005-KRN-0415).
+// ABI 50 (PROTOTYPE, 000-LNK-0063, not for landing; KRN decides): SPAWN_LINUX, a task in the Linux personality on x86_64.
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 49;
+pub const ABI_VERSION: u32 = 50;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -636,6 +637,11 @@ pub const SPAWN_TEXT: usize = 8;
 // The kernel keeps the task's program (its ELF, or its boot image's index), charged with its image, so that the task may
 // start workers of it (WORKER_START, 262-KRN-0163, ABI 18). Without the flag WORKER_START answers ERR_RIGHTS.
 pub const SPAWN_WORKERS: usize = 16;
+// PROTOTYPE (000-LNK-0063, ABI 50): the task runs a static-pie Linux x86_64 program (Rattle's). Its `syscall` (#UD here)
+// is translated by the kernel (kernel/src/scheduler/linux.rs), its stack is Linux's (argc, argv, envp, auxv), its .bss,
+// stack and mmap pages come zeroed on first touch, charged to its quota. It gets no right beyond its grants. Refused on
+// other architectures and with SPAWN_SERVICE or SPAWN_WORKERS (ERR_INVALID).
+pub const SPAWN_LINUX: usize = 32;
 pub const SPAWN_GRANTS_MAX: usize = SLOT_DYNAMIC; // one for each fixed slot since ABI 27: the shell's grew past 32 (311-KRN-0190)
 // Program arguments: the SPAWN name buffer may be `name\0arguments`; the kernel copies the arguments into the child's
 // read-only info page at ARGS_OFFSET as a u16 length followed by the bytes.

@@ -41,6 +41,15 @@ impl<'a> Image<'a> {
             .filter(|p| u32_at(p, 0) == PT_LOAD && word(p, 40) != 0)
             .map(|p| (word(p, 16) - self.min, word(p, 40), u32_at(p, 4)))
     }
+    // PROTOTYPE (000-LNK-0063): the bytes from the image's start that hold file data or read-only pages, whole pages.
+    pub fn eager(&self) -> usize { self.loads().map(|(at, file, mem, flags)| at + if flags & 2 != 0 { file } else { mem }).max().unwrap_or(0).next_multiple_of(4096) }
+    // PROTOTYPE (000-LNK-0063): each writable segment's pages past its file data, as offsets from the image's start.
+    pub fn lazy(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.loads().filter(|l| l.3 & 2 != 0).map(|(at, file, mem, _)| ((at + file).next_multiple_of(4096), (at + mem).next_multiple_of(4096))).filter(|(from, to)| from < to)
+    }
+    fn loads(&self) -> impl Iterator<Item = (usize, usize, usize, u32)> + '_ {
+        self.headers.chunks_exact(56).filter(|p| u32_at(p, 0) == PT_LOAD && word(p, 40) != 0).map(|p| (word(p, 16) - self.min, word(p, 32), word(p, 40), u32_at(p, 4)))
+    }
     pub fn parse(data: &'a [u8]) -> Result<Self, &'static str> {
         if data.len() < 64
             || &data[..7] != b"\x7fELF\x02\x01\x01"
@@ -113,7 +122,7 @@ impl<'a> Image<'a> {
     }
 
     pub fn load(&self, memory: &mut [u8], base: usize) -> Result<usize, &'static str> {
-        if memory.len() < self.size {
+        if memory.len() < self.eager() {
             return Err("ELF DESTINATION TOO SMALL");
         }
         memory.fill(0);
