@@ -1,6 +1,6 @@
 # 205-APP-0196 — The recorder's media path: what MIND Core has for JPEG, H.264, H.265, AAC and MP4, and the first path that works
 
-**Type:** tools (`libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** — · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, third point) · **Roadmap:** G, H / 205 · **Constitution:** MC-11.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** tools (`libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** the microphone's grant and mark: requests to DRV and KRN of 2026-12-21 · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, third point) · **Roadmap:** G, H / 205 · **Constitution:** MC-11.3, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -83,6 +83,13 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 - **MP4.** ISO/IEC 14496-12 is a paid text, and Matroska (RFC 9559) is the free one. Either waits for a compressed stream.
 - **Sound.** It stays PCM. Opus is royalty-free, and AAC-LC waits on §26.
 - **The table** in [docs/api/native-port.md](../docs/api/native-port.md) now names these instead of "until step 4".
+
+**2026-12-21, the microphone's grant and mark asked for.**
+- **The gap:** every program holds `audio_gw`'s client (the loader's standard grant), and `audio.wit` 1.3 lets any client capture, with no mark on the screen.
+- **Asked:**
+  - of DRV, a capture badge in a new `audio.wit` and the mark's heartbeat ([requests-DRV.md](requests-DRV.md#capture-only-with-a-badge-apps-2026-12-21-for-205-app-0196));
+  - of KRN, a request flag, the badged client given to the shell, and a `display.wit` microphone mark ([requests-KRN.md](requests-KRN.md#the-microphone-lent-like-the-camera-and-its-mark-apps-2026-12-21-for-205-app-0196)).
+- **APP's part waits for both:** the shell lends the client, and `camera`, `listen` and `wm`'s meter ask for it.
 
 ## Related
 
