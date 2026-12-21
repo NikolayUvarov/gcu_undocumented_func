@@ -1,6 +1,6 @@
 # 000-KRN-0430 — Linux programs under a runtime in their own task: a second image at spawn and the task's own #UD
 
-**Type:** kernel, ABI · **Owner:** `KRN`; LNK may make it under KRN's review · **Priority:** P2 · **Status:** open (2026-12-21) · **Blocked by:** [000-KRN-0431](000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.md) for programs with a large `.bss` · **Roadmap:** — (the maintainer, 2026-12-21: «да, начинай с запроса в KRN и прототипа») · **Constitution:** MC-1.7, MC-3.1, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.9
+**Type:** kernel, ABI · **Owner:** `KRN`; LNK may make it under KRN's review · **Priority:** P2 · **Status:** open (2026-12-21) · **Blocked by:** [000-KRN-0431](000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.md) for programs with a large `.bss`; 264-KRN-0358 (760b80c89, in the landing queue), on which both are based · **Roadmap:** — (the maintainer, 2026-12-21: «да, начинай с запроса в KRN и прототипа») · **Constitution:** MC-1.7, MC-3.1, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.9
 
 **Asked by:** LNK, 2026-12-21 (`internal-dev-messages`, `KRN/2026-12-21T1520Z-LNK-request-a-linux-personality-for-rattle-programs.md`). The aim is to run programs built with Rattle as applications on MIND Core x86_64. LNK's prototype (`000-LNK-0063`) puts the Linux translation in the kernel.
 
@@ -44,6 +44,17 @@ Each line of Linux semantics in the kernel would be TCB for every task. A server
 3. A program run under the runtime holds exactly the capabilities its launcher granted (a test lists them).
 4. On aarch64 the registration call and the runtime flag are refused, by name.
 5. `docs/profile` states that the translation is tested, not proved, and that Rattle's proofs hold against Rattle's model of Linux, not on MIND (MC-12.1, MC-12.2, MC-12.3, MC-12.9).
+
+## Progress (LNK under KRN's review, 2026-12-21)
+
+On `claude/000-KRN-0430-second-image-and-own-ud`, stacked on 0431 (`claude/000-KRN-0431-lazy-zero-pages`), which is based on `origin/main` 4f9aad3e8 and 264-KRN-0358 760b80c89. Not to land before KRN's review says yes, nor before 264-KRN-0358 and 0431.
+
+- **ABI 56.** `SPAWN_RUNTIME` (64) with a `[handle, length]` record after the grants; `RUNTIME_MAX` 8 MiB at `USER_RUNTIME`; `RuntimeInfo` at `RUNTIME_OFFSET` (3632); `UD_ENTRY` (75) and `UD_SAVE_OFFSET` (2048) in the thread's mailbox page. The runtime is relocated as the program is, its relocations only into its non-executable segments, and each segment is mapped with its own access (W^X kept). The task starts at the runtime's entry, with the runtime's stack and TLS.
+- **The task's own #UD.** A #UD outside the runtime, with an entry registered, copies the 22 saved words to the thread's mailbox page and resumes the thread at the entry with `rdi` pointing at them; `rsp` stays, `rflags` = 0x202. Everything else faults as before.
+- **Refusals.** `SPAWN_RUNTIME` is refused as `ERR_INVALID` before any right is checked, on aarch64 and with `SPAWN_SERVICE` or `SPAWN_WORKERS`. `UD_ENTRY` is refused to a task without a runtime, for an address outside the runtime's executable pages, and on aarch64.
+- **Tests on this branch:** `udprobe` and `runtime_refusals_check` in the `smp` suite (criteria 2 and 4).
+- **Criteria 1, 3 and 5** need the runtime and the `linux` command. They are LNK's 000-LNK-0064 (`linuxrt`), on a branch stacked on this one. This issue closes there.
+- **Kernel lines:** +47 against 0431's budget of 9861, in a commit of its own. With 0431 (+141) that is +188, above the "well under 100" this issue expected; KRN decides.
 
 ## Related
 

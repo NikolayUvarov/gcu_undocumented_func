@@ -115,11 +115,14 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 55: lazy zero pages, each mapped and charged at its first touch: a writable segment's bytes past its file data, from
 // LAZY_BSS_MIN on, and ALLOC_LAZY's ranges; MEM_DISCARD (74) drops their frames; a touch nothing can pay for ends the
 // task with EXIT_MEMORY; a revoked private mapping's uncopied pages are such pages too (000-KRN-0431).
+// ABI 56: SPAWN_RUNTIME (64) loads a second image, a runtime, at USER_RUNTIME and starts the task there with the program's
+// place in RuntimeInfo at RUNTIME_OFFSET; SYSCALL_UD_ENTRY (75) sends the task's own #UD to an entry in that runtime,
+// x86_64 only (000-KRN-0430).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 55;
+pub const ABI_VERSION: u32 = 56;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -669,6 +672,16 @@ pub const SPAWN_WORKERS: usize = 16;
 // the spawner named by PID in msg[1] >> 32, bounded by that task's memory quota, and ends the child when that task ends
 // (264-KRN-0358, ABI 54, MC-3.13). Mutually exclusive with SPAWN_FOREGROUND and SPAWN_SERVICE.
 pub const SPAWN_CHARGED: usize = 32;
+// The task runs a runtime (000-KRN-0430, ABI 56, x86_64 only): after the grants, one more 16-byte record names a memory
+// capability (u64) and the runtime's ELF length (u64). The kernel loads the runtime's segments, each with its own access,
+// as the task's own pages at USER_RUNTIME (at most RUNTIME_MAX), and starts the task at the runtime's entry with the
+// runtime's stack and TLS; the program is loaded as ever, and RuntimeInfo at RUNTIME_OFFSET names where. Not with
+// SPAWN_SERVICE or SPAWN_WORKERS; ERR_INVALID on aarch64.
+pub const SPAWN_RUNTIME: usize = 64;
+pub const RUNTIME_MAX: usize = 8 << 20;
+pub const RUNTIME_OFFSET: usize = 3632;
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)] #[repr(C)]
+pub struct RuntimeInfo { pub base: u64, pub entry: u64, pub headers: u64, pub header_count: u64, pub ud_entry: u64 } // headers: 0 if not loaded; ud_entry: UD_ENTRY's
 pub const SPAWN_GRANTS_MAX: usize = SLOT_DYNAMIC; // one for each fixed slot since ABI 27: the shell's grew past 32 (311-KRN-0190)
 // Program arguments: the SPAWN name buffer may be `name\0arguments`; the kernel copies the arguments into the child's
 // read-only info page at ARGS_OFFSET as a u16 length followed by the bytes.
@@ -962,6 +975,12 @@ pub const SYSCALL_MEM_PROTECT: usize = 73;
 // MEM_DISCARD (ABI 55, 000-KRN-0431): arg1 = page-aligned address in one lazy range, arg2 = page-aligned byte length (> 0) -> 0.
 // The range stays and reads as zeroes again; its frames go back and leave the task's quota.
 pub const SYSCALL_MEM_DISCARD: usize = 74;
+// UD_ENTRY (ABI 56, 000-KRN-0430, x86_64 only): arg1 = an address in the task's runtime (SPAWN_RUNTIME), or 0 -> 0. Then
+// an invalid opcode outside the runtime copies the thread's 22 saved words (r15 to rax, vector, error, rip, cs, rflags,
+// rsp, ss) to UD_SAVE_OFFSET in the thread's mailbox page and resumes the thread at arg1 with that page's address plus
+// UD_SAVE_OFFSET in rdi, its stack pointer unchanged and rflags 0x202; one inside the runtime ends the task as ever.
+pub const SYSCALL_UD_ENTRY: usize = 75;
+pub const UD_SAVE_OFFSET: usize = 2048;
 pub const PROT_NONE: usize = 0;
 pub const PROT_READ: usize = 1;
 pub const PROT_WRITE: usize = 2;
