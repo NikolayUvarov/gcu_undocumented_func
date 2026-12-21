@@ -4674,6 +4674,7 @@ def heap_suite(vm):
     vm.command("kill 1")
     assert heap_used(vm) == baseline
     mappings_check(vm)
+    lazy_pages_check(vm)
     print(f"PASS: private heaps on {vm.cpus} CPUs; zero/reuse/limits/invalid free; page-table reclamation; concurrent allocator; NX/guards/stale TLB; OOM recovery; exit/kill/fault cleanup", flush=True)
 
 
@@ -4692,6 +4693,41 @@ def mappings_check(vm):
     assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
     assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
     print("PASS: 300+ mappings, MEM_MAP_PRIVATE file CoW, W^X MEM_PROTECT RW->RX execution and PROT_NONE guard fault (264-KRN-0357)", flush=True)
+
+
+def lazy_pages_check(vm):
+    """000-KRN-0431: memlazy's 256 MiB .bss and its lazy ranges under an 8 MiB quota: frames follow the touched pages, not
+    the span; a touch past the quota ends it with EXIT_MEMORY while the others run on."""
+    def memlazy(args, timeout=180):
+        vm.send(f"memlazy {args}\n")
+        return vm.expect("MIND> ", timeout=timeout, after=f"memlazy {args}\n")
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    used, sleeper = {}, int(re.search(r"STARTED PID=(\d+)", vm.command("run memlazy touch 1 hold &"))[1])
+    for pages in (16, 256, 1024):
+        before = frames_free(vm)
+        pid = int(re.search(r"STARTED PID=(\d+)", vm.command(f"run memlazy touch {pages} hold &"))[1])
+        deadline, out = time.monotonic() + 30, ""
+        while f"[MEMLAZY] {pages} OF 65536 PAGES TOUCHED ZERO=true KEPT=true" not in out:
+            assert time.monotonic() < deadline, out
+            out += vm.command(f"logs {pid}")
+            time.sleep(.2)
+        used[pages] = before - frames_free(vm)
+        vm.command(f"kill {pid}")
+    # 1008 pages more take 1008 frames, a page table and a 16 KiB list for each 2 MiB they are spread over (128 of them).
+    grown = used[1024] - used[16]
+    assert 1008 * 4096 <= grown <= 1008 * 4096 + 128 * 5 * 4096, used
+    assert used[1024] < 16 << 20, used
+    output = vm.command('msh -c "memlazy past or { print(error) }"', timeout=180)
+    require_all(output, "[MEMLAZY] 6 MIB TOUCHED", "memlazy touched memory past its quota")
+    assert "QUOTA PASSED" not in output and "[MEMLAZY] 8 MIB" not in output, output
+    require(memlazy("ranges"), "[MEMLAZY] RANGES ALIGNED=true REFUSED=true ZERO=true DISCARDED=true MISUSE=true BUFFER=true PROTECT=true SHARE_REFUSED=true OVER=true AGAIN=true")
+    require(memlazy("threads"), "[MEMLAZY] THREADS=4 WRONG=0")
+    assert sleeper in task_rows(vm), "another task ended with the one past its quota"
+    vm.command(f"kill {sleeper}")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (base_heap, heap_used(vm), base_frames, frames_free(vm))
+    print(f"PASS: lazy zero pages (000-KRN-0431): a 256 MiB .bss took {', '.join(f'{b // 1024} KiB for {p} touched pages' for p, b in used.items())}; "
+          "EXIT_MEMORY past the quota; ranges, MEM_DISCARD, protections and four threads on them", flush=True)
 
 
 def elf_with_extra_sections(source, dest, extra_sections, memory_mib):
@@ -4883,6 +4919,7 @@ def package_helpers_check(vm):
 def ladybird_kernel_suite(vm):
     tls_and_threads_check(vm)
     mappings_check(vm)
+    lazy_pages_check(vm)
     shared_and_segmented_images_check(vm)
     package_helpers_check(vm)
 

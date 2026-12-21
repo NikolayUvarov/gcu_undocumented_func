@@ -228,6 +228,7 @@ struct Scheduler {
     on_cpu: [Vec<usize>; cpu::MAX], // each CPU's task slots in order, sized to them: added at spawn, removed at reap
     accounting: Accounting, cursor: [[usize; 2]; cpu::MAX], // last slot picked per CPU and band: round robin within each band
     orphans: Vec<Orphan>, // memory freed or detached by its owner that is still mapped or held via a capability
+    stale: Vec<crate::user_heap::Held>, // pages a task gave back while another CPU ran its threads: freed after the flush (000-KRN-0431)
     exits: Vec<(usize, u64, usize)>, // undelivered exit notices: endpoint, PID, reason
     exits_lost: usize,
     tree: tree::Tree, // the derivation tree's index (000-KRN-0104)
@@ -324,7 +325,7 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
     let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0, futex_seq: 0, shared_images: Vec::new() }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), stale: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0, futex_seq: 0, shared_images: Vec::new() }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -905,7 +906,11 @@ impl Scheduler {
     // Keeps memory alive while referenced; a living owner keeps paying for it (heap quota) until it is released.
     // Returns whether it was kept.
     fn retire(&mut self, region: Region, owner: Option<(usize, u64)>) -> bool {
-        if !self.referenced(region.ptr() as usize, region.len()) { return false; }
+        if !self.referenced(region.ptr() as usize, region.len()) {
+            // Unreferenced, but kept until every CPU asked to forget its translations has (000-KRN-0431).
+            if self.flush.iter().any(|&f| f) { self.orphans.push(Orphan { region, owner: None }); reap_soon(); }
+            return false;
+        }
         if let Some((slot, _)) = owner { self.tasks[slot].as_mut().unwrap().heap.retained += region.len(); }
         self.orphans.push(Orphan { region, owner }); reap_soon();
         true
@@ -992,6 +997,7 @@ impl Scheduler {
         }
         for region in released { let _ = self.retire(region, None); }
         // Nothing is freed while a CPU may still hold a stale translation of revoked memory.
+        if !self.stale.is_empty() && !self.flush.iter().any(|&f| f) { self.stale = Vec::new(); }
         let mut index = 0;
         while index < self.orphans.len() && !self.flush.iter().any(|&f| f) {
             let (start, length) = (self.orphans[index].region.ptr() as usize, self.orphans[index].region.len());
@@ -1311,7 +1317,7 @@ impl Scheduler {
         let pid = self.next_pid; let next_pid = pid.checked_add(1).ok_or("PID SPACE EXHAUSTED")?;
         let file = match source { Source::Boot(index) => { let image = self.boot.image(index).ok_or("UNKNOWN PROGRAM")?; if image.len == 0 { return Err("UNKNOWN PROGRAM"); } unsafe { core::slice::from_raw_parts(image.data, image.len) } } Source::Image(bytes) => bytes };
         let elf = elf::Image::parse(file)?;
-        let (ro_total, rw_total, ro_count) = elf.page_segments().fold((0usize, 0usize, 0usize), |(ro, rw, rc), (_, sz, f)| if f & 2 == 0 { (ro + sz, rw, rc + 1) } else { (ro, rw + sz, rc) });
+        let (ro_total, rw_total, ro_count) = elf.page_segments().fold((0usize, 0usize, 0usize), |(ro, rw, rc), (_, sz, f, lazy)| if f & 2 == 0 { (ro + sz, rw, rc + 1) } else { (ro, rw + sz - lazy, rc) });
         let key = (crate::sha256::digest(file), file.len());
         let cached = (ro_total != 0).then(|| self.shared_images.iter().position(|i| i.key == key)).flatten();
         let screen_bytes = if has_screen { frame_bytes(&self.boot) } else { 0 };
@@ -1325,7 +1331,7 @@ impl Scheduler {
         }) };
         let new_shared = if ro_total != 0 && cached.is_none() {
             let mut segs = Vec::new(); segs.try_reserve_exact(ro_count).map_err(|_| "OUT OF MEMORY: SHARED IMAGE")?;
-            for (seg_off, seg_len, f) in elf.page_segments().filter(|&(_, _, f)| f & 2 == 0) {
+            for (seg_off, seg_len, f, _) in elf.page_segments().filter(|&(_, _, f, _)| f & 2 == 0) {
                 let mut p = Vec::new_in(Frames); alloc_pieces(&mut p, seg_off, seg_len)?;
                 elf.copy_segment(seg_off, seg_len, |at, bytes| write_pieces(&mut p, at, bytes));
                 let mut v = Vec::new(); v.try_reserve_exact(p.len()).map_err(|_| "OUT OF MEMORY: SHARED IMAGE")?;
@@ -1335,8 +1341,10 @@ impl Scheduler {
             Some(SharedImage { key, segments: segs, bytes: ro_total })
         } else { None };
         let mut image = Vec::new_in(Frames);
-        for (seg_off, seg_len, _) in elf.page_segments().filter(|&(_, _, f)| f & 2 != 0) {
-            let from = image.len(); alloc_pieces(&mut image, seg_off, seg_len)?;
+        let mut heap = crate::user_heap::Heap::with_limit(quotas.2);
+        for (seg_off, seg_len, _, lazy) in elf.page_segments().filter(|&(_, _, f, _)| f & 2 != 0) {
+            let from = image.len(); alloc_pieces(&mut image, seg_off, seg_len - lazy)?;
+            if lazy != 0 { heap.reserve_lazy(Some(paging::USER_IMAGE + seg_off + seg_len - lazy), lazy).ok_or("OUT OF MEMORY: LAZY .BSS")?; }
             elf.copy_segment(seg_off, seg_len, |at, bytes| write_pieces(&mut image[from..], at, bytes));
         }
         let entry = {
@@ -1409,7 +1417,7 @@ impl Scheduler {
         let nodes = table;
         let shared_image = (ro_total != 0).then_some(key);
         let payer = charged.or(parent);
-        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
+        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap, context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
         // Image (RW frames + shared RO frames on the first live holder, transferred on exit), stack, screen and kernel structures go to the payer (MC-3.13, 262-KRN-0356, 264-KRN-0358).
         task.kernel = kernel_bytes(&task);
         let ro_charge = if ro_total == 0 || self.tasks.iter().flatten().any(|t| t.state != State::Exited && t.shared_image == Some(key)) { 0 } else { ro_total };
@@ -2089,10 +2097,42 @@ impl Scheduler {
         }
     }
 
+    // A lazy page touched at `address` (000-KRN-0431), mapped and charged to the task and its payers: None when none is due
+    // there, false without quota or memory for it.
+    fn touch(&mut self, leader: usize, address: usize, write: bool) -> Option<bool> {
+        let lt = self.tasks[leader].as_ref().unwrap();
+        if !lt.heap.is_due(address, write) { return None; }
+        let (application, tables) = (lt.band == BAND_APPLICATION as u8, lt.space.table_count());
+        if !self.leaves_reserve(application, HEAP_PAGE_SIZE) || !self.charge(leader, HEAP_PAGE_SIZE) { return Some(false); }
+        let lt = self.tasks[leader].as_mut().unwrap();
+        let mapped = lt.heap.fill(&mut lt.space, address).is_some();
+        if !mapped { self.uncharge(leader, HEAP_PAGE_SIZE); }
+        if self.tasks[leader].as_ref().unwrap().space.table_count() != tables { self.settle_kernel(leader); }
+        Some(mapped)
+    }
+    // The pages of a call's buffers that are due in lazy ranges, before the call reads or writes them through its own map.
+    fn touch_buffers(&mut self, leader: usize, r: &SyscallMailbox) -> bool {
+        let (first, second) = match r.syscall_num {
+            SYSCALL_LOG | SYSCALL_TEXT_READ => ((r.arg1, r.arg2), (0, 0)),
+            SYSCALL_TEXT_WRITE | SYSCALL_TASK_LOGS | SYSCALL_CONSOLE_READ | SYSCALL_FIRMWARE_VARIABLE => ((r.msg[0], r.msg[1]), (0, 0)),
+            SYSCALL_SPAWN => ((r.arg1, r.arg2), (r.msg[2], (r.msg[3] & 0xFF) * GRANT_BYTES)),
+            SYSCALL_WORKER_START => ((r.msg[2], r.msg[3].saturating_mul(GRANT_BYTES)), (0, 0)),
+            SYSCALL_TASK_LIST => ((r.arg1, r.arg2.saturating_mul(core::mem::size_of::<TaskInfo>())), (0, 0)),
+            SYSCALL_FAULTS => ((r.arg1, r.arg2.saturating_mul(core::mem::size_of::<FaultInfo>())), (0, 0)),
+            SYSCALL_STAT => ((r.arg2, r.msg[0]), (0, 0)),
+            SYSCALL_FUTEX_WAIT | SYSCALL_FUTEX_WAKE => ((r.arg1, 4), (0, 0)),
+            SYSCALL_THREAD_START => ((r.arg2.saturating_sub(8), 8), (r.msg[2], 4)),
+            SYSCALL_PORT_IN_BLOCK | SYSCALL_PORT_OUT_BLOCK => ((r.msg[2], r.msg[3].saturating_mul(2)), (0, 0)),
+            _ => return true,
+        };
+        [first, second].into_iter().all(|(at, len)| len == 0 || (at & !4095..at.saturating_add(len.min(LAZY_BUFFER_MAX))).step_by(4096).all(|page| self.touch(leader, page, false) != Some(false)))
+    }
+
     unsafe fn syscall(&mut self, slot: usize, sp: usize, cpu: usize) -> usize {
         let leader = self.leader(slot);
         let ptr = self.mailbox(slot); let request = core::ptr::read_volatile(ptr);
         self.settle_kernel(leader);
+        if !self.touch_buffers(leader, &request) { core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), ERR_NO_MEMORY); return sp; }
         let tasks: *mut Table<TaskBox> = &mut self.tasks;
         (*(*tasks).ptr(slot)).as_mut().unwrap().calls += 1;
         let task = (*(*tasks).ptr(leader)).as_mut().unwrap();
@@ -2237,6 +2277,7 @@ impl Scheduler {
                     }
                 }
             }
+            SYSCALL_ALLOC if request.arg2 == ALLOC_LAZY => Ok(task.heap.reserve_lazy(None, request.arg1).unwrap_or(0)),
             SYSCALL_ALLOC if request.arg2 & !ALLOC_SMALL_PAGES != 0 => Ok(0),
             SYSCALL_ALLOC => match request.arg1.checked_add(HEAP_PAGE_SIZE - 1).map(|n| n & !(HEAP_PAGE_SIZE - 1)).filter(|&n| n > 0) {
                 // A large block is zeroed outside the lock (its result is written then, by `place_zeroed`).
@@ -2259,10 +2300,14 @@ impl Scheduler {
                 let where_active = self.active_elsewhere(leader, cpu);
                 match task.heap.free_with(&mut task.space, request.arg1, where_active.is_empty()) {
                     None => Err(ERR_INVALID),
-                    Some(regions) => {
-                        // Memory others still map stays charged to the task until they let go.
-                        for region in regions { let (owner, size) = (Some((leader, task.pid)), region.len()); if !self.retire(region, owner) { self.uncharge(leader, size); } }
-                        if self.mark_flush(where_active) && self.flush.iter().any(|&f| f) {
+                    Some((region, held)) => {
+                        // Memory others still map stays charged to the task until they let go; pages only it held go once
+                        // the CPUs its other threads run on have forgotten them.
+                        self.uncharge(leader, held.bytes());
+                        let elsewhere = self.mark_flush(where_active);
+                        if elsewhere { self.stale.push(held); reap_soon(); }
+                        if let Some(region) = region { let (owner, size) = (Some((leader, task.pid)), region.len()); if !self.retire(region, owner) { self.uncharge(leader, size); } }
+                        if elsewhere {
                             core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
                             self.tasks[slot].as_mut().unwrap().state = State::BlockedFlush;
                             return self.select(sp, cpu);
@@ -2271,6 +2316,20 @@ impl Scheduler {
                     }
                 }
             }
+            SYSCALL_MEM_DISCARD => match task.heap.discard(&mut task.space, request.arg1, request.arg2) {
+                Err(e) => Err(e),
+                Ok(held) => {
+                    self.uncharge(leader, held.bytes());
+                    let where_active = self.active_elsewhere(leader, cpu);
+                    if self.mark_flush(where_active) {
+                        self.stale.push(held); reap_soon();
+                        core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
+                        self.tasks[slot].as_mut().unwrap().state = State::BlockedFlush;
+                        return self.select(sp, cpu);
+                    }
+                    Ok(0)
+                }
+            },
             SYSCALL_WAIT => {
                 // The deadline in monotonic nanoseconds plus the clock's resolution (a tick where it counts ticks): never
                 // shorter than asked, woken on the first tick after it, a millisecond at most (000-KRN-0065, 000-KRN-0083).
@@ -2691,14 +2750,16 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
                         if s.try_cow(leader, address as usize, cpu) { return sp; }
                     }
                     // A page replaced while this CPU reached it (a revoked lease, 000-KRN-0152): mapped by now, so retried.
+                    let mut reason = EXIT_FAULT | (code as usize) << 8;
                     if let Some(write) = context::missing_page(code, error) {
                         let space = &s.tasks[leader].as_ref().unwrap().space;
                         let mapped = if write { space.writable(address as usize) } else { space.readable(address as usize) };
                         if mapped.is_some() { space.forget_cached(); return sp; }
+                        match s.touch(leader, address as usize, write) { Some(true) => return sp, Some(false) => reason = EXIT_MEMORY, None => {} }
                     }
                     let pid = s.tasks[leader].as_ref().unwrap().pid; let at = s.fault_cursor % s.faults.len();
                     s.faults[at] = Some(FaultInfo { pid, cpu: cpu as u64, vector: code, error, rip: pc, address });
-                    s.fault_cursor += 1; s.terminate(leader, true, EXIT_FAULT | (code as usize) << 8); s.select(sp, cpu)
+                    s.fault_cursor += 1; s.terminate(leader, true, reason); s.select(sp, cpu)
                 }
                 _ => {
                     if slot == 0 { return s.select(sp, cpu); }

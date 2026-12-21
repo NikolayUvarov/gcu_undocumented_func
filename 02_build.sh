@@ -139,6 +139,7 @@ USER_CRATES=(
     "netbench:netbench:netbench.elf"
     "memtest:memtest:memtest.elf"
     "memtest:memstack:memstack.elf"
+    "memtest:memlazy:memlazy.elf"
     "bench:bench:bench.elf"
     "bench:check:check.elf"
     "bench:kbench:kbench.elf"

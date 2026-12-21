@@ -30,10 +30,14 @@ pub struct Image<'a> {
 }
 
 impl<'a> Image<'a> {
-    pub fn page_segments(&self) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
+    // Each loaded segment's pages: their offset, their length, its flags, and how many bytes are lazy zero pages at the end
+    // (a large .bss: whole pages past the file data of a writable segment, 000-KRN-0431).
+    pub fn page_segments(&self) -> impl Iterator<Item = (usize, usize, u32, usize)> + '_ {
         self.headers.chunks_exact(56).filter(|p| u32_at(p, 0) == PT_LOAD && word(p, 40) != 0).map(|p| {
             let start = (word(p, 16) - self.min) & !4095;
-            (start, (word(p, 16) - self.min + word(p, 40)).next_multiple_of(4096) - start, u32_at(p, 4))
+            let end = |bytes: usize| (word(p, 16) - self.min + bytes).next_multiple_of(4096) - start;
+            let (len, flags) = (end(word(p, 40)), u32_at(p, 4));
+            (start, len, flags, if flags & 2 != 0 && len - end(word(p, 32)) >= crate::abi::LAZY_BSS_MIN { len - end(word(p, 32)) } else { 0 })
         })
     }
     pub fn copy_segment(&self, seg_off: usize, seg_len: usize, mut write: impl FnMut(usize, &[u8])) {

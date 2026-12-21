@@ -112,11 +112,14 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // in an ELF64 PT_NOTE program header (owner "MIND\0", type 1, 16-byte MINDREQ1 descriptor; 262-KRN-0356).
 // ABI 54: SPAWN_CHARGED (32) in SPAWN charges the child's image, stack, kernel structures, private memory tree and CPU
 // budget use to a live descendant task named by PID in msg[1] >> 32, ending charged children with that task (264-KRN-0358).
+// ABI 55: lazy zero pages, each mapped and charged at its first touch: a writable segment's bytes past its file data, from
+// LAZY_BSS_MIN on, and ALLOC_LAZY's ranges; MEM_DISCARD (74) drops their frames; a touch nothing can pay for ends the
+// task with EXIT_MEMORY; a revoked private mapping's uncopied pages are such pages too (000-KRN-0431).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 54;
+pub const ABI_VERSION: u32 = 55;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -350,10 +353,11 @@ pub const DEVICE_STOP: usize = 0;
 pub const DEVICE_START: usize = 1;
 pub const DEVICE_REGISTERS: usize = 2;
 // Why a task ended (a watch's notice, EXIT_STATUS): EXIT_NORMAL | code << 8 (EXIT's code, 0: success, issue 166),
-// EXIT_KILLED, or EXIT_FAULT | vector << 8.
+// EXIT_KILLED, EXIT_FAULT | vector << 8, or EXIT_MEMORY.
 pub const EXIT_NORMAL: usize = 0;
 pub const EXIT_KILLED: usize = 1;
 pub const EXIT_FAULT: usize = 2; // | vector << 8
+pub const EXIT_MEMORY: usize = 3; // it touched a lazy page that its quota, a payer's or free memory did not cover (000-KRN-0431)
 // EXIT_STATUS (process control): arg1 = PID of one of the last EXIT_STATUSES tasks that ended → its reason.
 pub const SYSCALL_EXIT_STATUS: usize = 58;
 pub const EXIT_STATUSES: usize = 16;
@@ -613,6 +617,17 @@ pub const HEAP_PAGE_SIZE: usize = 4096; pub const HEAP_MAX_BLOCKS: usize = 4096;
 // ALLOC's arg2 holds flags: ALLOC_SMALL_PAGES maps the block in 4 KiB pages only, not 2 MiB and 1 GiB ones, as for a
 // measurement of what large pages give (262-KRN-0161, ABI 19). Any other bit refuses the call.
 pub const ALLOC_SMALL_PAGES: usize = 1;
+// ALLOC_LAZY (alone, ABI 55): a range of at most LAZY_MAX_BYTES that may exceed the quota. Each 4 KiB page is mapped, zeroed
+// and charged when it is first touched, by the program or by a call's buffer; a touch nothing can pay for ends the task
+// with EXIT_MEMORY, a call's buffer answers ERR_NO_MEMORY. MEM_PROTECT without PROT_EXEC and FREE take it as any block;
+// MEM_SHARE and MEM_DETACH refuse it. A call touches at most LAZY_BUFFER_MAX of one buffer: a longer one (STAT, TASK_LIST,
+// FAULTS) must have been touched past that (000-KRN-0431).
+pub const ALLOC_LAZY: usize = 2;
+pub const LAZY_MAX_BYTES: usize = 64 << 30; // what 4 KiB pages of one address space cover (paging.rs)
+pub const LAZY_BUFFER_MAX: usize = 64 * 1024;
+// A writable segment's whole pages past its file data are lazy when they take at least this much (an ELF's large .bss):
+// charged to the task and its payers as they are touched, not to the spawner at the start.
+pub const LAZY_BSS_MIN: usize = 2 * 1024 * 1024;
 // The largest program image: the span of its loaded segments (a large .bss included) and its file, read whole (262-KRN-0292).
 // The image's pages are charged to the spawner's memory quota, as before; the window above it starts past this bound.
 pub const IMAGE_MAX: usize = 512 * 1024 * 1024;
@@ -944,6 +959,9 @@ pub const THREADS_MAX: usize = 64;
 // MEM_PROTECT (ABI 52, 264-KRN-0357): arg1 = page-aligned address in the caller's heap/mapping window, arg2 = page-aligned
 // byte length (> 0), msg[0] = PROT_* -> 0. PROT_WRITE | PROT_EXEC is always refused with ERR_RIGHTS (MC-3.3 W^X).
 pub const SYSCALL_MEM_PROTECT: usize = 73;
+// MEM_DISCARD (ABI 55, 000-KRN-0431): arg1 = page-aligned address in one lazy range, arg2 = page-aligned byte length (> 0) -> 0.
+// The range stays and reads as zeroes again; its frames go back and leave the task's quota.
+pub const SYSCALL_MEM_DISCARD: usize = 74;
 pub const PROT_NONE: usize = 0;
 pub const PROT_READ: usize = 1;
 pub const PROT_WRITE: usize = 2;
