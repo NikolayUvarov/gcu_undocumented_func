@@ -134,6 +134,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("refusing API redirect")
 
 
+class PhoneNotReady(ValueError):
+    """An idle phone has no fresh heartbeat or is not ready for operations."""
+
+
 class Client:
     def __init__(self, key_file, agent):
         with key_file.open("rb") as f:
@@ -163,7 +167,9 @@ class Client:
         require(len(peers) == 1 and peers[0]["platform"] == "mindcore"
                 and "poco" in peers[0]["hostname"].lower(), "expected one enrolled MIND POCO")
         peer = peers[0]
-        require(peer["online"] and peer["operations_ready"] and not peer["busy"], "phone offline or busy")
+        require(peer["busy"] is False, "phone busy")
+        if not (peer["online"] and peer["operations_ready"]):
+            raise PhoneNotReady("phone offline or not ready")
         query = urllib.parse.urlencode({"agent_id": self.agent, "status": "active"})
         require(self.call("operations?" + query)["total"] == 0, "another operation is active")
         return peer.get("boot_id")
@@ -275,6 +281,29 @@ def preflight(client, version, slot, via, boot_ring=None):
     return boot
 
 
+def after_upload(client, boot, version, slot, via):
+    # A long upload can span a missed radio heartbeat. Only retry the read.
+    until = time.monotonic() + 75
+    delayed = False
+    while True:
+        try:
+            observed = client.ready()
+        except PhoneNotReady:
+            if via != "wifi" or not isinstance(boot, str) or not boot or time.monotonic() + 3 >= until:
+                raise
+            delayed = True
+            time.sleep(3)
+            continue
+        require(observed == boot, "boot changed during upload")
+        break
+    if delayed:
+        require(time.monotonic() < until, "phone readiness timeout")
+        before = client.ring()
+        check_route(before, via)
+        require(current(before, version) == slot, "slot changed during upload")
+        require(client.ready() == boot, "boot changed while rechecking wireless route")
+
+
 def submit(client, raw, version, slot, digest, via=None, boot_ring=None):
     boot = preflight(client, version, slot, via, boot_ring)
     query = urllib.parse.urlencode({"name": f"mind-poco-c40-{version}.zip", "sha256": digest})
@@ -293,7 +322,7 @@ def submit(client, raw, version, slot, digest, via=None, boot_ring=None):
         raise ValueError("Effector refused the upload (HTTP 507), check available storage again") from None
     require(art["size"] == len(raw) and art["sha256"] == digest and not art["metadata"]["truncated"],
             "uploaded bytes differ")
-    require(client.ready() == boot, "boot changed during upload")
+    after_upload(client, boot, version, slot, via)
     job = dict(agent_id=client.agent, kind="update_agent", artifact_id=art["id"], version=version,
                queue_ttl_seconds=90, timeout_seconds=2000, reason="100005-MOB-0081 POCO signed slot update",
                idempotency_key="poco-" + hashlib.sha256((client.agent + ":" + digest).encode()).hexdigest())
