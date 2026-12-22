@@ -280,11 +280,13 @@ fn a_join_without_a_screen_reports_its_end_and_never_the_passphrase() {
     let (code, line, _) = join_with(&mut Demo::new(), b"MIND-Lab", "wrong horse", false);
     assert_eq!(code, headless::REFUSED);
     assert!(line.starts_with("[WIFI] REFUSED MIND-Lab: the passphrase is wrong") && !line.contains("horse"), "{line}");
-    // A network no scan hears: one scan, then the refusal.
+    // A network no scan hears: three scans, 3 s apart (550-APP-0251), then the refusal.
     let mut demo = Demo::new();
-    let (code, line, _) = join_with(&mut demo, b"Nowhere", DEMO_PASSPHRASE, false);
-    assert_eq!((code, line.as_str()), (headless::REFUSED, "[WIFI] THE LAST SCAN DID NOT HEAR Nowhere: SCANNED, 10 ACCESS POINTS, NOT IT\n[WIFI] REFUSED Nowhere: no network of that name was heard"));
-    assert_eq!(demo.scans, 1);
+    let (code, line, waited) = join_with(&mut demo, b"Nowhere", DEMO_PASSPHRASE, false);
+    assert_eq!((code, line.as_str()), (headless::REFUSED, "[WIFI] THE LAST SCAN DID NOT HEAR Nowhere: SCANNED, 10 ACCESS POINTS, NOT IT\n\
+        [WIFI] NOT HEARD YET Nowhere: SCAN 2 OF 3, 10 ACCESS POINTS, NOT IT\n[WIFI] NOT HEARD YET Nowhere: SCAN 3 OF 3, 10 ACCESS POINTS, NOT IT\n\
+        [WIFI] REFUSED Nowhere: no network of that name was heard"));
+    assert_eq!((demo.scans, waited), (headless::SCANS, 2 * headless::SCAN_GAP_MS));
     // A station that does not remember networks is asked again without.
     let mut forgetful = Demo::new();
     forgetful.remembers = false;
@@ -331,6 +333,62 @@ fn a_join_before_any_scan_scans_once_then_joins() {
         let (code, line, _) = join_with(&mut station, b"Home", "", false);
         assert_eq!((code, line.as_str()), (headless::JOINED, "[WIFI] THE LAST SCAN DID NOT HEAR Home: SCANNED, 10 ACCESS POINTS, IT AMONG THEM\n[WIFI] JOINED Home 02:48:4F:4D:45:03 CHANNEL 1 5.5 MB/S"), "late: {late}");
         assert_eq!(station.demo.scans, 1, "late: {late}");
+    }
+}
+
+// 550-APP-0251 (MOB's request, 2026-12-19): a passive scan missed the network once or twice, as the A733's aic8800 did.
+// `heard_at`: the scan that first hears it; `late`: the join is taken and fails in `status`, else it is refused at once.
+struct Missed { demo: Demo, heard_at: usize, late: bool, failed: Option<Vec<u8>> }
+impl Station for Missed {
+    fn scan(&mut self) -> Result<Vec<Network>, Refusal> {
+        let mut heard = self.demo.scan()?;
+        if self.demo.scans < self.heard_at { heard.retain(|n| n.ssid != b"Home"); }
+        Ok(heard)
+    }
+    fn join(&mut self, ssid: &[u8], passphrase: &str, remember: bool) -> Result<(), Refusal> {
+        if self.demo.scans >= self.heard_at { self.failed = None; return self.demo.join(ssid, passphrase, remember); }
+        if !self.late { return Err(Refusal::NotFound); }
+        self.failed = Some(ssid.to_vec());
+        Ok(())
+    }
+    fn status(&mut self) -> Result<Link, Refusal> {
+        match &self.failed { Some(ssid) => Ok(Link::Failed { ssid: ssid.clone(), reason: Reason::NotFound }), None => self.demo.status() }
+    }
+    fn leave(&mut self) -> Result<(), Refusal> { self.demo.leave() }
+    fn forget(&mut self, ssid: &[u8]) -> Result<bool, Refusal> { self.demo.forget(ssid) }
+}
+
+#[test]
+fn a_join_scans_again_up_to_three_times_before_it_is_refused() {
+    let all = Demo::new().scan().unwrap();
+    let without = all.iter().filter(|n| n.ssid != b"Home").count();
+    assert!(without < all.len());
+    let lines = |n: usize, heard: usize| -> Vec<String> {
+        (1..=n).map(|i| {
+            let (count, among) = if i >= heard { (all.len(), "IT AMONG THEM") } else { (without, "NOT IT") };
+            if i == 1 { format!("[WIFI] THE LAST SCAN DID NOT HEAR Home: SCANNED, {count} ACCESS POINTS, {among}") }
+            else { format!("[WIFI] NOT HEARD YET Home: SCAN {i} OF 3, {count} ACCESS POINTS, {among}") }
+        }).collect()
+    };
+    for late in [false, true] {
+        for heard_at in 1..=3 {
+            let mut station = Missed { demo: Demo::new(), heard_at, late, failed: None };
+            let (code, line, waited) = join_with(&mut station, b"Home", "", false);
+            let mut want = lines(heard_at, heard_at);
+            want.push(String::from("[WIFI] JOINED Home 02:48:4F:4D:45:03 CHANNEL 1 5.5 MB/S"));
+            assert_eq!((code, line.lines().collect::<Vec<_>>()), (headless::JOINED, want.iter().map(String::as_str).collect()), "late {late}, heard at {heard_at}");
+            assert_eq!(station.demo.scans, heard_at, "late {late}, heard at {heard_at}");
+            assert!(waited < headless::JOIN_MS, "within the join's minute: {waited}");
+        }
+        // Not heard by three scans: refused, never a fourth scan.
+        let mut station = Missed { demo: Demo::new(), heard_at: 4, late, failed: None };
+        let (code, line, _) = join_with(&mut station, b"Home", "", false);
+        let mut want = lines(3, 4);
+        want.push(String::from("[WIFI] REFUSED Home: no network of that name was heard"));
+        assert_eq!(code, headless::REFUSED, "late {late}: {line}");
+        assert!(line.lines().take(3).eq(want.iter().take(3).map(String::as_str)), "late {late}: {line}");
+        assert!(line.lines().last().unwrap().starts_with("[WIFI] REFUSED Home: "), "late {late}: {line}");
+        assert_eq!(station.demo.scans, 3, "late {late}");
     }
 }
 

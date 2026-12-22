@@ -20672,12 +20672,13 @@ def slow_radio_check(args):
             # 550-NET-0035 stage B: once the radio answers, the station's first scan listens for the country, and a join
             # meanwhile is refused as busy; so the check waits for the country the access point announces.
             require(vm.service_logs("wlan", "[WLAN] COUNTRY "), "[WLAN] COUNTRY UZ (NONE CHOSEN; ANNOUNCED BY 1 OF THE 1 ACCESS POINTS")
-            # Where the station's last scan missed the network, the join scans once by itself, then joins (550-APP-0098).
+            # Where the station's last scan missed the network, the join scans by itself, up to three times 3 s apart,
+            # then joins (550-APP-0098, 550-APP-0251): the last scan it made heard the network.
             join = "wifi join MIND-TEST --passphrase-file data/wifijoin.txt"
             joined = front_command(vm, join, 90)  # with a join's wait (60 s at most in wifi)
             require(joined, "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
-            scan = re.search(r"\[WIFI\] THE LAST SCAN DID NOT HEAR MIND-TEST: SCANNED, \d+ ACCESS POINTS, (IT AMONG THEM|NOT IT)", joined)
-            assert scan is None or scan.group(1) == "IT AMONG THEM", joined
+            scans = re.findall(r"\[WIFI\] (?:THE LAST SCAN DID NOT HEAR MIND-TEST: SCANNED|NOT HEARD YET MIND-TEST: SCAN [23] OF 3), \d+ ACCESS POINTS, (IT AMONG THEM|NOT IT)", joined)
+            assert not scans or scans[-1] == "IT AMONG THEM", joined
             require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.4.15"), "[NETSTACK] DHCP 10.0.4.15/24 GATEWAY 10.0.4.1")
             # The station's radio goes silent: the station's card stops answering, and the wired card keeps working.
             vm.command("ping 10.0.4.99")
@@ -24376,6 +24377,25 @@ AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish 
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none"
 
 
+def request_words(data):
+    """A program's `.mind_request` note read from its ELF's section (100005-KRN-0416): (flags, MiB, the second word),
+    or None for a file without one."""
+    if data[:4] != b"\x7fELF" or len(data) < 64:
+        return None
+    shoff, shnum, shstrndx = int.from_bytes(data[0x28:0x30], "little"), int.from_bytes(data[0x3C:0x3E], "little"), int.from_bytes(data[0x3E:0x40], "little")
+    section = lambda i: data[shoff + i * 64:shoff + i * 64 + 64]
+    strtab = section(shstrndx)
+    names = data[int.from_bytes(strtab[0x18:0x20], "little"):][:int.from_bytes(strtab[0x20:0x28], "little")]
+    for i in range(shnum):
+        s = section(i)
+        at = int.from_bytes(s[:4], "little")
+        if names[at:at + 14] == b".mind_request\0":
+            note = data[int.from_bytes(s[0x18:0x20], "little"):][:20]
+            if note[:8] == b"MINDREQ2":
+                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (8, 12, 16))
+    return None
+
+
 def wm_suite(vm):
     """The window manager (issue 088): fm, clock and top in three windows on one screen (text frames and content, the
     clock's pixels); keys reach only the window in front; halves, quarters, maximize and snapping by keys and by
@@ -24456,7 +24476,7 @@ def wm_suite(vm):
         vm.hmp("sendkey ctrl-alt-f5")
         vm.serial(enter=False)
         while not shells("".join(seen)) - before:
-            wait('"shell"', lines=0)
+            wait('"shell', lines=0)  # "shell", or "shell 2" while another is open
         window = int((shells("".join(seen)) - before).pop())
         while window not in state()[2] or state()[1] != window:
             wait()
@@ -26199,9 +26219,16 @@ def wm_suite(vm):
             keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
             return view
 
+        # It asks for Effector's bench lines (more::BENCH), which only the shell lends: wm starts it in the shell's window,
+        # and the shell says the second word and lends the copy (100005-KRN-0416).
+        bench_lent = r"\[SHELL\] PANELGRID PID (\d+) ASKS IN ITS SECOND WORD 0x1: BENCH CLIENT LENT"
+        shells_before = shells("".join(seen))  # the shell's window the route opens is closed at the end
         mark = len(seen)
-        run_line("panelgrid", "STARTED panelgrid")
-        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        run_line("panelgrid", "ASKS IN ITS SECOND WORD")
+        through = "[WM] THROUGH THE SHELL: panelgrid: started in the shell's window, which lends it Effector's bench lines"
+        if through not in "".join(seen[mark:]):
+            wait(through, lines=0)
+        pid = re.findall(bench_lent, "".join(seen[mark:]))[-1]
         while not windows_of(pid):
             wait("[WM] WINDOW", lines=0)
         console = windows_of(pid)[0]
@@ -26209,6 +26236,11 @@ def wm_suite(vm):
             wait()
         listed = re.search(r"\[PANELGRID\] SCREENS: (\S+) (\d+)x(\d+)", logged(pid, "[PANELGRID] SCREENS: "))
         name, width, height = listed[1], int(listed[2]), int(listed[3])
+        # The copy held, and the gateway asked for lines: no mode runs it here, so it does not answer.
+        log = logged(pid, "[PANELGRID] BENCH: THE EFFECTOR GATEWAY ")
+        require(log, "[PANELGRID] BENCH: THE SHELL'S BENCH CLIENT HELD IN SLOT 48: EFFECTOR'S LINES RUN AS THIS CONSOLE'S")
+        gateway = re.search(r"\[PANELGRID\] BENCH: THE EFFECTOR GATEWAY (ANSWERS|DOES NOT ANSWER \(\w+\))", log)
+        assert gateway, log[-2000:]
         view = granted(name, 1)
         corners = ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1))
         white = b"\xff\xff\xff"
@@ -26297,8 +26329,8 @@ def wm_suite(vm):
             keys("down")
         assert at() == "Tests and performance>panelgrid", at()
         mark = len(seen)
-        keys("ret", text="STARTED panelgrid")
-        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        keys("ret", text="ASKS IN ITS SECOND WORD")
+        pid = re.findall(bench_lent, "".join(seen[mark:]))[-1]
         while not windows_of(pid):
             wait("[WM] WINDOW", lines=0)
         console = windows_of(pid)[0]
@@ -26326,17 +26358,30 @@ def wm_suite(vm):
         keys("left")
         keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
         acknowledged(pid, view, "esc")
+        assert re.findall(bench_lent, "".join(seen[mark:]))[-1] == pid, "".join(seen[mark:])[-2000:]
         ended(console)
         if state()[1] != shell:
             front(shell)
         close_shell(shell)
+        for opened in sorted(int(w) for w in shells("".join(seen)) - shells_before if int(w) in state()[2]):
+            if state()[1] != opened:
+                front(opened)
+            close_shell(opened)
+        # panelgrid alone holds the bench client: the only program on the boot disk that asks for it in its second word,
+        # and the only one the shell lent it to here.
+        asking = sorted(p.stem for p in (ROOT / vm.disk).glob("*.elf") if (request_words(p.read_bytes()) or (0, 0, 0))[2] & 1)
+        assert asking == ["panelgrid"], asking
+        lent_to = set(re.findall(r"\[SHELL\] (\S+) PID \d+ ASKS IN ITS SECOND WORD", "".join(seen)))
+        assert lent_to == {"PANELGRID"}, lent_to
         print(f"PASS: wm: panelgrid (100005-APP-0213) from the run line: its console named {name} {width} × {height}; `start` asked "
               f"for it whole and wm granted it after the user's yes; the frames and then the 16-pixel grid covered the raster at "
               f"1:1 (the white edge on its four corner pixels, lines at their insets), each frame SUBMITTED once wm counted it "
               f"handed on (generation {first[1]}); Esc stopped the session and gave the desk back, whose next click was a click; "
               "Alt+F ended a second grant and the session with it; Esc at the console ended panelgrid. Started from the launcher "
               "(Tests and performance) and from the shell's window (`panelgrid start --screen`), each frame 0 was SUBMITTED once; "
-              "q and Esc stopped them, and the next click was a click", flush=True)
+              "q and Esc stopped them, and the next click was a click. Each start went through the shell, which said panelgrid's "
+              "second word (0x1, BENCH) and lent it Effector's bench client in slot 48; panelgrid held it and asked the gateway "
+              f"(it {gateway[1].lower()}); panelgrid is the only program on the boot disk asking for it, and the only one lent it", flush=True)
         return name, width, height
 
     panel_screen = panelgrid_window()
@@ -26427,7 +26472,7 @@ def wm_suite(vm):
     text = "".join(seen)
     view = int(re.search(r"\[WM\] WHOLE (\d+) GRANTED, SCREEN 0, ON THE OWNER'S LIST", text)[1])
     assert "ASKED, SCREEN" not in text and "MODE=GRANT" not in text, text[-2000:]
-    pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", text)[-1]
+    pid = re.findall(r"\[SHELL\] PANELGRID PID (\d+) ASKS IN ITS SECOND WORD 0x1: BENCH CLIENT LENT", text)[-1]
     said = []
     for _ in range(40):
         time.sleep(.5)
@@ -26443,12 +26488,14 @@ def wm_suite(vm):
     require(log, f"[PANELGRID] GRANTED {name} WHOLE: {width}x{height} IN GENERATION ")
     keys("esc")
     until(f"[WM] WHOLE {view} ENDED")
+    # Started through the shell (more::BENCH): its console and the shell's window that started it.
     vm.hmp("sendkey alt-x"); vm.serial(enter=False)
-    require(wait("CLOSE ALL:", lines=0).replace("\n", ""), "CLOSE ALL: 1 WINDOWS")
+    require(wait("CLOSE ALL:", lines=0).replace("\n", ""), "CLOSE ALL: 2 WINDOWS")
     time.sleep(1); vm.collect(); vm.output = ""
     require(vm.command("write data/wm.conf background = none"), "WROTE")
     print(f"PASS: wm: the owner's list (100005-APP-0213): with whole-screen = panelgrid in data/wm.conf, `wm panelgrid start "
-          f"--screen {name}` was given the screen whole without the question, by its task's name; frame 0 SUBMITTED; Esc gave it back", flush=True)
+          f"--screen {name}` started in the shell's window, which lent it the bench client, and was given the screen whole "
+          "without the question, by its task's name; frame 0 SUBMITTED; Esc gave it back", flush=True)
     # The shell killed while wm runs (ASR's request; the maintainer, 2026-10-22: "wm must not fall in such cases"): init
     # starts it again, and the new shell gives the wm still running the screen; wm's keys then work as before.
     seen.clear()
@@ -26677,8 +26724,10 @@ def touch_mode(vm):
     """wm's touch mode (100005-APP-0197, 100005-APP-0203), QEMU's VirtIO tablet standing in for a touch panel: it is no
     phone (MC-12.1). At 100 % on 1280 x 800 a target is 9 x 5 cells (72 x 80 pixels). The icon opens the launcher, a tap
     enters Files, holding fm pins it without starting it, the desk's shortcut starts fm; the on-screen keyboard's icon shows
-    its keys and ▼ hides them, Run shows them and a word typed on them starts a program; the next wm keeps the shortcut;
-    holding it offers to remove it, and Remove does."""
+    its keys and ▼ hides them, Run shows them and a word typed on them starts a program; a window fills the area between
+    the bars, a finger from the left edge opens the launcher and one from the bottom the list of windows (100005-APP-0197
+    items 3 and 4); the next wm keeps the shortcut; a finger held on the desktop opens its menu; holding the shortcut offers
+    to remove it, and Remove does."""
     def touch_at(cx, cy, text, hold=0.0):
         # A finger on the middle of cell (cx, cy) for `hold` seconds; the log once `text` came.
         start = len(vm.log)
@@ -26704,7 +26753,10 @@ def touch_mode(vm):
     out = touch_at(25, 8, "SHORTCUTS=fm", hold=.9)  # fm, Files' first: held, so pinned and not started
     require(out, "[WM] SHORTCUTS fm: fm; SAVED")
     assert "[WM] STARTED fm" not in out, "a hold started fm"
+    start = len(vm.log)
     touch_at(10, 4, "[WM] STARTED fm")  # the shortcut's tile, at the desk's top-left
+    # In touch mode a window fills the area between the bars, which stay (100005-APP-0197 item 3).
+    require(logged(vm, start, " AT 0,1 160X48", timeout=15), "\" AT 0,1 160X48")
 
     # The on-screen keyboard (100005-APP-0197 item 5): at 1280 x 800 and 100 % its four rows of 5 cells lie on rows 29
     # to 48, above the status line, 22 half keys across the 160 cells.
@@ -26716,6 +26768,33 @@ def touch_mode(vm):
         # The state wm logged last since `start`, once the finger's lift came too.
         time.sleep(.5); vm.collect()
         return [l for l in to_ordinal(ANSI.sub("", vm.log[start:]).replace("\r", "")).splitlines() if "[WM] MODE=" in l][-1]
+
+    # Gestures (100005-APP-0197 item 4): a finger that comes in 64 pixels from the left edge opens the launcher, one from
+    # the bottom the list of windows; the finger is wm's until it lifts, and Esc closes either.
+    def swipe(points, text):
+        start = len(vm.log)
+        vm.tablet_at(*points[0])
+        time.sleep(.1)
+        vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+        for x, y in points[1:]:
+            time.sleep(.05)
+            vm.tablet_at(x, y)
+        time.sleep(.1)
+        vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+        logged(vm, start, text, timeout=15)
+        return state(start)
+
+    def esc():
+        start = len(vm.log)
+        vm.hmp("sendkey esc"); vm.serial(enter=False)
+        logged(vm, start, "MODE=NORMAL", timeout=12)
+
+    out = swipe([(2, 408), (20, 408), (40, 410), (60, 410), (84, 410)], "MODE=LAUNCHER")  # over fm's left frame
+    assert "[WM] MODE=LAUNCHER" in out and "FINGER" not in out, out
+    esc()
+    out = swipe([(640, 796), (640, 780), (642, 760), (642, 740), (642, 716)], "MODE=LIST")  # up from the status line
+    assert "[WM] MODE=LIST" in out and "FINGER" not in out, out
+    esc()
 
     start = len(vm.log)
     touch_at(14, 46, "KEYBOARD=EN")  # its icon, right of the launcher's
@@ -26739,6 +26818,12 @@ def touch_mode(vm):
     time.sleep(1); vm.collect(); vm.output = ""
     require(vm.command("cat data/wm.conf"), "shortcuts = fm: fm")
     require(wm("[WM] READY"), "; touch = on; shortcuts = fm: fm")
+    # Held on the desktop: its menu, where the finger is (a tap there opens nothing; wm logs its state at the lift).
+    start = len(vm.log)
+    touch_at(70, 26, "MODE=MENU", hold=.9)
+    out = state(start)
+    assert "[WM] MODE=MENU" in out and "FINGER" not in out, out
+    esc()
     require(touch_at(10, 4, "UNPIN=fm", hold=.9), "MODE=UNPIN")
     touch_at(70, 26, "[WM] SHORTCUTS none; SAVED")  # Remove, in the offer at the desk's middle
     start = len(vm.log)
@@ -26748,8 +26833,10 @@ def touch_mode(vm):
     vm.command("rm data/wm.conf")
     print("PASS: wm touch mode (100005-APP-0197, 100005-APP-0203) with QEMU's VirtIO tablet for a finger: data/wm.conf's touch = on, "
           "the icon opened the launcher, a tap entered Files, holding fm pinned it without starting it, the desk's shortcut "
-          "started fm, the keyboard's icon showed its keys and ▼ hid them, Run showed them and clock typed on them with ↵ "
-          "started clock, the next wm kept the shortcut, holding it offered to remove it and Remove did", flush=True)
+          "started fm, which filled the area between the bars, a finger from the left edge opened the launcher and one from "
+          "the bottom the list of windows, the keyboard's icon showed its keys and ▼ hid them, Run showed them and clock "
+          "typed on them with ↵ started clock, the next wm kept the shortcut, a finger held on the desktop opened its menu, "
+          "holding the shortcut offered to remove it and Remove did", flush=True)
 
 
 def tablet_suite(vm, wav):

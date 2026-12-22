@@ -710,7 +710,7 @@ impl Shell {
     // A line on the serial line that belongs to no console (which console is shown).
     fn note(&mut self, text: core::fmt::Arguments) {
         let Some(uart) = &self.serial else { return };
-        let mut line = mind::util::FixedBuf::<96>::new();
+        let mut line = mind::util::FixedBuf::<128>::new();
         let _ = write!(line, "\r\n[SHELL] {}\r\n", text);
         for &byte in line.as_bytes() { uart.write(byte); }
     }
@@ -957,6 +957,8 @@ impl Shell {
         if args.len() > ARGS_MAX { return Err(Error::Invalid); }
         // Requests `needs` has no field for (loader.wit 1.2): the network (issue 102), the authority client (issue 081).
         let requests = loader::inspect_requests(Endpoint::LOADER, name)?.map_err(failed)?;
+        // The second word (loader.wit 1.13, 100005-KRN-0416), said on the serial line when a program asks in it.
+        let more = loader::inspect_more_requests(Endpoint::LOADER, name)?.map_err(failed)?;
         let authority = requests & mind::process::REQUEST_AUTHORITY != 0;
         // A window manager gets the window broker's manager client, a program in a window a plain client (issue 157).
         let window_manager = requests & mind::process::REQUEST_WINDOW_MANAGER != 0;
@@ -1024,6 +1026,11 @@ impl Shell {
         // The updater's reading client (100003-KRN-0291): status, metadata and kept alone, nothing it changes, so nothing is
         // asked; a script names it as `update-read`.
         let update_read = requests & mind::process::REQUEST_UPDATE_READ != 0 && mind::dev::cap_info(SLOT_UPDATE_READ).0 != 0 && granted("update-read");
+        // Effector's bench lines (more::BENCH, 100005-APP-0213): a copy of the shell's bench client of effector_gw, with
+        // nothing asked, as the gateway hands a line on only under the owner's `bench on`; a script names it `bench`.
+        let bench_asked = mind::process::more::BENCH.in_word(more);
+        let bench_refused = if !bench_asked { None } else if help { Some("NOT LENT FOR --HELP") } else if !granted("bench") { Some("NOT IN THE SCRIPT'S WORDS") }
+                            else if mind::dev::cap_info(SLOT_BENCH).0 == 0 { Some("NO BENCH CLIENT HERE") } else { None };
         // The clipboard's client (000-APP-0032), lent below: as decided before any question takes `self`.
         let clip_wanted = requests & mind::process::REQUEST_CLIPBOARD != 0 && granted("clipboard");
         // The camera for a program that asks for it: starting it is the user's request, so nothing more is asked (the
@@ -1144,6 +1151,8 @@ impl Shell {
         }
         // The battery after them, where there is room: a window manager without it asks the shell (shell.wit 1.4).
         if battery { let _ = lend(SLOT_BATTERY, SLOT_BATTERY); }
+        // The bench client: without it the program takes its commands from its own console alone.
+        let bench_refused = if bench_asked && bench_refused.is_none() && !matches!(lend(SLOT_BENCH, SLOT_BENCH), Ok(Ok(()))) { Some("NO GRANT LEFT FOR IT") } else { bench_refused };
         // `nnd`'s client: the shell keeps the copy until the program has ended, and refuses the start when no badge is
         // free (docs/nn/runtime.md section 1). Without `nnd`'s answer to `retire-all` yet, the program runs without it.
         let nn = if !nn { None } else {
@@ -1162,6 +1171,10 @@ impl Shell {
         };
         if let Some((badge, copy)) = nn { self.nn.lent(badge, pid, copy); }
         if let Some(badge) = network { net::bind(badge, pid); }
+        if more != 0 {
+            let said = if bench_asked { bench_refused.unwrap_or("BENCH CLIENT LENT") } else { "NOTHING KNOWN HERE" };
+            self.note(format_args!("{} PID {} ASKS IN ITS SECOND WORD {:#x}: {}", name.to_ascii_uppercase(), pid, more, said));
+        }
         // A window manager with the shell's commands: its Settings set the clock at once (000-APP-0060). PIDs are never
         // reused, so an ended one names no other program.
         if window_manager && commands {
