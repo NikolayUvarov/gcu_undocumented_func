@@ -1,0 +1,63 @@
+# 000-KRN-0431 — Lazy zero pages for a large `.bss` and for anonymous ranges, charged as they are touched — done
+
+**Type:** kernel, ABI · **Owner:** `KRN`; LNK may make it under KRN's review · **Priority:** P2 · **Status:** done (2026-12-22) · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-3.13, MC-5.1, MC-12.3, MC-12.4
+
+**Asked by:** LNK, 2026-12-21, question 4 of the Linux-personality request ([000-KRN-0430](../issues/000-KRN-0430-linux-programs-under-a-runtime-in-their-own-task.md)). KRN's answer: yes, as a native feature first.
+
+## Problem
+
+- `spawn_internal` allocates and zeroes the whole span of the loaded segments (`Region::task`, then `elf.load()`'s fill).
+- A Rattle program's writable segment has a file size of 0x1000 and a memory size of 0x10020000, so it costs 256 MiB of frames before its first instruction. LNK measured a peak RSS of 192 KiB for it on Linux.
+- On QEMU's 512 MiB such a program cannot start, and a native program with a large `.bss` or a large anonymous range pays the same way.
+
+## Plan
+
+1. **Lazy pages of the image.**
+   - The kernel maps the pages that hold file data eagerly.
+   - Every page past a writable segment's file size, above a threshold set in `abi.rs`, is mapped on its first fault, zeroed and charged to the task.
+   - `elf.rs` gets a load that fills only the eager part.
+2. **A native anonymous range** for DEV's POSIX layer and 0430's runtime: a range of lazy zero pages in the task's address space.
+   - It extends 264-KRN-0357's mapping table and its bounds, so it is not a second mechanism.
+   - Freeing it returns its frames. `DONTNEED` keeps the range and drops its frames.
+   - A range of 2 MiB or more is placed on a 2 MiB boundary. Rattle's heap keeps 2 MiB-aligned segments and otherwise maps and unmaps again for alignment: in LNK's prototype `cobscrc` made 7 mmap and 5 munmap calls, against 2 mmap on Linux.
+3. **Memory stays bounded (MC-3.13).**
+   - A touched page is charged to the task's memory quota when it is touched.
+   - A touch past the quota ends the task with a named status. It is never a hang or a silent reclaim.
+   - The status is stated in `docs/profile` beside the quota.
+   - The range itself is bounded by the mapping table's charge (ABI 52).
+4. **An explicit transition:** a new ABI version, with no reading of the old behaviour (AGENTS.md section 3).
+
+## Acceptance criteria
+
+1. A test program with a 256 MiB `.bss` starts in QEMU with 512 MiB, on x86_64 and aarch64. Its frames, read with `stat memory`, grow with the pages it touches, not with the span.
+2. A program that touches past its quota ends with the named status, and every other task runs on.
+3. The existing suites pass on both architectures, and the kernel budget is updated in the same commit.
+
+## Resolution
+
+Made by LNK under KRN's review, on `claude/000-KRN-0431-lazy-zero-pages`. It is based on `origin/main` 4f9aad3e8 and 264-KRN-0358 760b80c89, which is still in the landing queue and must land first. Not to land before KRN's review says yes.
+
+- **ABI 55.**
+  - `ALLOC_LAZY` (2): ranges of up to `LAZY_MAX_BYTES` (64 GiB).
+  - A writable segment's pages past its file data are lazy where they come to `LAZY_BSS_MIN` (2 MiB) or more.
+  - `MEM_DISCARD` (74) gives a range's frames back.
+  - `EXIT_MEMORY` (3) ends a task whose touch no quota pays for; `msh`, the link and `init` name it.
+  - A call's buffer in untouched pages is touched first, up to `LAZY_BUFFER_MAX` (64 KiB) a buffer, or the call answers `ERR_NO_MEMORY`.
+  - The ranges are blocks of 264-KRN-0357's mapping table: `MEM_PROTECT` works on them, never with `PROT_EXEC`.
+  - A revoked `MEM_MAP_PRIVATE` mapping becomes a lazy range.
+  - Frames are kept until the TLB flush completes (MC-3.6).
+- **Kernel budget** 9720 -> 9861 (+141, of which 37 are `user_heap.rs`'s unit test). AGENTS.md asks for a raise in a commit of its own, so it is 6c7e609f5, not the code's commit.
+- **Test program `memlazy`:** a 256 MiB `.bss` under a quota of 8 MiB. It is run by `lazy_pages_check` in the `smp` suite, on QEMU with 512 MiB:
+  - the pool's free frames fall with the pages it touches (16, 256 and 1024), not with the span (criterion 1);
+  - a touch past the quota ends it with `EXIT_MEMORY` while another task runs on (criterion 2);
+  - `ALLOC_LAZY`, `MEM_DISCARD`, the protections and four threads touching the same pages are checked as well.
+- **Two existing checks changed with the behaviour:**
+  - `large_image_check`: bigclock's 72 MiB `.bss` is charged as touched, 104 KiB;
+  - `large_bss`: the memory suite's 7 MiB became file data, so the out-of-memory rollback still runs out.
+- **Tested** (QEMU under TCG on LEG9 and on the Effector machines; tests, not proofs):
+  - x86-64 `ladybird_kernel` on 4 CPUs at 77e1ed577.
+  - At b862a7bbf: x86 "host tests, crates", "the communication clients and the agents", "files and block writes".
+  - aarch64: all 20 aarch64 groups of `scripts/ci_local.sh` at b862a7bbf (acc-1, acc-2, x32-128), and again at 000-LNK-0064's dbddb14ba, which contains this branch.
+  - Every x86 group and the host groups at 000-LNK-0064's head, which contains this branch: the `smp` suite on 4 CPUs and on one, `memory` with the two changed checks, and the rest.
+  - The evidence row is in `docs/profile/evidence.md`.
+
