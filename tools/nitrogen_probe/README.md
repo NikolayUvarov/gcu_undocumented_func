@@ -1047,6 +1047,14 @@ one page inside it. The first run must reach the kernel reset call.
 In the second, GDB stops at whichever comes first, loader reset or
 kernel entry. Only the former passes. These placements are synthetic.
 
+Add `--initrd-guard` for five synthetic firmware edits with `fdtput`.
+The harness verifies the original package first when given `--package`.
+It then edits only the temporary FDT that the simulated firmware
+passes to the loader. A 32-bit or 64-bit pair starting at the exclusive
+end of the Image must reach the milestone. Starting one byte earlier
+or omitting the end must stop at loader reset before kernel entry.
+These cases say nothing about the address used by a particular ABL.
+
 ### Read the Android return time
 
 For the paired MIUI build, keep a fresh private baseline for each
