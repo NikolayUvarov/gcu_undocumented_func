@@ -1,0 +1,76 @@
+"""Run the SMC build under QEMU, with the handset tree. Stop at the kernel's reset instruction."""
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+import build
+import ram_image
+from test_kernel_tree import symbols
+from test_ram_image import qemu
+
+
+def run(kernel):
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        raw = ram_image.prepare(kernel, out, virt=False)
+        tree = out / "handset.dtb"
+        sp.run(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
+                "-o", tree, build.HERE / "nitrogen-board.dts"], check=True)
+        loader = symbols(out / "ram-loader.elf")
+        phys = 0x40080000
+        base = phys + loader["android::KERNEL"]
+        prefix = "kernel::arch::aarch64::"
+        sym = symbols(kernel)
+        addr = sym[prefix + "acpi::reset"]
+        disasm = sp.check_output(["aarch64-linux-gnu-objdump", "-d", "--start-address=" + hex(addr),
+                                  "--stop-address=" + hex(addr + 256), kernel], text=True)
+        smc = base + int(re.search(r"^\s*([a-f0-9]+):\s+d4000003\s+smc", disasm, re.M)[1], 16)
+        milestone = base + sym[prefix + "cpu::milestone_reset"]
+        values = {"board::ENTRY_EL": 1, "board::GIC_VERSION": 3, "board::TIMER_PPI": 19,
+                  "board::GICD": 0x17a00000, "board::GICR": 0x17b00000,
+                  "board::UART": 0, "board::RTC": 0, "acpi::SMC": 1, "acpi::PSCI": 1,
+                  "acpi::CPU_COUNT": 8, "cpu::COUNT": 1, "cpu::ONLINE": 1}
+        socket = out / "gdb"
+        commands = out / "commands"
+        lines = ["set confirm off", "set architecture aarch64", f"target remote {socket}",
+                 f"hbreak *{phys + loader['reset']:#x}", f"hbreak *{milestone:#x}",
+                 f"hbreak *{smc:#x}", f"hbreak *{base + sym[prefix + 'interrupts::init']:#x}",
+                 "continue", f'printf "MILESTONE %d\\n", $pc == {milestone:#x} && $x0 == 12',
+                 f'printf "POOL %d\\n", *(unsigned char*){base + sym["kernel::frames::READY"]:#x}']
+        for name in values:
+            kind = "unsigned char" if name in ("acpi::SMC", "acpi::PSCI", "cpu::ONLINE") else "unsigned long long"
+            lines.append(f'printf "{name} %llu\\n", (unsigned long long)*({kind}*){base + sym[prefix+name]:#x}')
+        lines.extend([f"if $pc == {milestone:#x}", "continue", "end",
+                      f'printf "SMC %d\\n", $pc == {smc:#x} && $x0 == 0x84000009', "kill"])
+        commands.write_text("\n".join(lines) + "\n")
+        cmd = qemu(1, 3) + ["-S", "-kernel", raw, "-dtb", tree, "-serial", "null",
+                            "-gdb", f"unix:{socket},server=on,wait=off"]
+        with sp.Popen(cmd) as guest:
+            try:
+                deadline = time.monotonic() + 5
+                while not socket.exists():
+                    if guest.poll() is not None or time.monotonic() > deadline:
+                        raise RuntimeError("guest unavailable")
+                    time.sleep(.02)
+                start = time.monotonic()
+                log = sp.run(["gdb-multiarch", "-nx", "-batch", "-x", commands],
+                             stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=35)
+                elapsed = time.monotonic() - start
+                print(log.stdout)
+                log.check_returncode()
+                for line in ["MILESTONE 1", "POOL 1", *(f"{k} {v}" for k, v in values.items()), "SMC 1"]:
+                    if line not in log.stdout.splitlines():
+                        raise RuntimeError(f"missing {line}")
+                if elapsed < 11.5:
+                    raise RuntimeError("short milestone")
+                print(f"PASS handset tree, one of eight CPUs, stopped before SMC in {elapsed:.2f} s")
+            finally:
+                if guest.poll() is None:
+                    guest.kill()
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]))
