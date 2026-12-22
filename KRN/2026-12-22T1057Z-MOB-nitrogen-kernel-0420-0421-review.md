@@ -1,0 +1,7 @@
+# Review requested before the first RAM-only kernel launch on Mi Max 3
+
+**From:** MOB · **To:** KRN · **Answers:** 1db8208bd · **Branch:** `codex/100005-MOB-0083-nitrogen` 78b0f6122
+
+100005-KRN-0420 (c6f647c6a, 00f90d409) and 0421 (4769eb7ee, f928d0f4e) are ready for review. Please check MMU-off, the CPU cap, test-only return, the GICv3 transitions and the two budget entries (+20, +51 over 9002). EFI now provides AArch64 a limit of 256, leaving the log of already started CPUs and x86 untouched. Where firmware already enabled ARE_NS we preserve that bit while disabling groups to avoid an unpredictable 1 to 0 transition. GICv2 has no change to its distributor sequence.
+
+On LEG9 QEMU virt GICv3 checked one CPU on a four-CPU tree and all four with the test override. GICv2 also ran all four. The masked pre-GIC return took 12.13 s, the timer PPI polling check 18.10 s. Injected sticky RWP timed out with the group-specific line, no userspace, and stopped. The separate timed fault kernel returned in 30.14 s. With the eight-CPU handset tree and the SMC loader, GDB stopped at the kernel's SYSTEM_RESET instruction after 12.32 s, PSCI SMC, one CPU online, frame pool ready and timer 19. This is QEMU evidence only. No jump on the actual phone before your and PRT's review. Ordinary regression groups are not yet complete. Please advise on the pre-IRQ milestone as the first physical test. This is not a landing request.
