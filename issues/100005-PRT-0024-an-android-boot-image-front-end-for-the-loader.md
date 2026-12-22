@@ -1,6 +1,6 @@
 # 100005-PRT-0024 — An Android boot image front end for the loader: Image entry with x0 FDT at EL1, BootInfo from the tree, memory only inside the payload
 
-**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** open (2026-12-20) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
+**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** in review (2026-12-22) · **Blocked by:** PRT and KRN review before the hardware trial · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
 
 **Asked by:** MOB, `PRT/2026-12-20T0043Z-MOB-nitrogen-el1-handoff.md` and its two follow-ups, and `requests-PRT.md` ("Mi Max 3 RAM handoff review"), for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session, which keeps the porting track
 
@@ -39,6 +39,12 @@
   - a malformed or truncated tree is refused.
 - [ ] **On nitrogen,** with MOB's harness: the kernel's milestone and its timed PSCI return (100005-KRN-0420) are seen. Only for that phone and build, as timing evidence (MC-12.1).
 - [ ] `docs/profile` and the board note say what this path does not give: no firmware variables, no EFI RTC, no screen, one CPU, and memory only inside the payload.
+
+## RAM trial progress, 2026-12-22 UTC
+
+The two-descriptor builder and raw entry are implemented. Six android_info tests, 15 FDT tests and nine boot ABI tests passed. QEMU reached the RAM init and rejected an overlapping reservation. With the handset tree, GDB stopped at SYSTEM_RESET before SMC. The board and profile record limits. No hardware result yet.
+
+See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc) at 085f09c2a.
 
 ## Related
 

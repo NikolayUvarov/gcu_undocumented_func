@@ -51,6 +51,21 @@ Tests are run as in [README.md](README.md) ("Building and running"); CI runs the
 | Revocation in steps (000-KRN-0104), as on x86: kbench's rows of 10 to 10 000 nodes over four tasks, 10 000 in at least 40 steps with another task's sleeps on time | `qemu_smoke.py --arch aarch64 --suites smp` (`revocation_steps_check`), `--suites bench` (kbench's rows) |
 | The model service `nnd` runs `NRL`'s pinned model (262-APP-0112), as on x86: the loading refusals, the reference outputs of 3 and 256 rows within `NRL`'s tolerance and their charges, the budgets, a cancellation and a deadline partway, a numeric failure and a new session, nnd's memory back after the unload, two clients and a retired badge taken again | `qemu_smoke.py --arch aarch64 --suites nnd` (`nn_model_check`), passed 2026-11-04 on the tools track's branch: the suite once and the check alone twice more, TCG. From its submit to its end a 3-row job took 93 to 108 ms, most of it the worker's start, and a 256-row one 73 to 225 ms; the check repeats the cancellation and the deadline until one lands partway, and prints each try |
 
+## Separate RAM-only Image experiment (100005-PRT-0024)
+
+On LEG9 with QEMU virt 8.2.2, 085f09c2a, handoff 54, the raw EL1
+loader with the MMU off reached a small init on the virtual board.
+The [board evidence](../../boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc)
+distinguishes virtual devices from a separate debugger stop before SMC
+with the nitrogen tree. Only one CPU is admitted in the handset path.
+The loader copies the FDT and exposes only the Image's memory, including
+16 MiB of heap and 16 MiB of frames. Its trust boundary includes the
+firmware that places the Image and supplies the FDT, the raw front end,
+the kernel and the RAM test program. There is no UEFI entry, firmware
+variable service, EFI RTC, GOP or screen. No evidence of physical
+interrupts, return to Android or storage on the handset follows from
+these emulator runs. The UEFI profile above has a separate scope.
+
 ## Not covered by any test
 
 - The FADT's SMC conduit (QEMU uses HVC), a MADT with more than 16 CPUs (16 are tested, issue 171), addresses beyond the first TiB, real hardware, QEMU `sbsa-ref`.

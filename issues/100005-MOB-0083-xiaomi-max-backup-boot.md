@@ -332,6 +332,12 @@ The first trial is a single-CPU arm64 Image entirely in RAM. The
 firmware's default boot remains Android. PRT and KRN review the
 code before the first kernel jump on the phone.
 
+## RAM trial progress, 2026-12-22 UTC
+
+The helper was updated over ADB and its installed digest verified. Two packages with the pre-IRQ kernel matched. The isolated USB path passed its preflight with Android active. No jump or partition change on the phone. Android remains the default.
+
+See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc) at 085f09c2a.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
