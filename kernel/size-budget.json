@@ -1,5 +1,5 @@
 {
-  "budget": 9002,
+  "budget": 9022,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -125,6 +125,11 @@
       "date": "2026-12-16",
       "to": 9002,
       "why": "205-KRN-0398 (32 lines: aarch64 29, in interrupts.rs, platform.rs and context.rs; common, wasm and x86_64 one each, the scheduler's line count and the platforms' node_line): a platform node's SPI above 15 bound to a line of the kernel's own, so that PLATFORM_NODE_IRQ lends the A733's NPU its SPI 65. Which interrupt a task may hold is the kernel's grant (MC-3.1, MC-3.3), and the GIC's distributor is driven by the kernel alone: the table from an SPI to a line, its bounds against the distributor's lines and GICv2m's frame, and the mask and acknowledgement of such a line cannot live in user space (MC-1.2). 9002 lines after it, on top of 205-KRN-0396's, no spare room added."
+    },
+    {
+      "date": "2026-12-22",
+      "to": 9022,
+      "why": "100005-KRN-0420 (20 aarch64 lines). Only the kernel installs its initial EL1 translation, chooses secondary CPUs and can time a test return before interrupts or userspace exist. The milestone is compiled out of production kernels. 9022 lines after recount, no spare room added (MC-1.2)."
     }
   ]
 }
