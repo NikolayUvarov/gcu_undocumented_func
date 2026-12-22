@@ -35,7 +35,10 @@ def run(kernel):
                   "acpi::CPU_COUNT": 8, "cpu::COUNT": 1, "cpu::ONLINE": 1}
         socket = out / "gdb"
         commands = out / "commands"
+        # QEMU changes the supplied tree's PSCI method to HVC. Restore the original SMC tree at entry.
         lines = ["set confirm off", "set architecture aarch64", f"target remote {socket}",
+                 f"hbreak *{phys:#x}", "continue", f"if $pc != {phys:#x} || $x0 != 0x48000000",
+                 "disconnect", "quit 1", "end", "delete 1", f"restore {tree} binary 0x48000000",
                  f"hbreak *{phys + loader['reset']:#x}", f"hbreak *{milestone:#x}",
                  f"hbreak *{smc:#x}", f"hbreak *{base + sym[prefix + 'interrupts::init']:#x}",
                  "continue", f'printf "MILESTONE %d\\n", $pc == {milestone:#x} && $x0 == 12',
@@ -44,7 +47,7 @@ def run(kernel):
             kind = "unsigned char" if name in ("acpi::SMC", "acpi::PSCI", "cpu::ONLINE") else "unsigned long long"
             lines.append(f'printf "{name} %llu\\n", (unsigned long long)*({kind}*){base + sym[prefix+name]:#x}')
         lines.extend([f"if $pc == {milestone:#x}", "continue", "end",
-                      f'printf "SMC %d\\n", $pc == {smc:#x} && $x0 == 0x84000009', "kill"])
+                      f'printf "SMC %d\\n", $pc == {smc:#x} && $x0 == 0x84000009', "disconnect"])
         commands.write_text("\n".join(lines) + "\n")
         cmd = qemu(1, 3) + ["-S", "-kernel", raw, "-dtb", tree, "-serial", "null",
                             "-gdb", f"unix:{socket},server=on,wait=off"]
