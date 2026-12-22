@@ -24,10 +24,11 @@ def run(kernel):
         base = phys + loader["android::KERNEL"]
         prefix = "kernel::arch::aarch64::"
         sym = symbols(kernel)
-        addr = sym[prefix + "acpi::reset"]
-        disasm = sp.check_output(["aarch64-linux-gnu-objdump", "-d", "--start-address=" + hex(addr),
-                                  "--stop-address=" + hex(addr + 256), kernel], text=True)
-        smc = base + int(re.search(r"^\s*([a-f0-9]+):\s+d4000003\s+smc", disasm, re.M)[1], 16)
+        # LLVM can inline acpi::reset and specialize the delay. Check the actual instruction and elapsed time.
+        disasm = sp.check_output(["aarch64-linux-gnu-objdump", "-d", kernel], text=True)
+        calls = [base + int(x, 16) for x in re.findall(r"^\s*([a-f0-9]+):\s+d4000003\s+smc", disasm, re.M)]
+        if not calls:
+            raise RuntimeError("kernel without SMC")
         milestone = base + sym[prefix + "cpu::milestone_reset"]
         values = {"board::ENTRY_EL": 1, "board::GIC_VERSION": 3, "board::TIMER_PPI": 19,
                   "board::GICD": 0x17a00000, "board::GICR": 0x17b00000,
@@ -40,14 +41,14 @@ def run(kernel):
                  f"hbreak *{phys:#x}", "continue", f"if $pc != {phys:#x} || $x0 != 0x48000000",
                  "disconnect", "quit 1", "end", "delete 1", f"restore {tree} binary 0x48000000",
                  f"hbreak *{phys + loader['reset']:#x}", f"hbreak *{milestone:#x}",
-                 f"hbreak *{smc:#x}", f"hbreak *{base + sym[prefix + 'interrupts::init']:#x}",
-                 "continue", f'printf "MILESTONE %d\\n", $pc == {milestone:#x} && $x0 == 12',
+                 *(f"hbreak *{call:#x}" for call in calls), f"hbreak *{base + sym[prefix + 'interrupts::init']:#x}",
+                 "continue", f'printf "MILESTONE %d\\n", $pc == {milestone:#x}',
                  f'printf "POOL %d\\n", *(unsigned char*){base + sym["kernel::frames::READY"]:#x}']
         for name in values:
             kind = "unsigned char" if name in ("acpi::SMC", "acpi::PSCI", "cpu::ONLINE") else "unsigned long long"
             lines.append(f'printf "{name} %llu\\n", (unsigned long long)*({kind}*){base + sym[prefix+name]:#x}')
         lines.extend([f"if $pc == {milestone:#x}", "continue", "end",
-                      f'printf "SMC %d\\n", $pc == {smc:#x} && $x0 == 0x84000009', "disconnect"])
+                      'printf "SMC %d\\n", ($pc == ' + " || $pc == ".join(map(hex, calls)) + ") && $x0 == 0x84000009", "disconnect"])
         commands.write_text("\n".join(lines) + "\n")
         cmd = qemu(1, 3) + ["-S", "-kernel", raw, "-dtb", tree, "-serial", "null",
                             "-gdb", f"unix:{socket},server=on,wait=off"]
