@@ -1670,3 +1670,30 @@ padding removed it reaches the intended reservation refusal. The
 initial RAM fixture could not observe memory usage. It now has the
 observation capability and uses volatile mailbox writes. These changes
 affect the harness, not the permissions of the installed Android app.
+
+### Relocations and MIUI cancellation, 2026-12-22 UTC
+
+On LEG9, 1d9de8b33, the same milestone-reset ELF and QEMU above,
+`python3 -B tools/nitrogen_probe/test_ram_handset.py milestone-reset.elf`
+reported the following. These are GDB-selected test addresses. ABL
+placement on the device is still unknown.
+
+| Image | FDT | Time to SMC |
+|---|---|---|
+| 0x40080000 | 0x48000000 | 12.06 s |
+| 0x80080000 | 0x84000000 | 12.85 s |
+| 0x80201000 | 0x84000000 | 12.90 s |
+
+All three checked the ready frame pool, the single online CPU and
+the reset call with all four DAIF mask bits set. Combined log SHA-256
+`dc2fc8899e57fd953f74049f22f546493ba1472fec2f70a7a59d0941b5df8005`.
+No safe-start marker can be written on this path. At 085f09c2a the
+regular AArch64 UEFI build and the boot and fault containment group
+and programs, shell and four CPUs group passed on x32-128 via Effector
+using QEMU 8.2.2. These groups do not exercise phone hardware.
+
+On MIUI V12.0.1.0.QEDMIXM with the verified version 2 APK, the
+`content call` preview request returned armed. A different request
+identifier returned absent. The matching request stayed waiting.
+Cancel returned cancelled and the next take returned absent. No
+approval, bootloader command or storage change was needed for this test.
