@@ -79,14 +79,21 @@ fn updater<T>(r: mind::sys::Result<core::result::Result<T, update::Error>>) -> R
 }
 
 /// One `vfs_server` client and the volume roots it opened (a root handle is kept for the client's life).
-struct Client { endpoint: Endpoint, granted: bool, roots: [Option<u32>; 4] }
+struct Client { endpoint: Endpoint, granted: bool, roots: [Option<u32>; 4], default_volume: &'static str }
 
 impl Client {
-    fn new(slot: usize) -> Self { Self { endpoint: Endpoint(slot), granted: present(slot), roots: [None; 4] } }
+    fn new(slot: usize) -> Self { Self { endpoint: Endpoint(slot), granted: present(slot), roots: [None; 4], default_volume: "" } }
 
     fn root(&mut self, volume: &str) -> Result<u32, Fail> {
         if !self.granted { return Err(Fail::Unsupported); }
-        let index = match volume { "" => 0, v if v.eq_ignore_ascii_case("ram") => 1, v if v.eq_ignore_ascii_case("log") => 2, _ => return Err(Fail::NotFound) };
+        let volume = if volume.is_empty() { self.default_volume } else { volume };
+        let index = match volume {
+            "" => 0,
+            v if v.eq_ignore_ascii_case("ram") => 1,
+            v if v.eq_ignore_ascii_case("log") => 2,
+            v if v.eq_ignore_ascii_case("apps") => 3,
+            _ => return Err(Fail::NotFound),
+        };
         if let Some(h) = self.roots[index] { return Ok(h); }
         let h = call(vfs::root(self.endpoint, volume))?;
         self.roots[index] = Some(h);
@@ -133,19 +140,26 @@ impl Client {
         Ok(out)
     }
 
-    fn write_at(&mut self, path: &str, offset: u64, data: &[u8], mode: u8) -> Result<(), Fail> {
+    fn write_handle(&self, handle: u32, offset: u64, data: &[u8]) -> Result<(), Fail> {
         let offset = u32::try_from(offset).map_err(|_| Fail::Bounds)?;
-        let h = self.open(path, mode)?;
         let mut done = 0;
-        let r = loop {
-            if done == data.len() { break call(vfs::flush(self.endpoint, h)); }
+        while done < data.len() {
             let piece = &data[done..data.len().min(done + PIECE)];
-            match call(vfs::write(self.endpoint, h, offset + done as u32, piece)) {
-                Ok(0) => break Err(Fail::Io),
+            let at = offset.checked_add(done as u32).ok_or(Fail::Bounds)?;
+            match call(vfs::write(self.endpoint, handle, at, piece)) {
+                Ok(0) => return Err(Fail::Io),
                 Ok(n) => done += n as usize,
-                Err(e) => break Err(e),
+                Err(e) => return Err(e),
             }
-        };
+        }
+        Ok(())
+    }
+
+    fn flush_handle(&self, handle: u32) -> Result<(), Fail> { call(vfs::flush(self.endpoint, handle)) }
+
+    fn write_at(&mut self, path: &str, offset: u64, data: &[u8], mode: u8) -> Result<(), Fail> {
+        let h = self.open(path, mode)?;
+        let r = self.write_handle(h, offset, data).and_then(|()| self.flush_handle(h));
         self.close(h);
         r
     }
@@ -211,28 +225,73 @@ fn code(f: Fail) -> Code {
     match f { Fail::Bounds => Code::Space, Fail::Denied => Code::Denied, Fail::Unsupported => Code::Unsupported, Fail::Digest => Code::Digest, _ => Code::Io }
 }
 
-// The gateway's scope of data/apps/ (SLOT_APPS, 750-KRN-0169), as the package's install sees it. A rename onto an existing
-// file removes it first: the volume has no replacing rename.
-struct AppsScope<'a>(&'a mut Client);
+// The gateway's scope of apps: or data/apps/ (SLOT_APPS, 750-KRN-0169, 264-UPD-0058), as the package's streamed install
+// sees it. A rename onto an existing file removes it first: the volume has no replacing rename.
+struct AppsScope<'a> { client: &'a mut Client, open: Option<u32> }
+
+impl<'a> AppsScope<'a> {
+    fn new(client: &'a mut Client) -> Self { Self { client, open: None } }
+    fn close_open(&mut self) { if let Some(h) = self.open.take() { self.client.close(h); } }
+}
+
+impl Drop for AppsScope<'_> { fn drop(&mut self) { self.close_open(); } }
 
 impl package::Apps for AppsScope<'_> {
     fn read(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, Code> {
-        match self.0.size(path) {
+        match self.client.size(path) {
             Err(Fail::NotFound) => Ok(None),
             Err(f) => Err(code(f)),
-            Ok(_) => self.0.read_whole(path, max).map(Some).map_err(code),
+            Ok(_) => self.client.read_whole(path, max).map(Some).map_err(code),
         }
     }
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Code> {
-        if let Some((dir, _)) = path.rsplit_once('/') { self.0.make_dirs(dir).map_err(code)?; }
-        self.0.write_at(path, 0, data, mind::fs::MODE_WRITE | mind::fs::MODE_CREATE | mind::fs::MODE_TRUNCATE).map_err(code)
+        if let Some((dir, _)) = path.rsplit_once('/') { self.client.make_dirs(dir).map_err(code)?; }
+        self.client.write_at(path, 0, data, mind::fs::MODE_WRITE | mind::fs::MODE_CREATE | mind::fs::MODE_TRUNCATE).map_err(code)
+    }
+    fn begin_file(&mut self, path: &str) -> Result<(), Code> {
+        self.close_open();
+        if let Some((dir, _)) = path.rsplit_once('/') { self.client.make_dirs(dir).map_err(code)?; }
+        let h = self.client.open(path, mind::fs::MODE_WRITE | mind::fs::MODE_CREATE | mind::fs::MODE_TRUNCATE).map_err(code)?;
+        self.open = Some(h);
+        Ok(())
+    }
+    fn append_file(&mut self, _path: &str, offset: u64, data: &[u8]) -> Result<(), Code> {
+        let h = self.open.ok_or(Code::Io)?;
+        self.client.write_handle(h, offset, data).map_err(code)
+    }
+    fn finish_file(&mut self, _path: &str) -> Result<(), Code> {
+        let Some(h) = self.open.take() else { return Ok(()) };
+        let r = self.client.flush_handle(h).map_err(code);
+        self.client.close(h);
+        r
     }
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Code> {
-        if self.0.size(to).is_ok() { self.0.remove(to).map_err(code)?; }
-        self.0.rename(from, to).map_err(code)
+        if self.client.size(to).is_ok() { self.client.remove(to).map_err(code)?; }
+        self.client.rename(from, to).map_err(code)
     }
-    fn remove(&mut self, path: &str) -> Result<(), Code> { self.0.remove_tree(path).map_err(code) }
-    fn exists(&mut self, path: &str) -> bool { self.0.size(path).is_ok() || self.0.is_dir(path) }
+    fn remove(&mut self, path: &str) -> Result<(), Code> { self.client.remove_tree(path).map_err(code) }
+    fn exists(&mut self, path: &str) -> bool { self.client.size(path).is_ok() || self.client.is_dir(path) }
+}
+
+// Streamed reader over an open `.incoming.zip` handle on `SLOT_APPS` (264-UPD-0058).
+struct IncomingZip { endpoint: Endpoint, handle: u32, len: u64 }
+
+impl mind::zip::Source for IncomingZip {
+    fn len(&self) -> u64 { self.len }
+    fn read_at(&mut self, offset: u64, out: &mut [u8]) -> Result<(), mind::zip::Error> {
+        let offset = u32::try_from(offset).map_err(|_| mind::zip::Error::Malformed)?;
+        let mut got = 0;
+        while got < out.len() {
+            let want = (out.len() - got).min(PIECE);
+            let at = offset.checked_add(got as u32).ok_or(mind::zip::Error::Malformed)?;
+            match call(vfs::read(self.endpoint, self.handle, at, want as u32, &mut out[got..got + want])) {
+                Ok(0) => return Err(mind::zip::Error::Malformed),
+                Ok(n) => got += n,
+                Err(_) => return Err(mind::zip::Error::Io),
+            }
+        }
+        Ok(())
+    }
 }
 
 // apppkg's checks under the owner's policy: the keys it trusts for the package's name (`package-key`), this machine's
@@ -240,7 +299,10 @@ impl package::Apps for AppsScope<'_> {
 struct Keys<'a> { policy: &'a Policy, system: u64 }
 
 fn format_refusal(e: apppkg::Error) -> Refused {
-    Refused { code: Code::Format, what: format!("MANIFEST: {:?}", e) }
+    match e {
+        apppkg::Error::Version1 => Refused { code: Code::Format, what: format!("MANIFEST: {}", e) },
+        other => Refused { code: Code::Format, what: format!("MANIFEST: {:?} ({})", other, other) },
+    }
 }
 
 impl package::Verify for Keys<'_> {
@@ -267,7 +329,7 @@ impl package::Verify for Keys<'_> {
 /// The machine as `init`'s grants show it to the gateway. `writer` is the scope `init` made of the policy's `deliver`
 /// root at this start (750-KRN-0120): its root is that directory, so paths are named below it.
 // `dir`: the private directory, the RAM disk's on a live boot (205-EFF-0042), so the audit there is volatile.
-struct Host { reader: Client, writer: Client, private: Client, apps: Client, deliver: Option<String>, audit_failed: bool, dir: String, volatile: bool }
+struct Host { reader: Client, writer: Client, private: Client, apps: Client, incoming: Option<u32>, deliver: Option<String>, audit_failed: bool, dir: String, volatile: bool }
 
 fn temporary(path: &str) -> String { format!("{}.part", path) }
 
@@ -463,23 +525,62 @@ impl Machine for Host {
     }
 
     fn package_write(&mut self, offset: u64, data: &[u8]) -> Result<(), Fail> {
-        let mode = mind::fs::MODE_WRITE | mind::fs::MODE_CREATE | if offset == 0 { mind::fs::MODE_TRUNCATE } else { 0 };
-        let written = self.apps.write_at(INCOMING, offset, data, mode);
-        if let Err(f) = written { mind::println!("[EFFECTOR_GW] A PACKAGE'S ARCHIVE NOT WRITTEN IN data/apps/{} AT {}: {}", INCOMING, offset, gateway::fail_name(f)); }
+        if offset == 0 {
+            if let Some(h) = self.incoming.take() { self.apps.close(h); }
+            let h = self.apps.open(INCOMING, mind::fs::MODE_WRITE | mind::fs::MODE_CREATE | mind::fs::MODE_TRUNCATE)?;
+            self.incoming = Some(h);
+        }
+        let written = match self.incoming {
+            Some(h) => self.apps.write_handle(h, offset, data),
+            None => self.apps.write_at(INCOMING, offset, data, mind::fs::MODE_WRITE | mind::fs::MODE_CREATE),
+        };
+        if let Err(f) = written {
+            if let Some(h) = self.incoming.take() { self.apps.close(h); }
+            mind::println!("[EFFECTOR_GW] A PACKAGE'S ARCHIVE NOT WRITTEN IN {} AT {}: {}", INCOMING, offset, gateway::fail_name(f));
+        }
         written
     }
 
     fn package_run(&mut self, size: u64, operation: Operation, policy: &Policy) -> Result<package::Report, Refused> {
-        let archive = self.apps.read_whole(INCOMING, size as usize);
-        let _ = self.apps.remove(INCOMING);
-        let archive = archive.map_err(|f| Refused { code: code(f), what: String::from("the received archive not read back") })?;
-        if archive.len() as u64 != size { return Err(Refused { code: Code::Digest, what: String::from("the received archive read back short") }); }
+        if let Some(h) = self.incoming.take() {
+            let flushed = self.apps.flush_handle(h);
+            self.apps.close(h);
+            if let Err(f) = flushed {
+                let _ = self.apps.remove(INCOMING);
+                return Err(Refused { code: code(f), what: String::from("the received archive not flushed") });
+            }
+        }
+        let actual = match self.apps.size(INCOMING) {
+            Ok(s) => s,
+            Err(f) => {
+                let _ = self.apps.remove(INCOMING);
+                return Err(Refused { code: code(f), what: String::from("the received archive not read back") });
+            }
+        };
+        if actual != size {
+            let _ = self.apps.remove(INCOMING);
+            return Err(Refused { code: Code::Digest, what: String::from("the received archive read back short") });
+        }
+        let read_handle = match self.apps.open(INCOMING, 0) {
+            Ok(h) => h,
+            Err(f) => {
+                let _ = self.apps.remove(INCOMING);
+                return Err(Refused { code: code(f), what: String::from("the received archive not opened") });
+            }
+        };
         // The running release, for a package's `system` line; 0 when the updater does not say.
         let system = self.update_state().map_or(0, |u| u.running);
-        package::run(&archive, operation, APP_ARCH.1, &mut Keys { policy, system }, &mut AppsScope(&mut self.apps))
+        let mut source = IncomingZip { endpoint: self.apps.endpoint, handle: read_handle, len: size };
+        let result = package::run_stream(&mut source, operation, APP_ARCH.1, &mut Keys { policy, system }, &mut AppsScope::new(&mut self.apps));
+        self.apps.close(read_handle);
+        let _ = self.apps.remove(INCOMING);
+        result
     }
 
-    fn package_discard(&mut self) { let _ = self.apps.remove(INCOMING); }
+    fn package_discard(&mut self) {
+        if let Some(h) = self.incoming.take() { self.apps.close(h); }
+        let _ = self.apps.remove(INCOMING);
+    }
 
     fn discover(&mut self) -> Result<(u64, u64), Fail> {
         if !present(SLOT_UPDATE) { return Err(Fail::Unsupported); }
@@ -533,7 +634,7 @@ impl Machine for Host {
                 start += tasks.len() as u32;
             }
         }
-        for volume in ["", "ram", "log"] {
+        for volume in ["", "ram", "log", "apps"] {
             let Ok(root) = self.reader.root(volume) else { continue };
             if let Ok(Ok(v)) = vfs::volume(self.reader.endpoint, root) { s.volumes.push((String::from(volume), v.bytes, v.free)); }
         }
@@ -595,14 +696,22 @@ fn main(_info: &'static BootInfo) {
     }
     let volatile = dir != GATEWAY_DIR;
     if volatile { mind::println!("[EFFECTOR_GW] THE AUDIT IS VOLATILE IN {}, GONE AT THE NEXT BOOT", dir); }
-    let mut host = Host { reader: Client::new(SLOT_READER), writer: Client::new(SLOT_FILE), private: Client::new(SLOT_VFS), apps: Client::new(SLOT_APPS), deliver: None, audit_failed: false, dir, volatile };
+    let mut host = Host { reader: Client::new(SLOT_READER), writer: Client::new(SLOT_FILE), private: Client::new(SLOT_VFS), apps: Client::new(SLOT_APPS), incoming: None, deliver: None, audit_failed: false, dir, volatile };
     // The answer to `state` (effector.wit 2.1), fixed at the start.
     let place = wit::StatePlace { volatile: host.volatile, directory: Text::new(&host.dir).unwrap_or_default() };
     let (vfs_at_start, mut degraded) = (vfs_pid(&mut host), false);
-    // vfs_server ends a scope nobody opened within a minute: the delivery root's and data/apps/ are taken up now, not at
-    // their first use (750-EFF-0008).
-    for (client, name) in [(&mut host.writer, "THE DELIVERY ROOT"), (&mut host.apps, "data/apps/")] {
-        if let Err(f) = client.root("").map(|_| ()) { if client.granted { mind::println!("[EFFECTOR_GW] {} NOT OPENED: {}", name, gateway::fail_name(f)); } }
+    // vfs_server ends a scope nobody opened within a minute: the delivery root's and the apps scope (apps: when MIND APPS is
+    // mounted, else data/apps/ on the boot volume: 264-UPD-0058) are taken up now, not at their first use (750-EFF-0008).
+    if let Err(f) = host.writer.root("").map(|_| ()) {
+        if host.writer.granted { mind::println!("[EFFECTOR_GW] THE DELIVERY ROOT NOT OPENED: {}", gateway::fail_name(f)); }
+    }
+    if host.apps.granted {
+        if host.apps.root("apps").is_ok() {
+            host.apps.default_volume = "apps";
+            mind::println!("[EFFECTOR_GW] PACKAGES ON apps:");
+        } else if let Err(f) = host.apps.root("").map(|_| ()) {
+            mind::println!("[EFFECTOR_GW] data/apps/ NOT OPENED: {}", gateway::fail_name(f));
+        }
     }
     // The delivery root `init` made the scope of at this start; a later policy's root takes effect at the next start.
     if let Ok(bytes) = host.policy_file() { host.deliver = policy::Policy::parse(&bytes).ok().and_then(|p| p.deliver().map(String::from)); }

@@ -83,7 +83,7 @@ pub use volumes::{on_vfs, VFS_VOLUMES};
 // A root handle, opened once per volume, and the slot of the server it belongs to.
 #[derive(Clone, Copy)]
 struct Root { name: [u8; 16], len: usize, handle: u32, server: usize }
-const ROOTS: usize = 6; // vfs_server's four, and two of storefs's, which holds at most two trees for a client
+const ROOTS: usize = 7; // vfs_server's five, and two of storefs's, which holds at most two trees for a client
 struct Client { roots: [Option<Root>; ROOTS] }
 struct State(UnsafeCell<Option<Client>>);
 unsafe impl Sync for State {} // processes are single-threaded

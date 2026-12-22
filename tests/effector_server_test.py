@@ -312,6 +312,7 @@ class EffectorServerTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/heartbeat", b" " * (JSON_LIMIT + 1), raw=True)[0], 413)
         with self.assertRaises(ValueError):
             self.fixture.publish(b"x" * (FILE_LIMIT + 1), package_id="large")
+        self.assertEqual(self.fixture.publish(b"x" * (FILE_LIMIT + 1), package_id="large-bundle.zip", bundle=True)["size"], FILE_LIMIT + 1)
         self.assertEqual(self.request("GET", "/api/commands/poll?agent_id=x&agent_id=y")[0], 400)
 
     def test_an_outage_ends_requests_unanswered_and_passes(self):

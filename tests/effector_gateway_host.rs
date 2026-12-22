@@ -635,11 +635,13 @@ fn a_package_is_received_under_packages_on_checked_by_its_digest_then_run_and_au
     g.write(&mut m, Badge::Session, h, 0, &archive).unwrap();
     assert_eq!(g.package_commit(&mut m, Badge::Session, h).unwrap_err().code, Code::Signature);
     assert!(m.audit.last().unwrap().contains("commit refused?signature:?MANIFEST.SIG"), "{:?}", m.audit.last());
-    // More than the policy's max-bytes, or than the gateway holds: refused before a byte.
+    // More than the policy's max-bytes, or than the gateway takes (512 MiB, streamed: 264-UPD-0058): refused before a byte.
     assert_eq!(g.package_begin(&mut m, Badge::Session, &o, Operation::Install, 200_000, &sha), Err(Fail::Bounds));
-    let big = format!("{}packages on\npackage-key demo {}\nmax-bytes 67108864\n", POLICY.replace("max-bytes 100000\n", ""), key);
+    let big = format!("{}packages on\npackage-key demo {}\nmax-bytes 1073741824\n", POLICY.replace("max-bytes 100000\n", ""), key);
     let (mut m, mut g) = (Fake { policy: Some(big.as_bytes().to_vec()), ..Fake::default() }, Gateway::new());
     g.reload_policy(&mut m, Badge::Owner).unwrap();
+    let h_large = g.package_begin(&mut m, Badge::Session, &o, Operation::Install, 64 << 20, &sha).expect("64 MiB streamed package admitted");
+    g.close(&mut m, Badge::Session, h_large).unwrap();
     assert_eq!(g.package_begin(&mut m, Badge::Session, &o, Operation::Install, package::ARCHIVE_MAX + 1, &sha), Err(Fail::Unsupported));
     // Only the session's client.
     assert_eq!(g.package_begin(&mut m, Badge::Owner, &o, Operation::Install, 10, &sha), Err(Fail::Denied));

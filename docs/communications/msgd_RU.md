@@ -1,6 +1,6 @@
 # `msgd`: сервер микромессенджера MIND Core (`mmp/2`)
 
-**Версия:** 2.1 (2026-12-12) · **Трек:** `COM`, клиенты связи ([TRACKS.md](../../TRACKS.md)) · **Задачи:** [950](../../issues/950-our-own-micro-messenger.md), [950-COM-0001](../../issues-done/950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](../../issues-done/950-COM-0002-msgd-server.done), [950-COM-0003](../../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../../issues/950-COM-0009-msg-fullscreen-tui.md), [950-COM-0014](../../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [950-COM-0017](../../issues/950-COM-0017-native-msgd-service-on-mind-core.md) · **Дорожная карта:** [трек G, трек D](../../ROADMAP_RU.md) · **Конституция:** [v1.6](../../constitution/RU/MIND_CORE_Constitution_v1.6.md) MC-3.1, MC-6.6, MC-6.11, MC-6.12, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.3, MC-12.4 · **Английская версия:** [msgd.md](msgd.md) (поддерживается синхронно; эталон — английский текст)
+**Версия:** 2.2 (2026-12-20) · **Трек:** `COM`, клиенты связи ([TRACKS.md](../../TRACKS.md)) · **Задачи:** [950](../../issues/950-our-own-micro-messenger.md), [950-COM-0001](../../issues-done/950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](../../issues-done/950-COM-0002-msgd-server.done), [950-COM-0003](../../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../../issues/950-COM-0009-msg-fullscreen-tui.md), [950-COM-0014](../../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [950-COM-0017](../../issues/950-COM-0017-native-msgd-service-on-mind-core.md), [950-KRN-0425](../../issues-done/950-KRN-0425-msgd-as-a-boot-service.done) · **Дорожная карта:** [трек G, трек D](../../ROADMAP_RU.md) · **Конституция:** [v1.6](../../constitution/RU/MIND_CORE_Constitution_v1.6.md) MC-3.1, MC-6.6, MC-6.11, MC-6.12, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.3, MC-12.4 · **Английская версия:** [msgd.md](msgd.md) (поддерживается синхронно; эталон — английский текст)
 
 > [!IMPORTANT]
 > **Сквозное шифрование `mmp/2` и граница метаданных (MC-12.3):** Соединения между `msg` и `msgd` работают поверх **TLS 1.3**, а как тексты сообщений, так и небольшие файлы (`<= 256 КиБ` / `262144` байт открытых данных) защищены сквозным шифрованием (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`). Сервер `msgd` проверяет границы конвертов, целостность блобов по SHA-256, аутентификацию отправителя, идемпотентность и порядковые номера, сохраняя на диске **только непрозрачные конверты и зашифрованные блобы**, которые оператор сервера расшифровать не может; имена файлов, MIME-типы, подписи и ключи файлов передаются исключительно внутри E2EE-шифртекста сообщения. Поскольку `msgd` маршрутизирует сообщения и раздаёт наборы открытых ключей (`GET /mmp/2/keys`), оператор сервера видит метаданные маршрутизации (отправителя, получателя или комнату, время и размеры шифртекста/блобов); для защиты от подмены ключа пользователи сверяют симметричные 60-значные коды безопасности (`msg safety <peer>` / `msg verify <peer> <число>`).
@@ -13,7 +13,7 @@
 2. **Нативный сервер MIND Core (`msgd/` -> `msgd.elf`, `950-COM-0017`):** `#![no_std]` программа MIND Core для машины MIND с публичным адресом:
    - **Серверная роль TLS 1.3 (`SLOT_TLS`, `MC-11.4`):** рукопожатия TLS 1.3 выполняются в `tls` + `keystore`, поэтому закрытый TLS-ключ устройства никогда не попадает в память `msgd`. Открытый TCP без TLS отклоняется, если явно не указан флаг `--test-plain-tcp <port>` для изолированных тестовых стендов (`MC-11.6`).
    - **Изолированный разбор (`SLOT_PARSE`, `MC-11.11`):** недоверенные HTTP-заголовки и JSON-тела разбираются через службу `parse` (`parse.wit` 5.1) до передачи в автомат состояний `msgd`.
-   - **Непрозрачное хранилище (`SLOT_OWN`):** журналы бесед (`conversations/*.log` + `*.idx`), `meta.log` и зашифрованные блобы (`blobs/<sha256>.blob`) хранятся в приватном каталоге `msgd`; конфигурация читается из `data/msgd/config.json` (`SLOT_VFS`). Автозапуск через `init` (`FLOW_ONLY`, аналогично `httpd` и `unred`) запрошен в [issues/requests-KRN.md](../../issues/requests-KRN.md).
+   - **Непрозрачное хранилище (`SLOT_OWN`) и служба автозапуска `FLOW_ONLY` (`950-KRN-0425`):** журналы бесед (`conversations/*.log` + `*.idx`), `meta.log` и зашифрованные блобы (`blobs/<sha256>.blob`) хранятся в приватном каталоге `msgd` (`system/own/msgd`, либо во временном `ram:system/own/msgd` при Live-загрузке); конфигурация читается из области только для чтения `data/msgd/` (`SLOT_VFS`). `init` автоматически запускает `msgd.elf` как загрузочную службу `FLOW_ONLY`, когда присутствуют `msgd.elf`, `data/msgd/config.json` и разрешение `netpolicy` на порт прослушивания (`listen msgd tcp <port>`), а иначе единожды пишет `[INIT] msgd NOT STARTED: …`. Как образ из `BOOT_SERVICES`, `msgd` управляется через `svc`, а не запускается как прикладная команда оболочки (`loader` не запускает загрузочные службы из `msh`).
 
 Общие возможности обоих серверов:
 
@@ -70,9 +70,9 @@ retention_days       30
 
 При превышении лимита `msgd` отклоняет запрос с кодом HTTP `429` (или `413` для файла свыше `256 КиБ`, `403` для исчерпанного/истёкшего приглашения) и JSON-ответом `ErrorResponse`, явно называющим сработавший лимит (`rate_limit`, `byte_limit`, `session_limit`, `invite_limit`, `too_large`).
 
-## 3. Запуск нативного `msgd.elf` на MIND Core (`950-COM-0017`)
+## 3. Запуск нативного `msgd.elf` на MIND Core (`950-COM-0017`, `950-KRN-0425`)
 
-На машине MIND с публичным адресом разместите `data/msgd/config.json` на загрузочном томе и выдайте `msgd` разрешение на прослушивание порта в `netpolicy.txt`:
+На машине MIND с публичным адресом разместите `data/msgd/config.json` на загрузочном томе (включая начальные одноразовые или ограниченные по числу использований приглашения `"invites"`) и выдайте `msgd` разрешение на прослушивание порта в `netpolicy.txt`:
 
 ```json
 {
@@ -80,7 +80,10 @@ retention_days       30
   "messages_per_minute": 30,
   "bytes_per_day": 2097152,
   "sessions_per_account": 4,
-  "retention_days": 30
+  "retention_days": 30,
+  "invites": [
+    {"token": "inv-replace-with-random-token", "max_uses": 1}
+  ]
 }
 ```
 
@@ -89,13 +92,7 @@ retention_days       30
 listen msgd tcp 443
 ```
 
-Выпустите токен приглашения в файл (токен записывается напрямую в `--out` и никогда не выводится в `dmesg`, `MC-10.3`):
-
-```text
-msgd invite --out ram:invite-alice.txt --uses 1 --ttl-hours 168
-```
-
-После включения `msgd` в список служб `FLOW_ONLY` процесса `init` (`issues/requests-KRN.md`) `init` будет автоматически запускать `msgd.elf` с областью чтения `data/msgd/`, приватным хранилищем `SLOT_OWN`, сетевым разрешением `netpolicy`, `SLOT_PARSE` и серверным клиентом `SLOT_TLS` (`tls.wit` 2.0 `listen`/`accept`/`served`).
+`init` автоматически запускает `msgd.elf` как службу `FLOW_ONLY` (`950-KRN-0425`, настраиваемую в `data/services.txt` с зависимостями `netpolicy`, `tls` и `parse`), выдавая область чтения `data/msgd/` в `SLOT_VFS`, приватный каталог состояния в `SLOT_OWN` (`system/own/msgd`, либо `ram:system/own/msgd` при Live-загрузке), сетевое разрешение `netpolicy` в `SLOT_NETWORK`, `SLOT_PARSE` и серверный клиент `SLOT_TLS` без `BADGE_TLS_NO_DEVICE` (`tls.wit` 2.0 `listen`/`accept`/`served`, где `keystore` подписывает рукопожатия ключом устройства; `tls cert` выводит сертификат устройства). Приглашения из `config.json` расходуются не более `max_uses` раз и никогда не выводятся в `dmesg` (`MC-10.3`).
 
 ## 4. Использование `msg` (консоль и полноэкранный TUI в `wm`) для сообщений и файлов
 

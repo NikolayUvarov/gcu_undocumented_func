@@ -58,6 +58,8 @@ Made on `claude/100005-NET-0131-a-dead-radio-withdraws-the-link`; NET's own runs
 - **738d068035** changes only the order in `gone()` (`fail` before the join is dropped). That changes nothing on `main`, where `fail` does not read the join, and matters with MOB's 100005-NET-0128.
 - **Criterion 4 is MOB's POCO run.** It is still open.
 
+**2026-12-22.** Landed in round 254 (`main` 324801bcb1ca, gate r254 green on both architectures). Criterion 4, MOB's POCO run, is what is left.
+
 ## Related
 
 - [801-NET-0083](../issues-done/801-NET-0083-the-station-never-waits-silently-after-a-radio-restart.done): restart detection (`Peer`, silence, a stalled join).
