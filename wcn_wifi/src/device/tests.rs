@@ -542,7 +542,7 @@ fn bank_peer_tune_completion_and_removal_preserve_queued_rx_across_ce_wrap() {
         let mut out = [0; BUF];
         assert_eq!(device.next(&mut out), Ok(Incoming::Htt(8)));
         assert_eq!(out[..8], [0x12, 0, 7, 0, 0, 0, 1, 0]);
-        assert!(device.clear());
+        assert!(device.clear(None));
         assert!(device.peers.empty());
         assert_eq!(device.io.sent, [0x4003, 0x5003, 0x400c, 0x5006, 0x5003, 0x6001, 0x5005, 0x5007, 0x6002, 0x5006]);
         device.io.sent.clear();
@@ -578,7 +578,7 @@ fn transport_refuses_partial_setup_and_unsolicited_completions() {
             device.io.queue(1, htc_packet(2, &packet));
             assert_eq!(device.next(&mut [0; BUF]), Err(Error::Transport));
         }
-        assert!(!device.clear());
+        assert!(!device.clear(None));
         assert!(!device.prepare(AP, 8));
         assert!(device.failed);
     }
@@ -1210,7 +1210,7 @@ fn b54_station_rechecks_both_starts_before_creating_a_peer() {
                 0x400c, 0x5006, 0x5003, 0x5008, 0x5008, 0x16001, 0x6001]);
             assert_eq!(dev.check().tpc, Tpc::ZeroTail);
             assert_eq!(dev.check().stats, PowerStats::HalfDbm(10));
-            assert!(dev.clear());
+            assert!(dev.clear(None));
         } else {
             assert!(dev.failed);
             assert_eq!(dev.io.sent.last(), Some(&0x5006));
@@ -1267,7 +1267,7 @@ fn vdev_flow_budget_does_not_acknowledge_peer_creation() {
     unmap[12] = 17;
     assert_eq!(dev.htt_control(&unmap), Err(Error::Transport));
     assert_eq!(dev.flow_pool, Some(17));
-    assert!(dev.clear());
+    assert!(dev.clear(None));
     unmap[12] = 18;
     assert_eq!(dev.htt_control(&unmap), Err(Error::Transport));
     unmap[12] = 17;
@@ -1322,7 +1322,7 @@ fn measured_probe_returns_its_pool_before_the_active_start() {
             assert_eq!(dev.flow_pool, Some(21));
             assert_eq!(dev.map_check().maps, 2);
             assert!(dev.peer_id(7) && dev.peer_id(9));
-            assert!(dev.clear());
+            assert!(dev.clear(None));
             assert_eq!(dev.flow_pool, None);
             assert!(dev.io.incoming[0].is_empty());
         } else if fault == "w8b-join-flow-no-active" {
@@ -1354,7 +1354,7 @@ fn after_measured_stop_restore_passive_coverage_once_and_keep_tx_restricted() {
     dev.set_country(&mut radio, *b"UZ", &[(1, 10, true), (6, 10, true), (8, 10, false), (11, 10, true)]).unwrap();
     assert!(dev.prepare(AP, 8));
     assert_eq!(dev.rescan(&mut radio, &[]), Err(Error::Busy));
-    assert!(dev.clear());
+    assert!(dev.clear(None));
     assert_eq!(dev.rescan(&mut radio, &[13]), Err(Error::Unsupported));
     dev.rescan(&mut radio, &[]).unwrap();
     assert!(dev.io.sent.ends_with(&[0x5006, 0x3003, 0x3001]));
@@ -1388,9 +1388,14 @@ fn one_peer_can_acquire_a_late_id_during_tx_but_all_ids_must_be_released() {
         assert!(sent.is_ok() && dev.peer_id(7) && dev.peer_id(9) && dev.peer_id(2047));
         assert_eq!(dev.map_check().maps, 3);
         assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
-        assert_eq!(dev.clear(), fault == "late-map");
+        assert_eq!(dev.clear(None), fault == "late-map");
         assert_eq!(dev.peers.empty(), fault == "late-map");
         assert_eq!(dev.failed, fault == "late-map-missing");
+        if dev.failed {
+            assert_eq!(dev.stage(), "CLEAR UNMAP");
+            assert_eq!(dev.map_check().outstanding, 1);
+            assert_eq!(dev.map_check().detail, "TIMEOUT");
+        }
     }
 }
 
@@ -1425,13 +1430,17 @@ fn peer_delete_response_before_stop_must_match_and_cannot_replace_stop() {
         dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
         assert!(dev.prepare(AP, 8));
         dev.io.fault = fault;
-        assert_eq!(dev.clear(), fault == "deleted", "{fault}");
+        assert_eq!(dev.clear(None), fault == "deleted", "{fault}");
         assert_eq!(dev.failed, fault != "deleted", "{fault}");
+        if fault == "deleted-no-stop" {
+            assert_eq!(dev.stage(), "CLEAR STOP ACK");
+            assert_eq!(dev.map_check().detail, "TIMEOUT");
+        }
         if !dev.failed {
             assert!(dev.io.incoming[1].is_empty());
             assert!(dev.ap.is_none() && !dev.started && !dev.removing);
             assert!(dev.prepare(AP, 8));
-            assert!(dev.clear());
+            assert!(dev.clear(None));
         }
     }
 }
@@ -1472,7 +1481,7 @@ fn retry_only_confirmed_eapol_no_ack_with_new_ids_under_one_deadline() {
             assert_eq!(dev.ethernet(&frame, eapol), Err(Error::Transport));
         } else {
             for _ in 0..attempts { assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8))); }
-            assert!(dev.clear());
+            assert!(dev.clear(None));
             assert_eq!(dev.tx_check().status, status);
         }
     }
@@ -1489,7 +1498,7 @@ fn late_peer_deletion_can_be_consumed_once_during_the_next_survey() {
         dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
         if fault != "no-delete" {
             assert!(dev.prepare(AP, 8));
-            assert!(dev.clear());
+            assert!(dev.clear(None));
             assert_eq!(dev.delete_reply, Some(AP));
         }
         let mut body = [0; 12];
@@ -1503,7 +1512,7 @@ fn late_peer_deletion_can_be_consumed_once_during_the_next_survey() {
             assert_eq!(dev.delete_reply, None);
             assert_eq!(radio.pop_event(), Some(wmi::RadioEvent::ScanDone));
             assert!(dev.prepare(AP, 8));
-            assert!(dev.clear());
+            assert!(dev.clear(None));
         } else {
             assert_eq!(result, Err(Error::Transport), "{fault}");
             assert!(dev.failed && !radio.ready);
@@ -1531,7 +1540,7 @@ fn data_noack_has_a_completed_id_and_the_next_data_frame_can_succeed() {
                 assert!(dev.tx_check().copied && !dev.failed);
                 assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
             }
-            assert!(dev.clear());
+            assert!(dev.clear(None));
         } else {
             assert_eq!(dev.data(&frame), Err(Error::Transport), "{fault}");
         }
@@ -1566,7 +1575,7 @@ fn rekey_map_repeats_are_idempotent_only_for_the_selected_active_peer() {
     assert_eq!(dev.htt_control(&map), Err(Error::Transport));
     dev.removing = false;
     assert_eq!(dev.map_check().maps, 3);
-    assert!(dev.clear() && dev.peers.empty());
+    assert!(dev.clear(None) && dev.peers.empty());
 }
 
 #[test]
@@ -1625,5 +1634,56 @@ fn receive_burst_during_data_send_reaches_tx_completion_and_drains_in_order() {
     dev.io.fault = "";
     dev.data(&frame).unwrap();
     assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(8)));
-    assert!(!dev.failed && dev.queue.used == 0 && dev.clear());
+    assert!(!dev.failed && dev.queue.used == 0 && dev.clear(None));
+}
+
+#[test]
+fn management_disconnect_retires_only_a_complete_non_aliasing_queue_after_stop() {
+    use wmi::{rx_ring::RX_BASE, POOL_SIZE};
+    for fault in ["clean", "duplicate", "incomplete", "index", "foreign", "active-batch", "missing-stop"] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut radio = enabled(dev.dma);
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        assert!(dev.prepare(AP, 8));
+        assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
+        let posted = if fault == "index" { 3 } else { 127 };
+        dev.dma.store(POOL_SIZE, posted);
+        for i in 0..2 {
+            let slot = if fault == "duplicate" { 0 } else { i };
+            let at = RX_BASE + slot * BUF;
+            let mut pkt = vec![0x12, 0, 7, 0, 0, 0, 1, 0];
+            let offset = if fault == "foreign" && i == 1 { 4 } else { at };
+            pkt.extend_from_slice(&(u64::from(BASE) + offset as u64).to_le_bytes());
+            pkt.extend_from_slice(&48u32.to_le_bytes());
+            if fault != "incomplete" || i == 0 { dev.dma.store(at + 4, 1 << 31); }
+            dev.dma.store(at + 128, 0xabcd);
+            dev.io.queue(1, htc_packet(2, &pkt));
+        }
+        if fault == "missing-stop" { dev.io.fault = "deleted-no-stop"; }
+        let ok = dev.clear((fault != "active-batch").then_some(&mut radio));
+        assert_eq!(ok, fault == "clean", "{fault}");
+        assert_eq!(dev.failed, !ok);
+        if ok {
+            assert_eq!(dev.stage(), "CLEARED");
+            assert_eq!(dev.dma.load(POOL_SIZE), 1);
+            assert_eq!(radio.posted_rx, 1);
+            for i in 0..2 {
+                let at = RX_BASE + i * BUF;
+                assert_eq!(dev.dma.load(POOL_SIZE + 1024 + ((127 + i) % 128) * 8), BASE + at as u32);
+                assert_eq!(dev.dma.load(at + 4), 0);
+                assert_eq!(dev.dma.load(at + 128), 0);
+            }
+            assert!(dev.queue.count == 0 && dev.prepare(AP, 8));
+        } else {
+            assert_eq!(dev.stage(), if fault == "missing-stop" { "CLEAR STOP ACK" } else { "CLEAR RX" });
+            assert_eq!(dev.dma.load(POOL_SIZE), posted);
+            assert_eq!(radio.posted_rx, 127);
+            assert_eq!(dev.dma.load(RX_BASE + 4), 1 << 31);
+            assert_eq!(dev.dma.load(RX_BASE + 128), 0xabcd);
+            assert!(!dev.prepare(AP, 8));
+        }
+    }
 }

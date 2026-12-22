@@ -1,6 +1,6 @@
 //! HTT in-order RX for the selected WCN3990 BSS. No raw DMA address leaves this path.
 use super::{Error, Incoming, Phase, Station};
-use crate::wmi_htt::{rx_ring::{self, Record, PAYLOAD, RX_BASE}, Pool, BUF, MAX_ETH_FRAME, MIN_ETH_FRAME, POOL_SIZE};
+use crate::wmi_htt::{rx_ring::{self, Record, PAYLOAD}, Pool, BUF, MAX_ETH_FRAME, MIN_ETH_FRAME, POOL_SIZE};
 use dot11::frame;
 use zeroize::Zeroizing;
 
@@ -86,7 +86,7 @@ impl Station<'_> {
         let id = u16::from_le_bytes([payload[2], payload[3]]);
         let peer = unknown == 0 && self.io.peer_id(id);
         let pool = self.io.pool();
-        let mut posted = self.radio.posted_rx;
+        let posted = self.radio.posted_rx;
         if !self.radio.station_pool(pool) || pool.load(POOL_SIZE) as usize != posted {
             self.note("RX INDEX", payload.len(), None);
             return Err(Error::Transport);
@@ -128,21 +128,7 @@ impl Station<'_> {
             }
         }
         // Return only completed slots after copying. Zero DONE and the old packet before publication.
-        let pool = self.io.pool();
-        if !self.radio.station_pool(pool) { return Err(Error::Transport); }
-        while taken != 0 {
-            let slot = taken.trailing_zeros() as usize;
-            taken &= taken - 1;
-            let at = RX_BASE + slot * BUF;
-            for i in (0..BUF).step_by(4) { pool.store(at + i, 0); }
-            pool.store(POOL_SIZE + 1024 + posted * 8, (pool.base() + at as u64) as u32);
-            pool.store(POOL_SIZE + 1028 + posted * 8, 0);
-            posted = (posted + 1) % 128;
-        }
-        pool.barrier();
-        pool.store(POOL_SIZE, posted as u32);
-        pool.barrier();
-        self.radio.posted_rx = posted;
+        rx_ring::repost(self.radio, self.io.pool(), taken).map_err(|_| Error::Transport)?;
         self.dropped_header |= unknown;
         Ok(no_ack)
     }

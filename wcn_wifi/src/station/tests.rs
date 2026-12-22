@@ -48,6 +48,7 @@ impl Pool for Memory {
 
 #[derive(Default)]
 struct Io {
+    reclaim: bool,
     fail: &'static str,
     dma: Memory,
     ids: Vec<u32>,
@@ -144,7 +145,7 @@ impl PeerIo for Io {
         if matches!(self.fail, "noack" | "unclear") { return Err(Error::NoAck); }
         Ok(())
     }
-    fn clear(&mut self) -> bool { self.cleared += 1; !matches!(self.fail, "clear" | "unclear") }
+    fn clear(&mut self, linked_rx: Option<&mut WcnRadio>) -> bool { self.reclaim = linked_rx.is_some(); self.cleared += 1; !matches!(self.fail, "clear" | "unclear") }
 }
 
 fn radio(rsn: &[u8]) -> WcnRadio {
@@ -446,6 +447,7 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     assert!(matches!(s.event(), Some(RadioEvent::LinkDown { reason: 4, .. })));
     assert!(!s.linked() && s.handshake.is_none() && *s.pmk == [0; 32]);
     drop(s);
+    assert!(io.reclaim);
     assert_eq!((io.pair, io.group, io.cleared), (1, 2, 1));
     assert_eq!(r.joined_bssid, 0);
     ap.confirmation(sent.borrow().last().unwrap()).unwrap();
@@ -478,6 +480,7 @@ fn only_retired_eapol_loss_recycles_the_batch_and_allows_a_new_join() {
         assert!(matches!(s.event(), Some(RadioEvent::LinkDown { .. })));
         assert!(s.radio.can_rescan());
         drop(s);
+        assert!(!io.reclaim);
         assert_eq!(io.cleared, 1);
         let next = join(&mut r, &mut io);
         assert!(!next.linked());
