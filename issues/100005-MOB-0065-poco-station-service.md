@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-22, A116 paired station after restart) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for sustained Wi-Fi traffic and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-22, B117 rejoin failed before DHCP) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for sustained Wi-Fi traffic and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -127,3 +127,7 @@ The [A116 record](../docs/boards/poco-c40-wifi.md#wi-fi-15-station-and-paired-cl
 Effector journal replies with the USB relay down. The WCN counter
 reports missing acknowledgements. Sustained traffic and physical
 radio loss followed by a rejoin still need testing.
+
+### B117 (2026-12-22 UTC)
+
+The [paired trial](../docs/boards/poco-c40-wifi.md#b117-wireless-transfer-and-usb-confirmation-2026-12-22-utc) transferred the signed package over Wi-Fi. Authentication exhausted its retries after reboot. The next survey stopped WCN. USB recovered the trial with fallback A116. Wireless confirmation remains open.

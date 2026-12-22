@@ -92,3 +92,5 @@ The [A116 record](../docs/boards/poco-c40-wifi.md#wi-fi-15-station-and-paired-cl
 station with the touch client on 2026-12-22. The remembered network
 joined after restart. Manual correction of an incorrect key and
 selection latency still need a physical test on a disposable profile.
+
+The B117 transport trial kept the same client and did not test physical input.

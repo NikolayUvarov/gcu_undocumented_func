@@ -536,3 +536,7 @@ passed the 19-event burst test. Four wireless Effector logs returned
 across two failovers. At least 64 transmissions lacked an ACK. No
 session stop through uptime 810.819 s. Check a longer transfer,
 renewal and reconnection after a real radio loss separately.
+
+### B117 (2026-12-22 UTC)
+
+The [paired trial](../docs/boards/poco-c40-wifi.md#b117-wireless-transfer-and-usb-confirmation-2026-12-22-utc) transferred the signed package over Wi-Fi. Authentication exhausted its retries after reboot. The next survey stopped WCN. USB recovered the trial with fallback A116. Wireless confirmation remains open.
