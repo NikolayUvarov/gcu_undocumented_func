@@ -54,7 +54,7 @@ On `claude/000-KRN-0430-second-image-and-own-ud`, stacked on 0431 (`claude/000-K
 - **Refusals.** `SPAWN_RUNTIME` is refused as `ERR_INVALID` before any right is checked, on aarch64 and with `SPAWN_SERVICE` or `SPAWN_WORKERS`. `UD_ENTRY` is refused to a task without a runtime, for an address outside the runtime's executable pages, and on aarch64.
 - **Tests on this branch:** `udprobe` and `runtime_refusals_check` in the `smp` suite (criteria 2 and 4).
 - **Criteria 1, 3 and 5** need the runtime and the `linux` command. They are LNK's 000-LNK-0064 (`linuxrt`), on a branch stacked on this one. This issue closes there.
-- **Kernel lines:** +47 against 0431's budget of 9861, in a commit of its own. With 0431 (+141) that is +188, above the "well under 100" this issue expected; KRN decides.
+- **Kernel lines:** +47 against 0431's budget of 9861, in a commit of its own. With 0431 (+141) that is +188, above the "well under 100" this issue expected. The maintainer accepted the +188 lines on 2026-12-22 («Если надо добавить 188 строк - добавляй»).
 
 ## Related
 
@@ -70,7 +70,7 @@ Made by LNK under KRN's review. The kernel part is on `claude/000-KRN-0430-secon
   - `RuntimeInfo` at `RUNTIME_OFFSET` (3632);
   - `UD_ENTRY` (75) and `UD_SAVE_OFFSET` (2048).
 - **No Linux in the kernel.** The translation is `linuxrt` ([000-LNK-0064](000-LNK-0064-linuxrt-linux-programs-under-a-runtime.done)).
-- **Kernel budget** 9861 -> 9908 (+47), in a commit of its own (5484070ff). With 0431's +141 that is +188, above the "well under 100" this issue expected. That is KRN's decision.
+- **Kernel budget** 9861 -> 9908 (+47), in a commit of its own (5484070ff). With 0431's +141 that is +188, above the "well under 100" this issue expected. The maintainer accepted that on 2026-12-22.
 - **Criteria** (QEMU under TCG; tests, not proofs):
   1. lxprobe, and Rattle's `cat`, `cobscrc`, `heaponly` and `threads`, gave Linux's output and exit status under `linux <path>`, on `-cpu max` with 4 CPUs and with 1. THIRD_PARTY.md records Rattle.
   2. A native program's #UD still ends it as `EXIT_FAULT`, vector 6 (`udprobe` in the `smp` suite). Every x86 and aarch64 group passed at 000-LNK-0064's head.
