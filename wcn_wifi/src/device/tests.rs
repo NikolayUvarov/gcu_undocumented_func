@@ -497,11 +497,13 @@ impl CeBus for Fabric {
                     let status = match self.fault {
                         "tx-drop" => 1,
                         "tx-noack" => 2,
+                        "tx-late" => { for _ in 0..400 { now(); } 2 }
+                        "tx-lost-retry" if id == 0 => 2,
                         "tx-recover" if id < 2 => 2,
                         "tx-postpone" => 3,
                         _ => 0,
                     };
-                    if self.fault != "tx-timeout" {
+                    if self.fault != "tx-timeout" && !(self.fault == "tx-lost-retry" && id == 1) {
                         let returned = if self.fault == "tx-stale" { id.wrapping_sub(1) } else { id };
                         self.queue(1, htc_packet(2, &[7, status, 1, 0, returned, 0, 0, 0]));
                     }
@@ -536,7 +538,7 @@ fn bank_peer_tune_completion_and_removal_preserve_queued_rx_across_ce_wrap() {
         assert!(device.prepare(AP, 8));
         assert!(device.peer_id(7) && device.peer_id(9));
         assert!(device.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
-        assert!(device.ethernet(&[2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e], true));
+        assert!(device.ethernet(&[2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e], true).is_ok());
         let mut out = [0; BUF];
         assert_eq!(device.next(&mut out), Ok(Incoming::Htt(8)));
         assert_eq!(out[..8], [0x12, 0, 7, 0, 0, 0, 1, 0]);
@@ -1379,11 +1381,11 @@ fn one_peer_can_acquire_a_late_id_during_tx_but_all_ids_must_be_released() {
         assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
         let sent = dev.ethernet(&[2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e], true);
         if fault == "late-map-other" {
-            assert!(!sent && dev.failed && !dev.peer_id(2047));
+            assert!(sent.is_err() && dev.failed && !dev.peer_id(2047));
             assert_eq!(dev.map_check().detail, "PEER");
             continue;
         }
-        assert!(sent && dev.peer_id(7) && dev.peer_id(9) && dev.peer_id(2047));
+        assert!(sent.is_ok() && dev.peer_id(7) && dev.peer_id(9) && dev.peer_id(2047));
         assert_eq!(dev.map_check().maps, 3);
         assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
         assert_eq!(dev.clear(), fault == "late-map");
@@ -1440,6 +1442,8 @@ fn retry_only_confirmed_eapol_no_ack_with_new_ids_under_one_deadline() {
         ("tx-recover", true, 3, Some(0), "DONE", true),
         ("tx-noack", true, 3, Some(2), "DONE", false),
         ("tx-noack", false, 1, Some(2), "DONE", false),
+        ("tx-late", true, 1, Some(2), "DONE", false),
+        ("tx-lost-retry", true, 2, None, "TIMEOUT", false),
         ("tx-drop", true, 1, Some(1), "DONE", false),
         ("tx-postpone", true, 1, Some(3), "DONE", false),
         ("tx-timeout", true, 1, None, "TIMEOUT", false),
@@ -1456,13 +1460,16 @@ fn retry_only_confirmed_eapol_no_ack_with_new_ids_under_one_deadline() {
         assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
         let mut frame = [2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e];
         if !eapol { frame[12..].copy_from_slice(&[8, 0]); }
-        assert_eq!(dev.ethernet(&frame, eapol), success, "{fault}");
+        let result = if success { Ok(()) } else if status == Some(2) { Err(Error::NoAck) } else { Err(Error::Transport) };
+        assert_eq!(dev.ethernet(&frame, eapol), result, "{fault}");
         let check = dev.tx_check();
         assert_eq!((check.attempts, check.status, check.step), (attempts, status, step), "{fault}");
         assert!(check.copied && check.elapsed <= WAIT + 1);
         assert_eq!(dev.failed, status.is_none());
+        assert_eq!(check.submitted_ms > 0, attempts > 1);
+        if fault == "tx-late" { assert!(check.elapsed >= 400); }
         if dev.failed {
-            assert!(!dev.ethernet(&frame, eapol));
+            assert_eq!(dev.ethernet(&frame, eapol), Err(Error::Transport));
         } else {
             for _ in 0..attempts { assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8))); }
             assert!(dev.clear());
@@ -1542,7 +1549,7 @@ fn rekey_map_repeats_are_idempotent_only_for_the_selected_active_peer() {
     dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
     assert!(dev.prepare(AP, 8));
     assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
-    assert!(dev.ethernet(&[2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e], false));
+    assert!(dev.ethernet(&[2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e], false).is_ok());
     assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
     let mut map = [3, 0, 255, 7, 0, 0, 0, 0, 0, 0, 255, 1];
     map[4..10].copy_from_slice(&AP);

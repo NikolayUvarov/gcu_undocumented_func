@@ -25,7 +25,7 @@ pub trait PeerIo {
     fn prepare(&mut self, ap: Mac, channel: u8) -> bool;
     fn pool(&mut self) -> &mut dyn Pool;
     fn submit_wmi(&mut self, command: &[u8]) -> bool;
-    fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> bool;
+    fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> Result<(), Error>;
     fn data(&mut self, frame: &[u8]) -> Result<(), Error>;
     fn peer_id(&self, id: u16) -> bool;
     fn next(&mut self, out: &mut [u8]) -> Result<Incoming, Error>;
