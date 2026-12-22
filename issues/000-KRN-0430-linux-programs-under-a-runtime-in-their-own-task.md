@@ -1,6 +1,6 @@
 # 000-KRN-0430 — Linux programs under a runtime in their own task: a second image at spawn and the task's own #UD
 
-**Type:** kernel, ABI · **Owner:** `KRN`; LNK may make it under KRN's review · **Priority:** P2 · **Status:** open (2026-12-21) · **Blocked by:** [000-KRN-0431](000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.md) for programs with a large `.bss`; 264-KRN-0358 (760b80c89, in the landing queue), on which both are based · **Roadmap:** — (the maintainer, 2026-12-21: «да, начинай с запроса в KRN и прототипа») · **Constitution:** MC-1.7, MC-3.1, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.9
+**Type:** kernel, ABI · **Owner:** `KRN`; LNK may make it under KRN's review · **Priority:** P2 · **Status:** open (2026-12-21) · **Blocked by:** [000-KRN-0431](../issues-done/000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.done) for programs with a large `.bss`; 264-KRN-0358 (760b80c89, in the landing queue), on which both are based · **Roadmap:** — (the maintainer, 2026-12-21: «да, начинай с запроса в KRN и прототипа») · **Constitution:** MC-1.7, MC-3.1, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.9
 
 **Asked by:** LNK, 2026-12-21 (`internal-dev-messages`, `KRN/2026-12-21T1520Z-LNK-request-a-linux-personality-for-rattle-programs.md`). The aim is to run programs built with Rattle as applications on MIND Core x86_64. LNK's prototype (`000-LNK-0063`) puts the Linux translation in the kernel.
 
@@ -30,7 +30,7 @@ Each line of Linux semantics in the kernel would be TCB for every task. A server
    - `EFER.SCE` stays clear.
    - x86_64 only: the call is refused on aarch64 (`ERR_INVALID`), where Linux's `svc #0` is the native entry too.
 3. **The translation table is LNK's runtime (`linuxrt`), a program in LNK's directories, not KRN's.**
-   - LNK's table (point d) maps onto native calls: memory with [000-KRN-0431](000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.md) and `MEM_MAP_PRIVATE`; `clone` and `futex` with ABI 51's threads and futex (650-KRN-0355), so they need not be `-ENOSYS`.
+   - LNK's table (point d) maps onto native calls: memory with [000-KRN-0431](../issues-done/000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.done) and `MEM_MAP_PRIVATE`; `clone` and `futex` with ABI 51's threads and futex (650-KRN-0355), so they need not be `-ENOSYS`.
    - The Linux initial stack and auxv (point b) are built by the runtime before it jumps to the program's entry.
    - A program's start probes its stack with `rt_sigprocmask(3, top - 8 MiB, 0, 8)` and needs `-EINVAL` when that address is readable. The runtime answers from its own record of the windows it made; in the prototype an 8 MiB lazy stack window with an eager top did it (0431's ranges).
    - A write never answers 0: Rattle's `cat` loops on a write that took nothing, so the runtime waits in its native call.
