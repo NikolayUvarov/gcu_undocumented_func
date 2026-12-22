@@ -1,6 +1,6 @@
 # 261 — A mail client: IMAP and SMTP submission over TLS, in the manner of mutt
 
-**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** in progress (Stage 1 console utility and protocol modules done in QEMU on x86_64 and aarch64, 2026-12-11) · **Blocked by:** `APP` `mind::tui` widgets for full-screen stage; `NET` `parse.wit` extension for helper-isolated MIME/HTML; real-provider run (MC-12.1) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** in progress (console utility, full-screen mutt-manner `mind::tui` in `wm`, CI gate groups `000-KRN-0364`, and isolated `parse.wit` `5.3.0` IMAP/MIME/HTML session `261-NET-0119` done in QEMU on `x86_64` and `aarch64`, 2026-12-20; real-provider runs remain) · **Blocked by:** real-provider run (MC-12.1) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a mail program, beside the messengers.
 
@@ -82,11 +82,12 @@
 - **On real providers:** the maintainer's accounts, with each provider and its authentication stated (MC-12.1).
 - **Docs:** `docs/tools/README.md` and `README_RU.md`.
 
-## Progress (2026-12-11)
+## Progress (2026-12-20)
 
 - **[261-COM-0004](../issues-done/261-COM-0004-mail-and-mime-protocol-modules.done) — done:** `libmind::html`, `libmind::mime` and `libmind::mail` (`#![no_std]` + `alloc`) with byte-by-byte cut-tested IMAP4rev2 and RFC 6409 submission framing, SASL `PLAIN`/`XOAUTH2`/`OAUTHBEARER`, RFC 5322/2045–2049/2047/2231/3676 `format=flowed`, and safe HTML-to-text reduction (`tests/mail_host.rs`).
-- **[261-COM-0005](261-COM-0005-mail-console-client.md) — in progress:** console `mail` client (`x86_64` and `aarch64`), `tests/mail_stub.py`, QEMU `--suites mail` passed on `x86_64` and `aarch64` (0 remote-image canary hits, SASL `PLAIN` and `XOAUTH2`, attachment send/save verified by SHA-256), and bilingual guides (`docs/communications/mail.md`, `mail_RU.md`).
-- **[261-COM-0011](261-COM-0011-mail-fullscreen-tui.md) — in progress:** full-screen mutt-manner `mind::tui` `mail` (`mail` with no subcommand, folder switcher with unread counts, cycle-safe `In-Reply-To`/`References` envelope threading, `[N*r]` marks, safe reader with 0 remote-image fetches and `s` attachment save, built-in compose/quoted reply with single-send lock `MC-6.6`, draft save, and bounded `SLOT_OWN` offline cache) verified in QEMU `wm` on `x86_64` and `aarch64`. Open for `KRN` gate registration, `NET` `parse.wit` isolation, and named real-provider runs (`MC-12.1`).
+- **[261-NET-0119](../issues-done/261-NET-0119-mime-html-and-imap-in-the-parser-session.done) — done:** `idl/parse.wit` `5.2.0` + `5.3.0` zero-`alloc` `.bss`-backed WHATWG HTML5, RFC 5322 / MIME, and IMAP4rev2 `--session` calls inside `parse/` (`STAT CAPS=1`, `MC-11.11`), migrating `mail/` completely off in-process IMAP/MIME/HTML parsing.
+- **[261-COM-0005](261-COM-0005-mail-console-client.md) — in progress:** console `mail` client (`x86_64` and `aarch64`), `tests/mail_stub.py`, CI gate group registration (`000-KRN-0364`), isolated `parse --session` helper (`MC-11.11`), QEMU `--suites mail` passed on `x86_64` and `aarch64` (0 remote-image canary hits, SASL `PLAIN` and `XOAUTH2`, attachment send/save verified by SHA-256), and bilingual guides (`docs/communications/mail.md`, `mail_RU.md`). Open only for named real-provider runs (`MC-12.1`).
+- **[261-COM-0011](261-COM-0011-mail-fullscreen-tui.md) — in progress:** full-screen mutt-manner `mind::tui` `mail` (`mail` with no subcommand, folder switcher with unread counts, cycle-safe `In-Reply-To`/`References` envelope threading, `[N*r]` marks, safe reader over isolated `parse --session` with 0 remote-image fetches and `s` attachment save, built-in compose/quoted reply with single-send lock `MC-6.6`, draft save, and bounded `SLOT_OWN` offline cache) verified in QEMU `wm` on `x86_64` and `aarch64` (`000-KRN-0364`). Open only for named real-provider runs (`MC-12.1`).
 
 ## Related
 

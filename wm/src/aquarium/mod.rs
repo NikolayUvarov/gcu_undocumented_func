@@ -239,6 +239,12 @@ impl Aquarium {
     /// A tilt sensor has spoken.
     pub fn sensed(&self) -> bool { self.tilt.is_some() }
 
+    /// Whether `wm` should read the tilt sensor now: the horizon is level, paused or not and whatever the steering
+    /// (100005-APP-0214), or the steering is on and the scene moves (100005-APP-0206).
+    pub fn wants_tilt(&self) -> bool {
+        self.settings.horizon == Horizon::Level || (self.settings.steer != Steering::Off && !self.settings.paused)
+    }
+
     /// What wm logs once: the tilt's state when it changed, and the shrimp counted when they grew.
     pub fn tilt_news(&mut self) -> (Option<TiltState>, Option<u64>) {
         let (state, caught) = (self.tilt_state(), self.world.caught);

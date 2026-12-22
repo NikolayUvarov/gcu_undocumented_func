@@ -1,6 +1,6 @@
 # 950-COM-0017 — Native `msgd` server on MIND Core (`msgd.elf`, TLS 1.3 server role)
 
-**Type:** feature · **Owner:** `COM` / Antigravity · **Priority:** P2 · **Status:** in progress (2026-12-12: `msgd/` built for `x86_64` and `aarch64` and verified end-to-end in host tests and QEMU `--suites msg` on `x86_64` and `aarch64`) · **Blocked by:** `KRN` `init` `FLOW_ONLY` boot-service wiring ([requests-KRN.md](requests-KRN.md)); hardware run on a MIND machine with a public address (`MC-12.1`) · **Roadmap:** track G (user services), track D (session parsers), [950](950-our-own-micro-messenger.md) §4 · **Constitution:** MC-3.1, MC-6.6, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.3, MC-12.4
+**Type:** feature · **Owner:** `COM` / Antigravity · **Priority:** P2 · **Status:** in progress (2026-12-20: `msgd/` built for `x86_64` and `aarch64`, wired as an `init` `FLOW_ONLY` boot service in [950-KRN-0425](../issues-done/950-KRN-0425-msgd-as-a-boot-service.done), and verified end-to-end over TLS 1.3 in host tests and QEMU `--suites msg` on `x86_64` and `aarch64`) · **Blocked by:** hardware run on a MIND machine with a public address (`MC-12.1`) · **Roadmap:** track G (user services), track D (session parsers), [950](950-our-own-micro-messenger.md) §4 · **Constitution:** MC-3.1, MC-6.6, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -30,18 +30,18 @@ Stage 4 of [950](950-our-own-micro-messenger.md) (§4 line 98) calls for *"`msgd
 - [x] `msgd.elf` builds cleanly with zero warnings for `x86_64-unknown-none` and `aarch64-unknown-none-softfloat`.
 - [x] Host tests (`mmp/tests/native_msgd.rs`) verify `config.json` & `msgd.conf` parsing, plain-TCP refusal (`MC-11.6`), `/mmp/1/*` & `MMP1` refusal (`MC-12.4`), byte-offset crash-cut `.log`/`.idx`/`.tmp` recovery, 256 KiB E2EE DM & room file transfer, `> 256 KiB` refusal, tampered ciphertext refusal, and zero plaintext/filename bytes on disk.
 - [x] QEMU `--suites msg` passes on both `x86_64` and `aarch64` with `msg.elf` registering and exchanging E2EE messages and E2EE files against native `msgd.elf` inside MIND Core.
-- [ ] `init` starts `msgd` automatically as a `FLOW_ONLY` boot service with server-role `SLOT_TLS`, read-only `data/msgd/` scope, and private state directory ([requests-KRN.md](requests-KRN.md)).
+- [x] `init` starts `msgd` automatically as a `FLOW_ONLY` boot service with server-role `SLOT_TLS`, read-only `data/msgd/` scope, and private state directory ([950-KRN-0425](../issues-done/950-KRN-0425-msgd-as-a-boot-service.done)).
 - [ ] Hardware run of native `msgd.elf` on a named MIND machine with a public address (`MC-12.1`).
 
-## Progress (2026-12-12)
+## Progress (2026-12-20)
 
-- **Done (`msgd/`, `02_build.sh`, `mmp/tests/native_msgd.rs`, `tests/qemu_smoke.py`, `docs/communications/msgd{,_RU}.md` v2.1):**
+- **Done (`msgd/`, `02_build.sh`, `common/abi.rs`, `init/src/`, `mmp/tests/native_msgd.rs`, `tests/qemu_smoke.py`, `docs/communications/msgd{,_RU}.md` v2.2):**
   - Implemented `msgd/src/engine.rs` (`#![forbid(unsafe_code)]`) and `msgd/src/main.rs` (`#![no_std]`, `#![no_main]`) and registered `msgd.elf` in `02_build.sh` for `x86_64` and `aarch64`.
-  - Verified byte-offset crash-cut recovery, `/mmp/1/*` & `MMP1` refusals (`MC-12.4`), plain-TCP refusal (`MC-11.6`), `msgd invite --out`, and end-to-end E2EE message + small-file exchange between `msg.elf` and native `msgd.elf` in host tests and QEMU `--suites msg` on both `x86_64` and `aarch64`.
+  - Wired `msgd` as an `init` `FLOW_ONLY` boot service in [950-KRN-0425](../issues-done/950-KRN-0425-msgd-as-a-boot-service.done) (Handoff 54; 6 capabilities: `SLOT_VFS` read-only `data/msgd/`, `SLOT_OWN` private `system/own/msgd` / `ram:system/own/msgd`, `SLOT_NETWORK`, `SLOT_PARSE`, server-role `SLOT_TLS` without `BADGE_TLS_NO_DEVICE`, and `SLOT_LOG`; registered in the CI gate by [000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
+  - Verified byte-offset crash-cut recovery, `/mmp/1/*` & `MMP1` refusals (`MC-12.4`), plain-TCP refusal (`MC-11.6`), `[INIT] msgd NOT STARTED: ...` without config or listening grant, automatic boot-service TLS 1.3 serving with the device certificate signed by `keystore`, and end-to-end E2EE message + small-file exchange between `msg.elf` and boot-started `msgd.elf` surviving `svc restart msgd` on both `x86_64` and `aarch64`.
 - **Remaining:**
-  - `KRN` `init` `FLOW_ONLY` boot-service wiring requested in [requests-KRN.md](requests-KRN.md).
   - Named hardware run on a MIND machine with a public address (`MC-12.1`).
 
 ## Related
 
-- [950](950-our-own-micro-messenger.md), [950-COM-0014](../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [104000-KRN-0359](../issues-done/104000-KRN-0359-the-proxy-as-a-boot-service.done), [requests-KRN.md](requests-KRN.md).
+- [950](950-our-own-micro-messenger.md), [950-COM-0014](../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [950-KRN-0425](../issues-done/950-KRN-0425-msgd-as-a-boot-service.done), [104000-KRN-0359](../issues-done/104000-KRN-0359-the-proxy-as-a-boot-service.done).

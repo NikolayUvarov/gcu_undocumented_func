@@ -137,6 +137,9 @@ transport are not runtime prerequisites for this background.
     face), the last angle is held, since the angle there is the sensor's
     noise. A second after the last reading, the picture eases back along the
     screen. Paused, the scene stands still but the horizon still turns.
+  - **When the sensor is read.** `wm` reads it while the horizon is level,
+    paused or not and whatever the steering, and while the steering is on and
+    the scene moves (`Aquarium::wants_tilt`). Otherwise it reads nothing.
   - **How it is drawn.** The scene is drawn unturned into a larger grid of
     glyph cells around the screen's, through the same lens. Each cell of the
     screen then takes the cell its middle falls on, turned, a row counting as

@@ -250,7 +250,7 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
     assert_eq!(at(&units, "jr510_accel"), at(&units, "nvt_ts") + 1);
-    assert_eq!(at(&units, "wcn_wifi"), at(&units, "unred") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "msgd") + 1);
     assert_eq!(at(&units, "shell"), at(&units, "wcn_wifi") + 1);
     assert!(configurable("wcn_wifi"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys"));
@@ -263,21 +263,36 @@ fn the_phones_touch_panel_precedes_the_radio_in_the_image_table() {
     let units = units();
     assert_eq!(at(&units, "nvt_ts"), at(&units, "pmic_keys") + 1);
     assert_eq!(at(&units, "jr510_accel"), at(&units, "nvt_ts") + 1);
-    assert_eq!(at(&units, "wcn_wifi"), at(&units, "unred") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "msgd") + 1);
     assert!(at(&units, "nvt_ts") > at(&units, "vfs_server") && at(&units, "nvt_ts") > at(&units, "compositor"));
     assert!(configurable("nvt_ts") && configurable("jr510_accel"));
 }
 
 #[test]
 fn the_proxy_precedes_the_radio_after_its_broker_and_can_be_turned_off() {
-    // 104000-KRN-0359: unred between jr510_accel and wcn_wifi; after netpolicy, whose flow it needs, and tls,
+    // 104000-KRN-0359: unred between jr510_accel and msgd; after netpolicy, whose flow it needs, and tls,
     // whose client it holds when tls runs. Turning the broker off turns the proxy off.
     let units = units();
     assert_eq!(at(&units, "unred"), at(&units, "jr510_accel") + 1);
-    assert_eq!(at(&units, "wcn_wifi"), at(&units, "unred") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "msgd") + 1);
     assert!(at(&units, "unred") > at(&units, "netpolicy") && at(&units, "unred") > at(&units, "tls"));
     assert!(configurable("unred"));
     assert!(NEEDS.contains(&("unred", "netpolicy")));
+}
+
+#[test]
+fn msgd_starts_before_the_radio_after_netpolicy_tls_and_parse_and_can_be_turned_off() {
+    // 950-KRN-0425: msgd after unred, then the radio and shell; after netpolicy, tls and parse, all three of which it needs.
+    let units = units();
+    assert_eq!(at(&units, "msgd"), at(&units, "unred") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "wcn_wifi") + 1);
+    assert!(at(&units, "msgd") > at(&units, "netpolicy") && at(&units, "msgd") > at(&units, "tls") && at(&units, "msgd") > at(&units, "parse"));
+    assert!(configurable("msgd"));
+    for need in ["netpolicy", "tls", "parse"] {
+        assert!(NEEDS.contains(&("msgd", need)), "{need}");
+        let (plan, _) = parsed(&format!("disable {need}\n"));
+        assert_eq!(plan.needs[at(&units, "msgd")], Some(at(&units, need)), "{need}");
+    }
 }
 
 #[test]
@@ -305,6 +320,7 @@ fn the_maintainers_example_disables_and_orders() {
 fn turning_one_off_turns_off_what_needs_it() {
     let units = units();
     let (plan, _) = parsed("disable netstack\n");
+    for name in ["netpolicy", "tls", "ssh", "msgd"] { assert!(plan.needs[at(&units, name)].is_some(), "{name}"); }
     for name in ["netpolicy", "tls", "ssh"] { assert_eq!(plan.needs[at(&units, name)], Some(at(&units, "netstack")), "{name}"); }
     assert_eq!(plan.needs[at(&units, "updater")], None); // it only starts after tls when tls runs
     let (plan, _) = parsed("disable keystore\n");
