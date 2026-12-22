@@ -65,16 +65,20 @@ impl Station<'_> {
     /// Validate the entire completion list before allowing any of its frames to advance the session.
     pub fn htt_event(&mut self, payload: &[u8], random: &[u8; 32], now: u64) -> Result<(), Error> {
         self.tick(now)?;
-        let result = self.batch(payload, random, now);
-        if result.is_err() {
-            // A partial receive may have left buffers out of the ring.
-            let _ = self.disconnect(0);
-            self.radio.transport_failed();
+        match self.batch(payload, random, now) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(Error::NoAck),
+            Err(e) => {
+                // A partial receive may have left buffers out of the ring.
+                let _ = self.disconnect(0);
+                self.radio.transport_failed();
+                Err(e)
+            }
         }
-        result
     }
 
-    fn batch(&mut self, payload: &[u8], random: &[u8; 32], now: u64) -> Result<(), Error> {
+    // Report a lost reply only after returning the entire validated batch to firmware.
+    fn batch(&mut self, payload: &[u8], random: &[u8; 32], now: u64) -> Result<bool, Error> {
         let (items, unknown) = rx_ring::station_items(payload, self.linked() && self.install.is_none()).map_err(|why| {
             self.note(why, payload.len(), None);
             Error::Transport
@@ -104,6 +108,7 @@ impl Station<'_> {
             }
         }
         let mut processed = 0;
+        let mut no_ack = false;
         for (i, item) in items.enumerate() {
             let record = rx_ring::checked_slot(self.io.pool(), item, &mut processed).map_err(|why| {
                 self.note(why, payload.len(), None);
@@ -114,7 +119,12 @@ impl Station<'_> {
                     self.note("RX CHANGED", payload.len(), None);
                     return Err(Error::Transport);
                 }
-                self.msdu(record, random, now)?;
+                if !no_ack {
+                    match self.msdu(record, random, now) {
+                        Err(Error::NoAck) if self.phase == Phase::Down => no_ack = true,
+                        other => other?,
+                    }
+                }
             }
         }
         // Return only completed slots after copying. Zero DONE and the old packet before publication.
@@ -134,7 +144,7 @@ impl Station<'_> {
         pool.barrier();
         self.radio.posted_rx = posted;
         self.dropped_header |= unknown;
-        Ok(())
+        Ok(no_ack)
     }
 
     fn msdu(&mut self, record: Record, random: &[u8; 32], now: u64) -> Result<(), Error> {
