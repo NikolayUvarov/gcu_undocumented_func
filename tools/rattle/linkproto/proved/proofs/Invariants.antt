@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.linkproto_proved.crate.given use encode-given, decode-given, table_entry-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- encode: the block's code byte stays 1..254 at the loop head; every written byte but the open code slot is non-zero.
+abbrev pub encode {𝓁} : encode-given {𝓁, _}
+encode = record {
+  loop-i = λ now.
+    (now.i ≤ length now.data.now) ×
+    (now.code_at < now.o) × (now.o ≤ length now.out.old) ×
+    (length now.out.old ≡ length now.args.out.old) ×
+    (1 ≤ now.code) × (now.code ≤ 254) ×
+    ((j : ℕ) → j < now.o → j ≢ now.code_at → get_elem? now.out.old j ≢ Some 0);
+  loop-i-measure = λ now. length now.data - now.i;
+}
+
+-- decode: positions stay inside both slices; the inner copy stays inside the block that the code byte announced.
+abbrev pub decode {𝓁} : decode-given {𝓁, _}
+decode = record {
+  loop-i = λ now.
+    (now.i ≤ length now.data.now) × (now.o ≤ length now.out.old) ×
+    (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. length now.data - now.i;
+  loop-k = λ now.
+    (now.k ≤ now.n) × (now.o + now.n ≤ length now.out.old) ×
+    (now.i + 1 + now.n ≤ length now.data.now) × (now.i < length now.data.now) ×
+    (length now.out.old ≡ length now.args.out.old);
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+-- table_entry: eight halving steps.
+abbrev pub table_entry {𝓁} : table_entry-given {𝓁, _}
+table_entry = record {
+  loop-k = λ now. now.k ≤ 8;
+  loop-k-measure = λ now. 8 - now.k;
+}

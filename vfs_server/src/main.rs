@@ -58,6 +58,8 @@ const SCOPE_UNUSED_MS: u64 = 60_000; // a scope nobody took up ends after a minu
 const SCOPE_BADGE_FIRST: u16 = 0x100;
 // The label of the boot disk's log partition, which every computer can read and write (211-PRT-0006).
 const LOG_LABEL: &str = "MIND LOG";
+// A data partition or disk for large signed application packages off the 504 MiB FAT16 boot volume (264-UPD-0058).
+const APPS_LABEL: &str = "MIND APPS";
 
 fn error(e: fat::Error) -> Error {
     match e {
@@ -616,14 +618,17 @@ fn main(info: &'static BootInfo) {
                            if volume.writable() { " (DEVICE WRITABLE)" } else { " (READ-ONLY DEVICE)" });
             mind::println!("[VFS] THE BOOT VOLUME: {}, AND THE MANIFEST THE BOOTLOADER VERIFIED", describe(&info.boot_volume));
             volumes.push(Mounted { name: "", volume });
-            // The log partition on the same disk, by its label (211-KRN-0019): one its table lists, or another window.
+            // The log and application partitions on the same disk, by their labels (211-KRN-0019, 264-UPD-0058).
             let others: Vec<u32> = if found.whole { fat::fat_starts(&mut found.disk.clone()).into_iter().flatten().collect() } else { found.starts.clone() };
             for other in others.into_iter().filter(|&other| other != start) {
-                let Ok(log) = Volume::mount_at(found.disk.clone(), other) else { continue };
-                if !log.label().eq_ignore_ascii_case(LOG_LABEL) { continue; }
-                mind::println!("[VFS] MOUNTED FAT{} AT LBA {} AS LOG: ({} KB){}", log.bits(), other, log.total_bytes() / 1024, if log.writable() { "" } else { " (READ-ONLY DEVICE)" });
-                volumes.push(Mounted { name: "log", volume: log });
-                break;
+                let Ok(extra) = Volume::mount_at(found.disk.clone(), other) else { continue };
+                if extra.label().eq_ignore_ascii_case(LOG_LABEL) && !volumes.iter().any(|m| m.name == "log") {
+                    mind::println!("[VFS] MOUNTED FAT{} AT LBA {} AS LOG: ({} KB){}", extra.bits(), other, extra.total_bytes() / 1024, if extra.writable() { "" } else { " (READ-ONLY DEVICE)" });
+                    volumes.push(Mounted { name: "log", volume: extra });
+                } else if extra.label().eq_ignore_ascii_case(APPS_LABEL) && !volumes.iter().any(|m| m.name == "apps") {
+                    mind::println!("[VFS] MOUNTED FAT{} AT LBA {} AS APPS: ({} MB){}", extra.bits(), other, extra.total_bytes() >> 20, if extra.writable() { "" } else { " (READ-ONLY DEVICE)" });
+                    volumes.push(Mounted { name: "apps", volume: extra });
+                }
             }
             // What was read so far, the manifest's sectors among them, tells this medium from another (000-KRN-0079).
             found.disk.mounted();
@@ -644,6 +649,24 @@ fn main(info: &'static BootInfo) {
         mind::println!("[VFS] MOUNTED FAT{} FROM {} AS MODELS: ({} MB, READ-ONLY)", volume.bits(), device_name(volume.disk.kind()), volume.total_bytes() >> 20);
         volumes.push(Mounted { name: "models", volume });
         break;
+    }
+    // A volume labelled MIND APPS on another drive holds large signed application packages off the boot volume (264-UPD-0058).
+    if !volumes.iter().any(|m| m.name == "apps") {
+        for found in disks.iter().enumerate().filter(|&(index, _)| Some(index) != boot_disk).map(|(_, found)| found) {
+            let mounted = if found.whole {
+                Volume::mount(found.disk.clone()).ok().filter(|v| v.label().eq_ignore_ascii_case(APPS_LABEL))
+                    .or_else(|| found.starts.iter().filter_map(|&start| Volume::mount_at(found.disk.clone(), start).ok()).find(|v| v.label().eq_ignore_ascii_case(APPS_LABEL)))
+            } else {
+                found.starts.iter().filter_map(|&start| Volume::mount_at(found.disk.clone(), start).ok()).find(|v| v.label().eq_ignore_ascii_case(APPS_LABEL))
+            };
+            let Some(mut volume) = mounted else { continue };
+            volume.disk.mounted();
+            checked_if_dirty(&mut volume);
+            mind::println!("[VFS] MOUNTED FAT{} FROM {} AS APPS: ({} MB){}", volume.bits(), device_name(volume.disk.kind()), volume.total_bytes() >> 20,
+                           if volume.writable() { "" } else { " (READ-ONLY DEVICE)" });
+            volumes.push(Mounted { name: "apps", volume });
+            break;
+        }
     }
     // On a live boot the installer keeps every whole disk but the boot volume's, the RAM disks left out (352-KRN-0269).
     let live = (info.boot_volume.kind == VOLUME_ELTORITO).then(|| volumes.iter().find(|m| m.name.is_empty()).map(|m| m.volume.disk.clone())).flatten().map(|source| {

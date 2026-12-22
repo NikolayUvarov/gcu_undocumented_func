@@ -944,18 +944,7 @@ fn open_tls_session(host: &str, address: u32, port: u16, pin: Option<&[u8; 32]>)
         Err(_) => return Err(Fail(EXIT_NET, String::from("no TLS client lent by launcher"))),
     };
     let outcome = match pin {
-        Some(spki) => {
-            let mut pins = List::<tls::Pin, 2>::default();
-            let mut digest = List::default();
-            for &b in spki {
-                digest.push(b);
-            }
-            pins.push(tls::Pin {
-                kind: tls::PinKind::Spki,
-                digest,
-            });
-            tls::connect_pins(TLS, session, host, address, port, pins.as_slice(), CONNECT_MS)
-        }
+        Some(spki) => tls::connect_pinned(TLS, session, host, address, port, spki, CONNECT_MS),
         None => tls::connect(TLS, session, host, address, port, false, CONNECT_MS),
     };
     match outcome {

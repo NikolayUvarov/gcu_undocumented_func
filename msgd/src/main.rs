@@ -210,14 +210,30 @@ fn json_whole_string(ep: Endpoint, body: &[u8], index: u32, first: &str) -> Resu
 
 struct VfsStoreBackend;
 
+static LIVE_OWN_LOGGED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 impl VfsStoreBackend {
     fn open_root() -> Result<u32, String> {
         if !mind::fs::own::given() {
             return Err(String::from("SLOT_OWN not granted to msgd"));
         }
-        vfs::root(OWN, "")
-            .map_err(|_| String::from("SLOT_OWN root IPC failed"))?
-            .map_err(|e| format!("SLOT_OWN root: {e:?}"))
+        match vfs::root(OWN, "") {
+            Ok(Ok(h)) => Ok(h),
+            Ok(Err(vfs::Error::Denied)) => match vfs::root(OWN, "ram") {
+                Ok(Ok(h)) => {
+                    if !LIVE_OWN_LOGGED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                        mind::println!(
+                            "[MSGD] PRIVATE VOLATILE STATE IN ram:system/own/msgd (GONE AT NEXT BOOT, MC-12.3)"
+                        );
+                    }
+                    Ok(h)
+                }
+                Ok(Err(e)) => Err(format!("SLOT_OWN root (ram): {e:?}")),
+                Err(_) => Err(String::from("SLOT_OWN root (ram) IPC failed")),
+            },
+            Ok(Err(e)) => Err(format!("SLOT_OWN root: {e:?}")),
+            Err(_) => Err(String::from("SLOT_OWN root IPC failed")),
+        }
     }
 
     fn resolve_parent<'a>(root: u32, rel_path: &'a str, create_dir: bool) -> Result<(u32, bool, &'a str), String> {
@@ -480,17 +496,28 @@ impl FsBackend for VfsStoreBackend {
     }
 }
 
-fn load_config(config_path: &str, parser: &mut IsolatedParser) -> Result<Config, String> {
+fn load_config(config_path: &str, parser: &mut IsolatedParser, boot_service: bool) -> Result<Config, String> {
     if mind::dev::cap_info(SLOT_VFS).0 != CAP_KIND_ENDPOINT {
         return Ok(Config::default());
     }
+    if boot_service && config_path == engine::DEFAULT_CONFIG_PATH {
+        mind::fs::use_scope(Endpoint(SLOT_VFS), "data/msgd");
+    }
     let opened = match mind::fs::File::open(config_path) {
-        Ok(f) => Some(f),
-        Err(_) if config_path == engine::DEFAULT_CONFIG_PATH => {
+        Ok(f) => {
+            if boot_service && config_path == engine::DEFAULT_CONFIG_PATH {
+                mind::println!("[MSGD] data/msgd/config.json READ THROUGH THE SCOPE OF data/msgd/");
+            }
+            Some(f)
+        }
+        Err(_) if !boot_service && config_path == engine::DEFAULT_CONFIG_PATH => {
             // If `init` lent a read-only `Dir::scope` of `data/msgd/` in `SLOT_VFS`, open relative to that scope.
             mind::fs::use_scope(Endpoint(SLOT_VFS), "data/msgd");
-            mind::fs::File::open(config_path).ok()
+            mind::fs::File::open(config_path).ok().inspect(|_| {
+                mind::println!("[MSGD] data/msgd/config.json READ THROUGH THE SCOPE OF data/msgd/");
+            })
         }
+        Err(e) if boot_service => return Err(format!("{config_path}: {e:?}")),
         Err(e) => return Err(format!("{config_path}: {e:?}")),
     };
     let Some(file) = opened else {
@@ -1187,7 +1214,7 @@ fn main(_info: &'static BootInfo) {
             let _ = mind::ipc::drop_cap(SLOT_NETWORK);
             let _ = mind::ipc::drop_cap(SLOT_TLS);
             let mut parser = IsolatedParser::new();
-            let cfg = match load_config(&config_path, &mut parser) {
+            let cfg = match load_config(&config_path, &mut parser, !interactive) {
                 Ok(c) => c,
                 Err(e) => {
                     mind::println!("[MSGD] CONFIG REFUSED ({config_path}): {e}");
@@ -1262,7 +1289,7 @@ fn main(_info: &'static BootInfo) {
     let _ = mind::ipc::drop_cap(SLOT_FILE);
 
     let mut parser = IsolatedParser::new();
-    let cfg = match load_config(&config_path, &mut parser) {
+    let cfg = match load_config(&config_path, &mut parser, !interactive) {
         Ok(c) => c,
         Err(e) => {
             mind::println!("[MSGD] CONFIG REFUSED ({config_path}): {e}");

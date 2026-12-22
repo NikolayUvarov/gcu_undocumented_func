@@ -7,22 +7,28 @@ extern crate alloc;
 
 use alloc::string::String;
 use mind::abi::{CAP_KIND_ENDPOINT, SLOT_WIFI};
+use mind::input::Input;
 use mind::ipc::Endpoint;
 use mind::tui::{Terminal, DARK};
 use wifi::headless::{self, Command};
 use wifi::service::Service;
 use wifi::station::{Absent, Demo, Station};
-use wifi::view::{Flow, Wifi};
+use wifi::view::{Flow, Mode, Wifi};
 
 mind::request!(REQUEST_WIFI);
 
-// How often the link's state is read, and a scan made again, in ms.
+// Keep the link status current without periodic radio scans.
 const POLL_MS: usize = 500;
-const SCAN_MS: usize = 15_000;
+
+fn present(term: &mut Terminal, view: &Wifi) {
+    let cursor = view.draw(&mut term.grid(), &DARK);
+    term.set_cursor(cursor);
+    term.present();
+}
 
 mind::entry!(main);
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("wifi — the Wi-Fi networks around: their names, signal and protection; Enter joins one, with a passphrase typed\nwithout echo that the station may keep (in keystore, never in a file).\nUsage: wifi [--demo] [--countries]\n↑↓ choose, Enter: join, r or F5: scan again, d: leave, f: forget, c: the country (typing finds one), q or Esc: quit;\n--countries opens the country list at once, as wm's Settings, Network, Country does.\nWithout a screen (scripts, tests): wifi join <name> [--passphrase-file <file>] [--remember]: the file's first line is\nthe name, its second the passphrase; it logs JOINED, REFUSED with the station's reason, or NO ANSWER after 60 s, and\nends with 0, 1 or 2 (3: no station); wifi status: the link as one line; wifi leave;\nwifi scan: the networks around, one line each, strongest first, then their count.\nwifi country [<code>]: the country the station runs under, asked for and applied, or a change to it (UZ, DE…: the station\nleaves the network first); wifi countries [<text>]: the catalogue's countries, those whose code or name holds the text;\nwifi channels [<code>]: the radio's channels under a country, or under the one applied.\nThe 802.11 station that serves it is the network track's wlan (idl/wifi.wit), whose client the shell lends when a radio\nruns; --demo shows the program with a stand-in station and no radio.");
+    mind::about!("wifi — the Wi-Fi networks around: their names, signal and protection; Enter joins one, with a passphrase typed\nmasked by default, F2 shows only your current input, Tab requests saving in keystore.\nUsage: wifi [--demo] [--countries]\n↑↓ choose, Enter: join, p: replace password, r or F5: scan again, d: leave, f: forget, c: the country (typing finds one), q or Esc: quit;\n--countries opens the country list at once, as wm's Settings, Network, Country does.\nWithout a screen (scripts, tests): wifi join <name> [--passphrase-file <file>] [--remember]: the file's first line is\nthe name, its second the passphrase; it logs JOINED, REFUSED with the station's reason, or NO ANSWER after 60 s, and\nends with 0, 1 or 2 (3: no station); wifi status: the link as one line; wifi leave;\nwifi scan: the networks around, one line each, strongest first, then their count.\nwifi country [<code>]: the country the station runs under, asked for and applied, or a change to it (UZ, DE…: the station\nleaves the network first); wifi countries [<text>]: the catalogue's countries, those whose code or name holds the text;\nwifi channels [<code>]: the radio's channels under a country, or under the one applied.\nThe 802.11 station that serves it is the network track's wlan (idl/wifi.wit), whose client the shell lends when a radio\nruns; --demo shows the program with a stand-in station and no radio.");
     let args = mind::process::args_str();
     let demo = args.split_whitespace().any(|w| w == "--demo");
     // wm's Settings, Network, Country (550-APP-0082): the screen opens at the country list.
@@ -42,32 +48,62 @@ fn main(info: &'static mind::BootInfo) {
     let Some(mut term) = Terminal::open(info, "wifi") else { return };
     let mut view = Wifi::new(demo);
     view.windowed = term.screen().is_none();
+    mind::input::pointer(true);
+    term.show_pointer(true);
     view.refresh(station);
     view.poll(station);
     if countries && view.problem.is_none() { view.open_countries(station); }
-    let mut scanned = mind::time::uptime_ms();
+    let mut polled = mind::time::uptime_ms();
     mind::println!("[WIFI] READY {}x{}{} {}", term.cols(), term.rows(), if demo { " DEMO" } else { "" }, match &view.problem { Some(_) => String::from("NO STATION"), None => view.status() });
     // The line under the list, in the log too when it changes: the station's answers (never a passphrase).
     let mut said = String::new();
-    let mut say = |view: &Wifi| if view.notice != said { said = view.notice.clone(); if !said.is_empty() { mind::println!("[WIFI] NOTICE {}", said); } };
+    let mut dirty = true;
+    let mut reported = view.status();
     loop {
-        let cursor = { let mut grid = term.grid(); view.draw(&mut grid, &DARK) };
-        term.set_cursor(cursor);
-        term.present();
-        let Some(key) = mind::input::wait_key(POLL_MS) else {
-            if view.problem.is_none() {
-                let before = view.status();
-                view.poll(station);
-                if mind::time::uptime_ms() - scanned >= SCAN_MS { view.refresh(station); scanned = mind::time::uptime_ms(); }
-                if view.status() != before { mind::println!("[WIFI] {}", view.status()); }
-                say(&view);
-            }
-            continue;
+        if dirty || mind::windowed::resize_pending() {
+            present(&mut term, &view);
+            dirty = false;
+        }
+        let input = mind::input::read_input();
+        let size = (term.cols(), term.rows());
+        let show = |wifi: &Wifi| present(&mut term, wifi);
+        let flow = match input {
+            Some(Input::Key(event)) => mind::keys::Key::from_event(event.to_word()).map(|key| view.key(key, station, show)),
+            Some(Input::Pointer(p)) => Some(view.pointer(p.x, p.y, p.buttons & mind::abi::POINTER_LEFT != 0,
+                p.wheel, size, station, show)),
+            None => None,
         };
-        if let Flow::Quit = view.key(key, station) { break; }
-        say(&view);
-        mind::println!("[WIFI] {}", view.status());
+        match flow {
+            Some(Flow::Quit) => break,
+            Some(Flow::Continue) => dirty = true,
+            Some(Flow::Motion) if !view.windowed => { term.present(); }
+            _ => {}
+        }
+        let polling = view.problem.is_none() && matches!(view.mode, Mode::List);
+        if !dirty && polling && mind::time::uptime_ms().saturating_sub(polled) >= POLL_MS {
+            let before = view.link.clone();
+            view.poll(station);
+            polled = mind::time::uptime_ms();
+            dirty = view.link != before || view.notice != said || view.problem.is_some();
+        }
+        if dirty {
+            if view.notice != said {
+                said = view.notice.clone();
+                if !said.is_empty() { mind::println!("[WIFI] NOTICE {}", said); }
+            }
+            let status = view.status();
+            if status != reported {
+                mind::println!("[WIFI] {}", status);
+                reported = status;
+            }
+        }
+        if input.is_none() && !dirty {
+            // Both keys and pointer presses wake the wait early, on the console and through wm.
+            let elapsed = if polling { mind::time::uptime_ms().saturating_sub(polled) } else { 0 };
+            if elapsed < POLL_MS { mind::time::sleep(POLL_MS - elapsed); }
+        }
     }
+    mind::input::pointer(false);
     mind::println!("[WIFI] DONE");
 }
 

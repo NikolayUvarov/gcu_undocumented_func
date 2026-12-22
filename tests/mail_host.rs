@@ -11,6 +11,130 @@ extern crate alloc;
 #[path = "../common/abi.rs"]
 pub mod abi;
 #[allow(dead_code)]
+#[path = "../libmind/src/arch/mod.rs"]
+pub mod arch;
+#[allow(dead_code)]
+#[path = "../libmind/src/sys.rs"]
+pub mod sys;
+#[allow(dead_code)]
+pub mod dev {
+    pub fn cap_info(_slot: usize) -> (usize, usize, usize) {
+        (0, 0, 0)
+    }
+}
+#[allow(dead_code)]
+pub mod mem {
+    pub struct Pages(Vec<u8>);
+    impl Pages {
+        pub fn new(bytes: usize) -> Option<Self> {
+            Some(Self(vec![0; bytes]))
+        }
+        pub fn len(&self) -> usize {
+            self.0.len()
+        }
+        pub fn as_slice(&self) -> &[u8] {
+            &self.0
+        }
+        pub fn as_mut_slice(&mut self) -> &mut [u8] {
+            &mut self.0
+        }
+        pub fn share(&self) -> crate::sys::Result<usize> {
+            Err(crate::sys::Error::Rights)
+        }
+    }
+    pub struct Mapping;
+    impl Mapping {
+        pub fn new(_slot: usize) -> crate::sys::Result<Self> {
+            Err(crate::sys::Error::Rights)
+        }
+        pub fn len(&self) -> usize {
+            0
+        }
+        pub fn as_slice(&self) -> &[u8] {
+            &[]
+        }
+        pub fn as_mut_slice(&mut self) -> &mut [u8] {
+            &mut []
+        }
+    }
+}
+#[allow(dead_code)]
+pub mod ipc {
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Message {
+        pub data: [usize; 2],
+        pub cap: usize,
+        pub moved: bool,
+    }
+    impl Message {
+        pub fn new(a: usize, b: usize) -> Self {
+            Self {
+                data: [a, b],
+                cap: 0,
+                moved: false,
+            }
+        }
+        pub fn with_cap(mut self, cap: usize, _rights: u8) -> Self {
+            self.cap = cap;
+            self
+        }
+        pub fn with_cap_moved(mut self, cap: usize, _rights: u8) -> Self {
+            self.cap = cap;
+            self.moved = true;
+            self
+        }
+    }
+    #[derive(Clone, Copy, Debug)]
+    pub struct Received {
+        pub data: [usize; 2],
+        pub sender: u64,
+        pub badge: u16,
+        pub cap_received: bool,
+        pub is_call: bool,
+        pub irq: Option<usize>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Endpoint(pub usize);
+    impl Endpoint {
+        pub fn call(&self, _m: &Message, _r: usize) -> crate::sys::Result<Received> {
+            Err(crate::sys::Error::Peer)
+        }
+        pub fn call_timeout(&self, _m: &Message, _r: usize, _ms: u32) -> crate::sys::Result<Received> {
+            Err(crate::sys::Error::Peer)
+        }
+    }
+    pub fn kind(_slot: usize) -> usize {
+        0
+    }
+    pub fn reply(_m: &Message) -> crate::sys::Result<()> {
+        Ok(())
+    }
+    pub fn save_reply() -> crate::sys::Result<usize> {
+        Ok(0)
+    }
+    pub fn reply_saved(_s: usize, _m: &Message) -> crate::sys::Result<()> {
+        Ok(())
+    }
+    pub fn drop_cap(_s: usize) -> crate::sys::Result<()> {
+        Ok(())
+    }
+    pub fn revoke(_s: usize) -> crate::sys::Result<usize> {
+        Ok(0)
+    }
+}
+#[allow(dead_code)]
+pub mod idl {
+    #[path = "../../libmind/src/idl/codec.rs"]
+    pub mod codec;
+    #[path = "../../libmind/src/idl/wire.rs"]
+    pub mod wire;
+    #[path = "../../libmind/src/idl/parse.rs"]
+    pub mod parse;
+}
+#[allow(dead_code)]
+#[path = "../libmind/src/mail_session_parse.rs"]
+pub mod mail_session_parse;
+#[allow(dead_code)]
 #[path = "../common/font16.rs"]
 pub mod font16;
 #[allow(dead_code)]
@@ -618,5 +742,262 @@ fn mail_tui_threading_cycle_safety_reader_reply_compose_and_offline_cache() {
     }
     // Second Ctrl+S while send is in flight returns None (MC-6.6).
     assert_eq!(screen.key(Key(event(0, 's' as u32, MOD_CTRL))), MailAction::None);
+}
+
+#[test]
+fn parse_session_5_3_mime_html_dom_and_imap_bounds_and_malformed() {
+    use html::{ParsedDom, reduce_dom_to_text};
+    use idl::parse::{ImapEvent, ImapKind, MimeEnvelope, MimePartKind, MimePartPage};
+    use mail_session_parse::{IMAP_BUF_MAX, MIME_RAW_MAX, MailSessionState};
+
+    let mut state: Box<MailSessionState> = unsafe {
+        let layout = std::alloc::Layout::new::<MailSessionState>();
+        let ptr = std::alloc::alloc_zeroed(layout) as *mut MailSessionState;
+        assert!(!ptr.is_null());
+        Box::from_raw(ptr)
+    };
+
+    // 1. MIME session bounds & malformed calls before load.
+    let mut env_out = MimeEnvelope::default();
+    let mut parts_out = MimePartPage::default();
+    assert!(state.fill_mime_envelope(&mut env_out).is_err());
+    assert!(state.fill_mime_parts(0, &mut parts_out).is_err());
+    assert!(state.mime_part_chunk(0, 0).is_err());
+
+    // Oversized MIME input (> MIME_RAW_MAX) is refused cleanly.
+    let big_chunk = vec![b'A'; 60_000];
+    let mut fed = 0usize;
+    let mut over_err = false;
+    while fed <= MIME_RAW_MAX + 60_000 {
+        if state.mime_load(fed == 0, true, &big_chunk).is_err() {
+            over_err = true;
+            break;
+        }
+        fed += big_chunk.len();
+    }
+    assert!(over_err, "MIME load past MIME_RAW_MAX must fail");
+
+    // 2. Multi-chunk MIME message with nested multipart/alternative, RFC 2047 split UTF-8, KOI8-R,
+    //    RFC 2231 split filename, path traversal filename, >4000-byte binary attachment, and hostile HTML.
+    let large_bin: Vec<u8> = (0..9123).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+    let large_b64 = base64_encode_mime(&large_bin);
+    let raw_mail = format!(
+        concat!(
+            "From: =?UTF-8?B?0JDQu9C4?= =?UTF-8?B?0YHQsA==?= <alice@mind.test>\r\n",
+            "To: \"Bob, Jr.\" <bob@mind.test>, Team: carol@mind.test (Carol);\r\n",
+            "Cc: =?KOI8-R?B?9MXT1A==?= <koi@mind.test>\r\n",
+            "Subject: =?UTF-8?Q?Status_=F0=9F=9A=80_&_Report?=\r\n",
+            "Date: Fri, 12 Dec 2026 02:00:00 +0000\r\n",
+            "Message-ID: <msg-42@mind.test>\r\n",
+            "In-Reply-To: <parent@mind.test>\r\n",
+            "References: <root@mind.test> <parent@mind.test>\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"outer-b\"\r\n",
+            "\r\n",
+            "--outer-b\r\n",
+            "Content-Type: multipart/alternative; boundary=\"alt-b\"\r\n",
+            "\r\n",
+            "--alt-b\r\n",
+            "Content-Type: text/plain; charset=utf-8; format=flowed\r\n",
+            "Content-Transfer-Encoding: quoted-printable\r\n",
+            "\r\n",
+            "First flowed part =\r\nwith soft break \r\nand second half.\r\n",
+            "--alt-b\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "\r\n",
+            "<html><head><title>HiddenTitle</title><script>evil()</script></head>",
+            "<body><h1>Alert</h1><div style=\"display: none\">HIDDEN_INJECTION</div>",
+            "<img src=\"https://tracker.evil/open.png\">",
+            "<img src=\"https://cdn.mind.test/arch.png\" alt=\"Architecture diagram\">",
+            "<p>Check <a href=\"https://real.mind.test/doc\">https://fake.mind.test/doc</a> ",
+            "and <a href=\"java&#x09;script:alert(1)\">trap</a></p></body></html>\r\n",
+            "--alt-b--\r\n",
+            "--outer-b\r\n",
+            "Content-Type: application/pdf\r\n",
+            "Content-Disposition: attachment;\r\n",
+            " filename*0*=UTF-8'ru'%D0%9E%D1%82;\r\n",
+            " filename*1*=%D1%87%D1%91%D1%82.pdf\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "{}\r\n",
+            "--outer-b\r\n",
+            "Content-Type: application/octet-stream; name=\"../../boot/kernel.elf\"\r\n",
+            "Content-Disposition: attachment; filename=\"../../boot/kernel.elf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "AAECAw==\r\n",
+            "--outer-b--\r\n"
+        ),
+        large_b64
+    );
+
+    let bytes = raw_mail.as_bytes();
+    let mut pos = 0usize;
+    let mut part_cnt = 0u32;
+    while pos < bytes.len() {
+        let end = (pos + 257).min(bytes.len());
+        let more = end < bytes.len();
+        part_cnt = state.mime_load(pos == 0, more, &bytes[pos..end]).unwrap();
+        pos = end;
+    }
+    assert_eq!(part_cnt, 4);
+    state.fill_mime_envelope(&mut env_out).unwrap();
+    assert_eq!(env_out.from.as_slice()[0].name.as_str(), "Алиса");
+    assert_eq!(env_out.from.as_slice()[0].email.as_str(), "alice@mind.test");
+    assert_eq!(env_out.to.as_slice().len(), 2);
+    assert_eq!(env_out.to.as_slice()[0].name.as_str(), "Bob, Jr.");
+    assert_eq!(env_out.to.as_slice()[1].name.as_str(), "Carol");
+    assert_eq!(env_out.cc.as_slice()[0].name.as_str(), "Тест");
+    assert_eq!(env_out.subject.as_str(), "Status 🚀 & Report");
+    assert_eq!(env_out.in_reply_to.as_str(), "<parent@mind.test>");
+    assert_eq!(env_out.references.as_slice().len(), 2);
+
+    state.fill_mime_parts(0, &mut parts_out).unwrap();
+    let ps = parts_out.page.as_slice();
+    assert_eq!(ps.len(), 4);
+    assert_eq!(ps[0].kind, MimePartKind::TextPlain);
+    assert_eq!(ps[1].kind, MimePartKind::TextHtml);
+    assert_eq!(ps[2].kind, MimePartKind::Attachment);
+    assert_eq!(ps[2].filename.as_str(), "Отчёт.pdf");
+    assert_eq!(ps[2].decoded_len as usize, large_bin.len());
+    assert_eq!(ps[3].filename.as_str(), "kernel.elf");
+
+    let plain_bytes = state.mime_part_chunk(0, 0).unwrap().to_vec();
+    assert_eq!(
+        std::str::from_utf8(&plain_bytes).unwrap(),
+        "First flowed part with soft break and second half."
+    );
+
+    // HTML part reduced via WHATWG `ParsedDom` (`parse.wit` 5.2 + 5.3 pipeline).
+    let html_bytes = state.mime_part_chunk(1, 0).unwrap().to_vec();
+    let dom = ParsedDom::parse_local(&html_bytes);
+    let reduced = reduce_dom_to_text(&dom);
+    assert!(!reduced.text.contains("HiddenTitle"));
+    assert!(!reduced.text.contains("evil()"));
+    assert!(!reduced.text.contains("HIDDEN_INJECTION"));
+    assert!(!reduced.text.contains("javascript:"));
+    assert_eq!(reduced.remote_images_blocked, 2);
+    assert!(reduced.text.contains("[image: Architecture diagram]"));
+    assert!(reduced
+        .text
+        .contains("https://fake.mind.test/doc <https://real.mind.test/doc>"));
+
+    // Multi-chunk 4000-byte streaming read of 9123-byte binary attachment + out-of-bounds checks.
+    let mut reassembled = Vec::new();
+    while reassembled.len() < large_bin.len() {
+        let ch = state.mime_part_chunk(2, reassembled.len() as u32).unwrap();
+        assert!(!ch.is_empty() && ch.len() <= 4000);
+        reassembled.extend_from_slice(ch);
+    }
+    assert_eq!(reassembled, large_bin);
+    assert_eq!(state.mime_part_chunk(2, large_bin.len() as u32).unwrap().len(), 0);
+    assert!(state.mime_part_chunk(2, large_bin.len() as u32 + 1).is_err());
+    assert!(state.mime_part_chunk(99, 0).is_err());
+
+    // 3. IMAP4rev2 session streaming cut at every byte offset + >64 ESEARCH paging + malformed refusals.
+    let body_lit = b"From: Alice <alice@mind.test>\r\nSubject: Lit ) {99}\r\n\r\nHello {123})\r\n";
+    let mut transcript = Vec::new();
+    transcript.extend_from_slice(
+        b"* OK [CAPABILITY IMAP4rev2] Ready\r\n\
++ \r\n\
+* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent\"\r\n\
+* STATUS \"INBOX\" (MESSAGES 4 UNSEEN 2 UIDNEXT 11 UIDVALIDITY 99)\r\n\
+* ESEARCH (TAG \"a01\") UID ALL 1:70\r\n",
+    );
+    transcript.extend_from_slice(
+        format!(
+            "* 1 FETCH (UID 10 FLAGS (\\Seen) RFC822.SIZE {} ENVELOPE \
+(\"Fri, 12 Dec 2026 01:00:00 +0000\" \"=?UTF-8?B?0J/RgNC40LLQtdGC?=\" \
+((\"=?UTF-8?Q?Alice_M=C3=BCller?=\" NIL \"alice\" \"mind.test\")) NIL NIL \
+((NIL NIL \"bob\" \"mind.test\")) NIL NIL NIL \"<m1@mind.test>\") BODY[] {{{}}}\r\n",
+            body_lit.len(),
+            body_lit.len()
+        )
+        .as_bytes(),
+    );
+    transcript.extend_from_slice(body_lit);
+    transcript.extend_from_slice(b")\r\na01 OK FETCH completed\r\n");
+
+    let run_imap_cuts = |st: &mut MailSessionState, pieces: &[&[u8]]| -> Vec<(ImapKind, String, Vec<u8>, Vec<u32>)> {
+        st.imap_feed(true, &[]).unwrap();
+        let mut ev = ImapEvent::default();
+        let mut items = Vec::new();
+        for p in pieces {
+            st.imap_feed(false, p).unwrap();
+            loop {
+                st.imap_next(&mut ev).unwrap();
+                if ev.kind == ImapKind::NeedMore {
+                    break;
+                }
+                let mut body = Vec::new();
+                if ev.has_body {
+                    while (body.len() as u32) < ev.body_len {
+                        let c = st.imap_body_chunk(body.len() as u32).unwrap();
+                        if c.is_empty() {
+                            break;
+                        }
+                        body.extend_from_slice(c);
+                    }
+                }
+                let mut uids = ev.search_uids.as_slice().to_vec();
+                while (uids.len() as u16) < ev.search_total {
+                    let mut pg = idl::parse::ImapUidPage::default();
+                    st.fill_imap_search_page(uids.len() as u16, &mut pg);
+                    uids.extend_from_slice(pg.uids.as_slice());
+                }
+                let summary = format!(
+                    "{}:{}:{}:{}:{}",
+                    ev.tag.as_str(),
+                    ev.status as u8,
+                    ev.mailbox.as_str(),
+                    ev.env_subject.as_str(),
+                    ev.uid
+                );
+                items.push((ev.kind, summary, body, uids));
+            }
+        }
+        items
+    };
+
+    let baseline = run_imap_cuts(&mut state, &[&transcript]);
+    assert_eq!(baseline.len(), 7);
+    assert_eq!(baseline[4].3.len(), 70);
+    assert_eq!(baseline[4].3[69], 70);
+    assert_eq!(baseline[5].2, body_lit);
+    assert!(baseline[5].1.contains("Привет"));
+
+    for cut in 0..=transcript.len() {
+        let got = run_imap_cuts(&mut state, &[&transcript[..cut], &transcript[cut..]]);
+        assert_eq!(got, baseline, "IMAP session mismatch at byte cut {cut}");
+    }
+    let single_bytes: Vec<&[u8]> = transcript.chunks(1).collect();
+    assert_eq!(run_imap_cuts(&mut state, &single_bytes), baseline);
+
+    // Malformed IMAP lines and oversized literals must fail cleanly without panicking.
+    let mut ev = ImapEvent::default();
+    for bad_frame in [
+        &b"NOSPACE\r\n"[..],
+        &b"a01 BOGUS_STATUS nope\r\n"[..],
+        &b"* 1 FETCH NO_PAREN\r\n"[..],
+        &b"* 1 FETCH (ENVELOPE NIL)\r\n"[..],
+        &b"* LIST (\\Seen \"/\" \"Unterminated\r\n"[..],
+        &b"* 1 FETCH (BODY[] {99999999}\r\n"[..],
+    ] {
+        state.imap_feed(true, bad_frame).unwrap();
+        assert!(state.imap_next(&mut ev).is_err(), "expected error on {bad_frame:?}");
+    }
+
+    // Oversized IMAP stream buffer (> IMAP_BUF_MAX) refused cleanly.
+    state.imap_feed(true, &[]).unwrap();
+    let mut imap_over = false;
+    let mut total_imap = 0usize;
+    while total_imap <= IMAP_BUF_MAX + 60_000 {
+        if state.imap_feed(false, &big_chunk).is_err() {
+            imap_over = true;
+            break;
+        }
+        total_imap += big_chunk.len();
+    }
+    assert!(imap_over, "IMAP feed past IMAP_BUF_MAX must fail");
 }
 

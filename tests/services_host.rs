@@ -206,14 +206,29 @@ fn the_phones_touch_panel_starts_last_before_the_shell_and_can_be_turned_off() {
 
 #[test]
 fn the_proxy_starts_last_before_the_shell_after_its_broker_and_can_be_turned_off() {
-    // 104000-KRN-0359: unred after nvt_ts, the shell right after it; after netpolicy, whose flow it needs, and tls,
+    // 104000-KRN-0359: unred after nvt_ts, before msgd and the shell; after netpolicy, whose flow it needs, and tls,
     // whose client it holds when tls runs. Turning the broker off turns the proxy off.
     let units = units();
     assert_eq!(at(&units, "unred"), at(&units, "nvt_ts") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "unred") + 1);
+    assert!(at(&units, "shell") > at(&units, "unred"));
     assert!(at(&units, "unred") > at(&units, "netpolicy") && at(&units, "unred") > at(&units, "tls"));
     assert!(configurable("unred"));
     assert!(NEEDS.contains(&("unred", "netpolicy")));
+}
+
+#[test]
+fn msgd_starts_last_before_the_shell_after_netpolicy_tls_and_parse_and_can_be_turned_off() {
+    // 950-KRN-0425: msgd after unred, the shell right after it; after netpolicy, tls and parse, all three of which it needs.
+    let units = units();
+    assert_eq!(at(&units, "msgd"), at(&units, "unred") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "msgd") + 1);
+    assert!(at(&units, "msgd") > at(&units, "netpolicy") && at(&units, "msgd") > at(&units, "tls") && at(&units, "msgd") > at(&units, "parse"));
+    assert!(configurable("msgd"));
+    for need in ["netpolicy", "tls", "parse"] {
+        assert!(NEEDS.contains(&("msgd", need)), "{need}");
+        let (plan, _) = parsed(&format!("disable {need}\n"));
+        assert_eq!(plan.needs[at(&units, "msgd")], Some(at(&units, need)), "{need}");
+    }
 }
 
 #[test]
@@ -241,6 +256,7 @@ fn the_maintainers_example_disables_and_orders() {
 fn turning_one_off_turns_off_what_needs_it() {
     let units = units();
     let (plan, _) = parsed("disable netstack\n");
+    for name in ["netpolicy", "tls", "ssh", "msgd"] { assert!(plan.needs[at(&units, name)].is_some(), "{name}"); }
     for name in ["netpolicy", "tls", "ssh"] { assert_eq!(plan.needs[at(&units, name)], Some(at(&units, "netstack")), "{name}"); }
     assert_eq!(plan.needs[at(&units, "updater")], None); // it only starts after tls when tls runs
     let (plan, _) = parsed("disable keystore\n");
