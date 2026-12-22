@@ -2,7 +2,6 @@
 from pathlib import Path
 import struct
 import subprocess as sp
-import tempfile
 
 import build
 
