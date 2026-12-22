@@ -1,6 +1,6 @@
 # 100005-KRN-0421 — GICv3 enabled as the architecture asks: affinity routing set with the distributor off, each RWP and the redistributor's wake bounded and read back
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** open (2026-12-20) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in review (2026-12-22) · **Blocked by:** KRN review before the hardware trial · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, `PRT/2026-12-20T0749Z-MOB-nitrogen-gic-timer-and-kernel-tree.md`, for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session
 
@@ -32,6 +32,12 @@ If any of these does not take on a phone, the tick never comes and the kernel ha
 - [ ] QEMU `virt` with GICv3 and the A733's QEMU stand-ins are unchanged: the usual suites, GICv2 with GICv2m untouched.
 - [ ] A test kernel whose `RWP` never clears says which wait ran out and stops.
 - [ ] **On nitrogen,** with 100005-KRN-0420's milestone kernel: the tick is seen, or the line that names the failure is shown by its timed return. Only for that phone and build (MC-12.1).
+
+## RAM trial progress, 2026-12-22 UTC
+
+The distributor keeps ARE_NS if already set and disables groups before changing routing. Each wait is bounded at 10 ms. QEMU acknowledged PPI 27. A forced RWP timeout stopped normal progress and the timed failure variant returned at 30.24 s. The separate budget recount is f928d0f4e. A733 regressions and physical PPI 19 remain unverified.
+
+See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc) at 085f09c2a.
 
 ## Related
 

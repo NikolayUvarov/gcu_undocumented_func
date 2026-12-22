@@ -9,8 +9,9 @@ loaded Image (boot 37) and a temporary BootInfo readback with
 the EL1 MMU and cache control bits clear (boot 38). Later probes
 cover kernel placement without entry (39), a temporary identity
 map (40), timer INTID 19 via the initial distributor view (48)
-and an in-Image single-CPU device tree (49). A separate QEMU
-control reaches init. Android remains the default. There is no
+and an in-Image single-CPU device tree (49). The new loader and kernel
+run to the reset instruction in QEMU with the eight-CPU description.
+The version 2 helper is installed on Android. Android remains the default. There is no
 verified MIND boot on this handset.
 
 ## Read-only observations, 2026-12-19
@@ -1575,9 +1576,9 @@ private tree and the same nine exclusions, GICv3, timer INTID 19
 and SMC conduit in both. Six handoff tests passed, including
 refusal of a re-enabled secondary, relocation to a second base,
 corrupt draft, readback and erase checks and QEMU reset at
-42.002 s with a foreign tree. This is needed because the kernel
-sets acpi::CPU_COUNT in arch/aarch64/devicetree.rs and cpu::prepare
-takes the other enabled affinities even when BootInfo.cpu_count is one.
+42.002 s with a foreign tree. The older kernel took every enabled affinity from
+acpi::CPU_COUNT regardless of BootInfo.cpu_count. The test isolated
+that behaviour. The new path limits CPU startup in the kernel.
 
 The 24 KiB image SHA-256 was
 `345437d9bc6db2237e4fa44f543a80e7ec3b0776f505ea1ed1997c95f1d3a711`.
@@ -1596,10 +1597,76 @@ under QEMU virt. GDB verified x0 = 0x48000000 and substituted the
 full or private DTB at that address. The routine returned true both
 times. In kernel RAM the readings were EL1, GIC version 3,
 GICD 0x17a00000, GICR 0x17b00000, timer 19, UART and RTC zero,
-SMC and PSCI enabled, CPU_COUNT 8 then 1. This substantiates
-the need for the private tree. Stop at the return to the caller,
+SMC and PSCI enabled, CPU_COUNT 8 then 1. That kernel needed the reduced tree to limit startup to one CPU. Stop at the return to the caller,
 before accessing those controllers. The combined host log SHA-256
 was `f47e71b5b92fe692f1284f8ef9dc9045c5fab7bd1fd3dc9788389c6459d7242e`.
 The separate full QEMU virt trial using the virtual DTB still
 reached init and reset with the same serial digest as above.
 No phone execution of the kernel is inferred from either check.
+
+## RAM-only loader and first kernel test, 2026-12-22 UTC
+
+The owner review in message 1db8208bd assigned 100005-PRT-0024 and
+100005-KRN-0420/0421 to MOB. The first physical trial waits for PRT and
+KRN review of the implementation. Keep the default Android boot and all
+partitions intact. The first test is the **milestone-reset** kernel alone.
+It can request PSCI SYSTEM_RESET after 12 seconds once translation,
+frames and vectors are ready. There is no guarantee of return if the
+firmware refuses reset or control never reaches that point. A timed
+return would be indirect evidence. A missing return can require the
+power button. No screen, firmware variables, EFI RTC, peripheral driver
+or removable boot is provided by this trial.
+
+### What ran where
+
+- LEG9, branch code 085f09c2a, boot handoff 54, QEMU 8.2.2.
+  [Commands](../../tools/nitrogen_probe/README.md#ram-only-kernel-checks).
+  Host android_info, fdt and boot_abi reported 6, 15 and 9 passes.
+  The Image copies the validated FDT inside its own range (2 MiB cap).
+  Its two memory descriptors cover loader data and the frame pool.
+  The 16 MiB heap and 16 MiB frame pool lie wholly inside the 36,597,760
+  bytes declared in the header. No other RAM is allocated.
+- QEMU virt, EL1, MMU off at entry, HVC. With one and four CPUs in the
+  tree the RAM fixture reached init with one CPU. The explicit SMP
+  variant started four with both GICv3 and GICv2. A fixed reservation
+  intersecting the Image was refused. The pre-IRQ return took 12.20 s.
+  The separate timer build acknowledged the virtual board's PPI 27
+  and returned in 18.20 s. Forcing a stuck GICD_CTLR.RWP reported
+  0x80000050 in the disable wait. The ordinary error path stayed
+  stopped for the 4 s observation. The timed error build reset after
+  30.24 s. This does not test vector delivery or the phone's PPI 19.
+- QEMU with GDB and the unmodified nitrogen-board.dts description at
+  entry, SMC. Eight affinities parsed, one CPU online, GICD 0x17a00000,
+  GICR 0x17b00000 and UART and RTC zero. The debugger stopped before
+  SMC with SYSTEM_RESET in x0 after 12.13 s. No Qualcomm controller or
+  firmware execution is inferred. Transcript SHA-256
+  `101416af70f1583e3724dcf38306ea6f9e5f8c80c53e7af20973ed55f8e7329c`.
+  The normal serial log SHA-256 was
+  `94ab451ed0c0e415306e9fc833d11fe6fca3fdb1d6f3b08d8a930e3bc1151a3d`.
+- Two local packages of the handset SMC front end and the same ELF
+  matched. The ELF SHA-256 was
+  `e28a05256c7cd7f3b1f5f612213e7f56df4d1f6c607561e51e7e13720458207d`.
+  The 278,528-byte Android v0 package SHA-256 was
+  `6014f1b8c18aabe6e4b917fa35811f1f1529dc1d12fa35870246d23a971cd89c`.
+  Unpacked Image, appended 2,409-byte DTB, empty newc ramdisk, sizes
+  and section identifier checked locally. No boot command sent.
+- Android 34 x86_64 emulator, helper 110c07eeb. The version 1 to 2
+  upgrade, preview, distinct confirmation, cancellation and one-use
+  consumption passed. MIUI on the enrolled handset, ADB install -r of
+  the same version 2 package. dumpsys reported versionCode=2 and
+  sha256sum of the installed package matched
+  `74f6f3dde324699c6d825c51062a2fd5053253115fd0c39f5c753895f6085f32`.
+  The local identity, mounted card and USB transport preflight passed
+  while Android remained active. The helper can approve one trial to a
+  connected computer. It has no permission to reboot on its own.
+
+### What initially failed
+
+QEMU rewrote PSCI to HVC. The handset configuration checks now restore
+the exact SMC tree at entry and stop at the instruction itself, since
+the compiler can inline the reset routine. The overlap test originally
+grew the padded DTB too far and hit the size limit first. With excess
+padding removed it reaches the intended reservation refusal. The
+initial RAM fixture could not observe memory usage. It now has the
+observation capability and uses volatile mailbox writes. These changes
+affect the harness, not the permissions of the installed Android app.

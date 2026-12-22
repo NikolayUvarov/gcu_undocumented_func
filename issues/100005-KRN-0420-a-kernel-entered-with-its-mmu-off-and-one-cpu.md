@@ -1,6 +1,6 @@
 # 100005-KRN-0420 — A kernel entered at EL1 with its MMU off, no more CPUs than BootInfo names, and a test kernel's timed PSCI return at a milestone
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** open (2026-12-20) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in review (2026-12-22) · **Blocked by:** KRN review before the hardware trial · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, for 100005-MOB-0083 (see [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md)) · **Recorded:** 2026-12-20, by the kernel session
 
@@ -30,6 +30,12 @@
 - [ ] **CPUs:** with `cpu_count` 1 and a four-CPU tree, one CPU runs and the line says so. With `cpu_count` 4, all four run.
 - [ ] **The milestone test kernel** resets by PSCI at its time on QEMU, with interrupts never enabled.
 - [ ] The kernel budget is recounted, and its entry is reviewed by KRN.
+
+## RAM trial progress, 2026-12-22 UTC
+
+Raw virt with four described CPUs ran one by default and four with the explicit test override. The pre-IRQ build requested reset at 12.20 s. The separate budget recount is 00f90d409. Usual UEFI suites and KRN review remain outstanding.
+
+See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc) at 085f09c2a.
 
 ## Related
 

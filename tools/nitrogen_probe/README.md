@@ -980,3 +980,45 @@ Stop at the return instruction's target. Check the parser result
 and kernel variables before controller initialization. This uses
 GDB on the emulator only. It neither emulates Qualcomm peripherals
 nor tests a full boot using the handset tree.
+
+## RAM-only kernel checks
+
+Run from the repository root on a host with the pinned Rust toolchain,
+aarch64-unknown-none-softfloat, dtc, GNU AArch64 binutils, QEMU and
+gdb-multiarch. These checks never contact a phone. Use a fresh private
+output directory. The timer and stuck-register kernels are diagnostics.
+
+```bash
+set -eu
+out=$(mktemp -d)
+target=aarch64-unknown-none-softfloat
+for test in android_info fdt boot_abi; do
+  rustc --edition=2021 --test "tests/${test}_host.rs" -o "$out/$test"
+  "$out/$test"
+done
+build_ram_kernel() {
+  local name=$1
+  shift
+  (cd kernel && cargo build --release --locked --offline --target "$target" --target-dir "$out/build" "$@")
+  cp "$out/build/$target/release/kernel" "$out/$name.elf"
+}
+build_ram_kernel normal
+build_ram_kernel map --features milestone-reset
+build_ram_kernel timer --features milestone-gic
+build_ram_kernel stuck --features gic-rwp-test
+build_ram_kernel stuck-return --features milestone-gic,gic-rwp-test
+probe=tools/nitrogen_probe
+python3 -B "$probe/test_virt_entry.py" "$out/normal.elf"
+python3 -B "$probe/test_ram_image.py" --normal "$out/normal.elf" --map "$out/map.elf" \
+  --timer "$out/timer.elf" --stuck "$out/stuck.elf" --stuck-return "$out/stuck-return.elf"
+python3 -B "$probe/test_ram_handset.py" "$out/map.elf"
+```
+
+The virt control and raw Image paths use different entry conditions.
+Only the last command uses the handset SMC front end and its board
+description. It stops **before** the reset SMC. For offline packaging,
+use `ram_image.prepare(kernel, directory, virt=False)` with the absolute
+path to map.elf and a fresh directory, then `build.wrap(image.read_bytes(), True)`.
+Keep the result local. The default virt build, SMP override and injected
+failure images are never candidates for a handset boot. Review and
+[Android confirmation](once/README.md) are separate steps.
