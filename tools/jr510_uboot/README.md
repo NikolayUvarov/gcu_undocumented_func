@@ -705,6 +705,13 @@ python3 -B "$tool" "$BUNDLE" --version "$VERSION" --agent "$POCO_AGENT" \
   --key "$API_KEY_FILE" --from-slot "$ACTIVE_SLOT" --apply
 ```
 
+After a verified upload with `--via wifi`, an idle handset can miss a
+heartbeat. The tool allows 75 seconds for a readiness check, polling at
+three-second intervals. After a delay it rechecks the route and confirmed
+slot from a fresh journal on the same boot. A busy agent, active operation,
+changed boot or invalid journal stops submission. This never repeats the
+upload or the update request.
+
 For a wired trial keep the paired USB Ethernet relay supervised across
 disconnect and USB enumeration. On WSL reattach the selected port after
 the reboot and verify the MIND product and the enrolled serial before

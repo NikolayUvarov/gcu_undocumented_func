@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import hashlib
 import unittest
 import urllib.error
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import effector_update as ota
 
@@ -18,6 +18,14 @@ NEW = b"""[INIT] JR510 NODES: SD HOST 10
 [INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT
 [UPDATER] RECORD MIND/BOOT0 SEQUENCE 71: SLOT A, FALLBACK B, 0 TRIES, CONFIRMED, FLOOR 1
 [UPDATER] SLOT A CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT"""
+
+
+WIFI = b"""[  0.125] usb_serial(9) [USB_NET] JR510 ACM ETHERNET V1
+[  0.300] usb_serial(9) [USB_NET] LINK false TX=0 RX=0 DROP=0
+[ 12.444] wcn_wifi(13) [WCN_WIFI] W8: PEER AND BOTH KEYS CONFIRMED
+[ 13.000] netstack(19) [NETSTACK] DHCP 192.0.2.2/24 GATEWAY 192.0.2.1 DNS 0.0.0.0 ON CARD 2
+[ 13.001] netstack(19) [NETSTACK] DEFAULT ROUTE: CARD 2
+[ 15.002] init(1) [INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT"""
 
 
 class Update(unittest.TestCase):
@@ -71,6 +79,61 @@ class Update(unittest.TestCase):
         self.assertEqual(operation.args[0], "operations")
         self.assertEqual(operation.args[1]["artifact_id"], "file")
 
+    @patch.object(ota.time, "sleep")
+    def test_delayed_wifi_heartbeat_revalidates_without_reposting(self, sleep):
+        client = Mock(agent="poco")
+        client.ready.side_effect = ["boot1", ota.PhoneNotReady(), "boot1", "boot1"]
+        client.ring.return_value = OLD + b"\n" + WIFI
+        art = dict(id="file", sha256="a"*64, size=4, metadata={"truncated": False})
+        client.call.side_effect = [{"available_bytes": 4}, art, "accepted"]
+        self.assertEqual(ota.submit(client, b"test", 31, "B", "a"*64, "wifi"), "accepted")
+        sleep.assert_called_once_with(3)
+        self.assertEqual(client.ring.call_count, 2)
+        self.assertEqual([c.args[0].split("?")[0] for c in client.call.call_args_list],
+                         ["artifacts", "files", "operations"])
+
+    @patch.object(ota.time, "sleep")
+    def test_recovered_wifi_needs_same_boot_slot_and_route(self, sleep):
+        good = OLD + b"\n" + WIFI
+        for observed, ring, final in (("boot2", good, "boot2"), ("boot1", OLD, "boot1"),
+                                      ("boot1", good.replace(b"SLOT B", b"SLOT A"), "boot1"),
+                                      ("boot1", good, "boot2")):
+            client = Mock()
+            client.ready.side_effect = [ota.PhoneNotReady(), observed, final]
+            client.ring.return_value = ring
+            with self.assertRaises(ValueError):
+                ota.after_upload(client, "boot1", 31, "B", "wifi")
+            client.call.assert_not_called()
+
+    @patch.object(ota.time, "sleep")
+    def test_retry_only_wifi_readiness_within_budget(self, sleep):
+        for via, boot, fault in (("usb", "b", ota.PhoneNotReady()), ("wifi", None, ota.PhoneNotReady()),
+                                 ("wifi", "b", ValueError("another operation is active"))):
+            client = Mock()
+            client.ready.side_effect = fault
+            with self.assertRaises(ValueError):
+                ota.after_upload(client, boot, 31, "B", via)
+            sleep.assert_not_called()
+        client.ready.side_effect = ota.PhoneNotReady()
+        with patch.object(ota.time, "monotonic", side_effect=[10, 11, 83]), self.assertRaises(ota.PhoneNotReady):
+            ota.after_upload(client, "boot1", 31, "B", "wifi")
+        sleep.assert_called_once_with(3)
+        client.ring.assert_not_called()
+
+    def test_busy_or_queued_operation_is_not_a_missed_heartbeat(self):
+        client = Mock(agent="bench")
+        peer = dict(id="bench", platform="mindcore", hostname="POCO", online=True,
+                    operations_ready=True, busy=False, boot_id="boot1")
+        for state, error in ((dict(peer, busy=True, online=False), "phone busy"),
+                             (peer, "another operation is active")):
+            client.call.side_effect = [{"endpoints": [state]}, {"total": 1}]
+            with self.assertRaisesRegex(ValueError, error) as caught:
+                ota.Client.ready(client)
+            self.assertNotIsInstance(caught.exception, ota.PhoneNotReady)
+        client.call.side_effect = [{"endpoints": [dict(peer, online=False)]}]
+        with self.assertRaises(ota.PhoneNotReady):
+            ota.Client.ready(client)
+
     def test_server_can_still_refuse_upload_after_space_check(self):
         for code, error, reason in ((507, ValueError, "HTTP 507"), (403, urllib.error.HTTPError, "403")):
             with self.subTest(code=code):
@@ -98,12 +161,7 @@ class Update(unittest.TestCase):
             ota.confirm(client, op, 31, "B", "a"*64, "1"*16, 4)
 
     def test_wifi_route_needs_real_station_events_and_no_relay(self):
-        log = b"""[  0.125] usb_serial(9) [USB_NET] JR510 ACM ETHERNET V1
-[  0.300] usb_serial(9) [USB_NET] LINK false TX=0 RX=0 DROP=0
-[ 12.444] wcn_wifi(13) [WCN_WIFI] W8: PEER AND BOTH KEYS CONFIRMED
-[ 13.000] netstack(19) [NETSTACK] DHCP 192.0.2.2/24 GATEWAY 192.0.2.1 DNS 0.0.0.0 ON CARD 2
-[ 13.001] netstack(19) [NETSTACK] DEFAULT ROUTE: CARD 2
-[ 15.002] init(1) [INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT"""
+        log = WIFI
         ota.check_route(log, "wifi", trial=True)
         lines = log.splitlines()
         for i in range(len(lines)):
