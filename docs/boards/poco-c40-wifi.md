@@ -846,3 +846,22 @@ the same confirmed slot, one association, no card 2 loss and no
 additional key installation. Most of this interval used USB as
 default. SHA-256 of the final ring
 `cee5a6de7a4cc22c6268286cb5c5cb9a9f32950cdcc55d07a0ef249a8beb1789`.
+
+### B115 after the ring wrapped (2026-12-22 UTC)
+
+The connected POCO still reported the same persistent Effector 1.6
+boot ID as the B115 trial. The saved Effector ring (SHA-256
+`f5738f00435630c89da0d1e2650fb683e9bdb0034e46d634ad14d1fd7f3a56c0`)
+contained B115, fallback A and sequence 320 confirmed. The current
+ring had lost all of those lines. The separate boot log request returned
+`denied` on this enrollment. The endpoint, both ring operations, their
+artifacts and their boot IDs agreed in the read-only USB preflight
+of `e88bc3873`. The fresh ring SHA-256 was
+`fe470a8a587e89f30d323ad3b50c0a211cdd3f1f2f4ba6644faa8630dbba1bac`.
+
+At 129241.332 s USB went down. The default changed to NONE at
+129241.352 s, USB returned at 129243.650 s and card 0 became the
+default at 129244.370 s. No wireless fallback appeared in that interval.
+The ring cannot date the loss or identify its cause. An earlier wireless
+lease is insufficient evidence for a new transfer. See the
+[USB preflight procedure](../../tools/jr510_uboot/README.md).

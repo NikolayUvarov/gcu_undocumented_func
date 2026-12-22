@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-20, signed USB trials confirmed) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance and [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, USB preflight after ring rollover verified) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance and [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -92,3 +92,11 @@ both times. The gateway also admitted a wireless update check. The
 [old catalog](100005-MOB-0055-poco-discovery.md) was correctly refused.
 The signed B115 trial was delivered over USB. Wireless activation
 and testing with the physical cable removed remain open.
+
+## Long USB session, 2026-12-22 UTC
+
+`e88bc3873` checks a same-boot Effector ring receipt after rollover.
+All 15 cases in `tools/jr510_uboot/test_effector_update.py` passed on
+LEG9. The [live USB preflight](../docs/boards/poco-c40-wifi.md#b115-after-the-ring-wrapped-2026-12-22-utc)
+confirmed the source B115 without a restart. No package was sent
+in that check. Card 2 did not take over during the brief relay restart.
