@@ -1034,3 +1034,27 @@ It does not run ABL or test its choice of patches to the tree.
 The default virt build, SMP override and injected
 failure images are never candidates for a handset boot. Review and
 [Android confirmation](once/README.md) are separate steps.
+
+### Read the Android return time
+
+For the paired MIUI build, keep a fresh private baseline for each
+trial. Select the same verified ADB device both times. The observer
+does not issue a reboot, authorize a request or send an image.
+
+```sh
+umask 077
+python3 -B tools/nitrogen_probe/return_timing.py --serial "$serial" --baseline "$baseline"
+# After the separate approved trial, wait for Android to finish starting.
+python3 -B tools/nitrogen_probe/return_timing.py --serial "$serial" --baseline "$baseline" \
+  --log "$guest_log" --date "$utc_date_of_guest_sent"
+python3 -B tools/nitrogen_probe/test_return_timing.py
+```
+
+The guest log must have one `HH:MM:SS.sss GUEST SENT` line timed
+by the host in UTC. Record the date at send time. The result is the
+median host midpoint minus Android uptime minus send time in seconds,
+with the range and maximum ADB round trip over seven samples. Use it
+only with the same phone, hub and independent observation of the trial.
+A new Android boot alone cannot distinguish a milestone from an early
+reset, a power cycle or a manual restart. A slow or inconsistent
+reading leaves the result open. See the board note for timing controls.
