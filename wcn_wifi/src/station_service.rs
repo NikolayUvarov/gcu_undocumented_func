@@ -82,9 +82,11 @@ impl Service<'_> {
                         self.burst = true;
                         mind::println!("[WCN_WIFI] W8: DATA BACKPRESSURE");
                     }
-                    if result == Err(station::Error::NoAck) && option_env!("MIND_POCO_B54_UNIT").is_some()
-                        && session.lost_data.is_power_of_two() {
-                        mind::println!("[WCN_WIFI] W8: DATA NO ACK {}", session.lost_data);
+                    if option_env!("MIND_POCO_B54_UNIT").is_some() && matches!(result, Ok(()) | Err(station::Error::NoAck)) {
+                        let (total, missing) = session.data_counts();
+                        if total.is_power_of_two() || (result.is_err() && missing.is_power_of_two()) {
+                            mind::println!("[WCN_WIFI] W8: DATA NO ACK {} OF {}", missing, total);
+                        }
                     }
                     result.map_err(fault)
                 });

@@ -1058,3 +1058,24 @@ The data no-ACK counter reached four by 53.820 s. Neither an
 authentication retry, recovery after loss of the AP, physical removal
 of USB, a corrected password by touch nor a fresh catalog offer was
 exercised by this trial. The earlier B117 result remains mixed.
+
+### B119 after switching routes twice more (2026-12-22 UTC)
+
+The same boot switched from card 0 to card 2 at 333.638 s and back
+at 432.009 s. Two wireless journal requests completed. During the
+third readiness check the endpoint changed from ready to offline
+or unready between two reads. The host stopped the check and restored
+USB. A second cycle with a bounded recheck switched at 477.155 and
+591.295 s. Three fresh journals at 499.038, 531.726 and 571.627 s
+passed the route and boot checks. Each successive log includes the
+previous one as an exact prefix, with one association and no card 2
+link down. The final USB log through 602.850 s has SHA-256
+`60dea55ff181368b48d3c1601935d83d9022027b6fb6eb1b85e43326167b149b`.
+
+The no-ACK count reached at least 64 by 487.239 s. B119 does not
+log the total. For the next paired build count completed ordinary
+data descriptors with a successful or explicit no-ACK completion
+per association. Report at powers of two of either count. Exclude
+control traffic, refusal, busy and transport errors. These values
+describe local completions, not unique IP packets or delivery at the
+server. A missing ACK alone does not justify resending a frame.
