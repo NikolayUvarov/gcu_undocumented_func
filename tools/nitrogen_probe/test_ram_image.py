@@ -27,6 +27,10 @@ def overlap(out):
     cmd[2] += ",dumpdtb=" + str(path)
     sp.run(cmd, timeout=10, check=True)
     tree = bytearray(path.read_bytes())
+    # Exclude QEMU's extra growth padding before passing this blob back for expansion.
+    used = struct.unpack_from(">I", tree, 12)[0] + struct.unpack_from(">I", tree, 32)[0]
+    del tree[used:]
+    struct.pack_into(">I", tree, 4, used)
     offset = struct.unpack_from(">I", tree, 16)[0]
     for field in (4, 8, 12):
         struct.pack_into(">I", tree, field, struct.unpack_from(">I", tree, field)[0] + 16)
