@@ -1,6 +1,6 @@
 # 100005-NET-0128 — A remembered network's key is kept only after its handshake succeeds
 
-**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** NET review accepted, combined x86 checks passed, awaiting landing (2026-12-22 UTC) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
+**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** NET review accepted, combined Wi-Fi checks passed, awaiting landing (2026-12-22 UTC) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
 
 **Asked by:** MOB, `NET/2026-12-20T1817Z-MOB-poco-remember-after-join-and-country-origin.md` and the section "POCO station follow-up to NET review af91e5ce4" of `requests-NET.md` on `codex/100005-MOB-0069-poco-glink` (d1b2e61f7), after NET's review `af91e5ce41` (point 4) · **Recorded:** 2026-12-20, by the kernel session, which keeps the network track
 
@@ -49,6 +49,9 @@
 - `aa20fd5ea` contains NET-0131 through `bd1a41afb2`. On driver exit, replacement or silence, withdraw the link or pending attempt first. The station reports Lost. Then clear the offered and held keys. The automatic join must not penalize an access point for the driver's loss.
 - LEG9 passed 88 host tests in dot11, wlan_auto, wlan_fullmac, wifijoin and wifi. All 40 interfaces matched the generated files.
 - On LEG9, QEMU 8.2.2 x86-64, four CPUs, OVMF, `qemu64,+rdrand`, the requested `wifi_boot_check` and `wifi_join_check` returned all 15 passes. Serial SHA-256 `05e47d186de0685d173fffcf144bf02b208941007073b27c9b9a5e6dfa2a33ef`. The additional two-card `slow_radio_check` returned both passes. During silence the stack took card 2 down, wired replies arrived within 20 ms and the station rejoined automatically. This covers the targeted checks only.
+
+- On PCU through Effector, the same `aa20fd5ea` with AArch64 fixtures and QEMU 8.2.2 passed all 15 Wi-Fi boot and join checks. The automatic join after the failed replacement succeeded. Serial SHA-256 `0a9354e8b13289fe5a45120ef7b6533ff56bf8dcb02f9db410ee0cf52c3801d6`.
+- After merging main with NET-0131 already landed, `af62f1634` passed 95 host tests on LEG9 (41 dot11, 18 FullMAC, 4 automatic, 5 wifijoin and 27 wifi). All 40 interfaces matched. QEMU x86-64 with the same settings passed 15 boot and join checks plus two slow-radio checks. Serial SHA-256 of the first pair of suites `d9f32a3a124d2303aa279e648f90923434ae31d1e9f8d685b01df9ee3ab3f6e2`. With the radio silent after a join, the wired card answered within 249 ms. When the radio replied again the automatic join recovered card 2. These wlansim tests do not cover the physical WCN.
 
 ## Related
 
