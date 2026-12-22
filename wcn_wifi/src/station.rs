@@ -78,7 +78,8 @@ pub struct Station<'a> {
     sequence: u16,
     retry_frame: bool,
     dropped_header: u8,
-    pub lost_data: u32,
+    completed_data: u64,
+    lost_data: u64,
 }
 
 impl<'a> Station<'a> {
@@ -106,7 +107,7 @@ impl<'a> Station<'a> {
         let sequence = radio.next_management as u16 + 1;
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
             phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(),
-            mgmt_retries: 0, response_since: None, auth_no_ack_since: None, sequence, retry_frame: false, dropped_header: 0, lost_data: 0 };
+            mgmt_retries: 0, response_since: None, auth_no_ack_since: None, sequence, retry_frame: false, dropped_header: 0, completed_data: 0, lost_data: 0 };
         station.submit()?;
         Ok(station)
     }
@@ -132,6 +133,9 @@ impl<'a> Station<'a> {
     }
 
     pub fn dropped_header(&self) -> u8 { self.dropped_header }
+
+    // Only completed data descriptors count. No traffic identifiers, management frames or EAPOL.
+    pub fn data_counts(&self) -> (u64, u64) { (self.completed_data, self.lost_data) }
 
     pub fn linked(&self) -> bool { self.phase == Phase::Up }
 
