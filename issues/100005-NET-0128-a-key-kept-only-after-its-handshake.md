@@ -1,6 +1,6 @@
 # 100005-NET-0128 — A remembered network's key is kept only after its handshake succeeds
 
-**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** acceptance checks passed (2026-12-20 UTC), awaiting NET review · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
+**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** NET review accepted, combined withdrawal checks pending (2026-12-22 UTC) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
 
 **Asked by:** MOB, `NET/2026-12-20T1817Z-MOB-poco-remember-after-join-and-country-origin.md` and the section "POCO station follow-up to NET review af91e5ce4" of `requests-NET.md` on `codex/100005-MOB-0069-poco-glink` (d1b2e61f7), after NET's review `af91e5ce41` (point 4) · **Recorded:** 2026-12-20, by the kernel session, which keeps the network track
 

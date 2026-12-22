@@ -394,6 +394,20 @@ fn a_replacement_key_needs_the_first_link_up_for_the_selected_bss() {
 }
 
 #[test]
+fn a_withdrawn_replacement_does_not_blame_the_access_point() {
+    let mut radio = Fake::default();
+    let mut k = keys(&[b"HOME"]);
+    let mut s = scanned(&mut radio, vec![heard(1, b"HOME", 6, 50, wpa2())]);
+    s.join_avoiding(b"HOME", Some(Secret::Pmk(HELD_PMK)), &[], 100, &mut radio, &mut k).unwrap();
+    assert_eq!(s.gone(), Some(State::Joining));
+    s.radio_lost();
+    assert_eq!((s.state(), s.reason()), (State::Failed, Reason::Lost));
+    assert_eq!(s.gone(), None);
+    assert_eq!(s.event(&event(Happened::LinkUp, ap(1), 6, Cause::None, 0), 200, &mut radio), Note::Unasked(ap(1)));
+    assert!(k.asked.is_empty());
+}
+
+#[test]
 fn a_late_link_up_after_radio_loss_cannot_confirm_the_candidate() {
     let mut radio = Fake::default();
     let mut k = keys(&[b"HOME"]);

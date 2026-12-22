@@ -513,11 +513,13 @@ impl Wlan {
             if self.again.is_none() { self.again = Some(Again::Fresh(fresh, RADIO_PID.load(Ordering::Relaxed))); }
         }
         let answered = ANSWERED.load(Ordering::Relaxed);
-        if ended || fresh != 0 || now.saturating_sub(answered) >= RADIO_SILENT_MS {
-            self.radio_lost();
-        }
-        if now.saturating_sub(answered) >= RADIO_SILENT_MS {
+        let silent = now.saturating_sub(answered) >= RADIO_SILENT_MS;
+        if silent {
             self.withdraw(format_args!("THE RADIO HAS NOT ANSWERED FOR {} S", now.saturating_sub(answered) / 1000));
+        }
+        // Withdraw first so a lost driver cannot count as a nonresponsive access point.
+        if ended || fresh != 0 || silent { self.radio_lost(); }
+        if silent {
             mind::println!("[WLAN] THE RADIO HAS NOT ANSWERED FOR {} S: ASKED AGAIN AS A NEW RADIO, THE STATION STARTS ANEW", now.saturating_sub(answered) / 1000);
             self.radio = false;
             self.restarted = None;
