@@ -1,8 +1,7 @@
 //! The phone's three keys as the PMIC shows them, and what each does: the PON block's real-time status (power and RESIN,
 //! which frost wires to volume down) and a PMIC GPIO for volume up, active low (Xiaomi's frost tree: jlq_jr510.dts,
 //! `gpio_keys`, `pm6125_gpios 5`). Two equal samples, a poll apart, make a change; a held volume key repeats as a
-//! keyboard's does; power, released before LONG_MS, is the attention key (the focus back to its owner), held longer it
-//! is only said. No `mind` here: tests/pmic_keys_host.rs.
+//! keyboard's does. A short Power press and a hold issue different events, once per press. No `mind` here: tests/pmic_keys_host.rs.
 #![allow(dead_code)]
 
 /// The PON block's interrupt real-time status (base + 0x10): KPDPWR_N in bit 0, RESIN_N in bit 1 (Linux's
@@ -60,7 +59,7 @@ pub enum Out {
     /// A volume key's press (true, and each repeat) or release (false).
     Volume(Key, bool),
     /// Power pressed and released before LONG_MS.
-    Attention,
+    PowerTap,
     /// Power held LONG_MS (said once a press).
     PowerHeld,
     /// Power pressed (said, nothing sent).
@@ -72,7 +71,7 @@ pub const REPEAT_DELAY_MS: u64 = 500;
 pub const REPEAT_EVERY_MS: u64 = 150;
 
 #[derive(Clone, Copy, Default)]
-struct State { stable: bool, seen: Option<bool>, pressed_at: u64, next_repeat: u64, long_said: bool }
+struct State { stable: bool, edge: Option<u64>, first_down: u64, pressed_at: u64, next_repeat: u64, long_said: bool }
 
 /// The keys' debounced states, and when each was pressed.
 pub struct Keys { state: [State; 3] }
@@ -86,31 +85,35 @@ impl Keys {
     pub fn held(&self, key: Key) -> bool { self.state[key as usize].stable }
 
     /// One poll at `now` (ms); `out` gets what it sends.
-    pub fn poll(&mut self, sample: Sample, now: u64, out: &mut impl FnMut(Out)) {
+    pub fn poll(&mut self, sample: Sample, now: u64, confirming: bool, out: &mut impl FnMut(Out)) {
         for key in KEYS {
             let state = &mut self.state[key as usize];
-            let Some(level) = sample.of(key) else { state.seen = None; continue };
+            let Some(level) = sample.of(key) else { state.edge = None; continue };
             if level != state.stable {
                 // A change counts once two polls in a row read it.
-                if state.seen != Some(level) { state.seen = Some(level); continue; }
+                let Some(edge) = state.edge.take() else { state.edge = Some(now); continue };
                 state.stable = level;
-                state.seen = None;
                 if level {
+                    state.first_down = edge;
                     state.pressed_at = now;
                     state.next_repeat = now + REPEAT_DELAY_MS;
                     state.long_said = false;
                 }
                 match (key, level) {
                     (Key::Power, true) => out(Out::PowerDown),
-                    (Key::Power, false) => if now.saturating_sub(state.pressed_at) < LONG_MS { out(Out::Attention) },
+                    // Release can coincide with the threshold. Compare first samples so late debounce cannot lengthen a tap.
+                    (Key::Power, false) => if !state.long_said {
+                        out(if edge.saturating_sub(state.first_down) >= LONG_MS { Out::PowerHeld } else { Out::PowerTap });
+                    },
                     (_, pressed) => out(Out::Volume(key, pressed)),
                 }
                 continue;
             }
-            state.seen = None;
+            state.edge = None;
             if !level { continue; }
             match key {
-                Key::Power => if !state.long_said && now.saturating_sub(state.pressed_at) >= LONG_MS { state.long_said = true; out(Out::PowerHeld) },
+                // Confirm only on debounced release so a held key cannot outlast the PMIC release deadline.
+                Key::Power => if !confirming && !state.long_said && now.saturating_sub(state.pressed_at) >= LONG_MS { state.long_said = true; out(Out::PowerHeld) },
                 _ => if now >= state.next_repeat { state.next_repeat = now + REPEAT_EVERY_MS; out(Out::Volume(key, true)) },
             }
         }

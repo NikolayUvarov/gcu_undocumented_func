@@ -1760,13 +1760,19 @@ impl Scheduler {
                     // Until a task takes the screen, logs also go there in chunks (211-KRN-0017): a machine without COM1
                     // shows how far the services got.
                     let (mut shown, mut kept, showing) = ([0u8; 256], 0, crate::screen::showing());
+                    #[cfg(target_arch = "aarch64")] let lasts = crate::klog::lasting::active();
+                    #[cfg(not(target_arch = "aarch64"))] let lasts = false;
+                    let flush = |bytes: &[u8]| {
+                        if showing { crate::screen::print_bytes(bytes); }
+                        #[cfg(target_arch = "aarch64")] if lasts { crate::klog::lasting::task(bytes); }
+                    };
                     for i in 0..length {
                         let physical = task.space.readable(request.arg1 + i).unwrap(); let byte = core::ptr::read_volatile(physical as *const u8);
                         task.log.push(byte); task.console.push(byte);
                         if MIRROR_LOGS.load(Ordering::Relaxed) { if byte == b'\n' { serial_write_byte(b'\r'); } serial_write_byte(byte); }
-                        if showing { shown[kept] = byte; kept += 1; if kept == shown.len() { crate::screen::print_bytes(&shown); kept = 0; } }
+                        if showing || lasts { shown[kept] = byte; kept += 1; if kept == shown.len() { flush(&shown); kept = 0; } }
                     }
-                    if kept > 0 { crate::screen::print_bytes(&shown[..kept]); }
+                    if kept > 0 { flush(&shown[..kept]); }
                     Ok(length)
                 }
             }

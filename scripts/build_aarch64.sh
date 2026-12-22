@@ -8,11 +8,20 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/aarch64_root"
+if [[ ${1:-} == --poco-bench ]]; then
+    [[ $# == 1 ]] || { echo "--poco-bench takes no other arguments" >&2; exit 2; }
+    umask 077
+    OUT="$ROOT/code_handoff/poco-bench"
+    python3 "$ROOT/tools/jr510_uboot/bench.py" prepare
+elif [[ -n ${!MIND_POCO_@} ]]; then
+    echo "MIND_POCO_* requires the private --poco-bench build" >&2; exit 2
+fi
 TARGET=aarch64-unknown-none-softfloat
 X86_ONLY=" ata ps2_kbd bcm_wifi rtl8168 rtw89_wifi " # crate directories: port I/O (docs/legacy.md); bcm_wifi: no aarch64 target has the chip
 mapfile -t CRATES < <(sed -n '/^USER_CRATES=(/,/^)/{s/^ *"\([^"]*\)"$/\1/p}' "$ROOT/02_build.sh")
 [[ ${#CRATES[@]} -gt 20 ]] || { echo "USER_CRATES not found in 02_build.sh" >&2; exit 1; }
-rm -rf "$OUT"; mkdir -p "$OUT/EFI/BOOT" "$OUT/LICENSES" "$OUT/voice" "$OUT/diag"
+if [[ ${1:-} != --poco-bench ]]; then rm -rf "$OUT"; fi
+mkdir -p "$OUT/EFI/BOOT" "$OUT/LICENSES" "$OUT/voice" "$OUT/diag"
 # The bootloader and every crate build in parallel, a log each (000-KRN-0020).
 source "$ROOT/scripts/build_jobs.sh"
 JOBS=$(build_jobs)
@@ -98,5 +107,9 @@ if [[ -n "${MIND_UPDATE_EVERY:-}" ]]; then
     [[ "$MIND_UPDATE_EVERY" =~ ^[0-9]+$ ]] || { echo "MIND_UPDATE_EVERY must be whole seconds, not '$MIND_UPDATE_EVERY'" >&2; exit 1; }
     printf '# the updater checks this often, in place of update.txt'"'"'s period (351-UPD-0036)\nevery %s\n' "$MIND_UPDATE_EVERY" > "$OUT/period.txt"
 fi
-python3 "$ROOT/scripts/sign_manifest.py" "$OUT"
+if [[ ${1:-} == --poco-bench ]]; then
+    python3 "$ROOT/tools/jr510_uboot/bench.py" seal
+else
+    python3 "$ROOT/scripts/sign_manifest.py" "$OUT"
+fi
 echo ">>> aarch64 build ready: $OUT"

@@ -39,6 +39,12 @@ pub const BADGE_THIRD_SCREEN: u16 = 4;
 /// A driver that scans the first screen from buffers it flips (`display.wit` 1.6, 100004-KRN-0323): the H5's
 /// `sunxi_display`, whose region init lends the compositor too, in SLOT_FLIP.
 pub const BADGE_FLIP: u16 = 5;
+/// The board accelerometer can report only the orientation it senses.
+pub const BADGE_ORIENTATION: u16 = 6;
+/// The touch driver can read the orientation, without permission to turn the screen.
+pub const BADGE_TOUCH: u16 = 7;
+/// Only the board's backlight driver reports completed brightness commands.
+pub const BADGE_BACKLIGHT: u16 = 8;
 pub const SLOT_FLIP: usize = 7;
 /// The driver screens the compositor holds: the second and the third.
 pub const DRIVER_SCREENS: usize = 2;

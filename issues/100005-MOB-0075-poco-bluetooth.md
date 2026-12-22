@@ -1,6 +1,6 @@
 # 100005-MOB-0075 — POCO C40 built-in Bluetooth keyboard and mouse readiness
 
-**Type:** board integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** BLT transport and [100005-KRN-0407](100005-KRN-0407-the-pocos-bluetooth-uart-in-init.md) · **Roadmap:** H / 100005, 700 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** board integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-20) · **Blocked by:** JR510 UART transport and shared WCN power and [100005-KRN-0407](100005-KRN-0407-the-pocos-bluetooth-uart-in-init.md) · **Roadmap:** H / 100005, 700 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -40,3 +40,10 @@ development host. These cover generic software paths. The onboard UART
 controller has yet to return its first HCI identity on this handset.
 The separate USB role change in MOB-0074 does not bring up that link.
 Keep the touch keyboard available during pairing and after a disconnect.
+
+## UART integration check, 2026-12-20
+
+The [board resource inventory and H4 capability check](../docs/boards/poco-c40-bluetooth.md)
+identify the remaining dependency. BLT already has H4 over a byte channel.
+The phone still needs a provider for this channel, a shared radio power
+request and the board controller start sequence. No HCI identity yet.

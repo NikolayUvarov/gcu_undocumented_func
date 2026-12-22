@@ -13,6 +13,10 @@ mod glink_rpm;
 #[path = "../qcom_ipc/src/rpm.rs"]
 mod rpm;
 
+#[path = "../wcn_wifi/src/power.rs"]
+mod power;
+mod qcom_ipc { pub(crate) use crate::{glink, glink_rpm, rpm, shm}; }
+
 use glink::{Event, Glink, JR510_IPCRTR_INTENTS};
 use rpm::{Kvp, Request, KEY_KHZ, KEY_SWEN, KEY_UV, KEY_VLVL, RES_CLK1, RES_LDOA, RES_RWCX, RES_RWMX, SET_ACTIVE, SET_SLEEP};
 use shm::{Doorbell, Fifo, Link, Shared};
@@ -395,5 +399,252 @@ fn glink_handles_iid_zero_35_remote_intents_and_rpm_feat_zero() {
     assert_eq!(ap3.poll_one(&mut ap3_l).unwrap(), Some(Event::IntentRequested { lcid: 1, size: 0x1000 }));
     for _ in 0..4 {
         assert_eq!(md3.poll_one(&mut md3_l).unwrap(), None);
+    }
+}
+
+fn mpss_edge() -> (Glink<2048>, Link<Mem, Bell>, Link<Mem, Bell>) {
+    let mem = Mem::new(4096);
+    let tx = Fifo { tail: 0, head: 4, data: 64, length: 1024 };
+    let rx = Fifo { tail: 8, head: 12, data: 1088, length: 1024 };
+    let mut link = Link { shm: mem.clone_handle(), tx, rx, reserve: 16, door: Bell::new() };
+    let (mut peer, _) = peer_link(mem, tx, rx, 16);
+    let mut ap = Glink::jr510_mpss();
+    ap.start(&mut link).unwrap();
+    for (cmd, feat) in [(glink::CMD_VERSION, 7), (glink::CMD_VERSION_ACK, 1)] {
+        modem_message(&mut peer, cmd, 1, feat, &[]);
+        ap.poll_one(&mut link).unwrap();
+    }
+    assert!(ap.intent_reuse());
+    assert_eq!(ap.open_channel(&mut link, b"IPCRTR"), Ok(1));
+    (ap, link, peer)
+}
+
+fn modem_message(peer: &mut Link<Mem, Bell>, cmd: u16, id: u16, arg: u32, data: &[u8]) {
+    let mut buf = vec![0; 8 + shm::align8(data.len())];
+    buf[..2].copy_from_slice(&cmd.to_le_bytes());
+    buf[2..4].copy_from_slice(&id.to_le_bytes());
+    buf[4..8].copy_from_slice(&arg.to_le_bytes());
+    buf[8..8 + data.len()].copy_from_slice(data);
+    peer.tx.write(&mut peer.shm, &buf);
+}
+
+#[test]
+fn jr510_boot_admits_only_the_two_channels_from_the_phone_trace() {
+    let (mut ap, mut link, mut peer) = mpss_edge();
+    let channels = ["glink_ssr", "IPCRTR", "SSM_RTR_MODEM_APPS", "apr_voice_svc", "LOOPBACK_CTL_MPSS",
+                    "DS", "DATA1", "DATA2", "DATA3", "DATA4", "DATA11"];
+    for (i, name) in channels.iter().enumerate() {
+        let mut data = name.as_bytes().to_vec();
+        data.push(0);
+        let before = peer.rx.rx_avail(&peer.shm);
+        modem_message(&mut peer, glink::CMD_OPEN, i as u16 + 1, data.len() as u32, &data);
+        assert_eq!(ap.poll_one(&mut link), Ok(None));
+        if i >= 2 {
+            assert_eq!(ap.channel_by_name(name.as_bytes()), None);
+            assert_eq!(peer.rx.rx_avail(&peer.shm), before);
+        }
+        if i == 2 {
+            for id in [1, 2] {
+                modem_message(&mut peer, glink::CMD_OPEN_ACK, id, 0, &[]);
+                assert_eq!(ap.poll_one(&mut link), Ok(Some(Event::ChannelOpened { lcid: id })));
+                assert!(ap.is_channel_open(id));
+            }
+        }
+    }
+    assert_eq!(ap.channel_by_name(b"glink_ssr"), Some(2));
+    assert_eq!(ap.open_channel(&mut link, b"DATA1"), Err(glink::Error::BadName));
+    modem_message(&mut peer, glink::CMD_OPEN_ACK, 1, 0, &[]);
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+    modem_message(&mut peer, glink::CMD_OPEN, 3, 7, b"IPCRTR\0");
+    assert_eq!(ap.poll_one(&mut link), Err(glink::Error::Protocol(glink::CMD_OPEN)));
+}
+
+fn fragment(peer: &mut Link<Mem, Bell>, cmd: u16, id: u16, iid: u32, left: u32) {
+    let mut buf = [1; 16];
+    buf[..4].copy_from_slice(&8u32.to_le_bytes());
+    buf[4..8].copy_from_slice(&left.to_le_bytes());
+    modem_message(peer, cmd, id, iid, &buf);
+}
+
+#[test]
+fn jr510_ipcrtr_matches_offered_buffers_and_continuations_before_delivery() {
+    use glink::{CMD_TX_DATA as FIRST, CMD_TX_DATA_CONT as MORE};
+    for (first, cmd, id, iid, left) in [
+        (true, MORE, 2, 1, 0), (false, MORE, 2, 1, 0), (true, MORE, 2, 2, 0),
+        (true, MORE, 2, 1, 1), (true, FIRST, 2, 1, 0), (true, MORE, 1, 1, 0),
+        (false, FIRST, 2, 2, 0), (false, FIRST, 2, 1, 9),
+    ] {
+        let (mut ap, mut link, mut peer) = mpss_edge();
+        for (rcid, name) in [(1, &b"glink_ssr\0"[..]), (2, &b"IPCRTR\0"[..])] {
+            modem_message(&mut peer, glink::CMD_OPEN, rcid, name.len() as u32, name);
+            ap.poll_one(&mut link).unwrap();
+            modem_message(&mut peer, glink::CMD_OPEN_ACK, 3 - rcid, 0, &[]);
+            ap.poll_one(&mut link).unwrap();
+        }
+        assert_eq!(ap.offer_intent(&mut link, 1, 16), Ok(1));
+        if first {
+            fragment(&mut peer, FIRST, 2, 1, 8);
+            assert_eq!(ap.poll_one(&mut link), Ok(None));
+        }
+        fragment(&mut peer, cmd, id, iid, left);
+        if (first, cmd, id, iid, left) == (true, MORE, 2, 1, 0) {
+            assert_eq!(ap.poll_one(&mut link), Ok(Some(Event::Data { lcid: 1, len: 16 })));
+            assert_eq!(ap.last_rx(), &[1; 16]);
+        } else {
+            assert_eq!(ap.poll_one(&mut link), Err(glink::Error::Protocol(cmd)));
+            assert!(ap.last_rx().is_empty());
+        }
+    }
+}
+
+#[test]
+fn jr510_backpressure_keeps_open_and_data_until_their_reply_fits() {
+    let (mut ap, mut link, mut peer) = mpss_edge();
+    let reserve = link.reserve;
+    link.reserve = link.tx.length;
+    modem_message(&mut peer, glink::CMD_OPEN, 2, 7, b"IPCRTR\0");
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+    assert_eq!(link.rx.rx_avail(&link.shm), Some(16));
+    link.reserve = reserve;
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+    modem_message(&mut peer, glink::CMD_OPEN_ACK, 1, 0, &[]);
+    assert_eq!(ap.poll_one(&mut link), Ok(Some(Event::ChannelOpened { lcid: 1 })));
+    ap.offer_intent(&mut link, 1, 8).unwrap();
+    fragment(&mut peer, glink::CMD_TX_DATA, 2, 1, 0);
+    link.reserve = link.tx.length;
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+    assert_eq!(link.rx.rx_avail(&link.shm), Some(24));
+    assert!(ap.last_rx().is_empty());
+    link.reserve = reserve;
+    assert_eq!(ap.poll_one(&mut link), Ok(Some(Event::Data { lcid: 1, len: 8 })));
+    assert_eq!(link.rx.rx_avail(&link.shm), Some(0));
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+}
+
+#[test]
+fn jr510_power_refuses_redirected_duplicate_and_stale_rpm_fifos_before_writing() {
+    for (off, value) in [(12, 0x1000), (24, 0x200), (16, 0x6f0), (4, 21), (0x204, 8), (0x904, 16)] {
+        let mut mem = build_jr510_rpm_ram();
+        mem.write32(if off < 32 { 0x6f00 + off } else { off }, value);
+        let before = mem.0.borrow().clone();
+        assert!(power::start(mem.clone_handle(), Bell::new(), false, || panic!("no polling")).is_err());
+        assert_eq!(*mem.0.borrow(), before);
+    }
+    for id in [glink_rpm::ID_AP2R, glink_rpm::ID_R2AP] {
+        let mut mem = build_jr510_rpm_ram();
+        mem.write32(0x6f04, 3);
+        mem.write32(0x6f20, id);
+        mem.write32(0x6f24, if id == glink_rpm::ID_AP2R { 0x200 } else { 0x900 });
+        mem.write32(0x6f28, 0x6f8);
+        assert_eq!(power::start(mem, Bell::new(), false, || panic!("no polling")), Err(power::Error::Layout));
+    }
+}
+
+#[test]
+fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() {
+    use power::Error;
+    let expected = [
+        (RES_RWCX, 0, KEY_VLVL, 256), (RES_RWMX, 0, KEY_VLVL, 256),
+        (RES_CLK1, 1, KEY_KHZ, 200000), (RES_CLK1, 0, KEY_KHZ, 75000),
+        (rpm::RES_IPA, 0, KEY_KHZ, 150000), (RES_LDOA, 8, KEY_UV, 640000),
+        (RES_LDOA, 16, KEY_UV, 1800000), (RES_LDOA, 17, KEY_UV, 1304000), (RES_LDOA, 23, KEY_UV, 3000000),
+        (RES_LDOA, 12, KEY_SWEN, 1), (RES_LDOA, 18, KEY_SWEN, 1),
+    ];
+    for (fault, result) in [
+        (0, Ok(9)), (1, Err(Error::Refused(5))), (2, Err(Error::UnexpectedReply(5))),
+        (3, Err(Error::Timeout(5))), (4, Err(Error::UnexpectedReply(5))), (5, Err(Error::OpenTimeout)),
+        (6, Ok(11)), (7, Err(Error::Refused(10))), (8, Err(Error::Timeout(10))),
+        (9, Err(Error::Refused(11))), (10, Err(Error::Timeout(11))),
+    ] {
+        let mem = build_jr510_rpm_ram();
+        let f = glink_rpm::parse_toc(&mem).unwrap();
+        let (mut peer, _) = peer_link(mem.clone_handle(), f.tx, f.rx, glink_rpm::RPM_TX_RESERVE);
+        let mut model = Glink::<1024>::new(true);
+        model.start(&mut peer).unwrap();
+        let mut count = 0;
+        let mut ticks = 0;
+        let got = power::start(mem, Bell::new(), fault >= 6, || {
+            ticks += 1;
+            assert!(ticks <= 6500);
+            if fault == 5 { return; }
+            match model.poll_one(&mut peer).unwrap() {
+                Some(Event::VersionReady { .. }) => {
+                    model.open_channel(&mut peer, rpm::CHANNEL_NAME.as_bytes()).unwrap();
+                }
+                Some(Event::Data { lcid, len }) => {
+                    let pkt = model.last_rx();
+                    let word = |i: usize| u32::from_le_bytes(pkt[i..i + 4].try_into().unwrap());
+                    let (kind, index, key, value) = expected[count];
+                    count += 1;
+                    let id = count as u32;
+                    assert_eq!((word(8), word(12), word(16), word(20)), (id, SET_ACTIVE, kind, index));
+                    assert_eq!(len, if key == KEY_KHZ || key == KEY_SWEN { 40 } else { 52 });
+                    if len == 52 { assert_eq!((word(28), word(32), word(36)), (KEY_SWEN, 4, 1)); }
+                    assert_eq!((word(len - 12), word(len - 8), word(len - 4)), (key, 4, value));
+                    let bad = match (id, fault) {
+                        (5, 1..=4) => fault,
+                        (10, 7) | (11, 9) => 1,
+                        (10, 8) | (11, 10) => 3,
+                        _ => 0,
+                    };
+                    if bad == 3 { return; }
+                    let mut buf = [0; 64];
+                    let n = rpm::encode_response(if bad == 2 { 4 } else { id },
+                        if bad == 1 { Some(b"rejected") } else { None }, &mut buf).unwrap();
+                    model.send(&mut peer, lcid, &buf[..n + usize::from(bad == 4)]).unwrap();
+                }
+                _ => {}
+            }
+        });
+        assert_eq!(got, result);
+        assert_eq!(count, match fault { 0 => 9, 5 => 0, 7 | 8 => 10, 6 | 9 | 10 => 11, _ => 5 });
+    }
+}
+
+#[test]
+fn polling_peer_never_sees_a_partial_glink_command() {
+    struct Observed {
+        mem: Mem,
+        tx: Fifo,
+        seen: Vec<Vec<u8>>,
+    }
+    impl Shared for Observed {
+        fn len(&self) -> usize { self.mem.len() }
+        fn read32(&self, at: usize) -> u32 { self.mem.read32(at) }
+        fn write32(&mut self, at: usize, value: u32) {
+            self.mem.write32(at, value);
+            if at == self.tx.head {
+                let mut frame = vec![0; self.tx.rx_avail(&self.mem).unwrap()];
+                self.tx.peek(&self.mem, 0, &mut frame);
+                self.seen.push(frame);
+            }
+        }
+    }
+    for (head, n) in [(0, 0), (1000, 11), (1016, 24), (32, 999)] {
+        let (mut ap, mut link, mut peer) = mpss_edge();
+        modem_message(&mut peer, glink::CMD_OPEN, 2, 7, b"IPCRTR\0");
+        ap.poll_one(&mut link).unwrap();
+        modem_message(&mut peer, glink::CMD_OPEN_ACK, 1, 0, &[]);
+        ap.poll_one(&mut link).unwrap();
+        modem_message(&mut peer, glink::CMD_INTENT, 2, 1, &[0, 8, 0, 0, 42, 0, 0, 0]);
+        ap.poll_one(&mut link).unwrap();
+        let tx = link.tx;
+        link.shm.write32(tx.tail, head);
+        link.shm.write32(tx.head, head);
+        link.shm.0.borrow_mut()[tx.data..tx.data + tx.length].fill(0xaa);
+        let mut link = Link {
+            shm: Observed { mem: link.shm, tx, seen: Vec::new() }, tx, rx: link.rx,
+            reserve: link.reserve, door: link.door,
+        };
+        ap.send(&mut link, 1, &vec![0x55; n]).unwrap();
+        let count = n.min(992);
+        assert_eq!(link.shm.seen.len(), 1);
+        let frame = &link.shm.seen[0];
+        assert_eq!(frame.len(), 16 + shm::align8(count));
+        assert_eq!(&frame[..8], &[9, 0, 1, 0, 42, 0, 0, 0]);
+        assert_eq!(&frame[8..12], &(count as u32).to_le_bytes());
+        assert_eq!(&frame[12..16], &((n - count) as u32).to_le_bytes());
+        assert_eq!(&frame[16..16 + count], vec![0x55; count]);
+        assert!(frame[16 + count..].iter().all(|&x| x == 0));
     }
 }

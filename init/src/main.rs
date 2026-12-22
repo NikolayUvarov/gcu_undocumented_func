@@ -32,6 +32,7 @@ mod a733_usb;
 mod jr510_nodes;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
+mod power;
 #[path = "../../common/sunxi_twi_nodes.rs"]
 mod sunxi_twi_nodes;
 #[path = "../../common/sunxi_i2c_clients.rs"]
@@ -49,6 +50,14 @@ mod a733_cpu_clock;
 #[allow(dead_code)]
 mod proxy_mode;
 mod hardware;
+mod radio_input;
+type RadioInput = radio_input::Input<mind::dev::Mmio>;
+
+impl radio_input::Words for mind::dev::Mmio {
+    fn bytes(&self) -> usize { self.len() }
+    fn read(&self, at: usize) -> u32 { self.read32(at) }
+    fn clear(&self, at: usize) { self.write32(at, 0); }
+}
 mod legacy;
 mod safe;
 mod services;
@@ -104,9 +113,12 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "a client of sunxi_spi badged for the NOR flash on chip select 0, its reads only",
     "the board's thermal sensor page (Zero 3 H616 or A733), init having opened its clocks, reset and syscon bit; polled; on the A733 a restart-only lifecycle client",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
-    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight; polled",
-    "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
+    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight and a report-only display client; polled",
+    "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; optional orientation reader; polled",
+    "POCO SC7A20: the I2C5 page prepared by U-Boot and the sensor-only display endpoint",
     "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
+    // init.wit exposes the first 32 bytes. Slot 38 excludes the first and last 4 KiB of the 3 MiB + 8 KiB allocation.
+    "DMA 324K+3M RO 36:nodes 37/39:in; POCO WCN MMIO, 324 KiB pool, 3 MiB window of 3 MiB + 8 KiB in 38, read-only PLATFORM_NODES in 36 and inputs in 37 (6 MiB) and 39 (4 MiB), station endpoint or comparison reader only on their benches",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -134,9 +146,10 @@ const WIFI_CARD: usize = 4;
 // The radios wlan may drive: over idl/wlanhw.wit the MacBook Pro's bcm_wifi (550-DRV-0027), the DEXP's rtw88_wifi
 // (550-KRN-0172), the Ryzen's rtw89_wifi (213-KRN-0123), else QEMU's stand-in; over idl/wlanfm.wit the H5's bcm_fmac
 // (100004-KRN-0318); the first that runs.
-const RADIOS: [&str; 5] = ["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wlansim"];
-// The FullMAC radios, whose firmware joins: wlan is told with its argument `fullmac` (100004-NET-0103).
-const FULLMAC_RADIOS: [&str; 1] = ["bcm_fmac"];
+const RADIOS: &[&str] = if services::WCN_STATION { &["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wcn_wifi", "wlansim"] }
+    else { &["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wlansim"] };
+// The radios that run their own supplicant and take the station's PMK over wlanfm.
+const FULLMAC_RADIOS: [&str; 2] = ["bcm_fmac", "wcn_wifi"];
 const INPUT_DMA_BYTES: usize = 24 * 1024; // per device 12 KiB: the event queue (two pages), then up to 64 events of 8 bytes
 const SLOT_INPUT_IRQ1: usize = 7; // virtio_input: the second device's interrupt
 const SLOT_AUDIO_IRQ1: usize = 7; // audio_gw: the second HD Audio function's interrupt
@@ -235,6 +248,17 @@ impl Minted {
         self.slots[self.count] = slot; self.count += 1;
         Ok(slot)
     }
+    // Copy device words once, erase the source and leave only a read-only memory object.
+    fn radio_input(&mut self, source: &mut RadioInput, size: usize) -> Result<usize> {
+        let mut pages = mind::mem::Pages::new(size).ok_or(Error::NoMemory)?;
+        if !source.consume(pages.as_mut_slice()) { return Err(Error::Invalid); }
+        let owner = pages.detach()?;
+        let child = ipc::mint(owner, CAP_READ, 0, size);
+        let _ = ipc::drop_cap(owner);
+        let child = child?;
+        self.keep(child);
+        Ok(child)
+    }
     fn ports(&mut self, base: usize, count: usize) -> Result<usize> { self.mint(PLATFORM_PORTS, base, count) }
     // A page-aligned window (offset, length) of a register range init holds (213-KRN-0271).
     fn window(&mut self, of: usize, (offset, length): (usize, usize)) -> Result<usize> {
@@ -298,7 +322,7 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               vfs_parts: [Option<VfsPart>; VFS_PARTS], vfs_whole: [bool; UNITS], boot_volume: BootVolume,
               link: Option<[u8; LINK_WORDS_MAX]>,
               // The platform's nodes init gives drivers, read once at boot (100000-KRN-0171).
-              nodes: hardware::Nodes,
+              nodes: hardware::Nodes, radio_input: Option<RadioInput>,
               boot: idl_init::Boot, modes: idl_init::ModeState, link_console: bool,
               // What a service runs in place of its boot image until the next boot, in developer mode (800-KRN-0144): a
               // memory object init holds unmapped, and the image's length.
@@ -763,8 +787,10 @@ impl Init {
                 return Err(Error::Other(ERR_BUSY));
             }
         }
-        // The POCO C40's DWC2 (100005-DRV-0151): its core soft reset ends any transfer before the region is reused.
-        if unit_name(index) == "usb_host" && self.devices[index].is_none() && self.nodes.jr510.dwc2_host_ready {
+        // The POCO C40's DWC2 (100005-DRV-0151, for the device role 0152): its core soft reset ends any transfer before the
+        // region is reused.
+        let dwc2 = match unit_name(index) { "usb_host" => self.nodes.jr510.dwc2_host_ready, "usb_serial" => self.dma[index].is_some(), _ => false };
+        if dwc2 && self.devices[index].is_none() {
             let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
             if bar.is_some_and(|bar| !hardware::halt_dwc2(bar)) {
                 self.quarantined[index] = true;
@@ -943,6 +969,12 @@ impl Init {
         })
     }
 
+    // MOB-0060: the bench cable has one owner and one protocol for the entire boot.
+    fn jr510_usb_net(&self) -> bool {
+        option_env!("MIND_POCO_USB_NET") == Some("1") && self.nodes.jr510.dwc2_gadget_ready
+            && self.nodes.jr510.dwc2.is_some() && !self.link_word("uart")
+    }
+
     // The A733's NPU with link.conf's `npu-identity` (178-KRN-0341): powered, its resets released and clocked by the kernel's
     // masked writes from a733_npu's list, its identity read through its page held for that moment, then stopped again, as
     // no service has it yet. Each step's readback is checked; any failure stops what started.
@@ -983,6 +1015,7 @@ impl Init {
     }
 
     fn wired_cards(&self) -> [Option<&'static str>; 2] {
+        if self.jr510_usb_net() { return [self.present("usb_serial").then_some("usb_serial"), None]; }
         let mut result = [None; 2]; let mut count = 0;
         for name in ["virtio_net", "virtio_net#1", "rtl8168", "rtl8168#1", "sun8i_emac", "a733_gmac"] {
             if self.plans[Self::index(name).unwrap()].is_some() && count < result.len() { result[count] = Some(name); count += 1; }
@@ -1013,6 +1046,7 @@ impl Init {
     fn start(&mut self, index: usize) -> Result<u64> {
         let name = unit_name(index);
         if index == 0 || self.running(index) { return Err(Error::Other(ERR_BUSY)); }
+        if name == "wcn_wifi" && self.starts[index] != 0 { return Err(Error::Rights); }
         if let Some(mut plan) = self.plans[index] {
             // A restart, or a start a safe start prepared: the device was stopped; the same capabilities are granted, and
             // a flow the policy names since (801-KRN-0250).
@@ -1045,6 +1079,7 @@ impl Init {
     // A service a safe start leaves out (000-KRN-0131): its capabilities are minted while init holds the platform
     // privilege and kept, its devices stopped, so that `svc start` can start it once the privilege is dropped.
     fn prepare(&mut self, index: usize) -> Result<()> {
+        if unit_name(index) == "wcn_wifi" { return Err(Error::NotFound); }
         let (plan, mut minted) = self.plan(index)?;
         minted.count = 0;
         self.plans[index] = Some(plan);
@@ -1235,7 +1270,17 @@ impl Init {
                         Ok(page) => { grants.add(SLOT_DEV0, page, 0); let _ = core::fmt::Write::write_str(&mut args, compatible); }
                         Err(e) => mind::println!("[INIT] rtc: {} NOT GRANTED ({:?}): A CLOCK IN MEMORY", compatible, e),
                     },
-                    None if cfg!(target_arch = "aarch64") => {}
+                    None if cfg!(target_arch = "aarch64") => {
+                        if self.nodes.jr510.autonomous_slot(self.boot.slot) {
+                            if let Some(utc) = self.nodes.jr510.pmic_utc {
+                                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("pmic-utc={}", utc));
+                            }
+                        } else if self.jr510_usb_net() {
+                            if let Some(utc) = self.nodes.jr510.bench_utc {
+                                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("bench-utc={}", utc));
+                            }
+                        }
+                    }
                     None => grants.add(SLOT_DEV0, minted.ports(0x70, 2)?, 0),
                 }
             }
@@ -1269,6 +1314,9 @@ impl Init {
             "compositor" => {
                 // A board with no screen the firmware left on (100004-KRN-0297): not started, so not restarted for ever.
                 if self.screen_mib == 0 { return Err(Error::NotFound); }
+                if self.nodes.jr510.dsi.is_some() && self.nodes.jr510.touch_hz.is_some() {
+                    let _ = core::fmt::Write::write_str(&mut args, "panel=poco-c40");
+                }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "compositor")?, ALL); // requests from the shell's display client (151)
                 grants.add(SLOT_MEM, minted.mint(PLATFORM_FRAMEBUFFER, 0, 0)?, 0); grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_DISPLAY)?, 0);
                 // The H5's flip (display.wit 1.6, 100004-KRN-0323): the region of sunxi_display's back buffers, made here
@@ -1391,8 +1439,34 @@ impl Init {
             // The link to another machine (800-KRN-0128), started whether or not the boot volume holds link.conf (801-KRN-0247):
             // the serial converters' driver holds usb_host's client badged for them, and its endpoint.
             "usb_serial" => {
-                if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
-                grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_SERIAL)?, CLIENT);
+                // On the POCO C40 with U-Boot's device mark (100005-DRV-0152, under 100005-KRN-0361's delegation to MOB), the
+                // line is the phone itself on the PC's cable: the DWC2's one range in SLOT_DEV0, halted first; a DMA region
+                // below 4 GiB in SLOT_MEM; no interrupt (polled); the serial number the mark gives, for the PC.
+                let gadget = self.nodes.jr510.dwc2.filter(|_| self.nodes.jr510.dwc2_gadget_ready && !self.running(service_index("usb_host")));
+                if self.jr510_usb_net() && gadget.is_none() { return Err(Error::NotFound); }
+                if let Some(node) = gadget {
+                    let bar = minted.mint(PLATFORM_MMIO, node, 0)?;
+                    if !hardware::halt_dwc2(bar) {
+                        mind::println!("[INIT] JR510 DWC2 NODE {}: NOT A DWC2 OR ITS SOFT RESET DID NOT END: NOT LENT", node);
+                        return Err(Error::Other(ERR_BUSY));
+                    }
+                    let dma = self.dma(index, mind::usb::DWC2_DMA_BYTES)?;
+                    if !hardware::a733_usb_dma_fits(dma, mind::usb::DWC2_DMA_BYTES) { mind::println!("[INIT] JR510 DWC2 NODE {}: DMA DOES NOT FIT BELOW 4 GIB", node); return Err(Error::Invalid); }
+                    grants.add(SLOT_DEV0, bar, 0);
+                    grants.copy(SLOT_MEM, dma, 0);
+                    let serial = self.nodes.jr510.serial();
+                    let _ = core::fmt::Write::write_str(&mut args, jr510_nodes::DWC2.compatible[0]);
+                    if !serial.is_empty() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" serial={}", serial)); }
+                    if self.jr510_usb_net() {
+                        let _ = core::fmt::Write::write_str(&mut args, " usb-net");
+                        mind::println!("[INIT] JR510 DWC2 NODE {} FOR USB ETHERNET, LINK OFF", node);
+                    } else {
+                        mind::println!("[INIT] JR510 DWC2 NODE {} AT 30740000 FOR THE DEVICE ROLE, THE LINK'S LINE: HALTED; U-BOOT'S PHY AND CLOCK; POLLED", node);
+                    }
+                } else {
+                    if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
+                    grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_SERIAL)?, CLIENT);
+                }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
             }
             // The link itself: the converter's client, which it alone holds (MC-2.3), a reader of the log (below) and
@@ -1405,6 +1479,7 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
             }
             "link" => {
+                if self.jr510_usb_net() { return Err(Error::NotFound); }
                 let line = if self.link_word("uart") { "uart_serial" } else { "usb_serial" };
                 if !self.running(service_index(line)) { return Err(Error::NotFound); }
                 self.lend(&mut grants, SLOT_DEV0, line)?;
@@ -1653,6 +1728,46 @@ impl Init {
                 )?;
                 let _ = b.args(sid.as_ref(), &mut args);
             }
+            // Poll only. Only the explicit station gets an endpoint, no disk, file scope or replacement image.
+            "wcn_wifi" => {
+                if services::WCN_COMPARE && !services::comparison_trial(self.live(), self.nodes.jr510.autonomous_slot(self.boot.slot),
+                    self.boot.trial, self.boot.slot == BOOT_SLOT_B as u8) { return Err(Error::NotFound); }
+                let nodes = self.nodes.jr510.wcn.filter(|_| cfg!(target_arch = "aarch64") && services::wcn_allowed(
+                    self.live(), self.nodes.jr510.autonomous_slot(self.boot.slot), services::WCN_STATION, services::WCN_SD_POWER || services::WCN_COMPARE)).ok_or(Error::NotFound)?;
+                let mut source = self.radio_input.take().ok_or(Error::NotFound)?;
+                for (i, slot) in [16, 17, 18, 19, 20, SLOT_DEV0].into_iter().enumerate() {
+                    grants.add(slot, minted.mint(PLATFORM_MMIO, nodes[i], 0)?, 0);
+                }
+                grants.add(36, minted.mint(PLATFORM_NODES, 0, 0)?, CAP_READ);
+                let pool = minted.mint(PLATFORM_DMA, 324 * 1024, 0)?;
+                let transfer = minted.mint(PLATFORM_DMA, (3 << 20) + 8192, 0)?;
+                grants.add(SLOT_MEM, pool, 0);
+                grants.add(38, minted.window(transfer, (4096, 3 << 20))?, 0);
+                grants.add(37, minted.radio_input(&mut source, 6 << 20)?, CAP_READ);
+                grants.add(39, minted.radio_input(&mut source, 4 << 20)?, CAP_READ);
+                if services::WCN_STATION { grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); }
+                let mode = match option_env!("MIND_POCO_SCAN_BENCH") {
+                    None if services::WCN_STATION => "station24",
+                    Some("1") => "passive24-repeat",
+                    Some("tune8") => "passive24-tune=8",
+                    Some("rx") => "passive24-rx",
+                    Some("peer") => "passive24-peer",
+                    Some("power8") => "passive24-uz-power8",
+                    Some("sd-power8") if services::WCN_SD_POWER => {
+                        mind::println!("[INIT] WCN SD POWER PROBE, NO STATION");
+                        "passive24-uz-power8"
+                    }
+                    Some("sd-compare8") if services::WCN_COMPARE => {
+                        grants.add(SLOT_UPDATE_READ, self.badged(&mut minted, "updater", mind::process::BADGE_UPDATE_READ)?, CLIENT);
+                        mind::println!("[INIT] WCN UZ COMPARISON B54, NO STATION");
+                        "compare8-b54"
+                    }
+                    Some("sd-power8" | "sd-compare8") => return Err(Error::Invalid),
+                    _ => "passive24",
+                };
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("qcom,icnss {}", mode));
+                mind::println!("[INIT] JR510 WCN: PRIVATE INPUT CONSUMED, {}", mode);
+            }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
             // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The
             // interrupt and configuration ranges are lent to no one (it polls; the table keeps four ranges). Its clients
@@ -1678,6 +1793,9 @@ impl Init {
                 // is the whole host, MC-3.1's cost (the profile's).
                 if let Some(dsi) = self.nodes.jr510.dsi {
                     grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, dsi, 0)?, 0);
+                    if self.running(service_index("compositor")) {
+                        grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_BACKLIGHT)?, CLIENT);
+                    }
                     let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" backlight={}", jr510_nodes::BACKLIGHT_ON));
                 }
             }
@@ -1687,12 +1805,22 @@ impl Init {
             // page is lent whole (the select and the interrupt line are two of its 128 pins): MC-3.1's cost, the profile's.
             // data/firmware/novatek/ read-only in SLOT_FILE (`scopes_of`; SLOT_VFS is SLOT_DEV1, the GPIO page's), the input
             // privilege, as a tablet's; polled, no line.
+            "jr510_accel" => {
+                let i2c = self.nodes.jr510.i2c5.ok_or(Error::NotFound)?;
+                if !self.running(service_index("compositor")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, i2c, 0)?, 0);
+                grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_ORIENTATION)?, CLIENT);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("snps,designware-i2c clock={} bus-hz=400000 poll-ms=100 allow180=on", jr510_nodes::I2C5_HZ));
+            }
             "nvt_ts" => {
                 let j = self.nodes.jr510;
                 let (Some(spi), Some(gpio), Some(hz)) = (j.ssi1, j.gpio, j.touch_hz) else { return Err(Error::NotFound) };
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, spi, 0)?, 0);
                 grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, gpio, 0)?, 0);
                 grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                if j.i2c5.is_some() && self.running(service_index("compositor")) {
+                    grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_TOUCH)?, CLIENT);
+                }
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} clock={}", jr510_nodes::PANEL, hz));
             }
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's
@@ -1995,12 +2123,17 @@ impl Init {
             // keystore's client for remembered networks in slot 3 (550-NET-0024). No radio, no station.
             "wlan" => {
                 // A radio a safe start prepared serves the station once `svc start` starts it (000-KRN-0131).
-                let radio = RADIOS.into_iter().find(|&r| self.running(service_index(r)))
-                    .or_else(|| RADIOS.into_iter().find(|&r| self.prepared(service_index(r)))).ok_or(Error::NotFound)?;
+                let radio = RADIOS.iter().copied().find(|&r| self.running(service_index(r)))
+                    .or_else(|| RADIOS.iter().copied().find(|&r| self.prepared(service_index(r)))).ok_or(Error::NotFound)?;
                 // With the badge right: it mints the reading client, BADGE_WIFI, of its own endpoint (550-KRN-0213).
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
                 self.lend(&mut grants, WIFI_RADIO, radio)?;
-                if FULLMAC_RADIOS.contains(&radio) { let _ = core::fmt::Write::write_str(&mut args, "fullmac"); }
+                if FULLMAC_RADIOS.contains(&radio) {
+                    let paired = services::paired_country(radio, services::WCN_STATION,
+                        !self.live() && self.nodes.jr510.autonomous_slot(self.boot.slot), self.jr510_usb_net(),
+                        option_env!("MIND_POCO_B54_UNIT").is_some(), option_env!("MIND_POCO_JOIN_COUNTRY"));
+                    let _ = core::fmt::Write::write_str(&mut args, if paired { "fullmac paired-uz8" } else { "fullmac" });
+                }
                 if self.present("keystore") { grants.add(WIFI_KEYS, self.badged(&mut minted, "keystore", mind::network::BADGE_KEY_STATION)?, CLIENT); }
             }
             // The broker mints flow grants from an unbadged stack client that may badge (which itself may open nothing),
@@ -2205,6 +2338,10 @@ impl Init {
             "logd" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "logd")?, ALL); grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_OBSERVE)?, 0); }
             "sysmon" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "sysmon")?, ALL); grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_OBSERVE)?, 0); }
             "shell" => {
+                // Only the exact frost platform sends shutdown to init before stopping the PMIC service.
+                if self.nodes.jr510.spmi.is_some() || self.nodes.jr510.dsi.is_some() {
+                    let _ = core::fmt::Write::write_str(&mut args, jr510_pmic::SHELL_OFF);
+                }
                 // Application slots plus process control, input injection (UART) and the serial line.
                 flags |= SPAWN_SCREEN;
                 // Badged: an unbadged copy could be badged for reboot by whoever holds it (351-KRN-0022).
@@ -2302,6 +2439,7 @@ impl Init {
         // Quotas are init's policy: loader gets all of init's root quota but what the services need (issue 171: no
         // fixed count of applications; memory limits them); the shell serves voice control on one endpoint (issue 079).
         let quota = match name {
+            "wcn_wifi" => Quota { memory_mib: 48, ..Quota::default() },
             // The applications' memory is charged to loader too: it may use all of init's (issue 150).
             "loader" => Quota { tasks: QUOTA_MAX as u16 - SERVICE_QUOTA, endpoints: QUOTA_MAX as u16 - SERVICE_QUOTA, memory_mib: SPAWN_MEMORY_ALL as u16 },
             "shell" => Quota { tasks: 0, endpoints: 1, memory_mib: 0 },
@@ -2441,6 +2579,11 @@ impl Init {
         let Some(index) = (1..UNITS).find(|&i| self.pids[i] == exit.pid) else { return };
         let name = unit_name(index);
         if self.quiesce(index).is_err() { return; }
+        if name == "wcn_wifi" {
+            self.stopped[index] = true;
+            mind::println!("[INIT] WCN STOPPED (REASON {}), RESET THE MODEM BEFORE REUSE", exit.reason);
+            return;
+        }
         // Stopped on request (idl/init.wit `stop`): it stays stopped until it is started again.
         if self.stopped[index] { mind::println!("[INIT] {} PID={} STOPPED", name, exit.pid); return; }
         match exit.reason & 0xFF {
@@ -2560,6 +2703,7 @@ impl Init {
         use idl_init::Error as E;
         if badge != mind::process::BADGE_DEVELOPER { return Err(refused(sender, badge, "REPLACE", format_args!("REPLACE {}", name), "MC-3.8")); }
         let index = Self::index(name).filter(|&i| i != 0).ok_or(E::NotFound)?;
+        if unit_name(index) == "wcn_wifi" { return Err(E::Denied); }
         if Self::kept(index) || matches!(unit_name(index), "vfs_server" | "logd" | "usb_serial" | "uart_serial" | "link") {
             mind::println!("[INIT] REPLACE REFUSED: {} CARRIES THE OPERATOR, THE LOG OR THE LINK", unit_name(index));
             return Err(E::Denied);
@@ -2708,6 +2852,19 @@ impl Init {
                 idl_init::reply_reboot(call, Err(refused(sender, badge, "REBOOT", format_args!("RESTART THE MACHINE"), "MC-3.8")))
             }
             Request::Reboot => { idl_init::reply_reboot(call, Ok(()))?; self.reboot() }
+            Request::PowerOff { force } => {
+                let shell = self.pids[service_index("shell")];
+                let phone = self.nodes.jr510.spmi.is_some() || self.nodes.jr510.dsi.is_some();
+                match power::authorize(badge, sender, shell, mind::process::BADGE_MODE, phone, || self.prepare_phone_off()) {
+                    Err(power::Refusal::Caller) => return idl_init::reply_power_off(call, Err(refused(sender, badge, "POWER OFF", format_args!("TURN OFF THE MACHINE"), "MC-3.8"))),
+                    Err(power::Refusal::Prepare) => return idl_init::reply_power_off(call, Err(E::Failed)),
+                    Ok(()) => {}
+                }
+                // A lost caller must not strand an approved shutdown.
+                let _ = idl_init::reply_power_off(call, Ok(()));
+                if force { self.flush_volumes(); self.system_off(); }
+                self.down(true, true)
+            }
             // Answered at once: a trial that waits for the Effector server says so (801-KRN-0242).
             Request::Boot => idl_init::reply_boot(call, Ok(&self.boot)),
             Request::LastFault => idl_init::reply_last_fault(call, self.fault.as_ref().ok_or(idl_init::Error::NotFound)),
@@ -3217,6 +3374,10 @@ impl Init {
     // way back without hands (100005-KRN-0361, 100005-MOB-0029): through spmi_pmic's client badged for that register and
     // that value alone, which init holds only here.
     fn reboot_reason(&mut self) {
+        if self.nodes.jr510.autonomous_slot(self.boot.slot) {
+            mind::println!("[INIT] JR510 AUTONOMOUS SD RESTART: KEEP THE NORMAL BOOT PATH");
+            return;
+        }
         if !self.running(service_index("spmi_pmic")) { return; }
         let Ok(client) = self.keeper("spmi_pmic").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, jr510_pmic::BADGE_REBOOT_REASON).map_err(Into::into)) else { return };
         let written = mind::idl::pmic::write(Endpoint(client), 0, jr510_pmic::REBOOT_REASON, jr510_pmic::REBOOT_BOOTLOADER);
@@ -3227,9 +3388,37 @@ impl Init {
     // A restart of the machine the updater asked for, or a power-off by the power button (000-KRN-0216): what the
     // volumes cache is written, the services stop in reverse start order (their devices quiesced), then the reset or S5
     // through the restart privilege; the kernel clears the run's mark there, so the next boot is no safe start.
-    fn reboot(&mut self) -> ! { self.down(false) }
+    fn reboot(&mut self) -> ! { self.down(false, false) }
 
-    fn down(&mut self, off: bool) -> ! {
+    fn prepare_phone_off(&mut self) -> bool {
+        if self.nodes.jr510.spmi.is_none() || !self.running(service_index("spmi_pmic")) { return false; }
+        let Ok(client) = self.keeper("spmi_pmic").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, jr510_pmic::BADGE_OFF).map_err(Into::into)) else { return false };
+        let prepared = wire::with_timeout(6000, || mind::idl::pmic::prepare_off(Endpoint(client)));
+        let _ = ipc::drop_cap(client);
+        mind::println!("[INIT] JR510 PREPARE OFF: {:?}", prepared);
+        if prepared.is_err() {
+            mind::println!("[INIT] NO PMIC REPLY: THE ACTION MAY HAVE CHANGED, NO RETRY OR RESTART");
+        }
+        matches!(prepared, Ok(Ok(())))
+    }
+
+    fn system_off(&self) -> ! {
+        let refused = mind::control::power_off();
+        mind::println!("[INIT] SYSTEM_OFF RETURNED {:?}, HALTING", refused);
+        mind::control::halt()
+    }
+
+    fn flush_volumes(&mut self) {
+        if let Ok(client) = self.keeper("vfs_server").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)) {
+            // A flush to a slow stick may take long: the mount's limit, not a call's.
+            wire::with_timeout(MOUNT_LIMIT_MS, || for volume in ["", "ram", "log"] {
+                if let Ok(Ok(handle)) = vfs::root(Endpoint(client), volume) { let _ = vfs::flush(Endpoint(client), handle); let _ = vfs::close(Endpoint(client), handle); }
+            });
+            let _ = ipc::drop_cap(client);
+        }
+    }
+
+    fn down(&mut self, off: bool, halt_on_return: bool) -> ! {
         mind::println!("[INIT] {} THE MACHINE: THE VOLUMES WRITTEN, THE SERVICES STOPPED", if off { "TURNING OFF" } else { "RESTARTING" });
         if !off { self.reboot_reason(); }
         // The services that asked are told together and waited for once, before anything stops (750-KRN-0194).
@@ -3239,13 +3428,7 @@ impl Init {
             if self.running(index) && self.warn(index, reason) { self.stopped[index] = true; told[told_count] = index; told_count += 1; }
         }
         if told_count > 0 { let _ = self.ended_within(&told[..told_count]); }
-        if let Ok(client) = self.keeper("vfs_server").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)) {
-            // A flush to a slow stick may take long: the mount's limit, not a call's.
-            wire::with_timeout(MOUNT_LIMIT_MS, || for volume in ["", "ram", "log"] {
-                if let Ok(Ok(handle)) = vfs::root(Endpoint(client), volume) { let _ = vfs::flush(Endpoint(client), handle); let _ = vfs::close(Endpoint(client), handle); }
-            });
-            let _ = ipc::drop_cap(client);
-        }
+        self.flush_volumes();
         let (mut order, mut count) = ([0usize; UNITS], 0);
         for index in boot_order() { order[count] = index; count += 1; }
         for &index in order[..count].iter().rev() {
@@ -3258,6 +3441,7 @@ impl Init {
             if self.quiesce(index).is_ok() { mind::println!("[INIT] STOPPED {} PID={}", unit_name(index), pid); }
         }
         if off {
+            if halt_on_return { self.system_off(); }
             let refused = mind::control::power_off();
             mind::println!("[INIT] THE MACHINE DID NOT TURN OFF ({:?}): RESTARTING IT", refused);
         }
@@ -3543,6 +3727,25 @@ fn boot_services(init: &mut Init, info: &BootInfo, left_out: u8, asked: bool) ->
         init.placed[index].place = place;
         init.placed[index].after = plan.as_ref().and_then(|plan| plan.after[p]).map(|a| units[a]);
         let off = plan.as_ref().and_then(|plan| match (plan.off[p], plan.needs[p]) { (true, _) => Some(Off::Disabled), (_, Some(need)) => Some(Off::Needs(units[need])), _ => None });
+        if names[p] == "wcn_wifi" {
+            if let Some(nodes) = init.nodes.jr510.wcn {
+                // Keep the capability until after the mapping is erased, including absent images and disabled services.
+                let mut input = Minted::new();
+                let source = input.mint(PLATFORM_MMIO, nodes[6], 0).and_then(mind::dev::Mmio::map)
+                    .and_then(|region| RadioInput::checked(region).ok_or(Error::Invalid));
+                match source {
+                    Ok(region) => init.radio_input = Some(region),
+                    Err(error) => {
+                        mind::println!("[INIT] WCN INPUT UNAVAILABLE ({:?}), CANNOT CLEAR OR CONFIRM", error);
+                        healthy = false;
+                    }
+                }
+                healthy &= init.boot_one(info, index, left_out, off);
+                drop(init.radio_input.take());
+                tried[p] = true;
+                continue;
+            }
+        }
         healthy &= init.boot_one(info, index, left_out, off);
         tried[p] = true;
     }
@@ -3588,7 +3791,7 @@ fn boot(info: &'static BootInfo) {
                          boot: idl_init::Boot { slot: info.boot_slot.slot as u8, trial: info.boot_slot.trial != 0, ..Default::default() },
                          modes: idl_init::ModeState::default(), link_console: false, replaced: [None; UNITS], placed: [Placed::default(); UNITS],
                          configuration: idl_init::Configuration::Absent, shell_nn: None, shell_clipboard: None, test_key: info.launch.test_key != 0, safe: false, flow_looked: 0, proxy_only: false, waits_for: None, owner_kept: None, notices: [const { None }; UNITS],
-                         power: hardware::power_policy(), nodes: hardware::Nodes::default(), trial: Trial::default(),
+                         power: hardware::power_policy(), nodes: hardware::Nodes::default(), radio_input: None, trial: Trial::default(),
                          run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None, second_console: None };
     // Where this build came from, so that logs of different builds are told apart (211-KRN-0044; 02_build.sh sets it).
     mind::println!("[INIT] BUILD: BRANCH {}, COMMIT {}", option_env!("MIND_BUILD_BRANCH").unwrap_or("UNKNOWN"), option_env!("MIND_BUILD_COMMIT").unwrap_or("UNKNOWN"));
@@ -3721,7 +3924,12 @@ fn boot(info: &'static BootInfo) {
         let Ok(request) = received else { continue };
         if let Some(exit) = request.exit { init.ended(exit); continue; }
         if request.irq.is_some() {
-            if button.as_ref().is_some_and(Button::pressed) { mind::println!("[INIT] THE POWER BUTTON WAS PRESSED: SHUTTING DOWN"); init.down(true); }
+            if button.as_ref().is_some_and(Button::pressed) {
+                let phone = init.nodes.jr510.spmi.is_some() || init.nodes.jr510.dsi.is_some();
+                if phone && !init.prepare_phone_off() { mind::println!("[INIT] JR510 POWER OFF REFUSED"); continue; }
+                mind::println!("[INIT] THE POWER BUTTON WAS PRESSED: SHUTTING DOWN");
+                init.down(true, phone);
+            }
             continue;
         }
         if !request.is_call { continue; }

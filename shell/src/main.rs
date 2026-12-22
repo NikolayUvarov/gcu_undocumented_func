@@ -14,6 +14,8 @@ mod clockzone;
 mod console;
 mod desktop;
 mod desktopctl;
+#[path = "../../common/poco_panel.rs"]
+mod poco_panel;
 mod waits;
 mod domainrun;
 mod files;
@@ -25,6 +27,8 @@ mod improvenote;
 mod installctl;
 mod installer;
 mod keymap;
+mod keymenu;
+mod keymenuctl;
 mod modectl;
 mod modes;
 mod msh;
@@ -1914,6 +1918,24 @@ fn new_shell(term: Console, own: u64, room: (usize, usize)) -> alloc::boxed::Box
                             msh: Interpreter::default(), cwd: String::new(), script: None, log_next: None, beat: (0, u64::MAX), redirecting: false, piped: None, feed: None, safe: safe::Safe::default(), shot: None, nn: nnclients::Badges::new(), nn_due: 0, improve: improvenote::Seen::new(), asking: None, flow_due: 0, secret: None, pass: passctl::State::new(mind::time::uptime_ms() as u64), gone_front: None, screened: None, clip: clipctl::Clip::new() })
 }
 
+fn notices(shell: &mut Shell, back: &mut keymenu::ReturnTo) {
+    // What happened to the program with the keyboard: it is the foreground program of the console shown.
+    while let Some(notice) = control::notice() {
+        let pid = match notice { Notice::Exited(pid) | Notice::Background(pid) => pid, Notice::Front(pid) => { shell.add_front(pid); continue; } };
+        *back = keymenu::ReturnTo::default();
+        if matches!(notice, Notice::Background(_)) && shell.focused == Some(pid) && shell.managers.contains(&pid) {
+            back.background(pid, shell.shown, mind::time::uptime_ms() as u64);
+        }
+        if shell.gone_front.is_some_and(|(gone, _)| gone == pid) { shell.gone_front = None; }
+        shell.activate(shell.console_of(pid));
+        shell.drop_fronts(shell.active);
+        let what = match notice { Notice::Exited(pid) => { shell.mirror(pid); "EXITED" } Notice::Background(_) | Notice::Front(_) => "BACKGROUND" };
+        shell.focused = None;
+        let _ = writeln!(shell.term, "\nPID={} {}. SHELL RESUMED.", pid, what);
+        shell.prompt();
+    }
+}
+
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
     let mut start = start::Start::new(mind::time::uptime_ms() as u64);
@@ -1958,6 +1980,8 @@ fn main(info: &'static BootInfo) {
     if starts > 1 { shell.give_back_wm(); }
     let mut vt = Vt::new();
     let mut events = Events::new();
+    let mut menu: Option<keymenu::Menu> = None;
+    let mut back = keymenu::ReturnTo::default();
     // The start script: tried once a second after the first frame, for a minute at most (000-APP-0079); once a boot.
     let (mut autorun, mut autorun_until) = (Some(0u64).filter(|_| starts <= 1), mind::time::uptime_ms() as u64 + 60_000);
     if starts > 1 { mind::println!("[SHELL] START {} OF THIS BOOT: AUTORUN.MSH RAN AT THE FIRST, NOT AGAIN", starts); }
@@ -1969,21 +1993,12 @@ fn main(info: &'static BootInfo) {
     // Voice control from data/voice.conf, tried the same way once the boot's passphrase is answered (000-APP-0052).
     let mut voice_next = Some(0u64);
     // wm, where data/wm.conf says `desktop = on`: once autorun.msh has ended, at the first start of a boot (000-APP-0178).
+    let phone = poco_panel::enabled(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
     let (mut desktop_next, mut desktop_until) = (Some(0u64).filter(|_| starts <= 1), u64::MAX);
     loop {
         for index in 0..SESSIONS { if shell.activate(index) { shell.tend(); } }
         shell.tend_window();
-        // What happened to the program with the keyboard: it is the foreground program of the console shown.
-        while let Some(notice) = control::notice() {
-            let pid = match notice { Notice::Exited(pid) | Notice::Background(pid) => pid, Notice::Front(pid) => { shell.add_front(pid); continue; } };
-            if shell.gone_front.is_some_and(|(gone, _)| gone == pid) { shell.gone_front = None; }
-            shell.activate(shell.console_of(pid));
-            shell.drop_fronts(shell.active);
-            let what = match notice { Notice::Exited(pid) => { shell.mirror(pid); "EXITED" } Notice::Background(_) | Notice::Front(_) => "BACKGROUND" };
-            shell.focused = None;
-            let _ = writeln!(shell.term, "\nPID={} {}. SHELL RESUMED.", pid, what);
-            shell.prompt();
-        }
+        notices(&mut shell, &mut back);
         step(&mut start, "THE CONSOLES' PROGRAMS AND NOTICES (THE KERNEL)");
         // UART: terminal input decoded into key events (VT100/xterm sequences, UTF-8, a lone Esc after a timeout), for
         // the first console.
@@ -2006,8 +2021,20 @@ fn main(info: &'static BootInfo) {
         // While a program has the focus only the keys the shell listens for come here (F12: push-to-talk, issue 154;
         // Ctrl+Alt+F1…F4: the consoles, issue 155).
         shell.activate(shell.shown);
+        if menu.is_some() && !keymenuctl::allowed(&shell) {
+            menu = None;
+            back = keymenu::ReturnTo::default();
+        } else if menu.is_some_and(|m| m.expired(now)) {
+            menu = None;
+            keymenuctl::dismiss(&mut shell, &mut back);
+        }
         while let Some(key) = mind::input::read_key() {
             shell.log_next = None;
+            // The phone's attention and menu events may have arrived since the notices above.
+            if key.code() == Code::Menu && shell.focused.is_some() { notices(&mut shell, &mut back); shell.activate(shell.shown); }
+            if (menu.is_some() || key.code() == Code::Menu) && keymenuctl::key(&mut shell, &mut menu, &mut back, key, mind::time::uptime_ms() as u64) { continue; }
+            back = keymenu::ReturnTo::default();
+            shell.term.menu(None);
             match key.code() {
                 Code::F(n @ 1..=4) if key.ctrl() && key.alt() => shell.show(n as usize - 1),
                 Code::F(5) if key.ctrl() && key.alt() => { let _ = shell.open_window(true); }
@@ -2026,6 +2053,7 @@ fn main(info: &'static BootInfo) {
         // prompt; in a window of the shell, the window manager names the window in front.
         if !is_window(shell.shown) { shell.activate(shell.shown); let front = shell.focused.or(shell.console).unwrap_or(0); shell.clip.front(front); }
         let cursor = (shell.focused.is_none() && shell.console.is_none()).then(|| shell.cursor());
+        shell.term.menu(menu);
         if shell.term.render(cursor) && !start.drawn() {
             step(&mut start, "DRAWING THE FIRST FRAME");
             if let Some(line) = start.frame(info.width, info.height, mind::time::uptime_ms() as u64) { mind::println!("{}", line); }
@@ -2056,15 +2084,15 @@ fn main(info: &'static BootInfo) {
         // While the boot asks for keystore's passphrase the start script waits, as what it starts may need the device
         // key, and has its minute after (308-APP-0130).
         if passctl::boot_asks(&shell) { autorun_until = autorun_until.max(now + 60_000); }
-        if let Some(next) = autorun.filter(|&next| zone_next.is_none() && start.drawn() && !passctl::boot_asks(&shell) && now >= next) {
+        if let Some(next) = autorun.filter(|&next| menu.is_none() && zone_next.is_none() && start.drawn() && !passctl::boot_asks(&shell) && now >= next) {
             autorun = match msh::autorun(&mut shell, now >= autorun_until) {
                 msh::Autorun::Later => Some(next.max(now) + 1000),
                 msh::Autorun::Done(ran) => { if ran { shell.prompt(); } None }
             };
         }
-        if let Some(next) = desktop_next.filter(|&next| autorun.is_none() && start.drawn() && !passctl::boot_asks(&shell) && now >= next) {
+        if let Some(next) = desktop_next.filter(|&next| menu.is_none() && autorun.is_none() && start.drawn() && !passctl::boot_asks(&shell) && now >= next) {
             desktop_until = desktop_until.min(now + desktop::WAIT_MS);
-            desktop_next = match desktopctl::load(&mut shell, now >= desktop_until) { clockzone::Load::Later => Some(next.max(now) + 1000), clockzone::Load::Done => None };
+            desktop_next = match desktopctl::load(&mut shell, now >= desktop_until, phone) { clockzone::Load::Later => Some(next.max(now) + 1000), clockzone::Load::Done => None };
         }
         // The ended clients of `nnd` revoked and their badges retired (262-APP-0112): each 100 ms, or a second after
         // `nnd` did not answer.

@@ -120,6 +120,25 @@ class Update(unittest.TestCase):
         with self.assertRaises(ValueError):
             ota.check_route(log, "usb")
 
+    def test_wireless_route_cannot_outlive_the_driver_or_a_new_attempt(self):
+        relay = b"[ 0.12] usb_serial(9) [USB_NET] JR510 ACM ETHERNET V1\n"
+        relay += b"[ 0.14] usb_serial(9) [USB_NET] LINK false TX=0 RX=0 DROP=0\n"
+        keys = b"[ 25.60] wcn_wifi(13) [WCN_WIFI] W8: PEER AND BOTH KEYS CONFIRMED\n"
+        lease = b"[ 30.21] netstack(19) [NETSTACK] DHCP 192.0.2.2/24 GATEWAY 192.0.2.1 DNS 0.0.0.0 ON CARD 2\n"
+        route = b"[ 85.62] netstack(19) [NETSTACK] DEFAULT ROUTE: CARD 2\n"
+        heartbeat = b"[ 86.00] init(1) [INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT"
+        for msg in (b"SESSION STOPPED DURING LINK UP Transport", b"HTT TX FAILED, RESET REQUIRED",
+                    b"LINK DOWN DELIVERED", b"MODEM ENDED DURING LINK UP", b"NO RANDOM INPUT DURING LINK UP",
+                    b"AUTHENTICATION"):
+            stop = b"[ 54.27] wcn_wifi(13) [WCN_WIFI] W8: " + msg + b"\n"
+            stale = relay + keys + lease + stop
+            with self.assertRaises(ValueError):
+                ota.check_route(stale + route, "wifi")
+            with self.assertRaises(ValueError):
+                ota.check_route(stale + keys + route + heartbeat, "wifi", trial=True)
+            ota.check_route(stale + keys + lease + route, "wifi")
+            ota.check_route(relay + keys + lease + stop.replace(b"wcn_wifi(13)", b"shell(42)") + route, "wifi")
+
     def test_relay_reopens_but_never_counts_as_wireless(self):
         log = b"""[ 0.211] usb_serial(9) [USB_NET] JR510 ACM ETHERNET V1
 [ 2.803] usb_serial(9) [USB_NET] LINK true TX=0 RX=0 DROP=0

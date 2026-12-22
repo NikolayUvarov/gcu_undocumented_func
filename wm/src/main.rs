@@ -7,6 +7,17 @@
 // broker: when wm leaves (Alt+Q) or dies, the programs keep running and the next wm shows them where they were.
 extern crate alloc;
 mod meter;
+#[path = "../../common/poco_panel.rs"]
+mod poco_panel;
+mod panel_sleep;
+use mind::{abi, input, tui};
+use wm::desk;
+#[path = "../../tools/jr510_uboot/phone_keys.rs"]
+mod phone_keys;
+#[path = "../../tools/jr510_uboot/phone_status.rs"]
+mod phone_status;
+#[path = "../../tools/panel_grid.rs"]
+mod panel_grid;
 
 use alloc::format;
 use alloc::string::String;
@@ -89,12 +100,12 @@ fn list_dir(dir: &str) -> Result<Vec<(String, bool)>, String> {
     Ok(found)
 }
 
-// The battery as its service reads it (211-APP-0070): None without one (no service, or no battery fitted); a reading
-// the controller missed keeps the last.
-fn battery(last: Option<Power>) -> Option<Power> {
+// The POCO drops missed or stale readings. Other desktops keep the last on a missed poll (211-APP-0070).
+fn battery(last: Option<Power>, phone: bool) -> Option<Power> {
     match mind::idl::battery::status(Endpoint(SLOT_BATTERY)) {
+        Ok(Ok(s)) if phone && !phone_status::recent(s.percent, s.age_ms) => None,
         Ok(Ok(s)) => Some(Power { on_ac: s.on_ac, charging: s.charging, percent: s.percent.min(100), to_empty: s.to_empty, to_full: s.to_full }),
-        Ok(Err(mind::idl::battery::Error::Unavailable)) => last,
+        Ok(Err(mind::idl::battery::Error::Unavailable)) if !phone => last,
         _ => None,
     }
 }
@@ -595,14 +606,14 @@ fn backdrop(config: Config, screen: &Screen) -> (Backdrop, Option<String>) {
 fn clock_us() -> u64 { mind::time::monotonic_ns() / 1000 }
 
 // data/wm.conf, or the default without it; what is not understood is logged.
-fn read_config() -> Config {
+fn read_config_or(fallback: fn() -> Config) -> Config {
     match read_file(background::FILE, 64 << 10) {
         Some(data) => {
             let (config, problems) = Config::parse(&String::from_utf8_lossy(&data));
             for problem in &problems { mind::println!("[WM] {}: {}", background::FILE, problem); }
             config
         }
-        None => Config::default(),
+        None => fallback(),
     }
 }
 
@@ -665,6 +676,14 @@ fn net_frames(ask_shell: bool, slow: &mut bool) -> Result<(u64, u64, &'static st
         _ if busy => Err(NetMissing::Quiet),
         _ => Err(NetMissing::Why(why)),
     }
+}
+
+// Only a device link or a joined station. The compositor owns the separate Effector mark.
+fn phone_link() -> Option<phone_status::Link> {
+    use mind::idl::{net, wifi, wire};
+    let cable = holds(SLOT_NET).then(|| wire::with_timeout(20, || net::info(Endpoint(SLOT_NET)).ok()?.ok().map(|i| i.link))).flatten();
+    let station = holds(SLOT_WIFI).then(|| wire::with_timeout(20, || wifi::status(Endpoint(SLOT_WIFI)).ok().map(|s| s.state == wifi::State::Joined))).flatten();
+    phone_status::Link::read(cable, station)
 }
 
 // The name the kernel's task list gives task `pid`, through sysmon: the owner's list of programs given a whole screen
@@ -786,7 +805,7 @@ fn fish_lines(backdrop: &mut Backdrop, manager: &mut Wm) {
     let steer = scene.settings.steer.name().to_uppercase();
     match state {
         Some(wm::aquarium::TiltState::Off) => mind::println!("[WM] AQUARIUM STEER OFF: THE FISH AND THE CAMERA SWIM BY THEMSELVES"),
-        Some(wm::aquarium::TiltState::NoSensor) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT SENSOR, DISPLAY.WIT GIVES WM NO GRAVITY YET; NOTHING IS STEERED", steer),
+        Some(wm::aquarium::TiltState::NoSensor) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT SENSOR READING YET, NOTHING IS STEERED", steer),
         Some(wm::aquarium::TiltState::Steering) => mind::println!("[WM] AQUARIUM STEER {}: THE TILT STEERS THE FISH FOLLOWED IN FISH-EYE AND THE CAMERA IN TRAVEL", steer),
         Some(wm::aquarium::TiltState::Quiet) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT READING FOR 1 S; LEVEL", steer),
         None => {}
@@ -985,7 +1004,7 @@ fn desk_said(seen: Option<&display::Desk>, lent: Option<&Lent>, mode: background
     let mode = background::LENDS.iter().find(|l| l.1 == mode).map_or("auto", |l| l.0);
     match (seen, lent) {
         (_, Some(l)) => format!("DESK {} DRAWN BY WM (desk = {})", l.line(), mode),
-        (None, None) => String::from("DESK: NO ANSWER FROM THE COMPOSITOR (display.wit 1.7): THE FIRST SCREEN ALONE"),
+        (None, None) => String::from("DESK: NO ANSWER FROM THE COMPOSITOR (display.wit 1.8): THE FIRST SCREEN ALONE"),
         (Some(d), None) if background::LENDS.iter().any(|l| l.0 == mode && l.1.lends(d.screens.len())) =>
             format!("DESK {}X{}: NO MEMORY FOR IT, OR THE COMPOSITOR REFUSED IT: THE FIRST SCREEN ALONE", d.width, d.height),
         (Some(d), None) => format!("DESK: {} SCREEN{}, NOT LENT (desk = {}): THE OTHERS SHOW THE FIRST", d.screens.len(), if d.screens.len() == 1 { "" } else { "S" }, mode),
@@ -1022,6 +1041,49 @@ fn show_desk(l: &mut Lent, damage: &mut Damage, now: usize) -> Shown {
         }
     }
     Shown::Done
+}
+
+// Full-screen diagnostic on the current surface only. Return to the normal loop on a turn or lost lease.
+fn check_panel(screen: &Screen, lent: &mut Option<Lent>, damage: &mut Damage,
+               held: &mut wm::bands::Held<(Input, Option<(usize, usize)>)>, pressed: bool) {
+    let mut probe = panel_grid::Probe::new(mind::time::uptime_ms(), pressed);
+    let (w, h) = (screen.width, screen.height);
+    let (mut shown, mut poll) = (None, 0);
+    while let Some(page) = probe.page(mind::time::uptime_ms()) {
+        let now = mind::time::uptime_ms();
+        if now >= poll {
+            poll = now + 500;
+            if holds(SLOT_DISPLAY) && mind::idl::wire::with_timeout(50, || display::panel_lit(DISPLAY)).ok() == Some(false) { break; }
+            if let Some(l) = lent.as_ref() {
+                if desk_now().is_some_and(|d| d.generation != l.generation) { break; }
+            }
+        }
+        if shown != Some(page) {
+            panel_grid::draw(page, w, h, |x,y,c| screen.pixel(x,y,c), |x,y,s| {
+                screen.text16(x, y, s, panel_grid::WHITE, Some(0x081522));
+            });
+            damage.all();
+            shown = Some(page);
+            mind::println!("[WM] PANEL GRID {}X{} PAGE {}", w, h, page + 1);
+        }
+        if let Some(l) = lent.as_mut() {
+            if !matches!(show_desk(l, damage, now), Shown::Done) { break; }
+        }
+        let input = held.pop().map(|i| i.0).or_else(mind::input::read_input);
+        let stay = match input {
+            Some(Input::Pointer(p)) => probe.touch(now, p.buttons != 0),
+            Some(Input::Key(k)) if k.pressed => match k.key {
+                KEY_ESC | KEY_MENU => false,
+                KEY_ENTER | KEY_RIGHT => probe.next(now),
+                _ if k.ch == Some(' ') => probe.next(now),
+                _ => true,
+            }
+            Some(_) => true,
+            None => { mind::time::sleep(40); true }
+        };
+        if !stay { break; }
+    }
+    mind::println!("[WM] PANEL GRID END");
 }
 
 // The desk now, as the compositor lays it out; None without its client or its answer.
@@ -1111,7 +1173,7 @@ fn show_clock(settings: &mut wm::settings::Settings) {
     settings.zone = mind::rtc::zone().minutes();
 }
 fn main(info: &'static BootInfo) {
-    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\n       wm reef [seconds] [key=value ...]   the aquarium for that long (60 s) with data/wm.conf's keys and these over them, unsaved;\n       its frames a second, the fish and the points drawn every 10 s and in sum, then wm leaves (wm reef 120 aquarium-detail=low)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
+    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\n       wm panelgrid   full-screen panel check (also panelgrid in Run); tap for next, Esc to exit\n       wm reef [seconds] [key=value ...]   the aquarium for that long (60 s) with data/wm.conf's keys and these over them, unsaved;\n       its frames a second, the fish and the points drawn every 10 s and in sum, then wm leaves (wm reef 120 aquarium-detail=low)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
     if !holds(SLOT_WINDOW) { mind::println!("[WM] NO WINDOW BROKER CLIENT: START WM FROM THE SHELL"); return; }
     // `wm reef SECONDS [key=value ...]`: a repeatable run of the aquarium, then wm leaves (000-APP-0180).
     let run = match wm::reefrun::asked(mind::process::args_str()) {
@@ -1125,10 +1187,13 @@ fn main(info: &'static BootInfo) {
     }
     if holds(SLOT_FILE) { mind::fs::use_endpoint(Endpoint(SLOT_FILE)); }
     let Some(own) = Screen::new(info) else { return };
+    let mut board = poco_panel::margins(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
+    let phone = board.is_some();
+    let mut margin_retry = phone_status::MarginRetry::default();
     let config = match &run {
-        None => read_config(),
+        None => read_config_or(if phone { Config::phone_defaults } else { Config::default }),
         Some(run) => {
-            let (config, problems) = wm::reefrun::over(&read_config(), run);
+            let (config, problems) = wm::reefrun::over(&read_config_or(Config::default), run);
             for problem in problems { mind::println!("[WM] REEF RUN: {}", problem); }
             mind::println!("[WM] REEF RUN {} S, data/wm.conf's settings{}{} (not saved)", run.seconds, if run.lines.is_empty() { "" } else { " with " },
                            run.lines.lines().collect::<Vec<_>>().join("; "));
@@ -1138,7 +1203,7 @@ fn main(info: &'static BootInfo) {
     // The desk over every screen (177-APP-0094): wm draws it and lends it to the compositor where wm.conf's `desk` says
     // so (`auto`: with more than one screen); else its own screen, which the first shows and the others mirror.
     let mut seen = desk_now();
-    let mut lent = seen.as_ref().filter(|d| config.desk.lends(d.screens.len())).and_then(Lent::new);
+    let mut lent = seen.as_ref().filter(|d| phone || config.desk.lends(d.screens.len())).and_then(Lent::new);
     mind::println!("[WM] {}", desk_said(seen.as_ref(), lent.as_ref(), config.desk));
     let mut screen = lent.as_ref().map_or(own, Lent::screen);
     let own_rows = unsafe { Pixels::at(info.fb_ptr, info.width, info.height, info.stride) };
@@ -1158,8 +1223,8 @@ fn main(info: &'static BootInfo) {
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new(), screens: (Vec::new(), 0, 0) };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
-    // The safe area from data/wm.conf (100005-APP-0198); the board's comes with display.wit 1.8's `safe-area`, not read yet.
-    manager.wm.safe = backdrop.config.safe_edges(None);
+    // Apply the configured or rotated board margins once, in Wm::relayout (100005-APP-0198).
+    manager.wm.safe = backdrop.config.safe_edges(board);
     if let Some([t, r, b, l, radius]) = manager.wm.safe { mind::println!("[WM] SAFE AREA {} {} {} {} PX, CORNERS {} PX", t, r, b, l, radius); }
     manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
     manager.set_desk(named_screens(lent.as_ref(), seen.as_ref(), (own.width, own.height)), seen.as_ref().map_or(0, |d| d.generation));
@@ -1184,8 +1249,17 @@ fn main(info: &'static BootInfo) {
     }
     // The desktop's cells that showed the background when the screen was last drawn, the clock and the CPU's times.
     let (mut shown_background, mut clock, mut cpu, mut next_pattern, mut next_info): (Vec<bool>, _, Option<(u64, u64)>, usize, usize) = (Vec::new(), mind::rtc::Clock::new(), None, 0, 0);
+    let mut phone_info = phone_status::Status::default();
     let mut last_pattern = mind::time::uptime_ms();
     let mut frame_times = FrameTimes::default();
+    let panel = holds(SLOT_DISPLAY) && (cfg!(feature = "panel-test") ||
+        (cfg!(target_arch = "aarch64") && (info.width, info.height) == (720, 1650)));
+    #[cfg(feature = "panel-test")]
+    if panel && matches!(display::backlight(DISPLAY, false), Ok(Err(display::Error::Denied))) {
+        mind::println!("[WM] PANEL TEST REPORT DENIED");
+    }
+    let mut sleep = panel_sleep::Sleep::default();
+    let mut gravity = panel_sleep::GravityPoll::default();
     let mut tally = run.as_ref().map(|r| wm::reefrun::Tally::new(r, mind::time::uptime_ms() as usize));
     // What the background's frames spend their time on, and the reef's cells as last drawn (000-APP-0188).
     let started = mind::time::monotonic_ns();
@@ -1226,6 +1300,10 @@ fn main(info: &'static BootInfo) {
     mind::println!("[WM] READY {}X{} WINDOWS {}", term.cols(), term.rows(), manager.lives.len());
     // `wm fm, fm data, clock` or `wm fm fm clock`: the programs to start.
     let args = if run.is_some() { "" } else { mind::process::args_str().trim() };
+    // A dedicated POCO bench release may show the grids once on trial. Normal boots keep the desktop.
+    let on_trial = phone && info.boot_slot.trial != 0 && option_env!("MIND_POCO_PANEL_GRID") == Some("1");
+    let mut calibrate = args == "panelgrid" || (args.is_empty() && run.is_none() && on_trial);
+    let args = if args == "panelgrid" { "" } else { args };
     let commands: Vec<&str> = if args.contains(',') { args.split(',').map(str::trim).filter(|c| !c.is_empty()).collect() } else { args.split_whitespace().collect() };
     for command in commands {
         let result = launch(command, None);
@@ -1270,6 +1348,8 @@ fn main(info: &'static BootInfo) {
     let mut next_battery = 0;
     let mut next_hub = 0;
     let mut buttons = 0u8;
+    let mut keyboard = phone_keys::Keyboard::default();
+    let mut keyboard_size = None;
     let mut last_sync = 0usize;
     let mut shell_window: Option<u32> = None; // the shell's window, to be brought to the front once it shows
     let mut first = true;
@@ -1286,8 +1366,9 @@ fn main(info: &'static BootInfo) {
         // The screens laid out anew, or wm's scale changed (177-APP-0094): a desk of the new generation (or none, or the
         // same at another scale), the grid, the windows and the background over it, everything drawn again.
         if core::mem::take(&mut rebuild) {
+            keyboard_size = None;
             let now_desk = desk_now();
-            let lends = now_desk.as_ref().is_some_and(|d| backdrop.config.desk.lends(d.screens.len()) && refused != Some(d.generation));
+            let lends = now_desk.as_ref().is_some_and(|d| (phone || backdrop.config.desk.lends(d.screens.len())) && refused != Some(d.generation));
             let same = lends && lent.as_ref().is_some_and(|l| now_desk.as_ref().is_some_and(|d| d.generation == l.generation));
             if !same {
                 let was_taken = lent.as_ref().is_some_and(|l| l.taken);
@@ -1306,17 +1387,18 @@ fn main(info: &'static BootInfo) {
                 let changed_scale = wanted != scale;
                 (scale, cell, term) = (wanted, wm::scale::cell(wanted), grid);
                 if let Some((_, gx, gy)) = term.screen() { (x0, y0) = (gx, gy); }
+                if phone && !same {
+                    board = poco_panel::margins(true, (info.width, info.height));
+                    margin_retry.begin(mind::time::uptime_ms(), board.is_none());
+                }
+                manager.wm.safe = backdrop.config.safe_edges(phone_status::margins(phone, pixels, board));
                 manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
                 manager.wm.set_screens(lent.as_ref().map_or_else(Vec::new, Lent::named));
                 manager.set_desk(named_screens(lent.as_ref(), seen.as_ref(), (own.width, own.height)), seen.as_ref().map_or(0, |d| d.generation));
                 manager.wm.pixels = pixels;
                 // The background over the new desk, or at the new scale.
                 if (screen.width, screen.height) != size {
-                    let (seed, cpu, traffic) = (backdrop.seed, core::mem::take(&mut backdrop.cpu), core::mem::take(&mut backdrop.traffic));
-                    let (fresh, problem) = Backdrop::new(backdrop.config.clone(), (screen.width, screen.height), &mut |file| read_file(file, 32 << 20));
-                    backdrop = fresh;
-                    backdrop.clock = clock_us;
-                    (backdrop.seed, backdrop.cpu, backdrop.traffic) = (seed, cpu, traffic);
+                    let problem = backdrop.turn((screen.width, screen.height), &mut |file| read_file(file, 32 << 20));
                     if let Some(problem) = problem { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
                 }
                 backdrop.area = lent.as_ref().map(Lent::first);
@@ -1338,6 +1420,35 @@ fn main(info: &'static BootInfo) {
                 relayout = true;
             }
         }
+        if core::mem::take(&mut calibrate) {
+            if seen.as_ref().is_some_and(|d| d.screens.len() != 1) {
+                manager.wm.notice = Some("Panel grid needs one screen".into());
+                relayout = true;
+            } else {
+                manager.wm.hide_keyboard();
+                check_panel(&screen, &mut lent, &mut damage, &mut held, buttons != 0);
+                // The next layout must repaint every cell, the pointer and the aquarium, including the gutters.
+                buttons = 0;
+                (shown_pointer, shown_background) = (None, Vec::new());
+                screen.clear(0);
+                term.invalidate();
+                rebuild = true;
+                last_pattern = mind::time::uptime_ms();
+                continue;
+            }
+        }
+        let use_keyboard = cfg!(feature = "touch-test") && !manager.wm.touch
+            && seen.as_ref().is_none_or(|d| d.screens.len() == 1);
+        if !use_keyboard && keyboard_size.take().is_some() { keyboard.dismiss(); }
+        if use_keyboard && keyboard_size != Some((pixels,cell)) {
+            let edges = match manager.wm.safe {
+                Some(edges) => edges,
+                _ if pixels.0 < pixels.1 => [80,0,80,0,40],
+                _ => [0,80,0,80,40],
+            };
+            keyboard.resize(phone_keys::Layout::new(term.cols(), term.rows(), cell, edges));
+            keyboard_size = Some((pixels,cell));
+        }
         if let Some(clip) = clip {
             let front = if matches!(manager.wm.mode, Mode::Normal) { manager.wm.desk.focused().map_or(0, |w| w.owner) } else { 0 };
             if clip_front != Some(front) && mind::clipboard::front(clip, front).is_ok() { clip_front = Some(front); }
@@ -1355,6 +1466,32 @@ fn main(info: &'static BootInfo) {
                 None => match mind::input::read_input() { Some(input) => { events = events.saturating_add(1); (input, mind::input::pointer_pixel()) } None => break },
             };
             (busy, input_ms) = (true, mind::time::uptime_ms());
+            let mut virtual_key = false;
+            let input = if let (true, Input::Pointer(p)) = (use_keyboard, input) {
+                let target = phone_keys::Target::of(&manager.wm);
+                let tap = keyboard.touch(p, target);
+                if tap != phone_keys::Tap::Pass { relayout = true; }
+                match tap {
+                    phone_keys::Tap::Pass => input,
+                    phone_keys::Tap::Eat => continue,
+                    phone_keys::Tap::Show => {
+                        // With no application yet, start the empty Run line but never submit it.
+                        if target == phone_keys::Target::Empty {
+                            manager.wm.key(Key(mind::keys::event(KEY_CHAR, 'r' as u32, MOD_ALT)));
+                        }
+                        mind::println!("[WM] TOUCH KEYBOARD OPEN");
+                        continue;
+                    }
+                    phone_keys::Tap::Hide => {
+                        mind::println!("[WM] TOUCH KEYBOARD HIDDEN");
+                        continue;
+                    }
+                    phone_keys::Tap::Type(key) => {
+                        virtual_key = true;
+                        Input::Key(key)
+                    }
+                }
+            } else { input };
             // A move alone may be drawn alone (215-PRT-0018); anything else lays the desk out again.
             let moving = matches!(input, Input::Pointer(p) if p.buttons == buttons && p.wheel == 0 && p.across == 0);
             if !moving { relayout = true; }
@@ -1386,7 +1523,7 @@ fn main(info: &'static BootInfo) {
             };
             // Keys, clicks and the wheel are logged; moves of the mouse are not (a drag is logged when it ends).
             let log = match input {
-                Input::Key(_) => true,
+                Input::Key(_) => !virtual_key,
                 Input::Pointer(p) => p.buttons != buttons || p.wheel != 0 || p.across != 0 || !matches!(action, Action::Redraw | Action::Pointer { .. }),
             };
             buttons = if let Input::Pointer(p) = input { p.buttons } else { buttons };
@@ -1407,12 +1544,23 @@ fn main(info: &'static BootInfo) {
             match action {
                 Action::Forward => match (input, typed) {
                     (_, Some(word)) => manager.forward(word),
-                    (Input::Key(event), None) => manager.forward(event.to_word()),
+                    (Input::Key(event), None) => {
+                        manager.forward(event.to_word());
+                        if virtual_key { manager.forward(mind::input::KeyEvent { pressed: false, ..event }.to_word()); }
+                    }
                     _ => {}
                 },
                 Action::Typed(_) => {}
                 Action::Redraw => {}
                 Action::Close(id) => manager.close(id),
+                Action::Run(command) if command == "panelgrid" => {
+                    // Run acts on the press. End this button in the normal desk before the probe consumes the release.
+                    if let Input::Pointer(p) = input {
+                        if p.buttons != 0 { let _ = manager.wm.pointer(p.x, p.y, 0, 0); }
+                    }
+                    calibrate = true;
+                    break;
+                }
                 Action::Run(command) if command == menu::SHELL && holds(SLOT_SHELL) => {
                     // The shell opens another window of its own each time (211-APP-0044, shell.wit 1.8, 000-APP-0097);
                     // it may be busy with a command for a while.
@@ -1601,7 +1749,8 @@ fn main(info: &'static BootInfo) {
                     // Touch mode turned on or off by Settings' screen page (100005-APP-0197).
                     if wm::launcher::touch_on(backdrop.config.touch, manager.wm.native) != manager.wm.touch { manager.wm.touch = touch_line(&backdrop.config, manager.wm.native); manager.wm.sync_keyboard(); }
                     // The safe area turned on or off by Settings' screen page (100005-APP-0198): the screens laid out again.
-                    manager.wm.set_safe(backdrop.config.safe_edges(None));
+                    manager.wm.set_safe(backdrop.config.safe_edges(phone_status::margins(phone, pixels, board)));
+                    keyboard_size = None;
                     (next_pattern, next_info) = (0, 0);
                     mind::println!("[WM] SETTINGS {}{}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "), if saved { "; SAVED" } else { "; NOT SAVED" });
                     // A picture wm could not show, from the file's row: Settings, still open, offer the choice of another
@@ -1629,7 +1778,7 @@ fn main(info: &'static BootInfo) {
                     // Another `desk` in wm.conf (177-APP-0094): the screens laid out again.
                     if backdrop.config.desk != desk_before { rebuild = true; }
                     if run.is_some() && manager.wm.notice.as_deref().is_some_and(|n| n.contains("data/wm.conf")) {
-                        manager.wm.notice = Some(String::from("Settings: used for this run alone; wm reef writes nothing to data/wm.conf"));
+                        manager.wm.notice = Some(String::from("Settings: used for this run alone, no file written"));
                     }
                 }
                 Action::Pointer { id, x, y, buttons, wheel, across } => {
@@ -1647,6 +1796,9 @@ fn main(info: &'static BootInfo) {
                     let pixel = if pixels { format!(" PIXEL, THE POINTER AT {},{} OF THE GRID", at.0, at.1) } else { String::new() };
                     if log { mind::println!("[WM] POINTER {} AT {},{}{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, pixel, buttons, wheel, across); }
                 }
+            }
+            if use_keyboard && keyboard.open && matches!(phone_keys::Target::of(&manager.wm), phone_keys::Target::Empty) {
+                keyboard.dismiss();
             }
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }
@@ -1685,7 +1837,15 @@ fn main(info: &'static BootInfo) {
             match desk_now() {
                 Some(d) => if seen.as_ref().map(|s| s.generation) != Some(d.generation) { mind::println!("[WM] DESK: THE SCREENS CHANGED, GENERATION {}", d.generation); rebuild = true; },
                 // No answer: not asked again for a while, so that the frames do not wait for it.
-                None => next_screens = now + SCREENS_QUIET_MS,
+                None => next_screens = now + if phone { LEND_MS } else { SCREENS_QUIET_MS },
+            }
+        }
+        if phone && !rebuild && !sleep.held() {
+            if let Some(edges) = margin_retry.poll(now, || poco_panel::margins(true, (info.width, info.height))) {
+                board = Some(edges);
+                manager.wm.set_safe(backdrop.config.safe_edges(board));
+                keyboard_size = None;
+                relayout = true;
             }
         }
         if let Some(id) = shell_window.filter(|&id| manager.wm.desk.get(id).is_some()) {
@@ -1699,10 +1859,16 @@ fn main(info: &'static BootInfo) {
         for news in core::mem::take(&mut manager.wm.whole_news) { mind::println!("[WM] {}", news); manager.tell(news); }
         if !manager.wm.desk.take_changed().is_empty() { relayout = true; }
         // The battery for the top bar and the background (211-APP-0070).
-        if has_battery && now >= next_battery {
+        if has_battery && now >= next_battery && !(phone && sleep.held()) {
             next_battery = now + BATTERY_MS;
-            let read = battery(manager.wm.battery);
-            if read != manager.wm.battery { manager.wm.battery = read; relayout = true; }
+            let read = if phone {
+                mind::idl::wire::with_timeout(30, || battery(None, true))
+            } else { battery(manager.wm.battery, false) };
+            if read != manager.wm.battery {
+                manager.wm.battery = read;
+                if phone { phone_info.battery = read.map(|b| b.percent); }
+                relayout = true;
+            }
         }
         // MIND Hub's requests that wait for the user, as improve keeps them (100003-APP-0153).
         if now >= next_hub {
@@ -1785,14 +1951,85 @@ fn main(info: &'static BootInfo) {
             if mic_meter.take().is_some() { mind::println!("[WM] SOUND PAGE METER STOPPED"); }
             (metered, next_meter) = (false, 0);
         }
+        // Keep serving the desktop while the POCO panel is dark, including an incoming wake or turn.
+        if panel {
+            let aquarium = backdrop.scene.is_some();
+            let single = seen.as_ref().is_none_or(|d| d.screens.len() == 1);
+            let state = sleep.update(now, (aquarium || phone) && single, || {
+                mind::idl::wire::with_timeout(60, || display::panel_lit(DISPLAY)).ok()
+            });
+            #[cfg(feature = "panel-test")]
+            if state != panel_sleep::Change::Same {
+                if let Some(s) = &backdrop.scene {
+                    mind::println!("[WM] PANEL TEST {} {} {} {} {} {} {} {}", sleep.held() as u8, now,
+                        s.seed, s.world().steps, s.frames, s.brain.made, s.dropped_ms, s.digest());
+                }
+            }
+            match state {
+                panel_sleep::Change::Hold => mind::println!("[WM] AQUARIUM HELD WHILE PANEL OFF AT {} MS", now),
+                panel_sleep::Change::Resume => {
+                    (last_pattern, next_pattern, next_info) = (now, now + backdrop.interval(), 0);
+                    if phone {
+                        cpu = None;
+                        next_battery = 0;
+                        manager.wm.battery = None;
+                    }
+                    reef_shown.forget();
+                    relayout = true;
+                    mind::println!("[WM] AQUARIUM RESUMED WITHOUT CATCH-UP AT {} MS", now);
+                }
+                panel_sleep::Change::Same => {}
+            }
+        }
         // The reef holds while no cell shows it: no steps, and none to catch up once a cell shows it again (000-APP-0171).
         if backdrop.scene.is_some() && !shown_background.is_empty() && !shown_background.contains(&true) && now >= next_pattern {
             (last_pattern, next_pattern) = (now, now + backdrop.interval());
         }
-        let pattern_due = backdrop.moving() && now >= next_pattern;
-        if backdrop.shown() && (pattern_due || now >= next_info) {
+        if phone {
+            let area = manager.wm.safe.filter(|_| manager.wm.desk.screens.screens.len() == 1)
+                .map(|_| phone_status::wallpaper_area(manager.wm.first(), cell, (x0, y0)))
+                .or_else(|| lent.as_ref().map(Lent::first));
+            if backdrop.area != area {
+                backdrop.area = area;
+                next_info = 0;
+                relayout = true;
+            }
+        }
+        let strip = board.filter(|&edges| manager.wm.safe == Some(edges) && backdrop.config.safe_insets.is_none()
+            && manager.wm.desk.screens.screens.len() == 1)
+            .and_then(|edges| phone_status::Strip::fit(manager.wm.pixels, cell, (x0, y0), edges, manager.wm.first()));
+        let info_due = now >= next_info && !sleep.held();
+        if info_due && (backdrop.shown() || strip.is_some()) {
+            let read = Elapsed::start();
+            if now < fresh_clock { clock = mind::rtc::Clock::new(); }
+            let load = phone_status::load(&mut cpu, cpu_times());
+            if backdrop.shown() {
+                if let Some(p) = load { backdrop.sample(p); }
+            } else { next_info = now + INFO_MS; }
+            if strip.is_some() {
+                let status = phone_status::Status {
+                    minute: clock.seconds_since_midnight().map(|s| s / 60), link: phone_link(),
+                    cpu: load, battery: manager.wm.battery.map(|b| b.percent),
+                };
+                if status != phone_info { phone_info = status; relayout = true; }
+            }
+            spans.add(Phase::Information, read.elapsed());
+        }
+        let pattern_due = !sleep.held() && backdrop.moving() && now >= next_pattern;
+        if !sleep.held() && backdrop.shown() && (pattern_due || now >= next_info) {
             if pattern_due {
                 let simulated = Elapsed::start();
+                if let Some(scene) = backdrop.scene.as_mut().filter(|s| s.settings.steer != wm::aquarium::Steering::Off) {
+                    if let Some(sample) = gravity.read(now, || mind::idl::wire::with_timeout(30, || display::gravity(DISPLAY)).ok()?.ok()) {
+                        use wm::aquarium::{Reading, Turn};
+                        let turn = match sample.turn {
+                            display::Orientation::Up => Turn::Up, display::Orientation::Right => Turn::Right,
+                            display::Orientation::Down => Turn::Down, display::Orientation::Left => Turn::Left,
+                        };
+                        let [x, y, z] = [sample.x, sample.y, sample.z].map(|v| v as i16 as i32);
+                        scene.sense_at(Reading { x, y, z }, turn, u64::from(sample.age_ms));
+                    }
+                }
                 backdrop.advance(now - last_pattern);
                 fish_lines(&mut backdrop, &mut manager.wm);
                 spans.add(Phase::Simulation, simulated.elapsed());
@@ -1808,14 +2045,6 @@ fn main(info: &'static BootInfo) {
                 // The whole reef drawn again once a second, so that what another program drew over it lasts a second at
                 // most (000-APP-0188).
                 reef_shown.forget();
-                if now < fresh_clock { clock = mind::rtc::Clock::new(); }
-                if let Some((busy, idle)) = cpu_times() {
-                    if let Some((was_busy, was_idle)) = cpu {
-                        let (b, i) = (busy.saturating_sub(was_busy), idle.saturating_sub(was_idle));
-                        if b + i > 0 { backdrop.sample((b * 100 / (b + i)) as u8); }
-                    }
-                    cpu = Some((busy, idle));
-                }
                 // The frame pool's free memory (000-APP-0064), without the search for the arena's largest block.
                 // The pool's size too, for the memory gauge of the analog face (000-APP-0069).
                 // The traffic: every card's frames from the shell, the Wi-Fi station's too (shell.wit 1.7,
@@ -1879,7 +2108,11 @@ fn main(info: &'static BootInfo) {
                 let mut grid = term.grid();
                 let lives = &manager.lives;
                 let mut cell = |id: u32, x: usize, y: usize| lives.iter().find(|l| l.id == id).and_then(|l| l.surface.cell(x, y));
-                let (owner, cursor) = manager.wm.draw(&mut grid, &DARK, &mut cell, focused_cursor);
+                let (mut owner, cursor) = manager.wm.draw(&mut grid, &DARK, &mut cell, focused_cursor);
+                if let Some(strip) = strip { strip.draw(&mut grid, phone_info); }
+                if use_keyboard {
+                    keyboard.draw(&mut grid, &mut owner, cursor, phone_keys::Target::of(&manager.wm));
+                }
                 // The cells still showing the background after everything was drawn (000-APP-0047).
                 let cells: Vec<bool> = if backdrop.shown() { (0..grid.cols * grid.rows).map(|i| grid.get(i % grid.cols, i / grid.cols) == BACKGROUND).collect() } else { Vec::new() };
                 // On a lent desk, the cells that changed since it was last drawn, and the cursor's (177-APP-0094).
@@ -2031,7 +2264,7 @@ fn main(info: &'static BootInfo) {
         }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
         // Input read between bands is not in the kernel's queue to end the sleep: none then (205-APP-0193).
-        let wait = if !held.is_empty() { 0 } else if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
+        let wait = if !held.is_empty() { 0 } else if busy { 5 } else if !sleep.held() && backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
         let waited = Elapsed::start();
         if wait > 0 { mind::time::sleep(wait); }
         let slept = waited.elapsed();

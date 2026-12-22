@@ -395,3 +395,11 @@ Asked of DRV:
 3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
 
 APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).
+
+## Paired POCO join test, MOB, 2026-12-20
+
+Please review the temporary bench-only station provisioning in
+[100005-MOB-0065](100005-MOB-0065-poco-station-service.md) and the
+[Wi-Fi input report](100005-MOB-0085-poco-wifi-input.md). The maintainer
+delegated these phone blockers to MOB. The ordinary build must never
+accept a profile from the cable or grant USB control of the station.

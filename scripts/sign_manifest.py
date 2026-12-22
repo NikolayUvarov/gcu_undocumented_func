@@ -225,8 +225,22 @@ def boot_keys(keys_file):
     return k["roles"]["boot"][0]
 
 
+def require_release(*directories, cable_input=False):
+    """Keep private POCO builds out of the general boot-volume and release paths (100005-KRN-0427)."""
+    host = {"MIND_POCO_BUSID", "MIND_POCO_LOCK"} if cable_input else set()
+    if any(name.startswith("MIND_POCO_") and name not in host for name in os.environ):
+        raise ValueError("MIND_POCO_* is forbidden in release and package jobs")
+    if any(os.path.lexists(Path(directory) / ".poco-bench") for directory in directories):
+        raise ValueError("private POCO bench output cannot enter a release")
+
+
 def sign_volume(volume, seed=None, inputs=None, version=None):
     """Writes the volume's manifest, its signature and its key files; returns the manifest."""
+    require_release(volume)
+    return _sign_volume(volume, seed, inputs, version)
+
+
+def _sign_volume(volume, seed=None, inputs=None, version=None):
     volume = Path(volume)
     seed = seed or signing_seed()
     text = manifest(volume, public_key(seed), inputs, version)
@@ -269,6 +283,11 @@ def main(argv):
         print(reason or "VERIFIED")
         return 1 if reason else 0
     elif len(argv) == 1 or (len(argv) == 3 and argv[1] == "--version" and argv[2].isdigit()):
+        try:
+            require_release(argv[0])
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
         seed = signing_seed()
         text = sign_volume(argv[0], seed, version=int(argv[2]) if len(argv) == 3 else None)
         # The boot key must be one the key file names, or the bootloader refuses the volume.

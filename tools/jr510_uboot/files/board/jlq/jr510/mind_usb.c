@@ -7,7 +7,8 @@
  *    the USB resets in top_crg (each bit with a write enable 16 above) and the AHB clock's gate;
  *  - host: the PHY's VBUS-valid override off, the 5 V boost of the charger (SD7601 at I2C4 0x6b, or SGM4154x at 0x3b)
  *    on through the DesignWare I2C4, then U-Boot's dwc2 host driver with ForceHstMode;
- *  - gadget: VBUS-valid forced on, then U-Boot's dwc2 gadget driver, for its fastboot.
+ *  - gadget: VBUS-valid forced on, the core off the bus (soft disconnect), then U-Boot's dwc2 gadget driver for its
+ *    fastboot, or MIND's own device driver on the PC's cable, the link's line (100005-DRV-0152).
  * The controller's node is disabled in the tree; `mind_usb bind host|gadget` binds it to one driver or the other.
  *
  * The core is single-point (GHWCFG2 bit 5): no split transactions, so a high-speed hub's full- and low-speed devices are
@@ -49,6 +50,8 @@
 #define HCFG_FSLS_ONLY		BIT(2)
 #define HFIR_RLDCTRL		BIT(16)
 #define HPRT0_ENA		BIT(2)
+#define DWC2_DCTL		0x804
+#define DCTL_SFTDISCON		BIT(1)
 /* The PHY: control at +0 (bit4 NON_DRIV, bit3 SUSPENDM_DIS, bit1 VBUSVLDEXT, bit0 VBUSVLDEXTSEL), parameters at +4. */
 #define PHY_CTL			0x3450E2E0UL
 #define PHY_PARAM		0x3450E2E4UL
@@ -141,6 +144,17 @@ bool mind_usb_host_ready(void)
 	       (readl(PHY_CTL) & (PHY_VBUSVLDEXTSEL | PHY_VBUSVLDEXT)) == PHY_VBUSVLDEXTSEL;
 }
 
+/*
+ * Whether the controller is set up for the device role, as `mind_usb phy gadget` leaves it: its clock and resets on,
+ * the PHY's VBUS-valid override selected and on. jr510.c then marks its node `mind,usb-gadget` with the serial number,
+ * and MIND's init lends it to usb_serial, the link's line on the PC's cable (100005-DRV-0152).
+ */
+bool mind_usb_gadget_ready(void)
+{
+	return (readl(CG_CTL3) & BIT(2)) && (readl(USB_RST) & 0x3) == 0x3 &&
+	       (readl(PHY_CTL) & (PHY_VBUSVLDEXTSEL | PHY_VBUSVLDEXT)) == (PHY_VBUSVLDEXTSEL | PHY_VBUSVLDEXT);
+}
+
 /* The PHY powered and out of reset, as jlq_dwc2_otg_phy_init does; then the role's VBUS-valid override. */
 static int usb_phy(bool host)
 {
@@ -173,6 +187,9 @@ static int usb_phy(bool host)
 	v = readl(PHY_CTL) & ~PHY_NON_DRIV;
 	v = host ? v & ~PHY_VBUSVLDEXT : v | PHY_VBUSVLDEXT;
 	writel(v | PHY_SUSPENDM_DIS | PHY_VBUSVLDEXTSEL, PHY_CTL);
+	/* The core just out of reset may pull D+ up: off the bus until a driver can answer the PC. */
+	if (!host)
+		setbits_le32(DWC2_BASE + DWC2_DCTL, DCTL_SFTDISCON);
 	printf("USB: the PHY is up for the %s role\n", host ? "host" : "device");
 	usb_info();
 	return 0;
@@ -308,6 +325,17 @@ static int usb_vbus(bool on)
 	return ret;
 }
 
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+static int otg_pmic(int reg)
+{
+	struct udevice *pmic = pmic_slave("pmic@0");
+
+	return pmic ? pmic_reg_read(pmic, reg) : -ENODEV;
+}
+
+#include "sd_otg.h"
+#endif
+
 /* Binds the controller's node to the host or the gadget driver; both match "snps,dwc2", so it stays disabled. */
 static int usb_bind(bool host)
 {
@@ -423,6 +451,7 @@ static int usb_devices(void)
 	return 0;
 }
 
+#ifndef CONFIG_MIND_SD_WCN
 /* The gadget's fastboot ends by itself at a deadline, which `mind_usb keep N` moves; Volume Down ends it too. */
 static ulong fb_deadline __section(".data");
 static struct cyclic_info fb_cyclic;
@@ -436,6 +465,7 @@ static void fb_watch(struct cyclic_info *c)
 	}
 }
 
+#endif
 static int do_mind_usb(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	const char *what = argc > 1 ? argv[1] : "info";
@@ -454,6 +484,7 @@ static int do_mind_usb(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		ret = usb_devices();
 	else if (!strcmp(what, "bind"))
 		ret = usb_bind(!strcmp(arg, "host"));
+#ifndef CONFIG_MIND_SD_WCN
 	else if (!strcmp(what, "keep")) {
 		ulong secs = dectoul(arg, NULL);
 
@@ -461,7 +492,9 @@ static int do_mind_usb(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		if (secs && !fb_cyclic.name)
 			cyclic_register(&fb_cyclic, fb_watch, 500 * 1000, "mind_usb_keep");
 		printf("USB: the gadget stays %lu s\n", secs);
-	} else
+	}
+#endif
+	else
 		return CMD_RET_USAGE;
 	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 }

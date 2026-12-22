@@ -115,6 +115,16 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Defaults for a POCO with no saved configuration (100005-KRN-0385).
+    pub fn phone_defaults() -> Self {
+        let aquarium = aquarium::Settings {
+            motion: aquarium::Motion::Showcase, fps: 12, fish_cap: Some(8), beams: 70,
+            show: aquarium::Showtimes { anemone: 16, travel: 25, fish: 18, blend: 4 },
+            ..aquarium::Settings::default()
+        };
+        Self { picture: Picture::Aquarium, aquarium, desktop: true, desk: Lend::Always, cpu: false, memory: false, ..Self::default() }
+    }
+
     /// `key = value` lines (or parts of a line between `;`), `#` starting a comment: `background = none | abstract |
     /// image <file> | combined <file>`, `pattern = waves | rings | aurora | blobs`, `speed = 1..50`, `contrast = 0..100`,
     /// `complexity = 1..5`, `info = 0..100`, `show = time, seconds, date, cpu, memory, battery, net` (or `none`; a file that never
@@ -1165,6 +1175,18 @@ impl Backdrop {
         }
         if self.shown() { self.frame = vec![DARK; self.width * self.height]; }
         if self.config.picture == Picture::Aquarium { problem = self.start(); }
+        problem
+    }
+
+    /// A turn changes the projection, so keep the running simulation and resize its grid at place().
+    pub fn turn(&mut self, screen: (usize, usize), image: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Option<String> {
+        let (mut fresh, problem) = Self::new(self.config.clone(), screen, image);
+        fresh.clock = self.clock;
+        fresh.seed = self.seed;
+        fresh.cpu = core::mem::take(&mut self.cpu);
+        fresh.traffic = core::mem::take(&mut self.traffic);
+        fresh.scene = self.scene.take();
+        *self = fresh;
         problem
     }
 

@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 // Ring 3 driver of the Orange Pi Zero 3's AXP313A PMIC (100004-MOB-0007; init's grants: 100004-KRN-0366), read only:
-// at start it reads the chip's version and its five rails and logs them, then serves idl/pmic.wit 1.1 to clients init
+// at start it reads the chip's version and its five rails and logs them, then serves idl/pmic.wit 1.2 to clients init
 // badges, reads only. SLOT_DEV0: sunxi_i2c's client, badged for 0x36 on R_I2C with a `read` access, so the bus itself
 // refuses any write to the chip (common/sunxi_i2c_clients.rs). Argument: the chip's compatible string.
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_DEV0};
@@ -62,7 +62,7 @@ fn main(_info: &'static BootInfo) {
         }
         Err(e) => mind::println!("{} THE CHIP NOT READ: {:?}", TAG, e),
     }
-    mind::println!("{} SERVING pmic.wit 1.1 BY BADGE, READS ONLY: SLAVE {:#04x}, REGISTERS 0x00-{:#04x}", TAG, ADDRESS, axp313::REGISTERS - 1);
+    mind::println!("{} SERVING pmic.wit 1.2 BY BADGE, READS ONLY: SLAVE {:#04x}, REGISTERS 0x00-{:#04x}", TAG, ADDRESS, axp313::REGISTERS - 1);
     let mut refused = 0u32;
     loop {
         // Requests are checked against idl/pmic.wit before they are served (MC-2.4), then against the badge.
@@ -80,6 +80,7 @@ fn main(_info: &'static BootInfo) {
                     pmic::reply_read(call, axp313::Bus::read(&mut Client, address as u8, &mut v).map(|_| v[0]).map_err(pmic_error))
                 }
             }
+            Ok((pmic::Request::PrepareOff, call)) => pmic::reply_prepare_off(call, Err(pmic::Error::Denied)),
             Ok((pmic::Request::Write { .. }, call)) => { said("A WRITE"); pmic::reply_write(call, Err(pmic::Error::Denied)) }
             Err(reason) if request.is_call => wire::reject(reason),
             Err(_) => Ok(()),

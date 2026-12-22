@@ -6,14 +6,14 @@ pub const MAX: usize = 4096;
 
 // What the file may turn off or order: services init starts after vfs_server, the essential ones aside (the core,
 // loader, the link, the Effector services, which data/mode.conf decides, the shell, and tpm, which seals the device key).
-pub const CONFIGURABLE: [&str; 44] = ["blockstore", "storefs", "gpio", "battery", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "sun8i_emac", "a733_gmac", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "bcm_fmac",
-                                      "keystore", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "httpd", "sshd", "ssh", "windows", "sysmon", "nnd", "updater", "clipboard", "display", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred"];
+pub const CONFIGURABLE: [&str; 46] = ["blockstore", "storefs", "gpio", "battery", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "sun8i_emac", "a733_gmac", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "bcm_fmac",
+                                      "keystore", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "httpd", "sshd", "ssh", "windows", "sysmon", "nnd", "updater", "clipboard", "display", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "unred", "wcn_wifi"];
 // What one cannot work without: turning the second off turns the first off, and the first starts after it.
 pub const NEEDS: [(&str, &str); 17] = [("storefs", "blockstore"), ("netpolicy", "netstack"), ("timed", "netpolicy"), ("tls", "netstack"), ("tls", "keystore"), ("ssh", "netstack"), ("ssh", "keystore"), ("tts", "audio_gw"),
                                          ("httpd", "netpolicy"), ("httpd", "tls"), ("httpd", "parse"), ("sshd", "netpolicy"), ("sshd", "keystore"), ("pmic_keys", "spmi_pmic"), ("axp_pmic", "sunxi_i2c"), ("spi_nor", "sunxi_spi"),
                                          ("unred", "netpolicy")];
 // What init grants the first only when the second already runs: the first starts after it.
-pub const BEFORE: [(&str, &str); 24] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"), ("netstack", "a733_gmac"),
+pub const BEFORE: [(&str, &str); 25] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac"), ("wlan", "wcn_wifi"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"), ("netstack", "a733_gmac"),
                                         ("netstack", "wlan"), ("updater", "tls"), ("updater", "parse"), ("updater", "netpolicy"), ("shell", "battery"),
                                         ("shell", "wlan"), ("shell", "ssh"), ("shell", "updater"), ("shell", "blockstore"), ("shell", "gpio"), ("shell", "video_gw"),
                                         ("shell", "nnd"), ("shell", "storefs"), ("blockstore", "keystore"), ("timed", "tls")];
@@ -24,13 +24,49 @@ pub const BEFORE: [(&str, &str); 24] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac
 // nothing before vfs_server takes keys; sun8i_emac, placed last as sunxi_mmc is, is a wired card netstack takes, so it
 // starts after rtl8168 and before netstack (100004-KRN-0305); bcm_fmac, placed last as they are, is a radio wlan takes,
 // so it starts after bcm_wifi, past vfs_server for its firmware and before wlan (100004-KRN-0318).
-pub const MOVED: [(&str, &str); 7] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi")];
+pub const MOVED: [(&str, &str); 8] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi"), ("wcn_wifi", "bcm_wifi")];
+
+// Keep the passive bench at its old position and move only the opt-in station ahead of wlan.
+pub const WCN_STATION: bool = cfg!(target_arch = "aarch64") && matches!(option_env!("MIND_POCO_WCN_STATION"), Some(s) if matches!(s.as_bytes(), b"1")) && option_env!("MIND_POCO_SCAN_BENCH").is_none();
+
+pub fn moves(station: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    MOVED.iter().copied().filter(move |&(name, _)| station || name != "wcn_wifi")
+}
+
+// The only passive SD query has its own opt-in and never exposes the station endpoint.
+pub const WCN_SD_POWER: bool = cfg!(target_arch = "aarch64") && option_env!("MIND_POCO_WCN_STATION").is_none()
+    && matches!(option_env!("MIND_POCO_SCAN_BENCH"), Some(s) if matches!(s.as_bytes(), b"sd-power8"));
+
+// Only the enrolled USB trial can request the updater's read-only client for this bench.
+pub const WCN_COMPARE: bool = cfg!(target_arch = "aarch64") && option_env!("MIND_POCO_WCN_STATION").is_none()
+    && option_env!("MIND_POCO_RATE_PROBE").is_none()
+    && matches!(option_env!("MIND_POCO_USB_NET"), Some(s) if matches!(s.as_bytes(), b"1"))
+    && matches!(option_env!("MIND_POCO_SCAN_BENCH"), Some(s) if matches!(s.as_bytes(), b"sd-compare8"))
+    && matches!(option_env!("MIND_POCO_UZ_TRIAL"), Some(s) if matches!(s.as_bytes(), b"B54"));
+
+// Only an opted-in enrolled handset may supply a country when keystore has no selection.
+pub fn paired_country(radio: &str, station: bool, enrolled: bool, usb: bool, pinned: bool, country: Option<&str>) -> bool {
+    radio == "wcn_wifi" && station && enrolled && usb && pinned && country == Some("UZ")
+}
+
+pub fn comparison_trial(live: bool, enrolled: bool, trial: bool, slot_b: bool) -> bool {
+    !live && enrolled && trial && slot_b
+}
+
+pub fn wcn_allowed(live: bool, enrolled_slot: bool, station: bool, sd_power: bool) -> bool {
+    if sd_power { return !live && enrolled_slot && !station; }
+    live || (station && enrolled_slot)
+}
 
 // The images in init's start order: BOOT_SERVICES' order from 1, each of MOVED put just after the one it follows.
 pub fn start_images(images: &'static [&'static str]) -> impl Iterator<Item = usize> {
-    let moved = |i: usize| MOVED.iter().any(|(name, _)| *name == images[i]);
+    ordered_images(images, WCN_STATION)
+}
+
+pub fn ordered_images(images: &'static [&'static str], station: bool) -> impl Iterator<Item = usize> {
+    let moved = move |i: usize| moves(station).any(|(name, _)| name == images[i]);
     (1..images.len()).filter(move |&i| !moved(i)).flat_map(move |i| {
-        let moved = MOVED.iter().filter(move |(_, after)| *after == images[i]).filter_map(move |(name, _)| images.iter().position(|n| n == name));
+        let moved = moves(station).filter(move |(_, after)| *after == images[i]).filter_map(move |(name, _)| images.iter().position(|n| *n == name));
         core::iter::once(i).chain(moved)
     })
 }
@@ -46,7 +82,9 @@ fn matching<'a, const N: usize>(units: &'a [&'a str; N], name: &'a str) -> impl 
 
 // The positions unit `u` starts after by init's own rules.
 fn deps<'a, const N: usize>(units: &'a [&'a str; N], u: usize) -> impl Iterator<Item = usize> + 'a {
-    NEEDS.iter().chain(BEFORE.iter()).filter(move |(who, _)| *who == base(units[u])).flat_map(move |&(_, need)| matching(units, need))
+    // Only earlier providers can lend a client, both when checking cycles and when choosing what to start.
+    NEEDS.iter().chain(BEFORE.iter()).filter(move |(who, _)| *who == base(units[u]))
+        .flat_map(move |&(_, need)| matching(units, need)).filter(move |&d| d < u)
 }
 
 // The plan over the units in boot order (`units[p]` the name at position p): off by the file, off as it needs one that
@@ -58,7 +96,7 @@ impl<const N: usize> Plan<N> {
     // What position `p` still waits for, once the positions in `tried` were: the one the file names, or one init's rules
     // start first that waits itself.
     pub fn waits_for(&self, units: &[&str; N], p: usize, tried: &[bool; N]) -> Option<usize> {
-        self.after[p].filter(|&a| !tried[a]).or_else(|| deps(units, p).find(|&d| d < p && !tried[d]))
+        self.after[p].filter(|&a| !tried[a]).or_else(|| deps(units, p).find(|&d| !tried[d]))
     }
     pub fn ready(&self, units: &[&str; N], p: usize, tried: &[bool; N]) -> bool { self.waits_for(units, p, tried).is_none() }
     // How many units the file turns off, how many are off as they need one of those, and how many wait for another.

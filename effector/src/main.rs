@@ -1068,6 +1068,7 @@ impl Agent {
                 let command = self.parsed(payload.as_bytes(), |v| wire::exec_command(v).map(String::from)).ok()?;
                 // The server's health check runs its program's health command, `health` for MIND (750-EFF-0022).
                 if command.trim() == "health" { return Some(self.health(id)); }
+                if command.trim() == "update check" { return Some(self.check_channel(id, &o)); }
                 // panelgrid's controls (100005-EFF-0049, for 100005-MOB-0078): one line handed to the bench program.
                 if let Some(line) = command.trim().strip_prefix("panelgrid ") { return Some(self.bench(id, line.trim(), &o)); }
                 if command.trim() != "reboot" { return None; }
@@ -1086,6 +1087,22 @@ impl Agent {
             "restart_service" => service(gateway::ServiceAction::Restart),
             _ => return None,
         })
+    }
+
+    /// No command arguments or download handles cross the gateway on this path.
+    #[inline(never)]
+    fn check_channel(&mut self, id: &str, o: &gateway::Origin) -> session::Final {
+        use gateway::Error as E;
+        match gateway::update_check(GATEWAY, o, false) {
+            Ok(Ok(r)) if !r.staged && !r.restarting && r.offered == 0 =>
+                self.update_answer(id, 0, &alloc::format!("running {}: no newer release", r.running), ""),
+            Ok(Ok(r)) if !r.staged && !r.restarting && r.offered > r.running =>
+                self.update_answer(id, 0, &alloc::format!("running {}: verified offer {}, not staged", r.running, r.offered), ""),
+            Ok(Err(E::NotFound)) => self.update_answer(id, 1, "no owner source configured", "no-source"),
+            Ok(Err(E::Io)) => self.update_answer(id, 1, "channel unavailable", "io"),
+            Ok(Err(e)) => self.update_answer(id, 1, "update check refused", reason(e)),
+            _ => self.update_answer(id, 1, "no valid update report", "unsupported"),
+        }
     }
 
     /// The server's native `reboot` (contract 1.6, 750-EFF-0044). Refused unless the program field is empty, this boot

@@ -677,3 +677,48 @@ fn frost_sc7a20_measured_mount_respects_orientation_and_explicit_override() {
         assert_eq!(c.current(), target);
     }
 }
+
+#[test]
+fn display_reports_only_settled_samples_and_retries_with_a_bounded_rate() {
+    let mut classifier = Classifier::new(Orientation::Portrait0, false, Config::DEFAULT);
+    let mut tx = orient::Reports::default();
+    let upright = Sample { x_mg: 2, y_mg: 993, z_mg: 34 };
+    let right = Sample { x_mg: 986, y_mg: 15, z_mg: 43 };
+    let flat = Sample { x_mg: 8, y_mg: 18, z_mg: 970 };
+    for now in [100, 200] { assert_eq!(tx.next(&mut classifier, upright, now), None); }
+    assert_eq!(tx.next(&mut classifier, upright, 300), Some(Orientation::Portrait0));
+    tx.sent(Orientation::Portrait0, 300, false);
+    assert_eq!(tx.next(&mut classifier, upright, 799), None);
+    assert_eq!(tx.next(&mut classifier, upright, 800), Some(Orientation::Portrait0));
+    tx.sent(Orientation::Portrait0, 800, true);
+    assert_eq!(tx.next(&mut classifier, upright, 2799), None);
+    assert_eq!(tx.next(&mut classifier, upright, 2800), Some(Orientation::Portrait0));
+    tx.sent(Orientation::Portrait0, 2800, true);
+    for now in [2900, 3000] { assert_eq!(tx.next(&mut classifier, right, now), None); }
+    classifier.missed_sample();
+    for now in [3200, 3300] { assert_eq!(tx.next(&mut classifier, right, now), None); }
+    assert_eq!(tx.next(&mut classifier, right, 3400), Some(Orientation::Landscape90));
+    tx.sent(Orientation::Landscape90, 3400, false);
+    assert_eq!(tx.next(&mut classifier, flat, 4000), None);
+    assert_eq!(tx.next(&mut classifier, right, 4100), None);
+    classifier.set_locked(true);
+    for now in [4200, 4300, 4400] { assert_eq!(tx.next(&mut classifier, right, now), None); }
+}
+
+#[test]
+fn fresh_gravity_in_native_coordinates_and_idle_rate_restored() {
+    let mut bus = DwModel::new();
+    bus.attach(SC7A20_ADDR, Box::new(Sc7a20Model::new()));
+    let i2c = DwI2c::start(bus, 66_666_667, 400_000).unwrap();
+    let mut sensor = Accel::probe_and_init(i2c, MountMatrix::IDENTITY).unwrap();
+    for (active, expected) in [(true, 0x47), (false, 0x37)] {
+        sensor.streaming(active).unwrap();
+        assert_eq!(sensor.i2c.read_reg(SC7A20_ADDR, SC7A20_REG_CTRL1).unwrap(), expected);
+    }
+    for (status, ready) in [(0, false), (0x07, false), (0x08, true), (0x88, true)] {
+        sensor.i2c.write_reg(SC7A20_ADDR, chip::SC7A20_REG_STATUS, status).unwrap();
+        assert_eq!(sensor.fresh().unwrap(), ready);
+    }
+    let panel = chip::Sample { x_mg: -999, y_mg: 999, z_mg: -1 };
+    assert_eq!(orient::axes(panel).map(|v| v as i16), [-999, 999, -1]);
+}

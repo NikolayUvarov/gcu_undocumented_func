@@ -5,7 +5,11 @@
 /// stretched as the shell chooses (1.4, 213-KRN-0273), and a third screen through a second client (1.5, 213-KRN-0285);
 /// a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323);
 /// the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274).
-package mind:display@1.7.0;
+/// 1.8 replaces 1.7 with the desk orientation, the safe area and the accelerometer client (100005-KRN-0385).
+/// 1.9 replaces 1.8 with a panel state read and a backlight-only reporter (100005-MOB-0071).
+/// 1.10 replaces 1.9 with fresh native acceleration for the foreground desk (100005-MOB-0073).
+// first-method: 59
+package mind:display@1.10.0;
 
 interface display {
     /// Why a capture failed: no task has a screen in front yet, or there is no memory for the copy; `denied`: a
@@ -126,4 +130,27 @@ interface display {
     desk-drawn: func(x: u16, y: u16, width: u16, height: u16) -> result<_, desk-error>;
     /// The lent desk is let go: the screens mirror the first again, and the compositor unmaps it before it answers.
     desk-gone: func() -> result<_, desk-error>;
+
+    /// Clockwise from desk pixels into the physical scan. A change invalidates the old desk.
+    enum orientation { up, right, down, left }
+    record safe-area { top: u16, right: u16, bottom: u16, left: u16, radius: u16 }
+    orientation: func() -> orientation;
+    safe-area: func() -> safe-area;
+    /// The unbadged desktop client can override or unlock the board sensor.
+    set-orientation: func(turn: orientation, locked: bool) -> result<_, error>;
+    /// Only init's orientation sensor may submit a settled turn.
+    sensed: func(turn: orientation) -> result<_, error>;
+    /// The last reported panel state, lit by default. This is a command acknowledgement, not an optical measurement.
+    panel-lit: func() -> bool;
+    /// Only the board's backlight driver reports successful brightness changes.
+    backlight: func(lit: bool) -> result<_, error>;
+
+    /// Mounted acceleration in mg as signed 16-bit two's complement. Native x right, y top, z out of the glass.
+    /// The turn and age in ms are sampled together at read time. The axes do not rotate with the desk.
+    record acceleration { x: u16, y: u16, z: u16, turn: orientation, age-ms: u32 }
+    /// Only the sensor badge may publish. The timestamp is the end of the I2C read on the uptime clock.
+    /// True requests fast sampling while a foreground desktop is polling with the panel lit.
+    measured: func(x: u16, y: u16, z: u16, at-ms: u64) -> result<bool, error>;
+    /// Only the current foreground borrower of the desk may ask. No sample gives no-screen.
+    gravity: func() -> result<acceleration, error>;
 }

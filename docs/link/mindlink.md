@@ -253,6 +253,15 @@ Where the only line out is the board's console UART (the PinePhone's, through th
 - **The console:** the shell cannot share the line, so the console goes as channel 1 (`link-console`, 800-LNK-0019). The boot's first lines, written before `link` answers, reach `effector485`'s console as text (800-LNK-0039).
 - **Turned on by** the word `uart` in `link.conf`: `init` then starts `uart_serial` with the console UART, gives `link` its client, and lends the shell no serial line (100000-KRN-0221, the kernel session's part).
 
+## On the POCO C40's own cable
+
+The phone has no UART, and its one USB-C port is the cable to the PC. There MIND Core itself is the USB serial line: `usb_serial` drives the JR510's DWC2 in device mode as a CDC-ACM port (100005-DRV-0152), and `link` takes it as it takes a converter. `idl/serial.wit` 1.2 names it chip 6.
+
+- **Turned on by** U-Boot: on every boot without `usbhost`, it sets the PHY up for the device role right before MIND and marks the DWC2's node `mind,usb-gadget` with the phone's serial number (`tools/jr510_uboot/README.md`). `init` then lends the controller to `usb_serial`, not to `usb_host`.
+- **What the PC sees:** a CDC-ACM device with the stock fastboot's IDs, `31ef:4ee0`, and the phone's serial number, so Windows treats it as the device it already shares with WSL. On WSL, `usbipd attach` (as `run-on-phone.sh` does for the fastboot) makes it `/dev/ttyACM0`; Linux's `cdc_acm` binds it by its interface class.
+- **The rate** means nothing on USB: `link` sets 460800 and the port keeps it, and `mindlink --baud` may be anything.
+- **Shown** on the phone on 2026-12-13 (U-Boot `u-boot.bin` b58423ad…, MIND `claude/100005-DRV-0152-dwc2-gadget` 57301a97e): enumerated at high speed, `mindlink /dev/ttyACM0 hello` and `log` answered, and `reboot` sent the phone back to fastboot by itself. `sh` got "the shell did not answer" from `link` itself, so the line carried it; the test cycle's autorun, which holds the shell in its `sleep`s, is the likely cause, not yet shown.
+
 ## MIND Core in QEMU
 
 QEMU's `-device usb-serial` emulates an FTDI FT232, which MIND Core's `usb_serial` drives. With its line on a pseudo-terminal, `mindlink` reaches the `link` service as it would through a converter:

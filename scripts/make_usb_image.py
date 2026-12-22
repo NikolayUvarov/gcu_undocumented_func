@@ -115,7 +115,21 @@ def qemu_path(path, executable):
     return path
 
 
+def require_release(source, *, cable_input=False):
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import sign_manifest
+    sign_manifest.require_release(source, cable_input=cable_input)
+
+
 def read_payloads(source, arch="x86_64"):
+    # ramvol.py also reads this list while holding its USB bus and lock settings.
+    require_release(source, cable_input=True)
+    return _read_payloads(source, arch)
+
+
+def _read_payloads(source, arch="x86_64"):
     payloads = {}
     machine = ARCHES[arch]["machine"]
     for name in files(arch, source):
@@ -504,6 +518,7 @@ def main():
     parser.add_argument("--keys", type=Path, help="with --channel: the key file it was signed under, kept in slot A (351-UPD-0026)")
     parser.add_argument("--update", type=Path, help="with --slots: an update.txt for the updater, at the root (docs/update/updater.md)")
     args = parser.parse_args()
+    require_release(ROOT / ARCHES[args.arch]["root"])
     if (args.channel or args.keys or args.update) and not args.slots:
         raise ValueError("--channel, --keys and --update go with --slots.")
     if bool(args.channel) != bool(args.keys):

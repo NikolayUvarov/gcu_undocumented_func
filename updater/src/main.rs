@@ -359,6 +359,9 @@ struct Updater {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Held { Source, Bundle, Slot(u8) }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChannelUse { Discover, LocalCheck, Stage }
+
 /// A bundle begun (`install-begin`): its size and SHA-256 as the gateway named them, the gateway's command, its file
 /// in the staging and the bytes written so far.
 struct Install { handle: u32, size: u64, sha256: [u8; 32], command: String, file: File, written: u64 }
@@ -673,10 +676,10 @@ impl Updater {
     /// its expiry (351-UPD-0026, 351-UPD-0027); then the channel's timestamp, and the channel file it names by SHA-256
     /// (351-UPD-0028); then the channel's release signatures, form and expiry, the shorter of its own and its
     /// timestamp's, and its version against the running one; with the channel's file and the key file as read.
-    fn read_channel(&mut self, source: &Source, from: Held, parser: &mut Session) -> Result<(Channel, Vec<u8>, Vec<u8>), Error> {
+    fn read_channel(&mut self, source: &Source, from: Held, purpose: ChannelUse, parser: &mut Session) -> Result<(Channel, Vec<u8>, Vec<u8>), Error> {
         let (keys, keys_file) = self.trust_source(source, parser)?;
-        // A recovery order for the channel first (351-UPD-0030): the authority's word over what the channel says.
-        self.recovery(source, &keys, parser)?;
+        // Only the ordinary check and staging path process a recovery order (351-UPD-0030).
+        if purpose != ChannelUse::Discover { self.recovery(source, &keys, parser)?; }
         let stamp_file = source.small(&format!("timestamps/{}", self.config.channel), TIMESTAMP_MAX, parser)?;
         let stamp = self.timestamp_of(&stamp_file, &keys, parser.endpoint())?;
         let bytes = source.small(&format!("channels/{}", self.config.channel), CHANNEL_MAX, parser)?;
@@ -692,20 +695,27 @@ impl Updater {
         self.hold(channel, from);
         // A clock that cannot be read cannot show the channel current (MC-9.4: expiry handled by a set policy).
         if expired(&channel) { return Err(Error::Expired); }
-        self.minimum = self.minimum.max(channel.minimum);
-        self.raise_floor();
+        if purpose != ChannelUse::Discover {
+            self.minimum = self.minimum.max(channel.minimum);
+            self.raise_floor();
+        }
         Ok((channel, bytes, keys_file))
     }
 
-    fn check(&mut self) -> Result<Offer, Error> {
+    fn offer(&mut self, purpose: ChannelUse) -> Result<Offer, Error> {
         let mut parser = parser();
-        let (channel, _, _) = match self.with_source(|u, source| u.read_channel(source, Held::Source, &mut parser)) { Ok(read) => read, Err(error) => return self.fail("check", error) };
+        let (channel, _, _) = self.with_source(|u, source| u.read_channel(source, Held::Source, purpose, &mut parser))?;
         let expires = core::str::from_utf8(&channel.expires).unwrap_or("");
         mind::println!("[UPDATER] CHECK {}: VERSION {}, MINIMUM {}, EXPIRES {}; RUNNING {}{}", channel.name.as_str(), channel.version, channel.minimum, expires,
             self.running, if self.running != 0 && self.running < channel.minimum { " (BELOW THE MINIMUM)" } else { "" });
         let offer = Offer { channel: Text::new(channel.name.as_str()).unwrap_or_default(), version: channel.version, minimum: channel.minimum,
                             expires: Text::new(expires).unwrap_or_default(), running: self.running };
-        if channel.version <= self.running { return self.fail("check", Error::Older); }
+        Ok(offer)
+    }
+
+    fn check(&mut self) -> Result<Offer, Error> {
+        let offer = match self.offer(ChannelUse::LocalCheck) { Ok(offer) => offer, Err(error) => return self.fail("check", error) };
+        if offer.version <= self.running { return self.fail("check", Error::Older); }
         self.failure.clear();
         Ok(offer)
     }
@@ -727,7 +737,7 @@ impl Updater {
         self.may_stage()?;
         let step = if from == Held::Bundle { "INSTALL" } else { "FETCH" };
         let mut parser = parser();
-        let (channel, channel_file, keys_file) = self.read_channel(source, from, &mut parser)?;
+        let (channel, channel_file, keys_file) = self.read_channel(source, from, ChannelUse::Stage, &mut parser)?;
         if channel.version <= self.running { return Err(Error::Older); }
         let (fetched, manifest, signature, files) = self.write_slot(source, step, &channel, &channel_file, &keys_file, &mut parser)?;
         drop(parser);
@@ -1466,7 +1476,11 @@ fn main(info: &'static BootInfo) {
         // It is taken at the first boot after it, so that a later restart of this slot's own run is not taken for the trial's.
         match plan::newest(updater.records()) {
             Some((_, r)) if !updater.trial && r.slot == plan::other(slot) && !r.confirmed && r.fallback == slot => {
-                if fell_back_taken() == Some(r.sequence) {
+                if plan::incomplete_trial(r, slot, updater.trial) {
+                    updater.failure = format!("slot {} trial accounting incomplete ({} tries left), booted fallback {}: check EFI record writes",
+                                              slot_name(r.slot), r.tries, slot_name(slot));
+                    mind::println!("[UPDATER] {}", updater.failure);
+                } else if fell_back_taken() == Some(r.sequence) {
                     mind::println!("[UPDATER] SLOT {}'S TRIAL FELL BACK TO THIS SLOT AT AN EARLIER BOOT (RECORD {}): WHAT ENDED IT WAS ASKED THEN", slot_name(r.slot), r.sequence);
                 } else {
                     let asked = updater.fell_back(other, info.boot_flags & BOOT_WATCHDOG_RESTARTED != 0);
@@ -1547,6 +1561,7 @@ fn main(info: &'static BootInfo) {
             }
         };
         let _ = match api::decode(&request, RECEIVED, &mut scratch) {
+            Ok((api::Request::Discover, call)) => { let offer = may(Check, "DISCOVER").and_then(|()| updater.offer(ChannelUse::Discover)); api::reply_discover(call, offer.as_ref().map_err(|e| *e)) }
             Ok((api::Request::Check, call)) => { let offer = may(Check, "CHECK").and_then(|()| updater.check()); api::reply_check(call, offer.as_ref().map_err(|e| *e)) }
             Ok((api::Request::Fetch, call)) => api::reply_fetch(call, may(Change, "FETCH").and_then(|()| updater.fetch())),
             Ok((api::Request::Apply { tries }, call)) => api::reply_apply(call, may(Change, "APPLY").and_then(|()| updater.apply(tries))),

@@ -1,0 +1,122 @@
+# 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
+
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-20, paired station running) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for sustained Wi-Fi traffic and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+The verified JR510 Live survey reports beacons after wlan starts. A passive driver cannot accept a station client. A handset booting from its own slots also needs private modem input without a PC.
+
+## Plan
+
+Give a station endpoint only to a designated AArch64 build on the verified Live or enrolled A/B path. Start that radio before wlan. Keep passive modes isolated. Retain the single-use DMA grants and private input controls of KRN-0383. Use wlanfm 1.1, with network choice and the passphrase in wlan. Refuse unsupported security, stale or disallowed BSS and unverified device state.
+
+## Acceptance criteria
+
+- Preserve the existing startup and absence path in ordinary builds. Verify the station order, dependency and no fallback to an unverified slot or passive endpoint.
+- Check readiness, country filtering, scan pagination, join, events, data and cleanup in host tests. No private inputs or radio identifiers in logs.
+- Exercise the exact station build on a verified phone, including loss of the network, DHCP, pinned Effector reconnect and a signed trial without USB. Report separately what was tested on Live and SD.
+
+## Progress
+
+The station service uses bounded scan pages and rejects results older than 15 seconds or outside the driver's current policy. Before a join, the separate `MIND_POCO_SCAN_BENCH=power8` Live profile asks the firmware about the UZ rules and power on channel 8. It has no radio endpoint, peer or credentials. Its diagnostic output contains only the stage, result and power fields. No result from this profile establishes association or IP connectivity.
+
+On 2026-12-15 the physical Live run of `1d78afc63` saw firmware ready, DMS match, nine BSS and eight WPA2 candidates. It confirmed UZ with one 2.4 GHz rule. The power response for 2447 MHz had a 100-byte header and reported zero power limit, chains and rates. The decoder returned Transport. No peer or data transmission was enabled. The handset returned to stock fastboot and the retained log matched the volume. The real station still needs a verified power response.
+
+Changing country during a session now releases the peer first. The driver handles the same request before accepting any more traffic and clears its previous scan. Failure to release the peer requires a transport reset.
+
+## Related
+
+[WCN boot](100005-KRN-0383-poco-wcn-init.md), [station](100005-MOB-0057-poco-station.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done), [Effector](100005-MOB-0048-poco-effector.md).
+
+## Live station diagnostics, 2026-12-17
+
+At the maintainer's request focus on Wi-Fi for remote diagnostics.
+Report each transition from authentication through association, peer
+confirmation, WPA2 and the two key confirmations. Log the last stage
+on failure, the duration of a rescan and the power check on transport
+failure. Never log a peer address, network name or key in these records.
+A working radio link is distinct from DHCP and an Effector heartbeat.
+The combined station and USB image must be tested with the cable route
+absent before calling a heartbeat wireless.
+
+## Slow local input after a survey (2026-12-19 UTC)
+
+The station UI can submit a join long after its last scan. The WCN
+cache rejected the same peer after 15 seconds even if the operator
+was still entering the passphrase. Keep the freshness requirement.
+On an expired exact selection, perform at most one passive rescan of
+the selected channel and require the same SSID, BSSID, supported
+security and current permission before starting a session. Consume
+only the private scan completion. Do not reuse stale data on failure.
+This path still requires a physical join and a cable-free heartbeat.
+
+[Physical A98](../docs/boards/poco-c40-wifi.md) is confirmed with
+fallback B96 on the cable. The host cases cover delayed input,
+replaced peers, unsupported security, changed channels and failed
+refresh. The handset completed a passive survey. Local network
+selection, the refresh under manual input, association and the
+wireless route remain to be checked on hardware.
+
+## Owner-selected profile, 2026-12-20 UTC
+
+On the paired trial, use the owner's explicit UZ selection and a single
+profile sent only on the local cable. Restrict this to the signed test
+image, with an unpredictable one-use commitment and expiry. Keep both
+the profile and its opening nonce outside the image, release and logs.
+Request KRN, DRV and NET review. No production grant or ABI change.
+
+## Paired country on the installed profile, 2026-12-20 UTC
+
+The B99 USB trial showed a remembered network but no country and no
+transmit channel. Before requesting another password, try the saved
+key under the owner's UZ setting. Only the pinned, enrolled station
+with the USB transport and explicit MIND_POCO_JOIN_COUNTRY=UZ build
+option selects this default. An explicit keystore choice wins, including
+00. Do not infer an empty setting from an IPC failure or persist a
+default. Keep passive survey results separate from eligible candidates.
+The driver must still match the unit, firmware, measured channel and
+power. No provisioning endpoint, new privilege or radio grant.
+
+### A100, 2026-12-20 UTC
+
+The [USB run](../docs/boards/poco-c40-wifi.md) confirmed slot A and
+showed the desktop with UZ RX 4 TX 1. A saved network reached MAP
+before the transport stopped. Confirm input, association and a wireless
+route separately. No profile was sent over the cable.
+
+### Country restrictions, 2026-12-20 UTC
+
+[The host check](../dot11/tests/poco_country.rs) runs the actual paired
+restriction over the catalogue's plan for the four JR510 survey channels
+and for 1 through 14. It checks each channel, passive flag and cap, including
+the world plan. This cannot measure transmit power or verify association.
+[100005-NET-0129](100005-NET-0129-a-country-set-by-the-build.md)
+tracks the unsaved country source. Keep paired-uz8 out of a landing
+without that origin or remove the country option first.
+[100005-NET-0130](100005-NET-0130-the-radios-own-limits-in-wlanfm.md)
+tracks the radio limits in wlanfm. KRN, UPD and NET accepted the
+init ordering, release guards and narrowing test in b51bbe5bd on
+internal-dev-messages. Their source review did not cover HTT or
+constitute a hardware test.
+
+[Release guard](../scripts/sign_manifest.py#L228) and
+[build selector](../scripts/build_aarch64.sh#L11), 100005-KRN-0427.
+See the [options and private output limits](../docs/boards/poco-c40-bench.md)
+and [host checks](../tests/poco_release_test.py).
+
+## Paired station check, 2026-12-20 UTC
+
+The enrolled POCO applied UZ with one active channel, scanned,
+authenticated and associated. A106 reached both key installations.
+See the [paired device record](../docs/boards/poco-c40-wifi.md) for the separate runs. The UI
+correction test with wlansim is not evidence of handset connectivity.
+See [MOB-0085](100005-MOB-0085-poco-wifi-input.md).
+
+A110 passed the initial keys and DHCP checks. The receive failure and missing LinkDown are in [the A110 record](../docs/boards/poco-c40-wifi.md#a110-association-dhcp-and-a-stale-route-2026-12-20-utc).
+
+### Wireless Effector response, 2026-12-20 UTC
+
+[A114](../docs/boards/poco-c40-wifi.md#a114-first-wireless-effector-log-and-loss-under-traffic-2026-12-20-utc)
+returned a fresh Effector journal over card 2 after the USB data link
+went down. The cable stayed connected. The radio later stopped and
+USB recovered. This checks the enrolled device on UZ channel 8 only.

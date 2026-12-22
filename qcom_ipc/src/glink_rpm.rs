@@ -38,14 +38,17 @@ pub fn parse_toc(ram: &impl Shared) -> Result<RpmFifos, Error> {
     let max_entries = (TOC_SIZE - 8) / 12;
     let mut tx = None;
     let mut rx = None;
-    for i in 0..count.min(max_entries) {
+    if count > max_entries { return Err(Error::InvalidFifo); }
+    for i in 0..count {
         let e = toc + 8 + i * 12;
         let id = ram.read32(e);
         let off = ram.read32(e + 4) as usize;
         let size = ram.read32(e + 8) as usize;
         let fifo = Fifo { tail: off, head: off.saturating_add(4), data: off.saturating_add(8), length: size };
-        if id == ID_AP2R { tx = Some(fifo); }
-        else if id == ID_R2AP { rx = Some(fifo); }
+        if (id == ID_AP2R && tx.replace(fifo).is_some()) ||
+            (id == ID_R2AP && rx.replace(fifo).is_some()) {
+            return Err(Error::InvalidFifo);
+        }
     }
     let (Some(tx), Some(rx)) = (tx, rx) else { return Err(Error::MissingFifo) };
     if !tx.fits(toc) || !rx.fits(toc) { return Err(Error::InvalidFifo); }

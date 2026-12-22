@@ -9,16 +9,27 @@ use core::fmt::Write;
 
 /// Once autorun.msh has ended: wm started when data/wm.conf says `desktop = on`. `Later` while the file service does
 /// not answer or the first console is busy, unless `last`.
-pub fn load(shell: &mut Shell, last: bool) -> Load {
+pub fn load(shell: &mut Shell, last: bool, phone: bool) -> Load {
+    match configured(last, phone) {
+        None => Load::Later,
+        Some((false, _)) => Load::Done,
+        Some((true, defaulted)) => start(shell, last, defaulted),
+    }
+}
+
+fn configured(last: bool, phone: bool) -> Option<(bool, bool)> {
     let text = match mind::idl::wire::with_timeout(200, read) {
         Ok(text) => text,
-        Err("NOT FOUND") => return Load::Done,
-        Err("VFS NOT AVAILABLE") if !last => return Load::Later,
-        Err(why) => { mind::println!("[SHELL] {} NOT READ: {}; WM NOT STARTED AT BOOT", desktop::FILE, why); return Load::Done; }
+        Err("NOT FOUND") => return Some((phone, true)),
+        Err("VFS NOT AVAILABLE") if !last => return None,
+        Err(why) => { mind::println!("[SHELL] {} NOT READ: {}; WM NOT STARTED AT BOOT", desktop::FILE, why); return Some((false, false)); }
     };
     let (on, problem) = desktop::read(&text);
     if let Some(problem) = problem { mind::println!("[SHELL] {}: {}", desktop::FILE, problem); }
-    if !on { return Load::Done; }
+    Some((on, false))
+}
+
+fn start(shell: &mut Shell, last: bool, defaulted: bool) -> Load {
     shell.activate(0);
     let (list, count) = crate::tasks();
     let running = list[..count].iter().find(|t| t.service == 0 && crate::label(&t.name) == "wm").map(|t| t.pid);
@@ -27,7 +38,8 @@ pub fn load(shell: &mut Shell, last: bool) -> Load {
         Step::Later => Load::Later,
         Step::Not(why) => { mind::println!("[SHELL] {}", why); Load::Done }
         Step::Start => {
-            mind::println!("[SHELL] {} SAYS DESKTOP = ON: WM STARTS AT THE FIRST CONSOLE, AS TYPED THERE", desktop::FILE);
+            if defaulted { mind::println!("[SHELL] POCO DEFAULT, WM STARTS AT THE FIRST CONSOLE"); }
+            else { mind::println!("[SHELL] {} SAYS DESKTOP = ON: WM STARTS AT THE FIRST CONSOLE, AS TYPED THERE", desktop::FILE); }
             let _ = writeln!(shell.term, "wm");
             shell.command(b"wm");
             match shell.focused {

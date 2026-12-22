@@ -1,0 +1,29 @@
+# 100005-MOB-0054 — Keep stronger POCO C40 access points when a passive scan fills the result table — done
+
+**Type:** driver · **Owner:** MOB · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-12.1, MC-12.3
+
+## Problem
+
+The station can choose a strong access point only if the driver kept it. The WCN table admitted the first 32 distinct BSSIDs even when a later one had better reception. The station also keeps 32 entries, replacing weaker entries as needed. A remembered network on a channel visited late can disappear before the station sees it.
+
+## Plan
+
+Match the station's signal ordering in the bounded radio table. For a known BSSID retain the strongest sample as a whole. For a full table admit only a stronger new sample. Treat zero as unknown. Exercise the WMI input, generated result format and station choice on a host without changing NET code or publishing a radio endpoint.
+
+## Acceptance criteria
+
+- [x] Reproduce the lost late BSS with 33 synthetic results. Retain the stronger entry across two result pages with the original capacity.
+- [x] Cover ties, unknown strength, duplicate BSSIDs, complete security elements, a fresh empty scan, and no false link-up.
+- [x] Build on both architectures and run WCN, QCOM and station host tests. Distinguish the host adapter from on-device IPC.
+
+## Related
+
+- [100005-MOB-0045](../issues/100005-MOB-0045-jr510-wlan-stack.md), [station interface decision](../issues/requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)
+
+## Resolution
+
+ed63b7245 retains a stronger new access point in place of the weakest sample. Known signal outranks unknown. Equal signals keep the existing sample. A duplicate replaces one complete record, including security elements. The capacity and scan modes are unchanged.
+
+On the host both new tests failed with c564cdc82's scan table and passed with this change. Tests use synthetic beacons, the generated wlanfm result codec, a local host adapter, and the unmodified FullMAC station. After 32 open results, a stronger WPA2 result from the same test SSID on channel 8 arrived last. The station selected it, and the mock explicitly refused the join. No key service or device IPC was involved. The two builds, 85 WCN/QCOM tests, 10 JR510 node tests, 17 WLAN tests and 7 packaging and seed tests passed.
+
+The separate 0a27304c0 Live bench passed 86 WCN/QCOM tests. On mob54-01 the phone finished three passive rounds with 9, 12 and 13 BSS. MIND Link and the matching retained log agreed and both returns to stock fastboot succeeded. The dense case was exercised on the host only. No association or Effector connection was made.

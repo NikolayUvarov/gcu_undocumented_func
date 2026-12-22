@@ -1,0 +1,848 @@
+# POCO C40 Wi-Fi and the display during modem startup
+
+This record covers one paired frost handset with the BOE LV display,
+a microSD trial in slot B, and the existing USB network relay.
+See [100005-MOB-0069](../../issues/100005-MOB-0069-poco-panel-station.md)
+and [JR510 WCN3990](../../hwdocs/jr510-wcn3990.md) for the boundaries.
+Release numbers refer to private SD packages. These labels are distinct from
+the boot record sequence and the signed channel timestamp version.
+
+## Hardware evidence
+
+| Date UTC | Trial | Observation |
+|---|---|---|
+| Dec 17, 2026 | B54 | Orange Pi 4 Pro at about 3 m, AIC8800 receiving on 2447 MHz. At the two settings, 5 and 2 dBm, 64 and 61 frames arrived. Medians over the first 50 distinct ordinals per setting were −59 and −63 dBm. This is a relative comparison. |
+| Dec 17 | B56 | 10 BSS, 8 WPA2 CCMP candidates. No remembered network. Country 00. The service accepted listen RX 4 TX 0. WLAN printed the channel plan, which overstates the transmitter's eligibility. The desktop was visible at 18:12:54 and dark at 18:13:01. |
+| Dec 17 | B58 | W4 only. All nine RPM replies at 9.156 s. Desktop visible at 18:29:22 and 18:30:16. |
+| Dec 17 | B60 | W5 reached WLFW discovery at 12.210 s, before a request to that service. Desktop visible at 18:45:28, dark at 18:45:39 and 18:46:22. |
+| Dec 19 | A61 | Fresh boot with the installed loader. Slot A confirmed, desktop on camera and Effector polling over USB. |
+| Dec 19 | B62 | IPCRTR open at 9.187 s, driver exit 9.228 s. Desktop visible at 09:20:22 and 09:21:31. |
+| Dec 19 | A63 | BOOT0 sequence 167. WCN stayed off. USB and the physical display recovered. |
+| Dec 19 | B64 | QRTR HELLO transmitted and received at the diagnostic boundary by 9.282 s. Driver exit 9.307 s. Desktop visible at 09:37:12 and 09:38:30. |
+| Dec 19 | A65 | BOOT0 sequence 173 confirmed at 6.997 s. WCN stayed off. Desktop at 7.567 s and still visible on camera over a minute after USB returned. |
+| Dec 19 | B66 | USB confirmed BOOT1 sequence 176. First modem data packet to the locator after five announcements at 9.206 s. No reply. Driver exit at 9.238 s. Desktop visible at 10:28:34 and 10:29:52. |
+| Dec 19 | A67 | USB route at 4.101 s. Server accepted the heartbeat by 5.215 s. BOOT0 sequence 179 at 6.865 s. Desktop at 7.440 s and still visible on camera over a minute after attachment. |
+| Dec 19 | B68 | BOOT1 sequence 182. One locator reply queued by 9.254 s, no RESUME_TX requested. Driver exit 9.278 s. Desktop visible at 10:45:14 and 10:46:26. |
+| Dec 19 | A69 | USB route at 4.057 s. Server accepted heartbeat by 5.140 s. BOOT0 sequence 185 confirmed at 6.720 s. Desktop at 7.286 s and still on camera over a minute after attachment. |
+| Dec 19 | B70 | BOOT1 sequence 188 confirmed at 7.163 s. Locator reply at 9.193 s, next packet for storage at 9.204 s. WCN exit at 9.229 s without a storage reply. Desktop visible at 11:25:29 and 11:26:34. |
+| Dec 19 | A71 | BOOT0 sequence 191 confirmed via the cable with WCN off. Desktop visible at 11:31:29 and 11:32:38. |
+| Dec 19 | B72 | BOOT1 sequence 194 confirmed at 7.316 s. Locator sent at 9.214 s. Storage ID 1 at 9.219 s, wait ended at 13.221 s after 4001 ms with no dispatch, WCN exited at 13.247 s. Desktop visible at 13:06:19 and 13:07:30. |
+| Dec 19 | A73 | USB default at 4.132 s. BOOT0 sequence 197 confirmed at 6.874 s, WCN off. Desktop visible at 13:12:19 and 13:13:21. |
+| Dec 19 | B74 | USB heartbeat accepted at 6.240 s. BOOT1 sequence 200 confirmed at 7.586 s. Locator sent at 9.210 s, single RAM OPEN sent at 9.215 s, service exit at 9.248 s. Desktop visible at 14:02:06 and 14:03:38. |
+| Dec 19 | A75 | USB default at 4.086 s. BOOT0 sequence 203 confirmed at 7.125 s with WCN off. Desktop visible at 14:09:18 and 14:10:30. |
+| Dec 19 | B76 | USB heartbeat accepted at 5.750 s. BOOT1 sequence 206 confirmed at 7.229 s. Locator sent at 9.198 s, RAM OPEN submitted at 9.203 s. Next packet on the locator port at 9.204 s, no dispatch. WCN exit at 9.228 s. Desktop visible at 14:35:43 and 14:36:54. |
+| Dec 19 | A77 | USB default at 5.080 s, heartbeat accepted at 6.411 s. BOOT0 sequence 209 confirmed at 8.084 s with WCN off. Desktop visible at 14:42:16 and 14:43:19. |
+| Dec 19 | B78 | WLFW discovery at 12.228 s, WCN exit at 12.255 s. USB heartbeat accepted at 13.567 s, BOOT1 sequence 212 confirmed at 15.179 s. Desktop at 15:04:57, dark at 15:05:02 and 15:06:29. |
+| Dec 19 | A79 | USB default at 4.109 s, heartbeat accepted at 5.180 s. BOOT0 sequence 215 confirmed at 6.804 s with WCN off. Desktop visible at 15:11:40 and 15:12:48. |
+| Dec 19 | B80 | USB heartbeat accepted at 5.743 s, BOOT1 sequence 218 confirmed at 7.219 s. First TFTP request at 10.136 s, no dispatch, WCN exit at 10.169 s. Desktop at 16:41:07, dark at 16:41:12 and 16:42:06. |
+| Dec 19 | A81 | USB default at 5.081 s, heartbeat accepted at 5.627 s. BOOT0 sequence 221 confirmed at 7.118 s with WCN off. Desktop visible at 16:48:06 and 16:49:13. |
+| Dec 19 | B82 | USB heartbeat at 6.064 s, BOOT1 sequence 224 confirmed at 7.327 s. First RAM I/O request at 9.177 s, no dispatch, WCN exit at 9.209 s. Desktop visible at 17:16:42, 17:17:06 and 17:18:07. |
+| Dec 19 | A83 | USB default at 3.044 s, heartbeat accepted at 5.088 s. BOOT0 sequence 227 confirmed at 6.606 s with WCN off. Desktop visible at 17:24:32 and 17:25:57. |
+| Dec 19 | B84 | USB heartbeat at 5.803 s, BOOT1 sequence 230 confirmed at 7.519 s. First RAM read reply at 9.226 s, no further dispatch, WCN exit at 9.258 s. Desktop visible at 17:51:19, 17:51:43 and 17:52:50. |
+| Dec 19 | A85 | USB default at 4.135 s, heartbeat accepted at 5.114 s. BOOT0 sequence 233 confirmed at 6.619 s with WCN off. Desktop visible at 18:01:39 and 18:03:10. |
+| Dec 19 | B86 | USB heartbeat at 189.389 s, BOOT1 sequence 236 confirmed at 189.643 s. Third RAM read reply at 9.244 s, no further dispatch, WCN exit at 9.275 s. Desktop visible at 18:40:09, 18:41:05 and 18:42:57. |
+| Dec 19 | A87 | USB default at 4.084 s, heartbeat accepted at 5.130 s. BOOT0 sequence 239 confirmed at 6.663 s with WCN off. Desktop visible at 18:48:41 and 18:50:17. |
+| Dec 19 | B88 | USB default at 3.096 s, heartbeat at 5.742 s. BOOT1 sequence 242 confirmed at 7.156 s. RAM reply 5 at 9.868 s, write mask 24, WCN exit at 9.895 s. Desktop visible at 20:12:12, dark at 20:12:21 and 20:13:33. |
+| Dec 19 | A89 | USB default at 4.076 s, heartbeat at 5.053 s. BOOT0 sequence 245 confirmed at 6.725 s. WCN off. Desktop visible at 20:17:45 and 20:19:07. |
+| Dec 19 | B90 | USB default at 3.092 s, heartbeat at 5.689 s. BOOT1 sequence 248 confirmed at 7.198 s. RAM reply 4 at 9.557 s, write mask 8, WCN exit at 9.588 s. Desktop visible at 20:26:18 and 20:27:40. |
+| Dec 19 | A91 | USB default at 3.054 s, heartbeat at 5.135 s. BOOT0 sequence 251 confirmed at 6.673 s. WCN off. Desktop visible at 20:31:42 and 20:33:03. |
+| Dec 19 | B92 | USB default at 3.080 s, heartbeat at 5.998 s. BOOT1 sequence 254 confirmed at 7.525 s. RAM reply 5 at 9.985 s, write mask 24, WCN exit at 10.016 s. Console visible at 20:41:10, dark at 20:41:14 and 20:42:55. |
+| Dec 19 | A93 | USB default at 2.117 s, heartbeat at 5.234 s. BOOT0 sequence 257 confirmed at 6.838 s. WCN off. Desktop visible at 20:47:12 and 20:48:19. |
+| Dec 19 | B94 | USB default at 3.128 s, heartbeat at 5.886 s. BOOT1 sequence 260 confirmed at 7.146 s. RAM reply 5 at 9.911 s, write mask 24, WCN exit at 9.936 s. L12 enable acknowledged. Desktop visible at 20:55:43, dark at 20:55:47 and 20:56:57. |
+| Dec 19 | A95 | USB default at 3.077 s, heartbeat at 5.202 s. BOOT0 sequence 263 confirmed at 6.696 s. WCN off. Desktop visible at 21:01:22 and 21:02:30. |
+| Dec 19 | B96 | USB default at 3.479 s, touch polling at 4.824 s, heartbeat at 9.096 s. BOOT1 sequence 266 confirmed at 11.539 s. Both DSI enables acknowledged. At 12.517 s the survey reported 13 BSS and 11 WPA2 CCMP candidates. No saved network. Desktop visible at 21:10:21 and 21:12:02. |
+| Dec 19 | A98 | USB default at 3.379 s, touch polling at 4.705 s, heartbeat at 8.950 s. BOOT0 sequence 269 confirmed at 11.520 s. Survey at 12.303 s reported 12 BSS and 11 WPA2 CCMP candidates. No saved network. |
+
+The raw logs stay local because they include unit identifiers. Uptime in
+the log and UTC from the external camera are separate clocks. Two
+camera frames bound an observed change but cannot date a register write.
+
+## Recovery and comparison procedure
+
+1. Match the USB identity and the enrolled endpoint before updating.
+   On Dec 19 the Windows USB bus address changed after the host restart.
+   A stale attachment address prevented the relay from reconnecting.
+   Verify the actual product and wait for an idle polling agent. Keep
+   the paired bootloader intact. The relay at 23d017148 exhausted its
+   five starts on B64. Restarting it on the host restored A65 without
+   handset input. The host supervisor in MOB-0084 (c623ad24c) counts
+   consecutive failures and short runs. It resumed after a WSL detach
+   on A69 and across the physical update to B70.
+2. Check for a fresh slot record in the ring. On this run the old ring
+   had lost the boot lines. The agent denied a standalone reboot.
+   Starting the installed system from FASTBOOT restored the evidence
+   without flashing a partition. Do not infer slot state from the
+   desktop or submit a second update to recover a missing response.
+3. Validate the signed source, recovery bundle and free artifact space.
+   The archived A61 timestamp expired Dec 18 at 18:40:25 UTC. The
+   [release tool](../../scripts/release.py) issued a fresh timestamp in
+   temporary staging after the archive digest and key chain were checked.
+   Full release validation then succeeded. The original payload remained
+   unchanged. The old package was retired after verification of its
+   replacement. B62 through A65 carry timestamp versions 48 through 51.
+4. Exercise the new trial, unconfirmed fallback, modified payload
+   fallback and filesystem check on a disposable AAVMF volume. Each
+   transition from 61 through 97 passed. A97 is a recovery package,
+   exercised only on the emulator. These checks cover the loader and
+   slots on the emulator. Confirm each physical install independently
+   with [the USB updater](../../tools/jr510_uboot/effector_update.py),
+   the matching manifest, slot record and completed operation.
+5. Check camera availability before starting. A second viewer produced
+   0xc00d3704 and empty captures. Resuming with one viewer restored
+   fresh images. Compare the physical display after one minute and
+   record service exit independently. Treat USB reachability, desktop
+   composition and visible output as three separate observations.
+
+## How to recognize a wireless result
+
+On the B56 station build (5a431ce24) the first two-second wait for
+the radio expired at 4.117 s. The retry worked at 12.416 s. Do not
+diagnose a permanent timeout from the first line. Check W8 and the
+station's auto-join result through the end of that boot.
+
+The combined [init](../../init/src/main.rs) places the USB link in
+wired slot 0 and lends the station separately as card 2. With default
+preferences the [stack](../../netstack/src/main.rs) selects the first
+usable gateway for the default route. The [station](../../wlan/src/main.rs)
+may report the catalogue's channel count even on a listen-only WCN
+configuration. Use the RX and TX counts from the radio itself.
+
+For a future station test, select UZ locally on the phone and use the
+paired channel 8 profile. Verify the country change on the radio. Join
+through the station UI with a local network selected by the operator.
+Keep credentials off the command line and out of logs. Confirm the
+peer, both keys and DHCP on card 2. For a wireless trial the cable must
+stay disconnected, the route must be card 2 when Effector accepts the
+heartbeat, and the log must show no intervening wired link or loss of
+the lease. See the [route validator](../../tools/jr510_uboot/effector_update.py)
+and [station checks](../../issues/100005-MOB-0065-poco-station-service.md).
+On Dec 19, replaying the 42 original rings from B56 through B96 and A98
+through `check_route` in c4a02eab5 with `trial=True` accepted USB
+and rejected Wi-Fi for every boot. The panel
+diagnostics themselves do not expose a station.
+
+## Cable recovery on the B86 to A87 transition
+
+On Dec 19 the WSL 6.6.87.2 host logged `vhci_hcd: the urb (seqnum
+549344) was already given back`, then a closed connection and
+`acm_start_wb - usb_submit_urb(write bulk) failed: -19`. The relay
+was in state D. Its kernel stack showed `usb_poison_urb`, `cdc_acm`,
+`tty_port_shutdown` and `tty_release` during close. The virtual port
+table reported empty sockets while the old device remained in sysfs.
+Windows still saw the phone on a serial port with no USB/IP client.
+
+After stopping automatic reattachment for this unit, a local bench
+adapter matched the enrolled serial and Windows USB instance before
+opening the serial port. It passed the byte stream to the wired
+relay with the same framing and Effector destination filter. B86
+then received its first USB route at 162.383 s. The same adapter
+carried the A87 update and reconnected without handset input.
+This adapter is local to the bench. The WSL driver is still blocked.
+
+## Evidence fingerprints
+
+SHA-256 of the original private records. The last six digits on timed
+photos give UTC hour, minute and second. See the table above for dates.
+
+| Record | SHA-256 |
+|---|---|
+| B38 USB ring | `34a7380e111a07bf7a7fd880ec25e3e724b9785a0736edace3743f2def3a48b4` |
+| B40 USB ring | `9f5d77e2fb94d8e05d0982df3c6498879a523e101b9df334829e8890c93fd48a` |
+| B54 USB ring | `341df2fecc0efd32fe47d6ad0759dd5f932d0357809495777d2357057318d658` |
+| B54 receiver record | `07ca3917698ce6015917ebc08c910366b85cddbe7cd1988bb690c0cced7dfed2` |
+| B56 USB ring | `71d662a33d1ef85c45051e4ddab5527a504f65578307b8fe6ca1bb35db41b17a` |
+| B58 USB ring | `a0ba29050672ee8db5c0122dabcd5a94aa1a7705de7716851e2160eec8c032ce` |
+| B60 USB ring | `396140fdc1ecece5e68e648742d11b3b4d1079043e634c870f74cc6c558503be` |
+| A61 Dec 17 USB ring | `ab3e61773f76797bf60e0b331a5691c56d733f2835ecbfadfd1d5f7bd3af9620` |
+| A61 Dec 19 USB ring | `f8513f2a34932f18745037e6308276b1e41c76b3f9d64a4f57eaf6498d30c056` |
+| B62 USB ring | `7075c9f12bd409e5f80f6ebe053e87c931aa4525a67d600f056174b0e7d2b8be` |
+| 61 to 62 AAVMF | `2befbfb5daa5f1561cf091baaffa9b17f99249c6c2051aaa4bea23f2fdc6b85d` |
+| A63 USB ring | `be13fa62d0c0497397461eabe1968d9252b1554dacd1d3cc5fb9596fc39365ae` |
+| 62 to 63 AAVMF | `0a9035ed9e793ffb45b86031d11c62d768dff98858304ed05ec241f38a19d516` |
+| B64 USB ring | `f62e90e97bf315670db498a0a599126f2580ac4fb2e3aaacee68f455896a46a1` |
+| 63 to 64 AAVMF | `4cddf81b5be4da03849e75a37dae18b56d15023b447bd0c1371c3456697107c4` |
+| A65 USB ring | `a3435bc5aa087d7cc96b241db9b7d173e7063a8f9b90f8559cef0aefe953e52f` |
+| 64 to 65 AAVMF | `a73f00f90e1cc9ef9e790b61e9155422de9916928ef05e1630f571fb539f3b31` |
+| Camera capture error | `e2dbcddc74b369f41ed0f4fb5eef513d1ca4a55bc28ab26698cf8b55320e1bef` |
+| A61 expired timestamp check | `fbc6d48ee108b802c3bfef8ec1f7fd87bcf93b6dd07ea9c2f8a062eaea61d46f` |
+| poco-56-link-181254.jpg | `c7b5d5aa6d474479e1117bc754f833d144543a555880dbd3a18a85154aa6c194` |
+| poco-56-link-181301.jpg | `a1475d99877dde963011161f66a4efb7e73caab2901a082f82f4d485e0ec3148` |
+| poco-rpm58-182922.jpg | `a45c3ddb47c8371c7a984a50d47e799d1f3991d2c11d6b07e2a9b26257202aaf` |
+| poco-rpm58-183016.jpg | `83a90fd4d60e07528a8006db5f7a6c82af5dd93bf90bfa86d8a94df7a8aa3efc` |
+| poco-wlfw60-184528.jpg | `f53279b34fc98ac0e42d0a9e11a632ba28dc55af8a6711f48241db93753930df` |
+| poco-wlfw60-184539.jpg | `118cde8c68d74a42bb036f11573bdb95716cab460f510ea32b775876a8c1093c` |
+| poco-wlfw60-184622.jpg | `c2b674cad53e00263e97109ae325459a426fe55fb238f8471b8af407b4979834` |
+| poco-1219-boot61.jpg | `24bb763e03b4e408175640a93c427bc8039a41b399c15eb927f968d5969f9924` |
+| poco-ipcrtr62-092022.jpg | `94e8237ce5fb68fe5356890de50e14efb213a5db67a94f3bca1b6118852d59d3` |
+| poco-ipcrtr62-092042.jpg | `a6518ff5c3f3e2c1f6b6ef52df2a7761dca5e1f604d0c12a29ef71e8c06d4f44` |
+| poco-ipcrtr62-092111.jpg | `6a011d4d4f3996c1d08cb9c5e12706f8b747d9990fcdf8ba91469fbca46db952` |
+| poco-ipcrtr62-092131.jpg | `75e195a092249f3229df6377eaac194d88cafffd2b16557012379566537fa654` |
+| poco-a63-restored.jpg | `16d208859a27d0c0451af9feef49e079f7e3f8c8dd3cd9b236e5e42d11b36b49` |
+| poco-hello64-093712.jpg | `496ac4b59d6dc0d2ac2dfa1bac76918ed9b561f856707f3750ae9d286f3e3a00` |
+| poco-hello64-093732.jpg | `6da1f3e24e2fef7eabcd41a86e9b807cacd6c6d1e6888294c5e5a07d98f38408` |
+| poco-hello64-093830.jpg | `42701e58075b20636bc2ecec82a9711e20ae78b238d14eb4431c5e556c1209e2` |
+| poco-a65-verified.jpg | `9f4080d4c433cf8246c8e50268883658db56b1092930d63459b8cfcf9a03fb1f` |
+| B66 USB ring | `77b1f2889dff3ef1d241eb73b2b70be3fd36c86f46407a7cdcf91e4528facb33` |
+| B66 camera 102834 | `5cf8c5283f71c3af7432b36542f1ad246a65a4b1d9425b30c5c109e4c886de7d` |
+| B66 camera 102952 | `9f27e8817d208a336df4d616548bc39b64a0b35755caba14360203fa660da984` |
+| A67 USB ring | `7091f45adecb8ae939edccd70d0473e10e6267048a1c8fc60dc1c4da22b8b7bf` |
+| A67 camera | `9ada4bcac2a3c50032d47d0433ce7b5a10a4b098c53ce5d68320be29e743311c` |
+| B68 USB ring | `ead2dfe6b83964c818bf11674e75a0cb02781539dbdce0165e8eb1857e4d1ab3` |
+| poco-locator68-104514.jpg | `459626d59c08bec60cb5116d4fe9913e5747aac4f3254d07717d561c398a9291` |
+| poco-b68-verified.jpg | `e78ee5f435c336e7824a256ccf44ab163784cb34e637bb2cb79296eed420086b` |
+| A69 USB ring | `49b5d15b07145f167cde8c045f7f1151724e8ae64cd294d7bc2ee334a2a94429` |
+| poco-a69-verified.jpg | `18a435b7a96b555e2d67d9b7da4ea9f17058c074e468e79e02d7a3a3a93bc2cb` |
+| B70 USB ring | `6d4d7bbbda27f67e93b8931ef7d816096be3af60f6a5ecba896e32c620105e5a` |
+| poco-b70-live.jpg | `8c8040e37c3a3232e0b517485de078d86a0a2d231ab669de005ec8a4eac2e734` |
+| poco-b70-verified.jpg | `cb0460b6ec865e332890a36d37284d9126625840505d0081799cc85351bd842c` |
+| A71 USB ring | `9252e3adbf1bb778660101bd7d823563dcffb4a22987dbe8b0dfeb22ea4bb48f` |
+| poco-a71-live.jpg | `217bd1425e8621b519429f03d49e0fd16bb2394eaa1a96359c503d072d8ce3a8` |
+| poco-a71-verified.jpg | `3bfe5735dce71d986d120bade164ad5c0817e8da841e8981bc671576a3f6b1ac` |
+| B72 USB ring | `c531e6e6d04fd8ff7d0920be06064b3e14809025356e1671225b9c2c6c6d2e12` |
+| 71 to 72 AAVMF | `00ecd68761e4ce0a703758a66dc84755baf4388b23c8da56f0d10eeae74c1738` |
+| 72 to 73 AAVMF | `424618348e8b52b14dc587c5a2d2bbb785bd764e2f6fa3592c78b0024550f247` |
+| poco-72run-130539-130619.jpg | `f0202c6d99c968b3858c30b50390602250a558aff5114b8c1868df3c57bed73f` |
+| poco-b72plus-130730.jpg | `070309b38dadacffa32b1c4e58609d61bd72a19759621e6fd3b1c91a4747a047` |
+| A73 USB ring | `f23d5c0869877cec58fae3e3fcfb0c0af70868f9fa45fc084ad987daf9b31f1c` |
+| poco-a73-131109-131219.jpg | `ae23ae09e2e5751c7508adeaef878d077ae3ab28198278687800b5404c4d7bb7` |
+| poco-a73-minute-131321.jpg | `55db0c197200d71343971087c6d89d53a0e24945063d4f4c4ae441d49fac758f` |
+| B74 USB ring | `95157b98fce0ca7c0209f5be90a34fc4481cec1a27ae29dd47cddb4f45962d4d` |
+| 73 to 74 AAVMF | `9a65ca6ab61a4a650ac2b8fc06c6781125f26cbe6afcfa2b5c467eeb146e5e3c` |
+| 74 to 75 AAVMF | `6c35c176ee59b7dc299d03432d0b927b79e102e9daffb6b85687ee113fa186a5` |
+| poco-74late-140007-140206.jpg | `577205722eef969056836ad19c5142b3fbaf426af82184d34748c6e13cdeb543` |
+| poco-74check-140253-140338.jpg | `309252f27054a9105521480b49ebd78ae4bd80d19746fdb2d8b4acdf4ca8ccfd` |
+| A75 USB ring | `cea4d8a37039bd02358ea3a77492ad80a829987352dfca90bd29dbfe8d30c990` |
+| poco-75verify-140611-140918.jpg | `d1c17a5274750b0fac3897471de0b56f537b90209939984e302a6d6ecbcd6dfe` |
+| poco-75latest-141020-141030.jpg | `9b4424008478a3815f7209c01fa4eb9d51d1d1a041ea096570c999a7071f439f` |
+| B76 USB ring | `94776fafe12c900ead7bc5e3af5c37f52cd3f2f7e48e56083378caa54193da4a` |
+| 75 to 76 AAVMF | `16ca614143a45ee1f6e03ae44e9e3b78c55f4f99cdda1710ec6f9b090139d52f` |
+| 76 to 77 AAVMF | `b853164799e22efded427a12578b2528c75d32d5d5ada0bfaeb0c2a134529764` |
+| poco-76verify-143506-143543.jpg | `a8fcb2b948e316693304d8fe0b25be71fd0e77f032037b2d65dd39b7957d3f6c` |
+| poco-76verify-143506-143654.jpg | `9203a58c4f6b5f731739a1f28727e917d5ad891c8437fe492a12f7755c089bfd` |
+| A77 USB ring | `0e69cc9107b67ff7998d49e79482cd34fea88796aad0157c94c1bd44faceec28` |
+| poco-77verify-143905-144216.jpg | `00ed829928c4c4710dc48021560cbc45e4e20755da64691ce09d4e3f1e12bc8f` |
+| poco-77verify-143905-144319.jpg | `900063cf48be6a32fe0f08ca0c29e32918facd31e1867fcf83488e780c241e8f` |
+| B78 USB ring | `ec5b745d410ab9270119e41bd7b13b70bfcc59f8809dd23a634e0ef1b0ecfc4e` |
+| 77 to 78 AAVMF | `1da29342601bf8195f67bc5aaf0bf83643f02ff7c23587c7456854768ab670e7` |
+| 78 to 79 AAVMF | `37d598b4ac6c4023357a07852d14d40a7648c0e5821850a080f4055b5f3bd9dd` |
+| poco-78verify-150317-150457.jpg | `fd5798d646d8e45670f71c0c09a7d44609999f0f806dcb3c332712670a504570` |
+| poco-78verify-150317-150502.jpg | `e861ec54373329a4dd8b94019a0c7401751ca180fe8aa1a1f095384654a568b1` |
+| poco-78verify-150317-150629.jpg | `6826a3e21b306d3fd00d57f8c70b7f6bfe312fdd6d3e196e6aa25f4fdffbfafa` |
+| A79 USB ring | `35c9914394bf56a3eb6b3ee2be968270f5b4de9c3581f5023fc95f1cb76e66d8` |
+| poco-79verify-150905-151140.jpg | `9525a819bd5955a78dc3e173243349bea28714d9877587c97a4ed37df8812812` |
+| poco-79verify-150905-151248.jpg | `43e42ef70046daa45d6265fb7808d9445a3fd30d4002750d83e6feb5c5a88b02` |
+| B80 USB ring | `8d1cc461a54cd9d27908c29f678c7dca46913331908f110c6337e0fd26228cb2` |
+| 79 to 80 AAVMF | `cbb61232611508b38604a57f01d7dd1525aae7d4ae4046f3d97db41dda16448e` |
+| 80 to 81 AAVMF | `e985900fc550e44f9db1c61eb9f4bdd9a586f5745205c998de41985e09230dda` |
+| poco-80frame-164048-164107.jpg | `6d7d453170c88bbd80371870b762f62fe2d4ff927b8a68401bd6a6c08cd078b5` |
+| poco-80frame-164048-164112.jpg | `28ad0490f254569985fbeca3aeb91db24f27a86e3ab460f686c4a733de619d2e` |
+| poco-80frame-164206.jpg | `25f5f3648069d43e76a1c80d415468f6c00a99161c5c47d0daa332ee84df7f15` |
+| A81 USB ring | `fdd84d042389fcb6d20b4259d613ebaf0bd442ada00fd99fbdac4213489c28ea` |
+| poco-81frame-164707-164806.jpg | `35ab4a82858d02db4cad4a87e466630bf163a9fdb6334b0bac2776ee30c50602` |
+| poco-81frame-164814-164913.jpg | `fe8a784b5aaf19a3dce3d24728010bae8e4b497df877c200fc1f96d61838e60b` |
+| B82 USB ring | `1718790a7a5a34db3eb55cea349d22a4c28b70a4980e58835a308db3129fb6b7` |
+| 81 to 82 AAVMF | `433e3a3e9b8a38c6ee67cff8f033e30d1a2dffb53b2a93e6377356bdffb12d0d` |
+| 82 to 83 AAVMF | `2b9f3bdcdd1b9fb9d269218bdd6458d60980afe2fa0bffe1dcbe885e2b4fdb57` |
+| poco-82frame-171617-171642.jpg | `f24bbc4526bf1c7b164839b9cc72f7dd867bac35cb0118ed625508a4d42c8055` |
+| poco-82frame-171617-171706.jpg | `15b1d0c90333802be53bdb278725b8cffa5217c3d7dd143ca4594ba1091176ad` |
+| poco-82frame-171802-171807.jpg | `57eb926ebb247769edb88c235110098865951124074a02e250415db415adc573` |
+| A83 USB ring | `60ebefffe75377df8a280690c0801b3b8a3afbf6d82ae49628b64539e774ef82` |
+| poco-83frame-172407-172432.jpg | `874da9a9a2c8894f34f44de8f0a87adef1955d8eb4e08788759eb6d35a61d934` |
+| poco-83frame-172552-172557.jpg | `ba937e29612def6b484de61f01d2e3c3e5bc128f636dc8821110841dee5ef0c5` |
+| B84 USB ring | `832ffda2b70866614bf58d2f4e6742cffa705d9b6de099ad2c470c600854488c` |
+| 83 to 84 AAVMF | `965fbd672da72a857feb320b08c71e65aef63a42bd9890b8b39e077c25ffc097` |
+| 84 to 85 AAVMF | `aa7946376259fe8f53a8cf0c545c874f552912713819872464582587aff162f1` |
+| poco-84frame-175050-175119.jpg | `6d266d23b40480306d95cc48ca3209ab589b57491948a4c634a258894c828c44` |
+| poco-84frame-175050-175143.jpg | `c6ed78bd6812b822e1024b29db775fa80742b3e6068c1fffaee4e99767f25c09` |
+| poco-84frame-175245-175250.jpg | `dfd500338d6b5d36c620ece8374cb5bf26c64f99eeefc055dedca4e540d7c9ef` |
+| A85 USB ring | `491a7d67ce1c51f3d6f505ec1834c2f6178b9af7e87e6e7c55aa76393eee43c2` |
+| poco-85frame-180110-180139.jpg | `a46af542ed1cd1726abbe0aac25570e1567898709a7d7d5258ae989ca292cd2a` |
+| poco-85frame-180305-180310.jpg | `b06513cecf1cf0f4a296f6291c675bcebcd11d5fbb8be6807ef5358a5757d43b` |
+| B86 USB ring | `98e87eaa8aba6cd6e948eb35be581e7f9a6da0093ab24c2e92360288c9bc2a2e` |
+| 85 to 86 AAVMF | `687dcb5638a7dbc2c7eca2ce8c2d2f93af640e442f327f8b3c9b51af494ba9a0` |
+| 86 to 87 AAVMF | `50818fc4d49bbae33188db46b69ad13248128bf3380fbf933eb8fc4b15da0133` |
+| poco-86frame-183958-184009.jpg | `c081ffc2b4a3e9e8bfc253fabba1ed0debd0d88fb4f8636fe8257b37aa5dfa1f` |
+| poco-86frame-183958-184105.jpg | `343781e3d73fe6bccdbab5e472ec02d8ee2b104358568c92b78cda8896a63955` |
+| poco-86frame-184250-184257.jpg | `2e66d46f75e0a5c4a414467111794d87e3439bcea52668122e0ad4327b825280` |
+| A87 USB ring | `12b87b707aed8e78f7628ed713610fe4cc6f94745de6db8a67d2fc99ec810477` |
+| poco-87frame-184815-184841.jpg | `9028c84ed0817761ccc5c13443d09c8d067200491048517aa18c4ecaf09cf279` |
+| poco-87frame-185011-185017.jpg | `a279eee77594a4c3dc299dc787a567cef377927df3011af84c345cafdf14e8d1` |
+| B88 USB ring | `c40c1e7128a34820bd66a1ca36866a57ab53614c2268529ceab94bec19708582` |
+| 87 to 88 AAVMF | `c45040f3c91004b57c04b4b7a8077e822a109fdb9ebfaa5ac93e2d56c9c6c9aa` |
+| poco-88frame-201133-201212.jpg | `70e1899e6a05ef3c7aa2465706bd5993fe76acb586c253d661c3cf7ec1690074` |
+| poco-88frame-201133-201221.jpg | `bd91d5e590fd95ede201249f88c0f5fbe66d0efd6de0595b8eb4d85f44bb6b4f` |
+| poco-88frame-201328-201333.jpg | `1ae99653c44060681e5b70eb6d1a19e8e374f67df7f26646e1ced0299a5cf793` |
+| A89 USB ring | `b494904c117f95a9fed537d50d9b853b34d079e91872aa699254bd61f3d8af64` |
+| 88 to 89 AAVMF | `05d1184da424aef5eb28b02c57b5b1e9435523c092c20ef17df25efca54da010` |
+| poco-89frame-201705-201745.jpg | `81684f041fd8f77a159a24d818b0a438bc18593e6c38677b124e8ee43a7e2253` |
+| poco-89frame-201901-201907.jpg | `40167ff7117c51d47f279372fb8237904dd23aba2667763d0ea140f6f5a15c24` |
+| B90 USB ring | `78430a46d92222318af62c38a2e05a68b7b8ba591091a32f6f0cf03f24fa3b9d` |
+| 89 to 90 AAVMF | `7e1fa8814e096dd6c822f2b123ce5566ef86b2090646ec1b63bcc57152b3cf68` |
+| poco-90frame-202540-202618.jpg | `41339cb02b9f6a80ac941a4351d96c59c1128bda9f4383ae0990359414b6b08f` |
+| poco-90frame-202735-202740.jpg | `b50e9a759c6dba419d30e4bdfaf55440fa9a1bc391f0d053618466e1560ee194` |
+| A91 USB ring | `9381b8f686adeabc53ace6392774ee7a849262fbeca3fc7afc918d657ff881c6` |
+| 90 to 91 AAVMF | `0c6a7a56f0752afc9442bddcc00b41db6e1e6e826502867de8b6c2c5292372cd` |
+| poco-91frame-203102-203142.jpg | `33c31b7e523e4a55499bae89528711f33d146809affa897045a8361246527d07` |
+| poco-91frame-203258-203303.jpg | `dc7c2fba8770dbd7e71c5ae35c62c8b9e861b7a811f1b96c661a71683d285863` |
+| B92 USB ring | `da3f6ab438eb1315d7328057832965faf4e55f32676cb0a580f8247f92377c7b` |
+| 91 to 92 AAVMF | `725184a933bb631574bc3b2b6ffd589227a508eaef2c94e0d0c73abbd15bd657` |
+| poco-92frame-204043-204110.jpg | `7455f41e68026cc046a6c038874df03a63108fb82faaedb84bc76925b8be27b0` |
+| poco-92frame-204043-204114.jpg | `cd23142dd12e989c6acd55bfcc093cf6a9e892f2752aac01ec162c3427db9e59` |
+| poco-92frame-204250-204255.jpg | `ea91bc674686a5d634a0049c6beb810b9898de7281565d65403cbb22b73d8bc6` |
+| A93 USB ring | `c98753e1709293cad55bad7af721ad466c5e0f96f98ddc9136fd94d937fddd77` |
+| 92 to 93 AAVMF | `c82065a8be3f69c4c5c5ed43dcd151cf5854fc6808f1531d00889d28fd9c4426` |
+| poco-93frame-204618-204712.jpg | `f9a1320a916ba0c0e10b154b96f40c0f980c4b6b89ce0520ce5c54736a25b6d4` |
+| poco-93frame-204813-204819.jpg | `9196b39d31234ea748b718c3e2cf8fb24245fac074da8150c6467b56f3eafb4a` |
+| B94 USB ring | `b317bf6b9c96db83ca70723a9363757951dfbc0475fdda0bf47ad7fe6ee4fecd` |
+| 93 to 94 AAVMF | `8421a599968a0b4ac4674a20bfaa6659c6486486a399a242ecbdf1413c01f5e1` |
+| poco-94frame-205445-205543.jpg | `664bb4c4f37bb70ba8e6f379b60e58c866e6a87dd260109a33fad69235b2aea3` |
+| poco-94frame-205445-205547.jpg | `d274a1381c2544b2e68dc5f1f21e62d92c3cee803d424f511429411dbb3ec6a3` |
+| poco-94frame-205652-205657.jpg | `3f1168f806c713bbe9ca0b17d20493ca8d1b2c04d16fbc4983ccd44fb71d6a65` |
+| A95 USB ring | `8afc42d442d3f85ff6162d1bbcc1f73b51819c68db7bcd0d55876b4f217301f2` |
+| 94 to 95 AAVMF | `3613f4d61fcb3672798b2f8b37c5e19f9bfc6b667d86c49bf76095646ea1274b` |
+| poco-95frame-210028-210122.jpg | `0c23f3767014f60082130da4eed82d4d4c98bfe31a9fe426772d180e49838b0a` |
+| poco-95frame-210224-210230.jpg | `8e162bcde0a9473e819bdb08f6c0f72809a4b7329000e32da556b11ab40b762c` |
+| B96 USB ring | `4451f3e098a4f8f17be5422eeabaf7e066c216c778e87bc89b220d7adeff084e` |
+| 95 to 96 AAVMF | `4c29d553cfd34b96cfc40f04a034bcca5806ae4d2c65b9ac4e424d008d86170a` |
+| 96 to 97 AAVMF | `d4951d89e00671dc0e011add64a521a823681c0cf2fe520acd3ed196a5b646a8` |
+| poco-96frame-210933-211021.jpg | `be8a80e394b82e79fe6507ea66dfecba5c2b67913716165c68dcf767235e1982` |
+| poco-96frame-211157-211202.jpg | `ce17c8108889c31aff111a565fa9851cb2bf0c81be4460fffb669b70ab726603` |
+
+## Manual entry longer than a survey lifetime (2026-12-19 UTC)
+
+The [join view](../../wifi/src/view.rs) can spend more than 15 seconds
+accepting input between a scan and a join. The old [survey
+code](../../wcn_wifi/src/survey.rs) at a5a135678 rejects even an
+otherwise matching BSS after that interval. B96 reported no remembered
+network. Its log does not demonstrate a slow manual join failure.
+
+The new driver checks the expired selection and repeats a passive scan
+on that channel only. A new complete survey must confirm the original
+peer before starting authentication. The join timer begins after the
+refresh. An unexpected scan completion stops the transport. A denied
+channel, wildcard, lost cache or unknown peer cannot trigger a refresh.
+On hardware wait at least 16 seconds before submitting a local selection.
+Check W8 JOIN RESCAN, the association and the IP route separately. Do
+not record the network name, passphrase or peer address in test reports.
+
+On LEG9 cecba8185 built for x86-64 and AArch64. The four host
+suites passed 7 station, 63 WCN, 13 FullMAC and 47 library cases.
+The pinned handset revision e69c9fce9 passed 213 Rust checks and
+61 loader tests. AAVMF exercised 96 to 98, unconfirmed and modified
+fallback to 96 and fsck. A97 was an emulator-only recovery package.
+
+The physical B96 to A98 USB update completed at 22:44:25 UTC.
+The BOOT0 record confirmed slot A with B as fallback. The new
+station remained at 00 with RX 4 and TX 0. A single 0x77 touch
+firmware event at 5.455 s did not recur through 102.167 s. No
+physical touch response or manual join is established by that log.
+SHA-256 of the signed package and the first returned ring, respectively:
+
+- `e7c1f38b1c008a3ac66584204de2dbe81ece285a220488484d6d515073f09ea0`
+- `959a4fff8eaf54f13ffc4cd0561ea2606589f91a4f8b03e5f2c974368f0baaec`
+
+## B99 touch client and the first country, 2026-12-20 UTC
+
+Effector confirmed B99 on the paired C40 via USB at 15:41:00 UTC,
+BOOT1 sequence 272, previous slot A98. The build at 624a061bd changes
+wifi.elf and init.elf. The signed package and first returned ring have
+these SHA-256 digests, respectively.
+
+- `323f48023eebabc99f11329f99bcb67c00eed0f12e9a171c4bc8010bd608ed97`
+- `8decac6ff74654b8b92ee08b81b20e92041c42e92442e3ceb085c5a45e684989`
+
+Five attempts failed at JOIN SELECTION with Invalid. The station chose
+00. W8 reported LISTEN RX 4 TX 0 ACCEPTED true. In that configuration
+[survey::candidate](../../wcn_wifi/src/survey.rs) rejects any channel
+before connecting. The station's catalogue count alone does not show
+what WCN allows. A saved key exists but its correctness is unknown.
+No password or new profile was sent with the release.
+
+For a paired UZ deployment the optional init build parameter
+`MIND_POCO_JOIN_COUNTRY=UZ` selects the owner's default only after an
+empty keystore reply. A saved country, including 00, wins. The profile
+keeps channels 1, 6 and 11 passive and can select a peer on channel 8
+only. Read the driver's W8 TX count and join stage. The profile does
+not replace the B54 unit match, firmware rules or fresh power checks.
+
+## A100 reached peer creation on 2026-12-20 UTC
+
+The enrolled paired unit booted 9933fbea2 via USB, with the station
+change from 960ec7975. Effector accepted A100 at 16:28:39 UTC. BOOT0
+sequence 275 confirmed A with fallback B99. The bench camera showed
+the desktop. The retained package and first returned ring have SHA-256
+
+- `3e3e963352d29ab3a8c9fad086c3a55ad52657d9fd1c5628716340563d19d82f`
+- `dae421d33e7efc4022428729cf55db0478f98c6ddb1c1aeeedaee0bc14d748d2`
+
+The keystore returned no selected country. At 12.301 s W8 reported
+UZ RX 4 TX 1 ACCEPTED true. The station counted one transmit and three
+listen-only channels. The passive scan took 657 ms. During a remembered
+join, START and VDEV each reported 5 dBm and the statistic 10 half-dBm
+in 240 bytes. These are device reports. At 13.248 s the attempt ended
+after 257 ms with DEVICE MAP, then RESET REQUIRED. This precedes WPA2.
+The A100 trace does not distinguish PEER_CREATE submission, the first
+HTT notification, or the second. No evidence of an incorrect key, IP
+lease or wireless Effector session follows. For a new firmware session
+use a signed slot reboot. Never continue with a rejected mapping.
+
+## B101 first HTT notification, 2026-12-20 UTC
+
+The signed paired build a76e53c9f reached BOOT1 sequence 278 on the
+handset, with A100 retained. It applied UZ RX 4 TX 1 and completed a
+653 ms scan. At uptime 13.415 s the driver rejected a 32-byte CE1
+transfer on endpoint 2 with flags zero and first payload byte 0x18.
+The MAP check said FIRST, zero peers. No credential exchange began.
+SHA-256 of package and first returned ring, respectively
+
+- `91efb411bc15e13ff0b52a292dad34a0fb4dadc7c812eecdc1b5dcd96f2c7829`
+- `4bd490650f5f97020a6d02f99979885a7cc58a02fe18ad1aac72f812e6bc4a25`
+
+The [Qualcomm firmware API](https://android.googlesource.com/kernel/msm.git/+/dc5ba3aec0c47c04bf0e53508421eedb745fda8f/drivers/staging/fw-api/fw/htt.h)
+defines FLOW_POOL_MAP and FLOW_POOL_UNMAP. The [sdm845 header](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/htt.h#L11910-L12131)
+(ISC, SHA-256 `40795c393aea17b578a0ccc176557dd905e0b9c66d12acf75ecfca76cc4aece3`)
+assigns 0x18 to a four-byte header followed by 20 bytes per flow.
+This is consistent with one flow in the observed 24-byte payload.
+The older ath10k TLV enum alone does not document this extension.
+Confirm the actual fields before accepting the notification. This is
+descriptor budgeting, separate from the AP map and key confirmations.
+
+## A102 returned flow, 2026-12-20 UTC
+
+On the paired C40, 89e4fbdd1 confirmed BOOT0 sequence 281 with B101
+as fallback. UZ applied, scan 659 ms. Both 5 dBm limits and the 10
+half-dBm statistic were present. The driver accepted a single flow
+map. At 13.720 s the next rejected HTT message was 0x19, 24 bytes
+including HTC, CE1 endpoint 2, flags zero, flow still present, no
+peer IDs. This precedes authentication. SHA-256 of package and ring
+
+- `3d2613b75a139010bc0eda988b91c38886b16d38295b45c3915d8a4fc7ffb2f3`
+- `0c46cb359633ab5248275486c04501f9184a60dfe869c19902287bc4124541e0`
+
+The passive START and STOP and active START completed on CE2 before
+the first CE1 read. A pending release from the passive interval is a
+hypothesis. Check CE1 immediately after the passive STOP, before the
+active START. Refuse a stale or missing release and keep rejection
+of any unsolicited release while the active station owns the flow.
+
+## B103 peer and authentication, 2026-12-20 UTC
+
+Paired 64753298f confirmed BOOT1 sequence 284 via the USB agent with
+A102 retained. UZ RX 4 TX 1, scan 654 ms. After separating the passive
+STOP queue, the handset reached AUTHENTICATION at 13.425 s and
+ASSOCIATION at 13.436 s. The transition requires a matched AP reply
+and a successful management TX completion. At 13.462 s, Transport
+during ASSOCIATION and MGMT reset required. These events cannot
+identify a rejected password. Neither WPA2 nor DHCP was reached.
+SHA-256 of package and first returned ring, respectively
+
+- `a6f053f30d101bf57fcd0335d23e9c43f62f83ad578dffa4e086b64377448573`
+- `8f57d4e09e258886e18ff82679327c32e8990226a5dad913e3669b1eebb1681d`
+
+## Scope of the paired ceiling
+
+The source is [the B54 independent receiver run](../../issues/100005-MOB-0057-poco-station.md#independent-receiver-result-on-the-paired-poco-2026-12-17-utc)
+on this unit with firmware 0x342f0064 at 2447 MHz, 20 MHz. The Orange
+Pi 4 Pro at about three metres reported median -59 dBm and -63 dBm
+for the first 50 received probes at requested 5 and 2 dBm respectively.
+The measured 4 dB difference concerns relative power. 5 dBm was the
+highest tested setting, with PDEV statistics of 10 half-dBm. Do not
+treat this as absolute power calibration or extend it to a different
+firmware, handset, channel or ordinary release.
+
+## A104 association completion, 2026-12-20 UTC
+
+Paired 02ceb7cec confirmed BOOT0 sequence 287 via USB, with B103
+available for recovery. Authentication at 13.331 s, association at
+13.347 s and a matched 48-byte completion at 13.376 s with status 3.
+There was no early AP reply. The [WMI status enumeration](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/wmi_unified.h#L7491-L7527)
+(Linux Foundation, ISC, header SHA-256
+`059d4934b5b6db38555006fe58155d6727ddc97f5987d14078fc0c3fb95583e9`)
+names 3 NO_ACK. This is a protocol interpretation, not an over-the-air
+capture or a reason for the missing ACK. Neither WPA2 nor DHCP ran.
+The next scan failed in 0 ms at 23.406 s. Check the scan independently
+of the association and wait for a measured flow pool release on stop.
+SHA-256 of package and first returned ring, respectively
+
+- `a9e071e66259241423f184cb1b556cd4d16953f262180dd260e17944bbf55a11`
+- `dbadeb1649c7dadfbf5c04e26a553da946419e972be65efa5674d6e0cea967a1`
+
+## B105 AP acceptance, 2026-12-20 UTC
+
+Paired 2193cd486, BOOT1 sequence 290, B105 confirmed over USB,
+A104 retained. The passive scan took 655 ms. On UZ channel 8, open
+authentication started at 13.801 s and association at 13.815 s. A
+101-byte AP response reported status 0, with zero retries. The handset
+reached peer confirmation at 13.821 s and stopped at 13.832 s. No
+wireless link, key exchange or DHCP was observed. The last map record
+is a pool release during cleanup. It cannot identify the failed event.
+SHA-256 of package and ring, respectively
+
+- `59451cc03e7fa976740dd504990e9b0486f1fdf081e740792484aff2b29871e3`
+- `0ea377e98fca73978abdc18e6097a8cf8d3303ebd64b916dd03a13059e8e7324`
+
+The [Qualcomm peer confirmation](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/wmi_unified.h#L21008-L21020)
+in the header identified under A104 has a 16-byte body including a
+32-bit status at offset 12. The driver and the fixture both assumed a
+12-byte body. The [TLV definitions](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/wmi_tlv_defs.h#L610)
+(header SHA-256 `7b03f54b09a3e5a8f8190214507d7e7586f17d4761b212a0547d277b5ad6ab86`,
+Linux Foundation, ISC) give tag 434 by compiling the enum through
+that entry. Verify the actual response on JR510 before attributing
+the failure to this difference. Reject missing or nonzero status.
+
+## A106 key confirmations and the USB relay, 2026-12-20 UTC
+
+Paired af1e14c7e, BOOT0 sequence 293, A106 confirmed through USB with
+B105 fallback. UZ channel 8, scan 654 ms. The handset progressed from
+peer confirmation to WPA2 at 13.331 s with the status-bearing response.
+It reached pairwise installation at 14.361 s and group installation at
+14.362 s. The matching 24-byte key completion returned status 0.
+During the final HTT send the device reported FULL after two maps.
+Only a third distinct, in-range map for the current AP on vdev 0 can
+give this error. The phase of the last WMI read can precede the failure.
+Neither link-up nor a wireless address was observed. SHA-256 of package
+and ring, respectively
+
+- `2f2afa8b4136aac4a806f3b38b22a1c982c94f98db8c9c90fb0f2c4a15e4a4c7`
+- `2e47af1a6f52f1f2a2eef4305da1ad5db785472b291df03251561072710bc6cf`
+
+Compare Linux ath10k [core.h](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath10k/core.h#L419-L429)
+and [txrx.c](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath10k/txrx.c#L223-L280),
+ISC, local reference hashes
+`ac81cfca4f82da8b3c1dde91b2e740345cb56f5784223950ef032edddf69bc66`
+and `2b99f73dbb676451eb5006fce88a99b664bebe556f51d834bc779cc2c3c2414b`.
+Multiple 11-bit IDs can map to one peer. Keep one bounded set for
+the selected AP. Release every ID before reusing the association.
+
+On LEG9 the local Windows serial relay had exhausted its nine starts.
+The desktop was visible but the USB agent was offline. After verifying
+the port, USB ID and serial again, restarting the local relay restored
+DHCP and HTTPS without another update. The first new confirmed record
+appeared at 253.345 s uptime. The relay now checks the device again at
+each reconnect without the nine-start limit. It still stops on a mismatch,
+a prolonged absence or rapid failure. This is a change to the workstation
+session, independent of the handset image.
+
+## B107 early NO_ACK, 2026-12-20 UTC
+
+Paired f70aec62e, BOOT1 sequence 296, USB reconnected automatically
+and confirmed B107 with A106 fallback. Scan 655 ms, UZ channel 8.
+At 13.367 s the first authentication completed with status 3. No
+association and no key installation, so this run does not test late
+ID handling on the phone. The cleanup trace showed a 28-byte HTC
+packet carrying WMI 0x6007, then MGMT FAILED. Package and ring SHA-256
+
+- `46f2f6f509c1348f61d400987d399cb33b41f997ba9ffceb7071b1a37f844f0c`
+- `635c123f320ab0a58c8282e2c5d1e3467d11cb638ef78eee9000b9780f5ad1ea`
+
+The [peer deletion response](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/wmi_unified.h#L20977-L20983)
+and tag 451 (same headers as B105, event list at lines 1564–1567,
+compiled tag enumeration through line 627) fit this packet. Accept it
+only during deletion of the matching peer on vdev 0. It cannot stand
+in for STOP. Exercise a subsequent scan after a failed join separately.
+
+## A108 stopped during an HTT send, 2026-12-20 UTC
+
+Paired 242616f61 from 50e7dfd91, BOOT0 sequence 299, A108 confirmed
+over USB at 11.901 s with B107 fallback. UZ channel 8, scan 663 ms.
+The phone passed authentication, association and peer confirmation.
+WPA2 began at 13.339 s and stopped at 14.021 s. The last indication
+was HTT DATA, 20 bytes. The transport stopped at HTT TX with two maps
+and a live flow. The last ring read was empty. This does not distinguish
+a lost completion from a negative status followed by a failed teardown.
+Only card 0 got a lease. Package and ring SHA-256
+
+- `90105ff691a6701e5ef70a21590d60320b3b728a4f2ab465d9bd4535b8054ffc`
+- `4ba89dca1e322ff9f3a6cd2a2a2d4bc035d818abfb9cfcb99b98c05ede3077f5`
+
+The HTT status field differs from that of WMI management completions.
+See [Linux ath10k htt.h, ISC](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath10k/htt.h#L823-L828).
+For a missing HTT acknowledgement (status 2), retry only an EAPOL
+reply after both CE4 copy and a validated completion. Do not recycle
+a descriptor if the status never arrived. Preserve the last result
+across cleanup without recording the frame or peer.
+
+### Nonempty in-order RX evidence for 100005-MOB-0052
+
+On A108 the 20-byte HTT DATA indication immediately preceding the
+first handshake reply can only be one item (8 + 12). In 242616f61,
+`device::htt_control` only hands type 0x12 to the station.
+`rx_ring::{items,completed}` and `Station::batch` check the full
+list and the slot again before delivery. Reaching the reply send
+requires a slot in this DMA grant, aligned to the receive buffer,
+with DONE, matching length, Ethernet decapsulation and the selected
+peer. The earlier A106 run required both incoming handshake steps
+to reach key installation. See the two ring hashes above. This is
+evidence for the one-item ownership check. It does not establish
+multi-item traffic, repeated wrapping or a lease on card 2.
+
+## B109 missing authentication response and late delete, 2026-12-20 UTC
+
+Paired 5a6b97b26, BOOT1 sequence 302, B109 confirmed at 11.502 s
+via USB, A108 retained. The observer lost an HTTPS request, then
+resumed the same completed operation and verified its receipt and
+boot journal. No duplicate submission. UZ 2447 MHz, scan 654 ms.
+The management transmission completed with status zero, but MIND
+observed no matching authentication response before the 10 s join
+deadline. No EAPOL transmission on this run. At 33.501 s the next
+passive scan stopped on a 28-byte packet, WMI 24583 (0x6007),
+after teardown returned. Only card 0 had a lease.
+Package and ring SHA-256
+
+- `eded66f01dc5ffa52f2cf0bb2d60040e5c51f40ffcb0803ea6664292d1dbc5ab`
+- `0e6ff737ba37b04472ac2069edd36bc7addcbefdd8a326ea9288656ea8ea7ecf`
+
+Keep track of at most one expected peer deletion across STOP. The
+firmware can send this reply before or after STOP. Discard the
+expectation when the next peer is created. Check the vdev, peer,
+tag, padding, exact length and absence of trailing TLVs. STOP and
+all unmaps remain mandatory. A missing management response after a
+successful completion can trigger a fresh request after 600 ms of
+waiting. This is a host policy choice. It shares the two retries
+and the original join deadline. A reported no-ACK instead reuses
+the previous sequence number with the retry bit.
+
+## A110 association, DHCP and a stale route, 2026-12-20 UTC
+
+Paired 1e2bc467a from 33d54c03a. Both driver targets built. The
+source branch passed 137 host cases. The paired branch passed 309
+Rust and 61 Python cases. AAVMF returned an unconfirmed or modified
+A110 to B109. On the handset BOOT0 sequence 305 confirmed A110 at
+12.028 s via USB, with B109 fallback. Only this paired WCN and the
+existing saved network on UZ channel 8 were exercised.
+
+| Uptime (s) | Observed on the handset |
+| --- | --- |
+| 24.402 to 24.501 | Authentication, association, peer confirmation, WPA2 start |
+| 25.561 to 25.601 | Pairwise and group installation, link and both keys confirmed |
+| 26.479 and 30.218 | Card 2 ready, then a DHCP lease with a gateway |
+| 54.279 | Transport error processing a 20-byte HTT indication during LINK UP. Last TX had completed with status 0, copy done in 32 ms. |
+| 85.616 to 85.626 | Workstation serial relay stopped, USB link down, default card 2 |
+| 184.030 to 184.793 | Relay restored, USB link up and default card 0 |
+
+No fresh server heartbeat was seen through the wireless interval.
+The cable remained physically inserted. A fresh log collection after
+restarting the relay verified USB. No new card 2 down event was visible
+to netstack before failover. The driver had stopped 31 s earlier, so
+the test does not establish a working wireless Effector connection.
+Do not treat a retained DHCP line and default route as sufficient
+once the radio has reported failure. The last HTT TX stage string
+does not identify the failing operation. The next driver needs to
+distinguish receive validation failures and deliver the pending loss
+event to wlan before leaving. SHA-256 in order, package, post-update
+ring and ring after restoring USB
+
+- `9dca50d1325da0411aa948cf99a2d0ac697c391d3eba5c357997f8d11f1d989c`
+- `def09ae808f6c9e2d2f9a8294ecec61403966960ca4e02f90a743496fd8fc1d7`
+- `709304607d6f97501eb5e06b95424d015457e3bc8edd358f96c51256f86f7824`
+
+### B111 loss reached netstack (2026-12-20 UTC)
+
+On this POCO with the saved UZ channel 8 network, paired 641923d1b
+from 18eca3571 passed 311 Rust and 61 Python cases and the AAVMF
+B111 to A110 rollback check. USB confirmed BOOT1 sequence 308 at
+11.811 s. Both keys were confirmed at 13.246 s and card 2 acquired
+a lease at 14.294 s. At 46.336 s a 20-byte HTT completion failed
+the RX RESERVED check. The driver delivered LinkDown at 46.338 s.
+Netstack registered card 2 down at 46.613 s. The wireless trial
+stopped at preflight and USB stayed active. SHA-256, package and ring
+
+- `dce1e4f5ec8a12f8a412a98e6721c4457e89f4d5e1437e0a768cfc70dedc937e`
+- `6e51b9bafc65e51393446b37d1c0ddec519c976d3863a922957f5289cee115d0`
+
+B111 did not distinguish bit 7 in info from a nonzero byte after
+vdev. The comparison layout is Linux ath10k
+[htt.h](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/htt.h.html#1104)
+and [htt_rx.c](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/htt_rx.c.html)
+(ISC, layout facts only). Their meaning on this firmware
+is unknown. For a linked station outside key installation only,
+discard the whole affected batch after validating the layout and
+every slot twice. Reclaim completed slots without advancing packet
+numbers, decoding payloads or publishing frames. Log a cumulative
+shape mask once per change on the paired build (1 for info bit 7,
+2 for byte 5). Keep offload, fragmentation, VDEV, item padding,
+count, ownership, length and completion checks in force.
+
+### A112 data completion after USB loss (2026-12-20 UTC)
+
+Paired 256370c3f from 7fe12954f passed 312 Rust and 61 Python
+cases and AAVMF rollback to B111. BOOT0 sequence 311 confirmed on
+USB at 11.560 s. The saved UZ channel 8 AP reached both keys at
+13.981 s and DHCP at 14.284 s. RX discard mask 2 at 42.727 s and
+cumulative mask 3 at 43.557 s identify both header conditions. The
+session stayed up across these completions.
+
+The cable remained in place. Stopping the relay dropped the USB link
+at 87.283 s. Default route switched to card 2 at 87.542 s. At
+99.883 s the last HTT transmit on the send path had status 2
+(no ACK), one attempt, copy complete, DONE, 298 ms. The station
+ended and card 2 went down at 99.906 s. No fresh wireless heartbeat
+was verified. Restarting the relay brought back the default USB
+route at 206.885 s. A fresh collect-logs request worked on USB.
+SHA-256 in order, package, first ring and ring after USB recovery
+
+- `41814e724f51d68ea3fb9909fc007e862fb24e8f87a2c13fcd56f1c59c24ef92`
+- `9105ef1a97d74bbc142870c4774415184b4a74c2a2889359c8bb854c66fc696a`
+- `e65e0b6ab30678de9f3d6aa407946827b84175e93de1bb0e25a1bbbc593defec`
+
+In A112 a false result from PeerIo::ethernet ended the station
+even when the descriptor was retired and the only failure was
+an unacknowledged packet. Return wlanfm failed for this one send
+and keep the session. Do not retry data in the driver. Preserve
+the stricter EAPOL path, deadline, ID and DMA completion checks.
+
+### B113 stopped during group key renewal (2026-12-20 UTC)
+
+Paired 599cbea69 from 5f0f9974d passed 314 Rust and 61 Python
+cases and AAVMF rollback to A112. The input loop matches 1ed57ea58.
+This package keeps the A112 wlan service. It does not include NET-0128
+or NET-0131. USB confirmed BOOT1 sequence 314 at 11.901 s. The saved
+UZ channel 8 AP reached both keys at 14.143 s and DHCP at 14.463 s.
+Both unknown receive header forms were reclaimed again.
+
+The first preflight returned a live lease, then Effector was briefly
+busy. Before the next preflight, at 105.354 s, group key installation
+stopped on KEY REPLY TX. The last control indication was HTT type 3
+with 20 bytes including HTC and a PADDING rejection after three maps.
+The copy finished without a matching transmit status. The driver
+delivered LinkDown at 105.357 s. Card 2 went down at 105.751 s.
+USB remained selected. No ordinary data no-ACK was observed. SHA-256
+in order, package, first ring and repeated preflight
+
+- `6c391bd70ee91221c7b59daa6873c8f7c6336c91b253e4d78b7bd72ffd5f230a`
+- `8d3e04c2620797d8abb8dee475f76fcbc14123604cbf7c8e932eef42aeee99af`
+- `4e449ea3ab8f3ea0217dba52f9a00170379ae42b9c52daec5de9e7df8cd62b00`
+
+Comparison with ISC Linux ath10k
+[layout](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/htt.h.html#800),
+[dispatch](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/htt_rx.c.html#4111)
+and [peer table](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/txrx.c.html#246)
+shows that the two trailing bytes are reserved. Mapping uses the
+interface, peer ID and six-byte address. On a VDEV already up,
+use only that identity and make an identical remap idempotent.
+Retain exact size, VDEV, peer address, range, initial creation,
+removal and final unmap checks. B113 did not log the ID or the
+reserved bytes and cannot say whether it was a repeated ID.
+
+### A114 first wireless Effector log and loss under traffic (2026-12-20 UTC)
+
+Paired ec078d59d from e51411308 passed 315 Rust and 61 Python
+cases plus the AAVMF return from an unconfirmed or modified A114
+to B113. USB confirmed BOOT0 sequence 317 at 11.787 s. Both keys
+were installed at 13.565 s and DHCP completed at 14.417 s on
+the saved UZ channel 8 AP. This run has no later GROUP INSTALL
+before the fault and cannot establish successful renewal.
+
+The physical cable stayed in place. The USB network link dropped
+at 83.009 s when the relay stopped. The default route switched to
+card 2 at 83.617 s. A fresh Effector heartbeat followed by a new
+collect-logs request returned the A114 ring through uptime 113.925 s.
+The host checked the active slot, USB down, keys, lease, route and
+absence of subsequent loss with `effector_update.check_route`.
+Single data no-ACKs at 98.031 and 102.085 s left the link usable.
+The counter reached at least 16 at 127.662 s. The second collection
+did not start because no further fresh, ready heartbeat was seen
+in that wait. At 164.089 s a transmit reported INVALID, copy done
+but no status after 100 ms. The last HTT input was kind 18, 28 bytes
+with HTC. The driver delivered LinkDown at 164.092 s. Card 2 went
+down at 164.281 s. The relay returned, USB came up at 287.425 s
+and card 0 was default at 287.478 s. Another log request succeeded
+over USB. No wireless package activation was attempted.
+
+The HTT path for kind 18 queues the message while waiting for a TX
+completion. Eight outstanding events, each occupying a 2048-byte
+buffer regardless of length, could fill this queue. A114 did not
+log the depth. To distinguish that failure and absorb bursts, use
+the same bounded memory for variable length records, signal busy
+on subsequent data submissions from eight deferred events, and
+record the queue depth and a separate capacity error. Keep the
+existing TX deadline and reject invalid IDs or incomplete DMA.
+SHA-256 in order, package, first ring, wireless ring and USB recovery
+
+- `230fa0b2fa9d8ddb416de055c05598701b2c9303dc8f8e16d096c07a4a1a0ea6`
+- `776dbddc241c8a39dc9f322cb7d22e1a5513409edbfbe9dba18c0d177b640b9a`
+- `db2289c685f5e89c3908eb9ae5dde4f9ae844de0c8c8aea7a9901ef491886d86`
+- `9304193ffb1c3901f5f29d5b4cfd2f2a318339c4e5202d4f12d7b2a65b64c3c6`
+
+### B115 repeatable wireless log collection (2026-12-20 UTC)
+
+Source 6c94f2618, paired 381edb6ae, enrolled SD, unchanged loader
+and station service. After integration in fast-test 74ad21129 the
+paired branch passed 317 Rust and 61 Python cases. AAVMF checked
+A114 to B115 and return to A114 on a missing confirmation or modified
+payload, followed by fsck. The FIFO test exercises 19 deferred events
+during TX. A114 did not report its queue depth, so this comparison
+does not identify the cause of the earlier failure.
+
+The USB update completed. On this handset the trial heartbeat was
+accepted at uptime 8.772 s, BOOT1 sequence 320 confirmed B with A
+as fallback at 11.409 s. W8 accepted UZ RX 4 TX 1 and rejoined the
+saved channel 8 AP. Both keys were confirmed at 13.902 s and DHCP
+on card 2 at 14.472 s. The driver discarded receive headers with
+reserved bits at 42.375 and 43.319 s.
+
+Stop only the workstation USB data relay and leave the cable in
+place. USB dropped at 84.497 s. The default route changed from card 0
+to card 2 at 85.484 s. For each fresh ready heartbeat submit a new
+Effector ring request. Validate the slot with `current(log, 116)`
+and the route with `check_route(log, "wifi")` in
+[effector_update.py](../../tools/jr510_uboot/effector_update.py).
+All three rings passed, ending at 114.819, 170.592 and 268.739 s.
+The stack dropped the old USB lease at 115.495 s. After starting
+the relay, USB came up at 277.249 s and card 0 became default at
+277.911 s. Two more rings passed the USB check through 306.019 and
+418.461 s. The data no-ACK counter reached 32 at 205.824 s and
+64 at 307.507 s. These are counts of missing acknowledgements,
+not a measured packet loss rate.
+
+SHA-256 in order, package, confirmation, three wireless rings and
+first USB recovery ring
+
+- `b6c791b4a4158d4b190b58dc7d5d00e1980909daba2624ba52298d4321bb40e0`
+- `f5738f00435630c89da0d1e2650fb683e9bdb0034e46d634ad14d1fd7f3a56c0`
+- `80c3a81917417d55b42b88097572819364129674b5ef546354c910dbfc5937d3`
+- `0695cca61c523d45bda113cdc8ebd82465d3292316c69e7b991f9d2326a6e691`
+- `d27a2901a02da95cbc0b1edb60cf2b68ec4a2036ac7a0ee6c618003cdd8e7c84`
+- `83c0e5c71b9a5ccb056cc5cd5de3748526ce543dcabd83d406e8b9886b3bf300`
+
+### B115 second handover and discovery refusal (2026-12-20 UTC)
+
+An initial workstation API call timed out before stopping the
+relay. The next USB log reached uptime 660.210 s. With the relay
+stopped again, card 2 became default at 676.276 s, the old USB
+address expired at 706.275 s, and a fourth independent wireless
+log reached 709.060 s. Effector delivered the exact `update check`
+command. The gateway admitted it at 736.528 s. At 736.924 s the
+updater reported `TIMESTAMP VERSION 2 REFUSED: BELOW VERSION 100,
+TAKEN BEFORE`. The operation returned exit 1, error `older`. USB
+came up at 743.095 s and regained priority at 743.902 s. An
+immediate log request found the endpoint busy or offline. A fresh
+request over USB succeeded through 810.819 s. The same B115 boot
+was still active. No second GROUP INSTALL, DATA BACKPRESSURE or
+radio stop appears in that interval. Neither physical removal,
+a full Wi-Fi update, a key renewal nor a rejoin after loss was
+exercised. The two changes of route are not two associations.
+
+SHA-256, fourth wireless ring and second USB recovery ring
+
+- `9c0b440ecbf0135db3e995abf78ad7cb7f5788eee5d8a3e1e1ca5644bd13f8cb`
+- `b993268c657e4fb4b16e5510b2662db451a8b6f18cbe93e09e2699a693232c1d`
+
+[sd_releases.py](../../tools/jr510_uboot/sd_releases.py) installs
+the release 2 discovery fixture in `data/catalog`, selected in
+`update.txt` by [ramvol.py](../../tools/jr510_uboot/ramvol.py).
+See the [fixed catalog note](../../tools/jr510_uboot/README.md).
+The separate cable source `data/link/rel` also had an old timestamp
+(29, rejected at 40.088 s). Neither source tracks developer bundle
+uploads. The B115 package passed `effector_update.verify` and
+`release.check_timestamp`. Its three catalog files total 1821 bytes.
+The signed release is 115 and its timestamp is 100, expiring at
+2026-12-21 21:51:54 UTC. Those files were checked only on the host.
+Use a fresh verified catalog for a positive discovery test. Never
+lower the accepted timestamp or grant arbitrary writes to the phone.
+
+At 1062.437 s a further independent request via USB still showed
+the same confirmed slot, one association, no card 2 loss and no
+additional key installation. Most of this interval used USB as
+default. SHA-256 of the final ring
+`cee5a6de7a4cc22c6268286cb5c5cb9a9f32950cdcc55d07a0ef249a8beb1789`.

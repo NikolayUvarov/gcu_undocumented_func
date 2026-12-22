@@ -43,7 +43,7 @@ A record of another size, magic or format, with a bad CRC, an unknown slot or fl
 1. **It reads both records** from its own volume and takes the valid one with the higher sequence number. It names a damaged record on the serial line (`BOOT: RECORD MIND\BOOT1 DAMAGED, IGNORED`).
 2. **A confirmed record:** it boots that slot. If the slot does not verify, it boots the fallback slot.
 3. **Not confirmed, with tries left:** before it loads anything it writes the same record with one try fewer and the next sequence number into the *other* record file. Then it boots the slot on trial (`BOOT: SLOT B LOADED ON TRIAL`).
-   - If that write fails, the slot does not run on trial: a try that cannot be counted could repeat for ever. The fallback slot boots instead, or, with none, the slot itself (`BOOT: CANNOT RECORD THE TRY`). This case is not tested in QEMU yet.
+   - If that write fails, the slot does not run on trial: a try that cannot be counted could repeat for ever. The fallback slot boots instead, or, with none, the slot itself (`BOOT: CANNOT RECORD THE TRY`). The loader flushes, closes and checks the exact record on reopening before it starts a trial. The USB test in `boot_slots_check.py` switches the same image from read-only to writable. A fallback with tries left reports incomplete accounting through the updater. The serial line distinguishes a failed count from other EFI errors.
    - If the slot does not verify, the bootloader writes the record once more with no tries left and boots the fallback slot.
 4. **Not confirmed, no tries left:** the trial is over. It boots the fallback slot (`BOOT: SLOT B NOT CONFIRMED, NO TRIES LEFT`) and writes nothing.
 5. **No valid record:** it tries slot A, then slot B.

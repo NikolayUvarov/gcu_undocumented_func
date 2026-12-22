@@ -1338,7 +1338,11 @@ impl Settings {
             grid.text_max(x, top, &format!("The clock, {}: {}", zone_name(self.zone), now), w, theme.dialog);
             for (i, name) in CLOCK_ROWS.iter().enumerate() {
                 let chosen = !self.on_pages && self.clock_row == i;
-                let line = if i == SET { format!("[ {} ]  at once, through the shell", name) } else { format!("{:<11} {}", name, self.clock_value(i)) };
+                let line = if i == SET { format!("[ {} ]  at once, through the shell", name) } else if i == ZONE {
+                    format!("{:<11} < {} >  at once; the RTC keeps UTC", name, zone_name(self.zone))
+                } else {
+                    format!("{:<11} < {:0width$} >", name, self.fields[i], width = FIELDS[i].2 as usize)
+                };
                 clip.text_padded(grid, x, top + 1 + i, &line, w, if chosen { theme.selected } else { theme.dialog });
             }
             if let Some(message) = &self.message { clip.notes(grid, x, top + 2 + CLOCK_ROWS.len(), &[message.as_str()], w, theme.accent); }

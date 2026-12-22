@@ -277,6 +277,7 @@ def main():
     parser.add_argument("--force", action="store_true", help="overwrite an existing .iso")
     args = parser.parse_args()
     try:
+        make_usb_image.require_release(ROOT / make_usb_image.ARCHES[args.arch]["root"])
         if not all(shutil.which(t) for t in ("mkfs.fat", "mcopy")):
             raise ValueError("needs mkfs.fat (dosfstools) and mcopy (mtools)")
         if (args.channel or args.keys) and not args.slots:

@@ -102,6 +102,8 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | 20 | `INPUT_EVENT` | routes decoded input [input privilege] |
 | 21 | `COMPOSITOR_PULL` | `arg1` = slot for the focused screen, `arg2` = 0 → 0 unchanged, 1 dirty, 2 new screen (read-only capability); a screen is dirty when its task wrote it since the last copy: after a copy the kernel keeps it read-only to the task, whose first write faults and marks it, so a task that only wakes leaves it unchanged (000-KRN-0233); `arg2` = `COMPOSITOR_FRAME`: the same, or `COMPOSITOR_BUSY` while the focused task runs with a changed screen (the task is then held when it next sleeps or waits for a message), and on 1 the task is held until `arg2` = `COMPOSITOR_RELEASE`, until the compositor waits or ends, or for 1 s at most (000-KRN-0086, 000-KRN-0186); every pull but a release returns in `arg2` the PID of the task whose screen is in front, 0 for none (750-KRN-0192) [display privilege] |
 
+On the POCO C40 (100005-MOB-0062), holding Power for two seconds sends attention followed by `KEY_MENU`. Selection is a separate owner-only Shift+Menu press and release with no character and no attention. Without DSI a tap outside the menu leaves the foreground application alone. With a lent DSI host it toggles the backlight. Each hold first requests the configured brightness again, even if the last command was on. A DSI timeout withholds both attention and the menu key. The FIFO status does not report panel luminance. Exit and the idle timeout return to the interrupted desktop on the same console if it is still running and no question takes priority.
+
 ### Platform (init only)
 
 | No. | Name | Arguments → result |
@@ -170,7 +172,7 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `firmware` | `get`, `set`: the firmware's UEFI variables (`GLOBAL`, `BOOT_VARIABLE`: `BootNext`, `BootOrder`, `Boot####`) through `FIRMWARE_VARIABLE` with the privilege in `SLOT_FIRMWARE`, which a program gets for `REQUEST_FIRMWARE` when the user allows it (351-KRN-0027; `efivar`) |
 | `process` | `exit`, `spawn` (a launch session with one grant), `spawn_with_args`, `spawn_fed` (with `SPAWN_TEXT`: the PID and the writer of its text input, 000-KRN-0094), `start_worker` and `worker` (262-KRN-0163), `args`, `watch`, `alive`; `request!` and `REQUEST_*`: what a program asks its launcher for, and `more::*` (a `More`, `request!(…, more: …)`) its second word, in a `MINDREQ2` note that `read_request_note` reads (100005-KRN-0416); `about!`: what the program does — the first statement of `main` in every application, printed for `--help` and kept in the `.mind_about` section, which the shell's `help <name>` reads with `section`; [native-port.md](native-port.md) walks through `skeleton`, a program for a port: its entry, clocks, log, grants and how it is stopped (205-APP-0195) |
 | `time` | `sleep`, `uptime_ms`, `monotonic_ns` |
-| `input` | `KeyEvent`, `read_event`, `wait_event` |
+| `input` | `KeyEvent`, `read_event`, `wait_event`, `pointer`, `read_input`, `Input::Key`, `Input::Pointer` |
 | `io` | a program's text input (000-KRN-0094): `has_input`, `read` (0 at the end), `read_ready`, `read_to_end`, `Lines` (`next`; `next_from` takes any source: tests/io_host.rs); the launcher's `Writer` (`write_some`, `write_all`, `close`, `reader`), from `loader.wit` 1.9 `commit-with-input` or `process::spawn_fed` |
 | `keys` | `Key`, `Code`, `Event`: key words for programs; PS/2 scan-code decoder with US/Russian layouts (`Ps2`), VT100/xterm and UTF-8 decoder for the serial line (`Vt`) |
 | `tui` | text UI on the 8×16 font: cell grid with diffs, frames, lists, tables, menus, dialogs, input lines, graphs |
@@ -201,6 +203,12 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `heap` (feature `alloc`) | the program heap behind `alloc` (`Vec`, `String`, `Box`): size classes in arenas taken with `ALLOC`, large blocks directly |
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
+
+### Wi-Fi input
+
+The interactive [`wifi` client](../../wifi/src/main.rs) enables `input::pointer(true)` and reads both keys and pointer events with `input::read_input()`. It uses cell coordinates and acts on the first left press of each click or tap. The list polls link status every 500 ms when idle. **Scan** (`r` or F5) refreshes the survey on request. A successful country change starts a fresh survey. Editing suspends polling and scans.
+
+**Password** (`p`) opens an empty masked WPA2 field, including for saved networks. **Show password** (F2) affects only the current input. The client redraws the list before waiting for the station to answer a join request. **Remember** (Tab) requests storage by the station. **Leave** (`d`) disconnects and **Forget** (`f`) removes the selected key. These controls use the existing [station interface](../../idl/wifi.wit) (100005-MOB-0085).
 
 ## Private state on a Live boot (205-KRN-0353)
 
@@ -235,13 +243,23 @@ Handoff 46 adds the first screen's modes after the seed (100004-KRN-0324, APP's 
 
 Handoff 47 adds `a733_gmac` after `sun8i_emac` (205-KRN-0352): 59 boot images, `BootInfo` 1496 bytes. The syscall ABI remains 46. The loader and kernel must be installed together; a different handoff version is refused. Init starts the polled GMAC service before netstack only on the qualified A733 tuple, with MAC MMIO, 266240 bytes DMA and its badged network endpoint. CCU, pins and syscfg stay private to init.
 
-Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1512 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
+Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1528 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
+
+The reviewed shutdown route (100005-KRN-0401 for 100005-MOB-0072) replaces `init.wit` 1.16 with 1.17 and `pmic.wit` 1.1 with 1.2. Replace all clients and servers together. Only the running shell with its mode badge can call `power-off(force)`. This replaces the unpublished `phone-off` spelling. On JR510 the controller must confirm first. Init flushes volumes even when forced. Force skips service teardown. Only init with the dedicated badge can call `prepare-off` on frost. This grants no raw register access. Other PMICs refuse it. The phone must see the keys released and verify PS_HOLD shutdown before stopping services, including for forced shutdown. Failure is reported to the caller. A reboot is a separate operation. The frost service clears the cable and USB insertion triggers at startup for hardware shutdown and verifies the setting again on the software path. It refuses a missing Power wake source. This does not change charging limits. Releases 26 and 27 with the original paired loader still booted on external power after shutdown. The physical confirmation takes effect when Power is released after two seconds. A refusal returns to the interrupted desktop on the same console if still available. An unanswered call has an unknown outcome and is never retried.
+
+The POCO panel and station trial (100005-MOB-0069) uses handoff 55 with 67 images, `BootInfo` of 1624 bytes and syscall ABI 47. The table ends with `pmic_keys`, `nvt_ts`, `wcn_wifi` and `shell`. Install loader, kernel and services together. The version check rejects mismatched handoffs. The signed release check also pins the table order. Build this trial with `MIND_POCO_WCN_STATION=1` and `MIND_POCO_USB_NET=1` and leave `MIND_POCO_SCAN_BENCH` unset. The radio requires its own private input and authorization. Missing radio input must leave touch usable.
+
+The single SD radio query uses `MIND_POCO_SCAN_BENCH=sd-power8` and `MIND_POCO_USB_NET=1` with `MIND_POCO_WCN_STATION` unset. Check the release with `tools/jr510_uboot/verify_touch_slot.py --sd-power`. Only the authenticated JR510 input on an enrolled A/B boot is eligible. No station endpoint or join is permitted. For the enrolled private diagnostic only, a six-second observation window precedes the first RPM vote, logged with the elapsed time. A MAC timeout reports queue state and receive counts without addresses or payload. The passive channel 8 probe requests a 120 ms sleep after the START response and logs the elapsed time as `WAIT_MS` before reporting STOP. This delay does not apply to a join. A failed stop requires a modem reset. Keep both slots capable of clearing the input before selecting the paired U-Boot profile.
+
+Handoff 53 (100005-KRN-0383) adds `wcn_wifi` before the shell. There are 62 images and `BootInfo` is 1544 bytes. The syscall ABI stays at 46. Replace loader and kernel together. The existing version check refuses an older handoff. The passive POCO C40 diagnostic requires an explicitly staged private input on a Live boot.
+
+For 100005-MOB-0065 the AArch64 build with `MIND_POCO_WCN_STATION=1` and no `MIND_POCO_SCAN_BENCH` starts `wcn_wifi` after `bcm_fmac` and before `wlan`. The only radio client goes to `wlan` over `wlanfm` 1.1. The slot path additionally requires a verified independent JR510 A/B handoff. A private modem input is mandatory on either path. The grants alone do not establish association or a working network.
 
 Handoff 49 adds `sunxi_i2c` and `axp_pmic`, the Allwinner boards' I2C bus service and the Zero 3's PMIC on it, after `sunxi_ir` and before `spmi_pmic` (100004-KRN-0366): 63 images, `BootInfo` 1560 bytes. `sunxi_i2c` serves `i2c.wit` 1.0 (100004-MOB-0006); `axp_pmic` serves `pmic.wit` 1.1 (100004-MOB-0007).
 
 Handoff 50 adds `sunxi_spi` and `spi_nor`, the Allwinner boards' SPI bus service and the Zero 3's NOR flash read on it, after `axp_pmic` (100004-KRN-0368): 65 images, `BootInfo` 1592 bytes. `sunxi_spi` serves `spi.wit` 1.0 (100004-MOB-0035).
 
-Handoff 51 adds `nvt_ts`, the POCO C40's touch panel, after `pmic_keys` and last before the shell (100005-KRN-0361, for 100005-MOB-0043; first written as handoff 49, renumbered above 0366's and 0368's by KRN's order of landing): 66 images, `BootInfo` 1608 bytes. The syscall ABI remains 46. Its events are `pointer_absolute`, as a tablet's.
+Handoff 51 adds `nvt_ts`, the POCO C40's touch panel, after `pmic_keys` and last before the shell (100005-KRN-0361, for 100005-MOB-0043; first written as handoff 49, renumbered above 0366's and 0368's by KRN's order of landing): 66 images, `BootInfo` 1608 bytes. The first layout used syscall ABI 46. The SD trial keeps ABI 47 and the same ordered boot image list. Its events are `pointer_absolute`, as a tablet's.
 
 Handoff 52 adds `unred`, the proxy of the proxy-only mode, after `nvt_ts` and last before the shell (104000-KRN-0359; first written as handoff 49, renumbered above 0366's, 0368's and 0361's, which landed first): 67 images, `BootInfo` 1624 bytes (`tests/boot_abi_host.rs`). The syscall ABI does not change. The kernel refuses a loader of another handoff and names it (351-KRN-0166).
 
@@ -293,3 +311,12 @@ calibration and transmit-policy admission remain pending. Logs distinguish raw f
 zero-field defaults. No RTL8852BE radio endpoint or WLAN service is exposed yet.
 See [the service scope](../../rtw89_wifi/README.md) and
 [213-KRN-0114](../../issues/213-KRN-0114-realtek-driver-startup.md).
+
+### POCO bench display 1.10 (100005-KRN-0385, 100005-MOB-0071)
+
+Replace the loader, kernel and services together (bench handoff 56, 68 images, 1640-byte BootInfo, system calls at ABI 47). Regenerate clients from `idl/display.wit`. The IDL compiler's optional `// first-method: N` starts a new selector range within a major version. Display 1.10 starts at 59. The compositor refuses 1.7, 1.8 and 1.9 and names the retired version. Read the desk size from `screens`, re-lend after a generation change, and use `orientation` for the clockwise mapping into the physical panel. The sensor can send a settled turn via `sensed` and mounted acceleration via `measured`. The unbadged desktop can set and lock the orientation. On a POCO C40 with the DSI and touch nodes, the provisional safe area excludes 80 native top pixels and reports a 40-pixel corner radius. Insets rotate with the desk. Other panels return zeros. These margins still need calibration on hardware.
+
+`panel-lit` returns the last successfully commanded brightness state, initially lit. Only the POCO backlight driver gets the `backlight` report capability (badge 8). It retries after 100 ms and refreshes after two seconds. A single-panel POCO aquarium checks the state every 100 ms. It keeps its last observation on timeout, holds the simulation and rendering while the panel is dark, and restarts its frame clock on wake. The launcher, commands and touch path remain active.
+
+
+On the POCO branch, display 1.10 replaces 1.9 in one update (100005-MOB-0073). Only the unbadged foreground lender can call `gravity` while the panel is lit. The response pairs the current desk turn and sample age in milliseconds with the three native axes in milligravity, signed two’s complement in u16. Native x points right, y towards the top edge, z towards the viewer. A read renews the fast sampling request for one second, including while waiting for the first sample. Rejected timestamps or malformed axes leave the sample unchanged. A turn lock holds the displayed orientation without freezing the vector.

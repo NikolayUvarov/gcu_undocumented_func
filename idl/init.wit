@@ -6,7 +6,7 @@
 /// Effector services, and gets `denied` (`rights` for `run`) otherwise, and for `stop-task`; init reads the policy itself.
 /// A client badged `BADGE_NOTICE` (the Effector agent's, 1.12, 750-KRN-0194) may ask `stop-notice`, say `agent-step`
 /// (1.13) and ask what any client may ask; it gets `denied` (`rights` for `run`) for every lifecycle change.
-package mind:init@1.16.0;
+package mind:init@1.17.0;
 
 interface init {
     /// Why a lifecycle request failed: no such service or task, it already runs or does not, it may not be stopped, its
@@ -124,4 +124,8 @@ interface init {
     /// updater of the slot a trial fell back to reports the watchdog's restart of that trial's run as its refusal. Any
     /// client may ask.
     last-run: func() -> result<unfinished, error>;
+    /// Turns the machine off (1.17, 100005-KRN-0401). Only the operator shell with its mode badge may ask.
+    /// If a power controller requires preparation, init first asks it and returns failed without stopping services
+    /// unless it confirms. Init then replies, flushes the volumes, stops services unless forced and powers off.
+    power-off: func(force: bool) -> result<_, error>;
 }

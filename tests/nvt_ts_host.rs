@@ -582,3 +582,32 @@ fn the_pinned_firmware_is_the_one_frosts_driver_asks_for() {
     assert_eq!(hex(&args::FIRMWARE_STD.sha256), "6bca0caa5a345f783672a05367549a4d4c5df1ec1eadd7fbfb12202d64f47159");
     assert_eq!((args::FIRMWARE_LV.name, args::FIRMWARE_LV.bytes), ("novatek_ts_fw_lv.bin", 118_784));
 }
+
+#[test]
+fn frost_panel_observation_is_bounded_masked_and_read_only() {
+    let shared = board([0; 6], 1, 0x21C00);
+    let mut s = ssi::Ssi::start(Bus(shared.clone()), 80_000_000, 10_000_000, 65).unwrap();
+    let mut step = 0;
+    {
+        let mut b = shared.0.borrow_mut();
+        b.ddr[1] = 0xffff;
+        b.ddr[4] = 0xffef;
+        b.dr[1] = 0xf7ff;
+        b.dr[4] = 0xffdf;
+        b.ext[0] = 1 << 27;
+        b.ext[2] = 1 << 4;
+    }
+    let snapshot = || {
+        let b = shared.0.borrow();
+        (b.ddr, b.dr, b.ext, b.ssi.clone())
+    };
+    let before = snapshot();
+    assert_eq!(s.panel_lines(2200, &mut step), Some([5, 2, 3]));
+    assert_eq!(s.panel_lines(7999, &mut step), None);
+    assert_eq!(s.panel_lines(8000, &mut step), Some([5, 2, 3]));
+    assert_eq!(s.panel_lines(33000, &mut step), Some([5, 2, 3]));
+    assert_eq!(s.panel_lines(33001, &mut step), None);
+    assert_eq!(s.panel_lines(45000, &mut step), Some([5, 2, 3]));
+    assert_eq!(s.panel_lines(usize::MAX, &mut step), None);
+    assert_eq!(snapshot(), before);
+}

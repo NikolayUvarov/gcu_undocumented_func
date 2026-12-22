@@ -43,8 +43,8 @@ impl Writer {
 /// A node of a synthetic tree: its name, compatible strings (NUL-separated), ranges and status (None: no property).
 /// `clock`: its clock-frequency; `panel`: a child SPI device of that compatible and status (the touch panel).
 #[derive(Clone)]
-struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str>, clock: Option<u32>, panel: Option<(&'static str, &'static str)>, host_ready: bool }
-fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay"), clock: None, panel: None, host_ready: false } }
+struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str>, host_ready: bool, gadget: Option<&'static str>, clock: Option<u32>, extra: Option<&'static str>, panel: Option<(&'static str, &'static str)> }
+fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay"), host_ready: false, gadget: None, clock: None, extra: None, panel: None } }
 
 const ROOT: &str = "xiaomi,frost\0jlq,jr510";
 fn sd() -> N { n("mmc@34456000", "jlq,sdhci-jlq", &[(0x34456000, 0x1000)]) }
@@ -56,21 +56,36 @@ fn gpio() -> N { n("gpio@3450d000", "jlq,jr510-gpio", &[(0x3450d000, 0x1000)]) }
 fn dsi() -> N { n("dsi@30620000", "jlq,dw-mipi-dsi", &[(0x30620000, 0x1000)]) }
 fn uart() -> N { n("serial@3450f000", "snps,dw-apb-uart\0ns16550a", &[(0x3450f000, 0x1000)]) }
 
-fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
+fn tree(root: &str, nodes: &[N]) -> Vec<u8> { with_chosen(root, nodes, None, None) }
+
+fn with_chosen(root: &str, nodes: &[N], mark: Option<&[u8]>, utc: Option<&[u8]>) -> Vec<u8> {
     let mut w = Writer::default();
     w.begin("").text("compatible", root).cells("#address-cells", &[2]).cells("#size-cells", &[2]);
+    if mark.is_some() || utc.is_some() {
+        w.begin("chosen");
+        if let Some(m) = mark { w.prop("mind,sd-autoboot", m); }
+        if let Some(t) = utc { w.prop("mind,pmic-utc", t); }
+        w.end();
+    }
     for node in nodes {
         w.begin(node.name).text("compatible", node.compatible);
         let cells: Vec<u32> = node.ranges.iter().flat_map(|&(a, s)| [(a >> 32) as u32, a as u32, (s >> 32) as u32, s as u32]).collect();
         w.cells("reg", &cells);
         if let Some(status) = node.status { w.text("status", status); }
+        if node.host_ready {
+            w.prop(if node.compatible == "qcom,icnss" { jr510::MODEM_OK } else { jr510::DWC2_HOST_READY }, &[]);
+        }
+        if let Some(serial) = node.gadget {
+            w.text(jr510::DWC2_GADGET_READY, serial);
+            w.cells("mind,bench-utc", &[1_797_344_000]);
+        }
         if let Some(hz) = node.clock { w.cells("clock-frequency", &[hz]); }
+        if let Some(property) = node.extra { w.cells(property, &[0]); }
         // An SPI child: chip select 0 on ssi1's bus, not the CPU's, so not in the table either.
         if let Some((compatible, status)) = node.panel {
             w.cells("#address-cells", &[1]).cells("#size-cells", &[0]);
             w.begin("touchscreen@0").text("compatible", compatible).cells("reg", &[0]).text("status", status).end();
         }
-        if node.host_ready { w.prop(jr510::DWC2_HOST_READY, &[]); }
         // The arbiter's SPMI children: addresses on its bus, never the CPU's (no `ranges`), so not in the table.
         if node.compatible == "qcom,spmi-pmic-arb" {
             w.cells("#address-cells", &[2]).cells("#size-cells", &[0]);
@@ -79,6 +94,40 @@ fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
         w.end();
     }
     w.end(); w.finish()
+}
+
+#[test]
+fn only_the_marked_frost_sd_slots_skip_fastboot() {
+    let utc = 1_797_344_000u32.to_be_bytes();
+    let valid = [sd(), spmi()];
+    let n = discover(&with_chosen(ROOT, &valid, Some(&[]), Some(&utc)));
+    for slot in 0..=u8::MAX {
+        assert_eq!(n.autonomous_slot(slot), matches!(slot, 1 | 2));
+    }
+    assert_eq!(n.pmic_utc, Some(1_797_344_000));
+    let mut usb = dwc2();
+    usb.gadget = Some("test");
+    for blob in [
+        with_chosen(ROOT, &valid, None, Some(&utc)),
+        with_chosen(ROOT, &valid, Some(&[0]), Some(&utc)),
+        with_chosen("other,board", &valid, Some(&[]), Some(&utc)),
+        with_chosen(ROOT, &[spmi()], Some(&[]), Some(&utc)),
+        with_chosen(ROOT, &[sd()], Some(&[]), Some(&utc)),
+        with_chosen(ROOT, &[sd(), spmi(), usb], Some(&[]), Some(&utc)),
+    ] {
+        let n = discover(&blob);
+        assert!(!n.autonomous_slot(1));
+        assert_eq!(n.pmic_utc, None);
+    }
+}
+
+#[test]
+fn absent_or_out_of_range_pmic_time_does_not_invent_utc() {
+    for utc in [None, Some(&[1, 2, 3][..]), Some(&1_767_225_599u32.to_be_bytes()), Some(&4_102_444_800u32.to_be_bytes())] {
+        let n = discover(&with_chosen(ROOT, &[sd(), spmi()], Some(&[]), utc));
+        assert!(n.autonomous_slot(2));
+        assert_eq!(n.pmic_utc, None);
+    }
 }
 
 fn discover(blob: &[u8]) -> jr510::Nodes {
@@ -173,6 +222,73 @@ fn the_arbiters_ranges_are_its_four_kept() {
 }
 
 #[test]
+fn the_dwc2_is_lent_only_with_u_boots_mark_of_the_host_role() {
+    // U-Boot marks every DWC2 okay; only one it set up for the host role bears `mind,usb-host` (100005-DRV-0151).
+    let found = discover(&tree(ROOT, &[spmi(), dwc2(), sd()]));
+    assert_eq!((found.dwc2, found.dwc2_host_ready), (Some(1), false));
+    let mut ready = dwc2(); ready.host_ready = true;
+    let found = discover(&tree(ROOT, &[spmi(), ready.clone(), sd()]));
+    assert_eq!((found.dwc2, found.dwc2_host_ready, found.refused_count), (Some(1), true, 0));
+    // The mark on another node, or on a DWC2 refused, readies nothing.
+    let mut marked = sd(); marked.host_ready = true;
+    assert!(!discover(&tree(ROOT, &[dwc2(), marked])).dwc2_host_ready);
+    let mut moved = ready.clone(); moved.ranges = vec![(0x30750000, 0x40000)];
+    assert_eq!(discover(&tree(ROOT, &[moved])).dwc2_host_ready, false);
+    assert_eq!(discover(&tree("other,board", &[ready])).dwc2_host_ready, false);
+}
+
+#[test]
+fn the_dwc2_is_lent_for_the_device_role_with_u_boots_other_mark_and_its_serial_number() {
+    // `mind,usb-gadget` = the phone's serial number (100005-DRV-0152).
+    let mut gadget = dwc2(); gadget.gadget = Some("431396a4");
+    let found = discover(&tree(ROOT, &[spmi(), gadget.clone(), sd()]));
+    assert_eq!((found.dwc2, found.dwc2_gadget_ready, found.dwc2_host_ready, found.serial()), (Some(1), true, false, "431396a4"));
+    assert_eq!(found.bench_utc, Some(1_797_344_000));
+    let mut bad = tree(ROOT, &[gadget.clone()]);
+    let pos = bad.windows(4).position(|w| w == 1_797_344_000u32.to_be_bytes()).unwrap();
+    bad[pos..pos + 4].fill(0);
+    assert_eq!(discover(&bad).bench_utc, None);
+    // Both marks: the host's wins and no device is lent.
+    let mut both = gadget.clone(); both.host_ready = true;
+    let found = discover(&tree(ROOT, &[both]));
+    assert_eq!((found.dwc2_host_ready, found.dwc2_gadget_ready, found.serial()), (true, false, ""));
+    assert_eq!(found.bench_utc, None);
+    // A serial number that is not letters and digits, or too long, is not kept; the mark still readies the device.
+    for bad in ["", "43/1396a4", "a b", "123456789012345678901234567890123"] {
+        let mut odd = dwc2(); odd.gadget = Some(bad);
+        let found = discover(&tree(ROOT, &[odd]));
+        assert_eq!((found.dwc2_gadget_ready, found.serial()), (true, ""), "{:?}", bad);
+    }
+    // The mark on another node, or on another board, readies nothing.
+    let mut marked = sd(); marked.gadget = Some("1");
+    assert!(!discover(&tree(ROOT, &[dwc2(), marked])).dwc2_gadget_ready);
+    assert!(!discover(&tree("other,board", &[gadget])).dwc2_gadget_ready);
+}
+
+// A DWC2's GSNPSID and GRSTCTL: the reset's end after `after` reads, CSFTRST cleared (before 4.20a) or CSFTRST_DONE set.
+fn halted(id: u32, after: Option<usize>) -> (bool, Vec<(usize, u32)>) {
+    use std::cell::RefCell;
+    let (writes, reads, grstctl) = (RefCell::new(Vec::new()), RefCell::new(0usize), RefCell::new(0u32));
+    let done = jr510::halt_dwc2(
+        |at| Some(match at {
+            0x40 => id,
+            0x10 => { *reads.borrow_mut() += 1; if after.is_some_and(|a| *reads.borrow() > a) { let g = *grstctl.borrow(); if id & 0xFFFF >= 0x420A { g | 1 << 29 } else { g & !1 } } else { *grstctl.borrow() } }
+            _ => 0,
+        }),
+        |at, v| { writes.borrow_mut().push((at, v)); if at == 0x10 { *grstctl.borrow_mut() = v & 1; } true },
+        || {});
+    (done, writes.into_inner())
+}
+
+#[test]
+fn the_dwc2_is_halted_by_its_soft_reset_and_a_gated_one_never_written() {
+    assert_eq!(halted(0x4F54_330A, Some(2)), (true, vec![(0x10, 1)]));
+    assert_eq!(halted(0x4F54_430A, Some(1)), (true, vec![(0x10, 1), (0x10, 1 << 29)]), "4.20a: CSFTRST_DONE written back, CSFTRST cleared");
+    assert_eq!(halted(0x4F54_330A, None), (false, vec![(0x10, 1)]), "a reset that never ends");
+    for gated in [0, u32::MAX, 0x5533_330A] { assert_eq!(halted(gated, Some(0)), (false, vec![]), "{:08X}", gated); }
+}
+
+#[test]
 fn the_touch_panels_bus_binds_with_its_clock_and_panel() {
     // ssi1 and the GPIO block, each on its exact tuple; the panel child is not in the table.
     let blob = tree(ROOT, &[uart(), spmi(), ssi1(), gpio(), sd()]);
@@ -235,40 +351,94 @@ fn the_dsi_host_is_bound_alone_for_the_backlight() {
 }
 
 #[test]
-fn the_dwc2_is_lent_only_with_u_boots_mark_of_the_host_role() {
-    // U-Boot marks every DWC2 okay; only one it set up for the host role bears `mind,usb-host` (100005-DRV-0151).
-    let found = discover(&tree(ROOT, &[spmi(), dwc2(), sd()]));
-    assert_eq!((found.dwc2, found.dwc2_host_ready), (Some(1), false));
-    let mut ready = dwc2(); ready.host_ready = true;
-    let found = discover(&tree(ROOT, &[spmi(), ready.clone(), sd()]));
-    assert_eq!((found.dwc2, found.dwc2_host_ready, found.refused_count), (Some(1), true, 0));
-    // The mark on another node, or on a DWC2 refused, readies nothing.
-    let mut marked = sd(); marked.host_ready = true;
-    assert!(!discover(&tree(ROOT, &[dwc2(), marked])).dwc2_host_ready);
-    let mut moved = ready.clone(); moved.ranges = vec![(0x30750000, 0x40000)];
-    assert_eq!(discover(&tree(ROOT, &[moved])).dwc2_host_ready, false);
-    assert_eq!(discover(&tree("other,board", &[ready])).dwc2_host_ready, false);
-}
-
-// A DWC2's GSNPSID and GRSTCTL: the reset's end after `after` reads, CSFTRST cleared (before 4.20a) or CSFTRST_DONE set.
-fn halted(id: u32, after: Option<usize>) -> (bool, Vec<(usize, u32)>) {
-    use std::cell::RefCell;
-    let (writes, reads, grstctl) = (RefCell::new(Vec::new()), RefCell::new(0usize), RefCell::new(0u32));
-    let done = jr510::halt_dwc2(
-        |at| Some(match at {
-            0x40 => id,
-            0x10 => { *reads.borrow_mut() += 1; if after.is_some_and(|a| *reads.borrow() > a) { let g = *grstctl.borrow(); if id & 0xFFFF >= 0x420A { g | 1 << 29 } else { g & !1 } } else { *grstctl.borrow() } }
-            _ => 0,
-        }),
-        |at, v| { writes.borrow_mut().push((at, v)); if at == 0x10 { *grstctl.borrow_mut() = v & 1; } true },
-        || {});
-    (done, writes.into_inner())
+fn sd_touch_preserves_both_slots_and_pmic_time_without_a_dsi_grant() {
+    let utc = 1_797_344_000u32.to_be_bytes();
+    for panel in [true, false] {
+        let mut spi = ssi1();
+        if !panel { spi.panel = None; }
+        let n = discover(&with_chosen(ROOT, &[sd(), spmi(), spi, gpio()], Some(&[]), Some(&utc)));
+        assert!(n.autonomous_slot(1) && n.autonomous_slot(2));
+        assert_eq!((n.pmic_utc, n.bench_utc), (Some(1_797_344_000), None));
+        assert_eq!((n.ssi1, n.gpio, n.dsi), (Some(2), Some(3), None));
+        assert_eq!(n.touch_hz, panel.then_some(80_000_000));
+    }
 }
 
 #[test]
-fn the_dwc2_is_halted_by_its_soft_reset_and_a_gated_one_never_written() {
-    assert_eq!(halted(0x4F54_330A, Some(2)), (true, vec![(0x10, 1)]));
-    assert_eq!(halted(0x4F54_430A, Some(1)), (true, vec![(0x10, 1), (0x10, 1 << 29)]), "4.20a: CSFTRST_DONE written back, CSFTRST cleared");
-    assert_eq!(halted(0x4F54_330A, None), (false, vec![(0x10, 1)]), "a reset that never ends");
-    for gated in [0, u32::MAX, 0x5533_330A] { assert_eq!(halted(gated, Some(0)), (false, vec![]), "{:08X}", gated); }
+fn wcn_requires_the_complete_unambiguous_authenticated_live_handoff() {
+    let mut good = jr510::WCN.map(|(c, base, len)| n(c, c, &[(base, len)]));
+    assert_eq!(discover(&tree(ROOT, &good)).wcn, None);
+    good[5].host_ready = true;
+    assert_eq!(discover(&tree(ROOT, &good)).wcn, Some([0, 1, 2, 3, 4, 5, 6]));
+    assert_eq!(discover(&tree("other,board", &good)).wcn, None);
+    let mut reversed = good.clone();
+    reversed.reverse();
+    assert_eq!(discover(&tree(ROOT, &reversed)).wcn, Some([6, 5, 4, 3, 2, 1, 0]));
+    for i in 0..good.len() {
+        let mut bad = good.clone();
+        bad[i].ranges[0].1 += 4096;
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        let mut bad = good.clone();
+        bad[i].status = Some("disabled");
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        let mut bad = good.to_vec();
+        bad.push(good[i].clone());
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        bad.pop();
+        bad.push(n("other", "vendor,other", &[(good[i].ranges[0].0, 4096)]));
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        bad.pop();
+        bad.remove(i);
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+    }
+}
+
+#[test]
+fn panel_and_station_require_independent_handoffs() {
+    let mut radio = jr510::WCN.map(|(c, base, len)| n(c, c, &[(base, len)]));
+    radio[5].host_ready = true;
+    let mut all = vec![ssi1(), gpio(), sd(), spmi()];
+    all.extend(radio);
+    let found = discover(&tree(ROOT, &all));
+    let wcn = Some([4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!((found.ssi1, found.gpio, found.touch_hz), (Some(0), Some(1), Some(80_000_000)));
+    assert_eq!((found.wcn, found.refused_count), (wcn, 0));
+    all[9].host_ready = false;
+    let panel = discover(&tree(ROOT, &all));
+    assert_eq!((panel.touch_hz, panel.wcn), (Some(80_000_000), None));
+    all[9].host_ready = true;
+    all[0].panel = None;
+    let station = discover(&tree(ROOT, &all));
+    assert_eq!((station.touch_hz, station.wcn), (None, wcn));
+}
+
+#[test]
+fn i2c5_only_on_the_clocked_frost_bus_away_from_touch_and_other_devices() {
+    let good = N { clock: Some(66_666_667), ..n("i2c@34100000", "jlq,jr510-i2c5", &[(0x34100000, 4096)]) };
+    let found = discover(&tree(ROOT, &[ssi1(), gpio(), good.clone(), dsi()]));
+    assert_eq!((found.i2c5, found.ssi1, found.gpio, found.dsi, found.refused_count),
+               (Some(2), Some(0), Some(1), Some(3), 0));
+    assert_eq!(discover(&tree("xiaomi,other", &[good.clone()])).i2c5, None);
+    assert_eq!(discover(&tree(ROOT, &[ssi1(), gpio(), dsi()])).i2c5, None);
+    for bad in [
+        N { name: "i2c@34101000", ..good.clone() },
+        N { compatible: "snps,designware-i2c", ..good.clone() },
+        N { compatible: "jlq,jr510-i2c5\0snps,designware-i2c", ..good.clone() },
+        N { clock: None, ..good.clone() },
+        N { clock: Some(19_200_000), ..good.clone() },
+        N { status: Some("disabled"), ..good.clone() },
+        N { status: None, ..good.clone() },
+        N { ranges: vec![(0x34100000, 8192)], ..good.clone() },
+        N { ranges: vec![(0x34100000, 4096), (0x34101000, 4096)], ..good.clone() },
+        N { ranges: vec![(0x34458000, 4096)], ..good.clone() },
+        N { extra: Some("interrupts"), ..good.clone() },
+        N { extra: Some("interrupts-extended"), ..good.clone() },
+        N { extra: Some("clock-frequency"), ..good.clone() },
+    ] {
+        assert_eq!(discover(&tree(ROOT, &[bad])).i2c5, None);
+    }
+    for other in [good.clone(), n("alias", "vendor,other", &[(0x34100fff, 1)]),
+                  n("other", "jlq,jr510-i2c5", &[(0x34101000, 4096)])] {
+        assert_eq!(discover(&tree(ROOT, &[good.clone(), other])).i2c5, None);
+    }
 }

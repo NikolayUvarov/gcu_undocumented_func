@@ -560,6 +560,15 @@ fn write_record(root: &mut uefi::proto::media::file::Directory, name: &str, data
 
 const RECORD_FILES: [&str; 2] = ["MIND\\BOOT0", "MIND\\BOOT1"];
 
+// A trial needs the exact next sector back after the firmware closes the flushed file.
+fn count_try(root: &mut uefi::proto::media::file::Directory, name: &str, record: &slots::Record) -> Result<(), &'static str> {
+    let expected = record.encode();
+    write_record(root, name, &expected)?;
+    let mut check = [0u8; slots::RECORD + 1];
+    if read_file(root, "", name, &mut check)? != expected { return Err("trial readback differs"); }
+    Ok(())
+}
+
 // The counter, which differs from boot to boot: one more input to the seed, never the only one.
 fn counter() -> u64 {
     #[cfg(target_arch = "x86_64")] { unsafe { core::arch::x86_64::_rdtsc() } }
@@ -856,7 +865,7 @@ fn load_slots(services: &BootServices, image: Handle, safe: bool, root: &mut uef
         }
     }
     if let Some((file, record)) = plan.write {
-        match write_record(root, RECORD_FILES[file], &record.encode()) {
+        match count_try(root, RECORD_FILES[file], &record) {
             Ok(()) => written = Some((file, record)),
             // A try that cannot be counted could repeat for ever: the fallback boots, or with none the slot, not on trial.
             Err(e) => {

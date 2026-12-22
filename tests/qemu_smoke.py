@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "unred", "wcn_wifi", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1420,7 +1420,7 @@ def normal_suite(vm):
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
     # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371:
     # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts"):
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "wcn_wifi"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
@@ -21272,6 +21272,12 @@ def effector_update_suite(args):
         (layout / name).parent.mkdir(parents=True, exist_ok=True)
         (layout / name).write_bytes(data)
     # Room for both slots and the bundle the updater holds while it stages.
+    # The check has access to signed metadata only. Processing even a malformed recovery order would fail it.
+    (layout / "update.txt").write_text("source data/catalog\nchannel stable\nautomatic none\n")
+    for name in ("keys/current", "timestamps/stable", "channels/stable", "recovery/stable"):
+        entry = layout / "data/catalog" / name
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_bytes(b"must not execute" if name.startswith("recovery/") else (server_tree / name).read_bytes())
     image = boot_slots.Image.create(temp / "effector-update.img", layout, megabytes=256)
     first = boot_slots.records(image.path)
     cpu = ["-cpu", "max" if arch == "aarch64" else "qemu64,+rdrand"]
@@ -21298,6 +21304,12 @@ def effector_update_suite(args):
     vm = VM(args, str(image.path), raw=True, snapshot=False, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, *network])
     try:
         require(vm.command("dmesg -s init", raw=True), "[INIT] MODE: DEVELOPMENT (data/mode.conf)")
+        check = server.queue(agent, "exec_v1", {"command": "update check", "channel": "other", "version": 9, "timeout_seconds": 120})
+        logged(vm, "effector", f"EFFECTOR: ACK {check} completed WITH ITS RESULT ACCEPTED", 180)
+        result = server.operation(check)
+        assert result["status"] == "completed" and result["result"]["stdout"] == "running 5: verified offer 6, not staged", result
+        assert not downloads(check), "check downloaded a payload"
+        print("PASS: effector-update check uses the signed owner channel, without a release or recovery action", flush=True)
         off = server.queue(agent, "update_agent", payload, program="MIND Core")
         server.publish(bundle, command_id=off, bundle=True)
         log = logged(vm, "effector", f"EFFECTOR: ACK {off} failed ACCEPTED", 180)
@@ -28997,6 +29009,15 @@ def boot_suite(args, disk):
             return output + log
         finally:
             vm.close()
+    # Protect the whole device, including directory entries, then use the same bytes with writes enabled.
+    def removable(image, protected):
+        vm = VM(args, str(image), usb=True, raw=True, snapshot=False, prompt=False, drive=",readonly=on" if protected else "")
+        try:
+            return vm.expect(boot_slots_check.STARTED, timeout=90).replace("\r", "")
+        finally:
+            vm.close()
+    with tempfile.TemporaryDirectory(prefix="mind-tries-") as temp:
+        boot_slots_check.removable_trial(removable, Path(temp), disk)
     with tempfile.TemporaryDirectory(prefix="mind-slots-") as temp:
         boot_slots_check.run(boot_image, temp, disk, "x86", args.updater_elf)
     # 351-UPD-0010: a slot's own loader, started by the loader at EFI/BOOT/.

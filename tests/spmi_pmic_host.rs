@@ -6,6 +6,10 @@
 #![allow(dead_code)]
 #[path = "../common/jr510_pmic.rs"]
 mod jr510_pmic;
+#[path = "../init/src/power.rs"]
+mod power;
+#[path = "../spmi_pmic/src/off.rs"]
+mod off;
 #[path = "../spmi_pmic/src/serve.rs"]
 mod serve;
 #[path = "../spmi_pmic/src/spmi.rs"]
@@ -303,4 +307,171 @@ fn the_arbiters_faults_are_pmic_wits_errors() {
     // The keys' GPIO with no channel mapped.
     let (mut a, _) = arbiter({ let mut m = Model::phone(); m.map[40] = 0; m.map[41] = 0; m });
     assert_eq!(serve::read(&mut a, jr510_pmic::BADGE_KEYS, 0, 0xC410), Err(serve::Error::NoChannel));
+}
+
+#[test]
+fn only_the_current_shell_and_then_init_can_prepare_shutdown() {
+    use jr510_pmic::*;
+    assert!(off_allowed(42, 17, 17, 42));
+    assert!(!off_allowed(42, 0, 0, 42));
+    assert!(!off_allowed(42, 16, 17, 42));
+    assert!(!off_allowed(0, 17, 17, 42));
+    let (mut a, model) = phone_with_reason();
+    for (badge, pid) in [(0, 1), (BADGE_KEYS, 1), (BADGE_REBOOT_REASON, 1), (BADGE_OFF, 2)] {
+        assert_eq!(off::prepare(&mut off::Pmic(&mut a, |_| {}), badge, pid), Err(serve::Error::Denied));
+    }
+    assert_eq!(serve::write(&mut a, BADGE_OFF, 0, 0x85a, 4), Err(serve::Error::Denied));
+    assert!(model.borrow().commands.is_empty() && model.borrow().writes.is_empty());
+}
+
+#[test]
+fn frost_changes_only_cable_wake_and_the_two_selected_actions_and_preserves_recovery() {
+    let (mut a, model) = phone_with_reason();
+    for (addr, value) in [(0x804,1), (0x805,4), (0x810,4), (0x842,8), (0x843,0x80), (0x84a,1),
+                          (0x84b,0x80), (0x880,0xe4), (0x85a,0xb1), (0x85b,0x82)] {
+        model.borrow_mut().set(0,addr,value);
+    }
+    let mut p = off::Pmic(&mut a, |_| {});
+    for _ in 0..2 {
+        off::long_power(&mut p).unwrap();
+        off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1).unwrap();
+    }
+    assert_eq!(model.borrow().writes, [(0,0x880,0xa4), (0,0x843,0), (0,0x842,4), (0,0x843,0x80),
+                                      (0,0x85b,2), (0,0x85a,0xb4), (0,0x85b,0x82)]);
+}
+
+#[test]
+fn refuse_unsafe_hardware_or_still_pressed_keys_without_any_write() {
+    use serve::Error::*;
+    for (addr, value, key, error) in [
+        (0x880, 0x64, false, Failed), (0x805, 5, false, Failed), (0x85b, 0, false, Failed), (0x85a, 0xf, false, Failed),
+        (0x810, 1, false, Timeout), (0x810, 2, false, Timeout), (0x810, 2, true, Failed),
+        (0x84b, 0, true, Failed), (0x84a, 4, true, Failed), (0x843, 0, true, Failed),
+    ] {
+        let (mut a, model) = phone_with_reason();
+        for (at, v) in [(0x804,1), (0x805,4), (0x810,4), (0x842,8), (0x843,0x80), (0x84a,1),
+                        (0x84b,0x80), (0x880,0xa4), (0x85a,1), (0x85b,0x80), (addr,value)] {
+            model.borrow_mut().set(0,at,v);
+        }
+        let mut p = off::Pmic(&mut a, |_| {});
+        let r = if key { off::long_power(&mut p) } else { off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1) };
+        assert_eq!(r, Err(error));
+        assert!(model.borrow().writes.is_empty());
+    }
+}
+
+#[test]
+fn wait_for_stable_release_and_restore_after_an_ambiguous_write() {
+    use serve::Error;
+    struct Port { ctrl: [u8; 2], samples: usize, writes: usize, fault: usize, corrupt: bool }
+    impl off::Port for Port {
+        fn wait(&mut self, ms: usize) { assert!(matches!(ms, 1 | 20)); }
+        fn read(&mut self, addr: u16) -> Result<u8, Error> {
+            Ok(match addr {
+                0x804 => 1, 0x805 => 4, 0x880 => 0xa4,
+                0x810 => { self.samples += 1; [1, 0, 1, 0, 0][self.samples - 1] }
+                0x85a | 0x85b => {
+                    let v = self.ctrl[(addr - 0x85a) as usize];
+                    if self.corrupt && self.writes == self.fault { self.corrupt = false; v ^ 1 } else { v }
+                }
+                _ => panic!("unexpected register"),
+            })
+        }
+        fn write(&mut self, addr: u16, v: u8) -> Result<(), Error> {
+            assert_eq!(self.samples, 5);
+            self.writes += 1;
+            self.ctrl[(addr - 0x85a) as usize] = v;
+            if !self.corrupt && self.writes == self.fault { Err(Error::Failed) } else { Ok(()) }
+        }
+    }
+    for fault in 1..=3 {
+        for corrupt in [true, false] {
+            let mut p = Port { ctrl: [1, 0x80], samples: 0, writes: 0, fault, corrupt };
+            assert_eq!(off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1), Err(Error::Failed));
+            assert_eq!(p.ctrl, [1, 0x80]);
+        }
+    }
+}
+
+#[test]
+fn cable_wake_is_independent_of_charging_and_key_wake() {
+    use serve::Error;
+    struct Wake { trigger: u8, writable: bool, valid: bool, writes: Vec<u8> }
+    impl off::Port for Wake {
+        fn read(&mut self, addr: u16) -> Result<u8, Error> {
+            Ok(match addr {
+                0x804 => 1, 0x805 => 4, 0x810 => 4,
+                0x880 => self.trigger, 0x85a => 4, 0x85b if self.valid => 0x80,
+                0x85b => return Err(Error::Timeout), _ => panic!("unexpected register"),
+            })
+        }
+        fn write(&mut self, addr: u16, v: u8) -> Result<(), Error> {
+            assert_eq!(addr, 0x880);
+            self.writes.push(v);
+            if self.writable { self.trigger = v; }
+            Ok(())
+        }
+        fn wait(&mut self, ms: usize) { assert_eq!(ms, 20); }
+    }
+    for trigger in 0x80..=0xff {
+        let mut p = Wake { trigger, writable: true, valid: true, writes: Vec::new() };
+        off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1).unwrap();
+        assert_eq!(p.trigger, trigger & !0x50);
+        assert_eq!(p.writes.len(), usize::from(trigger & 0x50 != 0));
+    }
+    for writable in [true, false] {
+        let mut p = Wake { trigger: 0xe4, writable, valid: false, writes: Vec::new() };
+        let error = if writable { Error::Timeout } else { Error::Failed };
+        assert_eq!(off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1), Err(error));
+        assert_eq!(p.trigger, 0xe4);
+        assert_eq!(p.writes, [0xa4, 0xe4]);
+    }
+}
+
+#[test]
+fn init_refuses_before_any_stop_and_never_retries_prepare() {
+    use power::{authorize, Refusal};
+    for (badge, pid, shell) in [(1, 17, 17), (42, 18, 17), (42, 0, 0)] {
+        assert_eq!(authorize(badge, pid, shell, 42, true, || panic!()), Err(Refusal::Caller));
+    }
+    assert_eq!(authorize(42, 17, 17, 42, false, || panic!()), Ok(()));
+    for reply in [None, Some(false), Some(true)] {
+        let mut calls = 0;
+        let result = authorize(42, 17, 17, 42, true, || {
+            calls += 1;
+            reply == Some(true)
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(result, if reply == Some(true) { Ok(()) } else { Err(Refusal::Prepare) });
+    }
+}
+
+#[path = "../spmi_pmic/src/pll.rs"]
+mod pll;
+
+#[test]
+fn pll_observations_are_bounded_and_skip_missed_deadlines() {
+    let mut p = pll::Probe::new();
+    assert_eq!(p.sample(1999, |_| panic!()), None);
+    let mut seen = Vec::new();
+    let sample = p.sample(12000, |a| {
+        seen.push(a);
+        Some(match a as u8 { 4 => 4, 5 => 0x47, 0x46 => 128, 8 => 129, _ => panic!() })
+    });
+    assert_eq!(sample, Some(Ok([0x04478081; 4])));
+    assert_eq!(seen, [0x4b04,0x4b05,0x4b46,0x4b08,0x4104,0x4105,0x4146,0x4108,0x4204,0x4205,0x4246,0x4208,0x5104,0x5105,0x5146,0x5108]);
+    assert_eq!(p.sample(15999, |_| panic!()), None);
+    assert_eq!(p.sample(45000, |_| Some(0x21)), Some(Ok([0x21212121; 4])));
+    assert!(!p.active());
+    assert_eq!(p.sample(60000, |_| panic!()), None);
+}
+
+#[test]
+fn unknown_regulator_or_read_failure_retires_the_probe() {
+    for value in [Some(0), Some(0xff), None] {
+        let mut p = pll::Probe::new();
+        assert_eq!(p.sample(2000, |a| if a < 0x4200 || a >= 0x4b00 { Some(4) } else { value }), Some(Err(0x4204)));
+        assert!(!p.active());
+        assert_eq!(p.sample(28000, |_| panic!()), None);
+    }
 }

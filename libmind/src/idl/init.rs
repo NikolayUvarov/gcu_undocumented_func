@@ -16,7 +16,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:init";
-pub const VERSION: (u8, u8, u8) = (1, 16, 0);
+pub const VERSION: (u8, u8, u8) = (1, 17, 0);
 const MAJOR: usize = 1;
 
 /// Why a lifecycle request failed: no such service or task, it already runs or does not, it may not be stopped, its
@@ -434,6 +434,17 @@ pub fn last_run(endpoint: Endpoint) -> Result<core::result::Result<Unfinished, E
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Unfinished as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// Turns the machine off (1.17, 100005-KRN-0401). Only the operator shell with its mode badge may ask.
+/// If a power controller requires preparation, init first asks it and returns failed without stopping services
+/// unless it confirms. Init then replies, flushes the volumes, stops services unless forced and powers off.
+pub fn power_off(endpoint: Endpoint, force: bool) -> Result<core::result::Result<(), Error>> {
+    let words = [18 | MAJOR << 8 | ((force) as usize) << 16, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// A request to the `init` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -454,6 +465,7 @@ pub enum Request {
     AgentStep { step: AgentStep, detail: Text<64> },
     LastFault,
     LastRun,
+    PowerOff { force: bool },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -577,6 +589,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::LastRun, call))
         }
+        18 => {
+            wire::body(request, cap, [0x10000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::PowerOff { force: wire::field(&words, 0, 16, 1) != 0 }, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -648,4 +664,8 @@ pub fn reply_last_fault(call: Call, value: core::result::Result<&Fault, Error>) 
 pub fn reply_last_run(call: Call, value: core::result::Result<&Unfinished, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_power_off(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
 }

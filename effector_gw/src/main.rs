@@ -481,6 +481,16 @@ impl Machine for Host {
 
     fn package_discard(&mut self) { let _ = self.apps.remove(INCOMING); }
 
+    fn discover(&mut self) -> Result<(u64, u64), Fail> {
+        if !present(SLOT_UPDATE) { return Err(Fail::Unsupported); }
+        match update::discover(Endpoint(SLOT_UPDATE)) {
+            Ok(Err(update::Error::NoSource)) => Err(Fail::NotFound),
+            Ok(Err(update::Error::Network | update::Error::Missing)) => Err(Fail::Io),
+            Ok(Err(update::Error::NoParser)) => Err(Fail::Unsupported),
+            other => updater(other).map(|offer| (offer.version, offer.running)),
+        }
+    }
+
     fn update_state(&mut self) -> Option<UpdateState> {
         if !present(SLOT_UPDATE) { return None; }
         let begun = mind::time::uptime_ms();
@@ -707,8 +717,10 @@ fn main(_info: &'static BootInfo) {
                 wit::reply_package_commit(reply, done.as_ref().map_err(|e| *e))
             }
             wit::Request::UpdateCheck { origin: o, apply } => {
-                let step = if apply { policy::Update::Apply } else { policy::Update::Check };
-                wit::reply_update_check(reply, Err(error(gw.not_yet(m, badge, &origin(&o), "update-check", Ask::Update(step)))))
+                let report = gw.update_check(m, badge, &origin(&o), apply).map(|(offered, running)| {
+                    wit::UpdateReport { offered, running, staged: false, restarting: false }
+                });
+                wit::reply_update_check(reply, report.as_ref().map_err(|e| error(*e)))
             }
             wit::Request::Reboot { origin: o, delay_ms } => {
                 // Answered first, so the session keeps and sends its result; then init is asked, after the delay.

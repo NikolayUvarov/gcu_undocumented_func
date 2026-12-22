@@ -12,7 +12,10 @@ MIND_SOURCE_TIME="$(git -C "$BUILD_SCRIPT_DIR" log -1 --format=%ct 2>/dev/null |
 export MIND_BUILD_BRANCH MIND_BUILD_COMMIT MIND_SOURCE_TIME
 # ARCH=aarch64 builds the aarch64 image instead (aarch64_root/, issue 204); arguments go to scripts/build_aarch64.sh.
 case "${ARCH:-x86_64}" in
-    x86_64) ;;
+    x86_64)
+        if [[ -n ${!MIND_POCO_@} || ${1:-} == --poco-bench ]]; then
+            echo "MIND_POCO_* is private to the AArch64 POCO bench" >&2; exit 2
+        fi ;;
     aarch64) source "$HOME/.cargo/env" 2>/dev/null || true; exec "$BUILD_SCRIPT_DIR/scripts/build_aarch64.sh" "$@" ;;
     *) echo "ARCH must be x86_64 or aarch64, not $ARCH" >&2; exit 2 ;;
 esac
@@ -111,6 +114,8 @@ USER_CRATES=(
     "spmi_pmic:spmi_pmic:spmi_pmic.elf"
     "pmic_keys:pmic_keys:pmic_keys.elf"
     "nvt_ts:nvt_ts:nvt_ts.elf"
+    "jr510_accel:jr510_accel:jr510_accel.elf"
+    "wcn_wifi:wcn_wifi:wcn_wifi.elf"
     "rtw89_wifi:rtw89_wifi:rtw89_wifi.elf"
     "rtw88_wifi:rtw88_wifi:rtw88_wifi.elf"
     "bt_hci:bt_hci:bt_hci.elf"
@@ -198,7 +203,6 @@ USER_CRATES=(
     "mail:mail:mail.elf"
     "tgtxt:tgtxt:tgtxt.elf"
     "www:www:www.elf"
-    "mindvm:mindvm:mindvm.elf"
     "mast:mast:mast.elf"
     "msgd:msgd:msgd.elf"
     "efivar:efivar:efivar.elf"

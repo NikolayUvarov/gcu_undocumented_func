@@ -258,7 +258,12 @@ def parse(text, source="<idl>"):
         raise IdlError(f"{source}: major version must be 1..255")
     if not 1 <= len(functions) <= 255:
         raise IdlError(f"{source}: 1..255 functions")
-    for index, function in enumerate(functions, 1):
+    # A replacement within a major version can retire an old, incompatible range of wire methods.
+    starts = re.findall(r"^// first-method: ([0-9]+)$", text, re.M)
+    first = int(starts[0]) if starts else 1
+    if len(starts) > 1 or first < 1 or first + len(functions) > 256:
+        raise IdlError(f"{source}: invalid method range")
+    for index, function in enumerate(functions, first):
         check(function, records, f"{source}: {function.name}")
         function.index = index
     return Interface(package, name, version, doc, records, functions)

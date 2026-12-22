@@ -1,19 +1,23 @@
 /// A serial line: on a USB converter (`usb_serial`, 800-LNK-0002), the FTDI FT232R and the WCH CH340, which the
 /// maintainer's RS-485 converters carry; or on a board's UART (`uart_serial`, 1.1, 100000-LNK-0038), a 16550, a PL011
-/// or the kernel's console channel. `init` lends it to one client, the link service (800-LNK-0003, MC-2.3).
+/// or the kernel's console channel; or the machine itself as a USB device on a PC's cable (`usb_serial`, 1.2,
+/// 100005-DRV-0152), a CDC-ACM function of the POCO C40's DWC2. `init` lends it to one client, the link service
+/// (800-LNK-0003, MC-2.3).
 /// Bytes go as they are, 8 data bits, no parity, one stop bit, no flow control: the protocol above keeps a half-duplex
 /// line to one sender. The driver reads the line all the time and keeps what came until the client takes it.
-package mind:serial@1.1.0;
+package mind:serial@1.2.0;
 
 interface serial {
-    /// `no-device`: no converter is attached, or it went; `invalid`: a rate the chip cannot make within 3 % (on a UART
-    /// whose clock is the board's, any rate but the one the firmware left it at), or an empty write; `failed`: the
-    /// converter refused a request or did not answer, or the kernel's console channel ended.
+    /// `no-device`: no converter is attached, or it went (a device function: no host has it configured, or reset it);
+    /// `invalid`: a rate the chip cannot make within 3 % (on a UART whose clock is the board's, any rate but the one the
+    /// firmware left it at), or an empty write; `failed`: the converter refused a request or did not answer, or the
+    /// kernel's console channel ended (a device function: the host did not read within a second, its port closed).
     enum error { no-device, invalid, failed }
 
     /// The line: its chip (1 FTDI FT232R, 2 WCH CH340; 3 a 16550 at ports, 4 a PL011, 5 the kernel's console channel,
-    /// since 1.1), its vendor and product IDs (0 on a UART), the rate asked for and the rate the chip makes of it
-    /// (bits/s), and the bytes lost because the client did not take them in time.
+    /// since 1.1; 6 a USB device function, since 1.2), its vendor and product IDs (0 on a UART; the function's own as a
+    /// device), the rate asked for and the rate the chip makes of it (bits/s; a device function makes any rate, which
+    /// means nothing on USB), and the bytes lost because the client did not take them in time.
     record info { chip: u8, vendor: u16, product: u16, baud: u32, actual: u32, lost: u32 }
 
     info: func() -> result<info, error>;

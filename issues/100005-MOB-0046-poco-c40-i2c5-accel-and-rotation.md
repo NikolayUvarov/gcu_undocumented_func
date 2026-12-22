@@ -1,6 +1,6 @@
 # 100005-MOB-0046 — POCO C40 accelerometer over DesignWare I2C5 and auto-rotation
 
-**Type:** driver, platform · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15, SC7A20 mount calibrated, awaiting rotation integration) · **Blocked by:** KRN grants (`init` tuple/node for I2C5 at `0x34100000`, compositor software rotation + orientation event sink in `display.wit`), APP Power-menu rotation lock & safe-area UI · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+**Type:** driver, platform · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-16, SC7A20 and automatic rotation exercised on the presentation handset) · **Blocked by:** 100005-KRN-0385 and the menu lock in 100005-APP-0199 · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -39,11 +39,11 @@ Using **path B** (driving DesignWare I2C5 directly from the AP without loading `
      - **KRN**: exact-tuple JR510 node binding for `snps,designware-i2c` at `0x34100000` (1 page, `SLOT_DEV0` only, no IRQ/DMA, never sharing eMMC page `0x34458000`); orientation event sink / `display.wit` rotation version; boot image entry for `jr510_accel.elf`.
      - **APP**: rotation lock toggle (`auto` / `locked`) alongside portrait/landscape manual override in the `KEY_MENU` Power-key menu, plus corner-safe-area insets for `wm`.
 
-## Slot contract (requested of KRN)
+## Slot contract on the automatic rotation bench
 
-- **Node:** `i2c@34100000`, `compatible = "snps,designware-i2c"`, `reg = <0 0x34100000 0 0x1000>`, `status = "okay"` (marked `"okay"` by U-Boot `mind_accel` only after `TOP_CRG+0x120`, `CM4_SYSCTRL+0x00C` bits 5–6, and pinctrl pins 22–23 read back and `IC_COMP_TYPE == 0x44570140`).
-- **Grants:** `SLOT_DEV0 = PLATFORM_MMIO(i2c5, 0)` (4 KiB at `0x34100000`); no IRQ, no DMA, no GPIO/pinctrl/CRG/mailbox pages; once `display.wit` adds an orientation sink, a badged client endpoint in `SLOT_DISPLAY` (or dedicated orientation slot chosen by KRN).
-- **Arguments:** `snps,designware-i2c clock=<Hz> bus-hz=400000 poll-ms=100 mount=<matrix>`.
+- **Node:** `i2c@34100000`, `compatible = "jlq,jr510-i2c5"`, `clock-frequency = <66666667>`, `reg = <0 0x34100000 0 0x1000>`, `status = "okay"` (marked `"okay"` by U-Boot `mind_accel` only after `TOP_CRG+0x120`, `CM4_SYSCTRL+0x00C` bits 5–6, and pinctrl pins 22–23 read back and `IC_COMP_TYPE == 0x44570140`).
+- **Grants:** `SLOT_DEV0 = PLATFORM_MMIO(i2c5, 0)` (4 KiB at `0x34100000`); no IRQ, no DMA, no GPIO/pinctrl/CRG/mailbox pages; a client with `BADGE_ORIENTATION` in `SLOT_DISPLAY` for the compositor’s `sensed` call.
+- **Arguments:** `snps,designware-i2c clock=66666667 bus-hz=400000 poll-ms=100 allow180=on`.
 
 ## Acceptance criteria
 
@@ -80,6 +80,14 @@ Run `20261213T181952Z-accel-probe` (2026-12-13 18:19 UTC, `tools/jr510_uboot/pro
 With the screen facing the observer and USB below it (054308Z-accel-upright), Y was -707 to -746 mg with positive Z due to the stand tilt. With USB on the observer’s right (054554Z-accel-usb-right), X was -1005 to -1011 mg. All eight reads had six available bytes and no controller abort. Both used the SC7A20 at 0x18 from the U-Boot bench 1beb538d5. Together with the face-up samples this gives diag(-1, -1, +1) in the classifier’s coordinates. An explicit matrix remains authoritative. DA215S has no measured correction.
 
 The host fixture replays the eight six-byte bursts and checks portrait then counterclockwise landscape on the third consecutive sample of each series. This covers sensor mounting and classification only. Compositor rotation and lock remain open.
+
+## Sensor and compositor integration (2026-12-16)
+
+The presentation profile requires the exact clocked I2C5 page on frost. It restricts orientation reports to the calibrated SC7A20. After three consecutive readings the service reports the turn to the compositor. With USB on the viewer's right the sensor reports Landscape90 and the compositor rotates the pixels clockwise into the portrait scan. Flat or interrupted samples reset the candidate. IPC gives up after 100 ms, retries a settled direction after 500 ms on failure and refreshes it after two seconds on success so a restarted compositor can catch up. The bootloader, touch mapping, orientation client and presenter still require a joint run on hardware.
+
+## Handset check (2026-12-16)
+
+Paired loader bdb5c35b0, AArch64 presentation 61eae6924, signed version 21. The SC7A20 answered with ID 0x11 on I2C5. Its 100 ms poll delivered portrait and landscape turns with the lock off. The owner saw the aquarium in both orientations, confirmed the screen followed the handset and could use the menu. The desktop returned in landscape after a new session. See [100005-KRN-0385](100005-KRN-0385-the-compositor-turns-the-screen.md) for the sizes and times. The menu lock and its end-to-end check are still outstanding.
 
 ## Related
 

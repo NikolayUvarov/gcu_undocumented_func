@@ -156,6 +156,7 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
         ALLOCATOR.lock().init(info.heap_ptr, info.heap_len);
         // The identity map first: the frame pool writes its lists into RAM above 4 GiB, which only it maps (issue 171).
         paging::init(core::slice::from_raw_parts(info.memory_map, info.memory_map_len)).expect("Kernel page tables");
+        #[cfg(target_arch = "aarch64")] if info.acpi_rsdp == 0 { arch::devicetree::start_log(info); }
         // Before anything else can stop the kernel: a PC without a serial port shows why on the screen.
         screen::init(info);
         trial::announce();
