@@ -1697,3 +1697,24 @@ On MIUI V12.0.1.0.QEDMIXM with the verified version 2 APK, the
 identifier returned absent. The matching request stayed waiting.
 Cancel returned cancelled and the next take returned absent. No
 approval, bootloader command or storage change was needed for this test.
+
+### Checking the packaged handset trial, 2026-12-22 UTC
+
+On LEG9, 518febb0f, the 278,528-byte v0 file above matched the
+file staged in the USB transport guest. The four host cases in
+`tools/nitrogen_probe/test_ram_package.py` passed, including rejection
+of a different kernel, tree, altered header, ramdisk, padding, and
+extra or truncated bytes. With the same milestone ELF,
+`test_ram_handset.py milestone-reset.elf --package milestone54.img`
+checked the wrapper against a fresh local build and used its extracted
+Image and appended tree. QEMU stopped before SYSTEM_RESET at 12.06,
+12.79 and 12.75 seconds in the address order above. All three runs
+reported one CPU online, a ready pool, the SMC conduit and masked DAIF.
+Log SHA-256
+`e937124871a564579c4c38fb2c9c197842c6adf3b87bd6ccbeecd0ba92140047`.
+
+At 085f09c2a, x32-128 through Effector also passed the regular
+AArch64 groups for GICv2 with GICv2m, U-Boot, memory above 4 GiB,
+16 CPUs, the USB image and tools. The wrapper test did not execute
+ABL, start a second CPU on the phone or touch its card. The original
+system remains the default.
