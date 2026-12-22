@@ -204,6 +204,12 @@ On the POCO C40 (100005-MOB-0062), holding Power for two seconds sends attention
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
 
+### Wi-Fi input
+
+The interactive [`wifi` client](../../wifi/src/main.rs) enables `input::pointer(true)` and reads both keys and pointer events with `input::read_input()`. It uses cell coordinates and acts on the first left press of each click or tap. The list polls link status every 500 ms when idle. **Scan** (`r` or F5) refreshes the survey on request. A successful country change starts a fresh survey. Editing suspends polling and scans.
+
+**Password** (`p`) opens an empty masked WPA2 field, including for saved networks. **Show password** (F2) affects only the current input. The client redraws the list before waiting for the station to answer a join request. **Remember** (Tab) requests storage by the station. **Leave** (`d`) disconnects and **Forget** (`f`) removes the selected key. These controls use the existing [station interface](../../idl/wifi.wit) (100005-MOB-0085).
+
 ### Remembering a Wi-Fi key
 
 [`wifi.wit` 1.5](../../idl/wifi.wit) replaces 1.4. Rebuild the station and its clients together.
