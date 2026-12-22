@@ -28,7 +28,19 @@ def unpack_trial(package, expected, board):
     return image, decoder.unused_data
 
 
-def run(kernel, phys, package=None, edge=None):
+def patch_initrd(tree, end, case):
+    # Simulate an ABL edit only after verifying the original package and tree.
+    shift, width, partial = case
+    start = end + shift
+    for prop, addr in [("start", start), ("end", start + 4096)]:
+        if partial and prop == "end":
+            break
+        cells = ["0"] if width == 64 else []
+        sp.run(["fdtput", "-t", "x", tree, "/chosen", "linux,initrd-" + prop, *cells, hex(addr)], check=True)
+    return f"{width}-bit initrd at Image end {shift:+d}" + (" without end" if partial else "")
+
+
+def run(kernel, phys, package=None, edge=None, initrd=None):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         raw = ram_image.prepare(kernel, out, virt=False)
@@ -44,6 +56,15 @@ def run(kernel, phys, package=None, edge=None):
         if edge is not None:
             # The first fixed WLAN reservation begins at 0x85600000 in nitrogen-board.dts.
             phys = 0x85600000 - raw.stat().st_size + edge
+        reject = edge is not None and edge > 0
+        reason = f"{edge} bytes in WLAN guard" if edge is not None else ""
+        if initrd is not None:
+            if edge is not None:
+                raise ValueError("use one guard per run")
+            reason = patch_initrd(tree, phys + raw.stat().st_size, initrd)
+            reject = initrd[0] < 0 or initrd[2]
+        if reason:
+            print(f"Synthetic reservation: {reason}", flush=True)
         relocated = phys != original
         dtb = 0x84000000 if relocated else 0x48000000
         if edge is not None:
@@ -73,7 +94,7 @@ def run(kernel, phys, package=None, edge=None):
             lines.extend([f"restore {raw} binary {phys:#x}", f"set $pc = {phys:#x}", f"set $x0 = {dtb:#x}"])
         lines.extend([f"if $x0 != {dtb:#x}", "disconnect", "quit 1", "end", f"restore {tree} binary {dtb:#x}",
                       f"hbreak *{phys + loader['reset']:#x}"])
-        if edge is not None and edge > 0:
+        if reject:
             # Stop on either target. A later reset from inside the kernel does not qualify.
             lines.extend([f"hbreak *{base:#x}", "continue",
                           f'printf "LOADER RESET %d\\n", $pc == {phys + loader["reset"]:#x}', "disconnect"])
@@ -106,10 +127,10 @@ def run(kernel, phys, package=None, edge=None):
                 elapsed = time.monotonic() - start
                 print(log.stdout)
                 log.check_returncode()
-                if edge is not None and edge > 0:
+                if reject:
                     if "LOADER RESET 1" not in log.stdout.splitlines():
-                        raise RuntimeError("overlap with WLAN guard reached the kernel or did not reset")
-                    print(f"PASS loader reset before kernel entry, Image at {phys:#x}, {edge} bytes in WLAN guard")
+                        raise RuntimeError(f"{reason} reached the kernel or did not reset")
+                    print(f"PASS loader reset before kernel entry, Image at {phys:#x}, {reason}")
                     return
                 for line in ["MILESTONE 1", "POOL 1", *(f"{k} {v}" for k, v in values.items()), "SMC 1", "MASKED 1"]:
                     if line not in log.stdout.splitlines():
@@ -127,6 +148,7 @@ if __name__ == "__main__":
     parser.add_argument("kernel", type=Path)
     parser.add_argument("--package", type=Path, help="test the Image and tree in this local Android v0 package")
     parser.add_argument("--guard", action="store_true", help="also check both sides of the first WLAN reservation")
+    parser.add_argument("--initrd-guard", action="store_true", help="simulate firmware ramdisk bounds in /chosen")
     args = parser.parse_args()
     data = args.package.read_bytes() if args.package is not None else None
     if data is not None:
@@ -136,3 +158,8 @@ if __name__ == "__main__":
     if args.guard:
         for offset in (0, 4096):
             run(args.kernel, None, data, edge=offset)
+    if args.initrd_guard:
+        for width in (32, 64):
+            for offset in (0, -1):
+                run(args.kernel, 0x80201000, data, initrd=(offset, width, False))
+        run(args.kernel, 0x80201000, data, initrd=(0, 64, True))
