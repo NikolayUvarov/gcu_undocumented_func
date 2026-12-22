@@ -9028,8 +9028,9 @@ def installed_apps_check(args):
     arch = "aarch64" if args.arch == "aarch64" else "x86_64"
     program = (ROOT / IMAGE / "memtest.elf").read_bytes()
     public = sign_manifest.public_key(app_package.TEST_SEED)
-    # a: trusted, two versions; b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z; f: more requests;
-    # g: a flag of the second word (more::BENCH); h: the older note, MINDREQ1 (100005-KRN-0416).
+    # a: trusted, two versions (with helper w); b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z;
+    # f: more requests; g: a flag of the second word (more::BENCH); h: the older note, MINDREQ1 (100005-KRN-0416);
+    # i: obsolete MIND-APP-MANIFEST 1 refused by name before key lookup (264-UPD-0058; KEYS_MAX = 8).
     lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "g", "h", "z", "memtest"))
     extra = {"data/effector/policy": f"effector-policy 1\nagent off\n{lines}".encode()}
     with tempfile.TemporaryDirectory(prefix="smoke-apps-", dir=ROOT / IMAGE) as temp:
@@ -9044,14 +9045,22 @@ def installed_apps_check(args):
                 else:
                     data[at:at + 8] = b"MINDREQ1"
             (where / "m").write_bytes(bytes(data))
-            text = app_package.manifest(where, name, version, arch, 0, public)
+            helpers = ()
+            if name == "a":
+                (where / "w").write_bytes(program)
+                helpers = ("w",)
+            text = app_package.manifest(where, name, version, arch, 0, public, helpers=helpers)
+            prefix = app_package.PREFIX
+            if change == "v1":
+                text = text.replace(b"MIND-APP-MANIFEST 2\n", b"MIND-APP-MANIFEST 1\n", 1)
+                prefix = b"MIND application package 1\0"
             if change == "requests":  # one request fewer on its line than the program makes, signed so
                 flags, memory = sign_manifest.requests(program)
                 line = f"{flags:08x} {memory}\n".encode()
                 assert flags & 0x20 and text.count(line) == 1, (flags, text)
                 text = text.replace(line, f"{flags & ~0x20:08x} {memory}\n".encode())
             (where / "MANIFEST").write_bytes(text)
-            (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, app_package.PREFIX + text))
+            (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, prefix + text))
             if change == "byte":
                 data = bytearray(program); data[-1] ^= 1
                 (where / "m").write_bytes(bytes(data))
@@ -9061,7 +9070,7 @@ def installed_apps_check(args):
                 extra[f"data/apps/{name}/{version}/{path.name}"] = path.read_bytes()
             extra[f"data/apps/{name}/current"] = f"{version}\n".encode()
         package("a", 1); package("a", 2); package("memtest", 1)
-        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old")):
+        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old"), ("i", "v1")):
             package(name, 1, change)
         image, _, _ = raw_fat_image(Path(temp), extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -9074,7 +9083,8 @@ def installed_apps_check(args):
                         "data/apps/c/m": "MANIFEST REFUSED (Signature)", "data/apps/d/m": "MANIFEST REFUSED (Untrusted)",
                         "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE",
                         "data/apps/g/m": "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY",
-                        "data/apps/h/m": "A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN"}
+                        "data/apps/h/m": "A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN",
+                        "data/apps/i/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1"}
             for path in refusals:
                 output = vm.command(f"run {path} naps 300 &")
                 assert "STARTED PID=" not in output, (path, output)
@@ -21266,6 +21276,152 @@ def effector_suite(args, disk):
         server.close()
         rogue.close()
         (Path(tempfile.gettempdir()) / f"mind-core-effector-{args.cpus}cpu.log").write_text(vm.log)
+    effector_large_package_check(args)
+
+
+def effector_large_package_check(args):
+    """264-UPD-0058: a signed application package larger than 16 MiB (exceeding effector_gw's 16 MiB heap quota), with
+    MIND-APP-MANIFEST 2 and a `helper` line, is streamed through the Effector gateway onto a dedicated `MIND APPS` FAT32
+    data volume (`apps:`) without reading the archive or payload whole into memory, and runs from `apps:` and `data/apps/`;
+    a format 1 (`MIND-APP-MANIFEST 1`) archive is refused explicitly naming `MIND-APP-MANIFEST 1`."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import app_package
+    import effector_server
+    import fat32
+    import io
+    import zipfile
+
+    arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+    beat_arch = "arm64" if args.arch == "aarch64" else "x64"
+    program = (ROOT / IMAGE / "memtest.elf").read_bytes()
+    public = sign_manifest.public_key(app_package.TEST_SEED)
+    agent, token = "mind-large", "mind-effector-large-token"
+    server = effector_server.EffectorFixture(token=token).start()
+    with tempfile.TemporaryDirectory(prefix="smoke-effpkg-", dir=ROOT / IMAGE) as boot_temp, \
+         tempfile.TemporaryDirectory(prefix="smoke-apps-vol-") as temp_dir:
+        disk = Path(boot_temp)
+        (disk / "EFI/BOOT").mkdir(parents=True)
+        for name in [*(p.name for p in (ROOT / IMAGE).glob("*.elf")), BOOT_EFI]:
+            shutil.copyfile(ROOT / IMAGE / name, disk / name)
+        shutil.copytree(ROOT / IMAGE / "voice", disk / "voice")
+        if (ROOT / IMAGE / "tlsroots.pem").exists():
+            shutil.copyfile(ROOT / IMAGE / "tlsroots.pem", disk / "tlsroots.pem")
+        sign_manifest.sign_volume(disk)
+        temp = Path(temp_dir)
+        apps_img = temp / "apps-disk.img"
+        fat32.build(apps_img, {}, label="MIND APPS")
+
+        (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n")
+        (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
+        (disk / "data" / "mode.conf").write_text("development\n")
+        (disk / "data" / "effector" / "effector.conf").write_text(
+            f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\n"
+        )
+        (disk / "data" / "effector" / "token").write_text(token + "\n")
+        (disk / "data" / "effector" / "agent_id").write_text(agent + "\n")
+        (disk / "data" / "effector" / "policy").write_text(
+            f"effector-policy 1\nagent on\nmax-bytes 67108864\npackages on\npackage-key bigapp {public.hex()}\n"
+        )
+
+        # Build an 18 MiB (> 16 MiB gateway heap) stored archive with MIND-APP-MANIFEST 2 and `helper worker.elf`.
+        pkg_dir = temp / "bigpkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "m.elf").write_bytes(program)
+        (pkg_dir / "worker.elf").write_bytes(program)
+        big_blob = os.urandom(18 << 20)
+        (pkg_dir / "assets.bin").write_bytes(big_blob)
+        manifest_bytes = app_package.manifest(pkg_dir, "bigapp", 1, arch, 0, public, helpers=("worker.elf",))
+        assert b"\nhelper worker.elf\n" in manifest_bytes
+        sig_bytes = sign_manifest.sign(app_package.TEST_SEED, app_package.PREFIX + manifest_bytes)
+        entry = {"when": {"os": "mindcore", "arch": beat_arch}, "package": f"mindcore/{arch}"}
+        mjson = json.dumps({"manifest_version": 1, "package": {"name": "bigapp", "version": "1"},
+                            "entrypoints": {"install": [entry], "deinstall": [entry]}})
+        zip_path = temp / "bigapp-1.zip"
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("manifest.json", mjson)
+            z.writestr(f"mindcore/{arch}/MANIFEST", manifest_bytes)
+            z.writestr(f"mindcore/{arch}/MANIFEST.SIG", sig_bytes)
+            z.writestr(f"mindcore/{arch}/m.elf", program)
+            z.writestr(f"mindcore/{arch}/worker.elf", program)
+            z.writestr(f"mindcore/{arch}/assets.bin", big_blob)
+        archive_bytes = zip_path.read_bytes()
+        assert len(archive_bytes) > 18 << 20, len(archive_bytes)
+
+        # Also prepare a MIND-APP-MANIFEST 1 archive to verify explicit refusal naming MIND-APP-MANIFEST 1.
+        v1_manifest = (
+            f"MIND-APP-MANIFEST 1\nkey {hashlib.sha256(public).hexdigest()[:16]}\nname bigapp\nversion 2\narch {arch}\nsystem 0\n"
+            f"file m.elf {len(program)} {hashlib.sha256(program).hexdigest()} 00000000 0\n"
+        ).encode()
+        v1_sig = sign_manifest.sign(app_package.TEST_SEED, b"MIND application package 1\0" + v1_manifest)
+        v1_buf = io.BytesIO()
+        with zipfile.ZipFile(v1_buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("manifest.json", mjson)
+            z.writestr(f"mindcore/{arch}/MANIFEST", v1_manifest)
+            z.writestr(f"mindcore/{arch}/MANIFEST.SIG", v1_sig)
+            z.writestr(f"mindcore/{arch}/m.elf", program)
+        v1_archive = v1_buf.getvalue()
+
+        entropy_cpu = "max" if args.arch == "aarch64" else "qemu64,+rdrand"
+        vm = VM(
+            args,
+            disk.relative_to(ROOT).as_posix(),
+            extra=[
+                "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
+                "-drive", f"if=none,id=apps,format=raw,file={apps_img}", "-device", "virtio-blk-pci,drive=apps",
+                "-cpu", entropy_cpu,
+            ],
+        )
+
+        def session():
+            return vm.command("dmesg -s effector", raw=True)
+
+        def until_line(target, seconds=240):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                out = session()
+                if target in out:
+                    return out
+                time.sleep(1)
+            raise AssertionError((target, session()[-3000:], vm.command("dmesg -s effector_gw", raw=True)[-2000:]))
+
+        try:
+            require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+            until_line("EFFECTOR: CONNECTED TO 10.0.2.2 (PINNED)", 90)
+            require(vm.command("dmesg -s vfs_server", raw=True), "[VFS] MOUNTED FAT32 FROM VIRTIO AS APPS:")
+            require(vm.command("dmesg -s init", raw=True), "[INIT] effector_gw: PACKAGES ON apps:")
+            require(vm.command("dmesg -s effector_gw", raw=True), "[EFFECTOR_GW] PACKAGES ON apps:")
+
+            # 1) Refusal of MIND-APP-MANIFEST 1 with its name in the gateway's audit.
+            server.publish(v1_archive, package_id="bigapp-v1.zip")
+            cmd_v1 = server.queue(agent, "deploy", f"mind-package-1:install:bigapp-v1.zip:{len(v1_archive)}:{hashlib.sha256(v1_archive).hexdigest()}")
+            out_v1 = until_line(f"EFFECTOR: DEPLOY {cmd_v1} install bigapp-v1.zip: ", 120)
+            assert "refused format:" in out_v1, out_v1[-1500:]
+            until_line(f"EFFECTOR: ACK {cmd_v1} ", 60)
+            require(vm.command("dmesg -s effector_gw", raw=True), "MIND-APP-MANIFEST 1")
+
+            # 2) Streamed install of the >18 MiB MIND-APP-MANIFEST 2 package onto apps: without reading it whole.
+            server.publish(archive_bytes, package_id="bigapp-1.zip", bundle=True)
+            cmd = server.queue(agent, "deploy", f"mind-package-1:install:bigapp-1.zip:{len(archive_bytes)}:{hashlib.sha256(archive_bytes).hexdigest()}")
+            out = until_line(f"EFFECTOR: DEPLOY {cmd} install bigapp-1.zip: ", 300)
+            line = re.search(rf"EFFECTOR: DEPLOY {cmd} install bigapp-1\.zip: ([^\r\n]*)", out)[1]
+            assert line.startswith(f"installed bigapp 1 {arch} 3 "), (line, vm.command("dmesg -s effector_gw", raw=True)[-2000:])
+            until_line(f"EFFECTOR: ACK {cmd} ", 60)
+
+            listing = vm.command("ls apps:bigapp/1", raw=True)
+            assert "assets.bin" in listing and str(len(big_blob)) in listing and ".incoming.zip" not in vm.command("ls apps:", raw=True), listing
+            for run_path in ("apps:bigapp/m.elf", "data/apps/bigapp/m.elf"):
+                started = re.search(r"STARTED PID=(\d+)", vm.command(f"run {run_path} naps 300 &"))
+                assert started, (run_path, vm.command("dmesg -s loader", raw=True)[-1500:])
+                require(vm.program_logs(int(started[1]), "NAPS", tries=60), "[MEMTEST] NAPS")
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+            print(f"PASS: large application package (264-UPD-0058): {len(archive_bytes) >> 20} MiB MIND-APP-MANIFEST 2 archive "
+                  "(with helper worker.elf) streamed through effector_gw (16 MiB heap) onto apps: (MIND APPS FAT32 volume), "
+                  "verified and run from apps: and data/apps/; MIND-APP-MANIFEST 1 refused naming it", flush=True)
+        finally:
+            vm.close()
+            server.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-effector-large-{args.cpus}cpu.log").write_text(vm.log)
 
 
 def effector_update_suite(args):
@@ -29318,6 +29474,9 @@ def main():
             continue
         if suite == "effector-update":
             effector_update_suite(args)
+            continue
+        if suite == "effector-packages":
+            effector_large_package_check(args)
             continue
         if suite == "rollback":
             rollback_suite(args)

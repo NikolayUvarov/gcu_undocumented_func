@@ -149,6 +149,7 @@ const SLOT_STORE_RTC: usize = 5; // blockstore: an rtc client that reads the cal
 const STORE_WINDOW: u8 = 1; // the block store's own partition, as a window of its driver (307-KRN-0177)
 // The GPT name of the boot disk's log partition, whose FAT volume vfs_server takes as log: by the same label (211-KRN-0256).
 const LOG_LABEL: &str = "MIND LOG";
+const APPS_LABEL: &str = "MIND APPS";
 const VFS_WINDOW_FIRST: u8 = 2; // vfs_server's windows of a partitioned disk, from 2 up to the driver's last (307-KRN-0229)
 const STORE_TXT: &str = "store.txt"; // the owner's word on the store's partition: `partition <PARTUUID>` (307-KRN-0177)
 // The input devices' settings, which the drivers read and the shell's user client writes (700-KRN-0300).
@@ -696,13 +697,14 @@ impl Init {
         let table = self.table_of(driver).filter(|table| table.scheme != Scheme::None)?;
         let (boot, store) = (self.boot_volume, self.store_part.flatten().filter(|store| store.driver == driver));
         let (mut window, mut set) = (VFS_WINDOW_FIRST, 0);
-        // On the GPT disk the system booted from, the first partition GPT names MIND LOG too, for vfs_server's log (211-KRN-0256).
+        // On the GPT disk the system booted from, the first partition GPT names MIND LOG (211-KRN-0256) and MIND APPS (264-UPD-0058) too.
         let booted = boot.kind == VOLUME_GPT && table.partitions().any(|p| matches!(p.kind, Kind::Gpt(_)) && p.first == boot.start && p.count == boot.sectors);
         let log = table.partitions().filter(|p| booted && matches!(p.kind, Kind::Gpt(_)) && p.label().eq_ignore_ascii_case(LOG_LABEL)).map(|p| p.number).next();
         if booted && table.partitions().filter(|p| matches!(p.kind, Kind::Gpt(_)) && p.label().eq_ignore_ascii_case(LOG_LABEL)).count() > 1 {
             mind::println!("[INIT] {}: MORE THAN ONE PARTITION NAMED {}: ONLY PARTITION {} GETS A WINDOW", driver, LOG_LABEL, log.unwrap_or(0));
         }
-        let mounted = |p: &&partition::Partition| p.fat_type() || (boot.kind == VOLUME_GPT && matches!(p.kind, Kind::Gpt(_)) && (p.first == boot.start || Some(p.number) == log));
+        let apps = table.partitions().filter(|p| booted && matches!(p.kind, Kind::Gpt(_)) && p.label().eq_ignore_ascii_case(APPS_LABEL)).map(|p| p.number).next();
+        let mounted = |p: &&partition::Partition| p.fat_type() || (boot.kind == VOLUME_GPT && matches!(p.kind, Kind::Gpt(_)) && (p.first == boot.start || Some(p.number) == log || Some(p.number) == apps));
         for part in table.partitions().filter(mounted) {
             if store.is_some_and(|store| part.overlaps(store.first, store.count as u64)) {
                 mind::println!("[INIT] {} PARTITION {}: SECTORS OF THE STORE'S PARTITION: NOT GIVEN TO VFS_SERVER", driver, part.number);
@@ -2460,13 +2462,22 @@ impl Init {
                 }
             }
         }
-        // Where the gateway installs signed application packages: a writable scope of data/apps/ in a slot of its own
-        // (750-KRN-0169); the loader checks what it finds there before a run.
+        // Where the gateway installs signed application packages: the apps: data volume (MIND APPS) when mounted (264-UPD-0058),
+        // else data/apps/ on the boot volume (750-KRN-0169); the loader checks what it finds there before a run.
         if name == "effector_gw" && grants.count < SPAWN_GRANTS_MAX {
-            if let Err(error) = self.make_dir(mind::fs::BADGE_USER, mind::effector::APPS_DIR) { mind::println!("[INIT] {}: {} NOT MADE ({:?})", name, mind::effector::APPS_DIR, error); }
-            match self.scope(mind::fs::BADGE_USER, mind::effector::APPS_DIR, true, true) {
-                Ok(slot) => { grants.list[grants.count] = grant_moved(SLOT_APPS, slot, CLIENT); grants.count += 1; scopes[taken] = slot; taken += 1; }
-                Err(error) => mind::println!("[INIT] {}: NO FILES IN {} ({:?})", name, mind::effector::APPS_DIR, error),
+            let (place, scoped) = match self.scope(mind::fs::BADGE_USER, "apps:", true, false) {
+                Ok(slot) => ("apps:", Ok(slot)),
+                Err(_) => {
+                    if let Err(error) = self.make_dir(mind::fs::BADGE_USER, mind::effector::APPS_DIR) { mind::println!("[INIT] {}: {} NOT MADE ({:?})", name, mind::effector::APPS_DIR, error); }
+                    (mind::effector::APPS_DIR, self.scope(mind::fs::BADGE_USER, mind::effector::APPS_DIR, true, true))
+                }
+            };
+            match scoped {
+                Ok(slot) => {
+                    if place == "apps:" { mind::println!("[INIT] {}: PACKAGES ON apps:", name); }
+                    grants.list[grants.count] = grant_moved(SLOT_APPS, slot, CLIENT); grants.count += 1; scopes[taken] = slot; taken += 1;
+                }
+                Err(error) => mind::println!("[INIT] {}: NO FILES IN {} ({:?})", name, place, error),
             }
         }
         // `name\0arguments` where the plan has arguments.
