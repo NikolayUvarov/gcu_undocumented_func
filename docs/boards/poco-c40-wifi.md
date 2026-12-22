@@ -970,3 +970,91 @@ The trial journal has SHA-256
 The wireless-only check correctly rejected the mixed routes. This
 run demonstrated wireless delivery and USB recovery. Independent
 wireless confirmation after reboot remains open.
+
+## A118 station and wireless preflight (2026-12-22 UTC)
+
+On the paired SD56 branch, 3084649ff carries the station changes of
+da294d3b0. After a restricted tune the next survey restores the
+passive channel list. Authentication retries after explicit no-ACK
+are paced at 100 and 200 ms within the existing deadline. This
+does not establish why the original packet lacked an ACK.
+
+With both sources on LEG9 the host tests passed for boot ABI (9),
+services (33), WCN station (7), wcn_wifi (63), CE/HTC (3) and WLFW
+(10). Ordinary x86-64 and AArch64 and paired AArch64 builds of init
+and wcn_wifi passed. The test card still uses the UZ channel 8
+profile and test keys. No bootloader, country or radio limit changed.
+
+| Signed slot | Bundle SHA-256 | Manifest SHA-256 |
+|---|---|---|
+| A118 | `01c6248ec2913a52a0567372a284a5ff1a259d5ae30245cff74b7d4fbd74e679` | `7988aad9d6c2a713bd8e68e09aa204ff3d196bb309784a1821a3d63917e34381` |
+| B119 | `4a946140acb4086325ab9f7308429b80257ed5484e971a962b1e003357a99470` | `d06bb59c48473bd7df10b25a4cdda7e82ad52f27df6a1b9988d38ab97882b3c0` |
+
+Both versions use the same programs. For each, seven changed ELFs
+with repaired ZIP CRCs failed verification on the host. In AAVMF
+both a missing confirmation and a modified init returned to the
+previous slot (B117 and A118 respectively), followed by a clean fsck.
+
+Effector sent A118 over USB, 12:02:37 to 12:07:23. After the automatic
+restart card 0 became default at 2.496 s. The trial heartbeat was
+accepted at 9.812 s. BOOT0 sequence 329 confirmed A with fallback B
+at 13.252 s. Authentication and association started at 13.567 and
+13.581 s. Both keys were confirmed at 13.640 s and DHCP on card 2
+followed at 14.409 s. The join did not exercise a retry. Log SHA-256
+`8ae68fd04ff70e85d9d62064ef4ee3f9002442b463900b6b6a982a5fe894bc13`.
+
+The first B119 upload completed on the server but the operator
+client refused to submit the command on a single offline or busy
+sample. Card 2 was default from 179.103 s until USB resumed at
+326.387 s. The data no-ACK counter reached at least 16 without a
+radio exit. Log SHA-256
+`cab6e55e046241cabe0c291e4f8db2ab7821b38e94f08415c244a8f1a833168e`.
+The server status alone does not identify a radio failure. At
+69d33285f the client polls readiness only for an idle wireless
+endpoint after upload, then revalidates the boot, slot and route.
+The command and upload requests are never repeated. On LEG9
+`python3 -B -m unittest test_effector_update test_live_effector`
+from tools/jr510_uboot passed all 27 tests. The live retry used a
+separate observer, not this revision of the client.
+
+## B119 confirmed over Wi-Fi (2026-12-22 UTC)
+
+On A118 the paired relay stopped at 12:13:27. A fresh heartbeat at
+12:13:36 and ring at 12:13:58 showed the same boot with card 2 as
+default. The observer matched the 42,550,799-byte artifact and
+SHA-256 on the server before requesting one `update_agent`. The USB
+cable supplied power throughout. No separate reboot command, FASTBOOT
+or manual action. The start and finish timestamps on the operation
+were 12:14:02.520 and 12:28:26.686 (864.166 seconds). Online status
+occasionally went false during transfer. A Windows USB observer
+sampled the paired gadget absent at 12:27:02 and back at 12:27:47.
+
+On a new boot the wireless-only route check and signed trial check
+passed on the same complete journal before starting the relay.
+
+| Uptime (s) | Observation |
+|---|---|
+| 0.311 | USB Ethernet link false |
+| 6.235 | B119 on trial |
+| 13.391 | Survey succeeded in 660 ms |
+| 13.678, 13.692, 13.738 | Authentication, association and WPA2 exchange started |
+| 13.855 | Peer and both keys confirmed |
+| 24.661 | DHCP and default route on card 2 |
+| 25.503 | Effector accepted the trial heartbeat |
+| 27.326 | BOOT1 sequence 332, B confirmed, fallback A118, zero tries |
+
+Effector returned `updated 119, slot B confirmed` with exit 0. The
+wireless journal reached 54.841 s, SHA-256
+`81e3a79fc8db56defc09d83fac66e21cc427dae040fb881a606f359a30a1628a`.
+Only after retrieval and verification was the relay restarted at
+12:28:49–51. A second journal (SHA-256
+`42eb0934380cdd6a021cf6dd83ef693d8ded9cd3a224a0cf55b22d851b1835ac`)
+has the first as an exact prefix, the same boot ID and a new USB
+link at 66.585 s. Card 0 regained priority at 66.838 s. As intended
+the second log fails wireless-only validation.
+
+This is one completed signed Wi-Fi trial on the paired test card.
+The data no-ACK counter reached four by 53.820 s. Neither an
+authentication retry, recovery after loss of the AP, physical removal
+of USB, a corrected password by touch nor a fresh catalog offer was
+exercised by this trial. The earlier B117 result remains mixed.
