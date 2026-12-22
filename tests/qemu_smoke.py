@@ -13371,6 +13371,9 @@ def mail_check(args, disk):
     bob_tok = "ya29.BobOAuth2BearerToken_987654"
     (disk / "alice-pw.txt").write_text(alice_pw + "\n")
     (disk / "bob-token.txt").write_text(bob_tok + "\n")
+    (disk / "mail_noparse.msh").write_text(
+        "#!msh\nrequires: console network tls\nmail --account alice check\n"
+    )
     (disk / "send-body.txt").write_text("Hardware test report from MIND Core console.\n.dot-stuffed line preserved.\n")
     attach_payload = bytes((i * 17 + 3) & 0xFF for i in range(317))
     attach_sha = hashlib.sha256(attach_payload).hexdigest()
@@ -13513,11 +13516,17 @@ def mail_check(args, disk):
         require(searched, "UID 2 [U]")
         assert "UID 1" not in searched, searched
 
-        # 7. Read hostile HTML + attachment message: real link target shown, hidden/script stripped, attachment sanitized
-        #    and saved to ram:notes.txt, and ZERO remote image requests to canary_port!
+        # 7. Read hostile HTML + attachment message: parsed inside isolated `parse --session` helper (MC-11.11),
+        #    real link target shown, hidden/script stripped, attachment sanitized and saved to ram:notes.txt, and
+        #    ZERO remote image requests to canary_port! Also verify refusal when SLOT_PARSE is withheld.
+        noparse_out = vm.command("msh mail_noparse.msh", timeout=60)
+        require_all(noparse_out, "MC-11.11", "mail exited with 4")
+
         read_out = vm.command("mail --account alice read 2 --save-attachments ram:", timeout=90)
         require_all(
             read_out,
+            "Parser: isolated parse --session helper (PID ",
+            "MC-11.11",
             "[privacy: 1 remote image(s) blocked — never fetched]",
             "https://trusted.mind.test/login <https://real-verify.mind.test/check>",
             "[attachment #1: notes.txt",

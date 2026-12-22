@@ -1863,6 +1863,284 @@ pub fn layout_dom(dom: &ParsedDom, existing_forms: Option<&[HtmlForm]>, max_widt
     }
 }
 
+/// Reduces a pre-parsed `ParsedDom` (received from the isolated `parse --session` helper, `MC-11.11`) into bounded
+/// sanitized plain text with inline real link destinations (`mail`'s default, `MC-11.5`), zero remote-image fetches,
+/// and suppressed script/style/hidden subtrees, without parsing raw HTML bytes in the caller.
+pub fn reduce_dom_to_text(dom: &ParsedDom) -> ReducedHtml {
+    reduce_dom(dom, LinkStyle::Inline)
+}
+
+/// Reduces a pre-parsed `ParsedDom` into bounded sanitized plain text according to `link_style`.
+pub fn reduce_dom(dom: &ParsedDom, link_style: LinkStyle) -> ReducedHtml {
+    struct DomReducer<'a> {
+        dom: &'a ParsedDom,
+        link_style: LinkStyle,
+        out: String,
+        links: Vec<HtmlLink>,
+        list_stack: Vec<Option<usize>>,
+        quote_level: usize,
+        pre_depth: usize,
+        remote_images_blocked: usize,
+        truncated: bool,
+    }
+
+    impl<'a> DomReducer<'a> {
+        fn line_break(&mut self) {
+            while self.out.ends_with(' ') {
+                self.out.pop();
+            }
+            if !self.out.is_empty() && !self.out.ends_with('\n') {
+                self.out.push('\n');
+            }
+        }
+
+        fn emit_quote_if_sol(&mut self) {
+            if self.out.ends_with('\n') {
+                for _ in 0..self.quote_level.min(8) {
+                    self.out.push_str("> ");
+                }
+            }
+        }
+
+        fn push_text(&mut self, raw: &str, anchor_label: Option<&mut String>) {
+            let sanitized = sanitize_text(raw);
+            if sanitized.is_empty() {
+                return;
+            }
+            if let Some(al) = anchor_label {
+                al.push_str(&sanitized);
+            }
+            if self.pre_depth > 0 {
+                for ch in sanitized.chars() {
+                    if self.out.len() >= MAX_TEXT_OUT {
+                        self.truncated = true;
+                        break;
+                    }
+                    if ch == '\n' {
+                        while self.out.ends_with(' ') {
+                            self.out.pop();
+                        }
+                        self.out.push('\n');
+                        for _ in 0..self.quote_level.min(8) {
+                            self.out.push_str("> ");
+                        }
+                    } else {
+                        self.out.push(ch);
+                    }
+                }
+            } else {
+                for ch in sanitized.chars() {
+                    if self.out.len() >= MAX_TEXT_OUT {
+                        self.truncated = true;
+                        break;
+                    }
+                    if ch.is_ascii_whitespace() {
+                        if !self.out.is_empty() && !self.out.ends_with(' ') && !self.out.ends_with('\n') {
+                            self.out.push(' ');
+                        }
+                    } else {
+                        self.emit_quote_if_sol();
+                        self.out.push(ch);
+                    }
+                }
+            }
+        }
+
+        fn walk(&mut self, idx: usize, mut anchor_label: Option<&mut String>) {
+            if self.out.len() >= MAX_TEXT_OUT {
+                self.truncated = true;
+                return;
+            }
+            let Some(n) = self.dom.nodes.get(idx) else { return };
+            match n.kind {
+                whatwg::DomKind::Comment | whatwg::DomKind::Doctype | whatwg::DomKind::Fragment => return,
+                whatwg::DomKind::Text => {
+                    self.push_text(&n.text, anchor_label);
+                    return;
+                }
+                whatwg::DomKind::Document => {
+                    for &ch in &n.children {
+                        self.walk(ch, anchor_label.as_deref_mut());
+                    }
+                    return;
+                }
+                whatwg::DomKind::Element => {}
+            }
+
+            if n.ns != whatwg::DomNs::Html || n.is_hidden() {
+                return;
+            }
+            let tag = n.tag.as_str();
+            match tag {
+                "script" | "style" | "head" | "title" | "meta" | "link" | "template" | "noembed" => return,
+                "br" => {
+                    while self.out.ends_with(' ') {
+                        self.out.pop();
+                    }
+                    self.out.push('\n');
+                    if self.pre_depth > 0 {
+                        for _ in 0..self.quote_level.min(8) {
+                            self.out.push_str("> ");
+                        }
+                    }
+                    return;
+                }
+                "hr" => {
+                    self.line_break();
+                    self.out.push_str("---");
+                    self.line_break();
+                    return;
+                }
+                "img" => {
+                    if let Some(src) = n.attr("src") {
+                        let s = src.trim();
+                        if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("//") {
+                            self.remote_images_blocked += 1;
+                        }
+                    }
+                    if let Some(alt) = n.attr("alt") {
+                        let clean_alt = sanitize_inline(alt);
+                        if !clean_alt.is_empty() {
+                            let tok = format!("[image: {clean_alt}]");
+                            if let Some(al) = anchor_label {
+                                if !al.is_empty() && !al.ends_with(' ') {
+                                    al.push(' ');
+                                }
+                                al.push_str(&tok);
+                            }
+                            if self.out.ends_with('\n') {
+                                self.emit_quote_if_sol();
+                            } else if !self.out.is_empty() && !self.out.ends_with(' ') {
+                                self.out.push(' ');
+                            }
+                            self.out.push_str(&tok);
+                        }
+                    }
+                    return;
+                }
+                "a" | "area" => {
+                    let href = n.attr("href").and_then(sanitize_href);
+                    let label_start = self.out.len();
+                    let mut raw_label = String::new();
+                    for &ch in &n.children {
+                        self.walk(ch, Some(&mut raw_label));
+                    }
+                    finish_anchor(
+                        ActiveAnchor {
+                            href,
+                            label_start_char: label_start,
+                            raw_label,
+                        },
+                        self.link_style,
+                        &mut self.out,
+                        &mut self.links,
+                    );
+                    return;
+                }
+                _ => {}
+            }
+
+            let is_heading = matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+            let is_para = matches!(
+                tag,
+                "p" | "div" | "section" | "article" | "header" | "footer" | "main" | "table"
+            );
+
+            if is_heading {
+                ensure_paragraph_break(&mut self.out);
+                let level = (tag.as_bytes()[1] - b'0') as usize;
+                for _ in 0..level {
+                    self.out.push('#');
+                }
+                self.out.push(' ');
+            } else if is_para {
+                ensure_paragraph_break(&mut self.out);
+            } else if tag == "blockquote" {
+                ensure_paragraph_break(&mut self.out);
+                self.quote_level += 1;
+                for _ in 0..self.quote_level.min(8) {
+                    self.out.push_str("> ");
+                }
+            } else if matches!(tag, "pre" | "listing" | "xmp" | "plaintext") {
+                ensure_paragraph_break(&mut self.out);
+                self.pre_depth += 1;
+            } else if tag == "ul" {
+                self.line_break();
+                self.list_stack.push(None);
+            } else if tag == "ol" {
+                self.line_break();
+                let start_no = n
+                    .attr("start")
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .saturating_sub(1);
+                self.list_stack.push(Some(start_no));
+            } else if tag == "li" {
+                self.line_break();
+                self.emit_quote_if_sol();
+                let depth = self.list_stack.len().saturating_sub(1).min(6);
+                for _ in 0..depth {
+                    self.out.push_str("  ");
+                }
+                if let Some(Some(counter)) = self.list_stack.last_mut() {
+                    *counter += 1;
+                    self.out.push_str(&format!("{}. ", *counter));
+                } else {
+                    self.out.push_str("- ");
+                }
+            } else if tag == "tr" {
+                self.line_break();
+            } else if matches!(tag, "td" | "th")
+                && !self.out.is_empty()
+                && !self.out.ends_with('\n')
+                && !self.out.ends_with("  ")
+            {
+                self.out.push_str("  ");
+            }
+
+            for &ch in &n.children {
+                self.walk(ch, anchor_label.as_deref_mut());
+            }
+
+            if tag == "blockquote" {
+                self.quote_level = self.quote_level.saturating_sub(1);
+                ensure_paragraph_break(&mut self.out);
+            } else if matches!(tag, "pre" | "listing" | "xmp" | "plaintext") {
+                self.pre_depth = self.pre_depth.saturating_sub(1);
+                ensure_paragraph_break(&mut self.out);
+            } else if tag == "ul" || tag == "ol" {
+                self.list_stack.pop();
+                ensure_paragraph_break(&mut self.out);
+            } else if is_para || is_heading {
+                ensure_paragraph_break(&mut self.out);
+            } else if tag == "tr" || tag == "li" {
+                self.line_break();
+            }
+        }
+    }
+
+    let mut red = DomReducer {
+        dom,
+        link_style,
+        out: String::new(),
+        links: Vec::new(),
+        list_stack: Vec::new(),
+        quote_level: 0,
+        pre_depth: 0,
+        remote_images_blocked: 0,
+        truncated: dom.truncated,
+    };
+    if !dom.nodes.is_empty() {
+        red.walk(0, None);
+    }
+    ReducedHtml {
+        text: finalize_whitespace(&red.out),
+        links: red.links,
+        remote_images_blocked: red.remote_images_blocked,
+        truncated: red.truncated,
+    }
+}
+
 /// Parses `html` locally into an `HtmlPage` (for host tests; on MIND Core, `www` parses raw HTML inside its isolated
 /// `mind::parse::Session` helper and calls `layout_dom` directly, `MC-11.11`).
 pub fn parse_page(html: &str, max_width: usize) -> HtmlPage {
