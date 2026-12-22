@@ -65,6 +65,9 @@ the kernel and the RAM test program. There is no UEFI entry, firmware
 variable service, EFI RTC, GOP or screen. No evidence of physical
 interrupts, return to Android or storage on the handset follows from
 these emulator runs. The UEFI profile above has a separate scope.
+At 88a2c8349 the front end also refuses overlapping firmware initrd
+bounds before publishing the map. The [host and QEMU results](../../boards/xiaomi-mi-max3.md#initrd-bounds-on-the-ram-path-2026-12-22-utc)
+do not verify actual firmware placement.
 
 ## Not covered by any test
 

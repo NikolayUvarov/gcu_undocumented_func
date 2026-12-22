@@ -350,6 +350,13 @@ checked an exact boundary and a one-page overlap with the first
 WLAN reservation in QEMU. The observer rejected an unchanged
 Android boot on the physical handset.
 
+### Firmware ramdisk check, 2026-12-22 UTC
+
+At 88a2c8349 the loader checks for overlap with the firmware initrd
+before passing the arena to the kernel. The [updated package and tests](../docs/boards/xiaomi-mi-max3.md#initrd-bounds-on-the-ram-path-2026-12-22-utc)
+supersede the earlier staged file. Both reviews are pending (786caa524).
+The phone is still in Android.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
