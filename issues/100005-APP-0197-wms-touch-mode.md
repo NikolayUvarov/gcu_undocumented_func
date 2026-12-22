@@ -11,7 +11,7 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
 1. **The mode.** `touch = auto | on | off` in `data/wm.conf` and Settings. `auto` turns it on when the native panel stands upright (taller than wide, as BootInfo gives it), as a phone's does. Each change is logged.
    - Changed on 2026-12-16 from "when a touch panel gives input and no mouse has moved": the input reaching wm cannot tell a finger from a pointer (QEMU's tablet and a touchpad give absolute positions too, and the ABI has no touch flag). A touch flag from the input path would be KRN's and DRV's; until then the owner sets `on` or `off` where the panel's shape misleads.
 2. **Larger targets.** In touch mode, wm's scale is chosen so that a title bar, a menu line and a button are at least about 7 mm high, from the screen's size where the board gives it, else from a board setting. The owner's explicit scale still wins.
-3. **Full-screen windows.** A window opens full screen. The list of windows (Alt+Tab's) is a strip a finger can reach.
+3. **Full-screen windows.** A window fills the area between the bars, which stay with their icons (the maintainer's decision, 2026-12-22; first written as "opens full screen"). The list of windows (Alt+Tab's) is a strip a finger can reach.
 4. **Gestures** that need no keyboard:
    - a long press is the second button;
    - a swipe in from the left edge opens the menu;
@@ -41,7 +41,7 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
   - each gesture from a sequence of touches, long press included;
   - the keyboard's keys; opened and hidden by touch with no click through, the focus, the caret and the text kept, a dismissal kept for the field; both orientations at 100 %, 150 % and 200 %, a turn with it open, a press whose target goes away;
   - the launcher's tree: a group entered, back, close, a scroll, a program started once by a tap and not by a hold.
-- A QEMU check with a touch device (`virtio-tablet` standing in for the panel; it is no phone, MC-12.1): the mode turns on, a window opens full screen, the menu opens by a swipe, the launcher's icon opens the tree and a program is started from it, a word is typed on the on-screen keyboard.
+- A QEMU check with a touch device (`virtio-tablet` standing in for the panel; it is no phone, MC-12.1): the mode turns on, a window fills the area between the bars, the menu opens by a swipe, the launcher's icon opens the tree and a program is started from it, a word is typed on the on-screen keyboard.
 - The phone: MOB's or the maintainer's run, recorded apart.
 
 ## Progress
@@ -80,7 +80,7 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
 - **2026-12-21: items 3 and 4, windows that fill the screen and gestures.**
   - Item 3, in `wm/src/desk.rs` (`Wm::adopt`, `Wm::list_row`):
     - In touch mode a window that comes is maximized: it fills the area between the bars on its screen, as `Alt+Enter` does. `Alt+Enter` or `[⇕]` gives it its own frame back, and a drag of the title moves it.
-    - **A change from the plan, and why.** The plan says "full screen". `Alt+F`'s full screen hides the bars and the two icons, and on a phone with no keyboard those are the other way, beside the gestures, to the launcher, the keys, the windows and the notices. So a window keeps them. `Alt+F` still gives a window the whole screen. Making that the default in touch mode is the maintainer's call, and a setting can add it.
+    - **A change from the plan, and why.** The plan says "full screen". `Alt+F`'s full screen hides the bars and the two icons, and on a phone with no keyboard those are the other way, beside the gestures, to the launcher, the keys, the windows and the notices. So a window keeps them. `Alt+F` still gives a window the whole screen. The maintainer kept the bars (2026-12-22, in this session's chat), and item 3 of the plan now says so.
     - The list of windows (`Alt+L`, the top bar's item, the swipe from the bottom) has entries a target high in touch mode (72 pixels: 5 rows at 100 %), each line in the middle of its strip, where all of them fit; else one row each, as before. A tap on an entry brings that window to the front.
   - Item 4, in `wm/src/launcher.rs` (`edges`, `gesture`: `EDGE_PX` = 24, `SWIPE_PX` = 64) and `wm/src/desk.rs` (`Finger`, `finger_moved`, `hold`, `swiped`, `second_button`):
     - **Holding a press back.** In touch mode a press of the first button in the normal mode waits until it is known. That covers a press on a window, a frame, a bar or the desktop. It does not cover the icons, the shortcuts, the keys, a drag already going or a whole-screen grant.
