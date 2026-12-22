@@ -1,6 +1,6 @@
-# 100005-MOB-0086 — Keep the POCO Windows serial relay across a temporary USB inventory failure
+# 100005-MOB-0086 — Keep the POCO Windows serial relay across a temporary USB inventory failure — done
 
-**Type:** host tooling · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** none · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-12.1, MC-12.3
+**Type:** host tooling · **Owner:** MOB · **Priority:** P1 · **Status:** done (2026-12-22) · **Blocked by:** none · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -26,5 +26,13 @@ retries. Reuse the existing Ethernet filter over a local socket pair.
 
 ## Related
 
-[Previous Linux supervisor](../issues-done/100005-MOB-0084-poco-relay-reboots.done)
+[Previous Linux supervisor](100005-MOB-0084-poco-relay-reboots.done)
 and [board record](../docs/boards/poco-c40-usb-relay.md).
+
+## Resolution
+
+840b23e7b and 5a3098917 added the paired Windows supervisor and
+local socket transport. The workstation uses it now. An inventory
+timeout is covered by simulation. The physical check covered the
+USB reconnect, a fresh server log and the route gap. See the
+[run and limitations](../docs/boards/poco-c40-usb-relay.md#windows-com-path-on-leg9-2026-12-22-utc).
