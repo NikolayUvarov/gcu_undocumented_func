@@ -752,6 +752,24 @@ The requested session deadline and device identity checks still apply.
 After a long absence restart it, then resume the existing server
 operation if still pending. Only one relay should own the port.
 
+For a Windows-owned COM port under WSL use the same unprivileged
+binary with the following supervisor. Set `BUS` to the physical
+bus ID reported for the paired phone by `usbipd.exe state`.
+
+```sh
+python3 -IB "$src/windows_relay.py" "$PRIVATE/poco-net" "$BUS" < "$PRIVATE/serial"
+```
+
+Keep `windows_acm.ps1` beside the Python entry point. Windows must
+own the device. The script checks the enrolled serial, bus, USB
+VID/PID and the Windows port. It does not bind a device or request
+elevation. The filter's `--local-stream` argument is internal to
+this supervisor and requires a connected Unix stream on stdin.
+A timeout cannot establish a new connection. Three consecutive
+unavailable inventories end the active bridge. A confirmed loss
+ends it immediately and a different identity stops the supervisor.
+Five short sessions or 120 seconds without a match stop retries.
+
 ### Check which path carried the trial
 
 Add `--via usb` or `--via wifi` to the updater command and keep the same
