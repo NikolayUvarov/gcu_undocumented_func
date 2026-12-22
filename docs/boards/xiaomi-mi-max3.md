@@ -1786,3 +1786,16 @@ A one-page overlap stopped at loader reset again (GDB log SHA-256
 `3ac9ab5acd6486eb94b67886e9670634566f86b897849f6e0222196c73d195c8`).
 These are virtual tests. The review request for the new package is
 786caa524 on internal-dev-messages.
+
+### Card check before the first kernel jump, 2026-12-22 UTC
+
+At 12:49:41, with MIUI V12.0.1.0.QEDMIXM still running, ADB
+reported the same public microSD volume identifier as the backup.
+Running `find . -type f -exec sha256sum {} +` at its mount returned
+1,999 paths. Comparing the entire path-to-digest map with the record
+after RAM probe 49 on 2026-12-20 at 07:45:05 gave zero new, missing
+or changed paths. The local summary SHA-256 is
+`68bb59512ac6306b035e2af64f534e10525382346dd6cb2d56b1fa3a4c77c4b2`.
+The observation covers files accessible on that volume through ADB.
+It says nothing about deleted data or private Android app storage.
+No reboot or partition write was requested.
