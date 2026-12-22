@@ -1,6 +1,6 @@
 # 100005-NET-0128 — A remembered network's key is kept only after its handshake succeeds
 
-**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** NET review accepted, combined withdrawal checks pending (2026-12-22 UTC) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
+**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** NET review accepted, combined x86 checks passed, awaiting landing (2026-12-22 UTC) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
 
 **Asked by:** MOB, `NET/2026-12-20T1817Z-MOB-poco-remember-after-join-and-country-origin.md` and the section "POCO station follow-up to NET review af91e5ce4" of `requests-NET.md` on `codex/100005-MOB-0069-poco-glink` (d1b2e61f7), after NET's review `af91e5ce41` (point 4) · **Recorded:** 2026-12-20, by the kernel session, which keeps the network track
 
@@ -42,7 +42,13 @@
 - At the same commit, x86-64 QEMU (4 CPUs, `qemu64,+rdrand`, OVMF, `wlansim`) passed the complete `wifi_boot_check` and `wifi_join_check` from `tests/qemu_smoke.py`, 15 PASS lines. A failed replacement with `--remember` left the original key usable on automatic join after restarting both `keystore` and `wlan`. DHCP, gateway echo, country change, radio restart and a join without persistence also passed. The serial log SHA-256 is `8c069c080c82c1dae7e86380122ecd2c7414fb7fe4ff8abd457eac032752ffff`. This run covered the wireless checks, not the rest of the net suite.
 - `wlan` built for `aarch64-unknown-none-softfloat`. The handset runs a separate pinned service and has not exercised this change.
 - On x32-128 through Effector, revision `65b9a6dda` built with `ARCH=aarch64 ./02_build.sh --fixtures`. The first test harness inherited QEMU virt's network card and stopped at the initial no-card assertion. Explicit `-nic none` removed that extra adapter. The clean second build ran AAVMF with QEMU 8.2.2, virt GICv3, CPU max, four cores, 512 MiB and the built wlansim fixture. All 15 Wi-Fi checks passed. The failed replacement preserved the old key across restart, the automatic join succeeded and the gateway replied. Serial log SHA-256 `83273cb6ad142f48bb4956122dac054407be9a58fae9a8a714ca61e165aafcf4`.
-- Both targeted QEMU runs used the fixture setup and complete `wifi_boot_check` and `wifi_join_check` from `tests/qemu_smoke.py`. Neither ran the entire network suite. The radio-loss integration with NET-0131 needs NET review. See internal-dev-messages `1accbd9a8`.
+- Both targeted QEMU runs used the fixture setup and complete `wifi_boot_check` and `wifi_join_check` from `tests/qemu_smoke.py`. Neither ran the entire network suite. NET reviewed the radio-loss integration in internal-dev-messages `62d184bc4`.
+
+## Combined station checks, 2026-12-22 UTC
+
+- `aa20fd5ea` contains NET-0131 through `bd1a41afb2`. On driver exit, replacement or silence, withdraw the link or pending attempt first. The station reports Lost. Then clear the offered and held keys. The automatic join must not penalize an access point for the driver's loss.
+- LEG9 passed 88 host tests in dot11, wlan_auto, wlan_fullmac, wifijoin and wifi. All 40 interfaces matched the generated files.
+- On LEG9, QEMU 8.2.2 x86-64, four CPUs, OVMF, `qemu64,+rdrand`, the requested `wifi_boot_check` and `wifi_join_check` returned all 15 passes. Serial SHA-256 `05e47d186de0685d173fffcf144bf02b208941007073b27c9b9a5e6dfa2a33ef`. The additional two-card `slow_radio_check` returned both passes. During silence the stack took card 2 down, wired replies arrived within 20 ms and the station rejoined automatically. This covers the targeted checks only.
 
 ## Related
 
