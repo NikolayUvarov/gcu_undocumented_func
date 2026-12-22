@@ -46,6 +46,13 @@ The two-descriptor builder and raw entry are implemented. Six android_info tests
 
 See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc) at 085f09c2a.
 
+### Firmware ramdisk check, 2026-12-22 UTC
+
+At 88a2c8349 the loader checks for overlap with the firmware initrd
+before passing the arena to the kernel. The [updated package and tests](../docs/boards/xiaomi-mi-max3.md#initrd-bounds-on-the-ram-path-2026-12-22-utc)
+supersede the earlier staged file. Both reviews are pending (786caa524).
+The phone is still in Android.
+
 ## Related
 
 [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), [205-PRT-0022](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md).

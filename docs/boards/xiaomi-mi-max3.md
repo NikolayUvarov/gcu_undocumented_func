@@ -1746,3 +1746,43 @@ delay still require independent observation of the trial.
 The ordinary AArch64 files and block store group at 085f09c2a
 also completed successfully on x32-128 via Effector. It did not
 exercise the phone's microSD controller.
+
+### Initrd bounds on the RAM path, 2026-12-22 UTC
+
+The earlier scratch probe checked `linux,initrd-start` and
+`linux,initrd-end` separately from fixed reservations. The first
+RAM front end only checked reservations. The v0 wrapper declares
+a ramdisk address of 0x1000000 and the uncompressed test Image
+is 36,597,760 bytes. These fields do not establish the addresses
+used by ABL. No actual overlap on the handset was observed.
+
+At 88a2c8349 the loader checks both endpoints in the supplied
+tree before publishing the two-descriptor map. Either both are
+absent or they must form a same-width pair of four- or eight-byte
+addresses with the end strictly above the start. A half-open
+range touching either boundary is allowed. Intersecting even
+the final byte of the Image is refused. Nothing accesses the
+ramdisk via the supplied addresses. Firmware placement of the
+Image and initial entry stack remains a trust assumption.
+
+On LEG9, eight android_info host cases (including the final byte,
+partial bounds and duplicate chosen node), 15 FDT and nine boot ABI
+cases passed. The four wrapper tests and two independent builds
+passed. The new staged v0 file is 278,528 bytes, SHA-256
+`1a17fd0e7be17582f20e754181ea1e5b6620eb66aa547f86a3d30f78294b3cf8`.
+The earlier 6014f1b8 package was superseded before any handset launch.
+The checked USB guest now selects the new hash. The transport
+preflight returned `MILESTONE package and transport verified, Android active`.
+No user approval was consumed and no restart was requested.
+
+The same [QEMU commands](../../tools/nitrogen_probe/README.md#ram-only-kernel-checks)
+with the new loader passed all nine raw cases including HVC return
+at 12.08 s, tick acknowledgement at 18.10 s and forced timeout
+return at 30.12 s (serial log SHA-256
+`71a82f671f556ba18628e261edec56764d7a30a072726b8a38af0da2c312b9af`).
+The packaged SMC check with `--guard` reached the pre-SMC breakpoint
+at the four safe placements above in 12.06, 12.81, 12.77 and 12.80 s.
+A one-page overlap stopped at loader reset again (GDB log SHA-256
+`3ac9ab5acd6486eb94b67886e9670634566f86b897849f6e0222196c73d195c8`).
+These are virtual tests. The review request for the new package is
+786caa524 on internal-dev-messages.
