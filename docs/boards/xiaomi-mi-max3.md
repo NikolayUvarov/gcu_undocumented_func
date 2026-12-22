@@ -1799,3 +1799,26 @@ or changed paths. The local summary SHA-256 is
 The observation covers files accessible on that volume through ADB.
 It says nothing about deleted data or private Android app storage.
 No reboot or partition write was requested.
+
+### Simulated firmware ramdisk placement, 2026-12-22 UTC
+
+On 21c2057b7, the command below ran ten QEMU cases on the same
+`1a17fd0e…` package as the USB guest. The command compares the
+original image and tree before editing only a disposable copy of
+the tree passed in x0.
+
+```sh
+python3 -B tools/nitrogen_probe/test_ram_handset.py "$out/milestone-reset.elf" \
+  --package "$out/bounds/milestone54.img" --guard --initrd-guard
+```
+
+The three original placements and the two WLAN boundary checks
+passed. In the five new cases the Image was at 0x80201000. With
+the 4 KiB ramdisk just beyond the Image, both 32-bit and 64-bit
+bounds reached the pre-IRQ milestone, stopping before SMC at
+13.56 and 13.00 seconds of host time respectively. Starting the
+ramdisk one byte earlier in either encoding reached loader reset
+before kernel entry. So did omitting the 64-bit end. The log SHA-256
+is `225108ea289f132d3faadb9eb83f794dd3c82a5ff85bdc75cdbdb540082f8fda`.
+All four package tests passed. These synthetic inputs do not establish
+the device's actual placement or its ability to return from MIND.

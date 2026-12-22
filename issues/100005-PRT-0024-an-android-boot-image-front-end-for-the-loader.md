@@ -53,6 +53,12 @@ before passing the arena to the kernel. The [updated package and tests](../docs/
 supersede the earlier staged file. Both reviews are pending (786caa524).
 The phone is still in Android.
 
+### Simulated firmware bounds, 2026-12-22 UTC
+
+All ten [QEMU cases](../docs/boards/xiaomi-mi-max3.md#simulated-firmware-ramdisk-placement-2026-12-22-utc)
+and four host package tests passed on 21c2057b7. This changes only the
+test harness and does not change the package under review.
+
 ## Related
 
 [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), [205-PRT-0022](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md).

@@ -357,6 +357,12 @@ before passing the arena to the kernel. The [updated package and tests](../docs/
 supersede the earlier staged file. Both reviews are pending (786caa524).
 The phone is still in Android.
 
+### Simulated firmware bounds, 2026-12-22 UTC
+
+All ten [QEMU cases](../docs/boards/xiaomi-mi-max3.md#simulated-firmware-ramdisk-placement-2026-12-22-utc)
+and four host package tests passed on 21c2057b7. This changes only the
+test harness and does not change the package under review.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
