@@ -1718,3 +1718,31 @@ AArch64 groups for GICv2 with GICv2m, U-Boot, memory above 4 GiB,
 16 CPUs, the USB image and tools. The wrapper test did not execute
 ABL, start a second CPU on the phone or touch its card. The original
 system remains the default.
+
+### RAM placement and return controls, 2026-12-22 UTC
+
+On LEG9 at 8bfbb2339 the command above with `--guard` checked
+the same package (SHA-256 beginning 6014f1b8c18aabe6) under QEMU.
+The three previous placements reached the kernel reset instruction
+in 12.06, 12.79 and 12.77 s. With the tree at 0x80000000, an Image
+at 0x83319000 ended exactly where the first WLAN reservation starts
+(0x85600000). The kernel reached the reset instruction in 12.93 s.
+Moving the start to 0x8331a000 made the last 4 KiB overlap the
+reservation. Of the two GDB breakpoints at kernel entry and loader
+reset, the latter fired first. No physical addresses were chosen
+on the phone. Log SHA-256
+`734ba17888fec3ad5618e6b0a801c76f42d7e51ddb18bb16ab87925079d270c2`.
+
+At 6e713a560 all five host tests of
+[the return observer](../../tools/nitrogen_probe/README.md#read-the-android-return-time)
+passed. On the connected MIUI V12.0.1.0.QEDMIXM device the reader
+took a baseline over ADB. A synthetic send event followed by seven
+samples from the same running Android produced the expected refusal
+`Android did not return on one new boot` (log SHA-256
+`e9e96c059eab37d680686943ec53ef8fd76e313f7e87b321c88508924e8d86c7`).
+No guest was sent in this check. A future new boot and a plausible
+delay still require independent observation of the trial.
+
+The ordinary AArch64 files and block store group at 085f09c2a
+also completed successfully on x32-128 via Effector. It did not
+exercise the phone's microSD controller.

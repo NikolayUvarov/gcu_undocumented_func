@@ -27,8 +27,8 @@
 ## Acceptance criteria
 
 - [ ] **QEMU `virt`,** entered with the MMU off (a raw loader, as `tools/nitrogen_probe/test_virt_entry.py`), reaches init. The usual suites, entered by UEFI, are unchanged.
-- [ ] **CPUs:** with `cpu_count` 1 and a four-CPU tree, one CPU runs and the line says so. With `cpu_count` 4, all four run.
-- [ ] **The milestone test kernel** resets by PSCI at its time on QEMU, with interrupts never enabled.
+- [x] **CPUs:** with `cpu_count` 1 and a four-CPU tree, one CPU runs and the line says so. With `cpu_count` 4, all four run.
+- [x] **The milestone test kernel** resets by PSCI at its time on QEMU, with interrupts never enabled.
 - [ ] The kernel budget is recounted, and its entry is reviewed by KRN.
 
 ## RAM trial progress, 2026-12-22 UTC

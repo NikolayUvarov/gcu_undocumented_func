@@ -30,7 +30,7 @@ If any of these does not take on a phone, the tick never comes and the kernel ha
 ## Acceptance criteria
 
 - [ ] QEMU `virt` with GICv3 and the A733's QEMU stand-ins are unchanged: the usual suites, GICv2 with GICv2m untouched.
-- [ ] A test kernel whose `RWP` never clears says which wait ran out and stops.
+- [x] A test kernel whose `RWP` never clears says which wait ran out and stops.
 - [ ] **On nitrogen,** with 100005-KRN-0420's milestone kernel: the tick is seen, or the line that names the failure is shown by its timed return. Only for that phone and build (MC-12.1).
 
 ## RAM trial progress, 2026-12-22 UTC

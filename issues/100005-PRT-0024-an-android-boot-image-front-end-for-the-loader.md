@@ -32,13 +32,13 @@
 
 ## Acceptance criteria
 
-- [ ] **QEMU `virt`** (aarch64, one CPU, GICv3, SMC or HVC): the front end, given an Image load and an FDT, reaches init with the frame pool equal to the arena. A tree reservation that overlaps the Image is refused with a line naming it.
-- [ ] **Host tests** of the `BootInfo` builder from an FDT:
+- [x] **QEMU `virt`** (aarch64, one CPU, GICv3, SMC or HVC): the front end, given an Image load and an FDT, reaches init with the frame pool equal to the arena. A tree reservation that overlaps the Image is refused with a line naming it.
+- [x] **Host tests** of the `BootInfo` builder from an FDT:
   - the map holds only the payload;
   - one CPU;
   - a malformed or truncated tree is refused.
 - [ ] **On nitrogen,** with MOB's harness: the kernel's milestone and its timed PSCI return (100005-KRN-0420) are seen. Only for that phone and build, as timing evidence (MC-12.1).
-- [ ] `docs/profile` and the board note say what this path does not give: no firmware variables, no EFI RTC, no screen, one CPU, and memory only inside the payload.
+- [x] `docs/profile` and the board note say what this path does not give: no firmware variables, no EFI RTC, no screen, one CPU, and memory only inside the payload.
 
 ## RAM trial progress, 2026-12-22 UTC
 
