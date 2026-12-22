@@ -94,6 +94,8 @@ pub struct MapCheck {
     pub event: u32,
     pub detail: &'static str,
     pub maps: u16,
+    pub outstanding: u16,
+    pub deferred: usize,
     pub passive_flow: bool,
     pub flow: bool,
 }
@@ -190,7 +192,10 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
 
     pub fn tx_check(&self) -> TxCheck { self.tx_check }
 
-    pub fn map_check(&self) -> MapCheck { MapCheck { flow: self.flow_pool.is_some(), ..self.mapping } }
+    pub fn map_check(&self) -> MapCheck {
+        MapCheck { flow: self.flow_pool.is_some(), deferred: self.queue.count,
+            outstanding: self.peers.0.iter().map(|w| w.count_ones() as u16).sum(), ..self.mapping }
+    }
 
     fn ready(&self, pipe: usize, ring: usize, size: usize, slot: usize) -> Result<(), Error> {
         let ce = ce_base(pipe);
@@ -241,7 +246,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let (pipe, ring, size, slot, buf) = if htt { (1, 1024, 32, self.htt % 32, 49152) }
             else { (2, 0, 64, self.rx % 64, 8192 + (self.rx % 12) * BUF) };
         let ce = ce_base(pipe);
-        let mapping = matches!(self.stage, "MAP" | "PROBE FLOW" | "MGMT" | "ASSOC" | "UP" | "KEY" | "SURVEY" | "HTT TX");
+        let mapping = self.stage.starts_with("CLEAR ") || matches!(self.stage, "MAP" | "PROBE FLOW" | "MGMT" | "ASSOC" | "UP" | "KEY" | "SURVEY" | "HTT TX");
         if mapping {
             self.mapping = MapCheck { phase: if self.stage == "MAP" || self.stage == "PROBE FLOW" { self.mapping.phase } else { self.stage },
                 maps: self.mapping.maps,
@@ -525,8 +530,9 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         Ok(())
     }
 
-    fn teardown(&mut self) -> Result<(), Error> {
+    fn teardown(&mut self, linked_rx: Option<&mut wmi::WcnRadio>) -> Result<(), Error> {
         if self.failed { return Err(Error::Transport); }
+        self.stage = "CLEAR DOWN";
         let ap = self.ap.ok_or(Error::Transport)?;
         let mut buf = [0; 128];
         if self.up {
@@ -534,28 +540,52 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             self.command(&buf[..12])?;
             self.up = false;
         }
+        self.stage = "CLEAR DELETE";
         let n = wmi::station_peer(ap, false, &mut buf).map_err(|_| Error::Transport)?;
         self.removing = true;
         self.delete_reply = Some(ap);
         self.command(&buf[..n])?;
+        self.stage = "CLEAR UNMAP";
         let start = (self.now)();
         while !self.peers.empty() { self.defer(true)?; self.wait(start)?; }
+        self.stage = "CLEAR STOP";
         let n = wmi::station_stop(&mut buf).map_err(|_| Error::Transport)?;
         self.command(&buf[..n])?;
+        self.stage = "CLEAR STOP ACK";
         self.vdev_ack(false)?;
+        self.check.stopped = true;
         self.ap = None;
         self.removing = false;
         self.started = false;
         // The next measured probe must not inherit the live pool or its delayed release.
         if self.measured.is_some() && self.flow_pool.is_some() {
+            self.stage = "CLEAR FLOW";
             let start = (self.now)();
             while self.flow_pool.is_some() { self.defer(true)?; self.wait(start)?; }
         }
         self.channel = 0;
-        // A deferred receive still owns ring slots. Refuse another join rather than reusing its DMA.
+        self.stage = "CLEAR RX";
+        self.retire_rx(linked_rx).map_err(|why| {
+            self.mapping.detail = why;
+            Error::Transport
+        })?;
+        self.stage = "CLEARED";
+        Ok(())
+    }
+
+    // After STOP, validate all deferred ownership together. Never deliver frames into a new session.
+    fn retire_rx(&mut self, linked_rx: Option<&mut wmi::WcnRadio>) -> Result<(), &'static str> {
         let mut out = Zeroizing::new([0; BUF]);
+        let mut taken = 0;
         while self.queue.count != 0 {
-            if matches!(self.queue.pop(&mut *out)?, Incoming::Htt(_)) { return Err(Error::Transport); }
+            if let Incoming::Htt(n) = self.queue.pop(&mut *out).map_err(|_| "RX QUEUE")? {
+                if linked_rx.is_none() || self.flow_pool.is_some() { return Err("RX PENDING"); }
+                let (items, _) = wmi::rx_ring::station_items(&out[..n], true)?;
+                for item in items { wmi::rx_ring::checked_slot(self.dma, item, &mut taken)?; }
+            }
+        }
+        if taken != 0 {
+            wmi::rx_ring::repost(linked_rx.ok_or("RX STATE")?, self.dma, taken)?;
         }
         Ok(())
     }
@@ -668,8 +698,12 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
         result
     }
 
-    fn clear(&mut self) -> bool {
-        if self.teardown().is_ok() { return true; }
+    fn clear(&mut self, linked_rx: Option<&mut wmi::WcnRadio>) -> bool {
+        match self.teardown(linked_rx) {
+            Ok(()) => return true,
+            Err(Error::Timeout) => self.mapping.detail = "TIMEOUT",
+            Err(_) => {}
+        }
         self.poison();
         false
     }
