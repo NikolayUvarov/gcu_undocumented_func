@@ -73,7 +73,7 @@ The external team's recorder port targets Linux today. It has a register-only tr
 **2026-12-16, step 3 (one camera, two readers): answered from the code and a check that exists. No new check yet.**
 
 - **Across programs, a second reader is refused today.** `video_gw` admits one owner per camera. `admit` in `video_gw/src/choices.rs` returns `Busy` while another task holds the camera, and `mind:video@1.2.0`'s `open` says the same. The `cameras` suite already shows it with the synthetic cameras on x86 QEMU (`cameras_suite` in `tests/qemu_smoke.py`): beside a running `videostub 0 15`, a second `videostub 0 1` gets "Busy". The gate runs that suite in its "keys, shell, tools" group. So the bound is one reader per camera; no second program gets the frames without the owner's help.
-- **Within one program it is covered.** The pixel window ([205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md)) keeps the source apart from the view: a view closes and opens again while the source goes on, so a preview and a writer in one program share one stream. Its QEMU check uses the synthetic source only. The camera path is not checked in QEMU yet.
+- **Within one program it is covered.** The pixel window ([205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done)) keeps the source apart from the view: a view closes and opens again while the source goes on, so a preview and a writer in one program share one stream. Its QEMU check uses the synthetic source only. The camera path is not checked in QEMU yet.
 - **The gap is DRV's.** It is recorded in [requests-DRV.md](requests-DRV.md#a-second-reader-of-one-camera-apps-2026-12-16-for-205-app-0195), next to item 3 ("Video contract") of the A733 recorder request. KRN is not asked for anything yet. The pieces an owner would need to relay its frames already exist: `mem::Pages::share`, a read-only `ipc::mint` and `ipc::revoke`. Step 2's check is where they are tried end to end; until then nothing here says the relay works (MC-12.3).
 - **Still to do for step 3:** the check of two readers once DRV gives a form, first in QEMU with the synthetic source, then MOB's check on the board.
 
@@ -133,6 +133,6 @@ The external team's recorder port targets Linux today. It has a register-only tr
 
 ## Related
 
-- [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md) and [205-APP-0196](205-APP-0196-the-recorders-media-path.md): the same request's other parts.
+- [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done) and [205-APP-0196](205-APP-0196-the-recorders-media-path.md): the same request's other parts.
 - MOB's "A733 native recorder acceptance on the cardless board" in [requests-MOB.md](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14).
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
