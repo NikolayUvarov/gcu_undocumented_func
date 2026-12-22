@@ -1,0 +1,113 @@
+// 800-LNK-0062: linkproto's COBS and CRC-32C (linkproto/src/cobs.rs, crc.rs), with the same results, under proved contracts.
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use get_elem? as item_at };
+
+/// The most bytes COBS turns `n` bytes into.
+pub fn max_encoded(n: usize) -> usize
+    requires { n < 2 ^ 62 }
+    ensures { result ≡ n + n / 254 + 1 }
+{
+    n + n / 254 + 1
+}
+
+/// `data` COBS-encoded into `out`, without the separating zero; its length, or None when `out` is too small.
+pub fn encode(data: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures same_length { length out.new ≡ length out.old }
+    ensures fits { (n : ℕ) → result ≡ Some n → n ≤ length out.new }
+    ensures no_zero { (n : ℕ) → result ≡ Some n → (j : ℕ) → j < n → item_at out.new j ≢ Some 0 }
+{
+    if out.len() == 0 {
+        return None;
+    }
+    let mut code_at: usize = 0;
+    let mut o: usize = 1;
+    let mut code: u8 = 1;
+    let mut i: usize = 0;
+    while i < data.len() {
+        let b = data[i];
+        if b != 0 {
+            if o >= out.len() {
+                return None;
+            }
+            out[o] = b;
+            o += 1;
+            code += 1;
+        }
+        if b == 0 || code == 0xFF {
+            out[code_at] = code;
+            if o >= out.len() {
+                return None;
+            }
+            code_at = o;
+            o += 1;
+            code = 1;
+        }
+        i += 1;
+    }
+    out[code_at] = code;
+    Some(o)
+}
+
+/// COBS-encoded `data` decoded into `out`; its length, or None when it is malformed or `out` is too small.
+pub fn decode(data: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures same_length { length out.new ≡ length out.old }
+    ensures fits { (n : ℕ) → result ≡ Some n → n ≤ length out.new }
+{
+    let mut i: usize = 0;
+    let mut o: usize = 0;
+    while i < data.len() {
+        let code = data[i] as usize;
+        if code == 0 {
+            return None;
+        }
+        if code > data.len() - i {
+            return None;
+        }
+        let n = code - 1;
+        if n > out.len() - o {
+            return None;
+        }
+        let mut k: usize = 0;
+        while k < n {
+            out[o + k] = data[i + 1 + k];
+            k += 1;
+        }
+        o += n;
+        i += code;
+        if code < 0xFF && i < data.len() {
+            if o >= out.len() {
+                return None;
+            }
+            out[o] = 0;
+            o += 1;
+        }
+    }
+    Some(o)
+}
+
+/// One step of the CRC-32C table (reflected polynomial 0x82F63B78) for the byte value `i`.
+fn table_entry(i: u32) -> u32 {
+    let mut c = i;
+    let mut k: u32 = 0;
+    while k < 8 {
+        c = if c & 1 != 0 { 0x82F6_3B78 ^ (c >> 1) } else { c >> 1 };
+        k += 1;
+    }
+    c
+}
+
+/// The CRC-32C of `data` continued from `crc` (0 to start), bit by bit table entries computed per byte.
+pub fn update(crc: u32, data: &[u8]) -> u32 {
+    let mut c = !crc;
+    for &b in data {
+        c = table_entry((c ^ b as u32) & 0xFF) ^ (c >> 8);
+    }
+    !c
+}
+
+/// The CRC-32C of `data`.
+pub fn crc32c(data: &[u8]) -> u32 {
+    update(0, data)
+}

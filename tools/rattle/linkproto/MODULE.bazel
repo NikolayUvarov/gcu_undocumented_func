@@ -1,0 +1,7 @@
+"""800-LNK-0062: linkproto's COBS and CRC-32C under Rattle. `rattle-src` is a link that tools/rattle/setup.sh makes to Rattle's `rattle/` folder."""
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "rattle-src",
+)
