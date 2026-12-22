@@ -30,6 +30,9 @@
 //! 1.4 (550-NET-0096; the maintainer's word of 2026-11-25, «на этапе тестирования мы не привязываемся к странам»):
 //! `set-country` takes `00`, the rules every country allows, as a choice. `keystore` keeps it as it keeps a country,
 //! and an announcement never moves the station from it. A 1.3 client loses nothing: it was answered `invalid` for `00`.
+//!
+//! 1.5 (100005-NET-0128): a successful join call starts a try. Only the first matching link-up can replace a
+//! remembered key. Rebuild clients and station together. The 1.4 write before the handshake is gone.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -39,7 +42,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:wifi";
-pub const VERSION: (u8, u8, u8) = (1, 4, 0);
+pub const VERSION: (u8, u8, u8) = (1, 5, 0);
 const MAJOR: usize = 1;
 
 /// How a network is protected: `wpa2` is RSN with PSK and CCMP, which the station joins, as it joins `open`;
@@ -238,9 +241,11 @@ pub fn scan(endpoint: Endpoint) -> Result<core::result::Result<List<Network, 32>
 }
 
 /// Starts joining the strongest access point of `ssid` from the last scan (`status` follows). `passphrase` empty for
-/// an open network or one the station remembers. `remember` has `keystore` keep the network's key (550-NET-0024): it
-/// alone holds it, and the station gets each handshake's keys from it (MC-11.9); `unsupported` when it cannot. The
-/// passphrase is never answered back. Change badge only.
+/// an open network or one the station remembers. With `remember`, `unsupported` if keystore cannot list its
+/// networks or keeps 16 other names. Only once the selected BSSID has installed both keys does the station ask
+/// keystore to keep the PMK (MC-11.9). A failure, leave, replacement join, timeout or radio loss before that
+/// leaves the earlier key alone. A late refusal is logged and the link stays up. No passphrase is returned.
+/// Change badge only.
 pub fn join(endpoint: Endpoint, ssid: &[u8], passphrase: &str, remember: bool) -> Result<core::result::Result<(), Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
