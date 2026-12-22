@@ -29,7 +29,7 @@ pub trait PeerIo {
     fn data(&mut self, frame: &[u8]) -> Result<(), Error>;
     fn peer_id(&self, id: u16) -> bool;
     fn next(&mut self, out: &mut [u8]) -> Result<Incoming, Error>;
-    fn clear(&mut self) -> bool;
+    fn clear(&mut self, linked_rx: Option<&mut WcnRadio>) -> bool;
 }
 
 pub(crate) fn mac(v: u64) -> Option<Mac> {
@@ -101,7 +101,7 @@ impl<'a> Station<'a> {
         let hs = Supplicant::new(own, ap, &scan::own_rsne(), &b.rsn[..b.rsn_len]).map_err(|_| Error::Unsupported)?;
         radio.clear_link();
         if !io.prepare(ap, channel) {
-            if !io.clear() { radio.transport_failed(); }
+            if !io.clear(None) { radio.transport_failed(); }
             return Err(Error::Transport);
         }
         let sequence = radio.next_management as u16 + 1;
@@ -158,7 +158,9 @@ impl<'a> Station<'a> {
         if matches!(h.subtype, frame::DEAUTHENTICATION | frame::DISASSOCIATION) && body.len() >= 2
             && (h.a1 == self.own || h.a1 == frame::BROADCAST) {
             self.note("DISCONNECT", bytes.len(), Some(u16::from_le_bytes([body[0], body[1]])));
-            return self.end(Error::Left, u16::from_le_bytes([body[0], body[1]]));
+            // Only this management path can own the whole RX queue outside an HTT batch.
+            self.disconnect_inner(u16::from_le_bytes([body[0], body[1]]), true)?;
+            return Err(Error::Left);
         }
         if h.a1 != self.own || body.len() < 6 { return Ok(()); }
         match (self.phase, h.subtype) {
@@ -201,7 +203,12 @@ impl<'a> Station<'a> {
     pub fn leave(&mut self) -> Result<(), Error> { self.disconnect(0) }
 
     fn disconnect(&mut self, reason: u16) -> Result<(), Error> {
+        self.disconnect_inner(reason, false)
+    }
+
+    fn disconnect_inner(&mut self, reason: u16, management: bool) -> Result<(), Error> {
         if self.phase == Phase::Down { return Ok(()); }
+        let linked = self.linked();
         let awaiting = self.pending.is_some() || matches!(self.phase, Phase::Peer(_)) || self.install.is_some();
         self.phase = Phase::Down;
         self.install = None;
@@ -212,7 +219,7 @@ impl<'a> Station<'a> {
         self.radio.clear_link();
         self.radio.push_event(RadioEvent::LinkDown { bssid, channel, reason });
         // Losing a completion leaves firmware with a DMA reference, even if peer cleanup succeeds.
-        let clear = self.io.clear();
+        let clear = self.io.clear((management && linked && !awaiting).then_some(self.radio));
         if !clear || awaiting { self.radio.transport_failed(); }
         if !clear {
             return Err(Error::Transport);

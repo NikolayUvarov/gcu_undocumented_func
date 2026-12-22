@@ -67,3 +67,25 @@ pub fn checked_slot(dma: &dyn Pool, item: &[u8], taken: &mut u128) -> Result<Rec
         && (MIN_ETH_FRAME..=MAX_ETH_FRAME).contains(&len);
     Ok(Record { at, len, attention, ethernet })
 }
+
+/// Publish completed buffers only while the original producer index and pool still match.
+pub(crate) fn repost(radio: &mut super::WcnRadio, pool: &mut dyn Pool, mut taken: u128) -> Result<(), &'static str> {
+    let mut posted = radio.posted_rx;
+    if posted > SLOTS || taken >> SLOTS != 0 || !radio.station_pool(pool) || pool.load(POOL_SIZE) as usize != posted {
+        return Err("RX INDEX");
+    }
+    while taken != 0 {
+        let slot = taken.trailing_zeros() as usize;
+        taken &= taken - 1;
+        let at = RX_BASE + slot * BUF;
+        for i in (0..BUF).step_by(4) { pool.store(at + i, 0); }
+        pool.store(POOL_SIZE + 1024 + posted * 8, (pool.base() + at as u64) as u32);
+        pool.store(POOL_SIZE + 1028 + posted * 8, 0);
+        posted = (posted + 1) % 128;
+    }
+    pool.barrier();
+    pool.store(POOL_SIZE, posted as u32);
+    pool.barrier();
+    radio.posted_rx = posted;
+    Ok(())
+}
