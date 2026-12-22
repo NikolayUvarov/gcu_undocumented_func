@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ramvol  # noqa: E402
+import sd_releases  # noqa: E402
 
 
 class LiveEffector(unittest.TestCase):
@@ -36,6 +37,24 @@ class LiveEffector(unittest.TestCase):
         self.assertEqual(self.files["netpolicy.txt"], b"effector 192.0.2.4 tcp 8443 31536000 10000000000\n")
         self.assertEqual(self.files["data/effector/policy"],
                          b"effector-policy 1\nagent on\nlog ring\nupdate check\nmax-bytes 1048576\n")
+
+    def test_card_reboot_is_independent_of_update_and_never_copied_from_a_donor(self):
+        (self.work / "policy").write_bytes(b"effector-policy 1\nagent on\nreboot on\n")
+        ramvol.live_effector(self.files, self.endpoint, self.work)
+        for install in (False, True):
+            for reboot in (False, True):
+                with self.subTest(install=install, reboot=reboot):
+                    card = self.files.copy()
+                    sd_releases.configure_card(card, allow_install=install, allow_reboot=reboot)
+                    expected = b"effector-policy 1\nagent on\nlog ring\n"
+                    expected += (b"update apply\nmax-bytes 67108864\n" if install
+                                 else b"update check\nmax-bytes 1048576\n")
+                    if reboot:
+                        expected += b"reboot on\n"
+                    self.assertEqual(card["data/effector/policy"], expected)
+                    self.assertEqual(card["data/mode.conf"], b"maintenance\nremote-update\n" if install else b"maintenance\n")
+                    self.assertEqual(card["netpolicy.txt"], self.files["netpolicy.txt"])
+        self.assertNotIn(b"reboot", self.files["data/effector/policy"])
 
     def test_donor_direct_address_is_validated_but_not_copied(self):
         self.endpoint.write_text(self.config + "direct 192.168.1.8:8080\n")
