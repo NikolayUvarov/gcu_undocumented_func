@@ -138,6 +138,17 @@ impl Fabric {
                 if lower { assert!(self.fault.starts_with("w8b-step")); }
                 assert_eq!(self.ram.load(addr + 24), if lower { 4 } else { 2 * cap });
             }
+            0x3003 if self.sent.ends_with(&[0x5006, 0x3003]) => {
+                assert_eq!(self.fault, "w8b-join-flow");
+                assert_eq!(self.ram.load(addr + 12), (79 << 16) | 4);
+                assert_eq!(self.ram.load(addr + 16), 4);
+                assert_eq!(self.ram.load(addr + 20), (18 << 16) | 112);
+                for (i, mhz) in [2412, 2437, 2447, 2462].into_iter().enumerate() {
+                    let entry = addr + 24 + 28 * i;
+                    assert_eq!(core::array::from_fn::<_, 7, _>(|j| self.ram.load(entry + 4 * j)),
+                        [(80 << 16) | 24, mhz, mhz, 0, 0x281, 0, 0]);
+                }
+            }
             0x3003 => {
                 if compare && cap == 2 {
                     assert!(self.sent.ends_with(&[0x5006, 0x4003, 0x3003]));
@@ -618,6 +629,8 @@ fn idle_survey_respects_listen_only_channels_and_consumption_of_scan_done() {
     assert_eq!(radio.pop_event(), Some(wmi::RadioEvent::ScanDone));
     device.io.fault = "partial";
     assert_eq!(device.rescan(&mut radio, &[]), Err(Error::Transport));
+    let trace = device.scan_check();
+    assert_eq!((trace.event, trace.reason, trace.seen, trace.expected), (2, 0, 2, 3));
     assert!(!radio.ready && radio.pop_event().is_none() && device.allowed().is_empty());
 }
 
@@ -1321,6 +1334,35 @@ fn measured_probe_returns_its_pool_before_the_active_start() {
             assert!(dev.peers.empty());
         }
     }
+}
+
+#[test]
+fn after_measured_stop_restore_passive_coverage_once_and_keep_tx_restricted() {
+    let (mut io, mut dma) = Fabric::new();
+    io.fault = "w8b-join-flow";
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    let mut radio = enabled(dev.dma);
+    radio.station_services.management_wmi = true;
+    radio.station_services.peer_confirmation = true;
+    radio.htt_version = (3, 109);
+    radio.tpc_services = Some(0);
+    dev.bind_b54(&radio, settle).unwrap();
+    dev.set_country(&mut radio, *b"UZ", &[(1, 10, true), (6, 10, true), (8, 10, false), (11, 10, true)]).unwrap();
+    assert!(dev.prepare(AP, 8));
+    assert_eq!(dev.rescan(&mut radio, &[]), Err(Error::Busy));
+    assert!(dev.clear());
+    assert_eq!(dev.rescan(&mut radio, &[13]), Err(Error::Unsupported));
+    dev.rescan(&mut radio, &[]).unwrap();
+    assert!(dev.io.sent.ends_with(&[0x5006, 0x3003, 0x3001]));
+    assert_eq!(radio.pop_event(), Some(wmi::RadioEvent::ScanDone));
+    assert_eq!(dev.scan_check().seen, 15);
+    dev.rescan(&mut radio, &[6, 8]).unwrap();
+    assert!(dev.io.sent.ends_with(&[0x3003, 0x3001, 0x3001]));
+    assert_eq!(radio.pop_event(), Some(wmi::RadioEvent::ScanDone));
+    assert_eq!(dev.allowed(), &[8]);
+    assert_eq!(dev.scan_check().seen, 3);
 }
 
 #[test]

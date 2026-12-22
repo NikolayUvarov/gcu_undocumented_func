@@ -540,3 +540,13 @@ renewal and reconnection after a real radio loss separately.
 ### B117 (2026-12-22 UTC)
 
 The [paired trial](../docs/boards/poco-c40-wifi.md#b117-wireless-transfer-and-usb-confirmation-2026-12-22-utc) transferred the signed package over Wi-Fi. Authentication exhausted its retries after reboot. The next survey stopped WCN. USB recovered the trial with fallback A116. Wireless confirmation remains open.
+
+### Rescan after a restricted tune
+
+Restore the current receive list with zero power and passive flags on
+the first survey after replacing the firmware list for a measured tune.
+Keep the peer, START and statistics checks on every new join. Report
+scan reason, frequency and channel coverage before closing the radio.
+Space explicit authentication no-ACK retries by 100 and 200 ms on the
+idle receive path. Keep the existing deadline, count, frame sequence,
+fresh descriptors and one descriptor reserved for association.

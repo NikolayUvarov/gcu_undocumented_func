@@ -366,6 +366,7 @@ fn stats_reply(packet: &[u8], len: &mut usize) -> PowerStats {
 
 impl<I: CeBus, D: Pool> Device<'_, I, D> {
     pub fn check(&self) -> Check { self.check }
+    pub fn scan_check(&self) -> ScanCheck { self.scan }
 
     pub fn stage(&self) -> &'static str { self.stage }
 
@@ -578,6 +579,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             let n = wmi::passive_power_list(ch, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
             self.command(&cmd[..n])?;
             self.check.list_submitted = true;
+            self.narrow_list = true;
         }
         self.channel = ch;
         self.stage = "TUNE";
@@ -710,10 +712,16 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     fn survey(&mut self, radio: &mut wmi::WcnRadio, channels: &[u8]) -> Result<(), Error> {
         let start = (self.now)();
         let mut cmd = [0; 256];
+        self.scan = ScanCheck { expected: (1 << channels.len()) - 1, ..ScanCheck::default() };
+        // The paired tune replaced the firmware list with one channel. Restore only passive channels at zero.
+        if self.narrow_list {
+            let n = wmi::passive_channels(self.listening(), &mut cmd).map_err(|_| Error::Transport)?;
+            self.command(&cmd[..n])?;
+            self.narrow_list = false;
+        }
         let n = radio.repeat_survey(channels, start, &mut cmd).map_err(|_| Error::Transport)?;
         self.command(&cmd[..n])?;
         let mut buf = [0; BUF];
-        let mut seen = 0usize;
         let mut running = false;
         let mut events = 0;
         loop {
@@ -729,21 +737,24 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
                         return Err(Error::Transport);
                     }
                     if word(head, 16) != radio.scan_id() { continue; }
-                    match word(head, 0) {
+                    self.scan.event = word(head, 0);
+                    self.scan.reason = word(head, 4);
+                    self.scan.mhz = word(head, 8);
+                    match self.scan.event {
                         1 if !running => running = true,
                         8 if running => {
                             let pos = channels.iter().position(|&ch| word(head, 8) == 2407 + 5 * u32::from(ch))
                                 .ok_or(Error::Transport)?;
-                            seen |= 1 << pos;
+                            self.scan.seen |= 1 << pos;
                         }
-                        2 if running && word(head, 4) == 0 && seen == (1 << channels.len()) - 1 => {
+                        2 if running && self.scan.reason == 0 && self.scan.seen == self.scan.expected => {
                             radio.on_wmi_event(raw).map_err(|_| Error::Transport)?;
                             return if radio.scanning { Err(Error::Transport) } else { Ok(()) };
                         }
                         _ => return Err(Error::Transport),
                     }
                 }
-                wmi::WMI_MGMT_RX_EVENTID if running && seen != 0 => {
+                wmi::WMI_MGMT_RX_EVENTID if running && self.scan.seen != 0 => {
                     radio.on_wmi_event(raw).map_err(|_| Error::Transport)?;
                 }
                 0x4002 | 0x401f => {}

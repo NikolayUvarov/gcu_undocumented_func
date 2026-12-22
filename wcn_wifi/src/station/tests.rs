@@ -867,17 +867,26 @@ fn retry_authentication_keeps_its_sequence_and_resets_the_budget_for_association
     let tx = io.tx.clone();
     let mut s = join(&mut r, &mut io);
     s.wmi_event(&completion(0, 3, false), 1).unwrap();
-    assert_eq!(s.pending, Some(1));
+    assert_eq!(s.pending, None);
     s.wmi_event(&completion(0, 0, false), 2).unwrap();
+    s.wmi_event(&auth(), 3).unwrap();
+    s.pump(&[0; 32], 100).unwrap();
+    assert_eq!(s.pending, None);
+    assert_eq!(s.phase, Phase::Authentication);
+    s.pump(&[0; 32], 101).unwrap();
     assert_eq!(s.pending, Some(1));
-    s.wmi_event(&completion(1, 3, true), 3).unwrap();
-    s.wmi_event(&completion(2, 0, false), 4).unwrap();
-    s.wmi_event(&auth(), 5).unwrap();
+    s.wmi_event(&completion(1, 3, true), 102).unwrap();
+    s.pump(&[0; 32], 301).unwrap();
+    assert_eq!(s.pending, None);
+    s.pump(&[0; 32], 302).unwrap();
+    assert_eq!(s.pending, Some(2));
+    s.wmi_event(&completion(2, 0, false), 303).unwrap();
+    s.wmi_event(&auth(), 304).unwrap();
     assert_eq!(s.phase, Phase::Association);
     assert_eq!(s.join_check().retries, 0);
-    s.wmi_event(&completion(3, 3, false), 6).unwrap();
-    s.wmi_event(&completion(4, 0, false), 7).unwrap();
-    s.wmi_event(&associated(8), 8).unwrap();
+    s.wmi_event(&completion(3, 3, false), 305).unwrap();
+    s.wmi_event(&completion(4, 0, false), 306).unwrap();
+    s.wmi_event(&associated(8), 307).unwrap();
     assert_eq!(s.phase, Phase::Peer(8));
     let sent = tx.borrow();
     let mut first = sent[0].clone();
@@ -896,14 +905,32 @@ fn authentication_no_ack_never_consumes_the_last_descriptor_or_retries_forever()
         let mut io = Io::default();
         let mut s = join(&mut r, &mut io);
         let retries = (remaining - 2).min(2);
-        for _ in 0..retries {
-            s.wmi_event(&completion(s.pending.unwrap(), 3, false), 1).unwrap();
+        for n in 0..u64::from(retries) {
+            s.wmi_event(&completion(s.pending.unwrap(), 3, false), n * 250 + 1).unwrap();
+            assert_eq!(s.pending, None);
+            s.pump(&[0; 32], n * 250 + 201).unwrap();
         }
-        assert_eq!(s.wmi_event(&completion(s.pending.unwrap(), 3, false), 2), Err(Error::Transport));
+        assert_eq!(s.wmi_event(&completion(s.pending.unwrap(), 3, false), 501), Err(Error::Transport));
         assert_eq!(u32::from(s.join_check().retries), retries);
         assert!(!s.linked() && s.pending.is_none());
         drop(s);
         assert!(r.next_management < management::DESCRIPTORS);
+    }
+}
+
+#[test]
+fn no_authentication_retry_after_leave_or_near_the_join_deadline() {
+    for leave in [false, true] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        let frames = io.tx.clone();
+        let mut s = join(&mut r, &mut io);
+        s.wmi_event(&completion(0, 3, false), JOIN_MS - 200).unwrap();
+        if leave { s.leave().unwrap(); }
+        let outcome = s.pump(&[0; 32], JOIN_MS - 100);
+        assert_eq!(outcome, Err(if leave { Error::Left } else { Error::Transport }));
+        assert_eq!(frames.borrow().len(), 1);
+        assert!(s.pending.is_none() && !s.linked());
     }
 }
 
