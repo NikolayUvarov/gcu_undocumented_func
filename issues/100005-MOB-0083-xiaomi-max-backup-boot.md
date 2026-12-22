@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-20) · **Blocked by:** [PRT RAM handoff review](requests-PRT.md#mi-max-3-ram-handoff-review-mob-2026-12-20-utc), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -323,6 +323,14 @@ a bounded EL1 loader with protected in-Image heap and free frames,
 a verified reset path beyond the MMU switch, observation of MIND
 entry on the handset, and removable boot with Android fallback.
 The Android confirmation app still requires the PC.
+
+## Review and implementation, 2026-12-22 UTC
+
+PRT and KRN answered the handoff request in 1db8208bd and recorded
+the split in c844bd227. MOB accepted all three parts in ae0579a25.
+The first trial is a single-CPU arm64 Image entirely in RAM. The
+firmware's default boot remains Android. PRT and KRN review the
+code before the first kernel jump on the phone.
 
 ## Related
 
