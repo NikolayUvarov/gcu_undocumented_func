@@ -166,6 +166,7 @@ class Client:
         require(peer["online"] and peer["operations_ready"] and not peer["busy"], "phone offline or busy")
         query = urllib.parse.urlencode({"agent_id": self.agent, "status": "active"})
         require(self.call("operations?" + query)["total"] == 0, "another operation is active")
+        return peer.get("boot_id")
 
     def wait(self, op, kind, seconds):
         require(op["agent_id"] == self.agent and op["kind"] == kind, "operation mismatch")
@@ -184,9 +185,19 @@ class Client:
         op = self.call("operations", dict(agent_id=self.agent, kind="collect_logs", name="ring",
                        program_name="MIND Core", timeout_seconds=120, queue_ttl_seconds=60,
                        reason="100005-MOB-0081 check POCO boot record", idempotency_key=uuid.uuid4().hex))
-        result = self.wait(op, "collect_logs", 200)["result"]
-        handle = result.get("artifact_id") or result["artifact"]["id"]
-        return self.call("artifacts/" + urllib.parse.quote(handle, safe=""), binary=True)
+        return self.ring_bytes(self.wait(op, "collect_logs", 200), op["id"])
+
+    def ring_bytes(self, op, operation):
+        require((op["id"], op["agent_id"], op["kind"], op["status"], op["parameters"]["path"])
+                == (operation, self.agent, "collect_logs", "completed", "ring"), "wrong ring operation")
+        result = op["result"]
+        art = result["artifact"]
+        require(result["exit_code"] == 0 and result["truncated"] is False
+                and (art["agent_id"], art["operation_id"], art["name"]) == (self.agent, operation, "ring.log")
+                and 0 < art["size"] <= MAX, "missing or incomplete ring")
+        data = self.call("artifacts/" + urllib.parse.quote(art["id"], safe=""), binary=True)
+        require(len(data) == art["size"] and hashlib.sha256(data).hexdigest() == art["sha256"], "ring bytes differ")
+        return data
 
 
 def current(log, version):
@@ -206,11 +217,66 @@ def bind(op, agent, version, size, digest):
             "operation for another target or bundle")
 
 
-def submit(client, raw, version, slot, digest, via=None):
-    client.ready()
-    before = client.ring()
-    check_route(before, via)
-    require(current(before, version) == slot, "the phone no longer runs the expected slot")
+def check_usb_continuity(early, live, boot, slot, version):
+    """After ring rollover reuse only the boot facts, never the old route."""
+    require(isinstance(boot, str) and re.fullmatch(r"mind-boot-[1-9][0-9]*", boot), "no persistent boot ID")
+    for log in (early, live):
+        ids = re.findall(rb"^\[ *[0-9]+\.[0-9]+\] effector\([0-9]+\) EFFECTOR: BOOT ID (\S+) \(NATIVE CONTRACT 1\.6\)$", log, re.M)
+        require(set(ids) == {boot.encode()}, "inconsistent ring boot ID")
+    events = rb"^\[ *[0-9]+\.[0-9]+\] "
+    trusted = b"\n".join(line for line in early.splitlines() if re.match(
+        events + rb"(?:init\(1\) \[INIT\]|updater\([0-9]+\) \[UPDATER\]) ", line))
+    slots = re.findall(events + rb"updater\([0-9]+\) \[UPDATER\] SLOT ([AB]) ON TRIAL, VERSION (\d+);", trusted, re.M)
+    require(slots == [(slot.encode(), str(version - 1).encode())] and current(trusted, version) == slot,
+            "unexpected source slot")
+    launch = re.findall(events + rb"init\(1\) \[INIT\] LAUNCH: MANIFEST ([a-f0-9]{16}) .* VERIFIED, .*; SLOT ([AB]) ON TRIAL$", trusted, re.M)
+    require(len(launch) == 1 and launch[0][1] == slot.encode(), "source manifest missing")
+    check_boot(trusted, slot, version - 1, launch[0][0].decode(), {"A": "B", "B": "A"}[slot])
+    ports = re.findall(events + rb"usb_serial\(([0-9]+)\) \[USB_NET\] JR510 ACM ETHERNET V1$", early, re.M)
+    require(len(ports) == 1, "missing or ambiguous USB service")
+    require(not re.search(events + rb"(?:init\(1\) \[INIT\] (?:JR510 NODES|LAUNCH: MANIFEST|REMOTE UPDATE)|updater\([0-9]+\) \[UPDATER\] (?:SLOT|RECORD))", live, re.M),
+            "live boot or slot record present, inspect it directly")
+    previous = -1
+    linked = routed = False
+    for line in live.splitlines():
+        entry = re.fullmatch(rb"\[ *([0-9]+)\.([0-9]{3})\] (.*)", line)
+        require(entry, "malformed live ring")
+        stamp = int(entry[1]) * 1000 + int(entry[2])
+        require(stamp >= previous, "live clock went backwards")
+        previous = stamp
+        usb = re.fullmatch(rb"usb_serial\(([0-9]+)\) \[USB_NET\] (.*)", entry[3])
+        if usb:
+            require(usb[1] == ports[0] and usb[2] != b"JR510 ACM ETHERNET V1", "USB service changed")
+            if usb[2].startswith(b"LINK "):
+                linked = bool(re.fullmatch(rb"LINK true TX=\d+ RX=\d+ DROP=\d+", usb[2]))
+                routed = False
+        route = re.fullmatch(rb"netstack\([0-9]+\) \[NETSTACK\] (.*)", entry[3])
+        if route and route[1].startswith(b"DEFAULT ROUTE: "):
+            routed = linked and route[1] == b"DEFAULT ROUTE: CARD 0"
+        if route and route[1].startswith(b"CARD 0 LINK DOWN"):
+            linked = routed = False
+    end = re.fullmatch(rb"\[ *([0-9]+)\.([0-9]{3})\] .*", early.splitlines()[-1])
+    require(end and previous > int(end[1]) * 1000 + int(end[2]), "no advance since boot evidence")
+    require(linked and routed, "no renewed live USB link and route")
+
+
+def preflight(client, version, slot, via, boot_ring=None):
+    boot = client.ready()
+    if boot_ring is not None:
+        require(via == "usb" and boot_ring, "a saved boot ring requires USB")
+        item = client.call("operations?" + urllib.parse.urlencode({"id": boot_ring}))
+        early = client.ring_bytes(item, boot_ring)
+        check_usb_continuity(early, client.ring(), boot, slot, version)
+        require(client.ready() == boot, "boot changed while reading logs")
+    else:
+        before = client.ring()
+        check_route(before, via)
+        require(current(before, version) == slot, "the phone no longer runs the expected slot")
+    return boot
+
+
+def submit(client, raw, version, slot, digest, via=None, boot_ring=None):
+    boot = preflight(client, version, slot, via, boot_ring)
     query = urllib.parse.urlencode({"name": f"mind-poco-c40-{version}.zip", "sha256": digest})
     # Effector already subtracts its reserve, outstanding writes and per-file overhead.
     space = client.call("artifacts?limit=1")
@@ -227,7 +293,7 @@ def submit(client, raw, version, slot, digest, via=None):
         raise ValueError("Effector refused the upload (HTTP 507), check available storage again") from None
     require(art["size"] == len(raw) and art["sha256"] == digest and not art["metadata"]["truncated"],
             "uploaded bytes differ")
-    client.ready()
+    require(client.ready() == boot, "boot changed during upload")
     job = dict(agent_id=client.agent, kind="update_agent", artifact_id=art["id"], version=version,
                queue_ttl_seconds=90, timeout_seconds=2000, reason="100005-MOB-0081 POCO signed slot update",
                idempotency_key="poco-" + hashlib.sha256((client.agent + ":" + digest).encode()).hexdigest())
@@ -257,10 +323,13 @@ def main():
     p.add_argument("--key", type=Path)
     p.add_argument("--from-slot", choices=["A", "B"])
     p.add_argument("--via", choices=["usb", "wifi"], help="also require the selected path in the handset log")
+    p.add_argument("--boot-ring", metavar="OPERATION", help="same-boot Effector ring operation after USB log rollover")
     action = p.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--resume", metavar="OPERATION")
     args = p.parse_args()
+    if args.boot_ring is not None and (not args.apply or args.via != "usb"):
+        p.error("--boot-ring requires --apply --via usb")
     require(args.bundle.stat().st_size <= MAX, "bundle too large")
     raw = args.bundle.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
@@ -272,7 +341,7 @@ def main():
         p.error("supply --agent, --key and --from-slot")
     client = Client(args.key, args.agent)
     if args.apply:
-        op = submit(client, raw, args.version, args.from_slot, digest, args.via)
+        op = submit(client, raw, args.version, args.from_slot, digest, args.via, args.boot_ring)
     else:
         op = client.call("operations?" + urllib.parse.urlencode({"id": args.resume}))
         require(op["id"] == args.resume, "wrong operation")

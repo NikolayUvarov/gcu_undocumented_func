@@ -719,6 +719,16 @@ boot record leaves verification incomplete. Inspect the journal before
 considering another update. The trial heartbeat deadline on the enrolled
 bench is 600 seconds.
 
+If the initial slot messages have rolled out of the live ring during a long
+USB session, add `--boot-ring OPERATION_ID` to `--apply --via usb`. Give the
+completed Effector ring collection from the same confirmed trial boot.
+The tool checks both artifacts against their server receipts, matches the
+persistent boot ID to the endpoint, and requires the preceding version,
+confirmation and fallback. A fresh USB link-up and card 0 selection must
+both appear in the current ring. No previous route is carried forward.
+A changed boot ID, a conflicting slot record or a missing artifact stops
+the operation. Wi-Fi and post-update confirmation still require live evidence.
+
 ### Keep the cable connected across a POCO update
 
 On a Linux host with libslirp 4.7 and zlib development files, run this
