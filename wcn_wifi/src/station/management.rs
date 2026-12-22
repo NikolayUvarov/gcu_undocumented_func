@@ -9,6 +9,7 @@ const TX_REPORT: u16 = 423;
 const NO_ACK: u32 = 3;
 const MGMT_RETRIES: u8 = 2;
 const RESPONSE_MS: u64 = 600;
+const AUTH_BACKOFF_MS: u64 = 100;
 pub(crate) const TX_BUNDLE_COMPLETE: u32 = 0x7007;
 const TX_BUNDLE: u16 = 552;
 pub(crate) const PREFIX: usize = 64;
@@ -103,6 +104,17 @@ impl Station<'_> {
 
     // Poll both receive queues first. An acknowledged request missing its response is a new transaction.
     pub(super) fn idle(&mut self, now: u64) -> Result<(), Error> {
+        if let Some(start) = self.auth_no_ack_since {
+            let delay = AUTH_BACKOFF_MS << self.mgmt_retries;
+            if now.wrapping_sub(start) < delay { return Ok(()); }
+            self.auth_no_ack_since = None;
+            if !self.retry_available() || now.wrapping_sub(self.started) >= super::JOIN_MS - RESPONSE_MS {
+                return self.end(Error::Transport, 0);
+            }
+            self.mgmt_retries += 1;
+            self.retry_frame = true;
+            return self.submit();
+        }
         let Some(start) = self.response_since else { return Ok(()); };
         if now.wrapping_sub(start) < RESPONSE_MS || self.pending.is_some() || self.early.is_some()
             || !self.retry_available() || now.wrapping_sub(self.started) >= super::JOIN_MS - RESPONSE_MS {
@@ -163,6 +175,10 @@ impl Station<'_> {
                     payload.len(), u16::try_from(status).ok());
                 self.pending = None;
                 if status == NO_ACK && self.retry_available() && self.early.is_none() {
+                    if self.phase == Phase::Authentication {
+                        self.auth_no_ack_since = Some(now);
+                        return Ok(());
+                    }
                     self.mgmt_retries += 1;
                     self.retry_frame = true;
                     return self.submit();
@@ -178,6 +194,8 @@ impl Station<'_> {
     }
 
     pub(super) fn reply(&mut self, reply: Reply) -> Result<(), Error> {
+        // A late response cannot turn an explicit no-ACK into a completed transaction.
+        if self.auth_no_ack_since.is_some() { return Ok(()); }
         if self.pending.is_some() {
             if self.early.is_some_and(|old| old != reply) { return self.end(Error::Refused, 0); }
             self.early = Some(reply);

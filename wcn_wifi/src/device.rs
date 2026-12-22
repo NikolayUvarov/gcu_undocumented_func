@@ -74,6 +74,15 @@ impl Queue {
 
 // Only transport metadata and validation results, never addresses, peer IDs or frame bytes.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct ScanCheck {
+    pub event: u32,
+    pub reason: u32,
+    pub mhz: u32,
+    pub seen: usize,
+    pub expected: usize,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct MapCheck {
     pub phase: &'static str,
     pub step: &'static str,
@@ -155,6 +164,8 @@ pub struct Device<'a, I, D> {
     flow_pool: Option<u16>,
     policy: Policy,
     channel: u8,
+    narrow_list: bool,
+    scan: ScanCheck,
     check: Check,
     measured: Option<fn(usize)>,
 }
@@ -168,7 +179,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
             tx: Transmitter::new(), tx_check: TxCheck::default(), bank: false, started: false, up: false, ap: None, peers: PeerIds::default(),
-            removing: false, delete_reply: None, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), flow_pool: None, policy: Policy::world(), channel: 0, check: Check::default(), measured: None };
+            removing: false, delete_reply: None, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), flow_pool: None, policy: Policy::world(), channel: 0, narrow_list: false, scan: ScanCheck::default(), check: Check::default(), measured: None };
         device.ready(1, 1024, 32, 1)?;
         device.ready(2, 0, 64, rx % 64)?;
         device.ready(3, 5120, 32, sent)?;
