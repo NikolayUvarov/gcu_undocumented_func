@@ -210,6 +210,15 @@ The interactive [`wifi` client](../../wifi/src/main.rs) enables `input::pointer(
 
 **Password** (`p`) opens an empty masked WPA2 field, including for saved networks. **Show password** (F2) affects only the current input. The client redraws the list before waiting for the station to answer a join request. **Remember** (Tab) requests storage by the station. **Leave** (`d`) disconnects and **Forget** (`f`) removes the selected key. These controls use the existing [station interface](../../idl/wifi.wit) (100005-MOB-0085).
 
+### Remembering a Wi-Fi key
+
+[`wifi.wit` 1.5](../../idl/wifi.wit) replaces 1.4. Rebuild the station and its clients together.
+A successful `join` starts an attempt. With `remember`, `unsupported` can mean the key service
+did not return its network names or already holds 16 other names. Only the first matching
+SSID and BSSID with both keys installed (or FullMAC link-up) triggers storage. A failed or
+cancelled attempt leaves the previous key intact. A late refusal is logged, and the current
+link can continue until it ends. Use `status` to follow the link and station logs to check storage.
+
 ## Private state on a Live boot (205-KRN-0353)
 
 On every boot, the `ram:` root reserves `system/`. The same badge table as on the boot volume controls access there. A listing of `ram:system/` shows only the caller's own directory, including through scoped handles. A user can format `ram:` only before the reserved directory exists. Other user files and `ram:link/` keep their existing access rules.
