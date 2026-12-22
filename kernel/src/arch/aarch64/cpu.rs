@@ -44,11 +44,12 @@ pub unsafe fn prepare(info: &BootInfo) -> Result<(), &'static str> {
     load()?;
     crate::serial_print(if pan() { "MIND CORE KERNEL: PROTECTION: PXN PAN\n" } else { "MIND CORE KERNEL: PROTECTION: PXN\n" });
     ONLINE[0].store(true, Ordering::Release);
-    #[cfg(feature = "milestone-reset")] milestone_reset(12);
+    #[cfg(feature = "milestone-gic")] super::interrupts::milestone_gic();
+    #[cfg(all(feature = "milestone-reset", not(feature = "milestone-gic")))] milestone_reset(12);
     #[cfg(not(feature = "milestone-reset"))] { Ok(()) }
 }
 
-// Test kernel only: CNTVCT runs with IRQs masked, before the GIC, the tick or init (100005-KRN-0420).
+// Test kernel only: CNTVCT runs with IRQs masked, independent of the GIC and tick (100005-KRN-0420).
 #[cfg(feature = "milestone-reset")]
 pub unsafe fn milestone_reset(seconds: u64) -> ! {
     let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: MILESTONE: MAP, FRAMES AND VECTORS READY, RESET IN {} S\n", seconds));

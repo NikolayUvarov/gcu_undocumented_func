@@ -99,6 +99,24 @@ unsafe fn own_interface(index: usize) {
     if mask != 0 { super::board::set(&super::board::INTERFACE[index], mask.trailing_zeros() as usize); }
 }
 
+const RWP: u32 = 1 << 31;
+// Each GICv3 wait gets 10 ms of CNTVCT before the tick runs. Only the milestone kernel times its return (100005-KRN-0421).
+unsafe fn wait_gic(address: usize, mask: u32, expected: u32, what: &str, _seconds: u64) -> u32 {
+    let limit = super::clock::tsc_hz().div_ceil(100);
+    let start = super::clock::count();
+    loop {
+        let value = read32(address);
+        #[cfg(feature = "gic-rwp-test")] let value = if address == gicd() { value | RWP } else { value };
+        if value & mask == expected { return value; }
+        if super::clock::count().wrapping_sub(start) >= limit {
+            let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: GICV3: {} TIMEOUT: {:#010X}, MASK {:#010X}, EXPECTED {:#010X}\n", what, value, mask, expected));
+            #[cfg(feature = "milestone-gic")] super::cpu::milestone_reset(_seconds);
+            #[cfg(not(feature = "milestone-gic"))] super::cpu::halt_here();
+        }
+        core::hint::spin_loop();
+    }
+}
+
 /// The distributor, this CPU's redistributor and CPU interface, and the tick.
 pub unsafe fn init() {
     own_interface(0);
@@ -109,10 +127,21 @@ pub unsafe fn init() {
         for word in 8..lines / 4 { write32(gicd() + 0x800 + 4 * word, target); }
         write32(gicd(), 1);
     } else {
-        write32(gicd(), 1 << 4 | 1 << 1); // ARE_NS, Group 1 non-secure
+        const ARE_NS: u32 = 1 << 4;
+        const GROUP1: u32 = 1 << 1;
+        let d = gicd();
+        // Disable the groups first. Clearing an ARE_NS already set by firmware is unpredictable (Arm IHI 0069).
+        write32(d, read32(d) & ARE_NS);
+        wait_gic(d, RWP | 3, 0, "GICD_CTLR DISABLE RWP AND GROUPS", 30);
+        write32(d, ARE_NS);
+        wait_gic(d, RWP, 0, "GICD_CTLR ARE_NS RWP", 36);
+        wait_gic(d, ARE_NS, ARE_NS, "GICD_CTLR ARE_NS READBACK", 42);
         // Device lines (SPIs): group 1, to CPU 0, level-triggered as reset; enabled by their drivers.
-        for word in 1..lines / 32 { write32(gicd() + 0x80 + 4 * word, u32::MAX); }
-        for spi in 32..lines { core::ptr::write_volatile((gicd() + 0x6000 + 8 * spi) as *mut u64, 0); }
+        for word in 1..lines / 32 { write32(d + 0x80 + 4 * word, u32::MAX); }
+        for spi in 32..lines { write64(d + 0x6000 + 8 * spi, 0); }
+        asm!("dsb sy");
+        write32(d, ARE_NS | GROUP1);
+        wait_gic(d, RWP | ARE_NS | GROUP1, ARE_NS | GROUP1, "GICD_CTLR ENABLE RWP AND GROUP 1", 48);
     }
     load();
     let frequency: u64; asm!("mrs {}, cntfrq_el0", out(reg) frequency);
@@ -121,6 +150,24 @@ pub unsafe fn init() {
     NEXT_TICK.store(now, Ordering::Relaxed);
     rearm();
     asm!("msr cntv_ctl_el0, {}", in(reg) 1u64); // enabled, not masked
+}
+
+// Test kernel only: poll the CPU interface with IRQs masked. Only the timer PPI advances TICKS, never an SGI.
+#[cfg(feature = "milestone-gic")]
+pub unsafe fn milestone_gic() -> ! {
+    init();
+    let limit = super::clock::tsc_hz().div_ceil(10);
+    let start = super::clock::count();
+    while super::clock::count().wrapping_sub(start) < limit {
+        acknowledge();
+        if TICKS.load(Ordering::Relaxed) != 0 {
+            crate::serial_print("MIND CORE KERNEL: MILESTONE: TIMER PPI ACKNOWLEDGED\n");
+            super::cpu::milestone_reset(18);
+        }
+        core::hint::spin_loop();
+    }
+    crate::serial_print("MIND CORE KERNEL: MILESTONE: NO TIMER TICK IN 100 MS\n");
+    super::cpu::milestone_reset(24)
 }
 
 /// This CPU's redistributor: the one whose GICR_TYPER names the CPU's affinity (issue 203).
@@ -149,11 +196,20 @@ pub unsafe fn load() {
     }
     let gicr = redistributor();
     let waker = gicr + 0x14;
-    write32(waker, read32(waker) & !(1 << 1)); // ProcessorSleep off
-    while read32(waker) & (1 << 2) != 0 { core::hint::spin_loop(); } // ChildrenAsleep
+    const SLEEP: u32 = 1 << 1;
+    const ASLEEP: u32 = 1 << 2;
+    // ProcessorSleep may only go from one to zero with ChildrenAsleep set.
+    if read32(waker) & SLEEP != 0 {
+        let value = wait_gic(waker, ASLEEP, ASLEEP, "GICR_WAKER QUIESCE", 54);
+        write32(waker, value & !SLEEP);
+    }
+    wait_gic(waker, SLEEP | ASLEEP, 0, "GICR_WAKER WAKE", 54);
     let sgi = gicr + 0x1_0000;
     write32(sgi + 0x80, u32::MAX); // IGROUPR0: SGIs and PPIs in group 1
-    write32(sgi + 0x100, 1 << timer_ppi() | 1 << SGI_STOP | 1 << SGI_TICK | 1 << SGI_WAKE); // ISENABLER0
+    let enables = 1 << timer_ppi() | 1 << SGI_STOP | 1 << SGI_TICK | 1 << SGI_WAKE;
+    write32(sgi + 0x100, enables);
+    wait_gic(sgi + 0x100, enables, enables, "GICR_ISENABLER0 PPI AND SGIS", 60);
+    asm!("dsb sy");
     asm!("msr icc_sre_el1, {}", "isb", in(reg) 7u64);
     asm!("msr icc_pmr_el1, {}", in(reg) 0xFFu64);
     asm!("msr icc_igrpen1_el1, {}", "isb", in(reg) 1u64);
