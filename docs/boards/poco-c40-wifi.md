@@ -935,3 +935,38 @@ local confirmation and refusal of remote policy edits. On the phone,
 For a new disposable card the independent build option in
 `d4187fa05` is [documented here](../../tools/jr510_uboot/README.md).
 Existing owner settings are outside the updated slots.
+
+## B117 wireless transfer and USB confirmation (2026-12-22 UTC)
+
+Same paired SD56 programs as A116 at 8f85a40f0, new signed manifest.
+The 42,550,479-byte bundle has SHA-256
+`83b7ee3a177c2a96191fbecc28ca5f99dc4ec5cca896dae04f261919f29ec20c`.
+AAVMF selected B117 and fell back to A116 on both an unconfirmed
+attempt and a modified payload. The image passed the filesystem check.
+
+The USB cable supplied power. The paired Windows relay was stopped
+at 11:23:41, before collecting a fresh journal over card 2. Effector
+started the signed update at 11:25:22. The phone restarted without
+a separate reboot operation. B117 reached trial at 6.078 s. On UZ
+channel 8 the passive survey took 653 ms. Authentication began at
+13.467 s. By 13.512 s, WMI reported status 3 with two retries and
+no early response. Both reported 5 dBm limits matched, as did the
+10 half-dBm statistics. No key exchange or wireless lease followed.
+The next survey failed after 165 ms at 23.698 s on a 44-byte scan
+event (0x3001), followed by WCN exit at 23.741 s. The log does not
+give the event's reason or channel bitmap.
+
+The paired tune replaces the passive list with channel 8 only.
+Requesting a four-channel survey after STOP with that list is a
+possible cause of incomplete coverage. The duration is consistent
+with one dwell. The first missing ACK remains unexplained.
+
+At 11:44:47 the operator restored the relay. Card 0 became default
+at 240.928 s. Confirmation followed at 253.791 s, BOOT1 sequence
+326 committed B117 with fallback A at 254.709 s. At 11:45:08 the
+same operation returned `updated 117, slot B confirmed` and exit 0.
+The trial journal has SHA-256
+`94217868d0970db13026578237890d4fec8045e7a89fa8092ae3e7796a2fef55`.
+The wireless-only check correctly rejected the mixed routes. This
+run demonstrated wireless delivery and USB recovery. Independent
+wireless confirmation after reboot remains open.

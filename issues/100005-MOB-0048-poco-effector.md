@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, A116 confirmed, wireless delivery pending) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance and [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, B117 transferred over Wi-Fi, USB confirmation) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance and [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -109,3 +109,7 @@ wireless transfer and physical disconnect remain open. The enrolled
 profile denies standalone reboot. New test cards may opt in with
 `--allow-reboot` independently of `--allow-install` (d4187fa05).
 On LEG9 the 8 live card, 15 update and 16 policy host tests passed.
+
+### B117 (2026-12-22 UTC)
+
+The [paired trial](../docs/boards/poco-c40-wifi.md#b117-wireless-transfer-and-usb-confirmation-2026-12-22-utc) transferred the signed package over Wi-Fi. Authentication exhausted its retries after reboot. The next survey stopped WCN. USB recovered the trial with fallback A116. Wireless confirmation remains open.

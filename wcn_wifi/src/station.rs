@@ -74,6 +74,7 @@ pub struct Station<'a> {
     last: JoinCheck,
     mgmt_retries: u8,
     response_since: Option<u64>,
+    auth_no_ack_since: Option<u64>,
     sequence: u16,
     retry_frame: bool,
     dropped_header: u8,
@@ -105,7 +106,7 @@ impl<'a> Station<'a> {
         let sequence = radio.next_management as u16 + 1;
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
             phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(),
-            mgmt_retries: 0, response_since: None, sequence, retry_frame: false, dropped_header: 0, lost_data: 0 };
+            mgmt_retries: 0, response_since: None, auth_no_ack_since: None, sequence, retry_frame: false, dropped_header: 0, lost_data: 0 };
         station.submit()?;
         Ok(station)
     }

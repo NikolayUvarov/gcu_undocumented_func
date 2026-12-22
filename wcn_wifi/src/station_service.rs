@@ -256,6 +256,7 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
                 });
                 mind::println!("[WCN_WIFI] W8: RESCAN OK {} MS {}", result.is_ok(), uptime_ms().wrapping_sub(began));
                 if result.is_err() && option_env!("MIND_POCO_B54_UNIT").is_some() {
+                    mind::println!("[WCN_WIFI] W8: {:?}", dev.scan_check());
                     mind::println!("[WCN_WIFI] W8: SCAN FAILED {:?} READY {} {:?}", result.err(), radio.ready, dev.map_check());
                 }
                 let _ = fm::reply_scan(call, result);
