@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-20, paired station running) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for sustained Wi-Fi traffic and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-22, A116 paired station after restart) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for sustained Wi-Fi traffic and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -120,3 +120,10 @@ A110 passed the initial keys and DHCP checks. The receive failure and missing Li
 returned a fresh Effector journal over card 2 after the USB data link
 went down. The cable stayed connected. The radio later stopped and
 USB recovered. This checks the enrolled device on UZ channel 8 only.
+
+### A116, 2026-12-22 UTC
+
+The [A116 record](../docs/boards/poco-c40-wifi.md#wi-fi-15-station-and-paired-clients-2026-12-22-utc) covers a normal cold join after a restart and four
+Effector journal replies with the USB relay down. The WCN counter
+reports missing acknowledgements. Sustained traffic and physical
+radio loss followed by a rejoin still need testing.

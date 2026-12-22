@@ -865,3 +865,73 @@ default at 129244.370 s. No wireless fallback appeared in that interval.
 The ring cannot date the loss or identify its cause. An earlier wireless
 lease is insufficient evidence for a new transfer. See the
 [USB preflight procedure](../../tools/jr510_uboot/README.md).
+
+### Wi-Fi 1.5 station and paired clients (2026-12-22 UTC)
+
+On LEG9 the `657912fce` integration of NET-0128 and NET-0131
+passed 98 host tests (42 dot11, 21 FullMAC, 4 automatic joins, 5
+wifijoin and 26 wifi). All 40 IDL files matched. In `8f85a40f0`,
+the SD56 profile takes the same station, dot11 and Wi-Fi interface
+changes, with the paired UZ channel 8 restriction. See
+`git diff 657912fce 8f85a40f0 -- wlan/ dot11/src/ idl/wifi.wit libmind/src/idl/wifi.rs`.
+Rebuild init, the WCN driver, wlan, wifi, shell, wm and netcheck together.
+The interactive client binary matched B115. The new station contains
+both the deferred-key and provider-loss checks.
+
+The A116 ZIP SHA-256 was
+`93c06013ff4917d723c077684a8bf87c1ed2ed0cc7f17dceb8a3d3ee85a59768`.
+The release tool produced the same bytes twice with the same UTC stamp.
+The old B115 archive matched the original installation hashes and
+signatures at its recorded publication time. It was only an input.
+A116 used a fresh signed timestamp 101 and passed current-time
+verification. Independently changing each of the seven ELF files
+and recomputing the ZIP CRC resulted in seven refusals.
+
+QEMU AArch64 with AAVMF loaded A116 on trial. With no confirmation
+it returned to B115 on the next boot. A separate A116 trial with
+a changed init also returned to B115. The test image passed fsck.
+
+On the enrolled POCO, Effector acknowledged the 42,550,479-byte
+update from B115 to A116 via USB. No FASTBOOT action or bootloader
+write was needed. Init confirmed the trial at 9.787 s. At 12.402 s
+BOOT0 sequence 323 confirmed A with B as fallback, 0 tries. The
+radio reported both keys installed at 13.733 s, DHCP for card 2
+at 17.886 s. USB remained the preferred route. The first fresh
+ring SHA-256 was
+`3c3f3525455400ff7b448c1b758c86d316650621011675a63a0c1347f1c67ee4`.
+
+During the first relay pause USB went down at 83.781 s and the
+default moved to card 2 at 84.636 s. A fresh wireless journal through
+104.341 s had SHA-256
+`c0fdc1857b0dc990d788086737edc98bf25c60d006f8cd617d193ece211731c6`.
+The observer stopped early on a busy heartbeat after the reply.
+USB came up at 114.813 s and took priority at 114.860 s. The owner
+rebooted during the following run. Discard that run across boot IDs.
+
+The normal restart still showed A116, with both keys at 15.392 s
+and card 2 DHCP at 26.341 s (journal SHA-256
+`ad0ec8bc9c182ba81fff9b65a0a322481d92aea1cf2bde53718f630dbfea2f8c`).
+With the observer now waiting for a free heartbeat between requests,
+USB went down at 147.769 s. Card 2 became default at 147.770 s.
+Four distinct Effector journals through 178.705, 217.995, 259.788
+and 313.017 s arrived before enabling the relay again. USB came up
+at 326.905 s and took priority at 326.928 s (final journal SHA-256
+`a436346b344ae23a85f41e8c52fea175f5a28a999bade83660af4301ed1806cc`).
+The WCN DATA NO ACK counter reached 64. These replies do not establish
+lossless service, recovery from a dead radio or delivery of a signed
+package over Wi-Fi. USB power stayed connected throughout that run.
+
+### Standalone reboot on the enrolled A116 card (2026-12-22 UTC)
+
+A separate Effector reboot request after restart returned HTTP 403
+`denied: reboot not allowed by the owner`. The heartbeat omitted
+`reboot_allowed` (false). The server's reboot handler checks this
+before queuing the request. The local policy permits update apply
+and the restart it needs. A116 reports `USB ETHERNET, LINK OFF`.
+The cable provides the agent's network transport. It does not also
+expose a local owner console. See `shell/src/policyctl.rs` for the
+local confirmation and refusal of remote policy edits. On the phone,
+`effector policy allow reboot on` and Y allow separate restarts.
+For a new disposable card the independent build option in
+`d4187fa05` is [documented here](../../tools/jr510_uboot/README.md).
+Existing owner settings are outside the updated slots.
