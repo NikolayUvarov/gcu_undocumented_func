@@ -343,3 +343,10 @@ See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
 - [Mi Max 3 board note](../docs/boards/xiaomi-mi-max3.md)
 - [Mi Max 2 source research](../docs/boards/xiaomi-mi-max2.md)
+
+### Trial package check, 2026-12-22 UTC
+
+The [packaged trial](../docs/boards/xiaomi-mi-max3.md#checking-the-packaged-handset-trial-2026-12-22-utc)
+at 518febb0f reached the pre-reset breakpoint at three load addresses
+using the Image and DTB extracted from the staged Android v0 file.
+No physical jump yet. PRT and KRN review are still pending.
