@@ -4,7 +4,7 @@
 
 ## Problem
 
-On A98 the owner reported delayed selection, no way to correct a saved password after leaving, and a need to inspect what the small keyboard typed. The station can store a key before a join succeeds. A disconnect does not clear that key.
+On A98 the owner reported delayed selection, no way to correct a saved password after leaving, and a need to inspect what the small keyboard typed. That station could store a key before a join succeeded. A disconnect left it in place.
 
 ## Plan
 
@@ -88,5 +88,7 @@ NET-0128 at 412d268f8 is a separate station change. On x86-64 and
 AArch64, QEMU passed all 15 Wi-Fi checks on each, including retaining
 the previous key after a failed replacement and a service restart.
 See the [NET record](100005-NET-0128-a-key-kept-only-after-its-handshake.md).
-This station change still needs review and integration with the
-paired build. Use a disposable profile for the physical negative test.
+The [A116 record](../docs/boards/poco-c40-wifi.md#wi-fi-15-station-and-paired-clients-2026-12-22-utc) documents the paired deployment of the revised
+station with the touch client on 2026-12-22. The remembered network
+joined after restart. Manual correction of an incorrect key and
+selection latency still need a physical test on a disposable profile.

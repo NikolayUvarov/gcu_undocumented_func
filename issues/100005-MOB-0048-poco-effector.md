@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, USB preflight after ring rollover verified) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance and [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, A116 confirmed, wireless delivery pending) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance and [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -100,3 +100,12 @@ All 15 cases in `tools/jr510_uboot/test_effector_update.py` passed on
 LEG9. The [live USB preflight](../docs/boards/poco-c40-wifi.md#b115-after-the-ring-wrapped-2026-12-22-utc)
 confirmed the source B115 without a restart. No package was sent
 in that check. Card 2 did not take over during the brief relay restart.
+
+## Signed A116 over USB, 2026-12-22 UTC
+
+The [A116 record](../docs/boards/poco-c40-wifi.md#wi-fi-15-station-and-paired-clients-2026-12-22-utc) covers the upgrade, QEMU rollback checks, a normal
+restart and four fresh wireless log transfers after restart. A signed
+wireless transfer and physical disconnect remain open. The enrolled
+profile denies standalone reboot. New test cards may opt in with
+`--allow-reboot` independently of `--allow-install` (d4187fa05).
+On LEG9 the 8 live card, 15 update and 16 policy host tests passed.
