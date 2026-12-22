@@ -1,10 +1,13 @@
 """Run the SMC build under QEMU, with the handset tree. Stop at the kernel's reset instruction."""
+import argparse
+import hashlib
 from pathlib import Path
 import re
 import subprocess as sp
-import sys
+import struct
 import tempfile
 import time
+import zlib
 
 import build
 import ram_image
@@ -12,13 +15,30 @@ from test_kernel_tree import symbols
 from test_ram_image import qemu
 
 
-def run(kernel, phys):
+def unpack_trial(package, expected, board):
+    # Match the whole local v0 wrapper, including its empty ramdisk, identifier and padding.
+    if package != build.wrap(expected, board=True):
+        raise ValueError("package does not match the handset build")
+    size = struct.unpack_from("<I", package, 8)[0]
+    kernel = package[build.PAGE:build.PAGE + size]
+    decoder = zlib.decompressobj(31)
+    image = decoder.decompress(kernel, len(expected) + 1)
+    if not decoder.eof or image != expected or decoder.unused_data != board:
+        raise ValueError("Image or appended board tree differs")
+    return image, decoder.unused_data
+
+
+def run(kernel, phys, package=None):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         raw = ram_image.prepare(kernel, out, virt=False)
         tree = out / "handset.dtb"
         sp.run(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
                 "-o", tree, build.HERE / "nitrogen-board.dts"], check=True)
+        if package is not None:
+            image, dtb = unpack_trial(package, raw.read_bytes(), tree.read_bytes())
+            raw.write_bytes(image)
+            tree.write_bytes(dtb)
         loader = symbols(out / "ram-loader.elf")
         original = 0x40080000
         relocated = phys != original
@@ -87,5 +107,12 @@ def run(kernel, phys):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kernel", type=Path)
+    parser.add_argument("--package", type=Path, help="test the Image and tree in this local Android v0 package")
+    args = parser.parse_args()
+    data = args.package.read_bytes() if args.package is not None else None
+    if data is not None:
+        print(f"Android v0 package SHA-256 {hashlib.sha256(data).hexdigest()}")
     for address in (0x40080000, 0x80080000, 0x80201000):
-        run(Path(sys.argv[1]), address)
+        run(args.kernel, address, data)

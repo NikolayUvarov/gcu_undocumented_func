@@ -1023,6 +1023,14 @@ instruction. These are relocation tests, not observed ABL addresses.
 For offline packaging,
 use `ram_image.prepare(kernel, directory, virt=False)` with the absolute
 path to map.elf and a fresh directory, then `build.wrap(image.read_bytes(), True)`.
-Keep the result local. The default virt build, SMP override and injected
+Keep the result local. To check the file intended for the phone, pass
+`--package "$out/milestone.img"` to `test_ram_handset.py` alongside
+the milestone ELF. The test compares every byte to a fresh local
+wrapper, extracts the Image and appended board tree, checks each and
+uses both in the three QEMU runs. This requires the same compiler,
+device tree compiler and gzip implementation as the original build.
+It does not run ABL or test its choice of patches to the tree.
+
+The default virt build, SMP override and injected
 failure images are never candidates for a handset boot. Review and
 [Android confirmation](once/README.md) are separate steps.
