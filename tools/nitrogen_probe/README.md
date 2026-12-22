@@ -1035,6 +1035,12 @@ The default virt build, SMP override and injected
 failure images are never candidates for a handset boot. Review and
 [Android confirmation](once/README.md) are separate steps.
 
+Add `--guard` to the packaged handset check to place the end of the
+Image first at the start of the WLAN reservation (0x85600000), then
+one page inside it. The first run must reach the kernel reset call.
+In the second, GDB stops at whichever comes first, loader reset or
+kernel entry. Only the former passes. These placements are synthetic.
+
 ### Read the Android return time
 
 For the paired MIUI build, keep a fresh private baseline for each

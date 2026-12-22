@@ -28,7 +28,7 @@ def unpack_trial(package, expected, board):
     return image, decoder.unused_data
 
 
-def run(kernel, phys, package=None):
+def run(kernel, phys, package=None, edge=None):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         raw = ram_image.prepare(kernel, out, virt=False)
@@ -41,8 +41,13 @@ def run(kernel, phys, package=None):
             tree.write_bytes(dtb)
         loader = symbols(out / "ram-loader.elf")
         original = 0x40080000
+        if edge is not None:
+            # The first fixed WLAN reservation begins at 0x85600000 in nitrogen-board.dts.
+            phys = 0x85600000 - raw.stat().st_size + edge
         relocated = phys != original
         dtb = 0x84000000 if relocated else 0x48000000
+        if edge is not None:
+            dtb = 0x80000000
         base = phys + loader["android::KERNEL"]
         prefix = "kernel::arch::aarch64::"
         sym = symbols(kernel)
@@ -63,20 +68,26 @@ def run(kernel, phys, package=None):
                  f"hbreak *{original:#x}", "continue", f"if $pc != {original:#x} || ($cpsr & 15) != 5",
                  "disconnect", "quit 1", "end", "delete 1"]
         if relocated:
-            if phys + raw.stat().st_size > dtb:
+            if phys < dtb + tree.stat().st_size and phys + raw.stat().st_size > dtb:
                 raise RuntimeError("relocated Image touches FDT")
             lines.extend([f"restore {raw} binary {phys:#x}", f"set $pc = {phys:#x}", f"set $x0 = {dtb:#x}"])
         lines.extend([f"if $x0 != {dtb:#x}", "disconnect", "quit 1", "end", f"restore {tree} binary {dtb:#x}",
-                 f"hbreak *{phys + loader['reset']:#x}", f"hbreak *{milestone:#x}",
-                 *(f"hbreak *{call:#x}" for call in calls), f"hbreak *{base + sym[prefix + 'interrupts::init']:#x}",
-                 "continue", f'printf "MILESTONE %d\\n", $pc == {milestone:#x}',
-                 f'printf "POOL %d\\n", *(unsigned char*){base + sym["kernel::frames::READY"]:#x}'])
-        for name in values:
-            kind = "unsigned char" if name in ("acpi::SMC", "acpi::PSCI", "cpu::ONLINE") else "unsigned long long"
-            lines.append(f'printf "{name} %llu\\n", (unsigned long long)*({kind}*){base + sym[prefix+name]:#x}')
-        lines.extend([f"if $pc == {milestone:#x}", "continue", "end",
-                      'printf "SMC %d\\n", ($pc == ' + " || $pc == ".join(map(hex, calls)) + ") && $x0 == 0x84000009",
-                      'printf "MASKED %d\\n", ($cpsr & 0x3c0) == 0x3c0', "disconnect"])
+                      f"hbreak *{phys + loader['reset']:#x}"])
+        if edge is not None and edge > 0:
+            # Stop on either target. A later reset from inside the kernel does not qualify.
+            lines.extend([f"hbreak *{base:#x}", "continue",
+                          f'printf "LOADER RESET %d\\n", $pc == {phys + loader["reset"]:#x}', "disconnect"])
+        else:
+            lines.extend([f"hbreak *{milestone:#x}",
+                          *(f"hbreak *{call:#x}" for call in calls), f"hbreak *{base + sym[prefix + 'interrupts::init']:#x}",
+                          "continue", f'printf "MILESTONE %d\\n", $pc == {milestone:#x}',
+                          f'printf "POOL %d\\n", *(unsigned char*){base + sym["kernel::frames::READY"]:#x}'])
+            for name in values:
+                kind = "unsigned char" if name in ("acpi::SMC", "acpi::PSCI", "cpu::ONLINE") else "unsigned long long"
+                lines.append(f'printf "{name} %llu\\n", (unsigned long long)*({kind}*){base + sym[prefix+name]:#x}')
+            lines.extend([f"if $pc == {milestone:#x}", "continue", "end",
+                          'printf "SMC %d\\n", ($pc == ' + " || $pc == ".join(map(hex, calls)) + ") && $x0 == 0x84000009",
+                          'printf "MASKED %d\\n", ($cpsr & 0x3c0) == 0x3c0', "disconnect"])
         commands.write_text("\n".join(lines) + "\n")
         cmd = qemu(1, 3) + ["-S", "-kernel", raw, "-dtb", tree, "-serial", "null",
                             "-gdb", f"unix:{socket},server=on,wait=off"]
@@ -95,6 +106,11 @@ def run(kernel, phys, package=None):
                 elapsed = time.monotonic() - start
                 print(log.stdout)
                 log.check_returncode()
+                if edge is not None and edge > 0:
+                    if "LOADER RESET 1" not in log.stdout.splitlines():
+                        raise RuntimeError("overlap with WLAN guard reached the kernel or did not reset")
+                    print(f"PASS loader reset before kernel entry, Image at {phys:#x}, {edge} bytes in WLAN guard")
+                    return
                 for line in ["MILESTONE 1", "POOL 1", *(f"{k} {v}" for k, v in values.items()), "SMC 1", "MASKED 1"]:
                     if line not in log.stdout.splitlines():
                         raise RuntimeError(f"missing {line}")
@@ -110,9 +126,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kernel", type=Path)
     parser.add_argument("--package", type=Path, help="test the Image and tree in this local Android v0 package")
+    parser.add_argument("--guard", action="store_true", help="also check both sides of the first WLAN reservation")
     args = parser.parse_args()
     data = args.package.read_bytes() if args.package is not None else None
     if data is not None:
         print(f"Android v0 package SHA-256 {hashlib.sha256(data).hexdigest()}")
     for address in (0x40080000, 0x80080000, 0x80201000):
         run(args.kernel, address, data)
+    if args.guard:
+        for offset in (0, 4096):
+            run(args.kernel, None, data, edge=offset)
