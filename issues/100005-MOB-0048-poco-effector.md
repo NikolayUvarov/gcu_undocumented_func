@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, B119 confirmed over Wi-Fi, catalog discovery pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, B119 confirmed over Wi-Fi, A122 over USB, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -119,3 +119,9 @@ The [paired trial](../docs/boards/poco-c40-wifi.md#b117-wireless-transfer-and-us
 A118 confirmed over USB, then B119 was delivered, rebooted and confirmed entirely over Wi-Fi in 864 seconds. The separate positive catalog check is still open.
 
 [Journal, scope and limitations](../docs/boards/poco-c40-wifi.md#b119-confirmed-over-wi-fi-2026-12-22-utc).
+
+### A120 through A122 (2026-12-22 UTC)
+
+On B121 a wireless log completed, the next timed out returning the result, and a USB log succeeded on the same boot. The A122 USB update used the existing update permission. No separate reboot or change to owner policy.
+
+[Signed trials, interrupted transfers and limits](../docs/boards/poco-c40-wifi.md#poco-a120-and-b121-2026-12-22-utc).
