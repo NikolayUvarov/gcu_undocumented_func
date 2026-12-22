@@ -4825,6 +4825,43 @@ fn the_on_screen_keyboard_turned_and_left() {
 }
 
 #[test]
+fn paused_level_reef_reads_without_steering_and_only_repaints_a_changed_angle() {
+    use aquarium::{Horizon, Reading, Steering, Turn};
+    let config = Config { picture: Picture::Aquarium, aquarium: aquarium::Settings {
+        seed: Some(7), paused: true, horizon: Horizon::Level, steer: Steering::Off, ..Default::default()
+    }, ..Default::default() };
+    let (mut b, problem) = Backdrop::new(config, (800, 480), &mut |_| None);
+    assert!(problem.is_none());
+    assert!(b.place(background::Cells { origin: (0, 0), size: (8, 16), cols: 100, rows: 30 }).is_none());
+    let state = |s: &aquarium::Aquarium| (s.digest(), s.world().steps, s.brain.made, s.frames);
+    let still = state(b.scene.as_ref().unwrap());
+    assert!(b.ticking() && !b.moving());
+    let sample = |age| Some((Reading { x: -500, y: 866, z: 0 }, Turn::Up, age));
+    let ms = b.interval();
+    assert!(!b.tick(ms, || None));
+    assert!(!b.tick(ms, || sample(1100)), "an old reading must not tilt the view");
+    assert!(b.tick(ms, || sample(0)));
+    assert!(b.moving() && b.scene.as_ref().unwrap().level.now > 0);
+    for _ in 0..80 { b.tick(ms, || sample(0)); }
+    assert!(b.ticking() && !b.moving());
+    assert!(!b.tick(ms, || sample(0)), "a settled angle needs no repaint");
+    assert!(b.tick(ms, || sample(1100)), "a stale reading lets the horizon return");
+    for _ in 0..80 { b.tick(ms, || None); }
+    let scene = b.scene.as_ref().unwrap();
+    assert_eq!(scene.level.now, 0);
+    assert_eq!(state(scene), still);
+    b.scene.as_mut().unwrap().settings.horizon = Horizon::Screen;
+    assert!(!b.ticking());
+    b.scene.as_mut().unwrap().settings.steer = Steering::Forward;
+    assert!(!b.ticking(), "steering alone does not wake a paused scene");
+    b.scene.as_mut().unwrap().settings.paused = false;
+    assert!(b.ticking() && b.tick(ms, || sample(0)));
+    assert!(b.scene.as_ref().unwrap().world().steps > 0);
+    b.scene.as_mut().unwrap().settings.steer = Steering::Off;
+    assert!(b.tick(ms, || panic!("the default settings never read the sensor")));
+}
+
+#[test]
 fn a_failed_gravity_read_backs_off_then_fresh_readings_resume_every_frame() {
     let mut poll = panel_sleep::GravityPoll::default();
     assert_eq!(poll.read(0, || Some(1)), Some(1));

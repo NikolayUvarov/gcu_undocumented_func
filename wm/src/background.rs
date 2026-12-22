@@ -1247,6 +1247,22 @@ impl Backdrop {
         self.config.frame_ms.map_or_else(|| 500 / self.config.speed.clamp(1, 10) as usize, |ms| ms as usize)
     }
 
+    /// A paused reef can still follow gravity, or have a last angle to ease back to the screen.
+    pub fn ticking(&self) -> bool {
+        self.moving() || self.scene.as_ref().is_some_and(|s| s.wants_tilt() || s.level.now != 0)
+    }
+
+    /// One visible frame interval. Only a changed picture asks the desktop to draw.
+    pub fn tick(&mut self, ms: usize, read: impl FnOnce() -> Option<(aquarium::Reading, aquarium::Turn, u64)>) -> bool {
+        let Some(scene) = self.scene.as_mut() else { self.advance(ms); return true };
+        if scene.wants_tilt() {
+            if let Some((reading, turn, age)) = read() { scene.sense_at(reading, turn, age); }
+        }
+        let before = scene.level.now;
+        scene.advance(ms as u64);
+        !scene.settings.paused || scene.level.now != before
+    }
+
     /// The pattern `ms` milliseconds on: `speed` × 16 eighths of a table step a second.
     pub fn advance(&mut self, ms: usize) {
         if let Some(scene) = self.scene.as_mut() { scene.advance(ms as u64); return; }
