@@ -43,3 +43,11 @@ The visible frame clock now runs both while level and paused. A paused
 tick eases only the horizon, requests a repaint on angle change and
 keeps the usual information refresh. A failed poll retains the 1 s
 backoff. Check the rate, sleep and the horizon on the device separately.
+
+On 5f7c57c19 the local x86_64-unknown-none release builds of `wm`
+succeeded both with default features and with `panel-test,touch-test`.
+The x86_64 host suites passed 99/99 in `tests/wm_host.rs` and 66/66 in
+`tests/aquarium_host.rs` (optimized with debug assertions). The new
+paused-scene test covers absent, stale and fresh samples, a steady
+angle without repaint, return to level and unchanged simulation and
+decision counts. These checks do not measure handset power or rate.
