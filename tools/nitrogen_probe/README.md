@@ -1016,7 +1016,11 @@ python3 -B "$probe/test_ram_handset.py" "$out/map.elf"
 
 The virt control and raw Image paths use different entry conditions.
 Only the last command uses the handset SMC front end and its board
-description. It stops **before** the reset SMC. For offline packaging,
+description. It stops **before** the reset SMC and checks the DAIF mask.
+Besides QEMU's usual load address it moves the Image to 0x80080000 and
+0x80201000 and the tree to 0x84000000 using GDB before the first
+instruction. These are relocation tests, not observed ABL addresses.
+For offline packaging,
 use `ram_image.prepare(kernel, directory, virt=False)` with the absolute
 path to map.elf and a fresh directory, then `build.wrap(image.read_bytes(), True)`.
 Keep the result local. The default virt build, SMP override and injected
