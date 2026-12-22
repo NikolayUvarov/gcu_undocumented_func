@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, B117 transferred over Wi-Fi, USB confirmation) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance and [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, B119 confirmed over Wi-Fi, catalog discovery pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -18,7 +18,7 @@ A JR510 RAM volume starts without a dedicated Effector profile. A phone visible 
 - [x] Show the startup of the two MIND services and their state location under QEMU.
 - [x] On this POCO over USB, verify addressing, pinned HTTPS registration, accepted heartbeat, log collection and a response to update check.
 - [x] Verify a signed release offer on the handset over the wired bench.
-- [ ] Repeat on Wi-Fi after association.
+- [ ] Repeat on Wi-Fi after association, including the signed catalog offer. See [100005-MOB-0055](100005-MOB-0055-poco-discovery.md).
 - [x] On persistent storage verify a confirmed signed trial and final server acknowledgement.
 - [x] Verify a failed trial returning to the previous version on the handset. A Live boot must not claim activation.
 
@@ -113,3 +113,9 @@ On LEG9 the 8 live card, 15 update and 16 policy host tests passed.
 ### B117 (2026-12-22 UTC)
 
 The [paired trial](../docs/boards/poco-c40-wifi.md#b117-wireless-transfer-and-usb-confirmation-2026-12-22-utc) transferred the signed package over Wi-Fi. Authentication exhausted its retries after reboot. The next survey stopped WCN. USB recovered the trial with fallback A116. Wireless confirmation remains open.
+
+### B119 (2026-12-22 UTC)
+
+A118 confirmed over USB, then B119 was delivered, rebooted and confirmed entirely over Wi-Fi in 864 seconds. The separate positive catalog check is still open.
+
+[Journal, scope and limitations](../docs/boards/poco-c40-wifi.md#b119-confirmed-over-wi-fi-2026-12-22-utc).

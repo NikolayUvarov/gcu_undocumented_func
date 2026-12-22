@@ -1,6 +1,6 @@
 # 100005-MOB-0085 — Touch selection and credential recovery on POCO Wi-Fi
 
-**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** hardware acceptance · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
+**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, Client through B119, touch and corrected join pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -94,3 +94,9 @@ joined after restart. Manual correction of an incorrect key and
 selection latency still need a physical test on a disposable profile.
 
 The B117 transport trial kept the same client and did not test physical input.
+
+### B119 (2026-12-22 UTC)
+
+A118 and B119 retain the paired client. Automatic association succeeded. No physical input or credential change in these runs.
+
+[Journal, scope and limitations](../docs/boards/poco-c40-wifi.md#b119-confirmed-over-wi-fi-2026-12-22-utc).
