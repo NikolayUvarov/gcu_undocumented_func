@@ -119,9 +119,9 @@ transport are not runtime prerequisites for this background.
     screen's top right, under the top bar, while the setting is on. It counts
     from none again each time the setting is switched on.
   - **The sensor.** The POCO C40 has an accelerometer and no gyroscope, so
-    the tilt comes from gravity. Its reading reaches `wm` through
-    `display.wit`, asked of MOB; until then `wm` logs that there is no tilt
-    sensor and steers nothing.
+    the tilt comes from gravity. In the POCO integration build, `wm`
+    asks the compositor for panel acceleration, turn and sample age through
+    `display.wit` 1.10. It waits one second before retrying a failed read.
   - **The log.** `wm` logs the setting's state when it changes and each
     shrimp eaten.
 - The horizon level with the ground (requested 2026-12-16, 100005-APP-0214).
@@ -140,6 +140,9 @@ transport are not runtime prerequisites for this background.
   - **When the sensor is read.** `wm` reads it while the horizon is level,
     paused or not and whatever the steering, and while the steering is on and
     the scene moves (`Aquarium::wants_tilt`). Otherwise it reads nothing.
+    A paused reef samples at the frame interval. Only a changed angle calls
+    for another picture between information refreshes. A dark single panel
+    or a fully covered reef suspends tilt polling.
   - **How it is drawn.** The scene is drawn unturned into a larger grid of
     glyph cells around the screen's, through the same lens. Each cell of the
     screen then takes the cell its middle falls on, turned, a row counting as
@@ -150,8 +153,8 @@ transport are not runtime prerequisites for this background.
   - **Evidence.** Host tests only (tests/aquarium_host.rs). Unturned, the path
     gives the screen's own picture cell for cell inside its edge. Turned 8° or
     15° either way on each turn of the desk, the sand's edge slopes as the
-    angle says, within 2.5 rows over 120 columns. The tilt reading does not
-    reach `wm` yet (see the sensor above), so nothing on a phone has shown it.
+    angle says, within 2.5 rows over 120 columns. The on-device rate and
+    the horizon while paused still need verification on the handset.
 - `wm reef [seconds] [key=value ...]` is a repeatable run: the aquarium for
   that long (60 s, at most 3600) with data/wm.conf's settings and the keys
   given over them, unsaved, and no programs read for the menu. wm logs the

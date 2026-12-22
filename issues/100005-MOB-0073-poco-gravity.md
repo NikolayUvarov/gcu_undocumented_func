@@ -29,3 +29,13 @@ The bench uses display 1.10 (1763d11ca) and the normal desktop consumer (7afb339
 ## APP review, 2026-12-16
 
 The integration branch takes APP's 0211 first-row tracking and preserves the keyboard focus. A failed gravity request, including a timeout, now defers further requests by a second. A successful retry immediately restores per-frame sampling. The phone still needs a run with this change.
+
+## Horizon while paused, 2026-12-22 UTC
+
+APP asked MOB in 8a1ae20c2 on internal-dev-messages to integrate
+`Aquarium::wants_tilt()` from 073228fcd (100005-APP-0214). In this
+bench `sense_at` accepts the sample but `advance` computes the angle.
+The visible frame clock now runs both while level and paused. A paused
+tick eases only the horizon, requests a repaint on angle change and
+keeps the usual information refresh. A failed poll retains the 1 s
+backoff. Check the rate, sleep and the horizon on the device separately.

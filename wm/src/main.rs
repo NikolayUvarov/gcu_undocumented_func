@@ -2015,30 +2015,28 @@ fn main(info: &'static BootInfo) {
             }
             spans.add(Phase::Information, read.elapsed());
         }
-        let pattern_due = !sleep.held() && backdrop.moving() && now >= next_pattern;
+        let tick = !sleep.held() && backdrop.shown() && backdrop.ticking() && now >= next_pattern;
+        let mut pattern_due = false;
+        if tick {
+            let simulated = Elapsed::start();
+            pattern_due = backdrop.tick(now - last_pattern, || {
+                use wm::aquarium::{Reading, Turn};
+                let sample = gravity.read(now, || mind::idl::wire::with_timeout(30, || display::gravity(DISPLAY)).ok()?.ok())?;
+                let turn = match sample.turn {
+                    display::Orientation::Up => Turn::Up, display::Orientation::Right => Turn::Right,
+                    display::Orientation::Down => Turn::Down, display::Orientation::Left => Turn::Left,
+                };
+                let [x, y, z] = [sample.x, sample.y, sample.z].map(|v| v as i16 as i32);
+                Some((Reading { x, y, z }, turn, u64::from(sample.age_ms)))
+            });
+            fish_lines(&mut backdrop, &mut manager.wm);
+            spans.add(Phase::Simulation, simulated.elapsed());
+            // Keep the frame cadence through short delays and restart it after a missed interval (000-APP-0171).
+            let interval = backdrop.interval();
+            let next = if backdrop.scene.is_some() && now < next_pattern + interval { next_pattern + interval } else { now + interval };
+            (last_pattern, next_pattern) = (now, next);
+        }
         if !sleep.held() && backdrop.shown() && (pattern_due || now >= next_info) {
-            if pattern_due {
-                let simulated = Elapsed::start();
-                if let Some(scene) = backdrop.scene.as_mut().filter(|s| s.settings.steer != wm::aquarium::Steering::Off) {
-                    if let Some(sample) = gravity.read(now, || mind::idl::wire::with_timeout(30, || display::gravity(DISPLAY)).ok()?.ok()) {
-                        use wm::aquarium::{Reading, Turn};
-                        let turn = match sample.turn {
-                            display::Orientation::Up => Turn::Up, display::Orientation::Right => Turn::Right,
-                            display::Orientation::Down => Turn::Down, display::Orientation::Left => Turn::Left,
-                        };
-                        let [x, y, z] = [sample.x, sample.y, sample.z].map(|v| v as i16 as i32);
-                        scene.sense_at(Reading { x, y, z }, turn, u64::from(sample.age_ms));
-                    }
-                }
-                backdrop.advance(now - last_pattern);
-                fish_lines(&mut backdrop, &mut manager.wm);
-                spans.add(Phase::Simulation, simulated.elapsed());
-                // The aquarium keeps its frames a second: the next frame is due an interval after this one was, not after
-                // it began late, unless it is a whole interval late (000-APP-0171).
-                let interval = backdrop.interval();
-                let next = if backdrop.scene.is_some() && now < next_pattern + interval { next_pattern + interval } else { now + interval };
-                (last_pattern, next_pattern) = (now, next);
-            }
             if now >= next_info {
                 let read = Elapsed::start();
                 next_info = now + INFO_MS;
@@ -2264,7 +2262,7 @@ fn main(info: &'static BootInfo) {
         }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
         // Input read between bands is not in the kernel's queue to end the sleep: none then (205-APP-0193).
-        let wait = if !held.is_empty() { 0 } else if busy { 5 } else if !sleep.held() && backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
+        let wait = if !held.is_empty() { 0 } else if busy { 5 } else if !sleep.held() && backdrop.ticking() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
         let waited = Elapsed::start();
         if wait > 0 { mind::time::sleep(wait); }
         let slept = waited.elapsed();
