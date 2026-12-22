@@ -30,6 +30,23 @@
 - [ ] No `rz` is left in `scripts/land.py` or `tests/land_test.py`.
 - [ ] The next round's gate runs with it.
 
+## Progress
+
+**2026-12-20.** Made on `claude/000-KRN-0422-ryzen-out-of-land`.
+- **`scripts/land.py`:**
+  - `rz` is gone from `MACHINES`, `POOL_PARTS`, `POOLS` and `BUILD_SECONDS`. A machine `BUILD_SECONDS` does not name now takes acc-1's times.
+  - The static presets, `plan` and `lane_parts` are removed.
+  - `run_gate` keeps only the pool.
+  - `gate --preset` takes `pool` or `pool-no-i9`, with `pool` the default.
+- **`tests/land_test.py`:**
+  - the fixtures use `x32`, `x32-2`, `acc1` and `pcu`;
+  - the pool's time bound is three hours, since without the Ryzen's lanes `pool-no-i9` simulates at 132 minutes;
+  - it checks that the static path is gone.
+  - It passes in full.
+- **A dry run** of the gate (`--dry-run --lanes acc1,acc2,pcu,x32,x32-2`) on round 252's candidate gave the pool's split and "about 148 minutes".
+- **AGENTS.md** section 4 and `docs/effector.md` with its Russian version say the gate runs as the pool.
+- **Left:** the next round's gate runs with it.
+
 ## Related
 
 [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done), [213](213-amd-ryzen-pc.md).
