@@ -126,6 +126,7 @@ impl PeerIo for Io {
     fn peer_id(&self, id: u16) -> bool { id == 7 }
     fn next(&mut self, _: &mut [u8]) -> Result<Incoming, Error> { Ok(Incoming::Idle) }
     fn data(&mut self, eth: &[u8]) -> Result<(), Error> {
+        if self.fail == "data-busy" { self.fail = ""; return Err(Error::Busy); }
         if self.fail == "data-noack" { self.fail = ""; return Err(Error::NoAck); }
         if self.fail == "data-fatal" { return Err(Error::Transport); }
         if self.ethernet(eth, false) { Ok(()) } else { Err(Error::Transport) }
@@ -433,7 +434,9 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     assert_eq!(s.receive(&mut out), eth.len());
     assert_eq!(s.send(&eth), Err(Error::Refused));
     eth[6..12].copy_from_slice(&OWN);
+    assert_eq!(s.data_counts(), (0, 0));
     s.send(&eth).unwrap();
+    assert_eq!(s.data_counts(), (1, 0));
     eth[12..14].copy_from_slice(&[0x88, 0x8e]);
     assert_eq!(s.send(&eth), Err(Error::Refused));
     let end = management(frame::DEAUTHENTICATION, &[4, 0]);
@@ -1075,15 +1078,39 @@ fn unacknowledged_data_keeps_the_link_but_a_transport_fault_ends_it() {
         eth[12..14].copy_from_slice(&[8, 6]);
         if fatal {
             assert_eq!(s.send(&eth), Err(Error::Transport));
-            assert!(!s.linked() && s.lost_data == 0);
+            assert!(!s.linked());
+            assert_eq!(s.data_counts(), (0, 0));
             assert!(matches!(s.event(), Some(RadioEvent::LinkDown { .. })));
         } else {
             assert_eq!(s.send(&eth), Err(Error::NoAck));
             assert!(s.linked() && s.event().is_none());
-            assert_eq!(s.lost_data, 1);
+            assert_eq!(s.data_counts(), (1, 1));
             eth[12..14].copy_from_slice(&[0x88, 0x8e]);
             assert_eq!(s.send(&eth), Err(Error::Refused));
             assert!(s.linked());
         }
+    }
+}
+
+#[test]
+fn data_counts_exclude_busy_rejected_and_control_frames() {
+    for (failure, expected, lost) in [("data-noack", Error::NoAck, 1), ("data-busy", Error::Busy, 0)] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        io.fail = failure;
+        io.group = 2;
+        let mut s = join(&mut r, &mut io);
+        associate(&mut s);
+        s.phase = Phase::Up;
+        let mut eth = ethernet(&[0; 46]);
+        eth[6..12].copy_from_slice(&OWN);
+        eth[12..14].copy_from_slice(&[8, 6]);
+        assert_eq!(s.data_counts(), (0, 0));
+        assert_eq!(s.send(&eth), Err(expected));
+        assert_eq!(s.data_counts(), (lost, lost));
+        s.send(&eth).unwrap();
+        eth[12..14].copy_from_slice(&[0x88, 0x8e]);
+        assert_eq!(s.send(&eth), Err(Error::Refused));
+        assert_eq!(s.data_counts(), (lost + 1, lost));
     }
 }

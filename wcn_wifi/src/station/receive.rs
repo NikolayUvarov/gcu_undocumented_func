@@ -52,12 +52,12 @@ impl Station<'_> {
             return Err(Error::Refused);
         }
         match self.io.data(eth) {
-            Ok(()) => Ok(()),
-            Err(Error::Busy) => Err(Error::Busy),
-            Err(Error::NoAck) => {
-                self.lost_data = self.lost_data.saturating_add(1);
-                Err(Error::NoAck)
+            result @ (Ok(()) | Err(Error::NoAck)) => {
+                self.completed_data = self.completed_data.saturating_add(1);
+                if result.is_err() { self.lost_data = self.lost_data.saturating_add(1); }
+                result
             }
+            Err(Error::Busy) => Err(Error::Busy),
             Err(_) => self.end(Error::Transport, 0),
         }
     }
