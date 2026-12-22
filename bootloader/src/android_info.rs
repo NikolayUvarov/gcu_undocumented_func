@@ -45,6 +45,28 @@ fn reservation(node: &Node, address: u32, size: u32, image: &Range<u64>) -> Chec
     Ok(())
 }
 
+// ABL may describe the ramdisk in /chosen without adding a reservation.
+fn initrd(node: &Node, image: &Range<u64>) -> Check {
+    let start = property(node, "linux,initrd-start")?;
+    let end = property(node, "linux,initrd-end")?;
+    let addr = |raw: &[u8]| -> Check<u64> {
+        match raw.len() {
+            4 => Ok(u32::from_be_bytes(raw.try_into().map_err(|_| BAD_TREE)?) as u64),
+            8 => Ok(u64::from_be_bytes(raw.try_into().map_err(|_| BAD_TREE)?)),
+            _ => Err(BAD_TREE),
+        }
+    };
+    match (start, end) {
+        (None, None) => Ok(()),
+        (Some(lo), Some(hi)) if lo.len() == hi.len() => {
+            let (lo, hi) = (addr(lo)?, addr(hi)?);
+            if lo >= hi { return Err(BAD_TREE); }
+            exclude(image, lo, hi - lo, "FDT initrd overlaps Image")
+        }
+        _ => Err(BAD_TREE),
+    }
+}
+
 fn validate(blob: &[u8], image: &Range<u64>, affinity: u64) -> Check {
     let tree = Tree::open_checked(blob).ok_or(BAD_TREE)?;
     for (base, bytes) in tree.reservations() {
@@ -52,10 +74,15 @@ fn validate(blob: &[u8], image: &Range<u64>, affinity: u64) -> Check {
     }
     // The kernel's CPU IDs carry Aff2..Aff0. Never truncate Aff3 to match another CPU.
     if affinity > 0xff_ffff { return Err("Unsupported boot CPU affinity"); }
-    let (mut cpus, mut reserved, mut matches) = (None, None, 0);
+    let (mut cpus, mut reserved, mut chosen, mut matches) = (None, None, false, 0);
     let mut visit = |n: &Node| -> Check {
         if n.depth() == 1 {
             match n.name().split(|&b| b == b'@').next() {
+                Some(b"chosen") => {
+                    if chosen { return Err(BAD_TREE); }
+                    chosen = true;
+                    initrd(n, image)?;
+                }
                 Some(b"cpus") => {
                     let (address, size) = cells(n)?;
                     if cpus.is_some() || !n.enabled() || !(1..=2).contains(&address) || size != 0 { return Err(BAD_TREE); }

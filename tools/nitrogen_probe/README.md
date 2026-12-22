@@ -1031,6 +1031,12 @@ uses both in the three QEMU runs. This requires the same compiler,
 device tree compiler and gzip implementation as the original build.
 It does not run ABL or test its choice of patches to the tree.
 
+When the supplied tree has initrd bounds in `/chosen`, the RAM
+loader checks both 32-bit and 64-bit pairs before exposing a frame
+pool. The end is exclusive. A missing partner, invalid size or order,
+duplicate chosen node or overlap with the Image refuses the handoff.
+No initrd address is dereferenced or made available to the allocator.
+
 The default virt build, SMP override and injected
 failure images are never candidates for a handset boot. Review and
 [Android confirmation](once/README.md) are separate steps.

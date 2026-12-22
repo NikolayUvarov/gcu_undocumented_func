@@ -166,3 +166,39 @@ fn no_misaligned_ranges_gaps_or_borrowing_from_the_heap() {
     let bad = ProgramImage { data: (heap - 4096) as *const u8, len: 4097 };
     assert!(android_info::populate(&mut image.info, &mut image.map, start..end, heap..frames, frames..end, tree, 0, bad).is_err());
 }
+
+#[test]
+fn initrd_bounds_are_exclusive_and_never_supply_free_pages() {
+    let mut image = Image::new();
+    let (start, end) = (image.start(), image.end());
+    let tree = |a: u64, b: u64| edit(VIRT, &[
+        Set("chosen", "linux,initrd-start", a.to_be_bytes().to_vec()),
+        Set("chosen", "linux,initrd-end", b.to_be_bytes().to_vec()),
+    ]);
+    for (a, b) in [(start - 1, start + 1), (end - 1, end), (start - 1, end + 1)] {
+        assert_eq!(image.load(&tree(a, b), 0), Err("FDT initrd overlaps Image"));
+        assert!(image.info.memory_map.is_null() && image.map.iter().all(|m| m.pages == 0));
+    }
+    for (a, b) in [(start - 4096, start), (end, end + 1)] {
+        image.load(&tree(a, b), 0).unwrap();
+        assert_eq!(image.map[1].pages, FRAMES / 4096);
+    }
+    let short = edit(VIRT, &[Set("chosen", "linux,initrd-start", cells(&[1])),
+                              Set("chosen", "linux,initrd-end", cells(&[4096]))]);
+    image.load(&short, 0).unwrap();
+}
+
+#[test]
+fn incomplete_or_ambiguous_initrd_is_refused() {
+    let mut image = Image::new();
+    let lo = |v| Set("chosen", "linux,initrd-start", v);
+    let hi = |v| Set("chosen", "linux,initrd-end", v);
+    for changes in [vec![lo(cells(&[1]))], vec![hi(cells(&[2]))],
+                    vec![lo(cells(&[1])), hi(cells(&[0, 2]))],
+                    vec![lo(vec![1, 2]), hi(vec![3, 4])],
+                    vec![lo(cells(&[2])), hi(cells(&[2]))],
+                    vec![lo(cells(&[3])), hi(cells(&[2]))],
+                    vec![Child("", "chosen@0", vec![])]] {
+        assert!(image.load(&edit(VIRT, &changes), 0).is_err());
+    }
+}
