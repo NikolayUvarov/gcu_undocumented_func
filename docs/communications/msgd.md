@@ -1,6 +1,6 @@
 # `msgd`: MIND Core's micro-messenger server (`mmp/2`)
 
-**Version:** 2.1 (2026-12-12) · **Track:** `COM`, communication clients ([TRACKS.md](../../TRACKS.md)) · **Issues:** [950](../../issues/950-our-own-micro-messenger.md), [950-COM-0001](../../issues-done/950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](../../issues-done/950-COM-0002-msgd-server.done), [950-COM-0003](../../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../../issues/950-COM-0009-msg-fullscreen-tui.md), [950-COM-0014](../../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [950-COM-0017](../../issues/950-COM-0017-native-msgd-service-on-mind-core.md) · **Roadmap:** [track G, track D](../../ROADMAP.md) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-3.1, MC-6.6, MC-6.11, MC-6.12, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.3, MC-12.4 · **Russian version:** [msgd_RU.md](msgd_RU.md) (kept in sync; the English text is the reference)
+**Version:** 2.2 (2026-12-20) · **Track:** `COM`, communication clients ([TRACKS.md](../../TRACKS.md)) · **Issues:** [950](../../issues/950-our-own-micro-messenger.md), [950-COM-0001](../../issues-done/950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](../../issues-done/950-COM-0002-msgd-server.done), [950-COM-0003](../../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../../issues/950-COM-0009-msg-fullscreen-tui.md), [950-COM-0014](../../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [950-COM-0017](../../issues/950-COM-0017-native-msgd-service-on-mind-core.md), [950-KRN-0425](../../issues-done/950-KRN-0425-msgd-as-a-boot-service.done) · **Roadmap:** [track G, track D](../../ROADMAP.md) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-3.1, MC-6.6, MC-6.11, MC-6.12, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.3, MC-12.4 · **Russian version:** [msgd_RU.md](msgd_RU.md) (kept in sync; the English text is the reference)
 
 > [!IMPORTANT]
 > **`mmp/2` End-to-End Encryption & Metadata Boundary (MC-12.3):** Connections between `msg` and `msgd` run over **TLS 1.3**, and both message payloads and small-file attachments (`<= 256 KiB` / `262144` bytes plaintext) are end-to-end encrypted (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`). `msgd` validates envelope bounds, blob SHA-256 integrity, sender authentication, idempotency, and sequence numbers while storing **only opaque ciphertext envelopes and encrypted blobs** that the server operator cannot decrypt; filenames, MIME types, captions, and file keys travel exclusively inside the E2EE message ciphertext. Because `msgd` routes messages and publishes account key bundles (`GET /mmp/2/keys`), the server operator still observes routing metadata (sender, recipient/room, timestamps, ciphertext and blob byte sizes), and users should verify peer keys out-of-band via 60-digit safety numbers (`msg safety <peer>` / `msg verify <peer> <number>`).
@@ -13,7 +13,7 @@
 2. **Native MIND Core server (`msgd/` -> `msgd.elf`, `950-COM-0017`):** a `#![no_std]` MIND Core program for a MIND machine with a public address:
    - **TLS 1.3 server role (`SLOT_TLS`, `MC-11.4`):** `tls` + `keystore` sign TLS 1.3 server handshakes so the device TLS private key never enters `msgd`. Plain TCP is refused unless `--test-plain-tcp <port>` is explicitly passed in isolated test harnesses (`MC-11.6`).
    - **Isolated parser (`SLOT_PARSE`, `MC-11.11`):** untrusted HTTP request heads and JSON bodies are parsed through `parse` (`parse.wit` 5.1) before reaching `msgd`'s state machine.
-   - **Opaque store (`SLOT_OWN`):** conversation logs (`conversations/*.log` + `*.idx`), `meta.log`, and ciphertext blobs (`blobs/<sha256>.blob`) live inside `msgd`'s private directory; configuration is read from `data/msgd/config.json` (`SLOT_VFS`). Boot-service launch by `init` (`FLOW_ONLY`, alongside `httpd` and `unred`) is requested in [issues/requests-KRN.md](../../issues/requests-KRN.md).
+   - **Opaque store (`SLOT_OWN`) & `FLOW_ONLY` boot service (`950-KRN-0425`):** conversation logs (`conversations/*.log` + `*.idx`), `meta.log`, and ciphertext blobs (`blobs/<sha256>.blob`) live inside `msgd`'s private directory (`system/own/msgd`, or volatile `ram:system/own/msgd` on a live boot); configuration is read from a read-only scope of `data/msgd/` (`SLOT_VFS`). `init` starts `msgd.elf` automatically as a `FLOW_ONLY` boot service once `msgd.elf`, `data/msgd/config.json`, and a `netpolicy` listening grant (`listen msgd tcp <port>`) are all present (otherwise logging `[INIT] msgd NOT STARTED: …` once). As a boot image in `BOOT_SERVICES`, `msgd` is managed via `svc` rather than run as a shell program (`loader` refuses to launch boot services from `msh`).
 
 What both servers provide:
 
@@ -70,9 +70,9 @@ retention_days       30
 
 When an account hits a limit, `msgd` refuses the request with HTTP `429` (or `413` for a file over `256 KiB`, `403` for a used/expired invitation) and a JSON `ErrorResponse` naming the exact limit (`rate_limit`, `byte_limit`, `session_limit`, `invite_limit`, `too_large`).
 
-## 3. Running native `msgd.elf` on MIND Core (`950-COM-0017`)
+## 3. Running native `msgd.elf` on MIND Core (`950-COM-0017`, `950-KRN-0425`)
 
-On a MIND machine with a public address, place `data/msgd/config.json` on the boot volume and grant `msgd` a listening port in `netpolicy.txt`:
+On a MIND machine with a public address, place `data/msgd/config.json` on the boot volume (including any initial one-time or bounded-use `"invites"`) and grant `msgd` a listening port in `netpolicy.txt`:
 
 ```json
 {
@@ -80,7 +80,10 @@ On a MIND machine with a public address, place `data/msgd/config.json` on the bo
   "messages_per_minute": 30,
   "bytes_per_day": 2097152,
   "sessions_per_account": 4,
-  "retention_days": 30
+  "retention_days": 30,
+  "invites": [
+    {"token": "inv-replace-with-random-token", "max_uses": 1}
+  ]
 }
 ```
 
@@ -89,13 +92,7 @@ On a MIND machine with a public address, place `data/msgd/config.json` on the bo
 listen msgd tcp 443
 ```
 
-Mint an invitation token into a file (tokens are written directly to `--out` and never printed to `dmesg`, `MC-10.3`):
-
-```text
-msgd invite --out ram:invite-alice.txt --uses 1 --ttl-hours 168
-```
-
-Once `init`'s `FLOW_ONLY` boot-service entry for `msgd` (`issues/requests-KRN.md`) lands, `init` starts `msgd.elf` automatically with a read-only `data/msgd/` scope, its private `SLOT_OWN` store, its `netpolicy` flow grant, `SLOT_PARSE`, and a server-role `SLOT_TLS` client (`tls.wit` 2.0 `listen`/`accept`/`served`).
+`init` starts `msgd.elf` automatically as a `FLOW_ONLY` boot service (`950-KRN-0425`, configurable in `data/services.txt`, needing `netpolicy`, `tls`, and `parse`) with a read-only `data/msgd/` scope in `SLOT_VFS`, its private `SLOT_OWN` state directory (`system/own/msgd`, or `ram:system/own/msgd` on a live boot), its `netpolicy` flow grant in `SLOT_NETWORK`, `SLOT_PARSE`, and a server-role `SLOT_TLS` client without `BADGE_TLS_NO_DEVICE` (`tls.wit` 2.0 `listen`/`accept`/`served`, with `keystore` signing handshakes using the device key; `tls cert` prints the served device certificate). Invitation tokens in `config.json` are consumed once up to `max_uses` and are never printed to `dmesg` (`MC-10.3`).
 
 ## 4. Using `msg` (CLI and full-screen `wm` TUI) for E2EE messages and small files
 

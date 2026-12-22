@@ -18,12 +18,14 @@ pub const DEFAULT_SMTP_PORT: u16 = 465;
 
 pub const STAGE1_DISCLAIMER: &str =
     "Stage 1 notice (MC-12.3): mail connects over implicit TLS 1.3 (IMAP 993, submission 465) without OpenPGP/S/MIME \
-     end-to-end encryption; MIME and IMAP framing run as bounded libmind parsers after credentials are wiped in memory.";
+     end-to-end encryption; untrusted IMAP responses, MIME parts, and HTML bodies are parsed out-of-process in an \
+     isolated parse --session helper (STAT CAPS=1, MC-11.11) after credentials are wiped in memory.";
 
 pub const USAGE: &str = "\
 mail — MIND Core electronic mail client over implicit-TLS IMAP4rev2 and RFC 6409 submission (261-COM-0005, 261-COM-0011).
 Stage 1 notice (MC-12.3): mail connects over implicit TLS 1.3 (IMAP 993, submission 465) without OpenPGP/S/MIME
-end-to-end encryption; MIME and IMAP framing run as bounded libmind parsers after credentials are wiped in memory.
+end-to-end encryption; untrusted IMAP responses, MIME parts, and HTML bodies are parsed out-of-process in an
+isolated parse --session helper (STAT CAPS=1, MC-11.11) after credentials are wiped in memory.
 
 Usage:
   mail [--account <name>]                      open full-screen interactive mutt-manner TUI in wm

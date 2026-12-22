@@ -11,6 +11,8 @@
 //   2.1: the count of changes of the frame last handed on). No count of frames scanned out exists, so nothing says
 //   SHOWN. Only frames drawn under the grant at its raster are acknowledged, and a new one waits for the last one's,
 //   at most ACK_WAIT_MS.
+// - Effector's bench lines (effector.wit 2.4): through the copy of the shell's bench client it asks for (more::BENCH), a
+//   line the gateway hands on under the owner's `bench on` runs as the console's, and its one-line answer goes back.
 extern crate alloc;
 mod commands;
 mod pattern;
@@ -19,16 +21,23 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use commands::{Bench, Command, Pattern, LINE_MAX};
-use mind::abi::{event_key, pointer_absolute_fields, BootInfo, CAP_KIND_ENDPOINT, KEY_POINTER, POINTER_LEFT, SLOT_WINDOW};
+use mind::abi::{event_key, pointer_absolute_fields, BootInfo, CAP_KIND_ENDPOINT, KEY_POINTER, POINTER_LEFT, SLOT_BENCH, SLOT_WINDOW};
 use mind::ipc::Endpoint;
 use mind::keys::{Code, Key};
 use mind::tui::{Style, Terminal};
 use mind::window::{pixels_fit, Grant, Kind, SCREENS};
 use mind::windowed::Window;
 
-mind::request!(REQUEST_WINDOW);
+mind::request!(REQUEST_WINDOW, more: more::BENCH);
 
 const BROKER: Endpoint = Endpoint(SLOT_WINDOW);
+// The shell's bench client of effector_gw, lent for more::BENCH (100005-KRN-0416).
+const GATEWAY: Endpoint = Endpoint(SLOT_BENCH);
+// How often the gateway is asked for a line, and how often again while it does not answer (a line waits 30 s there).
+const BENCH_POLL_MS: u64 = 100;
+const BENCH_RETRY_MS: u64 = 2_000;
+// An answer's bound on the wire (effector.wit 2.4's bench-answer).
+const BENCH_ANSWER_MAX: usize = 256;
 // The pattern window's surface arrives in this free slot (as `mind::windowed`'s does), free again once mapped.
 const RECEIVE: usize = 21;
 // The loop's wait: a key or a click in the pattern window is seen this late at most.
@@ -152,23 +161,47 @@ impl Panel {
     }
 
     // One command line, from wherever it came: its answer said, and the window opened or closed for it.
-    fn run(&mut self, line: &str) {
+    fn run(&mut self, line: &str) -> String {
         let line = line.trim();
-        if line.is_empty() { return; }
+        if line.is_empty() { return String::new(); }
         self.last_command = now_ms();
         self.read_screens();
         let was = self.bench.session;
         let answer = self.bench.answer(line);
         self.console.say(&format!("{}  <- {}", answer, line));
-        if !answer.starts_with("OK") { return; }
+        if !answer.starts_with("OK") { return answer; }
         let parsed = commands::parse(line).map(|l| l.command);
         if self.bench.session != was {
             self.view = None; // the old session's window goes, and its screen back to the desk
             if let (Some(index), true) = (self.bench.screen, self.bench.session != 0) { self.begin(index); }
-            return;
+            return answer;
         }
         if let Some(view) = self.view.as_mut() { view.due = true; }
         if matches!(parsed, Ok(Command::Play { .. })) { self.play_at = now_ms(); }
+        answer
+    }
+
+    // Effector's bench: the line the gateway holds, if one waits, run as the console's and answered; when it is next asked.
+    fn serve(&mut self, gateway: &mut Gateway) {
+        if now_ms() < gateway.next { return; }
+        let taken = mind::idl::effector::bench_take(GATEWAY);
+        let state = match &taken {
+            Ok(Ok(_)) | Ok(Err(mind::idl::effector::Error::NotFound)) => String::from("ANSWERS"),
+            Ok(Err(error)) => format!("REFUSES BENCH-TAKE ({:?})", error),
+            Err(error) => format!("DOES NOT ANSWER ({:?}): NOT RUNNING, OR NO MODE RUNS IT", error),
+        };
+        gateway.next = now_ms() + if state == "ANSWERS" { BENCH_POLL_MS } else { BENCH_RETRY_MS };
+        if gateway.state != state { self.console.say(&format!("BENCH: THE EFFECTOR GATEWAY {}", state)); gateway.state = state; }
+        let Ok(Ok(line)) = taken else { return };
+        let text = String::from(line.line.as_str());
+        self.console.say(&format!("BENCH: LINE {} FROM EFFECTOR: {}", line.id, text));
+        let answer = self.run(&text);
+        let answer = bench_text(if answer.is_empty() { "REFUSED: an empty line" } else { &answer });
+        match mind::idl::effector::bench_answer(GATEWAY, line.id, &answer) {
+            Ok(Ok(())) => self.console.say(&format!("BENCH: LINE {} ANSWERED", line.id)),
+            Ok(Err(error)) => self.console.say(&format!("BENCH: LINE {} NOT ANSWERED: THE GATEWAY REFUSED ({:?})", line.id, error)),
+            Err(error) => self.console.say(&format!("BENCH: LINE {} NOT ANSWERED: THE GATEWAY DID NOT ANSWER ({:?})", line.id, error)),
+        }
     }
 
     // The session's window on screen `index`, asked for whole; the session ends when the broker gives none.
@@ -272,6 +305,14 @@ impl Panel {
     }
 }
 
+// The bench client's state: when the gateway is next asked for a line, and what it did last.
+struct Gateway { next: u64, state: String }
+
+// An answer as the gateway takes it: printable ASCII, at most BENCH_ANSWER_MAX bytes.
+fn bench_text(answer: &str) -> String {
+    answer.chars().map(|c| if c == ' ' || c.is_ascii_graphic() { c } else { '?' }).take(BENCH_ANSWER_MAX).collect()
+}
+
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
     mind::about!("panelgrid — one known pattern on one screen's whole raster for a camera, changed on command (100005-APP-0213).\nUsage: panelgrid [command]   Start it from wm (the launcher's Tests, or the shell's window there).\nCommands: list; start --screen NAME; show frames|light|grid --step S [--offset O]|checks --pitch P [--phase A|B];\nphase A|B; next; prev; hold; play --interval-ms I [--passes N]; status; stop. --session N and --seq N on any.\nIn the pattern: a tap, Right, Enter or Space shows the next, Left the one before, h holds, Esc or q stops.\nwm's way out (the menu key, or an Alt key) gives the screen back at any time. Esc at an empty console line ends panelgrid.");
@@ -284,6 +325,10 @@ fn main(info: &'static BootInfo) {
     while !panel.read_screens() && now_ms() - since < SCREENS_WAIT_MS { mind::windowed::wait(SLICE_MS); }
     if panel.bench.screens.is_empty() { panel.console.say("REFUSED: the window manager names no screens (window.wit 2.1): start panelgrid from wm"); }
     else { let line = panel.bench.answer("list"); panel.console.say(&format!("SCREENS: {}", line.trim_start_matches("OK "))); }
+    // Effector's bench lines come only through the shell's copy (more::BENCH); started otherwise, from this console alone.
+    let mut gateway = (mind::dev::cap_info(SLOT_BENCH).0 == CAP_KIND_ENDPOINT).then(|| Gateway { next: 0, state: String::new() });
+    panel.console.say(if gateway.is_some() { "BENCH: THE SHELL'S BENCH CLIENT HELD IN SLOT 48: EFFECTOR'S LINES RUN AS THIS CONSOLE'S" }
+                      else { "BENCH: NO BENCH CLIENT (NOT STARTED BY THE SHELL): COMMANDS FROM THIS CONSOLE ALONE" });
     let args = mind::process::args_str().trim();
     if !args.is_empty() { panel.run(args); }
     // A text input's lines (a script through the shell's `<` or `|`), read as they come.
@@ -291,7 +336,7 @@ fn main(info: &'static BootInfo) {
     loop {
         while let Some(key) = mind::input::read_key() {
             match panel.console.key(key) {
-                Some(Typed::Line(line)) => panel.run(&line),
+                Some(Typed::Line(line)) => { panel.run(&line); }
                 Some(Typed::Quit) => { panel.view = None; mind::println!("[PANELGRID] ENDED BY ESC"); return; }
                 None => {}
             }
@@ -313,6 +358,7 @@ fn main(info: &'static BootInfo) {
             panel.end("the screens changed (a new generation)");
         }
         panel.follow();
+        if let Some(gateway) = gateway.as_mut() { panel.serve(gateway); }
         if panel.bench.session != 0 && now_ms() - panel.last_command > IDLE_MS { panel.end("no command in 600 s"); }
         panel.console.draw();
         mind::windowed::wait(SLICE_MS);
