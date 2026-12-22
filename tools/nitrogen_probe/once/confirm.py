@@ -7,14 +7,15 @@ import subprocess
 import sys
 import time
 
+MODES = ("preview", "pads", "milestone")
 PACKAGE = "os.mindcore.nitrogen.once"
 URI = "content://" + PACKAGE
 
 
 def request(shell, mode="preview", wait=55, clock=time.monotonic, sleep=time.sleep):
-    if mode not in ("preview", "pads") or not 0 < wait <= 55:
+    if mode not in MODES or not 0 < wait <= 55:
         raise ValueError("invalid mode or lifetime")
-    if mode == "pads":
+    if mode in ("pads", "milestone"):
         for name, expected in (("ro.product.device", "nitrogen"),
                                ("ro.build.version.incremental", "V12.0.1.0.QEDMIXM"),
                                ("sys.boot_completed", "1"), ("ro.boot.flash.locked", "0")):
@@ -48,7 +49,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--mode", required=True, choices=("preview", "pads"))
+    parser.add_argument("--mode", required=True, choices=MODES)
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.serial):
         parser.error("Expected a local serial")

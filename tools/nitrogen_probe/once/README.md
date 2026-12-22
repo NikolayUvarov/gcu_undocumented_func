@@ -3,8 +3,9 @@
 The APK presents the pending operation on a connected phone. The
 trusted PC prepares the payload and controls USB. This is a lab tool
 for [100005-MOB-0083](../../../issues/100005-MOB-0083-xiaomi-max-backup-boot.md).
-The only live operation currently defined is the read-only SDCC2 pad
-probe. There is no MIND kernel target yet.
+Version 2 distinguishes the read-only SDCC2 pad probe from
+`milestone`, a pre-interrupt MIND kernel trial. A confirmation for
+one cannot authorize the other. Version 1 refuses the new request.
 
 Build with a JDK, zip, Android platform 34 and Build Tools 34.0.0. Set
 `ONCE_KEYSTORE` to the absolute path of a private lab keystore and
@@ -34,6 +35,16 @@ unlocked state and the known [pad image hash](../../../docs/boards/xiaomi-mi-max
 in the host runner. It uses a single FASTBOOT RAM download. No permanent
 boot selection is stored. Windows may need elevation for the temporary
 FASTBOOT share. The helper alone cannot reboot the phone.
+
+For `--mode milestone` use the version 2 APK and the same serial.
+The host checks the unlocked nitrogen build before arming. Approval
+is specific to a single request and describes a RAM-only test with
+a timed PSCI reset and possible need for manual recovery. It gives no
+permission to install an image. Prepare and verify the pre-IRQ package
+before asking for confirmation. The local runner must separately
+verify the expected APK, kernel package, FASTBOOT identity and unlocked
+state. There is no operation to accept an arbitrary path or a command
+from the app. On expiration or any mismatch, leave Android running.
 
 The app has no network, file or reboot permissions. Android reserves
 [REBOOT](https://developer.android.com/reference/android/Manifest.permission#REBOOT)

@@ -43,6 +43,21 @@ class RequestTest(unittest.TestCase):
             self.props[key] = old
         self.assertFalse(self.actions)
 
+    def test_kernel_request_is_distinct(self):
+        for approved in ("pads", "preview", "absent", "milestone"):
+            self.states = ["armed", approved, "absent"]
+            self.assertEqual(confirm.request(self.shell, "milestone", clock=lambda: self.now,
+                                             sleep=self.step), approved == "milestone")
+            self.assertEqual(self.actions[-3:], ["milestone", "take", "cancel"])
+        self.states = ["armed", "milestone", "absent"]
+        self.assertFalse(self.run_once())
+
+    def test_kernel_needs_unlocked_nitrogen(self):
+        self.props["ro.boot.flash.locked"] = "1"
+        with self.assertRaises(RuntimeError):
+            confirm.request(self.shell, "milestone")
+        self.assertFalse(self.actions)
+
     def test_no_approval(self):
         for state in ("preview", "absent", "cancelled", "other"):
             self.states = ["armed", state, "absent"]
