@@ -1,5 +1,5 @@
 {
-  "budget": 9176,
+  "budget": 9247,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -140,6 +140,16 @@
       "date": "2026-12-16",
       "to": 9176,
       "why": "205-KRN-0396 (24 lines, common: the reaper's revoke_lent in kernel/src/scheduler.rs and Heap::revoke_range in kernel/src/user_heap.rs): a task that ends has its own memory revoked as CAP_REVOKE would. Which task holds a capability to memory and which maps it is the kernel's own state, and the payer of memory after its owner ends is the kernel's book (MC-3.5, MC-3.13): removing those capabilities and mappings, and keeping the frames until no CPU can reach them, cannot live in user space (MC-1.2). 8970 lines after it, no spare room added; 205-KRN-0398's 32 lines come on top of it in whichever lands second."
+    },
+    {
+      "date": "2026-12-22",
+      "to": 9196,
+      "why": "100005-KRN-0420 (20 aarch64 lines). Only the kernel installs its initial EL1 translation, chooses secondary CPUs and can time a test return before interrupts or userspace exist. The milestone is compiled out of production kernels. 9196 lines with the parallel fast-test changes, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2026-12-22",
+      "to": 9247,
+      "why": "100005-KRN-0421 (51 aarch64 lines). Only the kernel initializes the GIC distributor and wakes each redistributor before it can deliver IRQs. Waiting for completion, checking the PPI and SGI grants and stopping on failure must precede normal scheduling. The timed probe and stuck-RWP injection are absent from production kernels. 9247 lines with the parallel fast-test changes, no spare room added (MC-1.2)."
     }
   ]
 }
