@@ -157,6 +157,66 @@ class Update(unittest.TestCase):
             ota.submit(client, b"test", 31, "B", "a"*64, "wifi")
         client.call.assert_not_called()
 
+    def usb_pair(self):
+        identity = b"effector(3) EFFECTOR: BOOT ID mind-boot-7 (NATIVE CONTRACT 1.6)"
+        first = [b"usb_serial(9) [USB_NET] JR510 ACM ETHERNET V1", identity]
+        for line in NEW.splitlines():
+            first.append((b"init(1) " if line.startswith(b"[INIT]") else b"updater(2) ") + line)
+        early = b"".join(b"[ 1.000] " + line + b"\n" for line in first)
+        live = (b"[ 8.000] " + identity + b"\n[ 8.001] usb_serial(9) [USB_NET] LINK true TX=1 RX=1 DROP=0"
+                b"\n[ 9.000] netstack(5) [NETSTACK] DEFAULT ROUTE: CARD 0\n")
+        return early, live
+
+    def test_rollover_uses_the_same_boot_and_fresh_cable_events(self):
+        early, live = self.usb_pair()
+        ota.check_usb_continuity(early, live, "mind-boot-7", "A", 32)
+        for stale in (early.replace(b"boot-7", b"boot-9"), early.replace(b"updater(2)", b"shell(2)"),
+                      early.replace(b"VERSION 31", b"VERSION 30"), early.replace(b"FALLBACK B", b"FALLBACK A"),
+                      early.replace(b"ON THE DISK", b"NOT ON DISK"), early + early):
+            with self.assertRaises(ValueError):
+                ota.check_usb_continuity(stale, live, "mind-boot-7", "A", 32)
+        for bad in (live.replace(b"boot-7", b"boot-8"), live.replace(b"effector(", b"other("),
+                    live.replace(b"usb_serial(9)", b"usb_serial(10)"), live.replace(b"true", b"false"),
+                    live.replace(b"9.000", b"7.000"), live.replace(b"CARD 0", b"CARD 2"),
+                    live + b"[10.000] netstack(5) [NETSTACK] CARD 0 LINK DOWN",
+                    live + b"[10.000] usb_serial(9) [USB_NET] LINK false TX=1 RX=1 DROP=0",
+                    live + b"[10.000] updater(2) [UPDATER] SLOT A, VERSION 33", early + live):
+            with self.assertRaises(ValueError):
+                ota.check_usb_continuity(early, bad, "mind-boot-7", "A", 32)
+
+    def test_unrelated_or_truncated_ring_is_refused(self):
+        agent = Mock(agent="bench")
+        raw = b"ring"
+        agent.call.return_value = raw
+        art = dict(agent_id="bench", id="file", operation_id="prior", name="ring.log",
+                   size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+        result = dict(artifact=art, exit_code=0, truncated=False)
+        op = dict(id="prior", agent_id="bench", kind="collect_logs", parameters=dict(path="ring"),
+                  result=result, status="completed")
+        self.assertEqual(ota.Client.ring_bytes(agent, op, "prior"), raw)
+        for invalid in (dict(op, agent_id="other"), dict(op, parameters=dict(path="boot")),
+                        dict(op, result=dict(result, truncated=True)),
+                        dict(op, result=dict(result, artifact=dict(art, operation_id="other"))),
+                        dict(op, result=dict(result, artifact=dict(art, sha256="0"*64)))):
+            with self.assertRaises(ValueError):
+                ota.Client.ring_bytes(agent, invalid, "prior")
+
+    def test_rollover_cannot_authorize_wireless_or_outlive_a_reboot(self):
+        early, live = self.usb_pair()
+        for path in ("wifi", None):
+            client = Mock()
+            with self.assertRaises(ValueError):
+                ota.submit(client, b"test", 32, "A", "a"*64, path, "prior")
+            client.call.assert_not_called()
+        client = Mock(agent="poco")
+        client.ring_bytes.return_value = early
+        client.ring.return_value = live
+        client.ready.side_effect = ["mind-boot-7", "mind-boot-7", "mind-boot-8"]
+        client.call.side_effect = [{}, {"available_bytes": 4}, dict(size=4, sha256="a"*64, metadata={"truncated": False})]
+        with self.assertRaisesRegex(ValueError, "boot changed during upload"):
+            ota.submit(client, b"test", 32, "A", "a"*64, "usb", "prior")
+        self.assertEqual(client.call.call_count, 3)
+
     def test_no_redirect(self):
         with self.assertRaises(ValueError):
             ota.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.com/")
