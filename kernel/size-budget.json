@@ -1,5 +1,5 @@
 {
-  "budget": 9022,
+  "budget": 9073,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -130,6 +130,11 @@
       "date": "2026-12-22",
       "to": 9022,
       "why": "100005-KRN-0420 (20 aarch64 lines). Only the kernel installs its initial EL1 translation, chooses secondary CPUs and can time a test return before interrupts or userspace exist. The milestone is compiled out of production kernels. 9022 lines after recount, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2026-12-22",
+      "to": 9073,
+      "why": "100005-KRN-0421 (51 aarch64 lines). Only the kernel initializes the GIC distributor and wakes each redistributor before it can deliver IRQs. Waiting for completion, checking the PPI and SGI grants and stopping on failure must precede normal scheduling. The timed probe and stuck-RWP injection are absent from production kernels. 9073 lines after recount, no spare room added (MC-1.2)."
     }
   ]
 }
