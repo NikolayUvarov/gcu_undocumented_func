@@ -54,8 +54,20 @@ impl<'a> Tree<'a> {
         let structure = block(8, 36)?;
         let strings = block(12, 32)?;
         let reservations = blob.get(be32(blob, 16)? as usize..)?;
+        let reservations = &reservations[..reservations.len().min(64 * 16)];
         if be32(blob, 8)? % 4 != 0 || be32(blob, 16)? % 8 != 0 { return None; }
         Some(Tree { structure, strings, reservations, version, boot_cpu: be32(blob, 28)?, size })
+    }
+
+    /// For loaders that must check every reservation, require ordered blocks, the terminator and the whole structure.
+    pub fn open_checked(blob: &'a [u8]) -> Option<Tree<'a>> {
+        let mut tree = Self::open(blob)?;
+        let (reserve, nodes, strings) = (be32(blob, 16)? as usize, be32(blob, 8)? as usize, be32(blob, 12)? as usize);
+        if reserve < HEADER || nodes.checked_add(tree.structure.len())? > strings { return None; }
+        let block = blob.get(reserve..nodes)?;
+        let count = block.chunks_exact(16).position(|entry| entry == [0; 16])?;
+        tree.reservations = &block[..count * 16];
+        tree.walk_inner::<true>(|_| true).then_some(tree)
     }
 
     fn token(&self, at: usize) -> Option<(Token<'a>, usize)> {
@@ -78,23 +90,33 @@ impl<'a> Tree<'a> {
 
     /// Calls `each` with every node, the root first, in the blob's order, until it answers false. False when the
     /// structure block is malformed (or deeper than MAX_DEPTH) before the walk ended; the nodes before it were seen.
-    pub fn walk(&self, mut each: impl FnMut(&Node<'a>) -> bool) -> bool {
+    pub fn walk(&self, each: impl FnMut(&Node<'a>) -> bool) -> bool { self.walk_inner::<false>(each) }
+
+    fn walk_inner<const CHECKED: bool>(&self, mut each: impl FnMut(&Node<'a>) -> bool) -> bool {
         let (mut at, mut depth, mut up, mut started) = (0usize, 0usize, [0usize; MAX_DEPTH], false);
+        let mut properties = false;
         loop {
             let Some((token, next)) = self.token(at) else { return false };
             match token {
-                Token::Begin(_) => {
+                Token::Begin(name) => {
                     if (started && depth == 0) || depth >= MAX_DEPTH { return false; }
+                    if CHECKED && (name.is_empty() != (depth == 0) || name.contains(&b'/')) { return false; }
                     let node = Node { tree: *self, at, depth, up };
                     up[depth] = at;
                     depth += 1;
                     started = true;
+                    properties = true;
                     if !each(&node) { return true; }
                 }
-                Token::End => { if depth == 0 { return false; } depth -= 1; if depth == 0 { return true; } }
-                Token::Prop(..) => { if depth == 0 { return false; } }
+                Token::End => {
+                    if depth == 0 { return false; }
+                    depth -= 1;
+                    properties = false;
+                    if !CHECKED && depth == 0 { return true; }
+                }
+                Token::Prop(name, _) => { if depth == 0 || (CHECKED && (!properties || name.is_empty())) { return false; } }
                 Token::Nop => {}
-                Token::Finish => return false,
+                Token::Finish => return CHECKED && started && depth == 0 && next == self.structure.len(),
             }
             at = next;
         }
@@ -142,10 +164,10 @@ impl<'a> Tree<'a> {
         Some((self.resolve(name)?, options))
     }
 
-    /// The memory reservation block's entries (address, size), at most 64.
+    /// The memory reservation block's entries (address, size), at most 64 unless opened with open_checked.
     pub fn reservations(&self) -> impl Iterator<Item = (u64, u64)> + 'a {
         let block = self.reservations;
-        (0..64).map_while(move |i| { let (a, s) = (be64(block, i * 16)?, be64(block, i * 16 + 8)?); (a != 0 || s != 0).then_some((a, s)) })
+        (0..block.len() / 16).map_while(move |i| { let (a, s) = (be64(block, i * 16)?, be64(block, i * 16 + 8)?); (a != 0 || s != 0).then_some((a, s)) })
     }
 }
 

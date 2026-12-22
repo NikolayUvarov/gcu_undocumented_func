@@ -12,7 +12,7 @@ use uefi::table::boot::{AllocateType, BootServices, MemoryType, OpenProtocolAttr
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 #[path = "../../common/abi.rs"] mod abi;
-use abi::{BootInfo, BootSlot, BootVolume, LaunchRecord, ProgramImage, StatPhys, BOOT_HANDOFF_VERSION, PHOTO_PAUSE_MAX_S, BOOT_SLOT_A, BOOT_SLOT_B, BOOT_SLOT_ROOT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, TRIAL_DEADLINE_S, BOOT_SAFE, VOLUME_ELTORITO, VOLUME_GPT, VOLUME_MBR, VOLUME_UNKNOWN}; mod edid; mod elf_reloc; mod keychain; mod mark; mod slots; mod verify;
+use abi::{BootInfo, BootSlot, BootVolume, LaunchRecord, ProgramImage, StatPhys, PHOTO_PAUSE_MAX_S, BOOT_SLOT_A, BOOT_SLOT_B, BOOT_SLOT_ROOT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, TRIAL_DEADLINE_S, BOOT_SAFE, VOLUME_ELTORITO, VOLUME_GPT, VOLUME_MBR, VOLUME_UNKNOWN}; mod edid; mod elf_reloc; mod handoff; mod keychain; mod mark; mod slots; mod verify;
 // The key file's format, the updater's and the parser's own (351-UPD-0029).
 #[path = "../../libmind/src/release.rs"]
 #[allow(dead_code)]
@@ -1032,7 +1032,22 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         let handoff = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, 65).unwrap() as usize; let memory_map = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, MEMORY_MAP_PAGES).unwrap() as *mut StatPhys;
         // On AArch64 the kernel discovers secondary CPUs from MADT or FDT after EFI has exited (100005-KRN-0420).
         let cpu_limit = if cfg!(target_arch = "aarch64") { 256 } else { cpu_count };
-        let info = BootInfo { fb_ptr, width, height, stride, programs: core::array::from_fn(|i| programs[i]), heap_ptr, heap_len, ap_trampoline, cpu_count: cpu_limit, apic_ids, memory_map, memory_map_len: 0, pixel_format, pixel_masks, acpi_rsdp, cpu_features: 0, abi_version: BOOT_HANDOFF_VERSION, boot_volume, boot_slot, launch, efi_runtime, device_tree, photo_pause_s: pause_s, link_present, link_words, boot_flags: if safe { BOOT_SAFE } else { 0 }, live_volume, live_volume_len, random_source, random_seed, extra_programs: core::array::from_fn(|i| programs[abi::BOOT_PREFIX_IMAGES + i]), screen_modes: screens.modes, screen_mode_count: screens.count, screen_asked: screens.asked, screen_choice: screens.choice }; unsafe { (handoff as *mut BootInfo).write(info); } (handoff, handoff + 65 * 4096, cpu_count)
+        // Zero means absent for the optional boot records, pointers, seeds and flags in the ABI.
+        let mut info: BootInfo = unsafe { core::mem::zeroed() };
+        handoff::base(&mut info, programs[0], heap_ptr, heap_len, memory_map, device_tree, cpu_limit, apic_ids);
+        info.programs[1..].copy_from_slice(&programs[1..abi::BOOT_PREFIX_IMAGES]);
+        info.extra_programs.copy_from_slice(&programs[abi::BOOT_PREFIX_IMAGES..abi::BOOT_IMAGES]);
+        (info.fb_ptr, info.width, info.height, info.stride) = (fb_ptr, width, height, stride);
+        (info.pixel_format, info.pixel_masks) = (pixel_format, pixel_masks);
+        (info.screen_modes, info.screen_mode_count) = (screens.modes, screens.count);
+        (info.screen_asked, info.screen_choice) = (screens.asked, screens.choice);
+        (info.ap_trampoline, info.acpi_rsdp, info.efi_runtime) = (ap_trampoline, acpi_rsdp, efi_runtime);
+        (info.boot_volume, info.boot_slot, info.launch) = (boot_volume, boot_slot, launch);
+        (info.photo_pause_s, info.link_present, info.link_words) = (pause_s, link_present, link_words);
+        info.boot_flags = if safe { BOOT_SAFE } else { 0 };
+        (info.live_volume, info.live_volume_len) = (live_volume, live_volume_len);
+        (info.random_source, info.random_seed) = (random_source, random_seed);
+        unsafe { (handoff as *mut BootInfo).write(info); } (handoff, handoff + 65 * 4096, cpu_count)
     };
     // When asked, time for a photo of these lines before the screen changes (211-PRT-0004).
     if pause_s > 0 {
