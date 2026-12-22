@@ -1079,3 +1079,163 @@ per association. Report at powers of two of either count. Exclude
 control traffic, refusal, busy and transport errors. These values
 describe local completions, not unique IP packets or delivery at the
 server. A missing ACK alone does not justify resending a frame.
+
+### POCO A120 and B121 (2026-12-22 UTC)
+
+The paired SD56 card ran these two USB trials on the same JR510
+and the same UZ channel 8 profile. USB was the Effector route.
+Only init, WCN and the signed manifest files changed in each package.
+
+A120 (9933b33ee, paired 317f9bf68) was accepted over USB at 9.682 s
+and confirmed on disk at 12.471 s, BOOT0 sequence 335, fallback B119.
+Three surveys completed at 13.065, 23.761 and 34.434 s. The station
+reached the WPA2 exchange at 35.356 s. At 35.888 s the reply had
+timed out after two submissions in 500 ms. The second CE copy
+completed, but no matching HTT status arrived before the deadline.
+The first attempt had an explicit no-ACK by construction. Its duration
+was not logged, so the time left for the second attempt is unknown.
+WCN stopped. The USB agent remained available. No ordinary data
+completion counters were exercised in this association.
+
+- A120 journal SHA-256
+  `79c6719241c9ec090856e7031f295bce5cae586e69478db696e4dced3fbe53e2`.
+- A120 signed ZIP SHA-256
+  `dae8633d9b0a7c0190d4f522643bfc6d39a268d56f624072b2b9e5851c833a9d`.
+
+B121 (bb8e2d3f7, paired 1229ff3a6) records the elapsed time at the
+last submission. After a matched EAPOL no-ACK, it requires at least
+125 ms left in the shared 500 ms before submitting a fresh descriptor.
+This is a retry policy, not a measured lower bound. On a completed
+loss the station drops the session, validates the remaining receive
+records without delivering any of them and reposts the whole batch.
+A new survey still requires clean peer teardown. A missing completion,
+invalid batch or failed teardown still prevents reuse. No data frame
+retry was added.
+
+Both branches passed 76 WCN library tests, including a late no-ACK,
+a missing second completion, clean rejoin eligibility and refusal on
+failed cleanup. Six host binaries passed 125 tests in total. The two
+local packagings matched at 42,550,511 bytes. Seven modified packages
+were rejected. AAVMF booted the B trial and returned to A both on
+missing confirmation and on a modified init. Filesystem check passed.
+These are host and emulator results.
+
+- B121 signed ZIP SHA-256
+  `ff3b38cc7f4fe759a5743a5ff72da18724a6dc2d7ea3740920c0778ec7936578`.
+- B121 manifest SHA-256
+  `49ff19a50b914d0ddc4bb6966a06ec5ae4635c7036165bbdf103d2c4e3751169`.
+
+The B121 USB operation ran from 13:03:46 to 13:08:29 UTC, reporting
+`updated 121, slot B confirmed`. Card 0 became default at 3.338 s.
+The server accepted the heartbeat at 9.779 s and the updater recorded
+BOOT1 sequence 338 at 13.191 s, B confirmed, A120 fallback. A single
+survey completed at 13.021 s. Authentication, association and the WPA2
+exchange started at 13.302, 13.308 and 13.337 s respectively. Both
+keys were confirmed at 13.855 s. Card 2 obtained DHCP at 14.702 s.
+The counter reached 2 missing ACKs out of 4 ordinary completions at
+20.835 s. The journal through 53.268 s has SHA-256
+`318304c843e024676ff374706a1ead7d0b47ae47317834dd132721d17b36efcd`.
+The clean join does not establish that A120's timeout was caused by
+a late retry. No missing EAPOL completion was injected on this phone.
+
+#### Two B121 relay interruptions
+
+The USB cable remained attached. Both cycles stopped and restored
+the Windows relay. Logs have the same boot ID and extend each other.
+
+- At 85.457 s card 2 became default. Effector received a 34,999-byte
+  journal over Wi-Fi. The next collection finished on the handset at
+  140.102 s but the POST carrying the result failed at 152.775 s.
+  At 153.463 s TCP reported 11 of 12 data segments refused in the
+  observed interval. WCN recorded 64 missing ACKs in 257 completed
+  data submissions by 170.266 s. At 180.627 s netstack reported
+  43 refused or unanswered sends, 4,796 skipped visits and 16,599 ms
+  spent in card IPC in one minute. WLAN reported zero receive queue
+  drops at 192.360 s. Those counters cover different layers and
+  intervals. They cannot identify the cause of the missing ACKs.
+  The server timed out the operation after 120 seconds. At 261.497 s
+  card 0 became default again. Effector reconnected at 281.844 s and
+  the server accepted the late reply without the artifact at 309.858 s.
+  A new collection over USB succeeded.
+- At 388.995 s card 2 became default again. No new heartbeat arrived
+  on that route. At 407.197 s a 26-byte management disconnect with
+  reason 7 ended the session. This is not proof of beacon loss. The
+  most recent HTT send had completed successfully in 57 ms, with
+  no deferred frames at that earlier point. The station converts a
+  management disconnect to Transport if peer cleanup fails. The
+  stale HTT TX label did not say which cleanup step failed. WLAN
+  received the down event before the WCN process stopped at 407.333 s.
+  Card 2 went down at 407.576 s, leaving no default route. USB became
+  default at 460.306 s and Effector reconnected by 472.552 s. A fresh
+  USB log succeeded. No autonomous Wi-Fi recovery on this run.
+
+Journal SHA-256, first Wi-Fi response, first USB recovery and second
+USB recovery respectively
+
+- `35a064c4648a5c7c90c9d9fc9592ff1b7bdded07903c553ab7ad8bd3b6ff03af`
+- `0e24d210d59a9bc91ab641fff55ab8e7301d0fd9701674b2a6387a395949ffaf`
+- `ccbdab849dd6cbcd8a97fe7dea65038467631c256f704cd2f876f427f8e341a5`
+
+### POCO A122 (2026-12-22 UTC)
+
+ea6d2f1e0 (paired 51ec1a670) labels DOWN, peer deletion, unmap,
+STOP, STOP reply, flow release and deferred receive checks separately.
+It reports remaining peer references and queued messages. The
+driver used to reject every deferred HTT receive during shutdown.
+That was one possible failure, not a diagnosis of the B121 incident.
+
+Only a management disconnect from a fully linked station outside
+a receive batch, with no pending management or key installation,
+can select the new reclamation path. It requires peer unmaps, STOP
+confirmation, no live flow, a matching pool and ring index, and
+completed non-overlapping buffers across the entire queue. Nothing is
+delivered to the next association. Duplicate or unfinished slots,
+invalid addresses, an active batch, an unexpected producer index and
+missing STOP all failed closed in the synthetic controller. A valid
+two-buffer queue crossed the ring boundary and allowed another join.
+The tests also distinguish a missing peer unmap from a missing STOP.
+
+The two branches each passed 77 library tests. The six host binaries
+passed 125 cases. Both packagings at the same timestamp matched.
+Seven mutation checks passed. AAVMF started A122 and fell back to
+B121 in both unconfirmed and modified-init tests. Filesystem check
+passed. These checks do not reproduce a physical radio disconnect.
+
+- A122 signed ZIP (42,551,391 bytes) SHA-256
+  `f005f5307ea06fc2136e7ba4e9297a28f5538600b9b3265f52949cb883e95549`.
+- A122 manifest SHA-256
+  `ed390779a883e76f529a6feda50ce5abe5dcd88f0736eb6d1470d648ebd8bc99`.
+
+#### Paired handset and relay switch
+
+The signed USB operation ran from 13:25:23.872 to 13:30:56.340 UTC.
+Effector returned exit 0. The handset recorded trial A122 at 6.191 s,
+accepted the heartbeat at 9.892 s and wrote confirmed BOOT0 sequence
+341 at 13.182 s with B121 as fallback. The USB route came up first.
+Three authentication attempts ended with transport errors at 13.662,
+24.976 and 36.269 s. Each logged a 48-byte TX completion with status
+3 and two retries. The fourth attempt completed WPA2 at 47.621 s,
+then DHCP on card 2 at 48.373 s. These were initial joins.
+
+Stopping only the PC relay left the cable attached. The same boot
+switched the default route to card 2 at 147.757 s. A 39,022-byte
+ring reached the operator through Effector with the relay still off.
+The full switch, transfer and idle check took 33.5 s. Restarting the
+relay restored card 0 as default at 183.133 s. The first operation
+after restoration took 29.36 s and the next took 0.98 s on the
+server. Both returned complete logs. The route is evidence of the
+default at the snapshot, not of the path taken by each existing
+connection. The radio logged 8 missing ACKs in 128 completions at
+184.647 s and 32 in 233 at 215.061 s. The cause is still open.
+
+This USB update with a later route switch is separate from the B119
+wireless trial. It did not reproduce B121's loss after association.
+The new cleanup path still needs a real disconnect and rejoin.
+
+| A122 ring | SHA-256 |
+| --- | --- |
+| Confirmed boot | `eae9649580e7f5bd219417b4e6b58e158766e900517e7bac22ae9c4cc01c6e61` |
+| Before pause | `877962da67053be6ac6082c8c47cf87244508d5778a984339782890cbaf768c8` |
+| Wireless | `70f6a8b36e456c223e910b8df354a3ada66c427d8f72c752e87b925ff526e53f` |
+| USB default restored | `04aa200673be31df88e827765f8e1751825a4d244965750d4df0087e14109a15` |
+| Follow-up | `0fc74e4391746e29db03f3a84cd5ffb59b40afd74923aa03015a4ad7b8be6503` |

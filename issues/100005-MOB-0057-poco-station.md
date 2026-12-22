@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-22, B119 confirmed over Wi-Fi, rejoin after loss pending) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-22, A122 tested, steady traffic and physical rejoin pending) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -556,3 +556,9 @@ fresh descriptors and one descriptor reserved for association.
 Both boots reached WPA2 and DHCP on UZ channel 8. The B119 wireless trial succeeded without needing the new authentication retries. Loss and recovery still need a handset run.
 
 [Journal, scope and limitations](../docs/boards/poco-c40-wifi.md#b119-confirmed-over-wi-fi-2026-12-22-utc).
+
+### A120 through A122 (2026-12-22 UTC)
+
+A120 failed to complete an EAPOL transmission. B121 joined and logged 64 missing ACKs out of 257 ordinary completions. Later a reason 7 disconnect failed cleanup. A122 separates cleanup stages and checks all deferred buffers before reuse. Keep sustained traffic and physical rejoin open.
+
+[Signed trials, interrupted transfers and limits](../docs/boards/poco-c40-wifi.md#poco-a120-and-b121-2026-12-22-utc).

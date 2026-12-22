@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-22, B119 trial and USB priority verified, physical disconnect pending) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-22, A122 confirmed via USB, recovery after radio loss pending) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -137,3 +137,9 @@ The [paired trial](../docs/boards/poco-c40-wifi.md#b117-wireless-transfer-and-us
 The B119 SD trial confirmed over card 2 with the relay stopped. Restarting the relay restored card 0 on the same boot. Physical cable removal and recovery from AP loss remain open.
 
 [Journal, scope and limitations](../docs/boards/poco-c40-wifi.md#b119-confirmed-over-wi-fi-2026-12-22-utc).
+
+### A120 through A122 (2026-12-22 UTC)
+
+B121 reported link down before WCN stopped. The station withdrew the dead route. USB priority recovered twice on that boot. A122 joined on attempt four and returned a wireless ring with the relay stopped. The default returned to USB on the same boot. Stopping the relay left the cable physically attached.
+
+[Signed trials, interrupted transfers and limits](../docs/boards/poco-c40-wifi.md#poco-a120-and-b121-2026-12-22-utc).
