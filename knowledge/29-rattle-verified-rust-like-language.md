@@ -50,7 +50,7 @@ Not proved (left open): `decode(encode(x)) == x`, and CRC-32C against a bitwise 
 
 ## Running its programs on MIND Core under linuxrt (000-LNK-0064, verified 2026-12-22)
 
-Since 000-KRN-0430 (ABI 56) and [000-LNK-0064](../issues/000-LNK-0064-linuxrt-linux-programs-under-a-runtime.md), the binaries Rattle makes run on MIND Core x86-64 as applications. The shell's `linux <path>` starts the program in its own task with the runtime `linuxrt` beside it. Each `syscall` instruction is an invalid opcode under MIND (`EFER.SCE` stays clear). The kernel hands it to the runtime, which translates it into native calls and resumes the program. Measured on QEMU under TCG on LEG9, not on hardware (`~/mind-wt/lnk0064-work/g64/linux/`):
+Since 000-KRN-0430 (ABI 56) and [000-LNK-0064](../issues-done/000-LNK-0064-linuxrt-linux-programs-under-a-runtime.done), the binaries Rattle makes run on MIND Core x86-64 as applications. The shell's `linux <path>` starts the program in its own task with the runtime `linuxrt` beside it. Each `syscall` instruction is an invalid opcode under MIND (`EFER.SCE` stays clear). The kernel hands it to the runtime, which translates it into native calls and resumes the program. Measured on QEMU under TCG on LEG9, not on hardware (`~/mind-wt/lnk0064-work/g64/linux/`):
 
 - What a Rattle program needs, seen in its binaries (`readelf -lW`) and in the calls linuxrt translated:
   - a static-pie ELF with no relocations left to do;

@@ -1,6 +1,6 @@
-# 000-LNK-0064 — `linuxrt`: Rattle's Linux programs as MIND applications, translated in their own task
+# 000-LNK-0064 — `linuxrt`: Rattle's Linux programs as MIND applications, translated in their own task — done
 
-**Type:** runtime, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** open (2026-12-21) · **Blocked by:** [000-KRN-0430](000-KRN-0430-linux-programs-under-a-runtime-in-their-own-task.md) (ABI 56), [000-KRN-0431](000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.md) (ABI 55), 264-KRN-0358 (760b80c89) and 800-LNK-0062 (Rattle's setup script and knowledge/29), none landed yet · **Roadmap:** — (the maintainer, 2026-12-21: «начинай linuxrt») · **Constitution:** MC-1.7, MC-3.1, MC-3.3, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.9
+**Type:** runtime, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-22) · **Blocked by:** [000-KRN-0430](000-KRN-0430-linux-programs-under-a-runtime-in-their-own-task.done) (ABI 56), [000-KRN-0431](../issues-done/000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.done) (ABI 55), 264-KRN-0358 (760b80c89) and 800-LNK-0062 (Rattle's setup script and knowledge/29), none landed yet · **Roadmap:** — (the maintainer, 2026-12-21: «начинай linuxrt») · **Constitution:** MC-1.7, MC-3.1, MC-3.3, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -34,3 +34,23 @@ Rattle (knowledge/29) builds proved programs only as static-pie Linux x86-64 exe
 
 - 000-LNK-0063, the prototype with the table in the kernel (`claude/000-LNK-0063-rattle-apps-prototype`, reference only).
 - 650-KRN-0355 (threads, futex), 264-KRN-0357 (W^X, protections).
+
+## Resolution
+
+On `claude/000-LNK-0064-linuxrt`, stacked on 000-KRN-0430 and 000-KRN-0431 and merging 800-LNK-0062. None of them is landed yet, and 264-KRN-0358 (760b80c89) is under all of them.
+
+- **Code:**
+  - `linuxrt/`;
+  - `loader.wit` 1.15 `linux`, in the loader and the shell, which are other tracks' directories, so their owners should look at them;
+  - `tests/linux/lxprobe.c`, `tests/rattle/`, `scripts/rattle_programs.sh`;
+  - the `linux` suite and the ci_local group `x86: Linux programs under linuxrt`.
+- **Criteria** (QEMU under TCG on LEG9, 2026-12-22; tests, not proofs):
+  1. lxprobe gave Linux's output and exit status on `-cpu max` with 4 CPUs and with 1, and on `qemu64`, with Rattle's programs as well where Rattle is installed. Without Rattle (`RATTLE_HOME=/nonexistent`) the group ran lxprobe and printed `SKIP:` for Rattle's layer.
+  2. lxprobe's `ud2` and, on `qemu64`, Rattle's first AVX2 instruction were named and ended as faults of vector 6, with the line about AVX2 for the latter.
+  3. `--caps` showed `2=1 3=1 4=1 5=1 6=1`.
+  4. The call cost is in knowledge/29.
+  5. aarch64 refused `linux` by name.
+  6. The `docs/profile` row is added.
+  7. THIRD_PARTY.md and knowledge/29 are updated.
+- **Also passed at this head:** every x86 group (three QEMU lanes; groups that collided on the shared `usb_root` were run again alone and passed), the host groups, and all 20 aarch64 groups on acc-1, acc-2 and x32-128.
+- **Fixed on the way:** clone writes the tid words before the thread starts, as Linux does.

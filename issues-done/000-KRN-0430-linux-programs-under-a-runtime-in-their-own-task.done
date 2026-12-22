@@ -1,6 +1,6 @@
-# 000-KRN-0430 — Linux programs under a runtime in their own task: a second image at spawn and the task's own #UD
+# 000-KRN-0430 — Linux programs under a runtime in their own task: a second image at spawn and the task's own #UD — done
 
-**Type:** kernel, ABI · **Owner:** `KRN`; LNK may make it under KRN's review · **Priority:** P2 · **Status:** open (2026-12-21) · **Blocked by:** [000-KRN-0431](../issues-done/000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.done) for programs with a large `.bss`; 264-KRN-0358 (760b80c89, in the landing queue), on which both are based · **Roadmap:** — (the maintainer, 2026-12-21: «да, начинай с запроса в KRN и прототипа») · **Constitution:** MC-1.7, MC-3.1, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.9
+**Type:** kernel, ABI · **Owner:** `KRN`; LNK may make it under KRN's review · **Priority:** P2 · **Status:** done (2026-12-22) · **Blocked by:** [000-KRN-0431](../issues-done/000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.done) for programs with a large `.bss`; 264-KRN-0358 (760b80c89, in the landing queue), on which both are based · **Roadmap:** — (the maintainer, 2026-12-21: «да, начинай с запроса в KRN и прототипа») · **Constitution:** MC-1.7, MC-3.1, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.9
 
 **Asked by:** LNK, 2026-12-21 (`internal-dev-messages`, `KRN/2026-12-21T1520Z-LNK-request-a-linux-personality-for-rattle-programs.md`). The aim is to run programs built with Rattle as applications on MIND Core x86_64. LNK's prototype (`000-LNK-0063`) puts the Linux translation in the kernel.
 
@@ -60,3 +60,21 @@ On `claude/000-KRN-0430-second-image-and-own-ud`, stacked on 0431 (`claude/000-K
 
 - LNK's prototype `000-LNK-0063` (`claude/000-LNK-0063-rattle-apps-prototype`): reference material for the table and its tests. Its results (LNK to KRN, 2026-12-21 17:31 UTC; QEMU x86_64 under TCG on LEG9, not hardware): the three programs gave Linux's output with 4 CPUs and with 1, and a call translated through #UD and a table in the kernel cost about 1.7 times a native call (2.78 µs against 1.64–1.73 µs). The runtime's path (#UD, an entry into the task, a native call, a resume) is measured again under this task; a vDSO image for the clock (`AT_SYSINFO_EHDR`) would take the clock off it.
 - 650-KRN-0355 (threads and futex), 264-KRN-0357 (mapping bounds and W^X), 262-KRN-0356 (segmented ELF frames).
+
+## Resolution
+
+Made by LNK under KRN's review. The kernel part is on `claude/000-KRN-0430-second-image-and-own-ud`; criteria 1, 3 and 5 are met by LNK's runtime on `claude/000-LNK-0064-linuxrt`, which is stacked on it and where this issue is closed. It depends on 000-KRN-0431 and 264-KRN-0358 (760b80c89), neither landed yet. Not to land before KRN's review says yes.
+
+- **ABI 56:**
+  - `SPAWN_RUNTIME` (64) with a `[handle, length]` record after the grants, at most `RUNTIME_MAX` (8 MiB) at `USER_RUNTIME`;
+  - `RuntimeInfo` at `RUNTIME_OFFSET` (3632);
+  - `UD_ENTRY` (75) and `UD_SAVE_OFFSET` (2048).
+- **No Linux in the kernel.** The translation is `linuxrt` ([000-LNK-0064](000-LNK-0064-linuxrt-linux-programs-under-a-runtime.done)).
+- **Kernel budget** 9861 -> 9908 (+47), in a commit of its own (5484070ff). With 0431's +141 that is +188, above the "well under 100" this issue expected. That is KRN's decision.
+- **Criteria** (QEMU under TCG; tests, not proofs):
+  1. lxprobe, and Rattle's `cat`, `cobscrc`, `heaponly` and `threads`, gave Linux's output and exit status under `linux <path>`, on `-cpu max` with 4 CPUs and with 1. THIRD_PARTY.md records Rattle.
+  2. A native program's #UD still ends it as `EXIT_FAULT`, vector 6 (`udprobe` in the `smp` suite). Every x86 and aarch64 group passed at 000-LNK-0064's head.
+  3. `linux --caps` listed slots 2 to 6 of kind 1 alone.
+  4. On aarch64, `SPAWN_RUNTIME` and `UD_ENTRY` are refused as `ERR_INVALID`, and the shell's `linux` says "LINUX PROGRAMS RUN ON X86-64 ONLY, UNDER LINUXRT" (`runtime_refusals_check`, aarch64 group "programs, shell and four CPUs").
+  5. `docs/profile/evidence.md` has the rows for both, with tested-not-proved wording and the scope of Rattle's proofs.
+- **Call cost** (knowledge/29): a translated `clock_gettime` costs about 2.5 native calls under TCG (4.5 to 5.1 µs against 1.9 µs). The prototype's table in the kernel cost 1.7 times.
