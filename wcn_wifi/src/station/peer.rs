@@ -157,9 +157,9 @@ impl Station<'_> {
         let sent = self.io.ethernet(&install.reply[..install.len], install.initial);
         let initial = install.initial;
         self.install = None;
-        if !sent {
+        if let Err(e) = sent {
             self.note("KEY REPLY TX", 0, None);
-            return self.end(Error::Transport, 0);
+            return self.end(e, 0);
         }
         if initial {
             let b = &self.radio.heard()[self.index];
@@ -195,9 +195,9 @@ impl Station<'_> {
         } else if let Some(group) = group.take() {
             (Key::Group(group.id), group.key, group.rsc)
         } else {
-            if !self.io.ethernet(&out[..len], self.phase == Phase::Keys) {
+            if let Err(e) = self.io.ethernet(&out[..len], self.phase == Phase::Keys) {
                 self.note("HANDSHAKE REPLY TX", 0, None);
-                return self.end(Error::Transport, 0);
+                return self.end(e, 0);
             }
             return Ok(());
         };

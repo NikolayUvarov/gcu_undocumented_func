@@ -131,6 +131,7 @@ impl PeerIds {
 pub struct TxCheck {
     pub step: &'static str,
     pub attempts: u8,
+    pub submitted_ms: usize,
     pub status: Option<u8>,
     pub copied: bool,
     pub last_htt: Option<u8>,
@@ -575,7 +576,10 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     fn send_attempts(&mut self, eth: &[u8], no_encrypt: bool, start: usize) -> Result<bool, Error> {
         let eapol = eth.get(12..14) == Some(&[0x88, 0x8e]);
         for attempts in 1..=3 {
-            self.tx_check = TxCheck { step: "SUBMIT", attempts, ..TxCheck::default() };
+            let submitted_ms = if attempts == 1 { 0 } else { (self.now)().wrapping_sub(start) };
+            // Reserve a quarter of the shared deadline for a retry to retire both DMA references.
+            if submitted_ms > WAIT - WAIT / 4 { return Ok(false); }
+            self.tx_check = TxCheck { step: "SUBMIT", attempts, submitted_ms, ..TxCheck::default() };
             self.tx.submit(self.io, self.dma, eth, no_encrypt).map_err(|_| Error::Transport)?;
             loop {
                 self.tx_check.step = "COPY";
@@ -586,7 +590,6 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                     self.tx_check.step = "DONE";
                     // Only an explicitly unacknowledged EAPOL reply may reuse its bytes with a fresh descriptor.
                     if ok || !eapol || self.tx_check.status != Some(2) || attempts == 3 { return Ok(ok); }
-                    if self.wait(start).is_err() { return Ok(false); }
                     break;
                 }
                 if let Err(e) = self.wait(start) {
@@ -645,19 +648,17 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
     fn data(&mut self, frame: &[u8]) -> Result<(), Error> {
         // Drain a receive burst before accepting more data. Control messages still follow the original deadline.
         if !self.failed && self.queue.count >= 8 { return Err(Error::Busy); }
-        if self.ethernet(frame, false) { return Ok(()); }
-        // A matched completion with both DMA copies retired can lose one data frame without losing the peer.
-        let tx = self.tx_check;
-        if !self.failed && tx.step == "DONE" && tx.copied && tx.status == Some(2) {
-            return Err(Error::NoAck);
-        }
-        Err(Error::Transport)
+        self.ethernet(frame, false)
     }
 
-    fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> bool {
+    fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> Result<(), Error> {
         match self.transmit(frame, no_encrypt) {
-            Ok(status) => status,
-            Err(_) => { self.poison(); false }
+            Ok(true) => Ok(()),
+            // A rejected submission must never inherit the status of a prior successful copy.
+            Ok(false) if self.tx_check.copied && self.tx_check.step == "DONE"
+                && self.tx_check.status == Some(2) => Err(Error::NoAck),
+            Ok(false) => Err(Error::Transport),
+            Err(_) => { self.poison(); Err(Error::Transport) }
         }
     }
 

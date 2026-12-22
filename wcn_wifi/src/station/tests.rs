@@ -129,20 +129,22 @@ impl PeerIo for Io {
         if self.fail == "data-busy" { self.fail = ""; return Err(Error::Busy); }
         if self.fail == "data-noack" { self.fail = ""; return Err(Error::NoAck); }
         if self.fail == "data-fatal" { return Err(Error::Transport); }
-        if self.ethernet(eth, false) { Ok(()) } else { Err(Error::Transport) }
+        self.ethernet(eth, false)
     }
-    fn ethernet(&mut self, eth: &[u8], no_encrypt: bool) -> bool {
+    fn ethernet(&mut self, eth: &[u8], no_encrypt: bool) -> Result<(), Error> {
         if eth[12..14] == [8, 6] {
             assert!(!no_encrypt);
             assert_eq!(self.group, 2);
-            return true;
+            return Ok(());
         }
         assert_eq!(no_encrypt, self.group < 2);
         assert_eq!((&eth[..6], &eth[6..12], &eth[12..14]), (&AP[..], &OWN[..], &[0x88, 0x8e][..]));
         self.tx.borrow_mut().push(eth[14..].to_vec());
-        self.fail != "reply" || self.pair == 0
+        if self.fail == "reply" && self.pair != 0 || self.fail == "missing" { return Err(Error::Transport); }
+        if matches!(self.fail, "noack" | "unclear") { return Err(Error::NoAck); }
+        Ok(())
     }
-    fn clear(&mut self) -> bool { self.cleared += 1; self.fail != "clear" }
+    fn clear(&mut self) -> bool { self.cleared += 1; !matches!(self.fail, "clear" | "unclear") }
 }
 
 fn radio(rsn: &[u8]) -> WcnRadio {
@@ -451,6 +453,36 @@ fn handshake(fail: &'static str, bad_mic: bool) {
 
 #[test]
 fn join_rekey_duplicate_and_leave() { handshake("", false); }
+
+#[test]
+fn only_retired_eapol_loss_recycles_the_batch_and_allows_a_new_join() {
+    for fail in ["noack", "missing", "unclear"] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io { fail, ..Io::default() };
+        let mut ap = Authenticator::new(PMK, AP, OWN, &scan::own_rsne(), [9; 32]).unwrap();
+        let mut buf = [0; FRAME_MAX];
+        let n = ap.message_1(&mut buf).unwrap();
+        let mut s = join(&mut r, &mut io);
+        associate(&mut s);
+        let before = s.radio.posted_rx;
+        let result = inject(&mut s, &ethernet(&buf[..n]), 0, 5);
+        assert!(!s.linked() && s.handshake.is_none() && s.install.is_none());
+        if fail != "noack" {
+            assert_eq!(result, Err(Error::Transport));
+            assert!(!s.radio.ready);
+            continue;
+        }
+        assert_eq!(result, Err(Error::NoAck));
+        assert_eq!(s.radio.posted_rx, (before + 1) % 128);
+        assert_eq!(s.io.pool().load(wmi::rx_ring::RX_BASE + 3 * wmi::BUF + 4), 0);
+        assert!(matches!(s.event(), Some(RadioEvent::LinkDown { .. })));
+        assert!(s.radio.can_rescan());
+        drop(s);
+        assert_eq!(io.cleared, 1);
+        let next = join(&mut r, &mut io);
+        assert!(!next.linked());
+    }
+}
 
 #[test]
 fn no_link_on_bad_mic_or_partial_install() {
