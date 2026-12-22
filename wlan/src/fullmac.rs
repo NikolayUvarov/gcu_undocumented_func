@@ -346,6 +346,20 @@ impl Station {
         (self.held.head, self.held.count) = (0, 0);
     }
 
+    /// The radio's driver ended, or it answered nothing for long (100005-NET-0131): no event of its will say the link
+    /// went down, so the station withdraws the link, a join or a scan itself and drops the frames held for it. The state
+    /// it withdrew, if any; the radio is not called.
+    pub fn gone(&mut self) -> Option<State> {
+        let was = self.state;
+        let reason = match was { State::Joined | State::Joining => Reason::Lost, State::Scanning => Reason::NoAnswer, State::Off | State::Failed => return None };
+        // The failure first, then the join: the shared failure path may retire what the join holds.
+        self.fail(reason);
+        self.join = None;
+        self.held.dropped += self.held.count as u64;
+        (self.held.head, self.held.count) = (0, 0);
+        Some(was)
+    }
+
     // The network went away: joined again after REJOIN_MS, as over a SoftMAC radio.
     fn lost(&mut self, now: u64) {
         if self.this_link_only { return self.fail(Reason::Lost); }

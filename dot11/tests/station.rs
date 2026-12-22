@@ -442,7 +442,7 @@ fn an_access_point_that_wants_ofdm_refuses_an_802_11b_station() {
 fn an_unconfirmed_replacement_never_changes_the_service_and_its_pmk_is_wiped() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static WIPES: AtomicUsize = AtomicUsize::new(0);
-    for reason in ["wrong", "leave", "replace", "timeout", "radio silence", "restart"] {
+    for reason in ["wrong", "leave", "replace", "timeout", "radio silence", "withdraw", "restart"] {
         let mut air = Air::new(wpa2());
         air.scan();
         let original = air.service.pmk;
@@ -476,6 +476,12 @@ fn an_unconfirmed_replacement_never_changes_the_service_and_its_pmk_is_wiped() {
                 assert_eq!(air.station.reason(), Reason::NoAnswer);
             }
             "radio silence" => air.station.radio_lost(),
+            "withdraw" => {
+                assert_eq!(air.station.gone(), Some(State::Joining));
+                air.station.radio_lost();
+                assert_eq!((air.station.state(), air.station.reason()), (State::Failed, Reason::Lost));
+                assert_eq!(air.station.gone(), None);
+            }
             _ => air.station = Station::new(OWN, &CHANNELS, true),
         }
         assert_eq!(WIPES.load(Ordering::Relaxed), 1, "{reason}");
@@ -955,4 +961,31 @@ fn an_access_point_set_aside_goes_after_the_networks_others() {
     let mut one = scan::List::default();
     one.insert(forty);
     assert_eq!(one.best_avoiding(SSID, Security::Wpa2, &[forty.bssid]).map(|b| b.channel), Some(40));
+}
+
+#[test]
+fn a_gone_radio_withdraws_the_link_without_a_word_to_the_network() {
+    // 100005-NET-0131: the radio's driver ended or stayed silent; nothing goes through it, so the station sends no
+    // goodbye, forgets the keys and joins nothing again by itself.
+    let mut air = joined();
+    let sent = air.sent.len();
+    assert_eq!(air.station.gone(), Some(State::Joined));
+    assert_eq!((air.station.state(), air.station.reason(), air.station.network().is_none()), (State::Failed, Reason::Lost, true));
+    air.wait(REJOIN_MS + SILENCE_MS);
+    assert_eq!((air.sent.len(), air.station.state()), (sent, State::Failed), "no goodbye and no rejoin");
+    assert_eq!(air.station.gone(), None, "withdrawn once");
+    // A lost network waiting for its rejoin.
+    let mut air = joined();
+    air.wait(SILENCE_MS + 20);
+    assert_eq!((air.station.state(), air.station.reason()), (State::Joining, Reason::Lost));
+    assert_eq!(air.station.gone(), Some(State::Joining));
+    let sent = air.sent.len();
+    air.wait(REJOIN_MS + 20);
+    assert_eq!((air.sent.len(), air.station.state()), (sent, State::Failed));
+    // A scan: ended with no answer.
+    let mut air = Air::new(wpa2());
+    air.run(|s, now, out, tx| s.scan(now, out, tx)).unwrap();
+    assert_eq!(air.station.gone(), Some(State::Scanning));
+    assert_eq!((air.station.state(), air.station.reason()), (State::Failed, Reason::NoAnswer));
+    assert_eq!(Air::new(wpa2()).station.gone(), None);
 }

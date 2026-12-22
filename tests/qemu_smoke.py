@@ -20582,7 +20582,8 @@ def slow_radio_check(args):
     """550-NET-0030: wlansim built with `slow` answers nothing for its first 60 s, and for 20 s after the station asks
     (ARP) for 10.0.4.99. While the radio is silent the wired card's network works at once: each ping answered within 2 s,
     and a page fetched over TCP; the station joins once the radio answers; when the station's radio goes silent after the
-    join, the wired card keeps working the same way."""
+    join, the wired card keeps working the same way, wlan withdraws the link and the stack takes the wireless card down
+    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works."""
     if not args.slow_radio_elf or not raw_tools():
         print("SKIP: the slow radio needs wlansim built with `slow` (scripts/x86_fixtures.sh) and mtools", flush=True)
         return
@@ -20601,7 +20602,15 @@ def slow_radio_check(args):
         page = vm.command(f"fetch 10.0.2.2:{web.server_address[1]} {path}")
         require(page, "HTTP/1.0 200 OK"); require(page, f"hello from the host: {path}")
 
-    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\n"
+    def until(name, pattern, seconds):  # what service `name` logged since the last read, until `pattern` (`logs` drains)
+        log, deadline = "", time.monotonic() + seconds
+        while not re.search(pattern, log):
+            assert time.monotonic() < deadline, (name, pattern, log[-2000:])
+            log += vm.command(f"logs {vm.services()[name]}", raw=True)
+            time.sleep(.5)
+        return log
+
+    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.1 icmp\n"
     with tempfile.TemporaryDirectory(prefix="smoke-slow-radio-", dir=ROOT / IMAGE) as temp:
         image, _, _ = raw_fat_image(Path(temp), {"wlansim.elf": args.slow_radio_elf},
                                     extra={"netpolicy.txt": policy, "data/wifijoin.txt": b"MIND-TEST\nmind test passphrase\n"})
@@ -20639,12 +20648,29 @@ def slow_radio_check(args):
             require(vm.service_logs("wlansim", "[WLANSIM] SILENT FOR 20 S"), "[WLANSIM] SILENT FOR 20 S")
             stalled = pings(vm.command("ping 10.0.2.2"))
             fetched("/station-silent")
+            # 100005-NET-0131 (MOB's A110): a silent radio sends no link-down, so wlan withdraws the link itself after
+            # RADIO_SILENT_MS and the stack takes the wireless card down; the wired card still works. Once the radio
+            # answers, the station joins the network a client joined this boot by itself, and the card has its lease.
+            # The station's own beacon watch (SILENCE_MS) may have lost the network first: then a rejoin is withdrawn.
+            withdrawn = re.search(r"\[WLAN\] THE (LINK|JOIN) WITHDRAWN: THE RADIO HAS NOT ANSWERED FOR \d+ S, NO EVENT OF ITS WILL SAY SO",
+                                  until("wlan", r"THE (LINK|JOIN) WITHDRAWN", 30))
+            assert withdrawn, "wlan withdrew nothing from the silent radio"
+            down = re.search(r"\[NETSTACK\] CARD (\d+) LINK DOWN", until("netstack", r"CARD \d+ LINK DOWN", 10))
+            wired = pings(vm.command("ping 10.0.2.2"))
+            until("wlansim", r"\[WLANSIM\] ANSWERING AGAIN", 40)
+            until("wlan", r"\[WLAN\] AUTO-JOIN MIND-TEST: JOINED", 120)
+            back = until("netstack", rf"CARD {down[1]} BACK ON ITS NETWORK AFTER \d+ MS|\[NETSTACK\] DHCP 10\.0\.4\.15/24 GATEWAY 10\.0\.4\.1", 60)
+            how = "its address kept" if "BACK ON ITS NETWORK" in back else "a new lease"
+            require(vm.command("ping 10.0.4.1"), "PING: 3 SENT, 3 RECEIVED")
             assert "FAULT PID=" not in vm.command("faults")
         finally:
             vm.close()
             web.shutdown()
     print(f"PASS: a radio that answers late: the wired card's pings answered within {silent} ms and a page fetched while it was "
           f"silent, the station joined once it answered and its first scan had found the country; with the joined station's radio silent, within {stalled} ms and a page fetched", flush=True)
+    print(f"PASS: the joined station's silent radio (100005-NET-0131): wlan withdrew the {withdrawn[1].lower()} with no event of the radio's, "
+          f"the stack took card {down[1]} down, the wired card answered within {wired} ms, and once the radio answered the station "
+          f"joined MIND-TEST by itself and card {down[1]} came back with {how}", flush=True)
 
 
 def _roots_with_test_ca(certificates, disk):
