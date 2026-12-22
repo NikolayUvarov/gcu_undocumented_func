@@ -1,8 +1,10 @@
 """Offline tests of the Windows ACM inventory and bridge lifetime."""
 import json
+import socket
+from pathlib import Path
 import subprocess
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import windows_relay as relay
 
 
@@ -16,6 +18,26 @@ def reply(*rows):
 
 
 class WindowsRelay(unittest.TestCase):
+    def test_bridge_owns_both_socket_ends_and_reaps_children(self):
+        popen = subprocess.Popen
+
+        def child(command, **kwargs):
+            if command[0] == "powershell.exe":
+                proc = popen(["cat"], stdin=kwargs["stdin"], stdout=kwargs["stdout"])
+            else:
+                self.assertEqual(command[1], "--local-stream")
+                self.assertEqual(kwargs["stdin"].family, socket.AF_UNIX)
+                proc = popen(["cat"], **kwargs)
+            children.append(proc)
+            return proc
+
+        children = []
+        with patch.object(relay.subprocess, "Popen", side_effect=child), patch.object(relay, "monitor", side_effect=relay.WrongPort):
+            with self.assertRaises(relay.WrongPort):
+                relay.bridge(Mock(), Path("test"), "enrolled")
+        self.assertEqual(len(children), 2)
+        self.assertTrue(all(proc.poll() is not None for proc in children))
+
     def test_present_or_absent(self):
         self.assertTrue(relay.probe("1-2", "ENROLLED", Mock(return_value=reply(device()))))
         self.assertFalse(relay.probe("1-2.1", "enrolled", Mock(return_value=reply(device()))))

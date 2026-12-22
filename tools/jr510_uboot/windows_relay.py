@@ -88,7 +88,8 @@ def bridge(check, program, serial):
     cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
     env = dict(os.environ, MIND_ACM_ID=serial, WSLENV="MIND_ACM_ID")
     pipe = subprocess.PIPE
-    with socket.socketpair() as (child, sock), subprocess.Popen(cmd, stdin=pipe, stdout=pipe, env=env) as port:
+    child, sock = socket.socketpair()
+    with child, sock, subprocess.Popen(cmd, stdin=pipe, stdout=pipe, env=env) as port:
         try:
             with subprocess.Popen([program, "--local-stream"], stdin=child, stdout=subprocess.DEVNULL) as net:
                 child.close()
