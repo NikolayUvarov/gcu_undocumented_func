@@ -23,22 +23,38 @@ pub fn id() -> usize {
 /// The CPU's hardware ID (MPIDR affinity; the APIC ID on x86).
 pub fn apic_id(index: usize) -> u32 { IDS[index].load(Ordering::Relaxed) as u32 }
 
-/// The boot CPU is CPU 0; the other enabled CPUs of the MADT follow in its order.
+/// The boot CPU first, then enabled CPUs in MADT or tree order up to the loader's limit (100005-KRN-0420).
 pub unsafe fn prepare(info: &BootInfo) -> Result<(), &'static str> {
+    let limit = info.cpu_count.min(MAX);
+    if limit == 0 { return Err("BootInfo leaves no boot CPU"); }
     let boot = info.apic_ids[0] as u64;
     IDS[0].store(boot, Ordering::Relaxed);
     let mut count = 1;
-    for i in 0..super::acpi::CPU_COUNT.load(Ordering::Acquire) {
+    let listed = super::acpi::CPU_COUNT.load(Ordering::Acquire);
+    for i in 0..listed {
         let affinity = super::acpi::CPUS[i].load(Ordering::Relaxed) & 0xFF_FFFF;
         let interface = super::acpi::INTERFACES[i].load(Ordering::Relaxed) as usize; // GICv2: the SGI target
         if affinity == boot { super::board::set(&super::board::INTERFACE[0], interface); }
-        else if count < MAX { IDS[count].store(affinity, Ordering::Relaxed); super::board::set(&super::board::INTERFACE[count], interface); count += 1; }
+        else if count < limit { IDS[count].store(affinity, Ordering::Relaxed); super::board::set(&super::board::INTERFACE[count], interface); count += 1; }
+    }
+    if listed > limit {
+        let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: {} CPUS LISTED, BOOTINFO LIMITS THE KERNEL TO {}\n", listed, limit));
     }
     COUNT.store(count, Ordering::Release);
     load()?;
     crate::serial_print(if pan() { "MIND CORE KERNEL: PROTECTION: PXN PAN\n" } else { "MIND CORE KERNEL: PROTECTION: PXN\n" });
     ONLINE[0].store(true, Ordering::Release);
-    Ok(())
+    #[cfg(feature = "milestone-reset")] milestone_reset(12);
+    #[cfg(not(feature = "milestone-reset"))] { Ok(()) }
+}
+
+// Test kernel only: CNTVCT runs with IRQs masked, before the GIC, the tick or init (100005-KRN-0420).
+#[cfg(feature = "milestone-reset")]
+pub unsafe fn milestone_reset(seconds: u64) -> ! {
+    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: MILESTONE: MAP, FRAMES AND VECTORS READY, RESET IN {} S\n", seconds));
+    super::clock::spin_us(seconds * 1_000_000);
+    super::acpi::reset();
+    halt_here()
 }
 
 // This CPU's exception stack (TPIDR_EL1 holds its top), FP/SIMD for programs (250-KRN-0056; enabled before the vectors,
