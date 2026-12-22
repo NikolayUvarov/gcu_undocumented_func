@@ -321,7 +321,19 @@ It creates an image, loader, signed test releases 1 and 2 and
 a catalog containing only the key file, channel and timestamp. No media is written.
 The test keys are public development fixtures. The owner selects installation with
 `--allow-install` when creating a disposable card for the specific trial.
-The card normally permits only update checks. The generated script restarts in 20
+The card normally permits only update checks. Use `--allow-reboot` only
+when the owner wants standalone Effector restarts on that test card.
+This choice is independent of `--allow-install`. An installation restarts
+into its trial without granting a separate restart command.
+
+On an existing card, check `effector policy show` at the handset. The local
+owner can enter `effector policy allow reboot on` and confirm with Y.
+Remove that rule with `effector policy deny reboot on`. The next heartbeat
+reports the change. A missing `reboot_allowed` field has the same effect
+as false. The USB network relay carries Effector traffic and supplies no
+owner console. Slot updates leave the policy on the data volume alone.
+
+The generated script restarts in 20
 minutes, so do not start an installation near that deadline.
 Use `--check-catalog OUT/catalog` with the staged Live USB command for a discovery
 test. The owner provides the catalog locally. Only the command and report travel

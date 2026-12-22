@@ -14,7 +14,17 @@ import release
 import sign_manifest
 
 
-def build(out, endpoint, base, candidate, *, allow_install=False):
+def configure_card(initial, *, allow_install=False, allow_reboot=False):
+    """The card owner grants standalone restart independently of installation."""
+    policy = "data/effector/policy"
+    if allow_install:
+        initial["data/mode.conf"] = b"maintenance\nremote-update\n"
+        initial[policy] = b"effector-policy 1\nagent on\nlog ring\nupdate apply\nmax-bytes 67108864\n"
+    if allow_reboot:
+        initial[policy] += b"reboot on\n"
+
+
+def build(out, endpoint, base, candidate, *, allow_install=False, allow_reboot=False):
     sign_manifest.require_release()
     bench.test_keys_only()
     for source in (base, candidate):
@@ -68,9 +78,7 @@ def build(out, endpoint, base, candidate, *, allow_install=False):
         initial[name] = profile[name]
     conf = "data/effector/effector.conf"
     initial[conf] = initial[conf].replace(b"hostname mind-poco-c40-live\n", b"hostname mind-poco-c40-sd\n")
-    if allow_install:
-        initial["data/mode.conf"] = b"maintenance\nremote-update\n"
-        initial["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\nupdate apply\nmax-bytes 67108864\n"
+    configure_card(initial, allow_install=allow_install, allow_reboot=allow_reboot)
     initial["link.conf"] = b"mmc-write\n"
     initial["update.txt"] = ramvol.CHECK_SOURCE
     initial["autorun.msh"] = ramvol.autorun(20)
@@ -87,5 +95,7 @@ if __name__ == "__main__":
     parser.add_argument("base", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--allow-install", action="store_true", help="set owner remote-update and update apply on this test card")
+    parser.add_argument("--allow-reboot", action="store_true", help="allow a standalone Effector reboot on this test card")
     args = parser.parse_args()
-    build(args.out, args.endpoint, args.base, args.candidate, allow_install=args.allow_install)
+    build(args.out, args.endpoint, args.base, args.candidate, allow_install=args.allow_install,
+          allow_reboot=args.allow_reboot)
