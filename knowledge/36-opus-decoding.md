@@ -1,6 +1,6 @@
 # Opus decoding in integers
 
-What [268-APP-0258](../issues/268-APP-0258-an-opus-decoder.md) learned while writing `mind::opus` (`libmind/src/opus*.rs`), its Ogg reader `mind::opus::ogg` and their tests, and while adding Ogg Opus to `play`.
+What [268-APP-0258](../issues-done/268-APP-0258-an-opus-decoder.done) learned while writing `mind::opus` (`libmind/src/opus*.rs`), its Ogg reader `mind::opus::ogg` and their tests, and while adding Ogg Opus to `play`.
 
 ## Sources
 
@@ -97,3 +97,4 @@ Neither changed any output: seven of the vectors (01, 05, 06, 07, 09, 10, 12) de
 - **Memory:** the corpus's streams take 335 072 to 506 296 bytes of the quota, the 5.1 stream the most.
 - **FFmpeg's bit rate is a target.** Asked for 96 kbit/s, libopus wrote play's 1.5 s test tone at 152 kbit/s, which is what `play` shows. The shown rate is the audio pages' bytes over the length.
 - **A pure tone keeps its level:** 550 Hz at half scale decodes at 1.0003 of it.
+- **The size:** `play.elf` for x86-64 grew from 400 568 to 593 544 bytes with the codec and its tables.
