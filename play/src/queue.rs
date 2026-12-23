@@ -162,7 +162,7 @@ pub const LAST: &str = "last";
 pub const PLAYLIST_FILES: usize = 4096;
 
 /// What `play` takes from a directory, and `fm` hands to `play`.
-pub fn is_sound(name: &str) -> bool { ends(name, &[".wav", ".flac", ".mp3", ".ogg", ".oga", ".opus"]) }
+pub fn is_sound(name: &str) -> bool { ends(name, &[".wav", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a"]) }
 pub fn is_playlist(name: &str) -> bool { ends(name, &[".m3u8", ".m3u"]) }
 
 fn ends(name: &str, kinds: &[&str]) -> bool {

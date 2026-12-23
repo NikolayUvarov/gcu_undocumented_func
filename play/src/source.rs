@@ -1,26 +1,27 @@
-//! What `play` plays (268-APP-0255): a WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus file in memory, read as stereo frames of 24-bit samples at the
-//! file's own rate. More channels are mixed down to two; each format is an adapter that sees only the file's bytes.
+//! What `play` plays (268-APP-0255): a WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus or Apple Lossless (MP4) file in memory, read as
+//! stereo frames of 24-bit samples at the file's own rate. More channels are mixed down to two; each format is an adapter that sees only the file's bytes.
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use crate::level::{Level, Levels};
-use mind::{flac, mp3, ogg, opus, vorbis};
+use mind::{alac, flac, mp3, mp4, ogg, opus, vorbis};
 
 /// Why a file is not played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal { Format, Channels, Wav(&'static str), Flac(flac::Error), Mp3(mp3::Error), Vorbis(vorbis::Error), Opus(opus::ogg::Error) }
+pub enum Refusal { Format, Channels, Wav(&'static str), Flac(flac::Error), Mp3(mp3::Error), Vorbis(vorbis::Error), Opus(opus::ogg::Error), Mp4(alac::Error) }
 
 impl Refusal {
     pub fn describe(self) -> &'static str {
         match self {
-            Refusal::Format => "not a format play reads (WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus)",
+            Refusal::Format => "not a format play reads (WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus, Apple Lossless)",
             Refusal::Channels => "it has more than eight channels",
             Refusal::Wav(why) => why,
             Refusal::Flac(error) => error.describe(),
             Refusal::Mp3(error) => error.describe(),
             Refusal::Vorbis(error) => error.describe(),
             Refusal::Opus(error) => error.describe(),
+            Refusal::Mp4(error) => error.describe(),
         }
     }
 }
@@ -110,7 +111,9 @@ pub enum Source<'a> {
     Vorbis { decoder: vorbis::Decoder<'a>, block: Option<vorbis::Block>, at: usize, done: bool },
     /// The same for Ogg Opus at 48 kHz, its pre-skip as the skip (268-APP-0258).
     Opus { decoder: opus::ogg::Decoder<'a>, block: Option<opus::ogg::Block>, at: usize, done: bool },
-    /// Several of the two before, one after another in a file.
+    /// Apple Lossless in MP4 (268-APP-0267).
+    Alac { decoder: alac::Decoder<'a>, block: Option<alac::Block>, at: usize, done: bool },
+    /// Several Ogg streams, one after another in a file.
     Chain(Box<Chain<'a>>),
 }
 
@@ -190,6 +193,9 @@ impl<'a> Source<'a> {
         if bytes[past_id3(bytes)..].starts_with(b"fLaC") {
             return flac::Decoder::new(bytes, quota).map(|decoder| Source::Flac { decoder, block: None, at: 0, done: false }).map_err(Refusal::Flac);
         }
+        if mp4::is_mp4(bytes) {
+            return alac::Decoder::new(bytes, quota).map(|decoder| Source::Alac { decoder, block: None, at: 0, done: false }).map_err(Refusal::Mp4);
+        }
         match mp3::Decoder::new(bytes, quota) {
             Ok(decoder) => Ok(Source::Mp3 { decoder, block: None, at: 0, done: false }),
             Err(mp3::Error::NotMp3) => Err(Refusal::Format),
@@ -234,7 +240,7 @@ impl<'a> Source<'a> {
     fn tags(&self) -> String { ["TITLE", "ARTIST", "ALBUM"].into_iter().filter_map(|name| self.tag(name)).collect::<Vec<_>>().join(" — ") }
 
     pub fn kind(&self) -> &'static str {
-        match self { Source::Chain(chain) => chain.source.kind(), Source::Wav(_) => "WAV", Source::Flac { .. } => "FLAC", Source::Mp3 { .. } => "MP3", Source::Vorbis { .. } | Source::Opus { .. } => "OGG" }
+        match self { Source::Chain(chain) => chain.source.kind(), Source::Wav(_) => "WAV", Source::Flac { .. } => "FLAC", Source::Mp3 { .. } => "MP3", Source::Vorbis { .. } | Source::Opus { .. } => "OGG", Source::Alac { .. } => "ALAC" }
     }
     pub fn rate(&self) -> u32 {
         match self {
@@ -244,6 +250,7 @@ impl<'a> Source<'a> {
             Source::Mp3 { decoder, .. } => decoder.info().rate,
             Source::Vorbis { decoder, .. } => decoder.info().rate,
             Source::Opus { .. } => 48_000,
+            Source::Alac { decoder, .. } => decoder.info().rate,
         }
     }
     pub fn channels(&self) -> usize {
@@ -254,6 +261,7 @@ impl<'a> Source<'a> {
             Source::Mp3 { decoder, .. } => decoder.info().channels as usize,
             Source::Vorbis { decoder, .. } => decoder.info().channels as usize,
             Source::Opus { decoder, .. } => decoder.info().channels as usize,
+            Source::Alac { decoder, .. } => decoder.info().channels as usize,
         }
     }
     /// The samples' width as stored; an MP3's, a Vorbis and an Opus stream's are decoded to 24 bits.
@@ -261,6 +269,7 @@ impl<'a> Source<'a> {
         match self {
             Source::Wav(w) => if w.float { 32 } else { w.width as u32 * 8 },
             Source::Flac { decoder, .. } => decoder.info().bits as u32,
+            Source::Alac { decoder, .. } => decoder.info().bits as u32,
             Source::Mp3 { .. } | Source::Vorbis { .. } | Source::Opus { .. } | Source::Chain(_) => 24,
         }
     }
@@ -289,10 +298,11 @@ impl<'a> Source<'a> {
             Source::Mp3 { decoder, .. } => decoder.info().total,
             Source::Vorbis { decoder, .. } => decoder.info().total,
             Source::Opus { decoder, .. } => decoder.info().total,
+            Source::Alac { decoder, .. } => decoder.info().total,
         }
     }
     /// Frames that failed their checks and were skipped (MP3: and granules whose bits did not decode; Ogg Vorbis: pages
-    /// lost and packets dropped; Ogg Opus: and packets concealed).
+    /// lost and packets dropped; Ogg Opus: and packets concealed; Apple Lossless: played as silence).
     pub fn skipped(&self) -> u32 {
         match self {
             Source::Chain(chain) => chain.skipped + chain.source.skipped(),
@@ -301,6 +311,7 @@ impl<'a> Source<'a> {
             Source::Mp3 { decoder, .. } => decoder.skipped + decoder.damaged,
             Source::Vorbis { decoder, .. } => decoder.skipped + decoder.lost(),
             Source::Opus { decoder, .. } => decoder.skipped + decoder.lost(),
+            Source::Alac { decoder, .. } => decoder.damaged,
         }
     }
     pub fn tag(&self, name: &str) -> Option<String> {
@@ -311,6 +322,7 @@ impl<'a> Source<'a> {
             Source::Mp3 { decoder, .. } => decoder.tag(name),
             Source::Vorbis { decoder, .. } => decoder.tag(name).filter(|v| !v.is_empty()),
             Source::Opus { decoder, .. } => decoder.tag(name).filter(|v| !v.is_empty()),
+            Source::Alac { decoder, .. } => decoder.tag(name).filter(|v| !v.is_empty()).map(String::from),
         }
     }
 
@@ -331,6 +343,7 @@ impl<'a> Source<'a> {
             Source::Mp3 { decoder, .. } => decoder.picture(),
             Source::Vorbis { decoder, .. } => decoder.picture().and_then(within),
             Source::Opus { decoder, .. } => decoder.picture().and_then(within),
+            Source::Alac { decoder, .. } => decoder.picture().map(Cow::Borrowed),
         }
     }
 
@@ -373,6 +386,27 @@ impl<'a> Source<'a> {
                             *s = if shift >= 0 { v >> shift } else { v << -shift };
                         }
                         (out[(made + i) * 2], out[(made + i) * 2 + 1]) = stereo(&frame[..channels]);
+                    }
+                    *at += n;
+                    made += n;
+                }
+                Source::Alac { decoder, block, at, done } => {
+                    if *done { break; }
+                    let Some(current) = block.filter(|b| *at < b.samples) else {
+                        *block = decoder.next_block();
+                        *at = 0;
+                        if block.is_none() { *done = true; }
+                        continue;
+                    };
+                    let n = (current.samples - *at).min(wanted - made);
+                    let (channels, shift) = (decoder.info().channels as usize, decoder.info().bits as i32 - 24);
+                    let weights = if channels == 4 { BACK } else { MIX[channels] };
+                    for i in 0..n {
+                        for (c, s) in frame[..channels].iter_mut().enumerate() {
+                            let v = decoder.samples(c)[*at + i];
+                            *s = if shift >= 0 { v >> shift } else { v << -shift };
+                        }
+                        (out[(made + i) * 2], out[(made + i) * 2 + 1]) = mix(&frame[..channels], weights);
                     }
                     *at += n;
                     made += n;
@@ -462,6 +496,10 @@ impl<'a> Source<'a> {
                 Some(found) => { *block = Some(found); *at = (frame - found.first) as usize; *done = false; frame }
                 None => { *block = None; *done = true; decoder.info().total }
             },
+            Source::Alac { decoder, block, at, done } => match decoder.seek(frame) {
+                Some(found) => { *block = Some(found); *at = (frame - found.first) as usize; *done = false; frame }
+                None => { *block = None; *done = true; decoder.info().total }
+            },
             Source::Mp3 { decoder, block, at, done } => {
                 let (skip, total) = (decoder.info().skip as u64, decoder.info().total);
                 match decoder.seek(skip + frame.min(total)) {
@@ -502,13 +540,18 @@ const MIX: [&[(i32, i32)]; 9] = [
     &[(F, 0), (0, F), (H, H), (0, 0), (H, 0), (0, H), (H, 0), (0, H)],
 ];
 
-/// One frame of up to eight channels as left and right; the weights of each side sum to one, so nothing clips.
-pub fn stereo(frame: &[i32]) -> (i32, i32) {
+/// Those of ALAC's four channels: left, right, centre and back centre, where WAV's four have two behind.
+const BACK: &[(i32, i32)] = &[(F, 0), (0, F), (H, H), (Q, Q)];
+
+/// One frame of up to eight channels as left and right, in FLAC's and WAV's order.
+pub fn stereo(frame: &[i32]) -> (i32, i32) { mix(frame, MIX[frame.len().min(8)]) }
+
+/// The same by the `weights` of more than two channels; those of each side sum to one, so nothing clips.
+fn mix(frame: &[i32], weights: &[(i32, i32)]) -> (i32, i32) {
     match frame.len() {
         1 => (frame[0], frame[0]),
         2 => (frame[0], frame[1]),
-        n => {
-            let weights = MIX[n.min(8)];
+        _ => {
             let (mut left, mut right, mut wl, mut wr) = (0i64, 0i64, 0i64, 0i64);
             for (&s, &(l, r)) in frame.iter().zip(weights) { left += s as i64 * l as i64; right += s as i64 * r as i64; wl += l as i64; wr += r as i64; }
             ((left / wl) as i32, (right / wr) as i32)

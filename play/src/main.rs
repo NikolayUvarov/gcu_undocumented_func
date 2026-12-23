@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-// play (268-APP-0255): WAV, FLAC, MP3 (268-APP-0256), Ogg Vorbis (268-APP-0257) and Ogg Opus (268-APP-0258) files
+// play (268-APP-0255): WAV, FLAC, MP3 (268-APP-0256), Ogg Vorbis (268-APP-0257), Ogg Opus (268-APP-0258) and Apple Lossless (268-APP-0267) files
 // through the audio gateway. Each file is read whole through the program's own read-only file client, decoded by its
 // adapter, mixed to stereo, changed to the gateway's rate by mind::resample and written as 16-bit PCM at most AHEAD_MS
 // ahead of what has played, as the gateway's free buffers tell it; the file after it follows with no gap (268-APP-0261). Its screen (or wm window) shows
@@ -62,7 +62,7 @@ enum After { Ended, Refused, Next, Previous, File(usize), List(Kept), Quit }
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("play — WAV, FLAC, MP3, Ogg Vorbis and Ogg Opus files through the audio gateway.\nUsage: play [FILE|DIRECTORY|PLAYLIST|@NAME ...]\nAlone it goes on with the last list where it stopped. A directory plays its .wav, .flac, .mp3, .ogg, .oga and .opus files in name order; a playlist (.m3u8 or .m3u, UTF-8) the files its lines name, from its own directory on; @NAME a list kept under that name. A name with spaces is given alone. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), R repeats all, one or none, S shuffles, K keeps the list under a name, L shows the kept lists to play or remove, G makes files of different loudness sound alike by their ReplayGain or R128 tags, by track, by album or not at all, Esc or Q stops. The mouse: a press on the bar goes there, on a file plays it, on a word of the bottom lines does what it says; the wheel moves the list.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; Ogg Vorbis: Vorbis I of 1 to 8 channels, trimmed as its granule positions say; Ogg Opus: channel mappings 0 and 1 (1 to 8 channels), its pre-skip and output gain applied; any rate, changed to the output's.");
+    mind::about!("play — WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus and Apple Lossless (MP4) files through the audio gateway.\nUsage: play [FILE|DIRECTORY|PLAYLIST|@NAME ...]\nAlone it goes on with the last list where it stopped. A directory plays its .wav, .flac, .mp3, .ogg, .oga, .opus and .m4a files in name order; a playlist (.m3u8 or .m3u, UTF-8) the files its lines name, from its own directory on; @NAME a list kept under that name. A name with spaces is given alone. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), R repeats all, one or none, S shuffles, K keeps the list under a name, L shows the kept lists to play or remove, G makes files of different loudness sound alike by their ReplayGain or R128 tags, by track, by album or not at all, Esc or Q stops. The mouse: a press on the bar goes there, on a file plays it, on a word of the bottom lines does what it says; the wheel moves the list.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; Ogg Vorbis: Vorbis I of 1 to 8 channels, trimmed as its granule positions say; Ogg Opus: channel mappings 0 and 1 (1 to 8 channels), its pre-skip and output gain applied; any rate, changed to the output's.");
     let args = mind::process::args_str().trim();
     let (kept, index, second) = if args.is_empty() { last().unwrap_or_default() } else { (Kept { files: list(args), ..Kept::default() }, 0, 0) };
     if kept.files.is_empty() { mind::println!("PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)"); return; }
@@ -222,7 +222,7 @@ fn list(args: &str) -> Vec<String> {
             if !entry.is_dir && queue::is_sound(entry.name_str()) { found.push(alloc::format!("{}/{}", name.trim_end_matches('/'), entry.name_str())); }
         });
         found.sort();
-        if found.is_empty() { mind::println!("[PLAY] {}: NO WAV, FLAC, MP3 OR OGG FILES", name); }
+        if found.is_empty() { mind::println!("[PLAY] {}: NO WAV, FLAC, MP3, OGG OR M4A FILES", name); }
         files.extend(found);
     }
     files
@@ -522,8 +522,8 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
         if paused { mind::time::sleep(50); continue; }
         if stream.ended() && stream.pcm.is_empty() && queued == 0 && joined.is_none() { break (After::Ended, false); }
         let full = queued > most;
-        // At a start, a seek or a pause's end four buffers are made first, so the device does not start on one alone.
-        let want = if output.written == 0 { PRIME } else { 1 } * 2 * FRAMES_PER_BUFFER as usize;
+        // With nothing queued (a start, a seek, a pause's end, an underrun) PRIME buffers are made before the device goes on.
+        let want = if queued == 0 { PRIME } else { 1 } * 2 * FRAMES_PER_BUFFER as usize;
         if !full && (stream.pcm.len() >= want || stream.ended() && !stream.pcm.is_empty()) {
             if let Err(error) = output.write(stream) { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
             continue;
@@ -567,22 +567,27 @@ struct Output { max_free: usize, written: u64, underruns: u32 }
 
 /// Frames in one of the gateway's buffers.
 const FRAMES_PER_BUFFER: u64 = 1024;
-/// Buffers the first write gives at once: `audio::play`'s most, 8192 samples.
-const PRIME: usize = 4;
+/// Buffers made and written at once when nothing is queued: 171 ms at 48 kHz, what a late turn of the program may take.
+const PRIME: usize = 8;
 
 impl Output {
     fn free(&mut self) -> usize { let free = mind::audio::wait_space(1).unwrap_or(self.max_free); self.max_free = self.max_free.max(free); free }
     fn queued(&mut self) -> u64 { let free = self.free(); ((self.max_free - free) as u64 * FRAMES_PER_BUFFER).min(self.written) }
     fn played(&mut self) -> u64 { self.written - self.queued() }
-    // Whole buffers of the sound made, or what is left at its end.
+    // Whole buffers of the sound made, or what is left at its end; `audio::play` takes 8192 samples at a time.
     fn write(&mut self, stream: &mut Stream) -> mind::Result<()> {
         const BUFFER: usize = 2 * FRAMES_PER_BUFFER as usize;
         let whole = if stream.ended() { stream.pcm.len() } else { stream.pcm.len() / BUFFER * BUFFER };
         self.note_underrun();
-        match mind::audio::play(&stream.pcm[..whole])? {
-            0 => { let _ = mind::audio::wait_space(1); }
-            accepted => { stream.pcm.drain(..accepted); self.written += accepted as u64 / 2; }
+        let mut done = 0;
+        while done < whole {
+            let accepted = mind::audio::play(&stream.pcm[done..whole])?;
+            if accepted == 0 { break; }
+            done += accepted;
         }
+        if done == 0 { let _ = mind::audio::wait_space(1); }
+        stream.pcm.drain(..done);
+        self.written += done as u64 / 2;
         Ok(())
     }
     // The queue filled from the file whose sound is being made, while something long is done; its end is left to `play`.

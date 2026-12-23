@@ -5,19 +5,24 @@
 //! gives; more channels mixed to stereo without clipping; seeking in each. The player's own parts (268-APP-0259): the
 //! order of its files with repeating and shuffling, the files a playlist names, and what a press on its screen asks for;
 //! the last list and its place as kept and read back (268-APP-0260); and the sound of files that follow one another, made as
-//! one (268-APP-0261), as loud as their tags ask (268-APP-0262). An Ogg file with a large cover in its comments (268-APP-0263).
+//! one (268-APP-0261), as loud as their tags ask (268-APP-0262). Apple Lossless through mind::alac (268-APP-0267). An Ogg file with a large cover in its comments (268-APP-0263).
 extern crate alloc;
 
-// source.rs and stream.rs name libmind as `mind`: here that is this crate, which holds libmind's flac.rs, mp3.rs, ogg.rs,
-// opus.rs, resample.rs and vorbis.rs.
+// source.rs and stream.rs name libmind as `mind`: here that is this crate, which holds the modules of libmind they use.
 extern crate self as mind;
 
+#[allow(dead_code)]
+#[path = "../libmind/src/alac.rs"]
+mod alac;
 #[allow(dead_code)]
 #[path = "../libmind/src/flac.rs"]
 mod flac;
 #[allow(dead_code)]
 #[path = "../libmind/src/mp3.rs"]
 mod mp3;
+#[allow(dead_code)]
+#[path = "../libmind/src/mp4.rs"]
+mod mp4;
 #[allow(dead_code)]
 #[path = "../libmind/src/ogg.rs"]
 mod ogg;
@@ -323,6 +328,50 @@ fn vorbis_reads_what_the_decoder_gives_within_its_granule_positions() {
 }
 
 #[test]
+fn apple_lossless_reads_what_the_decoder_gives() {
+    for (name, channels, bits) in [("stereo16", 2, 16), ("mono16", 1, 16), ("stereo20", 2, 20), ("stereo24_96k", 2, 24), ("stereo32", 2, 32), ("six", 6, 16)] {
+        let bytes = std::fs::read(format!("tests/data/alac/{name}.m4a")).unwrap();
+        let mut decoder = mind::alac::Decoder::new(&bytes, 1 << 20).unwrap();
+        let mut want = Vec::new();
+        while let Some(block) = decoder.next_block() {
+            for i in 0..block.samples {
+                let frame: Vec<i32> = (0..channels).map(|c| { let v = decoder.samples(c)[i]; if bits >= 24 { v >> (bits - 24) } else { v << (24 - bits) } }).collect();
+                let (l, r) = stereo(&frame);
+                want.extend_from_slice(&[l, r]);
+            }
+        }
+        let mut source = Source::open(&bytes, 1 << 20).unwrap();
+        assert_eq!((source.kind(), source.channels(), source.detail()), ("ALAC", channels, format!("{bits} bits")));
+        assert_eq!(source.frames() as usize * 2, want.len(), "{name}");
+        assert_eq!(read_all(&mut source), want, "{name}");
+        let target = source.frames() / 3 + 17;
+        assert_eq!((source.seek(target), source.skipped()), (target, 0));
+        assert!(read_all(&mut source) == want[target as usize * 2..], "{name}");
+        assert_eq!((source.seek(u64::MAX), source.read(&mut [0; 8])), (source.frames(), 0));
+    }
+    // Four channels are left, right, centre and back centre: the last two go to both sides alike.
+    let bytes = std::fs::read("tests/data/alac/four.m4a").unwrap();
+    let mut decoder = mind::alac::Decoder::new(&bytes, 1 << 20).unwrap();
+    decoder.next_block().unwrap();
+    let mut out = [0; 2 * 1000];
+    assert_eq!(Source::open(&bytes, 1 << 20).unwrap().read(&mut out), 1000);
+    for (i, side) in out.chunks(2).enumerate() {
+        let [l, r, c, b] = [0, 1, 2, 3].map(|channel| (decoder.samples(channel)[i] << 8) as f64);
+        for (got, own) in [(side[0], l), (side[1], r)] { assert!((got as f64 - (own + 0.7071 * c + 0.5 * b) / 2.2071).abs() < 300.0, "{i}: {got}"); }
+    }
+    // Tags, the cover and a level; AAC in the same file is refused by name.
+    let bytes = std::fs::read("tests/data/alac/mono16_tagged.m4a").unwrap();
+    let source = Source::open(&bytes, 1 << 20).unwrap();
+    assert_eq!((source.link_tags(0).as_str(), source.level(Levels::Track, 0).text().as_str()), ("Тон 440 — MIND Core — Проба", "-6.0 dB"));
+    assert_eq!(source.picture().unwrap(), std::fs::read("tests/data/images/eighth420.jpg").unwrap());
+    let mut aac = bytes.clone();
+    let entry = aac.windows(4).position(|w| w == b"stsd").unwrap() + 16;
+    aac[entry..entry + 4].copy_from_slice(b"mp4a");
+    let refusal = Source::open(&aac, 1 << 20).err().unwrap();
+    assert_eq!((refusal, refusal.describe()), (Refusal::Mp4(mind::alac::Error::Aac), "an MP4 file with AAC sound, which is not read (only Apple Lossless is)"));
+}
+
+#[test]
 fn opus_reads_what_the_decoder_gives_after_its_pre_skip() {
     let files = [("tests/data/vorbis/opus.opus", 1), ("tests/data/opus/celt48s.opus", 2), ("tests/data/opus/silk8m.opus", 1),
                  ("tests/data/opus/surround51.opus", 6), ("tests/data/opus/play_tone.opus", 2)];
@@ -474,7 +523,7 @@ fn a_playlist_names_files_from_its_own_directory() {
     let many = "a.wav\n".repeat(PLAYLIST_FILES + 7);
     let (files, skipped) = playlist("list.m3u", many.as_bytes());
     assert_eq!((files.len(), skipped), (PLAYLIST_FILES, 7));
-    assert!(is_sound("A.FLAC") && is_sound("ж.opus") && !is_sound(".wav") && !is_sound("a.m3u8") && !is_sound("wav"));
+    assert!(is_sound("A.FLAC") && is_sound("ж.opus") && is_sound("x.M4A") && !is_sound("film.mp4") && !is_sound(".wav") && !is_sound("a.m3u8") && !is_sound("wav"));
     assert!(is_playlist("x/B.M3U") && is_playlist("ж.m3u8") && !is_playlist("ж") && !is_playlist("m3u"));
 }
 
