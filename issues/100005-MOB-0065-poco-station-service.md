@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-23, A122 USB restored, long-run Wi-Fi recovery failed) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-23, B123 received a wireless command, reply timed out, USB restored) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -153,3 +153,9 @@ USB DHCP and the Effector connection recovered without a reboot. Preserve the si
 The [bounded ring observer](../tools/jr510_uboot/README.md#preserve-the-poco-link-transitions-across-log-rollover-100005-mob-0065)
 keeps station and routing events separately from radio completion and
 stack counters. It marks uncovered time and stops on a boot change.
+
+### B123 (2026-12-23 UTC)
+
+B123 uses d7d056c9e on the SD56 port d80d5ac7b. The radio now retains failed event replies and retires stale link-up events. The failed wireless reply leaves recovery open. The diagnostic request has become 100005-NET-0132.
+
+[Handset evidence](../docs/boards/poco-c40-wifi.md#b123-usb-update-and-first-wireless-return-2026-12-23-utc).

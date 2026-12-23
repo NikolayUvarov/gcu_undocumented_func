@@ -1278,3 +1278,50 @@ and DMA grants are single-use. See `Link::poll`, `Stack::watch_link`,
 `Wlan::net` and the WCN checks in init's `start` and `ended`.
 The older B121 management disconnect does not identify the cause on
 A122. Keep USB recovery and capture the transition on the next run.
+
+## B123 USB update and first wireless return (2026-12-23 UTC)
+
+Before the update, two more overlapping reads on A122 at 103440.074
+and 103500.242 s each showed zero accepted and six refused or unanswered
+card sends. The redacted series SHA-256 is
+`9598d09e17021e1bf8214275bbe36af2123df4dae74140de768923b8610be741`.
+The earlier loss remained outside the ring. [NET-0132](../../issues/100005-NET-0132-a-lost-lease-said.md)
+separates the causes on a later stack. A122 and B123 have the combined count.
+
+The SD56 port d80d5ac7b contains the WCN event changes of d7d056c9e
+and the agent's repeated ring identity. The signed release SHA-256 is
+`dff6b59ba335d3476bd7937b906110d0a1854c4e6325f9a0ac4987d358c18e58`.
+The verifier refused eight mutations. On AAVMF, confirmation kept
+B123 and both an unconfirmed and a modified candidate went back to
+A122. The filesystem check passed. These are emulator results.
+
+On the handset, the owner's restart gave a fresh A122 receipt (ring
+SHA-256 `59a001ba550689873140aab9ff27b51fb5f9d470180e8e1037ceaa5820215c71`).
+Effector installed B123 over USB. The journal showed sequence 344,
+confirmed B at 13.359 s, fallback A, no outstanding try. WCN confirmed
+keys at 15.554 s on UZ channel 8. The first two missing data ACK reports
+were at 16.351 and 26.411 s. Card 2 acquired an address at 46.272 s
+(ring SHA-256 `b7f6647b1479da20edf0ca1d02ebf59bef81425c1cf38a5d57626403ac699d5a`).
+
+With USB power present, pausing the relay brought the USB link down
+at 123.971 s. Card 2 became the default at 124.696 s. TLS connected
+at 136.014 s. The agent received a ring request at 164.098 s and
+finished collection at 164.901 s. Posting the 37,527-byte result
+failed at 171.453, 201.670 and 272.781 s. Data backpressure appeared
+at 183.297 s. The server timed out. At 288.710 s WCN had reported
+128 missing ACKs out of 444 data completions. These counts do not
+measure packet loss on the air or TCP loss. They do not identify
+which part of the path prevented delivery.
+
+Restoring USB brought the link up at 293.858 s. Card 0 regained
+priority at 294.867 s, TLS reconnected at 297.115 s and the old
+command was acknowledged late without the ring at 313.907 s. A new
+collection at 324.456 s succeeded. Ring SHA-256 before and after:
+
+- `20bb511e6eb7e4e69db3fa921cc695b20cc248bad4accb159d82276bebea9989`
+- `53d0aaa847f8fff20d57449f7b723c87b853fd99479f26352153f886d2218aee`
+
+The update preserved the owner's policy. B123 reports USB Ethernet
+with LINK off. The separate reboot permission is still off as of
+19:08 UTC. Use the [owner console](#standalone-reboot-on-the-enrolled-a116-card-2026-12-22-utc).
+This saved-profile run did not exercise touch input or password correction.
