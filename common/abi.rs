@@ -142,7 +142,8 @@ pub const ABI_VERSION: u32 = 49;
 // Handoff 53: `sunxi_ths`, the Allwinner boards' thermal sensors, after `spi_nor` (100004-KRN-0371), adds one image
 // (first written as 51; renumbered above 0361's and 0359's, which landed first).
 // Handoff 54: `msgd`, the micro-messenger server, after `unred` and last before the shell (950-KRN-0425), adds one image.
-pub const BOOT_HANDOFF_VERSION: u32 = 54;
+// Handoff 55: cpu_count is the AArch64 limit including the boot CPU. On x86 it counts the supplied APIC IDs (100005-KRN-0420).
+pub const BOOT_HANDOFF_VERSION: u32 = 55;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;

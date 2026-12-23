@@ -69,6 +69,11 @@ At 88a2c8349 the front end also refuses overlapping firmware initrd
 bounds before publishing the map. The [host and QEMU results](../../boards/xiaomi-mi-max3.md#initrd-bounds-on-the-ram-path-2026-12-22-utc)
 do not verify actual firmware placement.
 
+The handoff 55 candidate installs the early identity map before kernel locks
+on untranslated EL1 entry and invalidates the Image after the uncached writes.
+It assumes the incoming Image is clean to the point of coherency. The earlier
+handoff 54 runs do not test this change. QEMU does not model stale device caches.
+
 ## Not covered by any test
 
 - The FADT's SMC conduit (QEMU uses HVC), a MADT with more than 16 CPUs (16 are tested, issue 171), addresses beyond the first TiB, real hardware, QEMU `sbsa-ref`.

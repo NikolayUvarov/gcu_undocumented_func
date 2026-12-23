@@ -126,16 +126,8 @@ pub unsafe fn init(map: &[crate::abi::StatPhys]) -> Result<(), &'static str> {
     }
     KERNEL_ROOT.store(root.ptr() as usize, Ordering::Release);
     core::mem::forget(root);
-    // An EL1 Image entry can have translation off. Finish the table writes before the first walk (100005-KRN-0420).
-    let sctlr: u64;
-    asm!("mrs {}, sctlr_el1", out(reg) sctlr, options(nostack));
-    if sctlr & 1 == 0 { asm!("dsb sy", options(nostack)); }
     enable();
     activate(kernel_root());
-    // activate invalidated the boot CPU's TLB. Drop old instructions before enabling M, C and I on the identity map.
-    if sctlr & 1 == 0 {
-        asm!("ic iallu", "dsb sy", "isb", "msr sctlr_el1, {}", "isb", in(reg) sctlr | 1 | 1 << 2 | 1 << 12, options(nostack));
-    }
     Ok(())
 }
 
