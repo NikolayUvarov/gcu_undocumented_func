@@ -285,8 +285,9 @@ struct Wlan {
     // The access point (BSSID, channel) the automatic join's try is joining, and those set aside (550-NET-0097).
     joining: Option<([u8; 6], u8)>,
     set_aside: auto::SetAside,
-    // A client's join that came while a scan ran, answered once the scan ends (550-NET-0098).
+    // Give an unsent forget one fresh turn before it can write to the keystore.
     held_forget: Option<(wire::Call, List<u8, 32>)>,
+    // A client's join that came while a scan ran, answered once the scan ends (550-NET-0098).
     held_join: Option<(wire::Call, List<u8, 32>, Text<64>, bool)>,
     // The radio's channels, as its `info` gave them.
     channels: ([u8; catalogue::CHANNELS], usize),
