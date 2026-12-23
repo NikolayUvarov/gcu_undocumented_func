@@ -1,6 +1,6 @@
 # 100005-KRN-0420 — A kernel entered at EL1 with its MMU off, no more CPUs than BootInfo names, and a test kernel's timed PSCI return at a milestone
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in review (2026-12-22) · **Blocked by:** KRN review before the hardware trial · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** pre-IRQ hardware trial after review changes · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, for 100005-MOB-0083 (see [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md)) · **Recorded:** 2026-12-20, by the kernel session
 
@@ -12,7 +12,7 @@
 
 ## Plan
 
-1. **MMU-off entry.** At the boot CPU's `mmu::init`:
+1. **MMU-off entry.** At the boot CPU's `to_el1`, before allocation:
    - if `SCTLR_EL1.M` is clear, invalidate the TLB and the I-cache;
    - then set M, C and I after the tables, with the barriers the architecture asks;
    - an entry with the MMU on is unchanged.
@@ -33,10 +33,14 @@
 
 ## RAM trial progress, 2026-12-22 UTC
 
-Raw virt with four described CPUs ran one by default and four with the explicit test override. The pre-IRQ build requested reset at 12.20 s. The separate budget recount is 00f90d409. Usual UEFI suites and KRN review remain outstanding.
+Raw virt with four described CPUs ran one by default and four with the explicit test override. The pre-IRQ build requested reset at 12.20 s. The separate budget recount is 00f90d409. The review and subsequent changes are recorded below.
 
 See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc) at 085f09c2a.
 
 ## Related
 
 [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), [205-KRN-0345](205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.md).
+
+## Review follow-up, 2026-12-23
+
+PRT and KRN replied in c78c45b25. Use a common early map for EL2 and untranslated EL1 before the first lock. An already translated EL1 keeps its live map. After an uncached store, invalidate the L0 line before the first walk. Handoff 55 makes the AArch64 CPU bound explicit. The syscall ABI remains 49.

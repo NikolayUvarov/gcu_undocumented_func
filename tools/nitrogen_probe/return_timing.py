@@ -14,7 +14,8 @@ import time
 DEVICE = "nitrogen"
 BUILD = "V12.0.1.0.QEDMIXM"
 QUERY = ("getprop ro.product.device; getprop ro.build.version.incremental; getprop sys.boot_completed; "
-         "cat /proc/sys/kernel/random/boot_id; cat /proc/uptime; cat /proc/sys/kernel/random/boot_id")
+         "cat /proc/sys/kernel/random/boot_id; cat /proc/uptime; getprop ro.boot.bootreason; "
+         "getprop sys.boot.reason; cat /proc/sys/kernel/random/boot_id")
 
 
 def sent_time(log, day):
@@ -29,9 +30,9 @@ def read_sample(query, wall=time.time, monotonic=time.monotonic):
     t0, m0 = wall(), monotonic()
     rows = query().splitlines()
     m1, t1 = monotonic(), wall()
-    if len(rows) != 6 or rows[:3] != [DEVICE, BUILD, "1"]:
+    if len(rows) != 8 or rows[:3] != [DEVICE, BUILD, "1"]:
         raise ValueError("expected the enrolled MIUI build with completed Android boot")
-    if rows[3] != rows[5] or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", rows[3]):
+    if rows[3] != rows[7] or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", rows[3]):
         raise ValueError("missing or changing Android boot ID")
     if not re.fullmatch(r"\d+\.\d+ +\d+\.\d+", rows[4]):
         raise ValueError("unexpected uptime")
@@ -41,21 +42,28 @@ def read_sample(query, wall=time.time, monotonic=time.monotonic):
     uptime = float(rows[4].split()[0])
     if not math.isfinite(uptime) or uptime <= 0:
         raise ValueError("invalid uptime")
+    if not all(re.fullmatch(r"[a-zA-Z0-9.,:_ -]{0,96}", s) for s in rows[5:7]):
+        raise ValueError("unexpected Android boot reason")
     # Keep the boot ID and handset serial out of the report.
-    return hashlib.sha256(rows[3].encode()).digest(), (t0 + t1) / 2 - uptime, elapsed
+    return hashlib.sha256(rows[3].encode()).digest(), (t0 + t1) / 2 - uptime, elapsed, tuple(rows[5:7])
 
 
 def measure(query, sent, previous, sample=read_sample):
     readings = [sample(query) for _ in range(7)]
-    boots = {b for b, _, _ in readings}
+    boots = {b for b, _, _, _ in readings}
     if len(boots) != 1 or previous in boots:
         raise ValueError("Android did not return on one new boot")
-    offsets = [stamp - sent for _, stamp, _ in readings]
+    reasons = {pair for _, _, _, pair in readings}
+    if len(reasons) != 1:
+        raise ValueError("boot reasons changed between samples")
+    firmware, android = reasons.pop()
+    offsets = [stamp - sent for _, stamp, _, _ in readings]
     if not all(0 < x < 300 for x in offsets) or max(offsets) - min(offsets) > 0.5:
         raise ValueError("inconsistent samples or trial time outside the observation window")
     return dict(samples=len(offsets), median=round(statistics.median(offsets), 3),
                 low=round(min(offsets), 3), high=round(max(offsets), 3),
-                max_rtt=round(max(rtt for _, _, rtt in readings), 3))
+                max_rtt=round(max(rtt for _, _, rtt, _ in readings), 3),
+                firmware_reason=firmware or None, android_reason=android or None)
 
 
 def main():
@@ -74,7 +82,7 @@ def main():
                                        stderr=subprocess.DEVNULL, timeout=5)
 
     if args.log is None:
-        boot, _, _ = read_sample(query)
+        boot, _, _, _ = read_sample(query)
         with args.baseline.open("xb") as out:
             out.write(boot)
         print("Recorded current Android boot for comparison.")

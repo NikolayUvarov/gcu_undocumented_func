@@ -1032,9 +1032,7 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         let handoff = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, 65).unwrap() as usize; let memory_map = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, MEMORY_MAP_PAGES).unwrap() as *mut StatPhys;
         // On AArch64 the kernel discovers secondary CPUs from MADT or FDT after EFI has exited (100005-KRN-0420).
         let cpu_limit = if cfg!(target_arch = "aarch64") { 256 } else { cpu_count };
-        // Zero means absent for the optional boot records, pointers, seeds and flags in the ABI.
-        let mut info: BootInfo = unsafe { core::mem::zeroed() };
-        handoff::base(&mut info, programs[0], heap_ptr, heap_len, memory_map, device_tree, cpu_limit, apic_ids);
+        let mut info = handoff::base(programs[0], heap_ptr, heap_len, memory_map, device_tree, cpu_limit, apic_ids);
         info.programs[1..].copy_from_slice(&programs[1..abi::BOOT_PREFIX_IMAGES]);
         info.extra_programs.copy_from_slice(&programs[abi::BOOT_PREFIX_IMAGES..abi::BOOT_IMAGES]);
         (info.fb_ptr, info.width, info.height, info.stride) = (fb_ptr, width, height, stride);

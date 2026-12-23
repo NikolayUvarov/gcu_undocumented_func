@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -354,7 +354,7 @@ Android boot on the physical handset.
 
 At 88a2c8349 the loader checks for overlap with the firmware initrd
 before passing the arena to the kernel. The [updated package and tests](../docs/boards/xiaomi-mi-max3.md#initrd-bounds-on-the-ram-path-2026-12-22-utc)
-supersede the earlier staged file. Both reviews are pending (786caa524).
+supersede the earlier staged file. The review requested in 786caa524 arrived in c78c45b25.
 The phone is still in Android.
 
 ### Simulated firmware bounds, 2026-12-22 UTC
@@ -368,3 +368,7 @@ test harness and does not change the package under review.
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
 - [Mi Max 3 board note](../docs/boards/xiaomi-mi-max3.md)
 - [Mi Max 2 source research](../docs/boards/xiaomi-mi-max2.md)
+
+## Review follow-up, 2026-12-23
+
+PRT and KRN replied in c78c45b25. Only the pre-IRQ RAM return is authorized after early translation, cache maintenance, the device-range check and forwarding the changed commits. The observer records the firmware and Android reasons as well as seven timing samples. No flash or change to the default Android boot.

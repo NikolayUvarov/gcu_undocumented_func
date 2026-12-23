@@ -146,7 +146,8 @@ pub const ABI_VERSION: u32 = 49;
 // Handoff 54: `msgd`, the micro-messenger server, after `unred` and last before the shell (950-KRN-0425), adds one image.
 // In fast-test: handoff 57 combined jr510_accel after nvt_ts and wcn_wifi after unred; handoff 58 added sunxi_ths after
 // spi_nor (main's 53); handoff 59 adds msgd after unred (main's 54), wcn_wifi after it.
-pub const BOOT_HANDOFF_VERSION: u32 = 59;
+// Combined handoff 60: AArch64 cpu_count bounds online CPUs including the boot CPU. On x86 it counts APIC IDs (100005-KRN-0420).
+pub const BOOT_HANDOFF_VERSION: u32 = 60;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;

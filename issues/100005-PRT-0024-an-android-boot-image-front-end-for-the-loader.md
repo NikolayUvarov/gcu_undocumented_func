@@ -1,6 +1,6 @@
 # 100005-PRT-0024 — An Android boot image front end for the loader: Image entry with x0 FDT at EL1, BootInfo from the tree, memory only inside the payload
 
-**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** in review (2026-12-22) · **Blocked by:** PRT and KRN review before the hardware trial · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
+**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** pre-IRQ hardware trial after review changes · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
 
 **Asked by:** MOB, `PRT/2026-12-20T0043Z-MOB-nitrogen-el1-handoff.md` and its two follow-ups, and `requests-PRT.md` ("Mi Max 3 RAM handoff review"), for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session, which keeps the porting track
 
@@ -50,7 +50,7 @@ See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max
 
 At 88a2c8349 the loader checks for overlap with the firmware initrd
 before passing the arena to the kernel. The [updated package and tests](../docs/boards/xiaomi-mi-max3.md#initrd-bounds-on-the-ram-path-2026-12-22-utc)
-supersede the earlier staged file. Both reviews are pending (786caa524).
+supersede the earlier staged file. The review requested in 786caa524 arrived in c78c45b25.
 The phone is still in Android.
 
 ### Simulated firmware bounds, 2026-12-22 UTC
@@ -62,3 +62,7 @@ test harness and does not change the package under review.
 ## Related
 
 [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), [205-PRT-0022](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md).
+
+## Review follow-up, 2026-12-23
+
+PRT and KRN replied in c78c45b25. The Image entry invalidates the entire loaded range after relocation, using the minimum data line size from CTR_EL0. Both front ends now use an exhaustive BootInfo literal. The candidate must pass its own QEMU checks before any trial.

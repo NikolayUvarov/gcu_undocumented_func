@@ -1078,3 +1078,8 @@ only with the same phone, hub and independent observation of the trial.
 A new Android boot alone cannot distinguish a milestone from an early
 reset, a power cycle or a manual restart. A slow or inconsistent
 reading leaves the result open. See the board note for timing controls.
+
+For the reviewed pre-IRQ trial, keep both `firmware_reason` (ro.boot.bootreason)
+and `android_reason` (sys.boot.reason) from the new Android boot.
+A missing property is null. The values must agree across the seven samples,
+but a reason such as bootloader does not identify a kernel milestone.

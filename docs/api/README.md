@@ -289,6 +289,8 @@ Handoff 53 adds `sunxi_ths`, the Allwinner boards' thermal sensor driver, after 
 
 Handoff 54 adds `msgd`, MIND Core's `mmp/2` micro-messenger server, after `unred` and last before the shell (950-KRN-0425, for 950-COM-0017): 69 images, `BootInfo` 1656 bytes (`tests/boot_abi_host.rs`). The syscall ABI remains 49.
 
+Combined handoff 60 (100005-KRN-0420, 55 on its own branch) makes `cpu_count` an upper bound including the boot CPU on AArch64. EFI supplies 256 and the phone Image supplies one. Hardware discovery still limits the actual count. On x86 it counts the supplied APIC IDs. The layout and syscall ABI 49 stay the same. The kernel names a mismatched version, including 54, and refuses it. Replace the kernel and loader together.
+
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.
 
