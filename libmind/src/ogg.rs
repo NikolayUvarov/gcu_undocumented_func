@@ -1,0 +1,239 @@
+//! Ogg pages and the packets of one logical stream (RFC 3533), read from bytes in memory (268-APP-0257). A page whose
+//! CRC or header is wrong is passed as junk; a page missing from the stream's sequence drops the packet it cut, and the
+//! next packet says so, so a decoder can tell a gap from a whole stream.
+use alloc::vec::Vec;
+
+/// A page whose first packet continues one from the page before.
+pub const CONTINUED: u8 = 1;
+/// The first page of a logical stream.
+pub const FIRST: u8 = 2;
+/// The last page of a logical stream.
+pub const LAST: u8 = 4;
+
+/// One page, checked.
+#[derive(Clone, Copy)]
+pub struct Page<'a> {
+    pub at: usize,
+    pub flags: u8,
+    /// The position its codec gives the last packet completed on it; -1 when none is.
+    pub granule: i64,
+    pub serial: u32,
+    pub sequence: u32,
+    pub lacing: &'a [u8],
+    pub body: &'a [u8],
+}
+
+impl Page<'_> {
+    /// Where the page after it starts.
+    pub fn end(&self) -> usize { self.at + 27 + self.lacing.len() + self.body.len() }
+}
+
+const fn crc_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = (i as u32) << 24;
+        let mut k = 0;
+        while k < 8 { c = if c & 0x8000_0000 != 0 { c << 1 ^ 0x04C1_1DB7 } else { c << 1 }; k += 1; }
+        table[i] = c;
+        i += 1;
+    }
+    table
+}
+static CRC: [u32; 256] = crc_table();
+
+/// Ogg's CRC-32: polynomial 0x04C11DB7, not reflected, from `crc`, no final inversion.
+pub fn crc32(crc: u32, bytes: &[u8]) -> u32 {
+    bytes.iter().fold(crc, |c, &b| c << 8 ^ CRC[((c >> 24) as u8 ^ b) as usize])
+}
+
+/// The page at `at`, if its header, sizes and CRC are right.
+pub fn page(bytes: &[u8], at: usize) -> Option<Page<'_>> {
+    let head = bytes.get(at..at.checked_add(27)?)?;
+    if &head[..4] != b"OggS" || head[4] != 0 { return None; }
+    let count = head[26] as usize;
+    let lacing = bytes.get(at + 27..at + 27 + count)?;
+    let size: usize = lacing.iter().map(|&l| l as usize).sum();
+    let body = bytes.get(at + 27 + count..at + 27 + count + size)?;
+    let stored = u32::from_le_bytes([head[22], head[23], head[24], head[25]]);
+    let mut crc = crc32(0, &head[..22]);
+    crc = crc32(crc, &[0; 4]);
+    crc = crc32(crc, &head[26..]);
+    crc = crc32(crc, lacing);
+    if crc32(crc, body) != stored { return None; }
+    Some(Page {
+        at,
+        flags: head[5],
+        granule: i64::from_le_bytes(head[6..14].try_into().ok()?),
+        serial: u32::from_le_bytes(head[14..18].try_into().ok()?),
+        sequence: u32::from_le_bytes(head[18..22].try_into().ok()?),
+        lacing,
+        body,
+    })
+}
+
+/// The first good page at or after `at`.
+pub fn find(bytes: &[u8], mut at: usize) -> Option<Page<'_>> {
+    while at + 27 <= bytes.len() {
+        match bytes[at..].windows(4).position(|w| w == b"OggS") {
+            None => return None,
+            Some(i) => at += i,
+        }
+        if let Some(p) = page(bytes, at) { return Some(p); }
+        at += 1;
+    }
+    None
+}
+
+/// What the reader knows of one packet.
+#[derive(Clone, Copy, Default)]
+pub struct Packet {
+    /// Its length in bytes.
+    pub length: usize,
+    /// Its first two bytes (zeros past its end).
+    pub head: [u8; 2],
+    /// Its page's granule position when it is the last packet completed on that page.
+    pub granule: Option<i64>,
+    /// Where the page it begins on starts.
+    pub page: usize,
+    /// It ends on the stream's last page.
+    pub last: bool,
+    /// A page of the stream was lost, or a packet dropped, since the packet before it.
+    pub gap: bool,
+}
+
+/// The packets of the logical stream `serial`, in order, from a page boundary. Clone it to keep a place.
+#[derive(Clone)]
+pub struct Packets {
+    serial: u32,
+    /// Where the next page is looked for.
+    next: usize,
+    /// The page being read, checked: where it starts, its lacing count, its granule, and the lacing index where its
+    /// last completed packet ends.
+    page: Option<(usize, usize, i64, Option<usize>, bool)>,
+    segment: usize,
+    offset: usize,
+    sequence: Option<u32>,
+    /// A packet is being read across pages.
+    partial: bool,
+    /// The page's first packet continues one that was not read; its bytes are dropped.
+    drop_continued: bool,
+    /// The packet being read is longer than the limit; it is dropped at its end.
+    oversize: bool,
+    gap: bool,
+    ended: bool,
+    current: Packet,
+    /// The longest packet kept; a longer one is dropped and counted.
+    pub limit: usize,
+    /// Pages of the stream lost (a sequence number skipped) and packets dropped as too long.
+    pub lost: u32,
+    /// Bytes that were not part of a good page.
+    pub junk: usize,
+}
+
+impl Packets {
+    /// Packets of stream `serial` from the page at `at`.
+    pub fn new(serial: u32, at: usize, limit: usize) -> Packets {
+        Packets {
+            serial, next: at, page: None, segment: 0, offset: 0, sequence: None, partial: false, drop_continued: false,
+            oversize: false, gap: false, ended: false, current: Packet::default(), limit, lost: 0, junk: 0,
+        }
+    }
+
+    /// Goes on from the page at `at`; a packet continued onto it is dropped.
+    pub fn seek(&mut self, at: usize) {
+        self.next = at;
+        self.page = None;
+        self.sequence = None;
+        self.partial = false;
+        self.oversize = false;
+        self.gap = false;
+        self.ended = false;
+    }
+
+    /// Where the next page will be looked for once the current one is read.
+    pub fn position(&self) -> usize { self.next }
+
+    /// The next packet of the stream; its bytes go into `data` when given. None at the end of the stream or the bytes.
+    pub fn next(&mut self, bytes: &[u8], mut data: Option<&mut Vec<u8>>) -> Option<Packet> {
+        loop {
+            let Some((start, count, granule, last, final_page)) = self.page else {
+                if self.ended { return None; }
+                self.load(bytes)?;
+                continue;
+            };
+            let lacing = &bytes[start + 27..start + 27 + count];
+            while self.segment < count {
+                let l = lacing[self.segment] as usize;
+                let at = start + 27 + count + self.offset;
+                let seg = &bytes[at..at + l];
+                let index = self.segment;
+                self.segment += 1;
+                self.offset += l;
+                if self.drop_continued {
+                    if l < 255 { self.drop_continued = false; }
+                    continue;
+                }
+                if !self.partial {
+                    self.current = Packet { page: start, gap: core::mem::take(&mut self.gap), ..Packet::default() };
+                    self.partial = true;
+                    self.oversize = false;
+                    if let Some(d) = data.as_deref_mut() { d.clear(); }
+                }
+                let have = self.current.length;
+                for (k, &b) in seg.iter().enumerate().take(2usize.saturating_sub(have)) { self.current.head[have + k] = b; }
+                self.current.length += l;
+                if let Some(d) = data.as_deref_mut() {
+                    if d.len() + l > self.limit { self.oversize = true; d.clear(); }
+                    if !self.oversize { d.extend_from_slice(seg); }
+                }
+                if l < 255 {
+                    self.partial = false;
+                    if self.oversize {
+                        self.lost += 1;
+                        self.gap = true;
+                        continue;
+                    }
+                    self.current.granule = if last == Some(index) && granule != -1 { Some(granule) } else { None };
+                    self.current.last = final_page;
+                    return Some(self.current);
+                }
+            }
+            self.page = None;
+        }
+    }
+
+    /// Reads the stream's next good page; None at the end of the bytes.
+    fn load(&mut self, bytes: &[u8]) -> Option<()> {
+        loop {
+            let Some(p) = find(bytes, self.next) else {
+                self.junk += bytes.len().saturating_sub(self.next);
+                self.next = bytes.len();
+                return None;
+            };
+            self.junk += p.at - self.next;
+            self.next = p.end();
+            if p.serial != self.serial { continue; }
+            if let Some(expected) = self.sequence {
+                if p.sequence != expected {
+                    self.lost += p.sequence.wrapping_sub(expected).min(1 << 16);
+                    self.gap = true;
+                    self.partial = false;
+                }
+            }
+            self.sequence = Some(p.sequence.wrapping_add(1));
+            if p.flags & CONTINUED != 0 {
+                if !self.partial { self.drop_continued = true; }
+            } else {
+                self.drop_continued = false;
+                if self.partial { self.partial = false; self.gap = true; }
+            }
+            if p.flags & LAST != 0 { self.ended = true; }
+            let last = p.lacing.iter().rposition(|&l| l < 255);
+            self.page = Some((p.at, p.lacing.len(), p.granule, last, p.flags & LAST != 0));
+            self.segment = 0;
+            self.offset = 0;
+            return Some(());
+        }
+    }
+}
