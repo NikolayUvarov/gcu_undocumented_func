@@ -59,6 +59,11 @@ pub fn boot_id_valid(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id != "." && id != ".." && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
 
+/// Repeat the current heartbeat identity only for the exact live log source.
+pub fn ring_boot_id<'a>(path: &str, id: &'a str) -> Option<&'a str> {
+    (path == "ring" && boot_id_valid(id)).then_some(id)
+}
+
 /// The server's authority over a direct operation (750-EFF-0046): `{"command_id": ID, "direct_check": true}` on
 /// `/api/commands/ack`, answered `direct_active` equal to the ID while it holds.
 pub fn direct_check<'b>(buf: &'b mut [u8], command: &str) -> Result<&'b [u8], Error> {
