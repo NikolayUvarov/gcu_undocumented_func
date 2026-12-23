@@ -27237,6 +27237,89 @@ INPUT_TO_PRESENT = (r"\[WM\] INPUT TO PRESENT: (\d+) PASSES WITH (\d+) EVENTS, A
                     r"(?:NO SLEEP ENDED OVER (\d+) MS LATE|(\d+) SLEEPS? ENDED OVER (\d+) MS LATE, AT MOST ([\d.]+) MS)")
 
 
+def phone_check(args, disk):
+    """100005-APP-0204: wm at a phone's sizes, QEMU's VGA asked for 720 × 1650 upright and 1648 × 720 across through
+    data/displays.txt (MC-12.1: QEMU's screen, not the phone's). Across is 1648, not 1650: QEMU's VGA shows a width
+    rounded down to a multiple of 8 while OVMF gives the guest 1650 (knowledge/30-qemu-vga-widths.md); both are 103 × 22
+    cells at 200 %. At each, wm starts at 100 %; Settings' screen page, reached by keys, offers 200 %, which is chosen
+    there and applied at once (16 × 32 cells: 45 × 51 upright, 103 × 22 across) and kept in data/wm.conf. The screen is
+    read at that cell: the Scale row says 200 %, and the keys are shown. Settings, closed, open again there with their
+    pages. x86 only: aarch64's ramfb takes no size of the test's."""
+    if args.arch != "x86_64":
+        print("SKIP: phone sizes (100005-APP-0204): QEMU's VGA with a size of the test's is x86's", flush=True)
+        return
+    (disk / "data").mkdir(exist_ok=True)
+    said = []
+    for (width, height), (cols, rows) in (((720, 1650), (45, 51)), ((1648, 720), (103, 22))):
+        (disk / "data/displays.txt").write_text(f"mode first {width}x{height}\n")
+        (disk / "data/wm.conf").write_text("background = none; scale = 100\n")
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64"])
+        try:
+            screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+            assert screen and screen[1] == f"{width}X{height}", (screen and screen[1], vm.log[-2000:])
+            # The screen as QEMU shows it is the screen the guest was given, at its size.
+            shown_size = vm.screenshot().split(b"\n", 3)[1].decode()
+            assert shown_size == f"{width} {height}", (shown_size, width, height)
+            mark = len(vm.log)
+            vm.send("wm\n")
+            vm.expect("[WM] READY", timeout=180)
+            logged(vm, mark, f"[WM] SCALE 100%: CELLS OF 8X16 PIXELS ON {width}X{height}", timeout=30)
+
+            def keys(*names, text):
+                # PS/2 keys from QEMU's monitor; the log from them once `text` came in a whole line.
+                start = len(vm.log)
+                for name in names:
+                    vm.hmp(f"sendkey {name}")
+                    time.sleep(.08)
+                vm.serial(enter=False)
+                return logged(vm, start, text, timeout=30)
+
+            def last_state(text):
+                return re.findall(r"\[WM\] (MODE=[^\n]*)", text)[-1]
+
+            def shown(*texts, cell=(16, 32)):
+                # The screen read at `cell` once every text is on it.
+                for _ in range(30):
+                    time.sleep(.3)
+                    lines = screen_text(vm, cell)
+                    vm.serial(enter=False)
+                    if all(any(canon(t) in line for line in lines) for t in texts):
+                        return lines
+                raise AssertionError((texts, lines))
+
+            # Alt+S opens Settings; ↓ to the Screen page, whatever its place among the pages; Enter to its Scale row.
+            on_screen = lambda state: re.search(r" SETTINGS=Screen(?:\s|$)", state)
+            state = last_state(keys("alt-s", text="MODE=SETTINGS"))
+            for _ in range(16):
+                if on_screen(state):
+                    break
+                state = last_state(keys("down", text="MODE=SETTINGS"))
+            assert on_screen(state), state
+            keys("ret", text="SETTINGS=Screen:Scale")
+            # → through the scales offered until 200 %, each kept in data/wm.conf; the grid made anew after the line.
+            for _ in range(8):
+                start = len(vm.log)
+                if re.search(r"; scale = 200;[^\n]*SAVED", keys("right", text="SAVED")):
+                    break
+            else:
+                raise AssertionError(vm.log[-3000:])
+            logged(vm, start, f"[WM] SCALE 200%: CELLS OF 16X32 PIXELS, {cols}X{rows} OF THEM", timeout=30)
+            lines = shown("200%", "Esc")
+            assert len(lines) == rows and len(lines[0]) == cols, (len(lines), len(lines[0]))
+            # Closed, and open again at 200 %: the pages are there.
+            keys("esc", text="MODE=NORMAL")
+            keys("alt-s", text="MODE=SETTINGS")
+            shown("Screen", "Esc")
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+            said.append(f"{width} × {height}: {cols} × {rows} cells")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-phone-{width}x{height}.log").write_text(vm.log)
+    print("PASS: wm at a phone's sizes (100005-APP-0204, QEMU's VGA, not a phone's panel): from 100 %, Settings' screen page "
+          f"reached by keys offered 200 %, chosen and applied at once and kept in data/wm.conf ({'; '.join(said)}); the Scale "
+          "row read 200 % at 16 × 32 cells with the keys shown; Settings closed and opened again there", flush=True)
+
+
 def latency_check(args, disk):
     """205-APP-0193: where a pointer move's time goes in wm, at the screen size --latency-mode (3440x1440, 430 x 90 cells,
     as the A733's monitor) on x86. Three cases, each wm on its own: a static desktop (no background), Showcase at 20
@@ -29497,7 +29580,7 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86),phone (100005-APP-0204: wm at 720x1650 and 1648x720, x86; also in tablet)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
@@ -29863,6 +29946,9 @@ def main():
             if suite == "latency":  # wm's input to present at --latency-mode (205-APP-0193)
                 latency_check(args, disk)
                 continue
+            if suite == "phone":  # the tablet suite's check of wm at a phone's sizes alone (100005-APP-0204)
+                phone_check(args, disk)
+                continue
             if suite == "download":  # net's downloads, `get` and the API clients' checks alone (000-NET-0047)
                 download_check(args, disk)
                 continue
@@ -29991,6 +30077,8 @@ def main():
                     voice_at_start_check(args, disk, wav)
                 elif suite == "tablet":
                     tablet_suite(vm, wav)
+                    vm.close()
+                    phone_check(args, disk)  # wm at a phone's sizes, two machines of their own (100005-APP-0204)
                 elif suite == "serialload":  # 000-KRN-0188, named only, in no gate group
                     serial_load_suite(vm)
                 else:
