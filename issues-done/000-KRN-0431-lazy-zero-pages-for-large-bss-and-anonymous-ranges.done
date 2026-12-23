@@ -54,6 +54,19 @@ Made by LNK under KRN's review, on `claude/000-KRN-0431-lazy-zero-pages`. It is 
 - **Two existing checks changed with the behaviour:**
   - `large_image_check`: bigclock's 72 MiB `.bss` is charged as touched, 104 KiB;
   - `large_bss`: the memory suite's 7 MiB became file data, so the out-of-memory rollback still runs out.
+- **KRN's review of 2026-12-22, its two conditions met on 2026-12-23:**
+  - **A private mapping turned lazy** no longer keeps the revoked memory's address: its `physical` is 0, checked in `user_heap.rs`'s unit test.
+  - **Boot images whose writable segment has 2 MiB or more past its file data.** The touched pages of these are charged to the program itself, no longer to its spawner. Read with `readelf -lW` from the `02_build.sh` and `ARCH=aarch64 02_build.sh` builds of this branch, 147 and 142 ELF images:
+
+    | Image | Architecture | File data | Memory size | Memory quota | `.bss` it touches |
+    |---|---|---|---|---|---|
+    | `memlazy.elf` | x86-64 | 0x688 | 0x10003000 (256 MiB) | 8 MiB, from its own `request!` | 1024 pages, 4 MiB, at most in the runs that must fit; `past` goes past the quota on purpose |
+    | `memlazy.elf` | aarch64 | 0x710 | 0x10004000 (256 MiB) | the same | the same |
+
+    - Both touch counts are measured: `lazy_pages_check` compares the pool's free frames with the pages touched.
+    - No other image reaches 2 MiB, so every service and program with a quota from `init`, `loader` or `data/memory.conf` pays for its `.bss` as before. No quota was raised.
+    - The nearest below it is `parse.elf`: 1.98 MiB of whole pages on both architectures, 16 KiB short of `LAZY_BSS_MIN`. If it grows past that, its `.bss` counts against its own quota.
+    - The list holds for these builds only. It does not cover programs installed from packages or branches not in this one.
 - **Tested** (QEMU under TCG on LEG9 and on the Effector machines; tests, not proofs):
   - x86-64 `ladybird_kernel` on 4 CPUs at 77e1ed577.
   - At b862a7bbf: x86 "host tests, crates", "the communication clients and the agents", "files and block writes".
