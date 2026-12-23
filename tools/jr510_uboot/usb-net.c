@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -123,18 +124,36 @@ static void stats(void) {
         rx, tx, dhcp, tcp, invalid, refused, overflow);
 }
 
-int main(int argc, char **argv) {
-    if (argc != 2 || getuid() == 0 || strncmp(argv[1], "/dev/ttyACM", 11) ||
-        !argv[1][11] || strspn(argv[1] + 11, "0123456789") != strlen(argv[1] + 11)) return 2;
-    int fd = open(argv[1], O_RDWR | O_NONBLOCK | O_NOCTTY | O_CLOEXEC | O_NOFOLLOW);
+static int open_acm(const char *path) {
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_NOCTTY | O_CLOEXEC | O_NOFOLLOW);
     struct termios attr;
-    if (fd < 0 || ioctl(fd, TIOCEXCL) || tcgetattr(fd, &attr)) { perror("ACM"); return 1; }
+    if (fd < 0 || ioctl(fd, TIOCEXCL) || tcgetattr(fd, &attr)) { perror("ACM"); return -1; }
     cfmakeraw(&attr);
     attr.c_cflag |= CLOCAL | CREAD;
     attr.c_cflag &= ~CRTSCTS;
-    if (tcsetattr(fd, TCSANOW, &attr)) { perror("raw"); return 1; }
+    if (tcsetattr(fd, TCSANOW, &attr)) { perror("raw"); return -1; }
     int lines = TIOCM_DTR | TIOCM_RTS;
-    if (ioctl(fd, TIOCMBIS, &lines)) { perror("DTR"); return 1; }
+    if (ioctl(fd, TIOCMBIS, &lines)) { perror("DTR"); return -1; }
+    return fd;
+}
+
+static int local_stream(void) {
+    int type;
+    struct sockaddr_storage addr;
+    socklen_t len = sizeof addr, size = sizeof type;
+    if (getsockopt(STDIN_FILENO, SOL_SOCKET, SO_TYPE, &type, &size) || type != SOCK_STREAM ||
+        getpeername(STDIN_FILENO, (struct sockaddr *)&addr, &len) || addr.ss_family != AF_UNIX ||
+        fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0) return -1;
+    return STDIN_FILENO;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2 || getuid() == 0) return 2;
+    bool stream = !strcmp(argv[1], "--local-stream");
+    if (!stream && (strncmp(argv[1], "/dev/ttyACM", 11) || !argv[1][11] ||
+        strspn(argv[1] + 11, "0123456789") != strlen(argv[1] + 11))) return 2;
+    int fd = stream ? local_stream() : open_acm(argv[1]);
+    if (fd < 0) return 1;
     SlirpConfig cfg = { .version = 4, .in_enabled = true, .disable_host_loopback = true, .disable_dns = true,
         .vnetwork.s_addr = inet_addr("10.0.2.0"), .vnetmask.s_addr = inet_addr("255.255.255.0"),
         .vhost.s_addr = inet_addr("10.0.2.2"), .vdhcp_start.s_addr = inet_addr("10.0.2.15"),
