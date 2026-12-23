@@ -1,5 +1,5 @@
 //! The local phone menu keeps the prompt, its editing state and the console's scrollback intact.
-use crate::keymenu::{Item, Menu, Press, ReturnTo, ITEMS};
+use crate::keymenu::{Item, Menu, Press, ReturnTo};
 use crate::{flowctl, passctl, secretctl, Shell};
 use core::fmt::Write;
 use mind::gfx::Screen;
@@ -7,9 +7,10 @@ use mind::input::{Code, Key};
 
 pub fn draw(screen: Screen, menu: Menu) {
     let (w, h) = (screen.width, screen.height);
-    let scale = (w / (8 * 26)).min(h / (16 * 17)).clamp(1, 4);
+    let controls = 2 + menu.items().len() * 2;
+    let scale = (w / (8 * 26)).min(h / (16 * (controls + 5))).clamp(1, 4);
     let (cw, ch) = (scale * 8, scale * 16);
-    let top = h.saturating_sub(15 * ch) / 2;
+    let top = h.saturating_sub((controls + 3) * ch) / 2;
     let line = |row: usize, text: &str, fg, bg| {
         let x = w.saturating_sub(cw * text.len()) / 2;
         let y = top + ch * row;
@@ -18,13 +19,19 @@ pub fn draw(screen: Screen, menu: Menu) {
     };
     let (dark, light, accent) = (0x111827, 0xE5EBF5, if menu.confirm { 0xFFBB70 } else { 0x76E5CD });
     screen.clear(dark);
-    line(0, if menu.confirm { "CONFIRM?" } else { "MIND CORE" }, accent, dark);
-    for (i, item) in ITEMS.iter().enumerate() {
+    let title = match (menu.confirm, menu.items()[menu.mark]) {
+        (false, _) => "MIND CORE",
+        (true, Item::AllowReboot) => "ALLOW REMOTE REBOOTS?",
+        (true, Item::DenyReboot) => "DENY REMOTE REBOOTS?",
+        _ => "CONFIRM?",
+    };
+    line(0, title, accent, dark);
+    for (i, item) in menu.items().iter().enumerate() {
         let (fg, bg) = if i == menu.mark { (dark, accent) } else { (light, dark) };
         line(2 + i * 2, item.name(), fg, bg);
     }
-    line(12, if menu.confirm { "Volume cancels" } else { "Volume +/- moves" }, light, dark);
-    line(14, if menu.confirm { "Hold Power 2s, release" } else { "Tap Power to select" }, accent, dark);
+    line(controls, if menu.confirm { "Volume cancels" } else { "Volume +/- moves" }, light, dark);
+    line(controls + 2, if menu.confirm { "Hold Power 2s, release" } else { "Tap Power to select" }, accent, dark);
 }
 
 // A local prompt for credentials or a user's consent always takes priority.
@@ -58,7 +65,8 @@ pub fn key(shell: &mut Shell, menu: &mut Option<Menu>, back: &mut ReturnTo, key:
         back.opened(shell.shown, now);
         mind::println!("[SHELL] KEY MENU OPEN");
     }
-    let Some(item) = Menu::press(menu, press, now) else { return true };
+    let phone = crate::power::phone() && !crate::is_window(shell.active);
+    let Some(item) = Menu::press_on(menu, press, now, phone) else { return true };
     mind::println!("[SHELL] KEY MENU: {}", item.name());
     if item == Item::Exit { dismiss(shell, back); return true; }
     shell.term.unscroll();
@@ -74,6 +82,9 @@ pub fn key(shell: &mut Shell, menu: &mut Option<Menu>, back: &mut ReturnTo, key:
     match item {
         Item::Wm => desktop(shell),
         Item::Tests => tests(shell),
+        Item::AllowReboot | Item::DenyReboot => {
+            if phone { crate::policyctl::phone_reboot(shell, item == Item::AllowReboot); }
+        }
         Item::Shutdown | Item::Reboot => shell.command(item.name().as_bytes()),
         Item::Exit => {}
     }
