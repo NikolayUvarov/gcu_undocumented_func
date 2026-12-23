@@ -467,3 +467,28 @@ fn only_an_explicit_refusal_can_resume_the_interrupted_desktop() {
     assert!(back.after_shutdown(PowerOff::Refused));
     assert_eq!(back.dismiss(0), None);
 }
+
+#[test]
+fn remote_restart_permission_is_separate_from_restarting_and_needs_local_confirmation() {
+    for (moves, item) in [(3, Item::AllowReboot), (4, Item::DenyReboot)] {
+        let mut menu = None;
+        Menu::press(&mut menu, Hold, 10);
+        for _ in 0..moves { assert_eq!(Menu::press(&mut menu, Down, 20), None); }
+        assert_eq!(Menu::press(&mut menu, Hold, 2200), None);
+        assert_eq!(Menu::press(&mut menu, Tap, 2400), None);
+        assert!(menu.unwrap().confirm);
+        assert_eq!(Menu::press(&mut menu, Up, 2650), None);
+        assert!(!menu.unwrap().confirm);
+        assert_eq!(Menu::press(&mut menu, Tap, 2700), None);
+        assert_eq!(Menu::press(&mut menu, Hold, 32700), None);
+        assert_eq!(menu.unwrap().mark, 0);
+        for _ in 0..moves { Menu::press(&mut menu, Down, 32800); }
+        assert_eq!(Menu::press(&mut menu, Tap, 33000), None);
+        assert_eq!(Menu::press(&mut menu, Tap, 33500), None);
+        assert_eq!(Menu::press(&mut menu, Hold, 36000), Some(item));
+        assert!(menu.is_none());
+    }
+    let mut menu = None;
+    Menu::press_on(&mut menu, Hold, 0, false);
+    assert_eq!(menu.unwrap().items(), &[Item::Wm, Item::Tests, Item::Exit, Item::Shutdown, Item::Reboot]);
+}
