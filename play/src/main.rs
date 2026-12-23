@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-// play (268-APP-0255): WAV and FLAC files through the audio gateway. Each file is read whole through the program's file
+// play (268-APP-0255): WAV, FLAC and MP3 (268-APP-0256) files through the audio gateway. Each file is read whole through the program's file
 // client, decoded by its adapter, mixed to stereo, changed to the gateway's rate by mind::resample and written as 16-bit
 // PCM at most AHEAD_MS ahead of what has played, as the gateway's free buffers tell it. Its screen (or wm window) shows
 // the file and where it is; a program in front gets the keys, which a console program in the shell does not. Space
@@ -37,7 +37,7 @@ enum After { Next, Previous, Quit }
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("play — WAV and FLAC files through the audio gateway.\nUsage: play FILE|DIRECTORY ...\nA directory plays its .wav and .flac files in name order. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), Esc or Q stops.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; any rate, changed to the output's.");
+    mind::about!("play — WAV, FLAC and MP3 files through the audio gateway.\nUsage: play FILE|DIRECTORY ...\nA directory plays its .wav, .flac and .mp3 files in name order. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), Esc or Q stops.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; any rate, changed to the output's.");
     let files = list(mind::process::args_str().trim());
     if files.is_empty() { mind::println!("PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)"); return; }
     let device = match mind::audio::info() {
@@ -59,7 +59,7 @@ fn main(info: &'static BootInfo) {
     mind::println!("[PLAY] DONE");
 }
 
-// The files named: a directory's .wav and .flac files in name order.
+// The files named: a directory's .wav, .flac and .mp3 files in name order.
 fn list(args: &str) -> Vec<String> {
     let mut files = Vec::new();
     for name in args.split_whitespace() {
@@ -67,10 +67,10 @@ fn list(args: &str) -> Vec<String> {
         let mut found = Vec::new();
         let _ = dir.list(|entry| {
             let lower = entry.name_str().to_ascii_lowercase();
-            if !entry.is_dir && (lower.ends_with(".wav") || lower.ends_with(".flac")) { found.push(alloc::format!("{}/{}", name.trim_end_matches('/'), entry.name_str())); }
+            if !entry.is_dir && [".wav", ".flac", ".mp3"].iter().any(|kind| lower.ends_with(kind)) { found.push(alloc::format!("{}/{}", name.trim_end_matches('/'), entry.name_str())); }
         });
         found.sort();
-        if found.is_empty() { mind::println!("[PLAY] {}: NO WAV OR FLAC FILES", name); }
+        if found.is_empty() { mind::println!("[PLAY] {}: NO WAV, FLAC OR MP3 FILES", name); }
         files.extend(found);
     }
     files
@@ -107,7 +107,7 @@ fn play(view: &mut View, device: u32, max_free: &mut usize) -> After {
     };
     let (rate, total) = (source.rate(), source.frames());
     let (minutes, seconds) = clock(total, rate);
-    mind::println!("[PLAY] {}: {} {} HZ, {} CHANNELS, {} BITS{}, {}:{:02}", path, source.kind(), rate, source.channels(), source.bits(), if source.float() { " FLOAT" } else { "" }, minutes, seconds);
+    mind::println!("[PLAY] {}: {} {} HZ, {} CHANNELS, {}, {}:{:02}", path, source.kind(), rate, source.channels(), source.detail().to_ascii_uppercase(), minutes, seconds);
     let mut tags = Vec::new();
     for name in ["TITLE", "ARTIST", "ALBUM"] { if let Some(value) = source.tag(name) { mind::println!("[PLAY] {}: {}", name, value); tags.push(value); } }
     let started = mind::time::monotonic_ns();
@@ -116,7 +116,7 @@ fn play(view: &mut View, device: u32, max_free: &mut usize) -> After {
         Err(error) => return refuse(view, alloc::format!("{} HZ CANNOT BE PLAYED ({:?})", rate, error)),
     };
     let channels = match source.channels() { 1 => String::from("mono"), 2 => String::from("stereo"), n => alloc::format!("{} channels mixed to stereo", n) };
-    view.now.format = alloc::format!("{} · {} Hz{} · {} · {} bits{}", source.kind(), rate, if rate != device { alloc::format!(" → {} Hz", device) } else { String::new() }, channels, source.bits(), if source.float() { " float" } else { "" });
+    view.now.format = alloc::format!("{} · {} Hz{} · {} · {}", source.kind(), rate, if rate != device { alloc::format!(" → {} Hz", device) } else { String::new() }, channels, source.detail());
     view.now.tags = tags.join(" — ");
     (view.now.rate, view.now.total, view.now.position, view.now.paused) = (rate, total, 0, false);
     view.draw();
@@ -199,7 +199,7 @@ fn play(view: &mut View, device: u32, max_free: &mut usize) -> After {
     };
     let played = origin + output.played() * rate as u64 / device as u64;
     let (m, s) = clock(played, rate);
-    let skipped = match &source { Source::Flac { .. } => alloc::format!(", {} DAMAGED FRAMES SKIPPED", source.skipped()), Source::Wav(_) => String::new() };
+    let skipped = match &source { Source::Wav(_) => String::new(), _ => alloc::format!(", {} DAMAGED FRAMES SKIPPED", source.skipped()) };
     mind::println!("[PLAY] {} ENDED AT {}:{:02}, {} UNDERRUNS{}", path, m, s, output.underruns, skipped);
     if by_key { let _ = mind::audio::stop(); }
     *max_free = output.max_free;
