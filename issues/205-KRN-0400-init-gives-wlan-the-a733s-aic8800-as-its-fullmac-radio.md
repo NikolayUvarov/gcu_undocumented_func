@@ -102,7 +102,12 @@ maintainer's network by his file, allowed that day ("пароль уже пер�
    for a branch and a request of their own.
 6. **NET's three conditions** are 205-DRV-0141's.
 
-**Not run on the board:** the mark's version 3, the order's line and the changed `aic8800`. The join of 2026-12-19 is
+7. **The clock chip's bus, found on 2026-12-23 after the first landing request.** With `aic8800` started first, R_TWI2 was
+   refused and the A733's HYM8563 was not read. The board's logs of 2026-12-19 and 2026-12-20 already showed it, and the
+   request missed it. Fixed in `init/src/r_pio.rs`; the account is in
+   [205-KRN-0360](205-KRN-0360-a733s-r-twi2-in-init.md).
+
+**Not run on the board:** the mark's version 3, the HYM8563's read beside `aic8800`, the order's line and the changed `aic8800`. The join of 2026-12-19 is
 evidence for its own builds only (MC-12.1).
 
 ## Related

@@ -4,6 +4,7 @@
 mod a733_mmc;
 #[path = "../../common/a733_twi.rs"]
 mod a733_twi;
+mod r_pio;
 #[path = "../../common/a733_sdio.rs"]
 mod a733_sdio;
 #[path = "../../common/a733_rails.rs"]
@@ -343,6 +344,8 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               notices: [Option<wire::Call>; UNITS],
               // The ACPI tables' transmit power policy for a WLAN radio, read once at boot (213-KRN-0122).
               power: mind::platform_power::Policy,
+              // What init set on the A733's R_PIO page before it was lent (205-KRN-0360).
+              r_pio: r_pio::RPio<Error>,
               // A trial that waits for the Effector server's word (801-KRN-0242).
               trial: Trial,
               // The run's mark (000-KRN-0217): its firmware privilege while init keeps it, what it holds, when each service of
@@ -1736,7 +1739,7 @@ impl Init {
             }
             "sunxi_i2c" => {
                 let bus = if let Some(b) = self.nodes.a733_twi {
-                    match b.open(node_update) {
+                    match self.r_pio.open_rtc_bus(&b, node_update) {
                         Ok(Ok(())) => {}
                         Ok(Err(offset)) => {
                             mind::println!("[INIT] A733 R_TWI2 CLOCK OR PIN CHECK FAILED AT +{:#X}", offset);
@@ -1922,7 +1925,9 @@ impl Init {
                 grants.add(a733_rails::PMIC_SLOT, self.badged(&mut minted, "sunxi_i2c#1", sunxi_i2c_clients::BADGE_AXP8191)?, CLIENT);
                 // R_PIO's page, for the driver's own WLAN_REG_ON pulse at each start: init holds no platform privilege by a
                 // restart. It reaches PL and PM's other pins too (a bench candidate for 205-KRN-0388's review).
-                grants.add(a733_sdio::R_PIO_SLOT, minted.mint(PLATFORM_MMIO, b.r_pio, 0)?, 0);
+                // From the loan on, the kernel refuses init's writes there: R_TWI2's pins are set first (205-KRN-0360).
+                let page = self.r_pio.lend(self.nodes.a733_twi.as_ref(), node_update, || minted.mint(PLATFORM_MMIO, b.r_pio, 0))?;
+                grants.add(a733_sdio::R_PIO_SLOT, page, 0);
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=pmic,{},{} pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ, bldo5, cldo1));
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
@@ -3880,7 +3885,7 @@ fn boot(info: &'static BootInfo) {
                          modes: idl_init::ModeState::default(), link_console: false, replaced: [None; UNITS], placed: [Placed::default(); UNITS],
                          configuration: idl_init::Configuration::Absent, shell_nn: None, shell_clipboard: None, test_key: info.launch.test_key != 0, safe: false, flow_looked: 0, proxy_only: false, waits_for: None, owner_kept: None, notices: [const { None }; UNITS],
                          power: hardware::power_policy(), nodes: hardware::Nodes::default(), trial: Trial::default(),
-                         run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None, second_console: None };
+                         r_pio: r_pio::RPio::new(), run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None, second_console: None };
     // Where this build came from, so that logs of different builds are told apart (211-KRN-0044; 02_build.sh sets it).
     mind::println!("[INIT] BUILD: BRANCH {}, COMMIT {}", option_env!("MIND_BUILD_BRANCH").unwrap_or("UNKNOWN"), option_env!("MIND_BUILD_COMMIT").unwrap_or("UNKNOWN"));
     // The tables' transmit power policy for a WLAN radio, kept for its starts (213-KRN-0122). Unknown is a finding, held
