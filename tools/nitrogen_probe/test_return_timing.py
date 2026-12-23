@@ -4,7 +4,7 @@ import unittest
 import return_timing as timing
 
 BOOT = "01234567-1234-1234-1234-123456789abc"
-ROWS = f"nitrogen\nV12.0.1.0.QEDMIXM\n1\n{BOOT}\n47.00 213.08\n{BOOT}\n"
+ROWS = f"nitrogen\nV12.0.1.0.QEDMIXM\n1\n{BOOT}\n47.00 213.08\nbootloader\nreboot,bootloader\n{BOOT}\n"
 
 
 def sample(rows=ROWS, elapsed=0.1, elapsed_mono=0.1):
@@ -32,16 +32,26 @@ class ReturnTiming(unittest.TestCase):
                 sample(ROWS, elapsed, mono)
 
     def test_seven_readings(self):
-        b, stamp, _ = sample()
+        b, stamp, _, _ = sample()
         self.assertAlmostEqual(stamp, 53.05)
         result = timing.measure(None, 37, b"old", lambda _: sample())
-        self.assertEqual(result, dict(samples=7, low=16.05, median=16.05, high=16.05, max_rtt=0.1))
+        self.assertEqual(result, dict(samples=7, low=16.05, median=16.05, high=16.05, max_rtt=0.1,
+                                      firmware_reason="bootloader", android_reason="reboot,bootloader"))
         with self.assertRaises(ValueError):
             timing.measure(None, 37, b, lambda _: sample())
 
+    def test_reasons_are_observations(self):
+        reads = iter([sample()] * 6 + [sample(ROWS.replace("bootloader", "watchdog"))])
+        with self.assertRaises(ValueError):
+            timing.measure(None, 37, b"old", lambda _: next(reads))
+        missing = ROWS.replace("reboot,bootloader", "").replace("bootloader", "")
+        self.assertIsNone(timing.measure(None, 37, b"old", lambda _: sample(missing))["android_reason"])
+        with self.assertRaises(ValueError):
+            sample(ROWS.replace("bootloader", "a" * 97))
+
     def test_mixed_epochs_and_outliers(self):
         for outlier in [(b"other", 53, 0.1), (b"new", 54, 0.1), (b"new", 35, 0.1)]:
-            reads = iter([(b"new", 53, 0.1)] * 6 + [outlier])
+            reads = iter([(b"new", 53, 0.1, ("", ""))] * 6 + [outlier + (("", ""),)])
             with self.assertRaises(ValueError):
                 timing.measure(None, 37, b"old", lambda _: next(reads))
         for sent in (60, -500):
