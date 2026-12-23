@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-23, A122 lost wireless fallback after 28 h, cause open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-23, B123 joined, 128 missing ACKs in 444 completions) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -568,3 +568,9 @@ A120 failed to complete an EAPOL transmission. B121 joined and logged 64 missing
 The later USB pause left no default route. Early WCN events had rolled out. Counted sends are neither radio ACKs nor RX. Capture the first disconnect, any reset and the rejoin on the next paired run.
 
 [Long-run observations](../docs/boards/poco-c40-wifi.md#a122-after-28-hours-2026-12-23-utc).
+
+### B123 (2026-12-23 UTC)
+
+B123 joined with the stored profile. The wireless log upload timed out. Determine the first radio or lease loss and verify recovery.
+
+[Handset evidence](../docs/boards/poco-c40-wifi.md#b123-usb-update-and-first-wireless-return-2026-12-23-utc).
