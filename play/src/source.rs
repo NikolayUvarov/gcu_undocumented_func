@@ -1,17 +1,19 @@
-//! What `play` plays (268-APP-0255): a WAV or FLAC file in memory, read as stereo frames of 24-bit samples at the
+//! What `play` plays (268-APP-0255): a WAV, FLAC or MP3 file in memory, read as stereo frames of 24-bit samples at the
 //! file's own rate. More channels are mixed down to two; each format is an adapter that sees only the file's bytes.
-use mind::flac;
+use alloc::string::String;
+use mind::{flac, mp3};
 
 /// Why a file is not played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal { Format, Wav(&'static str), Flac(flac::Error) }
+pub enum Refusal { Format, Wav(&'static str), Flac(flac::Error), Mp3(mp3::Error) }
 
 impl Refusal {
     pub fn describe(self) -> &'static str {
         match self {
-            Refusal::Format => "not a format play reads (WAV, FLAC)",
+            Refusal::Format => "not a format play reads (WAV, FLAC, MP3)",
             Refusal::Wav(why) => why,
             Refusal::Flac(error) => error.describe(),
+            Refusal::Mp3(error) => error.describe(),
         }
     }
 }
@@ -91,28 +93,78 @@ pub const LIMIT: i32 = (1 << 23) - 1;
 pub enum Source<'a> {
     Wav(Wav<'a>),
     Flac { decoder: flac::Decoder<'a>, block: Option<flac::Block>, at: usize, done: bool },
+    /// Frame numbers count from the stream's first sample, the decoder's delay included; the file's frames are the
+    /// decoder's `total` from its `skip` (268-APP-0256).
+    Mp3 { decoder: mp3::Decoder<'a>, block: Option<mp3::Block>, at: usize, done: bool },
+}
+
+/// Where the ID3v2 tags at the start of a file end.
+fn past_id3(bytes: &[u8]) -> usize {
+    let mut at = 0;
+    while bytes.len() >= at + 10 && &bytes[at..at + 3] == b"ID3" && bytes[at + 6..at + 10].iter().all(|&b| b < 0x80) {
+        let size = bytes[at + 6..at + 10].iter().fold(0usize, |value, &b| value << 7 | b as usize);
+        at += 10 + size + if bytes[at + 5] & 0x10 != 0 { 10 } else { 0 };
+    }
+    at.min(bytes.len())
 }
 
 impl<'a> Source<'a> {
-    /// The adapter the file's first bytes name; a FLAC decoder within `quota` bytes.
+    /// The adapter the file's first bytes name (past ID3v2 tags, which FLAC and MP3 files may begin with; anything
+    /// else is tried as MP3, whose frames may follow other bytes); a decoder within `quota` bytes.
     pub fn open(bytes: &'a [u8], quota: usize) -> Result<Self, Refusal> {
         if bytes.starts_with(b"RIFF") { return Wav::parse(bytes).map(Source::Wav).map_err(Refusal::Wav); }
-        if bytes.starts_with(b"fLaC") || bytes.starts_with(b"ID3") {
+        if bytes[past_id3(bytes)..].starts_with(b"fLaC") {
             return flac::Decoder::new(bytes, quota).map(|decoder| Source::Flac { decoder, block: None, at: 0, done: false }).map_err(Refusal::Flac);
         }
-        Err(Refusal::Format)
+        match mp3::Decoder::new(bytes, quota) {
+            Ok(decoder) => Ok(Source::Mp3 { decoder, block: None, at: 0, done: false }),
+            Err(mp3::Error::NotMp3) => Err(Refusal::Format),
+            Err(error) => Err(Refusal::Mp3(error)),
+        }
     }
 
-    pub fn kind(&self) -> &'static str { match self { Source::Wav(_) => "WAV", Source::Flac { .. } => "FLAC" } }
-    pub fn rate(&self) -> u32 { match self { Source::Wav(w) => w.rate, Source::Flac { decoder, .. } => decoder.info().rate } }
-    pub fn channels(&self) -> usize { match self { Source::Wav(w) => w.channels, Source::Flac { decoder, .. } => decoder.info().channels as usize } }
-    pub fn bits(&self) -> u32 { match self { Source::Wav(w) => if w.float { 32 } else { w.width as u32 * 8 }, Source::Flac { decoder, .. } => decoder.info().bits as u32 } }
+    pub fn kind(&self) -> &'static str { match self { Source::Wav(_) => "WAV", Source::Flac { .. } => "FLAC", Source::Mp3 { .. } => "MP3" } }
+    pub fn rate(&self) -> u32 {
+        match self { Source::Wav(w) => w.rate, Source::Flac { decoder, .. } => decoder.info().rate, Source::Mp3 { decoder, .. } => decoder.info().rate }
+    }
+    pub fn channels(&self) -> usize {
+        match self {
+            Source::Wav(w) => w.channels,
+            Source::Flac { decoder, .. } => decoder.info().channels as usize,
+            Source::Mp3 { decoder, .. } => decoder.info().channels as usize,
+        }
+    }
+    /// The samples' width as stored; an MP3's are decoded to 24 bits.
+    pub fn bits(&self) -> u32 {
+        match self { Source::Wav(w) => if w.float { 32 } else { w.width as u32 * 8 }, Source::Flac { decoder, .. } => decoder.info().bits as u32, Source::Mp3 { .. } => 24 }
+    }
     pub fn float(&self) -> bool { matches!(self, Source::Wav(w) if w.float) }
+    /// How the samples are stored: "16 bits", "32 bits float", "MPEG-1 Layer III 128 kbit/s", "MPEG-2 Layer III VBR 52 kbit/s".
+    pub fn detail(&self) -> String {
+        match self {
+            Source::Mp3 { decoder, .. } => {
+                let info = decoder.info();
+                let version = match info.version { 1 => "1", 2 => "2", _ => "2.5" };
+                alloc::format!("MPEG-{} Layer III {}{} kbit/s", version, if info.variable { "VBR " } else { "" }, info.kbps)
+            }
+            _ => alloc::format!("{} bits{}", self.bits(), if self.float() { " float" } else { "" }),
+        }
+    }
     /// Frames in the file; 0 when the file does not say.
-    pub fn frames(&self) -> u64 { match self { Source::Wav(w) => w.frames() as u64, Source::Flac { decoder, .. } => decoder.info().total } }
-    /// FLAC frames that failed their checks and were skipped.
-    pub fn skipped(&self) -> u32 { match self { Source::Wav(_) => 0, Source::Flac { decoder, .. } => decoder.skipped } }
-    pub fn tag(&self, name: &str) -> Option<&'a str> { match self { Source::Wav(_) => None, Source::Flac { decoder, .. } => decoder.comment(name).filter(|v| !v.is_empty()) } }
+    pub fn frames(&self) -> u64 {
+        match self { Source::Wav(w) => w.frames() as u64, Source::Flac { decoder, .. } => decoder.info().total, Source::Mp3 { decoder, .. } => decoder.info().total }
+    }
+    /// Frames that failed their checks and were skipped (MP3: and granules whose bits did not decode).
+    pub fn skipped(&self) -> u32 {
+        match self { Source::Wav(_) => 0, Source::Flac { decoder, .. } => decoder.skipped, Source::Mp3 { decoder, .. } => decoder.skipped + decoder.damaged }
+    }
+    pub fn tag(&self, name: &str) -> Option<String> {
+        match self {
+            Source::Wav(_) => None,
+            Source::Flac { decoder, .. } => decoder.comment(name).filter(|v| !v.is_empty()).map(String::from),
+            Source::Mp3 { decoder, .. } => decoder.tag(name),
+        }
+    }
 
     /// Stereo frames (left, right) into `out`; 0 at the end.
     pub fn read(&mut self, out: &mut [i32]) -> usize {
@@ -152,6 +204,28 @@ impl<'a> Source<'a> {
                     *at += n;
                     made += n;
                 }
+                Source::Mp3 { decoder, block, at, done } => {
+                    if *done { break; }
+                    let Some(current) = block.filter(|b| *at < b.samples) else {
+                        *block = decoder.next_frame();
+                        *at = 0;
+                        if block.is_none() { *done = true; }
+                        continue;
+                    };
+                    // The decoder's delay before the file's first frame, and the encoder's padding after its last.
+                    let (begin, end) = (decoder.info().skip as u64, decoder.info().skip as u64 + decoder.info().total);
+                    let here = current.first + *at as u64;
+                    if here < begin { *at = (begin - current.first).min(current.samples as u64) as usize; continue; }
+                    if here >= end { *done = true; break; }
+                    let n = (current.samples - *at).min(wanted - made).min((end - here) as usize);
+                    let channels = decoder.info().channels as usize;
+                    for i in 0..n {
+                        for (c, s) in frame[..channels].iter_mut().enumerate() { *s = decoder.samples(c)[*at + i]; }
+                        (out[(made + i) * 2], out[(made + i) * 2 + 1]) = stereo(&frame[..channels]);
+                    }
+                    *at += n;
+                    made += n;
+                }
             }
         }
         made
@@ -165,6 +239,13 @@ impl<'a> Source<'a> {
                 Some(found) => { *block = Some(found); *at = (frame - found.first) as usize; *done = false; frame }
                 None => { *block = None; *done = true; decoder.info().total }
             },
+            Source::Mp3 { decoder, block, at, done } => {
+                let (skip, total) = (decoder.info().skip as u64, decoder.info().total);
+                match decoder.seek(skip + frame.min(total)) {
+                    Some(found) if frame < total => { *block = Some(found); *at = (skip + frame - found.first) as usize; *done = false; frame }
+                    _ => { *block = None; *done = true; total }
+                }
+            }
         }
     }
 }

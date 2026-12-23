@@ -701,25 +701,27 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
   - **Checkpoints and effect journal (`SLOT_BLOCKSTORE`, 260-AGT-0005, 313):** commits `Outcome::Pending` before every approved state-changing tool and `Outcome::Done`/`Failed` after it, reconciling mid-turn crashes on `--resume` to `"outcome unknown ... (MC-6.10, Appendix B.4)"` without blind re-execution; stores format-4 `mind::checkpoint` DAG objects (`checkpoint/agent.<id>` & `/state`) with `rebind` needs (MC-6.11), immediate epoch claim fencing (MC-6.12), and CAR v1 `--move` / `--import` across store domains.
 - **Checks:** host tests `tests/llm_host.rs`, `tests/ask_host.rs`, `tests/agent_host.rs`; QEMU `x86_64` `--suites ask,agent` against `tests/llm_stub.py` and live `nnd` (live public-provider runs on the maintainer's key remain open under MC-12.1).
 
-### 4.18 `play` — WAV and FLAC files (268-APP-0255)
+### 4.18 `play` — WAV, FLAC and MP3 files (268-APP-0255, 268-APP-0256)
 
-- **What it does.** `play FILE|DIRECTORY ...` plays the files one after another, on a screen of its own or in a `wm` window. A directory gives its `.wav` and `.flac` files in name order.
+- **What it does.** `play FILE|DIRECTORY ...` plays the files one after another, on a screen of its own or in a `wm` window. A directory gives its `.wav`, `.flac` and `.mp3` files in name order.
 - **Its screen** (`mind::tui`): the file, its format (with the rate it is changed to and how its channels are mixed) and tags, a bar with where it is, and the list, the file playing marked and each refused file with its reason. It has a screen rather than the shell's console because a console program runs inside the shell, which keeps the keys.
 - **The files.** Each file is read whole, up to 160 MiB, through the program's own file client, read-only (MC-3.1), and decoded from memory by an adapter that sees only its bytes and a quota of 8 MiB (MC-11.4):
   - **WAV:** PCM of 8, 16, 24 or 32 bits, or 32-bit floating point, plain or `WAVE_FORMAT_EXTENSIBLE`;
   - **FLAC:** `mind::flac` (268-APP-0253), 4 to 32 bits; its title, artist and album are shown.
-  - Any other file is refused with `NOT A FORMAT PLAY READS (WAV, FLAC)`, a malformed one with what is wrong with it; neither stops the rest (MC-11.11).
+  - **MP3:** `mind::mp3` (268-APP-0256), MPEG-1, MPEG-2 and MPEG 2.5 Layer III at 8 to 48 kHz, mono or stereo, CBR or VBR, decoded in integers to 24 bits. The decoder's delay and the encoder's padding that LAME's Info tag gives are left out, as FFmpeg leaves them out. The title, artist and album come from ID3v2 (2.2 to 2.4) or ID3v1. A frame that fails its CRC or whose bits do not decode plays as silence and is counted. Free format, and Layers I and II, are refused.
+  - Any other file is refused with `NOT A FORMAT PLAY READS (WAV, FLAC, MP3)`, a malformed one with what is wrong with it; neither stops the rest (MC-11.11).
 - **The sound.**
   - 1 to 8 channels are mixed to stereo, in FLAC's and WAV's channel order: the centre at −3 dB to both sides, the surrounds at −3 dB to their side, the LFE left out. Each side's weights sum to one, so nothing clips: a 5.1 front channel plays 7.7 dB lower than in stereo.
   - Any rate from 1 to 768 kHz is changed to the gateway's (48 kHz) by `mind::resample` (268-APP-0254); 24-bit samples become 16-bit, rounded.
   - The output is written at most 400 ms ahead of what has played, as the gateway's free buffers tell it (`audio.wit`'s `wait`), and in whole 4 KiB buffers but a file's last: HD Audio pads a buffer given in part with silence.
 - **The keys.** Space pauses and goes on; ← and → go 10 s back and on; N or Enter plays the next file; P the previous one, or this one again after its first 3 s; Esc or Q stops. A key that ends a file drops what is queued; a file that ends by itself plays out.
-- **The log.** `[PLAY] 1/4 music/a.flac`; `[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01` and the tags; `[PLAY] 44100 HZ TO 48000 HZ, THE FILTER MADE IN n MS`; `[PLAY] PAUSED`, `[PLAY] GOES ON`; `[PLAY] music/a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED`; `[PLAY] DONE`. An underrun is a write that found the gateway's queue empty after the first.
-- **Not yet** (main task 268): the mouse, `fm`'s Enter, M3U8 playlists, repeat and shuffle, gapless playback, ReplayGain, and MP3, Ogg Vorbis, Opus and AAC.
+- **The log.** `[PLAY] 1/5 music/a.flac`; `[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01` (an MP3: `MP3 44100 HZ, 2 CHANNELS, MPEG-1 LAYER III 128 KBIT/S, 0:01`) and the tags; `[PLAY] 44100 HZ TO 48000 HZ, THE FILTER MADE IN n MS`; `[PLAY] PAUSED`, `[PLAY] GOES ON`; `[PLAY] music/a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED`; `[PLAY] DONE`. An underrun is a write that found the gateway's queue empty after the first.
+- **Not yet** (main task 268): the mouse, `fm`'s Enter, M3U8 playlists, repeat and shuffle, gapless playback from one file to the next, ReplayGain, MP3's covers, and Ogg Vorbis, Opus and AAC.
 - **Checks.**
-  - The host tests: `tests/play_host.rs` (each WAV format read to the same samples, refusals, FLAC as the decoder gives it, the mixdown without clipping, seeking), with `tests/flac_host.rs` and `tests/resample_host.rs`.
+  - The host tests: `tests/play_host.rs` (each WAV format read to the same samples, refusals, FLAC and MP3 as the decoders give them, an MP3's delay and padding left out, the mixdown without clipping, seeking), with `tests/flac_host.rs`, `tests/mp3_host.rs` and `tests/resample_host.rs`.
+  - `tests/mp3_host.rs` compares ten files of FFmpeg's LAME and shine encoders, at all nine rates, with FFmpeg's own decoder (`mp3float`). The largest RMS difference is 2.9 steps of 24 bits, the largest single one 19 ([knowledge/34](../../knowledge/34-mp3-decoding.md)). These are measurements on a stated corpus, not ISO/IEC 11172-4 conformance.
   - `play_check` in the `audio` suite (QEMU x86), on AC'97 and on HD Audio, with the sound captured by QEMU's `wav` backend:
-    - a directory of a FLAC at 44.1 kHz, a six-channel 24-bit WAV at 96 kHz, a text and an 8-bit mono WAV at 8 kHz;
+    - a directory of a FLAC at 44.1 kHz, a six-channel 24-bit WAV at 96 kHz, a text, an 8-bit mono WAV at 8 kHz and an MP3 at 44.1 kHz;
     - each file heard at its pitch (440 Hz, not the 479 Hz of a file played at 48 kHz as it came), on its side, at its level (the mixdown's −7.7 dB), for its length, with no silence inside it; the LFE's 50 Hz not heard;
     - on AC'97 the keys too, on a file whose tone says its second: → 10 s on, Space's silence and the same second after it, ← 10 s back, N, Q.
 

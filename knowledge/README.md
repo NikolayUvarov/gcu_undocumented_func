@@ -48,6 +48,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [31-flac-decoding.md](31-flac-decoding.md) | FLAC as `mind::flac` reads it (RFC 9639: STREAMINFO's MD5 as the check of a decode, the two CRCs, 33-bit side channels), FFmpeg 6.1.1's encoder as a reproducible test source and the options each feature needs, the decoder's speed on the host |
 | [32-music-resampling.md](32-music-resampling.md) | Any rate to 48 kHz in integers: the polyphase phases of the common rates, the band edges against images and aliases, Kaiser's formulas, Q30 rows summing to one, tables without a square root, and the passband, leaks and speed measured on the host |
 | [33-playing-music.md](33-playing-music.md) | Music through the audio gateway: keys reach a program with a screen, not a console program; HD Audio pads a buffer given in part, AC'97 does not; pacing by the free buffers; filter set-up and gaps between files in QEMU; what QEMU's `wav` capture tells (a pause leaves nothing, 0.2 s windows for pitch); the 5.1 mixdown's level |
+| [34-mp3-decoding.md](34-mp3-decoding.md) | MP3 (Layer III) in integers as `mind::mp3` decodes it: the tables cross-checked from minimp3 and PDMP3, Q26/Q28 arithmetic and tables made without a square root or cosine, the RMS and largest differences from FFmpeg's decoder at all nine rates, where FFmpeg, minimp3 and the standard differ (regions, mixed blocks at 8 kHz, the gapless trim), a CRC-protected copy made for the test |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

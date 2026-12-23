@@ -139,6 +139,8 @@ pub mod flac; // FLAC decoded from memory for the audio player (268-APP-0253)
 #[cfg(feature = "alloc")]
 pub mod resample; // music to 48 kHz for the audio player (268-APP-0254)
 #[cfg(feature = "alloc")]
+pub mod mp3; // MPEG audio Layer III decoded from memory for the audio player (268-APP-0256)
+#[cfg(feature = "alloc")]
 pub mod html; // safe HTML-to-text reducer and link extractor for mail and www (261-COM-0004)
 #[cfg(feature = "alloc")]
 pub mod mime; // RFC 5322, MIME, RFC 2047/2231 and format=flowed (261-COM-0004)

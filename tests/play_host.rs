@@ -1,14 +1,18 @@
 //! play's sources (268-APP-0255) on the host: WAV of each sample format read to the same 24-bit samples, chunks
-//! skipped and a cut-short data chunk cut to whole frames, refusals named; FLAC read through mind::flac to the samples
-//! the decoder gives; more channels mixed to stereo without clipping; seeking in both.
+//! skipped and a cut-short data chunk cut to whole frames, refusals named; FLAC read through mind::flac and MP3 through
+//! mind::mp3 (268-APP-0256, its delay and padding trimmed) to the samples the decoder gives; more channels mixed to stereo
+//! without clipping; seeking in each.
 extern crate alloc;
 
-// source.rs names libmind as `mind`: here that is this crate, which holds libmind's flac.rs.
+// source.rs names libmind as `mind`: here that is this crate, which holds libmind's flac.rs and mp3.rs.
 extern crate self as mind;
 
 #[allow(dead_code)]
 #[path = "../libmind/src/flac.rs"]
 mod flac;
+#[allow(dead_code)]
+#[path = "../libmind/src/mp3.rs"]
+mod mp3;
 
 #[path = "../play/src/source.rs"]
 mod source;
@@ -129,6 +133,8 @@ fn refusals_are_named() {
     assert_eq!(refused(&no_data).describe(), "it has no data");
     assert_eq!(refused(b"RIFF\x04\0\0\0WAVE").describe(), "it has no format chunk");
     assert!(matches!(refused(b"fLaC\0\0\0\0"), Refusal::Flac(_)));
+    assert_eq!(refused(&std::fs::read("tests/data/mp3/layer2.mp2").unwrap()), Refusal::Mp3(mind::mp3::Error::Layer));
+    assert_eq!(refused(&std::fs::read("tests/data/mp3/layer2.mp2").unwrap()).describe(), "an MPEG audio layer other than III");
     // Every cut of a good file is refused or read short, never a panic.
     let file = wav(1, 6, 48_000, 24, &[1; 6 * 3 * 50], true, b"junk\x05\0\0\0abcde\0");
     for end in 0..file.len() {
@@ -165,7 +171,47 @@ fn flac_reads_what_the_decoder_gives() {
     }
     let bytes = std::fs::read("tests/data/flac/tagged.flac").unwrap();
     let source = Source::open(&bytes, 1 << 20).unwrap();
-    assert_eq!((source.tag("TITLE"), source.tag("artist"), source.tag("ALBUM")), (Some("Тон 440"), Some("MIND Core"), None));
+    assert_eq!((source.tag("TITLE").as_deref(), source.tag("artist").as_deref(), source.tag("ALBUM")), (Some("Тон 440"), Some("MIND Core"), None));
+    // An ID3v2 tag before a FLAC stream: still FLAC.
+    let mut tagged = b"ID3\x04\x00\x00\x00\x00\x00\x10".to_vec();
+    tagged.extend_from_slice(&[0; 16]);
+    tagged.extend_from_slice(&bytes);
+    assert_eq!(Source::open(&tagged, 1 << 20).unwrap().kind(), "FLAC");
+}
+
+#[test]
+fn mp3_reads_what_the_decoder_gives_without_delay_or_padding() {
+    for (name, channels, detail) in [("m1_44k_joint_128", 2, "MPEG-1 Layer III 128 kbit/s"), ("m2_24k_mono_vbr", 1, "MPEG-2 Layer III VBR 49 kbit/s"),
+                                     ("m25_8k_mono_16", 1, "MPEG-2.5 Layer III 16 kbit/s")] {
+        let bytes = std::fs::read(format!("tests/data/mp3/{name}.mp3")).unwrap();
+        let mut decoder = mind::mp3::Decoder::new(&bytes, 1 << 20).unwrap();
+        let (skip, total) = (decoder.info().skip as usize, decoder.info().total as usize);
+        let mut all = Vec::new();
+        while let Some(block) = decoder.next_frame() {
+            for i in 0..block.samples {
+                let frame: Vec<i32> = (0..channels).map(|c| decoder.samples(c)[i]).collect();
+                all.push(stereo(&frame));
+            }
+        }
+        let want: Vec<i32> = all[skip..skip + total].iter().flat_map(|&(l, r)| [l, r]).collect();
+        let mut source = Source::open(&bytes, 1 << 20).unwrap();
+        assert_eq!((source.kind(), source.channels(), source.frames() as usize), ("MP3", channels, total), "{name}");
+        assert_eq!(source.detail(), detail);
+        assert_eq!(read_all(&mut source), want, "{name}");
+        assert_eq!(source.skipped(), 0);
+        for target in [0, 1, total as u64 / 3 + 17, total as u64 - 5] {
+            assert_eq!(source.seek(target), target);
+            let mut after = vec![0; 2 * 300];
+            let n = source.read(&mut after);
+            assert_eq!(n, 300.min(total - target as usize));
+            assert_eq!(after[..n * 2], want[target as usize * 2..target as usize * 2 + n * 2], "{name} at {target}");
+        }
+        assert_eq!(source.seek(total as u64 + 5), total as u64);
+        assert_eq!(source.read(&mut vec![0; 64]), 0);
+    }
+    let bytes = std::fs::read("tests/data/mp3/tagged_v23.mp3").unwrap();
+    let source = Source::open(&bytes, 1 << 20).unwrap();
+    assert_eq!((source.tag("TITLE").as_deref(), source.tag("ALBUM").as_deref()), (Some("Тон 440"), Some("Album one")));
 }
 
 #[test]
