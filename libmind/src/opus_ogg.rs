@@ -155,8 +155,7 @@ impl<'a> Decoder<'a> {
         // Each stream's CELT history, SILK state and buffer; the multistream buffer and the output.
         let stream = core::mem::size_of::<super::Decoder>() + core::mem::size_of::<super::silk::Silk>() + 2 * 2168 * 4 + 2880 * 4;
         budget.take(streams * stream + MAX_PACKET * 4 + MAX_PACKET * channels * 2)?;
-        packets.next(bytes, Some(&mut data)).ok_or(d)?;
-        let tags = Comments::read(&data, b"OpusTags").ok_or(d)?;
+        let tags = Comments::read(&mut packets, bytes, b"OpusTags").ok_or(d)?;
         let start = packets.clone();
         let mut walk = start.clone();
         let (mut end, mut last_page) = (0u64, usize::MAX);

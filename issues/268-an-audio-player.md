@@ -88,7 +88,8 @@ Each decoder is our own `no_std` code, tested on the host bit for bit, or within
 - **2026-12-23, the list and the mouse:** [268-APP-0259](../issues-done/268-APP-0259-play-lists-mouse-and-fm.done). `play` repeats the list or a file, shuffles, reads M3U8 playlists from their own directory and takes presses on the bar, the list and the bottom line; Enter in `fm` plays a sound or a playlist. The plan's `data/apps/play/` is closed to programs: a playlist and the last place go to `play`'s own directory, `system/own/play/` (000-KRN-0170).
 - **2026-12-23, what it keeps:** [268-APP-0260](../issues-done/268-APP-0260-play-keeps-lists-and-the-place.done). `play` alone goes on with the last list from the file and the second it stopped at; K keeps a list under a name, L picks one to play or remove, and `play @NAME` plays one.
 - **2026-12-23, no gaps:** [268-APP-0261](../issues-done/268-APP-0261-play-without-gaps.done). The next file is read before the one playing ends, and files of one rate go through one resampler. In QEMU's capture a tone cut in two files kept its phase over the join.
-- **2026-12-23, levels:** [268-APP-0262](../issues-done/268-APP-0262-levels-from-the-tags.done). G evens files out by ReplayGain's or R128's tags, by track or by album, never into clipping ([knowledge/37](../knowledge/37-loudness-tags.md)). Next: MP3's covers and chained Ogg streams.
+- **2026-12-23, levels:** [268-APP-0262](../issues-done/268-APP-0262-levels-from-the-tags.done). G evens files out by ReplayGain's or R128's tags, by track or by album, never into clipping ([knowledge/37](../knowledge/37-loudness-tags.md)).
+- **2026-12-23, a fault found:** [268-APP-0263](../issues-done/268-APP-0263-a-large-cover-in-an-ogg-file.done). Ogg files with a cover over about 190 KB in their comments were refused as damaged; they play now. Next: the covers on the screen, then chained Ogg streams.
 
 ## Related
 
