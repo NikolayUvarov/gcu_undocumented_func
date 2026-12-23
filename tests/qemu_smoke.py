@@ -20651,7 +20651,7 @@ def slow_radio_check(args):
             time.sleep(.5)
         return log
 
-    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.98 icmp\nconsole 10.0.4.1 icmp\n"
+    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.97 icmp\nconsole 10.0.4.1 icmp\n"
     with tempfile.TemporaryDirectory(prefix="smoke-slow-radio-", dir=ROOT / IMAGE) as temp:
         image, _, _ = raw_fat_image(Path(temp), {"wlansim.elf": args.slow_radio_elf},
                                     extra={"netpolicy.txt": policy, "data/wifijoin.txt": b"MIND-TEST\nmind test passphrase\n"})
@@ -20706,7 +20706,7 @@ def slow_radio_check(args):
             require(vm.command("ping 10.0.4.1"), "PING: 3 SENT, 3 RECEIVED")
             # 100005-NET-0132 (MOB's A122): a lease that no server renews, the link up all along: the stack says the lease
             # ended and what became of the card's sends, then asks again. The server gives 20 s leases once asked to.
-            vm.command("ping 10.0.4.98")
+            vm.command("ping 10.0.4.97")
             until("wlansim", r"\[WLANSIM\] DHCP LEASES OF 20 S FROM NOW ON, NO RENEWAL ANSWERED", 20)
             require(vm.command("wifi leave"), "[WIFI]")
             require(front_command(vm, join, 90), "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")

@@ -51,7 +51,7 @@ const SILENT_MS: u64 = 20_000;
 #[cfg(feature = "slow")]
 const SILENT_ADDRESS: [u8; 4] = [10, 0, 4, 99];
 #[cfg(feature = "slow")]
-const SHORT_ADDRESS: [u8; 4] = [10, 0, 4, 98]; // asked for: leases of SHORT_LEASE_S from then on, no renewal answered (100005-NET-0132)
+const SHORT_ADDRESS: [u8; 4] = [10, 0, 4, 97]; // asked for: leases of SHORT_LEASE_S from then on, no renewal answered (100005-NET-0132)
 #[cfg(feature = "slow")]
 const SHORT_LEASE_S: u32 = 20;
 
