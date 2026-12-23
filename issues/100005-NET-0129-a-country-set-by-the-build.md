@@ -37,4 +37,4 @@
 
 ## Related
 
-[550-NET-0035](../issues-done/550-NET-0035-the-stations-country.done) (the country and its origin), [550-NET-0096](550-NET-0096-the-world-rules-chosen.md) (`00` as a choice), [100005-NET-0128](100005-NET-0128-a-key-kept-only-after-its-handshake.md), [100005-NET-0130](100005-NET-0130-the-radios-own-limits-in-wlanfm.md), [100005-KRN-0427](100005-KRN-0427-the-pocos-wcn-wifi-in-init.md), 100005-MOB-0065.
+[550-NET-0035](../issues-done/550-NET-0035-the-stations-country.done) (the country and its origin), [550-NET-0096](550-NET-0096-the-world-rules-chosen.md) (`00` as a choice), [100005-NET-0128](../issues-done/100005-NET-0128-a-key-kept-only-after-its-handshake.done), [100005-NET-0130](100005-NET-0130-the-radios-own-limits-in-wlanfm.md), [100005-KRN-0427](100005-KRN-0427-the-pocos-wcn-wifi-in-init.md), 100005-MOB-0065.
