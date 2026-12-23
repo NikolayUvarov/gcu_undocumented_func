@@ -128,7 +128,7 @@ fn validate(blob: &[u8], image: &Range<u64>, affinity: u64) -> Check {
     Ok(())
 }
 
-/// The caller supplies a zeroed record, persistent map, copied tree and validated init in the loaded Image.
+/// The caller supplies a writable record, persistent map, copied tree and validated init in the loaded Image.
 pub fn populate(info: &mut BootInfo, map: &mut [StatPhys; 2], payload: Range<u64>, heap: Range<u64>,
                 frames: Range<u64>, tree: &[u8], affinity: u64, init: ProgramImage) -> Check {
     if payload.start >= heap.start || heap.is_empty() || frames.is_empty()
@@ -148,7 +148,7 @@ pub fn populate(info: &mut BootInfo, map: &mut [StatPhys; 2], payload: Range<u64
     map[1] = StatPhys { kind: CONVENTIONAL, index: 1, start: frames.start, pages: (frames.end - frames.start) / PAGE };
     let mut ids = [0; 8];
     ids[0] = affinity as u32;
-    handoff::base(info, init, heap.start as *mut u8, (heap.end - heap.start) as usize, map.as_ptr(), dt, 1, ids);
+    *info = handoff::base(init, heap.start as *mut u8, (heap.end - heap.start) as usize, map.as_ptr(), dt, 1, ids);
     info.memory_map_len = map.len();
     Ok(())
 }

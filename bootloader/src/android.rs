@@ -81,8 +81,11 @@ unsafe extern "C" fn enter(tree: u64, start: u64, end: u64, heap: u64, frames: u
     let image = slice::from_raw_parts_mut(target, SIZE);
     if let Err(why) = elf_reloc::apply(image, 0, target as u64, DYNAMIC, DYNAMIC_LEN) { refuse(why); }
     say("MIND IMAGE: EL1, MMU OFF, FDT COPIED, TWO RANGES\n");
-    asm!("dsb sy", "ic iallu", "dsb sy", "isb", "mov sp, x2", "mov x29, xzr",
-         "mov x30, xzr", "br x1", in("x0") info, in("x1") target, in("x2") record, options(noreturn));
+    // Drop stale clean lines for the entire page-aligned Image after the last uncached write.
+    asm!("dsb sy", "mrs x5, ctr_el0", "ubfx x5, x5, #16, #4", "mov x6, #4", "lsl x5, x6, x5",
+         "2: dc ivac, x3", "add x3, x3, x5", "cmp x3, x4", "b.lo 2b",
+         "dsb sy", "ic iallu", "dsb sy", "isb", "mov sp, x2", "mov x29, xzr", "mov x30, xzr", "br x1",
+         in("x0") info, in("x1") target, in("x2") record, in("x3") start, in("x4") end, options(noreturn));
 }
 
 const _: () = assert!(core::mem::size_of::<BootInfo>() <= 4096);

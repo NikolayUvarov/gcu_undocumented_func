@@ -202,3 +202,19 @@ fn incomplete_or_ambiguous_initrd_is_refused() {
         assert!(image.load(&edit(VIRT, &changes), 0).is_err());
     }
 }
+
+#[test]
+fn replaces_stale_efi_fields_on_image_entry() {
+    let mut image = Image::new();
+    image.info.efi_runtime = 1;
+    image.info.boot_slot.trial = 1;
+    image.info.screen_mode_count = 3;
+    image.info.random_seed.fill(0x7a);
+    image.info.extra_programs[0].len = 123;
+    image.load(VIRT, 0).unwrap();
+    let info = &image.info;
+    assert_eq!((info.efi_runtime, info.boot_slot.trial, info.screen_mode_count), (0, 0, 0));
+    assert_eq!(info.random_seed, [0; 32]);
+    assert_eq!(info.extra_programs[0].len, 0);
+    assert!(info.extra_programs[0].data.is_null());
+}
