@@ -1907,3 +1907,31 @@ zero added, missing or changed. Summary SHA-256
 The comparison covers accessible file contents and paths only.
 No partition was flashed. Android remains the default. A timer
 trial requires a separate PRT/KRN decision following c78c45b25.
+
+### Timer return criteria recorded before the physical trial, 2026-12-23 UTC
+
+PRT and KRN reviewed the first return in c24efa98e and allowed one
+RAM-only timer run. The kernel at f1475f617 with `milestone-gic` and the
+unchanged SMC front end produced two identical Android v0 packages,
+278,528 bytes, SHA-256
+`34d953a1bb9f3efb792e88fedc69964975fe8111b89192a00f191d1a555e88f1`.
+The competing explanations below use the same GUEST SENT to Android
+kernel start observer. Earlier 24 s and 18 s controls returned in
+28.143 s and 22.527 s. Allow 4.1–4.6 s for firmware.
+
+| Kernel delay | Observed path if timing agrees | Expected interval in seconds |
+|---|---|---|
+| 18 s | Timer PPI acknowledged by polling | 22.1–22.6 |
+| 24 s | No tick in 100 ms | 28.1–28.6 |
+| 30 s | GICD disable wait | 34.1–34.6 |
+| 36 s | GICD ARE_NS RWP wait | 40.1–40.6 |
+| 42 s | GICD ARE_NS readback | 46.1–46.6 |
+| 48 s | GICD group enable wait | 52.1–52.6 |
+| 54 s | GICR_WAKER | 58.1–58.6 |
+| 60 s | GICR_ISENABLER0 readback | 64.1–64.6 |
+
+Another return near 16.4 s calls the pre-IRQ timing inference into
+question. Keep any other result unexplained. Never round to the nearest
+interval. After 90 s without a return, record a hang and recover with
+Power. No retry. The CPU polls while interrupts are masked. This cannot
+establish vector delivery, execution of init or operation of another CPU.
