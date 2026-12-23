@@ -384,3 +384,10 @@ Seven samples put Android kernel start at 16.371 s median after the
 send. Both reasons said `bootloader`. All 2,008 mounted public card
 files matched. The reset site is unconfirmed. Interrupts and the RAM
 task were outside this trial. See [evidence and limits](../docs/boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc).
+
+### Timer preflight (2026-12-23 UTC)
+
+PRT and KRN accepted the first return in c24efa98e and agreed to one
+RAM-only timer trial. The [packaged checks](../docs/boards/xiaomi-mi-max3.md#handset-package-checks-2026-12-23-utc)
+at 4a4e40c56 covered both builds. Android remains the default.
+The physical timer result is pending.

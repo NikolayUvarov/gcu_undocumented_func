@@ -1,6 +1,6 @@
 # 100005-KRN-0421 — GICv3 enabled as the architecture asks: affinity routing set with the distributor off, each RWP and the redistributor's wake bounded and read back
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** PRT/KRN review of the physical return and next trial · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** one owner-confirmed handset timer trial and the remaining suites · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, `PRT/2026-12-20T0749Z-MOB-nitrogen-gic-timer-and-kernel-tree.md`, for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session
 
@@ -54,3 +54,10 @@ Seven samples put Android kernel start at 16.371 s median after the
 send. Both reasons said `bootloader`. All 2,008 mounted public card
 files matched. The reset site is unconfirmed. Interrupts and the RAM
 task were outside this trial. See [evidence and limits](../docs/boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc).
+
+### Timer preflight (2026-12-23 UTC)
+
+PRT and KRN accepted the first return in c24efa98e and agreed to one
+RAM-only timer trial. The [packaged checks](../docs/boards/xiaomi-mi-max3.md#handset-package-checks-2026-12-23-utc)
+at 4a4e40c56 covered both builds. Android remains the default.
+The physical timer result is pending.

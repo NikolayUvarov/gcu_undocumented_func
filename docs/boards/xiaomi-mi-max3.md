@@ -1905,8 +1905,7 @@ After Android remounted its public card volume, the same ADB
 zero added, missing or changed. Summary SHA-256
 `a672ec2f463266b9f8466ddd8151b2ddbfccac8b40681b017e4aab65e64d2775`.
 The comparison covers accessible file contents and paths only.
-No partition was flashed. Android remains the default. A timer
-trial requires a separate PRT/KRN decision following c78c45b25.
+No partition was flashed. Android remains the default. The next step was separately reviewed in c24efa98e.
 
 ### Timer return criteria recorded before the physical trial, 2026-12-23 UTC
 
@@ -1935,3 +1934,35 @@ question. Keep any other result unexplained. Never round to the nearest
 interval. After 90 s without a return, record a hang and recover with
 Power. No retry. The CPU polls while interrupts are masked. This cannot
 establish vector delivery, execution of init or operation of another CPU.
+
+### Handset package checks, 2026-12-23 UTC
+
+The APK from 82159feb8 (version 3, SHA-256
+`af38d2990d7e0a0e2641e2c83a9967bf940e5b7498438fa8169b523edd950478`)
+was installed through ADB. All 11 cases in
+`tools/nitrogen_probe/once/test_confirm.py` passed. Only a phone
+confirmation for the chosen mode admits that trial. The renewed card
+inventory still matched all 2,008 public files.
+
+On LEG9 the packaged pre-IRQ and timer Images were checked with
+`test_ram_handset.py --package IMAGE --guard --initrd-guard`, adding
+`--timer` only to the second run. Test cec45967c wrongly read x0
+as an argument on the single-delay build. At offset 0x46c5c its ELF
+loads 12 into w8 directly. The observed x0 value 80 was unrelated.
+At 4a4e40c56 both runs time the actual interval between reaching the
+milestone function and reaching the reset instruction. The timer
+test also checks the delay argument and the tick counter.
+
+- Pre-IRQ, 10 cases, log SHA-256
+  `c52e9f62351f1cef2d89985c828fa646e9d3f088a41c57e0bfaf5283b1150eb8`.
+- Timer, 11 cases, log SHA-256
+  `e5342350ebe57518dc35bf3c5297331da8252ee4613bac6f29a7e17aece1d2b9`.
+  Six admitted cases waited 18.003–18.011 s. One wait with RWP held
+  high selected 30 s with no tick. Four invalid layouts stopped at
+  the loader before kernel entry.
+
+At the start of interrupt setup GDB replaces the verified board's
+distributor and redistributor addresses and PPI 19 with virt's
+addresses and PPI 27. The negative case substitutes a fixed busy
+bit in guest RAM for the first distributor read. No evidence of
+a physical timer acknowledgement follows from this simulation.

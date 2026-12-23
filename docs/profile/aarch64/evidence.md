@@ -92,3 +92,9 @@ FASTBOOT accepted a RAM boot. Android returned on a new boot, with
 16.371 s estimated to its kernel start. Both reasons were `bootloader`.
 The reset location, interrupt delivery and task execution on this phone
 remain unverified.
+
+The [packaged timer tests](../../boards/xiaomi-mi-max3.md#handset-package-checks-2026-12-23-utc)
+at 4a4e40c56 selected the 18 s reset for a polled tick and the 30 s
+reset for a forced busy distributor. These use the virt controller
+and timer with GDB substitutions. Handset results remain limited
+to the pre-IRQ run above.
