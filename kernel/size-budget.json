@@ -1,5 +1,5 @@
 {
-  "budget": 9099,
+  "budget": 9002,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -125,16 +125,6 @@
       "date": "2026-12-16",
       "to": 9002,
       "why": "205-KRN-0398 (32 lines: aarch64 29, in interrupts.rs, platform.rs and context.rs; common, wasm and x86_64 one each, the scheduler's line count and the platforms' node_line): a platform node's SPI above 15 bound to a line of the kernel's own, so that PLATFORM_NODE_IRQ lends the A733's NPU its SPI 65. Which interrupt a task may hold is the kernel's grant (MC-3.1, MC-3.3), and the GIC's distributor is driven by the kernel alone: the table from an SPI to a line, its bounds against the distributor's lines and GICv2m's frame, and the mask and acknowledgement of such a line cannot live in user space (MC-1.2). 9002 lines after it, on top of 205-KRN-0396's, no spare room added."
-    },
-    {
-      "date": "2026-12-13",
-      "to": 9096,
-      "why": "205-KRN-0375 (94 lines): the A733 retained PCIe handoff must validate the identity map and park firmware DMA before the frame allocator recycles boot-services pages. Only EL1 owns the vectors for the contained Command store, the PCI config space, the page attributes and the grant exclusions (MC-1.2, MC-3.1). The NVMe command queues and data transfers remain in the driver. 9096 lines after the change (8922 on the bench branch before main's 0378, 0396 and 0398), no spare room added."
-    },
-    {
-      "date": "2026-12-13",
-      "to": 9099,
-      "why": "205-KRN-0375 (3 lines): report the A733 NVMe registers as observed after firmware bus mastering stops and before a grant. Only EL1 can see the contained reads at that point (MC-1.2). No user process exists yet and an enabled controller receives no grant. No unused lines."
     }
   ]
 }

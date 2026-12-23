@@ -50,9 +50,7 @@ fn write(files: Endpoint, dir: u32, name: &str, data: &[u8]) -> bool {
 
 // The kernel's memory object of `kind`, mapped, with its slot (dropped by `done` once the mapping is gone).
 pub fn object(kind: usize, a: usize) -> Option<(usize, Mapping)> {
-    map_object(platform::cap(kind, a, 0).ok()?)
-}
-fn map_object(slot: usize) -> Option<(usize, Mapping)> {
+    let slot = platform::cap(kind, a, 0).ok()?;
     match Mapping::new(slot) { Ok(map) => Some((slot, map)), Err(_) => { let _ = mind::ipc::drop_cap(slot); None } }
 }
 pub fn done((slot, map): (usize, Mapping)) { drop(map); let _ = mind::ipc::drop_cap(slot); }
@@ -194,7 +192,8 @@ pub struct Nodes {
     /// The first Allwinner SD/MMC controller, mmc0, the SD slot, with its compatible string (100004-KRN-0299). Only the
     /// first: on the H5 the second `-h5-mmc` is the Wi-Fi's SDIO.
     pub mmc: Option<(usize, &'static str)>,
-    pub nvme: crate::nvme_policy::Policy,
+    /// The H5's eMMC controller, mmc2, for sunxi_mmc#1, always read-only (100004-KRN-0379).
+    pub emmc: Option<usize>,
     pub a733_mmc: Option<crate::a733_mmc::Binding>,
     pub a733_gmac: Option<crate::a733_gmac::Binding>,
     /// The A733's NPU and the CCU, R_CCU and PCK-600 nodes of its power, reset and clock steps (178-KRN-0341).
@@ -227,6 +226,8 @@ pub struct Nodes {
     /// The H616's display blocks in mind::nodes::H616_DISPLAY's order, nodes the kernel adds for the Zero 3
     /// (100004-KRN-0320, for DRV's 100004-DRV-0122).
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
+    /// The Zero 3's CCU and SID, for the CPUs' clock read at boot (100004-KRN-0372).
+    pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
@@ -267,9 +268,8 @@ const SUNXI_MMC: [&str; 3] = ["allwinner,sun50i-h616-mmc", "allwinner,sun50i-h5-
 pub const SDIO_WIFI: &[u8] = b"allwinner,sun50i-h5-mmc";
 
 /// Reads the kernel's table and names what was found on the boot log.
-pub fn platform_nodes(link: &[u8]) -> Nodes {
+pub fn platform_nodes() -> Nodes {
     let mut found = Nodes::default();
-    if !cfg!(target_arch = "aarch64") { found.nvme = crate::nvme_policy::Policy::Normal; }
     let Some(table) = object(PLATFORM_NODES, 0) else { mind::println!("[INIT] PLATFORM NODES NOT READ"); return found };
     let Some((header, records)) = mind::nodes::read(table.1.as_slice()) else { mind::println!("[INIT] PLATFORM NODES: A SHORT TABLE, NOT READ"); done(table); return found };
     let mut other_console = FixedBuf::<{ NODE_COMPATIBLE }>::new();
@@ -287,6 +287,7 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
                 found.mmc = SUNXI_MMC.iter().find(|name| name.as_bytes() == node.compatible()).map(|&name| (index, name));
             }
             SDIO_WIFI => first(&mut found.sdio),
+            b"allwinner,sun50i-h5-emmc" => first(&mut found.emmc), // sunxi_mmc#1 (100004-KRN-0379)
             b"allwinner,sun50i-h616-emac0" => first(&mut found.emac),
             crate::emac_setup::H616_CCU | mind::nodes::H5_CCU => first(&mut found.ccu),
             crate::sunxi_codec_setup::CODEC if found.codec.is_none() => found.codec = Some((index, node.regs[0][0])),
@@ -320,16 +321,14 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
         *whole = page.is_some_and(|page| records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
             .all(|(_, n)| mind::nodes::rtc_sharer(n.compatible()))));
     }
-    // A missing tree is normal on ACPI. Failure to map a supplied tree must not enable NVMe writes.
-    let tree = match platform::cap(PLATFORM_DEVICE_TREE, 0, 0) {
-        Ok(slot) => map_object(slot),
-        Err(mind::sys::Error::NotFound) => { found.nvme = crate::nvme_policy::Policy::Normal; None }
-        Err(_) => None,
-    };
-    if let Some(tree) = tree {
+    if let Some(tree) = object(PLATFORM_DEVICE_TREE, 0) {
         if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
-            if cfg!(target_arch = "aarch64") { found.nvme = crate::nvme_policy::Policy::from_tree(&t, link); }
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
+            found.cpu_clock = match crate::sunxi_cpu_clock::find(&t, table.1.as_slice()) {
+                Ok(binding) => Some(binding),
+                Err(crate::sunxi_cpu_clock::Refusal::Board) => None,
+                Err(why) => { mind::println!("[INIT] THE CPUS' CLOCK NOT READ: THE {:?} IS NOT IN THE TABLE WITH ITS RANGE", why); None }
+            };
             found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
             found.a733_gmac = match crate::a733_gmac::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,

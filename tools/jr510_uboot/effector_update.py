@@ -11,6 +11,7 @@ import stat
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -209,7 +210,19 @@ def submit(client, raw, version, slot, digest, via=None):
     check_route(before, via)
     require(current(before, version) == slot, "the phone no longer runs the expected slot")
     query = urllib.parse.urlencode({"name": f"mind-poco-c40-{version}.zip", "sha256": digest})
-    art = client.call("files?" + query, raw)
+    # Effector already subtracts its reserve, outstanding writes and per-file overhead.
+    space = client.call("artifacts?limit=1")
+    available = space.get("available_bytes") if isinstance(space, dict) else None
+    require(type(available) is int and available >= 0, "missing or invalid Effector available_bytes")
+    require(available >= len(raw),
+            f"insufficient Effector storage: need {len(raw)} bytes, {available} available")
+    try:
+        art = client.call("files?" + query, raw)
+    except urllib.error.HTTPError as error:
+        if error.code != 507:
+            raise
+        error.close()
+        raise ValueError("Effector refused the upload (HTTP 507), check available storage again") from None
     require(art["size"] == len(raw) and art["sha256"] == digest and not art["metadata"]["truncated"],
             "uploaded bytes differ")
     client.ready()

@@ -9,8 +9,8 @@ const STORE: usize = 42;
 const FILE: usize = 7;
 
 #[test]
-fn vfs_servers_four_volumes_go_to_it_in_any_case() {
-    for v in ["", "ram", "RAM", "log", "Log", "models", "MODELS"] {
+fn vfs_servers_volumes_go_to_it_in_any_case() {
+    for v in ["", "ram", "RAM", "log", "Log", "models", "MODELS", "apps", "APPS"] {
         assert!(on_vfs(v), "{v}");
         assert_eq!(route(v, VFS, VFS, Some(STORE)), Some(VFS), "{v}");
         assert_eq!(route(v, VFS, VFS, None), Some(VFS), "{v}");
@@ -30,7 +30,7 @@ fn another_volume_goes_to_storefs_or_to_nobody() {
 fn a_lent_client_takes_vfs_servers_volumes_and_storefs_the_others_when_held() {
     // 311-KRN-0203: a program the shell lent its files client (fm, get -o) reaches a store volume through the storefs
     // client it holds too; without one, the lent client is asked, as before.
-    for v in ["", "ram", "log", "models"] {
+    for v in ["", "ram", "log", "models", "apps"] {
         assert_eq!(route(v, FILE, VFS, Some(STORE)), Some(FILE), "{v}");
         assert_eq!(route(v, FILE, VFS, None), Some(FILE), "{v}");
     }

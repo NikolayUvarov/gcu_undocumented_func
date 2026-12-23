@@ -136,14 +136,6 @@ unsafe fn stop_mastering(bus: u8, device: u8, function: u8, class: u32) -> bool 
 // All PCI functions with their class code, BARs and legacy IRQ line; decoding is not enabled here.
 pub unsafe fn enumerate() -> alloc::vec::Vec<Device> {
     let mut devices = alloc::vec::Vec::new();
-    // A733 CFG0 names only this endpoint. No BAR sizing writes, bus sweep or IRQ routing.
-    #[cfg(target_arch = "aarch64")]
-    if let Some((id, class, base)) = crate::pcicfg::endpoint() {
-        let mut bars = [Bar::default(); 6];
-        bars[0] = Bar { base, size: 0x4000, io: false };
-        devices.push(Device { class, id, bars, irq: 0, bus: 1, device: 0, function: 0, granted: false, windows: [(0, 0); 2], mastered_at_boot: true });
-        return devices;
-    }
     let Some(last) = crate::pcicfg::last_bus() else { return devices };
     for bus in 0..=last {
         for device in 0..32u8 {

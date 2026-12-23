@@ -584,11 +584,13 @@ fn a_package_is_received_under_packages_on_checked_by_its_digest_then_run_and_au
     g.write(&mut m, Badge::Session, h, 0, &archive).unwrap();
     assert_eq!(g.package_commit(&mut m, Badge::Session, h).unwrap_err().code, Code::Signature);
     assert!(m.audit.last().unwrap().contains("commit refused?signature:?MANIFEST.SIG"), "{:?}", m.audit.last());
-    // More than the policy's max-bytes, or than the gateway holds: refused before a byte.
+    // More than the policy's max-bytes, or than the gateway takes (512 MiB, streamed: 264-UPD-0058): refused before a byte.
     assert_eq!(g.package_begin(&mut m, Badge::Session, &o, Operation::Install, 200_000, &sha), Err(Fail::Bounds));
-    let big = format!("{}packages on\npackage-key demo {}\nmax-bytes 67108864\n", POLICY.replace("max-bytes 100000\n", ""), key);
+    let big = format!("{}packages on\npackage-key demo {}\nmax-bytes 1073741824\n", POLICY.replace("max-bytes 100000\n", ""), key);
     let (mut m, mut g) = (Fake { policy: Some(big.as_bytes().to_vec()), ..Fake::default() }, Gateway::new());
     g.reload_policy(&mut m, Badge::Owner).unwrap();
+    let h_large = g.package_begin(&mut m, Badge::Session, &o, Operation::Install, 64 << 20, &sha).expect("64 MiB streamed package admitted");
+    g.close(&mut m, Badge::Session, h_large).unwrap();
     assert_eq!(g.package_begin(&mut m, Badge::Session, &o, Operation::Install, package::ARCHIVE_MAX + 1, &sha), Err(Fail::Unsupported));
     // Only the session's client.
     assert_eq!(g.package_begin(&mut m, Badge::Owner, &o, Operation::Install, 10, &sha), Err(Fail::Denied));
@@ -604,6 +606,22 @@ fn direct_allowed_says_the_policys_word_to_the_session_alone() {
     let lines = m.audit.len();
     assert!(g.direct_allowed(Badge::Session));
     assert!(!g.direct_allowed(Badge::Other) && !g.direct_allowed(Badge::Owner));
+    assert_eq!(m.audit.len(), lines, "nothing audited");
+}
+
+#[test]
+fn direct_session_minutes_says_the_policys_word_to_the_session_alone() {
+    // 750-EFF-0050: the longest LAN session, from the loaded policy, only beside `direct on`; nothing audited.
+    let (mut g, mut m) = ready();
+    assert_eq!(g.direct_session_minutes(Badge::Session), 0, "no word");
+    m.policy = Some(format!("{}direct-session 180\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    assert_eq!(g.direct_session_minutes(Badge::Session), 0, "the word without `direct on`");
+    m.policy = Some(format!("{}direct on\ndirect-session 180\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    let lines = m.audit.len();
+    assert_eq!(g.direct_session_minutes(Badge::Session), 180);
+    assert_eq!((g.direct_session_minutes(Badge::Other), g.direct_session_minutes(Badge::Owner), g.direct_session_minutes(Badge::Bench)), (0, 0, 0));
     assert_eq!(m.audit.len(), lines, "nothing audited");
 }
 
