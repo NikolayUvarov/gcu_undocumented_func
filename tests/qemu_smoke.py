@@ -7867,7 +7867,9 @@ def dmesg_check(vm):
     require(vm.command(f"kill {follower}"), "KILLED")
 
 
-BLOCK_IMAGE_MB, BLOCK_FS_MB = 64, 60
+# The raw test disk and its FAT16 volume: the built OS and what the suites record there, 4 MiB left for `block_suite`'s
+# second partition (000-KRN-0432; 64 and 60 until 2026-12-23).
+BLOCK_IMAGE_MB, BLOCK_FS_MB = 96, 92
 
 
 def block_pattern(kind, sector):
@@ -10792,7 +10794,7 @@ def models_check(args, boot, temp):
 
 
 def block_suite(args, block_elf):
-    """Block write through each driver: a raw FAT image (the file system in its first 60 MiB, then a blank FAT32
+    """Block write through each driver: a raw FAT image (the file system in its first BLOCK_FS_MB, then a blank FAT32
     partition to the disk's end) boots with the test stand-in for vfs_server. init gives it the two partitions as windows
     2 and 3 of the driver, write-badged, and no client of the whole disk (307-KRN-0229). It writes 8 sectors near the end
     of the blank one, flushes and reads them back, leaves the file system's alone, and is refused a sector past each
