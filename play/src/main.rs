@@ -522,8 +522,8 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
         if paused { mind::time::sleep(50); continue; }
         if stream.ended() && stream.pcm.is_empty() && queued == 0 && joined.is_none() { break (After::Ended, false); }
         let full = queued > most;
-        // At a start, a seek or a pause's end four buffers are made first, so the device does not start on one alone.
-        let want = if output.written == 0 { PRIME } else { 1 } * 2 * FRAMES_PER_BUFFER as usize;
+        // With nothing queued (a start, a seek, a pause's end, an underrun) PRIME buffers are made before the device goes on.
+        let want = if queued == 0 { PRIME } else { 1 } * 2 * FRAMES_PER_BUFFER as usize;
         if !full && (stream.pcm.len() >= want || stream.ended() && !stream.pcm.is_empty()) {
             if let Err(error) = output.write(stream) { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
             continue;
@@ -567,22 +567,27 @@ struct Output { max_free: usize, written: u64, underruns: u32 }
 
 /// Frames in one of the gateway's buffers.
 const FRAMES_PER_BUFFER: u64 = 1024;
-/// Buffers the first write gives at once: `audio::play`'s most, 8192 samples.
-const PRIME: usize = 4;
+/// Buffers made and written at once when nothing is queued: 171 ms at 48 kHz, what a late turn of the program may take.
+const PRIME: usize = 8;
 
 impl Output {
     fn free(&mut self) -> usize { let free = mind::audio::wait_space(1).unwrap_or(self.max_free); self.max_free = self.max_free.max(free); free }
     fn queued(&mut self) -> u64 { let free = self.free(); ((self.max_free - free) as u64 * FRAMES_PER_BUFFER).min(self.written) }
     fn played(&mut self) -> u64 { self.written - self.queued() }
-    // Whole buffers of the sound made, or what is left at its end.
+    // Whole buffers of the sound made, or what is left at its end; `audio::play` takes 8192 samples at a time.
     fn write(&mut self, stream: &mut Stream) -> mind::Result<()> {
         const BUFFER: usize = 2 * FRAMES_PER_BUFFER as usize;
         let whole = if stream.ended() { stream.pcm.len() } else { stream.pcm.len() / BUFFER * BUFFER };
         self.note_underrun();
-        match mind::audio::play(&stream.pcm[..whole])? {
-            0 => { let _ = mind::audio::wait_space(1); }
-            accepted => { stream.pcm.drain(..accepted); self.written += accepted as u64 / 2; }
+        let mut done = 0;
+        while done < whole {
+            let accepted = mind::audio::play(&stream.pcm[done..whole])?;
+            if accepted == 0 { break; }
+            done += accepted;
         }
+        if done == 0 { let _ = mind::audio::wait_space(1); }
+        stream.pcm.drain(..done);
+        self.written += done as u64 / 2;
         Ok(())
     }
     // The queue filled from the file whose sound is being made, while something long is done; its end is left to `play`.
