@@ -325,7 +325,7 @@ impl Heap {
                 // The copies stay the task's; the rest of the range is lazy zero pages of its own (205-KRN-0396, 000-KRN-0431).
                 let b = &mut self.blocks[i];
                 self.shared -= b.foreign();
-                (b.private, b.node, b.lazy) = (false, 0, true);
+                (b.private, b.node, b.lazy, b.physical) = (false, 0, true, 0);
                 space.unmap_leaves(b.address, b.size);
                 let mut page = 0;
                 while let Some(p) = b.held.next(page, b.size / PAGE) {
@@ -617,7 +617,7 @@ mod tests {
         assert!(space.readable(addr).is_some() && space.writable(addr).is_none());
         // Revoking node 42 keeps copied pages 0 and 1 and unmaps/replaces uncopied page 2 from backing.
         let _ = heap.revoke(&mut space, &[42], true, true);
-        assert!(!heap.maps_foreign(backing.ptr() as usize, 3 * PAGE) && heap.shared_bytes() == 0);
+        assert!(!heap.maps_foreign(backing.ptr() as usize, 3 * PAGE) && heap.shared_bytes() == 0 && heap.blocks[0].physical == 0);
         unsafe { assert_eq!((space.readable(addr).unwrap() as *const u8).read(), 0x99); }
         // The uncopied page is a zero page of the task's own, once touched (000-KRN-0431).
         assert!(space.readable(addr + 2 * PAGE).is_none() && !heap.is_due(addr + 2 * PAGE, false), "still PROT_NONE");
