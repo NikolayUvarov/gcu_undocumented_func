@@ -79,7 +79,8 @@ Each decoder is our own `no_std` code, tested on the host bit for bit, or within
 
 ## Progress
 
-- **2026-12-23, the FLAC decoder:** [268-APP-0253](../issues-done/268-APP-0253-a-flac-decoder.done), `mind::flac`, done with host tests on an FFmpeg-made corpus checked by each file's STREAMINFO MD5. Next: the resampler to 48 kHz, then `play` with WAV and FLAC and its QEMU suite.
+- **2026-12-23, the FLAC decoder:** [268-APP-0253](../issues-done/268-APP-0253-a-flac-decoder.done), `mind::flac`, done with host tests on an FFmpeg-made corpus checked by each file's STREAMINFO MD5.
+- **2026-12-23, the resampler:** [268-APP-0254](../issues-done/268-APP-0254-a-music-resampler.done), `mind::resample`, any rate to 48 kHz in integers, flat to 20 kHz within 0.00006 dB, images and aliases 106 dB down or more, measured on the host. Next: `play` with WAV and FLAC, and its QEMU suite.
 
 ## Related
 

@@ -46,6 +46,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [29-rattle-verified-rust-like-language.md](29-rattle-verified-rust-like-language.md) | Anthropic's Rattle (Rust-like, proofs to the x86 executable): installing it, linkproto's COBS and CRC-32C built unchanged and proved total with zero-free output, and why it does not fit MIND Core yet (x86-64 Linux user space only) |
 | [30-qemu-vga-widths.md](30-qemu-vga-widths.md) | QEMU's VGA shows a width rounded down to a multiple of 8 while OVMF gives the guest the width asked: 1650 × 720 seen as 1648 × 720 with every row sheared, the source line in QEMU 8.2.2, the phone check's 1648 × 720 and its size assertion (100005-APP-0204) |
 | [31-flac-decoding.md](31-flac-decoding.md) | FLAC as `mind::flac` reads it (RFC 9639: STREAMINFO's MD5 as the check of a decode, the two CRCs, 33-bit side channels), FFmpeg 6.1.1's encoder as a reproducible test source and the options each feature needs, the decoder's speed on the host |
+| [32-music-resampling.md](32-music-resampling.md) | Any rate to 48 kHz in integers: the polyphase phases of the common rates, the band edges against images and aliases, Kaiser's formulas, Q30 rows summing to one, tables without a square root, and the passband, leaks and speed measured on the host |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
