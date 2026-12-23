@@ -150,5 +150,8 @@ upload. All 29 update and link observer tests passed on LEG9.
 
 On A124 the key menu saved the rule and the gateway acknowledged five
 rules. The endpoint advertised standalone reboot after the USB cable
-returned, with the same boot ID. Actual execution remains untested.
+returned, with the same boot ID. A separate, unforced reboot then
+completed over USB. The same agent returned in 57.159 s with a new
+boot ID, the grant still enabled and confirmed A124 still selected.
+[Standalone reboot and delayed lease](../docs/boards/poco-c40-wifi.md#a124-standalone-reboot-and-delayed-wireless-lease).
 [A124 handset evidence](../docs/boards/poco-c40-wifi.md#a124-after-physical-usb-removal-and-local-reboot-consent).

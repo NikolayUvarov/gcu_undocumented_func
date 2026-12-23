@@ -1405,9 +1405,35 @@ Times below are seconds since the phone boot.
   the kernel. On USB return card 0 was selected at 1750.303 and init
   reported the server had accepted the agent at 1759.976. Endpoint
   checks at 20:11:57 and 20:16:47 UTC showed the same boot ID,
-  ready, `reboot_allowed=true` and no pending trial. No standalone
-  reboot command was sent. Persistence across a restart is untested.
+  ready, `reboot_allowed=true` and no pending trial. These checks preceded the
+  [standalone reboot](#a124-standalone-reboot-and-delayed-wireless-lease).
 - A124 booted with DWC2 in the device role for USB Ethernet. The
   operator reported no keyboard input through the adapter. The log
   shows no transition to a USB host. Link loss alone is insufficient
   evidence to source VBUS. See [MOB-0074](../../issues/100005-MOB-0074-poco-otg.md).
+
+### A124 standalone reboot and delayed wireless lease
+
+On 2026-12-23 UTC, with USB restored and the modem stopped, the bench
+checked the signed A124 trial confirmation, fallback B123, the current
+boot ID, an idle queue and the local reboot grant. A single Effector
+`reboot` operation without force or an update was created at 20:25:18.
+The server recorded completion at 20:26:20 with a 57.159 s reconnect
+interval. The same agent returned with a different boot ID. Both IDs
+matched the respective pre- and post-operation rings. The new heartbeat
+reported `reboot_allowed=true`, ready, with no outstanding trial.
+
+The new ring shows a regular boot of confirmed A124, manifest
+`a0ab4a45fdde2e9e`. USB received a lease at 3.349 s and card 0 became
+the default route at 3.350 s. The saved station joined on the first
+attempt on channel 8, confirming both keys at 15.042 s. Card 2 was
+ready for DHCP at 15.193 s. The radio reported DATA NO ACK at 1/1,
+2/2, 4/4 and 8/8 by 85.549 s. A short capture through 88.286 s showed
+no wireless lease. A longer capture showed one at 115.345 s, 100.152 s
+after card readiness. Do not infer DHCP packet identity from aggregate
+radio counters. USB was still selected. This run tests neither a
+wireless reboot command nor recovery without restarting the phone.
+
+Source: the Effector operation result, endpoint query and the private
+`collect_logs` ring through 119.696 s on LEG9, SHA-256
+`604ee94459cdea57615ab66cf4a59af9ae36d3749818830fb4c72897269add29`.

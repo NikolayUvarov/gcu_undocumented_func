@@ -581,3 +581,11 @@ A124 selected card 2, lost data acknowledgements, reported a code 4
 disconnect and timed out waiting for the flow release after STOP.
 The driver exited, the next scan returned `NoDevice`, and only
 reconnecting USB restored Effector on this run. [A124 handset evidence](../docs/boards/poco-c40-wifi.md#a124-after-physical-usb-removal-and-local-reboot-consent).
+
+### A124 after a standalone restart (2026-12-23 UTC)
+
+After a USB Effector reboot the station joined on its first attempt.
+All eight early radio data completions lacked an ACK. DHCP on card 2
+succeeded 100.152 s after card readiness, with USB still preferred.
+Recovery from the earlier WCN stop without a reboot remains open.
+[Standalone reboot and delayed lease](../docs/boards/poco-c40-wifi.md#a124-standalone-reboot-and-delayed-wireless-lease).
