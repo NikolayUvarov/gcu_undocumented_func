@@ -53,6 +53,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [36-opus-decoding.md](36-opus-decoding.md) | Opus in integers as `mind::opus` decodes it: why the reference decoder was ported, RFC 8251's changes, the twelve test vectors' results, the differences from libopus on Ogg Opus files and why a reference that clips misleads, how long a decoder takes to settle after a seek (in libopus too), two out-of-bounds reads that C hides, Ogg Opus's positions, channels and gain |
 | [37-loudness-tags.md](37-loudness-tags.md) | The gains files carry in their tags, ReplayGain's and R128's: which names and values each format has, the 5 dB between their two reference levels, and how `play` keeps a gain from clipping |
 | [38-covers-in-sound-files.md](38-covers-in-sound-files.md) | Pictures in FLAC, ID3v2 and Ogg tags: where they are, which one is the cover, and what a tag may do to one; a picture in character cells by quarter blocks; the picture at an eighth of its size that a progressive JPEG begins with, against libjpeg's |
+| [39-apple-lossless-in-mp4.md](39-apple-lossless-in-mp4.md) | Apple Lossless as `mind::alac` decodes it and the MP4 file around it as `mind::mp4` reads it: where the sources are and what each leaves out, the packet's parts, five things that are easy to get wrong, where FFmpeg's decoder parts from Apple's, the channel orders, iTunes's tags |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

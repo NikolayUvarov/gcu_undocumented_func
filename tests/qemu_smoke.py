@@ -15109,7 +15109,8 @@ def play_files(disk):
     tests/data/mp3/play_tone.mp3); c.ogg, the same tones through libvorbis at quality 4 (268-APP-0257,
     tests/data/vorbis/play_tone.ogg), named to play between b.wav's tone and d.wav's; f.opus, 1.5 s at 48 kHz through
     libopus at 96 kbit/s, 550 Hz on the left at half scale and 660 Hz on the right at a quarter (268-APP-0258,
-    tests/data/opus/play_tone.opus). long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
+    tests/data/opus/play_tone.opus); g.m4a, a.flac's tones as Apple Lossless (268-APP-0267, tests/data/alac/play_tone.m4a).
+    long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
     so that the capture says where playing was. music/more/mix.m3u8 (268-APP-0259): My tone.wav, d.wav's
     copy beside it, a stream, a file that is not there, and ../d.wav. halves/ (268-APP-0261): 2 s of 880 Hz at 44.1 kHz cut
     in two files where no buffer or cycle ends. levels/ (268-APP-0262): a.flac again with a ReplayGain of -6.02 dB among its
@@ -15128,6 +15129,7 @@ def play_files(disk):
     shutil.copyfile(ROOT / "tests/data/mp3/play_tone.mp3", music / "e.mp3")
     shutil.copyfile(ROOT / "tests/data/vorbis/play_tone.ogg", music / "c.ogg")
     shutil.copyfile(ROOT / "tests/data/opus/play_tone.opus", music / "f.opus")
+    shutil.copyfile(ROOT / "tests/data/alac/play_tone.m4a", music / "g.m4a")
     six = []
     for i in range(int(96000 * 0.8)):
         t = i / 96000
@@ -15303,7 +15305,7 @@ def play_halves_heard(left, rate, start):
 def play_check(args, disk):
     """268-APP-0255: play on AC'97 and on HD Audio. A directory's files in name order: a FLAC at 44.1 kHz, a 96 kHz WAV
     in six channels mixed to stereo, an Ogg Vorbis at 44.1 kHz (268-APP-0257), a text refused, an 8 kHz 8-bit WAV, an MP3
-    at 44.1 kHz (268-APP-0256), an Ogg Opus at 48 kHz (268-APP-0258); each is heard
+    at 44.1 kHz (268-APP-0256), an Ogg Opus at 48 kHz (268-APP-0258), an Apple Lossless at 44.1 kHz (268-APP-0267); each is heard
     at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
     it and none between files that follow (268-APP-0261); then a tone cut in two files, heard as one. On AC'97 then the keys:
     → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops. On HD Audio a playlist,
@@ -15317,23 +15319,24 @@ def play_check(args, disk):
         wav = Path(tempfile.gettempdir()) / f"mind-core-play-{card}.wav"
         vm = VM(args, disk.relative_to(ROOT).as_posix(), audio=str(wav), audio_card=card, tablet=card == "HDA")
         try:
-            require(vm.command("play --help"), "play — WAV, FLAC, MP3, Ogg Vorbis and Ogg Opus files through the audio gateway.")
+            require(vm.command("play --help"), "play — WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus and Apple Lossless (MP4) files through the audio gateway.")
             require(vm.command("play"), "PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)")
             require(vm.command("play nosuch.wav"), "[PLAY] nosuch.wav: CANNOT OPEN IT: ")
             time.sleep(1)
             vm.send("play music\n")
             log = vm.expect("MIND> ", timeout=90, after="[PLAY] DONE")
-            for line in ("[PLAY] 1/7 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
+            for line in ("[PLAY] 1/8 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
                          "[PLAY] TITLE: Тон 440", "[PLAY] ARTIST: MIND Core", "[PLAY] music/a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
                          "[PLAY] music/b.wav: WAV 96000 HZ, 6 CHANNELS, 24 BITS, 0:00", "[PLAY] music/b.wav ENDED AT 0:00, 0 UNDERRUNS",
                          "[PLAY] music/c.ogg: OGG 44100 HZ, 2 CHANNELS, VORBIS 128 KBIT/S, 0:01",
                          "[PLAY] music/c.ogg ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
-                         "[PLAY] music/c.wav: NOT A FORMAT PLAY READS (WAV, FLAC, MP3, OGG VORBIS, OGG OPUS)", "[PLAY] music/d.wav: WAV 8000 HZ, 1 CHANNELS, 8 BITS, 0:00",
+                         "[PLAY] music/c.wav: NOT A FORMAT PLAY READS (WAV, FLAC, MP3, OGG VORBIS, OGG OPUS, APPLE LOSSLESS)", "[PLAY] music/d.wav: WAV 8000 HZ, 1 CHANNELS, 8 BITS, 0:00",
                          "[PLAY] music/d.wav ENDED AT 0:00, 0 UNDERRUNS",
                          "[PLAY] music/e.mp3: MP3 44100 HZ, 2 CHANNELS, MPEG-1 LAYER III 128 KBIT/S, 0:01",
                          "[PLAY] music/e.mp3 ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
                          "[PLAY] music/f.opus: OGG 48000 HZ, 2 CHANNELS, OPUS 152 KBIT/S, 0:01", "[PLAY] TITLE: Тон 550",
-                         "[PLAY] music/f.opus ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED", "[PLAY] DONE"):
+                         "[PLAY] music/f.opus ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
+                         "[PLAY] music/g.m4a: ALAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01", "[PLAY] music/g.m4a ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED", "[PLAY] DONE"):
                 require(log, line)
             filters = dict(re.findall(r"\[PLAY\] (\d+) HZ TO 48000 HZ, THE FILTER MADE IN (\d+) MS", log))
             assert set(filters) == {"44100", "96000", "8000"}, log
@@ -15360,12 +15363,12 @@ def play_check(args, disk):
         assert loud, f"{card} played nothing"
         end = next((loud[k - 1] for k in range(1, len(loud)) if loud[k] - loud[k - 1] > rate), loud[-1]) + 1
         runs = [run for run in tone_runs(left, rate, loud[0], end, (440, 1000, 700, 550)) if run[0]]
-        assert [run[0] for run in runs] == [440, 1000, 440, 700, 440, 550], runs
+        assert [run[0] for run in runs] == [440, 1000, 440, 700, 440, 550, 440], runs
         levels = []
         # Measured over 0.2 s, a whole number of every tone's cycles: no leak from one into another's measure.
         def power(samples, at, hz):
             return tone_power(samples, rate, at, hz, seconds=0.2)
-        for (hz, first, last), seconds, other in zip(runs, (1.5, 0.8, 1.5, 0.6, 1.5, 1.5), (660, 1500, 660, 700, 660, 660)):
+        for (hz, first, last), seconds, other in zip(runs, (1.5, 0.8, 1.5, 0.6, 1.5, 1.5, 1.5), (660, 1500, 660, 700, 660, 660, 660)):
             assert abs((last + int(rate * 0.04) - first) / rate - seconds) < 0.08, (hz, (last - first) / rate)
             middle = (first + last) // 2 - int(rate * 0.1)
             assert power(right, middle, other) > 20 * max(power(right, middle, hz) if hz != other else 0, 1), (hz, "the right")
@@ -15392,10 +15395,12 @@ def play_check(args, disk):
         assert abs(levels[4] / levels[0] - 0.950) < 0.03, levels
         # libopus keeps the tone's level (1.000 decoded on the host by mind::opus).
         assert abs(levels[5] / levels[0] - 1.0) < 0.03, levels
+        # Apple Lossless gives the FLAC's own samples.
+        assert abs(levels[6] / levels[0] - 1.0) < 0.003, levels
         # Between files that follow with no gap (268-APP-0261) no silence either: the 440 Hz to the 1000 Hz and to the Vorbis,
-        # the 700 Hz to the MP3 and to the Opus. A text to refuse is between the Vorbis and the 700 Hz.
+        # the 700 Hz to the MP3, to the Opus and to the Apple Lossless. A text to refuse is between the Vorbis and the 700 Hz.
         silences = []
-        for index in (0, 1, 3, 4):
+        for index in (0, 1, 3, 4, 5):
             zeros = run = 0
             for sample in left[runs[index][2]:runs[index + 1][1] + int(rate * 0.04)]:
                 run = run + 1 if abs(sample) < 30 else 0
@@ -15409,8 +15414,8 @@ def play_check(args, disk):
             keys += play_keys_heard(left, rate, end)
         else:
             mouse += "; " + play_levels_heard(left, rate, levels[0])
-    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261, 268-APP-0262, 268-APP-0264, 268-APP-0266): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
-          "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz and Ogg Opus at 48 kHz heard at their pitch, side, level and length without silences, "
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261, 268-APP-0262, 268-APP-0264, 268-APP-0266, 268-APP-0267): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+          "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz, Ogg Opus at 48 kHz and Apple Lossless at 44.1 kHz heard at their pitch, side, level and length without silences, "
           "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
 
 

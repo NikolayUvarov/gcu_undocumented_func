@@ -147,6 +147,10 @@ pub mod vorbis; // Vorbis I decoded from an Ogg stream in memory for the audio p
 #[cfg(feature = "alloc")]
 pub mod opus; // Opus decoded in integers, and Ogg Opus read from memory, for the audio player (268-APP-0258)
 #[cfg(feature = "alloc")]
+pub mod mp4; // The sound track and tags of an MP4 file read from memory for the audio player (268-APP-0267)
+#[cfg(feature = "alloc")]
+pub mod alac; // Apple Lossless decoded from an MP4 file in memory for the audio player (268-APP-0267)
+#[cfg(feature = "alloc")]
 pub mod html; // safe HTML-to-text reducer and link extractor for mail and www (261-COM-0004)
 #[cfg(feature = "alloc")]
 pub mod mime; // RFC 5322, MIME, RFC 2047/2231 and format=flowed (261-COM-0004)

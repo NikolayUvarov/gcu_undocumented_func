@@ -34,7 +34,7 @@ impl Entry {
     pub fn is_script(&self) -> bool { !self.dir && self.extension().eq_ignore_ascii_case("msh") }
     /// A sound or a playlist `play` takes (268-APP-0259; `play/src/queue.rs` has the same names).
     pub fn is_sound(&self) -> bool {
-        !self.dir && ["wav", "flac", "mp3", "ogg", "oga", "opus", "m3u8", "m3u"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind))
+        !self.dir && ["wav", "flac", "mp3", "ogg", "oga", "opus", "m4a", "m3u8", "m3u"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind))
     }
 }
 

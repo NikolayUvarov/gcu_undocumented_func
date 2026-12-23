@@ -691,6 +691,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 
 | № | Task | Result |
 |---|---|---|
+| [268-APP-0267](../issues-done/268-APP-0267-apple-lossless-in-mp4.done) | `play` reads Apple Lossless in MP4 (268's thirteenth step) | `mind::alac`, a port of Apple's decoder (Apache-2.0), and `mind::mp4`, the sound track, tags and cover of an MP4 file; AAC refused by name; host tests give the encoded samples for 16 to 32 bits and 1 to 8 channels, and an M4A is heard in the `audio` suite's player check (QEMU x86, 2026-12-23) |
 | [268-APP-0266](../issues-done/268-APP-0266-chained-ogg-files.done) | Ogg files of several streams play to their end (268's twelfth step) | Vorbis and Opus streams of one rate as one file with one length, each with its title, level and cover; others counted in the log; host tests, and two streams in the `audio` suite's player check (QEMU x86, 2026-12-23) |
 | [268-APP-0265](../issues-done/268-APP-0265-progressive-jpeg-covers.done) | Progressive JPEG covers in `play` | an eighth of the picture from its first scans (`mind::jpegdec::preview`), with no whole progressive decoder; host tests against libjpeg at that size (2026-12-23) |
 | [268-APP-0264](../issues-done/268-APP-0264-the-cover-on-plays-screen.done) | The cover on `play`'s screen (268's eleventh step) | JPEG and PNG covers from FLAC, ID3v2 and Ogg tags in quarter blocks, beside the list or above it, read while the sound goes on; host tests, and the covers of a FLAC and an MP3 on the screen in the `audio` suite's player check (QEMU x86, 2026-12-23) |
