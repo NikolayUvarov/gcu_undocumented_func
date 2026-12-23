@@ -172,6 +172,37 @@ fn tags_are_read() {
 }
 
 #[test]
+fn user_text_is_read_by_its_description() {
+    let wide = |text: &str, little: bool| -> Vec<u8> {
+        let units = std::iter::once(0xFEFF).chain(text.encode_utf16());
+        units.flat_map(|u| if little { u.to_le_bytes() } else { u.to_be_bytes() }).collect()
+    };
+    // Each encoding: Latin-1, UTF-16 with its byte order (both), UTF-16BE without, UTF-8; and a cut-short frame of each.
+    let bodies: [Vec<u8>; 5] = [
+        b"\x00REPLAYGAIN_TRACK_GAIN\0-6.02 dB".to_vec(),
+        [&[1][..], &wide("replaygain_track_gain", true), &[0, 0], &wide("-6.02 dB", true)].concat(),
+        [&[1][..], &wide("ReplayGain_Track_Gain", false), &[0, 0], &wide("-6.02 dB", false), &[0, 0]].concat(),
+        [&[2][..], &wide("REPLAYGAIN_TRACK_GAIN", false)[2..], &[0, 0], &wide("-6.02 dB", false)[2..]].concat(),
+        b"\x03REPLAYGAIN_TRACK_GAIN\0-6.02 dB\0".to_vec(),
+    ];
+    let plain = file("play_tone.mp3");
+    let tagged = |body: &[u8]| {
+        let mut frames = b"TXXX\0\0\0\x09\0\0\0Mood\0low".to_vec();
+        frames.extend_from_slice(b"TXXX\0\0\0");
+        frames.extend_from_slice(&[body.len() as u8, 0, 0]);
+        frames.extend_from_slice(body);
+        [&b"ID3\x03\0\0\0\0"[..], &[(frames.len() >> 7) as u8, (frames.len() & 0x7F) as u8], &frames, &plain].concat()
+    };
+    for (i, body) in bodies.iter().enumerate() {
+        let bytes = tagged(body);
+        let decoder = Decoder::new(&bytes, QUOTA).unwrap();
+        assert_eq!(decoder.tag("REPLAYGAIN_TRACK_GAIN").as_deref(), Some("-6.02 dB"), "encoding {i}");
+        assert_eq!((decoder.tag("mood").as_deref(), decoder.tag("REPLAYGAIN_ALBUM_GAIN")), (Some("low"), None), "encoding {i}");
+        for cut in 0..body.len() { let bytes = tagged(&body[..cut]); let _ = Decoder::new(&bytes, QUOTA).unwrap().tag("REPLAYGAIN_TRACK_GAIN"); }
+    }
+}
+
+#[test]
 fn seeks_land_on_their_frame() {
     for name in ["play_tone.mp3", "m2_22k_joint_64.mp3"] {
         let bytes = file(name);

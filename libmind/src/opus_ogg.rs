@@ -4,7 +4,7 @@
 //! a seek decodes from 80 ms before its target and drops what comes before it, as RFC 7845 section 4.6 advises. The
 //! memory is the caller's quota (MC-11.4).
 use super::{packet_samples, MultiStream, MAX_PACKET};
-use crate::ogg::{self, Packet, Packets};
+use crate::ogg::{self, Comments, Packet, Packets};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -69,8 +69,8 @@ const GAIN_DOWN: [u64; 16] = [
     3411613790, 2709941160, 1709857278, 680706443, 107884701, 2709941, 1710,
 ];
 
-/// The output gain in 1/256 dB as a factor in Q32.
-fn gain_factor(gain: i16) -> u64 {
+/// A gain in 1/256 dB as a factor in Q32.
+pub fn gain_factor(gain: i16) -> u64 {
     let (table, bits): (&[u64], u32) = if gain >= 0 { (&GAIN_UP, gain as u32) } else { (&GAIN_DOWN, (gain as i32).unsigned_abs()) };
     let mut f: u64 = 1 << 32;
     for (k, &c) in table.iter().enumerate() {
@@ -96,30 +96,6 @@ fn samples_of(p: &Packet) -> usize {
     packet_samples(&p.head[..p.length.min(2)]).unwrap_or(0)
 }
 
-/// TITLE, ARTIST and ALBUM from an OpusTags header (RFC 7845 section 5.2).
-fn comments(data: &[u8]) -> Option<[Option<String>; 3]> {
-    if !data.starts_with(b"OpusTags") { return None; }
-    let mut at = 8;
-    let word = |at: &mut usize| -> Option<u32> {
-        let v = u32::from_le_bytes(data.get(*at..*at + 4)?.try_into().ok()?);
-        *at += 4;
-        Some(v)
-    };
-    let vendor = word(&mut at)? as usize;
-    at = at.checked_add(vendor)?;
-    let count = word(&mut at)?;
-    let mut tags: [Option<String>; 3] = [None, None, None];
-    for _ in 0..count {
-        let len = word(&mut at)? as usize;
-        let text = data.get(at..at.checked_add(len)?)?;
-        at += len;
-        let Some(eq) = text.iter().position(|&c| c == b'=') else { continue };
-        let Some(i) = ["TITLE", "ARTIST", "ALBUM"].iter().position(|t| t.as_bytes().eq_ignore_ascii_case(&text[..eq])) else { continue };
-        if tags[i].is_none() { tags[i] = Some(String::from_utf8_lossy(&text[eq + 1..text.len().min(eq + 1 + 1024)]).into_owned()); }
-    }
-    Some(tags)
-}
-
 /// An Ogg Opus stream's decoder.
 pub struct Decoder<'a> {
     bytes: &'a [u8],
@@ -136,7 +112,7 @@ pub struct Decoder<'a> {
     position: u64,
     end: u64,
     last: usize,
-    tags: [Option<String>; 3],
+    tags: Comments,
     /// Packets that did not decode, concealed for their length, and empty ones.
     pub skipped: u32,
 }
@@ -180,7 +156,7 @@ impl<'a> Decoder<'a> {
         let stream = core::mem::size_of::<super::Decoder>() + core::mem::size_of::<super::silk::Silk>() + 2 * 2168 * 4 + 2880 * 4;
         budget.take(streams * stream + MAX_PACKET * 4 + MAX_PACKET * channels * 2)?;
         packets.next(bytes, Some(&mut data)).ok_or(d)?;
-        let tags = comments(&data).ok_or(d)?;
+        let tags = Comments::read(&data, b"OpusTags").ok_or(d)?;
         let start = packets.clone();
         let mut walk = start.clone();
         let (mut end, mut last_page) = (0u64, usize::MAX);
@@ -215,11 +191,8 @@ impl<'a> Decoder<'a> {
     /// The stream's channels, input rate, gain, bit rate and length.
     pub fn info(&self) -> &Info { &self.info }
 
-    /// A comment by its name (TITLE, ARTIST or ALBUM, in any case).
-    pub fn tag(&self, name: &str) -> Option<String> {
-        let i = ["TITLE", "ARTIST", "ALBUM"].iter().position(|t| t.eq_ignore_ascii_case(name))?;
-        self.tags[i].clone()
-    }
+    /// A comment by its name, in any case, of those `ogg::Comments` keeps.
+    pub fn tag(&self, name: &str) -> Option<String> { self.tags.get(name) }
 
     /// Pages of the stream lost, and packets dropped as too long.
     pub fn lost(&self) -> u32 { self.packets.lost }

@@ -5,7 +5,7 @@
 //! gives; more channels mixed to stereo without clipping; seeking in each. The player's own parts (268-APP-0259): the
 //! order of its files with repeating and shuffling, the files a playlist names, and what a press on its screen asks for;
 //! the last list and its place as kept and read back (268-APP-0260); and the sound of files that follow one another, made as
-//! one (268-APP-0261).
+//! one (268-APP-0261), as loud as their tags ask (268-APP-0262).
 extern crate alloc;
 
 // source.rs and stream.rs name libmind as `mind`: here that is this crate, which holds libmind's flac.rs, mp3.rs, ogg.rs,
@@ -33,6 +33,8 @@ mod vorbis;
 
 #[path = "../play/src/layout.rs"]
 mod layout;
+#[path = "../play/src/level.rs"]
+mod level;
 #[path = "../play/src/queue.rs"]
 mod queue;
 #[path = "../play/src/source.rs"]
@@ -41,6 +43,7 @@ mod source;
 mod stream;
 
 use layout::{lines, place, Act, Layout, Press, LISTS, NAMING, PLAYING};
+use level::{Level, Levels};
 use queue::{is_playlist, is_sound, kept_as, place_read, place_text, playlist, Kept, Queue, Repeat, PLAYLIST_FILES};
 use source::{clock, float24, stereo, Refusal, Source, LIMIT};
 use stream::Stream;
@@ -573,7 +576,7 @@ fn joined(files: &[Vec<u8>], device: u32) -> (Vec<u64>, Vec<i16>) {
     let begins = files.iter().map(|file| {
         let mut source = Source::open(file, 8 << 20).unwrap();
         let at = stream.begin(source.rate()).unwrap();
-        while stream.feed(&mut source) {}
+        while stream.feed(&mut source, &Level::default()) {}
         at
     }).collect();
     stream.finish();
@@ -617,13 +620,13 @@ fn a_stream_starts_again_after_it_is_cleared() {
         let mut source = Source::open(&file, 8 << 20).unwrap();
         assert_eq!(stream.begin(44_100), Ok(0));
         assert!(!stream.needs_filter(44_100));
-        while stream.feed(&mut source) {}
+        while stream.feed(&mut source, &Level::default()) {}
         // Cleared with the end of the file still held: nothing of it is heard later.
         let mut again = Source::open(&file, 8 << 20).unwrap();
         stream.clear();
         assert!(stream.ended() && stream.pcm.is_empty());
         assert_eq!(stream.begin(44_100), Ok(0));
-        while stream.feed(&mut again) {}
+        while stream.feed(&mut again, &Level::default()) {}
         stream.finish();
         stream.finish();
         all.push(std::mem::take(&mut stream.pcm));
@@ -649,4 +652,104 @@ fn the_file_after_is_the_one_ended_goes_to() {
             }
         }
     }
+}
+
+// A level from tags given as pairs.
+fn level(levels: Levels, opus: bool, tags: &[(&str, &str)]) -> Level {
+    Level::of(levels, opus, |name| tags.iter().find(|(tag, _)| *tag == name).map(|(_, value)| String::from(*value)))
+}
+
+#[test]
+fn a_level_is_what_the_tags_ask_for_and_never_clips() {
+    let tags = [("REPLAYGAIN_TRACK_GAIN", "-6.02 dB"), ("REPLAYGAIN_TRACK_PEAK", "0.988553"), ("REPLAYGAIN_ALBUM_GAIN", "-9.50 dB"), ("REPLAYGAIN_ALBUM_PEAK", "1.000000")];
+    let text = |levels, tags: &[(&str, &str)]| level(levels, false, tags).text();
+    assert_eq!((text(Levels::Off, &tags), text(Levels::Track, &tags), text(Levels::Album, &tags)), (String::new(), String::from("-6.0 dB"), String::from("-9.5 dB")));
+    // The one gain a file has stands for the other; none, or one that is no number, changes nothing.
+    assert_eq!((text(Levels::Album, &tags[..2]), text(Levels::Track, &tags[2..])), (String::from("-6.0 dB"), String::from("-9.5 dB")));
+    for tags in [&[][..], &[("REPLAYGAIN_TRACK_GAIN", "")], &[("REPLAYGAIN_TRACK_GAIN", "loud")], &[("REPLAYGAIN_TRACK_GAIN", "-1e3 dB")], &[("REPLAYGAIN_TRACK_GAIN", "-")],
+                 &[("REPLAYGAIN_TRACK_GAIN", "1234567 dB")], &[("REPLAYGAIN_TRACK_PEAK", "0.5")], &[("R128_TRACK_GAIN", "-573")]] {
+        assert_eq!(level(Levels::Track, false, tags), Level::default(), "{tags:?}");
+    }
+    // Louder only as far as the peak leaves room, and not at all when the peak is not stated.
+    let louder = |gain, peak| text(Levels::Track, &[("REPLAYGAIN_TRACK_GAIN", gain), ("REPLAYGAIN_TRACK_PEAK", peak)]);
+    assert_eq!((louder("+3.00 dB", "0.5"), louder(" 9 dB", "0.5"), louder("+3.00 dB", "0"), louder("+3.0 dB", "none")), ("+3.0 dB".into(), "+6.0 dB of +9.0".into(), "0.0 dB of +3.0".into(), "0.0 dB of +3.0".into()));
+    // A lossy file's peak may be over full scale; a tag may ask for anything.
+    assert_eq!((louder("0.00 dB", "1.122"), louder("+999 dB", "0.000001"), louder("-999 dB", "1")), ("-1.0 dB of 0.0".into(), "+40.0 dB".into(), "-128.0 dB".into()));
+    // Opus: Q7.8 at -23 LUFS, 5 dB under ReplayGain's -18, and no peak; ReplayGain's tags are not for it.
+    let opus = |tags: &[(&str, &str)]| level(Levels::Track, true, tags).text();
+    assert_eq!((opus(&[("R128_TRACK_GAIN", "-2816")]), opus(&[("R128_ALBUM_GAIN", "+111")]), opus(&[("R128_TRACK_GAIN", "-1280")])), ("-6.0 dB".into(), "0.0 dB of +5.4".into(), "0.0 dB".into()));
+    assert_eq!((opus(&[("R128_TRACK_GAIN", "-5.0")]), opus(&tags)), (String::new(), String::new()));
+    // The samples, rounded; at the most a tag may ask for they stop at full scale.
+    let applied = |level: Level| { let mut samples = [0, 1_000_000, -1_000_000, 8_388_607, -8_388_608]; level.apply(&mut samples); samples };
+    assert_eq!(applied(Level::default()), [0, 1_000_000, -1_000_000, 8_388_607, -8_388_608]);
+    let half = applied(level(Levels::Track, false, &tags));
+    for (sample, full) in half.iter().zip(applied(Level::default())) { assert!((*sample as f64 - full as f64 * 10f64.powf(-6.02 / 20.0)).abs() < full.abs() as f64 * 0.0003 + 1.0, "{sample} of {full}"); }
+    assert_eq!(applied(level(Levels::Track, false, &[("REPLAYGAIN_TRACK_GAIN", "+40 dB"), ("REPLAYGAIN_TRACK_PEAK", "0.001")])), [0, 8_388_607, -8_388_608, 8_388_607, -8_388_608]);
+    // Turned in a ring, and read back as kept.
+    let mut levels = Levels::Off;
+    for expected in [Levels::Track, Levels::Album, Levels::Off] {
+        levels = levels.turn();
+        assert_eq!((levels, Levels::read(levels.word().as_bytes())), (expected, expected));
+    }
+    assert_eq!((Levels::read(b"album\r\n"), Levels::read(b""), Levels::read(&[0xFF, 0])), (Levels::Album, Levels::Off, Levels::Off));
+}
+
+// An Ogg file with `comments` for its own: the comment header is one page's first packet, and the page's CRC is made again.
+fn with_comments(path: &str, magic: &[u8], comments: &[&str]) -> Vec<u8> {
+    let bytes = std::fs::read(path).unwrap();
+    let first = ogg::page(&bytes, 0).unwrap().end();
+    let page = ogg::page(&bytes, first).unwrap();
+    // The packet ends at the first lacing value under 255; the rest of the page stays.
+    let segments = page.lacing.iter().position(|&l| l < 255).unwrap() + 1;
+    let length: usize = page.lacing[..segments].iter().map(|&l| l as usize).sum();
+    let mut packet = magic.to_vec();
+    packet.extend_from_slice(&0u32.to_le_bytes());
+    packet.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+    for comment in comments { packet.extend_from_slice(&(comment.len() as u32).to_le_bytes()); packet.extend_from_slice(comment.as_bytes()); }
+    if magic[0] == 3 { packet.push(1); }
+    let mut lacing = vec![255u8; packet.len() / 255];
+    lacing.push((packet.len() % 255) as u8);
+    lacing.extend_from_slice(&page.lacing[segments..]);
+    let mut out = bytes[first..first + 26].to_vec();
+    out[22..26].fill(0);
+    out.push(lacing.len() as u8);
+    out.extend_from_slice(&lacing);
+    out.extend_from_slice(&packet);
+    out.extend_from_slice(&page.body[length..]);
+    let crc = ogg::crc32(0, &out);
+    out[22..26].copy_from_slice(&crc.to_le_bytes());
+    [&bytes[..first], &out, &bytes[page.end()..]].concat()
+}
+
+#[test]
+fn every_format_gives_the_gains_in_its_tags() {
+    let gains = ["title=Quiet", "replaygain_track_gain=-6.02 dB", "REPLAYGAIN_TRACK_PEAK=0.9", "R128_TRACK_GAIN=-2816"];
+    let loud = |file: &[u8], levels: Levels| {
+        let mut source = Source::open(file, 8 << 20).unwrap();
+        let level = Level::of(levels, matches!(source, Source::Opus { .. }), |name| source.tag(name));
+        let mut stream = Stream::new(48_000, 8 << 20);
+        stream.begin(source.rate()).unwrap();
+        while stream.feed(&mut source, &level) {}
+        let middle = &stream.pcm[stream.pcm.len() / 4..stream.pcm.len() / 2];
+        (level.text(), middle.iter().step_by(2).map(|&s| (s as f64).powi(2)).sum::<f64>().sqrt())
+    };
+    // An ID3v2.4 tag of user text frames in UTF-8 before the MP3, whose own tag then follows it.
+    let mut frames = Vec::new();
+    for pair in ["replaygain_track_gain\0-6.02 dB", "REPLAYGAIN_TRACK_PEAK\00.9"] {
+        frames.extend_from_slice(b"TXXX");
+        frames.extend_from_slice(&[0, 0, 0, pair.len() as u8 + 1, 0, 0, 3]);
+        frames.extend_from_slice(pair.as_bytes());
+    }
+    let mut mp3 = [&b"ID3\x04\0\0\0\0\0"[..], &[frames.len() as u8], &frames].concat();
+    mp3.extend_from_slice(&std::fs::read("tests/data/mp3/play_tone.mp3").unwrap());
+    for (name, file) in [("vorbis", with_comments("tests/data/vorbis/play_tone.ogg", b"\x03vorbis", &gains)), ("opus", with_comments("tests/data/opus/play_tone.opus", b"OpusTags", &gains)), ("mp3", mp3)] {
+        let ((none, full), (text, half)) = (loud(&file, Levels::Off), loud(&file, Levels::Track));
+        assert_eq!((none.as_str(), text.as_str()), ("", "-6.0 dB"), "{name}");
+        // R128's -11 dB is ReplayGain's -6.00, not -6.02.
+        let wanted = 10f64.powf(if name == "opus" { -6.0 } else { -6.02 } / 20.0);
+        assert!((half / full - wanted).abs() < 0.0005, "{name}: {}", half / full);
+    }
+    // Without them nothing changes.
+    let plain = std::fs::read("tests/data/flac/play_tone.flac").unwrap();
+    assert!(loud(&plain, Levels::Album) == loud(&plain, Levels::Off));
 }
