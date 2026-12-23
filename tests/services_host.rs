@@ -14,8 +14,8 @@ const N: usize = BOOT_IMAGES + SERVICE_INSTANCES.len();
 fn units() -> [&'static str; N] {
     let mut units = ["init"; N];
     let order = Order::<N>::of(&BOOT_SERVICES, &SERVICE_INSTANCES);
-    assert_eq!(order.len, N - 1);
-    for (p, u) in order.into_iter().enumerate() { units[p + 1] = if u < BOOT_IMAGES { BOOT_SERVICES[u] } else { SERVICE_INSTANCES[u - BOOT_IMAGES] }; }
+    assert_eq!(order.placed(), N - 1);
+    for (p, u) in order.units().enumerate() { units[p + 1] = if u < BOOT_IMAGES { BOOT_SERVICES[u] } else { SERVICE_INSTANCES[u - BOOT_IMAGES] }; }
     units
 }
 

@@ -31,7 +31,7 @@ pub const MOVED: [(&str, &str); 9] = [("blockstore", "keystore"), ("timed", "tls
 
 // The units in init's start order, as positions over `images` then `instances` (init itself left out): BOOT_SERVICES'
 // order from 1, each image followed by its further instances, and each of MOVED put just after the unit it follows.
-pub struct Order<const N: usize> { pub units: [usize; N], pub len: usize }
+pub struct Order<const N: usize> { units: [usize; N], len: usize }
 
 impl<const N: usize> Order<N> {
     pub fn of(images: &[&str], instances: &[&str]) -> Self {
@@ -54,7 +54,10 @@ impl<const N: usize> Order<N> {
             if let Some(v) = (0..images.len() + instances.len()).find(|&v| Self::name(images, instances, v) == *m) { self.place(images, instances, v, depth + 1); }
         }
     }
-    pub fn into_iter(self) -> impl Iterator<Item = usize> { (0..self.len).map(move |p| self.units[p]) }
+    /// The positions in start order.
+    pub fn units(self) -> impl Iterator<Item = usize> { (0..self.len).map(move |p| self.units[p]) }
+    /// How many units have their place: every one but init, unless `of` stopped at N or `place` at a cycle in MOVED.
+    pub fn placed(&self) -> usize { self.len }
 }
 
 // A unit's image name: `virtio_net#1` is an instance of `virtio_net`.

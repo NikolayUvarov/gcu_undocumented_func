@@ -3653,7 +3653,7 @@ fn log_table(name: &str, table: &partition::Table) {
 // services::MOVED (blockstore after keystore, sunxi_mmc after nvme, aic8800 after sunxi_i2c#1); further instances of an
 // image follow its first one. Positions over BOOT_SERVICES then SERVICE_INSTANCES are init's unit indices.
 fn boot_order() -> impl Iterator<Item = usize> {
-    services::Order::<UNITS>::of(&BOOT_SERVICES, &SERVICE_INSTANCES).into_iter()
+    services::Order::<UNITS>::of(&BOOT_SERVICES, &SERVICE_INSTANCES).units()
 }
 
 
@@ -3765,7 +3765,10 @@ fn boot_services(init: &mut Init, info: &BootInfo, left_out: u8, asked: bool) ->
     // The units in boot order (init first) and data/services.txt's plan over them, read at the first service it may
     // change, once the boot volume is mounted (173-KRN-0035).
     let (mut names, mut units) = (["init"; UNITS], [0usize; UNITS]);
-    for (p, unit) in core::iter::once(0).chain(boot_order()).enumerate() { names[p] = unit_name(unit); units[p] = unit; }
+    let order = services::Order::<UNITS>::of(&BOOT_SERVICES, &SERVICE_INSTANCES);
+    let end = UNITS.min(order.placed() + 1);
+    if order.placed() != UNITS - 1 { mind::println!("[INIT] THE START ORDER HOLDS {} UNITS, NOT {}: A UNIT WILL NOT START, OR STARTS TWICE", order.placed(), UNITS - 1); }
+    for (p, unit) in core::iter::once(0).chain(order.units()).take(UNITS).enumerate() { names[p] = unit_name(unit); units[p] = unit; }
     let (mut plan, mut mounted) = (None, None);
     let (mut tried, mut waiting, mut place, mut next) = ([false; UNITS], [false; UNITS], 0u8, 1);
     tried[0] = true;
@@ -3773,7 +3776,7 @@ fn boot_services(init: &mut Init, info: &BootInfo, left_out: u8, asked: bool) ->
         let ready = |p: usize, plan: &Option<services::Plan<UNITS>>, tried: &[bool; UNITS]| plan.as_ref().is_none_or(|plan| plan.ready(&names, p, tried));
         // One that waited and may start now, else the next in order, else one still waiting (never: the plan has no cycle).
         let (p, in_order) = if let Some(q) = (1..UNITS).find(|&q| waiting[q] && ready(q, &plan, &tried)) { (q, false) }
-                            else if next < UNITS { next += 1; (next - 1, true) }
+                            else if next < end { next += 1; (next - 1, true) }
                             else if let Some(q) = (1..UNITS).find(|&q| waiting[q]) { (q, false) }
                             else { break };
         waiting[p] = false;
