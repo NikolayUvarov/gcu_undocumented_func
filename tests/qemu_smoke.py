@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1539,9 +1539,10 @@ def normal_suite(vm):
     for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
-    # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
-    assert "unred" not in services, services
+    # 104000-KRN-0359, 950-KRN-0425: the proxy and msgd wait for their files, which the image does not have.
+    assert "unred" not in services and "msgd" not in services, services
     require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
+    require(log, "[INIT] msgd NOT STARTED: NO data/msgd/config.json")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
     # in front above), the shell's again.
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
@@ -13279,14 +13280,14 @@ def msg_check(args, disk):
 
     ports = []
     socks = []
-    for _ in range(5):
+    for _ in range(4):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         ports.append(s.getsockname()[1])
         socks.append(s)
     for s in socks:
         s.close()
-    port, rogue_port, ungranted_port, native_tls_port, host_fwd_port = ports
+    port, rogue_port, ungranted_port, host_fwd_port = ports
     native_guest_port = 8445
 
     native_cfg_dir = disk / "data" / "msgd"
@@ -13296,67 +13297,14 @@ def msg_check(args, disk):
             "port": native_guest_port,
             "messages_per_minute": 60,
             "bytes_per_day": 2 * 1024 * 1024,
-            "invites": [{"token": "inv-native-cfg-seed-01", "max_uses": 1}],
+            "invites": [
+                {"token": "inv-native-cfg-seed-01", "max_uses": 1},
+                {"token": "inv-native-cfg-seed-02", "max_uses": 1},
+            ],
         }) + "\n"
     )
     (disk / "nat-inv1.txt").write_text("inv-native-cfg-seed-01\n")
-
-    # TLS 1.3 pass-through bridge to QEMU SLIRP hostfwd so `msg.elf` inside MIND Core speaks HTTPS (TLS 1.3) to native
-    # `msgd.elf` running inside the same VM (`104000-NET-0122` loopback is not yet in `netstack`).
-    bridge_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    bridge_ssl.minimum_version = ssl.TLSVersion.TLSv1_3
-    bridge_ssl.load_cert_chain(str(work / "server.pem"), str(work / "server.key"))
-    bridge_listener = socket.socket()
-    bridge_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    bridge_listener.bind(("127.0.0.1", native_tls_port))
-    bridge_listener.listen(16)
-
-    def _pump(src, dst):
-        try:
-            while True:
-                chunk = src.recv(16384)
-                if not chunk:
-                    break
-                dst.sendall(chunk)
-        except OSError:
-            pass
-        finally:
-            try:
-                dst.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-
-    def _bridge_client(raw_client):
-        upstream = None
-        tls_client = None
-        try:
-            tls_client = bridge_ssl.wrap_socket(raw_client, server_side=True)
-            upstream = socket.create_connection(("127.0.0.1", host_fwd_port), timeout=30)
-            t_up = threading.Thread(target=_pump, args=(tls_client, upstream), daemon=True)
-            t_dn = threading.Thread(target=_pump, args=(upstream, tls_client), daemon=True)
-            t_up.start()
-            t_dn.start()
-            t_up.join()
-            t_dn.join()
-        except OSError:
-            pass
-        finally:
-            for s_obj in (tls_client, raw_client, upstream):
-                if s_obj is not None:
-                    try:
-                        s_obj.close()
-                    except OSError:
-                        pass
-
-    def _bridge_accept_loop():
-        while True:
-            try:
-                cli_sock, _ = bridge_listener.accept()
-            except OSError:
-                break
-            threading.Thread(target=_bridge_client, args=(cli_sock,), daemon=True).start()
-
-    threading.Thread(target=_bridge_accept_loop, daemon=True).start()
+    (disk / "nat-inv2.txt").write_text("inv-native-cfg-seed-02\n")
 
     srv = subprocess.Popen([msgd_bin, "serve", str(data), "--listen", f"127.0.0.1:{port}",
                             "--cert", str(work / "server.pem"), "--key", str(work / "server.key")],
@@ -13384,14 +13332,18 @@ def msg_check(args, disk):
         err_body = exc.read().decode("utf-8", errors="replace")
         assert exc.code == 400 and "mmp/1" in err_body and "MC-12.4" in err_body, (exc.code, err_body)
 
-    # Grant msg access ONLY to `port`, `rogue_port`, and `native_tls_port`, leaving `ungranted_port` outside its flow
-    # grant (MC-11.6), and grant native `msgd` its TCP listening port inside MIND Core.
-    (disk / "netpolicy.txt").write_text(
-        f"# msg reaches only the granted msgd ports; native msgd listens on TCP {native_guest_port}\n"
+    # Grant msg access ONLY to `port`, `rogue_port`, and `host_fwd_port`, leaving `ungranted_port` outside its flow
+    # grant (MC-11.6). Leave `listen msgd tcp ...` OUT at boot (giving msgd only a non-listening outbound line) so
+    # `950-KRN-0425` verifies `[INIT] msgd NOT STARTED: THE POLICY GIVES IT NO LISTENING GRANT` before the listening
+    # grant is added and `init` starts `msgd` automatically over TLS 1.3 (`SLOT_TLS` + `keystore` device certificate).
+    policy_file = disk / "netpolicy.txt"
+    policy_before = policy_file.read_text() if policy_file.exists() else None
+    policy_file.write_text(
+        f"# msg reaches only the granted msgd ports; native msgd waits for its listening grant at boot (950-KRN-0425)\n"
         f"msg 10.0.2.2 tcp {port} 600 {8 << 20}\n"
         f"msg 10.0.2.2 tcp {rogue_port} 600 {1 << 20}\n"
-        f"msg 10.0.2.2 tcp {native_tls_port} 600 {8 << 20}\n"
-        f"listen msgd tcp {native_guest_port} from 10.0.2.0/24\n"
+        f"msg 10.0.2.2 tcp {host_fwd_port} 600 {8 << 20}\n"
+        f"msgd 10.0.2.2 tcp {port} 600 {1 << 20}\n"
     )
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
     vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
@@ -13640,44 +13592,108 @@ def msg_check(args, disk):
                 "saved #6 (e2ee-doc.bin, 12345 bytes, E2EE verified) to ram:room-doc.bin")
         require(vm.command("sha256 ram:room-doc.bin", timeout=30), e2ee_doc_sha)
 
-        # 15. Native `msgd.elf` running inside MIND Core (`950-COM-0017`):
-        #     Verify help/disclosures, plain-TCP refusals (`MC-11.6`), `msgd invite --out` (`MC-10.3`), `/mmp/1/*` refusal
-        #     (`MC-12.4`), and `msg.elf` registering and exchanging E2EE messages + E2EE files against native `msgd.elf`!
+        # 15. Native `msgd.elf` as an `init` `FLOW_ONLY` boot service (`950-COM-0017`, `950-KRN-0425`):
+        #     - not started without its listening grant (`[INIT] msgd NOT STARTED: THE POLICY GIVES IT NO LISTENING GRANT`);
+        #     - not runnable from `msh` as a shell program (`BOOT_SERVICES` rule); `help msgd` still reads `.mind_about`;
+        #     - started automatically by `init` once `listen msgd tcp <port>` is added, with minimal capabilities (6 caps:
+        #       `SLOT_VFS` read-only `data/msgd/`, `SLOT_OWN` private `system/own/msgd`, `SLOT_NETWORK`, `SLOT_PARSE`,
+        #       server-role `SLOT_TLS` without `BADGE_TLS_NO_DEVICE`, and `SLOT_LOG`), serving TLS 1.3 signed by `keystore`;
+        #     - `/mmp/1/*` refused by name (`MC-12.4`);
+        #     - `msg.elf` registers `nat_alice` & `nat_bob` pinned to the MIND Core device SPKI and exchanges E2EE text +
+        #       E2EE binary files directly through boot-started `msgd.elf` over TLS 1.3, surviving `svc restart msgd`.
+        import http.client
         require_all(vm.command("help msgd", timeout=30), "mmp/2", "MC-12.3", "MC-12.4", "262144", "Exit statuses:")
-        require_all(vm.command("msgd --help", timeout=30), "mmp/2", "MC-12.3", "MC-12.4", "MC-11.6", "Exit statuses:")
+        require(vm.command("run msgd &", timeout=30), "ERROR: SERVICE NOT AVAILABLE ON THIS MACHINE")
 
-        out_plain = vm.command('msh -c "msgd --plain-tcp or { print(error) }"', timeout=30)
-        require_all(out_plain, "msgd exited with 2", "MC-11.6")
-        out_notls = vm.command('msh -c "msgd or { print(error) }"', timeout=30)
-        require_all(out_notls, "msgd exited with 4", "MC-11.6")
+        assert "msgd" not in vm.services(), vm.services()
+        init_before = vm.command("dmesg -s init", raw=True)
+        no_listen_line = "[INIT] msgd NOT STARTED: THE POLICY GIVES IT NO LISTENING GRANT"
+        require(init_before, no_listen_line)
+        assert init_before.count(no_listen_line) == 1, init_before[-2500:]
 
-        inv_out = vm.command("msgd invite --out ram:nat-inv2.txt --uses 1 --ttl-hours 24", timeout=30)
-        require(inv_out, "[MSGD] INVITE CREATED: max_uses=1")
+        require(policy_answer(vm, f"netpolicy add listen msgd tcp {native_guest_port} from 10.0.2.0/24", "y"),
+                "NETPOLICY: ADDED 1 LINE(S)")
+        deadline = time.monotonic() + 90
+        msgd_pid = None
+        while time.monotonic() < deadline:
+            msgd_pid = vm.services().get("msgd")
+            if msgd_pid is not None:
+                break
+            time.sleep(2)
+        assert msgd_pid is not None, ("msgd not started by init after listening grant",
+                                      vm.command("dmesg -s init", raw=True)[-2500:])
+        init_after = ""
+        for _ in range(15):
+            init_after = vm.command("dmesg -s init", raw=True)
+            if re.search(r"\[INIT\] msgd STARTED PID=\d+: THE POLICY NAMES IT NOW", init_after):
+                break
+            time.sleep(1)
+        assert re.search(r"\[INIT\] msgd STARTED PID=\d+: THE POLICY NAMES IT NOW", init_after), init_after[-2500:]
 
-        nat_srv = re.search(r"PID=(\d+) NAME=msgd BACKGROUND",
-                            vm.command(f"run msgd --test-plain-tcp {native_guest_port} &", timeout=30))
-        assert nat_srv, "background native msgd did not start"
-        require(vm.program_logs(nat_srv[1], "SERVING mmp/2 E2EE"),
-                f"SERVING mmp/2 E2EE IN TEST-PLAIN-TCP MODE ON TCP {native_guest_port}")
+        caps_out = vm.command(f"stat caps {msgd_pid}", raw=True)
+        cap_slots = sorted(int(m) for m in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 ", caps_out, re.M))
+        # Exactly 6 endpoint slots lent by init (950-KRN-0425): VFS(3), LOG(12), NETWORK(18), TLS(20), PARSE(28), OWN(39).
+        assert cap_slots == [3, 12, 18, 20, 28, 39], (cap_slots, caps_out)
+        tls_cap = re.search(r"^SLOT=20 GEN=\d+ KIND=1 RIGHTS=\d+ SIZE=\d+ BADGE=(\d+) ", caps_out, re.M)
+        assert tls_cap and (int(tls_cap[1]) & 2) == 0, caps_out
+        assert not re.search(r"^SLOT=\d+ GEN=\d+ KIND=(?![12]\b)\d+ ", caps_out, re.M), caps_out
 
-        try:
-            urllib.request.urlopen(f"https://127.0.0.1:{native_tls_port}/mmp/1/session", context=probe_ssl, timeout=15)
-            raise AssertionError("native msgd.elf accepted superseded /mmp/1/session")
-        except urllib.error.HTTPError as exc:
-            nat_v1_body = exc.read().decode("utf-8", errors="replace")
-            assert exc.code == 400 and "mmp/1" in nat_v1_body and "MC-12.4" in nat_v1_body, (exc.code, nat_v1_body)
+        nat_boot_log = ""
+        for _ in range(30):
+            nat_boot_log = vm.command("dmesg -s msgd", raw=True)
+            if f"SERVING mmp/2 E2EE OVER HTTPS (TLS 1.3) ON TCP {native_guest_port}" in nat_boot_log:
+                break
+            time.sleep(2)
+        require_all(nat_boot_log,
+                    "[MSGD] data/msgd/config.json READ THROUGH THE SCOPE OF data/msgd/",
+                    f"[MSGD] SERVING mmp/2 E2EE OVER HTTPS (TLS 1.3) ON TCP {native_guest_port}")
+        require(vm.command("dmesg -s tls", raw=True),
+                f"LISTENS ON TCP {native_guest_port}, SERVING THE DEVICE CERTIFICATE")
+
+        device_pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----",
+                               vm.command("tls cert", timeout=30), re.S)[0].replace("\r", "")
+        (work / "device.pem").write_text(device_pem + "\n")
+        device_der = ssl.PEM_cert_to_DER_cert(device_pem)
+        device_pin = _spki_pin(work / "device.pem")
+
+        dev_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        dev_ssl.check_hostname, dev_ssl.verify_mode, dev_ssl.minimum_version = False, ssl.CERT_NONE, ssl.TLSVersion.TLSv1_3
+        dev_conn = http.client.HTTPSConnection("127.0.0.1", host_fwd_port, context=dev_ssl, timeout=30)
+        dev_conn.request("GET", "/mmp/1/session")
+        assert dev_conn.sock.getpeercert(binary_form=True) == device_der, "msgd did not present MIND Core device certificate"
+        assert dev_conn.sock.version() == "TLSv1.3", dev_conn.sock.version()
+        dev_resp = dev_conn.getresponse()
+        nat_v1_body = dev_resp.read().decode("utf-8", errors="replace")
+        dev_conn.close()
+        assert dev_resp.status == 400 and "mmp/1" in nat_v1_body and "MC-12.4" in nat_v1_body, (dev_resp.status, nat_v1_body)
+        require(vm.command("dmesg -s keystore", raw=True), "[KEYSTORE] SIGNED TlsServer FOR PID")
 
         require(vm.command(
-            f"msg --account nat_alice register https://10.0.2.2:{native_tls_port} nat_alice --invite-file nat-inv1.txt",
-            timeout=90), f"registered nat_alice on 10.0.2.2:{native_tls_port}")
+            f"msg --account nat_alice register https://10.0.2.2:{host_fwd_port} nat_alice --invite-file nat-inv1.txt --pin {device_pin}",
+            timeout=90), f"registered nat_alice on 10.0.2.2:{host_fwd_port}")
         require(vm.command(
-            f"msg --account nat_bob register https://10.0.2.2:{native_tls_port} nat_bob --invite-file ram:nat-inv2.txt --pin {pin}",
-            timeout=90), f"registered nat_bob on 10.0.2.2:{native_tls_port}")
+            f"msg --account nat_bob register https://10.0.2.2:{host_fwd_port} nat_bob --invite-file nat-inv2.txt --pin {device_pin}",
+            timeout=90), f"registered nat_bob on 10.0.2.2:{host_fwd_port}")
 
         require(vm.command("msg --account nat_alice send nat_bob 'Hello native MIND Core msgd'", timeout=90),
                 "sent #1 to nat_bob")
         require(vm.command("msg --account nat_alice send-file nat_bob e2ee-doc.bin --caption 'Native msgd E2EE file'", timeout=90),
                 "sent file #2 to nat_bob (e2ee-doc.bin, 12.1 KB, E2EE sha256=")
+
+        # Private state in system/own/msgd is hidden from the shell and survives `svc restart msgd`.
+        require(vm.command("ls system/own/msgd", timeout=30), "DENIED")
+        require(vm.command("svc restart msgd", timeout=30), "msgd restarted: PID")
+        restarted_log = ""
+        serving_line = f"[MSGD] SERVING mmp/2 E2EE OVER HTTPS (TLS 1.3) ON TCP {native_guest_port}"
+        for _ in range(30):
+            restarted_log = vm.command("dmesg -s msgd", raw=True)
+            if ("STORE READY: accounts=2 conversations=1 blobs=1" in restarted_log
+                    and restarted_log.count(serving_line) >= 2):
+                break
+            time.sleep(2)
+        require(restarted_log, "STORE READY: accounts=2 conversations=1 blobs=1")
+        assert restarted_log.count(serving_line) >= 2, restarted_log
+
         nat_read = vm.command("msg --account nat_bob read nat_alice", timeout=90)
         require_all(nat_read, "[#1] nat_alice: Hello native MIND Core msgd",
                     "[#2] nat_alice: [file e2ee-doc.bin, 12.1 KB, E2EE]", "Native msgd E2EE file")
@@ -13685,13 +13701,14 @@ def msg_check(args, disk):
                 "saved #2 (e2ee-doc.bin, 12345 bytes, E2EE verified) to ram:nat-doc.bin")
         require(vm.command("sha256 ram:nat-doc.bin", timeout=30), e2ee_doc_sha)
 
-        nat_logs = vm.program_logs(nat_srv[1], "BLOB_GET")
+        nat_logs = vm.command("dmesg -s msgd", raw=True)
         require_all(nat_logs, "[MSGD] REGISTER:", "[MSGD] SESSION_OPEN:", "[MSGD] BLOB_PUT:", "[MSGD] MESSAGE:")
         for forbidden_log in ("Hello native MIND Core msgd", "Native msgd E2EE file", "e2ee-doc.bin",
-                              "SECRET_FILE_PAYLOAD_950_COM_0016", "inv-native-cfg-seed-01", "inv-"):
+                              "SECRET_FILE_PAYLOAD_950_COM_0016", "inv-native-cfg-seed-01", "inv-native-cfg-seed-02", "inv-"):
             assert forbidden_log not in nat_logs, (forbidden_log, nat_logs)
         assert "SECRET_FILE_PAYLOAD_950_COM_0016" not in vm.log
         assert "inv-native-cfg-seed-01" not in vm.log
+        assert "inv-native-cfg-seed-02" not in vm.log
 
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
@@ -13727,22 +13744,25 @@ def msg_check(args, disk):
                     assert secret_msg not in raw, f"plaintext/metadata {secret_msg!r} leaked into msgd file {fpath}"
         assert inspected_files >= 6, inspected_files
     finally:
-        try:
-            bridge_listener.close()
-        except OSError:
-            pass
         vm.close()
         (Path(tempfile.gettempdir()) / "mind-core-msg.log").write_text(vm.log)
         for proc in (srv, rogue):
             proc.terminate()
             proc.wait(timeout=10)
+        shutil.rmtree(native_cfg_dir, ignore_errors=True)
+        (disk / "nat-inv1.txt").unlink(missing_ok=True)
+        (disk / "nat-inv2.txt").unlink(missing_ok=True)
+        if policy_before is None:
+            policy_file.unlink(missing_ok=True)
+        else:
+            policy_file.write_text(policy_before)
         shutil.rmtree(work, ignore_errors=True)
-    print("PASS: msg: msg on MIND Core against tools/msgd and native msgd.elf over mmp/2 E2EE (X25519 + ChaCha20-Poly1305) "
+    print("PASS: msg: msg on MIND Core against tools/msgd and init-started native msgd.elf over mmp/2 E2EE (X25519 + ChaCha20-Poly1305) "
           "and TLS 1.3: mmp/1 refused by name (MC-12.4), signed key bundles and symmetric 60-digit safety numbers verified, "
           "offline/idempotent E2EE DMs and <= 256 KiB E2EE small files in DMs and rooms (> 256 KiB refused), room sender-key "
           "rotation, mind::checkpoint format 4 inbox persistence with epoch fencing (MC-6.12), full-screen TUI in wm (/send + "
-          "d download), native msgd.elf inside MIND Core, and zero plaintext/filename bytes on msgd disk (950-COM-0001..0003, "
-          "950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0017)", flush=True)
+          "d download), init FLOW_ONLY boot-service msgd.elf serving the device certificate over TLS 1.3 (950-KRN-0425), and "
+          "zero plaintext/filename bytes on msgd disk (950-COM-0001..0003, 950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0017)", flush=True)
 
 
 def mail_check(args, disk):
@@ -13771,6 +13791,9 @@ def mail_check(args, disk):
     bob_tok = "ya29.BobOAuth2BearerToken_987654"
     (disk / "alice-pw.txt").write_text(alice_pw + "\n")
     (disk / "bob-token.txt").write_text(bob_tok + "\n")
+    (disk / "mail_noparse.msh").write_text(
+        "#!msh\nrequires: console network tls\nmail --account alice check\n"
+    )
     (disk / "send-body.txt").write_text("Hardware test report from MIND Core console.\n.dot-stuffed line preserved.\n")
     attach_payload = bytes((i * 17 + 3) & 0xFF for i in range(317))
     attach_sha = hashlib.sha256(attach_payload).hexdigest()
@@ -13913,11 +13936,17 @@ def mail_check(args, disk):
         require(searched, "UID 2 [U]")
         assert "UID 1" not in searched, searched
 
-        # 7. Read hostile HTML + attachment message: real link target shown, hidden/script stripped, attachment sanitized
-        #    and saved to ram:notes.txt, and ZERO remote image requests to canary_port!
+        # 7. Read hostile HTML + attachment message: parsed inside isolated `parse --session` helper (MC-11.11),
+        #    real link target shown, hidden/script stripped, attachment sanitized and saved to ram:notes.txt, and
+        #    ZERO remote image requests to canary_port! Also verify refusal when SLOT_PARSE is withheld.
+        noparse_out = vm.command("msh mail_noparse.msh", timeout=60)
+        require_all(noparse_out, "MC-11.11", "mail exited with 4")
+
         read_out = vm.command("mail --account alice read 2 --save-attachments ram:", timeout=90)
         require_all(
             read_out,
+            "Parser: isolated parse --session helper (PID ",
+            "MC-11.11",
             "[privacy: 1 remote image(s) blocked — never fetched]",
             "https://trusted.mind.test/login <https://real-verify.mind.test/check>",
             "[attachment #1: notes.txt",
@@ -19364,6 +19393,8 @@ def wifi_join_check(vm):
             time.sleep(1)
         raise AssertionError((line, text[-3000:]))
 
+    # 100005-NET-0128: a mistyped replacement must not overwrite the good key the restarted station needs.
+    run("wifi join MIND-TEST --passphrase-file data/wifibad.txt --remember", 90, "[WIFI] REFUSED MIND-TEST: the passphrase is wrong")
     # 550-NET-0024: the remembered network outlives a restart of keystore and of wlan; the link carries traffic.
     for name in ("keystore", "wlan"):
         pid = vm.services()[name]
@@ -19378,6 +19409,7 @@ def wifi_join_check(vm):
     require(wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 120), "[WLAN] AUTO-JOIN MIND-TEST: JOINED (TRY ")
     run("wifi status", 30, "[WIFI] STATUS JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
     require(vm.service_logs("keystore", "WI-FI KEYS FOR MIND-TEST FOR PID"), "[KEYSTORE] WI-FI KEYS FOR MIND-TEST FOR PID")
+    print("PASS: a failed --remember left the earlier key usable on automatic join after restart", flush=True)
     # The restarted station is a new card: its lease comes before the echo (000-NET-0053: gate 68 pinged at once, NoNetwork).
     leased_and_pinged()
     # The network lost: the access point sends a deauthentication and is away for 25 s. The station's own rejoin finds no
@@ -20987,7 +21019,8 @@ def slow_radio_check(args):
     """550-NET-0030: wlansim built with `slow` answers nothing for its first 60 s, and for 20 s after the station asks
     (ARP) for 10.0.4.99. While the radio is silent the wired card's network works at once: each ping answered within 2 s,
     and a page fetched over TCP; the station joins once the radio answers; when the station's radio goes silent after the
-    join, the wired card keeps working the same way."""
+    join, the wired card keeps working the same way, wlan withdraws the link and the stack takes the wireless card down
+    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works."""
     if not args.slow_radio_elf or not raw_tools():
         print("SKIP: the slow radio needs wlansim built with `slow` (scripts/x86_fixtures.sh) and mtools", flush=True)
         return
@@ -21006,7 +21039,15 @@ def slow_radio_check(args):
         page = vm.command(f"fetch 10.0.2.2:{web.server_address[1]} {path}")
         require(page, "HTTP/1.0 200 OK"); require(page, f"hello from the host: {path}")
 
-    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\n"
+    def until(name, pattern, seconds):  # what service `name` logged since the last read, until `pattern` (`logs` drains)
+        log, deadline = "", time.monotonic() + seconds
+        while not re.search(pattern, log):
+            assert time.monotonic() < deadline, (name, pattern, log[-2000:])
+            log += vm.command(f"logs {vm.services()[name]}", raw=True)
+            time.sleep(.5)
+        return log
+
+    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.1 icmp\n"
     with tempfile.TemporaryDirectory(prefix="smoke-slow-radio-", dir=ROOT / IMAGE) as temp:
         image, _, _ = raw_fat_image(Path(temp), {"wlansim.elf": args.slow_radio_elf},
                                     extra={"netpolicy.txt": policy, "data/wifijoin.txt": b"MIND-TEST\nmind test passphrase\n"})
@@ -21032,24 +21073,42 @@ def slow_radio_check(args):
             # 550-NET-0035 stage B: once the radio answers, the station's first scan listens for the country, and a join
             # meanwhile is refused as busy; so the check waits for the country the access point announces.
             require(vm.service_logs("wlan", "[WLAN] COUNTRY "), "[WLAN] COUNTRY UZ (NONE CHOSEN; ANNOUNCED BY 1 OF THE 1 ACCESS POINTS")
-            # Where the station's last scan missed the network, the join scans once by itself, then joins (550-APP-0098).
+            # Where the station's last scan missed the network, the join scans by itself, up to three times 3 s apart,
+            # then joins (550-APP-0098, 550-APP-0251): the last scan it made heard the network.
             join = "wifi join MIND-TEST --passphrase-file data/wifijoin.txt"
             joined = front_command(vm, join, 90)  # with a join's wait (60 s at most in wifi)
             require(joined, "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
-            scan = re.search(r"\[WIFI\] THE LAST SCAN DID NOT HEAR MIND-TEST: SCANNED, \d+ ACCESS POINTS, (IT AMONG THEM|NOT IT)", joined)
-            assert scan is None or scan.group(1) == "IT AMONG THEM", joined
+            scans = re.findall(r"\[WIFI\] (?:THE LAST SCAN DID NOT HEAR MIND-TEST: SCANNED|NOT HEARD YET MIND-TEST: SCAN [23] OF 3), \d+ ACCESS POINTS, (IT AMONG THEM|NOT IT)", joined)
+            assert not scans or scans[-1] == "IT AMONG THEM", joined
             require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.4.15"), "[NETSTACK] DHCP 10.0.4.15/24 GATEWAY 10.0.4.1")
             # The station's radio goes silent: the station's card stops answering, and the wired card keeps working.
             vm.command("ping 10.0.4.99")
             require(vm.service_logs("wlansim", "[WLANSIM] SILENT FOR 20 S"), "[WLANSIM] SILENT FOR 20 S")
             stalled = pings(vm.command("ping 10.0.2.2"))
             fetched("/station-silent")
+            # 100005-NET-0131 (MOB's A110): a silent radio sends no link-down, so wlan withdraws the link itself after
+            # RADIO_SILENT_MS and the stack takes the wireless card down; the wired card still works. Once the radio
+            # answers, the station joins the network a client joined this boot by itself, and the card has its lease.
+            # The station's own beacon watch (SILENCE_MS) may have lost the network first: then a rejoin is withdrawn.
+            withdrawn = re.search(r"\[WLAN\] THE (LINK|JOIN) WITHDRAWN: THE RADIO HAS NOT ANSWERED FOR \d+ S, NO EVENT OF ITS WILL SAY SO",
+                                  until("wlan", r"THE (LINK|JOIN) WITHDRAWN", 30))
+            assert withdrawn, "wlan withdrew nothing from the silent radio"
+            down = re.search(r"\[NETSTACK\] CARD (\d+) LINK DOWN", until("netstack", r"CARD \d+ LINK DOWN", 10))
+            wired = pings(vm.command("ping 10.0.2.2"))
+            until("wlansim", r"\[WLANSIM\] ANSWERING AGAIN", 40)
+            until("wlan", r"\[WLAN\] AUTO-JOIN MIND-TEST: JOINED", 120)
+            back = until("netstack", rf"CARD {down[1]} BACK ON ITS NETWORK AFTER \d+ MS|\[NETSTACK\] DHCP 10\.0\.4\.15/24 GATEWAY 10\.0\.4\.1", 60)
+            how = "its address kept" if "BACK ON ITS NETWORK" in back else "a new lease"
+            require(vm.command("ping 10.0.4.1"), "PING: 3 SENT, 3 RECEIVED")
             assert "FAULT PID=" not in vm.command("faults")
         finally:
             vm.close()
             web.shutdown()
     print(f"PASS: a radio that answers late: the wired card's pings answered within {silent} ms and a page fetched while it was "
           f"silent, the station joined once it answered and its first scan had found the country; with the joined station's radio silent, within {stalled} ms and a page fetched", flush=True)
+    print(f"PASS: the joined station's silent radio (100005-NET-0131): wlan withdrew the {withdrawn[1].lower()} with no event of the radio's, "
+          f"the stack took card {down[1]} down, the wired card answered within {wired} ms, and once the radio answered the station "
+          f"joined MIND-TEST by itself and card {down[1]} came back with {how}", flush=True)
 
 
 def _roots_with_test_ca(certificates, disk):
@@ -24719,6 +24778,25 @@ AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish 
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none"
 
 
+def request_words(data):
+    """A program's `.mind_request` note read from its ELF's section (100005-KRN-0416): (flags, MiB, the second word),
+    or None for a file without one."""
+    if data[:4] != b"\x7fELF" or len(data) < 64:
+        return None
+    shoff, shnum, shstrndx = int.from_bytes(data[0x28:0x30], "little"), int.from_bytes(data[0x3C:0x3E], "little"), int.from_bytes(data[0x3E:0x40], "little")
+    section = lambda i: data[shoff + i * 64:shoff + i * 64 + 64]
+    strtab = section(shstrndx)
+    names = data[int.from_bytes(strtab[0x18:0x20], "little"):][:int.from_bytes(strtab[0x20:0x28], "little")]
+    for i in range(shnum):
+        s = section(i)
+        at = int.from_bytes(s[:4], "little")
+        if names[at:at + 14] == b".mind_request\0":
+            note = data[int.from_bytes(s[0x18:0x20], "little"):][:20]
+            if note[:8] == b"MINDREQ2":
+                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (8, 12, 16))
+    return None
+
+
 def wm_suite(vm):
     """The window manager (issue 088): fm, clock and top in three windows on one screen (text frames and content, the
     clock's pixels); keys reach only the window in front; halves, quarters, maximize and snapping by keys and by
@@ -24799,7 +24877,7 @@ def wm_suite(vm):
         vm.hmp("sendkey ctrl-alt-f5")
         vm.serial(enter=False)
         while not shells("".join(seen)) - before:
-            wait('"shell"', lines=0)
+            wait('"shell', lines=0)  # "shell", or "shell 2" while another is open
         window = int((shells("".join(seen)) - before).pop())
         while window not in state()[2] or state()[1] != window:
             wait()
@@ -26542,9 +26620,16 @@ def wm_suite(vm):
             keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
             return view
 
+        # It asks for Effector's bench lines (more::BENCH), which only the shell lends: wm starts it in the shell's window,
+        # and the shell says the second word and lends the copy (100005-KRN-0416).
+        bench_lent = r"\[SHELL\] PANELGRID PID (\d+) ASKS IN ITS SECOND WORD 0x1: BENCH CLIENT LENT"
+        shells_before = shells("".join(seen))  # the shell's window the route opens is closed at the end
         mark = len(seen)
-        run_line("panelgrid", "STARTED panelgrid")
-        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        run_line("panelgrid", "ASKS IN ITS SECOND WORD")
+        through = "[WM] THROUGH THE SHELL: panelgrid: started in the shell's window, which lends it Effector's bench lines"
+        if through not in "".join(seen[mark:]):
+            wait(through, lines=0)
+        pid = re.findall(bench_lent, "".join(seen[mark:]))[-1]
         while not windows_of(pid):
             wait("[WM] WINDOW", lines=0)
         console = windows_of(pid)[0]
@@ -26552,6 +26637,11 @@ def wm_suite(vm):
             wait()
         listed = re.search(r"\[PANELGRID\] SCREENS: (\S+) (\d+)x(\d+)", logged(pid, "[PANELGRID] SCREENS: "))
         name, width, height = listed[1], int(listed[2]), int(listed[3])
+        # The copy held, and the gateway asked for lines: no mode runs it here, so it does not answer.
+        log = logged(pid, "[PANELGRID] BENCH: THE EFFECTOR GATEWAY ")
+        require(log, "[PANELGRID] BENCH: THE SHELL'S BENCH CLIENT HELD IN SLOT 48: EFFECTOR'S LINES RUN AS THIS CONSOLE'S")
+        gateway = re.search(r"\[PANELGRID\] BENCH: THE EFFECTOR GATEWAY (ANSWERS|DOES NOT ANSWER \(\w+\))", log)
+        assert gateway, log[-2000:]
         view = granted(name, 1)
         corners = ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1))
         white = b"\xff\xff\xff"
@@ -26640,8 +26730,8 @@ def wm_suite(vm):
             keys("down")
         assert at() == "Tests and performance>panelgrid", at()
         mark = len(seen)
-        keys("ret", text="STARTED panelgrid")
-        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        keys("ret", text="ASKS IN ITS SECOND WORD")
+        pid = re.findall(bench_lent, "".join(seen[mark:]))[-1]
         while not windows_of(pid):
             wait("[WM] WINDOW", lines=0)
         console = windows_of(pid)[0]
@@ -26669,17 +26759,30 @@ def wm_suite(vm):
         keys("left")
         keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
         acknowledged(pid, view, "esc")
+        assert re.findall(bench_lent, "".join(seen[mark:]))[-1] == pid, "".join(seen[mark:])[-2000:]
         ended(console)
         if state()[1] != shell:
             front(shell)
         close_shell(shell)
+        for opened in sorted(int(w) for w in shells("".join(seen)) - shells_before if int(w) in state()[2]):
+            if state()[1] != opened:
+                front(opened)
+            close_shell(opened)
+        # panelgrid alone holds the bench client: the only program on the boot disk that asks for it in its second word,
+        # and the only one the shell lent it to here.
+        asking = sorted(p.stem for p in (ROOT / vm.disk).glob("*.elf") if (request_words(p.read_bytes()) or (0, 0, 0))[2] & 1)
+        assert asking == ["panelgrid"], asking
+        lent_to = set(re.findall(r"\[SHELL\] (\S+) PID \d+ ASKS IN ITS SECOND WORD", "".join(seen)))
+        assert lent_to == {"PANELGRID"}, lent_to
         print(f"PASS: wm: panelgrid (100005-APP-0213) from the run line: its console named {name} {width} × {height}; `start` asked "
               f"for it whole and wm granted it after the user's yes; the frames and then the 16-pixel grid covered the raster at "
               f"1:1 (the white edge on its four corner pixels, lines at their insets), each frame SUBMITTED once wm counted it "
               f"handed on (generation {first[1]}); Esc stopped the session and gave the desk back, whose next click was a click; "
               "Alt+F ended a second grant and the session with it; Esc at the console ended panelgrid. Started from the launcher "
               "(Tests and performance) and from the shell's window (`panelgrid start --screen`), each frame 0 was SUBMITTED once; "
-              "q and Esc stopped them, and the next click was a click", flush=True)
+              "q and Esc stopped them, and the next click was a click. Each start went through the shell, which said panelgrid's "
+              "second word (0x1, BENCH) and lent it Effector's bench client in slot 48; panelgrid held it and asked the gateway "
+              f"(it {gateway[1].lower()}); panelgrid is the only program on the boot disk asking for it, and the only one lent it", flush=True)
         return name, width, height
 
     panel_screen = panelgrid_window()
@@ -26770,7 +26873,7 @@ def wm_suite(vm):
     text = "".join(seen)
     view = int(re.search(r"\[WM\] WHOLE (\d+) GRANTED, SCREEN 0, ON THE OWNER'S LIST", text)[1])
     assert "ASKED, SCREEN" not in text and "MODE=GRANT" not in text, text[-2000:]
-    pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", text)[-1]
+    pid = re.findall(r"\[SHELL\] PANELGRID PID (\d+) ASKS IN ITS SECOND WORD 0x1: BENCH CLIENT LENT", text)[-1]
     said = []
     for _ in range(40):
         time.sleep(.5)
@@ -26786,12 +26889,14 @@ def wm_suite(vm):
     require(log, f"[PANELGRID] GRANTED {name} WHOLE: {width}x{height} IN GENERATION ")
     keys("esc")
     until(f"[WM] WHOLE {view} ENDED")
+    # Started through the shell (more::BENCH): its console and the shell's window that started it.
     vm.hmp("sendkey alt-x"); vm.serial(enter=False)
-    require(wait("CLOSE ALL:", lines=0).replace("\n", ""), "CLOSE ALL: 1 WINDOWS")
+    require(wait("CLOSE ALL:", lines=0).replace("\n", ""), "CLOSE ALL: 2 WINDOWS")
     time.sleep(1); vm.collect(); vm.output = ""
     require(vm.command("write data/wm.conf background = none"), "WROTE")
     print(f"PASS: wm: the owner's list (100005-APP-0213): with whole-screen = panelgrid in data/wm.conf, `wm panelgrid start "
-          f"--screen {name}` was given the screen whole without the question, by its task's name; frame 0 SUBMITTED; Esc gave it back", flush=True)
+          f"--screen {name}` started in the shell's window, which lent it the bench client, and was given the screen whole "
+          "without the question, by its task's name; frame 0 SUBMITTED; Esc gave it back", flush=True)
     # The shell killed while wm runs (ASR's request; the maintainer, 2026-10-22: "wm must not fall in such cases"): init
     # starts it again, and the new shell gives the wm still running the screen; wm's keys then work as before.
     seen.clear()
@@ -27020,8 +27125,10 @@ def touch_mode(vm):
     """wm's touch mode (100005-APP-0197, 100005-APP-0203), QEMU's VirtIO tablet standing in for a touch panel: it is no
     phone (MC-12.1). At 100 % on 1280 x 800 a target is 9 x 5 cells (72 x 80 pixels). The icon opens the launcher, a tap
     enters Files, holding fm pins it without starting it, the desk's shortcut starts fm; the on-screen keyboard's icon shows
-    its keys and ▼ hides them, Run shows them and a word typed on them starts a program; the next wm keeps the shortcut;
-    holding it offers to remove it, and Remove does."""
+    its keys and ▼ hides them, Run shows them and a word typed on them starts a program; a window fills the area between
+    the bars, a finger from the left edge opens the launcher and one from the bottom the list of windows (100005-APP-0197
+    items 3 and 4); the next wm keeps the shortcut; a finger held on the desktop opens its menu; holding the shortcut offers
+    to remove it, and Remove does."""
     def touch_at(cx, cy, text, hold=0.0):
         # A finger on the middle of cell (cx, cy) for `hold` seconds; the log once `text` came.
         start = len(vm.log)
@@ -27047,7 +27154,10 @@ def touch_mode(vm):
     out = touch_at(25, 8, "SHORTCUTS=fm", hold=.9)  # fm, Files' first: held, so pinned and not started
     require(out, "[WM] SHORTCUTS fm: fm; SAVED")
     assert "[WM] STARTED fm" not in out, "a hold started fm"
+    start = len(vm.log)
     touch_at(10, 4, "[WM] STARTED fm")  # the shortcut's tile, at the desk's top-left
+    # In touch mode a window fills the area between the bars, which stay (100005-APP-0197 item 3).
+    require(logged(vm, start, " AT 0,1 160X48", timeout=15), "\" AT 0,1 160X48")
 
     # The on-screen keyboard (100005-APP-0197 item 5): at 1280 x 800 and 100 % its four rows of 5 cells lie on rows 29
     # to 48, above the status line, 22 half keys across the 160 cells.
@@ -27059,6 +27169,33 @@ def touch_mode(vm):
         # The state wm logged last since `start`, once the finger's lift came too.
         time.sleep(.5); vm.collect()
         return [l for l in to_ordinal(ANSI.sub("", vm.log[start:]).replace("\r", "")).splitlines() if "[WM] MODE=" in l][-1]
+
+    # Gestures (100005-APP-0197 item 4): a finger that comes in 64 pixels from the left edge opens the launcher, one from
+    # the bottom the list of windows; the finger is wm's until it lifts, and Esc closes either.
+    def swipe(points, text):
+        start = len(vm.log)
+        vm.tablet_at(*points[0])
+        time.sleep(.1)
+        vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+        for x, y in points[1:]:
+            time.sleep(.05)
+            vm.tablet_at(x, y)
+        time.sleep(.1)
+        vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+        logged(vm, start, text, timeout=15)
+        return state(start)
+
+    def esc():
+        start = len(vm.log)
+        vm.hmp("sendkey esc"); vm.serial(enter=False)
+        logged(vm, start, "MODE=NORMAL", timeout=12)
+
+    out = swipe([(2, 408), (20, 408), (40, 410), (60, 410), (84, 410)], "MODE=LAUNCHER")  # over fm's left frame
+    assert "[WM] MODE=LAUNCHER" in out and "FINGER" not in out, out
+    esc()
+    out = swipe([(640, 796), (640, 780), (642, 760), (642, 740), (642, 716)], "MODE=LIST")  # up from the status line
+    assert "[WM] MODE=LIST" in out and "FINGER" not in out, out
+    esc()
 
     start = len(vm.log)
     touch_at(14, 46, "KEYBOARD=EN")  # its icon, right of the launcher's
@@ -27082,6 +27219,12 @@ def touch_mode(vm):
     time.sleep(1); vm.collect(); vm.output = ""
     require(vm.command("cat data/wm.conf"), "shortcuts = fm: fm")
     require(wm("[WM] READY"), "; touch = on; shortcuts = fm: fm")
+    # Held on the desktop: its menu, where the finger is (a tap there opens nothing; wm logs its state at the lift).
+    start = len(vm.log)
+    touch_at(70, 26, "MODE=MENU", hold=.9)
+    out = state(start)
+    assert "[WM] MODE=MENU" in out and "FINGER" not in out, out
+    esc()
     require(touch_at(10, 4, "UNPIN=fm", hold=.9), "MODE=UNPIN")
     touch_at(70, 26, "[WM] SHORTCUTS none; SAVED")  # Remove, in the offer at the desk's middle
     start = len(vm.log)
@@ -27091,8 +27234,10 @@ def touch_mode(vm):
     vm.command("rm data/wm.conf")
     print("PASS: wm touch mode (100005-APP-0197, 100005-APP-0203) with QEMU's VirtIO tablet for a finger: data/wm.conf's touch = on, "
           "the icon opened the launcher, a tap entered Files, holding fm pinned it without starting it, the desk's shortcut "
-          "started fm, the keyboard's icon showed its keys and ▼ hid them, Run showed them and clock typed on them with ↵ "
-          "started clock, the next wm kept the shortcut, holding it offered to remove it and Remove did", flush=True)
+          "started fm, which filled the area between the bars, a finger from the left edge opened the launcher and one from "
+          "the bottom the list of windows, the keyboard's icon showed its keys and ▼ hid them, Run showed them and clock "
+          "typed on them with ↵ started clock, the next wm kept the shortcut, a finger held on the desktop opened its menu, "
+          "holding the shortcut offered to remove it and Remove did", flush=True)
 
 
 def tablet_suite(vm, wav):

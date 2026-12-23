@@ -256,7 +256,6 @@ def cmd_candidate(args):
 MACHINES = {
     "i9": {"agent": "i9_4e6882212251", "run_as": None,
            "env": "export NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1"},
-    "rz": {"agent": "un-rizen_2a8b108d5593", "run_as": "un", "env": ""},
     "pcu": {"agent": "PCU_585240b00e8a", "run_as": "un", "env": ""},
     # The maintainer's gate machines of 2026-10-28 (docs/effector.md, section 1): the agent runs as un, in sh.
     "acc1": {"agent": "acc-1_e9f12f8b0550", "run_as": None, "env": ""},
@@ -264,100 +263,26 @@ MACHINES = {
     # x32-128 (i9-14900K, 2026-11-03, the maintainer): the agent runs as gater, in sh; clones under its home.
     "x32": {"agent": "x32-128_f5832ee52625", "run_as": None, "env": "", "home": "/home/gater"},
 }
-# Lanes: one queue of the track on one machine ("rz-2": its second clone there, docs/effector.md, section 3, rule 1).
-# Each preset is a measured split; a group no preset names runs on its part's default lane.
-PRESETS = {
-    # Gate g0141: i9 the long x86 groups, un-rizen the host part, the short x86 groups and most of aarch64.
-    "full": {
-        "i9": ["x86: keys, shell, tools", "x86: the window manager", "x86: boot, display, shell, memory, clock", "x86: network, TLS and Effector", "x86: files and block writes", "x86: the updater and an update through the link",
-               "x86: services, storage, audio", "x86: scheduling, isolation, heap", "x86: NVMe boot disk", "x86: 16 CPUs",
-               "x86: RAM above 4 GiB", "x86: reproducible build"],
-        "rz": ["network driver without legacy", "host tests", "models (TLC)", "x86: one CPU", "x86: AVX state", "x86: AVX state, one CPU", "x86: no PIT",
-               "x86: x2APIC", "x86: padded vector area", "x86: protection probes", "x86: TSC measured again", "x86: the watchdog",
-               "x86: USB image", "x86: Secure Boot with our keys"],
-        "rz-2": ["aarch64: boot and fault containment", "aarch64: programs, shell and four CPUs", "aarch64: files and the block store", "aarch64: network, TLS and Effector", "aarch64: the updater and the modes",
-                 "aarch64: an update through the link",
-                 "aarch64: 16 CPUs"],
-        "pcu": ["aarch64: RAM, ACPI and PCI above 4 GiB", "aarch64: network above 4 GiB", "aarch64: GICv2 with GICv2m", "aarch64: NVMe boot disk"],
-        "default": {"host": "rz", "x86": "i9", "aarch64": "rz-2"},
-    },
-    # Round 34: i9 offline since 2026-10-24 19:32 UTC; its groups run on a third clone on un-rizen, the other lanes as in "full".
-    "i9-on-rz": {
-        "rz-3": ["x86: keys, shell, tools", "x86: the window manager", "x86: boot, display, shell, memory, clock", "x86: network, TLS and Effector", "x86: files and block writes", "x86: the updater and an update through the link",
-                 "x86: services, storage, audio", "x86: scheduling, isolation, heap", "x86: NVMe boot disk", "x86: 16 CPUs",
-                 "x86: RAM above 4 GiB", "x86: reproducible build"],
-        "rz": ["network driver without legacy", "host tests", "models (TLC)", "x86: one CPU", "x86: AVX state", "x86: AVX state, one CPU", "x86: no PIT",
-               "x86: x2APIC", "x86: padded vector area", "x86: protection probes", "x86: TSC measured again", "x86: the watchdog",
-               "x86: USB image", "x86: Secure Boot with our keys"],
-        "rz-2": ["aarch64: boot and fault containment", "aarch64: programs, shell and four CPUs", "aarch64: files and the block store", "aarch64: network, TLS and Effector", "aarch64: the updater and the modes",
-                 "aarch64: an update through the link",
-                 "aarch64: 16 CPUs"],
-        "pcu": ["aarch64: RAM, ACPI and PCI above 4 GiB", "aarch64: network above 4 GiB", "aarch64: GICv2 with GICv2m", "aarch64: NVMe boot disk"],
-        "default": {"host": "rz", "x86": "rz-3", "aarch64": "rz-2"},
-    },
-    # 2026-10-28, with the maintainer's acc-1 and acc-2 (docs/effector.md, section 1): the long x86 groups there, one lane
-    # each; i9 the group with the Effector suite (the fixture needs Python 3.11, they have 3.10: requests-EFF.md); the host
-    # part (Python 3.11 for models.py) and the short x86 groups on un-rizen; aarch64 as in "full".
-    "wide": {
-        "i9": ["x86: boot, display, shell, memory, clock", "x86: network, TLS and Effector"],
-        "acc1": ["x86: keys, shell, tools", "x86: the window manager", "x86: RAM above 4 GiB", "x86: scheduling, isolation, heap"],
-        "acc2": ["x86: files and block writes", "x86: the updater and an update through the link", "x86: services, storage, audio", "x86: reproducible build", "x86: NVMe boot disk"],
-        "rz": ["network driver without legacy", "host tests", "models (TLC)", "x86: one CPU", "x86: AVX state", "x86: AVX state, one CPU", "x86: no PIT",
-               "x86: x2APIC", "x86: padded vector area", "x86: protection probes", "x86: TSC measured again", "x86: the watchdog",
-               "x86: USB image", "x86: Secure Boot with our keys", "x86: 16 CPUs"],
-        "rz-2": ["aarch64: boot and fault containment", "aarch64: programs, shell and four CPUs", "aarch64: files and the block store", "aarch64: network, TLS and Effector", "aarch64: the updater and the modes",
-                 "aarch64: an update through the link",
-                 "aarch64: 16 CPUs"],
-        "pcu": ["aarch64: RAM, ACPI and PCI above 4 GiB", "aarch64: network above 4 GiB", "aarch64: GICv2 with GICv2m", "aarch64: NVMe boot disk"],
-        "default": {"host": "rz", "x86": "acc2", "aarch64": "rz-2"},
-    },
-    # "wide" while i9 is busy or offline: its group first on un-rizen's first lane.
-    "wide-no-i9": {
-        "acc1": ["x86: keys, shell, tools", "x86: the window manager", "x86: RAM above 4 GiB", "x86: scheduling, isolation, heap"],
-        "acc2": ["x86: files and block writes", "x86: the updater and an update through the link", "x86: services, storage, audio", "x86: reproducible build", "x86: NVMe boot disk"],
-        "rz": ["x86: boot, display, shell, memory, clock", "x86: network, TLS and Effector", "network driver without legacy", "host tests", "models (TLC)",
-               "x86: one CPU", "x86: AVX state", "x86: AVX state, one CPU", "x86: no PIT", "x86: x2APIC", "x86: padded vector area",
-               "x86: protection probes", "x86: TSC measured again", "x86: the watchdog", "x86: USB image", "x86: Secure Boot with our keys",
-               "x86: 16 CPUs"],
-        "rz-2": ["aarch64: boot and fault containment", "aarch64: programs, shell and four CPUs", "aarch64: files and the block store", "aarch64: network, TLS and Effector", "aarch64: the updater and the modes",
-                 "aarch64: an update through the link",
-                 "aarch64: 16 CPUs"],
-        "pcu": ["aarch64: RAM, ACPI and PCI above 4 GiB", "aarch64: network above 4 GiB", "aarch64: GICv2 with GICv2m", "aarch64: NVMe boot disk"],
-        "default": {"host": "rz", "x86": "acc2", "aarch64": "rz-2"},
-    },
-    # Gate g0142: while another track's gate loads i9, its groups go to un-rizen's two lanes.
-    "no-i9": {
-        "rz": ["network driver without legacy", "host tests", "models (TLC)", "x86: keys, shell, tools", "x86: the window manager",
-               "x86: boot, display, shell, memory, clock", "x86: network, TLS and Effector", "x86: one CPU", "x86: AVX state", "x86: AVX state, one CPU", "x86: no PIT", "x86: x2APIC",
-               "x86: padded vector area", "x86: protection probes", "x86: TSC measured again", "x86: the watchdog", "x86: USB image",
-               "x86: Secure Boot with our keys"],
-        "rz-2": ["aarch64: boot and fault containment", "aarch64: programs, shell and four CPUs", "aarch64: files and the block store", "aarch64: network, TLS and Effector", "aarch64: the updater and the modes",
-                 "aarch64: an update through the link",
-                 "aarch64: 16 CPUs", "x86: files and block writes", "x86: the updater and an update through the link", "x86: services, storage, audio", "x86: scheduling, isolation, heap",
-                 "x86: NVMe boot disk", "x86: 16 CPUs", "x86: RAM above 4 GiB", "x86: reproducible build"],
-        "pcu": ["aarch64: RAM, ACPI and PCI above 4 GiB", "aarch64: network above 4 GiB", "aarch64: GICv2 with GICv2m", "aarch64: NVMe boot disk"],
-        "default": {"host": "rz", "x86": "rz", "aarch64": "rz-2"},
-    },
-}
+# Lanes: one queue of the track on one machine ("x32-2": its second clone there, docs/effector.md, section 3, rule 1).
 BUILDS = {"x86": ["build (x86)", "build (x86 test programs)"], "aarch64": ["build (aarch64)"]}
 # A pool holds no list per lane: each lane, as it frees, takes the group worth the most to it from one queue, and builds
 # a part's image the first time it takes one of its groups (the maintainer's ask, 2026-10-29). The parts each machine
-# runs (docs/effector.md, section 1): the host part on un-rizen and x32-128 (sshd and Python 3.11 for the host tests and
+# runs (docs/effector.md, section 1): the host part on x32-128 (sshd and Python 3.11 for the host tests and
 # the models), aarch64 nowhere on i9 (WSL2) and nowhere on PCU, whose clean aarch64 build took up to an hour (r246b,
 # r250); PCU builds x86 and runs its short groups (the maintainer, 2026-12-19, 000-KRN-0419).
-POOL_PARTS = {"i9": {"x86"}, "rz": {"host", "x86", "aarch64"}, "acc1": {"x86", "aarch64"}, "acc2": {"x86", "aarch64"}, "pcu": {"x86"},
+POOL_PARTS = {"i9": {"x86"}, "acc1": {"x86", "aarch64"}, "acc2": {"x86", "aarch64"}, "pcu": {"x86"},
               "x32": {"host", "x86", "aarch64"}}
-# Two lanes on un-rizen: with a third, round 44's kbench measured a call and reply at 7 ms against its 1 ms limit, and
-# the groups there ran a third longer than alone. Two on x32-128 too (32 threads, PL1 = PL2 = 200 W), each its own clone.
+# Two lanes on x32-128 (32 threads, PL1 = PL2 = 200 W), each its own clone; the Ryzen's were retired on 2026-12-20
+# (000-KRN-0422).
 POOLS = {
-    "pool": ["i9", "acc1", "acc2", "rz", "rz-2", "pcu", "x32", "x32-2"],
-    "pool-no-i9": ["acc1", "acc2", "rz", "rz-2", "pcu", "x32", "x32-2"],
+    "pool": ["i9", "acc1", "acc2", "pcu", "x32", "x32-2"],
+    "pool-no-i9": ["acc1", "acc2", "pcu", "x32", "x32-2"],
 }
 BUILT_BY = {"host": "x86", "x86": "x86", "aarch64": "aarch64"}  # the image a part's groups read
-# A clean build of each image (and the x86 test programs), round 43; a machine not named here takes un-rizen's.
-BUILD_SECONDS = {"rz": {"x86": 515, "aarch64": 498}, "i9": {"x86": 280}, "acc1": {"x86": 320, "aarch64": 500},
+# A clean build of each image (and the x86 test programs), round 43; a machine not named here takes acc-1's.
+BUILD_SECONDS = {"i9": {"x86": 280}, "acc1": {"x86": 320, "aarch64": 500},
                  "acc2": {"x86": 380, "aarch64": 500}, "pcu": {"x86": 1200}}
-build_seconds = lambda lane, arch: BUILD_SECONDS.get(lane.split("-")[0], {}).get(arch, BUILD_SECONDS["rz"][arch])
+build_seconds = lambda lane, arch: BUILD_SECONDS.get(lane.split("-")[0], {}).get(arch, BUILD_SECONDS["acc1"][arch])
 DEFAULT_SECONDS = 600
 # Seconds each group took in round 235's gate (bbe1f205fb9e, 2026-12-12: acc-1, acc-2 and x32-128's two lanes), and the
 # groups added since, timed alone. A gate's records replace them, but only records of the same set of groups (estimates),
@@ -498,33 +423,6 @@ def ci_groups(tree):
         out = subprocess.run(["bash", "scripts/ci_local.sh", "--list", "--only", part], cwd=tree, capture_output=True, text=True, check=True)
         parts[part] = [line for line in out.stdout.splitlines() if line.strip()]
     return parts
-
-
-def plan(parts, preset, lanes=None):
-    """{lane: [(part, group)]}: each lane's builds first, then its groups; every group of `parts` placed once."""
-    chosen = PRESETS[preset]
-    part_of = {group: part for part, groups in parts.items() for group in groups}
-    builds = {g for names in BUILDS.values() for g in names}
-    placed, out = set(), {}
-    for lane, groups in chosen.items():
-        if lane == "default" or (lanes and lane not in lanes):
-            continue
-        out[lane] = [(part_of[g], g) for g in groups if g in part_of]
-        placed.update(g for _, g in out[lane])
-    for group, part in part_of.items():
-        if group in placed or group in builds:
-            continue
-        lane = chosen["default"][part]
-        if lanes and lane not in lanes:
-            lane = next(iter(out))
-        out.setdefault(lane, []).append((part, group))
-    for lane, entries in out.items():
-        out[lane] = builds_for(lane_parts(entries), part_of) + entries
-    return out
-
-
-def lane_parts(entries):
-    return {part for part, _ in entries}
 
 
 def builds_for(parts, part_of, done=()):
@@ -1009,19 +907,13 @@ def cmd_gate(args):
     expected = [g for groups in parts.values() for g in groups]
     exact = "--group =NAME" in (tree / "scripts/ci_local.sh").read_text()  # the candidate's own ci_local.sh
     builds = {b for names in BUILDS.values() for b in names}
-    if args.preset in POOLS:
-        layout = None
-        pool_lanes = [lane for lane in POOLS[args.preset] if not lanes or lane in lanes]
-        queue = [(part_of[g], g) for g in expected if g not in builds]
-        seconds = estimates(WORK, expected)
-        taken, minutes, left = simulate(pool_lanes, queue, seconds)
-        for lane, groups in taken.items():
-            print(f"{lane} (estimated): " + "; ".join(groups))
-        print(f"pool {args.preset}: about {minutes} minutes if the estimates hold" + (f"; no lane runs {left}" if left else ""))
-    else:
-        layout = plan(parts, args.preset, lanes)
-        for lane, entries in layout.items():
-            print(f"{lane}: " + "; ".join(g for _, g in (entries if exact else runs_for(entries))))
+    pool_lanes = [lane for lane in POOLS[args.preset] if not lanes or lane in lanes]
+    queue = [(part_of[g], g) for g in expected if g not in builds]
+    seconds = estimates(WORK, expected)
+    taken, minutes, left = simulate(pool_lanes, queue, seconds)
+    for lane, groups in taken.items():
+        print(f"{lane} (estimated): " + "; ".join(groups))
+    print(f"pool {args.preset}: about {minutes} minutes if the estimates hold" + (f"; no lane runs {left}" if left else ""))
     if args.dry_run:
         return
     published = state.get("published")
@@ -1042,8 +934,7 @@ def cmd_gate(args):
         gate.leases = {}
     threading.Thread(target=gate.renew_leases, daemon=True).start()
     try:
-        green, problems = run_gate(args, gate, layout, effector, pool_lanes if layout is None else None, queue if layout is None else None,
-                                   part_of, seconds if layout is None else None, expected, commit)
+        green, problems = run_gate(args, gate, effector, pool_lanes, queue, part_of, seconds, expected, commit)
     finally:
         gate.release_leases()
     gate.save(expected, problems)
@@ -1055,21 +946,16 @@ def cmd_gate(args):
     sys.exit(0 if green else 1)
 
 
-def run_gate(args, gate, layout, effector, pool_lanes, queue, part_of, seconds, expected, commit):
+def run_gate(args, gate, effector, pool_lanes, queue, part_of, seconds, expected, commit):
     """The gate's groups, then each failed or unrun group once more, alone: (green, problems)."""
-    if layout is None:
-        endpoints = effector.endpoints()
-        pool_lanes, off = online_lanes(pool_lanes, endpoints)
-        for lane, seen in off.items():
-            gate.log(f"{lane}: its machine is off (last seen {seen}); the other lanes take its groups")
-        for machine, load in machine_loads(pool_lanes, endpoints).items():
-            gate.log(f"{machine}: {load}")
-        gate.pool(pool_lanes, queue, part_of, seconds, WORK / f"gate-{commit[:12]}-taken.json")
-        gate.log("lanes: " + "; ".join(f"{lane} {m} min, {n} groups" for lane, (m, n) in sorted(lane_minutes(gate.results).items())))
-    else:
-        threads = [threading.Thread(target=gate.lane_run, args=(lane, entries)) for lane, entries in layout.items()]
-        for thread in threads: thread.start()
-        for thread in threads: thread.join()
+    endpoints = effector.endpoints()
+    pool_lanes, off = online_lanes(pool_lanes, endpoints)
+    for lane, seen in off.items():
+        gate.log(f"{lane}: its machine is off (last seen {seen}); the other lanes take its groups")
+    for machine, load in machine_loads(pool_lanes, endpoints).items():
+        gate.log(f"{machine}: {load}")
+    gate.pool(pool_lanes, queue, part_of, seconds, WORK / f"gate-{commit[:12]}-taken.json")
+    gate.log("lanes: " + "; ".join(f"{lane} {m} min, {n} groups" for lane, (m, n) in sorted(lane_minutes(gate.results).items())))
     _, problems = verdict(expected, gate.results)
     if gate.red:  # confirmed in the pool: nothing more runs
         return verdict(expected, gate.results)
@@ -1077,9 +963,8 @@ def run_gate(args, gate, layout, effector, pool_lanes, queue, part_of, seconds, 
     again = [g for g in expected if any(p.startswith(g + ":") for p in problems)]
     for i, group in enumerate(again, gate.reruns):
         part = part_of[group]
-        lanes_here = pool_lanes if layout is None else list(layout)
-        ran = next((r["lane"] for r in gate.results if r["group"] == group and r["lane"] in lanes_here), None)
-        lane = args.rerun_lane or ran or next(l for l in lanes_here if layout is not None or part in POOL_PARTS[l.split("-")[0]])
+        ran = next((r["lane"] for r in gate.results if r["group"] == group and r["lane"] in pool_lanes), None)
+        lane = args.rerun_lane or ran or next(l for l in pool_lanes if part in POOL_PARTS[l.split("-")[0]])
         built = {r["group"] for r in gate.results if r["lane"] == lane and r["state"] == "PASS"}
         gate.lane_run(lane, builds_for({part}, part_of, built) + [(part, group)], start=90 + 5 * i, alone=True)
     return verdict(expected, gate.results)
@@ -1176,8 +1061,8 @@ def main(argv=None):
     candidate.add_argument("--exclude", action="append", default=[], metavar="BRANCH")
     candidate.add_argument("--push", action="store_true")
     gate = sub.add_parser("gate")
-    gate.add_argument("--preset", choices=sorted(PRESETS) + sorted(POOLS), default="full")
-    gate.add_argument("--lanes", help="only these lanes, comma-separated (i9, rz, rz-2, pcu)")
+    gate.add_argument("--preset", choices=sorted(POOLS), default="pool")
+    gate.add_argument("--lanes", help="only these lanes, comma-separated (acc1, acc2, pcu, x32, x32-2)")
     gate.add_argument("--rerun-lane", help="where a failed group runs again (default: where it failed)")
     gate.add_argument("--tag")
     gate.add_argument("--dry-run", action="store_true")

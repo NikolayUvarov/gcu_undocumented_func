@@ -29,16 +29,27 @@ static mut STRING: [u8; json::STRING_MAX] = [0; json::STRING_MAX];
 static mut HTML_STATE: core::mem::MaybeUninit<mind::parse::html_whatwg::HtmlSessionState> = core::mem::MaybeUninit::zeroed();
 static mut HTML_PAGE_OUT: core::mem::MaybeUninit<parse::HtmlPage> = core::mem::MaybeUninit::zeroed();
 static mut HTML_ATTR_OUT: core::mem::MaybeUninit<parse::HtmlAttrPage> = core::mem::MaybeUninit::zeroed();
+// RFC 5322 / MIME and IMAP4rev2 `--session` state and reply buffers (5.3, 261-NET-0119): all-zero `.bss` (`NOLOAD`).
+static mut MAIL_STATE: core::mem::MaybeUninit<mind::parse::mail_session_parse::MailSessionState> = core::mem::MaybeUninit::zeroed();
+static mut MIME_ENV_OUT: core::mem::MaybeUninit<parse::MimeEnvelope> = core::mem::MaybeUninit::zeroed();
+static mut MIME_PARTS_OUT: core::mem::MaybeUninit<parse::MimePartPage> = core::mem::MaybeUninit::zeroed();
+static mut IMAP_EVENT_OUT: core::mem::MaybeUninit<parse::ImapEvent> = core::mem::MaybeUninit::zeroed();
+static mut IMAP_UIDS_OUT: core::mem::MaybeUninit<parse::ImapUidPage> = core::mem::MaybeUninit::zeroed();
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let session = mind::process::args_str().split_whitespace().any(|a| a == "--session");
-    if !session { mind::println!("[PARSE] READY: HTTP RESPONSE AND REQUEST HEADS, RELEASE CHANNELS, BOOT MANIFESTS, MODEL MANIFESTS, JSON, HTML"); }
+    if !session { mind::println!("[PARSE] READY: HTTP RESPONSE AND REQUEST HEADS, RELEASE CHANNELS, BOOT MANIFESTS, MODEL MANIFESTS, JSON, HTML, MIME, IMAP"); }
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
     let string = unsafe { &mut *core::ptr::addr_of_mut!(STRING) };
     let html_state = unsafe { (*core::ptr::addr_of_mut!(HTML_STATE)).assume_init_mut() };
-    let html_page_out = unsafe { (*core::ptr::addr_of_mut!(HTML_PAGE_OUT)).write(parse::HtmlPage::default()) };
-    let html_attr_out = unsafe { (*core::ptr::addr_of_mut!(HTML_ATTR_OUT)).write(parse::HtmlAttrPage::default()) };
+    let html_page_out = unsafe { (*core::ptr::addr_of_mut!(HTML_PAGE_OUT)).assume_init_mut() };
+    let html_attr_out = unsafe { (*core::ptr::addr_of_mut!(HTML_ATTR_OUT)).assume_init_mut() };
+    let mail_state = unsafe { (*core::ptr::addr_of_mut!(MAIL_STATE)).assume_init_mut() };
+    let mime_env_out = unsafe { (*core::ptr::addr_of_mut!(MIME_ENV_OUT)).assume_init_mut() };
+    let mime_parts_out = unsafe { (*core::ptr::addr_of_mut!(MIME_PARTS_OUT)).assume_init_mut() };
+    let imap_event_out = unsafe { (*core::ptr::addr_of_mut!(IMAP_EVENT_OUT)).assume_init_mut() };
+    let imap_uids_out = unsafe { (*core::ptr::addr_of_mut!(IMAP_UIDS_OUT)).assume_init_mut() };
     loop {
         // SLOT_INIT is SLOT_SERVICE: a session's endpoint is served the same way.
         let request = if session { Endpoint::SERVICE.recv_timeout(RECEIVED, IDLE_MS) } else { Endpoint::SERVICE.recv(RECEIVED) };
@@ -213,6 +224,81 @@ fn main(_info: &'static BootInfo) {
                     mind::parse::html_piece_record(&html_state.arena, is_attr, index, offset).ok_or(Error::Malformed)
                 };
                 parse::reply_html_session_piece(call, typed.as_ref().map_err(|e| *e))
+            }
+            Ok((parse::Request::MimeLoad { clear, more, chunk }, call)) => {
+                let typed = if !session {
+                    mind::println!("[PARSE] REFUSED MIME SESSION LOAD FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender);
+                    Err(Error::Malformed)
+                } else {
+                    mail_state.mime_load(clear, more, chunk).map_err(|_| Error::Malformed)
+                };
+                parse::reply_mime_load(call, typed)
+            }
+            Ok((parse::Request::MimeSession, call)) => {
+                if !session || mail_state.fill_mime_envelope(mime_env_out).is_err() {
+                    if !session { mind::println!("[PARSE] REFUSED MIME SESSION READ FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender); }
+                    parse::reply_mime_session(call, Err(Error::Malformed))
+                } else {
+                    parse::reply_mime_session(call, Ok(mime_env_out))
+                }
+            }
+            Ok((parse::Request::MimeParts { start }, call)) => {
+                if !session || mail_state.fill_mime_parts(start, mime_parts_out).is_err() {
+                    if !session { mind::println!("[PARSE] REFUSED MIME PARTS FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender); }
+                    parse::reply_mime_parts(call, Err(Error::Malformed))
+                } else {
+                    parse::reply_mime_parts(call, Ok(mime_parts_out))
+                }
+            }
+            Ok((parse::Request::MimePartBytes { part, offset }, call)) => {
+                if !session {
+                    mind::println!("[PARSE] REFUSED MIME PART BYTES FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender);
+                    parse::reply_mime_part_bytes(call, Err(Error::Malformed))
+                } else {
+                    match mail_state.mime_part_chunk(part, offset) {
+                        Ok(slice) => parse::reply_mime_part_bytes(call, Ok(slice)),
+                        Err(_) => parse::reply_mime_part_bytes(call, Err(Error::Malformed)),
+                    }
+                }
+            }
+            Ok((parse::Request::ImapFeed { clear, chunk }, call)) => {
+                let typed = if !session {
+                    mind::println!("[PARSE] REFUSED IMAP FEED FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender);
+                    Err(Error::Malformed)
+                } else {
+                    mail_state.imap_feed(clear, chunk).map_err(|_| Error::Malformed)
+                };
+                parse::reply_imap_feed(call, typed)
+            }
+            Ok((parse::Request::ImapNext, call)) => {
+                if !session {
+                    mind::println!("[PARSE] REFUSED IMAP NEXT FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender);
+                    parse::reply_imap_next(call, Err(Error::Malformed))
+                } else if mail_state.imap_next(imap_event_out).is_err() {
+                    parse::reply_imap_next(call, Err(Error::Malformed))
+                } else {
+                    parse::reply_imap_next(call, Ok(imap_event_out))
+                }
+            }
+            Ok((parse::Request::ImapBodyBytes { offset }, call)) => {
+                if !session {
+                    mind::println!("[PARSE] REFUSED IMAP BODY BYTES FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender);
+                    parse::reply_imap_body_bytes(call, Err(Error::Malformed))
+                } else {
+                    match mail_state.imap_body_chunk(offset) {
+                        Ok(slice) => parse::reply_imap_body_bytes(call, Ok(slice)),
+                        Err(_) => parse::reply_imap_body_bytes(call, Err(Error::Malformed)),
+                    }
+                }
+            }
+            Ok((parse::Request::ImapSearchPage { start }, call)) => {
+                if !session {
+                    mind::println!("[PARSE] REFUSED IMAP SEARCH PAGE FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender);
+                    parse::reply_imap_search_page(call, Err(Error::Malformed))
+                } else {
+                    mail_state.fill_imap_search_page(start, imap_uids_out);
+                    parse::reply_imap_search_page(call, Ok(imap_uids_out))
+                }
             }
         };
     }

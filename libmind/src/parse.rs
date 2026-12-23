@@ -406,6 +406,11 @@ pub mod html_whatwg {
     include!("html_whatwg.rs");
 }
 
+/// Zero-`alloc` RFC 5322 / MIME and IMAP4rev2 session parser (`parse.wit` 5.3, 261-NET-0119).
+pub mod mail_session_parse {
+    include!("mail_session_parse.rs");
+}
+
 /// Extracts `Content-Type` `charset` (lower case) and `Set-Cookie` header line `index` (`0..cookies`, capped at 16)
 /// from a validated HTTP response head (`parse.wit` 5.2 `http-response-extra`).
 pub fn http_response_extra_record(head: &[u8], index: u16) -> Result<parse::HttpHeadExtra, http::Error> {
@@ -797,3 +802,442 @@ mod html_client {
 
 #[cfg(feature = "alloc")]
 pub use html_client::HtmlIpcError;
+
+#[cfg(feature = "alloc")]
+mod mail_client {
+    use super::*;
+    use crate::html::{self, HtmlLink};
+    use crate::mail::{ImapEnvelope, ImapResponse, ImapStatus, ImapUntagged};
+    use crate::mime::{Address, Attachment, ParsedMessage};
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    const SESSION_CHUNK_MAX: usize = 60_000;
+    const PART_READ_CHUNK: usize = 4_000;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MailIpcError {
+        Service,
+        Malformed,
+    }
+
+    fn conv_addrs(list: &[parse::MimeAddress]) -> Vec<Address> {
+        list.iter()
+            .map(|a| Address {
+                name: String::from(a.name.as_str()),
+                email: String::from(a.email.as_str()),
+            })
+            .collect()
+    }
+
+    fn conv_imap_status(st: parse::ImapStatus) -> ImapStatus {
+        match st {
+            parse::ImapStatus::Ok => ImapStatus::Ok,
+            parse::ImapStatus::No => ImapStatus::No,
+            parse::ImapStatus::Bad => ImapStatus::Bad,
+            parse::ImapStatus::Bye => ImapStatus::Bye,
+            parse::ImapStatus::Preauth => ImapStatus::PreAuth,
+        }
+    }
+
+    #[inline(never)]
+    fn fetch_mime_envelope(
+        ep: Endpoint,
+    ) -> Result<
+        (
+            Vec<Address>,
+            Vec<Address>,
+            Vec<Address>,
+            Vec<Address>,
+            String,
+            String,
+            String,
+            String,
+            Vec<String>,
+            u16,
+        ),
+        MailIpcError,
+    > {
+        let env = match parse::mime_session(ep) {
+            Ok(Ok(e)) => e,
+            Ok(Err(_)) => return Err(MailIpcError::Malformed),
+            Err(_) => return Err(MailIpcError::Service),
+        };
+        Ok((
+            conv_addrs(env.from.as_slice()),
+            conv_addrs(env.to.as_slice()),
+            conv_addrs(env.cc.as_slice()),
+            conv_addrs(env.reply_to.as_slice()),
+            String::from(env.subject.as_str()),
+            String::from(env.date.as_str()),
+            String::from(env.message_id.as_str()),
+            String::from(env.in_reply_to.as_str()),
+            env.references
+                .as_slice()
+                .iter()
+                .map(|r| String::from(r.as_str()))
+                .collect(),
+            env.parts,
+        ))
+    }
+
+    struct ClientPartDesc {
+        kind: parse::MimePartKind,
+        media_type: String,
+        filename: String,
+        content_id: Option<String>,
+        decoded_len: u32,
+    }
+
+    #[inline(never)]
+    fn fetch_mime_part_page(
+        ep: Endpoint,
+        start: u16,
+        out: &mut Vec<ClientPartDesc>,
+    ) -> Result<(u16, u16), MailIpcError> {
+        let page = match parse::mime_parts(ep, start) {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => return Err(MailIpcError::Malformed),
+            Err(_) => return Err(MailIpcError::Service),
+        };
+        let got = page.page.as_slice().len() as u16;
+        for p in page.page.as_slice() {
+            let cid = (!p.content_id.as_str().is_empty()).then(|| String::from(p.content_id.as_str()));
+            out.push(ClientPartDesc {
+                kind: p.kind,
+                media_type: String::from(p.media_type.as_str()),
+                filename: String::from(p.filename.as_str()),
+                content_id: cid,
+                decoded_len: p.decoded_len,
+            });
+        }
+        Ok((page.parts, got))
+    }
+
+    #[inline(never)]
+    fn fetch_mime_part_data(ep: Endpoint, part_idx: u16, expected_len: u32) -> Result<Vec<u8>, MailIpcError> {
+        let mut out = Vec::with_capacity(expected_len as usize);
+        let mut buf = [0u8; PART_READ_CHUNK];
+        while (out.len() as u32) < expected_len {
+            let n = match parse::mime_part_bytes(ep, part_idx, out.len() as u32, &mut buf) {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                Err(_) => return Err(MailIpcError::Service),
+            };
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        Ok(out)
+    }
+
+    #[inline(never)]
+    fn fetch_imap_body_data(ep: Endpoint, expected_len: u32) -> Result<Vec<u8>, MailIpcError> {
+        let mut out = Vec::with_capacity(expected_len as usize);
+        let mut buf = [0u8; PART_READ_CHUNK];
+        while (out.len() as u32) < expected_len {
+            let n = match parse::imap_body_bytes(ep, out.len() as u32, &mut buf) {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                Err(_) => return Err(MailIpcError::Service),
+            };
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        Ok(out)
+    }
+
+    #[inline(never)]
+    fn fetch_imap_extra_uids(ep: Endpoint, start: u16, uids: &mut Vec<u32>) -> Result<u16, MailIpcError> {
+        let page = match parse::imap_search_page(ep, start) {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => return Err(MailIpcError::Malformed),
+            Err(_) => return Err(MailIpcError::Service),
+        };
+        let got = page.uids.as_slice().len() as u16;
+        uids.extend_from_slice(page.uids.as_slice());
+        Ok(got)
+    }
+
+    #[inline(never)]
+    fn fetch_next_imap_response(ep: Endpoint) -> Result<Option<ImapResponse>, MailIpcError> {
+        let ev = match parse::imap_next(ep) {
+            Ok(Ok(e)) => e,
+            Ok(Err(_)) => return Err(MailIpcError::Malformed),
+            Err(_) => return Err(MailIpcError::Service),
+        };
+        let items_vec = |items: &List<Text<48>, 16>| -> Vec<String> {
+            items.as_slice().iter().map(|s| String::from(s.as_str())).collect()
+        };
+        let opt_code = ev.has_code.then(|| String::from(ev.code.as_str()));
+
+        match ev.kind {
+            parse::ImapKind::NeedMore => Ok(None),
+            parse::ImapKind::Continuation => Ok(Some(ImapResponse::Continuation(String::from(ev.text.as_str())))),
+            parse::ImapKind::Tagged => Ok(Some(ImapResponse::Tagged {
+                tag: String::from(ev.tag.as_str()),
+                status: conv_imap_status(ev.status),
+                code: opt_code,
+                text: String::from(ev.text.as_str()),
+            })),
+            parse::ImapKind::Status => Ok(Some(ImapResponse::Untagged(ImapUntagged::Status {
+                status: conv_imap_status(ev.status),
+                code: opt_code,
+                text: String::from(ev.text.as_str()),
+            }))),
+            parse::ImapKind::Capability => {
+                Ok(Some(ImapResponse::Untagged(ImapUntagged::Capability(items_vec(&ev.items)))))
+            }
+            parse::ImapKind::Exists => Ok(Some(ImapResponse::Untagged(ImapUntagged::Exists(ev.seq)))),
+            parse::ImapKind::Recent => Ok(Some(ImapResponse::Untagged(ImapUntagged::Recent(ev.seq)))),
+            parse::ImapKind::Expunge => Ok(Some(ImapResponse::Untagged(ImapUntagged::Expunge(ev.seq)))),
+            parse::ImapKind::Flags => Ok(Some(ImapResponse::Untagged(ImapUntagged::Flags(items_vec(&ev.items))))),
+            parse::ImapKind::List => Ok(Some(ImapResponse::Untagged(ImapUntagged::List {
+                flags: items_vec(&ev.items),
+                delimiter: ev.has_delimiter.then(|| String::from(ev.delimiter.as_str())),
+                mailbox: String::from(ev.mailbox.as_str()),
+            }))),
+            parse::ImapKind::MailboxStatus => Ok(Some(ImapResponse::Untagged(ImapUntagged::MailboxStatus {
+                mailbox: String::from(ev.mailbox.as_str()),
+                messages: ev.has_messages.then_some(ev.messages),
+                unseen: ev.has_unseen.then_some(ev.unseen),
+                uidnext: ev.has_uidnext.then_some(ev.uidnext),
+                uidvalidity: ev.has_uidvalidity.then_some(ev.uidvalidity),
+            }))),
+            parse::ImapKind::Search => {
+                let mut uids = Vec::with_capacity(ev.search_total as usize);
+                uids.extend_from_slice(ev.search_uids.as_slice());
+                while (uids.len() as u16) < ev.search_total {
+                    let got = fetch_imap_extra_uids(ep, uids.len() as u16, &mut uids)?;
+                    if got == 0 {
+                        break;
+                    }
+                }
+                Ok(Some(ImapResponse::Untagged(ImapUntagged::Search(uids))))
+            }
+            parse::ImapKind::Fetch => {
+                let envelope = ev.has_envelope.then(|| ImapEnvelope {
+                    date: String::from(ev.env_date.as_str()),
+                    subject: String::from(ev.env_subject.as_str()),
+                    from: conv_addrs(ev.env_from.as_slice()),
+                    sender: conv_addrs(ev.env_sender.as_slice()),
+                    reply_to: conv_addrs(ev.env_reply_to.as_slice()),
+                    to: conv_addrs(ev.env_to.as_slice()),
+                    cc: conv_addrs(ev.env_cc.as_slice()),
+                    bcc: conv_addrs(ev.env_bcc.as_slice()),
+                    in_reply_to: String::from(ev.env_in_reply_to.as_str()),
+                    message_id: String::from(ev.env_message_id.as_str()),
+                });
+                let body = if ev.has_body {
+                    Some(fetch_imap_body_data(ep, ev.body_len)?)
+                } else {
+                    None
+                };
+                Ok(Some(ImapResponse::Untagged(ImapUntagged::Fetch {
+                    seq: ev.seq,
+                    uid: ev.has_uid.then_some(ev.uid),
+                    flags: items_vec(&ev.items),
+                    rfc822_size: ev.has_rfc822_size.then_some(ev.rfc822_size),
+                    envelope,
+                    body,
+                })))
+            }
+            parse::ImapKind::Other => {
+                Ok(Some(ImapResponse::Untagged(ImapUntagged::Other(String::from(ev.text.as_str())))))
+            }
+        }
+    }
+
+    impl Session {
+        /// Clears the IMAP4rev2 framing buffer inside the isolated `parse --session` helper (`parse.wit` 5.3, `MC-11.11`).
+        pub fn imap_reset(&mut self) -> Result<(), MailIpcError> {
+            for attempt in 0..2 {
+                match parse::imap_feed(self.endpoint, true, &[]) {
+                    Ok(Ok(_)) => return Ok(()),
+                    Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                    Err(_) if attempt == 0 && self.restart_own() => continue,
+                    Err(_) => return Err(MailIpcError::Service),
+                }
+            }
+            Err(MailIpcError::Service)
+        }
+
+        /// Feeds raw IMAP4rev2 server wire bytes into the isolated `parse --session` helper and drains every complete
+        /// logical response now available (`parse.wit` 5.3, `MC-11.11`).
+        pub fn imap_feed_and_drain(&mut self, chunk: &[u8]) -> Result<Vec<ImapResponse>, MailIpcError> {
+            let ep = self.endpoint;
+            if chunk.is_empty() {
+                match parse::imap_feed(ep, false, &[]) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                    Err(_) => return Err(MailIpcError::Service),
+                }
+            } else {
+                let mut off = 0usize;
+                while off < chunk.len() {
+                    let end = (off + SESSION_CHUNK_MAX).min(chunk.len());
+                    match parse::imap_feed(ep, false, &chunk[off..end]) {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                        Err(_) => return Err(MailIpcError::Service),
+                    }
+                    off = end;
+                }
+            }
+            let mut out = Vec::new();
+            while let Some(resp) = fetch_next_imap_response(ep)? {
+                out.push(resp);
+            }
+            Ok(out)
+        }
+
+        /// Parses an RFC 5322 / MIME message, decodes its `quoted-printable` / `base64` / charset / `format=flowed` parts,
+        /// and reduces any `text/html` parts strictly inside the isolated `parse --session` helper (`parse.wit` 5.3,
+        /// `MC-11.11`), preserving zero remote-image fetches and inline real link destinations (`MC-11.5`).
+        pub fn parse_mime(&mut self, raw_msg: &[u8]) -> Result<ParsedMessage, MailIpcError> {
+            let slice = &raw_msg[..raw_msg.len().min(mail_session_parse::MIME_RAW_MAX)];
+            for attempt in 0..2 {
+                match self.load_mime_chunks(slice) {
+                    Ok(()) => break,
+                    Err(MailIpcError::Service) if attempt == 0 && self.restart_own() => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            let ep = self.endpoint;
+            let (from, to, cc, reply_to, subject, date, message_id, in_reply_to, references, total_parts) =
+                fetch_mime_envelope(ep)?;
+
+            let mut descs = Vec::with_capacity(total_parts as usize);
+            let mut start = 0u16;
+            while start < total_parts {
+                let (reported, got) = fetch_mime_part_page(ep, start, &mut descs)?;
+                if got == 0 || start + got >= reported {
+                    break;
+                }
+                start += got;
+            }
+
+            let mut plain_parts: Vec<String> = Vec::new();
+            let mut html_utf8_parts: Vec<Vec<u8>> = Vec::new();
+            let mut attachments: Vec<Attachment> = Vec::new();
+
+            for (idx, desc) in descs.into_iter().enumerate() {
+                let bytes = fetch_mime_part_data(ep, idx as u16, desc.decoded_len)?;
+                match desc.kind {
+                    parse::MimePartKind::TextPlain => {
+                        let s = String::from_utf8_lossy(&bytes).into_owned();
+                        plain_parts.push(s);
+                    }
+                    parse::MimePartKind::TextHtml => {
+                        html_utf8_parts.push(bytes);
+                    }
+                    parse::MimePartKind::Attachment => {
+                        attachments.push(Attachment {
+                            filename: desc.filename,
+                            media_type: desc.media_type,
+                            content_id: desc.content_id,
+                            data: bytes,
+                        });
+                    }
+                }
+            }
+
+            // Now tokenize and tree-build every `text/html` part inside the same isolated `parse --session` helper!
+            let mut links: Vec<HtmlLink> = Vec::new();
+            let mut remote_images_blocked = 0usize;
+            let mut html_joined = String::new();
+            let had_html = !html_utf8_parts.is_empty();
+
+            for html_bytes in &html_utf8_parts {
+                let dom = self.parse_html(html_bytes).map_err(|e| match e {
+                    HtmlIpcError::Service => MailIpcError::Service,
+                    HtmlIpcError::Malformed => MailIpcError::Malformed,
+                })?;
+                let reduced = html::reduce_dom_to_text(&dom);
+                remote_images_blocked += reduced.remote_images_blocked;
+                for l in reduced.links {
+                    let next_idx = links.len() + 1;
+                    links.push(HtmlLink {
+                        index: next_idx,
+                        label: l.label,
+                        href: l.href,
+                    });
+                }
+                if !reduced.text.is_empty() {
+                    if !html_joined.is_empty() {
+                        html_joined.push_str("\n\n");
+                    }
+                    html_joined.push_str(&reduced.text);
+                }
+            }
+
+            let mut plain_joined = String::new();
+            for p in &plain_parts {
+                if !p.trim().is_empty() {
+                    if !plain_joined.is_empty() {
+                        plain_joined.push_str("\n\n");
+                    }
+                    plain_joined.push_str(p);
+                }
+            }
+
+            let html_reduced = (!html_joined.is_empty() || had_html).then(|| html_joined.clone());
+            let (body_text, body_from_html) = if !plain_joined.is_empty() {
+                (plain_joined, false)
+            } else if !html_joined.is_empty() {
+                (html_joined, true)
+            } else {
+                (String::new(), had_html)
+            };
+
+            Ok(ParsedMessage {
+                headers: Vec::new(),
+                from,
+                to,
+                cc,
+                reply_to,
+                subject,
+                date,
+                message_id,
+                in_reply_to,
+                references,
+                body_text,
+                body_from_html,
+                html_reduced,
+                links,
+                remote_images_blocked,
+                attachments,
+            })
+        }
+
+        fn load_mime_chunks(&self, raw: &[u8]) -> Result<(), MailIpcError> {
+            let ep = self.endpoint;
+            if raw.is_empty() {
+                return match parse::mime_load(ep, true, false, &[]) {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(_)) => Err(MailIpcError::Malformed),
+                    Err(_) => Err(MailIpcError::Service),
+                };
+            }
+            let mut off = 0usize;
+            while off < raw.len() {
+                let end = (off + SESSION_CHUNK_MAX).min(raw.len());
+                let clear = off == 0;
+                let more = end < raw.len();
+                match parse::mime_load(ep, clear, more, &raw[off..end]) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                    Err(_) => return Err(MailIpcError::Service),
+                }
+                off = end;
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+pub use mail_client::MailIpcError;

@@ -74,3 +74,4 @@ Made by LNK under KRN's review, on `claude/000-KRN-0431-lazy-zero-pages`. It is 
   - Every x86 group and the host groups at 000-LNK-0064's head, which contains this branch: the `smp` suite on 4 CPUs and on one, `memory` with the two changed checks, and the rest.
   - The evidence row is in `docs/profile/evidence.md`.
   - After KRN's review, at ea5981b15 on LEG9: `ladybird_kernel` and `memory` on 4 CPUs, and the host tests' crates part. The first `ladybird_kernel` run waited past the prompt's time while other builds held the host at a load above 40; its record shows the disk still being read. Two runs without that load passed.
+- **On 264-KRN-0358's fcbcdb687, merged on 2026-12-23:** the lazy pages have no list of their own any more; frames wait for the flush (MC-3.6) on 0358's. Budget 9861, as before: 142 lines over 0358's 9719.

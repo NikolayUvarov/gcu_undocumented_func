@@ -444,7 +444,7 @@ types! {
     netpolicy: Error Grant Question Choice;
     nn: Error Model Budget Usage Status;
     npu: Error Quant Layer Job Run Status;
-    parse: Error ContentCoding RetryKind HttpResponse Channel File Manifest ManifestRef Model ModelFile JsonKind JsonValue JsonPage JsonText HttpRefusal HttpMethod HttpRequest Signature PublicKey Role KeyFile Timestamp RecoveryOrder HttpHeadExtra HtmlKind HtmlNs HtmlNode HtmlPage HtmlAttr HtmlAttrPage HtmlPiece;
+    parse: Error ContentCoding RetryKind HttpResponse Channel File Manifest ManifestRef Model ModelFile JsonKind JsonValue JsonPage JsonText HttpRefusal HttpMethod HttpRequest Signature PublicKey Role KeyFile Timestamp RecoveryOrder HttpHeadExtra HtmlKind HtmlNs HtmlNode HtmlPage HtmlAttr HtmlAttrPage HtmlPiece MimeAddress MimePartKind MimeEnvelope MimePart MimePartPage ImapKind ImapStatus ImapEvent ImapUidPage;
     i2c: Error Bus;
     pmic: Error Range;
     rtc: Error Offset;
