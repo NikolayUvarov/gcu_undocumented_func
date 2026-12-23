@@ -1314,7 +1314,7 @@ impl Scheduler {
         let file = match source { Source::Boot(index) => { let image = self.boot.image(index).ok_or("UNKNOWN PROGRAM")?; if image.len == 0 { return Err("UNKNOWN PROGRAM"); } unsafe { core::slice::from_raw_parts(image.data, image.len) } } Source::Image(bytes) => bytes };
         let elf = elf::Image::parse(file)?;
         let (ro_total, rw_total, ro_count) = elf.page_segments().fold((0usize, 0usize, 0usize), |(ro, rw, rc), (_, sz, f)| if f & 2 == 0 { (ro + sz, rw, rc + 1) } else { (ro, rw + sz, rc) });
-        let key = (crate::sha256::digest(file), file.len());
+        let key = match source { Source::Boot(i) => { let mut k = [0u8; 32]; k[..8].copy_from_slice(&(i as u64).to_le_bytes()); (k, usize::MAX) } Source::Image(_) => (crate::sha256::digest(file), file.len()) };
         let cached = (ro_total != 0).then(|| self.shared_images.iter().position(|i| i.key == key)).flatten();
         let screen_bytes = if has_screen { frame_bytes(&self.boot) } else { 0 };
         let stack_bytes = worker.map_or(elf.stack, |w| if w.stack == 0 { elf.stack } else { w.stack });
