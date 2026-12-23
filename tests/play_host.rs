@@ -3,7 +3,8 @@
 //! mind::mp3 (268-APP-0256, its delay and padding trimmed), Ogg Vorbis through mind::vorbis (268-APP-0257, trimmed by its
 //! granule positions) and Ogg Opus through mind::opus (268-APP-0258, its pre-skip dropped) to the samples the decoder
 //! gives; more channels mixed to stereo without clipping; seeking in each. The player's own parts (268-APP-0259): the
-//! order of its files with repeating and shuffling, the files a playlist names, and what a press on its screen asks for.
+//! order of its files with repeating and shuffling, the files a playlist names, and what a press on its screen asks for;
+//! and the last list and its place as kept and read back (268-APP-0260).
 extern crate alloc;
 
 // source.rs names libmind as `mind`: here that is this crate, which holds libmind's flac.rs, mp3.rs, ogg.rs, opus.rs and
@@ -33,8 +34,8 @@ mod queue;
 #[path = "../play/src/source.rs"]
 mod source;
 
-use layout::{buttons, Act, Layout, Press, BUTTONS};
-use queue::{is_playlist, is_sound, playlist, Queue, Repeat, PLAYLIST_FILES};
+use layout::{lines, place, Act, Layout, Press, LISTS, NAMING, PLAYING};
+use queue::{is_playlist, is_sound, kept_as, place_read, place_text, playlist, Kept, Queue, Repeat, PLAYLIST_FILES};
 use source::{clock, float24, stereo, Refusal, Source, LIMIT};
 
 fn wav(tag: u16, channels: u16, rate: u32, bits: u16, data: &[u8], extensible: bool, extra: &[u8]) -> Vec<u8> {
@@ -461,35 +462,91 @@ fn a_press_asks_once_and_the_next_one_again() {
 #[test]
 fn a_press_does_what_is_drawn_there() {
     let cell = |text: &str| text.chars().count();
-    // 80 columns hold every button; a narrower window those that fit whole, in their order.
-    assert_eq!(buttons(80).count(), BUTTONS.len());
-    let narrow: Vec<_> = buttons(40).map(|(x, text, _)| (x, x + cell(text))).collect();
-    assert!(narrow.len() == 4 && narrow.iter().all(|&(_, end)| end <= 40), "{:?}", narrow);
-    // 100 files, the 50th playing, "> 0:07 " and " 3:00" beside the bar.
-    let l = Layout::new(80, 25, 7, 5, 100, 50, None);
-    for (x, text, act) in buttons(80) {
-        assert_eq!((l.at(x, 24), l.at(x + cell(text) - 1, 24)), (Some(act), Some(act)));
-        assert_eq!(l.at(x + cell(text), 24), None, "between two buttons");
+    // Every button is whole on the screen at any width it fits, in as many lines as that takes, and none lie on another.
+    for buttons in [PLAYING, NAMING, LISTS] { for cols in 22..130 {
+        let mut last = (0, 0);
+        for (x, line, text, _) in place(buttons, cols) {
+            assert!(x + cell(text) <= cols && (line, x) > last, "{} columns: {}", cols, text);
+            last = (line, x + cell(text));
+        }
+        assert_eq!((place(buttons, cols).count(), last.0 + 1), (buttons.len(), lines(buttons, cols)));
+    } }
+    assert_eq!((lines(PLAYING, 160), lines(PLAYING, 78), lines(LISTS, 40)), (1, 2, 1));
+    // 100 files, the 50th playing, "> 0:07 " and " 3:00" beside the bar; the buttons in rows 24 and 25.
+    let l = Layout::new(80, 26, PLAYING, 7, 5, 100, 50, None);
+    assert_eq!(l.frame, 24);
+    for (x, line, text, act) in place(PLAYING, 80) {
+        assert_eq!((l.at(x, 24 + line), l.at(x + cell(text) - 1, 24 + line)), (Some(act), Some(act)));
+        assert_eq!(l.at(x + cell(text), 24 + line), None, "between two buttons");
     }
     assert_eq!((l.bar, l.bar_width, l.line), (9, 64, 5));
     assert_eq!((l.at(2, 5), l.at(8, 5)), (Some(Act::Pause), Some(Act::Pause)));
     assert_eq!((l.at(9, 5), l.at(72, 5), l.at(73, 5)), (Some(Act::Seek { cell: 0, of: 64 }), Some(Act::Seek { cell: 63, of: 64 }), None));
     // The list: rows 7 to 22, the file playing in the middle; the frame and the lines above ask for nothing.
     assert_eq!((l.top, l.room, l.first), (7, 16, 42));
-    assert_eq!((l.at(2, 7), l.at(77, 22)), (Some(Act::File(42)), Some(Act::File(57))));
-    for (x, y) in [(2, 6), (2, 23), (0, 7), (78, 7), (2, 1), (2, 0), (200, 7), (2, 200)] { assert_eq!(l.at(x, y), None, "{} {}", x, y); }
+    assert_eq!((l.at(2, 7), l.at(77, 22)), (Some(Act::Row(42)), Some(Act::Row(57))));
+    for (x, y) in [(2, 6), (2, 23), (0, 7), (78, 7), (2, 1), (2, 0), (200, 7), (2, 200), (2, 26)] { assert_eq!(l.at(x, y), None, "{} {}", x, y); }
     // The wheel moves the list and stops at its ends.
     assert_eq!((l.scrolled(1), l.scrolled(-1), l.scrolled(-100), l.scrolled(100)), (45, 39, 0, 84));
-    assert_eq!(Layout::new(80, 25, 7, 5, 100, 50, Some(84)).at(2, 22), Some(Act::File(99)));
-    let short = Layout::new(80, 25, 7, 5, 3, 2, None);
-    assert_eq!((short.at(2, 9), short.at(2, 10), short.scrolled(5)), (Some(Act::File(2)), None, 0));
-    // No size breaks it, and what it answers is a file of the list or a cell of the bar.
-    for cols in 0..90 { for rows in 0..30 { for files in [0, 1, 40] {
-        let l = Layout::new(cols, rows, 7, 5, files, files / 2, None);
+    assert_eq!(Layout::new(80, 26, PLAYING, 7, 5, 100, 50, Some(84)).at(2, 22), Some(Act::Row(99)));
+    let short = Layout::new(80, 26, LISTS, 7, 5, 3, 2, None);
+    assert_eq!((short.at(2, 9), short.at(2, 10), short.scrolled(5)), (Some(Act::Row(2)), None, 0));
+    // No size breaks it, and what it answers is a row there is or a cell of the bar.
+    for buttons in [PLAYING, NAMING, LISTS] { for cols in 0..90 { for rows in 0..30 { for count in [0, 1, 40] {
+        let l = Layout::new(cols, rows, buttons, 7, 5, count, count / 2, None);
         for x in 0..cols + 2 { for y in 0..rows + 2 { match l.at(x, y) {
-            Some(Act::File(i)) => assert!(i < files),
+            Some(Act::Row(i)) => assert!(i < count),
             Some(Act::Seek { cell, of }) => assert!(cell < of),
             _ => {}
         } } }
-    } } }
+    } } } }
+}
+
+#[test]
+fn a_kept_list_goes_on_as_it_was() {
+    let files: Vec<String> = ["a.wav", "/top.opus", "ram:m/Моя песня.mp3", "#1 hit.flac", "x/b.ogg"].map(String::from).to_vec();
+    let mut q = Queue::new(files.len());
+    let kept = Kept::new(&files, &q);
+    assert_eq!(kept.text(), "#EXTM3U\na.wav\n/top.opus\nram:m/Моя песня.mp3\n./#1 hit.flac\nx/b.ogg\n");
+    assert_eq!(Kept::read(kept.text().as_bytes()), Some(kept));
+    // Shuffled and repeating: the same files come after the one it stopped at, and undoing the shuffle still works.
+    q.choose(2);
+    q.turn_repeat();
+    q.turn_shuffle(77);
+    q.next();
+    let kept = Kept::new(&files, &q);
+    let read = Kept::read(kept.text().as_bytes()).unwrap();
+    assert_eq!(read, kept);
+    let mut again = Queue::kept(&read, q.current().unwrap());
+    assert_eq!((again.repeat, again.shuffled(), again.current(), again.first()), (Repeat::All, true, q.current(), Some(2)));
+    for _ in 0..7 { assert_eq!(again.next(), q.next()); }
+    again.turn_shuffle(0);
+    assert!(!again.shuffled());
+    q.turn_repeat();
+    assert_eq!(Kept::read(Kept::new(&files, &q).text().as_bytes()).unwrap().repeat, Repeat::One);
+    // It is a playlist any player reads.
+    assert_eq!(playlist("", kept.text().as_bytes()), (files.clone(), 0));
+    // What was changed by hand or cut short plays from what is left of it, in its own order.
+    for order in ["0,1,2,3", "0,1,2,3,3", "0,1,2,3,9", "0,,2,3,4", "x", ""] {
+        let text = format!("#MIND-PLAY-REPEAT:SOMETIMES\n#MIND-PLAY-ORDER:{}\na\nb\nc\nd\ne\n", order);
+        let q = Queue::kept(&Kept::read(text.as_bytes()).unwrap(), 4);
+        assert_eq!((q.repeat, q.shuffled(), q.current(), q.first()), (Repeat::Off, false, Some(4), Some(0)), "{}", order);
+    }
+    assert_eq!((Kept::read(b""), Kept::read(b"#EXTM3U\n")), (None, None));
+    let text = kept.text();
+    for end in 0..text.len() { if let Some(cut) = Kept::read(&text.as_bytes()[..end]) { assert!(Queue::kept(&cut, 0).current().is_some()); } }
+}
+
+#[test]
+fn a_place_is_read_back_or_the_start() {
+    assert_eq!(place_read(place_text(3, 125).as_bytes(), 4), (3, 125));
+    for text in ["", "3", "3,", ",5", "3,-1", "4,7", "3,1,2", "x,y"] { assert_eq!(place_read(text.as_bytes(), 4), (0, 0), "{}", text); }
+    assert_eq!(place_read(b"\xFF,1", 4), (0, 0));
+}
+
+#[test]
+fn a_list_is_named_as_a_file_can_be() {
+    assert_eq!(kept_as(" Вечер 1 ").as_deref(), Some("Вечер 1.m3u8"));
+    for name in ["", "  ", "last", "LAST", ".x", "x.", "a/b", "a\\b", "ram:x", "a*", "a?", "\u{7}", &"x".repeat(41)] { assert_eq!(kept_as(name), None, "{:?}", name); }
+    assert!(kept_as(&"ж".repeat(40)).is_some());
 }
