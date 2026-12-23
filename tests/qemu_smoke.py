@@ -24628,9 +24628,9 @@ def request_words(data):
         s = section(i)
         at = int.from_bytes(s[:4], "little")
         if names[at:at + 14] == b".mind_request\0":
-            note = data[int.from_bytes(s[0x18:0x20], "little"):][:20]
-            if note[:8] == b"MINDREQ2":
-                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (8, 12, 16))
+            note = data[int.from_bytes(s[0x18:0x20], "little"):][:40]  # Elf64_Nhdr, "MIND", then the descriptor (262-KRN-0356)
+            if note[:20] == struct.pack("<III8s", 5, 20, 1, b"MIND") and note[20:28] == b"MINDREQ2":
+                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (28, 32, 36))
     return None
 
 
