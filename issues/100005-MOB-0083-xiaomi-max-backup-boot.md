@@ -390,4 +390,8 @@ task were outside this trial. See [evidence and limits](../docs/boards/xiaomi-mi
 PRT and KRN accepted the first return in c24efa98e and agreed to one
 RAM-only timer trial. The [packaged checks](../docs/boards/xiaomi-mi-max3.md#handset-package-checks-2026-12-23-utc)
 at 4a4e40c56 covered both builds. Android remains the default.
-The physical timer result is pending.
+The [single physical timer trial](../docs/boards/xiaomi-mi-max3.md#physical-timer-return-on-nitrogen-2026-12-23-utc)
+returned to Android. The 22.394 s median fits the polling interval for
+PPI 19. Vector delivery remains untested. All original card file hashes
+matched. Two new empty Android-directory files failed strict inventory
+equality. No flash or second timer attempt was made.

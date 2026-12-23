@@ -1966,3 +1966,42 @@ distributor and redistributor addresses and PPI 19 with virt's
 addresses and PPI 27. The negative case substitutes a fixed busy
 bit in guest RAM for the first distributor read. No evidence of
 a physical timer acknowledgement follows from this simulation.
+
+### Physical timer return on nitrogen, 2026-12-23 UTC
+
+On LEG9 the USB/IP list in the transport preflight initially returned
+`no exportable devices found`. The unrelated POCO was unplugged and
+the Mi Max 3 was still in Android, with only its FASTBOOT identity
+bound. A valid empty list is possible. The check accepted the exact
+empty-list response from the configured server as well as an export
+listing. A timeout or an error still stops the run. The actual attach,
+serial, product, unlock, package and owner checks were unchanged.
+
+The owner confirmed the timer action in the Android app. The USB 2.0
+hub and guest matched the bound FASTBOOT device on 11-4. The guest
+reported `nitrogen`, unlocked, and one successful RAM boot. The
+278,528-byte image matched the preflight digest above. No partition
+was flashed. GUEST SENT was at 20:12:11.047 UTC. The camera saw MIUI
+at about +38 s. Android reported a new boot and `sys.boot_completed=1`
+by 20:13:05 UTC. Both Android and firmware reasons read `bootloader`.
+
+Seven observations estimated Android kernel start **22.394 s** after
+GUEST SENT (range 22.376–22.432 s, maximum round trip 0.412 s).
+This falls within the predeclared 22.1–22.6 s interval for the
+polling path that acknowledges PPI 19 with interrupts masked. The
+other paths and the 16.371 s pre-IRQ return have different timings.
+This is indirect evidence. No register trace identified the reset
+site. Vector delivery, a second CPU, a task, the display and native
+microSD access were outside this test.
+
+Two post-return ADB inventories of the public card found all 2,008
+original paths with matching SHA-256. Both strict comparisons failed
+on additions only. Two new files under `Android/` with suffix `.temp`
+had the SHA-256 of zero bytes. Their writer was not established. They
+were left in place. The comparison does not cover other partitions.
+
+| Private evidence on LEG9 | SHA-256 |
+|---|---|
+| Guest timer log | `c4b25b23f09e57f02b8e9aef37cf65f46edd41009e689a473b0756550c2a93a1` |
+| Observer summary | `6512417e79f32392161de3b768812dac521a0ae376c33156ca933d4f195bf38d` |
+| Each public-file count summary | `47fdc5c493a6732c06b316f9670a74e4f64545a380b18595bd59dc34c5cb2202` |

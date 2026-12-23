@@ -84,8 +84,8 @@ The [handoff 55 checks](../../boards/xiaomi-mi-max3.md#handoff-55-before-interru
 on LEG9 at f1475f617 covered nine raw QEMU cases, ten placements of
 the packaged Image and the virt control. A panic before the RAM task
 ran recovered through PSCI in the forced timeout case. The handset
-trial has a different reset conduit and only the pre-IRQ milestone
-is in scope.
+uses a different reset conduit. The two physical trials below are
+separate from the virtual board.
 
 In the [one physical pre-IRQ trial](../../boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc),
 FASTBOOT accepted a RAM boot. Android returned on a new boot, with
@@ -96,5 +96,8 @@ remain unverified.
 The [packaged timer tests](../../boards/xiaomi-mi-max3.md#handset-package-checks-2026-12-23-utc)
 at 4a4e40c56 selected the 18 s reset for a polled tick and the 30 s
 reset for a forced busy distributor. These use the virt controller
-and timer with GDB substitutions. Handset results remain limited
-to the pre-IRQ run above.
+and timer with GDB substitutions. The [second physical RAM boot](../../boards/xiaomi-mi-max3.md#physical-timer-return-on-nitrogen-2026-12-23-utc)
+returned to Android in an estimated 22.394 s to kernel start. This is
+consistent with the polling path for PPI 19 while interrupts are
+masked. Timing alone cannot establish interrupt vector delivery or
+the exact reset location.
