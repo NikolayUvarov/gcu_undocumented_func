@@ -1,9 +1,9 @@
-"""A733 Live networking is opt-in and carries no identity from another machine."""
+"""A733 Live tests enable the agent without carrying another machine's identity."""
 from pathlib import Path
 import tempfile
 import unittest
 
-from package_native import bench_peer, link_conf, network_files, trial_modes
+from package_native import bench_peer, link_conf, network_files, time_server, trial_modes
 
 
 class LiveNetwork(unittest.TestCase):
@@ -11,7 +11,8 @@ class LiveNetwork(unittest.TestCase):
         self.assertEqual(link_conf([]), b'baud=460800 dev\n')
         self.assertEqual(link_conf(['npu-identity']), b'baud=460800 dev npu-identity\n')
         self.assertEqual(link_conf(['npu-job']), b'baud=460800 dev npu-job\n')
-        for bad in (['mmc-write'], ['npu-identity', 'npu-identity'], ['uart']):
+        self.assertEqual(link_conf(['npu-identity', 'a733-720p']), b'baud=460800 dev npu-identity a733-720p\n')
+        for bad in (['mmc-write'], ['npu-identity', 'npu-identity'], ['uart'], ['aic8800']):
             with self.assertRaises(ValueError):
                 link_conf(bad)
 
@@ -25,9 +26,20 @@ class LiveNetwork(unittest.TestCase):
             'netpolicy.txt': b'netbench 192.0.2.33 tcp 49152 3600 67108864\n'
                              b'netbench 192.0.2.33 udp 49152 3600 67108864\n'})
 
+    def test_time_servers_are_timed_lines(self):
+        files = network_files(time_servers=[time_server('89.109.251.19'), time_server('46.188.16.150')])
+        self.assertEqual(files, {'netpolicy.txt': b'timed 89.109.251.19 udp 123 4294967295\ntimed 46.188.16.150 udp 123 4294967295\n'})
+        for bad in ('192.168.2.1', '127.0.0.1', '224.0.0.1', '0.0.0.0', 'time.example'):
+            with self.assertRaises(ValueError):
+                time_server(bad)
+        with self.assertRaises(ValueError):
+            network_files(time_servers=['89.109.251.19'] * 2)
+
     def test_link_only_does_not_start_a_service_without_writable_state(self):
         self.assertEqual(trial_modes(True, None), b'link-console\n')
-        self.assertEqual(trial_modes(False, None), b'maintenance\nlink-console\nremote-update\n')
+        with self.assertRaisesRegex(ValueError, '--effector-config'):
+            trial_modes(False, None)
+        self.assertEqual(trial_modes(False, Path('effector.conf')), b'maintenance\nlink-console\n')
         with self.assertRaisesRegex(ValueError, '--link-only'):
             trial_modes(True, Path('effector.conf'))
 
@@ -38,7 +50,7 @@ class LiveNetwork(unittest.TestCase):
             with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
                 bench_peer(endpoint)
 
-    def test_only_pinned_endpoint_and_denied_actions(self):
+    def test_only_pinned_endpoint_and_live_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             for name in ('token', 'agent_id', 'policy', 'journal', 'netpolicy.txt'):
@@ -55,9 +67,15 @@ class LiveNetwork(unittest.TestCase):
             self.assertIn('pin leaf:' + '15' * 32, saved)
             self.assertIn('pin spki:' + 'a7' * 32, saved)
             self.assertIn('server https://example.test:9443/effector/\n', saved)
-            self.assertEqual(files['data/effector/policy'], b'effector-policy 1\nagent off\n')
+            policy = b'effector-policy 1\nagent on\nlog ring\nlog boot\nscreen on\nreboot on\n'
+            self.assertEqual(files['data/effector/policy'], policy)
+            only_agent = network_files(config)
+            self.assertEqual(only_agent['data/effector/policy'], policy)
+            grant = b'effector 192.0.2.21 tcp 9443 31536000 10000000000'
+            self.assertEqual(only_agent['netpolicy.txt'], grant + b'\n')
+            self.assertNotIn('data/effector/agent_id', only_agent)
             self.assertEqual(files['netpolicy.txt'].splitlines(), [
-                b'effector 192.0.2.21 tcp 9443 3600 67108864',
+                grant,
                 b'netbench 192.0.2.43 tcp 4321 3600 67108864',
                 b'netbench 192.0.2.43 udp 4321 3600 67108864'])
 

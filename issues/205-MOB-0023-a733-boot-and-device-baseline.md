@@ -478,3 +478,108 @@ renderer running. The maintainer then requested wide by default and
 reported the beam sources visible against empty space. These are Ubuntu
 observations only. The [native wm change](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13)
 and the matching MIND run remain open.
+
+## The packager's `--trial` on the board, 2026-12-16
+
+The shared window ran image d21bbb077, packaged with `--trial` (5e5058709: slot A on trial, one try), 10:37–10:49 UTC.
+Logs on LEG9 in `~/.local/share/mind-bench/a733-window/`.
+- **The agent never connected.** It printed `EFFECTOR: TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT
+  CHANGED` from 5.520 s and restarted every 31 s.
+  - The rule is the agent's (801-EFF-0038): on a trial it does not write a kept agent_id.
+  - On a Live boot the kept state is volatile in `ram:`, so the seeded owner ID can never be adopted.
+  - Asked of EFF on internal-dev-messages (`EFF/2026-12-16T1100Z-MOB-a733-live-trial-refuses-the-owners-agent-id.md`).
+- **init's bound returned the board.** init's 600 s refusal and restart did return it to Ubuntu by itself at 10:49:15,
+  through U-Boot with the one-shot spent. This is the first time that return has been seen on this board.
+- **Until EFF answers,** board images are packaged without `--trial`, and the effector485 cable is the way back.
+
+## The second bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 12:37:47–12:55:46 UTC, under the maintainer's word to MOB of 2026-12-16. Image: bench
+branch `claude/205-MOB-0023-a733-bench-1216b`, code c8c65ac1a. ISO before seeding `635c2b77…3f24`, seeded privately
+with the owner ID, the firmware and `autorun-bg.msh` (`72a5821c…a913`). Not on trial, returned over effector485; the
+original region was written back and verified at 12:57. Logs and files are private, on LEG9 in
+`~/mind-wt/a733-notes/bench1216b2/`. Evidence for this board, this image and this boot only (MC-12.1).
+
+- **Booted** with the one-shot spent; the manifest was verified (62 images, the test key), slot A, a Live boot.
+- **The lock** was held from 12:35:50 to 12:57:11.
+- **Over the cable:**
+  - three files fetched (a screenshot, a still and a clip);
+  - one `aic8800` restart with 0db3bd789;
+  - the return by `reboot`.
+- **Ubuntu came back** by 12:56:24. `restore-original.sh` then:
+  - wrote p3 back and read it back (`2f58b4fc…`);
+  - found the GPT unchanged, the EFI files unchanged and UOVNEXT.BIN 512 zero bytes;
+  - found these running: `ascii-aquarium-telnet`, `ascii-clownfish`, `ConfigAgent`, `unorangevideo` and
+    `uov-kms-console`.
+- **Clean-up.** The 110 MiB images on the board were removed; the originals stay on LEG9.
+- **Results:** Wi-Fi in 205-DRV-0141 (the firmware runs, the radio does not start yet); display in 205-DRV-0142;
+  cameras in 205-DRV-0157.
+
+## The third bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 13:22–13:30 UTC (the reboot into it at 13:22:02; the cable answered at 13:22:37), under
+the coordinator's conditions of that day, after the NPU agent's fourth boot. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build, with `aic8800` rebuilt at b5b1b4377
+(`d9ac4b67…`) and the manifest signed again. ISO before seeding `4ac347b5…09ae`, seeded privately with the owner ID,
+the firmware and `autorun-selfview.msh` (`1f76d7e0…9342`). Not on trial, returned over effector485. The original
+region was written back and verified at 13:31. Logs and files are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b3/`.
+Evidence for this board, this image and this boot only (MC-12.1).
+
+- **The lock** was held from 13:20:47 to 13:31:28, after the NPU agent's fourth boot had returned.
+- **Before staging,** under Ubuntu: chrony was synced and the RTC written (`hwclock -w`). The AXP8191 read 0x21 = 0xBE,
+  and 0x2E = 0x2F = 0x0D.
+- **Staging.** p3 held the original region (`2f58b4fc…`), was written, read back, and the one-shot armed.
+- **Over the cable:**
+  - the log;
+  - three files fetched (two stills and a clip);
+  - one `aic8800` restart with 781b69c45;
+  - the return by `reboot` at 13:30:21.
+- **Ubuntu came back** by 13:31:01. `restore-original.sh` then:
+  - wrote p3 back and read it back;
+  - found the GPT unchanged, the EFI files unchanged and UOVNEXT.BIN 512 zero bytes;
+  - found these running: `ascii-aquarium-telnet`, `ascii-clownfish`, `ConfigAgent`, `unorangevideo` and
+    `uov-kms-console`.
+- **Clean-up.** The images on the board were removed.
+- **Results:** Wi-Fi in 205-DRV-0141 (the radio starts; a passive scan of each band); display in 205-DRV-0142;
+  cameras in 205-DRV-0157.
+
+## The display boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 14:18–14:20 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` rebuilt at
+542180b98 and `aic8800` at 781b69c45, the manifest signed again; packaged at 5b6c7bb8d with the link words
+`npu-identity` and `a733-720p`. ISO before seeding `52f2ff08…2ccd`, seeded privately with the owner ID, the firmware
+and `autorun-selfview.msh`. Not on trial, returned over effector485. The original region was written back and verified
+at 14:21. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b4/`. Evidence for this board, this image and this
+boot only (MC-12.1).
+
+- **The lock** was held from 14:16:51 to 14:21:51.
+- **Before staging:** chrony synced and the RTC written. The AXP8191 read 0x21 = 0xBE and 0x2E = 0x2F = 0x0D.
+- **Staging:** p3 held the original region (`2f58b4fc…`), was written, read back, and the one-shot armed.
+- **The boot:** MIND answered at 14:18:30.
+  - `sunxi_display` re-timed HDMI to 1280x720 (205-DRV-0142).
+  - The stick's self-view showed it.
+  - The aic8800 scanned both bands (205-DRV-0141).
+  - Returned by `reboot` at 14:20:36.
+- **Restore:** p3 written back and read back; GPT, EFI files and UOVNEXT.BIN as before; the demo's services running.
+  The images on the board were removed.
+
+## The EDID boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 14:40–14:43 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` at
+4c81e932a and `aic8800` at 781b69c45, signed again, packaged with `npu-identity` and `a733-720p`. ISO before seeding
+`8e033b48…544e`, seeded privately with the owner ID, the firmware and `autorun-display2.msh`. Not on trial, returned
+over effector485, restored and verified. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b5/`. Evidence
+for this board, this image and this boot only (MC-12.1).
+
+- **The lock** was held from 14:37:10 to 14:44:45.
+- **Before staging:** the RTC was written, and the rails read 0xBE / 0x0D / 0x0D.
+- **Staging:** p3 held the original region (`2f58b4fc…`), was written and read back, and the one-shot armed.
+- **The boot:** MIND answered at 14:40:43.
+  - The EDID was read and its mode kept; 720p was set and scaled at 45.7 s (205-DRV-0142).
+  - The stick's clips were taken at both modes (205-DRV-0157).
+  - The aic8800 scanned both bands: 20 networks and 5.
+  - Returned at 14:43:28.
+- **Restore:** p3 written back and read back; GPT, EFI files and UOVNEXT.BIN as before; services running. The images
+  on the board were removed.
