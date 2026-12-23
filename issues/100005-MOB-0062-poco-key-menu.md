@@ -68,7 +68,9 @@ The 30 key, 53 shell and 16 policy host cases passed on the integration
 branch. The paired SD56 run has a different policy suite (15). APP
 accepted the menu in `305866c8c`. A124 recorded the selection, saved
 the rule, reloaded the gateway and reported it on the next connected
-heartbeat. No actual restart was requested. [A124 handset evidence](../docs/boards/poco-c40-wifi.md#a124-after-physical-usb-removal-and-local-reboot-consent).
+heartbeat. The permission survived a separate Effector reboot on A124.
+[Standalone reboot and delayed lease](../docs/boards/poco-c40-wifi.md#a124-standalone-reboot-and-delayed-wireless-lease).
+[A124 handset evidence](../docs/boards/poco-c40-wifi.md#a124-after-physical-usb-removal-and-local-reboot-consent).
 
 The menu takes events from the shell input queue. A server request,
 a script or a command line over the link cannot confirm this action.
