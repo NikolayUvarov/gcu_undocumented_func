@@ -147,6 +147,7 @@ class Client:
             self.key = f.read(1024).strip()
         require(re.fullmatch(rb"[!-~]{16,512}", self.key), "invalid API key file")
         self.agent = agent
+        self.last_ring_id = None
         self.open = urllib.request.build_opener(NoRedirect).open
 
     def call(self, path, body=None, binary=False):
@@ -188,10 +189,13 @@ class Client:
         raise TimeoutError(f"{kind} still pending")
 
     def ring(self):
+        self.last_ring_id = None
         op = self.call("operations", dict(agent_id=self.agent, kind="collect_logs", name="ring",
                        program_name="MIND Core", timeout_seconds=120, queue_ttl_seconds=60,
                        reason="100005-MOB-0081 check POCO boot record", idempotency_key=uuid.uuid4().hex))
-        return self.ring_bytes(self.wait(op, "collect_logs", 200), op["id"])
+        data = self.ring_bytes(self.wait(op, "collect_logs", 200), op["id"])
+        self.last_ring_id = op["id"]
+        return data
 
     def ring_bytes(self, op, operation):
         require((op["id"], op["agent_id"], op["kind"], op["status"], op["parameters"]["path"])
@@ -342,6 +346,9 @@ def confirm(client, op, version, previous, digest, manifest, size, via=None):
     check_boot(after, slot, version, manifest, previous)
     check_route(after, via, trial=True)
     print(f"Confirmed {version} in {slot}, fallback {previous}, manifest {manifest}")
+    receipt = client.last_ring_id
+    if isinstance(receipt, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", receipt):
+        print(f"Confirmed boot ring operation: {receipt}", flush=True)
 
 
 def main():

@@ -755,6 +755,11 @@ boot record leaves verification incomplete. Inspect the journal before
 considering another update. The trial heartbeat deadline on the enrolled
 bench is 600 seconds.
 
+After `--apply` or `--resume` confirms a trial, keep the ID printed as
+`Confirmed boot ring operation` in the private bench log. It refers to
+the collection after the reboot. The update operation ID printed by
+`Following` is used only to resume tracking that update.
+
 If the initial slot messages have rolled out of the live ring during a long
 USB session, add `--boot-ring OPERATION_ID` to `--apply --via usb`. Give the
 completed Effector ring collection from the same confirmed trial boot.
