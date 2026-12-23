@@ -347,7 +347,7 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               trial: Trial,
               // The run's mark (000-KRN-0217): its firmware privilege while init keeps it, what it holds, when each service of
               // the safe start's list started until that start settled, what this boot left out and what has not come back.
-              run_mark: Option<usize>, mark: safe::Mark, settling: [Option<usize>; SAFE_LEFT_OUT.len()], left_out: u8, returning: u8,
+              run_mark: Option<usize>, mark: safe::Mark, settling: [Option<usize>; SAFE_LEFT_OUT.len()], left_out: u16, returning: u16,
               // When init said READY, and whether it said since the last start of the list that every start settled.
               ready: Option<usize>, settled_said: bool,
               // The kernel's record of the last run it stopped on a fault, taken as the boot started (801-KRN-0265), and
@@ -3267,7 +3267,7 @@ impl Init {
     // One boot service at boot: started, or prepared when data/services.txt (`off`) or a safe start leaves it off, or left
     // out with the reason; false when its start failed. Not inlined: boot's own frame stays small, as a start goes deep.
     #[inline(never)]
-    fn boot_one(&mut self, info: &BootInfo, index: usize, left_out: u8, off: Option<Off>) -> bool {
+    fn boot_one(&mut self, info: &BootInfo, index: usize, left_out: u16, off: Option<Off>) -> bool {
         let name = unit_name(index);
         // When data/pause.txt asks (BootInfo.photo_pause_s, 211-KRN-0089), time for a photo of the kernel's lines
         // before the compositor takes the screen (211-PRT-0004).
@@ -3660,9 +3660,15 @@ fn boot_order() -> impl Iterator<Item = usize> {
 // What a safe start may leave out (000-KRN-0076): the drivers and gateways of radios, cameras and sound, which a frozen
 // run was most likely in; only those a run of this slot was starting when it ended (000-KRN-0217). Their plans are
 // prepared and their devices stopped, so `svc start` starts them (000-KRN-0131), and so do they by themselves later.
-// aic8800 stands past the mask's eight bits, as display does, so no recorded bit moves: a safe start does not leave it
-// out until KRN widens the mask, a change of the recorded mark (205-KRN-0400).
-const SAFE_LEFT_OUT: [&str; 10] = ["bcm_wifi", "bcm_fmac", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display", "aic8800"];
+// Each entry's place is its bit in the run's mark: a change of the order or of an entry is a new safe::VERSION.
+const SAFE_LEFT_OUT: [&str; 10] = ["bcm_wifi", "bcm_fmac", "rtw89_wifi", "rtw88_wifi", "aic8800", "video_gw", "audio_gw", "tts", "bt_hci", "display"];
+// Every entry has a bit, and init's lines that name them all fit logd's 200-byte record: 107 bytes at most stand before
+// the names.
+const _: () = {
+    let (mut names, mut i) = (0, 0);
+    while i < SAFE_LEFT_OUT.len() { names += SAFE_LEFT_OUT[i].len() + if i == 0 { 0 } else { 2 }; i += 1; }
+    assert!(SAFE_LEFT_OUT.len() <= safe::LIST_MAX && names <= 200 - 107);
+};
 // The run's mark is cleared this long after READY: a run that got that far ended well enough.
 const MARK_CLEAR_MS: usize = 60_000;
 
@@ -3742,10 +3748,10 @@ fn take_fault(firmware: usize) -> Option<idl_init::Fault> {
 fn listed(name: &str) -> Option<usize> { SAFE_LEFT_OUT.iter().position(|&n| n == name) }
 
 // The list's radios: after a safe start they come back first, and their station with them (801 S5).
-fn radio_bits() -> u8 { (0..SAFE_LEFT_OUT.len()).filter(|&i| RADIOS.contains(&SAFE_LEFT_OUT[i])).fold(0, |bits, i| bits | safe::bit(i)) }
+fn radio_bits() -> u16 { (0..SAFE_LEFT_OUT.len()).filter(|&i| RADIOS.contains(&SAFE_LEFT_OUT[i])).fold(0, |bits, i| bits | safe::bit(i)) }
 
 // The names of the list's services whose bits `mask` holds, in the list's order.
-fn names_of(mask: u8) -> mind::util::FixedBuf<128> {
+fn names_of(mask: u16) -> mind::util::FixedBuf<128> {
     let mut names = mind::util::FixedBuf::<128>::new();
     for (n, name) in (0..SAFE_LEFT_OUT.len()).filter(|&i| mask & safe::bit(i) != 0).map(|i| SAFE_LEFT_OUT[i]).enumerate() {
         let _ = core::fmt::Write::write_fmt(&mut names, format_args!("{}{}", if n == 0 { "" } else { ", " }, name));
@@ -3760,7 +3766,7 @@ fn slot_name(slot: u32) -> &'static str { match slot { BOOT_SLOT_A => "SLOT A", 
 // as when `asked`, a safe start asked at the bootloader, 173-KRN-0036).
 // Not inlined: its frame is gone before the modes start the Effector services, whose start goes deep.
 #[inline(never)]
-fn boot_services(init: &mut Init, info: &BootInfo, left_out: u8, asked: bool) -> (bool, Option<bool>) {
+fn boot_services(init: &mut Init, info: &BootInfo, left_out: u16, asked: bool) -> (bool, Option<bool>) {
     let mut healthy = true;
     // The units in boot order (init first) and data/services.txt's plan over them, read at the first service it may
     // change, once the boot volume is mounted (173-KRN-0035).
@@ -3926,11 +3932,11 @@ fn boot(info: &'static BootInfo) {
         (safe::Why::Unknown, _) => mind::println!("[INIT] THE LAST RUN DID NOT END AS ASKED (A FREEZE, A RESET OR A CUT POWER); ITS MARK IS DAMAGED AND NAMES NO SERVICE: A NORMAL START"),
         (safe::Why::OtherSlot(other), _) => mind::println!("[INIT] THE LAST RUN, OF {}, DID NOT END AS ASKED (A FREEZE, A RESET OR A CUT POWER); WHAT IT WAS STARTING IS NOT THIS SLOT'S: A NORMAL START", slot_name(other as u32)),
         (safe::Why::Nothing, _) => mind::println!("[INIT] THE LAST RUN DID NOT END AS ASKED (A FREEZE, A RESET OR A CUT POWER), EVERY START OF THE SAFE START'S LIST SETTLED: A NORMAL START"),
-        // Each line fits logd's 200-byte record with every name of the list.
-        (safe::Why::Once, _) => mind::println!("[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: {}", named.as_str()),
-        (safe::Why::Twice, _) => mind::println!("[INIT] SAFE START: THE LAST RUN DID NOT END AS ASKED, THE SECOND IN A ROW WHILE THESE STARTED; NOT STARTED: {}", named.as_str()),
+        // Each line fits logd's 200-byte record with every name of the list: 107 bytes at most before them (SAFE_LEFT_OUT).
+        (safe::Why::Once, _) => mind::println!("[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH LEAVES OUT: {}", named.as_str()),
+        (safe::Why::Twice, _) => mind::println!("[INIT] SAFE START: THE LAST RUN DID NOT END AS ASKED, THE SECOND IN A ROW AS THESE STARTED; NOT STARTED: {}", named.as_str()),
         (safe::Why::Evidence, _) => mind::println!("[INIT] SAFE START: THE LAST RUN DID NOT END AS ASKED, {}; NOT STARTED: {}",
-                                                   if restarted { "THE WATCHDOG RESTARTED IT" } else if faulted { "THE KERNEL STOPPED IT ON A FAULT" } else { "THE CHIPSET RECORDED A FAULT'S OR A WATCHDOG'S END" }, named.as_str()),
+                                                   if restarted { "THE WATCHDOG RESTARTED IT" } else if faulted { "THE KERNEL STOPPED IT ON A FAULT" } else { "THE CHIPSET SAW A FAULT OR WATCHDOG" }, named.as_str()),
     }
     if decision.left_out != 0 { mind::println!("[INIT] WHAT THE SAFE START LEFT OUT STARTS AGAIN BY ITSELF FROM {} S PAST READY", back); }
     let first = decision.suspected & !decision.left_out;

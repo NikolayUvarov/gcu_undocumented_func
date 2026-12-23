@@ -8824,7 +8824,7 @@ MODES_EFFECTOR_FILES = {"netpolicy.txt": b"effector 10.0.2.2 tcp 9 600 1000\n",
                         "data/effector/token": b"mind-effector-test-token\n", "data/effector/policy": GATEWAY_POLICY}
 
 
-SAFE_LIST = ("bcm_wifi", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display")
+SAFE_LIST = ("bcm_wifi", "bcm_fmac", "rtw89_wifi", "rtw88_wifi", "aic8800", "video_gw", "audio_gw", "tts", "bt_hci", "display")
 SETTLED = "[INIT] EVERY START OF THE SAFE START'S LIST SETTLED: A RUN CUT NOW LEAVES NOTHING OUT"
 
 
@@ -8838,7 +8838,7 @@ def cut_twice(vm, via):
         vm.expect("MIND> ", timeout=120)
         if cut == 0:
             log = vm.command("dmesg -s init", raw=True)
-            require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: ")
+            require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH LEAVES OUT: ")
             assert "[INIT] SAFE START:" not in log, log[-2000:]
 
 
@@ -29153,7 +29153,7 @@ def trial_check(args, disk):
                 log = vm.command("dmesg -s init", raw=True)
                 require(log, "[INIT] TRIAL BOOT: EVERY BOOT SERVICE STARTED, THE BOOT VOLUME MOUNTED; CONFIRMED ONCE THE EFFECTOR SERVER ACCEPTS")
                 if cut == 1:
-                    require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: ")
+                    require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH LEAVES OUT: ")
                 assert SETTLED not in log, log[-2000:]
                 vm.hmp("system_reset")
             out = vm.expect("BOOT: SLOT A LOADED", timeout=120)

@@ -122,7 +122,7 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 
 **MIND Core's firmware variables** (vendor `RUN_MARK_GUID`, {444E494D-4F43-4552-8076-52554E4D4152}, `common/abi.rs`):
 
-- `MindCoreRun`, the run's mark: `init` sets it at boot and clears it a minute after READY; the kernel clears it at a restart or power-off a task asked for (000-KRN-0076, 000-KRN-0217).
+- `MindCoreRun`, the run's mark (version 3, 6 bytes: the version, the slot, then two little-endian masks of 16 bits over the safe start's list, what was starting and what was suspected; a mark of another version names no service, 205-KRN-0400): `init` sets it at boot and clears it a minute after READY; the kernel clears it at a restart or power-off a task asked for (000-KRN-0076, 000-KRN-0217).
 - `MindCoreLoaderSaid`, volatile: the loader's lines, at most `LOADER_LINES_MAX` (2048) bytes, which the kernel copies into its log (213-KRN-0262).
 - `MindCoreFault` (`FAULT_RECORD_NAME`), non-volatile: the kernel's record of a run it stopped on a fault of its own (801-KRN-0261) or of a trial it restarted at its deadline (801-KRN-0265). Its bytes: `FAULT_RECORD_VERSION` (1), the run's slot (`BOOT_SLOT_*`), the kind (`FAULT_PANIC` 1, `FAULT_EXCEPTION` 2, `FAULT_INIT_EXITED` 3, `FAULT_UNEXPECTED` 4, `FAULT_DEADLINE` 5), then the report's first line in UTF-8, at most `FAULT_RECORD_TEXT` (160) bytes. The next boot's kernel names it on COM1 and the screen and leaves it; `init` reads it, deletes it and answers it as `init.wit` 1.14's `last-fault` ([docs/idl](../idl/README.md)). The kernel writes it only while the firmware is not in use.
 
