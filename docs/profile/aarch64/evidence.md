@@ -86,3 +86,9 @@ the packaged Image and the virt control. A panic before the RAM task
 ran recovered through PSCI in the forced timeout case. The handset
 trial has a different reset conduit and only the pre-IRQ milestone
 is in scope.
+
+In the [one physical pre-IRQ trial](../../boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc),
+FASTBOOT accepted a RAM boot. Android returned on a new boot, with
+16.371 s estimated to its kernel start. Both reasons were `bootloader`.
+The reset location, interrupt delivery and task execution on this phone
+remain unverified.

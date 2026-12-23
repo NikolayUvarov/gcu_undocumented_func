@@ -343,7 +343,7 @@ See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max
 The [packaged trial](../docs/boards/xiaomi-mi-max3.md#checking-the-packaged-handset-trial-2026-12-22-utc)
 at 518febb0f reached the pre-reset breakpoint at three load addresses
 using the Image and DTB extracted from the staged Android v0 file.
-No physical jump yet. PRT and KRN review are still pending.
+At this stage the physical jump was still awaiting PRT and KRN review.
 
 The [placement and return controls](../docs/boards/xiaomi-mi-max3.md#ram-placement-and-return-controls-2026-12-22-utc)
 checked an exact boundary and a one-page overlap with the first
@@ -376,3 +376,11 @@ PRT and KRN replied in c78c45b25. Only the pre-IRQ RAM return is authorized afte
 On the first request Activity Manager resumed the app behind the keyguard.
 The host now checks MIUI window focus before consuming the 55-second
 interval. A foreground check cannot replace the physical confirmation.
+
+## Handset return, 2026-12-23 UTC
+
+One authorized pre-IRQ RAM boot returned to Android automatically.
+Seven samples put Android kernel start at 16.371 s median after the
+send. Both reasons said `bootloader`. All 2,008 mounted public card
+files matched. The reset site is unconfirmed. Interrupts and the RAM
+task were outside this trial. See [evidence and limits](../docs/boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc).

@@ -1874,3 +1874,36 @@ The resulting 2,008-file comparison summary has SHA-256
 `eea574a62fec6fd23a913712e1c7b8423c720e0283c5dd3870647b2bf1fbc2fe`.
 The first application request timed out while Android showed the lock
 screen. No bootloader command followed that request.
+
+### Physical return from the pre-IRQ package, 2026-12-23 UTC
+
+On the same MIUI handset and USB 2 hub, the unlocked MIND Core
+launcher at 18:33 UTC requested one operation. The operator confirmed
+it locally. The host window check at edb5abda8 had rejected the
+keyguard. The nine host launcher tests passed. The isolated FASTBOOT
+guest identified nitrogen, sent the 278,528-byte package above with
+`fastboot boot` and received OKAY for both transfer and boot. Its
+`GUEST SENT` time was 18:34:10.242 UTC. Guest log SHA-256
+`fd92d86f506b28377343fef6e2f0815cd6548cb2a2a08d30273e407540aea404`.
+
+MIUI appeared on the external camera. Android returned automatically
+on one new boot. The [observer](../../tools/nitrogen_probe/README.md#read-the-android-return-time)
+measured a median 16.371 s to the estimated Android kernel start
+(16.346–16.411 s over seven samples, maximum ADB round trip 0.410 s).
+Both boot reason properties read `bootloader`. Result SHA-256
+`498d691ff328cb7c4f0e46847b39a2c686b380bf5f5ef5f314502e6feb534077`.
+
+This interval is consistent with the 12 s pre-IRQ delay plus a
+firmware restart. The camera saw MIUI after the return. No trace
+identifies the instruction that reset the device. An intervening
+watchdog or another path with similar timing cannot be excluded.
+This trial provides no evidence of GIC setup, timer delivery, init
+execution, a MIND desktop or native microSD access on nitrogen.
+
+After Android remounted its public card volume, the same ADB
+`find . -type f -exec sha256sum {} +` comparison found 2,008 files,
+zero added, missing or changed. Summary SHA-256
+`a672ec2f463266b9f8466ddd8151b2ddbfccac8b40681b017e4aab65e64d2775`.
+The comparison covers accessible file contents and paths only.
+No partition was flashed. Android remains the default. A timer
+trial requires a separate PRT/KRN decision following c78c45b25.

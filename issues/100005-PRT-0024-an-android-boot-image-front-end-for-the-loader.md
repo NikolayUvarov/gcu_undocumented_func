@@ -1,6 +1,6 @@
 # 100005-PRT-0024 — An Android boot image front end for the loader: Image entry with x0 FDT at EL1, BootInfo from the tree, memory only inside the payload
 
-**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** pre-IRQ hardware trial after review changes · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
+**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** PRT/KRN review of the physical return and next trial · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
 
 **Asked by:** MOB, `PRT/2026-12-20T0043Z-MOB-nitrogen-el1-handoff.md` and its two follow-ups, and `requests-PRT.md` ("Mi Max 3 RAM handoff review"), for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session, which keeps the porting track
 
@@ -42,7 +42,7 @@
 
 ## RAM trial progress, 2026-12-22 UTC
 
-The two-descriptor builder and raw entry are implemented. Six android_info tests, 15 FDT tests and nine boot ABI tests passed. QEMU reached the RAM init and rejected an overlapping reservation. With the handset tree, GDB stopped at SYSTEM_RESET before SMC. The board and profile record limits. No hardware result yet.
+The two-descriptor builder and raw entry are implemented. Six android_info tests, 15 FDT tests and nine boot ABI tests passed. QEMU reached the RAM init and rejected an overlapping reservation. With the handset tree, GDB stopped at SYSTEM_RESET before SMC. The board and profile record limits. These checks were virtual.
 
 See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc) at 085f09c2a.
 
@@ -66,3 +66,11 @@ test harness and does not change the package under review.
 ## Review follow-up, 2026-12-23
 
 PRT and KRN replied in c78c45b25. The Image entry invalidates the entire loaded range after relocation, using the minimum data line size from CTR_EL0. Both front ends now use an exhaustive BootInfo literal. The candidate must pass its own QEMU checks before any trial.
+
+## Handset return, 2026-12-23 UTC
+
+One authorized pre-IRQ RAM boot returned to Android automatically.
+Seven samples put Android kernel start at 16.371 s median after the
+send. Both reasons said `bootloader`. All 2,008 mounted public card
+files matched. The reset site is unconfirmed. Interrupts and the RAM
+task were outside this trial. See [evidence and limits](../docs/boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc).

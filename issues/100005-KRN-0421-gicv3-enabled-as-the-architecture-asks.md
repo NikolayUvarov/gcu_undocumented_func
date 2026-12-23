@@ -1,6 +1,6 @@
 # 100005-KRN-0421 — GICv3 enabled as the architecture asks: affinity routing set with the distributor off, each RWP and the redistributor's wake bounded and read back
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** pre-IRQ hardware trial after review changes · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** PRT/KRN review of the physical return and next trial · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, `PRT/2026-12-20T0749Z-MOB-nitrogen-gic-timer-and-kernel-tree.md`, for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session
 
@@ -46,3 +46,11 @@ See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max
 ## Review follow-up, 2026-12-23
 
 PRT and KRN replied in c78c45b25. The reviewer accepted the GIC waits and register checks. On a timeout the ordinary kernel now panics to allow trial fallback. The timed test build retains its individual delays. No phone GIC test is part of the initial pre-IRQ experiment.
+
+## Handset return, 2026-12-23 UTC
+
+One authorized pre-IRQ RAM boot returned to Android automatically.
+Seven samples put Android kernel start at 16.371 s median after the
+send. Both reasons said `bootloader`. All 2,008 mounted public card
+files matched. The reset site is unconfirmed. Interrupts and the RAM
+task were outside this trial. See [evidence and limits](../docs/boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc).
