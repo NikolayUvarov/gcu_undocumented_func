@@ -60,3 +60,11 @@ On `claude/000-LNK-0064-linuxrt`, stacked on 000-KRN-0430 and 000-KRN-0431 and m
   - A failed call to the loader aborts the session before the launch returns.
   - `runtime_refusals_check` holds `linux` on aarch64 to exactly one `ERROR:` line. The other two paths are not tested: no suite makes the loader answer them.
   - Tab completion of `linux` is left for later, as APP allowed.
+- **Run after both reviews, at f09d6a6e3** (QEMU under TCG; tests, not proofs):
+  - LEG9, x86-64: "Linux programs under linuxrt" (Rattle's programs too), "scheduling, isolation, heap", "boot, display, shell, memory, clock", "keys, shell, tools", "one CPU", "the communication clients and the agents", and both parts of the host tests. "boot, display, ..." and "keys, shell, tools" failed first, while other builds held the host at a load of 71 to 86, and passed when run again at a load of 2.
+  - aarch64 through Effector:
+    - x32-128: "programs, shell and four CPUs", "16 CPUs", the suite `ladybird_kernel`;
+    - acc-1: "boot and fault containment", "tools", "GICv2 with GICv2m";
+    - acc-2: "the board from a device tree, under U-Boot", "RAM, ACPI and PCI above 4 GiB", "the communication clients and the agents".
+  - "aarch64: files and the block store" failed once on x32-128 after 352 s and passed in the four runs after it (x32-128 twice, acc-1, acc-2). The failed run's own message was not kept, so its cause is not known.
+  - The other groups were not run again. All of them run after `main` with 264-KRN-0358 is merged, before the landing request.
