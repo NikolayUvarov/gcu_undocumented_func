@@ -39,6 +39,8 @@
 
 When the station's link goes down with a lease, `netstack` holds the card's address and its TCP connections for 30 s (801-NET-0089), as it does for any card. A radio driver's restart takes 2 to 5 s on the Ryzen (213-DRV-0032). If the station joins again within that time and DHCP gives the same address and gateway, the connections go on. Otherwise they are aborted, as before. `wifi leave` is held the same way: the stack sees only the link.
 
+A lease may also end with the link up: no server renewed it, or one took it back. `netstack` then says so for any card (100005-NET-0132): `[NETSTACK] CARD 2 LEASE OF 10.0.4.15 ENDED AFTER 20 S, ITS LINK UP: NOT RENEWED, OR TAKEN BACK; SINCE IT BEGAN 9 FRAMES TAKEN, 0 REFUSED, 0 UNANSWERED, 0 WITH THE LINK DOWN`. The four counts are what became of the frames handed to the card: the driver took them, answered no, did not answer in time, or did not take them while its link was down. The minute line of each card shows the same four.
+
 ## What the log says
 
 Each try ends in one line:
