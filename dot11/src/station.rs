@@ -91,6 +91,8 @@ pub struct Station {
     keys: Option<Keys>,
     heard: u64,
     rejoin: Option<u64>,
+    this_link_only: bool,
+    wipe: fn(&mut [u8]),
     // A rejoin on a listen-only channel, until when it waits for the network's beacon: nothing is sent there before it.
     beacon_wait: Option<u64>,
     sequence: u16,
@@ -127,6 +129,10 @@ pub fn airtime_us(rate: u8, success: u16) -> u32 {
     24_000 / rate.max(1) as u32 + OVERHEAD_US + (256 - success.min(256) as u32) * FAILED_TRY_US / success.max(1) as u32
 }
 
+impl Drop for Station {
+    fn drop(&mut self) { self.clear_pmk(); }
+}
+
 impl Station {
     /// A station with address `own` on a radio that can use `channels`, and OFDM on 2.4 GHz when `ofdm` (5 GHz is OFDM
     /// alone): it offers, and sends at, only the rates the radio has. Until `restrict` it probes on 1 to 11 alone.
@@ -135,7 +141,7 @@ impl Station {
         let count = channels.len().min(64);
         list[..count].copy_from_slice(&channels[..count]);
         Station { own, channels: list, allowed: list.map(unrestricted), channel_count: count, state: State::Off, reason: Reason::None, list: List::default(), scanning: None,
-                  join: None, supplicant: None, keys: None, heard: 0, rejoin: None, beacon_wait: None, sequence: 0, ofdm, rates: [0; 12], rate_count: 0, rate: 0,
+                  join: None, supplicant: None, keys: None, heard: 0, rejoin: None, this_link_only: false, wipe: |bytes| bytes.fill(0), beacon_wait: None, sequence: 0, ofdm, rates: [0; 12], rate_count: 0, rate: 0,
                   stats: [RateStat::default(); 12], sent_at: 0, window: 0, frames: 0 }
     }
 
@@ -173,6 +179,12 @@ impl Station {
     pub fn state(&self) -> State { self.state }
     pub fn reason(&self) -> Reason { self.reason }
     pub fn networks(&self) -> &List { &self.list }
+    /// The caller supplies a non-elidable wipe without unsafe code in this crate.
+    pub fn wipe_with(&mut self, wipe: fn(&mut [u8])) { self.wipe = wipe; }
+
+    /// Confirmation needs the pairwise key and a group key for this link.
+    pub fn both_keys(&self) -> bool { self.keys.as_ref().is_some_and(|k| k.groups.iter().any(Option::is_some)) }
+
     /// The network joined or being joined.
     pub fn network(&self) -> Option<&Bss> { self.join.as_ref().map(|j| &j.bss) }
 
@@ -267,7 +279,28 @@ impl Station {
         Ok(())
     }
 
+    // Retire the join's PMK when the key service takes it, or at the end of this link if it refuses.
+    pub fn remembered(&mut self, kept: bool) {
+        if kept { self.clear_pmk(); } else { self.this_link_only = true; }
+    }
+
+    // A dead radio cannot receive a leave. Drop an in-flight or link-only PMK locally.
+    pub fn radio_lost(&mut self) {
+        if self.state == State::Joining || self.this_link_only { self.fail(Reason::NoAnswer); }
+    }
+
+    fn clear_pmk(&mut self) {
+        self.this_link_only = false;
+        if let Some(join) = self.join.as_mut() {
+            if let Some(Secret::Pmk(pmk)) = &mut join.secret {
+                (self.wipe)(pmk);
+                join.secret = Some(Secret::Kept);
+            }
+        }
+    }
+
     fn fail(&mut self, reason: Reason) {
+        self.clear_pmk();
         self.state = State::Failed;
         self.reason = reason;
         self.supplicant = None;
@@ -287,8 +320,8 @@ impl Station {
                 out.leave = Some(Leave { frame, rate: Self::basic_rate(join.bss.channel) });
             }
         }
-        self.join = None;
         self.fail(Reason::None);
+        self.join = None;
         self.state = State::Off;
     }
 
@@ -351,6 +384,7 @@ impl Station {
 
     // The network went away: its keys are dropped, and it is joined again after a while.
     fn lost(&mut self, now: u64) {
+        if self.this_link_only { return self.fail(Reason::Lost); }
         self.state = State::Joining;
         self.reason = Reason::Lost;
         self.supplicant = None;
@@ -536,8 +570,10 @@ impl Station {
     fn eapol(&mut self, key: &[u8], random: &[u8; 32], kept: &mut dyn Pairwise, out: &mut Out, tx: &mut [u8]) -> Result<(), Error> {
         let supplicant = self.supplicant.as_mut().ok_or(Error::Unexpected)?;
         let mut reply = [0u8; REPLY_MAX];
-        let mut held = match self.join.and_then(|j| j.secret) { Some(Secret::Pmk(pmk)) => Some(pmk), _ => None };
-        let keys: &mut dyn Pairwise = match held.as_mut() { Some(pmk) => pmk, None => kept };
+        let keys: &mut dyn Pairwise = match self.join.as_mut().and_then(|j| j.secret.as_mut()) {
+            Some(Secret::Pmk(pmk)) => pmk,
+            _ => kept,
+        };
         let step = match supplicant.receive(key, random, keys, &mut reply) {
             Ok(step) => step,
             // The key service gave no keys (it no longer keeps the network, or its budget is spent): the join ends.

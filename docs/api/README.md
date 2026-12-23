@@ -202,6 +202,15 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
 
+### Remembering a Wi-Fi key
+
+[`wifi.wit` 1.5](../../idl/wifi.wit) replaces 1.4. Rebuild the station and its clients together.
+A successful `join` starts an attempt. With `remember`, `unsupported` can mean the key service
+did not return its network names or already holds 16 other names. Only the first matching
+SSID and BSSID with both keys installed (or FullMAC link-up) triggers storage. A failed or
+cancelled attempt leaves the previous key intact. A late refusal is logged, and the current
+link can continue until it ends. Use `status` to follow the link and station logs to check storage.
+
 ## Private state on a Live boot (205-KRN-0353)
 
 On every boot, the `ram:` root reserves `system/`. The same badge table as on the boot volume controls access there. A listing of `ram:system/` shows only the caller's own directory, including through scoped handles. A user can format `ram:` only before the reserved directory exists. Other user files and `ram:link/` keep their existing access rules.
