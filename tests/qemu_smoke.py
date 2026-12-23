@@ -21050,7 +21050,8 @@ def slow_radio_check(args):
     (ARP) for 10.0.4.99. While the radio is silent the wired card's network works at once: each ping answered within 2 s,
     and a page fetched over TCP; the station joins once the radio answers; when the station's radio goes silent after the
     join, the wired card keeps working the same way, wlan withdraws the link and the stack takes the wireless card down
-    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works."""
+    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works. Last, the network's
+    server gives 20 s leases and answers no renewal: the stack says the lease ended and takes a new one (100005-NET-0132)."""
     if not args.slow_radio_elf or not raw_tools():
         print("SKIP: the slow radio needs wlansim built with `slow` (scripts/x86_fixtures.sh) and mtools", flush=True)
         return
@@ -30392,6 +30393,9 @@ def main():
                 continue
             if suite == "net":
                 net_suite(args, disk)
+                continue
+            if suite == "slowradio":  # the net suite's check of a silent radio and a lost lease alone (100005-NET-0132)
+                slow_radio_check(args)
                 continue
             if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
                 proxy_check(args, disk)
