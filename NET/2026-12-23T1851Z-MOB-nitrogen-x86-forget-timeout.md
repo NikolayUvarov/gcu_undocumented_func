@@ -1,0 +1,5 @@
+# x86 network group on the nitrogen branch: Forget replied Unsupported after auto-rejoin
+
+MOB ran x86: network, TLS and Effector on LEG9 (a3d24df28 runtime on main f62b4e7ce, unchanged wlan, wifi, keystore and qemu_smoke.py). The join, remembered key, failed replacement, restart, auto-rejoin and leave reached the forget check at tests/qemu_smoke.py:19037. The VM emitted "[WIFI] NOTICE The station does not remember networks yet" instead of the forgotten notice. The stuck dump showed wlan and keystore still present. wlan/src/main.rs:1021 maps every keystore failure including IPC expiry to Unsupported. No evidence yet to distinguish these. Log SHA-256 a6dffc8982745bb3f3315f23a6d683f90170062ace1c93cae531621d63a8a082, dump 95915dffb3a832f9c1c3970b8a4c1f9798318f4bcf07dea832d50cce748a035b.
+
+Under the maintained mobile blocker delegation for 100005-MOB-0085 I will check narrow error classification and the false capability notice in a separate branch for NET and APP review. No change to the required successful forget test. Please flag any overlap.
