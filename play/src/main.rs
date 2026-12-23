@@ -3,7 +3,7 @@
 // play (268-APP-0255): WAV, FLAC, MP3 (268-APP-0256), Ogg Vorbis (268-APP-0257) and Ogg Opus (268-APP-0258) files
 // through the audio gateway. Each file is read whole through the program's own read-only file client, decoded by its
 // adapter, mixed to stereo, changed to the gateway's rate by mind::resample and written as 16-bit PCM at most AHEAD_MS
-// ahead of what has played, as the gateway's free buffers tell it. Its screen (or wm window) shows
+// ahead of what has played, as the gateway's free buffers tell it; the file after it follows with no gap (268-APP-0261). Its screen (or wm window) shows
 // the file and where it is; a program in front gets the keys, which a console program in the shell does not. Space
 // pauses, ← and → go 10 s back and on, N or Enter is the next file, P the one before, R repeats, S shuffles, Esc or Q
 // stops; the mouse does the same on the screen (268-APP-0259). A playlist may name any file that client reads, no other.
@@ -13,6 +13,7 @@ extern crate alloc;
 mod layout;
 mod queue;
 mod source;
+mod stream;
 mod view;
 
 use alloc::string::String;
@@ -23,9 +24,9 @@ use mind::input::Input;
 use mind::fs::own;
 use mind::keys::Key;
 use mind::mem::Pages;
-use mind::resample::Resampler;
 use queue::{Kept, Repeat, LAST};
 use source::{clock, Source};
+use stream::Stream;
 use view::View;
 
 // A screen of its own (no REQUEST_CONSOLE), for the keys; its own directory for the lists; memory for a whole file.
@@ -39,8 +40,9 @@ const PLACE: &str = "place.txt";
 const MAX_PLAYLIST: usize = 1 << 20;
 /// Memory for a decoder's blocks and a resampler's table.
 const QUOTA: usize = 8 << 20;
-/// Frames decoded at a time.
-const CHUNK: usize = 1024;
+/// The next file is read in the last seconds of the one playing, a slice at a time between the writes.
+const NEXT_S: u64 = 30;
+const SLICE: usize = 128 << 10;
 /// How far ahead of what has played the output is written.
 const AHEAD_MS: u64 = 400;
 /// What a step of ← or → moves, in seconds.
@@ -62,16 +64,19 @@ fn main(info: &'static BootInfo) {
         Err(error) => { mind::println!("[PLAY] GATEWAY ERROR: {:?}", error); return; }
     };
     // The ring's free buffers while nothing plays; more seen later (another program was playing) are taken instead.
-    let mut max_free = mind::audio::wait_space(1).unwrap_or(1).max(1);
+    let mut output = Output { max_free: mind::audio::wait_space(1).unwrap_or(1).max(1), written: 0, underruns: 0 };
+    let (mut stream, mut ahead) = (Stream::new(device, QUOTA), Ahead::Nothing);
     let mut view = View::open(info, kept, index);
     keep_last(&view);
     let (mut next, mut from) = (view.queue.current(), second);
     while let Some(index) = next {
-        view.begin(index);
-        mind::println!("[PLAY] {}/{} {}", index + 1, view.files.len(), view.files[index]);
         let second = core::mem::take(&mut from);
-        keep_place(index, second);
-        next = match play(&mut view, device, &mut max_free, second) {
+        begin(&mut view, index, second);
+        let after = match ahead.take(index, &view.files[index]) {
+            Ok(track) => play(&mut view, &mut stream, &mut output, device, track, second, &mut ahead),
+            Err(why) => refuse(&mut view, why),
+        };
+        next = match after {
             After::Ended => view.queue.ended(),
             After::Refused => view.queue.refused(),
             After::Next => view.queue.next(),
@@ -79,6 +84,7 @@ fn main(info: &'static BootInfo) {
             After::File(index) => view.queue.choose(index),
             After::List(kept) => {
                 view.take(kept, 0);
+                ahead = Ahead::Nothing; // its number means a file of the list before
                 keep_last(&view);
                 view.queue.first()
             }
@@ -225,16 +231,85 @@ fn text(path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-// The whole file in pages filled by the file service in one call.
-fn load(path: &str) -> Result<(Pages, usize), String> {
+// A file read whole and opened.
+struct Track { index: usize, path: String, source: Source<'static>, rate: u32, total: u64, pages: Pages }
+
+impl Track {
+    fn open(index: usize, path: String, pages: Pages, size: usize) -> Result<Self, String> {
+        // The source reads the pages while the track has both: fields are dropped in their order, the pages last, and
+        // nothing writes them any more.
+        let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(pages.as_slice().as_ptr(), size.min(pages.len())) };
+        let source = Source::open(bytes, QUOTA).map_err(|refusal| refusal.describe().to_ascii_uppercase())?;
+        Ok(Self { index, path, rate: source.rate(), total: source.frames(), source, pages })
+    }
+
+    // The whole file in pages filled by the file service in one call.
+    fn load(index: usize, path: String) -> Result<Self, String> {
+        let (file, size, pages) = prepare(&path, MAX_FILE)?;
+        let pages = pages.ok_or_else(|| String::from("NO MEMORY FOR IT"))?;
+        let lent = pages.share().map_err(|e| alloc::format!("CANNOT SHARE ITS PAGES: {:?}", e))?;
+        let filled = file.fill(0, lent).map_err(|e| alloc::format!("CANNOT READ IT: {:?}", e))? as usize;
+        let _ = mind::ipc::drop_cap(lent);
+        Self::open(index, path, pages, filled.min(size))
+    }
+}
+
+// A file to read, its size and pages for it, when they fit in `room` bytes and there is memory.
+fn prepare(path: &str, room: usize) -> Result<(mind::fs::File, usize, Option<Pages>), String> {
     let file = mind::fs::File::open(path).map_err(|e| alloc::format!("CANNOT OPEN IT: {:?}", e))?;
     let size = file.size();
     if size > MAX_FILE { return Err(alloc::format!("{} BYTES, OVER {} MIB", size, MAX_FILE >> 20)); }
-    let pages = Pages::new(size.max(1).next_multiple_of(4096)).ok_or_else(|| String::from("NO MEMORY FOR IT"))?;
-    let lent = pages.share().map_err(|e| alloc::format!("CANNOT SHARE ITS PAGES: {:?}", e))?;
-    let filled = file.fill(0, lent).map_err(|e| alloc::format!("CANNOT READ IT: {:?}", e))? as usize;
-    let _ = mind::ipc::drop_cap(lent);
-    Ok((pages, filled.min(size)))
+    let pages = size.max(1).next_multiple_of(4096);
+    Ok((file, size, if pages <= room { Pages::new(pages) } else { None }))
+}
+
+/// The file after the one playing, read in slices while that one ends, so that its sound follows with no gap
+/// (268-APP-0261). `Later`: no memory for it beside the one playing.
+enum Ahead { Nothing, Loading { index: usize, path: String, file: mind::fs::File, pages: Pages, size: usize, at: usize }, Ready(Track), Refused(usize, String), Later(usize) }
+
+impl Ahead {
+    fn index(&self) -> Option<usize> {
+        match self { Ahead::Nothing => None, Ahead::Loading { index, .. } | Ahead::Refused(index, _) | Ahead::Later(index) => Some(*index), Ahead::Ready(track) => Some(track.index) }
+    }
+
+    /// One slice of file `index`, which may take `room` bytes; false when there is nothing more to do for it.
+    fn step(&mut self, index: usize, path: &str, room: usize) -> bool {
+        if self.index() != Some(index) {
+            *self = Ahead::Nothing; // its memory first
+            *self = match prepare(path, room) {
+                Ok((file, size, Some(pages))) => Ahead::Loading { index, path: String::from(path), file, pages, size, at: 0 },
+                Ok(_) => Ahead::Later(index),
+                Err(why) => Ahead::Refused(index, why),
+            };
+            return true;
+        }
+        let Ahead::Loading { file, pages, size, at, .. } = self else { return false };
+        let end = (*at + SLICE).min(*size);
+        match file.read_at(*at, &mut pages.as_mut_slice()[*at..end]) {
+            Ok(n) if *at + n < end => *size = *at + n, // it became shorter
+            Ok(n) => *at += n,
+            Err(error) => { *self = Ahead::Refused(index, alloc::format!("CANNOT READ IT: {:?}", error)); return true; }
+        }
+        if *at >= *size {
+            let Ahead::Loading { index, path, pages, size, .. } = core::mem::replace(self, Ahead::Nothing) else { return false };
+            *self = match Track::open(index, path, pages, size) { Ok(track) => Ahead::Ready(track), Err(why) => Ahead::Refused(index, why) };
+        }
+        true
+    }
+
+    /// The track when it is ready.
+    fn ready(&mut self, index: usize) -> Option<Track> {
+        match core::mem::replace(self, Ahead::Nothing) { Ahead::Ready(track) if track.index == index => Some(track), other => { *self = other; None } }
+    }
+
+    /// File `index` now, ready or not.
+    fn take(&mut self, index: usize, path: &str) -> Result<Track, String> {
+        match core::mem::replace(self, Ahead::Nothing) {
+            Ahead::Ready(track) if track.index == index => Ok(track),
+            Ahead::Refused(refused, why) if refused == index => Err(why),
+            other => { drop(other); Track::load(index, String::from(path)) }
+        }
+    }
 }
 
 // A file refused: why, in the log and in the list.
@@ -256,51 +331,76 @@ fn asked(view: &mut View) -> Option<Act> {
     None
 }
 
-// File `view.now.index` from `second` on.
-fn play(view: &mut View, device: u32, max_free: &mut usize, second: u64) -> After {
-    let path = view.files[view.now.index].clone();
-    let (pages, size) = match load(&path) { Ok(loaded) => loaded, Err(why) => return refuse(view, why) };
-    let bytes = &pages.as_slice()[..size];
-    let mut source = match Source::open(bytes, QUOTA) {
-        Ok(source) => source,
-        Err(refusal) => return refuse(view, refusal.describe().to_ascii_uppercase()),
-    };
-    let (rate, total) = (source.rate(), source.frames());
-    let (minutes, seconds) = clock(total, rate);
-    mind::println!("[PLAY] {}: {} {} HZ, {} CHANNELS, {}, {}:{:02}", path, source.kind(), rate, source.channels(), source.detail().to_ascii_uppercase(), minutes, seconds);
+// File `index` begins, from `second` on: in the log, on the screen and as the place to go on from.
+fn begin(view: &mut View, index: usize, second: u64) {
+    view.begin(index);
+    mind::println!("[PLAY] {}/{} {}", index + 1, view.files.len(), view.files[index]);
+    keep_place(index, second);
+}
+
+// What the file is, in the log and on the screen; `filter`: the milliseconds a filter for its rate took to make.
+fn announce(view: &mut View, track: &Track, device: u32, origin: u64, filter: Option<u64>) {
+    let (source, rate) = (&track.source, track.rate);
+    let (minutes, seconds) = clock(track.total, rate);
+    mind::println!("[PLAY] {}: {} {} HZ, {} CHANNELS, {}, {}:{:02}", track.path, source.kind(), rate, source.channels(), source.detail().to_ascii_uppercase(), minutes, seconds);
     let mut tags = Vec::new();
     for name in ["TITLE", "ARTIST", "ALBUM"] { if let Some(value) = source.tag(name) { mind::println!("[PLAY] {}: {}", name, value); tags.push(value); } }
-    let started = mind::time::monotonic_ns();
-    let mut resampler = match Resampler::new(rate, device, 2, QUOTA) {
-        Ok(resampler) => resampler,
-        Err(error) => return refuse(view, alloc::format!("{} HZ CANNOT BE PLAYED ({:?})", rate, error)),
-    };
+    if let Some(ms) = filter { mind::println!("[PLAY] {} HZ TO {} HZ, THE FILTER MADE IN {} MS", rate, device, ms); }
     let channels = match source.channels() { 1 => String::from("mono"), 2 => String::from("stereo"), n => alloc::format!("{} channels mixed to stereo", n) };
     view.now.format = alloc::format!("{} · {} Hz{} · {} · {}", source.kind(), rate, if rate != device { alloc::format!(" → {} Hz", device) } else { String::new() }, channels, source.detail());
     view.now.tags = tags.join(" — ");
-    // `origin`: the source frame the output's first frame since the last seek or pause stands for.
-    let mut origin = if second > 0 { source.seek(second * rate as u64) } else { 0 };
-    (view.now.rate, view.now.total, view.now.position, view.now.paused) = (rate, total, origin, false);
+    (view.now.rate, view.now.total, view.now.position, view.now.paused) = (rate, track.total, origin, false);
     view.draw();
-    if rate != device { mind::println!("[PLAY] {} HZ TO {} HZ, THE FILTER MADE IN {} MS", rate, device, (mind::time::monotonic_ns() - started) / 1_000_000); }
-    let room = CHUNK * device as usize / rate.min(device) as usize + 64;
-    let (mut decoded, mut resampled) = (alloc::vec![0i32; CHUNK * 2], alloc::vec![0i32; room * 2]);
-    // 16-bit samples not yet queued: the gateway gets whole buffers, as HD Audio pads one given in part with silence.
-    let mut pcm: Vec<i16> = Vec::with_capacity((room + FRAMES_PER_BUFFER as usize) * 2);
-    let ahead = (device as u64 * AHEAD_MS / 1000 / FRAMES_PER_BUFFER) as usize;
-    let mut output = Output { max_free: *max_free, written: 0, underruns: 0 };
-    // `kept`: the minute of the place last kept.
-    let (mut paused, mut ended, mut shown, mut kept) = (false, false, u64::MAX, origin / rate as u64 / KEEP_S);
-    // What ends the file, and whether a key did (what is queued is then dropped).
+}
+
+// The end of a file in the log, at its frame `position`.
+fn ended(track: &Track, position: u64, underruns: u32) {
+    let (m, s) = clock(position, track.rate);
+    let skipped = match &track.source { Source::Wav(_) => String::new(), source => alloc::format!(", {} DAMAGED FRAMES SKIPPED", source.skipped()) };
+    mind::println!("[PLAY] {} ENDED AT {}:{:02}, {} UNDERRUNS{}", track.path, m, s, underruns, skipped);
+}
+
+// A file of `rate` joined to the stream: where it begins, and how long a new filter took.
+fn join(stream: &mut Stream, rate: u32) -> Result<(u64, Option<u64>), String> {
+    let (new, started) = (stream.needs_filter(rate), mind::time::monotonic_ns());
+    let at = stream.begin(rate).map_err(|error| alloc::format!("{} HZ CANNOT BE PLAYED ({:?})", rate, error))?;
+    Ok((at, new.then(|| ((mind::time::monotonic_ns() - started) / 1_000_000) as u64)))
+}
+
+// `now` from `second` on, and the files that follow it with no gap, until one ends with none ready, or a key.
+fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, mut now: Track, second: u64, ahead: &mut Ahead) -> After {
+    stream.clear();
+    output.written = 0;
+    let filter = match join(stream, now.rate) { Ok((_, filter)) => filter, Err(why) => return refuse(view, why) };
+    // `now`'s frame `origin` sounds at the output's frame `start`.
+    let mut origin = if second > 0 { now.source.seek(second * now.rate as u64) } else { 0 };
+    let mut start = 0u64;
+    announce(view, &now, device, origin, filter);
+    // The next file once its sound is being made, the output's frame it begins at and its filter's milliseconds.
+    let mut joined: Option<(Track, u64, Option<u64>)> = None;
+    let most = (device as u64 * AHEAD_MS / 1000 / FRAMES_PER_BUFFER) * FRAMES_PER_BUFFER;
+    // `kept`: the minute of the place last kept; `before`: the underruns of the files before.
+    let (mut paused, mut shown, mut kept, mut before) = (false, u64::MAX, origin / now.rate as u64 / KEEP_S, output.underruns);
+    // What ends the playing, and whether a key did (what is queued is then dropped).
     let (after, by_key) = loop {
-        let position = origin + output.played() * rate as u64 / device as u64;
+        let played = output.played();
+        if let Some((track, at, filter)) = joined.take_if(|(_, at, _)| played >= *at) {
+            ended(&now, origin + at.saturating_sub(start) * now.rate as u64 / device as u64, output.underruns - before);
+            view.queue.ended();
+            (now, start, origin, before) = (track, at, 0, output.underruns);
+            begin(view, now.index, 0);
+            announce(view, &now, device, 0, filter);
+            (shown, kept) = (u64::MAX, 0);
+        }
+        let (rate, total) = (now.rate as u64, now.total);
+        let position = origin + played.saturating_sub(start) * rate / device as u64;
         if let Some(act) = asked(view) {
-            let step = STEP_S * rate as u64;
-            let target = match act {
+            let step = STEP_S * rate;
+            let mut target = match act {
                 Act::Quit => break (After::Quit, true),
                 Act::Next => break (After::Next, true),
                 Act::Row(index) => break (After::File(index), true),
-                Act::Previous if position >= 3 * rate as u64 => Some(0),
+                Act::Previous if position >= 3 * rate => Some(0),
                 Act::Previous => break (After::Previous, true),
                 Act::Back => Some(position.saturating_sub(step)),
                 Act::On => Some(position + step),
@@ -310,7 +410,7 @@ fn play(view: &mut View, device: u32, max_free: &mut usize, second: u64) -> Afte
                     mind::println!("[PLAY] {}", if paused { "PAUSED" } else { "GOES ON" });
                     view.now.paused = paused;
                     view.draw();
-                    if paused { keep_place(view.now.index, position / rate as u64); }
+                    if paused { keep_place(view.now.index, position / rate); }
                     paused.then_some(position)
                 }
                 Act::Repeat => {
@@ -329,61 +429,72 @@ fn play(view: &mut View, device: u32, max_free: &mut usize, second: u64) -> Afte
                 }
                 act => { if let Some(kept) = lists(view, act) { break (After::List(kept), true); } None }
             };
-            // A pause or a seek: what is queued is dropped, and the file goes on from `target`.
+            // Another file comes next now than the one whose sound is being made.
+            if joined.as_ref().is_some_and(|(track, ..)| view.queue.after() != Some(track.index)) { target = target.or(Some(position)); }
+            // A pause, a seek or another next file: what is queued is dropped, and the file goes on from `target`.
             if let Some(target) = target {
                 let _ = mind::audio::stop();
-                origin = source.seek(target);
-                resampler.reset();
-                pcm.clear();
+                if let Some((track, ..)) = joined.take() { put_back(ahead, track); }
+                stream.clear();
                 output.written = 0;
-                (ended, shown) = (false, u64::MAX);
+                if let Err(why) = join(stream, now.rate) { break (refuse(view, why), true); }
+                (origin, start, shown) = (now.source.seek(target), 0, u64::MAX);
             }
             continue;
         }
-        if position / rate as u64 != shown {
-            shown = position / rate as u64;
+        if position / rate != shown {
+            shown = position / rate;
             view.now.position = position;
             view.draw();
             if shown / KEEP_S != kept { kept = shown / KEEP_S; keep_place(view.now.index, shown); }
         }
         if paused { mind::time::sleep(50); continue; }
-        if ended && pcm.is_empty() { if output.queued() == 0 { break (After::Ended, false); } mind::time::sleep(20); continue; }
-        if output.queued() > ahead as u64 * FRAMES_PER_BUFFER { mind::time::sleep(10); continue; }
+        let queued = output.queued();
+        if stream.ended() && stream.pcm.is_empty() && queued == 0 && joined.is_none() { break (After::Ended, false); }
+        let full = queued > most;
         // At a start, a seek or a pause's end four buffers are made first, so the device does not start on one alone.
         let want = if output.written == 0 { PRIME } else { 1 } * 2 * FRAMES_PER_BUFFER as usize;
-        if !ended && pcm.len() < want {
-            let read = source.read(&mut decoded);
-            let made = if read > 0 {
-                resampler.process(&decoded[..read * 2], &mut resampled).1
-            } else {
-                ended = true;
-                let mut made = 0;
-                loop { let n = resampler.finish(&mut resampled[made * 2..]); if n == 0 { break; } made += n; }
-                made
-            };
-            pcm.extend(resampled[..made * 2].iter().map(|&sample| ((sample + 128) >> 8).clamp(-32_768, 32_767) as i16));
+        if !full && (stream.pcm.len() >= want || stream.ended() && !stream.pcm.is_empty()) {
+            // Whole buffers, or what is left at the end.
+            let whole = if stream.ended() { stream.pcm.len() } else { stream.pcm.len() / (2 * FRAMES_PER_BUFFER as usize) * 2 * FRAMES_PER_BUFFER as usize };
+            output.note_underrun();
+            match mind::audio::play(&stream.pcm[..whole]) {
+                Ok(0) => { let _ = mind::audio::wait_space(1); }
+                Ok(accepted) => { stream.pcm.drain(..accepted); output.written += accepted as u64 / 2; }
+                Err(error) => { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
+            }
             continue;
         }
-        // Whole buffers, or what is left at the end.
-        let whole = if ended { pcm.len() } else { pcm.len() / (2 * FRAMES_PER_BUFFER as usize) * 2 * FRAMES_PER_BUFFER as usize };
-        output.note_underrun();
-        match mind::audio::play(&pcm[..whole]) {
-            Ok(0) => { let _ = mind::audio::wait_space(1); }
-            Ok(accepted) => { pcm.drain(..accepted); output.written += accepted as u64 / 2; }
-            Err(error) => { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
+        if !full && !stream.ended() && stream.feed(match &mut joined { Some((track, ..)) => &mut track.source, None => &mut now.source }) { continue; }
+        // No sound is left in the file being made, or enough is queued: the next file is joined, or read on.
+        let next = view.queue.after().filter(|_| joined.is_none());
+        // What two files may take together: one of the largest size less a second decoder.
+        let room = (MAX_FILE - QUOTA).saturating_sub(now.pages.len());
+        if !full {
+            if let Some(track) = next.and_then(|index| ahead.ready(index)) {
+                match join(stream, track.rate) { Ok((at, filter)) => joined = Some((track, at, filter)), Err(why) => *ahead = Ahead::Refused(track.index, why) }
+                continue;
+            }
+            // A file still being read has until the queue is half empty; after that the sound so far is made to its end.
+            if !stream.ended() && queued > most / 2 && next.is_some_and(|index| ahead.step(index, &view.files[index], room)) { continue; }
+            stream.finish();
+            if !stream.pcm.is_empty() { continue; }
         }
+        let near = stream.ended() || total.saturating_sub(position) <= NEXT_S * rate;
+        if !next.filter(|_| near).is_some_and(|index| ahead.step(index, &view.files[index], room)) { mind::time::sleep(10); }
     };
-    let played = origin + output.played() * rate as u64 / device as u64;
-    let (m, s) = clock(played, rate);
-    let skipped = match &source { Source::Wav(_) => String::new(), _ => alloc::format!(", {} DAMAGED FRAMES SKIPPED", source.skipped()) };
-    mind::println!("[PLAY] {} ENDED AT {}:{:02}, {} UNDERRUNS{}", path, m, s, output.underruns, skipped);
+    let played = origin + output.played().saturating_sub(start) * now.rate as u64 / device as u64;
     if by_key { let _ = mind::audio::stop(); }
-    if matches!(after, After::Quit) { keep_place(view.now.index, played / rate as u64); }
-    *max_free = output.max_free;
+    ended(&now, played, output.underruns - before);
+    if let Some((track, ..)) = joined { put_back(ahead, track); }
+    if matches!(after, After::Quit) { keep_place(view.now.index, played / now.rate as u64); }
     // A file that reads and holds no sound would repeat without end.
-    if matches!(after, After::Ended) && origin == 0 && output.written == 0 { return refuse(view, String::from("NO SOUND IN IT")); }
+    if matches!(after, After::Ended) && origin == 0 && stream.made() == start { return refuse(view, String::from("NO SOUND IN IT")); }
     after
 }
+
+// The next file again from its start, as it was before its sound was made.
+fn put_back(ahead: &mut Ahead, mut track: Track) { track.source.seek(0); *ahead = Ahead::Ready(track); }
 
 /// The gateway's queue as its free buffers tell it (`audio.wit`'s wait): `max_free` when it is empty, each buffer 4096
 /// bytes of 16-bit stereo. What has played is what was written less what is queued, by the device's own clock.

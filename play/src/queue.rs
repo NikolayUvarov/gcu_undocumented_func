@@ -34,6 +34,16 @@ impl Queue {
     /// The file played to its end.
     pub fn ended(&mut self) -> Option<usize> { if self.repeat == Repeat::One { self.refused = 0; self.current() } else { self.next() } }
 
+    /// The file `ended` would go to, with nothing moved.
+    pub fn after(&self) -> Option<usize> {
+        match self.repeat {
+            Repeat::One => self.current(),
+            _ if self.at + 1 < self.order.len() => self.order.get(self.at + 1).copied(),
+            Repeat::All => self.first(),
+            Repeat::Off => None,
+        }
+    }
+
     /// The file cannot be played: the one after it, and none once every file in turn was refused, so that a list that
     /// repeats does not go round for ever in silence. Every other step comes from a file that played.
     pub fn refused(&mut self) -> Option<usize> {
