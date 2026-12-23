@@ -114,6 +114,20 @@ fn pieces_of_any_size_give_the_same_output() {
 }
 
 #[test]
+fn a_reset_starts_again_as_new() {
+    let input = tone(44_100, 440.0, 0.02);
+    let mut r = Resampler::new(44_100, 48_000, 1, QUOTA).unwrap();
+    let mut out = vec![0; 2000];
+    let _ = r.process(&tone(44_100, 5000.0, 0.01), &mut out);
+    r.reset();
+    let (_, made) = r.process(&input, &mut out);
+    let mut fresh = Resampler::new(44_100, 48_000, 1, QUOTA).unwrap();
+    let mut expected = vec![0; 2000];
+    let (_, expected_made) = fresh.process(&input, &mut expected);
+    assert_eq!(out[..made], expected[..expected_made]);
+}
+
+#[test]
 fn the_same_rate_passes_through() {
     let input = tone(48_000, 1000.0, 0.01);
     assert_eq!(run(48_000, 48_000, 1, &input), input);

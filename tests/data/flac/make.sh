@@ -25,3 +25,6 @@ $F -f lavfi -i "color=c=red:s=8x8" -frames:v 1 cover.png
 $F -f lavfi -i "$SIG1:s=16000:d=0.05" -i cover.png -map 0 -map 1 -c:a flac -sample_fmt s16 -c:v copy -disposition:v attached_pic \
    -metadata:s:v comment="Cover (front)" -metadata TITLE="Тон 440" -metadata ARTIST="MIND Core" -frame_size 576 tagged.flac
 rm cover.png
+# play's QEMU check (268-APP-0255): 1.5 s at 44.1 kHz, 440 Hz on the left at half scale and 660 Hz on the right at a quarter.
+$F -f lavfi -i "aevalsrc=exprs='0.5*sin(2*PI*440*t)|0.25*sin(2*PI*660*t)':s=44100:d=1.5" -c:a flac -sample_fmt s16 \
+   -metadata TITLE="Тон 440" -metadata ARTIST="MIND Core" play_tone.flac

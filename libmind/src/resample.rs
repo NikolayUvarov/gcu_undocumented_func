@@ -72,6 +72,14 @@ impl Resampler {
         Ok(Self { channels, up, down, phases, exact, taps, table, buffer, held, base: -(held as i64), next: 0, fed: 0 })
     }
 
+    /// Starts again as new, the table kept (after a seek or a pause).
+    pub fn reset(&mut self) {
+        self.buffer.fill(0);
+        self.held = if self.up == self.down { 0 } else { self.taps / 2 - 1 };
+        self.base = -(self.held as i64);
+        (self.next, self.fed) = (0, 0);
+    }
+
     /// Input frames held until later output needs them (the filter's half span).
     pub fn latency(&self) -> usize { if self.up == self.down { 0 } else { self.taps / 2 } }
 

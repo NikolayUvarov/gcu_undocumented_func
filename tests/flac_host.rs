@@ -11,7 +11,7 @@ use flac::{Block, Decoder, Error};
 
 const CORPUS: &[&str] = &[
     "mono16_fixed", "stereo16_mid_side", "stereo16_left_side", "stereo16_right_side", "stereo16_indep_none", "stereo24_96k_lpc32",
-    "stereo32", "six16", "wasted16", "rate11025_frame1000", "rate12000_frame192", "rate8000_frame256", "tagged",
+    "stereo32", "six16", "wasted16", "rate11025_frame1000", "rate12000_frame192", "rate8000_frame256", "tagged", "play_tone",
 ];
 const QUOTA: usize = 1 << 20;
 

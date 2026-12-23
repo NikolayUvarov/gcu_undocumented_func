@@ -15096,6 +15096,180 @@ def beep_demo_tones(left, rate, first):
     assert {131, 98} <= set(heard[5:]), ("the timpani", runs)
 
 
+def play_files(disk):
+    """268-APP-0255: what play's check plays. music/: a.flac, 1.5 s at 44.1 kHz with tags, 440 Hz on the left at half
+    scale and 660 Hz on the right at a quarter (tests/data/flac/play_tone.flac); b.wav, 0.8 s of 24-bit 96 kHz in six
+    channels, 1000 Hz front left, 1500 Hz front right and 50 Hz in the LFE, the rest silent; c.wav, text; d.wav, 0.6 s of
+    700 Hz at half scale, 8-bit mono at 8 kHz. long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its
+    second k, so that the capture says where playing was."""
+    def wav(path, rate, channels, bits, frames, tag=1):
+        width = bits // 8
+        data = b"".join(frames)
+        header = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, tag, channels, rate,
+                             rate * channels * width, channels * width, bits, b"data", len(data))
+        path.write_bytes(header + data)
+    music = disk / "music"
+    music.mkdir()
+    shutil.copyfile(ROOT / "tests/data/flac/play_tone.flac", music / "a.flac")
+    six = []
+    for i in range(int(96000 * 0.8)):
+        t = i / 96000
+        values = (0.5 * math.sin(2 * math.pi * 1000 * t), 0.5 * math.sin(2 * math.pi * 1500 * t), 0, 0.5 * math.sin(2 * math.pi * 50 * t), 0, 0)
+        six.append(b"".join(int(round(v * 8388607)).to_bytes(3, "little", signed=True) for v in values))
+    wav(music / "b.wav", 96000, 6, 24, six)
+    (music / "c.wav").write_text("not a sound at all\n")
+    wav(music / "d.wav", 8000, 1, 8, [bytes([128 + int(round(63.5 * math.sin(2 * math.pi * 700 * i / 8000)))]) for i in range(int(8000 * 0.6))])
+    frames, phase = [], 0.0
+    for i in range(48000 * 24):
+        phase += 2 * math.pi * (1000 + 50 * (i // 48000)) / 48000
+        value = int(round(0.4 * 32767 * math.sin(phase)))
+        frames.append(struct.pack("<hh", value, value))
+    wav(disk / "long.wav", 48000, 2, 16, frames)
+
+
+def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
+    """The strongest of `tones` in 40 ms windows every `step` s from `start` to `end`, as (tone, first, last) runs
+    (None: below `floor`); runs of one window are dropped."""
+    labels = []
+    for at in range(start, end - int(rate * 0.04), int(rate * step)):
+        powers = {hz: tone_power(samples, rate, at, hz) for hz in tones}
+        hz = max(powers, key=powers.get)
+        labels.append((hz if powers[hz] > floor else None, at))
+    runs = []
+    for hz, at in labels:
+        if runs and runs[-1][0] == hz:
+            runs[-1][2] = at
+        else:
+            runs.append([hz, at, at])
+    return [run for run in runs if run[2] > run[1]]
+
+
+def play_check(args, disk):
+    """268-APP-0255: play on AC'97 and on HD Audio. A directory's files in name order: a FLAC at 44.1 kHz, a 96 kHz WAV
+    in six channels mixed to stereo, a text refused, an 8 kHz 8-bit WAV; each is heard at its own pitch (resampled to
+    48 kHz, not sped up), on its side, at its level, for its length, with no silence inside it. On AC'97 then the keys:
+    → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops."""
+    import wave
+    play_files(disk)
+    results = []
+    for card in ("AC97", "HDA"):
+        # The capture and the log are kept beside the suites' own, for a look after a failure.
+        wav = Path(tempfile.gettempdir()) / f"mind-core-play-{card}.wav"
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), audio=str(wav), audio_card=card)
+        try:
+            require(vm.command("play --help"), "play — WAV and FLAC files through the audio gateway.")
+            require(vm.command("play"), "PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)")
+            require(vm.command("play nosuch.wav"), "[PLAY] nosuch.wav: CANNOT OPEN IT: ")
+            time.sleep(1)
+            vm.send("play music\n")
+            log = vm.expect("MIND> ", timeout=90, after="[PLAY] DONE")
+            for line in ("[PLAY] 1/4 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
+                         "[PLAY] TITLE: Тон 440", "[PLAY] ARTIST: MIND Core", "[PLAY] music/a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
+                         "[PLAY] music/b.wav: WAV 96000 HZ, 6 CHANNELS, 24 BITS, 0:00", "[PLAY] music/b.wav ENDED AT 0:00, 0 UNDERRUNS",
+                         "[PLAY] music/c.wav: NOT A FORMAT PLAY READS (WAV, FLAC)", "[PLAY] music/d.wav: WAV 8000 HZ, 1 CHANNELS, 8 BITS, 0:00",
+                         "[PLAY] music/d.wav ENDED AT 0:00, 0 UNDERRUNS", "[PLAY] DONE"):
+                require(log, line)
+            filters = dict(re.findall(r"\[PLAY\] (\d+) HZ TO 48000 HZ, THE FILTER MADE IN (\d+) MS", log))
+            assert set(filters) == {"44100", "96000", "8000"}, log
+            if card == "AC97":
+                time.sleep(1.5)  # a second of silence before the keys
+                keys = play_keys_check(vm)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-play-{card}.log").write_text(vm.log)
+        with wave.open(str(wav)) as audio:
+            frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+        samples = struct.unpack(f"<{len(frames) // 2}h", frames)
+        left, right = samples[0::2], samples[1::2]
+        loud = [i for i, sample in enumerate(left) if abs(sample) > 100]
+        assert loud, f"{card} played nothing"
+        end = next((loud[k - 1] for k in range(1, len(loud)) if loud[k] - loud[k - 1] > rate), loud[-1]) + 1
+        runs = [run for run in tone_runs(left, rate, loud[0], end, (440, 1000, 700)) if run[0]]
+        assert [run[0] for run in runs] == [440, 1000, 700], runs
+        levels = []
+        # Measured over 0.2 s, a whole number of every tone's cycles: no leak from one into another's measure.
+        def power(samples, at, hz):
+            return tone_power(samples, rate, at, hz, seconds=0.2)
+        for (hz, first, last), seconds, other in zip(runs, (1.5, 0.8, 0.6), (660, 1500, 700)):
+            assert abs((last + int(rate * 0.04) - first) / rate - seconds) < 0.08, (hz, (last - first) / rate)
+            middle = (first + last) // 2 - int(rate * 0.1)
+            assert power(right, middle, other) > 20 * max(power(right, middle, hz) if hz != other else 0, 1), (hz, "the right")
+            zeros, run = 0, 0
+            for sample in left[first + int(rate * 0.04):last]:
+                run = run + 1 if sample == 0 else 0
+                zeros = max(zeros, run)
+            assert zeros < 64, (hz, f"a silence of {zeros} frames inside it")
+            levels.append(power(left, middle, hz))
+            if hz == 440:
+                # Resampled, not played at 48 kHz as it came: 440 Hz, not 479 Hz.
+                assert levels[0] > 20 * power(left, middle, 479), ("a.flac's pitch", levels[0], power(left, middle, 479))
+                assert abs(power(right, middle, 660) / levels[0] - 0.5) < 0.03, "a.flac's right at a quarter"
+            if hz == 1000:
+                assert power(left, middle, 50) < levels[1] / 20 and power(left, middle, 1500) < levels[1] / 20, "b.wav's mixdown"
+        # The six channels' front left in the left with the centre's and the surround's weights (-7.66 dB); d.wav at half scale.
+        assert abs(levels[1] / levels[0] - 16384 / 39554) < 0.02, levels
+        assert abs(levels[2] / levels[0] - 63.5 / 64) < 0.03, levels
+        results.append(f"{card} peak {max(abs(x) for x in left[runs[0][1]:runs[0][2]])}, filters {filters} ms")
+        if card == "AC97":
+            keys += play_keys_heard(left, rate, end)
+    print("PASS: play (268-APP-0255): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz and 8-bit WAV at 8 kHz "
+          "heard at their pitch, side, level and length without silences, a text refused; " + "; ".join(results) + "; " + keys, flush=True)
+
+
+def play_keys_check(vm):
+    """play's keys on long.wav, whose tone says the second playing: → 10 s on, Space pauses and goes on, ← 10 s back,
+    N to the next file; Q stops a second run at once. The log here; play_keys_heard checks the capture."""
+    vm.send("play long.wav music/d.wav\n")
+    vm.expect("[PLAY] long.wav: WAV 48000 HZ, 2 CHANNELS, 16 BITS, 0:24", timeout=30)
+    since = len(vm.log)
+    time.sleep(1.5)
+    # On the UART, as the program in front gets them: VT100's arrows, a space, letters. Its screen is kept while paused.
+    for key, wait in ((b"\x1b[C", 1.5), (b" ", 1.0), (b" ", 1.5), (b"\x1b[D", 1.2), (b"n", 0)):
+        vm.send_bytes(key)
+        time.sleep(wait)
+        if key == b" " and wait == 1.0:
+            vm.keep("play", vm.screenshot())
+    vm.logged("[PLAY] PAUSED", since)
+    vm.logged("[PLAY] GOES ON", since)
+    vm.logged("[PLAY] 2/2 music/d.wav", since)
+    vm.logged("[PLAY] DONE", since, timeout=20)
+    ended = re.search(r"\[PLAY\] long\.wav ENDED AT 0:(\d\d), (\d+) UNDERRUNS", ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    assert ended and 3 <= int(ended[1]) <= 8, vm.log[since:][-2000:]
+    vm.logged("MIND> ", since, timeout=10)
+    vm.send("play long.wav\n")
+    vm.expect("[PLAY] long.wav: WAV 48000 HZ", timeout=30)
+    time.sleep(.5)
+    since = len(vm.log)
+    vm.send_bytes(b"q")
+    vm.logged("[PLAY] DONE", since, timeout=5)
+    vm.logged("MIND> ", since, timeout=10)
+    return f"keys: → Space Space ← N, long.wav ended at 0:{ended[1]}, then Q"
+
+
+def play_keys_heard(left, rate, start):
+    """The keys of play_keys_check in the capture from `start`: long.wav's seconds as its tones say them, 10 on after →,
+    10 back after ←, then d.wav's 700 Hz (N), then long.wav's first second again (Q stopped it). The pause is not heard:
+    QEMU's AC'97 writes no samples while the gateway has it stopped (a device that ran dry writes silence), so the 4 s
+    between → and ← hold 3 s of sound, on from the second the pause began."""
+    runs = tone_runs(left, rate, start, len(left), [1000 + 50 * k for k in range(24)] + [700], step=0.05)
+    heard = [(None if hz is None else "d" if hz == 700 else (hz - 1000) // 50, first / rate) for hz, first, _ in runs]
+    while heard and heard[0][0] is None:
+        heard.pop(0)
+    what = [w for w, _ in heard]
+    text = " ".join("-" if w is None else str(w) for w in what)
+    seconds = lambda i: isinstance(what[i], int)
+    assert what[:2] == [0, 1], text
+    on = next(i for i in range(1, len(what)) if seconds(i) and seconds(i - 1) and 9 <= what[i] - what[i - 1] <= 11)
+    back = next(i for i in range(on + 1, len(what)) if seconds(i) and seconds(i - 1) and 9 <= what[i - 1] - what[i] <= 11)
+    d = what.index("d", back)
+    assert all(seconds(i) and what[i] - what[on] == i - on for i in range(on, back)), text
+    assert all(seconds(i) and what[i] - what[back] == i - back for i in range(back, d)), text
+    assert what[d + 1:] in ([None, 0], [None, 0, None]), text
+    before, between = heard[on][1] - heard[0][1], heard[back][1] - heard[on][1]
+    assert 1.2 < before < 1.8 and 2.6 < between < 3.4, (text, before, between)
+    return f" (heard: seconds {text}; {before:.2f} s before →, {between:.2f} s from → to ←)"
+
+
 def sound_kept_check(args, disk):
     """000-APP-0076, 000-APP-0077: the levels `volume` and `mic` set are kept in data/sound.conf, and the shell sets them
     again when it starts after a reboot, on AC'97 and on HD Audio (QEMU's hda-duplex codec)."""
@@ -30036,6 +30210,7 @@ def main():
                 continue
             if suite == "audio":  # the levels across a reboot, on machines of their own first (000-APP-0076, 000-APP-0077)
                 sound_kept_check(args, disk)
+                play_check(args, disk)  # 268-APP-0255, on AC'97 and HD Audio
             if suite == "ttsneural":  # 252-APP-0128: with a model disk of its own; named only, in no gate group
                 tts_neural_suite(args, disk)
                 continue
