@@ -1025,6 +1025,8 @@ impl Init {
             a733_npu::power_off(io, || { mind::time::sleep(1); }, restore)
         };
         done.map_err(|why| { mind::println!("[INIT] A733 NPU {}: {:?}", if on { "NOT POWERED" } else { "NOT STOPPED" }, why); Error::Other(ERR_BUSY) })
+    }
+
     // BLDO5 and CLDO1 as the AXP8191 reports them, through a client of sunxi_i2c#1 of init's own for this read alone
     // (205-KRN-0389): both on at 1.8 V, or the radio is left off.
     fn radio_rails(&mut self) -> Result<(u32, u32)> {
