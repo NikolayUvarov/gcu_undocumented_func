@@ -15146,7 +15146,9 @@ def play_files(disk):
 
 def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
     """The strongest of `tones` in 40 ms windows every `step` s from `start` to `end`, as (tone, first, last) runs
-    (None: below `floor`); runs of one window are dropped."""
+    (None: below `floor`); runs of one window are dropped. Where a pause or a seek cuts a tone, its phase may turn over
+    inside one window, which then holds more of a neighbouring tone than of its own (1650 Hz read as 1600): one window of
+    another tone between two runs of the same one is that cut, and the run goes on. A silent window still parts them."""
     labels = []
     for at in range(start, end - int(rate * 0.04), int(rate * step)):
         powers = {hz: tone_power(samples, rate, at, hz) for hz in tones}
@@ -15158,7 +15160,17 @@ def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
             runs[-1][2] = at
         else:
             runs.append([hz, at, at])
-    return [run for run in runs if run[2] > run[1]]
+    joined = []
+    for index, run in enumerate(runs):
+        if run[1] == run[2]:
+            continue
+        cut = index > 1 and runs[index - 1][0] is not None and runs[index - 1][1] == runs[index - 1][2] and runs[index - 2] is before
+        if joined and cut and joined[-1][0] == run[0]:
+            joined[-1][2] = run[2]
+        else:
+            joined.append(list(run))
+        before = run
+    return joined
 
 
 def play_halves_heard(left, rate, start):
