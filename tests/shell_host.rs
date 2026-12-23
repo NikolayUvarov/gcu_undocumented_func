@@ -1382,3 +1382,15 @@ fn netpolicy_says_the_proxy_only_mode_by_the_brokers_rule() {
     }
     assert!(note(false, "proxy-only pxy tcp 7300", None).unwrap().starts_with("NOT THE LINE THE PROXY-ONLY MODE IS ON BY"));
 }
+
+#[test]
+fn the_phone_can_grant_and_revoke_reboot_without_altering_the_usb_update_rules() {
+    use policyedit::{edit, Asked};
+    let card = "effector-policy 1\nagent on\nlog ring\nupdate apply\nmax-bytes 67108864\n";
+    let (text, _, _) = edit(Some(card), Asked::Allow("reboot on"), policy_check).unwrap();
+    assert_eq!(text, format!("{card}reboot on\n"));
+    assert!(policy::Policy::parse(text.as_bytes()).unwrap().decide(policy::Ask::Reboot).is_ok());
+    let (restored, _, _) = edit(Some(&text), Asked::Deny("reboot on"), policy_check).unwrap();
+    assert_eq!(restored, card);
+    assert!(policy::Policy::parse(restored.as_bytes()).unwrap().decide(policy::Ask::Reboot).is_err());
+}

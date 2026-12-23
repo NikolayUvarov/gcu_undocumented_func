@@ -95,7 +95,29 @@ pub fn command(shell: &mut crate::Shell, args: &[u8]) {
     if let (Asked::Allow(_), policyedit::Change::Added(rule) | policyedit::Change::Replaced { new: rule, .. }) = (asked, &change) {
         if !crate::msh::ask(shell, &policyedit::question(rule)) { let _ = writeln!(shell.term, "EFFECTOR POLICY: NOT CHANGED"); return; }
     }
-    match write(&text) {
+    save(shell, &text, change, rules);
+}
+
+// The local key menu has already displayed the specific rule and received a separate two-second hold.
+pub(super) fn phone_reboot(shell: &mut crate::Shell, allow: bool) {
+    if shell.unasked || shell.console_link || crate::is_window(shell.active) || !crate::power::phone()
+        || !crate::keymenuctl::allowed(shell) { return; }
+    let Ok(Some(current)) = read(FILE) else { shell.report("EFFECTOR POLICY: CANNOT READ EXISTING POLICY"); return };
+    let Ok(policy) = Policy::parse(current.as_bytes()) else { shell.report("EFFECTOR POLICY: INVALID, NOT CHANGED"); return };
+    if !policy.agent() { shell.report("EFFECTOR POLICY: AGENT OFF, NOT CHANGED"); return; }
+    if policy.decide(mind::effector::policy::Ask::Reboot).is_ok() == allow {
+        shell.report(if allow { "EFFECTOR REBOOT ALREADY ALLOWED" } else { "EFFECTOR REBOOT ALREADY DENIED" });
+        return;
+    }
+    let asked = if allow { Asked::Allow("reboot on") } else { Asked::Deny("reboot on") };
+    match policyedit::edit(Some(&current), asked, check) {
+        Ok((text, change, rules)) => save(shell, &text, change, rules),
+        Err(why) => { let _ = writeln!(shell.term, "{}", why); }
+    }
+}
+
+fn save(shell: &mut crate::Shell, text: &str, change: policyedit::Change, rules: u16) {
+    match write(text) {
         Ok(()) => {
             let line = policyedit::done(&change, rules, reload());
             let _ = writeln!(shell.term, "{}", line);
