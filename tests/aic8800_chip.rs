@@ -73,6 +73,10 @@ struct Fw {
     preset: HashMap<u32, u32>,
     started: Option<(u32, u32)>,
     silent: HashSet<u16>,
+    // A request answered this many times, then left without a confirm.
+    answers_left: HashMap<u16, u32>,
+    // Transmit confirms sent this many times, then none.
+    tx_confirms_left: u32,
     answers: HashMap<u16, Vec<u8>>,
     before: HashMap<u16, Vec<Vec<u8>>>,
     after: HashMap<u16, Vec<Vec<u8>>>,
@@ -100,7 +104,7 @@ impl Fw {
             regs: [0; 0x20], writes: Vec::new(), awake_after: 1, wakes: 0, pending: 0, credits: VecDeque::new(), credit: 8,
             credit_reads: 0, statuses: VecDeque::new(), bytemode_len: 0, reads: VecDeque::new(), read_lengths: Vec::new(),
             frames: Vec::new(), requests: Vec::new(), mem: HashMap::new(), words: Vec::new(), preset, started: None,
-            silent: HashSet::new(), answers: HashMap::new(), before: HashMap::new(), after: HashMap::new(), binding_ind: None,
+            silent: HashSet::new(), answers_left: HashMap::new(), tx_confirms_left: u32::MAX, answers: HashMap::new(), before: HashMap::new(), after: HashMap::new(), binding_ind: None,
             binding_status: 0, data: Vec::new(), tx_status: 0b1001, tx_confirms: 0, queued: HashMap::new(),
         }
     }
@@ -152,7 +156,8 @@ impl Fw {
             self.data.push(data[..length].to_vec());
             // A host id with bit 31 asks for a transmit confirm: the status, then the id's index.
             let hostid = msg::u32_at(data, 8);
-            if hostid & 1 << 31 != 0 {
+            if hostid & 1 << 31 != 0 && self.tx_confirms_left > 0 {
+                self.tx_confirms_left -= 1;
                 self.tx_confirms += 1;
                 let body = [self.tx_status.to_le_bytes(), (hostid & 0x7FFF_FFFF).to_le_bytes()].concat();
                 self.queue(vec![cfg_record(bus::TYPE_DATA_CFM, &body)]);
@@ -169,6 +174,7 @@ impl Fw {
         let param = data[16..16 + param_len].to_vec();
         self.requests.push((id, param.clone()));
         if self.silent.contains(&id) { return; }
+        if let Some(left) = self.answers_left.get_mut(&id) { if *left == 0 { return; } *left -= 1; }
         let answer = self.answer(id, &param);
         let Some(confirm) = msg::confirm_of(id) else { return };
         let mut records = self.before.remove(&id).unwrap_or_default();

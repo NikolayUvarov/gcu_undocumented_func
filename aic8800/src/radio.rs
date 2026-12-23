@@ -90,6 +90,8 @@ struct State {
     eapol_len: usize,
     connected: Option<msg::Connected>,
     left: Option<u16>,
+    /// The firmware associated with another BSS than the joined one: this association's keys are not that one's.
+    moved: bool,
     confirmed: Option<(u32, u32)>,
     scan_end: bool,
     note: Note,
@@ -119,7 +121,7 @@ impl State {
                 match m.id {
                     msg::SCANU_RESULT_IND if self.scanning.is_some() => { if let Ok(h) = scan::result(m.param) { self.heard(&h); } }
                     msg::SCANU_START_CFM if self.scanning.is_some() => self.scan_end = true,
-                    msg::SM_CONNECT_IND => { if let Ok(c) = msg::connect_ind(m.param) { self.connect_ind(c); } }
+                    msg::SM_CONNECT_IND => match msg::connect_ind(m.param) { Ok(c) => self.connect_ind(c), Err(e) => (self.note)(format_args!("SM_CONNECT_IND NOT READ: {:?}", e)) },
                     msg::SM_DISCONNECT_IND => self.left = Some(msg::disconnect_ind(m.param).map_or(0, |(reason, _)| reason)),
                     _ => {}
                 }
@@ -161,8 +163,17 @@ impl State {
     }
 
     // The join's outcome: associated, the exchange starts (WPA2) or the link is up (open), at once, so that the access
-    // point's first EAPOL frame in the same read is taken; a refusal waits for `settle`, which cleans up.
+    // point's first EAPOL frame in the same read is taken; a refusal waits for `settle`, which cleans up. Any later one is
+    // logged, past the trace's limit too; one that names another BSS ends the association (`settle`, NET's review of 1.1).
     fn connect_ind(&mut self, c: msg::Connected) {
+        if let Link::Keys { ap, .. } | Link::Up { ap, .. } = self.link {
+            let other = c.bssid != [0; 6] && c.bssid != ap;
+            (self.note)(format_args!("SM_CONNECT_IND WHILE JOINED: STATUS {}, ROAMED {}, CHANNEL {}: {}", c.status, c.roamed, c.ch,
+                if other { "ANOTHER BSS, SO THE LINK ENDS" } else { "THE SAME BSS, THE LINK KEPT" }));
+            self.moved |= other;
+            return;
+        }
+        if self.link == Link::Idle { return (self.note)(format_args!("SM_CONNECT_IND WITH NO JOIN: STATUS {}, CHANNEL {}: NOT TAKEN", c.status, c.ch)); }
         self.trace(format_args!("JOIN TRACE: SM_CONNECT_IND STATUS {}, BSSID {:02x?}, VIF {}, STA {}, CH {}, QOS {}, AID {}, BAND {}, FREQ {}, WIDTH {}",
             c.status, c.bssid, c.vif, c.ap, c.ch, c.qos, c.aid, c.band, c.freq, c.width));
         let Link::Joining { bssid, channel, wpa, since } = self.link else { return };
@@ -213,9 +224,10 @@ pub struct Radio<S: Sdio> {
     sendable_len: usize,
     handshake: Option<Supplicant>,
     pmk: Zeroizing<[u8; 32]>,
-    /// The firmware's indexes of the keys installed for this association.
+    /// The firmware's indexes of the keys installed for this association: the pairwise one, then the group ones by id.
     keys: [Option<u8>; 5],
-    /// A cleanup the firmware did not confirm: no join until the driver starts again.
+    /// A cleanup the firmware did not confirm, or a key it may hold at an index it did not give: no join until the driver
+    /// starts again.
     broken: bool,
     random: fn(&mut [u8; 32]) -> bool,
     next_id: u32,
@@ -232,7 +244,7 @@ impl<S: Sdio> Radio<S> {
         let st = State {
             mac, heard: [NO_BSS; HEARD_MAX], heard_len: 0, scanning: None, link: Link::Idle, events: [None; EVENTS_MAX],
             frames: [[0; data::FRAME_MAX]; FRAMES_MAX], frame_len: [0; FRAMES_MAX], frame_head: 0, frame_count: 0, dropped: 0,
-            eapol: [0; EAPOL_MAX], eapol_len: 0, connected: None, left: None, confirmed: None, scan_end: false, note, traced: 0,
+            eapol: [0; EAPOL_MAX], eapol_len: 0, connected: None, left: None, moved: false, confirmed: None, scan_end: false, note, traced: 0,
         };
         Radio { ctl, st, vif, five, channels: supported, channels_len: n, supported, supported_len: n, sendable: [(0, 0); CHANNELS_MAX], sendable_len: 0, handshake: None,
                 pmk: Zeroizing::new([0; 32]), keys: [None; 5], broken: false, random, next_id: 1, tx: [0; 2048] }
@@ -316,7 +328,7 @@ impl<S: Sdio> Radio<S> {
             ies: if wpa { &rsne } else { &[] }, listen_interval: 0, dont_wait_bcmc: false, auth: msg::AUTH_OPEN, uapsd_queues: 1, vif: self.vif,
         };
         let param = msg::connect(&connect).map_err(|_| Refusal::Invalid)?;
-        (self.st.connected, self.st.left, self.st.eapol_len) = (None, None, 0);
+        (self.st.connected, self.st.left, self.st.moved, self.st.eapol_len) = (None, None, false, 0);
         self.st.clear_frames();
         // Joining before the request: its indication may come with its confirm.
         self.handshake = handshake;
@@ -354,7 +366,9 @@ impl<S: Sdio> Radio<S> {
 
     /// One Ethernet frame (14 to 1514 bytes) over the link.
     pub fn send(&mut self, frame: &[u8]) -> Result<(), Refusal> {
+        // Nothing goes out once the firmware has moved to another BSS (`settle` ends the link).
         let Link::Up { sta, .. } = self.st.link else { return Err(Refusal::Invalid) };
+        if self.st.moved { return Err(Refusal::Invalid); }
         if !(data::FRAME_MIN..=data::FRAME_MAX).contains(&frame.len()) { return Err(Refusal::Invalid); }
         let n = data::encode(&mut self.tx, frame, self.vif, sta, 0, data::HWQ_BE, 0).map_err(|_| Refusal::Invalid)?;
         match bus::send_data(&mut self.ctl.sdio, &mut self.tx, n) {
@@ -444,6 +458,8 @@ impl<S: Sdio> Radio<S> {
         if let Some(reason) = self.st.left.take() {
             if self.st.link != Link::Idle { self.end(Cause::Deauthenticated, reason, false); }
         }
+        // The firmware is on another BSS, which the keys here are not for: they go, and it leaves that BSS too.
+        if self.st.moved { self.end(Cause::Lost, 0, true); }
         if self.st.eapol_len > 0 { self.exchange(); }
         if let Link::Joining { since, .. } | Link::Keys { since, .. } = self.st.link {
             if now.saturating_sub(since) >= JOIN_NS { self.end(Cause::Timeout, 0, true); }
@@ -491,11 +507,14 @@ impl<S: Sdio> Radio<S> {
             rsc.zeroize();
         }
         if !done { self.st.trace(format_args!("JOIN TRACE: THE ANSWER OR A KEY NOT DONE")); return self.end(Cause::Handshake, 0, true); }
+        // An answer awaited above may have brought the move: no link comes up over it.
+        if self.st.moved { return self.end(Cause::Lost, 0, true); }
         if initial {
             let mut cfm = [0u8; 4];
             let opened = self.ask(msg::ME_SET_CONTROL_PORT_REQ, &msg::control_port(sta, true), &mut cfm);
             self.st.trace(format_args!("JOIN TRACE: ME_SET_CONTROL_PORT {:?} {:02x?}", opened.as_ref().map(|n| *n).map_err(|_| ()), cfm));
             if opened.is_err() { return self.end(Cause::Handshake, 0, true); }
+            if self.st.moved { return self.end(Cause::Lost, 0, true); }
             self.up(ap, channel, sta);
         }
     }
@@ -531,18 +550,28 @@ impl<S: Sdio> Radio<S> {
         }
     }
 
-    // A key into the firmware, its confirm's status 0; its index kept for the cleanup.
+    // A key into the firmware, its confirm's status 0; its index kept for the cleanup. A key it takes the place of, where
+    // the firmware put it elsewhere, goes out of the firmware.
     fn install(&mut self, sta: u8, pairwise: bool, index: u8, key: &[u8]) -> bool {
         let Ok(mut param) = msg::key_add(self.vif, sta, pairwise, index, msg::CIPHER_CCMP, key) else { return false };
         let mut cfm = [0u8; 4];
         let answered = self.ask(msg::MM_KEY_ADD_REQ, &param, &mut cfm);
         param.zeroize();
+        if answered.is_err() { self.broken = true; }
         let got = answered.ok().and_then(|n| msg::key_add_cfm(&cfm[..n.min(4)]).ok());
         self.st.trace(format_args!("JOIN TRACE: MM_KEY_ADD PAIRWISE {} INDEX {}: {:?}", pairwise, index, got));
         match got {
             Some((0, hw)) => {
-                if !self.keys.contains(&Some(hw)) { if let Some(slot) = self.keys.iter_mut().find(|k| k.is_none()) { *slot = Some(hw); } }
-                true
+                let slot = if pairwise { 0 } else { 1 + (index & 3) as usize };
+                for k in self.keys.iter_mut().filter(|k| **k == Some(hw)) { *k = None; }
+                match self.keys[slot].replace(hw) {
+                    Some(old) => {
+                        let gone = self.ask(msg::MM_KEY_DEL_REQ, &msg::key_del(old), &mut cfm).is_ok();
+                        self.broken |= !gone;
+                        gone
+                    }
+                    None => true,
+                }
             }
             _ => false,
         }
@@ -572,7 +601,7 @@ impl<S: Sdio> Radio<S> {
         self.wipe();
         if !clean { self.broken = true; }
         // What the chip said of the ended association no longer applies.
-        (self.st.connected, self.st.left, self.st.eapol_len) = (None, None, 0);
+        (self.st.connected, self.st.left, self.st.moved, self.st.eapol_len) = (None, None, false, 0);
         self.st.clear_frames();
         self.st.push(Happening { happened: Happened::LinkDown, bssid, channel, cause, reason });
     }

@@ -26,7 +26,8 @@ fn random(out: &mut [u8; 32]) -> bool { out.fill(0x5A); true }
 
 fn radio() -> (Radio<Direct>, Rc<RefCell<Fw>>) {
     let (ctl, fw) = control();
-    (Radio::new(ctl, 0, OWN, true, &CHANNELS, random, quiet), fw)
+    NOTES.with(|n| n.borrow_mut().clear());
+    (Radio::new(ctl, 0, OWN, true, &CHANNELS, random, noted), fw)
 }
 
 // SCANU_RESULT_IND's parameters for a beacon of `bssid`.
@@ -60,10 +61,11 @@ fn scanned(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>, results: &[Vec<u8>]) {
 fn lab(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>) { scanned(r, fw, &[result(AP, b"lab", CH, -50, true, &own_rsne())]); }
 
 // SM_CONNECT_IND's parameters: the status, the access point, its station index.
-fn connect_ind(status: u16) -> Vec<u8> {
+fn connect_ind(status: u16) -> Vec<u8> { connect_ind_of(status, AP) }
+fn connect_ind_of(status: u16, ap: [u8; 6]) -> Vec<u8> {
     let mut p = vec![0u8; msg::CONNECT_IND_PARAM];
     p[0..2].copy_from_slice(&status.to_le_bytes());
-    p[2..8].copy_from_slice(&AP);
+    p[2..8].copy_from_slice(&ap);
     p[10] = STA;
     p[11] = CH;
     p[820..822].copy_from_slice(&3u16.to_le_bytes());
@@ -90,7 +92,8 @@ fn rx(dst: [u8; 6], src: [u8; 6], transmitter: [u8; 6], ethertype: [u8; 2], body
     record
 }
 
-fn eapol_to_station(frame: &[u8]) -> Vec<u8> { rx(OWN, AP, AP, [0x88, 0x8E], frame, false) }
+fn eapol_to_station(frame: &[u8]) -> Vec<u8> { eapol_of(AP, frame) }
+fn eapol_of(ap: [u8; 6], frame: &[u8]) -> Vec<u8> { rx(OWN, ap, ap, [0x88, 0x8E], frame, false) }
 
 fn until(r: &mut Radio<Direct>, done: impl Fn(&Radio<Direct>) -> bool) -> bool {
     for _ in 0..2000 { if done(r) { return true; } r.pump().unwrap(); }
@@ -106,23 +109,18 @@ fn order(fw: &Fw) -> Vec<u16> { fw.frames.iter().map(|f| if f[2] == bus::TYPE_DA
 fn ids(fw: &Fw) -> Vec<u16> { fw.requests.iter().map(|r| r.0).collect() }
 
 /// Joined and up: scan, join, the 4-way handshake with the test access point. The access point is returned.
-fn up(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>) -> Authenticator {
-    lab(r, fw);
-    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0))]);
-    r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
-    let mut ap = Authenticator::new(PMK, AP, OWN, &own_rsne(), [0x33; 32]).unwrap();
-    let mut m = [0u8; FRAME_MAX];
-    let n = ap.message_1(&mut m).unwrap();
-    let before = fw.borrow().data.len();
-    fw.borrow_mut().queue(vec![eapol_to_station(&m[..n])]);
-    assert!(until(r, |_| fw.borrow().data.len() > before), "message 2 sent");
+fn up(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>) -> Authenticator { up_at(r, fw, AP) }
+
+fn up_at(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>, bssid: [u8; 6]) -> Authenticator {
+    let (mut ap, before) = answered(r, fw, bssid);
     let m2 = sent(&fw.borrow().data[before]).1.to_vec();
     ap.message_2(&m2).unwrap();
+    let mut m = [0u8; FRAME_MAX];
     let n = ap.message_3(&GTK, [9, 0, 0, 0, 0, 0, 0, 0], &mut m).unwrap();
     {
         let mut f = fw.borrow_mut();
         f.queued.insert(msg::MM_KEY_ADD_REQ, VecDeque::from(vec![vec![0, 4], vec![0, 5]]));
-        f.queue(vec![eapol_to_station(&m[..n])]);
+        f.queue(vec![eapol_of(bssid, &m[..n])]);
     }
     assert!(until(r, |r| r.linked()), "up");
     let m4 = sent(fw.borrow().data.last().unwrap()).1.to_vec();
@@ -130,7 +128,40 @@ fn up(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>) -> Authenticator {
     ap
 }
 
-fn quiet(_: core::fmt::Arguments) {}
+/// Scanned, associated with `bssid`, message 1 answered: the access point, and where message 2 is in the sent frames.
+fn answered(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>, bssid: [u8; 6]) -> (Authenticator, usize) {
+    scanned(r, fw, &[result(bssid, b"lab", CH, -50, true, &own_rsne())]);
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(0, bssid))]);
+    r.join(b"lab", bssid, CH, Security::Wpa2Psk, &PMK).unwrap();
+    let mut ap = Authenticator::new(PMK, bssid, OWN, &own_rsne(), [0x33; 32]).unwrap();
+    let mut m = [0u8; FRAME_MAX];
+    let n = ap.message_1(&mut m).unwrap();
+    let before = fw.borrow().data.len();
+    fw.borrow_mut().queue(vec![eapol_of(bssid, &m[..n])]);
+    assert!(until(r, |_| fw.borrow().data.len() > before), "message 2 sent");
+    (ap, before)
+}
+
+// Every event waiting, in order, as what happened and its cause.
+fn events(r: &mut Radio<Direct>) -> Vec<(Happened, Cause)> { std::iter::from_fn(|| r.event().ok()).map(|h| (h.happened, h.cause)).collect() }
+
+// The keys the firmware holds after its requests, by the indexes it gave: `given` for each added, in turn.
+fn held(fw: &Fw, given: &[u8]) -> Vec<u8> {
+    let (mut keys, mut given) = (Vec::new(), given.iter());
+    for (id, p) in &fw.requests {
+        match *id {
+            msg::MM_KEY_ADD_REQ => { let hw = *given.next().expect("an index for each key"); if !keys.contains(&hw) { keys.push(hw); } }
+            msg::MM_KEY_DEL_REQ => keys.retain(|k| *k != p[0]),
+            _ => {}
+        }
+    }
+    keys
+}
+
+// What the radio logged in this test.
+std::thread_local! { static NOTES: RefCell<Vec<std::string::String>> = const { RefCell::new(Vec::new()) }; }
+fn noted(line: core::fmt::Arguments) { NOTES.with(|n| n.borrow_mut().push(std::format!("{line}"))); }
+fn logged(text: &str) -> usize { NOTES.with(|n| n.borrow().iter().filter(|l| l.contains(text)).count()) }
 
 #[test]
 fn a_scan_is_passive_and_keeps_each_bssid_once_at_its_strongest() {
@@ -418,4 +449,198 @@ fn after_a_country_the_channels_it_may_send_on_are_probed_with_the_wildcard_ssid
     let p = fw.borrow().requests.iter().rev().find(|q| q.0 == msg::SCANU_START_REQ).unwrap().1.clone();
     assert!((0..CHANNELS.len()).all(|k| msg::Channel::get(&p[6 * k..]).flags == msg::CHAN_NO_IR));
     assert_eq!(p[368], 0);
+}
+
+#[test]
+fn a_step_lost_in_the_exchange_ends_the_join_once_with_nothing_kept() {
+    // NET's review of wlanfm 1.1, section 4: each step lost in turn ends in one link-down, no link-up before it, the keys
+    // out of the firmware and the PMK wiped.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Lost { Message1, Confirm2, Message3, Confirm4, Pairwise, Group, Port }
+    for lost in [Lost::Message1, Lost::Confirm2, Lost::Message3, Lost::Confirm4, Lost::Pairwise, Lost::Group, Lost::Port] {
+        let (mut r, fw) = radio();
+        lab(&mut r, &fw);
+        {
+            let mut f = fw.borrow_mut();
+            f.after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0))]);
+            f.queued.insert(msg::MM_KEY_ADD_REQ, VecDeque::from(vec![vec![0, 4], vec![0, 5]]));
+            match lost {
+                Lost::Confirm2 => f.tx_confirms_left = 0,
+                Lost::Confirm4 => f.tx_confirms_left = 1,
+                Lost::Pairwise => { f.answers_left.insert(msg::MM_KEY_ADD_REQ, 0); }
+                Lost::Group => { f.answers_left.insert(msg::MM_KEY_ADD_REQ, 1); }
+                Lost::Port => { f.silent.insert(msg::ME_SET_CONTROL_PORT_REQ); }
+                Lost::Message1 | Lost::Message3 => {}
+            }
+        }
+        r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+        let mut ap = Authenticator::new(PMK, AP, OWN, &own_rsne(), [0x33; 32]).unwrap();
+        let mut m = [0u8; FRAME_MAX];
+        if lost != Lost::Message1 {
+            let n = ap.message_1(&mut m).unwrap();
+            fw.borrow_mut().queue(vec![eapol_to_station(&m[..n])]);
+            assert!(until(&mut r, |_| fw.borrow().data.len() == 1), "{lost:?}: message 2 sent");
+            if !matches!(lost, Lost::Message3 | Lost::Confirm2) {
+                let m2 = sent(&fw.borrow().data[0]).1.to_vec();
+                ap.message_2(&m2).unwrap();
+                let n = ap.message_3(&GTK, [0; 8], &mut m).unwrap();
+                fw.borrow_mut().queue(vec![eapol_to_station(&m[..n])]);
+            }
+        }
+        for _ in 0..50 { r.pump().unwrap(); }
+        if matches!(lost, Lost::Message1 | Lost::Message3) {
+            assert!(!r.linked() && r.waiting().0 == 0, "{lost:?}: still joining");
+            r.ctl.sdio.now += JOIN_NS;
+        }
+        for _ in 0..50 { r.pump().unwrap(); }
+        let cause = if matches!(lost, Lost::Message1 | Lost::Message3) { Cause::Timeout } else { Cause::Handshake };
+        assert_eq!(events(&mut r), [(Happened::LinkDown, cause)], "{lost:?}: one link-down, no link-up");
+        assert!(!r.linked() && !r.holds_keys(), "{lost:?}");
+        assert_eq!(r.send(&[0; 60]), Err(Refusal::Invalid), "{lost:?}");
+        // The firmware disassociated and holds no key whose index it gave; one whose confirm was lost bars the next join.
+        let f = fw.borrow();
+        assert_eq!(ids(&f).iter().filter(|&&i| i == msg::SM_DISCONNECT_REQ).count(), 1, "{lost:?}");
+        let gone: Vec<u8> = f.requests.iter().filter(|q| q.0 == msg::MM_KEY_DEL_REQ).map(|q| q.1[0]).collect();
+        assert_eq!(gone, match lost { Lost::Group => vec![4], Lost::Port => vec![4, 5], _ => vec![] }, "{lost:?}");
+        drop(f);
+        let again = r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK);
+        assert_eq!(again, if matches!(lost, Lost::Pairwise | Lost::Group) { Err(Refusal::Failed) } else { Ok(()) }, "{lost:?}");
+    }
+}
+
+#[test]
+fn an_association_with_another_bss_while_up_is_always_logged_and_ends_the_link_as_lost() {
+    // NET's review of wlanfm 1.1, point 6: the keys belong to the old association.
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    assert_eq!(events(&mut r), [(Happened::LinkUp, Cause::None)]);
+    r.st.traced = TRACE_MAX;
+    let from = fw.borrow().requests.len();
+    fw.borrow_mut().queue(vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(0, OTHER))]);
+    assert!(until(&mut r, |r| r.waiting().0 > 0));
+    assert_eq!(r.event(), Ok(Happening { happened: Happened::LinkDown, bssid: AP, channel: CH, cause: Cause::Lost, reason: 0 }));
+    assert_eq!(fw.borrow().requests[from..], [(msg::MM_KEY_DEL_REQ, vec![4]), (msg::MM_KEY_DEL_REQ, vec![5]), (msg::SM_DISCONNECT_REQ, vec![3, 0, 0, 0])]);
+    assert!(!r.linked() && !r.holds_keys());
+    assert_eq!(logged("ANOTHER BSS, SO THE LINK ENDS"), 1, "past the trace's limit too");
+    // Once, and a fresh join goes up again.
+    for _ in 0..50 { r.pump().unwrap(); }
+    assert_eq!(events(&mut r), []);
+    let _ = up_at(&mut r, &fw, OTHER);
+    assert_eq!(events(&mut r), [(Happened::LinkUp, Cause::None)]);
+}
+
+#[test]
+fn an_association_with_the_same_bss_while_up_is_logged_and_the_link_kept() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    let _ = events(&mut r);
+    r.st.traced = TRACE_MAX;
+    let from = fw.borrow().requests.len();
+    for (status, bssid) in [(0, AP), (0, [0; 6]), (1, AP)] {
+        fw.borrow_mut().queue(vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(status, bssid))]);
+        for _ in 0..20 { r.pump().unwrap(); }
+    }
+    assert_eq!(logged("THE SAME BSS, THE LINK KEPT"), 3);
+    assert!(r.linked() && r.holds_keys());
+    assert_eq!((events(&mut r), fw.borrow().requests.len()), (vec![], from));
+    // One it cannot read, and one with no join under way: logged, and nothing changes.
+    fw.borrow_mut().queue(vec![e2a(msg::SM_CONNECT_IND, &[0; 8])]);
+    for _ in 0..20 { r.pump().unwrap(); }
+    r.leave().unwrap();
+    let _ = events(&mut r);
+    fw.borrow_mut().queue(vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(0, OTHER))]);
+    for _ in 0..20 { r.pump().unwrap(); }
+    assert_eq!((logged("SM_CONNECT_IND NOT READ"), logged("SM_CONNECT_IND WITH NO JOIN")), (1, 1));
+    assert_eq!(events(&mut r), []);
+    assert!(!r.linked() && !r.holds_keys());
+}
+
+#[test]
+fn a_move_to_another_bss_during_the_exchange_ends_the_join_with_no_link_up() {
+    // Between messages 1 and 3.
+    let (mut r, fw) = radio();
+    let _ = answered(&mut r, &fw, AP);
+    fw.borrow_mut().queue(vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(0, OTHER))]);
+    assert!(until(&mut r, |r| r.waiting().0 > 0));
+    assert_eq!(events(&mut r), [(Happened::LinkDown, Cause::Lost)]);
+    assert!(!r.holds_keys());
+    // While a key's confirm, then the port's, is awaited: the keys go out again, and no link comes up.
+    for id in [msg::MM_KEY_ADD_REQ, msg::ME_SET_CONTROL_PORT_REQ] {
+        let (mut r, fw) = radio();
+        let (mut ap, before) = answered(&mut r, &fw, AP);
+        let m2 = sent(&fw.borrow().data[before]).1.to_vec();
+        ap.message_2(&m2).unwrap();
+        let mut m = [0u8; FRAME_MAX];
+        let n = ap.message_3(&GTK, [0; 8], &mut m).unwrap();
+        {
+            let mut f = fw.borrow_mut();
+            f.queued.insert(msg::MM_KEY_ADD_REQ, VecDeque::from(vec![vec![0, 4], vec![0, 5]]));
+            f.before.insert(id, vec![e2a(msg::SM_CONNECT_IND, &connect_ind_of(0, OTHER))]);
+            f.queue(vec![eapol_to_station(&m[..n])]);
+        }
+        assert!(until(&mut r, |r| r.waiting().0 > 0));
+        for _ in 0..50 { r.pump().unwrap(); }
+        assert_eq!(events(&mut r), [(Happened::LinkDown, Cause::Lost)]);
+        assert_eq!(held(&fw.borrow(), &[4, 5]), []);
+        assert!(!r.linked() && !r.holds_keys());
+    }
+}
+
+#[test]
+fn repeated_group_rekeys_leave_only_the_last_keys_and_one_that_fails_ends_the_link() {
+    let (mut r, fw) = radio();
+    let mut ap = up(&mut r, &fw);
+    let _ = events(&mut r);
+    let mut m = [0u8; FRAME_MAX];
+    // The firmware puts each new key at an index of its own, the worst case: 4 pairwise, 5 the first group key.
+    let mut given = vec![4, 5];
+    for k in 0..8u8 {
+        let n = ap.group(&Gtk { id: 1 + (k + 1) % 2, key: [0x80 + k; 16] }, [1, 0, 0, 0, 0, 0, 0, 0], &mut m).unwrap();
+        let sent_before = fw.borrow().data.len();
+        given.push(10 + k);
+        {
+            let mut f = fw.borrow_mut();
+            f.queued.insert(msg::MM_KEY_ADD_REQ, VecDeque::from(vec![vec![0, 10 + k]]));
+            f.queue(vec![rx(OWN, AP, AP, [0x88, 0x8E], &m[..n], true)]);
+        }
+        for _ in 0..50 { r.pump().unwrap(); }
+        assert_eq!(fw.borrow().data.len(), sent_before + 1, "rekey {k} answered");
+        let answer = sent(fw.borrow().data.last().unwrap()).1.to_vec();
+        ap.confirmation(&answer).unwrap();
+        assert!(r.linked(), "rekey {k}");
+        let held = held(&fw.borrow(), &given);
+        assert!(held.contains(&4) && held.contains(&(10 + k)) && held.len() <= 3, "rekey {k}: {held:?}");
+    }
+    assert_eq!(events(&mut r), []);
+    // One the firmware refuses: the link ends once, and nothing of the association stays.
+    let n = ap.group(&Gtk { id: 2, key: [0x99; 16] }, [1, 0, 0, 0, 0, 0, 0, 0], &mut m).unwrap();
+    {
+        let mut f = fw.borrow_mut();
+        f.queued.insert(msg::MM_KEY_ADD_REQ, VecDeque::from(vec![vec![1, 0]]));
+        f.queue(vec![rx(OWN, AP, AP, [0x88, 0x8E], &m[..n], true)]);
+    }
+    assert!(until(&mut r, |r| r.waiting().0 > 0));
+    assert_eq!(events(&mut r), [(Happened::LinkDown, Cause::Handshake)]);
+    assert!(!r.linked() && !r.holds_keys());
+    // The refused key was never put in: its slot in the record is an index the firmware holds nowhere.
+    given.push(0xFF);
+    let left: Vec<u8> = held(&fw.borrow(), &given).into_iter().filter(|&k| k != 0xFF).collect();
+    assert_eq!(left, []);
+}
+
+#[test]
+fn after_a_leave_the_old_keys_are_out_before_a_join_to_the_same_or_another_bss() {
+    for next in [AP, OTHER] {
+        let (mut r, fw) = radio();
+        let _ = up(&mut r, &fw);
+        r.leave().unwrap();
+        assert_eq!(events(&mut r), [(Happened::LinkUp, Cause::None), (Happened::LinkDown, Cause::Left)]);
+        assert!(!r.holds_keys(), "the PMK, the handshake and the keys");
+        assert_eq!(held(&fw.borrow(), &[4, 5]), []);
+        let joins = |f: &Fw| f.requests.iter().filter(|q| q.0 == msg::SM_CONNECT_REQ).count();
+        assert_eq!(joins(&fw.borrow()), 1, "no join before they were");
+        let _ = up_at(&mut r, &fw, next);
+        assert_eq!((joins(&fw.borrow()), held(&fw.borrow(), &[4, 5, 4, 5])), (2, vec![4, 5]));
+        assert_eq!(events(&mut r), [(Happened::LinkUp, Cause::None)]);
+    }
 }

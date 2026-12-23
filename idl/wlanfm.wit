@@ -8,8 +8,15 @@
 /// A scan's results are read with `results` after its `scan-done` event; a new scan drops the old results.
 ///
 /// 1.0 (100004-NET-0103): the first version, with MOB's remarks on the draft (`NET/2026-11-30T0953Z-MOB-…`).
-/// 1.1 (100005-MOB-0057): the driver may run the supplicant with the station's PMK. Same calls and events.
-/// Link-up requires completed key installation. On leave, discard association keys before accepting a new peer.
+/// 1.1 (100005-MOB-0057, 205-DRV-0141): the radio's host driver may make the 4-way handshake itself with the station's
+/// PMK. Same calls, events and wire. Whatever a radio's order inside: message 4 of the 4-way handshake leaves
+/// unprotected; `link-up` comes only once the pairwise and group keys are installed and confirmed and the port is
+/// open, and no frame passes `send` or `receive` before it; a step that fails ends the join with a `link-down` of cause
+/// `handshake`. A group rekey while joined is the radio's; one that fails ends the link the same way. On a `leave` or
+/// any `link-down`, the association's keys and the PMK are discarded, in the radio and its firmware, before the next
+/// join is accepted. A radio may require a join's BSS to be among its last scan's results: a join it cannot place is
+/// refused `invalid` and no event follows; a join accepted ends in exactly one `link-up` or `link-down`. A radio that
+/// cannot tell a deauthentication from a disassociation reports `deauthenticated`, with the 802.11 reason.
 package mind:wlanfm@1.1.0;
 
 interface wlanfm {

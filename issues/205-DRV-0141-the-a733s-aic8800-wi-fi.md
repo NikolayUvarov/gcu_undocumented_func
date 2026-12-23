@@ -1,6 +1,6 @@
 # 205-DRV-0141 — the A733's AIC8800-family Wi-Fi over SDIO
 
-**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-19: joined the maintainer's WPA2 network in MIND on the board, DHCP, a ping of the gateway and Effector over Wi-Fi, five bench boots under 205-KRN-0400; both bands from files kept on the board, evening of 2026-12-19; recovery after the access point goes away seen on 2026-12-20) · **Blocked by:** NET's review of wlanfm 1.1 for both radios (`ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md`), still open; KRN's review of init's part (205-KRN-0400) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
+**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-23: NET's three conditions on wlanfm 1.1 met on the branch, host-tested; 2026-12-19: joined the maintainer's WPA2 network in MIND on the board, DHCP, a ping of the gateway and Effector over Wi-Fi, five bench boots under 205-KRN-0400; both bands from files kept on the board, evening of 2026-12-19; recovery after the access point goes away seen on 2026-12-20) · **Blocked by:** NET's review of wlanfm 1.1 for both radios (`ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md`), still open; KRN's review of init's part (205-KRN-0400) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -465,6 +465,38 @@ e4ccc6ad1's image, joined to the 5 GHz network from the board's files. The board
   - see `ALL/2026-12-20T1622Z-MOB-wlan-recovery-on-the-a733-backoff-set-aside-and-connections.md` on internal-dev-messages.
 - The same day, a 53 s outage of the gateway alone (10:53 UTC) left the link up; Effector reconnected over Wi-Fi by
   itself.
+
+## NET's three conditions on wlanfm 1.1, 2026-12-20, met 2026-12-23
+
+NET accepted 1.1 for this radio on 2026-12-16 (`ALL/2026-12-16T1433Z-NET-wlanfm-1-1-reviewed-for-both-radios.md`) and
+named what this branch still lacked in section 3 of `MOB/2026-12-20T1525Z-KRN-NET-review-of-0341-part-b-and-0400.md`.
+
+1. **The interface's text.** `idl/wlanfm.wit` carries NET's 1.1 lines word for word, and `libmind/src/idl/wlanfm.rs` is
+   generated from it.
+2. **The group counter: a stated limit.** The firmware's MM_KEY_ADD_REQ takes no receive counter, so its group replay window
+   starts at zero.
+   - A group-addressed frame the access point sent before the join, with a counter below its current one, can be replayed
+     once to the station.
+   - `docs/profile/threat-model.md` says so. If a firmware version takes a counter, it is used and the limit goes.
+3. **An association indicated while joined.** Every SM_CONNECT_IND is logged, past the trace's limit too.
+   - Another BSSID: the keys are discarded, the firmware is told to disassociate, and the link ends in one `link-down` with
+     cause `lost`. That holds during the key exchange as well, with no `link-up` before it.
+   - The same BSSID: it is logged, and the link is kept.
+
+**Found on the way, and fixed:**
+- A group key was recorded by the first free place, so after enough rekeys at new firmware indexes one could be left in
+  the firmware. A key now replaces the one with its own id, and the old one is taken out where its index differs.
+- A key whose confirm is lost may be in the firmware at an index the driver does not know. The radio then refuses joins
+  until it starts again.
+
+**Host tests** (`aic8800/src/radio/tests.rs`), as NET's section 4 asks:
+- each step lost in turn (message 1, message 2's confirm, message 3, message 4's confirm, each key's confirm, the port):
+  one `link-down`, nothing kept;
+- eight group rekeys, then one that fails;
+- a leave, then a join to the same and to another BSS;
+- another and the same BSS indicated while joined, and another during the exchange.
+
+**Not seen on the board:** the changed driver has not run there, and this firmware has not been seen to roam.
 
 ## Related
 
