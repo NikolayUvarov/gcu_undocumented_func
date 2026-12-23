@@ -3889,9 +3889,10 @@ fn boot(info: &'static BootInfo) {
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
     init.nodes = hardware::platform_nodes();
-    if let Some(de) = init.nodes.a733_de { a733_display(de, init.fb.0); }
     // The A733's CPU clocks, read with mask 0 and written nowhere (205-DRV-0153).
     if let Some(node) = init.nodes.a733_cpu_clock { a733_cpu_clock_line(node); }
+    // The A733's display engine as the firmware left it (205-DRV-0142).
+    if let Some(de) = init.nodes.a733_de { a733_display(de, init.fb.0); }
     // The second console channel (100004-KRN-0378): the kernel opens the H5's UART1 for it; no other board has one.
     if cfg!(target_arch = "aarch64") {
         match platform::cap(PLATFORM_CONSOLE, 1, 0) {

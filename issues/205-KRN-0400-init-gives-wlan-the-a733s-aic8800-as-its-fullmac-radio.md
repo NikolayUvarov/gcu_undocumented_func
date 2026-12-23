@@ -1,6 +1,6 @@
 # 205-KRN-0400 — `init` gives `wlan` the A733's `aic8800` as its FullMAC radio
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** in progress (2026-12-19: made on `claude/205-KRN-0400-aic8800-wlan`, host-tested, joined on the board; KRN's review of the init diff and the safe-start mask open) · **Blocked by:** 205-DRV-0141 (`aic8800` as a wlanfm 1.1 server; not in main, lands with this); KRN: the safe start's mask (below) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** in progress (2026-12-23: KRN's and NET's review of 2026-12-20 accepted it with conditions, met on `claude/205-KRN-0400-aic8800-wlan` and host-tested; joined on the board 2026-12-19 on an earlier build) · **Blocked by:** 178-KRN-0341's part B (this branch stands on it); 205-DRV-0141 (`aic8800` as a wlanfm 1.1 server; not in main, lands with this) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -59,15 +59,14 @@ Branch `claude/205-KRN-0400-aic8800-wlan`, on `claude/205-DRV-0141-aic8800-wlanf
    sunxi_i2c#1` at 3.74 s, the rails read at 3.75 s, `wlan` at 4.99 s) `wlan` came up before the firmware load ended,
    said `THE RADIO HAS NOT ANSWERED IN 2 S: SERVING WITHOUT IT, ASKING AGAIN`, and took the radio at 8.5 s, with no
    waiting code added.
-4. **The safe start: not done, KRN's to decide.** The recorded mask is a `u8` (`safe::bit` gives 0 from index 8), and
+4. **The safe start: not done then, KRN's to decide; decided and done since (below).** The recorded mask is a `u8` (`safe::bit` gives 0 from index 8), and
    `SAFE_LEFT_OUT` already has nine entries (`display` at 8, without a bit). Putting `aic8800` among the radios would
    move `video_gw`'s to `bt_hci`'s recorded bits and push `bt_hci` out. So `aic8800` stands at index 9, without a bit:
    no recorded bit moves, and a safe start does not leave it out. Widening the mask is a change of the recorded mark,
    asked of KRN (`KRN/2026-12-19T…-MOB-…` on internal-dev-messages).
 5. **The stack.** The ELF asks 512 KiB through PT_GNU_STACK, within `STACK_MAX_BYTES` (8 MiB); the kernel takes it
    (`kernel/src/elf.rs`). No accounting change was needed; it ran in the five boots.
-6. **ABI.** After merging the thermal track's branch (sunxi_ths at handoff 53) and main, `aic8800` is handoff 54:
-   69 images, `BootInfo` 1656 bytes. The syscall ABI does not change.
+6. **ABI.** `aic8800` was handoff 54 then; the numbers of this branch now are below. The syscall ABI does not change.
 
 **Tests.** `services_host` 28 (two new: the A733's radio and its bus after `vfs_server` and before `wlan`, the other
 units in the image-only order; a moved unit after an instance or another moved one), `svc_host` 7, `boot_abi_host`,
@@ -76,6 +75,35 @@ units in the image-only order; a moved unit after an instance or another moved o
 **On the board (MC-12.1):** `wlan` started with `fullmac` over `aic8800`, joined the maintainer's network, DHCP, a ping
 of the gateway and Effector over Wi-Fi: 205-DRV-0141, "The join on the board, 2026-12-19". The join was the
 maintainer's network by his file, allowed that day ("пароль уже передавался агентам, можно его использовать").
+
+## KRN's and NET's review, 2026-12-20, and what was done, 2026-12-23
+
+`MOB/2026-12-20T1525Z-KRN-NET-review-of-0341-part-b-and-0400.md` accepted KRN's part with conditions. KRN's decisions:
+
+1. **`services::Order` is accepted.** Asked: say an incomplete order at boot, and name the iterator.
+   - `init` says once `THE START ORDER HOLDS n UNITS, NOT m` when a unit besides itself has no place, and starts the
+     placed ones only.
+   - The iterator is `units()`.
+2. **The safe start's mark is widened to `u16`, version 3.** Six bytes: the version, the slot, and two little-endian masks.
+   - `aic8800` stands with the radios, and `display` keeps its place with a bit of its own.
+   - A version 2 mark is not read. It gives `Unknown` for that one boot, and init's line names the version (MC-12.4).
+   - With ten names, three of init's lines passed logd's 200 bytes. Their texts are shorter, and a compile-time check
+     holds the list to sixteen entries and to the record.
+3. **R_PIO's whole page is held only with the TCB stated.** `docs/profile/aarch64/README.md`, its `tcb.md` and
+   `bootstrap.md` say so.
+   - KRN asked which other functions the page reaches. The table is in `hwdocs/aic8800.md`: S_TWI0 (PL0, PL1), so the
+     AXP8191's bus, is among them. So are the NVMe slot's power (PL3), the clock's bus (PL10, PL11) and the Bluetooth
+     pins.
+   - Narrowing the grant to PM1 is a KRN task to come, numbered after this lands.
+4. **The handoff, on top of part B.** KRN named 55, on a `main` at 53. `msgd` has taken 54 since (950-KRN-0425), so part B
+   is 55 and `aic8800` is **handoff 56**: 71 images, `BootInfo` 1688 bytes, `ABI_AT_THE_HANDOFF` 49. There are nine
+   service instances, `sunxi_mmc#1` and `sunxi_i2c#1` among them.
+5. **205-KRN-0375 goes on its own.** Its kernel change, and 205-KRN-0350's NVMe policy that needs it, left this branch
+   for a branch and a request of their own.
+6. **NET's three conditions** are 205-DRV-0141's.
+
+**Not run on the board:** the mark's version 3, the order's line and the changed `aic8800`. The join of 2026-12-19 is
+evidence for its own builds only (MC-12.1).
 
 ## Related
 

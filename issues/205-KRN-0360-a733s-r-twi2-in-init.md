@@ -105,3 +105,8 @@ records the firmware, image and timing. The controller started and rtc
 obtained a hardware sample through the client. The host model refused
 other addresses before MMIO. The two negative hardware cases, a foreign
 address and a refused binding followed by a shell, remain open.
+
+### For 205-KRN-0400's landing request (2026-12-23)
+
+The A733's binding of R_TWI2 and `rtc`'s client of it go to `main` with that branch. The two negative cases on the
+hardware, a foreign address and a refused binding followed by a shell, are still open, so this issue stays open.
