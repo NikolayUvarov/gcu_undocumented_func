@@ -41,7 +41,7 @@ impl Error {
         match self {
             Error::NotOgg => "not an Ogg stream",
             Error::Codec => "an Ogg stream of neither Vorbis nor Opus",
-            Error::Opus => "Ogg Opus, which is not read yet",
+            Error::Opus => "Ogg Opus, which mind::opus reads",
             Error::Floor0 => "its floors are of type 0, from encoders before Vorbis 1.0, which are not read",
             Error::Damaged => "its Vorbis headers are damaged or not Vorbis I",
             Error::TooLarge => "its stream needs more memory than its quota",

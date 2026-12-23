@@ -1,21 +1,22 @@
-//! What `play` plays (268-APP-0255): a WAV, FLAC, MP3 or Ogg Vorbis file in memory, read as stereo frames of 24-bit samples at the
+//! What `play` plays (268-APP-0255): a WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus file in memory, read as stereo frames of 24-bit samples at the
 //! file's own rate. More channels are mixed down to two; each format is an adapter that sees only the file's bytes.
 use alloc::string::String;
-use mind::{flac, mp3, vorbis};
+use mind::{flac, mp3, opus, vorbis};
 
 /// Why a file is not played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal { Format, Channels, Wav(&'static str), Flac(flac::Error), Mp3(mp3::Error), Vorbis(vorbis::Error) }
+pub enum Refusal { Format, Channels, Wav(&'static str), Flac(flac::Error), Mp3(mp3::Error), Vorbis(vorbis::Error), Opus(opus::ogg::Error) }
 
 impl Refusal {
     pub fn describe(self) -> &'static str {
         match self {
-            Refusal::Format => "not a format play reads (WAV, FLAC, MP3, Ogg Vorbis)",
+            Refusal::Format => "not a format play reads (WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus)",
             Refusal::Channels => "it has more than eight channels",
             Refusal::Wav(why) => why,
             Refusal::Flac(error) => error.describe(),
             Refusal::Mp3(error) => error.describe(),
             Refusal::Vorbis(error) => error.describe(),
+            Refusal::Opus(error) => error.describe(),
         }
     }
 }
@@ -101,6 +102,8 @@ pub enum Source<'a> {
     /// Block positions count from the stream's first decoded sample; the file's frames are the decoder's `total` from
     /// its `skip`, as the granule positions place them (268-APP-0257).
     Vorbis { decoder: vorbis::Decoder<'a>, block: Option<vorbis::Block>, at: usize, done: bool },
+    /// The same for Ogg Opus at 48 kHz, its pre-skip as the skip (268-APP-0258).
+    Opus { decoder: opus::ogg::Decoder<'a>, block: Option<opus::ogg::Block>, at: usize, done: bool },
 }
 
 /// Where the ID3v2 tags at the start of a file end.
@@ -119,7 +122,13 @@ impl<'a> Source<'a> {
     pub fn open(bytes: &'a [u8], quota: usize) -> Result<Self, Refusal> {
         if bytes.starts_with(b"RIFF") { return Wav::parse(bytes).map(Source::Wav).map_err(Refusal::Wav); }
         if bytes.starts_with(b"OggS") {
-            let decoder = vorbis::Decoder::new(bytes, quota).map_err(Refusal::Vorbis)?;
+            let decoder = match vorbis::Decoder::new(bytes, quota) {
+                Err(vorbis::Error::Opus) => {
+                    let decoder = opus::ogg::Decoder::new(bytes, quota).map_err(Refusal::Opus)?;
+                    return Ok(Source::Opus { decoder, block: None, at: 0, done: false });
+                }
+                other => other.map_err(Refusal::Vorbis)?,
+            };
             if decoder.info().channels > 8 { return Err(Refusal::Channels); }
             return Ok(Source::Vorbis { decoder, block: None, at: 0, done: false });
         }
@@ -134,7 +143,7 @@ impl<'a> Source<'a> {
     }
 
     pub fn kind(&self) -> &'static str {
-        match self { Source::Wav(_) => "WAV", Source::Flac { .. } => "FLAC", Source::Mp3 { .. } => "MP3", Source::Vorbis { .. } => "OGG" }
+        match self { Source::Wav(_) => "WAV", Source::Flac { .. } => "FLAC", Source::Mp3 { .. } => "MP3", Source::Vorbis { .. } | Source::Opus { .. } => "OGG" }
     }
     pub fn rate(&self) -> u32 {
         match self {
@@ -142,6 +151,7 @@ impl<'a> Source<'a> {
             Source::Flac { decoder, .. } => decoder.info().rate,
             Source::Mp3 { decoder, .. } => decoder.info().rate,
             Source::Vorbis { decoder, .. } => decoder.info().rate,
+            Source::Opus { .. } => 48_000,
         }
     }
     pub fn channels(&self) -> usize {
@@ -150,19 +160,20 @@ impl<'a> Source<'a> {
             Source::Flac { decoder, .. } => decoder.info().channels as usize,
             Source::Mp3 { decoder, .. } => decoder.info().channels as usize,
             Source::Vorbis { decoder, .. } => decoder.info().channels as usize,
+            Source::Opus { decoder, .. } => decoder.info().channels as usize,
         }
     }
-    /// The samples' width as stored; an MP3's and a Vorbis stream's are decoded to 24 bits.
+    /// The samples' width as stored; an MP3's, a Vorbis and an Opus stream's are decoded to 24 bits.
     pub fn bits(&self) -> u32 {
         match self {
             Source::Wav(w) => if w.float { 32 } else { w.width as u32 * 8 },
             Source::Flac { decoder, .. } => decoder.info().bits as u32,
-            Source::Mp3 { .. } | Source::Vorbis { .. } => 24,
+            Source::Mp3 { .. } | Source::Vorbis { .. } | Source::Opus { .. } => 24,
         }
     }
     pub fn float(&self) -> bool { matches!(self, Source::Wav(w) if w.float) }
     /// How the samples are stored: "16 bits", "32 bits float", "MPEG-1 Layer III 128 kbit/s", "MPEG-2 Layer III VBR 52 kbit/s",
-    /// "Vorbis 112 kbit/s".
+    /// "Vorbis 112 kbit/s", "Opus 96 kbit/s".
     pub fn detail(&self) -> String {
         match self {
             Source::Mp3 { decoder, .. } => {
@@ -171,6 +182,7 @@ impl<'a> Source<'a> {
                 alloc::format!("MPEG-{} Layer III {}{} kbit/s", version, if info.variable { "VBR " } else { "" }, info.kbps)
             }
             Source::Vorbis { decoder, .. } => match decoder.info().kbps { 0 => String::from("Vorbis"), kbps => alloc::format!("Vorbis {} kbit/s", kbps) },
+            Source::Opus { decoder, .. } => match decoder.info().kbps { 0 => String::from("Opus"), kbps => alloc::format!("Opus {} kbit/s", kbps) },
             _ => alloc::format!("{} bits{}", self.bits(), if self.float() { " float" } else { "" }),
         }
     }
@@ -181,16 +193,18 @@ impl<'a> Source<'a> {
             Source::Flac { decoder, .. } => decoder.info().total,
             Source::Mp3 { decoder, .. } => decoder.info().total,
             Source::Vorbis { decoder, .. } => decoder.info().total,
+            Source::Opus { decoder, .. } => decoder.info().total,
         }
     }
     /// Frames that failed their checks and were skipped (MP3: and granules whose bits did not decode; Ogg Vorbis: pages
-    /// lost and packets dropped).
+    /// lost and packets dropped; Ogg Opus: and packets concealed).
     pub fn skipped(&self) -> u32 {
         match self {
             Source::Wav(_) => 0,
             Source::Flac { decoder, .. } => decoder.skipped,
             Source::Mp3 { decoder, .. } => decoder.skipped + decoder.damaged,
             Source::Vorbis { decoder, .. } => decoder.skipped + decoder.lost(),
+            Source::Opus { decoder, .. } => decoder.skipped + decoder.lost(),
         }
     }
     pub fn tag(&self, name: &str) -> Option<String> {
@@ -199,6 +213,7 @@ impl<'a> Source<'a> {
             Source::Flac { decoder, .. } => decoder.comment(name).filter(|v| !v.is_empty()).map(String::from),
             Source::Mp3 { decoder, .. } => decoder.tag(name),
             Source::Vorbis { decoder, .. } => decoder.tag(name).filter(|v| !v.is_empty()),
+            Source::Opus { decoder, .. } => decoder.tag(name).filter(|v| !v.is_empty()),
         }
     }
 
@@ -284,6 +299,28 @@ impl<'a> Source<'a> {
                     *at += n;
                     made += n;
                 }
+                Source::Opus { decoder, block, at, done } => {
+                    if *done { break; }
+                    let Some(current) = block.filter(|b| *at < b.samples) else {
+                        *block = decoder.next_block();
+                        *at = 0;
+                        if block.is_none() { *done = true; }
+                        continue;
+                    };
+                    // The pre-skip, and samples after the last granule position's end.
+                    let (begin, end) = (decoder.info().skip as u64, decoder.info().skip as u64 + decoder.info().total);
+                    let here = current.first + *at as u64;
+                    if here < begin { *at = (begin - current.first).min(current.samples as u64) as usize; continue; }
+                    if here >= end { *done = true; break; }
+                    let n = (current.samples - *at).min(wanted - made).min((end - here) as usize);
+                    let channels = decoder.info().channels as usize;
+                    for i in 0..n {
+                        for (c, s) in frame[..channels].iter_mut().enumerate() { *s = decoder.sample(*at + i, c); }
+                        (out[(made + i) * 2], out[(made + i) * 2 + 1]) = stereo(&frame[..channels]);
+                    }
+                    *at += n;
+                    made += n;
+                }
             }
         }
         made
@@ -305,6 +342,13 @@ impl<'a> Source<'a> {
                 }
             }
             Source::Vorbis { decoder, block, at, done } => {
+                let (skip, total) = (decoder.info().skip as u64, decoder.info().total);
+                match decoder.seek(skip + frame.min(total)) {
+                    Some(found) if frame < total => { *block = Some(found); *at = (skip + frame - found.first) as usize; *done = false; frame }
+                    _ => { *block = None; *done = true; total }
+                }
+            }
+            Source::Opus { decoder, block, at, done } => {
                 let (skip, total) = (decoder.info().skip as u64, decoder.info().total);
                 match decoder.seek(skip + frame.min(total)) {
                     Some(found) if frame < total => { *block = Some(found); *at = (skip + frame - found.first) as usize; *done = false; frame }

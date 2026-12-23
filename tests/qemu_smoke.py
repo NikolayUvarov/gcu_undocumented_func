@@ -15102,7 +15102,9 @@ def play_files(disk):
     channels, 1000 Hz front left, 1500 Hz front right and 50 Hz in the LFE, the rest silent; c.wav, text; d.wav, 0.6 s of
     700 Hz at half scale, 8-bit mono at 8 kHz; e.mp3, a.flac's tones through LAME at 128 kbit/s (268-APP-0256,
     tests/data/mp3/play_tone.mp3); c.ogg, the same tones through libvorbis at quality 4 (268-APP-0257,
-    tests/data/vorbis/play_tone.ogg), named to play between b.wav's tone and d.wav's. long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
+    tests/data/vorbis/play_tone.ogg), named to play between b.wav's tone and d.wav's; f.opus, 1.5 s at 48 kHz through
+    libopus at 96 kbit/s, 550 Hz on the left at half scale and 660 Hz on the right at a quarter (268-APP-0258,
+    tests/data/opus/play_tone.opus). long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
     so that the capture says where playing was."""
     def wav(path, rate, channels, bits, frames, tag=1):
         width = bits // 8
@@ -15115,6 +15117,7 @@ def play_files(disk):
     shutil.copyfile(ROOT / "tests/data/flac/play_tone.flac", music / "a.flac")
     shutil.copyfile(ROOT / "tests/data/mp3/play_tone.mp3", music / "e.mp3")
     shutil.copyfile(ROOT / "tests/data/vorbis/play_tone.ogg", music / "c.ogg")
+    shutil.copyfile(ROOT / "tests/data/opus/play_tone.opus", music / "f.opus")
     six = []
     for i in range(int(96000 * 0.8)):
         t = i / 96000
@@ -15151,7 +15154,7 @@ def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
 def play_check(args, disk):
     """268-APP-0255: play on AC'97 and on HD Audio. A directory's files in name order: a FLAC at 44.1 kHz, a 96 kHz WAV
     in six channels mixed to stereo, an Ogg Vorbis at 44.1 kHz (268-APP-0257), a text refused, an 8 kHz 8-bit WAV, an MP3
-    at 44.1 kHz (268-APP-0256); each is heard
+    at 44.1 kHz (268-APP-0256), an Ogg Opus at 48 kHz (268-APP-0258); each is heard
     at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
     it. On AC'97 then the keys:
     → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops."""
@@ -15163,21 +15166,23 @@ def play_check(args, disk):
         wav = Path(tempfile.gettempdir()) / f"mind-core-play-{card}.wav"
         vm = VM(args, disk.relative_to(ROOT).as_posix(), audio=str(wav), audio_card=card)
         try:
-            require(vm.command("play --help"), "play — WAV, FLAC, MP3 and Ogg Vorbis files through the audio gateway.")
+            require(vm.command("play --help"), "play — WAV, FLAC, MP3, Ogg Vorbis and Ogg Opus files through the audio gateway.")
             require(vm.command("play"), "PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)")
             require(vm.command("play nosuch.wav"), "[PLAY] nosuch.wav: CANNOT OPEN IT: ")
             time.sleep(1)
             vm.send("play music\n")
             log = vm.expect("MIND> ", timeout=90, after="[PLAY] DONE")
-            for line in ("[PLAY] 1/6 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
+            for line in ("[PLAY] 1/7 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
                          "[PLAY] TITLE: Тон 440", "[PLAY] ARTIST: MIND Core", "[PLAY] music/a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
                          "[PLAY] music/b.wav: WAV 96000 HZ, 6 CHANNELS, 24 BITS, 0:00", "[PLAY] music/b.wav ENDED AT 0:00, 0 UNDERRUNS",
                          "[PLAY] music/c.ogg: OGG 44100 HZ, 2 CHANNELS, VORBIS 128 KBIT/S, 0:01",
                          "[PLAY] music/c.ogg ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
-                         "[PLAY] music/c.wav: NOT A FORMAT PLAY READS (WAV, FLAC, MP3, OGG VORBIS)", "[PLAY] music/d.wav: WAV 8000 HZ, 1 CHANNELS, 8 BITS, 0:00",
+                         "[PLAY] music/c.wav: NOT A FORMAT PLAY READS (WAV, FLAC, MP3, OGG VORBIS, OGG OPUS)", "[PLAY] music/d.wav: WAV 8000 HZ, 1 CHANNELS, 8 BITS, 0:00",
                          "[PLAY] music/d.wav ENDED AT 0:00, 0 UNDERRUNS",
                          "[PLAY] music/e.mp3: MP3 44100 HZ, 2 CHANNELS, MPEG-1 LAYER III 128 KBIT/S, 0:01",
-                         "[PLAY] music/e.mp3 ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED", "[PLAY] DONE"):
+                         "[PLAY] music/e.mp3 ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
+                         "[PLAY] music/f.opus: OGG 48000 HZ, 2 CHANNELS, OPUS 152 KBIT/S, 0:01", "[PLAY] TITLE: Тон 550",
+                         "[PLAY] music/f.opus ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED", "[PLAY] DONE"):
                 require(log, line)
             filters = dict(re.findall(r"\[PLAY\] (\d+) HZ TO 48000 HZ, THE FILTER MADE IN (\d+) MS", log))
             assert set(filters) == {"44100", "96000", "8000"}, log
@@ -15194,13 +15199,13 @@ def play_check(args, disk):
         loud = [i for i, sample in enumerate(left) if abs(sample) > 100]
         assert loud, f"{card} played nothing"
         end = next((loud[k - 1] for k in range(1, len(loud)) if loud[k] - loud[k - 1] > rate), loud[-1]) + 1
-        runs = [run for run in tone_runs(left, rate, loud[0], end, (440, 1000, 700)) if run[0]]
-        assert [run[0] for run in runs] == [440, 1000, 440, 700, 440], runs
+        runs = [run for run in tone_runs(left, rate, loud[0], end, (440, 1000, 700, 550)) if run[0]]
+        assert [run[0] for run in runs] == [440, 1000, 440, 700, 440, 550], runs
         levels = []
         # Measured over 0.2 s, a whole number of every tone's cycles: no leak from one into another's measure.
         def power(samples, at, hz):
             return tone_power(samples, rate, at, hz, seconds=0.2)
-        for (hz, first, last), seconds, other in zip(runs, (1.5, 0.8, 1.5, 0.6, 1.5), (660, 1500, 660, 700, 660)):
+        for (hz, first, last), seconds, other in zip(runs, (1.5, 0.8, 1.5, 0.6, 1.5, 1.5), (660, 1500, 660, 700, 660, 660)):
             assert abs((last + int(rate * 0.04) - first) / rate - seconds) < 0.08, (hz, (last - first) / rate)
             middle = (first + last) // 2 - int(rate * 0.1)
             assert power(right, middle, other) > 20 * max(power(right, middle, hz) if hz != other else 0, 1), (hz, "the right")
@@ -15210,6 +15215,9 @@ def play_check(args, disk):
                 zeros = max(zeros, run)
             assert zeros < 64, (hz, f"a silence of {zeros} frames inside it")
             levels.append(power(left, middle, hz))
+            if hz == 550:
+                # At 48 kHz as it came, nothing resampled.
+                assert abs(power(right, middle, 660) / levels[-1] - 0.5) < 0.03, ("the Opus right at a quarter", levels[-1])
             if hz == 440:
                 # Resampled, not played at 48 kHz as it came: 440 Hz, not 479 Hz.
                 assert levels[-1] > 20 * power(left, middle, 479), ("the pitch", len(levels), levels[-1], power(left, middle, 479))
@@ -15222,11 +15230,14 @@ def play_check(args, disk):
         # libvorbis keeps the tone's level (tests/vorbis_host.rs); LAME as FFmpeg 6.1.1 drives it gives 0.950 of it (tests/mp3_host.rs).
         assert abs(levels[2] / levels[0] - 1.0) < 0.03, levels
         assert abs(levels[4] / levels[0] - 0.950) < 0.03, levels
+        # libopus keeps the tone's level (1.000 decoded on the host by mind::opus).
+        assert abs(levels[5] / levels[0] - 1.0) < 0.03, levels
         results.append(f"{card} peak {max(abs(x) for x in left[runs[0][1]:runs[0][2]])}, filters {filters} ms")
         if card == "AC97":
             keys += play_keys_heard(left, rate, end)
-    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
-          "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz and MP3 at 44.1 kHz heard at their pitch, side, level and length without silences, a text refused; " + "; ".join(results) + "; " + keys, flush=True)
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+          "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz and Ogg Opus at 48 kHz heard at their pitch, side, level and length without silences, "
+          "a text refused; " + "; ".join(results) + "; " + keys, flush=True)
 
 
 def play_keys_check(vm):
