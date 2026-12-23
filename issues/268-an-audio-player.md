@@ -77,6 +77,12 @@ Each decoder is our own `no_std` code, tested on the host bit for bit, or within
 - **On a real machine** (MC-12.1), as 551 brings its sound: music played on the MacBook Pro or the Ryzen, with the underruns counted.
 - **Docs:** a section in `docs/tools/README.md` and `README_RU.md`, and `play --help`.
 
+## Progress
+
+- **2026-12-23, the FLAC decoder:** [268-APP-0253](../issues-done/268-APP-0253-a-flac-decoder.done), `mind::flac`, done with host tests on an FFmpeg-made corpus checked by each file's STREAMINFO MD5.
+- **2026-12-23, the resampler:** [268-APP-0254](../issues-done/268-APP-0254-a-music-resampler.done), `mind::resample`, any rate to 48 kHz in integers, flat to 20 kHz within 0.00006 dB, images and aliases 106 dB down or more, measured on the host. Next: `play` with WAV and FLAC, and its QEMU suite.
+- **2026-12-23, the player:** [268-APP-0255](../issues-done/268-APP-0255-play-wav-and-flac.done), `play`, on a screen of its own or in a `wm` window (a console program gets no keys). It reads WAV and FLAC, mixes 1 to 8 channels to stereo, resamples to the gateway's rate and takes Space, ← →, N, P and Q. The `audio` suite heard each file's pitch, side, level and length and the keys, on AC'97 and HD Audio in QEMU. Next: the mouse, `fm`'s Enter, playlists, gapless playback.
+
 ## Related
 
 [551](551-sound-on-pcs.md) (sound on real PCs), [700](700-bluetooth.md) (Bluetooth audio), [269](269-a-voice-recorder.md) (the voice recorder), [267](267-camera-and-gallery.md) (sound in videos), `docs/voice/README.md` (`mind::voice`'s WAV parser and resampler).
