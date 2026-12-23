@@ -87,6 +87,22 @@ class RequestTest(unittest.TestCase):
         self.states = ["armed", "milestone", "absent"]
         self.assertFalse(self.run_once())
 
+    def test_timer_approval_cannot_cross_modes(self):
+        for requested in confirm.MODES:
+            for approved in confirm.MODES:
+                if "timer" not in (requested, approved):
+                    continue
+                self.states = ["armed", approved, "absent"]
+                self.assertEqual(confirm.request(self.shell, requested, clock=lambda: self.now,
+                                                 sleep=self.step), approved == requested)
+                self.assertEqual(self.actions[-3:], [requested, "take", "cancel"])
+
+    def test_timer_requires_visible_unlocked_phone(self):
+        self.policy = self.policy.replace("showing=false", "showing=true")
+        with self.assertRaises(confirm.NotForeground):
+            confirm.request(self.shell, "timer")
+        self.assertFalse(self.actions)
+
     def test_kernel_needs_unlocked_nitrogen(self):
         self.props["ro.boot.flash.locked"] = "1"
         with self.assertRaises(RuntimeError):

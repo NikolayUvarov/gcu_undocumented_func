@@ -14,6 +14,7 @@ public final class Ticket extends ContentProvider {
     static final String PREVIEW = "preview";
     static final String PADS = "pads";
     static final String MILESTONE = "milestone";
+    static final String TIMER = "timer";
     static final class Request {
         final String id;
         final String mode;
@@ -41,7 +42,7 @@ public final class Ticket extends ContentProvider {
     private static synchronized String exchange(String op, String id) {
         if (id == null || !id.matches("[a-f0-9]{32}")) return "invalid";
         Request r = active();
-        if (PREVIEW.equals(op) || PADS.equals(op) || MILESTONE.equals(op)) {
+        if (PREVIEW.equals(op) || PADS.equals(op) || MILESTONE.equals(op) || TIMER.equals(op)) {
             if (r != null) return "busy";
             pending = new Request(id, op, SystemClock.elapsedRealtime());
             return "armed";
