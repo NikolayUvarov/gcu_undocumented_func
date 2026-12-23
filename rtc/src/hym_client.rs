@@ -37,7 +37,13 @@ pub fn refresh(seed: &mut Seed) {
         seed.sample(&mut Client, monotonic_ns)
     });
     match result {
-        Ok((days, seconds)) => mind::println!("[RTC] HYM8563 SEED DAY {} SECOND {} UTC, SETS STAY IN MEMORY", days, seconds),
+        Ok((days, seconds)) => {
+            mind::println!("[RTC] HYM8563 SEED DAY {} SECOND {} UTC, SETS STAY IN MEMORY", days, seconds);
+            // BENCH ONLY, never for landing: the same read of a foreign address, 0x1A, past this client's own check (205-KRN-0360).
+            let mut bytes = [0u8; 9];
+            let foreign = wire::with_timeout(100, || i2c::transfer(Endpoint(SLOT_DEV0), 0x1A, &[0], 9, &mut bytes));
+            mind::println!("[RTC] BENCH: A FOREIGN ADDRESS, 0X1A, ASKED OF THE BUS: {:?}, BYTES {:?}", foreign, bytes);
+        }
         Err(e) => {
             if seed.failed(monotonic_ns(), matches!(e, hym8563::Error::Bus(Fault::Peer))) {
                 match e {

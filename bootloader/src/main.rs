@@ -564,6 +564,34 @@ fn read_file<'a>(root: &mut uefi::proto::media::file::Directory, dir: &str, name
     Ok(&buffer[..size])
 }
 
+// BENCH ONLY, never for landing (205-MOB-0023): the words of BENCH.TXT on the volume. `run-mark` leaves the mark two runs cut
+// as aic8800 and display started would have left; `twi2-off` disables R_TWI2 in the tree's copy in memory.
+fn bench(system_table: &SystemTable<Boot>, image: Handle, device_tree: u64, slot: u8) {
+    let mut data = [0u8; 128];
+    let Some(words) = own_file_system(system_table.boot_services(), image).and_then(|mut fs| fs.open_volume().ok())
+        .and_then(|mut root| read_file(&mut root, "", "BENCH.TXT", &mut data).ok().map(<[u8]>::len)) else { return };
+    let asked = |word: &str| core::str::from_utf8(&data[..words]).is_ok_and(|t| t.split_whitespace().any(|w| w == word));
+    if asked("run-mark") {
+        // Version 3, the slot, then `starting` and `suspected`: bit 4 aic8800, bit 9 display.
+        let mark = [3u8, slot, 0x10, 0x02, 0x10, 0x02];
+        let mut name = [0u16; 32];
+        if let Ok(name) = uefi::CStr16::from_str_with_buf(abi::RUN_MARK_NAME, &mut name) {
+            use uefi::table::runtime::VariableAttributes as A;
+            let vendor = uefi::table::runtime::VariableVendor(uefi::Guid::from_bytes(abi::RUN_MARK_GUID));
+            let set = system_table.runtime_services().set_variable(name, &vendor, A::NON_VOLATILE | A::BOOTSERVICE_ACCESS | A::RUNTIME_ACCESS, &mark);
+            say(system_table, format_args!("BENCH: A RUN MARK OF VERSION 3 PUT BY THE LOADER: {}", if set.is_ok() { "SET" } else { "NOT SET" }));
+        }
+    }
+    if asked("twi2-off") && device_tree != 0 {
+        let size = unsafe { u32::from_be(core::ptr::read_unaligned((device_tree + 4) as *const u32)) } as usize;
+        let status = fdt::Tree::open(unsafe { core::slice::from_raw_parts(device_tree as *const u8, size) })
+            .and_then(|t| t.find(|n| n.compatible(&["allwinner,sunxi-twi-v101"]) && n.first_reg() == Some((0x0708_5000, 0x400))))
+            .and_then(|n| n.prop("status")).filter(|v| *v == b"okay\0").map(|v| v.as_ptr() as usize);
+        if let Some(at) = status { unsafe { core::ptr::copy_nonoverlapping(b"fail".as_ptr(), at as *mut u8, 4); } }
+        say(system_table, format_args!("BENCH: R_TWI2 DISABLED IN THE TREE'S COPY: {}", if status.is_some() { "DONE" } else { "NODE NOT FOUND" }));
+    }
+}
+
 // Overwrites a boot record in place and flushes it to the disk (351-UPD-0006).
 fn write_record(root: &mut uefi::proto::media::file::Directory, name: &str, data: &[u8]) -> Result<(), &'static str> {
     let mut name_buf = [0u16; 64];
@@ -1033,6 +1061,7 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         let size = unsafe { u32::from_be(core::ptr::read_unaligned((device_tree + 4) as *const u32)) };
         let _ = writeln!(Serial, "BOOT: DEVICE TREE AT {:#x}, {} BYTES\r", device_tree, size);
     }
+    bench(&system_table, image, device_tree, boot_slot.slot as u8);
     let (random_source, random_seed) = random_seed(system_table.boot_services(), image, device_tree);
     let (boot_info, kernel_stack, cpu_count) = {
         let boot_services = system_table.boot_services();
