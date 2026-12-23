@@ -84,6 +84,23 @@ cover uninterrupted A122.
 
 The change for MOB-0087 emits the same native marker on a ring request.
 It means only that the agent handled that request. The gateway may still
-deny collection. Subject to review and deployment, a future USB check
-can match that ID to a saved boot receipt. The change cannot restore an
-already discarded startup record on the installed build.
+deny collection.
+
+### POCO B123 ring requests (2026-12-23 UTC)
+
+The standalone EFF change f740b7bca built for aarch64 and x86_64. The
+host checks passed (24 wire, 26 gateway, 16 policy, 26 session).
+The paired SD56 port d80d5ac7b passed 23 wire cases. On the enrolled
+card after B123 was confirmed, the ring at USB recovery (SHA-256
+`53d0aaa847f8fff20d57449f7b723c87b853fd99479f26352153f886d2218aee`)
+contained one boot identity at 8.821, 63.592, 115.609, 164.098 and
+324.455 s. The 164.098 s request reached the agent over Wi-Fi, but its
+result did not reach the operator in time. A marker is evidence of
+handling a request only. The original marker was still present.
+Repeat the USB receipt check after that marker rolls out.
+
+On this card a separate reboot is still governed by the local policy
+on the data volume. At 19:03 UTC the endpoint reported ready, with no
+pending trial and no standalone reboot permission. A confirmed update
+does not change that choice. See the [local command](../../tools/jr510_uboot/README.md)
+and the initial-card option `--allow-reboot`.
