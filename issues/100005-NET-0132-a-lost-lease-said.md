@@ -21,9 +21,17 @@
 
 ## Acceptance criteria
 
-- [ ] Host tests of the fates and the tally (`tests/netstack_sends_host.rs`).
-- [ ] QEMU (`wlansim` with leases of 20 s and no renewal answered): the line appears with the link up and frames taken, and the card takes a new lease. x86-64, in `slow_radio_check`.
+- [x] Host tests of the fates and the tally (`tests/netstack_sends_host.rs`).
+- [x] QEMU (`wlansim` with leases of 20 s and no renewal answered): the line appears with the link up and frames taken, and the card takes a new lease. x86-64, in `slow_radio_check`.
 - [ ] On the POCO: a lost standby route explained by these lines. MOB's run.
+
+## Progress, 2026-12-23
+
+- **Host:** `tests/netstack_sends_host.rs`, 2 tests passed.
+- **QEMU, x86-64** (x32-128, TCG, c465f9c19, this change with [000-KRN-0432](000-KRN-0432-the-test-disks-room.md) on `main` 41ebcc8df): `--suites slowradio`, which runs `slow_radio_check` alone, passed. The stack said after 20 s that the lease had ended with the link up, 3 frames taken since it began, and took a new one. The check's earlier parts passed with it.
+- **QEMU, aarch64** (acc-2, the same tree): "network, TLS and Effector" passed in 2291 s. The lease check is x86-64's only.
+- **Not run to its end:** "x86: network, TLS and Effector" as a whole. Its one run, at f92961d76 on x32-128, stopped at the two-card boot, which did not reach the shell in 90 s while another track's build held the machine's load at 53 to 60. The landing round's gate runs it.
+- **The POCO** has not run this change (MC-12.1). MOB's observer reads the new counters (860f4c7ed on its branch).
 
 ## Related
 
