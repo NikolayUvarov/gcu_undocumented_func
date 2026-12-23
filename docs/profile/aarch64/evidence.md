@@ -79,3 +79,10 @@ handoff 54 runs do not test this change. QEMU does not model stale device caches
 - The FADT's SMC conduit (QEMU uses HVC), a MADT with more than 16 CPUs (16 are tested, issue 171), addresses beyond the first TiB, real hardware, QEMU `sbsa-ref`.
 - A board without a PL031 (its `rtc` would not start) or whose SPCR names no PL011.
 - QEMU under Apple's hypervisor (HVF) with `-cpu host` on an Apple Silicon Mac, and macOS as the build host: nothing has run there (issue [600](../../../issues/600-apple-silicon-mac-vm-host.md), [docs/apple-silicon.md](../../apple-silicon.md)).
+
+The [handoff 55 checks](../../boards/xiaomi-mi-max3.md#handoff-55-before-interrupts-2026-12-23-utc)
+on LEG9 at f1475f617 covered nine raw QEMU cases, ten placements of
+the packaged Image and the virt control. A panic before the RAM task
+ran recovered through PSCI in the forced timeout case. The handset
+trial has a different reset conduit and only the pre-IRQ milestone
+is in scope.
