@@ -135,3 +135,13 @@ The catalog offer and a separately authorized restart are still untested
 on this release.
 
 [Handset evidence](../docs/boards/poco-c40-wifi.md#a124-via-usb-and-the-local-reboot-permission-2026-12-23-utc).
+
+### Finding the checked boot log (2026-12-23 UTC)
+
+After a long run, a new update may need the initial confirmed boot
+record. `30dd8262b` prints the post-restart log collection ID after a
+successful check. The update operation ID remains the one used for
+`--resume`. A missing receipt never relaxes the checks for the next
+upload. All 29 update and link observer tests passed on LEG9.
+
+[Read-only replay on the A124 bench](../docs/boards/poco-c40-wifi.md#recovering-the-a124-boot-receipt).
