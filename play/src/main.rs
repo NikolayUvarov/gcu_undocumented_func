@@ -7,9 +7,11 @@
 // the file and where it is; a program in front gets the keys, which a console program in the shell does not. Space
 // pauses, ← and → go 10 s back and on, N or Enter is the next file, P the one before, R repeats, S shuffles, Esc or Q
 // stops; the mouse does the same on the screen (268-APP-0259). A playlist may name any file that client reads, no other.
-// The last list, the place in it and the lists kept with K are in the program's own directory (268-APP-0260).
+// The last list, the place in it and the lists kept with K are in the program's own directory (268-APP-0260). The cover in
+// a file's tags shows beside the list (268-APP-0264).
 extern crate alloc;
 
+mod cover;
 mod layout;
 mod level;
 mod queue;
@@ -17,8 +19,10 @@ mod source;
 mod stream;
 mod view;
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
+use cover::Cover;
 use layout::Act;
 use mind::abi::BootInfo;
 use mind::input::Input;
@@ -368,6 +372,17 @@ fn say_level(view: &mut View, track: &Track) {
     if view.levels != Levels::Off { mind::println!("[PLAY] LEVEL BY {}: {}", view.levels.word().to_ascii_uppercase(), match track.level.stated { Some(_) => view.now.level.as_str(), None => "NONE IN ITS TAGS" }); }
 }
 
+// The cover in a file's tags on the screen, or none in its place; `between` is called while a large one is decoded.
+fn show_cover(view: &mut View, path: &str, picture: Option<Cow<[u8]>>, started: u64, between: &mut dyn FnMut()) {
+    let cover = picture.map(|picture| Cover::decode(&picture, between));
+    match &cover {
+        Some(Ok(cover)) => mind::println!("[PLAY] {}: A {} COVER OF {}x{} PIXELS, READ IN {} MS", path, cover.kind, cover.stored.0, cover.stored.1, (mind::time::monotonic_ns() - started) / 1_000_000),
+        Some(Err(why)) => mind::println!("[PLAY] {}: ITS COVER IS NOT SHOWN: {}", path, why.to_ascii_uppercase()),
+        None => {}
+    }
+    view.set_cover(cover.and_then(Result::ok));
+}
+
 // The end of a file in the log, at its frame `position`.
 fn ended(track: &Track, position: u64, underruns: u32) {
     let (m, s) = clock(position, track.rate);
@@ -408,6 +423,8 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     let most = (device as u64 * AHEAD_MS / 1000 / FRAMES_PER_BUFFER) * FRAMES_PER_BUFFER;
     // `kept`: the minute of the place last kept; `before`: the underruns of the files before.
     let (mut paused, mut shown, mut kept, mut before) = (false, u64::MAX, origin / now.rate as u64 / KEEP_S, output.underruns);
+    // The cover is still to be shown: once enough sound is queued; the one of the file before stays until then.
+    let mut uncovered = view.shows();
     // What ends the playing, and whether a key did (what is queued is then dropped).
     let (after, by_key) = loop {
         let played = output.played();
@@ -417,7 +434,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             (now, start, origin, before) = (track, at, 0, output.underruns);
             begin(view, now.index, 0);
             announce(view, &now, device, 0, filter);
-            (shown, kept) = (u64::MAX, 0);
+            (shown, kept, uncovered) = (u64::MAX, 0, view.shows());
         }
         let (rate, total) = (now.rate as u64, now.total);
         let position = origin + played.saturating_sub(start) * rate / device as u64;
@@ -476,21 +493,22 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             view.draw();
             if shown / KEEP_S != kept { kept = shown / KEEP_S; keep_place(view.now.index, shown); }
         }
-        if paused { mind::time::sleep(50); continue; }
         let queued = output.queued();
+        if uncovered && (paused || queued > most || stream.ended()) {
+            uncovered = false;
+            // The picture is in the file's own pages, or copied from them, and the sound goes on from them meanwhile.
+            let (path, started, picture) = (now.path.clone(), mind::time::monotonic_ns(), now.source.picture());
+            let made = joined.as_mut().map_or(&mut now, |(track, ..)| track);
+            show_cover(view, &path, picture, started, &mut || if !paused { output.keep_up(stream, made, most); });
+            continue;
+        }
+        if paused { mind::time::sleep(50); continue; }
         if stream.ended() && stream.pcm.is_empty() && queued == 0 && joined.is_none() { break (After::Ended, false); }
         let full = queued > most;
         // At a start, a seek or a pause's end four buffers are made first, so the device does not start on one alone.
         let want = if output.written == 0 { PRIME } else { 1 } * 2 * FRAMES_PER_BUFFER as usize;
         if !full && (stream.pcm.len() >= want || stream.ended() && !stream.pcm.is_empty()) {
-            // Whole buffers, or what is left at the end.
-            let whole = if stream.ended() { stream.pcm.len() } else { stream.pcm.len() / (2 * FRAMES_PER_BUFFER as usize) * 2 * FRAMES_PER_BUFFER as usize };
-            output.note_underrun();
-            match mind::audio::play(&stream.pcm[..whole]) {
-                Ok(0) => { let _ = mind::audio::wait_space(1); }
-                Ok(accepted) => { stream.pcm.drain(..accepted); output.written += accepted as u64 / 2; }
-                Err(error) => { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
-            }
+            if let Err(error) = output.write(stream) { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
             continue;
         }
         let made = joined.as_mut().map_or(&mut now, |(track, ..)| track);
@@ -539,6 +557,24 @@ impl Output {
     fn free(&mut self) -> usize { let free = mind::audio::wait_space(1).unwrap_or(self.max_free); self.max_free = self.max_free.max(free); free }
     fn queued(&mut self) -> u64 { let free = self.free(); ((self.max_free - free) as u64 * FRAMES_PER_BUFFER).min(self.written) }
     fn played(&mut self) -> u64 { self.written - self.queued() }
+    // Whole buffers of the sound made, or what is left at its end.
+    fn write(&mut self, stream: &mut Stream) -> mind::Result<()> {
+        const BUFFER: usize = 2 * FRAMES_PER_BUFFER as usize;
+        let whole = if stream.ended() { stream.pcm.len() } else { stream.pcm.len() / BUFFER * BUFFER };
+        self.note_underrun();
+        match mind::audio::play(&stream.pcm[..whole])? {
+            0 => { let _ = mind::audio::wait_space(1); }
+            accepted => { stream.pcm.drain(..accepted); self.written += accepted as u64 / 2; }
+        }
+        Ok(())
+    }
+    // The queue filled from the file whose sound is being made, while something long is done; its end is left to `play`.
+    fn keep_up(&mut self, stream: &mut Stream, made: &mut Track, most: u64) {
+        while self.queued() <= most {
+            let ready = stream.pcm.len() >= 2 * FRAMES_PER_BUFFER as usize;
+            if if ready { self.write(stream).is_err() } else { stream.ended() || !stream.feed(&mut made.source, &made.level) } { return; }
+        }
+    }
     // A write that finds the queue empty after the first came too late: the device ran dry.
     fn note_underrun(&mut self) { if self.written > 0 && self.free() >= self.max_free { self.underruns += 1; } }
 }

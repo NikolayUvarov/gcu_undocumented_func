@@ -1,6 +1,8 @@
 //! What `play` plays (268-APP-0255): a WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus file in memory, read as stereo frames of 24-bit samples at the
 //! file's own rate. More channels are mixed down to two; each format is an adapter that sees only the file's bytes.
+use alloc::borrow::Cow;
 use alloc::string::String;
+use alloc::vec::Vec;
 use mind::{flac, mp3, opus, vorbis};
 
 /// Why a file is not played.
@@ -214,6 +216,25 @@ impl<'a> Source<'a> {
             Source::Mp3 { decoder, .. } => decoder.tag(name),
             Source::Vorbis { decoder, .. } => decoder.tag(name).filter(|v| !v.is_empty()),
             Source::Opus { decoder, .. } => decoder.tag(name).filter(|v| !v.is_empty()),
+        }
+    }
+
+    /// The cover in its tags as it is stored, a JPEG or PNG as a rule (268-APP-0264).
+    pub fn picture(&self) -> Option<Cow<'a, [u8]>> {
+        // Of the FLAC picture block in Ogg's comments, the picture.
+        let within = |mut block: Vec<u8>| {
+            let data = flac::Picture::parse(&block)?.data;
+            let (from, length) = (data.as_ptr() as usize - block.as_ptr() as usize, data.len());
+            block.truncate(from + length);
+            block.drain(..from);
+            Some(Cow::Owned(block))
+        };
+        match self {
+            Source::Wav(_) => None,
+            Source::Flac { decoder, .. } => decoder.picture().map(|picture| Cow::Borrowed(picture.data)),
+            Source::Mp3 { decoder, .. } => decoder.picture(),
+            Source::Vorbis { decoder, .. } => decoder.picture().and_then(within),
+            Source::Opus { decoder, .. } => decoder.picture().and_then(within),
         }
     }
 

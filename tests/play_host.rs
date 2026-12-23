@@ -31,6 +31,21 @@ mod resample;
 #[path = "../libmind/src/vorbis.rs"]
 mod vorbis;
 
+#[allow(dead_code)]
+#[path = "../libmind/src/inflate.rs"]
+mod inflate;
+#[allow(dead_code)]
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[allow(dead_code)]
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[allow(dead_code)]
+#[path = "../libmind/src/png.rs"]
+mod png;
+
+#[path = "../play/src/cover.rs"]
+mod cover;
 #[path = "../play/src/layout.rs"]
 mod layout;
 #[path = "../play/src/level.rs"]
@@ -42,6 +57,7 @@ mod source;
 #[path = "../play/src/stream.rs"]
 mod stream;
 
+use cover::{block, Cover};
 use layout::{lines, place, Act, Layout, Press, LISTS, NAMING, PLAYING};
 use level::{Level, Levels};
 use queue::{is_playlist, is_sound, kept_as, place_read, place_text, playlist, Kept, Queue, Repeat, PLAYLIST_FILES};
@@ -483,7 +499,7 @@ fn a_press_does_what_is_drawn_there() {
     } }
     assert_eq!((lines(PLAYING, 160), lines(PLAYING, 78), lines(LISTS, 40)), (1, 2, 1));
     // 100 files, the 50th playing, "> 0:07 " and " 3:00" beside the bar; the buttons in rows 24 and 25.
-    let l = Layout::new(80, 26, PLAYING, 7, 5, 100, 50, None);
+    let l = Layout::new(80, 26, PLAYING, 7, 5, 100, 50, None, None);
     assert_eq!(l.frame, 24);
     for (x, line, text, act) in place(PLAYING, 80) {
         assert_eq!((l.at(x, 24 + line), l.at(x + cell(text) - 1, 24 + line)), (Some(act), Some(act)));
@@ -498,17 +514,34 @@ fn a_press_does_what_is_drawn_there() {
     for (x, y) in [(2, 6), (2, 23), (0, 7), (78, 7), (2, 1), (2, 0), (200, 7), (2, 200), (2, 26)] { assert_eq!(l.at(x, y), None, "{} {}", x, y); }
     // The wheel moves the list and stops at its ends.
     assert_eq!((l.scrolled(1), l.scrolled(-1), l.scrolled(-100), l.scrolled(100)), (45, 39, 0, 84));
-    assert_eq!(Layout::new(80, 26, PLAYING, 7, 5, 100, 50, Some(84)).at(2, 22), Some(Act::Row(99)));
-    let short = Layout::new(80, 26, LISTS, 7, 5, 3, 2, None);
+    assert_eq!(Layout::new(80, 26, PLAYING, 7, 5, 100, 50, Some(84), None).at(2, 22), Some(Act::Row(99)));
+    let short = Layout::new(80, 26, LISTS, 7, 5, 3, 2, None, None);
     assert_eq!((short.at(2, 9), short.at(2, 10), short.scrolled(5)), (Some(Act::Row(2)), None, 0));
+    // A cover (268-APP-0264): beside the rest where 40 cells are left, else between the bar and the list; none where it would be small.
+    let square = |cols, rows| cover::fit((600, 600), cols, rows);
+    let shown = |cols, rows| Layout::new(cols, rows, PLAYING, 7, 5, 100, 50, None, Some(&square));
+    let l = shown(80, 26);
+    assert_eq!((l.cover, l.width, l.bar_width, l.top, l.room), (Some((44, 1, 34, 17)), 40, 28, 7, 16));
+    assert_eq!((l.at(41, 7), l.at(42, 7), l.at(44, 5), l.at(77, 22)), (Some(Act::Row(l.first)), None, None, None));
+    assert_eq!(shown(240, 67).cover, Some((190, 1, 48, 24)));
+    let l = shown(45, 50);
+    assert_eq!((l.cover, l.width, l.top, l.at(2, 7), l.at(2, 28)), (Some((2, 7, 40, 20)), 41, 28, None, Some(Act::Row(l.first))));
+    assert_eq!((shown(45, 24).cover, shown(45, 22).cover, shown(50, 20).cover, shown(20, 8).cover), (Some((2, 7, 14, 7)), None, None, None));
     // No size breaks it, and what it answers is a row there is or a cell of the bar.
     for buttons in [PLAYING, NAMING, LISTS] { for cols in 0..90 { for rows in 0..30 { for count in [0, 1, 40] {
-        let l = Layout::new(cols, rows, buttons, 7, 5, count, count / 2, None);
+      for size in [(0, 0), (600, 600), (600, 200), (30, 4000)] {
+        let fit = |cols, rows| cover::fit(size, cols, rows);
+        let l = Layout::new(cols, rows, buttons, 7, 5, count, count / 2, None, Some(&fit));
+        if let Some((x, y, w, h)) = l.cover {
+            assert!(w > 0 && h >= 6 && x >= 2 && x + w <= cols - 2 && y >= 1 && y + h < l.frame, "{cols} {rows} {size:?}");
+            assert!(x >= l.x + l.width || y > l.line && y + h <= l.top && l.room >= 5, "{cols} {rows} {size:?}: the rest is clear of it");
+        }
         for x in 0..cols + 2 { for y in 0..rows + 2 { match l.at(x, y) {
             Some(Act::Row(i)) => assert!(i < count),
             Some(Act::Seek { cell, of }) => assert!(cell < of),
             _ => {}
         } } }
+      }
     } } } }
 }
 
@@ -751,6 +784,140 @@ fn a_cover_among_the_comments_does_not_stop_a_file() {
         assert!(Source::open(&[&file[..third], &file[after..]].concat(), 8 << 20).is_err(), "{path}");
         for cut in [third - 1, third, third + 100, after] { assert!(Source::open(&file[..cut], 8 << 20).is_err(), "{path}: {cut}"); }
     }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    let letter = |n: u32| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[n as usize & 63] as char;
+    bytes.chunks(3).flat_map(|c| {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        [letter(n >> 18), letter(n >> 12), if c.len() > 1 { letter(n >> 6) } else { '=' }, if c.len() > 2 { letter(n) } else { '=' }]
+    }).collect()
+}
+
+// A FLAC picture block's body: the kind, a type, a description, the size it says and the picture.
+fn picture_block(kind: u32, data: &[u8]) -> Vec<u8> {
+    let text = |text: &str| [&(text.len() as u32).to_be_bytes()[..], text.as_bytes()].concat();
+    [&kind.to_be_bytes()[..], &text("image/x"), &text("обложка"), &[0; 16], &(data.len() as u32).to_be_bytes(), data].concat()
+}
+
+// An ID3v2 tag of version 2.`major` with `flags`, the size of its frames as they are, in seven bits a byte.
+fn id3(major: u8, flags: u8, frames: &[u8]) -> Vec<u8> {
+    let n = frames.len();
+    [&[b'I', b'D', b'3', major, 0, flags, (n >> 21) as u8 & 127, (n >> 14) as u8 & 127, (n >> 7) as u8 & 127, n as u8 & 127], frames].concat()
+}
+
+#[test]
+fn the_cover_is_found_in_every_formats_tags() {
+    // 268-APP-0264. Two pictures, one with every pair of bytes an unsynchronised tag changes.
+    let front: Vec<u8> = b"\xFF\xD8\xFF\x00\xE0 the front \xFF\xFF\x00\x00 cover \xFF".to_vec();
+    let back = b"\x89PNG the back cover".to_vec();
+    let picture = |file: &[u8]| Source::open(file, 8 << 20).unwrap_or_else(|refusal| panic!("{}", refusal.describe())).picture().map(|picture| picture.into_owned());
+    // FLAC: blocks before the audio; the front cover wins, whatever its place.
+    let flac = std::fs::read("tests/data/flac/play_tone.flac").unwrap();
+    assert_eq!(picture(&flac), None);
+    let with = |blocks: &[Vec<u8>]| {
+        let first = 4 + 4 + 34; // the stream's marker and STREAMINFO
+        let blocks: Vec<u8> = blocks.iter().flat_map(|b| [&[6u8], &(b.len() as u32).to_be_bytes()[1..], b].concat()).collect();
+        [&flac[..first], &blocks, &flac[first..]].concat()
+    };
+    assert_eq!(picture(&with(&[picture_block(4, &back)])), Some(back.clone()));
+    assert_eq!(picture(&with(&[picture_block(4, &back), picture_block(3, &front)])), Some(front.clone()));
+    // Ogg: the same block in Base64 among the comments.
+    for (path, magic) in [("tests/data/vorbis/play_tone.ogg", &b"\x03vorbis"[..]), ("tests/data/opus/play_tone.opus", b"OpusTags")] {
+        let comment = |name: &str, kind: u32, data: &[u8]| format!("{name}={}", base64(&picture_block(kind, data)));
+        let file = |comments: &[&str]| with_comments(path, magic, comments);
+        assert_eq!(picture(&file(&["TITLE=x"])), None, "{path}");
+        // Every length of the last group, and a picture over several pages.
+        for data in [&front[..], &front[..front.len() - 1], &front[..front.len() - 2], &[&front[..], &[7; 200_000]].concat()] {
+            let file = file(&["TITLE=x", &comment("metadata_block_picture", 3, data), "ALBUM=y"]);
+            assert!(picture(&file).as_deref() == Some(data), "{path}: {}", data.len());
+            assert_eq!(Source::open(&file, 8 << 20).unwrap().tag("album").as_deref(), Some("y"));
+        }
+        assert_eq!(picture(&file(&[&comment("METADATA_BLOCK_PICTURE", 4, &back), &comment("METADATA_BLOCK_PICTURE", 3, &front)])), Some(front.clone()), "{path}");
+        assert_eq!(picture(&file(&[&comment("METADATA_BLOCK_PICTURE", 3, &front), &comment("METADATA_BLOCK_PICTURE", 3, &back)])), Some(front.clone()), "{path}");
+        assert_eq!(picture(&file(&[&comment("METADATA_BLOCK_PICTURE", 4, &back), &comment("METADATA_BLOCK_PICTURE", 5, &front)])), Some(back.clone()), "{path}");
+        // Not Base64, no picture block, one cut short, nothing: no cover, and the file plays.
+        let short = base64(&picture_block(3, &front)[..60]);
+        for value in ["AAAA*AAA", "AA=A", "AAAAAwAA", &short, ""] { assert_eq!(picture(&file(&[&format!("METADATA_BLOCK_PICTURE={value}")])), None, "{path}: {value}"); }
+    }
+    // MP3: APIC in 2.3 and 2.4, PIC in 2.2; a description in each encoding; unsynchronised in whole and frame by frame.
+    let mp3 = std::fs::read("tests/data/mp3/play_tone.mp3").unwrap();
+    let plain = mp3[if mp3.starts_with(b"ID3") { 10 + mp3[6..10].iter().fold(0usize, |n, &b| n << 7 | b as usize) } else { 0 }..].to_vec();
+    let unsync = |bytes: &[u8]| { let mut out = Vec::new(); for (i, &b) in bytes.iter().enumerate() { out.push(b); if b == 0xFF && bytes.get(i + 1).is_none_or(|&next| next == 0 || next >= 0xE0) { out.push(0); } } out };
+    let sizes = |n: usize, major: u8| if major == 4 { [(n >> 21) as u8 & 127, (n >> 14) as u8 & 127, (n >> 7) as u8 & 127, n as u8 & 127] } else { (n as u32).to_be_bytes() };
+    let frame = |major: u8, flags: u8, body: &[u8]| if major == 2 { [b"PIC", &(body.len() as u32).to_be_bytes()[1..], body].concat() } else { [b"APIC", &sizes(body.len(), major)[..], &[0, flags], body].concat() };
+    for (encoding, described) in [(0, &b"caf\xE9\0"[..]), (1, b"\xFF\xFEo\0b\0\0\0"), (1, b"\0\0"), (2, b"\0o\0b\0\0"), (3, "обложка\0".as_bytes())] {
+        let body = |kind: u8, major: u8, data: &[u8]| [&[encoding][..], if major == 2 { b"JPG" } else { b"image/jpeg\0" }, &[kind], described, data].concat();
+        for major in 2..=4 {
+            let two = [frame(major, 0, &body(4, major, &back)), frame(major, 0, &body(3, major, &front))].concat();
+            assert_eq!(picture(&[id3(major, 0, &two), plain.clone()].concat()), Some(front.clone()), "2.{major}, encoding {encoding}");
+            let one = frame(major, 0, &body(0, major, &back));
+            assert_eq!(picture(&[id3(major, 0, &one), plain.clone()].concat()), Some(back.clone()), "2.{major}, encoding {encoding}");
+            if major < 4 { assert_eq!(picture(&[id3(major, 0x80, &unsync(&two)), plain.clone()].concat()), Some(front.clone()), "2.{major}, encoding {encoding}, unsynchronised"); }
+        }
+        // 2.4: the frame unsynchronised by itself, its length before it; a compressed one is passed.
+        let whole = body(3, 4, &front);
+        let one = frame(4, 0x03, &[&sizes(whole.len(), 4)[..], &unsync(&whole)].concat());
+        assert_eq!(picture(&[id3(4, 0x80, &one), plain.clone()].concat()), Some(front.clone()), "encoding {encoding}");
+        assert_eq!(picture(&[id3(4, 0, &frame(4, 0x08, &whole)), plain.clone()].concat()), None);
+    }
+    for body in [&b""[..], b"\0", b"\0image/jpeg", b"\0image/jpeg\0", b"\0image/jpeg\0\x03", b"\0image/jpeg\0\x03no end", b"\x09image/jpeg\0\x03\0data"] {
+        assert_eq!(picture(&[id3(3, 0, &frame(3, 0, body)), plain.clone()].concat()), None, "{body:?}");
+    }
+}
+
+#[test]
+fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
+    let read = |name: &str| std::fs::read(format!("tests/data/images/{name}")).unwrap();
+    // Not enlarged: 64 by 40 flat halves, in cells of four dots, each dot sixteen pixels or so.
+    for (name, kind) in [("halves.png", "PNG"), ("halves.jpg", "JPEG")] {
+        let cover = Cover::decode(&read(name), &mut || {}).unwrap();
+        assert_eq!((cover.kind, cover.stored, cover.fit(100, 5), cover.fit(8, 100)), (kind, (64, 40), (16, 5), (6, 2)));
+        for (x, y, ch, _, bg) in cover.cells(16, 5) { assert_eq!((ch, bg), (' ', if x < 8 { 0xC08040 } else { 0x4080C0 }), "{name} {x} {y}"); }
+        // The halves meet inside a cell of an odd number of them.
+        let middle = cover.cells(3, 1).nth(1).unwrap();
+        assert_eq!((middle.2, middle.3, middle.4), ('▌', 0xC08040, 0x4080C0), "{name}");
+        assert_eq!(cover.cells(16, 5).count(), 80);
+    }
+    // 160 by 96 shrunk to 128 by 77: each dot against the mean of its pixels, from the picture's own formula.
+    let big = |x: usize, y: usize| { let n = (x * 7919 + y * 104_729 + x * y * 31) % 251; [(x * 3 + n / 8) & 255, (y * 5 + n / 4) & 255, n & 255] };
+    let mut calls = 0;
+    let cover = Cover::decode(&read("big.png"), &mut || calls += 1).unwrap();
+    assert_eq!((cover.stored, cover.fit(64, 40), calls), ((160, 96), (63, 19), 0));
+    let (cols, rows) = (32, 9);
+    let own = |c: usize, y: usize| (0..160).filter(move |x| x * 128 / 160 == c).flat_map(move |x| (0..96).filter(move |v| v * 76 / 96 == y).map(move |v| big(x, v)));
+    let mean = |pixels: Vec<[usize; 3]>| -> [usize; 3] { core::array::from_fn(|i| (pixels.iter().map(|p| p[i]).sum::<usize>() + pixels.len() / 2) / pixels.len()) };
+    for (x, y, ch, fg, bg) in cover.cells(cols, rows) {
+        // The four dots' mean is their two colours' by the dots each has.
+        let filled = "▘▝▖".contains(ch) as usize + 2 * "▀▌▞".contains(ch) as usize + 3 * (ch == '▛') as usize;
+        let dots: Vec<[usize; 3]> = (0..4).map(|i| {
+            let (dx, dy) = (x * 2 + i % 2, y * 2 + i / 2);
+            mean((dy * 76 / 18..(dy + 1) * 76 / 18).flat_map(|v| (dx * 2..dx * 2 + 2).map(move |c| (c, v))).map(|(c, v)| mean(own(c, v).collect())).collect())
+        }).collect();
+        for i in 0..3 {
+            let shown = (fg >> (16 - 8 * i) & 255) as usize * filled + (bg >> (16 - 8 * i) & 255) as usize * (4 - filled);
+            assert!(shown.abs_diff(dots.iter().map(|d| d[i]).sum()) <= 6, "{x} {y} {ch} {i}: {shown} {dots:?}");
+        }
+    }
+    // What is no picture, one of another kind and one cut anywhere are refused.
+    let (jpeg, png) = (read("halves.jpg"), read("halves.png"));
+    for (data, why) in [(&b""[..], "neither a JPEG nor a PNG"), (b"-->", "neither a JPEG nor a PNG"), (b"GIF89a\x10\0\x10\0", "neither a JPEG nor a PNG"), (&read("progressive.jpg"), "a progressive or lossless JPEG")] {
+        assert_eq!(Cover::decode(data, &mut || {}).err(), Some(why));
+    }
+    for data in [&jpeg, &png] { for cut in 0..data.len() - 16 { assert!(Cover::decode(&data[..cut], &mut || {}).is_err(), "{cut} of {}", data.len()); } }
+}
+
+#[test]
+fn a_block_has_the_two_colours_of_its_dots() {
+    // Two colours in any of the sixteen places are drawn exactly; the ground is the lower right dot's.
+    for places in 0..16usize {
+        let dots: [u32; 4] = core::array::from_fn(|i| if places >> i & 1 == 1 { 0xF0E000 } else { 0x102080 });
+        let (ch, fg, bg) = block(dots);
+        let filled = match ch { ' ' => [0, 0, 0, 0], '▘' => [1, 0, 0, 0], '▝' => [0, 1, 0, 0], '▀' => [1, 1, 0, 0], '▖' => [0, 0, 1, 0], '▌' => [1, 0, 1, 0], '▞' => [0, 1, 1, 0], '▛' => [1, 1, 1, 0], other => panic!("{other}") };
+        assert_eq!(filled.map(|f| if f == 1 { fg } else { bg }), dots, "{places:04b}");
+    }
+    // Four: the two darker ones are one part.
+    assert_eq!(block([0x000000, 0xFFFFFF, 0x040404, 0xF9F9F9]), ('▌', 0x020202, 0xFCFCFC));
 }
 
 #[test]

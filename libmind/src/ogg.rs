@@ -252,9 +252,14 @@ impl Packets {
 const KEPT: [&str; 9] = ["TITLE", "ARTIST", "ALBUM", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK",
     "R128_TRACK_GAIN", "R128_ALBUM_GAIN"];
 
+/// The comment a cover is in: a FLAC picture block in Base64.
+const PICTURE: &[u8] = b"METADATA_BLOCK_PICTURE";
+
 /// A stream's comments (Vorbis I section 5, RFC 7845 section 5.2): the first value of each name kept, up to 1 KiB of it.
+/// Of a cover only its place is kept (268-APP-0264): the packets from the comment header on, and in that packet the first
+/// byte of its Base64 and the length.
 #[derive(Default)]
-pub struct Comments([Option<String>; KEPT.len()]);
+pub struct Comments { values: [Option<String>; KEPT.len()], picture: Option<(usize, usize)>, front: bool, header: Option<Packets> }
 
 /// The most of one comment that is held: a name and 1 KiB of its value.
 const COMMENT: usize = 1100;
@@ -265,10 +270,10 @@ enum Field { Magic, VendorLength, Vendor, Count, Length, Comment, Done }
 
 /// A comment header read as it comes, in parts of any size: a cover among the comments may be megabytes long, and no
 /// more than `COMMENT` bytes of it are held (268-APP-0263).
-struct Reader<'m> { magic: &'m [u8], field: Field, left: usize, held: Vec<u8>, count: u32, tags: Comments }
+struct Reader<'m> { magic: &'m [u8], field: Field, left: usize, held: Vec<u8>, count: u32, at: usize, length: usize, tags: Comments }
 
 impl<'m> Reader<'m> {
-    fn new(magic: &'m [u8]) -> Self { Self { magic, field: Field::Magic, left: magic.len(), held: Vec::new(), count: 0, tags: Comments::default() } }
+    fn new(magic: &'m [u8]) -> Self { Self { magic, field: Field::Magic, left: magic.len(), held: Vec::new(), count: 0, at: 0, length: 0, tags: Comments::default() } }
 
     /// None when it is not a comment header.
     fn push(&mut self, mut bytes: &[u8]) -> Option<()> {
@@ -276,6 +281,7 @@ impl<'m> Reader<'m> {
             let (part, rest) = bytes.split_at(self.left.min(bytes.len()));
             self.held.extend_from_slice(&part[..part.len().min(COMMENT - self.held.len())]);
             self.left -= part.len();
+            self.at += part.len();
             bytes = rest;
             if self.left > 0 { break; }
             self.end()?;
@@ -292,8 +298,8 @@ impl<'m> Reader<'m> {
             Field::VendorLength => (Field::Vendor, word()? as usize),
             Field::Vendor => (Field::Count, 4),
             Field::Count => { self.count = word()?; (Field::Length, 4) }
-            Field::Length => (Field::Comment, word()? as usize),
-            Field::Comment => { self.count -= 1; self.tags.take(&self.held); (Field::Length, 4) }
+            Field::Length => { self.length = word()? as usize; (Field::Comment, self.length) }
+            Field::Comment => { self.count -= 1; self.tags.take(&self.held, self.at - self.length, self.length); (Field::Length, 4) }
             Field::Done => return Some(()),
         };
         if self.field == Field::Length && self.count == 0 { self.field = Field::Done; }
@@ -304,21 +310,64 @@ impl<'m> Reader<'m> {
 impl Comments {
     /// From the stream's next packet, a comment header that begins with `magic`; None when it is none, or is cut short.
     pub fn read(packets: &mut Packets, bytes: &[u8], magic: &[u8]) -> Option<Self> {
-        let (mut reader, mut good) = (Reader::new(magic), Some(()));
+        let (mut reader, mut good, header) = (Reader::new(magic), Some(()), packets.clone());
         packets.pour(bytes, |first, part| {
             if first { (reader, good) = (Reader::new(magic), Some(())); }
             if good.is_some() { good = reader.push(part); }
         })?;
-        good.filter(|()| reader.field == Field::Done).map(|()| reader.tags)
+        good.filter(|()| reader.field == Field::Done).map(|()| Self { header: Some(header), ..reader.tags })
     }
 
-    // One comment, NAME=value, when it is one of those kept and the first of its name.
-    fn take(&mut self, comment: &[u8]) {
+    // One comment, NAME=value, `length` bytes from the header's byte `at`, its start held: kept when it is one of those
+    // kept and the first of its name. Of the covers the first is taken, and a front cover (kind 3) rather than another.
+    fn take(&mut self, comment: &[u8], at: usize, length: usize) {
         let Some(equals) = comment.iter().position(|&c| c == b'=') else { return };
-        let Some(i) = KEPT.iter().position(|name| name.as_bytes().eq_ignore_ascii_case(&comment[..equals])) else { return };
-        if self.0[i].is_none() { self.0[i] = Some(String::from_utf8_lossy(&comment[equals + 1..comment.len().min(equals + 1 + 1024)]).into_owned()); }
+        let (name, value) = (&comment[..equals], &comment[equals + 1..]);
+        if name.eq_ignore_ascii_case(PICTURE) {
+            let (mut start, mut text) = (Vec::new(), Base64::default());
+            let front = value.iter().take(8).try_for_each(|&c| text.push(c, &mut start)).is_some() && start.starts_with(&[0, 0, 0, 3]);
+            if self.picture.is_none() || front && !self.front { (self.picture, self.front) = (Some((at + equals + 1, length - equals - 1)), front); }
+            return;
+        }
+        let Some(i) = KEPT.iter().position(|kept| kept.as_bytes().eq_ignore_ascii_case(name)) else { return };
+        if self.values[i].is_none() { self.values[i] = Some(String::from_utf8_lossy(&value[..value.len().min(1024)]).into_owned()); }
     }
 
     /// The value of `name`, in any case.
-    pub fn get(&self, name: &str) -> Option<String> { self.0[KEPT.iter().position(|kept| kept.eq_ignore_ascii_case(name))?].clone() }
+    pub fn get(&self, name: &str) -> Option<String> { self.values[KEPT.iter().position(|kept| kept.eq_ignore_ascii_case(name))?].clone() }
+
+    /// The cover's FLAC picture block, read from the comment header again; None when there is none, it is not Base64, or
+    /// there is no memory for it.
+    pub fn picture(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let ((from, length), mut packets) = (self.picture?, self.header.clone()?);
+        let mut block = Vec::new();
+        block.try_reserve_exact(length / 4 * 3 + 3).ok()?;
+        let (mut at, mut text, mut good) = (0, Base64::default(), Some(()));
+        packets.pour(bytes, |first, part| {
+            if first { (at, text, good) = (0, Base64::default(), Some(())); block.clear(); }
+            let within = |place: usize| place.saturating_sub(at).min(part.len());
+            for &c in &part[within(from)..within(from + length)] { if good.is_some() { good = text.push(c, &mut block); } }
+            at += part.len();
+        })?;
+        good.map(|()| block)
+    }
+}
+
+/// Base64 (RFC 4648 section 4) as it comes, a character at a time.
+#[derive(Default)]
+struct Base64 { bits: u32, count: u32, padded: bool }
+
+impl Base64 {
+    /// None at a character that does not belong there.
+    fn push(&mut self, c: u8, out: &mut Vec<u8>) -> Option<()> {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' => 62, b'/' => 63,
+            b'=' => { self.padded = true; return Some(()); }
+            _ => return None,
+        };
+        if self.padded { return None; }
+        (self.bits, self.count) = (self.bits << 6 | value as u32, self.count + 6);
+        if self.count >= 8 { self.count -= 8; out.push((self.bits >> self.count) as u8); }
+        Some(())
+    }
 }

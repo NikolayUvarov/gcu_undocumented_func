@@ -435,41 +435,58 @@ fn resync(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// An attached picture frame's kind (3 is the front cover) and where its picture begins: the text encoding, the MIME type
+/// (three letters in 2.2), the kind, the description.
+fn id3_picture(body: &[u8], major: u8) -> Option<(u8, usize)> {
+    let (&encoding, rest) = body.split_first()?;
+    let rest = if major == 2 { rest.get(3..)? } else { &rest[rest.iter().position(|&b| b == 0)? + 1..] };
+    let (&kind, rest) = rest.split_first()?;
+    let (_, picture) = id3_string(encoding, rest)?;
+    (!picture.is_empty()).then(|| (kind, body.len() - picture.len()))
+}
+
 impl Tags {
+    /// The first value `take` finds in the ID3v2 tag's frames named `ids` (in 2.3 and 2.4, and in 2.2); it is given each
+    /// frame's body, undone where the tag is unsynchronised, and the tag's version.
+    fn find<'a, T>(&self, bytes: &'a [u8], ids: (&[u8], &[u8]), mut take: impl FnMut(Cow<'a, [u8]>, u8) -> Option<T>) -> Option<T> {
+        let (start, end, major) = self.id3v2?;
+        let flags = bytes[start + 5];
+        let whole = if major < 4 && flags & 0x80 != 0 { Cow::Owned(resync(&bytes[start + 10..end])) } else { Cow::Borrowed(&bytes[start + 10..end]) };
+        let mut at = 0;
+        if major >= 3 && flags & 0x40 != 0 && whole.len() >= 4 {
+            let raw = u32::from_be_bytes([whole[0], whole[1], whole[2], whole[3]]) as usize;
+            at = if major == 4 { whole[..4].iter().fold(0usize, |v, &b| v << 7 | (b & 0x7F) as usize) } else { raw + 4 };
+        }
+        let (id_length, head) = if major == 2 { (3, 6) } else { (4, 10) };
+        while at + head <= whole.len() && whole[at] != 0 {
+            let id = &whole[at..at + id_length];
+            let size = match major {
+                2 => whole[at + 3..at + 6].iter().fold(0usize, |v, &b| v << 8 | b as usize),
+                3 => whole[at + 4..at + 8].iter().fold(0usize, |v, &b| v << 8 | b as usize),
+                _ => whole[at + 4..at + 8].iter().fold(0usize, |v, &b| v << 7 | (b & 0x7F) as usize),
+            };
+            let (from, to) = (at + head, at + head + size);
+            if to > whole.len() { break; }
+            let frame_flags = if major == 2 { 0 } else { whole[at + 9] };
+            // Compressed or encrypted frames are passed; a 2.4 frame may be unsynchronised alone, and begin with its length.
+            let packed = frame_flags & if major == 4 { 0x0C } else { 0xC0 } != 0;
+            if id == if major == 2 { ids.1 } else { ids.0 } && !packed {
+                let from = if major == 4 && frame_flags & 0x01 != 0 { (from + 4).min(to) } else { from };
+                let body = match &whole { Cow::Borrowed(whole) => Cow::Borrowed(&whole[from..to]), Cow::Owned(whole) => Cow::Owned(whole[from..to].to_vec()) };
+                let body = if major == 4 && frame_flags & 0x02 != 0 { Cow::Owned(resync(&body)) } else { body };
+                if let Some(value) = take(body, major) { return Some(value); }
+            }
+            at = to;
+        }
+        None
+    }
+
     /// TITLE, ARTIST or ALBUM from ID3v2 (2.2 to 2.4), else from ID3v1; any other name from an ID3v2 user text frame
     /// with that description, in any case (268-APP-0262).
     fn get(&self, bytes: &[u8], name: &str) -> Option<String> {
         let ids: (&[u8], &[u8]) = match name.to_ascii_uppercase().as_str() { "TITLE" => (b"TIT2", b"TT2"), "ARTIST" => (b"TPE1", b"TP1"), "ALBUM" => (b"TALB", b"TAL"), _ => (b"TXXX", b"TXX") };
         let described = (ids.0 == b"TXXX").then_some(name);
-        if let Some((start, end, major)) = self.id3v2 {
-            let flags = bytes[start + 5];
-            let whole = if major < 4 && flags & 0x80 != 0 { Cow::Owned(resync(&bytes[start + 10..end])) } else { Cow::Borrowed(&bytes[start + 10..end]) };
-            let mut at = 0;
-            if major >= 3 && flags & 0x40 != 0 && whole.len() >= 4 {
-                let raw = u32::from_be_bytes([whole[0], whole[1], whole[2], whole[3]]) as usize;
-                at = if major == 4 { whole[..4].iter().fold(0usize, |v, &b| v << 7 | (b & 0x7F) as usize) } else { raw + 4 };
-            }
-            let (id_length, head) = if major == 2 { (3, 6) } else { (4, 10) };
-            while at + head <= whole.len() && whole[at] != 0 {
-                let id = &whole[at..at + id_length];
-                let size = match major {
-                    2 => whole[at + 3..at + 6].iter().fold(0usize, |v, &b| v << 8 | b as usize),
-                    3 => whole[at + 4..at + 8].iter().fold(0usize, |v, &b| v << 8 | b as usize),
-                    _ => whole[at + 4..at + 8].iter().fold(0usize, |v, &b| v << 7 | (b & 0x7F) as usize),
-                };
-                let Some(body) = whole.get(at + head..at + head + size) else { break };
-                let frame_flags = if major == 2 { 0 } else { whole[at + 9] };
-                let wanted = if major == 2 { ids.1 } else { ids.0 };
-                // Compressed or encrypted frames are passed; a 2.4 frame may be unsynchronised alone.
-                let packed = frame_flags & if major == 4 { 0x0C } else { 0xC0 } != 0;
-                if id == wanted && !packed {
-                    let body = if major == 4 && frame_flags & 0x02 != 0 { resync(body) } else { body.to_vec() };
-                    let body = if major == 4 && frame_flags & 0x01 != 0 { body.get(4..).unwrap_or(&[]).to_vec() } else { body };
-                    if let Some(value) = id3_text(&body, described) { return Some(value); }
-                }
-                at += head + size;
-            }
-        }
+        if let Some(value) = self.find(bytes, ids, |body, _| id3_text(&body, described)) { return Some(value); }
         if described.is_some() { return None; }
         let at = self.id3v1? + match ids.1 { b"TT2" => 3, b"TP1" => 33, _ => 63 };
         // ID3v1 is Latin-1, but writers (FFmpeg among them) put UTF-8 there: valid UTF-8 is read as UTF-8.
@@ -477,6 +494,20 @@ impl Tags {
         let value = core::str::from_utf8(field).map(String::from).unwrap_or_else(|_| latin1(field));
         let value = String::from(value.trim_end());
         (!value.is_empty()).then_some(value)
+    }
+
+    /// The front cover among the attached pictures, else the first of them (268-APP-0264).
+    fn picture<'a>(&self, bytes: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+        let mut first = None;
+        let front = self.find(bytes, (b"APIC", b"PIC"), |body, major| {
+            let (kind, at) = id3_picture(&body, major)?;
+            if kind != 3 && first.is_some() { return None; }
+            let picture = match body { Cow::Borrowed(body) => Cow::Borrowed(&body[at..]), Cow::Owned(mut body) => { body.drain(..at); Cow::Owned(body) } };
+            if kind == 3 { return Some(picture); }
+            first = Some(picture);
+            None
+        });
+        front.or(first)
     }
 }
 
@@ -598,6 +629,9 @@ impl<'a> Decoder<'a> {
 
     /// TITLE, ARTIST or ALBUM from the stream's ID3v2 tag, else its ID3v1 tag.
     pub fn tag(&self, name: &str) -> Option<String> { self.tags.get(self.bytes, name) }
+
+    /// The cover in an ID3v2 tag, as it is stored (JPEG or PNG, as a rule): the front cover, else the first picture.
+    pub fn picture(&self) -> Option<Cow<'a, [u8]>> { self.tags.picture(self.bytes) }
 
     /// The samples of `channel` in the last frame decoded, 24-bit.
     pub fn samples(&self, channel: usize) -> &[i32] {

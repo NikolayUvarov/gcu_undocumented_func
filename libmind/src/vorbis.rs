@@ -755,6 +755,9 @@ impl<'a> Decoder<'a> {
     /// A comment by its name, in any case, of those `ogg::Comments` keeps.
     pub fn tag(&self, name: &str) -> Option<String> { self.tags.get(name) }
 
+    /// The cover among its comments, as a FLAC picture block (`mind::flac::Picture`).
+    pub fn picture(&self) -> Option<Vec<u8>> { self.tags.picture(self.bytes) }
+
     /// Pages of the stream lost, and packets dropped as too long.
     pub fn lost(&self) -> u32 { self.packets.lost }
 
