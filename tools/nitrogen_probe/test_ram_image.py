@@ -50,17 +50,12 @@ def check(kernel, kind, cpus=4, gic=3):
         duration = {"map": 12, "timer": 18, "stuck-return": 30}.get(kind, 0)
         start = time.monotonic()
         try:
-            sp.run(cmd, check=True, timeout=4 if kind == "stuck" else duration + 18)
-            if kind == "stuck":
-                raise RuntimeError("the injected fault did not stop the CPU")
-        except sp.TimeoutExpired:
-            if kind != "stuck":
-                raise
+            sp.run(cmd, check=True, timeout=duration + 18)
         finally:
             elapsed = time.monotonic() - start
             text = log.read_text(errors="replace") if log.exists() else ""
             print(text, flush=True)
-        if "KERNEL PANIC" in text or "A CPU DID NOT COME ONLINE" in text:
+        if ("KERNEL PANIC" in text) != (kind == "stuck") or "A CPU DID NOT COME ONLINE" in text:
             raise RuntimeError("kernel failure")
         if kind == "overlap":
             expected = ["REFUSED: FDT /memreserve/ overlaps Image"]
@@ -72,7 +67,10 @@ def check(kernel, kind, cpus=4, gic=3):
                 expected.append(SMP_CAP)
             if kind in ("stuck", "stuck-return"):
                 expected.append("GICD_CTLR DISABLE RWP AND GROUPS TIMEOUT: 0x8")
-                if "RAM INIT:" in text:
+                if kind == "stuck":
+                    expected += ["KERNEL PANIC", "GICV3: GICD_CTLR DISABLE RWP AND GROUPS TIMEOUT",
+                                 "TRIAL: RESTARTING INTO THE FALLBACK", RESET]
+                if "RAM INIT:" in text or "INIT STARTED" in text:
                     raise RuntimeError("started userspace despite stuck RWP")
             if duration:
                 if "INIT STARTED" in text or elapsed < duration - 0.5:

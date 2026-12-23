@@ -111,7 +111,7 @@ unsafe fn wait_gic(address: usize, mask: u32, expected: u32, what: &str, _second
         if super::clock::count().wrapping_sub(start) >= limit {
             let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: GICV3: {} TIMEOUT: {:#010X}, MASK {:#010X}, EXPECTED {:#010X}\n", what, value, mask, expected));
             #[cfg(feature = "milestone-gic")] super::cpu::milestone_reset(_seconds);
-            #[cfg(not(feature = "milestone-gic"))] super::cpu::halt_here();
+            #[cfg(not(feature = "milestone-gic"))] panic!("GICV3: {} TIMEOUT", what);
         }
         core::hint::spin_loop();
     }

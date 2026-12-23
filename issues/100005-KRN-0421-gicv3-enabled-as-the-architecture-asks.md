@@ -1,6 +1,6 @@
 # 100005-KRN-0421 — GICv3 enabled as the architecture asks: affinity routing set with the distributor off, each RWP and the redistributor's wake bounded and read back
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in review (2026-12-22) · **Blocked by:** KRN review before the hardware trial · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** pre-IRQ hardware trial after review changes · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, `PRT/2026-12-20T0749Z-MOB-nitrogen-gic-timer-and-kernel-tree.md`, for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session
 
@@ -42,3 +42,7 @@ See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max
 ## Related
 
 [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md).
+
+## Review follow-up, 2026-12-23
+
+PRT and KRN replied in c78c45b25. The reviewer accepted the GIC waits and register checks. On a timeout the ordinary kernel now panics to allow trial fallback. The timed test build retains its individual delays. No phone GIC test is part of the initial pre-IRQ experiment.
