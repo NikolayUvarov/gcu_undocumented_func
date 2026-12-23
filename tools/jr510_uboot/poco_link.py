@@ -13,6 +13,11 @@ from effector_update import Client, require
 LINE = re.compile(rb"\[ *(\d+)\.(\d{3})\] (.*)")
 SOURCE = re.compile(rb"([a-z_]+)\(\d+\) \[([A-Z_]+)\] (.*)")
 MINUTE = re.compile(rb"CARD 2 IN THE LAST MINUTE: (\d+) FRAMES TAKEN, (\d+) REFUSED OR UNANSWERED, (\d+) VISITS PASSED OVER .*")
+SENDS = (rb"(?P<taken>[0-9]{1,20}) FRAMES TAKEN, (?P<refused>[0-9]{1,20}) REFUSED, "
+         rb"(?P<unanswered>[0-9]{1,20}) UNANSWERED, (?P<down>[0-9]{1,20}) WITH THE LINK DOWN")
+CARD_MINUTE = re.compile(rb"CARD 2 IN THE LAST MINUTE: " + SENDS + rb", (?P<skipped>[0-9]{1,20}) VISITS PASSED OVER .*")
+LEASE = re.compile(rb"CARD 2 LEASE OF (?:[0-9]{1,3}\.){3}[0-9]{1,3} ENDED AFTER (?P<seconds>[0-9]{1,20}) S, "
+                   rb"ITS LINK (?P<link>UP|DOWN): NOT RENEWED, OR TAKEN BACK; SINCE IT BEGAN " + SENDS)
 OWNERS = {b"WCN_WIFI": b"wcn_wifi", b"NETSTACK": b"netstack", b"WLAN": b"wlan", b"USB_NET": b"usb_serial", b"INIT": b"init"}
 MARKERS = {
     b"INIT": [(b"WCN STOPPED (REASON ", "radio-stopped"),
@@ -34,6 +39,12 @@ def classify(body):
         return
     tag, text = msg[2], msg[3]
     if tag == b"NETSTACK":
+        match = CARD_MINUTE.fullmatch(text) or LEASE.fullmatch(text)
+        if match:
+            counts = {k: int(match[k]) for k in ("taken", "refused", "unanswered", "down")}
+            if match.re is LEASE:
+                return dict(event="card2-lease-ended", seconds=int(match["seconds"]), link_up=match["link"] == b"UP", **counts)
+            return dict(event="card2-minute", skipped=int(match["skipped"]), **counts)
         match = MINUTE.fullmatch(text)
         if match:
             return dict(event="card2-minute", taken=int(match[1]), refused_or_unanswered=int(match[2]), skipped=int(match[3]))

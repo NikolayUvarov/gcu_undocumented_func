@@ -51,6 +51,27 @@ class LinkTests(unittest.TestCase):
         self.assertNotIn("private", json.dumps(out))
         self.assertNotIn("192.0.", json.dumps(out))
 
+    def test_separate_send_results_and_lease_window(self):
+        start = "netstack(19) [NETSTACK] CARD 2 "
+        counts = "2 FRAMES TAKEN, 1 REFUSED, 3 UNANSWERED, 4 WITH THE LINK DOWN"
+        lease = "LEASE OF 192.0.2.88 ENDED AFTER 20 S, ITS LINK UP: NOT RENEWED, OR TAKEN BACK; SINCE IT BEGAN "
+        data = row(1, start + "IN THE LAST MINUTE: " + counts + ", 6 VISITS PASSED OVER (120 MS IN 1 S), 3 MS CARD IPC, 4 MS INTERFACE")
+        data += row(2, start + lease + counts) + row(3, start + lease.replace("LINK UP", "LINK DOWN") + counts)
+        result = Timeline().add(data)
+        sends = dict(taken=2, refused=1, unanswered=3, down=4)
+        self.assertEqual(result["events"], [
+            dict(ms=1000, event="card2-minute", skipped=6, **sends),
+            dict(ms=2000, event="card2-lease-ended", seconds=20, link_up=True, **sends),
+            dict(ms=3000, event="card2-lease-ended", seconds=20, link_up=False, **sends)])
+        self.assertNotIn("192.0.", json.dumps(result))
+
+    def test_untrusted_or_incomplete_lease_line(self):
+        line = ("netstack(19) [NETSTACK] CARD 2 LEASE OF 192.0.2.88 ENDED AFTER 20 S, ITS LINK UP: "
+                "NOT RENEWED, OR TAKEN BACK; SINCE IT BEGAN 2 FRAMES TAKEN, 1 REFUSED, 3 UNANSWERED, 4 WITH THE LINK DOWN")
+        for bad in [line.replace("CARD 2", "CARD 0"), line.replace("netstack", "shell"), line[:-1],
+                    line.replace("192.0.2.88", "private"), line + " private", line.replace("20 S", "9" * 40 + " S")]:
+            self.assertEqual(Timeline().add(row(1, bad))["events"], [])
+
     def test_minute_is_distinct_from_acks(self):
         sample = row(1, "netstack(19) [NETSTACK] CARD 2 IN THE LAST MINUTE: 1 FRAMES TAKEN, 6 REFUSED OR UNANSWERED, 2 VISITS PASSED OVER (2000 MS IN 5 S)")
         sample += row(2, "wcn_wifi(13) [WCN_WIFI] W8: DATA NO ACK 8 OF 128")

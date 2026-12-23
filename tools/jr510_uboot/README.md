@@ -860,3 +860,10 @@ events and counts are saved locally. A gap means the earliest missing
 event cannot be dated. Records from two different boots must stay separate.
 The observer neither alters USB priority nor sends an update. It cannot
 establish the path of a given TCP session or authorize a trial.
+
+The observer keeps the combined send count when replaying A122 or B123
+evidence. With 100005-NET-0132 it records taken, refused, unanswered and
+link-down sends separately. A card2-minute row covers the last minute.
+A card2-lease-ended row covers the lifetime of the lease and includes
+the elapsed seconds and link state. It omits the address. Do not add
+overlapping counts or infer whether the server revoked the lease.
