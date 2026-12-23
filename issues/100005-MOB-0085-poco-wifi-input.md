@@ -1,6 +1,6 @@
 # 100005-MOB-0085 — Touch selection and credential recovery on POCO Wi-Fi
 
-**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, Client through A122, touch and corrected join pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
+**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-23, A122 station host checks passed, touch and corrected join pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -106,3 +106,9 @@ A118 and B119 retain the paired client. Automatic association succeeded. No phys
 The same client was packaged unchanged through A122. These signed trials used the saved profile and did not exercise manual correction or tap latency.
 
 [Signed trials, interrupted transfers and limits](../docs/boards/poco-c40-wifi.md#poco-a120-and-b121-2026-12-22-utc).
+
+### A122 follow-up (2026-12-23 UTC)
+
+The paired 51ec1a670 includes 8f85a40f0 and the Wi-Fi 1.5 changes. On LEG9 all 21 wlan_fullmac_host cases passed. The stored profile gave no evidence for physical touch latency, password visibility or a corrected password.
+
+[Long-run observations](../docs/boards/poco-c40-wifi.md#a122-after-28-hours-2026-12-23-utc).

@@ -1239,3 +1239,42 @@ The new cleanup path still needs a real disconnect and rejoin.
 | Wireless | `70f6a8b36e456c223e910b8df354a3ada66c427d8f72c752e87b925ff526e53f` |
 | USB default restored | `04aa200673be31df88e827765f8e1751825a4d244965750d4df0087e14109a15` |
 | Follow-up | `0fc74e4391746e29db03f3a84cd5ffb59b40afd74923aa03015a4ad7b8be6503` |
+
+#### A122 after 28 hours, 2026-12-23 UTC
+
+On the same paired SD56 boot with USB preferred, stopping just the
+Windows relay produced no fresh Effector heartbeat within 70 seconds.
+Restoring the relay restored remote access without restarting the
+handset. The log collected at 17:54:46–17:54:48 UTC (344,009 bytes,
+SHA-256 `009e4aedf2e1cced54837026ca9e4ae62d5fe5693be27ec1a1faa99cf9999c69`)
+contains these seconds since boot.
+
+| Uptime | Observation |
+| --- | --- |
+| 102128.269 | DTR off. USB link down |
+| 102128.758–102128.759 | Card 0 down. Default route NONE |
+| 102138.836 | Agent TLS connect returned NoNetwork |
+| 102158.767 | USB address dropped after the hold |
+| 102202.000 | DTR on |
+| 102203.001–102203.032 | Card 0 up, DHCP and card 0 default again |
+| 102262.729 | Agent accepted |
+
+The ring began at 77104.621 s. Its 271 card 2 minute reports total
+zero frames accepted for transmission and 1,587 refused or unanswered.
+An earlier overlapping ring (SHA-256
+`72b2dd0e47f3a42dadc2d9ca89795fd34cc806a39a5ee395e7419b613f2af1d3`)
+already reported one refusal at 75660.076 s. Do not sum the overlap.
+At 86460.165 s there were three in a minute and at 86520.352 s six.
+The pattern fits failed renewal followed by DHCP discovery at ten-second
+intervals (smoltcp 0.14 dhcpv4 RetryConfig). No lease duration, packet
+type, link loss event or driver exit is established by these counters.
+
+At 51ec1a670 the stack still polls DHCP when the interface has lost link.
+A card send over IPC counts both a negative reply and a timeout as a
+refusal. WLAN answers NoDevice while outside Joined. A DHCP deconfigure
+without a held address clears the lease silently. The boot service
+cannot simply be restarted after a WCN exit because its firmware input
+and DMA grants are single-use. See `Link::poll`, `Stack::watch_link`,
+`Wlan::net` and the WCN checks in init's `start` and `ended`.
+The older B121 management disconnect does not identify the cause on
+A122. Keep USB recovery and capture the transition on the next run.
