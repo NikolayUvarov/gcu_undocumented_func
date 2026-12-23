@@ -67,3 +67,23 @@ returned a ring through 129256.596 s with SHA-256
 The ring had no early boot record. No slot version can be inferred
 from this ring. There was no usable Wi-Fi fallback during the gap.
 A real Windows inventory timeout has not been induced on the phone.
+
+## A122 and the live boot marker, 2026-12-23 UTC
+
+On the enrolled SD56 handset the agent logged its native 1.6 boot ID at
+8.876 s (trial ring SHA-256
+`eae9649580e7f5bd219417b4e6b58e158766e900517e7bac22ae9c4cc01c6e61`).
+After 28 hours the server still reported the same ID, but the 2,048-line
+ring from 77104.621 to 102272.885 s contained no such entry (SHA-256
+`009e4aedf2e1cced54837026ca9e4ae62d5fe5693be27ec1a1faa99cf9999c69`).
+It did contain a USB link up and a default route on card 0 at 102203.032 s.
+The read-only operator check for a previous trial requires the ID in both
+rings. It cannot infer the live ID from those cable events. Restarted
+agents on B115 had repeated the ID at startup. That observation does not
+cover uninterrupted A122.
+
+The change for MOB-0087 emits the same native marker on a ring request.
+It means only that the agent handled that request. The gateway may still
+deny collection. Subject to review and deployment, a future USB check
+can match that ID to a saved boot receipt. The change cannot restore an
+already discarded startup record on the installed build.

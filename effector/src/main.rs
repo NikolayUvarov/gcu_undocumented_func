@@ -1185,6 +1185,10 @@ impl Agent {
         let path = if payload.trim_start().starts_with('{') {
             match self.parsed(payload.as_bytes(), |v| wire::log_path(v).map(String::from)) { Ok(p) => p, Err(_) => return session::Final::Failed(session::Failure::Malformed) }
         } else { String::from(payload.trim()) };
+        // Startup can have rolled out of the live ring. This marker grants no access to it.
+        if let Some(boot) = wire::ring_boot_id(&path, &self.boot_id) {
+            mind::println!("EFFECTOR: BOOT ID {} (NATIVE CONTRACT {})", boot, wire::NATIVE_CONTRACT);
+        }
         let (opened, name) = match path.as_str() {
             "ring" | "boot" => (gateway::open_log(GATEWAY, o, &path), alloc::format!("{}.log", path)),
             p => (gateway::open_file(GATEWAY, o, p), String::from(p.rsplit(['/', ':']).next().unwrap_or("collected.log"))),

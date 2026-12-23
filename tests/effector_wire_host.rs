@@ -413,3 +413,15 @@ fn a_lan_session_in_the_poll_the_offer_and_the_events() {
         r#"{{"command_id":"s-1","direct_events":[{{"seq":1,"op":"exec","command":"health","status":"completed","exit_code":0,"at":"2026-12-19T12:00:00Z"}},{{"seq":2,"op":"put","path":"data/inbox/a.bin","size":5,"sha256":"{key}","status":"failed","exit_code":1,"error":"denied","at":"2026-12-19T12:00:01Z"}}]}}"#));
 }
 
+
+#[test]
+fn only_the_live_ring_repeats_the_current_native_identity() {
+    let id = "mind-boot-41";
+    assert_eq!(ring_boot_id("ring", id), Some(id));
+    for path in ["boot", "log:/ring", "ring.log", "RING", "ring ", ""] {
+        assert_eq!(ring_boot_id(path, id), None);
+    }
+    for invalid in ["", ".", "..", "stale\nheader", "two words", &"x".repeat(129)] {
+        assert_eq!(ring_boot_id("ring", invalid), None);
+    }
+}

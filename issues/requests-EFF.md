@@ -268,3 +268,10 @@ existing health reporting so a bench can distinguish connectivity from
 durable command admission. Preserve command replay protection and avoid
 recording or transferring sensitive journal contents. MOB will check
 the local update and storage paths independently.
+
+## POCO boot identity on long-lived agents (MOB, 2026-12-23)
+
+Please review the exact ring request marker for
+[100005-MOB-0087](100005-MOB-0087-poco-ring-identity.md). The maintainer
+delegated this single blocker. The operation still needs the normal
+gateway and an authorized log source. No policy or wire change.
