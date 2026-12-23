@@ -179,7 +179,7 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `firmware` | `get`, `set`: the firmware's UEFI variables (`GLOBAL`, `BOOT_VARIABLE`: `BootNext`, `BootOrder`, `Boot####`) through `FIRMWARE_VARIABLE` with the privilege in `SLOT_FIRMWARE`, which a program gets for `REQUEST_FIRMWARE` when the user allows it (351-KRN-0027; `efivar`) |
 | `process` | `exit`, `spawn` (a launch session with one grant), `spawn_with_args`, `spawn_fed` (with `SPAWN_TEXT`: the PID and the writer of its text input, 000-KRN-0094), `start_worker` and `worker` (262-KRN-0163), `args`, `watch`, `alive`; `request!` and `REQUEST_*`: what a program asks its launcher for, and `more::*` (a `More`, `request!(…, more: …)`) its second word, in a `MINDREQ2` note that `read_request_note` reads (100005-KRN-0416); `about!`: what the program does — the first statement of `main` in every application, printed for `--help` and kept in the `.mind_about` section, which the shell's `help <name>` reads with `section`; [native-port.md](native-port.md) walks through `skeleton`, a program for a port: its entry, clocks, log, grants and how it is stopped (205-APP-0195) |
 | `time` | `sleep`, `uptime_ms`, `monotonic_ns` |
-| `input` | `KeyEvent`, `read_event`, `wait_event` |
+| `input` | `KeyEvent`, `read_event`, `wait_event`, `pointer`, `read_input`, `Input::Key`, `Input::Pointer` |
 | `io` | a program's text input (000-KRN-0094): `has_input`, `read` (0 at the end), `read_ready`, `read_to_end`, `Lines` (`next`; `next_from` takes any source: tests/io_host.rs); the launcher's `Writer` (`write_some`, `write_all`, `close`, `reader`), from `loader.wit` 1.9 `commit-with-input` or `process::spawn_fed` |
 | `keys` | `Key`, `Code`, `Event`: key words for programs; PS/2 scan-code decoder with US/Russian layouts (`Ps2`), VT100/xterm and UTF-8 decoder for the serial line (`Vt`) |
 | `tui` | text UI on the 8×16 font: cell grid with diffs, frames, lists, tables, menus, dialogs, input lines, graphs |
@@ -210,6 +210,15 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `heap` (feature `alloc`) | the program heap behind `alloc` (`Vec`, `String`, `Box`): size classes in arenas taken with `ALLOC`, large blocks directly |
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
+
+### Remembering a Wi-Fi key
+
+[`wifi.wit` 1.5](../../idl/wifi.wit) replaces 1.4. Rebuild the station and its clients together.
+A successful `join` starts an attempt. With `remember`, `unsupported` can mean the key service
+did not return its network names or already holds 16 other names. Only the first matching
+SSID and BSSID with both keys installed (or FullMAC link-up) triggers storage. A failed or
+cancelled attempt leaves the previous key intact. A late refusal is logged, and the current
+link can continue until it ends. Use `status` to follow the link and station logs to check storage.
 
 ## Private state on a Live boot (205-KRN-0353)
 
@@ -255,6 +264,8 @@ Handoff 51 adds `nvt_ts`, the POCO C40's touch panel, after `pmic_keys` and last
 Handoff 52 adds `unred`, the proxy of the proxy-only mode, after `nvt_ts` and last before the shell (104000-KRN-0359; first written as handoff 49, renumbered above 0366's, 0368's and 0361's, which landed first): 67 images, `BootInfo` 1624 bytes (`tests/boot_abi_host.rs`). The syscall ABI does not change. The kernel refuses a loader of another handoff and names it (351-KRN-0166).
 
 Handoff 53 adds `sunxi_ths`, the Allwinner boards' thermal sensor driver, after `spi_nor` (100004-KRN-0371; first written as handoff 51, renumbered above 0361's and 0359's): 68 images, `BootInfo` 1640 bytes.
+
+Handoff 54 adds `msgd`, MIND Core's `mmp/2` micro-messenger server, after `unred` and last before the shell (950-KRN-0425, for 950-COM-0017): 69 images, `BootInfo` 1656 bytes (`tests/boot_abi_host.rs`). The syscall ABI remains 49.
 
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.

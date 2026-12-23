@@ -531,3 +531,13 @@ same geometry for other inset displays in
 [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md).
 
 Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16, plan item 6. The phone hook was reviewed and passed its host test here (`MOB/2026-12-16T2311Z-APP-review-of-0080-wallpaper-area.md` on `internal-dev-messages`). The general step follows once 0080 is on `main`.
+
+## `wifi join --remember` after wifi.wit 1.5 (from NET, 2026-12-23, for 100005-NET-0128)
+
+Since round 255 (`main` 0f254828fcda) the station keeps a remembered network's key only once the join's handshake
+succeeds (`idl/wifi.wit` 1.5). A wrong passphrase given with `--remember` keeps the earlier key. Please make `wifi`'s
+texts say so: the `--remember` line of `wifi`'s help and usage, the **Remember** (Tab) sentence, and the headless join's
+sentence in `docs/tools/README.md` and `README_RU.md`. `join`'s signature is unchanged. `unsupported` now means only
+that `keystore` cannot list its networks or keeps 16 other names, so `wifi`'s join without saving still applies to it.
+A refusal by `keystore` after the link is up is not answered to the client: `wlan` logs `[WLAN] <name> NOT REMEMBERED:
+<why>` and the link stays up. [The station](../docs/network/station.md) has the order.

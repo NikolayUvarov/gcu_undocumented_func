@@ -938,9 +938,11 @@ impl<'a, D: Device> Store<'a, D> {
             self.waiting = usize::MAX;
             self.pass(false)?;
         } else {
-            for k in 0..self.waiting {
+            // Opened now that every key is known: one whose domain still has none is corrupt.
+            let waiting = core::mem::replace(&mut self.waiting, usize::MAX);
+            for k in 0..waiting {
                 let (lba, n, domain) = self.deferred[k];
-                if self.slot_of(domain).is_some() { self.record(lba, n, domain, false, &mut None, &mut Collected::default())?; } else { self.corrupt += 1; }
+                self.record(lba, n, domain, false, &mut None, &mut Collected::default())?;
             }
         }
         self.waiting = 0;
@@ -1053,7 +1055,8 @@ impl<'a, D: Device> Store<'a, D> {
             return self.settle(true, here, n, run, freed);
         }
         if domain != VOLUME {
-            let Some(k) = self.slot_of(domain) else {
+            // A domain a term record named before its key record was met has no key yet either (312-STO-0065).
+            let Some(k) = self.slot_of(domain).filter(|&k| self.domains[k].is_some_and(|d| d.forgotten || d.key_at != 0)) else {
                 // Its key record may lie further on: the mount opens it then (mount_pass).
                 if !sweep && self.waiting != usize::MAX {
                     if self.waiting < DEFERRED { self.deferred[self.waiting] = (here, n, domain); }

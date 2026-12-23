@@ -61,6 +61,8 @@ impl Accounting {
 }
 // Memory kept alive by references after its owner let go; charged to the owner's heap quota while that owner lives.
 struct Orphan { region: Region, owner: Option<(usize, u64)> }
+// Memory nothing references any more, a region or a lazy range's pages: kept, and charged to its owner, until the flush.
+struct Flushing { _region: Option<Region>, _held: Option<crate::user_heap::Held>, bytes: usize, owner: Option<(usize, u64)> }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Capability { Endpoint(usize, u8, u16), Memory(usize, usize, u8), Dma(usize, usize), Mmio(usize, usize), IoPorts(u16, u16), Interrupt(u8), Input, Display, Spawn, Reply(usize, u64, u64), Platform, Control, Restart, Observe, Escrow(u8), Firmware, Text(usize, u64), Console(u8) }
@@ -227,8 +229,7 @@ struct Scheduler {
     dirty: bool, endpoints: Vec<bool>, endpoint_owner: Vec<Option<(usize, u64)>>, irq_bind: [[Option<IrqBinding>; IRQ_SHARERS]; LINES], irq_pending: [bool; LINES], msi: [Option<(usize, u16)>; MSI_VECTORS], send_seq: u64, flush: [bool; cpu::MAX], woken: [bool; cpu::MAX], woken_at: [u64; cpu::MAX], late: Lateness, lines: [StatLine; STAT_LINES], lines_next: u64, readied: Cpus, // woken: a wake IPI is on its way to that CPU; readied: CPUs a task became ready for since the last wake_idle
     on_cpu: [Vec<usize>; cpu::MAX], // each CPU's task slots in order, sized to them: added at spawn, removed at reap
     accounting: Accounting, cursor: [[usize; 2]; cpu::MAX], // last slot picked per CPU and band: round robin within each band
-    orphans: Vec<Orphan>, // memory freed or detached by its owner that is still mapped or held via a capability
-    stale: Vec<crate::user_heap::Held>, // pages a task gave back while another CPU ran its threads: freed after the flush (000-KRN-0431)
+    orphans: Vec<Orphan>, flushing: Vec<Flushing>, // memory freed or detached by its owner that is not returned yet
     exits: Vec<(usize, u64, usize)>, // undelivered exit notices: endpoint, PID, reason
     exits_lost: usize,
     tree: tree::Tree, // the derivation tree's index (000-KRN-0104)
@@ -325,7 +326,7 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
     let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), stale: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0, futex_seq: 0, shared_images: Vec::new() }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), flushing: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0, futex_seq: 0, shared_images: Vec::new() }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -343,6 +344,7 @@ impl Scheduler {
         }
         cpus
     }
+    fn flush_pending(&self) -> bool { self.flush.iter().any(|&f| f) }
     pub(super) unsafe fn mark_flush(&mut self, cpus: Cpus) -> bool {
         let mut any = false;
         for other in 0..cpu::COUNT.load(Ordering::Acquire) {
@@ -388,10 +390,8 @@ impl Scheduler {
     fn select(&mut self, sp: usize, cpu: usize) -> usize {
         let current = self.current[cpu]; let woken = core::mem::replace(&mut self.woken[cpu], false);
         // Every select reloads CR3, which completes a pending TLB flush of this CPU.
-        if core::mem::take(&mut self.flush[cpu]) && !self.flush.iter().any(|&f| f) {
-            for task in self.tasks.iter_mut().flatten() { if task.state == State::BlockedFlush { task.state = State::Ready; self.readied.mark(task.cpu); } }
-            self.wake_idle(cpu, false);
-        }
+        let flushed = core::mem::take(&mut self.flush[cpu]) && !self.flush.iter().any(|&f| f);
+        if flushed { for task in self.tasks.iter_mut().flatten() { if task.state == State::BlockedFlush { task.state = State::Ready; self.readied.mark(task.cpu); } } self.wake_idle(cpu, false); }
         // Time since the last switch on this CPU goes to the task that ran or to idle.
         let now = crate::clock::now_ns(); let elapsed = now.saturating_sub(core::mem::replace(&mut self.accounting.last_switch[cpu], now));
         if current == 0 { self.accounting.idle_ns[cpu] += elapsed; } else { self.accounting.busy_ns[cpu] += elapsed; }
@@ -435,7 +435,9 @@ impl Scheduler {
         for (word, value) in cpu::RUNNING[cpu].iter().zip([pid, u64::from_le_bytes(name[..8].try_into().unwrap()), u64::from_le_bytes(name[8..].try_into().unwrap())]) { word.store(value, Ordering::Relaxed); }
         if next != current { self.accounting.switches[cpu] += 1; }
         MAILBOX[cpu].store(if next == 0 { 0 } else { self.mailbox(next) as usize }, Ordering::Release);
-        if next == 0 { unsafe { cpu::write_tls(0); paging::activate(paging::kernel_root()); } self.idle_sp[cpu] } else { let root = self.tasks[next_leader].as_ref().unwrap().space.root(); let task = self.tasks[next].as_mut().unwrap(); task.runs += 1; unsafe { cpu::write_tls(task.tls); paging::activate(root); } task.sp }
+        let out = if next == 0 { unsafe { cpu::write_tls(0); paging::activate(paging::kernel_root()); } self.idle_sp[cpu] } else { let root = self.tasks[next_leader].as_ref().unwrap().space.root(); let task = self.tasks[next].as_mut().unwrap(); task.runs += 1; unsafe { cpu::write_tls(task.tls); paging::activate(root); } task.sp };
+        if flushed { for o in core::mem::take(&mut self.flushing) { if let Some((s, p)) = o.owner { if let Some(t) = self.tasks[s].as_mut().filter(|t| t.pid == p) { t.heap.retained -= o.bytes; self.uncharge(s, o.bytes); } } } reap_soon(); }
+        out
     }
     // A task whose timed wait ended runs now: how late, and where the time went (000-KRN-0276). `before` ran on this CPU
     // (0: it was idle) and `woken` says a wake IPI was pending for it.
@@ -903,17 +905,27 @@ impl Scheduler {
         !self.dma.iter().any(|r| (r.ptr() as usize) < physical + size && physical < r.ptr() as usize + r.len())
             && !self.tasks.iter().flatten().any(|t| t.screen.as_ref().is_some_and(|s| (s.ptr() as usize) < physical + size && physical < s.ptr() as usize + s.len()) || t.cspace.iter().flatten().chain(t.pending_cap.as_ref().map(|p| &p.cap)).any(writes) || t.heap.writes(physical, size))
     }
-    // Keeps memory alive while referenced; a living owner keeps paying for it (heap quota) until it is released.
+    // Keeps memory alive while referenced or while a CPU is still to forget its translations (MC-3.6); a living owner keeps
+    // paying for it (heap quota) until it is released.
     // Returns whether it was kept.
     fn retire(&mut self, region: Region, owner: Option<(usize, u64)>) -> bool {
-        if !self.referenced(region.ptr() as usize, region.len()) {
-            // Unreferenced, but kept until every CPU asked to forget its translations has (000-KRN-0431).
-            if self.flush.iter().any(|&f| f) { self.orphans.push(Orphan { region, owner: None }); reap_soon(); }
-            return false;
-        }
+        let kept = self.referenced(region.ptr() as usize, region.len());
+        if !kept && !self.flush_pending() { return false; }
         if let Some((slot, _)) = owner { self.tasks[slot].as_mut().unwrap().heap.retained += region.len(); }
-        self.orphans.push(Orphan { region, owner }); reap_soon();
+        if kept { self.orphans.push(Orphan { region, owner }); reap_soon(); } else { self.flushing.push(Flushing { bytes: region.len(), _region: Some(region), _held: None, owner }); }
         true
+    }
+    // What a task gave back, already unmapped: its frames return, and leave its account, once no CPU is still to forget its
+    // translations (MC-3.6). True: the caller waits for that. Memory others still map stays charged until they let go.
+    unsafe fn give_back(&mut self, leader: usize, region: Option<Region>, held: crate::user_heap::Held, elsewhere: Cpus) -> bool {
+        self.mark_flush(elsewhere);
+        let (wait, bytes, owner) = (self.flush_pending(), held.bytes(), Some((leader, self.tasks[leader].as_ref().unwrap().pid)));
+        if let Some(region) = region { let size = region.len(); if !self.retire(region, owner) { self.uncharge(leader, size); } }
+        if !wait { self.uncharge(leader, bytes); } else if bytes != 0 {
+            self.tasks[leader].as_mut().unwrap().heap.retained += bytes;
+            self.flushing.push(Flushing { bytes, _region: None, _held: Some(held), owner });
+        }
+        wait
     }
 
     // Memory of a task that ended, lent to others (205-KRN-0396): every capability to it and every mapping of it goes, as
@@ -939,6 +951,7 @@ impl Scheduler {
 
     // Reclaims exited sibling threads once their CPU has switched away, folding their counters into the owning task.
     fn reap_threads(&mut self) {
+        if self.flush.iter().any(|&f| f) { reap_soon(); return; }
         for slot in 1..self.tasks.len() {
             if self.current.contains(&slot) || !self.tasks[slot].as_ref().is_some_and(|t| t.thread_of.is_some() && t.state == State::Exited) { continue; }
             let mut th = self.tasks[slot].take().unwrap();
@@ -975,7 +988,8 @@ impl Scheduler {
             // What it lent goes from its borrowers, as CAP_REVOKE would, and is kept while a CPU may still reach it (205-KRN-0396).
             for region in task.heap.take_regions() {
                 let (at, length) = (region.ptr() as usize, region.len());
-                if self.referenced(at, length) && unsafe { self.revoke_lent(at, length) } { self.orphans.push(Orphan { region, owner: None }); reap_soon(); }
+                if self.referenced(at, length) { unsafe { self.revoke_lent(at, length); } }
+                let _ = self.retire(region, None);
             }
             released.extend(task.screen.take());
         }
@@ -997,7 +1011,6 @@ impl Scheduler {
         }
         for region in released { let _ = self.retire(region, None); }
         // Nothing is freed while a CPU may still hold a stale translation of revoked memory.
-        if !self.stale.is_empty() && !self.flush.iter().any(|&f| f) { self.stale = Vec::new(); }
         let mut index = 0;
         while index < self.orphans.len() && !self.flush.iter().any(|&f| f) {
             let (start, length) = (self.orphans[index].region.ptr() as usize, self.orphans[index].region.len());
@@ -2025,15 +2038,7 @@ impl Scheduler {
         }).unwrap_or(0);
         if self.on_cpu[target_cpu].try_reserve_exact(1).is_err() { return Err(ERR_NO_MEMORY); }
         if !self.charge(leader, kbytes) { return Err(ERR_LIMIT); }
-        let mb_va = paging::USER_MAILBOX + (idx as usize) * 4096;
-        if self.tasks[leader].as_mut().unwrap().space.map(mb_va, abi.ptr() as usize, 4096, true, false).is_err() {
-            self.uncharge(leader, kbytes); return Err(ERR_NO_MEMORY);
-        }
-        #[cfg(target_arch = "x86_64")]
-        let user_sp = { (self.tasks[leader].as_ref().unwrap().space.writable(stack_top - 8).unwrap() as *mut u64).write(0); stack_top - 8 };
-        #[cfg(not(target_arch = "x86_64"))]
-        let user_sp = stack_top;
-        let sp = context.ptr() as usize; context::initial_thread(sp, entry, user_sp, arg, mb_va);
+        let (mb_va, abi_ptr, sp) = (paging::USER_MAILBOX + (idx as usize) * 4096, abi.ptr() as usize, context.ptr() as usize);
         let Ok(th) = alloc::boxed::Box::try_new_in(Task {
             pid: tid, name, service, state: State::Ready, sp, cpu: target_cpu, space: paging::Space::empty(),
             heap: crate::user_heap::Heap::with_limit(0), context, _exit: Region::empty(),
@@ -2045,11 +2050,15 @@ impl Scheduler {
             reply_to: None, call_seq: 0, deadline: 0, watch: None, band, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0,
             parent: None, quota_tasks: 0, quota_endpoints: 0, memory_quota: 0, memory_tree: 0, payer: None, exit_reason: 0, handed_by: None,
             program: None, worker_of: None, tls, thread_of: Some((leader, leader_pid)), thread_index: idx, thread_exited: false, clear_tid, futex: ((0, 0), 0, 0),
-        }, Frames) else {
-            let where_active = self.active_elsewhere(leader, cpu::id());
-            if where_active.is_empty() { self.tasks[leader].as_mut().unwrap().space.unmap(mb_va, 4096); } else { self.tasks[leader].as_mut().unwrap().space.unmap_leaves(mb_va, 4096); self.mark_flush(where_active); }
+        }, Frames) else { self.uncharge(leader, kbytes); return Err(ERR_NO_MEMORY); };
+        if self.tasks[leader].as_mut().unwrap().space.map(mb_va, abi_ptr, 4096, true, false).is_err() {
             self.uncharge(leader, kbytes); return Err(ERR_NO_MEMORY);
-        };
+        }
+        #[cfg(target_arch = "x86_64")]
+        let user_sp = { (self.tasks[leader].as_ref().unwrap().space.writable(stack_top - 8).unwrap() as *mut u64).write(0); stack_top - 8 };
+        #[cfg(not(target_arch = "x86_64"))]
+        let user_sp = stack_top;
+        context::initial_thread(sp, entry, user_sp, arg, mb_va);
         self.tasks[child_slot] = Some(th);
         if let Err(at) = self.on_cpu[target_cpu].binary_search(&child_slot) { self.on_cpu[target_cpu].insert(at, child_slot); }
         self.readied.mark(target_cpu); self.next_pid = next_pid;
@@ -2301,13 +2310,7 @@ impl Scheduler {
                 match task.heap.free_with(&mut task.space, request.arg1, where_active.is_empty()) {
                     None => Err(ERR_INVALID),
                     Some((region, held)) => {
-                        // Memory others still map stays charged to the task until they let go; pages only it held go once
-                        // the CPUs its other threads run on have forgotten them.
-                        self.uncharge(leader, held.bytes());
-                        let elsewhere = self.mark_flush(where_active);
-                        if elsewhere { self.stale.push(held); reap_soon(); }
-                        if let Some(region) = region { let (owner, size) = (Some((leader, task.pid)), region.len()); if !self.retire(region, owner) { self.uncharge(leader, size); } }
-                        if elsewhere {
+                        if self.give_back(leader, region, held, where_active) {
                             core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
                             self.tasks[slot].as_mut().unwrap().state = State::BlockedFlush;
                             return self.select(sp, cpu);
@@ -2319,10 +2322,8 @@ impl Scheduler {
             SYSCALL_MEM_DISCARD => match task.heap.discard(&mut task.space, request.arg1, request.arg2) {
                 Err(e) => Err(e),
                 Ok(held) => {
-                    self.uncharge(leader, held.bytes());
                     let where_active = self.active_elsewhere(leader, cpu);
-                    if self.mark_flush(where_active) {
-                        self.stale.push(held); reap_soon();
+                    if self.give_back(leader, None, held, where_active) {
                         core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
                         self.tasks[slot].as_mut().unwrap().state = State::BlockedFlush;
                         return self.select(sp, cpu);
