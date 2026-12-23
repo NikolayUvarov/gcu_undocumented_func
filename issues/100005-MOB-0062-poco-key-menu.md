@@ -1,6 +1,6 @@
 # 100005-MOB-0062 — POCO C40 local Power menu and desktop
 
-**Type:** integration · **Owner:** MOB (Codex, one-off shell integration for APP review) · **Priority:** P1 · **Status:** in progress (2026-12-23, remote restart control pending handset confirmation) · **Blocked by:** APP review and remaining handset cases · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (Codex, one-off shell integration for APP review) · **Priority:** P1 · **Status:** in progress (2026-12-23, A124 local allow confirmed, APP reviewed) · **Blocked by:** remaining handset cases · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -65,9 +65,16 @@ scripted input, a linked console, an invalid policy or an inactive agent.
 The local policy writer and gateway reload path are shared with the shell.
 
 The 30 key, 53 shell and 16 policy host cases passed on the integration
-branch. The paired SD56 run has a different policy suite (15). APP review
-was requested in `1dad3660c`. Confirm the handset selection and check
-the next heartbeat before reporting that the server can request a reboot.
+branch. The paired SD56 run has a different policy suite (15). APP
+accepted the menu in `305866c8c`. A124 recorded the selection, saved
+the rule, reloaded the gateway and reported it on the next connected
+heartbeat. No actual restart was requested. [A124 handset evidence](../docs/boards/poco-c40-wifi.md#a124-after-physical-usb-removal-and-local-reboot-consent).
+
+The menu takes events from the shell input queue. A server request,
+a script or a command line over the link cannot confirm this action.
+A process holding the input privilege can post keys. This includes
+a cable running `link` where enabled (801-KRN-0247). With JR510 USB
+Ethernet, init leaves `link` off and the relay cannot inject those keys.
 
 ## Related
 

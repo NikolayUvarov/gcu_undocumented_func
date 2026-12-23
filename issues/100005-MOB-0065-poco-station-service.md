@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-23, B123 received a wireless command, reply timed out, USB restored) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-23, A124 WCN stopped, USB restored on the same boot) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -159,3 +159,10 @@ stack counters. It marks uncovered time and stops on a boot change.
 B123 uses d7d056c9e on the SD56 port d80d5ac7b. The radio now retains failed event replies and retires stale link-up events. The failed wireless reply leaves recovery open. The diagnostic request has become 100005-NET-0132.
 
 [Handset evidence](../docs/boards/poco-c40-wifi.md#b123-usb-update-and-first-wireless-return-2026-12-23-utc).
+
+### A124 physical USB disconnect (2026-12-23 UTC)
+
+A124 selected card 2, lost data acknowledgements, reported a code 4
+disconnect and timed out waiting for the flow release after STOP.
+The driver exited, the next scan returned `NoDevice`, and only
+reconnecting USB restored Effector on this run. [A124 handset evidence](../docs/boards/poco-c40-wifi.md#a124-after-physical-usb-removal-and-local-reboot-consent).
