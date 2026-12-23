@@ -66,11 +66,14 @@ def check(kernel, kind, cpus=4, gic=3):
             if cpus == 4 and kind != "smp":
                 expected.append(SMP_CAP)
             if kind in ("stuck", "stuck-return"):
+                # The ordinary kernel announces the queued init before interrupts::init can run it.
+                if kind == "stuck":
+                    expected.append("MIND CORE KERNEL: INIT STARTED")
                 expected.append("GICD_CTLR DISABLE RWP AND GROUPS TIMEOUT: 0x8")
                 if kind == "stuck":
                     expected += ["KERNEL PANIC", "GICV3: GICD_CTLR DISABLE RWP AND GROUPS TIMEOUT",
                                  "TRIAL: RESTARTING INTO THE FALLBACK", RESET]
-                if "RAM INIT:" in text or "INIT STARTED" in text:
+                if "RAM INIT:" in text or POOL in text:
                     raise RuntimeError("started userspace despite stuck RWP")
             if duration:
                 if "INIT STARTED" in text or elapsed < duration - 0.5:
