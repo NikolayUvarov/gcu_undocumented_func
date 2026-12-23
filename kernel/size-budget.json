@@ -1,5 +1,5 @@
 {
-  "budget": 9073,
+  "budget": 9078,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -135,6 +135,11 @@
       "date": "2026-12-22",
       "to": 9073,
       "why": "100005-KRN-0421 (51 aarch64 lines). Only the kernel initializes the GIC distributor and wakes each redistributor before it can deliver IRQs. Waiting for completion, checking the PPI and SGI grants and stopping on failure must precede normal scheduling. The timed probe and stuck-RWP injection are absent from production kernels. 9073 lines after recount, no spare room added (MC-1.2)."
+    },
+    {
+      "date": "2026-12-23",
+      "to": 9078,
+      "why": "100005-KRN-0420 review (5 more aarch64 lines, 25 in all). The privileged identity map, cache invalidation for the first table walk and switching translation on before the first kernel lock belong at CPU entry. No task exists yet (MC-1.2). 9078 lines after recount, no spare room added."
     }
   ]
 }
