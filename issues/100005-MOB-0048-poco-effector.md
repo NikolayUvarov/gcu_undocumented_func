@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-22, B119 confirmed over Wi-Fi, A122 over USB, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-23, B119 confirmed over Wi-Fi, A124 over USB, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -125,3 +125,13 @@ A118 confirmed over USB, then B119 was delivered, rebooted and confirmed entirel
 On B121 a wireless log completed, the next timed out returning the result, and a USB log succeeded on the same boot. The A122 USB update used the existing update permission. No separate reboot or change to owner policy.
 
 [Signed trials, interrupted transfers and limits](../docs/boards/poco-c40-wifi.md#poco-a120-and-b121-2026-12-22-utc).
+
+## A124 and the separate restart rule (2026-12-23 UTC)
+
+Effector confirmed A124 via USB with B123 as fallback. The first new
+heartbeat did not advertise standalone reboot. The owner can now set or
+remove that rule in the [key menu](100005-MOB-0062-poco-key-menu.md).
+The catalog offer and a separately authorized restart are still untested
+on this release.
+
+[Handset evidence](../docs/boards/poco-c40-wifi.md#a124-via-usb-and-the-local-reboot-permission-2026-12-23-utc).

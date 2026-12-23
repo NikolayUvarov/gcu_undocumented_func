@@ -1,6 +1,6 @@
 # 100005-MOB-0062 — POCO C40 local Power menu and desktop
 
-**Type:** integration · **Owner:** MOB (Codex, one-off shell integration for APP review) · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** APP review and remaining handset cases · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (Codex, one-off shell integration for APP review) · **Priority:** P1 · **Status:** in progress (2026-12-23, remote restart control pending handset confirmation) · **Blocked by:** APP review and remaining handset cases · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -54,6 +54,20 @@ A separate host fixture exercised 13 sequences against the release 14 poll loop,
 With the paired MOB-0068 loader on release 14, the Power hold reached the shell in 5 ms but the camera saw a dark display. Release 16 showed the console and later went dark without a recorded Power event. Neither boot had DSI. The cause of the loss of light is unresolved.
 
 With a DSI grant, the driver previously assumed the boot screen was lit and trusted the last brightness command. Resend the configured nonzero level once per hold before attention, including when the previous command was on. A failed transaction still withholds the key. Preserve the no-DSI path and tap selection. Verify on the handset with the MOB-0070 loader before claiming physical recovery.
+
+### Standalone Effector restarts (2026-12-23 UTC)
+
+The owner requested independent restarts on this enrolled card. In
+`02faa709c` the [phone menu](../tools/jr510_uboot/README.md#removable-trial-bench-100005-mob-0061)
+adds separate allow and deny actions. A short selection and a second
+hold are required. Neither action executes a restart. The shell refuses
+scripted input, a linked console, an invalid policy or an inactive agent.
+The local policy writer and gateway reload path are shared with the shell.
+
+The 30 key, 53 shell and 16 policy host cases passed on the integration
+branch. The paired SD56 run has a different policy suite (15). APP review
+was requested in `1dad3660c`. Confirm the handset selection and check
+the next heartbeat before reporting that the server can request a reboot.
 
 ## Related
 
