@@ -1,6 +1,6 @@
 # 100005-MOB-0085 — Touch selection and credential recovery on POCO Wi-Fi
 
-**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-23, B123 saved join only, touch and corrected join pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
+**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-23, A124 saved join only, touch and corrected join pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -118,3 +118,13 @@ The paired 51ec1a670 includes 8f85a40f0 and the Wi-Fi 1.5 changes. On LEG9 all 2
 B123 used the existing password. The separate x86 Wi-Fi forget check saw a false capability notice. NET requested a bounded correction for review in 140a2477b.
 
 [Handset evidence](../docs/boards/poco-c40-wifi.md#b123-usb-update-and-first-wireless-return-2026-12-23-utc).
+
+### A124 (2026-12-23 UTC)
+
+The paired release includes the unconfirmed removal notice from
+`2b275e1c7`. NET accepted the source in `8c7b31ac4`. A missing reply to
+a write does not trigger a replay. A missing name in memory cannot
+establish that the on-disk key was removed. The saved network joined
+on channel 8. No network was forgotten for this handset check.
+
+[Handset evidence](../docs/boards/poco-c40-wifi.md#a124-via-usb-and-the-local-reboot-permission-2026-12-23-utc).

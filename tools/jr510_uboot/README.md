@@ -342,6 +342,23 @@ reports the change. A missing `reboot_allowed` field has the same effect
 as false. The USB network relay carries Effector traffic and supplies no
 owner console. Slot updates leave the policy on the data volume alone.
 
+On the paired POCO C40 with the key menu from `02faa709c`, the owner can
+also change this single rule with the side keys (100005-MOB-0062).
+
+1. Hold Power for two seconds and release. Starting at `wm`, press
+   Volume Down three times for `Allow Effector reboot`, or four times
+   for `Deny Effector reboot`. Check the label before selecting.
+2. Tap Power. Check for `ALLOW REMOTE REBOOTS?` or `DENY REMOTE REBOOTS?`.
+   Hold Power for two seconds and release to confirm. Either volume key
+   cancels confirmation. The menu times out after 30 seconds of inactivity.
+3. Check the gateway's reply and the next Effector heartbeat. Saving a
+   rule does not itself restart the phone. If the gateway did not reload,
+   the stored change takes effect when it next reads the policy.
+
+These entries require an existing valid policy with the agent enabled.
+The local menu calls the same policy editor as the console. It does not
+alter the update allowance or grant a remote caller the right to confirm.
+
 The generated script restarts in 20
 minutes, so do not start an installation near that deadline.
 Use `--check-catalog OUT/catalog` with the staged Live USB command for a discovery

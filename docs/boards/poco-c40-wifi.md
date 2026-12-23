@@ -1325,3 +1325,37 @@ The update preserved the owner's policy. B123 reports USB Ethernet
 with LINK off. The separate reboot permission is still off as of
 19:08 UTC. Use the [owner console](#standalone-reboot-on-the-enrolled-a116-card-2026-12-22-utc).
 This saved-profile run did not exercise touch input or password correction.
+
+## A124 via USB and the local reboot permission (2026-12-23 UTC)
+
+Paired SD56 commit `a1bad07e2` took the shell change from `02faa709c`
+and the Wi-Fi client change from `2b275e1c7`. Only the four programs
+`shell`, `init`, `wifi` and `wlan` changed in the signed release.
+The archive was 42,567,847 bytes, SHA-256
+`313d5b6951d64918a8773da89373d63d30741c9b7d8c70f94fdec3ac417ca38c`.
+Each of eight payload mutations failed verification. On AAVMF the
+trial booted A124. Both exhausted tries and a changed `shell.elf`
+returned to B123. The filesystem check passed (trial log SHA-256
+`81fc984809d1d1161b68e363adfcdfd435c2e1554b8d6c381fd5e259c8a4c97c`).
+
+On the phone, Effector accepted the USB update from confirmed B123
+(sequence 344) at 19:37 UTC. The relay reacquired the gadget after
+the restart. The A124 log shows 63 images verified, the trial heartbeat
+accepted at 9.904 s, BOOT0 sequence 347 confirmed at 13.500 s with B
+as fallback and no pending tries, then release 124 stored at 41.878 s.
+Effector reported `updated 124, slot A confirmed` by 19:43 UTC.
+Ring SHA-256 before and after:
+
+- `17a8137aaa501d7d80f668c614f896abe7c75202abb7de0770cc7baf05f4ec76`
+- `d3061d77deb140352a4a3ac85241f54b7aefdb06902d941c9d110c0df80b35f3`
+
+WCN confirmed both keys at 13.752 s. The saved network came up on
+channel 8 and card 2 obtained a DHCP lease at 14.443 s. The trial
+heartbeat preceded that lease. This run establishes neither Wi-Fi
+delivery nor manual password correction. NET-0132 is not in this
+paired stack.
+
+The first post-update endpoint check at 19:43 UTC still denied
+standalone reboot. Updating a slot does not change the owner's policy.
+Use the [phone controls](../../tools/jr510_uboot/README.md#removable-trial-bench-100005-mob-0061)
+and verify `reboot_allowed` separately on the next heartbeat.
