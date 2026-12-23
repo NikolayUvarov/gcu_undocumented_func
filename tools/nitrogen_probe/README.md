@@ -1083,3 +1083,15 @@ For the reviewed pre-IRQ trial, keep both `firmware_reason` (ro.boot.bootreason)
 and `android_reason` (sys.boot.reason) from the new Android boot.
 A missing property is null. The values must agree across the seven samples,
 but a reason such as bootloader does not identify a kernel milestone.
+
+### Check the timer package before the single authorized nitrogen trial
+
+Pass `--timer --package "$out/timer.img" --guard --initrd-guard` to
+`test_ram_handset.py` with the matching timer ELF. The harness verifies
+the complete Android image and original handset tree. It checks the
+parsed handset registers before redirecting GICD, GICR and the PPI in
+guest memory at controller entry to QEMU virt's addresses and INTID 27.
+A separate run points the first distributor wait at a constant RWP bit
+in unused virtual machine RAM. The test checks the tick counter, the
+selected delay and the masked PSCI call. Neither edit touches the package.
+Neither run tests the phone's actual registers or INTID 19.

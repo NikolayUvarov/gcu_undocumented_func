@@ -40,7 +40,10 @@ def patch_initrd(tree, end, case):
     return f"{width}-bit initrd at Image end {shift:+d}" + (" without end" if partial else "")
 
 
-def run(kernel, phys, package=None, edge=None, initrd=None):
+def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=False):
+    if stuck and not timer:
+        raise ValueError("RWP injection requires the timer trial")
+    delay = 30 if stuck else 18 if timer else 12
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         raw = ram_image.prepare(kernel, out, virt=False)
@@ -99,14 +102,34 @@ def run(kernel, phys, package=None, edge=None, initrd=None):
             lines.extend([f"hbreak *{base:#x}", "continue",
                           f'printf "LOADER RESET %d\\n", $pc == {phys + loader["reset"]:#x}', "disconnect"])
         else:
+            controller = base + sym[prefix + "interrupts::init"]
+            stop = controller if timer else milestone
             lines.extend([f"hbreak *{milestone:#x}",
                           *(f"hbreak *{call:#x}" for call in calls), f"hbreak *{base + sym[prefix + 'interrupts::init']:#x}",
-                          "continue", f'printf "MILESTONE %d\\n", $pc == {milestone:#x}',
+                          "continue", f'printf "ENTRY %d\\n", $pc == {stop:#x}',
                           f'printf "POOL %d\\n", *(unsigned char*){base + sym["kernel::frames::READY"]:#x}'])
             for name in values:
                 kind = "unsigned char" if name in ("acpi::SMC", "acpi::PSCI", "cpu::ONLINE") else "unsigned long long"
                 lines.append(f'printf "{name} %llu\\n", (unsigned long long)*({kind}*){base + sym[prefix+name]:#x}')
-            lines.extend([f"if $pc == {milestone:#x}", "continue", "end",
+            if timer:
+                # Only after reading the original board values, point the emulated kernel at virt's GIC and PPI.
+                lines.extend([f"if $pc != {controller:#x}", "disconnect", "quit 1", "end"])
+                for name, value in (("GICD", 0x08000000), ("GICR", 0x080a0000), ("TIMER_PPI", 27)):
+                    addr = base + sym[prefix + "board::" + name]
+                    lines.append(f"set {{unsigned long long}}{addr:#x} = {value:#x}")
+                if stuck:
+                    # Give the first wait a read-only RWP value in unused guest RAM instead of the distributor.
+                    wait = base + sym[prefix + "interrupts::wait_gic"]
+                    lines.extend([f"hbreak *{wait:#x}", "continue",
+                                  f"if $pc != {wait:#x} || $x0 != 0x08000000 || ($x1 & 0xffffffff) != 0x80000003 || ($x2 & 0xffffffff) != 0",
+                                  "disconnect", "quit 1", "end", "set {unsigned int}0x47ffe000 = 0x80000000",
+                                  "set $x0 = 0x47ffe000"])
+                lines.append("continue")
+                ticks = base + sym[prefix + "interrupts::TICKS"]
+                lines.append(f'printf "TICK %d\\n", *(unsigned long long*){ticks:#x} != 0')
+            lines.extend([f'printf "MILESTONE %d\\n", $pc == {milestone:#x}',
+                          f'printf "DELAY %llu\\n", (unsigned long long)$x0',
+                          f"if $pc == {milestone:#x}", "continue", "end",
                           'printf "SMC %d\\n", ($pc == ' + " || $pc == ".join(map(hex, calls)) + ") && $x0 == 0x84000009",
                           'printf "MASKED %d\\n", ($cpsr & 0x3c0) == 0x3c0', "disconnect"])
         commands.write_text("\n".join(lines) + "\n")
@@ -123,7 +146,7 @@ def run(kernel, phys, package=None, edge=None, initrd=None):
                     time.sleep(.02)
                 start = time.monotonic()
                 log = sp.run(["gdb-multiarch", "-nx", "-batch", "-x", commands],
-                             stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=35)
+                             stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=delay + 23)
                 elapsed = time.monotonic() - start
                 print(log.stdout)
                 log.check_returncode()
@@ -132,10 +155,11 @@ def run(kernel, phys, package=None, edge=None, initrd=None):
                         raise RuntimeError(f"{reason} reached the kernel or did not reset")
                     print(f"PASS loader reset before kernel entry, Image at {phys:#x}, {reason}")
                     return
-                for line in ["MILESTONE 1", "POOL 1", *(f"{k} {v}" for k, v in values.items()), "SMC 1", "MASKED 1"]:
+                extra = [f"TICK {int(not stuck)}"] if timer else []
+                for line in ["ENTRY 1", "MILESTONE 1", f"DELAY {delay}", *extra, "POOL 1", *(f"{k} {v}" for k, v in values.items()), "SMC 1", "MASKED 1"]:
                     if line not in log.stdout.splitlines():
                         raise RuntimeError(f"missing {line}")
-                if elapsed < 11.5:
+                if elapsed < delay - .5:
                     raise RuntimeError("short milestone")
                 print(f"PASS handset tree, Image at {phys:#x}, one of eight CPUs, stopped before SMC in {elapsed:.2f} s")
             finally:
@@ -149,17 +173,22 @@ if __name__ == "__main__":
     parser.add_argument("--package", type=Path, help="test the Image and tree in this local Android v0 package")
     parser.add_argument("--guard", action="store_true", help="also check both sides of the first WLAN reservation")
     parser.add_argument("--initrd-guard", action="store_true", help="simulate firmware ramdisk bounds in /chosen")
+    parser.add_argument("--timer", action="store_true", help="run the packaged timer kernel with virt MMIO and a stuck RWP control")
     args = parser.parse_args()
+    if args.timer and not args.package:
+        parser.error("--timer requires the exact Android package")
     data = args.package.read_bytes() if args.package is not None else None
     if data is not None:
         print(f"Android v0 package SHA-256 {hashlib.sha256(data).hexdigest()}")
     for address in (0x40080000, 0x80080000, 0x80201000):
-        run(args.kernel, address, data)
+        run(args.kernel, address, data, timer=args.timer)
+    if args.timer:
+        run(args.kernel, 0x40080000, data, timer=True, stuck=True)
     if args.guard:
         for offset in (0, 4096):
-            run(args.kernel, None, data, edge=offset)
+            run(args.kernel, None, data, edge=offset, timer=args.timer)
     if args.initrd_guard:
         for width in (32, 64):
             for offset in (0, -1):
-                run(args.kernel, 0x80201000, data, initrd=(offset, width, False))
-        run(args.kernel, 0x80201000, data, initrd=(0, 64, True))
+                run(args.kernel, 0x80201000, data, initrd=(offset, width, False), timer=args.timer)
+        run(args.kernel, 0x80201000, data, initrd=(0, 64, True), timer=args.timer)
