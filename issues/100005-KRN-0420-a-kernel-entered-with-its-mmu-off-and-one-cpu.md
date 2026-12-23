@@ -1,6 +1,6 @@
 # 100005-KRN-0420 — A kernel entered at EL1 with its MMU off, no more CPUs than BootInfo names, and a test kernel's timed PSCI return at a milestone
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** PRT/KRN review of the physical return and next trial · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** remaining suites and handoff number coordination · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, for 100005-MOB-0083 (see [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md)) · **Recorded:** 2026-12-20, by the kernel session
 
@@ -52,3 +52,14 @@ Seven samples put Android kernel start at 16.371 s median after the
 send. Both reasons said `bootloader`. All 2,008 mounted public card
 files matched. The reset site is unconfirmed. Interrupts and the RAM
 task were outside this trial. See [evidence and limits](../docs/boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc).
+
+### Timer preflight (2026-12-23 UTC)
+
+PRT and KRN accepted the first return in c24efa98e and agreed to one
+RAM-only timer trial. The [packaged checks](../docs/boards/xiaomi-mi-max3.md#handset-package-checks-2026-12-23-utc)
+at 4a4e40c56 covered both builds. Android remains the default.
+The [single physical timer trial](../docs/boards/xiaomi-mi-max3.md#physical-timer-return-on-nitrogen-2026-12-23-utc)
+returned to Android. The 22.394 s median fits the polling interval for
+PPI 19. Vector delivery remains untested. All original card file hashes
+matched. Two new empty Android-directory files failed strict inventory
+equality. No flash or second timer attempt was made.
