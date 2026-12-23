@@ -134,3 +134,13 @@ and TX 0, no selected country or remembered network. Please distinguish
 a regulatory count from effective fullmac transmit permission. The
 [station review](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/68932ef69)
 is separate from the host tools in MOB-0045.
+
+## POCO long-running standby link (MOB, 2026-12-23)
+
+For [100005-MOB-0065](100005-MOB-0065-poco-station-service.md), please
+record a lease withdrawal on a configured card when DHCP deconfigures
+it outside a hold. Distinguish a down interface, a refused send and a
+missed IPC deadline in bounded diagnostics. Keep ordinary link holds
+and retry timing. Avoid logging network names, keys or packet content.
+[Observed on A122](../docs/boards/poco-c40-wifi.md#a122-after-28-hours-2026-12-23-utc).
+MOB is collecting the driver, WLAN and routing transitions over USB.

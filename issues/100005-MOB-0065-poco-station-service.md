@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-22, A122 confirmed via USB, recovery after radio loss pending) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-23, A122 USB restored, long-run Wi-Fi recovery failed) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -143,3 +143,9 @@ The B119 SD trial confirmed over card 2 with the relay stopped. Restarting the r
 B121 reported link down before WCN stopped. The station withdrew the dead route. USB priority recovered twice on that boot. A122 joined on attempt four and returned a wireless ring with the relay stopped. The default returned to USB on the same boot. Stopping the relay left the cable physically attached.
 
 [Signed trials, interrupted transfers and limits](../docs/boards/poco-c40-wifi.md#poco-a120-and-b121-2026-12-22-utc).
+
+### A122 follow-up (2026-12-23 UTC)
+
+USB DHCP and the Effector connection recovered without a reboot. Preserve the single-use DMA and firmware guards. A new run must distinguish a stopped driver from lost association or a missing lease.
+
+[Long-run observations](../docs/boards/poco-c40-wifi.md#a122-after-28-hours-2026-12-23-utc).
