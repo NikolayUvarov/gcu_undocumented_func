@@ -1,8 +1,9 @@
 //! play's screen (268-APP-0255) on mind::tui, on its own screen or in a wm window: the file playing, its format and
 //! tags, where it is in it, the list with each refused file's reason, and the buttons. A press on them, on the bar or on
 //! a file does what its key does (268-APP-0259). In the list's place the kept lists show, or the name to keep this one
-//! under is typed (268-APP-0260); the file plays on meanwhile.
+//! under is typed (268-APP-0260); the file plays on meanwhile. The cover in the file's tags shows beside them (268-APP-0264).
 
+use crate::cover::Cover;
 use crate::layout::{place, Act, Layout, Press, LISTS, NAMING, PLAYING};
 use crate::level::Levels;
 use crate::queue::{Kept, Queue, Repeat};
@@ -24,7 +25,7 @@ pub struct Now { pub index: usize, pub format: String, pub level: String, pub ta
 enum Pane { Files, Name(InputLine), Lists(Vec<String>, ListState) }
 
 pub struct View {
-    term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pub levels: Levels, pane: Pane,
+    term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pub levels: Levels, pane: Pane, cover: Option<Cover>,
     // A line under the tags until the next key or press: what became of a list.
     said: String,
     /// The name of a list already kept that Enter was pressed on once: a second time replaces it.
@@ -38,7 +39,7 @@ impl View {
         let mut term = Terminal::open(info, "play");
         if let Some(term) = term.as_mut() { mind::input::pointer(true); term.show_pointer(true); }
         let mut view = Self {
-            term, files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), levels: Levels::Off, pane: Pane::Files, said: String::new(), replaces: String::new(),
+            term, files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), levels: Levels::Off, pane: Pane::Files, cover: None, said: String::new(), replaces: String::new(),
             layout: Layout::default(), scroll: None, button: Press::default(), moved: false,
         };
         view.take(kept, index);
@@ -57,6 +58,16 @@ impl View {
     pub fn begin(&mut self, index: usize) {
         self.now.index = index;
         if let Pane::Files = self.pane { self.scroll = None; }
+    }
+
+    /// Whether there is a screen to show anything on.
+    pub fn shows(&self) -> bool { self.term.is_some() }
+
+    /// The cover of the file playing, or that it has none.
+    pub fn set_cover(&mut self, cover: Option<Cover>) {
+        if cover.is_none() && self.cover.is_none() { return; }
+        self.cover = cover;
+        self.draw();
     }
 
     /// Asks for the name to keep the list under, `offered` typed already.
@@ -152,7 +163,8 @@ impl View {
             Pane::Name(_) => (NAMING, 0, 0),
             Pane::Lists(names, state) => (LISTS, names.len(), state.selected),
         };
-        let layout = Layout::new(cols, rows, buttons, left.chars().count(), right.chars().count(), count, current, self.scroll);
+        let fit = self.cover.as_ref().map(|cover| |cols, rows| cover.fit(cols, rows));
+        let layout = Layout::new(cols, rows, buttons, left.chars().count(), right.chars().count(), count, current, self.scroll, fit.as_ref().map(|fit| fit as &dyn Fn(usize, usize) -> (usize, usize)));
         let (x, width) = (layout.x, layout.width);
         let area = Rect::new(0, 0, cols, layout.frame);
         grid.frame_titled(area, Line::Double, &title, theme.frame, theme.header);
@@ -165,6 +177,9 @@ impl View {
             // The track on a lighter ground, so that what is left of the file shows too.
             grid.bar(layout.bar, layout.line, layout.bar_width, now.position.min(now.total), now.total.max(1), theme.accent, Style::new(theme.dim.fg, theme.dialog.bg));
             grid.text(layout.bar + layout.bar_width, layout.line, &right, theme.panel);
+        }
+        if let (Some(cover), Some((x, y, w, h))) = (&self.cover, layout.cover) {
+            for (column, row, ch, fg, bg) in cover.cells(w, h) { grid.put(x + column, y + row, ch, Style::new(fg, bg)); }
         }
         let mut cursor = None;
         match &mut self.pane {

@@ -76,7 +76,7 @@ impl<'a> Decoder<'a> {
                 0 => return Err(Error::Metadata),
                 4 if comments.is_none() => { check_comments(body)?; comments = Some((at + 4, length)); }
                 6 => {
-                    let found = parse_picture(body).ok_or(Error::Metadata)?;
+                    let found = Picture::parse(body).ok_or(Error::Metadata)?;
                     if picture.is_none_or(|p| p.kind != 3 && found.kind == 3) { picture = Some(found); }
                 }
                 127 => return Err(Error::Metadata),
@@ -229,17 +229,20 @@ fn check_comments(body: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-fn parse_picture(body: &[u8]) -> Option<Picture<'_>> {
-    let kind = be32(body, 0)? as u32;
-    let mime_length = be32(body, 4)?;
-    let mime = body.get(8..8usize.checked_add(mime_length)?)?;
-    let at = 8 + mime_length;
-    let described = be32(body, at)?;
-    let at = at.checked_add(4 + described)?;
-    let (width, height) = (be32(body, at)? as u32, be32(body, at + 4)? as u32);
-    let size = be32(body, at + 16)?;
-    let data = body.get(at + 20..(at + 20).checked_add(size)?)?;
-    Some(Picture { kind, mime, width, height, data })
+impl<'a> Picture<'a> {
+    /// A picture block's body; Ogg's comments hold one too (`mind::ogg::Comments::picture`).
+    pub fn parse(body: &'a [u8]) -> Option<Self> {
+        let kind = be32(body, 0)? as u32;
+        let mime_length = be32(body, 4)?;
+        let mime = body.get(8..8usize.checked_add(mime_length)?)?;
+        let at = 8 + mime_length;
+        let described = be32(body, at)?;
+        let at = at.checked_add(4 + described)?;
+        let (width, height) = (be32(body, at)? as u32, be32(body, at + 4)? as u32);
+        let size = be32(body, at + 16)?;
+        let data = body.get(at + 20..(at + 20).checked_add(size)?)?;
+        Some(Picture { kind, mime, width, height, data })
+    }
 }
 
 struct Header { variable: bool, size: usize, rate: u32, assignment: u8, channels: usize, bits: u32, number: u64 }

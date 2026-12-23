@@ -15121,6 +15121,10 @@ def beep_demo_tones(left, rate, first):
     assert {131, 98} <= set(heard[5:]), ("the timpani", runs)
 
 
+# The quarters of a cover: the upper left and right, the lower left and right.
+PLAY_COVER = ("d02020", "20b040", "2040d0", "e0c020")
+
+
 def play_files(disk):
     """268-APP-0255: what play's check plays. music/: a.flac, 1.5 s at 44.1 kHz with tags, 440 Hz on the left at half
     scale and 660 Hz on the right at a quarter (tests/data/flac/play_tone.flac); b.wav, 0.8 s of 24-bit 96 kHz in six
@@ -15133,7 +15137,9 @@ def play_files(disk):
     so that the capture says where playing was. music/more/mix.m3u8 (268-APP-0259): My tone.wav, d.wav's
     copy beside it, a stream, a file that is not there, and ../d.wav. halves/ (268-APP-0261): 2 s of 880 Hz at 44.1 kHz cut
     in two files where no buffer or cycle ends. levels/ (268-APP-0262): a.flac again with a ReplayGain of -6.02 dB among its
-    comments, and e.mp3 as b.mp3 with one of -12.04 dB in an ID3v2 user text frame."""
+    comments, and e.mp3 as b.mp3 with one of -12.04 dB in an ID3v2 user text frame. covers/ (268-APP-0264): a.flac with
+    tests/data/images/halves.jpg (64 by 40, C08040 on the left and 4080C0 on the right) as its front cover, e.mp3 with a PNG
+    of 1500 by 1500 whose quarters are of four colours in an ID3v2 picture frame, and d.wav, which has none."""
     def wav(path, rate, channels, bits, frames, tag=1):
         width = bits // 8
         data = b"".join(frames)
@@ -15181,6 +15187,20 @@ def play_files(disk):
             body = body[:count] + struct.pack("<I", struct.unpack("<I", body[count:count + 4])[0] + 1) + body[count + 4:] + struct.pack("<I", len(gain)) + gain
         out += bytes([kind]) + len(body).to_bytes(3, "big") + body
     (disk / "levels/a.flac").write_bytes(out + flac[at:])
+    (disk / "covers").mkdir()
+    image = (ROOT / "tests/data/images/halves.jpg").read_bytes()
+    block = struct.pack(">II", 3, 10) + b"image/jpeg" + struct.pack(">IIIIII", 0, 64, 40, 24, 0, len(image)) + image
+    first = 8 + int.from_bytes(flac[5:8], "big")
+    (disk / "covers/1.flac").write_bytes(flac[:first] + b"\x06" + len(block).to_bytes(3, "big") + block + flac[first:])
+    upper, lower = ((b"\0" + bytes.fromhex(left) * 750 + bytes.fromhex(right) * 750) * 750 for left, right in (PLAY_COVER[:2], PLAY_COVER[2:]))
+    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    image = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1500, 1500, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(upper + lower)) + chunk(b"IEND", b"")
+    seven = lambda n: bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127])
+    body = b"\0image/png\0\x03\0" + image
+    frame = b"APIC" + seven(len(body)) + b"\0\0" + body
+    (disk / "covers/2.mp3").write_bytes(b"ID3\x04\0\0" + seven(len(frame)) + frame + (music / "e.mp3").read_bytes())
+    shutil.copyfile(music / "d.wav", disk / "covers/3.wav")
+    (disk / "covers/4.ogg").write_bytes((music / "c.ogg").read_bytes() * 2)  # two streams, one after another (268-APP-0266)
     text = b"\x03REPLAYGAIN_TRACK_GAIN\0-12.04 dB"
     frame = b"TXXX" + bytes([0, 0, 0, len(text), 0, 0]) + text
     (disk / "levels/b.mp3").write_bytes(b"ID3\x04\0\0\0\0\0" + bytes([len(frame)]) + frame + (music / "e.mp3").read_bytes())
@@ -15213,6 +15233,47 @@ def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
             joined.append(list(run))
         before = run
     return joined
+
+
+def play_covers_check(vm):
+    """268-APP-0264: a JPEG and a large PNG cover are read while their files play, with no underrun; each shows on play's
+    screen of 160 by 50 cells in its place, its colours where they are in the picture, and a file without one shows none. 268-APP-0266: the last file, two Ogg streams one
+    after another, plays both with no underrun."""
+    log = vm.command("play covers", timeout=60)
+    require_all(log, "[PLAY] covers/1.flac: A JPEG COVER OF 64x40 PIXELS, READ IN ", "[PLAY] covers/1.flac ENDED AT 0:01, 0 UNDERRUNS",
+                "[PLAY] covers/2.mp3: A PNG COVER OF 1500x1500 PIXELS, READ IN ", "[PLAY] covers/2.mp3 ENDED AT 0:01, 0 UNDERRUNS", "[PLAY] covers/3.wav ENDED AT 0:00, 0 UNDERRUNS",
+                "[PLAY] covers/4.ogg: 2 STREAMS ONE AFTER ANOTHER, 0 LEFT OUT", "[PLAY] STREAM 1/2: ", "[PLAY] STREAM 2/2: ", "[PLAY] covers/4.ogg ENDED AT 0:03, 0 UNDERRUNS, 0 DAMAGED")
+    took = re.search(r"1500x1500 PIXELS, READ IN (\d+) MS", log)[1]
+    since = len(vm.log)
+    vm.send("play covers\n")
+    # The cells of each cover, and its colours: 24 rows, its own shape, at the right of the frame.
+    for name, (x, y, w, h), quarters, seen in (("1", (81, 1, 77, 24), ("c08040", "4080c0") * 2, "covers/1.flac: A JPEG COVER"), ("2", (110, 1, 48, 24), PLAY_COVER, "covers/2.mp3: A PNG COVER"),
+                                               ("3", (81, 1, 77, 24), None, "covers/3.wav: WAV")):
+        vm.logged(seen, since, timeout=30)
+        vm.send_bytes(b" ")
+        vm.logged("[PLAY] PAUSED", since)
+        time.sleep(.3)
+        shot = vm.screenshot()
+        vm.keep(f"play-cover-{name}", shot)
+        head = re.match(rb"P6\s(\d+)\s(\d+)\s255\s", shot)
+        assert head and (int(head[1]), int(head[2])) == (1280, 800), shot[:20]
+        pixel = lambda px, py: shot[head.end() + (py * 1280 + px) * 3:][:3].hex()
+        left, top, right, bottom = x * 8, y * 16, (x + w) * 8 - 1, (y + h) * 16 - 1
+        across, down = (left + right) // 2, (top + bottom) // 2
+        if quarters:
+            # The corners, and each side of the middle to within a dot.
+            for px, py, colour in [(px, py, quarters[(px > across) + 2 * (py > down)]) for px in (left, across - 8, across + 9, right) for py in (top, down - 8, down + 9, bottom)]:
+                assert pixel(px, py) == colour, (name, px, py, pixel(px, py), colour)
+            assert pixel(left - 1, down) != quarters[0] and pixel(across, bottom + 1) not in quarters, name
+        else:
+            assert len({pixel(px, down) for px in range(left, right)}) == 1, "a cover left on the screen"
+        since = len(vm.log)
+        vm.send_bytes(b"n")
+    vm.logged("[PLAY] STREAM 2/2: ", since)
+    vm.send_bytes(b"q")
+    vm.logged("[PLAY] DONE", since)
+    vm.logged("MIND> ", since, timeout=10)
+    return f"the covers of a FLAC (JPEG) and an MP3 (PNG of 1500 by 1500, read in {took} ms) on the screen, a chained Ogg file"
 
 
 def play_levels_check(vm):
@@ -15270,8 +15331,8 @@ def play_check(args, disk):
     at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
     it and none between files that follow (268-APP-0261); then a tone cut in two files, heard as one. On AC'97 then the keys:
     → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops. On HD Audio a playlist,
-    the mouse on play's screen and Enter in fm (268-APP-0259), the kept lists and the last place (268-APP-0260), and
-    the levels its files' tags ask for (268-APP-0262)."""
+    the mouse on play's screen and Enter in fm (268-APP-0259), the kept lists and the last place (268-APP-0260), the
+    covers in its files' tags (268-APP-0264), and the levels the tags ask for (268-APP-0262)."""
     import wave
     play_files(disk)
     results = []
@@ -15310,7 +15371,7 @@ def play_check(args, disk):
             if card == "AC97":
                 keys = play_keys_check(vm)
             else:
-                mouse = play_mouse_check(vm) + "; " + play_lists_check(vm)
+                mouse = play_mouse_check(vm) + "; " + play_lists_check(vm) + "; " + play_covers_check(vm)
                 play_levels_check(vm)
         finally:
             vm.close()
@@ -15372,7 +15433,7 @@ def play_check(args, disk):
             keys += play_keys_heard(left, rate, end)
         else:
             mouse += "; " + play_levels_heard(left, rate, levels[0])
-    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261, 268-APP-0262): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261, 268-APP-0262, 268-APP-0264, 268-APP-0266): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
           "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz and Ogg Opus at 48 kHz heard at their pitch, side, level and length without silences, "
           "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
 

@@ -44,26 +44,48 @@ impl Press {
     pub fn down(&mut self, down: bool) -> bool { let was = core::mem::replace(&mut self.held, down); down && !was }
 }
 
+/// The cells beside a cover that the list keeps, and the rows under one.
+const BESIDE: usize = 40;
+const UNDER: usize = 5;
+/// The rows of the least cover worth showing, and of the largest.
+const COVER: core::ops::RangeInclusive<usize> = 6..=24;
+
 /// The screen's parts in cells: the frame above the buttons; in it the time played on the left of `line`, the bar, and
-/// the rows of the files or of the kept lists.
+/// the rows of the files or of the kept lists; the cover to the right of them all, or between the bar and the rows
+/// where the screen is narrow and tall (268-APP-0264): its column, row, width and height, none where it has no room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     pub cols: usize, pub rows: usize, pub frame: usize, pub buttons: Buttons, pub x: usize, pub width: usize, pub line: usize, pub bar: usize, pub bar_width: usize,
-    pub top: usize, pub room: usize, pub first: usize, pub count: usize,
+    pub top: usize, pub room: usize, pub first: usize, pub count: usize, pub cover: Option<(usize, usize, usize, usize)>,
 }
 
 impl Layout {
     /// `left` and `right`: the cells of the times beside the bar. `count`: the rows there are to show. `scroll`: the
-    /// first one shown, None to keep row `current` in view.
-    pub fn new(cols: usize, rows: usize, buttons: Buttons, left: usize, right: usize, count: usize, current: usize, scroll: Option<usize>) -> Self {
-        let (x, width) = (2, cols.saturating_sub(4));
-        let (line, top) = (5, 7);
+    /// first one shown, None to keep row `current` in view. `fit`: the cells a cover takes in at most so many columns
+    /// and rows, when there is one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(cols: usize, rows: usize, buttons: Buttons, left: usize, right: usize, count: usize, current: usize, scroll: Option<usize>, fit: Option<&dyn Fn(usize, usize) -> (usize, usize)>) -> Self {
+        let (x, mut width) = (2, cols.saturating_sub(4));
+        let (line, mut top) = (5, 7);
         // The buttons give way to the frame on a screen too low for both.
         let frame = rows.saturating_sub(lines(buttons, cols)).max(rows.min(3));
+        let mut cover = None;
+        if let Some(fit) = fit {
+            let most = |rows: usize| rows.min(*COVER.end());
+            let beside = fit(width.saturating_sub(BESIDE + GAP), most(frame.saturating_sub(2)));
+            let under = fit(width, most(frame.saturating_sub(top + UNDER + 2)));
+            if beside.1 >= under.1 && beside.1 >= *COVER.start() {
+                cover = Some((x + width - beside.0, 1, beside.0, beside.1));
+                width -= beside.0 + GAP;
+            } else if under.1 >= *COVER.start() {
+                cover = Some((x, top, under.0, under.1));
+                top += under.1 + 1;
+            }
+        }
         let room = frame.saturating_sub(1).saturating_sub(top);
         let last = count.saturating_sub(room);
         let first = scroll.unwrap_or(current.saturating_sub(room / 2)).min(last);
-        Self { cols, rows, frame, buttons, x, width, line, bar: x + left, bar_width: width.saturating_sub(left + right), top, room, first, count }
+        Self { cols, rows, frame, buttons, x, width, line, bar: x + left, bar_width: width.saturating_sub(left + right), top, room, first, count, cover }
     }
 
     /// Whether the frame has room for the line with the times and the bar.

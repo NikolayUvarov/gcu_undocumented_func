@@ -47,11 +47,11 @@ impl Stream {
         Ok(self.made)
     }
 
-    /// Makes the next chunk of `source`'s sound, as loud as `level` says; false when it has none left.
-    pub fn feed(&mut self, source: &mut Source, level: &Level) -> bool {
+    /// Makes the next chunk of `source`'s sound, as loud as `levels` says for each of its streams; false when it has none left.
+    pub fn feed(&mut self, source: &mut Source, levels: &[Level]) -> bool {
         let read = source.read(&mut self.decoded);
         if read == 0 { return false; }
-        level.apply(&mut self.decoded[..read * 2]);
+        if let Some(level) = levels.get(source.link()) { level.apply(&mut self.decoded[..read * 2]); }
         let Some(resampler) = &mut self.resampler else { return false };
         let made = resampler.process(&self.decoded[..read * 2], &mut self.resampled).1;
         self.fed += read as u64;
