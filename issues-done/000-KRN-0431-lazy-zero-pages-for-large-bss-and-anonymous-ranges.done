@@ -63,7 +63,7 @@ Made by LNK under KRN's review, on `claude/000-KRN-0431-lazy-zero-pages`. It is 
     | `memlazy.elf` | x86-64 | 0x688 | 0x10003000 (256 MiB) | 8 MiB, from its own `request!` | 1024 pages, 4 MiB, at most in the runs that must fit; `past` goes past the quota on purpose |
     | `memlazy.elf` | aarch64 | 0x710 | 0x10004000 (256 MiB) | the same | the same |
 
-    - Both touch counts are measured: `lazy_pages_check` compares the pool's free frames with the pages touched.
+    - Both touch counts are measured by `lazy_pages_check`, from the fall of the pool's free frames. With the 1024 pages spread over the whole `.bss`, the program takes 6815 KiB on x86-64, page tables and the mapping table included.
     - No other image reaches 2 MiB, so every service and program with a quota from `init`, `loader` or `data/memory.conf` pays for its `.bss` as before. No quota was raised.
     - The nearest below it is `parse.elf`: 1.98 MiB of whole pages on both architectures, 16 KiB short of `LAZY_BSS_MIN`. If it grows past that, its `.bss` counts against its own quota.
     - The list holds for these builds only. It does not cover programs installed from packages or branches not in this one.
@@ -73,4 +73,4 @@ Made by LNK under KRN's review, on `claude/000-KRN-0431-lazy-zero-pages`. It is 
   - aarch64: all 20 aarch64 groups of `scripts/ci_local.sh` at b862a7bbf (acc-1, acc-2, x32-128), and again at 000-LNK-0064's dbddb14ba, which contains this branch.
   - Every x86 group and the host groups at 000-LNK-0064's head, which contains this branch: the `smp` suite on 4 CPUs and on one, `memory` with the two changed checks, and the rest.
   - The evidence row is in `docs/profile/evidence.md`.
-
+  - After KRN's review, at ea5981b15 on LEG9: `ladybird_kernel` and `memory` on 4 CPUs, and the host tests' crates part. The first `ladybird_kernel` run waited past the prompt's time while other builds held the host at a load above 40; its record shows the disk still being read. Two runs without that load passed.
