@@ -700,3 +700,26 @@ fn motion_and_changed_signal_do_not_start_a_new_survey() {
     assert!(matches!(w.pointer(4, 4, false, 0, (100, 30), &mut demo, |_| {}), Flow::Motion));
     assert_eq!(demo.scans, scans);
 }
+
+#[test]
+fn a_failed_forget_does_not_claim_either_success_or_missing_support() {
+    struct Store(Refusal);
+    impl Station for Store {
+        fn scan(&mut self) -> Result<Vec<Network>, Refusal> { Demo::new().scan() }
+        fn join(&mut self, _: &[u8], _: &str, _: bool) -> Result<(), Refusal> { unreachable!() }
+        fn status(&mut self) -> Result<Link, Refusal> { Ok(Link::Off) }
+        fn leave(&mut self) -> Result<(), Refusal> { unreachable!() }
+        fn forget(&mut self, _: &[u8]) -> Result<bool, Refusal> { Err(self.0.clone()) }
+    }
+    for error in [Refusal::Busy, Refusal::Lost, Refusal::Unsupported, Refusal::Denied] {
+        let mut store = Store(error.clone());
+        let mut w = Wifi::new(false);
+        w.refresh(&mut store);
+        w.key(char_key('f'), &mut store, |_| {});
+        match error {
+            Refusal::Unsupported => assert!(w.notice.contains("does not remember networks")),
+            Refusal::Denied => assert!(w.notice.contains("change badge")),
+            _ => assert!(w.notice.starts_with("Removal unconfirmed"), "{}", w.notice),
+        }
+    }
+}
