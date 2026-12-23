@@ -791,7 +791,7 @@ python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 \
 python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --cpus 1 \
   --busy-elf /tmp/mind-core-busy_app.elf \
   --isolation-elf /tmp/mind-core-isolation_app.elf --heap-elf /tmp/mind-core-heap_app.elf \
-  --suites smp,isolation,heap,services
+  --suites smp,isolation,heap,services,ladybird_kernel
 ```
 
 The suites number applications from 1; the harness counts the boot services in `ps` at startup, adds that number when it sends `fg`/`kill`/`logs` and subtracts it from `PID=` in the output.
