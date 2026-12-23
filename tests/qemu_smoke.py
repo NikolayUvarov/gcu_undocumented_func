@@ -1775,6 +1775,15 @@ def shell_suite(vm):
     vm.expect("MODE=LIST ROWS=9 AT=MIND-Lab LINK=OFF", after="[WIFI] READY")
     vm.send_bytes(b"\r")
     vm.expect("[WIFI] MODE=PASSPHRASE MIND-Lab REMEMBER=true")
+    # wifi.wit 1.5: with Remember ticked the box says the key is kept only once joined (100005-APP-0252).
+    for _ in range(20):
+        time.sleep(.2)
+        screen = screen_text(vm)
+        vm.serial(enter=False)
+        if any(canon("Kept once joined; a wrong password keeps the old key") in row for row in screen):
+            break
+    else:
+        raise AssertionError(screen)
     typed_as_dots("correct horse")
     vm.send_bytes(b"\r")
     vm.expect("LINK=JOINED MIND-Lab 02:4D:49:4E:44:01")
@@ -1789,8 +1798,8 @@ def shell_suite(vm):
     vm.send_bytes(b"q")
     vm.expect("SHELL RESUMED.")
     time.sleep(.2); vm.collect(); vm.output = ""
-    print("PASS: wifi without a station says so; wifi --demo joins MIND-Lab with a passphrase shown as dots, and its country "
-          "list finds UZ and applies it", flush=True)
+    print("PASS: wifi without a station says so; wifi --demo joins MIND-Lab with a passphrase shown as dots, Remember saying "
+          "the key is kept only once joined, and its country list finds UZ and applies it", flush=True)
     early_end_check(vm)
     # battery (211-APP-0070): QEMU's firmware names no embedded controller, so no battery service runs.
     require(vm.command("battery"), "NO BATTERY SERVICE")

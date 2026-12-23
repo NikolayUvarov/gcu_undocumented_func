@@ -541,3 +541,5 @@ sentence in `docs/tools/README.md` and `README_RU.md`. `join`'s signature is unc
 that `keystore` cannot list its networks or keeps 16 other names, so `wifi`'s join without saving still applies to it.
 A refusal by `keystore` after the link is up is not answered to the client: `wlan` logs `[WLAN] <name> NOT REMEMBERED:
 <why>` and the link stays up. [The station](../docs/network/station.md) has the order.
+
+Taken into [100005-APP-0252](../issues-done/100005-APP-0252-wifi-says-a-key-is-kept-only-after-the-link.done) on 2026-12-23, and done there.
