@@ -15186,7 +15186,7 @@ def play_check(args, disk):
     at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
     it. On AC'97 then the keys:
     → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops. On HD Audio a playlist,
-    the mouse on play's screen and Enter in fm (268-APP-0259)."""
+    the mouse on play's screen and Enter in fm (268-APP-0259), the kept lists and the last place (268-APP-0260)."""
     import wave
     play_files(disk)
     results = []
@@ -15219,7 +15219,7 @@ def play_check(args, disk):
             if card == "AC97":
                 keys = play_keys_check(vm)
             else:
-                mouse = play_mouse_check(vm)
+                mouse = play_mouse_check(vm) + "; " + play_lists_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-play-{card}.log").write_text(vm.log)
@@ -15266,9 +15266,68 @@ def play_check(args, disk):
         results.append(f"{card} peak {max(abs(x) for x in left[runs[0][1]:runs[0][2]])}, filters {filters} ms")
         if card == "AC97":
             keys += play_keys_heard(left, rate, end)
-    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
           "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz and Ogg Opus at 48 kHz heard at their pitch, side, level and length without silences, "
           "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
+
+
+def play_lists_check(vm):
+    """268-APP-0260: K keeps the list under the name typed; play alone goes on with the last list from the file and the
+    second it stopped at, repeating as before; L shows the kept lists, Enter plays one and Del removes it; `play @NAME`
+    plays one and says when there is none. Its directory is refused to the shell."""
+    def key(data, text):
+        since = len(vm.log)
+        vm.send_bytes(data)
+        vm.logged(text, since, timeout=15)
+        return since
+    vm.send("play music/d.wav long.wav\n")
+    vm.expect("[PLAY] long.wav: WAV 48000 HZ, 2 CHANNELS, 16 BITS, 0:24", timeout=30)
+    key(b"r", "[PLAY] REPEAT ALL")
+    vm.send_bytes(b"k")  # it offers "list 1"
+    time.sleep(.3)
+    vm.keep("play-name", vm.screenshot())
+    key(b"\x7f2\r", "[PLAY] KEPT AS list 2")
+    since = len(vm.log)
+    vm.send_bytes(b"k\x7f2\r")  # the name is taken: the first Enter only says so
+    time.sleep(.5)
+    vm.collect()
+    assert "KEPT AS" not in vm.log[since:], vm.log[since:]
+    key(b"\r", "[PLAY] KEPT AS list 2")
+    vm.send_bytes(b"\x1b[C")
+    time.sleep(1)
+    since = key(b"q", "[PLAY] DONE")
+    ended = re.search(r"long\.wav ENDED AT 0:(\d\d)", ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    assert ended and int(ended[1]) >= 11, vm.log[since:][-1000:]
+    vm.logged("MIND> ", since, timeout=10)
+    since = len(vm.log)
+    vm.send("play\n")
+    vm.logged(f"[PLAY] THE LAST LIST: 2 FILES, FROM FILE 2 AT 0:{ended[1]}", since, timeout=15)
+    vm.logged("[PLAY] long.wav: WAV", since, timeout=15)
+    time.sleep(1)
+    since = key(b"n", "[PLAY] 1/2 music/d.wav")  # it repeats, as before
+    again = re.search(r"long\.wav ENDED AT 0:(\d\d)", ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    assert again and 0 <= int(again[1]) - int(ended[1]) <= 6, (ended[1], vm.log[since:][-1000:])
+    vm.logged("[PLAY] long.wav: WAV", since, timeout=15)
+    vm.send_bytes(b"l")
+    time.sleep(.3)
+    vm.keep("play-lists", vm.screenshot())
+    since = key(b"\r", "[PLAY] LIST list 2: 2 FILES")
+    vm.logged("[PLAY] 1/2 music/d.wav", since, timeout=15)
+    vm.logged("[PLAY] DONE", since, timeout=40)  # a kept list repeats nothing: it ends
+    vm.logged("MIND> ", since, timeout=10)
+    vm.send("play @list 2\n")
+    vm.expect("[PLAY] LIST list 2: 2 FILES", timeout=15)
+    vm.expect("[PLAY] long.wav: WAV", timeout=15)
+    vm.send_bytes(b"l")
+    time.sleep(.3)
+    key(b"\x1b[3~", "[PLAY] list 2 REMOVED")
+    vm.send_bytes(b"\x1b")
+    time.sleep(.5)
+    since = key(b"q", "[PLAY] DONE")
+    vm.logged("MIND> ", since, timeout=10)
+    require(vm.command("play @list", timeout=15), "[PLAY] LIST list: CANNOT READ IT: NotFound")
+    require(vm.command("ls system/own/play"), "DENIED")
+    return f"a list kept, picked, played by name and removed; play alone goes on at 0:{ended[1]} of the second file"
 
 
 def play_mouse_check(vm):

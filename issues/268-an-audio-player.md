@@ -49,7 +49,7 @@ Each decoder is our own `no_std` code, tested on the host bit for bit, or within
 **The player:**
 - play, pause, stop, the next and the previous, seeking by keys and the mouse;
 - repeat one or all, shuffle;
-- a playlist of files and directories, saved as M3U8 in `data/apps/play/`;
+- a playlist of files and directories, saved as M3U8 in `play`'s own directory, `system/own/play/`;
 - the place in the last playlist kept across restarts;
 - the tags and the cover (PNG or JPEG) in the window.
 
@@ -85,6 +85,8 @@ Each decoder is our own `no_std` code, tested on the host bit for bit, or within
 - **2026-12-23, MP3:** [268-APP-0256](../issues-done/268-APP-0256-an-mp3-decoder.done), `mind::mp3`, decodes MPEG-1, 2 and 2.5 Layer III in integers. It handles the reservoir, CRC, the gapless trim, ID3 tags and seeking, and `play` reads MP3 with it. On the host it comes within 2.9 RMS and 19 largest 24-bit steps of FFmpeg's decoder on files of all nine rates ([knowledge/34](../knowledge/34-mp3-decoding.md)). The `audio` suite heard an MP3 beside the FLAC and WAVs. Untested: mixed blocks and intensity stereo, which no encoder at hand writes. Next: Ogg Vorbis and Opus; MP3's covers.
 - **2026-12-23, Ogg Vorbis:** [268-APP-0257](../issues-done/268-APP-0257-an-ogg-vorbis-decoder.done), `mind::ogg` and `mind::vorbis`, decode Ogg Vorbis in integers: floor 1, residues 0 to 2, coupling, the trim its granule positions give, comments and seeking. `play` reads Ogg Vorbis with them. On the host they come within 0.66 RMS and 2 largest 24-bit steps of FFmpeg's decoder on libvorbis' files from 8 to 96 kHz, mono to 5.1 ([knowledge/35](../knowledge/35-vorbis-decoding.md)). The `audio` suite heard an Ogg Vorbis beside the other formats. Not read: floor 0 and chained streams.
 - **2026-12-23, Ogg Opus:** [268-APP-0258](../issues-done/268-APP-0258-an-opus-decoder.done), `mind::opus`, a port of RFC 6716's reference decoder with RFC 8251's changes, and our own Ogg Opus reader. `play` reads Ogg Opus with them. RFC 8251's twelve test vectors pass, run by hand, the SILK ones to the byte; on files of libopus the SILK samples are the same and CELT's within 18 steps of 16 bits ([knowledge/36](../knowledge/36-opus-decoding.md)). The `audio` suite heard an Ogg Opus beside the other formats. That completes the plan's first three groups of formats. Next: the player's own parts (the mouse, `fm`'s Enter, playlists, gapless playback); AAC and ALAC wait for the check of their licences and patents.
+- **2026-12-23, the list and the mouse:** [268-APP-0259](../issues-done/268-APP-0259-play-lists-mouse-and-fm.done). `play` repeats the list or a file, shuffles, reads M3U8 playlists from their own directory and takes presses on the bar, the list and the bottom line; Enter in `fm` plays a sound or a playlist. The plan's `data/apps/play/` is closed to programs: a playlist and the last place go to `play`'s own directory, `system/own/play/` (000-KRN-0170).
+- **2026-12-23, what it keeps:** [268-APP-0260](../issues-done/268-APP-0260-play-keeps-lists-and-the-place.done). `play` alone goes on with the last list from the file and the second it stopped at; K keeps a list under a name, L picks one to play or remove, and `play @NAME` plays one. Next: gapless playback, ReplayGain and MP3's covers.
 
 ## Related
 

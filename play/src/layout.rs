@@ -3,19 +3,37 @@
 
 /// What a key or a press on the screen asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Act { Pause, Back, On, Previous, Next, Quit, Repeat, Shuffle, Seek { cell: usize, of: usize }, File(usize) }
+pub enum Act {
+    Pause, Back, On, Previous, Next, Quit, Repeat, Shuffle, Seek { cell: usize, of: usize }, Row(usize),
+    /// The name to keep the list under is asked; the kept lists are shown; either is left again (268-APP-0260).
+    Name, Lists, Leave,
+    /// The list is kept under the name typed; the list picked is played, or removed.
+    Keep, Load, Remove,
+}
 
-/// The bottom line's words, each a button: with a finger or a mouse alone everything is reached.
-pub const BUTTONS: [(&str, Act); 8] = [("Space pause", Act::Pause), ("← 10 s", Act::Back), ("→ 10 s", Act::On), ("P previous", Act::Previous),
-    ("N next", Act::Next), ("Q stop", Act::Quit), ("R repeat", Act::Repeat), ("S shuffle", Act::Shuffle)];
+/// Words at the foot of the screen, each a button: with a finger or a mouse alone everything is reached.
+pub type Buttons = &'static [(&'static str, Act)];
+pub const PLAYING: Buttons = &[("Space pause", Act::Pause), ("← 10 s", Act::Back), ("→ 10 s", Act::On), ("P previous", Act::Previous), ("N next", Act::Next),
+    ("Q stop", Act::Quit), ("R repeat", Act::Repeat), ("S shuffle", Act::Shuffle), ("K keep the list", Act::Name), ("L lists", Act::Lists)];
+pub const NAMING: Buttons = &[("Enter keep the list", Act::Keep), ("Esc back", Act::Leave)];
+pub const LISTS: Buttons = &[("Enter play", Act::Load), ("Del remove", Act::Remove), ("Esc back", Act::Leave)];
 /// Cells between two buttons, and before the first.
 const GAP: usize = 2;
 
-/// The column each button starts at, for as many as fit whole in `cols`.
-pub fn buttons(cols: usize) -> impl Iterator<Item = (usize, &'static str, Act)> {
-    BUTTONS.iter().scan(1, |at, &(text, act)| { let x = *at; *at += text.chars().count() + GAP; Some((x, text, act)) })
-        .take_while(move |(x, text, _)| x + text.chars().count() <= cols)
+/// Where each button is in `cols` cells, over as many lines as they need: the column, the line and the button. One
+/// wider than the screen has a line of its own.
+pub fn place(buttons: Buttons, cols: usize) -> impl Iterator<Item = (usize, usize, &'static str, Act)> {
+    buttons.iter().scan((1, 0), move |(x, line), &(text, act)| {
+        let width = text.chars().count();
+        if *x > 1 && *x + width > cols { (*x, *line) = (1, *line + 1); }
+        let at = (*x, *line, text, act);
+        *x += width + GAP;
+        Some(at)
+    })
 }
+
+/// The lines the buttons take.
+pub fn lines(buttons: Buttons, cols: usize) -> usize { place(buttons, cols).last().map_or(0, |(_, line, _, _)| line + 1) }
 
 /// The button as last seen, so that one press asks once however long it is held.
 #[derive(Default)]
@@ -26,37 +44,46 @@ impl Press {
     pub fn down(&mut self, down: bool) -> bool { let was = core::mem::replace(&mut self.held, down); down && !was }
 }
 
-/// The screen's parts in cells: the time played on the left of `line`, the bar, and the list's rows.
+/// The screen's parts in cells: the frame above the buttons; in it the time played on the left of `line`, the bar, and
+/// the rows of the files or of the kept lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Layout { pub cols: usize, pub rows: usize, pub x: usize, pub width: usize, pub line: usize, pub bar: usize, pub bar_width: usize, pub top: usize, pub room: usize, pub first: usize, pub files: usize }
+pub struct Layout {
+    pub cols: usize, pub rows: usize, pub frame: usize, pub buttons: Buttons, pub x: usize, pub width: usize, pub line: usize, pub bar: usize, pub bar_width: usize,
+    pub top: usize, pub room: usize, pub first: usize, pub count: usize,
+}
 
 impl Layout {
-    /// `left` and `right`: the cells of the times beside the bar. `scroll`: the list's first row, None to keep file
-    /// `current` in view.
-    pub fn new(cols: usize, rows: usize, left: usize, right: usize, files: usize, current: usize, scroll: Option<usize>) -> Self {
+    /// `left` and `right`: the cells of the times beside the bar. `count`: the rows there are to show. `scroll`: the
+    /// first one shown, None to keep row `current` in view.
+    pub fn new(cols: usize, rows: usize, buttons: Buttons, left: usize, right: usize, count: usize, current: usize, scroll: Option<usize>) -> Self {
         let (x, width) = (2, cols.saturating_sub(4));
         let (line, top) = (5, 7);
-        let room = rows.saturating_sub(2).saturating_sub(top);
-        let last = files.saturating_sub(room);
+        // The buttons give way to the frame on a screen too low for both.
+        let frame = rows.saturating_sub(lines(buttons, cols)).max(rows.min(3));
+        let room = frame.saturating_sub(1).saturating_sub(top);
+        let last = count.saturating_sub(room);
         let first = scroll.unwrap_or(current.saturating_sub(room / 2)).min(last);
-        Self { cols, rows, x, width, line, bar: x + left, bar_width: width.saturating_sub(left + right), top, room, first, files }
+        Self { cols, rows, frame, buttons, x, width, line, bar: x + left, bar_width: width.saturating_sub(left + right), top, room, first, count }
     }
 
     /// Whether the frame has room for the line with the times and the bar.
-    pub fn has_line(&self) -> bool { self.line + 2 < self.rows }
+    pub fn has_line(&self) -> bool { self.line + 1 < self.frame }
 
     /// What a press at a cell asks for.
     pub fn at(&self, x: usize, y: usize) -> Option<Act> {
-        if y + 1 == self.rows { return buttons(self.cols).find(|(at, text, _)| (*at..at + text.chars().count()).contains(&x)).map(|(_, _, act)| act); }
+        if y >= self.rows { return None; }
+        if y >= self.frame {
+            return place(self.buttons, self.cols).find(|(at, line, text, _)| self.frame + line == y && (*at..at + text.chars().count()).contains(&x)).map(|(_, _, _, act)| act);
+        }
         if !(self.x..self.x + self.width).contains(&x) { return None; }
         if self.has_line() && y == self.line {
             if x < self.bar { return Some(Act::Pause); }
             return (x < self.bar + self.bar_width).then(|| Act::Seek { cell: x - self.bar, of: self.bar_width });
         }
         let index = self.first + y.checked_sub(self.top)?;
-        (y < self.top + self.room && index < self.files).then_some(Act::File(index))
+        (y < self.top + self.room && index < self.count).then_some(Act::Row(index))
     }
 
-    /// The list's first row after `steps` of the wheel, three rows each.
-    pub fn scrolled(&self, steps: i32) -> usize { self.first.saturating_add_signed(steps as isize * 3).min(self.files.saturating_sub(self.room)) }
+    /// The first row shown after `steps` of the wheel, three rows each.
+    pub fn scrolled(&self, steps: i32) -> usize { self.first.saturating_add_signed(steps as isize * 3).min(self.count.saturating_sub(self.room)) }
 }
