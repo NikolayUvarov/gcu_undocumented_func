@@ -6,6 +6,19 @@
 
 The kernel track numbers its own tasks (`NNN-KRN-MMMM`), so requests from other tracks wait here. The kernel track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
+## The programs' request words without a file read each (APP, 2026-12-23, for 205-APP-0193)
+
+- **What `wm` needs.** Its menu and touch launcher sort the programs by their request word: a window manager, a console program or a window program. Today `wm` asks `inspect-requests` once per program (`idl/loader.wit`). Each time, the loader opens the program's ELF and reads its note (`request_words` in `loader/src/main.rs`).
+- **What it costs.** About 30 ms a program. In this track's container (QEMU TCG, 4 CPUs, 77 programs), `wm`'s line `[WM] PROGRAMS: 77 IN 8 CATEGORIES IN … MS` said:
+  - 3.5 to 7.7 s in the `hub`, `net`, `wm` and `tablet` suites (2026-12-16 to 2026-12-23);
+  - 13.6 to 49.4 s in the `latency` suite at 3440 × 1440, where `wm` wakes late (2026-12-16).
+- **Why it holds input up.** Each call blocks `wm`'s loop, and a key or a pointer move that comes meanwhile waits for it. Two reads a pass took 0.15 to 0.8 s in the slow mode (205-APP-0193). Since 2026-12-16 `wm` reads only after 500 ms without input, but an input that comes during a read still waits.
+- **Why APP cannot fix it alone.** A program has one thread, and `ipc` calls are synchronous, so `wm` cannot move the reads off its loop.
+- **Asked.** One of these, as KRN prefers:
+  1. `list-after` gives each program's request word beside its name and size, in a new minor version of `loader.wit`, from words the loader read once. For example, the loader keeps them by name and size after a first read, or reads them between its other requests after its start. `wm` then reads the catalogue in a page or two.
+  2. Or the loader keeps the words it has read, by name and size, so `inspect-requests` on an unchanged file answers without a read. This helps only `wm`'s later starts in one boot.
+- **APP's part after it.** `wm` reads the catalogue that way and drops its reads a pass (`Programs::step` in `wm/src/main.rs`).
+
 MOB's A733 GMAC210 resources (2026-12-11, for 205-DRV-0140; written on MOB's branch) became [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done), delegated to MOB (2026-12-12).
 
 MOB's A733 USB platform grants and storage service binding (2026-12-10) became [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md) (2026-12-10).
