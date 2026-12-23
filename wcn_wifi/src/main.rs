@@ -23,6 +23,7 @@ mod replies;
 mod services;
 mod startup;
 mod survey;
+mod station_events;
 mod station_service;
 use wcn_wifi::wmi_htt;
 

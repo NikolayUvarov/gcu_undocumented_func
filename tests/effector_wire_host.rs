@@ -378,3 +378,15 @@ fn direct_v1_in_the_poll_the_heartbeat_and_the_check() {
     with_values(r#"{"status":"ok","direct_active":""}"#, |v| assert_eq!(direct_active(v, "cmd-9"), Ok(false)));
     with_values(r#"{"status":"ok"}"#, |v| assert_eq!(direct_active(v, "cmd-9"), Ok(false)));
 }
+
+#[test]
+fn only_the_live_ring_repeats_the_current_native_identity() {
+    let id = "mind-boot-41";
+    assert_eq!(ring_boot_id("ring", id), Some(id));
+    for path in ["boot", "log:/ring", "ring.log", "RING", "ring ", ""] {
+        assert_eq!(ring_boot_id(path, id), None);
+    }
+    for invalid in ["", ".", "..", "stale\nheader", "two words", &"x".repeat(129)] {
+        assert_eq!(ring_boot_id("ring", invalid), None);
+    }
+}
