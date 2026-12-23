@@ -50,6 +50,7 @@ mod a733_cpu_clock;
 mod proxy_mode;
 mod hardware;
 mod legacy;
+mod nvme_policy;
 mod safe;
 mod services;
 
@@ -578,7 +579,7 @@ impl Init {
         let mut candidates = [None; 4];
         let (mut found, mut named_seen, mut boot_disks, boot) = (0, false, 0, self.boot_volume);
         for name in services::STORE_DRIVERS {
-            if !self.running(service_index(name)) { continue; }
+            if !self.nodes.nvme.may_lend(name) || !self.running(service_index(name)) { continue; }
             let Ok(keeper) = self.keeper(name) else { continue };
             let Ok(client) = ipc::mint_badged(keeper, CLIENT, 0) else { continue };
             match mind::block::Device::open(Endpoint(client)) {
@@ -1586,7 +1587,11 @@ impl Init {
                 let device = platform::find_device(0x01_08_02, 0xFF_FF_FF, instance)?; self.devices[index] = Some(device);
                 grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); grants.copy(SLOT_MEM, self.dma(index, NVME_DMA_BYTES)?, 0);
-                if instance > 0 { let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{}", instance)); }
+                self.nodes.nvme.argument(instance, &mut args).map_err(|_| Error::Invalid)?;
+                if instance == 0 && !self.nodes.nvme.may_lend(name) {
+                    let mode = if self.nodes.nvme == nvme_policy::Policy::ReadOnly { "READ-ONLY" } else { "nvme-write" };
+                    mind::println!("[INIT] nvme: {}, NO CLIENT FOR VFS_SERVER OR BLOCKSTORE", mode);
+                }
             }
             // The Allwinner SD slot (100004-KRN-0299, for 100004-MOB-0005): the first sunxi MMC node's registers, its compatible
             // string, and `ro` until link.conf has `mmc-write`, as no board has yet read its card through this driver.
@@ -1892,7 +1897,7 @@ impl Init {
                 (self.vfs_parts, self.vfs_whole) = ([None; VFS_PARTS], [false; UNITS]);
                 // The live system's volume in memory first: on a disc no other driver shows it (352-KRN-0268).
                 for driver in services::VFS_DRIVERS {
-                    if Some(driver) == store.0 || Some(driver) == store.1 || !self.running(service_index(driver)) { continue; }
+                    if !self.nodes.nvme.may_lend(driver) || Some(driver) == store.0 || Some(driver) == store.1 || !self.running(service_index(driver)) { continue; }
                     let before = self.vfs_parts.iter().flatten().count();
                     if self.vfs_windows(driver).is_none() {
                         if slot < SLOT_BLOCK_FIRST + BLOCK_DEVICES {
@@ -3674,7 +3679,7 @@ fn boot(info: &'static BootInfo) {
         policy => { let mut word = [0u8; 48]; let n = policy.word(&mut word); mind::println!("[INIT] PLATFORM POWER POLICY FOR WLAN: UNKNOWN ({}): HELD BACK, NOT ENFORCED; ONLY rtw89_wifi IS GIVEN THE WORD", core::str::from_utf8(&word[17.min(n)..n]).unwrap_or("?")); }
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
-    init.nodes = hardware::platform_nodes();
+    init.nodes = hardware::platform_nodes(init.link.as_ref().map_or(&[], |words| words.as_slice()));
     // The A733's CPU clocks, read with mask 0 and written nowhere (205-DRV-0153).
     if let Some(node) = init.nodes.a733_cpu_clock { a733_cpu_clock_line(node); }
     // The second console channel (100004-KRN-0378): the kernel opens the H5's UART1 for it; no other board has one.
