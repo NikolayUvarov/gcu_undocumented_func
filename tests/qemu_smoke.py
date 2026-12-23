@@ -15123,7 +15123,8 @@ def play_files(disk):
     scale and 660 Hz on the right at a quarter (tests/data/flac/play_tone.flac); b.wav, 0.8 s of 24-bit 96 kHz in six
     channels, 1000 Hz front left, 1500 Hz front right and 50 Hz in the LFE, the rest silent; c.wav, text; d.wav, 0.6 s of
     700 Hz at half scale, 8-bit mono at 8 kHz; e.mp3, a.flac's tones through LAME at 128 kbit/s (268-APP-0256,
-    tests/data/mp3/play_tone.mp3). long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
+    tests/data/mp3/play_tone.mp3); c.ogg, the same tones through libvorbis at quality 4 (268-APP-0257,
+    tests/data/vorbis/play_tone.ogg), named to play between b.wav's tone and d.wav's. long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
     so that the capture says where playing was."""
     def wav(path, rate, channels, bits, frames, tag=1):
         width = bits // 8
@@ -15135,6 +15136,7 @@ def play_files(disk):
     music.mkdir()
     shutil.copyfile(ROOT / "tests/data/flac/play_tone.flac", music / "a.flac")
     shutil.copyfile(ROOT / "tests/data/mp3/play_tone.mp3", music / "e.mp3")
+    shutil.copyfile(ROOT / "tests/data/vorbis/play_tone.ogg", music / "c.ogg")
     six = []
     for i in range(int(96000 * 0.8)):
         t = i / 96000
@@ -15170,7 +15172,8 @@ def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
 
 def play_check(args, disk):
     """268-APP-0255: play on AC'97 and on HD Audio. A directory's files in name order: a FLAC at 44.1 kHz, a 96 kHz WAV
-    in six channels mixed to stereo, a text refused, an 8 kHz 8-bit WAV, an MP3 at 44.1 kHz (268-APP-0256); each is heard
+    in six channels mixed to stereo, an Ogg Vorbis at 44.1 kHz (268-APP-0257), a text refused, an 8 kHz 8-bit WAV, an MP3
+    at 44.1 kHz (268-APP-0256); each is heard
     at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
     it. On AC'97 then the keys:
     → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops."""
@@ -15182,16 +15185,18 @@ def play_check(args, disk):
         wav = Path(tempfile.gettempdir()) / f"mind-core-play-{card}.wav"
         vm = VM(args, disk.relative_to(ROOT).as_posix(), audio=str(wav), audio_card=card)
         try:
-            require(vm.command("play --help"), "play — WAV, FLAC and MP3 files through the audio gateway.")
+            require(vm.command("play --help"), "play — WAV, FLAC, MP3 and Ogg Vorbis files through the audio gateway.")
             require(vm.command("play"), "PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)")
             require(vm.command("play nosuch.wav"), "[PLAY] nosuch.wav: CANNOT OPEN IT: ")
             time.sleep(1)
             vm.send("play music\n")
             log = vm.expect("MIND> ", timeout=90, after="[PLAY] DONE")
-            for line in ("[PLAY] 1/5 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
+            for line in ("[PLAY] 1/6 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
                          "[PLAY] TITLE: Тон 440", "[PLAY] ARTIST: MIND Core", "[PLAY] music/a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
                          "[PLAY] music/b.wav: WAV 96000 HZ, 6 CHANNELS, 24 BITS, 0:00", "[PLAY] music/b.wav ENDED AT 0:00, 0 UNDERRUNS",
-                         "[PLAY] music/c.wav: NOT A FORMAT PLAY READS (WAV, FLAC, MP3)", "[PLAY] music/d.wav: WAV 8000 HZ, 1 CHANNELS, 8 BITS, 0:00",
+                         "[PLAY] music/c.ogg: OGG 44100 HZ, 2 CHANNELS, VORBIS 128 KBIT/S, 0:01",
+                         "[PLAY] music/c.ogg ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
+                         "[PLAY] music/c.wav: NOT A FORMAT PLAY READS (WAV, FLAC, MP3, OGG VORBIS)", "[PLAY] music/d.wav: WAV 8000 HZ, 1 CHANNELS, 8 BITS, 0:00",
                          "[PLAY] music/d.wav ENDED AT 0:00, 0 UNDERRUNS",
                          "[PLAY] music/e.mp3: MP3 44100 HZ, 2 CHANNELS, MPEG-1 LAYER III 128 KBIT/S, 0:01",
                          "[PLAY] music/e.mp3 ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED", "[PLAY] DONE"):
@@ -15212,12 +15217,12 @@ def play_check(args, disk):
         assert loud, f"{card} played nothing"
         end = next((loud[k - 1] for k in range(1, len(loud)) if loud[k] - loud[k - 1] > rate), loud[-1]) + 1
         runs = [run for run in tone_runs(left, rate, loud[0], end, (440, 1000, 700)) if run[0]]
-        assert [run[0] for run in runs] == [440, 1000, 700, 440], runs
+        assert [run[0] for run in runs] == [440, 1000, 440, 700, 440], runs
         levels = []
         # Measured over 0.2 s, a whole number of every tone's cycles: no leak from one into another's measure.
         def power(samples, at, hz):
             return tone_power(samples, rate, at, hz, seconds=0.2)
-        for (hz, first, last), seconds, other in zip(runs, (1.5, 0.8, 0.6, 1.5), (660, 1500, 700, 660)):
+        for (hz, first, last), seconds, other in zip(runs, (1.5, 0.8, 1.5, 0.6, 1.5), (660, 1500, 660, 700, 660)):
             assert abs((last + int(rate * 0.04) - first) / rate - seconds) < 0.08, (hz, (last - first) / rate)
             middle = (first + last) // 2 - int(rate * 0.1)
             assert power(right, middle, other) > 20 * max(power(right, middle, hz) if hz != other else 0, 1), (hz, "the right")
@@ -15235,14 +15240,15 @@ def play_check(args, disk):
                 assert power(left, middle, 50) < levels[1] / 20 and power(left, middle, 1500) < levels[1] / 20, "b.wav's mixdown"
         # The six channels' front left in the left with the centre's and the surround's weights (-7.66 dB); d.wav at half scale.
         assert abs(levels[1] / levels[0] - 16384 / 39554) < 0.02, levels
-        assert abs(levels[2] / levels[0] - 63.5 / 64) < 0.03, levels
-        # LAME as FFmpeg 6.1.1 drives it gives the tone 0.950 of its level (tests/mp3_host.rs).
-        assert abs(levels[3] / levels[0] - 0.950) < 0.03, levels
+        assert abs(levels[3] / levels[0] - 63.5 / 64) < 0.03, levels
+        # libvorbis keeps the tone's level (tests/vorbis_host.rs); LAME as FFmpeg 6.1.1 drives it gives 0.950 of it (tests/mp3_host.rs).
+        assert abs(levels[2] / levels[0] - 1.0) < 0.03, levels
+        assert abs(levels[4] / levels[0] - 0.950) < 0.03, levels
         results.append(f"{card} peak {max(abs(x) for x in left[runs[0][1]:runs[0][2]])}, filters {filters} ms")
         if card == "AC97":
             keys += play_keys_heard(left, rate, end)
-    print("PASS: play (268-APP-0255, 268-APP-0256): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, 8-bit WAV "
-          "at 8 kHz and MP3 at 44.1 kHz heard at their pitch, side, level and length without silences, a text refused; " + "; ".join(results) + "; " + keys, flush=True)
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+          "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz and MP3 at 44.1 kHz heard at their pitch, side, level and length without silences, a text refused; " + "; ".join(results) + "; " + keys, flush=True)
 
 
 def play_keys_check(vm):
