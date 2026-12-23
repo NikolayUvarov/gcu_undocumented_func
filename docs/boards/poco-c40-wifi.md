@@ -1359,3 +1359,19 @@ The first post-update endpoint check at 19:43 UTC still denied
 standalone reboot. Updating a slot does not change the owner's policy.
 Use the [phone controls](../../tools/jr510_uboot/README.md#removable-trial-bench-100005-mob-0061)
 and verify `reboot_allowed` separately on the next heartbeat.
+
+### Recovering the A124 boot receipt
+
+The server retained one completed ring collection matching the SHA-256
+of the post-update log above. On LEG9 the operator fetched that operation
+and its artifact, validated ownership and hash with `Client.ring_bytes`,
+then replayed the A124 confirmation through `effector_update.confirm`
+at `30dd8262b` using GET only. The reported receipt matched that
+collection. The replay used the existing update and log results.
+No second update or restart was issued.
+
+A second read at 478.095 s still contained the initial marker and
+three additional markers for this boot (SHA-256
+`d3918539a4cbde43d63199c775d544a90170738b44237b684dbd2f42ffd2314a`).
+This does not exercise rollover. The next USB preflight after rollover
+still needs a fresh link and route in the current ring.
