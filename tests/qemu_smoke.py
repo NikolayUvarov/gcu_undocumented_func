@@ -1025,7 +1025,8 @@ def runtime_refusals_check(vm):
     faults = re.findall(r"^FAULT PID=\d+ CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
     assert faults and (vector is None or faults[-1] == vector), faults
     if vm.arch == "aarch64":  # the shell's `linux` (000-LNK-0064) says why it is refused
-        require(vm.command("linux udprobe"), "LINUX PROGRAMS RUN ON X86-64 ONLY")
+        output = vm.command("linux udprobe")
+        assert output.count("ERROR: ") == 1 and "ERROR: LINUX PROGRAMS RUN ON X86-64 ONLY, UNDER LINUXRT" in output, output
     print(f"PASS: UD_ENTRY refused without a runtime{', SPAWN_RUNTIME refused as invalid' if vm.arch == 'aarch64' else ''}; a native invalid opcode faulted (vector {faults[-1]}) (000-KRN-0430)", flush=True)
 
 
