@@ -32,6 +32,10 @@ impl Entry {
     pub fn is_program(&self) -> bool { !self.dir && self.extension().eq_ignore_ascii_case("elf") }
     /// A script of the shell (`msh`, 000-APP-0067).
     pub fn is_script(&self) -> bool { !self.dir && self.extension().eq_ignore_ascii_case("msh") }
+    /// A sound or a playlist `play` takes (268-APP-0259; `play/src/queue.rs` has the same names).
+    pub fn is_sound(&self) -> bool {
+        !self.dir && ["wav", "flac", "mp3", "ogg", "oga", "opus", "m3u8", "m3u"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind))
+    }
 }
 
 /// A FAT date and time as (year, month, day, hour, minute, second).

@@ -2,7 +2,8 @@
 //! skipped and a cut-short data chunk cut to whole frames, refusals named; FLAC read through mind::flac and MP3 through
 //! mind::mp3 (268-APP-0256, its delay and padding trimmed), Ogg Vorbis through mind::vorbis (268-APP-0257, trimmed by its
 //! granule positions) and Ogg Opus through mind::opus (268-APP-0258, its pre-skip dropped) to the samples the decoder
-//! gives; more channels mixed to stereo without clipping; seeking in each.
+//! gives; more channels mixed to stereo without clipping; seeking in each. The player's own parts (268-APP-0259): the
+//! order of its files with repeating and shuffling, the files a playlist names, and what a press on its screen asks for.
 extern crate alloc;
 
 // source.rs names libmind as `mind`: here that is this crate, which holds libmind's flac.rs, mp3.rs, ogg.rs, opus.rs and
@@ -25,9 +26,15 @@ mod opus;
 #[path = "../libmind/src/vorbis.rs"]
 mod vorbis;
 
+#[path = "../play/src/layout.rs"]
+mod layout;
+#[path = "../play/src/queue.rs"]
+mod queue;
 #[path = "../play/src/source.rs"]
 mod source;
 
+use layout::{buttons, Act, Layout, Press, BUTTONS};
+use queue::{is_playlist, is_sound, playlist, Queue, Repeat, PLAYLIST_FILES};
 use source::{clock, float24, stereo, Refusal, Source, LIMIT};
 
 fn wav(tag: u16, channels: u16, rate: u32, bits: u16, data: &[u8], extensible: bool, extra: &[u8]) -> Vec<u8> {
@@ -361,4 +368,128 @@ fn channels_mix_to_stereo_without_clipping() {
         }
         if n >= 6 { assert_eq!(stereo(&[0, 0, 0, LIMIT, 0, 0, 0, 0][..n]), (0, 0), "{n} channels: LFE"); }
     }
+}
+
+#[test]
+fn a_list_plays_once_unless_it_repeats() {
+    let mut q = Queue::new(3);
+    assert_eq!((q.current(), q.ended(), q.ended(), q.ended()), (Some(0), Some(1), Some(2), None));
+    let mut q = Queue::new(3);
+    assert_eq!((q.previous(), q.next(), q.previous()), (Some(0), Some(1), Some(0)), "nothing before the first file");
+    q.turn_repeat();
+    assert_eq!(q.repeat, Repeat::All);
+    assert_eq!((q.previous(), q.ended(), q.next()), (Some(2), Some(0), Some(1)));
+    q.turn_repeat();
+    assert_eq!(q.repeat, Repeat::One);
+    assert_eq!((q.ended(), q.ended(), q.next(), q.next()), (Some(1), Some(1), Some(2), Some(0)), "N leaves the file that repeats");
+    q.turn_repeat();
+    assert_eq!(q.repeat, Repeat::Off);
+    assert_eq!((q.choose(2), q.choose(3), q.current(), q.ended()), (Some(2), None, Some(2), None));
+    assert_eq!((Queue::new(0).current(), Queue::new(0).next()), (None, None));
+}
+
+#[test]
+fn a_list_of_refused_files_ends_though_it_repeats() {
+    for repeat in 0..3 {
+        let mut q = Queue::new(4);
+        for _ in 0..repeat { q.turn_repeat(); }
+        assert_eq!((q.refused(), q.refused(), q.refused(), q.refused()), (Some(1), Some(2), Some(3), None));
+    }
+    // One of them plays: the list goes round it, and a file that repeats alone is left when it is refused.
+    let mut q = Queue::new(3);
+    q.turn_repeat();
+    for _ in 0..5 { assert_eq!((q.ended(), q.refused(), q.refused()), (Some(1), Some(2), Some(0))); }
+    for _ in 0..5 { assert_eq!((q.next(), q.refused(), q.refused()), (Some(1), Some(2), Some(0))); }
+    q.turn_repeat();
+    assert_eq!((q.choose(1), q.refused()), (Some(1), Some(2)));
+    let mut q = Queue::new(1);
+    q.turn_repeat();
+    assert_eq!(q.refused(), None);
+}
+
+#[test]
+fn shuffling_plays_every_file_once_and_undoes() {
+    let mut firsts = std::collections::HashSet::new();
+    for seed in 0..200u64 {
+        let mut q = Queue::new(8);
+        q.choose(3);
+        q.turn_shuffle(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        assert!(q.shuffled() && q.current() == Some(3), "the file playing goes on");
+        let mut order = vec![3];
+        while let Some(i) = q.ended() { order.push(i); }
+        firsts.insert(order[1]);
+        let mut sorted = order.clone();
+        sorted.sort();
+        assert_eq!(sorted, (0..8).collect::<Vec<_>>(), "{:?}", order);
+        // In order again from the file playing.
+        q.choose(5);
+        q.turn_shuffle(0);
+        assert_eq!((q.shuffled(), q.current(), q.ended(), q.ended(), q.ended()), (false, Some(5), Some(6), Some(7), None));
+    }
+    assert_eq!(firsts.len(), 7, "each of the others comes second for some seed");
+    for files in 0..3 { Queue::new(files).turn_shuffle(1); }
+}
+
+#[test]
+fn a_playlist_names_files_from_its_own_directory() {
+    let text = "\u{feff}#EXTM3U\r\n#EXTINF:3,A title\r\na.flac\r\n\r\n  sub/Моя песня.mp3  \r\n./b.wav\n..\\other\\c.ogg\n/top.opus\nram:d.wav\nhttp://radio.example/x.mp3\nmore.m3u8\n../../../up.wav\n";
+    let (files, skipped) = playlist("data/music/list.m3u8", text.as_bytes());
+    assert_eq!(files, ["data/music/a.flac", "data/music/sub/Моя песня.mp3", "data/music/b.wav", "data/other/c.ogg", "/top.opus", "ram:d.wav"]);
+    assert_eq!(skipped, 3, "a stream, a playlist and a way out above the volume");
+    let from = |path: &str, name: &str| playlist(path, name.as_bytes()).0;
+    assert_eq!(from("list.m3u", "a.wav"), ["a.wav"]);
+    assert_eq!(from("/list.m3u", "x/a.wav"), ["/x/a.wav"]);
+    assert_eq!(from("ram:list.m3u", "a.wav"), ["ram:a.wav"]);
+    assert_eq!(from("ram:/m/list.m3u", "../a.wav"), ["ram:/a.wav"]);
+    assert_eq!(from("ram:m/list.m3u", "/a.wav"), ["ram:/a.wav"]);
+    assert_eq!(playlist("list.m3u", b"caf\xE9.mp3\n..\n.\nok.mp3"), (vec!["ok.mp3".to_string()], 3), "Latin-1 and no file at all");
+    assert_eq!(playlist("list.m3u", b""), (vec![], 0));
+    let many = "a.wav\n".repeat(PLAYLIST_FILES + 7);
+    let (files, skipped) = playlist("list.m3u", many.as_bytes());
+    assert_eq!((files.len(), skipped), (PLAYLIST_FILES, 7));
+    assert!(is_sound("A.FLAC") && is_sound("ж.opus") && !is_sound(".wav") && !is_sound("a.m3u8") && !is_sound("wav"));
+    assert!(is_playlist("x/B.M3U") && is_playlist("ж.m3u8") && !is_playlist("ж") && !is_playlist("m3u"));
+}
+
+#[test]
+fn a_press_asks_once_and_the_next_one_again() {
+    let mut button = Press::default();
+    let seen: Vec<bool> = [false, true, true, false, false, true, false, true].into_iter().map(|down| button.down(down)).collect();
+    assert_eq!(seen, [false, true, false, false, false, true, false, true]);
+}
+
+#[test]
+fn a_press_does_what_is_drawn_there() {
+    let cell = |text: &str| text.chars().count();
+    // 80 columns hold every button; a narrower window those that fit whole, in their order.
+    assert_eq!(buttons(80).count(), BUTTONS.len());
+    let narrow: Vec<_> = buttons(40).map(|(x, text, _)| (x, x + cell(text))).collect();
+    assert!(narrow.len() == 4 && narrow.iter().all(|&(_, end)| end <= 40), "{:?}", narrow);
+    // 100 files, the 50th playing, "> 0:07 " and " 3:00" beside the bar.
+    let l = Layout::new(80, 25, 7, 5, 100, 50, None);
+    for (x, text, act) in buttons(80) {
+        assert_eq!((l.at(x, 24), l.at(x + cell(text) - 1, 24)), (Some(act), Some(act)));
+        assert_eq!(l.at(x + cell(text), 24), None, "between two buttons");
+    }
+    assert_eq!((l.bar, l.bar_width, l.line), (9, 64, 5));
+    assert_eq!((l.at(2, 5), l.at(8, 5)), (Some(Act::Pause), Some(Act::Pause)));
+    assert_eq!((l.at(9, 5), l.at(72, 5), l.at(73, 5)), (Some(Act::Seek { cell: 0, of: 64 }), Some(Act::Seek { cell: 63, of: 64 }), None));
+    // The list: rows 7 to 22, the file playing in the middle; the frame and the lines above ask for nothing.
+    assert_eq!((l.top, l.room, l.first), (7, 16, 42));
+    assert_eq!((l.at(2, 7), l.at(77, 22)), (Some(Act::File(42)), Some(Act::File(57))));
+    for (x, y) in [(2, 6), (2, 23), (0, 7), (78, 7), (2, 1), (2, 0), (200, 7), (2, 200)] { assert_eq!(l.at(x, y), None, "{} {}", x, y); }
+    // The wheel moves the list and stops at its ends.
+    assert_eq!((l.scrolled(1), l.scrolled(-1), l.scrolled(-100), l.scrolled(100)), (45, 39, 0, 84));
+    assert_eq!(Layout::new(80, 25, 7, 5, 100, 50, Some(84)).at(2, 22), Some(Act::File(99)));
+    let short = Layout::new(80, 25, 7, 5, 3, 2, None);
+    assert_eq!((short.at(2, 9), short.at(2, 10), short.scrolled(5)), (Some(Act::File(2)), None, 0));
+    // No size breaks it, and what it answers is a file of the list or a cell of the bar.
+    for cols in 0..90 { for rows in 0..30 { for files in [0, 1, 40] {
+        let l = Layout::new(cols, rows, 7, 5, files, files / 2, None);
+        for x in 0..cols + 2 { for y in 0..rows + 2 { match l.at(x, y) {
+            Some(Act::File(i)) => assert!(i < files),
+            Some(Act::Seek { cell, of }) => assert!(cell < of),
+            _ => {}
+        } } }
+    } } }
 }

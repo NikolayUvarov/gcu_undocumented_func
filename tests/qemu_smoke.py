@@ -15129,7 +15129,8 @@ def play_files(disk):
     tests/data/vorbis/play_tone.ogg), named to play between b.wav's tone and d.wav's; f.opus, 1.5 s at 48 kHz through
     libopus at 96 kbit/s, 550 Hz on the left at half scale and 660 Hz on the right at a quarter (268-APP-0258,
     tests/data/opus/play_tone.opus). long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
-    so that the capture says where playing was."""
+    so that the capture says where playing was. music/more/mix.m3u8 (268-APP-0259): My tone.wav, d.wav's
+    copy beside it, a stream, a file that is not there, and ../d.wav."""
     def wav(path, rate, channels, bits, frames, tag=1):
         width = bits // 8
         data = b"".join(frames)
@@ -15150,6 +15151,9 @@ def play_files(disk):
     wav(music / "b.wav", 96000, 6, 24, six)
     (music / "c.wav").write_text("not a sound at all\n")
     wav(music / "d.wav", 8000, 1, 8, [bytes([128 + int(round(63.5 * math.sin(2 * math.pi * 700 * i / 8000)))]) for i in range(int(8000 * 0.6))])
+    (music / "more").mkdir()
+    shutil.copyfile(music / "d.wav", music / "more/My tone.wav")
+    (music / "more/mix.m3u8").write_text("#EXTM3U\n#EXTINF:0,700 Hz\nMy tone.wav\nhttp://radio.example/x.mp3\ngone.wav\n../d.wav\n")
     frames, phase = [], 0.0
     for i in range(48000 * 24):
         phase += 2 * math.pi * (1000 + 50 * (i // 48000)) / 48000
@@ -15181,14 +15185,15 @@ def play_check(args, disk):
     at 44.1 kHz (268-APP-0256), an Ogg Opus at 48 kHz (268-APP-0258); each is heard
     at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
     it. On AC'97 then the keys:
-    → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops."""
+    → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops. On HD Audio a playlist,
+    the mouse on play's screen and Enter in fm (268-APP-0259)."""
     import wave
     play_files(disk)
     results = []
     for card in ("AC97", "HDA"):
         # The capture and the log are kept beside the suites' own, for a look after a failure.
         wav = Path(tempfile.gettempdir()) / f"mind-core-play-{card}.wav"
-        vm = VM(args, disk.relative_to(ROOT).as_posix(), audio=str(wav), audio_card=card)
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), audio=str(wav), audio_card=card, tablet=card == "HDA")
         try:
             require(vm.command("play --help"), "play — WAV, FLAC, MP3, Ogg Vorbis and Ogg Opus files through the audio gateway.")
             require(vm.command("play"), "PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)")
@@ -15210,9 +15215,11 @@ def play_check(args, disk):
                 require(log, line)
             filters = dict(re.findall(r"\[PLAY\] (\d+) HZ TO 48000 HZ, THE FILTER MADE IN (\d+) MS", log))
             assert set(filters) == {"44100", "96000", "8000"}, log
+            time.sleep(1.5)  # a second of silence before the keys
             if card == "AC97":
-                time.sleep(1.5)  # a second of silence before the keys
                 keys = play_keys_check(vm)
+            else:
+                mouse = play_mouse_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-play-{card}.log").write_text(vm.log)
@@ -15259,9 +15266,79 @@ def play_check(args, disk):
         results.append(f"{card} peak {max(abs(x) for x in left[runs[0][1]:runs[0][2]])}, filters {filters} ms")
         if card == "AC97":
             keys += play_keys_heard(left, rate, end)
-    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
           "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz and Ogg Opus at 48 kHz heard at their pitch, side, level and length without silences, "
-          "a text refused; " + "; ".join(results) + "; " + keys, flush=True)
+          "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
+
+
+def play_mouse_check(vm):
+    """268-APP-0259: a playlist's files play from its directory on, its stream is skipped and its missing file is said; a
+    name with spaces plays. On play's screen a press on the bar goes there, on a file
+    plays it, on the bottom line's words does what they say; a list that repeats starts again. Enter on a FLAC in fm
+    plays it, and fm comes back."""
+    log = vm.command("play music/more/mix.m3u8", timeout=60)
+    require_all(log, "[PLAY] music/more/mix.m3u8: 3 FILES, 1 LINES SKIPPED", "[PLAY] 1/3 music/more/My tone.wav", "[PLAY] music/more/My tone.wav ENDED AT 0:00, 0 UNDERRUNS",
+                "[PLAY] 2/3 music/more/gone.wav", "[PLAY] music/more/gone.wav: CANNOT OPEN IT: ",
+                "[PLAY] 3/3 music/d.wav", "[PLAY] music/d.wav ENDED AT 0:00, 0 UNDERRUNS", "[PLAY] DONE")
+    require(vm.command("play music/more/My tone.wav", timeout=60), "[PLAY] music/more/My tone.wav ENDED AT 0:00, 0 UNDERRUNS")
+
+    def click(x, y, text):
+        # A press on cell (x, y) of the 160x50 screen; where the log was before it.
+        since = len(vm.log)
+        vm.tablet_at(x * 8 + 4, y * 16 + 8)
+        time.sleep(.1)
+        vm.tablet_click()
+        if text:
+            vm.logged(text, since, timeout=15)
+        return since
+    # The bottom line's words as play/src/layout.rs puts them: two cells apart, from cell 1.
+    words, at = {}, 1
+    for word in ("Space pause", "← 10 s", "→ 10 s", "P previous", "N next", "Q stop", "R repeat", "S shuffle"):
+        words[word] = at + 1
+        at += len(word) + 2
+    press = lambda word, text: click(words[word], 49, text)
+    vm.send("play long.wav music/d.wav\n")
+    vm.expect("[PLAY] long.wav: WAV 48000 HZ, 2 CHANNELS, 16 BITS, 0:24", timeout=30)
+    time.sleep(.5)
+    press("R repeat", "[PLAY] REPEAT ALL")
+    press("S shuffle", "[PLAY] SHUFFLED")
+    press("S shuffle", "[PLAY] IN ORDER")
+    click(3, 5, "[PLAY] PAUSED")  # the time beside the bar
+    vm.keep("play-mouse", vm.screenshot())
+    press("Space pause", "[PLAY] GOES ON")
+    # "> 0:00 " and " 0:24" beside a bar of 144 cells from cell 9: cell 108 of it is second 18.
+    click(9 + 108, 5, None)
+    time.sleep(.5)
+    since = press("N next", "[PLAY] 2/2 music/d.wav")
+    ended = re.search(r"\[PLAY\] long\.wav ENDED AT 0:(\d\d), 0 UNDERRUNS", ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    assert ended and 18 <= int(ended[1]) <= 21, vm.log[since:][-2000:]
+    vm.logged("[PLAY] 1/2 long.wav", since, timeout=20)  # it repeats
+    time.sleep(.5)
+    since = click(5, 8, "[PLAY] 2/2 music/d.wav")  # the list's second row
+    vm.logged("[PLAY] 1/2 long.wav", since, timeout=20)
+    time.sleep(.5)
+    since = press("Q stop", "[PLAY] DONE")
+    vm.logged("MIND> ", since, timeout=10)
+    # fm: Down to a.flac, Enter; play is in front until its end, then fm.
+    since = len(vm.log)
+    vm.send("fm music\n")
+    vm.logged("[FM] READY", since)
+    for _ in range(12):
+        if re.findall(r"CURRENT=(\S+)", vm.log[since:])[-1:] == ["a.flac"]:
+            break
+        vm.send_bytes(b"\x1b[B")
+        time.sleep(.4)
+        vm.collect()
+    since = len(vm.log)
+    vm.send_bytes(b"\r")
+    vm.logged("[PLAY] 1/1 ", since)
+    vm.logged("a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED", since)
+    vm.logged("[PLAY] DONE", since)
+    time.sleep(.5)
+    vm.send_bytes(b"\x1b[21~")
+    vm.logged("[FM] DONE", since)
+    vm.logged("MIND> ", since, timeout=10)
+    return f"a playlist's files, a name with spaces, the mouse (to 0:18 by the bar, long.wav ended at 0:{ended[1]}, repeat, shuffle, a file of the list, stop) and Enter in fm"
 
 
 def play_keys_check(vm):
