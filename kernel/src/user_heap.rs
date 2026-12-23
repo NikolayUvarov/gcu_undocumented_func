@@ -1,25 +1,39 @@
-use crate::abi::{HEAP_MAX_BLOCKS, SHARED_MAX_BYTES};
-use crate::memory::Region;
-use crate::paging::{Space, PAGE, USER_END, USER_HEAP};
+use crate::abi::{ERR_INVALID, ERR_NO_MEMORY, ERR_RIGHTS, HEAP_MAX_BLOCKS, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE, SHARED_MAX_BYTES};
+use crate::memory::{Frames, Region};
+use crate::paging::{Caching, Space, PAGE, USER_END, USER_HEAP};
+use alloc::vec::Vec;
 
 struct Block {
     address: usize,
     physical: usize,
-    memory: Option<Region>, // None: foreign physical memory (shared mapping)
+    memory: Option<Region>, // Some: own contiguous block (ALLOC or sink); None: foreign mapping (shared or private CoW)
+    cow: Vec<Option<Region>, Frames>, // private CoW copies by page index (MEM_MAP_PRIVATE, 264-KRN-0357)
+    prot: Vec<u8, Frames>, // per-page PROT_* once MEM_PROTECT changed from default_prot()
+    caching: Caching,
     size: usize,
     node: u64, // derivation node of the capability a foreign mapping was made from
     writable: bool,
+    private: bool, // MEM_MAP_PRIVATE: uncopied pages share `physical` read-only and copy on first write
     device: bool,
     sink: bool, // a revoked lease's place: one zeroed page of the task's own at each of its pages (000-KRN-0152)
 }
 
 impl Block {
-    // The task's own bytes in this block: one page for a revoked lease's place.
-    fn owned(&self) -> usize { if self.sink { PAGE } else { self.size } }
+    fn copied(&self) -> usize { self.cow.iter().flatten().count() }
+    fn owned(&self) -> usize { if self.sink { PAGE } else if self.memory.is_some() { self.size } else { self.copied() * PAGE } }
+    fn foreign(&self) -> usize { if self.memory.is_some() || self.sink || (!self.private && self.node == 0 && self.cow.len() == self.size / PAGE) { 0 } else if self.private { self.size - self.copied() * PAGE } else if !self.cow.is_empty() { 0 } else { self.size } }
+    fn default_prot(&self) -> u8 { PROT_READ as u8 | if self.writable { PROT_WRITE as u8 } else { 0 } }
+    fn page_prot(&self, page: usize) -> u8 { self.prot.get(page).copied().unwrap_or_else(|| self.default_prot()) }
+    fn is_cow_pending(&self, page: usize) -> bool { self.private && !self.sink && self.cow.get(page).and_then(Option::as_ref).is_none() }
+    fn page_phys(&self, page: usize) -> usize {
+        if self.sink { self.physical } else if let Some(Some(r)) = self.cow.get(page) { r.ptr() as usize } else { self.physical + page * PAGE }
+    }
+    fn table_bytes(&self) -> usize { self.cow.capacity() * core::mem::size_of::<Option<Region>>() + self.prot.capacity() }
 }
 
 pub struct Heap {
-    blocks: [Option<Block>; HEAP_MAX_BLOCKS],
+    blocks: Vec<Block, Frames>,
+    reserved_slots: usize,
     bytes: usize,
     pub retained: usize, // freed or detached blocks others still hold, charged until released
     shared: usize,
@@ -49,35 +63,48 @@ fn frames(size: usize, zeroed: bool) -> Option<Region> {
 
 impl Heap {
     #[cfg(test)]
-    pub fn new() -> Self {
-        Self::with_limit(crate::abi::HEAP_MAX_BYTES)
-    }
+    pub fn new() -> Self { Self::with_limit(crate::abi::HEAP_MAX_BYTES) }
     pub fn with_limit(limit: usize) -> Self {
-        Self { blocks: core::array::from_fn(|_| None), bytes: 0, retained: 0, shared: 0, limit }
+        Self { blocks: Vec::new_in(Frames), reserved_slots: 0, bytes: 0, retained: 0, shared: 0, limit }
+    }
+    pub fn table_bytes(&self) -> usize {
+        self.blocks.capacity() * core::mem::size_of::<Block>() + self.blocks.iter().map(Block::table_bytes).sum::<usize>()
+    }
+    fn has_room(&mut self) -> bool {
+        self.blocks.len() + self.reserved_slots < HEAP_MAX_BLOCKS && self.blocks.try_reserve(1).is_ok()
+    }
+    fn insert_block(&mut self, block: Block) {
+        let at = self.blocks.partition_point(|b| b.address < block.address);
+        self.blocks.insert(at, block);
+    }
+    fn shrink_table(&mut self) {
+        if self.blocks.is_empty() && self.reserved_slots == 0 {
+            if self.blocks.capacity() != 0 { self.blocks = Vec::new_in(Frames); }
+        } else {
+            let cap = (self.blocks.len() + self.reserved_slots).next_power_of_two().max(4);
+            if self.blocks.capacity() > cap { self.blocks.shrink_to(cap); }
+        }
     }
 
     fn find_hole(&self, size: usize) -> Option<usize> {
         let align = alignment(size);
         let mut address = (USER_HEAP + PAGE).next_multiple_of(align);
-        loop {
+        for b in &self.blocks {
             let end = address.checked_add(size + PAGE)?;
-            if end > USER_END { return None; }
-            if let Some(block) = self.blocks.iter().flatten().find(|b| address < b.address + b.size + PAGE && end > b.address) {
-                address = (block.address + block.size + PAGE).next_multiple_of(align);
-            } else { break; }
+            if end <= b.address { break; }
+            address = address.max((b.address + b.size + PAGE).next_multiple_of(align));
         }
-        Some(address)
+        (address.checked_add(size + PAGE)? <= USER_END).then_some(address)
     }
 
     pub fn allocate(&mut self, space: &mut Space, requested: usize, small: bool) -> Option<usize> {
         if requested == 0 { return None; }
         let size = requested.checked_add(PAGE - 1)? & !(PAGE - 1);
-        if size > self.limit.saturating_sub(self.bytes + self.retained) { return None; }
-        let slot = self.blocks.iter().position(Option::is_none)?;
+        if size > self.limit.saturating_sub(self.bytes + self.retained) || !self.has_room() { return None; }
         let address = self.find_hole(size)?;
         let memory = frames(size, true)?;
         Self::map_own(space, address, &memory, small)?;
-        self.blocks[slot] = Some(Block { address, physical: memory.ptr() as usize, memory: Some(memory), size, node: 0, writable: true, device: false, sink: false });
+        self.insert_block(Block { address, physical: memory.ptr() as usize, memory: Some(memory), cow: Vec::new_in(Frames), prot: Vec::new_in(Frames), caching: Caching::Memory, size, node: 0, writable: true, private: false, device: false, sink: false });
         self.bytes += size;
         Some(address)
     }
@@ -87,18 +114,20 @@ impl Heap {
     // them, or `unreserve` gives the bytes back.
     pub fn reserve(&mut self, requested: usize) -> Option<usize> {
         let size = requested.checked_add(PAGE - 1)? & !(PAGE - 1);
-        if size == 0 || size > self.limit.saturating_sub(self.bytes + self.retained) || self.blocks.iter().all(Option::is_some) { return None; }
+        if size == 0 || size > self.limit.saturating_sub(self.bytes + self.retained) || !self.has_room() { return None; }
+        self.reserved_slots += 1;
         self.bytes += size;
         Some(size)
     }
     pub fn frames_unzeroed(size: usize) -> Option<Region> { frames(size, false) }
-    pub fn unreserve(&mut self, size: usize) { self.bytes -= size; }
+    pub fn unreserve(&mut self, size: usize) { self.reserved_slots -= 1; self.bytes -= size; self.shrink_table(); }
     pub fn place(&mut self, space: &mut Space, memory: Region, small: bool) -> Option<usize> {
+        self.reserved_slots -= 1;
+        if self.blocks.try_reserve(1).is_err() { return None; }
         let size = memory.len();
-        let slot = self.blocks.iter().position(Option::is_none)?;
         let address = self.find_hole(size)?;
         Self::map_own(space, address, &memory, small)?;
-        self.blocks[slot] = Some(Block { address, physical: memory.ptr() as usize, memory: Some(memory), size, node: 0, writable: true, device: false, sink: false });
+        self.insert_block(Block { address, physical: memory.ptr() as usize, memory: Some(memory), cow: Vec::new_in(Frames), prot: Vec::new_in(Frames), caching: Caching::Memory, size, node: 0, writable: true, private: false, device: false, sink: false });
         Some(address)
     }
 
@@ -111,105 +140,219 @@ impl Heap {
     // SHARED_MAX_BYTES and the task's memory quota, so a program can map an object as large as it may hold (262-KRN-0162).
     fn shared_limit(&self) -> usize { SHARED_MAX_BYTES.max(self.limit) }
 
-    pub fn map_shared(&mut self, space: &mut Space, physical: usize, requested: usize, caching: crate::paging::Caching, writable: bool, node: u64) -> Option<usize> {
-        let device = caching == crate::paging::Caching::Device;
-        if requested == 0 || physical % PAGE != 0 { return None; }
+    pub fn map_shared(&mut self, space: &mut Space, physical: usize, requested: usize, caching: Caching, writable: bool, node: u64) -> Option<usize> {
+        self.map_foreign(space, physical, requested, caching, writable, false, node)
+    }
+
+    pub fn map_private(&mut self, space: &mut Space, physical: usize, requested: usize, node: u64) -> Option<usize> {
+        self.map_foreign(space, physical, requested, Caching::Memory, true, true, node)
+    }
+
+    fn map_foreign(&mut self, space: &mut Space, physical: usize, requested: usize, caching: Caching, writable: bool, private: bool, node: u64) -> Option<usize> {
+        let device = caching == Caching::Device;
+        if requested == 0 || physical % PAGE != 0 || (private && caching != Caching::Memory) { return None; }
         let size = requested.checked_add(PAGE - 1)? & !(PAGE - 1);
-        if size > self.shared_limit().saturating_sub(self.shared) { return None; }
-        let slot = self.blocks.iter().position(Option::is_none)?;
+        if size > self.shared_limit().saturating_sub(self.shared) || !self.has_room() { return None; }
         let address = self.find_hole(size)?;
+        let hw_write = writable && !private;
         match caching {
-            crate::paging::Caching::Device => space.map_device(address, physical, size).ok()?,
-            crate::paging::Caching::WriteCombining => space.map_framebuffer(address, physical, size, writable).ok()?,
-            crate::paging::Caching::Memory => space.map(address, physical, size, writable, false).ok()?,
-            crate::paging::Caching::Uncached => space.map_uncached(address, physical, size).ok()?,
+            Caching::Device => space.map_device(address, physical, size).ok()?,
+            Caching::WriteCombining => space.map_framebuffer(address, physical, size, hw_write).ok()?,
+            Caching::Memory => space.map(address, physical, size, hw_write, false).ok()?,
+            Caching::Uncached => space.map_uncached(address, physical, size).ok()?,
         }
-        self.blocks[slot] = Some(Block { address, physical, memory: None, size, node, writable: writable || device, device, sink: false });
+        self.insert_block(Block { address, physical, memory: None, cow: Vec::new_in(Frames), prot: Vec::new_in(Frames), caching, size, node, writable: writable || device || private, private, device, sink: false });
         self.shared += size;
         Some(address)
+    }
+
+    // Handles a write fault on a MEM_MAP_PRIVATE page: Ok(true) copied and remapped RW, Ok(false) not a writable CoW page,
+    // Err(()) out of quota or frame memory.
+    pub fn cow_fault(&mut self, space: &mut Space, fault_address: usize) -> Result<bool, ()> {
+        let idx = self.blocks.partition_point(|b| b.address <= fault_address);
+        let Some(b) = idx.checked_sub(1).and_then(|i| self.blocks.get_mut(i)).filter(|b| fault_address < b.address + b.size) else { return Ok(false) };
+        let page = (fault_address - b.address) / PAGE;
+        if !b.is_cow_pending(page) || b.page_prot(page) & (PROT_WRITE as u8) == 0 { return Ok(false); }
+        if PAGE > self.limit.saturating_sub(self.bytes + self.retained) { return Err(()); }
+        if page >= b.cow.len() {
+            b.cow.try_reserve(page + 1 - b.cow.len()).map_err(|_| ())?;
+            b.cow.resize_with(page + 1, || None);
+        }
+        let copy = Region::task_unzeroed(PAGE, PAGE).map_err(|_| ())?;
+        unsafe { core::ptr::copy_nonoverlapping((b.physical + page * PAGE) as *const u8, copy.ptr(), PAGE); }
+        let va = b.address + page * PAGE;
+        space.set_page(va, Some((copy.ptr() as usize, true, false, b.caching))).map_err(|_| ())?;
+        space.flush_pages(va, PAGE);
+        b.cow[page] = Some(copy);
+        self.bytes += PAGE;
+        self.shared -= PAGE;
+        Ok(true)
+    }
+
+    // Changes page protections on [address, address + size) within one block under W^X (264-KRN-0357).
+    pub fn protect(&mut self, space: &mut Space, address: usize, size: usize, prot: usize) -> Result<bool, usize> {
+        if prot & !(PROT_READ | PROT_WRITE | PROT_EXEC) != 0 || size == 0 || address % PAGE != 0 || size % PAGE != 0 { return Err(ERR_INVALID); }
+        if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 { return Err(ERR_RIGHTS); }
+        let end = address.checked_add(size).ok_or(ERR_INVALID)?;
+        let idx = self.blocks.partition_point(|b| b.address <= address);
+        let Some(b) = idx.checked_sub(1).and_then(|i| self.blocks.get_mut(i)).filter(|b| end <= b.address + b.size) else { return Err(ERR_INVALID) };
+        if (b.device && prot & PROT_EXEC != 0) || (!b.writable && prot & PROT_WRITE != 0) { return Err(ERR_RIGHTS); }
+        let (pages, first, count, def) = (b.size / PAGE, (address - b.address) / PAGE, size / PAGE, b.default_prot());
+        if prot as u8 != def || !b.prot.is_empty() {
+            if b.prot.is_empty() {
+                b.prot.try_reserve_exact(pages).map_err(|_| ERR_NO_MEMORY)?;
+                b.prot.resize(pages, def);
+            }
+            b.prot[first..first + count].fill(prot as u8);
+        }
+        if prot == PROT_NONE {
+            space.protect_none(address, size).map_err(|_| ERR_NO_MEMORY)?;
+            return Ok(false);
+        }
+        let (want_w, want_x) = (prot & PROT_WRITE != 0, prot & PROT_EXEC != 0);
+        for p in first..first + count {
+            let hw_w = want_w && !b.is_cow_pending(p);
+            space.set_page(b.address + p * PAGE, Some((b.page_phys(p), hw_w, want_x, b.caching))).map_err(|_| ERR_NO_MEMORY)?;
+        }
+        space.flush_pages(address, size);
+        Ok(want_x)
     }
 
     // Only the exact start of a heap block can be shared: this prevents handing out code, stack or foreign pages.
     // Own blocks only: sharing a foreign mapping would mint a new root with rights the mapper never had.
     pub fn shareable(&self, address: usize, requested: usize) -> Option<(usize, usize)> {
-        let block = self.blocks.iter().flatten().find(|b| b.address == address && b.memory.is_some() && !b.sink)?;
+        let idx = self.blocks.binary_search_by_key(&address, |b| b.address).ok()?;
+        let block = self.blocks[idx].memory.is_some().then_some(&self.blocks[idx]).filter(|b| !b.sink)?;
         let size = if requested == 0 { block.size } else { requested.checked_add(PAGE - 1)? & !(PAGE - 1) };
         (size <= block.size).then_some((block.physical, size))
     }
 
-    // Whether a mapped foreign block overlaps the given physical range.
+    // Whether a mapped foreign block still references the given physical range.
     pub fn maps_foreign(&self, physical: usize, size: usize) -> bool {
-        self.blocks.iter().flatten().any(|b| b.memory.is_none() && b.physical < physical + size && physical < b.physical + b.size)
+        self.blocks.iter().any(|b| b.foreign() > 0 && b.physical < physical + size && physical < b.physical + b.size)
     }
 
-    // Takes foreign mappings made from revoked capabilities off the owner's memory; without `reclaim` page tables stay
-    // (another CPU may still walk them until it switches address space). In a memory lease's place goes one zeroed page
-    // of the task's own, at each of its pages, so a late access reads zeros and writes there instead of faulting
-    // (000-KRN-0152); with no room for that page, for a device or for a task that ended (no `sink`), the range is left
-    // unmapped. Returns whether anything changed and how many such pages were put in.
+    // Takes foreign mappings made from revoked capabilities off the owner's memory; without `reclaim` page tables stay.
     pub fn revoke(&mut self, space: &mut Space, nodes: &[u64], reclaim: bool, sink: bool) -> (bool, usize) { self.revoke_where(space, reclaim, sink, |b| nodes.contains(&b.node)) }
-    // The same for every foreign mapping of a physical range: memory lent by a task that ended (205-KRN-0396).
     pub fn revoke_range(&mut self, space: &mut Space, physical: usize, size: usize, reclaim: bool, sink: bool) -> (bool, usize) {
         self.revoke_where(space, reclaim, sink, |b| b.physical < physical + size && physical < b.physical + b.size)
     }
     fn revoke_where(&mut self, space: &mut Space, reclaim: bool, sink: bool, pick: impl Fn(&Block) -> bool) -> (bool, usize) {
-        let (mut any, mut sinks) = (false, 0);
-        for index in 0..self.blocks.len() {
-            let Some(block) = self.blocks[index].as_ref().filter(|b| b.memory.is_none() && pick(b)) else { continue };
-            let (address, size, writable, device) = (block.address, block.size, block.writable, block.device);
+        let (mut any, mut sinks, mut i) = (false, 0, 0);
+        while i < self.blocks.len() {
+            if self.blocks[i].foreign() == 0 || !pick(&self.blocks[i]) { i += 1; continue; }
+            any = true;
+            if self.blocks[i].private && self.blocks[i].copied() > 0 {
+                let b = &mut self.blocks[i];
+                let pages = b.size / PAGE;
+                self.shared -= b.foreign();
+                b.private = false; b.node = 0;
+                if b.cow.len() < pages && b.cow.try_reserve(pages - b.cow.len()).is_ok() { b.cow.resize_with(pages, || None); }
+                for p in 0..pages {
+                    if b.cow.get(p).and_then(Option::as_ref).is_some() { continue; }
+                    let va = b.address + p * PAGE;
+                    let room = sink && PAGE <= self.limit.saturating_sub(self.bytes + self.retained);
+                    let placed = if room && p < b.cow.len() { Region::task(PAGE, PAGE).ok() } else { None };
+                    let pr = b.page_prot(p);
+                    match placed {
+                        Some(zero) if (pr == PROT_NONE as u8 && space.set_page(va, None).is_ok())
+                            || (pr != PROT_NONE as u8 && space.set_page(va, Some((zero.ptr() as usize, pr & PROT_WRITE as u8 != 0, pr & PROT_EXEC as u8 != 0, b.caching))).is_ok()) => {
+                            b.cow[p] = Some(zero); self.bytes += PAGE; sinks += 1;
+                        }
+                        _ => { let _ = space.set_page(va, None); }
+                    }
+                }
+                space.flush_pages(b.address, b.size);
+                i += 1;
+                continue;
+            }
+            let (address, size, writable, device, caching) = (self.blocks[i].address, self.blocks[i].size, self.blocks[i].writable, self.blocks[i].device, self.blocks[i].caching);
             space.unmap_leaves(address, size);
-            self.shared -= size; self.blocks[index] = None; any = true;
+            self.shared -= self.blocks[i].foreign();
             let room = PAGE <= self.limit.saturating_sub(self.bytes + self.retained);
             let page = if device || !room || !sink { None } else { Region::task(PAGE, PAGE).ok() };
             match page {
                 Some(page) if space.map_repeated(address, page.ptr() as usize, size, writable).is_ok() => {
-                    self.blocks[index] = Some(Block { address, physical: page.ptr() as usize, memory: Some(page), size, node: 0, writable, device: false, sink: true });
-                    self.bytes += PAGE; sinks += 1;
+                    self.blocks[i] = Block { address, physical: page.ptr() as usize, memory: Some(page), cow: Vec::new_in(Frames), prot: Vec::new_in(Frames), caching, size, node: 0, writable, private: false, device: false, sink: true };
+                    self.bytes += PAGE; sinks += 1; i += 1;
                 }
-                _ => if reclaim { space.unmap(address, size); },
+                _ => {
+                    self.blocks.remove(i);
+                    if reclaim { space.unmap(address, size); }
+                }
             }
         }
+        if any { self.shrink_table(); }
         (any, sinks)
     }
 
     // Statistics (STAT): private bytes and blocks, mapped foreign bytes, and what a heap-window address belongs to.
     pub fn bytes(&self) -> usize { self.bytes }
     pub fn shared_bytes(&self) -> usize { self.shared }
-    pub fn block_count(&self) -> usize { self.blocks.iter().flatten().count() }
+    pub fn block_count(&self) -> usize { self.blocks.len() }
     pub fn kind_at(&self, address: usize) -> Option<(bool, bool)> {
-        self.blocks.iter().flatten().find(|b| address >= b.address && address < b.address + b.size).map(|b| (b.memory.is_some(), b.device))
+        let idx = self.blocks.partition_point(|b| b.address <= address);
+        let b = idx.checked_sub(1).and_then(|i| self.blocks.get(i)).filter(|b| address < b.address + b.size)?;
+        Some((b.memory.is_some() || b.private || !b.cow.is_empty(), b.device))
     }
 
     // Whether a foreign mapping was made from capability node `id`.
-    pub fn made_from(&self, id: u64) -> bool { self.blocks.iter().flatten().any(|b| b.memory.is_none() && b.node == id) }
+    pub fn made_from(&self, id: u64) -> bool { self.blocks.iter().any(|b| b.foreign() > 0 && b.node == id) }
 
-    // Whether any writable mapping (own block or foreign) overlaps the physical range.
+    // Whether any writable mapping (own block or shared writable foreign; never private CoW) overlaps the physical range.
     pub fn writes(&self, physical: usize, size: usize) -> bool {
-        self.blocks.iter().flatten().any(|b| b.writable && b.physical < physical + size && physical < b.physical + b.owned())
+        self.blocks.iter().any(|b| {
+            if b.private {
+                b.cow.iter().flatten().any(|r| (r.ptr() as usize) < physical + size && physical < r.ptr() as usize + PAGE)
+            } else if b.memory.is_some() {
+                b.writable && b.physical < physical + size && physical < b.physical + b.owned()
+            } else {
+                b.writable && b.foreign() > 0 && b.physical < physical + size && physical < b.physical + b.size
+            }
+        })
     }
 
     // Takes an own block out of the address space and hands its memory to the caller (MEM_DETACH).
-    pub fn detach(&mut self, space: &mut Space, address: usize) -> Option<Region> {
-        let index = self.blocks.iter().position(|b| b.as_ref().is_some_and(|b| b.address == address && b.memory.is_some() && !b.sink))?;
-        let block = self.blocks[index].take().unwrap();
-        space.unmap(block.address, block.size);
+    #[cfg(test)]
+    pub fn detach(&mut self, space: &mut Space, address: usize) -> Option<Region> { self.detach_with(space, address, true) }
+    pub fn detach_with(&mut self, space: &mut Space, address: usize, reclaim: bool) -> Option<Region> {
+        let index = self.blocks.binary_search_by_key(&address, |b| b.address).ok()?;
+        if self.blocks[index].memory.is_none() || self.blocks[index].sink { return None; }
+        let block = self.blocks.remove(index);
+        if reclaim { space.unmap(block.address, block.size); } else { space.unmap_leaves(block.address, block.size); }
         self.bytes -= block.size;
+        self.shrink_table();
         block.memory
     }
 
     // Hands back owned regions when the task is destroyed so the kernel can decide whether they can be freed.
-    pub fn take_regions(&mut self) -> impl Iterator<Item = Region> + '_ {
-        self.blocks.iter_mut().filter_map(|b| b.as_mut().and_then(|b| b.memory.take()))
+    pub fn take_regions(&mut self) -> Vec<Region, Frames> {
+        let mut out = Vec::new_in(Frames);
+        while let Some(mut b) = self.blocks.pop() {
+            if let Some(r) = b.memory.take() { let _ = out.try_reserve(1); out.push(r); }
+            while let Some(r) = b.cow.pop() { if let Some(r) = r { let _ = out.try_reserve(1); out.push(r); } }
+        }
+        self.blocks = Vec::new_in(Frames);
+        out
     }
 
-    // Returns the freed region to the caller: if others still use it, the kernel holds on to it.
+    // Returns the freed owned regions to the caller: if others still use one, the kernel holds on to it.
+    #[cfg(test)]
     pub fn free(&mut self, space: &mut Space, address: usize) -> Option<Option<Region>> {
+        self.free_with(space, address, true).map(|mut v| v.pop())
+    }
+    pub fn free_with(&mut self, space: &mut Space, address: usize, reclaim: bool) -> Option<Vec<Region, Frames>> {
         // A device mapping may be named by the address of registers inside its first page (MEM_MAP, 211-KRN-0021).
-        let slot = self.blocks.iter().position(|b| b.as_ref().is_some_and(|b| b.address == address || (b.device && b.address == address & !(PAGE - 1))))?;
-        let block = self.blocks[slot].take().unwrap();
-        space.unmap(block.address, block.size);
-        if block.memory.is_some() { self.bytes -= block.owned(); } else { self.shared -= block.size; }
-        Some(block.memory)
+        let slot = self.blocks.iter().position(|b| b.address == address || (b.device && b.address == address & !(PAGE - 1)))?;
+        let mut block = self.blocks.remove(slot);
+        if reclaim { space.unmap(block.address, block.size); } else { space.unmap_leaves(block.address, block.size); }
+        self.bytes -= block.owned();
+        self.shared -= block.foreign();
+        self.shrink_table();
+        let mut out = Vec::new_in(Frames);
+        if let Some(r) = block.memory.take() { let _ = out.try_reserve(1); out.push(r); }
+        while let Some(r) = block.cow.pop() { if let Some(r) = r { let _ = out.try_reserve(1); out.push(r); } }
+        Some(out)
     }
 }
 
@@ -339,5 +482,40 @@ mod tests {
         assert!(heap.free(&mut space, placed).is_some() && heap.bytes() == before);
         heap.reserve(LARGE).map(|size| heap.unreserve(size));
         assert_eq!(heap.bytes(), before);
+    }
+
+    #[test]
+    fn map_private_copies_on_write_and_protect_enforces_wx_and_guards() {
+        let (mut space, mut heap) = (Space::new().unwrap(), Heap::with_limit(4 * PAGE));
+        let mut backing = Region::new(3 * PAGE, PAGE).unwrap();
+        backing.bytes_mut()[..PAGE].fill(0x11);
+        backing.bytes_mut()[PAGE..2 * PAGE].fill(0x22);
+        backing.bytes_mut()[2 * PAGE..].fill(0x33);
+        let addr = heap.map_private(&mut space, backing.ptr() as usize, 3 * PAGE, 42).unwrap();
+        assert_eq!((heap.bytes(), heap.shared_bytes()), (0, 3 * PAGE));
+        assert!(space.readable(addr).is_some() && space.writable(addr).is_none(), "shared read-only before write");
+        assert!(!heap.writes(backing.ptr() as usize, 3 * PAGE), "private CoW leaves sealed backing read-only");
+        // First write to page 0 copies only page 0.
+        assert_eq!(heap.cow_fault(&mut space, addr + 17), Ok(true));
+        assert_eq!((heap.bytes(), heap.shared_bytes()), (PAGE, 2 * PAGE));
+        let p0 = space.writable(addr).unwrap();
+        assert_ne!(p0, backing.ptr() as usize);
+        unsafe { assert_eq!((p0 as *const u8).read(), 0x11); (p0 as *mut u8).write(0x99); }
+        assert_eq!(backing.bytes_mut()[0], 0x11, "backing file page untouched");
+        // W+X is refused; PROT_READ prevents CoW on page 1; PROT_NONE unmaps page 2.
+        assert_eq!(heap.protect(&mut space, addr, PAGE, PROT_WRITE | PROT_EXEC), Err(ERR_RIGHTS));
+        assert_eq!(heap.protect(&mut space, addr + PAGE, PAGE, PROT_READ), Ok(false));
+        assert_eq!(heap.cow_fault(&mut space, addr + PAGE), Ok(false), "read-only page does not CoW");
+        assert_eq!(heap.protect(&mut space, addr + 2 * PAGE, PAGE, PROT_NONE), Ok(false));
+        assert!(space.readable(addr + 2 * PAGE).is_none());
+        // Restoring PROT_READ | PROT_WRITE on page 1 re-enables CoW; PROT_READ | PROT_EXEC on page 0 makes it RX.
+        assert_eq!(heap.protect(&mut space, addr + PAGE, PAGE, PROT_READ | PROT_WRITE), Ok(false));
+        assert_eq!(heap.cow_fault(&mut space, addr + PAGE), Ok(true));
+        assert_eq!(heap.protect(&mut space, addr, PAGE, PROT_READ | PROT_EXEC), Ok(true));
+        assert!(space.readable(addr).is_some() && space.writable(addr).is_none());
+        // Revoking node 42 keeps copied pages 0 and 1 and unmaps/replaces uncopied page 2 from backing.
+        let _ = heap.revoke(&mut space, &[42], true, true);
+        assert!(!heap.maps_foreign(backing.ptr() as usize, 3 * PAGE));
+        unsafe { assert_eq!((space.readable(addr).unwrap() as *const u8).read(), 0x99); }
     }
 }
