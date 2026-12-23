@@ -1,6 +1,6 @@
 # 100005-APP-0214 — the aquarium's horizon level with the ground as the phone turns, and the background's settings on three pages
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** on the phone only: MOB's integration of the tilt (100005-MOB-0073), reading the sensor by `Aquarium::wants_tilt` and while paused, as for [100005-APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md) · **Asked by:** the maintainer, 2026-12-16 · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** on the phone only: MOB's integration of the tilt (100005-MOB-0073), which reads by `Aquarium::wants_tilt` and while paused since 5f7c57c19 (on MOB's branch, not yet in `main`), and the operator's look on the handset · **Asked by:** the maintainer, 2026-12-16 · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -76,6 +76,11 @@ The maintainer asked for two things.
   - Host test: `the_sensor_is_read_while_the_horizon_is_level_or_the_steering_moves_the_scene`. tests/aquarium_host.rs: 65 pass on this cloud container (x86-64 Linux host).
   - `docs/wm-aquarium-background.md` says when the sensor is read.
 - **MOB's integration** is to call it and read outside the advancing pass (`MOB/2026-12-21T1300Z-APP-0214-read-the-tilt-by-wants-tilt-and-while-paused.md` on `internal-dev-messages`). That code is not on `main` and is not APP's to change on MOB's branch.
+- **2026-12-22: MOB's integration reviewed (APP's review of 5f7c57c19, on `codex/100005-MOB-0073-poco-horizon`).**
+  - `wm`'s loop now asks `Backdrop::ticking()` (the scene moves, wants the tilt, or its horizon still turns) and calls `Backdrop::tick()`. That reads the sensor only when `Aquarium::wants_tilt()` says so, advances the scene and asks for a picture only when the scene moves or the horizon's angle changed. So a paused reef with a level horizon follows the phone, and is drawn again only while its angle changes.
+  - MOB's host test `paused_level_reef_reads_without_steering_and_only_repaints_a_changed_angle` (in `tests/wm_host.rs` on that branch) checks it: no reading and an old one leave the view flat; a fresh one turns it; a settled angle asks for no picture; a stale reading brings it back to flat, with the scene's own state unchanged; steering alone does not wake a paused scene.
+  - APP's review, on `internal-dev-messages` (`MOB/`): accepted, with two remarks. Neither blocks the landing.
+  - Still to come: the look on the handset (the last criterion), after that branch lands.
 
 ## Related
 
