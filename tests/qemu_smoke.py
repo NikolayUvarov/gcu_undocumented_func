@@ -7,6 +7,7 @@ FAT roots are created below usb_root and removed, leaving the built OS intact.
 """
 import argparse
 import base64
+import cmath
 import codecs
 import hashlib
 import json
@@ -15106,7 +15107,8 @@ def play_files(disk):
     libopus at 96 kbit/s, 550 Hz on the left at half scale and 660 Hz on the right at a quarter (268-APP-0258,
     tests/data/opus/play_tone.opus). long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
     so that the capture says where playing was. music/more/mix.m3u8 (268-APP-0259): My tone.wav, d.wav's
-    copy beside it, a stream, a file that is not there, and ../d.wav."""
+    copy beside it, a stream, a file that is not there, and ../d.wav. halves/ (268-APP-0261): 2 s of 880 Hz at 44.1 kHz cut
+    in two files where no buffer or cycle ends."""
     def wav(path, rate, channels, bits, frames, tag=1):
         width = bits // 8
         data = b"".join(frames)
@@ -15136,6 +15138,10 @@ def play_files(disk):
         value = int(round(0.4 * 32767 * math.sin(phase)))
         frames.append(struct.pack("<hh", value, value))
     wav(disk / "long.wav", 48000, 2, 16, frames)
+    (disk / "halves").mkdir()
+    tone = [struct.pack("<hh", *[int(round(0.4 * 32767 * math.sin(2 * math.pi * 880 * i / 44100)))] * 2) for i in range(88200)]
+    wav(disk / "halves/1.wav", 44100, 2, 16, tone[:44561])
+    wav(disk / "halves/2.wav", 44100, 2, 16, tone[44561:])
 
 
 def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
@@ -15155,12 +15161,31 @@ def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
     return [run for run in runs if run[2] > run[1]]
 
 
+def play_halves_heard(left, rate, start):
+    """268-APP-0261: the two files of halves/ in the capture from `start` as one tone: its phase and level hold over their
+    join. One frame lost or added there would turn the phase by 0.125 at 44.1 kHz. Returns where the tone ends."""
+    loud = [i for i in range(start, len(left)) if abs(left[i]) > 100]
+    assert loud, "the halves were not played"
+    first = loud[0]
+    last = next((loud[k - 1] for k in range(1, len(loud)) if loud[k] - loud[k - 1] > rate), loud[-1])
+    assert abs((last - first) / rate - 2.0) < 0.01, ("the halves' length", (last - first) / rate)
+    # Windows of 0.05 s, 44 whole cycles, every 0.05 s; the tone's angle at each window's start is taken out.
+    size, vectors = int(rate * 0.05), []
+    for at in range(first + size, last - 2 * size, size):
+        vectors.append(sum(left[at + i] * cmath.exp(-2j * math.pi * 880 * (at + i) / rate) for i in range(size)) / size)
+    turns = [abs(cmath.phase(b / a)) for a, b in zip(vectors, vectors[1:])]
+    levels = [abs(v) for v in vectors]
+    assert len(turns) > 30 and max(turns) < 0.03, ("the phase at the join", [round(t, 3) for t in turns])
+    assert max(levels) < 1.02 * min(levels), ("the level at the join", [round(v) for v in levels])
+    return last + 1, max(turns)
+
+
 def play_check(args, disk):
     """268-APP-0255: play on AC'97 and on HD Audio. A directory's files in name order: a FLAC at 44.1 kHz, a 96 kHz WAV
     in six channels mixed to stereo, an Ogg Vorbis at 44.1 kHz (268-APP-0257), a text refused, an 8 kHz 8-bit WAV, an MP3
     at 44.1 kHz (268-APP-0256), an Ogg Opus at 48 kHz (268-APP-0258); each is heard
     at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
-    it. On AC'97 then the keys:
+    it and none between files that follow (268-APP-0261); then a tone cut in two files, heard as one. On AC'97 then the keys:
     → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops. On HD Audio a playlist,
     the mouse on play's screen and Enter in fm (268-APP-0259), the kept lists and the last place (268-APP-0260)."""
     import wave
@@ -15191,7 +15216,13 @@ def play_check(args, disk):
                 require(log, line)
             filters = dict(re.findall(r"\[PLAY\] (\d+) HZ TO 48000 HZ, THE FILTER MADE IN (\d+) MS", log))
             assert set(filters) == {"44100", "96000", "8000"}, log
-            time.sleep(1.5)  # a second of silence before the keys
+            time.sleep(1.5)  # a second of silence before each of the next
+            vm.send("play halves\n")
+            log = vm.expect("MIND> ", timeout=30, after="[PLAY] DONE")
+            for line in ("[PLAY] halves/1.wav ENDED AT 0:01, 0 UNDERRUNS", "[PLAY] 2/2 halves/2.wav", "[PLAY] halves/2.wav ENDED AT 0:00, 0 UNDERRUNS"):
+                require(log, line)
+            assert log.count("THE FILTER MADE") == 1, log
+            time.sleep(1.5)
             if card == "AC97":
                 keys = play_keys_check(vm)
             else:
@@ -15239,10 +15270,22 @@ def play_check(args, disk):
         assert abs(levels[4] / levels[0] - 0.950) < 0.03, levels
         # libopus keeps the tone's level (1.000 decoded on the host by mind::opus).
         assert abs(levels[5] / levels[0] - 1.0) < 0.03, levels
-        results.append(f"{card} peak {max(abs(x) for x in left[runs[0][1]:runs[0][2]])}, filters {filters} ms")
+        # Between files that follow with no gap (268-APP-0261) no silence either: the 440 Hz to the 1000 Hz and to the Vorbis,
+        # the 700 Hz to the MP3 and to the Opus. A text to refuse is between the Vorbis and the 700 Hz.
+        silences = []
+        for index in (0, 1, 3, 4):
+            zeros = run = 0
+            for sample in left[runs[index][2]:runs[index + 1][1] + int(rate * 0.04)]:
+                run = run + 1 if abs(sample) < 30 else 0
+                zeros = max(zeros, run)
+            silences.append(zeros)
+        assert max(silences) < rate * 0.002, ("silence between the files, in frames", silences)
+        end, turn = play_halves_heard(left, rate, end)
+        results.append(f"{card} peak {max(abs(x) for x in left[runs[0][1]:runs[0][2]])}, filters {filters} ms, silences between files {silences} frames, "
+                       f"a tone cut in two files one within {turn:.3f} rad")
         if card == "AC97":
             keys += play_keys_heard(left, rate, end)
-    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
           "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz and Ogg Opus at 48 kHz heard at their pitch, side, level and length without silences, "
           "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
 

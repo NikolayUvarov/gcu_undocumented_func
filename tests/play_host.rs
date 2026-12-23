@@ -4,11 +4,12 @@
 //! granule positions) and Ogg Opus through mind::opus (268-APP-0258, its pre-skip dropped) to the samples the decoder
 //! gives; more channels mixed to stereo without clipping; seeking in each. The player's own parts (268-APP-0259): the
 //! order of its files with repeating and shuffling, the files a playlist names, and what a press on its screen asks for;
-//! and the last list and its place as kept and read back (268-APP-0260).
+//! the last list and its place as kept and read back (268-APP-0260); and the sound of files that follow one another, made as
+//! one (268-APP-0261).
 extern crate alloc;
 
-// source.rs names libmind as `mind`: here that is this crate, which holds libmind's flac.rs, mp3.rs, ogg.rs, opus.rs and
-// vorbis.rs.
+// source.rs and stream.rs name libmind as `mind`: here that is this crate, which holds libmind's flac.rs, mp3.rs, ogg.rs,
+// opus.rs, resample.rs and vorbis.rs.
 extern crate self as mind;
 
 #[allow(dead_code)]
@@ -24,6 +25,9 @@ mod ogg;
 #[path = "../libmind/src/opus.rs"]
 mod opus;
 #[allow(dead_code)]
+#[path = "../libmind/src/resample.rs"]
+mod resample;
+#[allow(dead_code)]
 #[path = "../libmind/src/vorbis.rs"]
 mod vorbis;
 
@@ -33,10 +37,13 @@ mod layout;
 mod queue;
 #[path = "../play/src/source.rs"]
 mod source;
+#[path = "../play/src/stream.rs"]
+mod stream;
 
 use layout::{lines, place, Act, Layout, Press, LISTS, NAMING, PLAYING};
 use queue::{is_playlist, is_sound, kept_as, place_read, place_text, playlist, Kept, Queue, Repeat, PLAYLIST_FILES};
 use source::{clock, float24, stereo, Refusal, Source, LIMIT};
+use stream::Stream;
 
 fn wav(tag: u16, channels: u16, rate: u32, bits: u16, data: &[u8], extensible: bool, extra: &[u8]) -> Vec<u8> {
     let align = channels * bits / 8;
@@ -549,4 +556,97 @@ fn a_list_is_named_as_a_file_can_be() {
     assert_eq!(kept_as(" Вечер 1 ").as_deref(), Some("Вечер 1.m3u8"));
     for name in ["", "  ", "last", "LAST", ".x", "x.", "a/b", "a\\b", "ram:x", "a*", "a?", "\u{7}", &"x".repeat(41)] { assert_eq!(kept_as(name), None, "{:?}", name); }
     assert!(kept_as(&"ж".repeat(40)).is_some());
+}
+
+// 16-bit stereo WAV of `frames` frames from `from` on of a 440 Hz tone at `rate`.
+fn tone(rate: u32, from: usize, frames: usize) -> Vec<u8> {
+    let data: Vec<u8> = (from..from + frames).flat_map(|i| {
+        let value = (12_000.0 * (2.0 * std::f64::consts::PI * 440.0 * i as f64 / rate as f64).sin()).round() as i16;
+        [value.to_le_bytes(), (-value).to_le_bytes()].concat()
+    }).collect();
+    wav(1, 2, rate, 16, &data, false, &[])
+}
+
+// The files one after another through one stream to `device`: where each begins, and all the samples.
+fn joined(files: &[Vec<u8>], device: u32) -> (Vec<u64>, Vec<i16>) {
+    let mut stream = Stream::new(device, 8 << 20);
+    let begins = files.iter().map(|file| {
+        let mut source = Source::open(file, 8 << 20).unwrap();
+        let at = stream.begin(source.rate()).unwrap();
+        while stream.feed(&mut source) {}
+        at
+    }).collect();
+    stream.finish();
+    assert!(stream.ended());
+    assert_eq!(stream.made() as usize, stream.pcm.len() / 2);
+    (begins, stream.pcm)
+}
+
+#[test]
+fn a_tone_cut_in_files_sounds_as_one() {
+    // At the device's rate, resampled up and resampled down; cut at a length no chunk or buffer divides.
+    for rate in [48_000, 44_100, 96_000] {
+        let (cut, whole) = (12_345, 30_001);
+        let one = joined(&[tone(rate, 0, whole)], 48_000);
+        let two = joined(&[tone(rate, 0, cut), tone(rate, cut, 7), tone(rate, cut + 7, whole - cut - 7)], 48_000);
+        assert!(one.1 == two.1, "{rate}: the join is heard");
+        assert_eq!(one.1.len() as u64 / 2, (whole as u64 * 48_000).div_ceil(rate as u64), "{rate}");
+        let at = |frames: usize| (frames as u64 * 48_000).div_ceil(rate as u64);
+        assert_eq!((one.0, two.0), (vec![0], vec![0, at(cut), at(cut + 7)]), "{rate}");
+    }
+}
+
+#[test]
+fn files_of_other_rates_follow_with_nothing_between() {
+    let rates = [44_100, 8_000, 48_000, 48_000, 96_000, 44_100];
+    let files: Vec<Vec<u8>> = rates.iter().map(|&rate| tone(rate, 0, rate as usize / 10)).collect();
+    let (begins, pcm) = joined(&files, 48_000);
+    assert_eq!(begins, [0, 4_800, 9_600, 14_400, 19_200, 24_000]);
+    assert_eq!(pcm.len(), 2 * 28_800);
+    // Each part is the file as it sounds alone, but the two of one rate, which are resampled as one.
+    for (index, file) in files.iter().enumerate() { assert!(joined(&[file.clone()], 48_000).1 == pcm[index * 9_600..][..9_600], "file {index}"); }
+}
+
+#[test]
+fn a_stream_starts_again_after_it_is_cleared() {
+    let file = tone(44_100, 0, 5_000);
+    let mut stream = Stream::new(48_000, 8 << 20);
+    assert!(stream.ended() && stream.needs_filter(44_100) && !stream.needs_filter(48_000));
+    let mut all = Vec::new();
+    for _ in 0..2 {
+        let mut source = Source::open(&file, 8 << 20).unwrap();
+        assert_eq!(stream.begin(44_100), Ok(0));
+        assert!(!stream.needs_filter(44_100));
+        while stream.feed(&mut source) {}
+        // Cleared with the end of the file still held: nothing of it is heard later.
+        let mut again = Source::open(&file, 8 << 20).unwrap();
+        stream.clear();
+        assert!(stream.ended() && stream.pcm.is_empty());
+        assert_eq!(stream.begin(44_100), Ok(0));
+        while stream.feed(&mut again) {}
+        stream.finish();
+        stream.finish();
+        all.push(std::mem::take(&mut stream.pcm));
+        stream.clear();
+    }
+    assert!(all[0] == all[1] && all[0] == joined(&[file], 48_000).1);
+    // A rate no filter can be made for is refused, and the next file plays.
+    assert!(stream.begin(0).is_err());
+    assert_eq!(stream.begin(44_100), Ok(0));
+}
+
+#[test]
+fn the_file_after_is_the_one_ended_goes_to() {
+    for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+        for shuffled in [false, true] {
+            let mut queue = Queue::new(4);
+            queue.repeat = repeat;
+            if shuffled { queue.turn_shuffle(7); }
+            for _ in 0..9 {
+                let after = queue.after();
+                assert_eq!(queue.ended(), after, "{repeat:?} {shuffled}");
+                if after.is_none() { break; }
+            }
+        }
+    }
 }
