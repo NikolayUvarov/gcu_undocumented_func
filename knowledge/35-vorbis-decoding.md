@@ -29,6 +29,7 @@ What [268-APP-0257](../issues-done/268-APP-0257-an-ogg-vorbis-decoder.done) lear
   - A page that fails its checksum is not a page: its bytes count as junk, and the next page's sequence number shows it lost.
   - A packet continued from a lost page is dropped.
   - A packet longer than 256 KiB is dropped and counted.
+  - The comment header is the exception, in Ogg Opus too: it holds the cover as Base64 (`METADATA_BLOCK_PICTURE`), so it may be megabytes long. A bound on it refuses ordinary files, as ours did until [268-APP-0263](../issues-done/268-APP-0263-a-large-cover-in-an-ogg-file.done). It is read as its pages come, and only the start of each comment is held.
   - Pages of other streams (another serial number) are passed over.
 
 ## Arithmetic without a floating-point unit

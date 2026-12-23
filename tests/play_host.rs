@@ -5,7 +5,7 @@
 //! gives; more channels mixed to stereo without clipping; seeking in each. The player's own parts (268-APP-0259): the
 //! order of its files with repeating and shuffling, the files a playlist names, and what a press on its screen asks for;
 //! the last list and its place as kept and read back (268-APP-0260); and the sound of files that follow one another, made as
-//! one (268-APP-0261), as loud as their tags ask (268-APP-0262).
+//! one (268-APP-0261), as loud as their tags ask (268-APP-0262). An Ogg file with a large cover in its comments (268-APP-0263).
 extern crate alloc;
 
 // source.rs and stream.rs name libmind as `mind`: here that is this crate, which holds libmind's flac.rs, mp3.rs, ogg.rs,
@@ -694,31 +694,63 @@ fn a_level_is_what_the_tags_ask_for_and_never_clips() {
     assert_eq!((Levels::read(b"album\r\n"), Levels::read(b""), Levels::read(&[0xFF, 0])), (Levels::Album, Levels::Off, Levels::Off));
 }
 
-// An Ogg file with `comments` for its own: the comment header is one page's first packet, and the page's CRC is made again.
+// An Ogg file with `comments` for its own: the comment header is the second page's first packet. It takes as many pages
+// as it needs, the packets that shared its page follow it there, and every page is numbered and its CRC made again.
 fn with_comments(path: &str, magic: &[u8], comments: &[&str]) -> Vec<u8> {
     let bytes = std::fs::read(path).unwrap();
-    let first = ogg::page(&bytes, 0).unwrap().end();
-    let page = ogg::page(&bytes, first).unwrap();
-    // The packet ends at the first lacing value under 255; the rest of the page stays.
-    let segments = page.lacing.iter().position(|&l| l < 255).unwrap() + 1;
-    let length: usize = page.lacing[..segments].iter().map(|&l| l as usize).sum();
     let mut packet = magic.to_vec();
     packet.extend_from_slice(&0u32.to_le_bytes());
     packet.extend_from_slice(&(comments.len() as u32).to_le_bytes());
     for comment in comments { packet.extend_from_slice(&(comment.len() as u32).to_le_bytes()); packet.extend_from_slice(comment.as_bytes()); }
     if magic[0] == 3 { packet.push(1); }
-    let mut lacing = vec![255u8; packet.len() / 255];
-    lacing.push((packet.len() % 255) as u8);
-    lacing.extend_from_slice(&page.lacing[segments..]);
-    let mut out = bytes[first..first + 26].to_vec();
-    out[22..26].fill(0);
-    out.push(lacing.len() as u8);
-    out.extend_from_slice(&lacing);
-    out.extend_from_slice(&packet);
-    out.extend_from_slice(&page.body[length..]);
-    let crc = ogg::crc32(0, &out);
-    out[22..26].copy_from_slice(&crc.to_le_bytes());
-    [&bytes[..first], &out, &bytes[page.end()..]].concat()
+    let mut pages: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut at = 0;
+    while let Some(page) = ogg::page(&bytes, at) {
+        let (head, mut lacing, mut body) = (bytes[at..at + 26].to_vec(), page.lacing.to_vec(), page.body.to_vec());
+        at = page.end();
+        if pages.len() != 1 { pages.push((head, lacing, body)); continue; }
+        let segments = lacing.iter().position(|&l| l < 255).unwrap() + 1;
+        let length: usize = lacing.drain(..segments).map(|l| l as usize).sum();
+        body.splice(..length, packet.iter().copied());
+        lacing.splice(..0, std::iter::repeat_n(255, packet.len() / 255).chain([(packet.len() % 255) as u8]));
+        for (i, part) in lacing.chunks(255).enumerate() {
+            let mut head = head.clone();
+            head[5] = if i > 0 { ogg::CONTINUED } else { 0 };
+            if part.iter().all(|&l| l == 255) { head[6..14].fill(0xFF); }
+            let rest = body.split_off(part.iter().map(|&l| l as usize).sum());
+            pages.push((head, part.to_vec(), std::mem::replace(&mut body, rest)));
+        }
+    }
+    let mut out = Vec::new();
+    for (sequence, (mut head, lacing, body)) in pages.into_iter().enumerate() {
+        head[18..22].copy_from_slice(&(sequence as u32).to_le_bytes());
+        head[22..26].fill(0);
+        let mut page = [&head[..], &[lacing.len() as u8], &lacing, &body].concat();
+        let crc = ogg::crc32(0, &page);
+        page[22..26].copy_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&page);
+    }
+    out
+}
+
+#[test]
+fn a_cover_among_the_comments_does_not_stop_a_file() {
+    // 268-APP-0263: a comment header of 600 KB over ten pages, more than any other packet may take, a title after the cover.
+    let cover = format!("METADATA_BLOCK_PICTURE={}", "A".repeat(600_000));
+    let long = format!("ARTIST={}", "x".repeat(5_000));
+    for (path, magic) in [("tests/data/vorbis/play_tone.ogg", &b"\x03vorbis"[..]), ("tests/data/opus/play_tone.opus", b"OpusTags")] {
+        let plain = std::fs::read(path).unwrap();
+        let file = with_comments(path, magic, &[&cover, "TITLE=After it", "", "no equals sign", &long]);
+        let mut source = Source::open(&file, 8 << 20).unwrap_or_else(|refusal| panic!("{path}: {}", refusal.describe()));
+        assert_eq!((source.tag("title").as_deref(), source.tag("artist").map(|artist| artist.len()), source.tag("album")), (Some("After it"), Some(1024), None), "{path}");
+        assert_eq!(source.skipped(), 0, "{path}");
+        assert!(read_all(&mut source) == read_all(&mut Source::open(&plain, 8 << 20).unwrap()), "{path}: the sound is the same");
+        // A page of the header lost, and the file cut inside it: refused, never a panic.
+        let third = { let first = ogg::page(&file, 0).unwrap().end(); ogg::page(&file, first).unwrap().end() };
+        let after = ogg::page(&file, third).unwrap().end();
+        assert!(Source::open(&[&file[..third], &file[after..]].concat(), 8 << 20).is_err(), "{path}");
+        for cut in [third - 1, third, third + 100, after] { assert!(Source::open(&file[..cut], 8 << 20).is_err(), "{path}: {cut}"); }
+    }
 }
 
 #[test]

@@ -691,8 +691,7 @@ impl<'a> Decoder<'a> {
         let (b0, b1) = ((data[28] & 15) as u32, (data[28] >> 4) as u32);
         if channels == 0 || rate == 0 || !(6..=13).contains(&b0) || !(6..=13).contains(&b1) || b0 > b1 { return Err(d); }
         let blocks = [1usize << b0, 1usize << b1];
-        packets.next(bytes, Some(&mut data)).ok_or(d)?;
-        let tags = Comments::read(&data, b"\x03vorbis").ok_or(d)?;
+        let tags = Comments::read(&mut packets, bytes, b"\x03vorbis").ok_or(d)?;
         packets.next(bytes, Some(&mut data)).ok_or(d)?;
         let setup = read_setup(&data, channels, &mut budget)?;
         let long = blocks[1] as u64;

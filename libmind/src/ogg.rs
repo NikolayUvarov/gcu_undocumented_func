@@ -119,8 +119,6 @@ pub struct Packets {
     partial: bool,
     /// The page's first packet continues one that was not read; its bytes are dropped.
     drop_continued: bool,
-    /// The packet being read is longer than the limit; it is dropped at its end.
-    oversize: bool,
     gap: bool,
     ended: bool,
     current: Packet,
@@ -137,7 +135,7 @@ impl Packets {
     pub fn new(serial: u32, at: usize, limit: usize) -> Packets {
         Packets {
             serial, next: at, page: None, segment: 0, offset: 0, sequence: None, partial: false, drop_continued: false,
-            oversize: false, gap: false, ended: false, current: Packet::default(), limit, lost: 0, junk: 0,
+            gap: false, ended: false, current: Packet::default(), limit, lost: 0, junk: 0,
         }
     }
 
@@ -147,7 +145,6 @@ impl Packets {
         self.page = None;
         self.sequence = None;
         self.partial = false;
-        self.oversize = false;
         self.gap = false;
         self.ended = false;
     }
@@ -155,8 +152,24 @@ impl Packets {
     /// Where the next page will be looked for once the current one is read.
     pub fn position(&self) -> usize { self.next }
 
-    /// The next packet of the stream; its bytes go into `data` when given. None at the end of the stream or the bytes.
-    pub fn next(&mut self, bytes: &[u8], mut data: Option<&mut Vec<u8>>) -> Option<Packet> {
+    /// The next packet of the stream; its bytes go into `data` when given, and one longer than the limit is then dropped.
+    /// None at the end of the stream or the bytes.
+    pub fn next(&mut self, bytes: &[u8], data: Option<&mut Vec<u8>>) -> Option<Packet> {
+        let limit = self.limit;
+        match data {
+            None => self.walk(bytes, usize::MAX, |_, _| {}),
+            Some(data) => self.walk(bytes, limit, |first, part| {
+                if first { data.clear(); }
+                if data.len() + part.len() <= limit { data.extend_from_slice(part); }
+            }),
+        }
+    }
+
+    /// The next packet, of any length, handed to `sink` in parts; true comes with the first part of a packet, also when
+    /// the one before it was cut off by a lost page and does not count.
+    pub fn pour(&mut self, bytes: &[u8], sink: impl FnMut(bool, &[u8])) -> Option<Packet> { self.walk(bytes, usize::MAX, sink) }
+
+    fn walk(&mut self, bytes: &[u8], limit: usize, mut sink: impl FnMut(bool, &[u8])) -> Option<Packet> {
         loop {
             let Some((start, count, granule, last, final_page)) = self.page else {
                 if self.ended { return None; }
@@ -175,22 +188,18 @@ impl Packets {
                     if l < 255 { self.drop_continued = false; }
                     continue;
                 }
-                if !self.partial {
+                let first = !self.partial;
+                if first {
                     self.current = Packet { page: start, gap: core::mem::take(&mut self.gap), ..Packet::default() };
                     self.partial = true;
-                    self.oversize = false;
-                    if let Some(d) = data.as_deref_mut() { d.clear(); }
                 }
                 let have = self.current.length;
                 for (k, &b) in seg.iter().enumerate().take(2usize.saturating_sub(have)) { self.current.head[have + k] = b; }
                 self.current.length += l;
-                if let Some(d) = data.as_deref_mut() {
-                    if d.len() + l > self.limit { self.oversize = true; d.clear(); }
-                    if !self.oversize { d.extend_from_slice(seg); }
-                }
+                sink(first, seg);
                 if l < 255 {
                     self.partial = false;
-                    if self.oversize {
+                    if self.current.length > limit {
                         self.lost += 1;
                         self.gap = true;
                         continue;
@@ -247,23 +256,67 @@ const KEPT: [&str; 9] = ["TITLE", "ARTIST", "ALBUM", "REPLAYGAIN_TRACK_GAIN", "R
 #[derive(Default)]
 pub struct Comments([Option<String>; KEPT.len()]);
 
-impl Comments {
-    /// From a comment header, which begins with `magic`; None when it does not, or is cut short.
-    pub fn read(data: &[u8], magic: &[u8]) -> Option<Self> {
-        let mut rest = data.strip_prefix(magic)?;
-        let word = |rest: &mut &[u8]| { let (head, tail) = rest.split_first_chunk::<4>()?; *rest = tail; Some(u32::from_le_bytes(*head)) };
-        let vendor = word(&mut rest)? as usize;
-        rest = rest.get(vendor..)?;
-        let mut tags = Self::default();
-        for _ in 0..word(&mut rest)? {
-            let length = word(&mut rest)? as usize;
-            let (text, tail) = (rest.get(..length)?, &rest[length..]);
-            rest = tail;
-            let Some(equals) = text.iter().position(|&c| c == b'=') else { continue };
-            let Some(i) = KEPT.iter().position(|name| name.as_bytes().eq_ignore_ascii_case(&text[..equals])) else { continue };
-            if tags.0[i].is_none() { tags.0[i] = Some(String::from_utf8_lossy(&text[equals + 1..text.len().min(equals + 1 + 1024)]).into_owned()); }
+/// The most of one comment that is held: a name and 1 KiB of its value.
+const COMMENT: usize = 1100;
+
+/// What the bytes of a comment header being read are.
+#[derive(Clone, Copy, PartialEq)]
+enum Field { Magic, VendorLength, Vendor, Count, Length, Comment, Done }
+
+/// A comment header read as it comes, in parts of any size: a cover among the comments may be megabytes long, and no
+/// more than `COMMENT` bytes of it are held (268-APP-0263).
+struct Reader<'m> { magic: &'m [u8], field: Field, left: usize, held: Vec<u8>, count: u32, tags: Comments }
+
+impl<'m> Reader<'m> {
+    fn new(magic: &'m [u8]) -> Self { Self { magic, field: Field::Magic, left: magic.len(), held: Vec::new(), count: 0, tags: Comments::default() } }
+
+    /// None when it is not a comment header.
+    fn push(&mut self, mut bytes: &[u8]) -> Option<()> {
+        while self.field != Field::Done {
+            let (part, rest) = bytes.split_at(self.left.min(bytes.len()));
+            self.held.extend_from_slice(&part[..part.len().min(COMMENT - self.held.len())]);
+            self.left -= part.len();
+            bytes = rest;
+            if self.left > 0 { break; }
+            self.end()?;
+            self.held.clear();
         }
-        Some(tags)
+        Some(())
+    }
+
+    // A field is whole: what follows it.
+    fn end(&mut self) -> Option<()> {
+        let word = || self.held.first_chunk::<4>().map(|word| u32::from_le_bytes(*word));
+        (self.field, self.left) = match self.field {
+            Field::Magic => { if self.held != self.magic { return None; } (Field::VendorLength, 4) }
+            Field::VendorLength => (Field::Vendor, word()? as usize),
+            Field::Vendor => (Field::Count, 4),
+            Field::Count => { self.count = word()?; (Field::Length, 4) }
+            Field::Length => (Field::Comment, word()? as usize),
+            Field::Comment => { self.count -= 1; self.tags.take(&self.held); (Field::Length, 4) }
+            Field::Done => return Some(()),
+        };
+        if self.field == Field::Length && self.count == 0 { self.field = Field::Done; }
+        Some(())
+    }
+}
+
+impl Comments {
+    /// From the stream's next packet, a comment header that begins with `magic`; None when it is none, or is cut short.
+    pub fn read(packets: &mut Packets, bytes: &[u8], magic: &[u8]) -> Option<Self> {
+        let (mut reader, mut good) = (Reader::new(magic), Some(()));
+        packets.pour(bytes, |first, part| {
+            if first { (reader, good) = (Reader::new(magic), Some(())); }
+            if good.is_some() { good = reader.push(part); }
+        })?;
+        good.filter(|()| reader.field == Field::Done).map(|()| reader.tags)
+    }
+
+    // One comment, NAME=value, when it is one of those kept and the first of its name.
+    fn take(&mut self, comment: &[u8]) {
+        let Some(equals) = comment.iter().position(|&c| c == b'=') else { return };
+        let Some(i) = KEPT.iter().position(|name| name.as_bytes().eq_ignore_ascii_case(&comment[..equals])) else { return };
+        if self.0[i].is_none() { self.0[i] = Some(String::from_utf8_lossy(&comment[equals + 1..comment.len().min(equals + 1 + 1024)]).into_owned()); }
     }
 
     /// The value of `name`, in any case.
