@@ -851,3 +851,20 @@ antenna geometry throughout. Record no packet payloads or addresses.
 A drop of 1.5 through 4.5 dB in the median at the lower cap returns 0,
 an out-of-tolerance difference 1 and invalid input 2. An RSSI difference
 does not establish the absolute radiated power.
+
+### Preserve the POCO link transitions across log rollover (100005-MOB-0065)
+
+With the USB relay active, run a bounded foreground observation on one boot.
+
+```sh
+python3 -B tools/jr510_uboot/poco_link.py "$PRIVATE_DIR/links.jsonl" \
+  --agent "$POCO_AGENT" --key "$API_KEY_FILE" --count 4 --interval 900
+```
+
+The enrolled agent must be ready and idle. This submits normal ring
+collections to Effector, so the server receives each full ring. Only the
+hash, covered milliseconds, overlap, gap flag and a fixed vocabulary of
+events and counts are saved locally. A gap means the earliest missing
+event cannot be dated. Records from two different boots must stay separate.
+The observer neither alters USB priority nor sends an update. It cannot
+establish the path of a given TCP session or authorize a trial.

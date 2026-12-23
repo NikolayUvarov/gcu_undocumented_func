@@ -1,0 +1,83 @@
+"""100005-MOB-0065, redacted monitoring with a fake Effector."""
+import json
+import unittest
+from unittest.mock import Mock
+
+from poco_link import Timeline, observe
+
+
+def row(t, body):
+    return f"[ {t}.000] {body}\n".encode()
+
+
+UP = row(1, "wcn_wifi(13) [WCN_WIFI] W8: PEER AND BOTH KEYS CONFIRMED")
+LOST = row(2, "wlan(18) [WLAN] LINK DOWN: private-name")
+STOP = row(2, "init(1) [INIT] WCN STOPPED (REASON 0), RESET THE MODEM BEFORE REUSE")
+BOOT = "mind-boot-7"
+
+
+class LinkTests(unittest.TestCase):
+    def test_rollover_and_duplicate_time(self):
+        t = Timeline()
+        self.assertEqual(len(t.add(UP + LOST)["events"]), 2)
+        out = t.add(LOST + STOP)
+        self.assertEqual(out["overlap"], 1)
+        self.assertFalse(out["gap"])
+        self.assertEqual(out["events"], [dict(event="radio-stopped", ms=2000)])
+        self.assertEqual(t.add(LOST + STOP)["events"], [])
+
+    def test_uncovered_time_is_explicit(self):
+        t = Timeline()
+        t.add(UP)
+        self.assertTrue(t.add(STOP)["gap"])
+
+    def test_bad_or_ambiguous_order(self):
+        for raw in (b"", b"junk\n", STOP + UP, UP, STOP):
+            t = Timeline()
+            t.add(LOST)
+            with self.assertRaises(ValueError):
+                t.add(raw)
+
+    def test_no_network_names_addresses_or_untrusted_markers(self):
+        sample = LOST + row(3, "shell(55) [WLAN] LINK UP: private-name")
+        sample += row(4, "netstack(19) [NETSTACK] DHCP 192.0.2.1/24 GATEWAY 192.0.2.2 DNS 192.0.2.3 ON CARD 2")
+        sample += row(5, "netstack(19) [NETSTACK] DEFAULT ROUTE: NONE")
+        sample += row(6, "wcn_wifi(13) [WCN_WIFI] W8: CLEAR STOP FAILED, RESET REQUIRED")
+        sample += row(7, "init(1) [INIT] THE EFFECTOR AGENT: no-network: TLS CONNECT")
+        out = Timeline().add(sample)
+        self.assertEqual([v["event"] for v in out["events"]],
+                         ["station-down", "card2-dhcp", "default", "radio-reset-required", "agent-no-network"])
+        self.assertEqual(out["events"][2]["card"], "none")
+        self.assertNotIn("private", json.dumps(out))
+        self.assertNotIn("192.0.", json.dumps(out))
+
+    def test_minute_is_distinct_from_acks(self):
+        sample = row(1, "netstack(19) [NETSTACK] CARD 2 IN THE LAST MINUTE: 1 FRAMES TAKEN, 6 REFUSED OR UNANSWERED, 2 VISITS PASSED OVER (2000 MS IN 5 S)")
+        sample += row(2, "wcn_wifi(13) [WCN_WIFI] W8: DATA NO ACK 8 OF 128")
+        self.assertEqual(Timeline().add(sample)["events"], [
+            dict(event="card2-minute", ms=1000, taken=1, refused_or_unanswered=6, skipped=2),
+            dict(event="tx", ms=2000, unacked=8, completed=128)])
+
+    def test_same_boot_and_bounded_reads(self):
+        client, save, sleep = Mock(), Mock(), Mock()
+        client.ready.return_value = BOOT
+        client.ring.side_effect = [UP, UP + LOST]
+        observe(client, 2, 60, save, sleep)
+        self.assertEqual(client.ring.call_count, 2)
+        self.assertEqual(client.ready.call_count, 4)
+        sleep.assert_called_once_with(60)
+        self.assertEqual(save.call_count, 2)
+        self.assertEqual(save.call_args.args[0]["overlap"], 1)
+
+    def test_changed_boot_does_not_publish(self):
+        for ids in ([None], [BOOT, "mind-boot-8"], [BOOT, BOOT]):
+            client, save = Mock(), Mock()
+            client.ready.side_effect = ids
+            client.ring.return_value = row(1, "effector(36) EFFECTOR: BOOT ID mind-boot-8 (NATIVE CONTRACT 1.6)")
+            with self.assertRaises(ValueError):
+                observe(client, 1, 60, save)
+            save.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
