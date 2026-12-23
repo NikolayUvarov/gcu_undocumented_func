@@ -1,0 +1,80 @@
+# 000-KRN-0419 — The gate under reservations, PCU without aarch64 builds, and its stop at a confirmed failure — done
+
+**Type:** tooling (`scripts/land.py`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-19) · **Blocked by:** — · **Roadmap:** the landing queue (AGENTS.md, section 4) · **Constitution:** MC-12.1, MC-12.2
+
+## Problem
+
+The maintainer's review of the gates (2026-12-19), from the records of rounds 221 to 250. A round costs 9 to 12 machine-hours and two to two and a half hours. Four things made gates longer than they need to be:
+
+- **A limit of our own.** `GROUP_LIMIT` (3300 s) ended a group inside Effector's fixed 3500 s, and PCU's clean aarch64 build ran into it in r246 and r250 (`FAIL 3300s build (aarch64)`, an hour lost each time).
+  - Effector has no such limit. Its 1–60-minute reservation is a renewable lease: a command sent under a reservation runs while the lease is renewed, plus `timeout_seconds` after the last one. Every gate agent reports `renewable_execution_timeout: true`.
+  - The maintainer: the reserve is only a guard against forgotten reservations; two hours by default; nothing may fail by it.
+- **PCU's aarch64 builds.** A clean build took from 1268 s up to more than 3300 s there. The maintainer: no aarch64 builds on PCU; its other builds stay.
+- **A red gate ran to its end.** A failed group ran again alone only after every other group: 2 hours more for a red round (rounds 229, 234, 238, 244, 245).
+- **The quick checks ran last.** The longest-first order put the NRL checks (52 s) and the models (201 s) at the end, though they fail rounds (round 229).
+
+## Plan
+
+1. **Reservations.** Each lane holds one queue's lease for its work (`POST`, `PATCH`, `DELETE /api/v1/terminal-reservations`):
+   - 60 minutes, renewed every 20 minutes by a thread of the gate;
+   - its operations carry the reservation's session and PIN, with `timeout_seconds` 3600: the default reserve of two hours;
+   - the PIN in a 0600 file in `$LAND_WORK`, never printed, so that a gate started again renews it;
+   - released when the lane has no more work. `GROUP_LIMIT` becomes a guard of three hours against a hung group.
+2. **PCU** builds x86 only (`POOL_PARTS`), and takes the groups it ends within `SLOW_CAP` (1200 s) at its factor of 1.5, no 16-CPU guest.
+3. **The stop at a confirmed failure.**
+   - A failed group or build holds the pool: no group starts.
+   - Once no operation runs, it runs again alone: a group on the rerun lane, a build on another lane.
+   - A second failure ends the gate red at once. The rest is "not run".
+4. **Quick checks first:** `FIRST` (network driver without legacy, NRL checks, models) before the longest.
+5. **Tests:** `tests/land_test.py` for each.
+
+## Acceptance criteria
+
+- `tests/land_test.py` passes with the new cases:
+  - the quick checks first;
+  - PCU's x86 groups and its cap;
+  - a group failed once, then passed alone, so the pool goes on;
+  - a group failed twice, so the gate stops red, the rest not run and nothing beside the run alone;
+  - a lane's reservation taken, renewed from the file and released, its PIN never printed.
+- **On Effector:** a reserved operation shows `timeout_mode: reservation`, and its `execution_deadline` moves when the lease is renewed.
+- **The first gate with it** runs its lanes under reservations, and PCU builds no aarch64 image, as seen in its log.
+
+## Progress
+
+**2026-12-19.** Made on `claude/000-KRN-0419-gate-reservations-and-a-stop-on-red`.
+- `tests/land_test.py` passes (17 tests, 3 of them new).
+- On Effector, PCU, a reserved operation of 40 s:
+  - it ran with `timeout_mode: reservation`;
+  - its `execution_deadline` moved from 15:33:00 to 15:33:12 UTC when the lease was renewed;
+  - it ended `completed`;
+  - the reservation list was empty after the release.
+- The rules are in `AGENTS.md` section 4 and in `docs/effector.md` (rule 3, section 4) and its Russian version.
+
+## Resolution
+
+Landed in round 251 (`main` ffb2d11175ec). The first two gates with it were r251 (candidate 953d14cbd370) and r251b (candidate f415885bcc9a), on the lanes acc1, acc2, pcu, x32 and x32-2. The rules are in AGENTS.md, section 4, and in `docs/effector.md`, rule 3 and section 4.
+
+**Reservations.**
+- Each lane ran its work under a reservation of its own queue. The PINs stayed in the gate's leases file (mode 0600) and were never printed.
+- One example is r251b's run alone of "aarch64: network, TLS and Effector" on x32 (operation `20261219181436.217745202_000076`). Effector showed it with `timeout_mode: reservation` and an `execution_deadline` of 20:39:08 UTC: the lease's end plus the hour of `timeout_seconds`. It ended at 18:48 after 2010 s.
+- In the same gate, host tests ran 3689 s on x32, past the old 3300 s limit. That limit is now only a guard against a hang, at 10800 s (`GROUP_LIMIT`).
+
+**PCU.**
+- Its estimated lists in both gates held x86 groups only, and it built no aarch64 image.
+- Its x86 build failed at once in both gates, because its preflight found no Java ([issues-human](../issues-human/README.md), section 25). That build ran again alone on x32 and passed, and PCU then took no group (0 minutes). It stays idle until the package is installed.
+
+**The stop at a confirmed failure.**
+- **r251** stopped red after 71 minutes (15:22 to 16:33 UTC). Host tests failed at 15:58 and again alone at 16:33. The cause was DEV's `ZLIB_VERSION` under CMake 3.22, and its request was returned. 47 groups were not run, against about 142 minutes estimated for the whole pool.
+- **r251b** went green after 4 h 26 min (16:39 to 21:05 UTC). Three groups failed once and passed alone, and each time the pool went on:
+  - PCU's x86 build (no Java);
+  - two races in PRX's `proxy_check`, recorded in `issues/requests-PRX.md`.
+- **The hold's cost.** While a failed group waits, no group starts. The group running then finishes first, and then the failed group runs alone.
+  - From 17:24 to 18:48 the pool waited for host tests to end (18:14) and then for the run alone (33 min).
+  - From 19:55 to 20:25 it waited for two groups (20:11) and then for a run alone of 14 min.
+  - Lane minutes: acc1 174, acc2 181, PCU 0, x32 232, x32-2 143.
+
+**Tests.** `tests/land_test.py` passes, 17 tests: the quick checks first, PCU's x86 groups and its cap, a failure passed alone, a failure twice that stops the gate, and a lane's reservation taken, renewed from the file and released.
+
+## Related
+
+[000-KRN-0210](../issues-done/000-KRN-0210-the-updater-group-ran-past-its-limit-once.done) (the group's own limit), [000-KRN-0331](../issues-done/000-KRN-0331-the-links-aarch64-update-kept-off-pcu.done), [000-KRN-0397](../issues/000-KRN-0397-the-lanes-of-one-machine-build-before-their-suites.md), [000-KRN-0418](../issues/000-KRN-0418-a-gate-started-again-gives-back-an-off-lanes-groups.md).

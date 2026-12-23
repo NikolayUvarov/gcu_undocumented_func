@@ -767,3 +767,102 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 - So int16 on the NN cores stands at int16 activations with 8-bit weights, which works: 0.00250 from float64 against the 0.01 bound.
 
 **Scope:** evidence for this board and configuration only (MC-12.1); tests against our own simulation (MC-12.2).
+
+## ACUITY's int16 compile and the fifteenth boot, 2026-12-17: 16-bit weights work
+
+**Permission and provenance.**
+
+- The maintainer's word, 2026-12-16, for reading facts from ACUITY's output. The maintainer's word, 2026-12-17 («Да»), for a new int16 compile.
+- **What was compiled.** ACUITY 6.30.22 with Vivante IDE 5.11.0, from Allwinner's `ubuntu-npu_v2.0.10.2` image (MD5 `170bb054…`, as in 178-MOB-0024).
+  - It ran unpacked on LEG9's D: drive, in a user namespace without real root.
+  - It compiled MIND's own models only: the 1024-point affine (178-MOB-0024's matrix and bias, as a 1×1 convolution on 4×256 points), a 3×3 convolution, and one-channel 1×1 probes with chosen weights.
+  - Settings: `quantize --quantizer dynamic_fixed_point --qtype int16`, then `export ovxlib --dtype quantized --optimize VIP9000NANODI_PID0X1000003B --pack-nbg-unify`.
+  - For comparison, the affine was also compiled at `asymmetric_affine` uint8.
+- **What was read:** the network binaries, for facts only.
+  - The format is version 0x00020000, newer than TIM-VX's MIT parser (up to 0x00010014). Its fixed part and NN operation data were located from that parser's declarations.
+  - Nothing from ACUITY, its output or the SDK is in the repository. The private outputs stay on LEG9's D: drive (`MindCoreItems/acuity-20261217`).
+
+**Facts read** (each from these compiles; for VIP9000NANODI_PID0X1000003B):
+
+1. **The int16 graph runs on the NN cores.** It holds an NN descriptor and a coefficient stream; no shader.
+2. **Descriptor, int16 against uint8** (same model):
+   - data types 4 for kernel, input and output (uint8: 0, with zero points);
+   - strides in bytes, doubled: in and out x 512, y 2048, the plane's bytes — as boots 4–5 found;
+   - zero points and the border 0;
+   - the scale a power of two from the fixed points (2^−16: 28 accumulator fraction bits, 12 output);
+   - tile width 80 (uint8: 32);
+   - word 28 is 0 (uint8: 0x80000000).
+   - Set in both: word 0 bit 30, word 18 bit 28, word 19 0x0fffffff, word 27 0x15000. The builder writes none of these and its jobs work.
+3. **Biases:** six bytes each after the streams, equal to round(b × 2^(fl_in + fl_w)) + 128 × Σw. All three of the affine's matched (55448372, −91455768, 1342078592). The quantize table calls them i64.
+4. **The stream header:**
+   - byte 0 is 0x12 (version 1, `bit16`);
+   - a run-length size of 4 or 0, and a table;
+   - Mesa's symbol map;
+   - `avg_bias` 0;
+   - per-core sizes in bits, each core's stream 64-byte aligned.
+5. **Without run-length coding (size 0)**, each value — the kernel count, then the weights in Mesa's order and blocks of nine — is:
+   - its low byte as 8 raw bits;
+   - then its high byte (v >> 8) coded exactly as Mesa's byte coder codes a byte (leading 1 implied, sign the free bit or the value's last bit).
+   - MIND's encoder reproduced one such ACUITY stream bit for bit (128 bits; weights 32767 and eight −1).
+6. **With run-length coding** (size 4, ACUITY's choice for most streams):
+   - The values differ: a high byte of 127 is a raw byte, and zero high bytes take the length-1 symbol.
+   - MIND does not write this form; partly modelled, not needed.
+7. **The −128:** as MIND found on the board, the core subtracts 128 from int16 inputs, and the biases carry 128 × Σw.
+
+**The encoder:** `job::coefficients16` writes the form of fact 5, with run-length size 0. The one-value-a-weight encoder is gone. Host tests:
+- a decoder written from Mesa's description reads Mesa's 8-bit stream and the 16-bit stream back, weights and biases;
+- the model core reads the 16-bit form, or hangs on it.
+
+**Fifteenth boot** (Orange Pi 4 Pro, warm reboot, the firmware's clocks, not a trial, `npu-job`, polled, MMU off):
+
+- bench f7672a79e (this branch's 702afde38);
+- seeded ISO `cfd9d359…`;
+- ring through Effector, `ring-15.txt` SHA-256 `459ebab5696a858947109f0b6f8e59f652c4516c667c6c014f25b78d4ac78f50`;
+- returned with the MIND agent's `exec reboot`.
+- **Lock and restore:**
+  - the lock was held 14:55:05–14:58:54 UTC;
+  - the original p3, its tail, the GPT and the EFI files were verified, UOVNEXT was clear, and the four services were active;
+  - `hwclock` read 17:58:49.47+03:00 against 14:58:49.50 UTC.
+
+**Results** (for this board and configuration only; tests against our own simulation, MC-12.2):
+
+- **16-bit weights 258 and −3** (scale 1/256, int16 data, kernel type 4): both channels exact, 256/256, words 302 315 −59 −59 as predicted.
+  - Exact with the builder's descriptor and with ACUITY's extra bits alike, so those bits are not needed.
+- **The int16 affine with 16-bit weights:**
+  - int16 activations and weights, symmetric (weights at 1.0998/32767), 48-bit biases;
+  - four 16×16 jobs of three channels;
+  - **3072/3072 equal to the integer simulation, 0 bytes outside the outputs, and 0.00010 from float64** against the declared bound of 0.01;
+  - slowest job 1513 µs.
+  - That is about 25 times closer than with 8-bit weights (0.00250), and 160 times closer than the all-8-bit job (0.01601).
+- **Unchanged:** the 8-bit-weight int16 affine (0.00250), 13 of 13 shapes exact, the forced reset, the client PASS.
+- **One oddity:** the first job took 7428 µs from submit to event this time (1.0–1.5 ms before); its outputs were exact.
+
+## Seventeenth boot, 2026-12-19 17:40 UTC: the line, SPI 65, instead of the poll
+
+**Configuration:**
+- bench `claude/205-MOB-0023-a733-npu-bench-1219` 110382b03, which merges:
+  - 178-KRN-0341 part B at 997d6b738 (init lends SPI 65, and the service's quota holds one endpoint);
+  - this branch at 8f69102f0;
+  - bench-only lines.
+- seeded ISO `dfe226f2…`;
+- ring through Effector, SHA-256 `3048c6d785963017f4608bdfffc33b53d7b3b619436e041b6a5b97b92e1b9c3e`;
+- returned with the MIND agent's `exec reboot`; p3 restored and verified; lock held 17:38:16–17:42:16 UTC.
+
+**Results** (for this board and configuration only):
+- `LINE BOUND`: the service binds SPI 65 to an endpoint of its own and waits on it, in the board check and while serving.
+- **Submit to event, the builder's first job 20 times each way:**
+
+  | Wait | Least | Median | Most |
+  |---|---|---|---|
+  | On the line | 41 µs | 186 µs | 2535 µs |
+  | Polled (1 ms sleep) | 1013 µs | 1014 µs | 2439 µs |
+
+- The same jobs' times through the check fell from about 1 ms to tens or hundreds of µs (the 16-bit probe 38 µs; the client's run through `npu.wit` 511 µs).
+- The 100 ms deadline reset is kept: the forced hang was reset at 21 ms of its 20 ms deadline, and the job after it was identical.
+- **Unchanged:**
+  - first job PASS (0.01601);
+  - 13 of 13 shapes exact;
+  - 16-bit weights 258/−3 exact;
+  - int16 affine 0.00250 (8-bit weights) and 0.00010 (16-bit) from float64;
+  - client PASS.
+- **Boot 16** (17:32 UTC, ring `d833fb30…`) had the same results, polled: the service could not create the endpoint for its line (no endpoint in its quota), and fell back to the poll as designed.

@@ -55,6 +55,10 @@
 //! 2.4 (100005-EFF-0049, for 100005-MOB-0078): bench lines. The session hands a bench program (panelgrid) one command
 //! line at a time under the owner's `bench on` and asks for its answer; the program, through a client badged
 //! `BADGE_BENCH` that the shell lends it, takes the line and answers. A 2.3 client never calls them.
+//!
+//! 2.5 (750-EFF-0050): `direct-session-minutes` says the longest LAN session the owner's policy allows (`direct-session
+//! N` beside `direct on`), 0 for none, for the heartbeat's offer and a session's admission. The session only; a 2.4
+//! client never calls it.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -64,7 +68,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:effector";
-pub const VERSION: (u8, u8, u8) = (2, 4, 0);
+pub const VERSION: (u8, u8, u8) = (2, 5, 0);
 const MAJOR: usize = 2;
 
 /// Why a request was not done. `denied`: the policy does not name it, or the client's badge may not ask it;
@@ -684,6 +688,15 @@ pub fn direct_allowed(endpoint: Endpoint) -> Result<bool> {
     Ok(wire::field(&reply, 0, 16, 1) != 0)
 }
 
+/// The longest LAN session the owner's policy allows, in minutes (2.5): `direct-session N` with `direct on`, else 0.
+/// The operations a session carries are still asked one by one. The session alone gets a non-zero answer.
+pub fn direct_session_minutes(endpoint: Endpoint) -> Result<u16> {
+    let words = [29 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    let _ = wire::check_reply(&reply, [0xffff0000, 0x0], false)?;
+    Ok(wire::field(&reply, 0, 16, 16) as u16)
+}
+
 /// The session: hands the bench program one line, under `bench on`, audited. `busy` while another waits for its
 /// answer; `malformed` for a line that is not printable ASCII. Returns its number.
 pub fn bench_put(endpoint: Endpoint, origin: &Origin, line: &str) -> Result<core::result::Result<u32, Error>> {
@@ -694,7 +707,7 @@ pub fn bench_put(endpoint: Endpoint, origin: &Origin, line: &str) -> Result<core
         codec::encode_str::<128>(line, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 29 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 30 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 4, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -710,7 +723,7 @@ pub fn bench_result(endpoint: Endpoint, id: u32) -> Result<core::result::Result<
         id.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 30 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 31 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 258, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -724,7 +737,7 @@ pub fn bench_take(endpoint: Endpoint) -> Result<core::result::Result<BenchLine, 
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 31 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 32 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 134, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -740,7 +753,7 @@ pub fn bench_answer(endpoint: Endpoint, id: u32, answer: &str) -> Result<core::r
         codec::encode_str::<256>(answer, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 32 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 33 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 0, false, false)?;
     if length != Some(0) { return Err(SysError::Invalid); }
@@ -781,6 +794,7 @@ pub enum Request<'a> {
     State,
     RebootAllowed,
     DirectAllowed,
+    DirectSessionMinutes,
     BenchPut { origin: Origin, line: Text<128> },
     BenchResult { id: u32 },
     BenchTake,
@@ -1012,6 +1026,10 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             Ok((Request::DirectAllowed, Call::words(request, cap)))
         }
         29 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::DirectSessionMinutes, Call::words(request, cap)))
+        }
+        30 => {
             let (call, length) = wire::take_buffer(request, cap, 4, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -1020,7 +1038,7 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::BenchPut { origin, line }, call))
         }
-        30 => {
+        31 => {
             let (call, length) = wire::take_buffer(request, cap, 258, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -1028,14 +1046,14 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::BenchResult { id }, call))
         }
-        31 => {
+        32 => {
             let (call, length) = wire::take_buffer(request, cap, 134, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::BenchTake, call))
         }
-        32 => {
+        33 => {
             let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -1150,6 +1168,9 @@ pub fn reply_reboot_allowed(call: Call, value: bool) -> Result<()> {
     wire::finish(call, [((value) as usize) << 16, 0])
 }
 pub fn reply_direct_allowed(call: Call, value: bool) -> Result<()> {
+    wire::finish(call, [((value) as usize) << 16, 0])
+}
+pub fn reply_direct_session_minutes(call: Call, value: u16) -> Result<()> {
     wire::finish(call, [((value) as usize) << 16, 0])
 }
 pub fn reply_bench_put(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {

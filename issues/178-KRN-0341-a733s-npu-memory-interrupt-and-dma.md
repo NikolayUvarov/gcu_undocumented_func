@@ -30,6 +30,11 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 
 ## Progress
 
+**2026-12-23, KRN's review recorded, and the handoff renumbered.** KRN's decision of 2026-12-20 (`MOB/2026-12-20T1525Z-KRN-NET-review-of-0341-part-b-and-0400.md` on `internal-dev-messages`, section 1; a review of the source and the records, MC-12.2):
+- **Part B is accepted,** with its image after those `main` took meanwhile.
+- **The number is 55, not the review's 54.** After the review, round 254 landed `msgd` as handoff 54 (950-KRN-0425). By the review's own rule, the next number above both the handoff and the ABI in `main` (54 and 49, at 7e106f7e1), `a733_npu` is handoff 55: 70 images, `BootInfo` 1672 bytes, `ABI_AT_THE_HANDOFF` 49. It comes after `msgd` and last before the shell.
+- **The code of part B is otherwise as reviewed.** The board runs below are of the builds they name, with the earlier number (MC-12.1): this merge has not run on the board.
+
 **2026-12-19, the board runs on the A733** (Orange Pi 4 Pro, warm reboot from Ubuntu, the firmware's clocks; logs: MIND's ring through Effector's `collect_logs`, the effector485 cable being off the board):
 
 - **Boot 17, criterion met:**

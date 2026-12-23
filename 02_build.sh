@@ -103,6 +103,7 @@ USER_CRATES=(
     "a733_gmac:a733_gmac:a733_gmac.elf"
     "sunxi_display:sunxi_display:sunxi_display.elf"
     "sunxi_ir:sunxi_ir:sunxi_ir.elf"
+    "sunxi_ths:sunxi_ths:sunxi_ths.elf"
     "sunxi_i2c:sunxi_i2c:sunxi_i2c.elf"
     "axp_pmic:axp_pmic:axp_pmic.elf"
     "sunxi_spi:sunxi_spi:sunxi_spi.elf"

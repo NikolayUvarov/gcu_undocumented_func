@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FORMAT = 1
 TEST_SEED = hashlib.sha256(b"MIND Core test boot key: public, never for a release").digest()
-REQUEST_MAGIC = b"MINDREQ1"
+REQUEST_MAGIC = b"MINDREQ2"  # the manifest line carries the first word and the memory, not the second (100005-KRN-0416)
 
 # Ed25519 (RFC 8032, section 5.1): edwards25519 in extended coordinates.
 P = 2 ** 255 - 19

@@ -37,6 +37,6 @@ The Orange Pi Zero Plus 2's micro-USB socket is the H5's USB0, an OTG port. Noth
 
 ## Related
 
-- [100004-MOB-0019](100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md), [100004-DRV-0067](100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md): the host ports.
+- [100004-MOB-0019](100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md), [100004-DRV-0067](../issues-done/100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.done): the host ports.
 - 100004-MOB-0033: the Zero 3's USB-C OTG, the same question on the H616.
 - 100005-MOB-0031: a log over USB on the POCO C40.

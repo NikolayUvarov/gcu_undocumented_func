@@ -654,6 +654,40 @@ fn a_domains_term_and_mode_are_its_owners_and_found_again_after_a_remount() {
 }
 
 #[test]
+fn a_domains_records_between_its_term_record_and_its_key_record_are_opened_at_a_mount() {
+    // 312-STO-0065: a term record met before its domain's key record made the domain known without a key, so its
+    // records met in between did not open, were counted corrupt, and the next collection freed them.
+    let mut medium = Memory::new(128);
+    let (id, cid);
+    {
+        let mut room = Room::new(16);
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        let (p, q) = (store.put(Codec::Raw, b"p").unwrap(), store.put(Codec::Raw, b"q").unwrap());
+        let r = store.put(Codec::Raw, b"r").unwrap();
+        store.publish(b"r", 0, &r, OWNER).unwrap();
+        assert_eq!(find(store.device(), b"MIND-BLK"), [1, 2, 3]);
+        id = store.domain_create(OWNER).unwrap();
+        store.set_time(LEASE_NS + 1);
+        store.collect().unwrap();
+        assert!(!store.has(&p) && !store.has(&q));
+        // The freed sectors before the key record take the term record, then a block of the domain.
+        store.domain_set_term(id, OWNER, 2_000_000_000, store::TermMode::Report).unwrap();
+        store.set_domain(id).unwrap();
+        cid = store.put(Codec::Raw, b"between").unwrap();
+    }
+    assert_eq!(terms_on(&medium).iter().map(|t| t.0).collect::<Vec<_>>(), [id]);
+    assert!(find(&medium, b"MIND-KEY")[0] > 2, "the key record lies after the block");
+    let mut room = Room::new(16);
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    store.set_domain(id).unwrap();
+    assert_eq!((get(&mut store, &cid), store.stats().corrupt), (Ok(b"between".to_vec()), 0));
+    store.set_time(LEASE_NS * 3);
+    store.publish(b"kept", 0, &cid, OWNER).unwrap();
+    store.collect().unwrap();
+    assert_eq!(get(&mut store, &cid), Ok(b"between".to_vec()));
+}
+
+#[test]
 fn without_a_calendar_time_no_term_acts_and_report_only_says_so() {
     use store::TermMode::*;
     let mut medium = Memory::new(512);

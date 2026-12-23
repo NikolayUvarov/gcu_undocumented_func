@@ -49,9 +49,12 @@ def compare(raw, expected_fw, expected_board):
     readings = []
     for cap in (5, 2):
         item = series[str(cap)]
-        exact(item, "pdev_half_dbm vdev_half_dbm start_dbm stats_half_dbm rssi_dbm")
-        for key in ("pdev_half_dbm", "vdev_half_dbm", "stats_half_dbm"):
+        if isinstance(item, dict) and "vdev_half_dbm" in item:
+            raise ValueError("obsolete vdev_half_dbm record, use the observed whole-dBm VDEV setting")
+        exact(item, "pdev_half_dbm vdev_dbm start_dbm stats_half_dbm rssi_dbm")
+        for key in ("pdev_half_dbm", "stats_half_dbm"):
             number(item[key], 2 * cap, 2 * cap)
+        number(item["vdev_dbm"], cap, cap)
         number(item["start_dbm"], cap, cap)
         values = item["rssi_dbm"]
         if not isinstance(values, list) or len(values) != 50:

@@ -3,8 +3,8 @@
 /// them, see `inspect`), then commits. A client badged `BADGE_HELPERS_ONLY` (`mind::process`, 1.10) may only list,
 /// inspect and start helpers: every call that starts a program or opens a session is refused with `rights`. A caller
 /// may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
-/// at a time (1.12).
-package mind:loader@1.12.0;
+/// at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416).
+package mind:loader@1.13.0;
 
 interface loader {
     /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
@@ -67,4 +67,7 @@ interface loader {
     /// a client asks from "" and 0, then after the last one it got, until a page holds fewer than 64. It holds every
     /// program however many the disk has; two with the same name and size are one.
     list-after: func(name: string<16>, size: u64) -> list<program, 64>;
+    /// The second word of `name`'s requests (`mind::process::more`, a `MINDREQ2` note); `invalid` for a program whose note
+    /// is older or other (1.13, 100005-KRN-0416).
+    inspect-more-requests: func(name: string<64>) -> result<u32, error>;
 }

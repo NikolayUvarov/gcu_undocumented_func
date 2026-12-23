@@ -95,6 +95,19 @@ fn sunxi_mmc_starts_before_vfs_server() {
 }
 
 #[test]
+fn the_emmcs_instance_follows_the_card_slots_and_is_no_disk_of_the_system() {
+    // sunxi_mmc#1, the H5's eMMC (100004-KRN-0379): right after sunxi_mmc, before vfs_server, and in no list of disks.
+    let units = units();
+    assert_eq!(at(&units, "sunxi_mmc#1"), at(&units, "sunxi_mmc") + 1);
+    assert!(at(&units, "sunxi_mmc#1") < at(&units, "vfs_server"));
+    assert!(SERVICE_INSTANCES.contains(&"sunxi_mmc#1"));
+    // No list of the system's disks may hold the H5's eMMC, the vendor's system.
+    for never in ["sunxi_mmc#1"] {
+        assert!(!STORE_DRIVERS.contains(&never) && !STORE_DISKS.contains(&never) && !VFS_DRIVERS.contains(&never), "{never}");
+    }
+}
+
+#[test]
 fn usb_hid_starts_after_vfs_server() {
     // 700-KRN-0300: its settings' scope is vfs_server's, so it starts right after it; usb_storage, whose disk vfs_server
     // may mount, still starts before.
@@ -162,11 +175,19 @@ fn the_boards_spi_bus_and_its_flash_start_after_the_pmic_and_can_be_turned_off()
 }
 
 #[test]
+fn the_boards_thermal_sensor_starts_after_spi_nor_and_can_be_turned_off() {
+    // 100004-KRN-0371: sunxi_ths after spi_nor, configurable.
+    let units = units();
+    assert_eq!(at(&units, "sunxi_ths"), at(&units, "spi_nor") + 1);
+    assert!(configurable("sunxi_ths"));
+}
+
+#[test]
 fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turned_off() {
     // 100005-KRN-0361: spmi_pmic, then pmic_keys, its client, after sunxi_ir; the shell follows them. Turning the
     // service off turns the keys off.
     let units = units();
-    assert_eq!(at(&units, "spmi_pmic"), at(&units, "spi_nor") + 1);
+    assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ths") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys"));
@@ -185,17 +206,39 @@ fn the_phones_touch_panel_starts_last_before_the_shell_and_can_be_turned_off() {
 
 #[test]
 fn the_proxy_starts_last_before_the_shell_after_its_broker_and_can_be_turned_off() {
-    // 104000-KRN-0359: unred after nvt_ts, the shell right after it; after netpolicy, whose flow it needs, and tls,
+    // 104000-KRN-0359: unred after nvt_ts, before msgd and the shell; after netpolicy, whose flow it needs, and tls,
     // whose client it holds when tls runs. Turning the broker off turns the proxy off.
     let units = units();
     assert_eq!(at(&units, "unred"), at(&units, "nvt_ts") + 1);
-    // 178-KRN-0341 part B: a733_npu after unred, the shell right after it; configurable.
-    assert_eq!(at(&units, "a733_npu"), at(&units, "unred") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "a733_npu") + 1);
-    assert!(configurable("a733_npu"));
+    assert!(at(&units, "shell") > at(&units, "unred"));
     assert!(at(&units, "unred") > at(&units, "netpolicy") && at(&units, "unred") > at(&units, "tls"));
     assert!(configurable("unred"));
     assert!(NEEDS.contains(&("unred", "netpolicy")));
+}
+
+#[test]
+fn msgd_starts_last_before_the_shell_after_netpolicy_tls_and_parse_and_can_be_turned_off() {
+    // 950-KRN-0425: msgd after unred, before a733_npu and the shell; after netpolicy, tls and parse, all three of which it needs.
+    let units = units();
+    assert_eq!(at(&units, "msgd"), at(&units, "unred") + 1);
+    assert!(at(&units, "shell") > at(&units, "msgd"));
+    assert!(at(&units, "msgd") > at(&units, "netpolicy") && at(&units, "msgd") > at(&units, "tls") && at(&units, "msgd") > at(&units, "parse"));
+    assert!(configurable("msgd"));
+    for need in ["netpolicy", "tls", "parse"] {
+        assert!(NEEDS.contains(&("msgd", need)), "{need}");
+        let (plan, _) = parsed(&format!("disable {need}\n"));
+        assert_eq!(plan.needs[at(&units, "msgd")], Some(at(&units, need)), "{need}");
+    }
+}
+
+#[test]
+fn the_a733s_npu_starts_last_before_the_shell_and_can_be_turned_off() {
+    // 178-KRN-0341 part B: a733_npu after msgd, the shell right after it; configurable, and it needs no other service.
+    let units = units();
+    assert_eq!(at(&units, "a733_npu"), at(&units, "msgd") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "a733_npu") + 1);
+    assert!(configurable("a733_npu"));
+    assert!(!NEEDS.iter().any(|(name, _)| *name == "a733_npu"));
 }
 
 #[test]
@@ -223,6 +266,7 @@ fn the_maintainers_example_disables_and_orders() {
 fn turning_one_off_turns_off_what_needs_it() {
     let units = units();
     let (plan, _) = parsed("disable netstack\n");
+    for name in ["netpolicy", "tls", "ssh", "msgd"] { assert!(plan.needs[at(&units, name)].is_some(), "{name}"); }
     for name in ["netpolicy", "tls", "ssh"] { assert_eq!(plan.needs[at(&units, name)], Some(at(&units, "netstack")), "{name}"); }
     assert_eq!(plan.needs[at(&units, "updater")], None); // it only starts after tls when tls runs
     let (plan, _) = parsed("disable keystore\n");

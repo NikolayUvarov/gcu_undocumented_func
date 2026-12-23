@@ -17,18 +17,19 @@ pub const EXIT_REDIRECTS: i32 = 47;
 
 pub const USAGE: &str = "\
 www — MIND Core Lynx-manner text web browser over HTTPS / TLS 1.3 (255-COM-0008).
-Stage 1–2 notice (MC-12.3): HTML is laid out as safe plain text without executing scripts or fetching images/CSS/frames;
-HTTP heads are parsed in an isolated parse session (MC-11.11) while HTML runs in bounded libmind::html. Cookies are off
-by default until explicitly allowed per host.
+Static-HTML scope (MC-12.3): HTML is laid out as safe plain text without executing scripts or fetching images/CSS/frames;
+both HTTP response heads and WHATWG HTML5 tokenization/tree construction run in an isolated parse session (MC-11.11).
+Cookies are off by default until explicitly allowed per host.
 
 Usage:
-  www [options] [<https://url|file:path>]
-  www --dump [--links] [--width <cols>] [options] <url>
+  www [options] [<https://url|file:path|mailto:addr>]
+  www --dump [--links] [--info] [--width <cols>] [options] <url>
   www --dump --form <n> [--field <name=value>]... [options] <url>
 
 Options:
   --dump             render page to stdout and exit (drops window capability)
   --links            append numbered [1]..[N] reference URLs in --dump mode
+  --info             print HTTP status, Content-Type, byte size and TLS 1.3 cipher/group in --dump mode
   --source           print raw HTML source instead of laid-out text in --dump mode
   --width <cols>     wrap width in --dump mode (default 78, 24..=240)
   --form <n>         submit 1-based form <n> from the fetched page (--dump mode)
@@ -55,6 +56,7 @@ pub struct Options {
     pub url: Option<String>,
     pub dump: bool,
     pub dump_links: bool,
+    pub dump_info: bool,
     pub dump_source: bool,
     pub width: usize,
     pub form_index: Option<usize>,
@@ -74,6 +76,7 @@ impl Default for Options {
             url: None,
             dump: false,
             dump_links: false,
+            dump_info: false,
             dump_source: false,
             width: 78,
             form_index: None,
@@ -177,6 +180,10 @@ pub fn parse_args(words: &[String]) -> Result<Options, String> {
             }
             "--links" => {
                 o.dump_links = true;
+                i += 1;
+            }
+            "--info" => {
+                o.dump_info = true;
                 i += 1;
             }
             "--source" => {
@@ -374,4 +381,25 @@ pub fn encode_bookmarks_html(bookmarks: &[(String, String)]) -> String {
     }
     out.push_str("</body></html>\n");
     out
+}
+
+/// Formats the negotiated TLS 1.3 cipher suite, ECDHE key-exchange group, and X.509 verification summary from `tls::Peer`
+/// (`idl/tls.wit` 2.0 verifies X.509 chain issuer and validity against `tlsroots.pem` internally and returns `(suite, group)`).
+pub fn format_tls_peer(suite: u16, group: u16, host: &str) -> String {
+    let suite_name = match suite {
+        0x1301 => "TLS_AES_128_GCM_SHA256",
+        0x1302 => "TLS_AES_256_GCM_SHA384",
+        0x1303 => "TLS_CHACHA20_POLY1305_SHA256",
+        _ => "TLS13_CIPHER",
+    };
+    let group_name = match group {
+        0x001d => "X25519",
+        0x0017 => "secp256r1",
+        0x0018 => "secp384r1",
+        0x0019 => "secp521r1",
+        _ => "ECDHE",
+    };
+    format!(
+        "TLS 1.3 ({suite_name} [0x{suite:04x}], {group_name} [0x{group:04x}]); X.509 SAN='{host}', issuer & validity verified against tlsroots.pem by tls (BADGE_TLS_NO_DEVICE)"
+    )
 }

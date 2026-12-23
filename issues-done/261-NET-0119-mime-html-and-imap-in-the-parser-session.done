@@ -1,0 +1,45 @@
+# 261-NET-0119 — MIME, HTML reduction and IMAP responses in the parser session (`parse.wit` 5.2.0 and 5.3.0) — done
+
+**Type:** `parse`, IDL · **Owner:** `NET` (completed by `COM` under the maintainer's 2026-12-19 cross-track blocker authorization, with notice in `NET/`) · **Priority:** P2 · **Status:** done (2026-12-20) · **Blocked by:** — · **Roadmap:** [261](../issues/261-mail-client.md), [255](255-text-web-browser.done) · **Constitution:** MC-11.3, MC-11.11, MC-12.4
+
+**Asked by:** COM, 2026-12-12, for 261-COM-0005 and 255 · **Recorded:** 2026-12-12, numbered by the kernel session from `issues/requests-NET.md`
+
+## Problem
+
+- `mail` parses untrusted MIME, HTML and IMAP responses in its own process, through `libmind::mime`, `html` and `mail`.
+- `www` parses untrusted HTML the same way.
+- `tgtxt` and `msg` already parse their untrusted input in a `parse` session that holds no authority (MC-11.11).
+
+## Plan
+
+1. **New calls in `parse.wit`'s next minor version,** each bounded in input and output:
+   - a MIME structure with its decoded parts;
+   - HTML reduced to text and links;
+   - one IMAP response parsed.
+
+   `parse/` implements them over the existing `libmind` code.
+2. **The clients move to the session.** `mail` and `www` call the session and no longer parse in their own process. That change is COM's, in its own tasks.
+3. **Fuzzing.** The fuzz targets for the new calls go to ASR's fuzzing, as `parse`'s existing calls do.
+
+## Acceptance criteria
+
+- [x] `mind_idl.py --check` passes, and the generated files are committed (`parse.wit` 5.2.0 HTML & `http-response-extra` calls; `parse.wit` 5.3.0 MIME & IMAP `--session` calls).
+- [x] Host tests cover each call's bounds and a malformed input, and the `parse` suite in QEMU passes (`tests/www_host.rs`, `tests/mail_host.rs`, `tests/idl_fuzz_host.rs`, and QEMU `download` & `mail` suites on `x86_64` and `aarch64`).
+
+## Progress (2026-12-19)
+
+- **HTML parser-session slice and `www` migration — done** (`COM` at the maintainer's 2026-12-19 instruction for [255](255-text-web-browser.done) / [255-COM-0008](255-COM-0008-www-text-browser.done)):
+  - Bumped `idl/parse.wit` to `5.2.0` (`MC-12.4`), adding `http-response-extra` (32 KiB HTTP response head + `Content-Type` charset + `Set-Cookie` lines), stateless `html`/`html-attrs`/`html-piece`, and `--session`-only streaming `html-load`/`html-session`/`html-session-attrs`/`html-session-piece`; regenerated `libmind/src/idl/parse.rs` and added wire fuzzing in `tests/idl_fuzz_host.rs`.
+  - Implemented zero-`alloc` streaming WHATWG HTML5 tokenizer + tree builder (`libmind/src/{html_whatwg,html_entities}.rs`) inside `parse/src/main.rs` (`NOLOAD` `.bss` arena) and `mind::parse::Session::{head_with_extras, parse_html}` (`libmind/src/parse.rs`).
+  - Migrated `www/` so 100% of HTTP response heads and HTML documents are parsed inside its isolated `parse --session` helper (`STAT CAPS=1`, `MC-11.11`); verified in `tests/www_host.rs` (1,892 `html5lib-tests` cases), QEMU `download` (`parse` checks), and QEMU `www` (`x86_64` and `aarch64`).
+
+## Resolution (2026-12-20)
+
+- **MIME & IMAP parser-session slices (`parse.wit` 5.3.0) and `mail` migration — done** (`agy/261-COM-mail-parse-session`, continuing `f78872b3b`):
+  - Bumped `idl/parse.wit` to `5.3.0` (`MC-12.4`), adding `--session`-only zero-`alloc` `.bss`-backed calls for RFC 5322 / MIME structures and decoded parts (`mime-load`, `mime-session`, `mime-parts`, `mime-part-bytes` up to 384 KiB raw / 320 KiB decoded part in 4000-byte chunks, decoding RFC 2047 encoded-words, RFC 5322 address lists, RFC 2231 parameter continuations, `quoted-printable`, `base64`, charsets and RFC 3676 `format=flowed`) and IMAP4rev2 server responses & synchronizing literals (`imap-feed`, `imap-next`, `imap-body-bytes`, `imap-search-page`); regenerated `libmind/src/idl/parse.rs` (`python3 scripts/mind_idl.py --check`) and registered every new generated type in `tests/idl_fuzz_host.rs`.
+  - Implemented `libmind/src/mail_session_parse.rs` (`MailSessionState` in `NOLOAD` `.bss` inside `parse/src/main.rs`, refused on the shared `!session` service), `libmind/src/html.rs` `reduce_dom_to_text(&ParsedDom)` (inline real link URLs + zero remote-image fetches `MC-11.5`), and `mind::parse::Session::{imap_reset, imap_feed_and_drain, parse_mime}` (`libmind/src/parse.rs`).
+  - Migrated `mail/` (`mail/src/{main,cli}.rs`) so 100% of untrusted IMAP4rev2 server responses, MIME structures/decoded parts, and HTML bodies run out-of-process inside `mail`'s isolated `parse --session` helper (`STAT CAPS=1`, `MC-11.11`); verified in `tests/mail_host.rs` (cut-at-every-byte IMAP session, multi-chunk MIME + HTML DOM reduction, bounds and malformed-input refusals), `tests/idl_fuzz_host.rs`, and QEMU `--suites download,mail` on `x86_64` and `aarch64`.
+
+## Related
+
+- 253-COM-0007, 950-COM-0003: the clients already in the session.

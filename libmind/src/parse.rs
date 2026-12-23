@@ -133,6 +133,18 @@ impl Session {
 
     /// The PID of the session's own parser; None when it uses the shared service.
     pub fn pid(&self) -> Option<u64> { self.pid }
+
+    /// Restarts the session's own `--session` helper after an idle exit (30 s without a request).
+    pub fn restart_own(&mut self) -> bool {
+        let Some(loader) = self.loader else { return false };
+        if self.pid.is_none() { return false; }
+        if let Some(pid) = self.pid.take() { end_own(self.endpoint, pid); }
+        let restarts = self.restarts + 1;
+        match Self::own(loader) {
+            Ok(next) => { *self = next; self.restarts = restarts; true }
+            Err(_) => false,
+        }
+    }
 }
 
 /// Ends a session's own parser: a message that is not a call, then this program's capability goes.
@@ -388,3 +400,844 @@ pub fn model_record(text: &[u8], index: u32, start: u32) -> Result<parse::Model,
     Ok(parse::Model { models: count as u32, id: Text::new(model.id.as_str()).unwrap_or_default(), entry_start: model.start as u32,
                       entry_length: (model.end - model.start) as u32, files: model.files as u32, page })
 }
+
+/// Zero-`alloc` WHATWG HTML5 tokenizer and tree builder (`parse.wit` 5.2, 261-NET-0119, 255-COM-0008).
+pub mod html_whatwg {
+    include!("html_whatwg.rs");
+}
+
+/// Zero-`alloc` RFC 5322 / MIME and IMAP4rev2 session parser (`parse.wit` 5.3, 261-NET-0119).
+pub mod mail_session_parse {
+    include!("mail_session_parse.rs");
+}
+
+/// Extracts `Content-Type` `charset` (lower case) and `Set-Cookie` header line `index` (`0..cookies`, capped at 16)
+/// from a validated HTTP response head (`parse.wit` 5.2 `http-response-extra`).
+pub fn http_response_extra_record(head: &[u8], index: u16) -> Result<parse::HttpHeadExtra, http::Error> {
+    let parsed = http::parse_head(head)?;
+    let mut charset_buf = [0u8; 40];
+    let mut charset_len = 0usize;
+    let mut cookies = 0u16;
+    let mut chosen: Option<&str> = None;
+
+    for raw_line in head.split(|&b| b == b'\n').skip(1) {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        let Some(colon) = line.iter().position(|&b| b == b':') else { continue };
+        let name = &line[..colon];
+        let val = core::str::from_utf8(&line[colon + 1..]).unwrap_or("").trim();
+        if name.eq_ignore_ascii_case(b"set-cookie") {
+            if !val.is_empty() && val.len() <= 2048 && cookies < 16 {
+                if cookies == index {
+                    chosen = Some(val);
+                }
+                cookies += 1;
+            }
+        } else if name.eq_ignore_ascii_case(b"content-type") {
+            for param in val.split(';').skip(1) {
+                if let Some((k, v)) = param.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("charset") {
+                        let cs = v.trim().trim_matches('"').trim();
+                        if !cs.is_empty() && cs.len() <= charset_buf.len() {
+                            for (dst, src) in charset_buf.iter_mut().zip(cs.bytes()) {
+                                *dst = src.to_ascii_lowercase();
+                            }
+                            charset_len = cs.len();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let charset_str = core::str::from_utf8(&charset_buf[..charset_len]).unwrap_or("");
+    Ok(parse::HttpHeadExtra {
+        response: to_response(&parsed),
+        cookies,
+        charset: Text::new(charset_str).unwrap_or_default(),
+        cookie: Text::new(chosen.unwrap_or("")).unwrap_or_default(),
+    })
+}
+
+/// Fills `out` with up to 32 pre-order DOM nodes from `start` (`parse.wit` 5.2 `html` / `html-session`).
+pub fn fill_html_page(arena: &html_whatwg::HtmlArena, start: u32, out: &mut parse::HtmlPage) {
+    *out = parse::HtmlPage::default();
+    out.nodes = arena.ordered_count as u32;
+    out.attrs = arena.ordered_attr_count as u32;
+    out.truncated = arena.truncated;
+    let from = (start as usize).min(arena.ordered_count);
+    let end = (from + 32).min(arena.ordered_count);
+    for rank in from..end {
+        let raw_id = arena.order[rank];
+        let n = &arena.nodes[raw_id as usize];
+        let kind = match n.kind {
+            html_whatwg::DomKind::Document => parse::HtmlKind::Document,
+            html_whatwg::DomKind::Doctype => parse::HtmlKind::Doctype,
+            html_whatwg::DomKind::Element => parse::HtmlKind::Element,
+            html_whatwg::DomKind::Text => parse::HtmlKind::Text,
+            html_whatwg::DomKind::Comment => parse::HtmlKind::Comment,
+            html_whatwg::DomKind::Fragment => parse::HtmlKind::Fragment,
+        };
+        let ns = match n.ns {
+            html_whatwg::DomNs::Html => parse::HtmlNs::Html,
+            html_whatwg::DomNs::Svg => parse::HtmlNs::Svg,
+            html_whatwg::DomNs::MathMl => parse::HtmlNs::Mathml,
+        };
+        let parent_rank = if n.parent == html_whatwg::NONE_ID {
+            u16::MAX
+        } else {
+            arena.rank_of[n.parent as usize]
+        };
+        let tag_full = arena.node_name(raw_id);
+        let tag_piece = html_whatwg::utf8_piece(tag_full, 0, 64).unwrap_or("");
+        let txt_full = arena.node_text(raw_id);
+        let txt_piece = html_whatwg::utf8_piece(txt_full, 0, 192).unwrap_or("");
+        out.page.push(parse::HtmlNode {
+            kind,
+            ns,
+            flags: n.flags,
+            parent: parent_rank,
+            tag: Text::new(tag_piece).unwrap_or_default(),
+            attr_count: n.attr_count,
+            first_attr: arena.first_ordered_attr[rank],
+            text_len: txt_full.len() as u32,
+            text: Text::new(txt_piece).unwrap_or_default(),
+        });
+    }
+}
+
+/// Fills `out` with up to 32 attributes in pre-order node order from `start` (`parse.wit` 5.2 `html-attrs` / `html-session-attrs`).
+pub fn fill_html_attr_page(arena: &html_whatwg::HtmlArena, start: u32, out: &mut parse::HtmlAttrPage) {
+    *out = parse::HtmlAttrPage::default();
+    out.attrs = arena.ordered_attr_count as u32;
+    let from = (start as usize).min(arena.ordered_attr_count);
+    let end = (from + 32).min(arena.ordered_attr_count);
+    for idx in from..end {
+        let raw_attr_idx = arena.ordered_attrs[idx] as usize;
+        let a = &arena.attrs[raw_attr_idx];
+        let owner_rank = if (a.owner as usize) < arena.node_count {
+            arena.rank_of[a.owner as usize]
+        } else {
+            u16::MAX
+        };
+        let name_full = arena.slice(a.name_off, a.name_len as u32);
+        let name_piece = html_whatwg::utf8_piece(name_full, 0, 64).unwrap_or("");
+        let val_full = arena.slice(a.val_off, a.val_len);
+        let val_piece = html_whatwg::utf8_piece(val_full, 0, 192).unwrap_or("");
+        out.page.push(parse::HtmlAttr {
+            node: owner_rank,
+            name: Text::new(name_piece).unwrap_or_default(),
+            value_len: val_full.len() as u32,
+            value: Text::new(val_piece).unwrap_or_default(),
+        });
+    }
+}
+
+/// Reads a UTF-8 piece (at most 1024 bytes, cut at a character boundary) from `offset` of pre-order node `index`'s
+/// text/comment (`is_attr == false`) or pre-order attribute `index`'s value (`is_attr == true`).
+pub fn html_piece_record(
+    arena: &html_whatwg::HtmlArena,
+    is_attr: bool,
+    index: u32,
+    offset: u32,
+) -> Option<parse::HtmlPiece> {
+    let full = if is_attr {
+        let ord_idx = index as usize;
+        if ord_idx >= arena.ordered_attr_count {
+            return None;
+        }
+        let raw_attr = &arena.attrs[arena.ordered_attrs[ord_idx] as usize];
+        arena.slice(raw_attr.val_off, raw_attr.val_len)
+    } else {
+        let rank = index as usize;
+        if rank >= arena.ordered_count {
+            return None;
+        }
+        let raw_id = arena.order[rank];
+        arena.node_text(raw_id)
+    };
+    let piece = html_whatwg::utf8_piece(full, offset as usize, 1024)?;
+    Some(parse::HtmlPiece {
+        length: full.len() as u32,
+        piece: Text::new(piece)?,
+    })
+}
+
+#[cfg(feature = "alloc")]
+mod html_client {
+    use super::*;
+    use crate::html::{whatwg, DomAttr, DomNode, ParsedDom};
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    const HTML_CHUNK_MAX: usize = 60_000;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum HtmlIpcError {
+        Service,
+        Malformed,
+    }
+
+    #[inline(never)]
+    fn ipc_head_extra(ep: Endpoint, raw_head: &[u8], idx: u16) -> Result<parse::HttpHeadExtra, http::Error> {
+        match parse::http_response_extra(ep, raw_head, idx) {
+            Ok(Ok(extra)) => Ok(extra),
+            Ok(Err(parse::Error::Malformed)) => Err(http::Error::Head),
+            Err(_) => Err(http::Error::Parser),
+        }
+    }
+
+    #[inline(never)]
+    fn fetch_node_page(
+        ep: Endpoint,
+        stateless_slice: Option<&[u8]>,
+        start: u32,
+        nodes: &mut Vec<DomNode>,
+    ) -> Result<(u32, u32, bool, u32), HtmlIpcError> {
+        let reply = match stateless_slice {
+            None => parse::html_session(ep, start),
+            Some(page_bytes) => parse::html(ep, page_bytes, start),
+        };
+        let page = match reply {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+            Err(_) => return Err(HtmlIpcError::Service),
+        };
+        let got = page.page.as_slice().len() as u32;
+        for (rel, n) in page.page.as_slice().iter().enumerate() {
+            let rank = start + rel as u32;
+            let kind = match n.kind {
+                parse::HtmlKind::Document => whatwg::DomKind::Document,
+                parse::HtmlKind::Doctype => whatwg::DomKind::Doctype,
+                parse::HtmlKind::Element => whatwg::DomKind::Element,
+                parse::HtmlKind::Text => whatwg::DomKind::Text,
+                parse::HtmlKind::Comment => whatwg::DomKind::Comment,
+                parse::HtmlKind::Fragment => whatwg::DomKind::Fragment,
+            };
+            let ns = match n.ns {
+                parse::HtmlNs::Html => whatwg::DomNs::Html,
+                parse::HtmlNs::Svg => whatwg::DomNs::Svg,
+                parse::HtmlNs::Mathml => whatwg::DomNs::MathMl,
+            };
+            let mut text = String::from(n.text.as_str());
+            if (n.text_len as usize) > text.len() {
+                fetch_full_string(ep, stateless_slice, false, rank, n.text_len, &mut text)?;
+            }
+            nodes.push(DomNode {
+                kind,
+                ns,
+                flags: n.flags,
+                parent: (n.parent != u16::MAX).then_some(n.parent as usize),
+                children: Vec::new(),
+                tag: String::from(n.tag.as_str()),
+                attrs: Vec::with_capacity(n.attr_count as usize),
+                text,
+            });
+        }
+        Ok((page.nodes, page.attrs, page.truncated, got))
+    }
+
+    #[inline(never)]
+    fn fetch_attr_page(
+        ep: Endpoint,
+        stateless_slice: Option<&[u8]>,
+        start: u32,
+        nodes: &mut [DomNode],
+    ) -> Result<(u32, u32), HtmlIpcError> {
+        let reply = match stateless_slice {
+            None => parse::html_session_attrs(ep, start),
+            Some(page_bytes) => parse::html_attrs(ep, page_bytes, start),
+        };
+        let page = match reply {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+            Err(_) => return Err(HtmlIpcError::Service),
+        };
+        let got = page.page.as_slice().len() as u32;
+        for (rel, a) in page.page.as_slice().iter().enumerate() {
+            let attr_idx = start + rel as u32;
+            let mut val = String::from(a.value.as_str());
+            if (a.value_len as usize) > val.len() {
+                fetch_full_string(ep, stateless_slice, true, attr_idx, a.value_len, &mut val)?;
+            }
+            if let Some(owner) = nodes.get_mut(a.node as usize) {
+                owner.attrs.push(DomAttr {
+                    name: String::from(a.name.as_str()),
+                    value: val,
+                });
+            }
+        }
+        Ok((page.attrs, got))
+    }
+
+    #[inline(never)]
+    fn fetch_full_string(
+        ep: Endpoint,
+        stateless_slice: Option<&[u8]>,
+        is_attr: bool,
+        index: u32,
+        expected_len: u32,
+        out: &mut String,
+    ) -> Result<(), HtmlIpcError> {
+        while (out.len() as u32) < expected_len {
+            let off = out.len() as u32;
+            let reply = match stateless_slice {
+                None => parse::html_session_piece(ep, is_attr, index, off),
+                Some(page_bytes) => parse::html_piece(ep, page_bytes, is_attr, index, off),
+            };
+            let piece = match reply {
+                Ok(Ok(p)) => p,
+                Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+                Err(_) => return Err(HtmlIpcError::Service),
+            };
+            if piece.piece.as_str().is_empty() {
+                break;
+            }
+            out.push_str(piece.piece.as_str());
+        }
+        Ok(())
+    }
+
+    impl Session {
+        /// Parses an HTTP response head AND extracts `Content-Type` `charset` + `Set-Cookie` lines strictly inside
+        /// the isolated `parse` process (`MC-11.11`), restarting an idle `--session` helper automatically if needed.
+        pub fn head_with_extras(
+            &mut self,
+            raw_head: &[u8],
+        ) -> Result<(Head, Option<String>, Vec<String>), http::Error> {
+            let first = match ipc_head_extra(self.endpoint, raw_head, 0) {
+                Err(http::Error::Parser) if self.restart_own() => ipc_head_extra(self.endpoint, raw_head, 0)?,
+                other => other?,
+            };
+            let parsed_head = from_response(&first.response).ok_or(http::Error::Head)?;
+            let charset = (!first.charset.as_str().is_empty()).then(|| String::from(first.charset.as_str()));
+            let mut cookies = Vec::with_capacity(first.cookies as usize);
+            if first.cookies > 0 && !first.cookie.as_str().is_empty() {
+                cookies.push(String::from(first.cookie.as_str()));
+            }
+            for idx in 1..first.cookies {
+                let next = ipc_head_extra(self.endpoint, raw_head, idx)?;
+                if !next.cookie.as_str().is_empty() {
+                    cookies.push(String::from(next.cookie.as_str()));
+                }
+            }
+            Ok((parsed_head, charset, cookies))
+        }
+
+        /// Runs the WHATWG HTML5 tokenizer and tree builder strictly inside the isolated `parse` process (`MC-11.11`),
+        /// returning the constructed `ParsedDom` tree without parsing raw HTML bytes in the caller.
+        pub fn parse_html(&mut self, body: &[u8]) -> Result<ParsedDom, HtmlIpcError> {
+            if self.pid.is_some() {
+                for attempt in 0..2 {
+                    match self.parse_html_streaming(body) {
+                        Ok(dom) => return Ok(dom),
+                        Err(HtmlIpcError::Service) if attempt == 0 && self.restart_own() => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            self.parse_html_stateless(body)
+        }
+
+        fn parse_html_streaming(&self, body: &[u8]) -> Result<ParsedDom, HtmlIpcError> {
+            let ep = self.endpoint;
+            if body.is_empty() {
+                match parse::html_load(ep, true, false, &[]) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+                    Err(_) => return Err(HtmlIpcError::Service),
+                }
+            } else {
+                let mut off = 0usize;
+                while off < body.len() {
+                    let end = (off + HTML_CHUNK_MAX).min(body.len());
+                    let clear = off == 0;
+                    let more = end < body.len();
+                    match parse::html_load(ep, clear, more, &body[off..end]) {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+                        Err(_) => return Err(HtmlIpcError::Service),
+                    }
+                    off = end;
+                }
+            }
+            Self::collect_dom(ep, None, false)
+        }
+
+        fn parse_html_stateless(&self, body: &[u8]) -> Result<ParsedDom, HtmlIpcError> {
+            let truncated = body.len() > HTML_CHUNK_MAX;
+            let slice = &body[..body.len().min(HTML_CHUNK_MAX)];
+            Self::collect_dom(self.endpoint, Some(slice), truncated)
+        }
+
+        fn collect_dom(
+            ep: Endpoint,
+            stateless_slice: Option<&[u8]>,
+            extra_truncated: bool,
+        ) -> Result<ParsedDom, HtmlIpcError> {
+            let mut nodes = Vec::new();
+            let mut start = 0u32;
+            let mut total_attrs;
+            let mut truncated = extra_truncated;
+            loop {
+                let (total_nodes, attrs_cnt, trunc, got) = fetch_node_page(ep, stateless_slice, start, &mut nodes)?;
+                total_attrs = attrs_cnt;
+                truncated |= trunc;
+                start += got;
+                if start >= total_nodes || got == 0 {
+                    break;
+                }
+            }
+            let mut attr_start = 0u32;
+            while attr_start < total_attrs {
+                let (reported_attrs, got) = fetch_attr_page(ep, stateless_slice, attr_start, &mut nodes)?;
+                if got == 0 || attr_start + got >= reported_attrs {
+                    break;
+                }
+                attr_start += got;
+            }
+            Ok(ParsedDom::from_flat(nodes, truncated))
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+pub use html_client::HtmlIpcError;
+
+#[cfg(feature = "alloc")]
+mod mail_client {
+    use super::*;
+    use crate::html::{self, HtmlLink};
+    use crate::mail::{ImapEnvelope, ImapResponse, ImapStatus, ImapUntagged};
+    use crate::mime::{Address, Attachment, ParsedMessage};
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    const SESSION_CHUNK_MAX: usize = 60_000;
+    const PART_READ_CHUNK: usize = 4_000;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MailIpcError {
+        Service,
+        Malformed,
+    }
+
+    fn conv_addrs(list: &[parse::MimeAddress]) -> Vec<Address> {
+        list.iter()
+            .map(|a| Address {
+                name: String::from(a.name.as_str()),
+                email: String::from(a.email.as_str()),
+            })
+            .collect()
+    }
+
+    fn conv_imap_status(st: parse::ImapStatus) -> ImapStatus {
+        match st {
+            parse::ImapStatus::Ok => ImapStatus::Ok,
+            parse::ImapStatus::No => ImapStatus::No,
+            parse::ImapStatus::Bad => ImapStatus::Bad,
+            parse::ImapStatus::Bye => ImapStatus::Bye,
+            parse::ImapStatus::Preauth => ImapStatus::PreAuth,
+        }
+    }
+
+    #[inline(never)]
+    fn fetch_mime_envelope(
+        ep: Endpoint,
+    ) -> Result<
+        (
+            Vec<Address>,
+            Vec<Address>,
+            Vec<Address>,
+            Vec<Address>,
+            String,
+            String,
+            String,
+            String,
+            Vec<String>,
+            u16,
+        ),
+        MailIpcError,
+    > {
+        let env = match parse::mime_session(ep) {
+            Ok(Ok(e)) => e,
+            Ok(Err(_)) => return Err(MailIpcError::Malformed),
+            Err(_) => return Err(MailIpcError::Service),
+        };
+        Ok((
+            conv_addrs(env.from.as_slice()),
+            conv_addrs(env.to.as_slice()),
+            conv_addrs(env.cc.as_slice()),
+            conv_addrs(env.reply_to.as_slice()),
+            String::from(env.subject.as_str()),
+            String::from(env.date.as_str()),
+            String::from(env.message_id.as_str()),
+            String::from(env.in_reply_to.as_str()),
+            env.references
+                .as_slice()
+                .iter()
+                .map(|r| String::from(r.as_str()))
+                .collect(),
+            env.parts,
+        ))
+    }
+
+    struct ClientPartDesc {
+        kind: parse::MimePartKind,
+        media_type: String,
+        filename: String,
+        content_id: Option<String>,
+        decoded_len: u32,
+    }
+
+    #[inline(never)]
+    fn fetch_mime_part_page(
+        ep: Endpoint,
+        start: u16,
+        out: &mut Vec<ClientPartDesc>,
+    ) -> Result<(u16, u16), MailIpcError> {
+        let page = match parse::mime_parts(ep, start) {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => return Err(MailIpcError::Malformed),
+            Err(_) => return Err(MailIpcError::Service),
+        };
+        let got = page.page.as_slice().len() as u16;
+        for p in page.page.as_slice() {
+            let cid = (!p.content_id.as_str().is_empty()).then(|| String::from(p.content_id.as_str()));
+            out.push(ClientPartDesc {
+                kind: p.kind,
+                media_type: String::from(p.media_type.as_str()),
+                filename: String::from(p.filename.as_str()),
+                content_id: cid,
+                decoded_len: p.decoded_len,
+            });
+        }
+        Ok((page.parts, got))
+    }
+
+    #[inline(never)]
+    fn fetch_mime_part_data(ep: Endpoint, part_idx: u16, expected_len: u32) -> Result<Vec<u8>, MailIpcError> {
+        let mut out = Vec::with_capacity(expected_len as usize);
+        let mut buf = [0u8; PART_READ_CHUNK];
+        while (out.len() as u32) < expected_len {
+            let n = match parse::mime_part_bytes(ep, part_idx, out.len() as u32, &mut buf) {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                Err(_) => return Err(MailIpcError::Service),
+            };
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        Ok(out)
+    }
+
+    #[inline(never)]
+    fn fetch_imap_body_data(ep: Endpoint, expected_len: u32) -> Result<Vec<u8>, MailIpcError> {
+        let mut out = Vec::with_capacity(expected_len as usize);
+        let mut buf = [0u8; PART_READ_CHUNK];
+        while (out.len() as u32) < expected_len {
+            let n = match parse::imap_body_bytes(ep, out.len() as u32, &mut buf) {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                Err(_) => return Err(MailIpcError::Service),
+            };
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        Ok(out)
+    }
+
+    #[inline(never)]
+    fn fetch_imap_extra_uids(ep: Endpoint, start: u16, uids: &mut Vec<u32>) -> Result<u16, MailIpcError> {
+        let page = match parse::imap_search_page(ep, start) {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => return Err(MailIpcError::Malformed),
+            Err(_) => return Err(MailIpcError::Service),
+        };
+        let got = page.uids.as_slice().len() as u16;
+        uids.extend_from_slice(page.uids.as_slice());
+        Ok(got)
+    }
+
+    #[inline(never)]
+    fn fetch_next_imap_response(ep: Endpoint) -> Result<Option<ImapResponse>, MailIpcError> {
+        let ev = match parse::imap_next(ep) {
+            Ok(Ok(e)) => e,
+            Ok(Err(_)) => return Err(MailIpcError::Malformed),
+            Err(_) => return Err(MailIpcError::Service),
+        };
+        let items_vec = |items: &List<Text<48>, 16>| -> Vec<String> {
+            items.as_slice().iter().map(|s| String::from(s.as_str())).collect()
+        };
+        let opt_code = ev.has_code.then(|| String::from(ev.code.as_str()));
+
+        match ev.kind {
+            parse::ImapKind::NeedMore => Ok(None),
+            parse::ImapKind::Continuation => Ok(Some(ImapResponse::Continuation(String::from(ev.text.as_str())))),
+            parse::ImapKind::Tagged => Ok(Some(ImapResponse::Tagged {
+                tag: String::from(ev.tag.as_str()),
+                status: conv_imap_status(ev.status),
+                code: opt_code,
+                text: String::from(ev.text.as_str()),
+            })),
+            parse::ImapKind::Status => Ok(Some(ImapResponse::Untagged(ImapUntagged::Status {
+                status: conv_imap_status(ev.status),
+                code: opt_code,
+                text: String::from(ev.text.as_str()),
+            }))),
+            parse::ImapKind::Capability => {
+                Ok(Some(ImapResponse::Untagged(ImapUntagged::Capability(items_vec(&ev.items)))))
+            }
+            parse::ImapKind::Exists => Ok(Some(ImapResponse::Untagged(ImapUntagged::Exists(ev.seq)))),
+            parse::ImapKind::Recent => Ok(Some(ImapResponse::Untagged(ImapUntagged::Recent(ev.seq)))),
+            parse::ImapKind::Expunge => Ok(Some(ImapResponse::Untagged(ImapUntagged::Expunge(ev.seq)))),
+            parse::ImapKind::Flags => Ok(Some(ImapResponse::Untagged(ImapUntagged::Flags(items_vec(&ev.items))))),
+            parse::ImapKind::List => Ok(Some(ImapResponse::Untagged(ImapUntagged::List {
+                flags: items_vec(&ev.items),
+                delimiter: ev.has_delimiter.then(|| String::from(ev.delimiter.as_str())),
+                mailbox: String::from(ev.mailbox.as_str()),
+            }))),
+            parse::ImapKind::MailboxStatus => Ok(Some(ImapResponse::Untagged(ImapUntagged::MailboxStatus {
+                mailbox: String::from(ev.mailbox.as_str()),
+                messages: ev.has_messages.then_some(ev.messages),
+                unseen: ev.has_unseen.then_some(ev.unseen),
+                uidnext: ev.has_uidnext.then_some(ev.uidnext),
+                uidvalidity: ev.has_uidvalidity.then_some(ev.uidvalidity),
+            }))),
+            parse::ImapKind::Search => {
+                let mut uids = Vec::with_capacity(ev.search_total as usize);
+                uids.extend_from_slice(ev.search_uids.as_slice());
+                while (uids.len() as u16) < ev.search_total {
+                    let got = fetch_imap_extra_uids(ep, uids.len() as u16, &mut uids)?;
+                    if got == 0 {
+                        break;
+                    }
+                }
+                Ok(Some(ImapResponse::Untagged(ImapUntagged::Search(uids))))
+            }
+            parse::ImapKind::Fetch => {
+                let envelope = ev.has_envelope.then(|| ImapEnvelope {
+                    date: String::from(ev.env_date.as_str()),
+                    subject: String::from(ev.env_subject.as_str()),
+                    from: conv_addrs(ev.env_from.as_slice()),
+                    sender: conv_addrs(ev.env_sender.as_slice()),
+                    reply_to: conv_addrs(ev.env_reply_to.as_slice()),
+                    to: conv_addrs(ev.env_to.as_slice()),
+                    cc: conv_addrs(ev.env_cc.as_slice()),
+                    bcc: conv_addrs(ev.env_bcc.as_slice()),
+                    in_reply_to: String::from(ev.env_in_reply_to.as_str()),
+                    message_id: String::from(ev.env_message_id.as_str()),
+                });
+                let body = if ev.has_body {
+                    Some(fetch_imap_body_data(ep, ev.body_len)?)
+                } else {
+                    None
+                };
+                Ok(Some(ImapResponse::Untagged(ImapUntagged::Fetch {
+                    seq: ev.seq,
+                    uid: ev.has_uid.then_some(ev.uid),
+                    flags: items_vec(&ev.items),
+                    rfc822_size: ev.has_rfc822_size.then_some(ev.rfc822_size),
+                    envelope,
+                    body,
+                })))
+            }
+            parse::ImapKind::Other => {
+                Ok(Some(ImapResponse::Untagged(ImapUntagged::Other(String::from(ev.text.as_str())))))
+            }
+        }
+    }
+
+    impl Session {
+        /// Clears the IMAP4rev2 framing buffer inside the isolated `parse --session` helper (`parse.wit` 5.3, `MC-11.11`).
+        pub fn imap_reset(&mut self) -> Result<(), MailIpcError> {
+            for attempt in 0..2 {
+                match parse::imap_feed(self.endpoint, true, &[]) {
+                    Ok(Ok(_)) => return Ok(()),
+                    Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                    Err(_) if attempt == 0 && self.restart_own() => continue,
+                    Err(_) => return Err(MailIpcError::Service),
+                }
+            }
+            Err(MailIpcError::Service)
+        }
+
+        /// Feeds raw IMAP4rev2 server wire bytes into the isolated `parse --session` helper and drains every complete
+        /// logical response now available (`parse.wit` 5.3, `MC-11.11`).
+        pub fn imap_feed_and_drain(&mut self, chunk: &[u8]) -> Result<Vec<ImapResponse>, MailIpcError> {
+            let ep = self.endpoint;
+            if chunk.is_empty() {
+                match parse::imap_feed(ep, false, &[]) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                    Err(_) => return Err(MailIpcError::Service),
+                }
+            } else {
+                let mut off = 0usize;
+                while off < chunk.len() {
+                    let end = (off + SESSION_CHUNK_MAX).min(chunk.len());
+                    match parse::imap_feed(ep, false, &chunk[off..end]) {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                        Err(_) => return Err(MailIpcError::Service),
+                    }
+                    off = end;
+                }
+            }
+            let mut out = Vec::new();
+            while let Some(resp) = fetch_next_imap_response(ep)? {
+                out.push(resp);
+            }
+            Ok(out)
+        }
+
+        /// Parses an RFC 5322 / MIME message, decodes its `quoted-printable` / `base64` / charset / `format=flowed` parts,
+        /// and reduces any `text/html` parts strictly inside the isolated `parse --session` helper (`parse.wit` 5.3,
+        /// `MC-11.11`), preserving zero remote-image fetches and inline real link destinations (`MC-11.5`).
+        pub fn parse_mime(&mut self, raw_msg: &[u8]) -> Result<ParsedMessage, MailIpcError> {
+            let slice = &raw_msg[..raw_msg.len().min(mail_session_parse::MIME_RAW_MAX)];
+            for attempt in 0..2 {
+                match self.load_mime_chunks(slice) {
+                    Ok(()) => break,
+                    Err(MailIpcError::Service) if attempt == 0 && self.restart_own() => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            let ep = self.endpoint;
+            let (from, to, cc, reply_to, subject, date, message_id, in_reply_to, references, total_parts) =
+                fetch_mime_envelope(ep)?;
+
+            let mut descs = Vec::with_capacity(total_parts as usize);
+            let mut start = 0u16;
+            while start < total_parts {
+                let (reported, got) = fetch_mime_part_page(ep, start, &mut descs)?;
+                if got == 0 || start + got >= reported {
+                    break;
+                }
+                start += got;
+            }
+
+            let mut plain_parts: Vec<String> = Vec::new();
+            let mut html_utf8_parts: Vec<Vec<u8>> = Vec::new();
+            let mut attachments: Vec<Attachment> = Vec::new();
+
+            for (idx, desc) in descs.into_iter().enumerate() {
+                let bytes = fetch_mime_part_data(ep, idx as u16, desc.decoded_len)?;
+                match desc.kind {
+                    parse::MimePartKind::TextPlain => {
+                        let s = String::from_utf8_lossy(&bytes).into_owned();
+                        plain_parts.push(s);
+                    }
+                    parse::MimePartKind::TextHtml => {
+                        html_utf8_parts.push(bytes);
+                    }
+                    parse::MimePartKind::Attachment => {
+                        attachments.push(Attachment {
+                            filename: desc.filename,
+                            media_type: desc.media_type,
+                            content_id: desc.content_id,
+                            data: bytes,
+                        });
+                    }
+                }
+            }
+
+            // Now tokenize and tree-build every `text/html` part inside the same isolated `parse --session` helper!
+            let mut links: Vec<HtmlLink> = Vec::new();
+            let mut remote_images_blocked = 0usize;
+            let mut html_joined = String::new();
+            let had_html = !html_utf8_parts.is_empty();
+
+            for html_bytes in &html_utf8_parts {
+                let dom = self.parse_html(html_bytes).map_err(|e| match e {
+                    HtmlIpcError::Service => MailIpcError::Service,
+                    HtmlIpcError::Malformed => MailIpcError::Malformed,
+                })?;
+                let reduced = html::reduce_dom_to_text(&dom);
+                remote_images_blocked += reduced.remote_images_blocked;
+                for l in reduced.links {
+                    let next_idx = links.len() + 1;
+                    links.push(HtmlLink {
+                        index: next_idx,
+                        label: l.label,
+                        href: l.href,
+                    });
+                }
+                if !reduced.text.is_empty() {
+                    if !html_joined.is_empty() {
+                        html_joined.push_str("\n\n");
+                    }
+                    html_joined.push_str(&reduced.text);
+                }
+            }
+
+            let mut plain_joined = String::new();
+            for p in &plain_parts {
+                if !p.trim().is_empty() {
+                    if !plain_joined.is_empty() {
+                        plain_joined.push_str("\n\n");
+                    }
+                    plain_joined.push_str(p);
+                }
+            }
+
+            let html_reduced = (!html_joined.is_empty() || had_html).then(|| html_joined.clone());
+            let (body_text, body_from_html) = if !plain_joined.is_empty() {
+                (plain_joined, false)
+            } else if !html_joined.is_empty() {
+                (html_joined, true)
+            } else {
+                (String::new(), had_html)
+            };
+
+            Ok(ParsedMessage {
+                headers: Vec::new(),
+                from,
+                to,
+                cc,
+                reply_to,
+                subject,
+                date,
+                message_id,
+                in_reply_to,
+                references,
+                body_text,
+                body_from_html,
+                html_reduced,
+                links,
+                remote_images_blocked,
+                attachments,
+            })
+        }
+
+        fn load_mime_chunks(&self, raw: &[u8]) -> Result<(), MailIpcError> {
+            let ep = self.endpoint;
+            if raw.is_empty() {
+                return match parse::mime_load(ep, true, false, &[]) {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(_)) => Err(MailIpcError::Malformed),
+                    Err(_) => Err(MailIpcError::Service),
+                };
+            }
+            let mut off = 0usize;
+            while off < raw.len() {
+                let end = (off + SESSION_CHUNK_MAX).min(raw.len());
+                let clear = off == 0;
+                let more = end < raw.len();
+                match parse::mime_load(ep, clear, more, &raw[off..end]) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => return Err(MailIpcError::Malformed),
+                    Err(_) => return Err(MailIpcError::Service),
+                }
+                off = end;
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+pub use mail_client::MailIpcError;

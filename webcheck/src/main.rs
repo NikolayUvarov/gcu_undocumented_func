@@ -367,6 +367,37 @@ fn main(_info: &'static BootInfo) {
         mind::println!("WEBCHECK LISTEN {}: {:?}", port, result.map_err(|_| ()));
         return;
     }
+    // `webcheck fill:A.B.C.D:PORT:NAME:SECONDS` (264-NET-0118): opens TLS 1.3 sessions until refused at the bound,
+    // holds them open for SECONDS so boot-service reserve checks run meanwhile, then closes them.
+    if let Some(rest) = url.strip_prefix("fill:") {
+        let mut parts = rest.split(':');
+        let (Some(host), Some(port), Some(server_name), Some(seconds)) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            fail(format_args!("fill:A.B.C.D:PORT:NAME:SECONDS"))
+        };
+        let (Some(address), Ok(port), Ok(seconds)) = (ipv4(host), port.parse::<u16>(), seconds.parse::<usize>()) else {
+            fail(format_args!("fill:A.B.C.D:PORT:NAME:SECONDS"))
+        };
+        let mut sessions = Vec::new();
+        let refused = loop {
+            if sessions.len() >= 64 { break tls::Error::Limit; }
+            let session = match tls::attach(TLS, SLOT_NETWORK) {
+                Ok(Ok(s)) => s,
+                Ok(Err(error)) => break error,
+                Err(_) => fail(format_args!("FILL ATTACH IPC")),
+            };
+            match tls::connect(TLS, session, server_name, address, port, false, 10_000) {
+                Ok(Ok(_)) => sessions.push(session),
+                Ok(Err(error)) => { let _ = tls::close(TLS, session); break error; }
+                Err(_) => { let _ = tls::close(TLS, session); fail(format_args!("FILL CONNECT IPC")); }
+            }
+        };
+        mind::println!("WEBCHECK FILL OPENED {} REFUSED {:?}", sessions.len(), refused);
+        for _ in 0..seconds { mind::time::sleep(1000); }
+        let closed = sessions.len();
+        for session in sessions { let _ = tls::close(TLS, session); }
+        mind::println!("WEBCHECK FILL CLOSED {}", closed);
+        return;
+    }
     let (mut post, mut repeat, mut stream, mut idle, mut as_json, mut client_certificate) = (None, 0u32, false, 15usize, false, false);
     let (mut pins, mut name, mut api_checks) = (mind::idl::codec::List::<tls::Pin, 2>::default(), None, false);
     while let Some(word) = words.next() {

@@ -4,7 +4,7 @@
 use crate::keys::{Code, Key};
 use crate::background::{hours, Config, Power};
 use crate::keyboard::{self, Keyboard};
-use crate::launcher::{self, Launcher};
+use crate::launcher::{self, Edge, Gesture, Launcher};
 use crate::menu::{self, Menu};
 use crate::shortcuts;
 use crate::screens::{self, Layout, Side};
@@ -646,7 +646,13 @@ pub enum Mode { Normal, Move { id: u32, before: Rect, restore: Option<Rect>, ful
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tap { index: usize, x: usize, y: usize, at: usize, moved: bool, held: bool }
 
-pub const HELP: [&str; 20] = [
+/// A finger down in touch mode that wm holds back until it knows what it is (100005-APP-0197 item 4): where and when it
+/// came down, the first screen's edges near it, whether it was held still (the second button at its lift) and whether
+/// it became wm's (a swipe, or the menu a hold on the desktop opened), the rest of it then wm's until it lifts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Finger { x: usize, y: usize, at: usize, edges: Vec<Edge>, held: bool, taken: bool }
+
+pub const HELP: [&str; 21] = [
     "Alt+Tab, Alt+Shift+Tab — the next window, the previous one",
     "Alt+← → ↑ ↓ — half the screen (Shift: to the screen on that side); Alt+1…4 — a quarter; Alt+Enter — maximize or restore",
     "Alt+F — full screen for the window in front, without the frame or the bars; Alt+F again: its frame back",
@@ -658,6 +664,7 @@ pub const HELP: [&str; 20] = [
     "Alt+P or a right click on the desktop — the programs by category: a click or Enter starts one",
     "Alt+Q — leave wm: the programs keep running, the next wm shows them where they were",
     "Alt+X — close every window and leave",
+    "A finger in touch mode: in from the left edge — the programs, the bottom — the windows, the top — MIND Hub; held — a right click",
     "Alt+S — Settings: the desktop background (none, a moving pattern, an image; the time, the date, the CPU, the memory)",
     "The items of the top bar can be clicked instead of their keys (\"wm\": the programs; those with no room: in more ▼)",
     "Mouse: a click brings a window to the front and goes to its program, as the wheel does;",
@@ -792,6 +799,12 @@ pub struct Wm {
     pub native: (usize, usize),
     // A press on a shortcut of the desk.
     tap: Option<Tap>,
+    // A finger held back in touch mode (100005-APP-0197 item 4), and whether its press is being given late.
+    finger: Option<Finger>,
+    giving: bool,
+    /// Pointer events owed to windows by a finger given late (100005-APP-0197 item 4): the caller sends them, oldest
+    /// first, before the action that came with them.
+    pub owed: Vec<Action>,
     /// The on-screen keyboard (100005-APP-0197), in touch mode; whether a field opened it (Run's line), to hide it
     /// when the field goes.
     pub keyboard: Keyboard,
@@ -859,7 +872,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, keyboard: Keyboard::new(), keyboard_asked: false, text_field: None, safe: None, laid: screens::layout((cols, rows), &[]), whole_news: Vec::new() } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, finger: None, giving: false, owed: Vec::new(), keyboard: Keyboard::new(), keyboard_asked: false, text_field: None, safe: None, laid: screens::layout((cols, rows), &[]), whole_news: Vec::new() } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -1100,6 +1113,14 @@ impl Wm {
     /// Time passing (`now` ms set by the caller): a press held still on a program in the launcher or on a shortcut
     /// becomes a hold. Whether that changed what is drawn.
     pub fn tick(&mut self) -> bool {
+        // A finger held still in touch mode: the second button, or the menu on the desktop (100005-APP-0197 item 4).
+        if let Some(mut finger) = self.finger.take() {
+            let was = (finger.held, finger.taken);
+            self.hold(&mut finger);
+            let changed = (finger.held, finger.taken) != was;
+            self.finger = Some(finger);
+            if changed { return true; }
+        }
         let now = self.now;
         if let Mode::Launcher(open) = &mut self.mode { return open.tick(&self.programs, now); }
         match &mut self.tap {
@@ -1364,6 +1385,7 @@ impl Wm {
         let other_pressed = buttons & !1 & !self.buttons != 0;
         self.buttons = buttons;
         self.pointer = Some((x, y));
+        if let Some(finger) = self.finger.take() { return self.finger_moved(finger, x, y, buttons, wheel, across); }
         if let Some(id) = self.grab {
             if buttons == 0 { self.grab = None; }
             return self.to_window(id, x, y, buttons, wheel, across).unwrap_or(Action::Redraw);
@@ -1375,6 +1397,15 @@ impl Wm {
         }
         // In the menu too, where the menu leaves it uncovered (100005-APP-0212).
         if pressed && matches!(self.mode, Mode::Normal | Mode::Run(_) | Mode::Menu(_)) && self.keyboard_icon().is_some_and(|r| r.contains(x, y)) && !self.menu_covers(x, y) { self.show_keyboard(false); return Action::Redraw; }
+        // In touch mode a finger on the desk is held back until it is a swipe in from an edge, a hold or a press like any
+        // other (100005-APP-0197 item 4); the launcher's icon and the shortcuts keep their own taps and holds.
+        if pressed && buttons == 1 && self.touch && !self.giving && matches!(self.mode, Mode::Normal) && self.whole().is_none() && self.drag.is_none()
+            && self.tap.is_none() && !self.icon().is_some_and(|r| r.contains(x, y)) && self.tile_at(x, y).is_none() {
+            let first = self.first();
+            let edges = if first.contains(x, y) { launcher::edges(x - first.x, y - first.y, (first.w, first.h), self.cell()) } else { Vec::new() };
+            self.finger = Some(Finger { x, y, at: self.now, edges, held: false, taken: false });
+            return Action::Redraw;
+        }
         // The bars are the first screen's, a dialog the screen it is on (177-APP-0094): the cell within each, the
         // dialog's above the on-screen keyboard.
         let (first, view) = (self.first(), self.dialog_view());
@@ -1426,8 +1457,8 @@ impl Wm {
         // A click on an entry of the window list brings that window to the front; elsewhere it closes the list.
         if let Mode::List { .. } = self.mode {
             if pressed || other_pressed {
-                let (inner, list) = (self.list_area(), self.desk.listing());
-                if let Some((id, _)) = (ly >= inner.y && lx >= inner.x && lx < inner.right()).then(|| list.get(ly - inner.y)).flatten() { self.desk.raise(*id); }
+                let (inner, list, row) = (self.list_area(), self.desk.listing(), self.list_row());
+                if let Some((id, _)) = (ly >= inner.y && lx >= inner.x && lx < inner.right()).then(|| list.get((ly - inner.y) / row)).flatten() { self.desk.raise(*id); }
                 self.mode = Mode::Normal;
             }
             return Action::Redraw;
@@ -1507,12 +1538,7 @@ impl Wm {
                 Hit::Content(id) => { self.desk.raise(id); self.grab = Some(id); self.to_window(id, x, y, buttons, wheel, across).unwrap_or(Action::Redraw) }
                 Hit::Border(id) | Hit::Title(id) | Hit::Corner(id) | Hit::Close(id) | Hit::Zoom(id) => { self.desk.raise(id); Action::Redraw }
                 // A right click on the desktop: the programs (issue u003).
-                Hit::Desktop if buttons & 2 != 0 => {
-                    self.menu_screen = self.desk.screens.screen_of(x, y);
-                    let (mx, my) = local(self.desk.screens.screens.get(self.menu_screen).copied().unwrap_or(first), x, y);
-                    self.mode = Mode::Menu(Menu::new(mx, my));
-                    Action::Redraw
-                }
+                Hit::Desktop if buttons & 2 != 0 => { self.open_menu_at(x, y); Action::Redraw }
                 Hit::Desktop => Action::Redraw,
             };
         }
@@ -1542,6 +1568,89 @@ impl Wm {
                 _ => Action::Redraw,
             },
         }
+    }
+
+    // The desktop menu opened at cell (x, y) of the desk, on the screen there (issue u003, 177-APP-0094).
+    fn open_menu_at(&mut self, x: usize, y: usize) {
+        self.menu_screen = self.desk.screens.screen_of(x, y);
+        let (mx, my) = local(self.desk.screens.screens.get(self.menu_screen).copied().unwrap_or(self.first()), x, y);
+        self.mode = Mode::Menu(Menu::new(mx, my));
+    }
+
+    // A finger held back (100005-APP-0197 item 4) moved, lifted or held: still undecided, a swipe in from an edge, the
+    // second button where it was held, or its press given late from where it came down, then this event.
+    fn finger_moved(&mut self, mut finger: Finger, x: usize, y: usize, buttons: u8, wheel: i32, across: i32) -> Action {
+        let down = buttons & 1 != 0;
+        self.hold(&mut finger);
+        // A held finger slid past the slop lets the hold go: nothing is given, as a key slid off types nothing.
+        let (cell, slop) = (self.cell(), launcher::SLOP_PX);
+        if finger.held && (x.abs_diff(finger.x) * cell.0 > slop || y.abs_diff(finger.y) * cell.1 > slop) { (finger.held, finger.taken) = (false, true); }
+        if finger.taken || finger.held {
+            if down { self.finger = Some(finger); return Action::Redraw; }
+            return if finger.taken { Action::Redraw } else { self.second_button(&finger) };
+        }
+        if down && buttons == 1 && wheel == 0 && across == 0 {
+            match launcher::gesture(&finger.edges, (finger.x, finger.y), (x, y), self.cell()) {
+                Gesture::Undecided => { self.finger = Some(finger); return Action::Redraw; }
+                Gesture::Swipe(edge) => { finger.taken = true; self.finger = Some(finger); return self.swiped(edge); }
+                Gesture::Press => {}
+            }
+        }
+        // The press as it came, then this event; a window's press is owed to it before what this event does.
+        self.buttons = 0;
+        self.giving = true;
+        let first = self.pointer_event(finger.x, finger.y, 1, 0, 0);
+        let then = self.pointer_event(x, y, buttons, wheel, across);
+        self.giving = false;
+        match (first, then) {
+            (first @ Action::Pointer { .. }, then) => { self.owed.push(first); then }
+            (first, Action::Redraw) => first,
+            (_, then) => then,
+        }
+    }
+
+    // A finger kept within `SLOP_PX` for `HOLD_MS`: on a window's content the second button at its lift; on the desktop,
+    // the menu at once, as a right click opens it. Elsewhere (a title, a frame, a bar) a hold is a press like any other.
+    fn hold(&mut self, finger: &mut Finger) {
+        if finger.held || finger.taken || self.now.saturating_sub(finger.at) < launcher::HOLD_MS { return; }
+        let first = self.first();
+        let bars = !self.full_first() && first.contains(finger.x, finger.y) && (finger.y == first.y || finger.y + 1 == first.bottom());
+        if bars || !matches!(self.mode, Mode::Normal) { return; }
+        match self.desk.hit(finger.x, finger.y) {
+            Hit::Content(_) => finger.held = true,
+            Hit::Desktop => { self.open_menu_at(finger.x, finger.y); finger.taken = true; }
+            _ => {}
+        }
+    }
+
+    // The second button's press and release, both owed, where a finger was held on a window's content (100005-APP-0197
+    // item 4).
+    fn second_button(&mut self, finger: &Finger) -> Action {
+        let Hit::Content(id) = self.desk.hit(finger.x, finger.y) else { return Action::Redraw };
+        self.desk.raise(id);
+        for buttons in [2, 0] { if let Some(event) = self.to_window(id, finger.x, finger.y, buttons, 0, 0) { self.owed.push(event); } }
+        Action::Redraw
+    }
+
+    // A swipe in from an edge of the first screen (100005-APP-0197 item 4): from the left the launcher, from the bottom
+    // the list of windows, from the top what waits for the user (MIND Hub's window, as the hub's mark opens it).
+    fn swiped(&mut self, edge: Edge) -> Action {
+        match edge {
+            Edge::Left => { self.open_launcher(); Action::Redraw }
+            Edge::Bottom => { self.open_list(); Action::Redraw }
+            Edge::Top => Action::HubWindow,
+        }
+    }
+
+    /// Whether a finger is held back (100005-APP-0197 item 4): the caller keeps the pixel it came down on for what is owed.
+    pub fn finger_down(&self) -> bool { self.finger.is_some() }
+
+    /// A window comes: in touch mode it fills its screen's area between the bars (100005-APP-0197 item 3), Alt+Enter or
+    /// `[⇕]` giving it its own frame back.
+    pub fn adopt(&mut self, win: Win) {
+        let id = win.id;
+        self.desk.add(win);
+        if self.touch && self.desk.get(id).is_some_and(|w| w.rect != self.desk.area_of(id)) { self.desk.maximize(id); }
     }
 
     /// A click on item `item` of the top bar, at column `at`: what its key does. It leaves a dialog or mode of wm first;
@@ -1644,12 +1753,20 @@ impl Wm {
         (lines, width)
     }
 
-    /// Where the window list's entries are, within its screen (`view`): the first row, x and width (one entry a row).
+    /// Where the window list's entries are, within its screen (`view`): the first row, x, width and height (`list_row`
+    /// rows an entry).
     pub fn list_area(&self) -> Rect {
         let (lines, width) = self.list_lines();
-        let view = self.view();
-        let area = Rect::new(0, 0, view.w, view.h).centered(width + 2, lines.len().max(1) + 4);
-        Rect::new(area.x + 1, area.y + 1, width, lines.len())
+        let (view, row) = (self.view(), self.list_row());
+        let area = Rect::new(0, 0, view.w, view.h).centered(width + 2, lines.len().max(1) * row + 4);
+        Rect::new(area.x + 1, area.y + 1, width, lines.len() * row)
+    }
+
+    /// The rows an entry of the window list takes: in touch mode a target high, a strip a finger reaches, where every
+    /// entry fits so (100005-APP-0197 item 3); one row else.
+    pub fn list_row(&self) -> usize {
+        let (row, count) = (launcher::target(self.cell()).1.max(1), self.desk.listing().len().max(1));
+        if self.touch && count * row + 4 <= self.view().h { row } else { 1 }
     }
 
     // The event for window `id` at screen cell (x, y), as a cell of its content (the nearest one when outside it).
@@ -1815,14 +1932,16 @@ impl Wm {
     // (`view`); the text cursor within it when a dialog sets it (None hides it).
     fn dialogs(&mut self, grid: &mut Grid, theme: &Theme) -> Option<Option<(usize, usize)>> {
         if let Mode::List { .. } = self.mode {
-            let (selected, (lines, width), area) = (self.list_selected(), self.list_lines(), self.list_area());
-            let inner = crate::tui::widgets::dialog(grid, "Windows", width + 2, lines.len().max(1) + 4, theme);
+            let (selected, (lines, width), area, rows) = (self.list_selected(), self.list_lines(), self.list_area(), self.list_row());
+            let inner = crate::tui::widgets::dialog(grid, "Windows", width + 2, lines.len().max(1) * rows + 4, theme);
             if lines.is_empty() { grid.text(inner.x + 1, inner.y, "No windows", theme.dialog); }
-            for (row, line) in lines.iter().enumerate() {
-                let style = if selected.is_some_and(|(at, _)| at == row) { theme.selected } else { theme.dialog };
-                grid.text_padded(area.x, area.y + row, line, area.w, style);
+            for (index, line) in lines.iter().enumerate() {
+                let style = if selected.is_some_and(|(at, _)| at == index) { theme.selected } else { theme.dialog };
+                // An entry `rows` high, its line in the middle (100005-APP-0197 item 3).
+                for r in 0..rows { grid.text_padded(area.x, area.y + index * rows + r, if r == rows / 2 { line } else { "" }, area.w, style); }
             }
-            grid.text(inner.x + 1, inner.bottom() - 1, "Enter: to the front · Alt+W: close · Esc: back", theme.dialog);
+            let hint = if self.touch { "A tap: to the front · elsewhere: back" } else { "Enter: to the front · Alt+W: close · Esc: back" };
+            grid.text(inner.x + 1, inner.bottom() - 1, hint, theme.dialog);
             return Some(None);
         }
         let (launcher_layout, launcher_area) = (if let Mode::Launcher(open) = &self.mode { Some(self.launcher_layout(open)) } else { None }, self.launcher_area());
@@ -1907,6 +2026,8 @@ impl Wm {
         let pinned = if self.background.shortcuts.is_empty() { String::new() } else { format!(" SHORTCUTS={}", self.background.shortcuts.iter().map(|s| s.label.as_str()).collect::<Vec<_>>().join(",")) };
         // The on-screen keyboard's keys shown, while it shows (100005-APP-0197); never what was typed.
         let keys = if self.keyboard_panel().is_some() { format!(" KEYBOARD={}", self.keyboard.name()) } else { String::new() };
-        format!("MODE={} {}{}{}{}{}{}{}{}", self.mode_name(), self.desk.status(), pointer, menu, battery, hub, touch, pinned, keys)
+        // A finger wm holds back (100005-APP-0197 item 4): down, held still, or a gesture of wm's.
+        let finger = match &self.finger { Some(f) if f.taken => " FINGER=WM", Some(f) if f.held => " FINGER=HELD", Some(_) => " FINGER=DOWN", None => "" };
+        format!("MODE={} {}{}{}{}{}{}{}{}{}", self.mode_name(), self.desk.status(), pointer, menu, battery, hub, touch, pinned, keys, finger)
     }
 }

@@ -11,7 +11,7 @@ The `MOB` track numbers its own tasks (`NNN-MOB-MMMM`), so requests from other t
   - items 2 and 3, the first boot step by step and its run script: [100004-MOB-0012](100004-MOB-0012-the-boards-first-boot-step-by-step-and-its-run-script.md);
   - item 4, the profile's skeleton: [100004-MOB-0013](100004-MOB-0013-the-boards-profiles-as-skeletons.md).
 - **Request 2, the phone's own parts** (Tow-Boot's place on the PinePhone, the phone's card, its page and profile) wait for the phone at hand ([issues-human, section 12](../issues-human/README.md#12-a-pinephone-to-test-on)). They get numbers under [100000](100000-a-phone-the-pinephone-first.md) then.
-- **Request 3:** the card is 100004-MOB-0001, and the two first boots are [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done) and [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md). Each waits for the bench to be wired (issues-human, section 14).
+- **Request 3:** the card is 100004-MOB-0001, and the two first boots are [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done) and [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done). Each waits for the bench to be wired (issues-human, section 14).
 
 ## The maintainer's word of 2026-11-26 on requests 2 and 3
 

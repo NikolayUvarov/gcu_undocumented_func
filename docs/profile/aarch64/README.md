@@ -70,6 +70,8 @@ two native reads of six sectors matched the Linux SHA-256 values on
 `2bbef5eab` and `665cf9bb2`. Physical writes, flush and restart
 recovery are still open. See the [qualification record](../../boards/orangepi4pro-a733-mmc.md#later-native-reads-on-2026-12-12).
 
+The A733 thermal path (100004-KRN-0371, 205-DRV-0153) binds `sunxi_ths` only on the qualified `xunlong,orangepi-4-pro` `arm,sun60iw2p1` tuple (`allwinner,sun60iw2p1-ths` at `0x02522000`, page unshared); `init` opens CCU `+0xFE4` and `+0xFC0` by read-first masked writes, reads only SID `+0x244`/`+0x248`/`+0x24C` with mask 0 (keeping the SID node private to `init`), and reads the three CPU clusters' PLL registers at boot with mask 0. On the A733 profile alone, `init` also grants `sunxi_ths` a restart-only lifecycle client (`BADGE_REBOOT`, `SLOT_LIFECYCLE`), making `sunxi_ths` and the THS block part of the A733 availability/reboot TCB ([tcb.md](tcb.md), [bootstrap.md](../bootstrap.md); MC-3.7, MC-3.12): `sunxi_ths` asks `init::reboot` at most once per boot after three consecutive valid readings above the 110 °C critical trip, and never on stale or uncalibrated readings. Passive-trip load limiting remains open (205-KRN-0392). Native [trial 17](../../boards/orangepi4pro-a733-bringup.md) on `22fefb477` verified the five calibrated sensors matching Linux's calibration words on that chip (MC-12.1).
+
 ## What the kernel does here
 
 | Mechanism | aarch64 | x86-64 counterpart |
