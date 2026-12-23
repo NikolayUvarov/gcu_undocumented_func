@@ -5,7 +5,7 @@
 //! inverse MDCT, an FFT of a quarter of the block, stays within i64. A packet the decoder cannot place (not audio, a
 //! mode it does not have) is dropped and counted; a page lost from the stream leaves the next block unlapped. The
 //! memory is the caller's quota (MC-11.4). Floors of type 0, which no encoder since Vorbis 1.0 writes, are refused.
-use crate::ogg::{self, Packet, Packets};
+use crate::ogg::{self, Comments, Packet, Packets};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -655,7 +655,7 @@ pub struct Decoder<'a> {
     /// Samples decoded in all, to the last packet's centre.
     end: u64,
     last: usize,
-    tags: [Option<String>; 3],
+    tags: Comments,
     /// Packets dropped: not audio, or a mode the stream does not have.
     pub skipped: u32,
 }
@@ -692,7 +692,7 @@ impl<'a> Decoder<'a> {
         if channels == 0 || rate == 0 || !(6..=13).contains(&b0) || !(6..=13).contains(&b1) || b0 > b1 { return Err(d); }
         let blocks = [1usize << b0, 1usize << b1];
         packets.next(bytes, Some(&mut data)).ok_or(d)?;
-        let tags = comments(&data).ok_or(d)?;
+        let tags = Comments::read(&data, b"\x03vorbis").ok_or(d)?;
         packets.next(bytes, Some(&mut data)).ok_or(d)?;
         let setup = read_setup(&data, channels, &mut budget)?;
         let long = blocks[1] as u64;
@@ -753,11 +753,8 @@ impl<'a> Decoder<'a> {
     /// The stream's rate, channels, block sizes, bit rate and length.
     pub fn info(&self) -> &Info { &self.info }
 
-    /// A comment by its name (TITLE, ARTIST or ALBUM, in any case).
-    pub fn tag(&self, name: &str) -> Option<String> {
-        let i = ["TITLE", "ARTIST", "ALBUM"].iter().position(|t| t.eq_ignore_ascii_case(name))?;
-        self.tags[i].clone()
-    }
+    /// A comment by its name, in any case, of those `ogg::Comments` keeps.
+    pub fn tag(&self, name: &str) -> Option<String> { self.tags.get(name) }
 
     /// Pages of the stream lost, and packets dropped as too long.
     pub fn lost(&self) -> u32 { self.packets.lost }
@@ -978,28 +975,4 @@ fn blocksize(setup: &Setup, blocks: &[usize; 2], p: &Packet) -> Option<usize> {
         if p.length * 8 < needed { return None; }
     }
     Some(blocks[long as usize])
-}
-
-/// TITLE, ARTIST and ALBUM from a comment header; None when it is not one.
-fn comments(data: &[u8]) -> Option<[Option<String>; 3]> {
-    if data.len() < 7 || &data[..7] != b"\x03vorbis" { return None; }
-    let mut at = 7;
-    let word = |at: &mut usize| -> Option<u32> {
-        let v = u32::from_le_bytes(data.get(*at..*at + 4)?.try_into().ok()?);
-        *at += 4;
-        Some(v)
-    };
-    let vendor = word(&mut at)? as usize;
-    at = at.checked_add(vendor)?;
-    let count = word(&mut at)?;
-    let mut tags: [Option<String>; 3] = [None, None, None];
-    for _ in 0..count {
-        let len = word(&mut at)? as usize;
-        let text = data.get(at..at.checked_add(len)?)?;
-        at += len;
-        let Some(eq) = text.iter().position(|&c| c == b'=') else { continue };
-        let Some(i) = ["TITLE", "ARTIST", "ALBUM"].iter().position(|t| t.as_bytes().eq_ignore_ascii_case(&text[..eq])) else { continue };
-        if tags[i].is_none() { tags[i] = Some(String::from_utf8_lossy(&text[eq + 1..text.len().min(eq + 1 + 1024)]).into_owned()); }
-    }
-    Some(tags)
 }

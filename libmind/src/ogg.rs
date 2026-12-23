@@ -1,6 +1,7 @@
 //! Ogg pages and the packets of one logical stream (RFC 3533), read from bytes in memory (268-APP-0257). A page whose
 //! CRC or header is wrong is passed as junk; a page missing from the stream's sequence drops the packet it cut, and the
 //! next packet says so, so a decoder can tell a gap from a whole stream.
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// A page whose first packet continues one from the page before.
@@ -236,4 +237,35 @@ impl Packets {
             return Some(());
         }
     }
+}
+
+/// The comments kept, by name: what a player shows, and the gains it may apply (268-APP-0262).
+const KEPT: [&str; 9] = ["TITLE", "ARTIST", "ALBUM", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK",
+    "R128_TRACK_GAIN", "R128_ALBUM_GAIN"];
+
+/// A stream's comments (Vorbis I section 5, RFC 7845 section 5.2): the first value of each name kept, up to 1 KiB of it.
+#[derive(Default)]
+pub struct Comments([Option<String>; KEPT.len()]);
+
+impl Comments {
+    /// From a comment header, which begins with `magic`; None when it does not, or is cut short.
+    pub fn read(data: &[u8], magic: &[u8]) -> Option<Self> {
+        let mut rest = data.strip_prefix(magic)?;
+        let word = |rest: &mut &[u8]| { let (head, tail) = rest.split_first_chunk::<4>()?; *rest = tail; Some(u32::from_le_bytes(*head)) };
+        let vendor = word(&mut rest)? as usize;
+        rest = rest.get(vendor..)?;
+        let mut tags = Self::default();
+        for _ in 0..word(&mut rest)? {
+            let length = word(&mut rest)? as usize;
+            let (text, tail) = (rest.get(..length)?, &rest[length..]);
+            rest = tail;
+            let Some(equals) = text.iter().position(|&c| c == b'=') else { continue };
+            let Some(i) = KEPT.iter().position(|name| name.as_bytes().eq_ignore_ascii_case(&text[..equals])) else { continue };
+            if tags.0[i].is_none() { tags.0[i] = Some(String::from_utf8_lossy(&text[equals + 1..text.len().min(equals + 1 + 1024)]).into_owned()); }
+        }
+        Some(tags)
+    }
+
+    /// The value of `name`, in any case.
+    pub fn get(&self, name: &str) -> Option<String> { self.0[KEPT.iter().position(|kept| kept.eq_ignore_ascii_case(name))?].clone() }
 }

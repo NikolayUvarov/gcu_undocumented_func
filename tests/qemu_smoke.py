@@ -15132,7 +15132,8 @@ def play_files(disk):
     tests/data/opus/play_tone.opus). long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
     so that the capture says where playing was. music/more/mix.m3u8 (268-APP-0259): My tone.wav, d.wav's
     copy beside it, a stream, a file that is not there, and ../d.wav. halves/ (268-APP-0261): 2 s of 880 Hz at 44.1 kHz cut
-    in two files where no buffer or cycle ends."""
+    in two files where no buffer or cycle ends. levels/ (268-APP-0262): a.flac again with a ReplayGain of -6.02 dB among its
+    comments, and e.mp3 as b.mp3 with one of -12.04 dB in an ID3v2 user text frame."""
     def wav(path, rate, channels, bits, frames, tag=1):
         width = bits // 8
         data = b"".join(frames)
@@ -15166,11 +15167,30 @@ def play_files(disk):
     tone = [struct.pack("<hh", *[int(round(0.4 * 32767 * math.sin(2 * math.pi * 880 * i / 44100)))] * 2) for i in range(88200)]
     wav(disk / "halves/1.wav", 44100, 2, 16, tone[:44561])
     wav(disk / "halves/2.wav", 44100, 2, 16, tone[44561:])
+    (disk / "levels").mkdir()
+    flac, at, blocks = (music / "a.flac").read_bytes(), 4, []
+    while not blocks or blocks[-1][0] < 128:
+        size = int.from_bytes(flac[at + 1:at + 4], "big")
+        blocks.append((flac[at], flac[at + 4:at + 4 + size]))
+        at += 4 + size
+    gain = b"replaygain_track_gain=-6.02 dB"
+    out = b"fLaC"
+    for kind, body in blocks:
+        if kind & 127 == 4:
+            count = 4 + int.from_bytes(body[:4], "little")
+            body = body[:count] + struct.pack("<I", struct.unpack("<I", body[count:count + 4])[0] + 1) + body[count + 4:] + struct.pack("<I", len(gain)) + gain
+        out += bytes([kind]) + len(body).to_bytes(3, "big") + body
+    (disk / "levels/a.flac").write_bytes(out + flac[at:])
+    text = b"\x03REPLAYGAIN_TRACK_GAIN\0-12.04 dB"
+    frame = b"TXXX" + bytes([0, 0, 0, len(text), 0, 0]) + text
+    (disk / "levels/b.mp3").write_bytes(b"ID3\x04\0\0\0\0\0" + bytes([len(frame)]) + frame + (music / "e.mp3").read_bytes())
 
 
 def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
     """The strongest of `tones` in 40 ms windows every `step` s from `start` to `end`, as (tone, first, last) runs
-    (None: below `floor`); runs of one window are dropped."""
+    (None: below `floor`); runs of one window are dropped. Where a pause or a seek cuts a tone, its phase may turn over
+    inside one window, which then holds more of a neighbouring tone than of its own (1650 Hz read as 1600): one window of
+    another tone between two runs of the same one is that cut, and the run goes on. A silent window still parts them."""
     labels = []
     for at in range(start, end - int(rate * 0.04), int(rate * step)):
         powers = {hz: tone_power(samples, rate, at, hz) for hz in tones}
@@ -15182,7 +15202,46 @@ def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
             runs[-1][2] = at
         else:
             runs.append([hz, at, at])
-    return [run for run in runs if run[2] > run[1]]
+    joined = []
+    for index, run in enumerate(runs):
+        if run[1] == run[2]:
+            continue
+        cut = index > 1 and runs[index - 1][0] is not None and runs[index - 1][1] == runs[index - 1][2] and runs[index - 2] is before
+        if joined and cut and joined[-1][0] == run[0]:
+            joined[-1][2] = run[2]
+        else:
+            joined.append(list(run))
+        before = run
+    return joined
+
+
+def play_levels_check(vm):
+    """268-APP-0262: G turns to the files' own ReplayGain, which the next play still applies; play_levels_heard has the capture."""
+    vm.send("play levels\n")
+    vm.expect("[PLAY] levels/a.flac: FLAC 44100 HZ", timeout=30)
+    since = len(vm.log)
+    vm.send_bytes(b"g")
+    vm.logged("[PLAY] LEVEL BY TRACK: -6.0 dB", since)
+    vm.keep("play-levels", vm.screenshot())
+    vm.send_bytes(b"q")
+    vm.logged("[PLAY] DONE", since)
+    vm.logged("MIND> ", since, timeout=10)
+    time.sleep(1.5)
+    log = vm.command("play levels", timeout=30)
+    require_all(log, "[PLAY] levels/a.flac: FLAC", "[PLAY] LEVEL BY TRACK: -6.0 dB", "[PLAY] levels/a.flac ENDED AT 0:01, 0 UNDERRUNS",
+                "[PLAY] levels/b.mp3: MP3", "[PLAY] LEVEL BY TRACK: -12.0 dB", "[PLAY] levels/b.mp3 ENDED AT 0:01, 0 UNDERRUNS", "[PLAY] DONE")
+    time.sleep(1)
+
+
+def play_levels_heard(left, rate, full):
+    """The last sound of the capture: 1.5 s of a.flac's 440 Hz 6.02 dB under `full`, its level as it is, and 1.5 s of the MP3's
+    12.04 dB under it (and at 0.950 of it, as LAME left the tone). They are measured back from the end: Q stopped the play
+    before them, and a stopped device writes no silence that would part the two."""
+    end = next(i for i in range(len(left) - 1, 0, -1) if abs(left[i]) > 100)
+    heard = [tone_power(left, rate, end - int(rate * back), 440, seconds=0.2) / full for back in (2.95, 2.3, 1.75, 1.45, 0.8, 0.25)]
+    wanted = [0.5] * 3 + [0.25 * 0.950] * 3
+    assert all(abs(h - w) < 0.01 for h, w in zip(heard, wanted)), ("the levels", heard)
+    return f"levels by track: {heard[1]:.3f} and {heard[4]:.3f} of the tone's own"
 
 
 def play_halves_heard(left, rate, start):
@@ -15211,7 +15270,8 @@ def play_check(args, disk):
     at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
     it and none between files that follow (268-APP-0261); then a tone cut in two files, heard as one. On AC'97 then the keys:
     → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops. On HD Audio a playlist,
-    the mouse on play's screen and Enter in fm (268-APP-0259), the kept lists and the last place (268-APP-0260)."""
+    the mouse on play's screen and Enter in fm (268-APP-0259), the kept lists and the last place (268-APP-0260), and
+    the levels its files' tags ask for (268-APP-0262)."""
     import wave
     play_files(disk)
     results = []
@@ -15251,6 +15311,7 @@ def play_check(args, disk):
                 keys = play_keys_check(vm)
             else:
                 mouse = play_mouse_check(vm) + "; " + play_lists_check(vm)
+                play_levels_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-play-{card}.log").write_text(vm.log)
@@ -15309,7 +15370,9 @@ def play_check(args, disk):
                        f"a tone cut in two files one within {turn:.3f} rad")
         if card == "AC97":
             keys += play_keys_heard(left, rate, end)
-    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+        else:
+            mouse += "; " + play_levels_heard(left, rate, levels[0])
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261, 268-APP-0262): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
           "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz and Ogg Opus at 48 kHz heard at their pitch, side, level and length without silences, "
           "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
 

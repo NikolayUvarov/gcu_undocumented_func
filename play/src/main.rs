@@ -11,6 +11,7 @@
 extern crate alloc;
 
 mod layout;
+mod level;
 mod queue;
 mod source;
 mod stream;
@@ -25,6 +26,7 @@ use mind::fs::own;
 use mind::keys::Key;
 use mind::mem::Pages;
 use queue::{Kept, Repeat, LAST};
+use level::{Level, Levels};
 use source::{clock, Source};
 use stream::Stream;
 use view::View;
@@ -36,6 +38,8 @@ mind::request!(REQUEST_OWN, memory: 192);
 const MAX_FILE: usize = 160 << 20;
 /// The file the place in the last list is kept in.
 const PLACE: &str = "place.txt";
+/// The file that says whose gains are applied: a preference, not a list's, so it holds for whatever plays next.
+const LEVELS: &str = "levels.txt";
 /// The largest playlist read.
 const MAX_PLAYLIST: usize = 1 << 20;
 /// Memory for a decoder's blocks and a resampler's table.
@@ -54,7 +58,7 @@ enum After { Ended, Refused, Next, Previous, File(usize), List(Kept), Quit }
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("play — WAV, FLAC, MP3, Ogg Vorbis and Ogg Opus files through the audio gateway.\nUsage: play [FILE|DIRECTORY|PLAYLIST|@NAME ...]\nAlone it goes on with the last list where it stopped. A directory plays its .wav, .flac, .mp3, .ogg, .oga and .opus files in name order; a playlist (.m3u8 or .m3u, UTF-8) the files its lines name, from its own directory on; @NAME a list kept under that name. A name with spaces is given alone. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), R repeats all, one or none, S shuffles, K keeps the list under a name, L shows the kept lists to play or remove, Esc or Q stops. The mouse: a press on the bar goes there, on a file plays it, on a word of the bottom lines does what it says; the wheel moves the list.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; Ogg Vorbis: Vorbis I of 1 to 8 channels, trimmed as its granule positions say; Ogg Opus: channel mappings 0 and 1 (1 to 8 channels), its pre-skip and output gain applied; any rate, changed to the output's.");
+    mind::about!("play — WAV, FLAC, MP3, Ogg Vorbis and Ogg Opus files through the audio gateway.\nUsage: play [FILE|DIRECTORY|PLAYLIST|@NAME ...]\nAlone it goes on with the last list where it stopped. A directory plays its .wav, .flac, .mp3, .ogg, .oga and .opus files in name order; a playlist (.m3u8 or .m3u, UTF-8) the files its lines name, from its own directory on; @NAME a list kept under that name. A name with spaces is given alone. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), R repeats all, one or none, S shuffles, K keeps the list under a name, L shows the kept lists to play or remove, G makes files of different loudness sound alike by their ReplayGain or R128 tags, by track, by album or not at all, Esc or Q stops. The mouse: a press on the bar goes there, on a file plays it, on a word of the bottom lines does what it says; the wheel moves the list.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; Ogg Vorbis: Vorbis I of 1 to 8 channels, trimmed as its granule positions say; Ogg Opus: channel mappings 0 and 1 (1 to 8 channels), its pre-skip and output gain applied; any rate, changed to the output's.");
     let args = mind::process::args_str().trim();
     let (kept, index, second) = if args.is_empty() { last().unwrap_or_default() } else { (Kept { files: list(args), ..Kept::default() }, 0, 0) };
     if kept.files.is_empty() { mind::println!("PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)"); return; }
@@ -67,6 +71,7 @@ fn main(info: &'static BootInfo) {
     let mut output = Output { max_free: mind::audio::wait_space(1).unwrap_or(1).max(1), written: 0, underruns: 0 };
     let (mut stream, mut ahead) = (Stream::new(device, QUOTA), Ahead::Nothing);
     let mut view = View::open(info, kept, index);
+    view.levels = Levels::read(&own_text(LEVELS).unwrap_or_default());
     keep_last(&view);
     let (mut next, mut from) = (view.queue.current(), second);
     while let Some(index) = next {
@@ -232,7 +237,7 @@ fn text(path: &str) -> Result<Vec<u8>, String> {
 }
 
 // A file read whole and opened.
-struct Track { index: usize, path: String, source: Source<'static>, rate: u32, total: u64, pages: Pages }
+struct Track { index: usize, path: String, source: Source<'static>, rate: u32, total: u64, level: Level, pages: Pages }
 
 impl Track {
     fn open(index: usize, path: String, pages: Pages, size: usize) -> Result<Self, String> {
@@ -240,8 +245,11 @@ impl Track {
         // nothing writes them any more.
         let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(pages.as_slice().as_ptr(), size.min(pages.len())) };
         let source = Source::open(bytes, QUOTA).map_err(|refusal| refusal.describe().to_ascii_uppercase())?;
-        Ok(Self { index, path, rate: source.rate(), total: source.frames(), source, pages })
+        Ok(Self { index, path, rate: source.rate(), total: source.frames(), level: Level::default(), source, pages })
     }
+
+    // How loud it plays, from its tags as `levels` asks.
+    fn set_level(&mut self, levels: Levels) { self.level = Level::of(levels, matches!(self.source, Source::Opus { .. }), |name| self.source.tag(name)); }
 
     // The whole file in pages filled by the file service in one call.
     fn load(index: usize, path: String) -> Result<Self, String> {
@@ -346,11 +354,18 @@ fn announce(view: &mut View, track: &Track, device: u32, origin: u64, filter: Op
     let mut tags = Vec::new();
     for name in ["TITLE", "ARTIST", "ALBUM"] { if let Some(value) = source.tag(name) { mind::println!("[PLAY] {}: {}", name, value); tags.push(value); } }
     if let Some(ms) = filter { mind::println!("[PLAY] {} HZ TO {} HZ, THE FILTER MADE IN {} MS", rate, device, ms); }
+    say_level(view, track);
     let channels = match source.channels() { 1 => String::from("mono"), 2 => String::from("stereo"), n => alloc::format!("{} channels mixed to stereo", n) };
     view.now.format = alloc::format!("{} · {} Hz{} · {} · {}", source.kind(), rate, if rate != device { alloc::format!(" → {} Hz", device) } else { String::new() }, channels, source.detail());
     view.now.tags = tags.join(" — ");
     (view.now.rate, view.now.total, view.now.position, view.now.paused) = (rate, track.total, origin, false);
     view.draw();
+}
+
+// How loud the file plays, in the log and on the screen, when levels are asked for.
+fn say_level(view: &mut View, track: &Track) {
+    view.now.level = track.level.text();
+    if view.levels != Levels::Off { mind::println!("[PLAY] LEVEL BY {}: {}", view.levels.word().to_ascii_uppercase(), match track.level.stated { Some(_) => view.now.level.as_str(), None => "NONE IN ITS TAGS" }); }
 }
 
 // The end of a file in the log, at its frame `position`.
@@ -367,6 +382,17 @@ fn join(stream: &mut Stream, rate: u32) -> Result<(u64, Option<u64>), String> {
     Ok((at, new.then(|| ((mind::time::monotonic_ns() - started) / 1_000_000) as u64)))
 }
 
+// Turned, kept, and applied to what is made from now on: what is queued, at most AHEAD_MS, plays as it is.
+fn turn_levels(view: &mut View, now: &mut Track, joined: Option<&mut Track>) {
+    view.levels = view.levels.turn();
+    if own::given() { if let Err(error) = own::write(LEVELS, view.levels.word().as_bytes()) { mind::println!("[PLAY] THE LEVELS ARE NOT KEPT: {:?}", error); } }
+    now.set_level(view.levels);
+    if let Some(track) = joined { track.set_level(view.levels); }
+    if view.levels == Levels::Off { mind::println!("[PLAY] LEVELS OFF"); }
+    say_level(view, now);
+    view.draw();
+}
+
 // `now` from `second` on, and the files that follow it with no gap, until one ends with none ready, or a key.
 fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, mut now: Track, second: u64, ahead: &mut Ahead) -> After {
     stream.clear();
@@ -375,6 +401,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     // `now`'s frame `origin` sounds at the output's frame `start`.
     let mut origin = if second > 0 { now.source.seek(second * now.rate as u64) } else { 0 };
     let mut start = 0u64;
+    now.set_level(view.levels);
     announce(view, &now, device, origin, filter);
     // The next file once its sound is being made, the output's frame it begins at and its filter's milliseconds.
     let mut joined: Option<(Track, u64, Option<u64>)> = None;
@@ -427,6 +454,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
                     keep_last(view);
                     None
                 }
+                Act::Levels => { turn_levels(view, &mut now, joined.as_mut().map(|(track, ..)| track)); None }
                 act => { if let Some(kept) = lists(view, act) { break (After::List(kept), true); } None }
             };
             // Another file comes next now than the one whose sound is being made.
@@ -465,13 +493,15 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             }
             continue;
         }
-        if !full && !stream.ended() && stream.feed(match &mut joined { Some((track, ..)) => &mut track.source, None => &mut now.source }) { continue; }
+        let made = joined.as_mut().map_or(&mut now, |(track, ..)| track);
+        if !full && !stream.ended() && stream.feed(&mut made.source, &made.level) { continue; }
         // No sound is left in the file being made, or enough is queued: the next file is joined, or read on.
         let next = view.queue.after().filter(|_| joined.is_none());
         // What two files may take together: one of the largest size less a second decoder.
         let room = (MAX_FILE - QUOTA).saturating_sub(now.pages.len());
         if !full {
-            if let Some(track) = next.and_then(|index| ahead.ready(index)) {
+            if let Some(mut track) = next.and_then(|index| ahead.ready(index)) {
+                track.set_level(view.levels);
                 match join(stream, track.rate) { Ok((at, filter)) => joined = Some((track, at, filter)), Err(why) => *ahead = Ahead::Refused(track.index, why) }
                 continue;
             }

@@ -3,6 +3,7 @@
 //! length and seek points; then they are decoded one at a time into 24-bit samples. A frame that fails a check (its
 //! CRC, its side information, the bits its granules claim) plays as silence and is counted; the memory is the caller's
 //! quota (MC-11.4). Coefficients are Q28, the signal Q26 saturated at ±8, as each stage's sums are bounded in i64.
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -396,19 +397,33 @@ fn audio_end(bytes: &[u8], tags: &mut Tags) -> usize {
 
 fn latin1(bytes: &[u8]) -> String { bytes.iter().map(|&b| b as char).collect() }
 
-/// An ID3v2 text frame's first value as UTF-8.
-fn id3_text(body: &[u8]) -> Option<String> {
-    let (&encoding, text) = body.split_first()?;
+/// The text up to its terminator in an ID3v2 encoding, and the bytes after that.
+fn id3_string(encoding: u8, text: &[u8]) -> Option<(String, &[u8])> {
+    let wide = matches!(encoding, 1 | 2);
+    let end = if wide { text.chunks_exact(2).position(|p| p == [0, 0]).map_or(text.len(), |i| 2 * i) } else { text.iter().position(|&b| b == 0).unwrap_or(text.len()) };
+    let (value, rest) = (&text[..end], text.get(end + if wide { 2 } else { 1 }..).unwrap_or(&[]));
     let value = match encoding {
-        0 => latin1(text.split(|&b| b == 0).next().unwrap_or(&[])),
-        3 => String::from_utf8_lossy(text.split(|&b| b == 0).next().unwrap_or(&[])).into_owned(),
+        0 => latin1(value),
+        3 => String::from_utf8_lossy(value).into_owned(),
         1 | 2 => {
-            let mut units = text.chunks_exact(2).map(|p| [p[0], p[1]]).take_while(|p| p != &[0, 0]).peekable();
+            let mut units = value.chunks_exact(2).map(|p| [p[0], p[1]]).peekable();
             let little = match units.peek() { Some([0xFF, 0xFE]) if encoding == 1 => { units.next(); true } Some([0xFE, 0xFF]) => { units.next(); false } _ => false };
             char::decode_utf16(units.map(|p| if little { u16::from_le_bytes(p) } else { u16::from_be_bytes(p) })).map(|c| c.unwrap_or('\u{FFFD}')).collect()
         }
         _ => return None,
     };
+    Some((value, rest))
+}
+
+/// An ID3v2 text frame's first value as UTF-8; of a user text frame (TXXX) the value, when its description is `described`.
+fn id3_text(body: &[u8], described: Option<&str>) -> Option<String> {
+    let (&encoding, mut text) = body.split_first()?;
+    if let Some(name) = described {
+        let (description, rest) = id3_string(encoding, text)?;
+        if !description.eq_ignore_ascii_case(name) { return None; }
+        text = rest;
+    }
+    let (value, _) = id3_string(encoding, text)?;
     let value = String::from(value.trim_end_matches(['\0', ' ']));
     (!value.is_empty()).then_some(value)
 }
@@ -421,12 +436,14 @@ fn resync(bytes: &[u8]) -> Vec<u8> {
 }
 
 impl Tags {
-    /// TITLE, ARTIST or ALBUM from ID3v2 (2.2 to 2.4), else from ID3v1.
+    /// TITLE, ARTIST or ALBUM from ID3v2 (2.2 to 2.4), else from ID3v1; any other name from an ID3v2 user text frame
+    /// with that description, in any case (268-APP-0262).
     fn get(&self, bytes: &[u8], name: &str) -> Option<String> {
-        let ids: (&[u8], &[u8]) = match name.to_ascii_uppercase().as_str() { "TITLE" => (b"TIT2", b"TT2"), "ARTIST" => (b"TPE1", b"TP1"), "ALBUM" => (b"TALB", b"TAL"), _ => return None };
+        let ids: (&[u8], &[u8]) = match name.to_ascii_uppercase().as_str() { "TITLE" => (b"TIT2", b"TT2"), "ARTIST" => (b"TPE1", b"TP1"), "ALBUM" => (b"TALB", b"TAL"), _ => (b"TXXX", b"TXX") };
+        let described = (ids.0 == b"TXXX").then_some(name);
         if let Some((start, end, major)) = self.id3v2 {
             let flags = bytes[start + 5];
-            let whole = if major < 4 && flags & 0x80 != 0 { resync(&bytes[start + 10..end]) } else { bytes[start + 10..end].to_vec() };
+            let whole = if major < 4 && flags & 0x80 != 0 { Cow::Owned(resync(&bytes[start + 10..end])) } else { Cow::Borrowed(&bytes[start + 10..end]) };
             let mut at = 0;
             if major >= 3 && flags & 0x40 != 0 && whole.len() >= 4 {
                 let raw = u32::from_be_bytes([whole[0], whole[1], whole[2], whole[3]]) as usize;
@@ -448,11 +465,12 @@ impl Tags {
                 if id == wanted && !packed {
                     let body = if major == 4 && frame_flags & 0x02 != 0 { resync(body) } else { body.to_vec() };
                     let body = if major == 4 && frame_flags & 0x01 != 0 { body.get(4..).unwrap_or(&[]).to_vec() } else { body };
-                    if let Some(value) = id3_text(&body) { return Some(value); }
+                    if let Some(value) = id3_text(&body, described) { return Some(value); }
                 }
                 at += head + size;
             }
         }
+        if described.is_some() { return None; }
         let at = self.id3v1? + match ids.1 { b"TT2" => 3, b"TP1" => 33, _ => 63 };
         // ID3v1 is Latin-1, but writers (FFmpeg among them) put UTF-8 there: valid UTF-8 is read as UTF-8.
         let field = bytes[at..at + 30].split(|&b| b == 0).next().unwrap_or(&[]);

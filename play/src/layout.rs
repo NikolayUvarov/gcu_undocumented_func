@@ -4,7 +4,7 @@
 /// What a key or a press on the screen asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
-    Pause, Back, On, Previous, Next, Quit, Repeat, Shuffle, Seek { cell: usize, of: usize }, Row(usize),
+    Pause, Back, On, Previous, Next, Quit, Repeat, Shuffle, Levels, Seek { cell: usize, of: usize }, Row(usize),
     /// The name to keep the list under is asked; the kept lists are shown; either is left again (268-APP-0260).
     Name, Lists, Leave,
     /// The list is kept under the name typed; the list picked is played, or removed.
@@ -14,7 +14,7 @@ pub enum Act {
 /// Words at the foot of the screen, each a button: with a finger or a mouse alone everything is reached.
 pub type Buttons = &'static [(&'static str, Act)];
 pub const PLAYING: Buttons = &[("Space pause", Act::Pause), ("← 10 s", Act::Back), ("→ 10 s", Act::On), ("P previous", Act::Previous), ("N next", Act::Next),
-    ("Q stop", Act::Quit), ("R repeat", Act::Repeat), ("S shuffle", Act::Shuffle), ("K keep the list", Act::Name), ("L lists", Act::Lists)];
+    ("Q stop", Act::Quit), ("R repeat", Act::Repeat), ("S shuffle", Act::Shuffle), ("K keep the list", Act::Name), ("L lists", Act::Lists), ("G levels", Act::Levels)];
 pub const NAMING: Buttons = &[("Enter keep the list", Act::Keep), ("Esc back", Act::Leave)];
 pub const LISTS: Buttons = &[("Enter play", Act::Load), ("Del remove", Act::Remove), ("Esc back", Act::Leave)];
 /// Cells between two buttons, and before the first.

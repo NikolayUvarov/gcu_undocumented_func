@@ -4,6 +4,7 @@
 //! under is typed (268-APP-0260); the file plays on meanwhile.
 
 use crate::layout::{place, Act, Layout, Press, LISTS, NAMING, PLAYING};
+use crate::level::Levels;
 use crate::queue::{Kept, Queue, Repeat};
 use crate::source::clock;
 use alloc::string::String;
@@ -17,13 +18,13 @@ use mind::tui::{Line, Rect, Style, Terminal, DARK};
 
 /// What is playing, as the screen shows it.
 #[derive(Default)]
-pub struct Now { pub index: usize, pub format: String, pub tags: String, pub position: u64, pub total: u64, pub rate: u32, pub paused: bool }
+pub struct Now { pub index: usize, pub format: String, pub level: String, pub tags: String, pub position: u64, pub total: u64, pub rate: u32, pub paused: bool }
 
 /// What the list's place shows: the files, the name being typed, or the kept lists.
 enum Pane { Files, Name(InputLine), Lists(Vec<String>, ListState) }
 
 pub struct View {
-    term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pane: Pane,
+    term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pub levels: Levels, pane: Pane,
     // A line under the tags until the next key or press: what became of a list.
     said: String,
     /// The name of a list already kept that Enter was pressed on once: a second time replaces it.
@@ -37,7 +38,7 @@ impl View {
         let mut term = Terminal::open(info, "play");
         if let Some(term) = term.as_mut() { mind::input::pointer(true); term.show_pointer(true); }
         let mut view = Self {
-            term, files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), pane: Pane::Files, said: String::new(), replaces: String::new(),
+            term, files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), levels: Levels::Off, pane: Pane::Files, said: String::new(), replaces: String::new(),
             layout: Layout::default(), scroll: None, button: Press::default(), moved: false,
         };
         view.take(kept, index);
@@ -142,8 +143,10 @@ impl View {
         let (mut left, mut right, mut title) = (String::new(), String::new(), String::new());
         let _ = write!(left, "{} {}:{:02} ", if now.paused { "||" } else { "> " }, m, s);
         let _ = write!(right, " {}:{:02}", tm, ts);
-        let _ = write!(title, "play — {}/{}{}{}", now.index + 1, self.files.len(),
-                       match self.queue.repeat { Repeat::Off => "", Repeat::All => " · repeat all", Repeat::One => " · repeat one" }, if self.queue.shuffled() { " · shuffled" } else { "" });
+        let _ = write!(title, "play — {}/{}{}{}{}", now.index + 1, self.files.len(),
+                       match self.queue.repeat { Repeat::Off => "", Repeat::All => " · repeat all", Repeat::One => " · repeat one" }, if self.queue.shuffled() { " · shuffled" } else { "" },
+                       match self.levels { Levels::Off => "", Levels::Track => " · levels by track", Levels::Album => " · levels by album" });
+        let format = if now.level.is_empty() { now.format.clone() } else { alloc::format!("{} · {}", now.format, now.level) };
         let (buttons, count, current) = match &self.pane {
             Pane::Files => (PLAYING, self.files.len(), now.index),
             Pane::Name(_) => (NAMING, 0, 0),
@@ -155,7 +158,7 @@ impl View {
         grid.frame_titled(area, Line::Double, &title, theme.frame, theme.header);
         let inner = area.inner();
         let name = self.files.get(now.index).map_or("", String::as_str);
-        let lines = [(name, theme.accent), (now.format.as_str(), theme.dim), (now.tags.as_str(), theme.panel), (self.said.as_str(), theme.accent)];
+        let lines = [(name, theme.accent), (format.as_str(), theme.dim), (now.tags.as_str(), theme.panel), (self.said.as_str(), theme.accent)];
         for (row, (text, style)) in lines.into_iter().enumerate().take(inner.h) { grid.text_max(x, inner.y + row, text, width, style); }
         if layout.has_line() {
             grid.text(x, layout.line, &left, theme.panel);
