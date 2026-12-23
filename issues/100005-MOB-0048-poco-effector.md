@@ -145,3 +145,10 @@ successful check. The update operation ID remains the one used for
 upload. All 29 update and link observer tests passed on LEG9.
 
 [Read-only replay on the A124 bench](../docs/boards/poco-c40-wifi.md#recovering-the-a124-boot-receipt).
+
+### Owner confirmed the reboot rule (2026-12-23 UTC)
+
+On A124 the key menu saved the rule and the gateway acknowledged five
+rules. The endpoint advertised standalone reboot after the USB cable
+returned, with the same boot ID. Actual execution remains untested.
+[A124 handset evidence](../docs/boards/poco-c40-wifi.md#a124-after-physical-usb-removal-and-local-reboot-consent).

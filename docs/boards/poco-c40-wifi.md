@@ -1375,3 +1375,39 @@ three additional markers for this boot (SHA-256
 `d3918539a4cbde43d63199c775d544a90170738b44237b684dbd2f42ffd2314a`).
 This does not exercise rollover. The next USB preflight after rollover
 still needs a fresh link and route in the current ring.
+
+### A124 after physical USB removal and local reboot consent
+
+On 2026-12-23 UTC the owner tried an OTG keyboard, selected the menu
+entry for remote restarts and reconnected the PC cable. The same
+A124 boot yielded an Effector ring, SHA-256
+`1a9c068810be03eac915cc204a0b27e42ccfeb628b5b38783781f52fc7e4ff1b`.
+Times below are seconds since the phone boot.
+
+- USB link down at 1335.321, default route card 2 at 1336.301.
+  The server last saw the endpoint at 20:06:00 UTC before the outage.
+  No wireless update was attempted. The WCN data count reached 64
+  missing ACKs in 167 completions by 1474.063.
+- At 1498.074 the session reported a disconnect with code 4.
+  The peer count and deferred count were zero. STOP was acknowledged.
+  `MapCheck` showed `CLEAR FLOW`, `RING`, pipe 1 and `TIMEOUT`.
+  The driver delivered link down, then exited. At 1498.107 init
+  required modem reset before reuse. The first new scan returned
+  `NoDevice`. The station still had no driver at 1508.079. The
+  default route was removed at 1498.839. This identifies a recovery
+  failure after the disconnect. It does not identify the cause of
+  the missing ACKs or justify reusing a pool owned by the radio.
+- At 1615.707 the shell logged `KEY MENU: Allow Effector reboot`.
+  At 1616.120 it saved `+ reboot on` in the five-rule policy and
+  confirmed that the gateway read all five. The owner also reported
+  trying the shell. The recorded write followed the key menu.
+- The network agent restarted during the outage, without restarting
+  the kernel. On USB return card 0 was selected at 1750.303 and init
+  reported the server had accepted the agent at 1759.976. Endpoint
+  checks at 20:11:57 and 20:16:47 UTC showed the same boot ID,
+  ready, `reboot_allowed=true` and no pending trial. No standalone
+  reboot command was sent. Persistence across a restart is untested.
+- A124 booted with DWC2 in the device role for USB Ethernet. The
+  operator reported no keyboard input through the adapter. The log
+  shows no transition to a USB host. Link loss alone is insufficient
+  evidence to source VBUS. See [MOB-0074](../../issues/100005-MOB-0074-poco-otg.md).

@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-23, B123 joined, 128 missing ACKs in 444 completions) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-23, A124 disconnect code 4, flow release timeout) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -574,3 +574,10 @@ The later USB pause left no default route. Early WCN events had rolled out. Coun
 B123 joined with the stored profile. The wireless log upload timed out. Determine the first radio or lease loss and verify recovery.
 
 [Handset evidence](../docs/boards/poco-c40-wifi.md#b123-usb-update-and-first-wireless-return-2026-12-23-utc).
+
+### A124 physical USB disconnect (2026-12-23 UTC)
+
+A124 selected card 2, lost data acknowledgements, reported a code 4
+disconnect and timed out waiting for the flow release after STOP.
+The driver exited, the next scan returned `NoDevice`, and only
+reconnecting USB restored Effector on this run. [A124 handset evidence](../docs/boards/poco-c40-wifi.md#a124-after-physical-usb-removal-and-local-reboot-consent).

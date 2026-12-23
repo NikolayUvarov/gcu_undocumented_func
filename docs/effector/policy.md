@@ -10,6 +10,7 @@ The policy says what the Effector server may make this machine do. The owner wri
   - `effector policy deny <line>` takes out the rule with that key at once;
   - the whole new file must parse with this grammar before it is written, so an edit never leaves a refused policy; it is written as `policy.new`, read back, and given the name while the old one waits as `policy.old`; the shell finishes or undoes an edit a restart cut, at its next start;
   - then the shell asks the gateway to read it at once (`reload-policy` through its owner client in `SLOT_EFFECTOR`, 801-KRN-0246) and shows the rules' count it read; with no mode on the gateway does not run, and reads the file when it starts.
+- **POCO C40 key menu** ([100005-MOB-0062](../../issues/100005-MOB-0062-poco-key-menu.md)). With a valid active policy the owner can select `Allow Effector reboot` or `Deny Effector reboot`, tap Power, then hold Power for two seconds and release. This changes the reboot rule through the same writer and gateway reload path. Neither selection restarts the phone. The menu consumes console input events. A cable carrying `link` can supply such input on a configuration that runs it. The POCO USB Ethernet relay does not provide `link`.
 - **Who reads it:** the gateway `effector_gw`, when it starts and when the owner asks (`reload-policy` in [`idl/effector.wit`](../../idl/effector.wit)), never on the server's request.
 - **What is not named is denied.** An empty policy, a missing one or one that does not parse allows nothing.
 
