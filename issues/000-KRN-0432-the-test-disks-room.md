@@ -17,8 +17,15 @@
 
 ## Acceptance criteria
 
-- [ ] "x86: files and block writes" and "x86: NVMe boot disk" pass on the larger disk, and "aarch64: files and the block store".
-- [ ] The other groups pass in the landing round's gate, since most suites that boot a raw disk use it.
+- [x] "x86: files and block writes" and "x86: NVMe boot disk" pass on the larger disk, and "aarch64: files and the block store".
+- [ ] The other groups pass in the landing round's gate, since most suites that boot a raw disk use it. "x86: RAM above 4 GiB" is one to look at: it runs the `vfs` suite too (LNK).
+
+## Progress, 2026-12-23
+
+- Passed at c465f9c19, this change with [100005-NET-0132](100005-NET-0132-a-lost-lease-said.md) on `main` 41ebcc8df, QEMU under TCG:
+  - acc-1, x86-64: "files and block writes" (1351 s) and "NVMe boot disk" (132 s);
+  - acc-2, aarch64: "files and the block store" (1265 s) and "network, TLS and Effector" (2291 s).
+- LNK measured what the `vfs` suite writes: 16.14 to 16.30 MB over three runs. With 92 MiB about 32.8 MB stays free on its largest tree (2885ed1ea, with 264-KRN-0358, 0431, 0430 and `linuxrt`), and "RAM above 4 GiB" passed there with that size (`KRN/2026-12-23T2043Z-LNK-…` on `internal-dev-messages`).
 
 ## Related
 
