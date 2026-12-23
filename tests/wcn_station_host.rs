@@ -287,3 +287,42 @@ fn stale_join_failed_or_unconfirmed_refresh_has_no_fallback() {
         assert!(cache.page(0).as_slice().is_empty());
     }
 }
+
+#[path = "../wcn_wifi/src/station_events.rs"] mod station_events;
+
+#[test]
+fn expired_call_keeps_the_event_for_the_next_receiver() {
+    use wlanfm::{Cause, Event, Happened::*};
+    for happened in [ScanDone, LinkUp, LinkDown] {
+        let event = Event { happened, cause: Cause::Lost, channel: 8, reason: 7, bssid: 1 };
+        let mut pending = Some(event);
+        assert_eq!(station_events::deliver(&mut pending, |e| {
+            assert_eq!(e, Some(&event));
+            Err(42)
+        }), Err(42));
+        station_events::deliver(&mut pending, |e| {
+            assert_eq!(e, Some(&event));
+            Ok::<_, ()>(())
+        }).unwrap();
+        station_events::deliver(&mut pending, |e| {
+            assert!(e.is_none());
+            Ok::<_, ()>(())
+        }).unwrap();
+    }
+}
+
+#[test]
+fn a_dead_peer_cannot_become_joined_from_either_queue() {
+    use wlanfm::{Cause, Event, Happened::*};
+    let up = Event { happened: LinkUp, bssid: 7, channel: 8, ..Default::default() };
+    let down = Event { happened: LinkDown, cause: Cause::Lost, reason: 3, ..up };
+    for pending in [None, Some(up)] {
+        let mut queue = [up, down, Event::default()].into_iter();
+        assert_eq!(station_events::idle(pending, || queue.next()), Some(down));
+        assert_eq!(queue.next().unwrap().happened, ScanDone);
+        assert_eq!(station_events::idle(pending, || None), None);
+    }
+    for event in [down, Event::default()] {
+        assert_eq!(station_events::idle(Some(event), || panic!("consumed a second event")), Some(event));
+    }
+}

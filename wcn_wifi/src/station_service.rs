@@ -4,7 +4,7 @@ use mind::ipc::Endpoint;
 use mind::time::uptime_ms;
 use wcn_wifi::{station::{self, Station}, wmi_htt::{JR510_SURVEY, MAX_ETH_FRAME, RadioEvent}};
 use zeroize::{Zeroize, Zeroizing};
-use super::{CeDevice, startup::Startup, survey::Survey};
+use super::{CeDevice, startup::Startup, station_events, survey::Survey};
 
 const RECEIVED: usize = 9;
 const WAITERS: usize = 4;
@@ -57,7 +57,7 @@ impl Service<'_> {
         let _ = match request {
             Request::Info => fm::reply_info(call, Ok(&self.info)),
             Request::Results { from } => fm::reply_results(call, Ok(self.store.cache.page(from).as_slice())),
-            Request::Event => fm::reply_event(call, self.pending.take().as_ref().ok_or(Error::Empty)),
+            Request::Event => station_events::deliver(&mut self.pending, |ev| fm::reply_event(call, ev.ok_or(Error::Empty))),
             Request::Wait => {
                 let mut call = call;
                 if frames != 0 || self.pending.is_some() { fm::reply_wait(call, frames) }
@@ -104,7 +104,6 @@ impl Service<'_> {
                 // Reuse this call before receiving another request, after the peer has released the radio.
                 keep = false;
                 self.cause = Cause::Left;
-                self.pending = None;
                 self.store.cache.clear();
                 if active.is_some_and(|session| session.leave().is_ok()) {
                     self.country = Some((Request::SetCountry { code, limits }, call));
@@ -132,7 +131,7 @@ impl Service<'_> {
                 }
             };
             if matches!(req, Request::Event) {
-                if fm::reply_event(call, self.pending.as_ref().ok_or(Error::Empty)).is_ok() {
+                if station_events::deliver(&mut self.pending, |ev| fm::reply_event(call, ev.ok_or(Error::Empty))).is_ok() {
                     mind::println!("[WCN_WIFI] W8: LINK DOWN DELIVERED");
                     return;
                 }
@@ -226,7 +225,7 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
             change
         } else {
             if !modem() { return; }
-            if service.pending.is_none() { service.pending = radio.pop_event().map(|e| event(e, service.cause)); }
+            service.pending = station_events::idle(service.pending, || radio.pop_event().map(|e| event(e, service.cause)));
             service.wake(0);
             let Ok(msg) = Endpoint::SERVICE.recv_timeout(RECEIVED, 1) else { continue };
             match fm::decode(&msg, RECEIVED, &mut *buf) {
