@@ -719,7 +719,7 @@ fn a_failed_forget_does_not_claim_either_success_or_missing_support() {
         match error {
             Refusal::Unsupported => assert!(w.notice.contains("does not remember networks")),
             Refusal::Denied => assert!(w.notice.contains("change badge")),
-            _ => assert!(w.notice.starts_with("Removal unconfirmed"), "{}", w.notice),
+            _ => assert_eq!(w.notice, "Removal not confirmed: the key may be back after a restart"),
         }
     }
 }

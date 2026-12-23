@@ -430,7 +430,7 @@ impl Wifi {
                     match station.forget(&ssid) {
                         Ok(true) => { self.notice = format!("{} forgotten: its key is gone from the station", shown(&ssid)); self.refresh(station); self.poll(station); }
                         Ok(false) => self.notice = format!("{} is not remembered", shown(&ssid)),
-                        Err(Refusal::Busy | Refusal::Lost) => self.notice = String::from("Removal unconfirmed. Scan again to check saved networks."),
+                        Err(Refusal::Busy | Refusal::Lost) => self.notice = String::from("Removal not confirmed: the key may be back after a restart"),
                         Err(Refusal::Unsupported) => self.notice = String::from("The station does not remember networks yet"),
                         Err(r) => self.refused(r),
                     }

@@ -134,3 +134,29 @@ and TX 0, no selected country or remembered network. Please distinguish
 a regulatory count from effective fullmac transmit permission. The
 [station review](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/68932ef69)
 is separate from the host tools in MOB-0045.
+
+## `keystore` keeps a network in memory when forgetting it could not be saved (APP, 2026-12-23)
+
+**For:** [100005-MOB-0085](100005-MOB-0085-poco-wifi-input.md) and `wifi`'s window, track D. **Constitution:** MC-11.9, MC-12.3. **Recorded by:** APP, from a review of MOB's 2b275e1c7. Read in the source; not reproduced in a run.
+
+### Problem
+
+`Wifi::forget` in `keystore/src/wifi.rs` takes the network out of memory first and writes the file after:
+
+- if the write fails, the caller gets an error, and the file still holds the key;
+- the next scan shows no "remembered" mark, since the mark comes from memory;
+- a second `forget` finds nothing in memory and answers `false`, so nothing is written, and `wifi` says that the network "is not remembered";
+- after a restart the key is back.
+
+So a user cannot finish the removal in the same boot, and the station tells them twice that the key is not there.
+
+### Asked
+
+When the write fails, the network goes back into memory before the error is answered. Then the mark stays, and a second `forget` tries the write again. `remember` has the other half of the question: after a failed write it keeps the new network for this boot, which its log line says, and that may stay.
+
+A deadline is another case: `wlan` stops waiting while `keystore` still writes, and the write may succeed. MOB's notice for an unconfirmed removal is right there, and this request does not change it.
+
+### Acceptance criteria
+
+- A host test, or one in QEMU with a volume that refuses the write: `forget` answers an error, the network is still listed, and a second `forget` after the volume takes writes again answers `true`.
+- After a restart the network is gone.
