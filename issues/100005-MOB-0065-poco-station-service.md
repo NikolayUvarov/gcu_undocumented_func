@@ -149,3 +149,7 @@ B121 reported link down before WCN stopped. The station withdrew the dead route.
 USB DHCP and the Effector connection recovered without a reboot. Preserve the single-use DMA and firmware guards. A new run must distinguish a stopped driver from lost association or a missing lease.
 
 [Long-run observations](../docs/boards/poco-c40-wifi.md#a122-after-28-hours-2026-12-23-utc).
+
+The [bounded ring observer](../tools/jr510_uboot/README.md#preserve-the-poco-link-transitions-across-log-rollover-100005-mob-0065)
+keeps station and routing events separately from radio completion and
+stack counters. It marks uncovered time and stops on a boot change.
