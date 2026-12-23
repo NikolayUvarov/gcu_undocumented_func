@@ -160,6 +160,28 @@ class Update(unittest.TestCase):
         with self.assertRaises(ValueError):
             ota.confirm(client, op, 31, "B", "a"*64, "1"*16, 4)
 
+    def test_only_a_confirmed_boot_reports_the_post_update_ring_operation(self):
+        client = object.__new__(ota.Client)
+        client.agent = "poco"
+        op = dict(id="update", agent_id="poco", kind="update_agent", parameters=dict(size=4, version=31, sha256="a"*64))
+        done = dict(op, result=dict(exit_code=0, stdout="updated 31, slot A confirmed"))
+        ring = dict(id="post.123_ok", agent_id="poco", kind="collect_logs", parameters=dict(path="ring"))
+        client.call = Mock(return_value=ring)
+        client.wait = Mock(side_effect=[done, ring] * 4)
+        client.ring_bytes = Mock(side_effect=[NEW, OLD, ValueError("bad ring"), NEW])
+        args = (client, op, 31, "B", "a"*64, "1"*16, 4)
+        with patch("builtins.print") as output:
+            ota.confirm(*args)
+            output.assert_any_call("Confirmed boot ring operation: post.123_ok", flush=True)
+            output.reset_mock()
+            for error in ("manifest", "bad ring"):
+                with self.assertRaisesRegex(ValueError, error):
+                    ota.confirm(*args)
+            self.assertIsNone(client.last_ring_id)
+            ring["id"] = "bad\nvalue"
+            ota.confirm(*args)
+            self.assertFalse(any("ring operation:" in str(call) for call in output.call_args_list))
+
     def test_wifi_route_needs_real_station_events_and_no_relay(self):
         log = WIFI
         ota.check_route(log, "wifi", trial=True)
