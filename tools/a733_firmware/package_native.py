@@ -25,10 +25,10 @@ def bench_peer(value):
     return str(ip), int(port)
 
 
-# link.conf words a bench image may carry: bring-up steps only, never a write policy. (`aic8800` went with
-# 205-KRN-0389: the radio starts on rails MIND reads.)
-# `a733-720p`: sunxi_display re-times the HDMI output to 1280x720 (205-DRV-0142).
-LINK_WORDS = ('npu-identity', 'a733-720p')
+# link.conf words a bench image may carry: bring-up steps that init reads, each opt-in, never a write policy
+# (205-MOB-0023). `npu-job` lends the NPU to a733_npu (178-KRN-0341 part B); `a733-720p`: sunxi_display re-times the HDMI
+# output to 1280x720 (205-DRV-0142). `aic8800` went with 205-KRN-0389: the radio starts on rails MIND reads.
+LINK_WORDS = ('npu-identity', 'npu-job', 'a733-720p')
 
 
 def link_conf(words):
@@ -97,7 +97,7 @@ def main():
     parser.add_argument('--time-server', type=time_server, action='append', default=[], metavar='IPv4',
                         help='an NTP server for timed, up to four; two that agree set the clock')
     parser.add_argument('--link-word', action='append', default=[], metavar='WORD',
-                        help='a read-only bring-up word for link.conf: ' + ', '.join(LINK_WORDS))
+                        help='a bring-up word for link.conf that init reads: ' + ', '.join(LINK_WORDS))
     parser.add_argument('--link-only', action='store_true', help='cable console without maintenance or remote updates')
     parser.add_argument('--trial', action='store_true',
                         help='slot A on trial with one try: unless the Effector server accepts the agent, the kernel or init restarts the board')

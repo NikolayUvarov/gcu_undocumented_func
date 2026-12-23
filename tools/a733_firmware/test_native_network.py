@@ -11,7 +11,8 @@ class LiveNetwork(unittest.TestCase):
         self.assertEqual(link_conf([]), b'baud=460800 dev\n')
         self.assertEqual(link_conf(['npu-identity']), b'baud=460800 dev npu-identity\n')
         self.assertEqual(link_conf(['npu-job']), b'baud=460800 dev npu-job\n')
-        for bad in (['mmc-write'], ['npu-identity', 'npu-identity'], ['uart']):
+        self.assertEqual(link_conf(['npu-identity', 'a733-720p']), b'baud=460800 dev npu-identity a733-720p\n')
+        for bad in (['mmc-write'], ['npu-identity', 'npu-identity'], ['uart'], ['aic8800']):
             with self.assertRaises(ValueError):
                 link_conf(bad)
 
@@ -24,13 +25,6 @@ class LiveNetwork(unittest.TestCase):
         self.assertEqual(network_files(bench=bench_peer('192.0.2.33:49152')), {
             'netpolicy.txt': b'netbench 192.0.2.33 tcp 49152 3600 67108864\n'
                              b'netbench 192.0.2.33 udp 49152 3600 67108864\n'})
-
-    def test_link_words_are_read_only_bring_up_steps(self):
-        self.assertEqual(link_conf([]), b'baud=460800 dev\n')
-        self.assertEqual(link_conf(['npu-identity']), b'baud=460800 dev npu-identity\n')
-        for bad in (['mmc-write'], ['npu-identity', 'npu-identity'], ['uart'], ['aic8800']):
-            with self.assertRaises(ValueError):
-                link_conf(bad)
 
     def test_time_servers_are_timed_lines(self):
         files = network_files(time_servers=[time_server('89.109.251.19'), time_server('46.188.16.150')])
