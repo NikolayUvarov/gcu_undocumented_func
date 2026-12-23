@@ -336,6 +336,18 @@ fn navigation_open_run_and_view() {
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(!fm.viewing() && fm.notice.as_deref() == Some("Type msh /quick.msh in the shell"), "{:?}", fm.notice);
     disk.shell = true;
+    // A sound and a playlist are play's (268-APP-0259), a name with spaces as it is.
+    disk.runs.clear();
+    disk.args.clear();
+    for name in ["My Song.FLAC", "list.m3u8"] {
+        disk.add_file(name, b"");
+        fm.key(ctrl('r'), &mut disk);
+        fm.panels[0].arrange(Some(name));
+        fm.key(code(KEY_ENTER), &mut disk);
+        assert!(!fm.viewing(), "{}", name);
+    }
+    assert_eq!((disk.runs.as_slice(), disk.args.as_slice()), (&["play".to_string(), "play".to_string()][..], &["My Song.FLAC".to_string(), "list.m3u8".to_string()][..]));
+    assert!(fm.notice.as_deref().unwrap().contains("Started play as PID 42"), "{:?}", fm.notice);
     fm.panels[0].arrange(Some("readme.txt"));
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(fm.viewing());

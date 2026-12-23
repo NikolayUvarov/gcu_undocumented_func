@@ -173,7 +173,7 @@ const HELP: [&str; 19] = [
     "  a program with arguments; Esc clears it; Alt+Enter adds the name under the cursor",
     "Ctrl+O — hide or show the panels; Ctrl+F1 / Ctrl+F2 — the left / right panel;",
     "  Ctrl+P — the other panel",
-    "Tab — other panel; Enter — open a directory, run a program, view a file",
+    "Tab — other panel; Enter — open a directory, run a program, play a sound, view a file",
     "Backspace — parent directory; ↑ ↓ PgUp PgDn Home End (← → in brief mode)",
     "F3 — view; F4 — edit (Shift+F4: a new file); F9 — menu; F10 or Esc — quit",
     "F5 — copy, F6 — move or rename, F7 — make a directory, F8 — delete:",
@@ -551,7 +551,8 @@ impl<'b> Fm<'b> {
         self.load(side, &up, Some(&name), disk);
     }
 
-    /// Enter: a directory is opened, a program started, a script run by the shell, any other file viewed.
+    /// Enter: a directory is opened, a program started, a script run by the shell, a sound or a playlist played by
+    /// `play` (268-APP-0259), any other file viewed. A file of the block store is viewed: `play` gets no client of it.
     fn open(&mut self, disk: &mut dyn Disk) {
         let Some((path, entry)) = self.current_path() else { return };
         if entry.is_up() { self.up(disk); }
@@ -569,7 +570,18 @@ impl<'b> Fm<'b> {
                 },
                 Err(why) => why,
             });
+        } else if entry.is_sound() && !Self::in_store(&path, disk) {
+            self.notice = Some(match disk.run("play", &path) {
+                Ok(started) => started.text("play"),
+                Err(error) => format!("Cannot start play: {}", error),
+            });
         } else { self.view(&path, disk); }
+    }
+
+    // On `store:` or a volume storefs serves, which programs fm starts get no client of.
+    fn in_store(path: &str, disk: &mut dyn Disk) -> bool {
+        let volume = panel::volume(path).0;
+        volume.eq_ignore_ascii_case("store:") || disk.store_volumes().iter().any(|store| store.eq_ignore_ascii_case(volume))
     }
 
     // Recursive search from `path` for names matching `mask`.
@@ -1136,6 +1148,7 @@ impl<'b> Fm<'b> {
             if !attributes.is_empty() { lines.push((format!("  {}", attributes.join(", ")), false)); }
             if entry.is_program() { lines.push((String::from("  a program: Enter starts it"), false)); }
             if entry.is_script() { lines.push((String::from("  a script: Enter runs it in the shell's window, asked there"), false)); }
+            if entry.is_sound() { lines.push((String::from("  a sound: Enter plays it"), false)); }
         }
         for (i, (text, head)) in lines.iter().enumerate().take(inner.h) {
             grid.text_max(inner.x + 1, inner.y + i, text, inner.w.saturating_sub(2), if *head { theme.header } else { theme.panel });
