@@ -286,6 +286,7 @@ struct Wlan {
     joining: Option<([u8; 6], u8)>,
     set_aside: auto::SetAside,
     // A client's join that came while a scan ran, answered once the scan ends (550-NET-0098).
+    held_forget: Option<(wire::Call, List<u8, 32>)>,
     held_join: Option<(wire::Call, List<u8, 32>, Text<64>, bool)>,
     // The radio's channels, as its `info` gave them.
     channels: ([u8; catalogue::CHANNELS], usize),
@@ -1017,22 +1018,44 @@ impl Wlan {
                 mind::println!("[WLAN] LEFT THE NETWORK: NO AUTOMATIC JOIN UNTIL THE NEXT ONE");
                 wifi::reply_leave(call, Ok(()))
             }
-            wifi::Request::Forget { ssid } => {
-                let forgotten = match self.deadline.call(|| keystore::wifi_forget(KEYSTORE, ssid.as_slice())) { Ok(Ok(found)) => Ok(found), _ => Err(wifi::Error::Unsupported) };
-                // A network held since a client's join is forgotten too (801-NET-0084).
-                let dropped = self.held.as_ref().is_some_and(|h| h.ssid() == ssid.as_slice());
-                if dropped { self.held = None; }
-                let pending = self.offered.as_ref().and_then(Option::as_ref).is_some_and(|h| h.ssid() == ssid.as_slice());
-                if pending { self.leave_station(); }
-                let waiting = self.held_join.as_ref().is_some_and(|(_, name, ..)| name.as_slice() == ssid.as_slice());
-                if waiting {
-                    if let Some((call, ..)) = self.held_join.take() { let _ = wifi::reply_join(call, Err(wifi::Error::Busy)); }
-                }
-                let forgotten = forgotten.map(|found| found || dropped || pending || waiting);
-                if forgotten == Ok(true) { mind::println!("[WLAN] FORGOT {}", Name(ssid.as_slice())); }
-                wifi::reply_forget(call, forgotten)
-            }
+            wifi::Request::Forget { ssid } => self.forget(call, ssid, true),
         };
+    }
+
+    fn forget(&mut self, mut call: wire::Call, ssid: List<u8, 32>, may_defer: bool) -> mind::sys::Result<()> {
+        use remember::Forget;
+        let client = mind::dev::cap_info(KEYSTORE.0).0 == mind::abi::CAP_KIND_ENDPOINT;
+        let left = self.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).unwrap_or(0);
+        let forgotten = match remember::forget(client, left, || {
+            let reply = self.deadline.call(|| keystore::wifi_forget(KEYSTORE, ssid.as_slice()));
+            match &reply {
+                Err(e) => mind::println!("[WLAN] FORGET: KEYSTORE IPC {:?}", e),
+                Ok(Err(e)) => mind::println!("[WLAN] FORGET: KEYSTORE REFUSED {:?}", e),
+                Ok(Ok(_)) => {}
+            }
+            reply
+        }) {
+            Forget::Later if may_defer && self.held_forget.is_none() && call.defer().is_ok() => {
+                self.held_forget = Some((call, ssid));
+                return Ok(());
+            }
+            Forget::Later => return wifi::reply_forget(call, Err(wifi::Error::Busy)),
+            Forget::Unavailable => Err(wifi::Error::Unsupported),
+            Forget::Unconfirmed => Err(wifi::Error::Busy),
+            Forget::Done(found) => Ok(found),
+        };
+        // A network held since a client's join is forgotten too (801-NET-0084).
+        let dropped = self.held.as_ref().is_some_and(|h| h.ssid() == ssid.as_slice());
+        if dropped { self.held = None; }
+        let pending = self.offered.as_ref().and_then(Option::as_ref).is_some_and(|h| h.ssid() == ssid.as_slice());
+        if pending { self.leave_station(); }
+        let waiting = self.held_join.as_ref().is_some_and(|(_, name, ..)| name.as_slice() == ssid.as_slice());
+        if waiting {
+            if let Some((call, ..)) = self.held_join.take() { let _ = wifi::reply_join(call, Err(wifi::Error::Busy)); }
+        }
+        let forgotten = forgotten.map(|found| found || dropped || pending || waiting);
+        if forgotten == Ok(true) { mind::println!("[WLAN] FORGOT {}", Name(ssid.as_slice())); }
+        wifi::reply_forget(call, forgotten)
     }
 
     // Check room without replacing a working key. The candidate remains local through the handshake.
@@ -1331,7 +1354,7 @@ fn main(_info: &'static BootInfo) {
                           backlog: Backlog { frames: alloc::vec![0; HELD_FRAMES * FRAME_MAX], slots: [(0, 0, false, 0); HELD_FRAMES], head: 0, count: 0, dropped: 0, said: 0, said_ms: 0 }, deadline: Deadline::after(0, 0), radio: false, own: [0; 6], tx: [0; FRAME_MAX], rx: [0; ETHERNET_MAX],
                           radio_frame: [0; FRAME_MAX + RADIO_HEADER],
                           queue: Queue { frames: alloc::vec![0; QUEUE * ETHERNET_MAX], lens: [0; QUEUE], head: 0, count: 0 }, counters: net::Counters::default(),
-                          waiters: [const { None }; WAITERS], scans: [const { None }; WAITERS], auto: auto::Auto::new(), trying: None, previous: ([0; 32], 0), joining: None, set_aside: auto::SetAside::new(), held_join: None,
+                          waiters: [const { None }; WAITERS], scans: [const { None }; WAITERS], auto: auto::Auto::new(), trying: None, previous: ([0; 32], 0), joining: None, set_aside: auto::SetAside::new(), held_join: None, held_forget: None,
                           channels: ([0; catalogue::CHANNELS], 0), chosen: None, kept: false, running: None, confirmed: false, refused: false, first: false,
                           reader: mind::ipc::mint_badged(Endpoint::SERVICE.0, mind::abi::CAP_WRITE | mind::abi::CAP_GRANT, BADGE_WIFI).ok(), tuned: false, checked: 0, restarted: None,
                           tuned_to: 0, again: None, had_radio: false, try_began: 0, nothing_kept: false, keystore_failed: false,
@@ -1344,6 +1367,8 @@ fn main(_info: &'static BootInfo) {
         let now = mind::time::uptime_ms() as u64;
         // Pump and client dispatch share the remaining time, including radio and key-store calls.
         wlan.deadline = Deadline::after(mind::time::monotonic_ns() / 1_000_000, RADIO_MS);
+        // A deferred forget has never been sent. Give it the next turn before another client or radio call.
+        if let Some((call, ssid)) = wlan.held_forget.take() { let _ = wlan.forget(call, ssid, false); }
         if wlan.watch(now) { (asked, waited) = (0, false); }
         if !wlan.radio && (asked == 0 || now - asked >= RADIO_MS as u64) {
             asked = now.max(1);

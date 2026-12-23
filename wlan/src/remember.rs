@@ -33,3 +33,16 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) { if let Some(pmk) = self.pmk.as_mut() { wipe(pmk); } }
 }
+
+// Save can fail after removal in RAM. Neither a subsequent list nor a replay confirms that write.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Forget { Unavailable, Later, Unconfirmed, Done(bool) }
+
+pub fn forget<E, F>(client: bool, remaining_ms: u32, send: impl FnOnce() -> Result<Result<bool, E>, F>) -> Forget {
+    if !client { return Forget::Unavailable; }
+    if remaining_ms < 500 { return Forget::Later; }
+    match send() {
+        Ok(Ok(found)) => Forget::Done(found),
+        Ok(Err(_)) | Err(_) => Forget::Unconfirmed,
+    }
+}

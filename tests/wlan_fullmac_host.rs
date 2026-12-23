@@ -657,3 +657,30 @@ fn a_gone_radio_withdraws_the_link_a_join_and_a_scan_without_calling_it() {
     // Nothing under way: nothing to withdraw.
     assert_eq!(station(&mut radio).gone(), None);
 }
+
+#[test]
+fn forget_without_a_client_or_a_budget_sends_nothing() {
+    use remember::{forget, Forget};
+    let never = || -> Result<Result<bool, ()>, ()> { panic!("unexpected write") };
+    assert_eq!(forget(false, 2000, never), Forget::Unavailable);
+    assert_eq!(forget(true, 0, never), Forget::Later);
+    assert_eq!(forget(true, 499, never), Forget::Later);
+}
+
+#[test]
+fn forget_does_not_replay_a_timeout_or_a_refusal() {
+    use remember::{forget, Forget};
+    for result in [Err("timeout"), Ok(Err("not saved")), Ok(Err("refused"))] {
+        let mut calls = 0;
+        assert_eq!(forget(true, 500, || -> Result<Result<bool, _>, _> { calls += 1; result }), Forget::Unconfirmed);
+        assert_eq!(calls, 1);
+    }
+}
+
+#[test]
+fn forget_keeps_both_answers_of_a_working_store() {
+    for found in [false, true] {
+        assert_eq!(remember::forget(true, 2000, || -> Result<Result<bool, ()>, ()> { Ok(Ok(found)) }),
+                   remember::Forget::Done(found));
+    }
+}
