@@ -61,7 +61,9 @@ Each try ends in one line:
   - stops the station joining by itself until it next joins a network, by any client's `wifi join`, or until `wlan` starts again;
   - drops the network held since a client's join.
   - The log says `[WLAN] LEFT THE NETWORK: NO AUTOMATIC JOIN UNTIL THE NEXT ONE`.
-- **`forget`** (`f` in `wifi`'s window): the network is no longer remembered, nor held. The next try does not choose it.
+- **`forget`** (`f` in `wifi`'s window) removes a saved network and releases its held key on success.
+  - A `busy` reply means removal is unconfirmed. The key may still be present after a restart, even if the network has disappeared from the in-memory list. A request that has not reached `keystore` can wait for one new turn. Once sent, the station never repeats the write on a missing reply.
+  - `unsupported` means the station has no `keystore` client. The station logs an IPC failure and a refusal by `keystore` separately, without the password (100005-MOB-0085).
 - **A client's `wifi join`** goes first. It stops a scan the station started by itself, and the station's next try waits 10 s, so the join's outcome stands for that long.
 - **No word turns it off for good yet.** A setting kept by `keystore`, a file, or a word of `wifi` are possible later; `wifi`'s part would be the tools track's.
 
