@@ -372,3 +372,7 @@ test harness and does not change the package under review.
 ## Review follow-up, 2026-12-23
 
 PRT and KRN replied in c78c45b25. Only the pre-IRQ RAM return is authorized after early translation, cache maintenance, the device-range check and forwarding the changed commits. The observer records the firmware and Android reasons as well as seven timing samples. No flash or change to the default Android boot.
+
+On the first request Activity Manager resumed the app behind the keyguard.
+The host now checks MIUI window focus before consuming the 55-second
+interval. A foreground check cannot replace the physical confirmation.

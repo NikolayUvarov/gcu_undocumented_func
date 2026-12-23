@@ -4,6 +4,8 @@ import confirm
 
 class RequestTest(unittest.TestCase):
     def setUp(self):
+        self.policy = "  showing=false\n      mIsShowing=false\n  screenState=SCREEN_STATE_ON"
+        self.displays = "  mCurrentFocus=Window{94ac u0 os.mindcore.nitrogen.once/.Launcher}"
         self.now = 0
         self.states = ["armed", "waiting", "pads", "absent"]
         self.actions = []
@@ -14,6 +16,10 @@ class RequestTest(unittest.TestCase):
     def shell(self, *cmd):
         if cmd[0] == "getprop":
             return self.props[cmd[1]]
+        if cmd == ("dumpsys", "window", "policy"):
+            return self.policy
+        if cmd == ("dumpsys", "window", "displays"):
+            return self.displays
         self.assertEqual(cmd[:5], ("content", "call", "--uri", confirm.URI, "--method"))
         self.actions.append(cmd[5])
         self.nonces.add(cmd[7])
@@ -33,6 +39,35 @@ class RequestTest(unittest.TestCase):
         self.states = ["armed", "absent", "absent"]
         self.assertFalse(self.run_once())
         self.assertEqual(len(self.nonces), 2)
+
+    def test_screen_must_be_on_and_unlocked_before_arming(self):
+        for policy in ("", self.policy.replace("false", "true"), self.policy.replace("_ON", "_OFF"),
+                       self.policy.replace("mIsShowing=false", "mIsShowing=true"), self.policy + "\n showing=false"):
+            self.assertFalse(confirm.foreground(policy, self.displays))
+        self.policy = self.policy.replace("showing=false", "showing=true")
+        with self.assertRaises(confirm.NotForeground):
+            self.run_once()
+        self.assertEqual(self.actions, [])
+
+    def test_foreground_is_the_exact_window(self):
+        self.assertTrue(confirm.foreground(self.policy, self.displays.replace("/.", "/" + confirm.PACKAGE + ".")))
+        for text in ("", "mCurrentFocus=Window{dfd6888 u0 StatusBar}", self.displays.replace("u0", "u10"),
+                     self.displays.replace("once", "once2"), self.displays + "\n" + self.displays):
+            self.assertFalse(confirm.foreground(self.policy, text))
+        self.displays = "mCurrentFocus=null"
+        with self.assertRaises(confirm.NotForeground):
+            confirm.request(self.shell, "milestone")
+        self.assertEqual(self.actions, [])
+
+    def test_notify_only_after_arming(self):
+        notifications = []
+        def notify():
+            notifications.append(tuple(self.actions))
+        self.assertTrue(self.run_once(armed=notify))
+        self.states = ["busy"]
+        with self.assertRaises(RuntimeError):
+            self.run_once(armed=notify)
+        self.assertEqual(notifications, [("pads",)])
 
     def test_configuration(self):
         for key in self.props:
