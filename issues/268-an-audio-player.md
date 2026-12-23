@@ -77,6 +77,10 @@ Each decoder is our own `no_std` code, tested on the host bit for bit, or within
 - **On a real machine** (MC-12.1), as 551 brings its sound: music played on the MacBook Pro or the Ryzen, with the underruns counted.
 - **Docs:** a section in `docs/tools/README.md` and `README_RU.md`, and `play --help`.
 
+## Progress
+
+- **2026-12-23, the FLAC decoder:** [268-APP-0253](../issues-done/268-APP-0253-a-flac-decoder.done), `mind::flac`, done with host tests on an FFmpeg-made corpus checked by each file's STREAMINFO MD5. Next: the resampler to 48 kHz, then `play` with WAV and FLAC and its QEMU suite.
+
 ## Related
 
 [551](551-sound-on-pcs.md) (sound on real PCs), [700](700-bluetooth.md) (Bluetooth audio), [269](269-a-voice-recorder.md) (the voice recorder), [267](267-camera-and-gallery.md) (sound in videos), `docs/voice/README.md` (`mind::voice`'s WAV parser and resampler).

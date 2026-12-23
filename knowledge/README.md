@@ -45,6 +45,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [28-video-and-sound-codecs-for-the-recorder.md](28-video-and-sound-codecs-for-the-recorder.md) | H.264, H.265, AAC and MP4 for the recorder: what each would take in MIND Core, the patent pools and their state on 2026-12-21, the software codecs' licences against an MIT OR Apache-2.0 tree, the A733's video engine from its datasheet (encodes H.264, H.265 and MJPEG only; no mainline driver), Opus and Matroska as the open alternatives (205-APP-0196, step 4) |
 | [29-rattle-verified-rust-like-language.md](29-rattle-verified-rust-like-language.md) | Anthropic's Rattle (Rust-like, proofs to the x86 executable): installing it, linkproto's COBS and CRC-32C built unchanged and proved total with zero-free output, and why it does not fit MIND Core yet (x86-64 Linux user space only) |
 | [30-qemu-vga-widths.md](30-qemu-vga-widths.md) | QEMU's VGA shows a width rounded down to a multiple of 8 while OVMF gives the guest the width asked: 1650 × 720 seen as 1648 × 720 with every row sheared, the source line in QEMU 8.2.2, the phone check's 1648 × 720 and its size assertion (100005-APP-0204) |
+| [31-flac-decoding.md](31-flac-decoding.md) | FLAC as `mind::flac` reads it (RFC 9639: STREAMINFO's MD5 as the check of a decode, the two CRCs, 33-bit side channels), FFmpeg 6.1.1's encoder as a reproducible test source and the options each feature needs, the decoder's speed on the host |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
