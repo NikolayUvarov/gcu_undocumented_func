@@ -1,6 +1,6 @@
 # 261-COM-0011 — Full-screen mutt-manner `mind::tui` client for `mail` (`mail` with no subcommand)
 
-**Type:** program TUI (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-12) · **Blocked by:** `KRN` gate group registration for `mail` (`ci_local.sh` / `ci.yml`); `NET` `parse.wit` MIME/HTML helper (`issues/requests-NET.md`); real-provider runs ([261](261-mail-client.md), MC-12.1) · **Main task:** [261](261-mail-client.md), stages 1–2 TUI · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
+**Type:** program TUI (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-20: CI gate group registered in `000-KRN-0364` and isolated `parse --session` IMAP/MIME/HTML migration completed in `261-NET-0119`; real-provider runs remain) · **Blocked by:** real-provider runs ([261](261-mail-client.md), MC-12.1) · **Main task:** [261](261-mail-client.md), stages 1–2 TUI · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -25,13 +25,14 @@
 - [x] `mail` builds cleanly in `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) with zero warnings.
 - [x] `tests/mail_host.rs` passes cycle-safe threading, offline cache, reader, and reply/compose `MailScreen` tests.
 - [x] QEMU suite `mail` passes on `x86_64` and `aarch64`, driving full-screen `mail` in `wm` via keys (folder switcher with `[unseen]` counts, `└─>` threaded envelopes, HTML reader with `0` remote-image canary hits, `s` attachment save verified by SHA-256, `r` + `Ctrl+S` quoted reply verified in `Sent` and recipient `INBOX`).
-- [ ] `mail` suite registered in `ci_local.sh` / `ci.yml` by `KRN`, MIME/HTML moved into `parse` (`issues/requests-NET.md`), and named real-provider runs recorded ([261](261-mail-client.md), `MC-12.1`).
+- [x] `mail` suite registered in `ci_local.sh` / `ci.yml` (`000-KRN-0364`) and IMAP/MIME/HTML moved into `mail`'s isolated `parse --session` helper ([261-NET-0119](../issues-done/261-NET-0119-mime-html-and-imap-in-the-parser-session.done), `parse.wit` `5.3.0`, `MC-11.11`).
+- [ ] Named real-provider runs recorded on a maintainer machine ([261](261-mail-client.md), `MC-12.1`).
 
-## Progress (2026-12-12)
+## Progress (2026-12-20)
 
 - Implemented `mail/src/tui.rs` and wired `Command::Tui` + `REQUEST_WINDOW` (dropped on all non-TUI invocations) + bounded `SLOT_OWN` offline cache into `mail/src/{cli,main}.rs`.
-- Extended `tests/mail_host.rs` (7/7 passing), `tests/mail_stub.py` (`Drafts`), `docs/communications/mail{,_RU}.md`, and `mail_check` in `tests/qemu_smoke.py` (verified on both `x86_64` and `aarch64` with `0` remote-image canary hits).
-- **Remaining:** `KRN` CI gate group registration, `NET` `parse.wit` MIME/HTML helper, and named real-provider runs (`MC-12.1`).
+- `000-KRN-0364` registered `mail` in both `x86` and `aarch64` CI gate groups; [261-NET-0119](../issues-done/261-NET-0119-mime-html-and-imap-in-the-parser-session.done) (`parse.wit` `5.3.0`) moved 100% of untrusted IMAP4rev2, MIME, and HTML parsing out of `mail`'s process into its isolated `parse --session` helper (`STAT CAPS=1`, `MC-11.11`), verified in `tests/mail_host.rs` and QEMU `--suites download,mail` on both `x86_64` and `aarch64`.
+- **Remaining:** named real-provider runs on a maintainer machine (`MC-12.1`).
 
 ## Related
 

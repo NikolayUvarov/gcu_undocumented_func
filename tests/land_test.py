@@ -71,29 +71,14 @@ def test_text_only():
         assert not land.text_only(path), path
 
 
-def test_plan_covers_every_group():
+def test_the_builds_come_first_and_a_group_alone_runs_once():
+    # 000-KRN-0422: the gate runs only as a pool, and the pool's own test checks that each group runs once.
     parts = land.ci_groups(ROOT)
     expected = {g for groups in parts.values() for g in groups}
     assert "x86: AVX state" in expected and "aarch64: NVMe boot disk" in expected, expected
-    for preset in land.PRESETS:
-        layout = land.plan(parts, preset)
-        placed = [g for entries in layout.values() for _, g in entries]
-        builds = {g for names in land.BUILDS.values() for g in names}
-        assert expected <= set(placed), (preset, expected - set(placed))
-        assert len([g for g in placed if g not in builds]) == len({g for g in placed if g not in builds}), (preset, "a group twice")
-        for lane, entries in layout.items():
-            used = {p for p, g in entries if g not in builds}
-            names = [g for _, g in entries]
-            if "x86" in used:
-                assert names.index("build (x86)") < names.index("build (x86 test programs)") < min(names.index(g) for p, g in entries if p == "x86" and g not in builds), (lane, names)
-            if "aarch64" in used:
-                assert names.index("build (aarch64)") < min(names.index(g) for p, g in entries if p == "aarch64" and g not in builds), (lane, names)
-            if "host tests" in names:  # they read the x86 image's ELF files
-                assert names.index("build (x86)") < names.index("host tests"), (lane, names)
+    assert not hasattr(land, "PRESETS") and not hasattr(land, "plan")
     part_of = {g: p for p, gs in parts.items() for g in gs}
     assert [g for _, g in land.builds_for({"host"}, part_of)] == ["build (x86)", "build (x86 test programs)"]
-    layout = land.plan(parts, "full", lanes=["rz", "pcu"])
-    assert set(layout) <= {"rz", "pcu"} and expected <= {g for e in layout.values() for _, g in e}, layout
     runs = [g for _, g in land.runs_for([("x86", "x86: AVX state"), ("x86", "x86: AVX state, one CPU"), ("x86", "x86: no PIT")])]
     assert runs == ["x86: AVX state", "x86: no PIT"], runs
 
@@ -150,13 +135,14 @@ def test_a_pool_takes_the_longest_first():
     queue = [(part_of[g], g) for g in part_of if g not in builds]
     for pool, lanes in land.POOLS.items():
         taken, minutes, left = land.simulate(lanes, queue, land.SECONDS)
-        assert not left and 0 < minutes < 120, (pool, left, minutes)
+        # Under three hours on the lanes left after the Ryzen's two went (000-KRN-0422): pool-no-i9 about 132 minutes.
+        assert not left and 0 < minutes < 180, (pool, left, minutes)
         assert sorted(g for gs in taken.values() for g in gs) == sorted(g for _, g in queue), pool  # each group once
         for lane, groups in taken.items():
             assert all(part_of[g] in land.POOL_PARTS[lane.split("-")[0]] for g in groups), (pool, lane, groups)
     queue = [("x86", "a"), ("aarch64", "b"), ("host", "c")]
-    assert land.pick(queue, "acc1", {"x86"}, {"a": 100, "b": 400, "c": 900}) == ("aarch64", "b")  # the host part: un-rizen
-    assert land.pick(queue, "rz-3", {"x86"}, {"a": 100, "b": 400, "c": 900}) == ("host", "c")
+    assert land.pick(queue, "acc1", {"x86"}, {"a": 100, "b": 400, "c": 900}) == ("aarch64", "b")  # the host part: x32-128
+    assert land.pick(queue, "x32-2", {"x86"}, {"a": 100, "b": 400, "c": 900}) == ("host", "c")
     # 000-KRN-0419: PCU builds no aarch64 image; it takes x86 groups it ends within SLOW_CAP at its factor, and no 16-CPU guest.
     assert land.pick(queue, "pcu", set(), {"a": 700, "b": 1}) == ("x86", "a")
     assert land.pick(queue, "pcu", set(), {"a": 900, "b": 1}) is None  # 1350 s at PCU's pace: a faster lane takes it
@@ -183,13 +169,13 @@ def test_a_pool_takes_the_longest_first():
         assert land.pick(link, "pcu", {"aarch64"}, {name: 1800, "b": 1}) is None
         assert land.pick(link, "x32-2", {"aarch64"}, {name: 1800, "b": 1}) == ("aarch64", name)
     # A machine Effector lists as off gives no lane (round 47).
-    endpoints = [{"id": land.MACHINES["rz"]["agent"], "online": True}, {"id": land.MACHINES["acc1"]["agent"], "online": False, "last_seen": "20:07"}]
-    assert land.online_lanes(["rz", "rz-2", "acc1", "pcu"], endpoints) == (["rz", "rz-2"], {"acc1": "20:07", "pcu": "never"})
+    endpoints = [{"id": land.MACHINES["x32"]["agent"], "online": True}, {"id": land.MACHINES["acc1"]["agent"], "online": False, "last_seen": "20:07"}]
+    assert land.online_lanes(["x32", "x32-2", "acc1", "pcu"], endpoints) == (["x32", "x32-2"], {"acc1": "20:07", "pcu": "never"})
     # Each machine's load once, before the gate; and how long each lane worked, after it.
     endpoints[0]["load"] = {"cpu_cores": 16, "load_percent": 7.8}
-    assert land.machine_loads(["rz", "rz-2", "pcu"], endpoints) == {"rz": "16 cores, 8% busy", "pcu": "? cores, load unknown"}
-    results = [{"lane": "rz", "seconds": 600}, {"lane": "rz", "seconds": 300}, {"lane": "pcu", "seconds": 120}, {"lane": "-", "seconds": 0}]
-    assert land.lane_minutes(results) == {"rz": (15, 2), "pcu": (2, 1)}
+    assert land.machine_loads(["x32", "x32-2", "pcu"], endpoints) == {"x32": "16 cores, 8% busy", "pcu": "? cores, load unknown"}
+    results = [{"lane": "x32", "seconds": 600}, {"lane": "x32", "seconds": 300}, {"lane": "pcu", "seconds": 120}, {"lane": "-", "seconds": 0}]
+    assert land.lane_minutes(results) == {"x32": (15, 2), "pcu": (2, 1)}
 
 
 def test_a_pool_gives_a_failed_builds_groups_to_another_lane():
@@ -355,11 +341,11 @@ def test_two_lanes_of_one_machine_build_before_either_runs_a_suite():
 
 def test_a_tree_waits_for_an_earlier_runs_operations_in_its_clone():
     old, other, mine = ({"id": i, "reason": f"{land.TRACK} landing gate {tag}: x86: a on {lane}"}
-                        for i, tag, lane in (("1", "land-old", "rz"), ("2", "land-old", "rz-2"), ("3", "land-new", "rz")))
+                        for i, tag, lane in (("1", "land-old", "x32"), ("2", "land-old", "x32-2"), ("3", "land-new", "x32")))
 
     class Effector:
         def __init__(self):
-            self.views, self.runs = [[old, other, mine], [other, mine]], []  # the earlier run's group on rz ends after one look
+            self.views, self.runs = [[old, other, mine], [other, mine]], []  # the earlier run's group on x32 ends after one look
         def active(self, machine):
             return self.views.pop(0) if len(self.views) > 1 else self.views[0]
         def run(self, machine, command, timeout, reason, key, queue_ttl=None):
@@ -368,8 +354,8 @@ def test_a_tree_waits_for_an_earlier_runs_operations_in_its_clone():
     sleep, land.time.sleep = land.time.sleep, lambda seconds: None
     try:
         gate = land.Gate("a" * 40, "land-new", Effector(), pathlib.Path(os.devnull))
-        assert gate.tree("rz") and gate.effector.runs == [(1, f"{land.TRACK} landing gate land-new: the tree on rz")], gate.effector.runs
-        assert gate.earlier("rz-2") == ["2"] and gate.earlier("rz") == []
+        assert gate.tree("x32") and gate.effector.runs == [(1, f"{land.TRACK} landing gate land-new: the tree on x32")], gate.effector.runs
+        assert gate.earlier("x32-2") == ["2"] and gate.earlier("x32") == []
     finally:
         land.time.sleep = sleep
 
