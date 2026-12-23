@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-// play (268-APP-0255): WAV, FLAC, MP3 (268-APP-0256) and Ogg Vorbis (268-APP-0257) files through the audio gateway. Each file is read whole through the program's file
+// play (268-APP-0255): WAV, FLAC, MP3 (268-APP-0256), Ogg Vorbis (268-APP-0257) and Ogg Opus (268-APP-0258) files through the audio gateway. Each file is read whole through the program's file
 // client, decoded by its adapter, mixed to stereo, changed to the gateway's rate by mind::resample and written as 16-bit
 // PCM at most AHEAD_MS ahead of what has played, as the gateway's free buffers tell it. Its screen (or wm window) shows
 // the file and where it is; a program in front gets the keys, which a console program in the shell does not. Space
@@ -37,7 +37,7 @@ enum After { Next, Previous, Quit }
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("play — WAV, FLAC, MP3 and Ogg Vorbis files through the audio gateway.\nUsage: play FILE|DIRECTORY ...\nA directory plays its .wav, .flac, .mp3, .ogg and .oga files in name order. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), Esc or Q stops.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; Ogg Vorbis: Vorbis I of 1 to 8 channels, trimmed as its granule positions say; any rate, changed to the output's.");
+    mind::about!("play — WAV, FLAC, MP3, Ogg Vorbis and Ogg Opus files through the audio gateway.\nUsage: play FILE|DIRECTORY ...\nA directory plays its .wav, .flac, .mp3, .ogg, .oga and .opus files in name order. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), Esc or Q stops.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; Ogg Vorbis: Vorbis I of 1 to 8 channels, trimmed as its granule positions say; Ogg Opus: channel mappings 0 and 1 (1 to 8 channels), its pre-skip and output gain applied; any rate, changed to the output's.");
     let files = list(mind::process::args_str().trim());
     if files.is_empty() { mind::println!("PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)"); return; }
     let device = match mind::audio::info() {
@@ -59,7 +59,7 @@ fn main(info: &'static BootInfo) {
     mind::println!("[PLAY] DONE");
 }
 
-// The files named: a directory's .wav, .flac, .mp3, .ogg and .oga files in name order.
+// The files named: a directory's .wav, .flac, .mp3, .ogg, .oga and .opus files in name order.
 fn list(args: &str) -> Vec<String> {
     let mut files = Vec::new();
     for name in args.split_whitespace() {
@@ -67,7 +67,7 @@ fn list(args: &str) -> Vec<String> {
         let mut found = Vec::new();
         let _ = dir.list(|entry| {
             let lower = entry.name_str().to_ascii_lowercase();
-            if !entry.is_dir && [".wav", ".flac", ".mp3", ".ogg", ".oga"].iter().any(|kind| lower.ends_with(kind)) { found.push(alloc::format!("{}/{}", name.trim_end_matches('/'), entry.name_str())); }
+            if !entry.is_dir && [".wav", ".flac", ".mp3", ".ogg", ".oga", ".opus"].iter().any(|kind| lower.ends_with(kind)) { found.push(alloc::format!("{}/{}", name.trim_end_matches('/'), entry.name_str())); }
         });
         found.sort();
         if found.is_empty() { mind::println!("[PLAY] {}: NO WAV, FLAC, MP3 OR OGG FILES", name); }

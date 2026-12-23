@@ -1,10 +1,12 @@
 //! play's sources (268-APP-0255) on the host: WAV of each sample format read to the same 24-bit samples, chunks
 //! skipped and a cut-short data chunk cut to whole frames, refusals named; FLAC read through mind::flac and MP3 through
-//! mind::mp3 (268-APP-0256, its delay and padding trimmed) and Ogg Vorbis through mind::vorbis (268-APP-0257, trimmed by its
-//! granule positions) to the samples the decoder gives; more channels mixed to stereo without clipping; seeking in each.
+//! mind::mp3 (268-APP-0256, its delay and padding trimmed), Ogg Vorbis through mind::vorbis (268-APP-0257, trimmed by its
+//! granule positions) and Ogg Opus through mind::opus (268-APP-0258, its pre-skip dropped) to the samples the decoder
+//! gives; more channels mixed to stereo without clipping; seeking in each.
 extern crate alloc;
 
-// source.rs names libmind as `mind`: here that is this crate, which holds libmind's flac.rs, mp3.rs, ogg.rs and vorbis.rs.
+// source.rs names libmind as `mind`: here that is this crate, which holds libmind's flac.rs, mp3.rs, ogg.rs, opus.rs and
+// vorbis.rs.
 extern crate self as mind;
 
 #[allow(dead_code)]
@@ -16,6 +18,9 @@ mod mp3;
 #[allow(dead_code)]
 #[path = "../libmind/src/ogg.rs"]
 mod ogg;
+#[allow(dead_code)]
+#[path = "../libmind/src/opus.rs"]
+mod opus;
 #[allow(dead_code)]
 #[path = "../libmind/src/vorbis.rs"]
 mod vorbis;
@@ -129,7 +134,14 @@ fn refusals_are_named() {
     let refused = |bytes: &[u8]| Source::open(bytes, 1 << 20).err().unwrap();
     assert_eq!(refused(b"ID4 nothing"), Refusal::Format);
     assert_eq!(refused(b"OggS\0\0\0\0"), Refusal::Vorbis(mind::vorbis::Error::NotOgg));
-    assert_eq!(refused(&std::fs::read("tests/data/vorbis/opus.opus").unwrap()).describe(), "Ogg Opus, which is not read yet");
+    let mut family = std::fs::read("tests/data/opus/celt48s.opus").unwrap();
+    let page = mind::ogg::page(&family, 0).unwrap();
+    let (body, end) = (27 + page.lacing.len(), page.end());
+    family[body + 18] = 2;
+    family[22..26].fill(0);
+    let crc = mind::ogg::crc32(0, &family[..end]);
+    family[22..26].copy_from_slice(&crc.to_le_bytes());
+    assert_eq!(refused(&family), Refusal::Opus(mind::opus::ogg::Error::Mapping));
     assert_eq!(refused(&std::fs::read("tests/data/vorbis/ogg_flac.oga").unwrap()), Refusal::Vorbis(mind::vorbis::Error::Codec));
     assert_eq!(refused(&wav(0x55, 2, 44_100, 16, &[0; 16], false, b"")).describe(), "its samples are compressed");
     assert_eq!(refused(&wav(1, 2, 44_100, 12, &[0; 16], false, b"")).describe(), "its sample width is not one play reads");
@@ -274,6 +286,51 @@ fn vorbis_reads_what_the_decoder_gives_within_its_granule_positions() {
     // Its decoder's memory is the quota's: just under it, the file is refused.
     let memory = mind::vorbis::Decoder::new(&bytes, 1 << 20).unwrap().info().memory;
     assert_eq!(Source::open(&bytes, memory - 1).err(), Some(Refusal::Vorbis(mind::vorbis::Error::TooLarge)));
+}
+
+#[test]
+fn opus_reads_what_the_decoder_gives_after_its_pre_skip() {
+    let files = [("tests/data/vorbis/opus.opus", 1), ("tests/data/opus/celt48s.opus", 2), ("tests/data/opus/silk8m.opus", 1),
+                 ("tests/data/opus/surround51.opus", 6), ("tests/data/opus/play_tone.opus", 2)];
+    for (path, channels) in files {
+        let bytes = std::fs::read(path).unwrap();
+        let mut decoder = mind::opus::ogg::Decoder::new(&bytes, 4 << 20).unwrap();
+        let (skip, total) = (decoder.info().skip as usize, decoder.info().total as usize);
+        let mut all = Vec::new();
+        while let Some(block) = decoder.next_block() {
+            for i in 0..block.samples {
+                let frame: Vec<i32> = (0..channels).map(|c| decoder.sample(i, c)).collect();
+                all.push(stereo(&frame));
+            }
+        }
+        let want: Vec<i32> = all[skip..skip + total].iter().flat_map(|&(l, r)| [l, r]).collect();
+        let mut source = Source::open(&bytes, 4 << 20).unwrap();
+        assert_eq!((source.kind(), source.rate(), source.channels(), source.bits(), source.frames() as usize), ("OGG", 48_000, channels, 24, total), "{path}");
+        assert_eq!(source.detail(), alloc::format!("Opus {} kbit/s", decoder.info().kbps), "{path}");
+        assert_eq!(read_all(&mut source), want, "{path}");
+        assert_eq!(source.skipped(), 0);
+        // A seek decodes afresh from 80 ms or more before its target, as the decoder's own seek does.
+        for target in [0, 1, total as u64 / 3 + 17, total as u64 - 5] {
+            assert_eq!(source.seek(target), target);
+            let mut after = vec![0; 2 * 300];
+            let n = source.read(&mut after);
+            assert_eq!(n, 300.min(total - target as usize));
+            let block = decoder.seek(skip as u64 + target).unwrap();
+            let first = (skip as u64 + target - block.first) as usize;
+            for i in 0..n.min(block.samples - first) {
+                let frame: Vec<i32> = (0..channels).map(|c| decoder.sample(first + i, c)).collect();
+                let (l, r) = stereo(&frame);
+                assert_eq!((after[i * 2], after[i * 2 + 1]), (l, r), "{path} at {target}");
+            }
+        }
+        assert_eq!(source.seek(total as u64 + 5), total as u64);
+        assert_eq!(source.read(&mut vec![0; 64]), 0);
+    }
+    let bytes = std::fs::read("tests/data/opus/tagged.opus").unwrap();
+    let source = Source::open(&bytes, 1 << 20).unwrap();
+    assert_eq!((source.tag("TITLE").as_deref(), source.tag("ARTIST").as_deref()), (Some("Тон 440"), Some("MIND Core")));
+    let memory = mind::opus::ogg::Decoder::new(&bytes, 1 << 20).unwrap().info().memory;
+    assert_eq!(Source::open(&bytes, memory - 1).err(), Some(Refusal::Opus(mind::opus::ogg::Error::TooLarge)));
 }
 
 #[test]
