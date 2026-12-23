@@ -118,6 +118,9 @@ hardware, a foreign address and a refused binding followed by a shell, are still
   R_TWI2, whose pins PL10 and PL11 are on that page: `A733 R_TWI2 SETUP FAILED (Rights)`, `sunxi_i2c NOT STARTED`, and
   `rtc` said `HYM8563 Bus(Peer), CLOCK IN MEMORY`. The board's logs of 2026-12-19 and 2026-12-20 have these lines. Those
   of 2026-12-16, before the order changed, have the HYM8563's time.
+- **What it costs.** This board's clock chip has no battery, so it keeps the time only across restarts without a power loss.
+  - After such a restart the fault takes that time away: MIND has none until NTP answers, and a TLS session needs one.
+  - After a power-off the chip says its low-voltage flag, and the time comes from NTP with the fix or without it.
 - **205-KRN-0400's first landing request missed it,** though these logs were at hand. That request (2026-12-23 13:35 UTC) was
   withdrawn.
 - **The fix** (`init/src/r_pio.rs`). `init` opens R_TWI2 as it lends the page: the bus first, then the loan. `sunxi_i2c`'s own
@@ -130,5 +133,6 @@ hardware, a foreign address and a refused binding followed by a shell, are still
   boot stays so until a reboot.
 - **Host test:** `tests/a733_twi_host.rs` runs `init`'s real start order over the kernel's rule. The order alone gives the
   board's `Rights`, and the bus opens with the fix.
-- **Not shown yet:** the board has not run this build (MC-12.1). That the HYM8563 is read with `aic8800` up is on the next
-  round's list.
+- **Not shown yet:** the board has not run this build (MC-12.1). The next round is to read the HYM8563 with `aic8800`
+  up on the same boot: the chip written from Ubuntu first, then a restart without a power loss. After a cold start
+  `HYM8563 LowVoltage` is the expected line, not a failure.
