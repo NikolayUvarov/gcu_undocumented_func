@@ -1,9 +1,11 @@
 //! What `play` plays (268-APP-0255): a WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus file in memory, read as stereo frames of 24-bit samples at the
 //! file's own rate. More channels are mixed down to two; each format is an adapter that sees only the file's bytes.
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::{flac, mp3, opus, vorbis};
+use crate::level::{Level, Levels};
+use mind::{flac, mp3, ogg, opus, vorbis};
 
 /// Why a file is not played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +32,8 @@ fn u16_at(bytes: &[u8], at: usize) -> usize { u16::from_le_bytes([bytes[at], byt
 fn u32_at(bytes: &[u8], at: usize) -> usize { u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize }
 
 impl<'a> Wav<'a> {
+    const EMPTY: Self = Wav { data: &[], rate: 1, channels: 1, width: 1, float: false, position: 0 };
+
     /// The `fmt ` chunk (PCM 1, floating point 3, or either in WAVE_FORMAT_EXTENSIBLE) before `data`; other chunks
     /// are passed. A `data` size past the file's end (a streamed WAV) is cut to the file.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
@@ -106,6 +110,62 @@ pub enum Source<'a> {
     Vorbis { decoder: vorbis::Decoder<'a>, block: Option<vorbis::Block>, at: usize, done: bool },
     /// The same for Ogg Opus at 48 kHz, its pre-skip as the skip (268-APP-0258).
     Opus { decoder: opus::ogg::Decoder<'a>, block: Option<opus::ogg::Block>, at: usize, done: bool },
+    /// Several of the two before, one after another in a file.
+    Chain(Box<Chain<'a>>),
+}
+
+/// The most links of a chained file played.
+pub const LINKS: usize = 1000;
+
+/// The most letters of a link's title, artist and album kept.
+const TAGS: usize = 240;
+
+/// A stream of a chained file: where it begins in the file and in the sound, its length, its title, artist and album, and
+/// its level by track and by album.
+struct Link { from: usize, first: u64, frames: u64, tags: String, levels: [Level; 2] }
+
+impl Link {
+    fn new(from: usize, first: u64, source: &Source) -> Self {
+        Self { from, first, frames: source.frames(), tags: source.tags().chars().take(TAGS).collect(), levels: [Levels::Track, Levels::Album].map(|levels| source.level(levels, 0)) }
+    }
+}
+
+/// A chained Ogg file (268-APP-0266), as files put together or a recorded radio stream are: its streams of one rate are
+/// played as one sound. One decoder is open at a time, that of the link being read.
+pub struct Chain<'a> { bytes: &'a [u8], quota: usize, links: Vec<Link>, at: usize, source: Source<'a>, skipped: u32, left_out: usize }
+
+impl<'a> Chain<'a> {
+    // `source`, the first link, and those from `next` on: each is opened for its length, beside the first within one quota.
+    fn new(bytes: &'a [u8], quota: usize, source: Source<'a>, next: usize) -> Source<'a> {
+        let mut links = alloc::vec![Link::new(0, 0, &source)];
+        let (mut next, mut left_out, rate) = (Some(next), 0, source.rate());
+        let beside = quota.saturating_sub(source.memory());
+        while let Some(from) = next {
+            let link = if links.len() < LINKS { Source::ogg(&bytes[from..], beside).ok().filter(|(link, _)| link.rate() == rate) } else { None };
+            next = match link {
+                Some((link, after)) => {
+                    let first = links.last().map_or(0, |last| last.first + last.frames);
+                    if link.frames() > 0 { links.push(Link::new(from, first, &link)); }
+                    ogg::next_link(bytes, from + after, false)
+                }
+                None => { left_out += 1; ogg::next_link(bytes, from, true) }
+            };
+        }
+        Source::Chain(Box::new(Self { bytes, quota, links, at: 0, source, skipped: 0, left_out }))
+    }
+
+    // Goes to the start of link `at`; false when there is none.
+    fn enter(&mut self, at: usize) -> bool {
+        let Some(link) = self.links.get(at) else { return false };
+        self.skipped += self.source.skipped();
+        self.source = Source::Wav(Wav::EMPTY); // its memory first
+        let opened = Source::ogg(&self.bytes[link.from..], self.quota);
+        self.at = at;
+        opened.map(|(source, _)| self.source = source).is_ok()
+    }
+
+    // The link that holds `frame`, the last one past the end.
+    fn holding(&self, frame: u64) -> usize { self.links.partition_point(|link| link.first <= frame).saturating_sub(1) }
 }
 
 /// Where the ID3v2 tags at the start of a file end.
@@ -124,15 +184,8 @@ impl<'a> Source<'a> {
     pub fn open(bytes: &'a [u8], quota: usize) -> Result<Self, Refusal> {
         if bytes.starts_with(b"RIFF") { return Wav::parse(bytes).map(Source::Wav).map_err(Refusal::Wav); }
         if bytes.starts_with(b"OggS") {
-            let decoder = match vorbis::Decoder::new(bytes, quota) {
-                Err(vorbis::Error::Opus) => {
-                    let decoder = opus::ogg::Decoder::new(bytes, quota).map_err(Refusal::Opus)?;
-                    return Ok(Source::Opus { decoder, block: None, at: 0, done: false });
-                }
-                other => other.map_err(Refusal::Vorbis)?,
-            };
-            if decoder.info().channels > 8 { return Err(Refusal::Channels); }
-            return Ok(Source::Vorbis { decoder, block: None, at: 0, done: false });
+            let (first, after) = Self::ogg(bytes, quota)?;
+            return Ok(match ogg::next_link(bytes, after, false) { Some(next) => Chain::new(bytes, quota, first, next), None => first });
         }
         if bytes[past_id3(bytes)..].starts_with(b"fLaC") {
             return flac::Decoder::new(bytes, quota).map(|decoder| Source::Flac { decoder, block: None, at: 0, done: false }).map_err(Refusal::Flac);
@@ -144,11 +197,48 @@ impl<'a> Source<'a> {
         }
     }
 
+    // The first Vorbis or Opus stream in Ogg pages, and where it ends.
+    fn ogg(bytes: &'a [u8], quota: usize) -> Result<(Self, usize), Refusal> {
+        let decoder = match vorbis::Decoder::new(bytes, quota) {
+            Err(vorbis::Error::Opus) => {
+                let decoder = opus::ogg::Decoder::new(bytes, quota).map_err(Refusal::Opus)?;
+                let after = decoder.after();
+                return Ok((Source::Opus { decoder, block: None, at: 0, done: false }, after));
+            }
+            other => other.map_err(Refusal::Vorbis)?,
+        };
+        if decoder.info().channels > 8 { return Err(Refusal::Channels); }
+        let after = decoder.after();
+        Ok((Source::Vorbis { decoder, block: None, at: 0, done: false }, after))
+    }
+
+    // What an Ogg decoder takes of its quota.
+    fn memory(&self) -> usize { match self { Source::Vorbis { decoder, .. } => decoder.info().memory, Source::Opus { decoder, .. } => decoder.info().memory, _ => 0 } }
+
+    /// The streams of a chained file that play, and those left out: of another rate, damaged, or past `LINKS`.
+    pub fn links(&self) -> (usize, usize) { if let Source::Chain(chain) = self { (chain.links.len(), chain.left_out) } else { (1, 0) } }
+    /// The stream that the sound read last is of.
+    pub fn link(&self) -> usize { if let Source::Chain(chain) = self { chain.at } else { 0 } }
+    /// The stream that `frame` is in.
+    pub fn link_at(&self, frame: u64) -> usize { if let Source::Chain(chain) = self { chain.holding(frame) } else { 0 } }
+    /// How loud stream `link` is to play, from its tags as `levels` asks.
+    pub fn level(&self, levels: Levels, link: usize) -> Level {
+        match (self, levels) {
+            (Source::Chain(_), Levels::Off) => Level::default(),
+            (Source::Chain(chain), levels) => chain.links.get(link).map_or(Level::default(), |link| link.levels[(levels == Levels::Album) as usize]),
+            _ => Level::of(levels, matches!(self, Source::Opus { .. }), |name| self.tag(name)),
+        }
+    }
+    /// The title, artist and album of stream `link`, those there are.
+    pub fn link_tags(&self, link: usize) -> String { if let Source::Chain(chain) = self { chain.links.get(link).map_or(String::new(), |link| link.tags.clone()) } else { self.tags() } }
+    fn tags(&self) -> String { ["TITLE", "ARTIST", "ALBUM"].into_iter().filter_map(|name| self.tag(name)).collect::<Vec<_>>().join(" — ") }
+
     pub fn kind(&self) -> &'static str {
-        match self { Source::Wav(_) => "WAV", Source::Flac { .. } => "FLAC", Source::Mp3 { .. } => "MP3", Source::Vorbis { .. } | Source::Opus { .. } => "OGG" }
+        match self { Source::Chain(chain) => chain.source.kind(), Source::Wav(_) => "WAV", Source::Flac { .. } => "FLAC", Source::Mp3 { .. } => "MP3", Source::Vorbis { .. } | Source::Opus { .. } => "OGG" }
     }
     pub fn rate(&self) -> u32 {
         match self {
+            Source::Chain(chain) => chain.source.rate(),
             Source::Wav(w) => w.rate,
             Source::Flac { decoder, .. } => decoder.info().rate,
             Source::Mp3 { decoder, .. } => decoder.info().rate,
@@ -158,6 +248,7 @@ impl<'a> Source<'a> {
     }
     pub fn channels(&self) -> usize {
         match self {
+            Source::Chain(chain) => chain.source.channels(),
             Source::Wav(w) => w.channels,
             Source::Flac { decoder, .. } => decoder.info().channels as usize,
             Source::Mp3 { decoder, .. } => decoder.info().channels as usize,
@@ -170,7 +261,7 @@ impl<'a> Source<'a> {
         match self {
             Source::Wav(w) => if w.float { 32 } else { w.width as u32 * 8 },
             Source::Flac { decoder, .. } => decoder.info().bits as u32,
-            Source::Mp3 { .. } | Source::Vorbis { .. } | Source::Opus { .. } => 24,
+            Source::Mp3 { .. } | Source::Vorbis { .. } | Source::Opus { .. } | Source::Chain(_) => 24,
         }
     }
     pub fn float(&self) -> bool { matches!(self, Source::Wav(w) if w.float) }
@@ -178,6 +269,7 @@ impl<'a> Source<'a> {
     /// "Vorbis 112 kbit/s", "Opus 96 kbit/s".
     pub fn detail(&self) -> String {
         match self {
+            Source::Chain(chain) => chain.source.detail(),
             Source::Mp3 { decoder, .. } => {
                 let info = decoder.info();
                 let version = match info.version { 1 => "1", 2 => "2", _ => "2.5" };
@@ -191,6 +283,7 @@ impl<'a> Source<'a> {
     /// Frames in the file; 0 when the file does not say.
     pub fn frames(&self) -> u64 {
         match self {
+            Source::Chain(chain) => chain.links.last().map_or(0, |last| last.first + last.frames),
             Source::Wav(w) => w.frames() as u64,
             Source::Flac { decoder, .. } => decoder.info().total,
             Source::Mp3 { decoder, .. } => decoder.info().total,
@@ -202,6 +295,7 @@ impl<'a> Source<'a> {
     /// lost and packets dropped; Ogg Opus: and packets concealed).
     pub fn skipped(&self) -> u32 {
         match self {
+            Source::Chain(chain) => chain.skipped + chain.source.skipped(),
             Source::Wav(_) => 0,
             Source::Flac { decoder, .. } => decoder.skipped,
             Source::Mp3 { decoder, .. } => decoder.skipped + decoder.damaged,
@@ -211,6 +305,7 @@ impl<'a> Source<'a> {
     }
     pub fn tag(&self, name: &str) -> Option<String> {
         match self {
+            Source::Chain(chain) => chain.source.tag(name),
             Source::Wav(_) => None,
             Source::Flac { decoder, .. } => decoder.comment(name).filter(|v| !v.is_empty()).map(String::from),
             Source::Mp3 { decoder, .. } => decoder.tag(name),
@@ -230,6 +325,7 @@ impl<'a> Source<'a> {
             Some(Cow::Owned(block))
         };
         match self {
+            Source::Chain(chain) => chain.source.picture(),
             Source::Wav(_) => None,
             Source::Flac { decoder, .. } => decoder.picture().map(|picture| Cow::Borrowed(picture.data)),
             Source::Mp3 { decoder, .. } => decoder.picture(),
@@ -238,13 +334,18 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// Stereo frames (left, right) into `out`; 0 at the end.
+    /// Stereo frames (left, right) into `out`; 0 at the end. Those of one call are of one stream of a
+    /// chained file, that of `link`.
     pub fn read(&mut self, out: &mut [i32]) -> usize {
         let wanted = out.len() / 2;
         let mut made = 0;
         let mut frame = [0i32; 8];
         while made < wanted {
             match self {
+                Source::Chain(chain) => {
+                    made = chain.source.read(out);
+                    if made > 0 || !chain.enter(chain.at + 1) { break; }
+                }
                 Source::Wav(w) => {
                     let n = (w.frames() - w.position).min(wanted - made);
                     if n == 0 { break; }
@@ -350,6 +451,12 @@ impl<'a> Source<'a> {
     /// Goes to `frame` (the end when past it); the frame it is at.
     pub fn seek(&mut self, frame: u64) -> u64 {
         match self {
+            Source::Chain(chain) => {
+                let at = chain.holding(frame);
+                if at != chain.at { chain.enter(at); }
+                let first = chain.links[at].first;
+                first + chain.source.seek(frame - first)
+            }
             Source::Wav(w) => { w.position = (frame as usize).min(w.frames()); w.position as u64 }
             Source::Flac { decoder, block, at, done } => match decoder.seek(frame) {
                 Some(found) => { *block = Some(found); *at = (frame - found.first) as usize; *done = false; frame }

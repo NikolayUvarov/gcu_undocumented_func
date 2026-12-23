@@ -240,8 +240,8 @@ fn text(path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-// A file read whole and opened.
-struct Track { index: usize, path: String, source: Source<'static>, rate: u32, total: u64, level: Level, pages: Pages }
+// A file read whole and opened; `level`: of each stream in it.
+struct Track { index: usize, path: String, source: Source<'static>, rate: u32, total: u64, level: Vec<Level>, pages: Pages }
 
 impl Track {
     fn open(index: usize, path: String, pages: Pages, size: usize) -> Result<Self, String> {
@@ -249,11 +249,11 @@ impl Track {
         // nothing writes them any more.
         let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(pages.as_slice().as_ptr(), size.min(pages.len())) };
         let source = Source::open(bytes, QUOTA).map_err(|refusal| refusal.describe().to_ascii_uppercase())?;
-        Ok(Self { index, path, rate: source.rate(), total: source.frames(), level: Level::default(), source, pages })
+        Ok(Self { index, path, rate: source.rate(), total: source.frames(), level: Vec::new(), source, pages })
     }
 
     // How loud it plays, from its tags as `levels` asks.
-    fn set_level(&mut self, levels: Levels) { self.level = Level::of(levels, matches!(self.source, Source::Opus { .. }), |name| self.source.tag(name)); }
+    fn set_level(&mut self, levels: Levels) { self.level = (0..self.source.links().0).map(|link| self.source.level(levels, link)).collect(); }
 
     // The whole file in pages filled by the file service in one call.
     fn load(index: usize, path: String) -> Result<Self, String> {
@@ -350,26 +350,35 @@ fn begin(view: &mut View, index: usize, second: u64) {
     keep_place(index, second);
 }
 
-// What the file is, in the log and on the screen; `filter`: the milliseconds a filter for its rate took to make.
+// What the file is, in the log and on the screen, from `origin` on; `filter`: the milliseconds a filter for its rate took.
 fn announce(view: &mut View, track: &Track, device: u32, origin: u64, filter: Option<u64>) {
     let (source, rate) = (&track.source, track.rate);
     let (minutes, seconds) = clock(track.total, rate);
     mind::println!("[PLAY] {}: {} {} HZ, {} CHANNELS, {}, {}:{:02}", track.path, source.kind(), rate, source.channels(), source.detail().to_ascii_uppercase(), minutes, seconds);
-    let mut tags = Vec::new();
-    for name in ["TITLE", "ARTIST", "ALBUM"] { if let Some(value) = source.tag(name) { mind::println!("[PLAY] {}: {}", name, value); tags.push(value); } }
+    let ((streams, left_out), link) = (source.links(), source.link_at(origin));
+    if streams + left_out > 1 { mind::println!("[PLAY] {}: {} STREAMS ONE AFTER ANOTHER, {} LEFT OUT", track.path, streams, left_out); }
+    if streams == 1 { for name in ["TITLE", "ARTIST", "ALBUM"] { if let Some(value) = source.tag(name) { mind::println!("[PLAY] {}: {}", name, value); } } }
     if let Some(ms) = filter { mind::println!("[PLAY] {} HZ TO {} HZ, THE FILTER MADE IN {} MS", rate, device, ms); }
-    say_level(view, track);
+    if streams > 1 { say_stream(view, track, link); } else { view.now.tags = source.link_tags(0); }
+    say_level(view, track, link);
     let channels = match source.channels() { 1 => String::from("mono"), 2 => String::from("stereo"), n => alloc::format!("{} channels mixed to stereo", n) };
     view.now.format = alloc::format!("{} · {} Hz{} · {} · {}", source.kind(), rate, if rate != device { alloc::format!(" → {} Hz", device) } else { String::new() }, channels, source.detail());
-    view.now.tags = tags.join(" — ");
+    if streams > 1 { view.now.format += &alloc::format!(" · {} streams", streams); }
     (view.now.rate, view.now.total, view.now.position, view.now.paused) = (rate, track.total, origin, false);
     view.draw();
 }
 
-// How loud the file plays, in the log and on the screen, when levels are asked for.
-fn say_level(view: &mut View, track: &Track) {
-    view.now.level = track.level.text();
-    if view.levels != Levels::Off { mind::println!("[PLAY] LEVEL BY {}: {}", view.levels.word().to_ascii_uppercase(), match track.level.stated { Some(_) => view.now.level.as_str(), None => "NONE IN ITS TAGS" }); }
+// Stream `link` of a chained file is heard, in the log and on the screen.
+fn say_stream(view: &mut View, track: &Track, link: usize) {
+    view.now.tags = track.source.link_tags(link);
+    mind::println!("[PLAY] STREAM {}/{}: {}", link + 1, track.source.links().0, if view.now.tags.is_empty() { "NO TITLE" } else { &view.now.tags });
+}
+
+// How loud stream `link` of the file plays, in the log and on the screen, when levels are asked for.
+fn say_level(view: &mut View, track: &Track, link: usize) {
+    let level = track.level.get(link).copied().unwrap_or_default();
+    view.now.level = level.text();
+    if view.levels != Levels::Off { mind::println!("[PLAY] LEVEL BY {}: {}", view.levels.word().to_ascii_uppercase(), match level.stated { Some(_) => view.now.level.as_str(), None => "NONE IN ITS TAGS" }); }
 }
 
 // The cover in a file's tags on the screen, or none in its place; `between` is called while a large one is decoded.
@@ -398,13 +407,13 @@ fn join(stream: &mut Stream, rate: u32) -> Result<(u64, Option<u64>), String> {
 }
 
 // Turned, kept, and applied to what is made from now on: what is queued, at most AHEAD_MS, plays as it is.
-fn turn_levels(view: &mut View, now: &mut Track, joined: Option<&mut Track>) {
+fn turn_levels(view: &mut View, now: &mut Track, link: usize, joined: Option<&mut Track>) {
     view.levels = view.levels.turn();
     if own::given() { if let Err(error) = own::write(LEVELS, view.levels.word().as_bytes()) { mind::println!("[PLAY] THE LEVELS ARE NOT KEPT: {:?}", error); } }
     now.set_level(view.levels);
     if let Some(track) = joined { track.set_level(view.levels); }
     if view.levels == Levels::Off { mind::println!("[PLAY] LEVELS OFF"); }
-    say_level(view, now);
+    say_level(view, now, link);
     view.draw();
 }
 
@@ -425,6 +434,8 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     let (mut paused, mut shown, mut kept, mut before) = (false, u64::MAX, origin / now.rate as u64 / KEEP_S, output.underruns);
     // The cover is still to be shown: once enough sound is queued; the one of the file before stays until then.
     let mut uncovered = view.shows();
+    // The stream of a chained file that is heard.
+    let mut link = now.source.link_at(origin);
     // What ends the playing, and whether a key did (what is queued is then dropped).
     let (after, by_key) = loop {
         let played = output.played();
@@ -434,7 +445,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             (now, start, origin, before) = (track, at, 0, output.underruns);
             begin(view, now.index, 0);
             announce(view, &now, device, 0, filter);
-            (shown, kept, uncovered) = (u64::MAX, 0, view.shows());
+            (shown, kept, uncovered, link) = (u64::MAX, 0, view.shows(), 0);
         }
         let (rate, total) = (now.rate as u64, now.total);
         let position = origin + played.saturating_sub(start) * rate / device as u64;
@@ -471,7 +482,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
                     keep_last(view);
                     None
                 }
-                Act::Levels => { turn_levels(view, &mut now, joined.as_mut().map(|(track, ..)| track)); None }
+                Act::Levels => { turn_levels(view, &mut now, link, joined.as_mut().map(|(track, ..)| track)); None }
                 act => { if let Some(kept) = lists(view, act) { break (After::List(kept), true); } None }
             };
             // Another file comes next now than the one whose sound is being made.
@@ -487,7 +498,13 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             }
             continue;
         }
-        if position / rate != shown {
+        let heard = now.source.link_at(position);
+        if position / rate != shown || heard != link {
+            if heard != link {
+                (link, uncovered) = (heard, view.shows());
+                say_stream(view, &now, link);
+                say_level(view, &now, link);
+            }
             shown = position / rate;
             view.now.position = position;
             view.draw();
@@ -497,7 +514,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
         if uncovered && (paused || queued > most || stream.ended()) {
             uncovered = false;
             // The picture is in the file's own pages, or copied from them, and the sound goes on from them meanwhile.
-            let (path, started, picture) = (now.path.clone(), mind::time::monotonic_ns(), now.source.picture());
+            let (path, started, picture) = (now.path.clone(), mind::time::monotonic_ns(), if now.source.link() == link { now.source.picture() } else { None });
             let made = joined.as_mut().map_or(&mut now, |(track, ..)| track);
             show_cover(view, &path, picture, started, &mut || if !paused { output.keep_up(stream, made, most); });
             continue;

@@ -31,6 +31,12 @@ What [268-APP-0257](../issues-done/268-APP-0257-an-ogg-vorbis-decoder.done) lear
   - A packet longer than 256 KiB is dropped and counted.
   - The comment header is the exception, in Ogg Opus too: it holds the cover as Base64 (`METADATA_BLOCK_PICTURE`), so it may be megabytes long. A bound on it refuses ordinary files, as ours did until [268-APP-0263](../issues-done/268-APP-0263-a-large-cover-in-an-ogg-file.done). It is read as its pages come, and only the start of each comment is held.
   - Pages of other streams (another serial number) are passed over.
+- **A chained file** (RFC 3533 section 4) is whole streams one after another, as `cat a.ogg b.ogg` makes. [268-APP-0266](../issues-done/268-APP-0266-chained-ogg-files.done) plays all of them.
+  - The RFC asks for a serial number of its own for each stream, but a file put together twice has one number twice. So a stream ends for `mind::ogg` at its last page or at the first beginning-of-stream page after a page that is not one, whichever comes first. Streams interleaved with each other have all their first pages at the start, so this does not cut them.
+  - **FFmpeg 6.1.1** on two files put together, as 16-bit stereo:
+    - two Ogg Opus files (0.3 and 0.4 s) give the sum of their lengths, as ours do;
+    - two Ogg Vorbis files at 44.1 kHz give more than their sum: `ff44s.ogg` and `v44s_q3.ogg` (11 072 and 11 025 frames alone) 22 336 frames, 239 more; the other way round 23 121, 1024 more; `play_tone.ogg` twice 132 428, 128 more than twice 66 150. Why was not looked into. Ours gives the sum.
+    - `ffprobe` tells the length of the last stream alone.
 
 ## Arithmetic without a floating-point unit
 

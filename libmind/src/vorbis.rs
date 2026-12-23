@@ -655,6 +655,7 @@ pub struct Decoder<'a> {
     /// Samples decoded in all, to the last packet's centre.
     end: u64,
     last: usize,
+    after: usize,
     tags: Comments,
     /// Packets dropped: not audio, or a mode the stream does not have.
     pub skipped: u32,
@@ -730,7 +731,8 @@ impl<'a> Decoder<'a> {
         let skip = (-shift).clamp(0, end as i128) as u64;
         let stop = last_granule.map_or(end as i128, |g| (g as i128 - shift).clamp(0, end as i128)) as u64;
         let total = stop.saturating_sub(skip);
-        let audio = (bytes.len() - start.position().min(bytes.len())) as u64;
+        let after = walk.position();
+        let audio = after.saturating_sub(start.position()) as u64;
         let kbps = if nominal > 0 { (nominal as u32 + 500) / 1000 } else if total > 0 { (audio * 8 * rate as u64 / total / 1000) as u32 } else { 0 };
         let info = Info { rate, channels: channels as u8, blocks: [blocks[0] as u32, blocks[1] as u32], kbps, skip: skip as u32, total, memory: budget.used };
         let half = blocks[1] / 2;
@@ -745,7 +747,7 @@ impl<'a> Decoder<'a> {
             y: vec![0; blocks[1]],
             curve: vec![0; half],
             classes: vec![0; most_classes as usize],
-            index, prev: None, position: 0, end, last: 0, tags, skipped: 0,
+            index, prev: None, position: 0, end, last: 0, after, tags, skipped: 0,
         })
     }
 
@@ -757,6 +759,9 @@ impl<'a> Decoder<'a> {
 
     /// The cover among its comments, as a FLAC picture block (`mind::flac::Picture`).
     pub fn picture(&self) -> Option<Vec<u8>> { self.tags.picture(self.bytes) }
+
+    /// Where the stream ends in the bytes; another may follow it (`mind::ogg::next_link`).
+    pub fn after(&self) -> usize { self.after }
 
     /// Pages of the stream lost, and packets dropped as too long.
     pub fn lost(&self) -> u32 { self.packets.lost }

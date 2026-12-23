@@ -609,7 +609,7 @@ fn joined(files: &[Vec<u8>], device: u32) -> (Vec<u64>, Vec<i16>) {
     let begins = files.iter().map(|file| {
         let mut source = Source::open(file, 8 << 20).unwrap();
         let at = stream.begin(source.rate()).unwrap();
-        while stream.feed(&mut source, &Level::default()) {}
+        while stream.feed(&mut source, &[]) {}
         at
     }).collect();
     stream.finish();
@@ -653,13 +653,13 @@ fn a_stream_starts_again_after_it_is_cleared() {
         let mut source = Source::open(&file, 8 << 20).unwrap();
         assert_eq!(stream.begin(44_100), Ok(0));
         assert!(!stream.needs_filter(44_100));
-        while stream.feed(&mut source, &Level::default()) {}
+        while stream.feed(&mut source, &[]) {}
         // Cleared with the end of the file still held: nothing of it is heard later.
         let mut again = Source::open(&file, 8 << 20).unwrap();
         stream.clear();
         assert!(stream.ended() && stream.pcm.is_empty());
         assert_eq!(stream.begin(44_100), Ok(0));
-        while stream.feed(&mut again, &Level::default()) {}
+        while stream.feed(&mut again, &[]) {}
         stream.finish();
         stream.finish();
         all.push(std::mem::take(&mut stream.pcm));
@@ -784,6 +784,103 @@ fn a_cover_among_the_comments_does_not_stop_a_file() {
         assert!(Source::open(&[&file[..third], &file[after..]].concat(), 8 << 20).is_err(), "{path}");
         for cut in [third - 1, third, third + 100, after] { assert!(Source::open(&file[..cut], 8 << 20).is_err(), "{path}: {cut}"); }
     }
+}
+
+#[test]
+fn a_chained_ogg_file_plays_all_its_streams() {
+    // 268-APP-0266: files put one after another, as `cat` does and as recorded radio streams are.
+    let sound = |file: &[u8]| read_all(&mut Source::open(file, 8 << 20).unwrap_or_else(|refusal| panic!("{}", refusal.describe())));
+    let sets: [(&[&str], &str); 4] = [
+        (&["vorbis/ff44s.ogg", "vorbis/v44m_qm1.ogg", "vorbis/v44s_q3.ogg"], "three makers' files"),
+        (&["opus/celt48s.opus", "opus/surround51.opus", "opus/silk16m_60ms.opus", "opus/silk8m.opus"], "Opus of several kinds"),
+        (&["vorbis/v48s_q10.ogg", "opus/celt48s.opus", "vorbis/v48_51_q4.ogg"], "Vorbis and Opus"),
+        (&["vorbis/play_tone.ogg", "vorbis/play_tone.ogg"], "one file twice, with one serial number"),
+    ];
+    for (names, what) in sets {
+        let files: Vec<Vec<u8>> = names.iter().map(|name| std::fs::read(format!("tests/data/{name}")).unwrap()).collect();
+        let parts: Vec<Vec<i32>> = files.iter().map(|file| sound(file)).collect();
+        let (file, whole) = (files.concat(), parts.concat());
+        let mut source = Source::open(&file, 8 << 20).unwrap_or_else(|refusal| panic!("{what}: {}", refusal.describe()));
+        assert_eq!((source.links(), source.frames(), source.skipped()), ((names.len(), 0), whole.len() as u64 / 2, 0), "{what}");
+        // Read through: every sample, and each call's of the stream it names.
+        let (mut at, mut chunk, mut link) = (0, vec![0; 2 * 1000], 0);
+        loop {
+            let made = source.read(&mut chunk);
+            if made == 0 { break; }
+            assert!(chunk[..made * 2] == whole[at * 2..(at + made) * 2], "{what}: at {at}");
+            assert!((source.link() == link || source.link() == link + 1) && source.link() == source.link_at(at as u64) && source.link() == source.link_at((at + made - 1) as u64), "{what}: at {at}");
+            (at, link) = (at + made, source.link());
+        }
+        assert_eq!((at, link, source.read(&mut chunk)), (whole.len() / 2, names.len() - 1, 0), "{what}");
+        // To each stream's edges and middle, there and back, and past the end: what the stream alone gives from there.
+        let mut places = vec![0, at as u64 - 1, 1, at as u64, at as u64 + 5];
+        let mut first = 0;
+        for part in &parts { places.extend([first, first + part.len() as u64 / 4, (first + part.len() as u64 / 2).saturating_sub(1)]); first += part.len() as u64 / 2; }
+        for place in places {
+            assert_eq!(source.seek(place), place.min(at as u64), "{what}");
+            let made = source.read(&mut chunk);
+            assert_eq!(made > 0, place < at as u64, "{what}: {place}");
+            if made == 0 { continue; }
+            let link = source.link();
+            let mut alone = Source::open(&files[link], 8 << 20).unwrap();
+            alone.seek(place - parts[..link].iter().map(|part| part.len() as u64 / 2).sum::<u64>());
+            let mut wanted = vec![0; chunk.len()];
+            assert_eq!(alone.read(&mut wanted), made, "{what}: from {place}");
+            assert!(chunk[..made * 2] == wanted[..made * 2], "{what}: from {place}");
+        }
+    }
+    let read = |name: &str| std::fs::read(format!("tests/data/{name}")).unwrap();
+    // Each stream's own title and gains, and as loud as they ask; long titles are cut.
+    let (tagged, magic, long) = (|comments: &[&str]| with_comments("tests/data/vorbis/play_tone.ogg", b"\x03vorbis", comments), b"OpusTags", format!("TITLE={}", "я".repeat(400)));
+    let file = [tagged(&["TITLE=One", "ARTIST=A", "REPLAYGAIN_TRACK_GAIN=-6 dB"]), tagged(&[]), tagged(&[&long, "REPLAYGAIN_ALBUM_GAIN=-12 dB"])].concat();
+    let mut source = Source::open(&file, 8 << 20).unwrap();
+    assert_eq!((source.link_tags(0).as_str(), source.link_tags(1).as_str(), source.link_tags(2).chars().count(), source.link_tags(3).as_str()), ("One — A", "", 240, ""));
+    let gains = |levels| (0..3).map(|link| source.level(levels, link)).collect::<Vec<_>>();
+    assert_eq!(gains(Levels::Track).iter().map(Level::text).collect::<Vec<_>>(), ["-6.0 dB", "", "-12.0 dB"]);
+    assert!(gains(Levels::Off).iter().all(|level| *level == Level::default()));
+    let (levels, rate, one) = (gains(Levels::Track), source.rate(), source.frames() as usize / 3);
+    let mut stream = Stream::new(rate, 8 << 20);
+    stream.begin(rate).unwrap();
+    while stream.feed(&mut source, &levels) {}
+    stream.finish();
+    let loud = |part: usize| stream.pcm[(part * one + one / 4) * 2..(part * one + one * 3 / 4) * 2].iter().map(|&s| (s as f64).powi(2)).sum::<f64>().sqrt();
+    for (part, db) in [(0, -6.0), (2, -12.0)] { assert!((20.0 * (loud(part) / loud(1)).log10() - db).abs() < 0.05, "{part}: {}", 20.0 * (loud(part) / loud(1)).log10()); }
+    let opus = [read("opus/play_tone.opus"), with_comments("tests/data/opus/play_tone.opus", magic, &["TITLE=Two", "R128_TRACK_GAIN=-256"])].concat();
+    let source = Source::open(&opus, 8 << 20).unwrap();
+    assert_eq!((source.link_tags(1).as_str(), source.level(Levels::Album, 1).text().as_str()), ("Two", "0.0 dB of +4.0"));
+    // A stream of another rate, one whose headers are damaged and one of no known codec are left out, the rest plays.
+    let (a, b, other, codec) = (read("vorbis/ff44s.ogg"), read("vorbis/v44s_q3.ogg"), read("vorbis/v48s_q10.ogg"), read("vorbis/ogg_flac.oga"));
+    let mut damaged = b.clone();
+    let second = ogg::page(&b, 0).unwrap().end();
+    damaged[second + 60] ^= 1;
+    for bad in [&other, &codec, &damaged] {
+        let file = [&a[..], bad, &[7; 1000], &b].concat();
+        let mut source = Source::open(&file, 8 << 20).unwrap();
+        assert_eq!(source.links(), (2, 1));
+        assert!(read_all(&mut source) == [sound(&a), sound(&b)].concat());
+    }
+    // Cut anywhere in the second stream: never a panic, and the first plays whole.
+    let (file, first) = ([&a[..], &b].concat(), sound(&a));
+    for cut in (a.len()..file.len()).step_by(file.len() / 40).chain([a.len() + 1, a.len() + 30, a.len() + second, file.len() - 1]) {
+        let got = sound(&file[..cut]);
+        assert!(got.len() >= first.len() && got[..first.len()] == first[..], "{cut}");
+    }
+    // A byte changed anywhere: refused or played, never a panic, also when gone back in.
+    let mut seed = 1u32;
+    let mut random = |below: usize| { seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345); (seed >> 8) as usize % below };
+    for _ in 0..120 {
+        let mut changed = file.clone();
+        for _ in 0..1 + random(3) { let at = random(changed.len()); changed[at] ^= 1 << random(8); }
+        if let Ok(mut source) = Source::open(&changed, 8 << 20) {
+            read_all(&mut source);
+            let place = random(source.frames() as usize + 100) as u64;
+            source.seek(place);
+            source.read(&mut [0; 2000]);
+        }
+    }
+    // No more than so many streams.
+    let small = read("opus/silk8m.opus");
+    assert_eq!(Source::open(&small.repeat(source::LINKS + 2), 8 << 20).unwrap().links(), (source::LINKS, 2));
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -936,7 +1033,7 @@ fn every_format_gives_the_gains_in_its_tags() {
         let level = Level::of(levels, matches!(source, Source::Opus { .. }), |name| source.tag(name));
         let mut stream = Stream::new(48_000, 8 << 20);
         stream.begin(source.rate()).unwrap();
-        while stream.feed(&mut source, &level) {}
+        while stream.feed(&mut source, &[level]) {}
         let middle = &stream.pcm[stream.pcm.len() / 4..stream.pcm.len() / 2];
         (level.text(), middle.iter().step_by(2).map(|&s| (s as f64).powi(2)).sum::<f64>().sqrt())
     };

@@ -15176,6 +15176,7 @@ def play_files(disk):
     frame = b"APIC" + seven(len(body)) + b"\0\0" + body
     (disk / "covers/2.mp3").write_bytes(b"ID3\x04\0\0" + seven(len(frame)) + frame + (music / "e.mp3").read_bytes())
     shutil.copyfile(music / "d.wav", disk / "covers/3.wav")
+    (disk / "covers/4.ogg").write_bytes((music / "c.ogg").read_bytes() * 2)  # two streams, one after another (268-APP-0266)
     text = b"\x03REPLAYGAIN_TRACK_GAIN\0-12.04 dB"
     frame = b"TXXX" + bytes([0, 0, 0, len(text), 0, 0]) + text
     (disk / "levels/b.mp3").write_bytes(b"ID3\x04\0\0\0\0\0" + bytes([len(frame)]) + frame + (music / "e.mp3").read_bytes())
@@ -15212,10 +15213,12 @@ def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
 
 def play_covers_check(vm):
     """268-APP-0264: a JPEG and a large PNG cover are read while their files play, with no underrun; each shows on play's
-    screen of 160 by 50 cells in its place, its colours where they are in the picture, and a file without one shows none."""
+    screen of 160 by 50 cells in its place, its colours where they are in the picture, and a file without one shows none. 268-APP-0266: the last file, two Ogg streams one
+    after another, plays both with no underrun."""
     log = vm.command("play covers", timeout=60)
     require_all(log, "[PLAY] covers/1.flac: A JPEG COVER OF 64x40 PIXELS, READ IN ", "[PLAY] covers/1.flac ENDED AT 0:01, 0 UNDERRUNS",
-                "[PLAY] covers/2.mp3: A PNG COVER OF 1500x1500 PIXELS, READ IN ", "[PLAY] covers/2.mp3 ENDED AT 0:01, 0 UNDERRUNS", "[PLAY] covers/3.wav ENDED AT 0:00, 0 UNDERRUNS")
+                "[PLAY] covers/2.mp3: A PNG COVER OF 1500x1500 PIXELS, READ IN ", "[PLAY] covers/2.mp3 ENDED AT 0:01, 0 UNDERRUNS", "[PLAY] covers/3.wav ENDED AT 0:00, 0 UNDERRUNS",
+                "[PLAY] covers/4.ogg: 2 STREAMS ONE AFTER ANOTHER, 0 LEFT OUT", "[PLAY] STREAM 1/2: ", "[PLAY] STREAM 2/2: ", "[PLAY] covers/4.ogg ENDED AT 0:03, 0 UNDERRUNS, 0 DAMAGED")
     took = re.search(r"1500x1500 PIXELS, READ IN (\d+) MS", log)[1]
     since = len(vm.log)
     vm.send("play covers\n")
@@ -15242,9 +15245,11 @@ def play_covers_check(vm):
             assert len({pixel(px, down) for px in range(left, right)}) == 1, "a cover left on the screen"
         since = len(vm.log)
         vm.send_bytes(b"n")
+    vm.logged("[PLAY] STREAM 2/2: ", since)
+    vm.send_bytes(b"q")
     vm.logged("[PLAY] DONE", since)
     vm.logged("MIND> ", since, timeout=10)
-    return f"the covers of a FLAC (JPEG) and an MP3 (PNG of 1500 by 1500, read in {took} ms) on the screen"
+    return f"the covers of a FLAC (JPEG) and an MP3 (PNG of 1500 by 1500, read in {took} ms) on the screen, a chained Ogg file"
 
 
 def play_levels_check(vm):
@@ -15404,7 +15409,7 @@ def play_check(args, disk):
             keys += play_keys_heard(left, rate, end)
         else:
             mouse += "; " + play_levels_heard(left, rate, levels[0])
-    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261, 268-APP-0262, 268-APP-0264): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261, 268-APP-0262, 268-APP-0264, 268-APP-0266): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
           "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz and Ogg Opus at 48 kHz heard at their pitch, side, level and length without silences, "
           "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
 

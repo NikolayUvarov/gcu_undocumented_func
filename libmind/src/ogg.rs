@@ -86,6 +86,16 @@ pub fn find(bytes: &[u8], mut at: usize) -> Option<Page<'_>> {
     None
 }
 
+/// Where the next link of a chained file begins (RFC 3533 section 4: whole streams one after another), looking from `at`
+/// in the link before it; `first`: `at` is that link's own first page (268-APP-0266).
+pub fn next_link(bytes: &[u8], mut at: usize, mut first: bool) -> Option<usize> {
+    while let Some(p) = find(bytes, at) {
+        if p.flags & FIRST == 0 { first = false; } else if !first { return Some(p.at); }
+        at = p.end();
+    }
+    None
+}
+
 /// What the reader knows of one packet.
 #[derive(Clone, Copy, Default)]
 pub struct Packet {
@@ -120,6 +130,8 @@ pub struct Packets {
     /// The page's first packet continues one that was not read; its bytes are dropped.
     drop_continued: bool,
     gap: bool,
+    /// A page after the stream's first ones was read: a first page now begins another link of a chained file.
+    begun: bool,
     ended: bool,
     current: Packet,
     /// The longest packet kept; a longer one is dropped and counted.
@@ -135,7 +147,7 @@ impl Packets {
     pub fn new(serial: u32, at: usize, limit: usize) -> Packets {
         Packets {
             serial, next: at, page: None, segment: 0, offset: 0, sequence: None, partial: false, drop_continued: false,
-            gap: false, ended: false, current: Packet::default(), limit, lost: 0, junk: 0,
+            gap: false, begun: false, ended: false, current: Packet::default(), limit, lost: 0, junk: 0,
         }
     }
 
@@ -222,6 +234,10 @@ impl Packets {
                 return None;
             };
             self.junk += p.at - self.next;
+            if p.flags & FIRST == 0 { self.begun = true; } else if self.begun {
+                (self.next, self.ended) = (p.at, true);
+                return None;
+            }
             self.next = p.end();
             if p.serial != self.serial { continue; }
             if let Some(expected) = self.sequence {

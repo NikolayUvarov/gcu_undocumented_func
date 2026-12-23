@@ -689,6 +689,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 
 | № | Task | Result |
 |---|---|---|
+| [268-APP-0266](../issues-done/268-APP-0266-chained-ogg-files.done) | Ogg files of several streams play to their end (268's twelfth step) | Vorbis and Opus streams of one rate as one file with one length, each with its title, level and cover; others counted in the log; host tests, and two streams in the `audio` suite's player check (QEMU x86, 2026-12-23) |
 | [268-APP-0265](../issues-done/268-APP-0265-progressive-jpeg-covers.done) | Progressive JPEG covers in `play` | an eighth of the picture from its first scans (`mind::jpegdec::preview`), with no whole progressive decoder; host tests against libjpeg at that size (2026-12-23) |
 | [268-APP-0264](../issues-done/268-APP-0264-the-cover-on-plays-screen.done) | The cover on `play`'s screen (268's eleventh step) | JPEG and PNG covers from FLAC, ID3v2 and Ogg tags in quarter blocks, beside the list or above it, read while the sound goes on; host tests, and the covers of a FLAC and an MP3 on the screen in the `audio` suite's player check (QEMU x86, 2026-12-23) |
 | [268-APP-0263](../issues-done/268-APP-0263-a-large-cover-in-an-ogg-file.done) | An Ogg file with a large cover plays (a fault of 0257 and 0258) | a comment header of any length read as its pages come, 1100 bytes of a comment held at most; host tests with a 600 KB cover in Ogg Vorbis and Ogg Opus (2026-12-23) |
