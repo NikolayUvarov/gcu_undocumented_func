@@ -3579,8 +3579,6 @@ fn read_policy_file(files: Endpoint, text: &mut [u8]) -> Option<Option<usize>> {
 fn not_found(name: &str) -> &'static str {
     match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" | "msgd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN",
                  "unred" => "NO LINE OF THE POLICY NAMES IT", "aic8800" => "NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)",
-    match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN",
-                 "unred" => "NO LINE OF THE POLICY NAMES IT", "aic8800" => "NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)",
                  "ramdisk#2" => "NO BOOT VOLUME IN MEMORY: NOT A LIVE BOOT", _ => "NO DEVICE" }
 }
 
