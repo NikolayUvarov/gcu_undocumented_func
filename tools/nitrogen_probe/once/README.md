@@ -52,3 +52,11 @@ for system use. The provider requires DUMP and checks the shell UID via
 [Binder](https://developer.android.com/reference/android/os/Binder#getCallingUid()).
 Check the host logic with `python3 -B test_confirm.py`. A preview on
 an emulator does not establish compatibility with MIUI.
+
+Before arming a pad or milestone trial on the paired MIUI build, the host
+checks the screen, keyguard and focused launcher window. MIUI can report
+a resumed activity even while StatusBar owns the locked display. If the
+window state is absent or ambiguous, open the app and retry. Preview
+retains the emulator path. The host prints the confirmation prompt only
+after the phone has accepted the new request. This check never unlocks
+the phone or approves a request.
