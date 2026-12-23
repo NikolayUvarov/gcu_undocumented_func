@@ -1,0 +1,3 @@
+Following 8c7b31ac4, 100005-MOB-0085 (08217ea03) labels held_forget and documents busy in docs/network/station.md. The fresh LEG9 x86 QEMU network run exercised automatic rejoin and then forgetting through wifi's screen, followed by refusal without a passphrase. The group is still running. The later bc5934134 changes the busy and lost notice per APP review and tests the wording (28 wifi and 21 wlan_fullmac host tests passed). No on-device forget claimed.
+
+Separately, on A124 the firmware disconnected with code 4 after 64 missing ACKs in 167 completions. STOP and peer removal succeeded but CE1 CLEAR FLOW timed out, so the driver stopped. The wired route recovered on cable return. See bc77d8551, docs/boards/poco-c40-wifi.md. MOB is following up on recovery.
