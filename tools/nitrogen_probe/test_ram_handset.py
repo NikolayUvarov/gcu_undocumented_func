@@ -127,9 +127,12 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
                 lines.append("continue")
                 ticks = base + sym[prefix + "interrupts::TICKS"]
                 lines.append(f'printf "TICK %d\\n", *(unsigned long long*){ticks:#x} != 0')
+                # Only the multi-outcome timer build takes seconds in x0.
+                lines.append(f'printf "DELAY %llu\\n", (unsigned long long)$x0')
             lines.extend([f'printf "MILESTONE %d\\n", $pc == {milestone:#x}',
-                          f'printf "DELAY %llu\\n", (unsigned long long)$x0',
+                          "python import time; milestone_time = time.monotonic()",
                           f"if $pc == {milestone:#x}", "continue", "end",
+                          'python print("WAIT", time.monotonic() - milestone_time)',
                           'printf "SMC %d\\n", ($pc == ' + " || $pc == ".join(map(hex, calls)) + ") && $x0 == 0x84000009",
                           'printf "MASKED %d\\n", ($cpsr & 0x3c0) == 0x3c0', "disconnect"])
         commands.write_text("\n".join(lines) + "\n")
@@ -155,11 +158,12 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
                         raise RuntimeError(f"{reason} reached the kernel or did not reset")
                     print(f"PASS loader reset before kernel entry, Image at {phys:#x}, {reason}")
                     return
-                extra = [f"TICK {int(not stuck)}"] if timer else []
-                for line in ["ENTRY 1", "MILESTONE 1", f"DELAY {delay}", *extra, "POOL 1", *(f"{k} {v}" for k, v in values.items()), "SMC 1", "MASKED 1"]:
+                extra = [f"DELAY {delay}", f"TICK {int(not stuck)}"] if timer else []
+                for line in ["ENTRY 1", "MILESTONE 1", *extra, "POOL 1", *(f"{k} {v}" for k, v in values.items()), "SMC 1", "MASKED 1"]:
                     if line not in log.stdout.splitlines():
                         raise RuntimeError(f"missing {line}")
-                if elapsed < delay - .5:
+                wait = float(next(line[5:] for line in log.stdout.splitlines() if line.startswith("WAIT ")))
+                if wait < delay - .5 or elapsed < delay - .5:
                     raise RuntimeError("short milestone")
                 print(f"PASS handset tree, Image at {phys:#x}, one of eight CPUs, stopped before SMC in {elapsed:.2f} s")
             finally:
