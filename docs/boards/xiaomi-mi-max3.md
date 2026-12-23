@@ -1607,8 +1607,8 @@ No phone execution of the kernel is inferred from either check.
 ## RAM-only loader and first kernel test, 2026-12-22 UTC
 
 The owner review in message 1db8208bd assigned 100005-PRT-0024 and
-100005-KRN-0420/0421 to MOB. The first physical trial waits for PRT and
-KRN review of the implementation. Keep the default Android boot and all
+100005-KRN-0420/0421 to MOB. Review c78c45b25 on 2026-12-23 allowed a
+single pre-IRQ reset after the two entry changes recorded below. Keep the default Android boot and all
 partitions intact. The first test is the **milestone-reset** kernel alone.
 It can request PSCI SYSTEM_RESET after 12 seconds once translation,
 frames and vectors are ready. There is no guarantee of return if the
@@ -1771,7 +1771,7 @@ cases passed. The four wrapper tests and two independent builds
 passed. The new staged v0 file is 278,528 bytes, SHA-256
 `1a17fd0e7be17582f20e754181ea1e5b6620eb66aa547f86a3d30f78294b3cf8`.
 The earlier 6014f1b8 package was superseded before any handset launch.
-The checked USB guest now selects the new hash. The transport
+The USB guest selected that hash for the handoff 54 checks. The transport
 preflight returned `MILESTONE package and transport verified, Android active`.
 No user approval was consumed and no restart was requested.
 
@@ -1822,3 +1822,55 @@ before kernel entry. So did omitting the 64-bit end. The log SHA-256
 is `225108ea289f132d3faadb9eb83f794dd3c82a5ff85bdc75cdbdb540082f8fda`.
 All four package tests passed. These synthetic inputs do not establish
 the device's actual placement or its ability to return from MIND.
+
+### Handoff 55 before interrupts, 2026-12-23 UTC
+
+PRT/KRN review c78c45b25 identified two gaps in the earlier test.
+An exclusive operation on an allocator lock could run before Normal
+memory was established on the phone. Uncached writes by the loader
+could also leave a stale cache line visible after the transition.
+Neither failure was observed on hardware. On the branch at f1475f617
+the entry code establishes the early map before taking kernel locks,
+invalidates the Image after relocation and fills every BootInfo field.
+The Image must arrive clean to the point of coherency. This does not
+authorize the interrupt test on the handset.
+
+On LEG9, offline inspection with `dtc -I dtb -O dts` and a count of
+`reg` tuples by the parent cell widths found no raw interval intersecting
+[0x40000000, 0x80000000) in the selected MIUI tree (662 tuples, SHA-256
+`549885ab06856cd63c4717b85f77bf08eab1544f6898924a158905ebd273a9ad`)
+or the minimal appended tree (20 tuples, SHA-256
+`e740b8293726e9db0111502b36b45633c26479ed23fb456b65047c6ef304d805`).
+The counts include non-device nodes. The Android shell could not read
+the live FDT. This inventory cannot exclude undocumented mappings.
+
+The nine boot ABI, nine android_info and fifteen FDT host cases passed,
+as did the six return observer and four packaging tests. Two builds
+produced the same 278,528-byte Android v0 payload, SHA-256
+`f952b03b005b5880da4fd4d38c5fc2df8a71f331df007a15dab1853bd174fd09`.
+The [RAM tests](../../tools/nitrogen_probe/README.md#ram-only-kernel-checks)
+on LEG9 QEMU 8.2.2 gave these results.
+
+- All nine raw cases passed. The pre-IRQ, timer and stuck-return paths
+  took 12.64, 18.85 and 30.44 seconds of host time. The forced ordinary
+  GIC timeout reached panic and PSCI fallback in 0.83 s. An initial
+  check wrongly treated `INIT STARTED` as execution. The kernel queues
+  init before controller setup. The corrected check requires the panic
+  and forbids the RAM task's own marker. Log SHA-256
+  `001f47831952a594fa4d13cd48df309d917baf259a741ec7c53faa8ad5089986`.
+- With `--package`, `--guard` and `--initrd-guard`, six safe cases
+  reached the breakpoint before SMC. The WLAN overlap, both one-byte
+  initrd overlaps and the missing end triggered reset before entry.
+  Log SHA-256
+  `0494a57721b52c9b7ad0acbb24666f259ce62db0acf0814adf4545441a96c774`.
+- The virt entry control reached trial expiry and PSCI reset. Log SHA-256
+  `2328178f16130e0cb02e2739835d0ef08096a316b3cd7f327e78dad9f25fd436`.
+  These virtual runs cannot establish physical cache behaviour.
+
+The handset preflight compared each mounted public microSD file by
+relative path and SHA-256. All 1,999 previous files matched. Nine new
+Android/data files (1,210,328 bytes) were copied and checked separately.
+The resulting 2,008-file comparison summary has SHA-256
+`eea574a62fec6fd23a913712e1c7b8423c720e0283c5dd3870647b2bf1fbc2fe`.
+The first application request timed out while Android showed the lock
+screen. No bootloader command followed that request.
