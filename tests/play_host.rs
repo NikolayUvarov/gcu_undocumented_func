@@ -899,9 +899,17 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
             assert!(shown.abs_diff(dots.iter().map(|d| d[i]).sum()) <= 6, "{x} {y} {ch} {i}: {shown} {dots:?}");
         }
     }
+    // A progressive one, by the eighth of its size its first scan gives (268-APP-0265): blue falls to the right and down, red
+    // rises to the right and green down.
+    let cover = Cover::decode(&read("eighth444.jpg"), &mut || {}).unwrap();
+    assert_eq!((cover.kind, cover.stored, cover.fit(40, 9)), ("PROGRESSIVE JPEG", (203, 90), (36, 8)));
+    let corners: Vec<u32> = cover.cells(36, 8).filter(|(x, y, ..)| [0, 35].contains(x) && [0, 7].contains(y)).map(|(.., bg)| bg).collect();
+    for (seen, wanted) in corners.iter().zip([0x0505F0, 0xF90570, 0x05F98A, 0xF9F90A]) {
+        for shift in [0, 8, 16] { assert!((seen >> shift & 255).abs_diff(wanted >> shift & 255) <= 12, "{corners:06x?}"); }
+    }
     // What is no picture, one of another kind and one cut anywhere are refused.
     let (jpeg, png) = (read("halves.jpg"), read("halves.png"));
-    for (data, why) in [(&b""[..], "neither a JPEG nor a PNG"), (b"-->", "neither a JPEG nor a PNG"), (b"GIF89a\x10\0\x10\0", "neither a JPEG nor a PNG"), (&read("progressive.jpg"), "a progressive or lossless JPEG")] {
+    for (data, why) in [(&b""[..], "neither a JPEG nor a PNG"), (b"-->", "neither a JPEG nor a PNG"), (b"GIF89a\x10\0\x10\0", "neither a JPEG nor a PNG")] {
         assert_eq!(Cover::decode(data, &mut || {}).err(), Some(why));
     }
     for data in [&jpeg, &png] { for cut in 0..data.len() - 16 { assert!(Cover::decode(&data[..cut], &mut || {}).is_err(), "{cut} of {}", data.len()); } }

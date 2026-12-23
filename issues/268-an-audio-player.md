@@ -90,7 +90,7 @@ Each decoder is our own `no_std` code, tested on the host bit for bit, or within
 - **2026-12-23, no gaps:** [268-APP-0261](../issues-done/268-APP-0261-play-without-gaps.done). The next file is read before the one playing ends, and files of one rate go through one resampler. In QEMU's capture a tone cut in two files kept its phase over the join.
 - **2026-12-23, levels:** [268-APP-0262](../issues-done/268-APP-0262-levels-from-the-tags.done). G evens files out by ReplayGain's or R128's tags, by track or by album, never into clipping ([knowledge/37](../knowledge/37-loudness-tags.md)).
 - **2026-12-23, a fault found:** [268-APP-0263](../issues-done/268-APP-0263-a-large-cover-in-an-ogg-file.done). Ogg files with a cover over about 190 KB in their comments were refused as damaged; they play now.
-- **2026-12-23, covers:** [268-APP-0264](../issues-done/268-APP-0264-the-cover-on-plays-screen.done). The cover in a file's tags shows on the screen in quarter blocks. Next: progressive JPEG covers, then chained Ogg streams.
+- **2026-12-23, covers:** [268-APP-0264](../issues-done/268-APP-0264-the-cover-on-plays-screen.done) and [268-APP-0265](../issues-done/268-APP-0265-progressive-jpeg-covers.done). The cover in a file's tags shows on the screen in quarter blocks, of a progressive JPEG the small picture it begins with ([knowledge/38](../knowledge/38-covers-in-sound-files.md)). Next: chained Ogg streams.
 
 ## Related
 

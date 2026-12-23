@@ -1534,12 +1534,12 @@ fn png_and_jpeg_pictures_cover_the_desktop() {
         }
     }
     // A progressive JPEG is named as such.
-    assert_eq!(cover(&picture("progressive.jpg"), &mut png_frame, 40, 24), Err("a progressive or lossless JPEG"));
+    assert_eq!(cover(&picture("progressive.jpg"), &mut png_frame, 40, 24), Err("a progressive JPEG"));
     // Through the backdrop: still, and a notice naming the file and why when it cannot be used.
     let (b, problem) = Backdrop::new(Config::parse("background = image sky.png").0, (80, 48), &mut |_| Some(picture("rgb.png")));
     assert!(problem.is_none() && !b.moving());
     let (b, problem) = Backdrop::new(Config::parse("background = image old.jpg").0, (80, 48), &mut |_| Some(picture("progressive.jpg")));
-    assert_eq!(problem.as_deref(), Some("old.jpg: a progressive or lossless JPEG; the pattern instead"));
+    assert_eq!(problem.as_deref(), Some("old.jpg: a progressive JPEG; the pattern instead"));
     assert!(b.moving());
 }
 

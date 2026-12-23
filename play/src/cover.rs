@@ -31,30 +31,46 @@ impl Sum {
     fn mean(&self) -> u32 { self.channels.iter().fold(0, |p, &sum| p << 8 | (sum + self.count / 2) / self.count.max(1)) }
 }
 
+/// A picture shrunk to SIDE on its longer side, never enlarged, from its rows as they come.
+struct Shrink<'b> { rows: usize, width: usize, height: usize, columns: Vec<usize>, sums: Vec<Sum>, dots: Vec<u32>, decoded: usize, between: &'b mut dyn FnMut() }
+
+impl<'b> Shrink<'b> {
+    fn new((w, h): (usize, usize), between: &'b mut dyn FnMut()) -> Self {
+        let longest = w.max(h).max(SIDE);
+        let (width, height) = ((w * SIDE / longest).max(1), (h * SIDE / longest).max(1));
+        Self { rows: h, width, height, columns: (0..w).map(|x| x * width / w).collect(), sums: alloc::vec![Sum::default(); width], dots: Vec::with_capacity(width * height), decoded: 0, between }
+    }
+
+    fn row(&mut self, y: usize, row: &[u32]) {
+        for (&column, &p) in self.columns.iter().zip(row) { self.sums[column].add(p); }
+        // The last row of a row of dots.
+        if (y + 1) * self.height / self.rows > y * self.height / self.rows {
+            self.dots.extend(self.sums.iter().map(Sum::mean));
+            self.sums.fill(Sum::default());
+        }
+        self.decoded += row.len();
+        if self.decoded >= PART { self.decoded = 0; (self.between)(); }
+    }
+
+    fn cover(self, kind: &'static str, stored: (usize, usize)) -> Result<Cover, &'static str> {
+        if self.dots.len() != self.width * self.height { return Err("a picture of fewer rows than it says"); }
+        Ok(Cover { kind, stored, width: self.width, height: self.height, dots: self.dots })
+    }
+}
+
 impl Cover {
-    /// `between` is called every `PART` pixels: a large picture takes longer than the sound that is queued.
+    /// `between` is called every `PART` pixels: a large picture takes longer than the sound that is queued. A progressive
+    /// JPEG gives an eighth of its size, which is enough for the dots of most (268-APP-0265).
     pub fn decode(data: &[u8], between: &mut dyn FnMut()) -> Result<Self, &'static str> {
         let (kind, stored) = if let Some(size) = png::size(data) { ("PNG", size) } else if let Some(size) = jpegdec::size(data) { ("JPEG", size) } else { return Err("neither a JPEG nor a PNG") };
         let (w, h) = stored;
         if w == 0 || h == 0 || w > LIMIT || h > LIMIT { return Err("too large a picture, or an empty one"); }
-        // Shrunk to SIDE on its longer side, never enlarged.
-        let longest = w.max(h).max(SIDE);
-        let (width, height) = ((w * SIDE / longest).max(1), (h * SIDE / longest).max(1));
-        let columns: Vec<usize> = (0..w).map(|x| x * width / w).collect();
-        let (mut sums, mut dots, mut decoded) = (alloc::vec![Sum::default(); width], Vec::with_capacity(width * height), 0);
-        let mut row = |y: usize, row: &[u32]| {
-            for (&column, &p) in columns.iter().zip(row) { sums[column].add(p); }
-            // The last row of a row of dots.
-            if (y + 1) * height / h > y * height / h {
-                dots.extend(sums.iter().map(Sum::mean));
-                sums.fill(Sum::default());
-            }
-            decoded += w;
-            if decoded >= PART { decoded = 0; between(); }
-        };
-        if kind == "PNG" { png::decode(data, 0, LIMIT, &mut row)?; } else { jpegdec::decode(data, LIMIT, &mut row)?; }
-        if dots.len() != width * height { return Err("a picture of fewer rows than it says"); }
-        Ok(Self { kind, stored, width, height, dots })
+        let mut whole = Shrink::new(stored, between);
+        let decoded = if kind == "PNG" { png::decode(data, 0, LIMIT, &mut |y, row| whole.row(y, row)) } else { jpegdec::decode(data, LIMIT, &mut |y, row| whole.row(y, row)) };
+        if decoded != Err(jpegdec::PROGRESSIVE) { return decoded.and_then(|_| whole.cover(kind, stored)); }
+        let mut small = Shrink::new((w.div_ceil(8), h.div_ceil(8)), whole.between);
+        jpegdec::preview(data, LIMIT, &mut |y, row| small.row(y, row))?;
+        small.cover("PROGRESSIVE JPEG", stored)
     }
 
     /// The cells it takes in at most `cols` by `rows`, its shape kept: a cell is twice as tall as wide.
