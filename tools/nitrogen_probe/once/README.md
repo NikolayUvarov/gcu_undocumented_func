@@ -3,9 +3,13 @@
 The APK presents the pending operation on a connected phone. The
 trusted PC prepares the payload and controls USB. This is a lab tool
 for [100005-MOB-0083](../../../issues/100005-MOB-0083-xiaomi-max-backup-boot.md).
-Version 2 distinguishes the read-only SDCC2 pad probe from
-`milestone`, a pre-interrupt MIND kernel trial. A confirmation for
-one cannot authorize the other. Version 1 refuses the new request.
+Version 3 distinguishes the read-only SDCC2 pad probe, the pre-interrupt
+kernel test (`milestone`) and the separate timer test (`timer`). Each
+operation requires its own foreground confirmation. Version 2 refuses
+`timer`. Never substitute a pre-interrupt prompt for a timer request.
+Before `--mode timer`, match the verified timer package and the review
+record. The timer checks have 18–60 s reset delays. Recover with Power
+after 90 s without a return and report a hang before any further trial.
 
 Build with a JDK, zip, Android platform 34 and Build Tools 34.0.0. Set
 `ONCE_KEYSTORE` to the absolute path of a private lab keystore and
@@ -36,7 +40,7 @@ in the host runner. It uses a single FASTBOOT RAM download. No permanent
 boot selection is stored. Windows may need elevation for the temporary
 FASTBOOT share. The helper alone cannot reboot the phone.
 
-For `--mode milestone` use the version 2 APK and the same serial.
+For `--mode milestone` use the version 3 APK and the same serial.
 The host checks the unlocked nitrogen build before arming. Approval
 is specific to a single request and describes a RAM-only test with
 a timed PSCI reset and possible need for manual recovery. It gives no
