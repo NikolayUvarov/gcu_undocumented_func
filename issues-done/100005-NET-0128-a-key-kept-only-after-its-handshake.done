@@ -1,6 +1,6 @@
-# 100005-NET-0128 — A remembered network's key is kept only after its handshake succeeds
+# 100005-NET-0128 — A remembered network's key is kept only after its handshake succeeds — done
 
-**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** NET review accepted, combined Wi-Fi checks passed, awaiting landing (2026-12-22 UTC) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
+**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
 
 **Asked by:** MOB, `NET/2026-12-20T1817Z-MOB-poco-remember-after-join-and-country-origin.md` and the section "POCO station follow-up to NET review af91e5ce4" of `requests-NET.md` on `codex/100005-MOB-0069-poco-glink` (d1b2e61f7), after NET's review `af91e5ce41` (point 4) · **Recorded:** 2026-12-20, by the kernel session, which keeps the network track
 
@@ -12,7 +12,7 @@
 
 ## Plan
 
-1. **The next minor version of `idl/wifi.wit`**, whichever is free when this lands (1.5 if it lands before [550-NET-0125](550-NET-0125-a-scan-that-probes-for-named-networks.md)). `join`'s text changes:
+1. **The next minor version of `idl/wifi.wit`**, whichever is free when this lands (1.5 if it lands before [550-NET-0125](../issues/550-NET-0125-a-scan-that-probes-for-named-networks.md)). `join`'s text changes:
    - `remember`: `keystore` keeps the key once this join's handshake has installed both keys with the access point joined;
    - a join that fails, is cancelled by `leave` or another `join`, times out, or loses the radio before that keeps the earlier key, if any;
    - `unsupported` at the call: `keystore` did not answer, or has no room (16 others kept and not this name).
@@ -53,6 +53,14 @@
 - On PCU through Effector, the same `aa20fd5ea` with AArch64 fixtures and QEMU 8.2.2 passed all 15 Wi-Fi boot and join checks. The automatic join after the failed replacement succeeded. Serial SHA-256 `0a9354e8b13289fe5a45120ef7b6533ff56bf8dcb02f9db410ee0cf52c3801d6`.
 - After merging main with NET-0131 already landed, `af62f1634` passed 95 host tests on LEG9 (41 dot11, 18 FullMAC, 4 automatic, 5 wifijoin and 27 wifi). All 40 interfaces matched. QEMU x86-64 with the same settings passed 15 boot and join checks plus two slow-radio checks. Serial SHA-256 of the first pair of suites `d9f32a3a124d2303aa279e648f90923434ae31d1e9f8d685b01df9ee3ab3f6e2`. With the radio silent after a join, the wired card answered within 249 ms. When the radio replied again the automatic join recovered card 2. These wlansim tests do not cover the physical WCN.
 
+## Resolution
+
+- **Landed in round 255** (2026-12-23, `main` 0f254828fcda), from `codex/100005-NET-0128-remember-after-link` 7d42d99294c8, made by MOB and reviewed by NET (`62d184bc4` on `internal-dev-messages`).
+- **`idl/wifi.wit` 1.5.** `remember` keeps the key once this join's first matching `link-up` arrives. A join that fails, is cancelled, times out or loses its radio first keeps the earlier key. The version's header names the transition; no 1.4 behaviour is kept (MC-12.4).
+- **`wlan`.** The PMK is held as for a join without `remember` until the link is up, then given to `keystore` and wiped (`wlan/src/remember.rs`, `wlan/src/main.rs`, `wlan/src/fullmac.rs`, `dot11/src/station.rs`). [The station](../docs/network/station.md) describes it.
+- **Evidence.** The criteria's host and QEMU runs are listed above. Round 255's gate then passed every group of `scripts/ci_local.sh --list` on that exact tree: x86-64 and aarch64 network groups, host tests and the IDL check (record `gate-0f254828fcda.json`, lanes acc1, acc2, x32, x32-2). All of it ran on `wlansim` in QEMU. The physical WCN in the POCO has not run this change (MC-12.1).
+- **Plan item 3** (the client's help) is with APP as a request in [requests-APP.md](../issues/requests-APP.md), "`wifi join --remember` after wifi.wit 1.5".
+
 ## Related
 
-[550-NET-0024](../issues-done/550-NET-0024-remembered-wi-fi-networks.done) (`keystore` keeps the key), [801-NET-0084](../issues-done/801-NET-0084-the-station-joins-again-the-network-a-client-gave-it.done) (a key `keystore` does not keep is held), 100005-MOB-0065 and 100005-MOB-0085 (the POCO's station and touch client), [100005-NET-0129](100005-NET-0129-a-country-set-by-the-build.md).
+[550-NET-0024](../issues-done/550-NET-0024-remembered-wi-fi-networks.done) (`keystore` keeps the key), [801-NET-0084](../issues-done/801-NET-0084-the-station-joins-again-the-network-a-client-gave-it.done) (a key `keystore` does not keep is held), 100005-MOB-0065 and 100005-MOB-0085 (the POCO's station and touch client), [100005-NET-0129](../issues/100005-NET-0129-a-country-set-by-the-build.md).
