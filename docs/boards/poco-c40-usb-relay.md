@@ -31,3 +31,39 @@ The [host tests](../../tools/jr510_uboot/test_sd_relay.py) model eight
 clean launches on changing tty names, backoff on short exits including
 status zero, five consecutive failures and a fixed session deadline.
 Only one reconnect has been observed with the revised helper on hardware.
+
+## Windows COM path on LEG9, 2026-12-22 UTC
+
+The Windows bridge is a separate transport from the Linux tty path.
+The workstation log of the previous local helper ended at
+`subprocess.TimeoutExpired` for `usbipd.exe state` after 10 seconds.
+There was no running user unit at inspection. The paired Windows
+device was still present. A new supervisor restored server contact.
+The log cannot date the loss of Wi-Fi or explain the timeout.
+
+At 5a3098917 [windows_relay.py](../../tools/jr510_uboot/windows_relay.py)
+uses the same filter as the tty path over a connected Unix socket pair.
+[Windows](../../tools/jr510_uboot/windows_acm.ps1) checks the exact
+device instance and resolves the current COM name before each open.
+Keep the serial outside Git. Run one supervisor under the existing
+user lock. No Windows driver change or WSL attachment is necessary.
+See the [operator instructions](../../tools/jr510_uboot/README.md#keep-the-cable-connected-across-a-poco-update).
+
+The 16 Python cases in test_windows_relay and test_sd_relay passed,
+including simulated transient timeouts, prolonged failure, port
+conflict, process cleanup and the Linux reconnect limit. The host
+filter test and checks with a pipe-free local socket pair passed
+with libslirp 4.7. A datagram socket and a non-socket were rejected.
+An initial workstation harness used the socketpair tuple as a context
+manager. Both endpoints now have individual lifetimes, exercised by
+the bridge test.
+
+On the paired POCO the deliberate switch to the new supervisor
+dropped the USB link at 129241.332 seconds of uptime. The default
+route became NONE at 129241.352 s. USB came up at 129243.650 s
+and card 0 was default at 129244.370 s. A fresh Effector request
+returned a ring through 129256.596 s with SHA-256
+`5dc1d8f9059f8fa452ef4132324331e5d790893ec1ce851170b0d5d05438c009`.
+The ring had no early boot record. No slot version can be inferred
+from this ring. There was no usable Wi-Fi fallback during the gap.
+A real Windows inventory timeout has not been induced on the phone.

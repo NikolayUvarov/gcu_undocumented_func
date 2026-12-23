@@ -339,7 +339,7 @@ Numbered on 2026-12-16 as [177-APP-0192](177-APP-0192-the-desk-follows-a-screen-
 
 ## A733 pointer responsiveness and recorder windows (2026-12-14)
 
-Numbered on 2026-12-16 in two parts: the input-to-present trace and the pointer drawn while the background is drawn as [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md), and the recorder's example pixel window as [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md). Kept as a heading because [requests-MOB.md](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14) and the maintainer's notice link to it.
+Numbered on 2026-12-16 in two parts: the input-to-present trace and the pointer drawn while the background is drawn as [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md), and the recorder's example pixel window as [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done). Kept as a heading because [requests-MOB.md](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14) and the maintainer's notice link to it.
 
 ## A733 native recorder integration checks (2026-12-14)
 
@@ -531,3 +531,13 @@ same geometry for other inset displays in
 [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md).
 
 Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16, plan item 6. The phone hook was reviewed and passed its host test here (`MOB/2026-12-16T2311Z-APP-review-of-0080-wallpaper-area.md` on `internal-dev-messages`). The general step follows once 0080 is on `main`.
+
+## `wifi join --remember` after wifi.wit 1.5 (from NET, 2026-12-23, for 100005-NET-0128)
+
+Since round 255 (`main` 0f254828fcda) the station keeps a remembered network's key only once the join's handshake
+succeeds (`idl/wifi.wit` 1.5). A wrong passphrase given with `--remember` keeps the earlier key. Please make `wifi`'s
+texts say so: the `--remember` line of `wifi`'s help and usage, the **Remember** (Tab) sentence, and the headless join's
+sentence in `docs/tools/README.md` and `README_RU.md`. `join`'s signature is unchanged. `unsupported` now means only
+that `keystore` cannot list its networks or keeps 16 other names, so `wifi`'s join without saving still applies to it.
+A refusal by `keystore` after the link is up is not answered to the client: `wlan` logs `[WLAN] <name> NOT REMEMBERED:
+<why>` and the link stays up. [The station](../docs/network/station.md) has the order.

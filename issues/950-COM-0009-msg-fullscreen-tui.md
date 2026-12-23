@@ -1,6 +1,6 @@
 # 950-COM-0009 — Full-screen `mind::tui` client for `msg` (`msg` with no arguments, Stage 3)
 
-**Type:** program TUI (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-12) · **Blocked by:** `KRN` gate group registration for `msg` (`ci_local.sh` / `ci.yml`); real-machine run ([950](950-our-own-micro-messenger.md), MC-12.1) · **Main task:** [950](950-our-own-micro-messenger.md), stage 3 · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.3
+**Type:** program TUI (MIND Core, `no_std`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** in progress (2026-12-20) · **Blocked by:** real-machine run ([950](950-our-own-micro-messenger.md), MC-12.1) · **Main task:** [950](950-our-own-micro-messenger.md), stage 3 · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -26,13 +26,14 @@ Stage 2 of [950](950-our-own-micro-messenger.md) (`950-COM-0003`) delivered the 
 - [x] `msg` builds cleanly in `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) with zero warnings.
 - [x] Host tests in `tests/msg_host.rs` pass `ChatScreen` grid rendering and key navigation tests.
 - [x] QEMU suite `msg` passes on `x86_64` and `aarch64`, driving full-screen `msg` through keys in `wm` and reading the rendered screen back (`screen_text(vm)`), verifying unread counts, `[read]` marks, `Shift+Enter` multi-line compose + send, `/` search, and zero message text in `msgd`'s audit log.
-- [ ] `msg` suite registered in `ci_local.sh` / `ci.yml` by `KRN` and verified on real hardware ([950](950-our-own-micro-messenger.md), `MC-12.1`).
+- [x] `msg` suite registered in `ci_local.sh` / `ci.yml` by `KRN` ([000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
+- [ ] Verified on real hardware ([950](950-our-own-micro-messenger.md), `MC-12.1`).
 
 ## Progress (2026-12-12)
 
 - Implemented `msg/src/tui.rs` and wired `Command::Tui` + `REQUEST_WINDOW` (dropped on all non-TUI invocations) into `msg/src/{cli,main}.rs`.
 - Extended `tests/msg_host.rs` (5/5 host unit & TUI grid tests passing) and `msg_check` in `tests/qemu_smoke.py`, verified on both `x86_64` and `aarch64` QEMU.
-- **Remaining:** `KRN` CI gate group registration and named real-machine run (`MC-12.1`).
+- **Remaining:** named real-machine run (`MC-12.1`; CI gate group registration landed in [000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
 
 ## Related
 

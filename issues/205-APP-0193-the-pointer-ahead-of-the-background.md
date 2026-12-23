@@ -115,12 +115,12 @@ So a delayed report from the receiver, an old input queue, a busy compositor and
     - why wm is not run in `follow()` after step 4 in the slow mode;
     - the board, through MOB;
     - the wm and reef suites on aarch64;
-    - the catalogue read without holding up input. **2026-12-16, a first step:** wm reads the catalogue only once input has been quiet for 500 ms (`CATALOGUE_QUIET_MS` in `wm/src/main.rs`). So while the user is typing, pointing or touching, no pass reads it, and a read starts only after a pause. An input that comes during a read still waits behind it. A read that never holds input up needs the reads off wm's loop, which is not done. Its effect on the slow mode has not been measured. The x86 `wm` suite passed with it at 124db6630 (22 checks in this session's container), the menu's 81 entries included, so the catalogue still loads.
+    - the catalogue read without holding up input: **asked of KRN on 2026-12-23** ([requests-KRN.md](requests-KRN.md), "The programs' request words without a file read each"), since a program has one thread and `ipc` calls are synchronous. **2026-12-16, a first step:** wm reads the catalogue only once input has been quiet for 500 ms (`CATALOGUE_QUIET_MS` in `wm/src/main.rs`). So while the user is typing, pointing or touching, no pass reads it, and a read starts only after a pause. An input that comes during a read still waits behind it. A read that never holds input up needs the reads off wm's loop, which is not done. Its effect on the slow mode has not been measured. The x86 `wm` suite passed with it at 124db6630 (22 checks in this session's container), the menu's 81 entries included, so the catalogue still loads.
 
 ## Related
 
 - [knowledge/14](../knowledge/14-wm-frame-and-input-timing.md): what this task learned, in the knowledge base.
 - [000-APP-0188](000-APP-0188-where-the-aquariums-frame-time-goes.md): the background's frame time.
-- [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md): the second half of the same request.
+- [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done): the second half of the same request.
 - MOB's "A733 pointer latency and RTC retention" in [requests-MOB.md](requests-MOB.md#a733-pointer-latency-and-rtc-retention-2026-12-14): the board's side.
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).

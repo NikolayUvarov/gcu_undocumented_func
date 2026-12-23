@@ -2183,6 +2183,21 @@ fn the_horizon_holds_lying_flat_goes_back_when_the_sensor_is_quiet_and_turns_whi
 }
 
 #[test]
+fn the_sensor_is_read_while_the_horizon_is_level_or_the_steering_moves_the_scene() {
+    for steer in Steering::ALL {
+        for horizon in [Horizon::Screen, Horizon::Level] {
+            for paused in [false, true] {
+                let a = Aquarium::new(Settings { steer, horizon, paused, ..settings(Motion::Aquarium) }, 3, 100, 30).unwrap();
+                let want = horizon == Horizon::Level || (steer != Steering::Off && !paused);
+                assert_eq!(a.wants_tilt(), want, "{:?} {:?} paused {}", steer, horizon, paused);
+            }
+        }
+    }
+    // The defaults (no steering, the horizon along the screen) read nothing.
+    assert!(!Aquarium::new(settings(Motion::Aquarium), 3, 100, 30).unwrap().wants_tilt());
+}
+
+#[test]
 fn the_turned_frame_fits_the_widest_and_its_memory_the_budget() {
     for (cols, rows) in [(45, 51), (103, 22), (160, 48), (90, 103), (206, 45), (480, 135), (1, 1)] {
         let most = widest_frame(cols, rows);

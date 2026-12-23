@@ -1,6 +1,6 @@
 # `mail` — Electronic Mail Client (Console & Full-Screen `mind::tui`)
 
-**Status:** Console & full-screen mutt-manner TUI client (`261-COM-0004`, `261-COM-0005`, `261-COM-0011`; main task [261](../../issues/261-mail-client.md)) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
+**Status:** Console & full-screen mutt-manner TUI client (`261-COM-0004`, `261-COM-0005`, `261-COM-0011`, `261-NET-0119`; main task [261](../../issues/261-mail-client.md)) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
 `mail` reads and sends electronic mail from the MIND Core console, `msh` scripts, and a full-screen mutt-manner `mind::tui` window in `wm` over implicit TLS 1.3:
 
@@ -11,19 +11,20 @@
 ## Stage 1 Scope and Honest Guarantees (`MC-12.3`)
 
 - **Transport encryption only (no OpenPGP or S/MIME yet):** `mail` encrypts connections to the configured IMAP and submission servers with TLS 1.3 (verified against `tlsroots.pem` or an explicit SHA-256 SPKI pin). It does not yet sign or encrypt messages end-to-end with OpenPGP or S/MIME; mail servers and their operators can read stored and transmitted messages.
-- **Untrusted message handling (`MC-11.5`):**
-  - HTML is reduced to plain text by an allow-list state machine (`libmind::html`): `<script>`, `<style>`, and hidden (`hidden`, `display:none`, `visibility:hidden`) subtrees are discarded;
+- **Untrusted message handling (`MC-11.5`, `MC-11.11`):**
+  - HTML is tokenized and tree-built inside `mail`'s isolated `parse --session` helper (`parse.wit` 5.2/5.3) and reduced to plain text (`libmind::html::reduce_dom_to_text`): `<script>`, `<style>`, and hidden (`hidden`, `display:none`, `visibility:hidden`) subtrees are discarded;
   - remote `http://` and `https://` images are **never** fetched;
   - every link's real target address is printed beside its visible label (`label <https://real.target/...>`) whenever the two differ, and `javascript:`, `vbscript:`, and `data:` schemes are stripped;
   - C0/C1 terminal control sequences and Unicode bidirectional overrides are stripped before display;
   - attachment file names are stripped of path components and `..` segments before saving into `ram:` or `data/`.
-- **Parser boundary in Stage 1 (`MC-12.3`):** IMAP framing (`libmind::mail`), MIME (`libmind::mime`), and HTML reduction (`libmind::html`) execute as strictly bounded, zero-`unsafe` pure functions in `mail` **after** the authentication secret and SASL buffer have been overwritten with zeros via `write_volatile`. Moving MIME and HTML parsing into a separate `parse.wit` helper process awaits a `NET` interface version for `idl/parse.wit`.
-- **Evidence (`MC-12.1`):** Tested on the host (`tests/mail_host.rs`, including IMAP and SMTP responses cut at every byte offset) and in QEMU (`x86_64` and `aarch64`) against `tests/mail_stub.py`. Interoperability runs against external public providers remain open until recorded on a maintainer machine.
+- **Isolated parser boundary (`MC-11.11`, `parse.wit` 5.3):** Every untrusted IMAP4rev2 server response and synchronizing literal (`imap-feed` / `imap-next`), every RFC 5322 / MIME header, RFC 2047 encoded-word, RFC 2231 parameter, and decoded `quoted-printable` / `base64` / charset / `format=flowed` part (`mime-load` / `mime-session` / `mime-parts` / `mime-part-bytes`), and every HTML body (`html-load` / `html-session`) are parsed out-of-process inside `mail`'s dedicated `parse --session` helper (`SLOT_PARSE` / `Endpoint::LOADER`, zero-`alloc` `.bss`-backed, `STAT CAPS=1`) **after** the authentication secret and SASL buffer have been overwritten with zeros via `write_volatile`. `mail`'s own authority-holding process receives only typed records and bounded decoded byte chunks.
+- **Evidence (`MC-12.1`):** Tested on the host (`tests/mail_host.rs`, including IMAP and SMTP responses cut at every byte offset and `parse.wit` 5.3 MIME/HTML/IMAP bounds and malformed-input tests) and in QEMU (`x86_64` and `aarch64`, registered in the CI gate via `000-KRN-0364`) against `tests/mail_stub.py`. Interoperability runs against external public providers remain open until recorded on a maintainer machine.
 
 ## Authority and Secrets (`MC-3.1`, `MC-10.3`, `MC-11.6`, `MC-11.9`)
 
 - **Network (`SLOT_NETWORK`):** Reaches only the hosts and ports granted to `mail` in `netpolicy.txt` (typically TCP 993 and 465 for the user's mail provider). Any ungranted destination is refused with exit status `4` naming `MC-11.6`.
 - **TLS (`SLOT_TLS`):** Uses the launcher's `BADGE_TLS_NO_DEVICE` TLS 1.3 client; plain `imap://` and `smtp://` endpoints are refused.
+- **Parser (`SLOT_PARSE` / `Endpoint::LOADER`, `MC-11.11`):** Spawns an isolated `parse --session` helper holding only its session endpoint (`STAT CAPS=1`, no files, no network, no secrets); running `mail` without `SLOT_PARSE` is refused with exit status `4` naming `MC-11.11`.
 - **Secrets (`SLOT_SECRETS`, `000-NET-0045`):** Passwords and OAuth2 bearer tokens live in `keystore` under `mail`'s program identity. Passing `--password` or `--token` on the command line is explicitly refused (`MC-10.3`); `mail setup` reads credentials either from `--password-file` / `--token-file` or interactively with no echo via `shell::secret_line`.
 - **Own directory (`SLOT_OWN`, `000-KRN-0170`):** Stores non-secret server settings (`<account>.conf`, `active`) and a 16 KiB bounded cache of the latest listed envelopes (`<account>.list`) and read message (`<account>.last`).
 - **User files (`SLOT_FILE`):** Activated only during `mail read <uid> --save-attachments <dir>`, restricted to `ram:` and `data/`.
