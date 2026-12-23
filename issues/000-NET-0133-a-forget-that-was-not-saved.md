@@ -26,7 +26,14 @@ A deadline is another case. `wlan` stops waiting while `keystore` may still writ
 ## Acceptance criteria
 
 - [x] Host test: a write that fails answers its error, the network is still listed with its key, and the next `forget` writes the file without it and answers `true` (`wpa/tests/vectors.rs`).
-- [ ] QEMU: the `net` suite's `forget` and what follows it pass on both architectures.
+- [ ] QEMU: the `net` suite's `forget` and what follows it pass on both architectures. x86-64 passed (below); aarch64 waits for the landing round's gate.
+
+## Progress, 2026-12-23
+
+- **Host:** the `wpa` crate's 12 tests passed, `a_forget_that_was_not_saved_leaves_the_network_kept` among them.
+- **QEMU, x86-64** (this session's container, QEMU 8.2.2 under TCG, 4 CPUs, a2801bb50): the whole `net` suite passed. In it a network was forgotten through `wifi`'s screen after `keystore` and `wlan` had restarted, and a join without a passphrase was then refused.
+- **The group did not end there:** "network, TLS and Effector" stopped in `tls`, at the harness's own NTS server. The container's Python module `cryptography` does not load (`pyo3_runtime.PanicException: Python API call failed`). The suites before that point passed, `keystore`'s own checks among them; the rest of the group was not run.
+- **A write that fails** was tried in the host test only, not on a volume in QEMU.
 
 ## Related
 
