@@ -12736,14 +12736,15 @@ def hub_check(args, disk):
 def hub_window_check(args, disk):
     """100003-APP-0202, item 5: a new request typed in `improve window` in wm, against `tools/mindhub` on the host. Filed
     by Submit, its number shown; a second refused by the user's band and kept on the form; with the hub stopped, kept as
-    a draft and not called sent; the window opened again reads the draft back, and Drop drops it. QEMU's 1280 x 800
-    screen (the phone's sizes are the host tests'); no request reaches a real hub."""
+    a draft and not called sent; the window opened again reads the draft back, and Drop drops it. Item 3: the second
+    reached by taps, QEMU's tablet as a mouse (a request's row, `Esc back`, `n new`, the title's label, `[ Submit ]`).
+    QEMU's 1280 x 800 screen (the phone's sizes are the host tests'); no request reaches a real hub."""
     work = Path(tempfile.mkdtemp(prefix="mind-hub-window-"))
     port, pin, serve, call = _mindhub(work)
     hub = serve()
     (disk / "netpolicy.txt").write_text(f"# improve reaches the test's hub on the host\nimprove 10.0.2.2 tcp {port} 1800 {1 << 20}\n")
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", tablet=True,
             extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
     try:
         out = vm.command(f"improve setup mind.test 10.0.2.2 {port} {pin}", timeout=60)
@@ -12773,6 +12774,21 @@ def hub_window_check(args, disk):
             vm.send_bytes(b"improve window\r")
             vm.logged('"improve" AT ', since, timeout=120)
 
+        def tap(text, at=0):
+            # A click on `text` in improve's window, searched from its head down: the window's own tap (item 3); wm is
+            # not in touch mode at 1280 x 800, so the press and the release reach improve as they come. The pointer is
+            # moved off after, so that it hides no text read next.
+            rows = screen_text(vm)
+            head = next((y for y, row in enumerate(rows) if canon("MIND Hub:") in row), 0)
+            found = [(y, rows[y].find(canon(text))) for y in range(head, len(rows)) if canon(text) in rows[y]]
+            assert found, (text, rows)
+            y, x = found[0]
+            vm.tablet_at((x + at) * 8 + 4, y * 16 + 8)
+            time.sleep(.3)
+            vm.tablet_click()
+            time.sleep(.3)
+            vm.tablet_at(1276, 796)
+
         since = len(vm.log)
         vm.send("wm\n")
         vm.expect("[WM] READY", timeout=180)
@@ -12795,16 +12811,23 @@ def hub_window_check(args, disk):
         assert any(canon("MIND Hub: #1 Typed in the window") in r for r in rows), rows
         filed = call("admin", "GET", "/hub/admin/v1/requests/1")
         assert "Typed in the window" in filed and '"kind":"improvement"' in filed.replace(" ", ""), filed
-        # A second: band 0 takes one request a day, so the hub refuses it; the form stays, not called sent.
+        # A second: band 0 takes one request a day, so the hub refuses it; the form stays, not called sent. Reached by
+        # taps (item 3): the request's row opens it, `Esc back` goes back, `n new` opens the form, the title's label
+        # chooses the title, `[ Submit ]` sends.
         keys("esc")
         on_screen("MIND Hub: your requests (1)")
-        vm.send_bytes(b"n")
+        tap("Typed in the window")
+        on_screen("MIND Hub: #1 Typed in the window", "Esc back")
+        tap("Esc back")
+        on_screen("MIND Hub: your requests (1)", "n new")
+        tap("n new")
         on_screen("MIND Hub: a new request", "< fault >")
-        keys("ret")
+        tap("Title")
+        on_screen("Enter next  Tab next")
         vm.send_bytes(b"Second from the window")
         keys("tab")
         vm.send_bytes(b"Past the band's bound")
-        keys("tab", "tab", "ret")
+        tap("[ Submit ]", 3)
         on_screen("Not sent: refused (429 requests)", "MIND Hub: a new request", "Second from the window")
         # The hub stopped: Submit keeps it as a draft on the device, and says it is not sent.
         hub.terminate()
@@ -12840,8 +12863,9 @@ def hub_window_check(args, disk):
         hub.terminate()
         hub.wait(timeout=10)
         shutil.rmtree(work, ignore_errors=True)
-    print("PASS: hub window (100003-APP-0202, item 5): a new request typed in improve window in wm and filed by Submit, its number "
-          "shown and its text at the hub; a second refused by band 0's one request a day, the form kept and not called sent; "
+    print("PASS: hub window (100003-APP-0202, items 5 and 3): a new request typed in improve window in wm and filed by Submit, its number "
+          "shown and its text at the hub; a second, reached by taps (a request's row opened it, Esc back, n new, the title's "
+          "label, Submit), refused by band 0's one request a day, the form kept and not called sent; "
           "with the hub stopped, kept as a draft and said not sent; the window opened again read the draft back, and Drop "
           "dropped it; one request at the hub (QEMU's 1280 x 800, a local tools/mindhub)", flush=True)
 
