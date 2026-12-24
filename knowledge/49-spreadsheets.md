@@ -24,6 +24,8 @@ Where a reader may expect something else:
 
 - **Rounding by powers of ten.** 2.675 is held as 2.67499999999999982236431605997495353221893310546875, so multiplying, rounding and dividing may give 2.67. People expect 2.68. `calc` rounds the 15 decimal digits a person sees.
 - **Circles.** To mark a circle when a cell being computed is met again is not enough: which cells get `#CIRC!` then depends on where the computing began. The circle is the strongly connected part of the graph (Tarjan's algorithm, with a list of its own in place of recursion).
+  - **With no list of its own for the cells in a circle** it is easy to get wrong. A cell that is done with keeps the number of the open cell it comes back to; that one may be closed into the circle later, and its number then means another cell or none. `calc` computed some books for ever by that (259-APP-0295). The tests written by hand and 4000 random changes had not shown it: circles need to be compared with every path from each cell to each.
+  - **A cell in a circle has to follow all its references,** not only up to the first that leads back, or the circle depends on where the search begins.
 - **Functions that stop early.** `SUM` may end at the first error, `AND` at the first `FALSE`. If the rest of the area is not asked for, a circle through the rest is found or not by chance. A function therefore needs its whole area first; `IF` and `IFERROR` need only the arguments they come to.
 
 A test of 4000 random changes, compared every tenth change with a new book holding the same cells, failed on the last of these, and the second was seen while mending it; the tests written by hand had passed.
@@ -43,6 +45,7 @@ Intel Core i3-12100, Linux, one core, `rustc` nightly-2026-10-02 with optimisati
 
 - **Memory:** 50 MiB for the 600 000 cells. A formula copied down a column is one tree, because its references are kept relative to its cell.
 - **Stack:** a formula of 64 nested functions needed between 128 and 192 KiB on x86-64. AArch64 was not measured.
+- **Formulas beside each other:** those one under another can be looked up as one, as a column is filled down. A row filled to the right, or a table with a formula of its own in each cell, has as many as cells, and comparing each changed cell with each formula takes the square of them: 1.9 s for 12 000 (259-APP-0295). In order by the part of the sheet they refer to (one column, 64 rows) it is 44 ms.
 - Not measured on MIND Core itself yet.
 
 ## Files
@@ -97,7 +100,7 @@ LibreOffice 24.2.7 does not follow the standard in five places. None of them giv
 
 ## Looks of cells in an `.ods`
 
-Found with LibreOffice 24.2.7 on Linux, by files it wrote from cells given their looks over UNO, and by comparing 18 properties of 70 cells in its file and in ours made from it.
+Found with LibreOffice 24.2.7 on Linux, by files it wrote from cells given their looks over UNO, and by comparing 18 properties of 108 places in its file and in ours made from it.
 
 - **A cell's style is made from another by name,** and says only what differs: `ce2` from `Default`, `Default` from `style:default-style` of the family `table-cell`. The usual font stands only in the last, so a reader that stops at `Default` loses it.
 - **A heading may take back what its parent has:** `fo:font-weight="normal"`, `fo:wrap-option="no-wrap"`, `style:use-window-font-color="true"` in place of a colour. These say something only where the parent says otherwise.
@@ -105,6 +108,9 @@ Found with LibreOffice 24.2.7 on Linux, by files it wrote from cells given their
 - **The place in a column takes two attributes:** `style:text-align-source="fix"` of the cell and `fo:text-align="start|center|end"` of the paragraph. With `value-type` the value's own place holds, whatever the second says (ODF 1.3 part 3, 20.364).
 - **A font is named by `style:font-name`,** the name of a `style:font-face` in the same document; `content.xml` and `styles.xml` each have their own list. `fo:font-family` in the style itself, with no list, is read as well.
 - **Whole rows and columns:** a coloured column is `table:default-cell-style-name` of its `table:table-column`; a coloured row is one cell repeated to the last column.
+  - A cell that names no style in such a column has the column's; one that is to look as usual says `Default`.
+  - The look of the last `table:table-column` goes on to the sheet's last column: a file that names six columns, the sixth coloured, has all after it coloured. So all 16 384 are to be named (259-APP-0294).
+  - After the last row in use a coloured column needs rows repeated to 1 048 576, which LibreOffice writes itself.
 - **Formats by conditions stand twice:** as `style:map` in the cell's style and as `calcext:conditional-formats` after the rows.
 
 **Colours of a file are for white paper.** Of LibreOffice's own cell styles `Heading 1` has black letters given as a colour, which on a dark screen means only "as usual". `calc` measures contrast with squares in place of the screen's curve; by WCAG's formula all 500 pairs of 25 grounds and 20 inks then have more than 2.5 to 1.

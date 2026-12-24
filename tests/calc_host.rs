@@ -15,8 +15,12 @@ mod eval;
 mod format;
 #[path = "../calc/src/formula.rs"]
 mod formula;
+#[path = "../calc/src/lines.rs"]
+mod lines;
 #[path = "../calc/src/functions.rs"]
 mod functions;
+#[path = "../calc/src/readers.rs"]
+mod readers;
 #[path = "../calc/src/value.rs"]
 mod value;
 mod maths {
@@ -322,6 +326,41 @@ fn long_columns_and_deep_chains() {
     assert_eq!(b.computed - before, 2);
 }
 
+/// Which cells are in a circle, against every path from each to each, whatever is changed after (259-APP-0295).
+#[test]
+fn circles_against_every_path() {
+    const WIDE: u32 = 5;
+    const HIGH: u32 = 6;
+    let mut state = 29u64;
+    let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state % sides) as u32 };
+    let (mut circles, mut free) = (0, 0);
+    for round in 0..800 {
+        let mut book = Book::new("Sheet1", PLAIN);
+        // What each cell looks at: a number at none.
+        let mut looks: Vec<Vec<Area>> = vec![Vec::new(); (WIDE * HIGH) as usize];
+        let place = |n: usize| At { sheet: 0, column: n as u32 % WIDE, row: n as u32 / WIDE };
+        let (often, size) = (1 + dice(4), 1 + dice(3) as u64);
+        for change in 0..WIDE * HIGH + 12 {
+            let n = if change < WIDE * HIGH { change as usize } else { dice((WIDE * HIGH) as u64) as usize };
+            looks[n] = if dice(5) < often { (0..=dice(2)).map(|_| { let (column, row) = (dice(WIDE as u64), dice(HIGH as u64)); Area { sheet: 0, columns: (column, (column + dice(size)).min(WIDE - 1)), rows: (row, (row + dice(size)).min(HIGH - 1)) } }).collect() } else { Vec::new() };
+            let name = |column: u32, row: u32| format!("{}{}", column_name(column), row + 1);
+            let ranges: Vec<String> = looks[n].iter().map(|area| format!("{}:{}", name(area.columns.0, area.rows.0), name(area.columns.1, area.rows.1))).collect();
+            // COUNT waits for all its cells and passes over errors: what only looks at a circle has a number.
+            book.enter(place(n), &if ranges.is_empty() { "1".into() } else { format!("=COUNT({})", ranges.join(",")) }).unwrap();
+            if change + 1 < WIDE * HIGH { continue; }
+            book.compute();
+            let mut paths: Vec<Vec<bool>> = (0..looks.len()).map(|from| (0..looks.len()).map(|to| looks[from].iter().any(|area| area.has(place(to)))).collect()).collect();
+            for by in 0..paths.len() { for from in 0..paths.len() { if paths[from][by] { for to in 0..paths.len() { paths[from][to] |= paths[by][to]; } } } }
+            for n in 0..paths.len() {
+                let value = book.value(place(n));
+                assert_eq!(*value == Value::Error(Error::Circ), paths[n][n], "round {round}, change {change}, {}: {value:?} of {:?}", name(place(n).column, place(n).row), book.typed_text(place(n)));
+                if paths[n][n] { circles += 1 } else { free += 1 }
+            }
+        }
+    }
+    assert!(circles > 50_000 && free > 50_000, "{circles} {free}");
+}
+
 #[test]
 fn circles_are_found() {
     let mut b = book(&[("A1", "=A1+1"), ("B1", "=C1"), ("C1", "=D1"), ("D1", "=B1+1"), ("E1", "=B1*2"), ("F1", "=SUM(F1:F5)"), ("G1", "=IFERROR(B1,\"round\")"), ("H1", "1")]);
@@ -482,6 +521,58 @@ fn sheets_and_names() {
     b.name("COSTS", None).unwrap();
     b.compute();
     assert_eq!(cell(&b, "B1"), "#NAME?");
+}
+
+/// A wide table whose formulas are all different: what depends on a change is found among them (259-APP-0295).
+#[test]
+fn wide_tables_are_computed_again() {
+    const WIDE: u32 = 40;
+    const HIGH: u32 = 90;
+    const LONG: u32 = 4000;
+    let mut state = 17u64;
+    let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state % sides) as u32 };
+    let mut b = Book::new("Sheet1", PLAIN);
+    let two = b.add_sheet("Two").unwrap();
+    b.name("rates", Some(area("B1:F3"))).unwrap();
+    for row in 0..HIGH { for column in 0..WIDE {
+        let name = |column: u32, row: u32, fixed: u32| format!("{}{}{}{}", if fixed & 1 != 0 { "$" } else { "" }, column_name(column), if fixed & 2 != 0 { "$" } else { "" }, row + 1);
+        let n = row * WIDE + column;
+        // Only what is before it in the table, so that there are no circles.
+        let text = match dice(10) {
+            _ if row < 3 || column == 0 => n.to_string(),
+            0..=3 => format!("={}*1.01+{n}", name(column - 1, row, dice(4))),
+            4 => format!("=SUM({}:{})+{n}", name(dice(column as u64), row, dice(4)), name(column - 1, row, dice(4))),
+            5 => format!("=SUM({}:{})/{}", name(column, dice(row as u64), dice(4)), name(column, row - 1, dice(4)), n + 1),
+            6 => format!("=Two!{}+{n}", name(dice(3), dice(400), dice(4))),
+            7 => format!("=SUM(rates)*{}", dice(50)),
+            8 => format!("=MAX($A$1:{})", name(column, row - 1, dice(4))),
+            _ => dice(1000).to_string(),
+        };
+        b.enter(At { sheet: 0, column, row }, &text).unwrap();
+    } }
+    for row in 0..400 { b.enter(At { sheet: two, column: 0, row }, &row.to_string()).unwrap(); }
+    b.compute();
+    let all = |b: &Book| [0, two].iter().flat_map(|&sheet| b.held(book::all_of(sheet))).map(|(at, cell)| (at, cell.value)).collect::<Vec<_>>();
+    for step in 0..60 {
+        let to = if dice(4) == 0 { At { sheet: two, column: dice(3), row: dice(400) } } else { At { sheet: 0, column: dice(8), row: if dice(2) == 0 { dice(3) } else { dice(HIGH as u64) } } };
+        b.enter(to, &dice(5000).to_string()).unwrap();
+        let before = b.computed;
+        b.compute();
+        let (again, found) = (b.computed - before, all(&b));
+        b.all_wait();
+        b.compute();
+        assert!(found == all(&b), "{step} {to:?}");
+        assert!(again <= WIDE as u64 * HIGH as u64, "{again}");
+    }
+    // A long row, each cell made from the one before it: found one after another.
+    let mut b = Book::new("Sheet1", PLAIN);
+    b.enter(at("A1"), "1").unwrap();
+    for column in 1..LONG { b.enter(At { sheet: 0, column, row: 0 }, &format!("={}1+1", column_name(column - 1))).unwrap(); }
+    for start in 1..30 {
+        b.enter(at("A1"), &start.to_string()).unwrap();
+        b.compute();
+        assert_eq!(*b.value(At { sheet: 0, column: LONG - 1, row: 0 }), Value::Number((LONG - 1 + start) as f64));
+    }
 }
 
 /// Changes at random: what is computed again is what a book computed from the start has.

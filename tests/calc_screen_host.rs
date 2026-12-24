@@ -34,8 +34,12 @@ mod filters;
 mod format;
 #[path = "../calc/src/formula.rs"]
 mod formula;
+#[path = "../calc/src/lines.rs"]
+mod lines;
 #[path = "../calc/src/functions.rs"]
 mod functions;
+#[path = "../calc/src/readers.rs"]
+mod readers;
 #[path = "../libmind/src/fs/volumes.rs"]
 mod fs;
 #[path = "../libmind/src/inflate.rs"]
@@ -74,13 +78,15 @@ const CLIPBOARD: usize = 65536;
 use abi::*;
 use std::collections::BTreeMap;
 use book::Book;
-use face::Side;
+use book::all_of;
+use face::{Face, Side};
+use lines::Lines;
 use formula::{column_name, read_range, Area, At, COLUMNS, ROWS};
 use keys::{event, Key};
 use screen::{Outcome, Screen};
 use tui::{Cell, Grid, CLASSIC};
-use value::Locale;
-use work::{area_name, Find, Place, What, Work};
+use value::{Locale, Value};
+use work::{area_name, Find, Place, What, Whole, Work};
 
 fn new() -> Screen { let mut screen = Screen::new(Work::new(Book::new("Sheet1", Locale::default()))); draw(&mut screen, 80, 25); screen }
 fn key(code: u16, mods: u8) -> Key { Key(event(code, 0, mods)) }
@@ -806,16 +812,18 @@ fn undo_against_what_was() {
             let sheets = work.book.sheets().to_vec();
             let sheet = sheets[dice(sheets.len() as u64) as usize];
             let from = At { sheet, column: dice(5) as u32, row: dice(8) as u32 };
-            work.place = Place { anchor: (dice(2) == 0).then(|| At { sheet, column: from.column + dice(3) as u32, row: from.row + dice(3) as u32 }), ..Place::at(from) };
+            work.place = Place { anchor: (dice(2) == 0).then(|| At { sheet, column: from.column + dice(3) as u32, row: from.row + dice(3) as u32 }), whole: match dice(24) { 0..=2 => Whole::Columns, 3..=5 => Whole::Rows, 6 => Whole::All, _ => Whole::No }, ..Place::at(from) };
             let steps = work.steps().0;
+            // Whole rows are not filled: 16 384 cells at each step would make this long.
+            let part = work.place.whole == Whole::No;
             let which = dice(18) as usize;
             match which {
-                0 | 1 => { let text = ["7", "2026-12-24", "Item 1", "", "12%"][dice(5) as usize]; work.enter(text, dice(3) == 0).unwrap(); }
-                2 | 3 => { let text = format!("={}{}{}:{}{})+{}", ["SUM(", "SUBTOTAL(9,", "SUBTOTAL(103,"][dice(3) as usize], column_name(dice(5) as u32), dice(8) + 1, column_name(dice(5) as u32), dice(8) + 1, dice(9)); work.enter(&text, dice(3) == 0).unwrap(); }
+                0 | 1 => { let text = ["7", "2026-12-24", "Item 1", "", "12%"][dice(5) as usize]; let _ = work.enter(text, part && dice(3) == 0); }
+                2 | 3 => { let text = format!("={}{}{}:{}{})+{}", ["SUM(", "SUBTOTAL(9,", "SUBTOTAL(103,"][dice(3) as usize], column_name(dice(5) as u32), dice(8) + 1, column_name(dice(5) as u32), dice(8) + 1, dice(9)); let _ = work.enter(&text, part && dice(3) == 0); }
                 4 => work.clear(),
                 5 | 6 => if let Ok(clip) = work.clip(which == 6) { let to = At { sheet: sheets[dice(sheets.len() as u64) as usize], column: dice(6) as u32, row: dice(9) as u32 }; work.place = Place::at(to); let _ = work.paste(&clip, [What::All, What::Values, What::Formats][if which == 6 { 0 } else { dice(3) as usize }]); }
-                7 => { let _ = work.fill(dice(2) == 0); }
-                8 => { let _ = work.series(dice(2) == 0); }
+                7 if part => { let _ = work.fill(dice(2) == 0); }
+                8 if part => { let _ = work.series(dice(2) == 0); }
                 9 => { let _ = work.shift(dice(2) == 0, dice(2) == 0); }
                 10 => { let _ = work.format(["0.00", "0%", "General"][dice(3) as usize]); }
                 11 => { let name = work.free_name(); match dice(4) { 0 | 1 => { let _ = work.add_sheet(&name); } 2 => { let _ = work.rename_sheet(&name); } _ => { let _ = if dice(2) == 0 { work.remove_sheet() } else { work.move_sheet(true); Ok(()) }; } } }
@@ -846,13 +854,140 @@ fn undo_against_what_was() {
         let mut fresh = Book::new("Sheet1", Locale::default());
         let numbers: Vec<u32> = work.book.sheets().to_vec();
         if numbers == [0] && work.book.names().next().is_none() {
-            fresh.sheet_mut(0).unwrap().look = work.book.sheet(0).unwrap().look.clone();
-            for (at, _) in work.book.held(Area { sheet: 0, columns: (0, 40), rows: (0, 60) }) { fresh.set_format(at, &work.book.style(at).format.clone()).unwrap(); fresh.enter(at, &work.book.typed_text(at)).unwrap(); }
+            // Its styles have other numbers.
+            fresh.sheet_mut(0).unwrap().look = book::Look { columns: Lines::NONE, rows: Lines::NONE, ..work.book.sheet(0).unwrap().look.clone() };
+            for (at, _) in work.book.held(Area { sheet: 0, columns: (0, 40), rows: (0, 60) }) {
+                // What is typed may bring a format along, and is read by the one that is there.
+                let format = work.book.style(at).format.clone();
+                fresh.set_format(at, &format).unwrap();
+                fresh.enter(at, &work.book.typed_text(at)).unwrap();
+                fresh.set_format(at, &format).unwrap();
+            }
             fresh.compute();
             for (at, _) in work.book.held(Area { sheet: 0, columns: (0, 40), rows: (0, 60) }) { assert_eq!(fresh.shown(at), work.book.shown(at), "{at:?}"); }
         }
     }
     assert!(did.iter().all(|&count| count > 20), "{did:?}");
+}
+
+/// Whole columns and rows with a look (259-APP-0294): any changes, against a model that knows how each place looks by
+/// itself. The places are the first ones and some far off; what is put in among them is taken from the book.
+#[test]
+fn lines_against_places() {
+    type There = std::collections::BTreeMap<At, (String, String)>;
+    let mut state = 7u64;
+    let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
+    let (columns, rows): (Vec<u32>, Vec<u32>) = ((0..9).chain([100, COLUMNS - 1]).collect(), (0..14).chain([1000, ROWS - 1]).collect());
+    let is = |book: &Book, at: At| { let style = book.style(at); (book.typed_text(at), format!("{} {:?}", style.format, style.face)) };
+    let mut did = [0; 9];
+    for _ in 0..150 {
+        let mut book = Book::new("One", Locale::default());
+        book.add_sheet("Two").unwrap();
+        let all: Vec<At> = [0, 1].iter().flat_map(|&sheet| columns.iter().flat_map({ let rows = &rows; move |&column| rows.iter().map(move |&row| At { sheet, column, row }) })).collect();
+        let mut work = Work::new(book);
+        let mut model: There = all.iter().map(|&at| (at, is(&work.book, at))).collect();
+        for step in 0..40 {
+            let from = At { sheet: dice(2) as u32, column: dice(5) as u32, row: dice(9) as u32 };
+            let whole = match dice(8) { 0 | 1 => Whole::Columns, 2 | 3 => Whole::Rows, 4 if dice(4) == 0 => Whole::All, _ => Whole::No };
+            work.place = Place { anchor: (dice(2) == 0).then(|| At { sheet: from.sheet, column: from.column + dice(3) as u32, row: from.row + dice(3) as u32 }), whole, ..Place::at(from) };
+            let area = work.place.area();
+            let was = model.clone();
+            let which = dice(9) as usize;
+            let mut to = area;
+            let done = match which {
+                0 => { let text = ["7", "word", "", "1.5"][dice(4) as usize]; let many = whole == Whole::No && dice(2) == 0; let style = was[&from].1.clone(); for (at, there) in &mut model { if *at == from { there.0 = text.into(); } else if many && area.has(*at) { *there = (text.into(), style.clone()); } } work.enter(text, many).map_err(|wrong| wrong.why) }
+                1 => { for (at, there) in &mut model { if area.has(*at) { there.0.clear(); } } work.clear(); Ok(()) }
+                2..=4 => {
+                    let colour = Some([0xFFFF00, 0x123456][dice(2) as usize]);
+                    let change: Box<dyn Fn(&mut Face)> = match dice(4) { 0 => Box::new(|face| face.bold = !face.bold), 1 => Box::new(move |face| face.ground = colour), 2 => Box::new(|face| face.side = Side::Middle), _ => Box::new(|face| *face = Face::default()) };
+                    // What it does to a look, by a book of its own.
+                    for (at, there) in &mut model { if area.has(*at) { let mut style = work.book.style(*at).clone(); change(&mut style.face); there.1 = format!("{} {:?}", style.format, style.face); } }
+                    work.face(change)
+                }
+                5 | 6 => {
+                    let (what, clip) = ([What::All, What::All, What::Values, What::Formats][if which == 6 { 0 } else { dice(4) as usize }], work.clip(which == 6).unwrap());
+                    let at = At { sheet: dice(2) as u32, column: if matches!(whole, Whole::Rows | Whole::All) { 0 } else { dice(6) as u32 }, row: if matches!(whole, Whole::Columns | Whole::All) { 0 } else { dice(10) as u32 } };
+                    work.place = Place::at(at);
+                    to = Area { sheet: at.sheet, columns: (at.column, at.column + area.width() - 1), rows: (at.row, at.row + area.height() - 1) };
+                    let done = work.paste(&clip, what);
+                    for (place, there) in &mut model {
+                        if to.has(*place) {
+                            match was.get(&At { sheet: area.sheet, column: place.column - at.column + area.columns.0, row: place.row - at.row + area.rows.0 }) {
+                                Some(source) => match what { What::All => *there = source.clone(), What::Formats => there.1 = source.1.clone(), What::Values => if !source.0.is_empty() { there.0 = source.0.clone(); } },
+                                None => *there = is(&work.book, *place),
+                            }
+                        } else if which == 6 && area.has(*place) { *there = (String::new(), is(&work.book, *place).1); }
+                    }
+                    done
+                }
+                7 => {
+                    let down = dice(2) == 0;
+                    // From the first of them, or for a single one from the one before.
+                    let far = if whole != Whole::No { None } else if down { if area.height() > 1 { Some(area.rows.0) } else { area.rows.0.checked_sub(1) } } else if area.width() > 1 { Some(area.columns.0) } else { area.columns.0.checked_sub(1) };
+                    if let Some(first) = far { for (at, there) in &mut model { if area.has(*at) { *there = was[&if down { At { row: first, ..*at } } else { At { column: first, ..*at } }].clone(); } } work.fill(down) } else { Ok(()) }
+                }
+                _ => {
+                    let (lines, out) = (dice(2) == 0, dice(2) == 0);
+                    if matches!(whole, Whole::No) || matches!((whole, lines), (Whole::Rows, true) | (Whole::Columns, false)) {
+                        let (first, count) = if lines { (area.rows.0, area.height()) } else { (area.columns.0, area.width()) };
+                        let done = work.shift(lines, out);
+                        if done.is_ok() {
+                            for (at, there) in &mut model {
+                                if at.sheet != area.sheet { continue; }
+                                let line = if lines { at.row } else { at.column };
+                                let source = if line < first { Some(line) } else if out { Some(line + count) } else { (line >= first + count).then(|| line - count) };
+                                let source = source.map(|line| if lines { At { row: line, ..*at } } else { At { column: line, ..*at } });
+                                *there = match source.and_then(|source| was.get(&source)) { Some(source) => source.clone(), None => { let mut is = is(&work.book, *at); if source.is_none() { is.0.clear(); } is } };
+                            }
+                        }
+                        done
+                    } else { Ok(()) }
+                }
+            };
+            match done { Ok(()) => did[which] += 1, Err(why) => { assert!(which == 8 && why.contains("no room"), "{which} {whole:?} {area:?} {to:?}: {why}"); model = was; } }
+            for (at, there) in &model { assert_eq!(&is(&work.book, *at), there, "step {step}: {which} {whole:?} of {area:?} to {to:?}, at {at:?}"); }
+            // A cell with nothing in it is held only where its place would look otherwise.
+            for sheet in [0, 1] { let look = &work.book.sheet(sheet).unwrap().look; for (at, cell) in work.book.held(all_of(sheet)) { assert!(cell.value != Value::Empty || cell.style != look.style(at.column, at.row), "step {step}: {which} {whole:?}, {at:?}"); } }
+        }
+        while work.undo().is_some() {}
+        assert!(work.book.cells() == 0 && !work.look().is_lined());
+    }
+    assert!(did.iter().all(|&count| count > 100), "{did:?}");
+}
+
+/// Whole columns and rows get a look from the screen: what is typed there has it, and it is seen to the last row.
+#[test]
+fn looks_of_lines() {
+    let mut s = new();
+    typed(&mut s, "Name\tPrice\nTea\t1.5\nMilk\t2\n");
+    let ground = |s: &Screen, name: &str| s.work.book.style(at(name)).face.ground;
+    goto(&mut s, "B2");
+    s.work.place.whole = Whole::Columns;
+    s.work.face(|face| face.ground = Some(0xFFFF00)).unwrap();
+    s.work.format("0.00").unwrap();
+    assert_eq!((ground(&s, "B1"), ground(&s, "B1048576"), ground(&s, "C5"), shown(&s, "B3").as_str()), (Some(0xFFFF00), Some(0xFFFF00), None, "2.00"));
+    // Three cells are held and one run, not a million.
+    assert_eq!((s.work.book.cells(), s.work.book.sheet(0).unwrap().look.columns.runs().len()), (6, 1));
+    goto(&mut s, "B900");
+    typed(&mut s, "7\n");
+    assert_eq!((shown(&s, "B900").as_str(), ground(&s, "B900")), ("7.00", Some(0xFFFF00)));
+    let yellow = draw(&mut s, 80, 25).1.chunks(80).filter(|row| row.iter().any(|cell| cell.style.bg == 0xFFFF00)).count();
+    assert!(yellow > 15, "{yellow}");
+    // A bold row across it: where they meet both are seen.
+    goto(&mut s, "A2");
+    s.work.place.whole = Whole::Rows;
+    ctrl(&mut s, 'b');
+    let look = |s: &Screen, name: &str| s.work.book.style(at(name)).face.in_words();
+    assert_eq!([look(&s, "A2"), look(&s, "B2"), look(&s, "C2"), look(&s, "XFD2"), look(&s, "B3")], ["bold", "bold, on yellow", "bold", "bold", "on yellow"]);
+    // A cell with the usual look stays so when the column gets another colour and is put in order with its row.
+    goto(&mut s, "B3");
+    s.work.as_usual().unwrap();
+    assert_eq!((look(&s, "B3").as_str(), shown(&s, "B3").as_str()), ("", "2"));
+    let area = Area { sheet: 0, columns: (0, 1), rows: (0, 2) };
+    s.work.sort(area, true, &[work::By { column: 1, down: true }]).unwrap();
+    assert_eq!((shown(&s, "A2").as_str(), look(&s, "B2").as_str(), look(&s, "A2").as_str(), look(&s, "B3").as_str(), look(&s, "C2").as_str()), ("Milk", "", "", "bold, on yellow", "bold"));
+    while s.work.undo().is_some() {}
+    assert!(!s.work.look().is_lined() && s.work.book.cells() == 0);
 }
 
 /// A table is put in order and filtered as from the menu and the dialogs (259-APP-0292).
