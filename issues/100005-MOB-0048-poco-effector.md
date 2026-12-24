@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, B125 confirmed over USB, wireless log timed out, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, B127 confirmed, six Wi-Fi logs and USB recovery, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -131,8 +131,7 @@ On B121 a wireless log completed, the next timed out returning the result, and a
 Effector confirmed A124 via USB with B123 as fallback. The first new
 heartbeat did not advertise standalone reboot. The owner can now set or
 remove that rule in the [key menu](100005-MOB-0062-poco-key-menu.md).
-The catalog offer and a separately authorized restart are still untested
-on this release.
+The catalog offer remains open. See the later A124 restart check below.
 
 [Handset evidence](../docs/boards/poco-c40-wifi.md#a124-via-usb-and-the-local-reboot-permission-2026-12-23-utc).
 
@@ -159,3 +158,7 @@ boot ID, the grant still enabled and confirmed A124 still selected.
 ### B125, 2026-12-24 UTC
 
 Effector confirmed B125 with A124 as fallback. The separate reboot permission persisted. The agent contacted the server with the USB relay paused but the requested ring timed out. A fresh ring returned after wired recovery. [Handset run](../docs/boards/poco-c40-wifi.md#a124-on-standby-and-b125-over-usb-2026-12-24-utc).
+
+### A126 and B127, 2026-12-24 UTC
+
+[A126 and B127 on the handset](../docs/boards/poco-c40-wifi.md#a126-and-b127-usb-and-wi-fi-2026-12-24-utc). Both paired versions confirmed via USB. Both returned three new logs per Wi-Fi interval twice and restored USB priority. B127 isolated 60 lost replies between WLAN and the stack in ten minutes. Saved association only.

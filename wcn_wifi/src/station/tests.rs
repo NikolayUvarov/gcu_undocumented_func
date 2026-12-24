@@ -48,6 +48,7 @@ impl Pool for Memory {
 
 #[derive(Default)]
 struct Io {
+    completion: Option<DataStatus>,
     reclaim: bool,
     fail: &'static str,
     dma: Memory,
@@ -128,9 +129,20 @@ impl PeerIo for Io {
     fn next(&mut self, _: &mut [u8]) -> Result<Incoming, Error> { Ok(Incoming::Idle) }
     fn data(&mut self, eth: &[u8]) -> Result<(), Error> {
         if self.fail == "data-busy" { self.fail = ""; return Err(Error::Busy); }
-        if self.fail == "data-noack" { self.fail = ""; return Err(Error::NoAck); }
+        if self.completion.is_some() { return Err(Error::Busy); }
         if self.fail == "data-fatal" { return Err(Error::Transport); }
-        self.ethernet(eth, false)
+        self.completion = Some(if self.fail == "data-noack" {
+            self.fail = "";
+            DataStatus::NoAck
+        } else {
+            self.ethernet(eth, false)?;
+            DataStatus::Ack
+        });
+        Ok(())
+    }
+    fn poll_data(&mut self) -> Result<Option<DataStatus>, Error> {
+        if self.fail == "data-stale" && self.completion.is_some() { return Err(Error::Transport); }
+        Ok(self.completion.take())
     }
     fn ethernet(&mut self, eth: &[u8], no_encrypt: bool) -> Result<(), Error> {
         if eth[12..14] == [8, 6] {
@@ -439,6 +451,11 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     eth[6..12].copy_from_slice(&OWN);
     assert_eq!(s.data_counts(), (0, 0));
     s.send(&eth).unwrap();
+    assert_eq!(s.data_counts(), (0, 0));
+    assert_eq!(s.send(&eth), Err(Error::Busy));
+    s.pump(&[0; 32], 8).unwrap();
+    assert_eq!(s.take_completion(), Some(DataStatus::Ack));
+    assert_eq!(s.take_completion(), None);
     assert_eq!(s.data_counts(), (1, 0));
     eth[12..14].copy_from_slice(&[0x88, 0x8e]);
     assert_eq!(s.send(&eth), Err(Error::Refused));
@@ -1117,7 +1134,10 @@ fn unacknowledged_data_keeps_the_link_but_a_transport_fault_ends_it() {
             assert_eq!(s.data_counts(), (0, 0));
             assert!(matches!(s.event(), Some(RadioEvent::LinkDown { .. })));
         } else {
-            assert_eq!(s.send(&eth), Err(Error::NoAck));
+            assert_eq!(s.send(&eth), Ok(()));
+            assert_eq!(s.data_counts(), (0, 0));
+            s.pump(&[0; 32], 8).unwrap();
+            assert_eq!(s.take_completion(), Some(DataStatus::NoAck));
             assert!(s.linked() && s.event().is_none());
             assert_eq!(s.data_counts(), (1, 1));
             eth[12..14].copy_from_slice(&[0x88, 0x8e]);
@@ -1129,7 +1149,7 @@ fn unacknowledged_data_keeps_the_link_but_a_transport_fault_ends_it() {
 
 #[test]
 fn data_counts_exclude_busy_rejected_and_control_frames() {
-    for (failure, expected, lost) in [("data-noack", Error::NoAck, 1), ("data-busy", Error::Busy, 0)] {
+    for (failure, expected, lost) in [("data-noack", Ok(()), 1), ("data-busy", Err(Error::Busy), 0)] {
         let mut r = radio(&scan::own_rsne());
         let mut io = Io::default();
         io.fail = failure;
@@ -1141,11 +1161,32 @@ fn data_counts_exclude_busy_rejected_and_control_frames() {
         eth[6..12].copy_from_slice(&OWN);
         eth[12..14].copy_from_slice(&[8, 6]);
         assert_eq!(s.data_counts(), (0, 0));
-        assert_eq!(s.send(&eth), Err(expected));
+        assert_eq!(s.send(&eth), expected);
+        assert_eq!(s.data_counts(), (0, 0));
+        s.pump(&[0; 32], 8).unwrap();
         assert_eq!(s.data_counts(), (lost, lost));
         s.send(&eth).unwrap();
+        s.pump(&[0; 32], 9).unwrap();
         eth[12..14].copy_from_slice(&[0x88, 0x8e]);
         assert_eq!(s.send(&eth), Err(Error::Refused));
         assert_eq!(s.data_counts(), (lost + 1, lost));
     }
+}
+
+#[test]
+fn invalid_completion_after_submission_disconnects_even_without_a_new_request() {
+    let mut r = radio(&scan::own_rsne());
+    let mut io = Io { fail: "data-stale", group: 2, ..Io::default() };
+    let mut s = join(&mut r, &mut io);
+    associate(&mut s);
+    s.phase = Phase::Up;
+    let mut eth = ethernet(&[0; 46]);
+    eth[6..12].copy_from_slice(&OWN);
+    eth[12..14].copy_from_slice(&[8, 6]);
+    s.send(&eth).unwrap();
+    assert_eq!(s.pump(&[0; 32], 8), Err(Error::Transport));
+    assert_eq!(s.join_check().step, "DATA COMPLETION");
+    assert_eq!(s.data_counts(), (0, 0));
+    assert!(matches!(s.event(), Some(RadioEvent::LinkDown { .. })));
+    assert!(!s.linked() && !s.radio.ready);
 }

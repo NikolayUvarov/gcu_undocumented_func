@@ -3,7 +3,7 @@ use crate::ce::{ce_base, CeBus, REG_CURRENT_DRRI, REG_CURRENT_SRRI, REG_DR_BA_LO
     REG_SR_BA_LO, REG_SR_WR_INDEX};
 use crate::htc::{self, Event, Htc};
 use crate::htt_transmit::Transmitter;
-use crate::station::{Error, Incoming, PeerIo};
+use crate::station::{DataStatus, Error, Incoming, PeerIo};
 use crate::wmi_htt::{self as wmi, Pool, WmiIter, WmiWriter, BUF, SURVEY_POOL_SIZE};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -163,6 +163,7 @@ pub struct Device<'a, I, D> {
     sent: usize,
     tx: Transmitter,
     tx_check: TxCheck,
+    data_since: Option<usize>,
     bank: bool,
     started: bool,
     up: bool,
@@ -192,7 +193,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.len() != SURVEY_POOL_SIZE || dma.base() == 0 || dma.base() & 4095 != 0
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
-            tx: Transmitter::new(), tx_check: TxCheck::default(), bank: false, started: false, up: false, ap: None, peers: PeerIds::default(),
+            tx: Transmitter::new(), tx_check: TxCheck::default(), data_since: None, bank: false, started: false, up: false, ap: None, peers: PeerIds::default(),
             removing: false, delete_reply: None, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(),
             flow_pool: None, flow_failure: None, policy: Policy::world(), channel: 0, narrow_list: false, scan: ScanCheck::default(), check: Check::default(), measured: None };
         device.ready(1, 1024, 32, 1)?;
@@ -550,6 +551,8 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
 
     fn teardown(&mut self, linked_rx: Option<&mut wmi::WcnRadio>) -> Result<(), Error> {
         if self.failed { return Err(Error::Transport); }
+        // A leaving peer must retire both DMA references before DOWN or reuse.
+        while self.data_since.is_some() { self.poll_data()?; }
         self.stage = "CLEAR DOWN";
         let ap = self.ap.ok_or(Error::Transport)?;
         let mut buf = [0; 128];
@@ -630,6 +633,14 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         Ok(())
     }
 
+    fn tx_progress(&mut self) -> Result<Option<bool>, Error> {
+        self.tx_check.step = "COPY";
+        self.tx_check.copied = self.tx.reap(self.io, self.dma).map_err(|_| Error::Transport)?;
+        self.tx_check.step = "STATUS";
+        self.defer(true)?;
+        self.tx.finish(self.dma).map_err(|_| Error::Transport)
+    }
+
     fn transmit(&mut self, eth: &[u8], no_encrypt: bool) -> Result<bool, Error> {
         if self.failed || !self.up || self.peers.empty() || self.policy.cap(self.channel).is_none() {
             return Err(Error::Transport);
@@ -652,11 +663,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             self.tx_check = TxCheck { step: "SUBMIT", attempts, submitted_ms, ..TxCheck::default() };
             self.tx.submit(self.io, self.dma, eth, no_encrypt).map_err(|_| Error::Transport)?;
             loop {
-                self.tx_check.step = "COPY";
-                self.tx_check.copied = self.tx.reap(self.io, self.dma).map_err(|_| Error::Transport)?;
-                self.tx_check.step = "STATUS";
-                self.defer(true)?;
-                if let Some(ok) = self.tx.finish(self.dma).map_err(|_| Error::Transport)? {
+                if let Some(ok) = self.tx_progress()? {
                     self.tx_check.step = "DONE";
                     // Only an explicitly unacknowledged EAPOL reply may reuse its bytes with a fresh descriptor.
                     if ok || !eapol || self.tx_check.status != Some(2) || attempts == 3 { return Ok(ok); }
@@ -716,9 +723,47 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
     }
 
     fn data(&mut self, frame: &[u8]) -> Result<(), Error> {
-        // Drain a receive burst before accepting more data. Control messages still follow the original deadline.
-        if !self.failed && self.queue.count >= 8 { return Err(Error::Busy); }
-        self.ethernet(frame, false)
+        if self.failed || !self.up || self.peers.empty() || self.policy.cap(self.channel).is_none() {
+            return Err(Error::Transport);
+        }
+        if self.data_since.is_some() || self.queue.count >= 8 { return Err(Error::Busy); }
+        self.stage = "HTT TX";
+        self.tx_check = TxCheck { step: "SUBMIT", attempts: 1, ..TxCheck::default() };
+        let start = (self.now)();
+        if self.tx.submit(self.io, self.dma, frame, false).is_err() {
+            self.poison();
+            return Err(Error::Transport);
+        }
+        self.data_since = Some(start);
+        Ok(())
+    }
+
+    fn poll_data(&mut self) -> Result<Option<DataStatus>, Error> {
+        if self.failed { return Err(Error::Transport); }
+        let Some(start) = self.data_since else { return Ok(None); };
+        self.tx_check.elapsed = (self.now)().wrapping_sub(start);
+        if self.tx_check.elapsed >= WAIT {
+            self.tx_check.step = "TIMEOUT";
+            self.poison();
+            return Err(Error::Transport);
+        }
+        let result = self.tx_progress();
+        self.tx_check.deferred = self.queue.count;
+        let status = match (result, self.tx_check.status) {
+            (Ok(None), _) => return Ok(None),
+            (Ok(Some(true)), Some(0)) => DataStatus::Ack,
+            (Ok(Some(false)), Some(1)) => DataStatus::Discard,
+            (Ok(Some(false)), Some(2)) => DataStatus::NoAck,
+            (Ok(Some(false)), Some(3)) => DataStatus::Postpone,
+            _ => {
+                self.tx_check.step = "INVALID";
+                self.poison();
+                return Err(Error::Transport);
+            }
+        };
+        self.tx_check.step = "DONE";
+        self.data_since = None;
+        Ok(Some(status))
     }
 
     fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> Result<(), Error> {
@@ -733,6 +778,8 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
     }
 
     fn next(&mut self, out: &mut [u8]) -> Result<Incoming, Error> {
+        // A queued rekey must not overwrite an outstanding data descriptor.
+        if !self.failed && self.data_since.is_some() { return Ok(Incoming::Idle); }
         let result = self.get(out);
         if result.is_err() { self.poison(); }
         result

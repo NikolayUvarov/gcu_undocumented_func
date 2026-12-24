@@ -1492,3 +1492,66 @@ SHA-256 on LEG9, private release and Effector records
 - Confirmation ring `871a7b7a3dffa99cbc73458012a70f759f87370cca7c2d458ff5330bb17fcb09`
 - Before relay pause `c557aa42f6db4e5f1b4e0dfccec42ef8d57ec7eb8db1791695fa43da436d215b`
 - After relay recovery `aaecbf69838bd693eb43c47ef3ba9ccff62081b305b45fc2ae5bfe3e268a2557`
+
+### A126 and B127 USB and Wi-Fi (2026-12-24 UTC)
+
+The paired SD56 builds on edaa5caaa and 98cd58f44 used the same
+handset, saved profile, USB priority and UZ channel 8 at the paired
+limit. Effector installed and confirmed A126 (fallback B125) then
+B127 (fallback A126) over USB. The separate restart grant persisted.
+Before installation AAVMF selected each new slot and rejected both
+an exhausted trial and a changed payload. These are paired test
+builds. They do not establish support for an unpaired radio.
+
+For each session the host paused the USB relay twice with the cable
+still attached. Three new log requests completed through Wi-Fi each
+time. Restoring the relay returned priority to card 0. Each cycle
+used the original boot ID. Times are seconds since boot except the
+last column, seconds since the start of each wireless check.
+
+| Slot | Card 2 lease | Default cards 0 → 2 → 0 → 2 → 0 | Wireless log arrivals |
+|---|---|---|---|
+| A126 | 15.313 | 5.401, 102.556, 191.015, 308.942, 397.887 | 31.8, 56.2, 86.3 / 25.6, 62.5, 87.0 |
+| B127 | 85.777 | 4.425, 148.082, 231.731, 444.801, 540.474 | 33.6, 57.4, 81.4 / 30.8, 72.6, 93.8 |
+
+A126's first seven complete minutes had 1,197 successful WCN
+completions, 96 without an ACK, no busy, other error or lost WCN
+reply. The stack counted 1,161 taken, 73 refused and 71 unanswered.
+On B127 the first ten complete minutes had 1,028 successful WCN
+completions, 77 without an ACK and again zero in the other three
+categories. WLAN returned 1,001 positive and 44 negative results.
+Replies for another 27 positive and 33 negative results failed at
+the WLAN to stack boundary. The stack counted 1,002 taken, 45
+refused and 60 unanswered. These are independent sampling windows
+with different endpoints, not a trace of individual packets.
+
+The synchronous WCN data send can wait 500 ms inside a 250 ms stack
+turn. NET reviewed the counters and proposed deferred completion
+in 6d78e9697. A missing reply cannot justify replaying a frame.
+A fresh catalog offer, manual password correction and reconnection
+after radio loss remain open.
+
+Private log SHA-256 values (no addresses or credentials)
+
+- 126 release `4cc62edf9373b3cbead7448e25a49eeed398f63df7c2f27c9fb0d83fd3066ee2`
+- 126 after.log `174109734d1c03320ca109e6569409887222a6cea540479e0449796008427120`
+- 126 ring-092322.log `2b41df255bbf3f70a532288977e433469b01b8011288dcd650654df3caf073c8`
+- 126 cycle1-wifi1.log `d807c779ed0de9137cbdcf29774e4ee9f3a64e6e0e4d1eaa0dce40fb9119b920`
+- 126 cycle1-wifi2.log `4d7e91a73c46f0976e752ca0100062b17c486d30aa8481aa1686ed462ea42180`
+- 126 cycle1-wifi3.log `66f7b8d2a380169f1047e1e35fde6ce5e5d3cf579ca44312879dd3977f0d7a9d`
+- 126 cycle1-restored.log `87888b2b611b30bc71a2c384a94b5da90bd2c7c309f0e0fb47917efaf0150cd7`
+- 126 cycle2-wifi1.log `35d4adef518abe93180cc7c57852d48257b07ecf218190f807ec87738e271f0f`
+- 126 cycle2-wifi2.log `732de9ecad43da2c003b38b46441d12ed13e9e4b049103e8c72b772438160184`
+- 126 cycle2-wifi3.log `ffc3a6e9bd1b13e6cdced8e978050415191149d608a2790fe36c60b35cfc8daa`
+- 126 cycle2-restored.log `0574bc6c2a24bc7f5f0730da065713ba98ff780e6489d7878bd6242cfefcae35`
+- 127 release `6aba79cb27a58771dfe3a66ecbfb05d0c63234e23fef88f73ad2cfe059f0cee2`
+- 127 after.log `867a10e7002accad79e973b121fcda614e289e95c815ba7211dff1d4266e31ab`
+- 127 ring-094459.log `f0f8e6fdfd7e75df3559a3b60ea258a713111fdf18ecbf532995b78676286bc7`
+- 127 cycle1-wifi1.log `a5f1ee9d6c1fc1b65932a813b13d468682dac0e47ff8ea5ed9485171183c4c58`
+- 127 cycle1-wifi2.log `004114b98e5c68fd57cb26e6b3e040007346ee4be6487e600c844679d164a7a0`
+- 127 cycle1-wifi3.log `2a2449cea0b20571470cc27e4c814ffadf4452f1d0f736d8a8d28adcf1e18a88`
+- 127 cycle1-restored.log `7ed97b8095a6a9e41a2a5dba286c302ab06eae992d046e0453c4d26482d6dbf7`
+- 127 cycle2-wifi1.log `b74e6bcdfe3136812eb0772ee413f05f03760b7757ae03e7197f96966c220f10`
+- 127 cycle2-wifi2.log `d3d7b806089de28fc84145edd55849e7011e5efabb68067c91af6c3980c8482b`
+- 127 cycle2-wifi3.log `805e36f2763d20612fc12dd688e95897148d1c47a708855c8071f3a505f34df8`
+- 127 cycle2-restored.log `f4864efe369d9cb75dc54a77eb120f0d1f71bce25942b055d977c35d6ee46312`

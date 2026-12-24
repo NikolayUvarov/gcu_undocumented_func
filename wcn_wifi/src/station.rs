@@ -20,13 +20,17 @@ enum Phase { Authentication, Association, Peer(u16), Keys, Up, Down }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Incoming { Idle, Wmi(usize), Htt(usize) }
 
-/// WMI submission copies a command into the private queue. Ethernet success requires a completed HTT send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataStatus { Ack, NoAck, Discard, Postpone }
+
+/// Data success transfers ownership. EAPOL requires a completed HTT send.
 pub trait PeerIo {
     fn prepare(&mut self, ap: Mac, channel: u8) -> bool;
     fn pool(&mut self) -> &mut dyn Pool;
     fn submit_wmi(&mut self, command: &[u8]) -> bool;
     fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> Result<(), Error>;
     fn data(&mut self, frame: &[u8]) -> Result<(), Error>;
+    fn poll_data(&mut self) -> Result<Option<DataStatus>, Error>;
     fn peer_id(&self, id: u16) -> bool;
     fn next(&mut self, out: &mut [u8]) -> Result<Incoming, Error>;
     fn clear(&mut self, linked_rx: Option<&mut WcnRadio>) -> bool;
@@ -80,6 +84,7 @@ pub struct Station<'a> {
     dropped_header: u8,
     completed_data: u64,
     lost_data: u64,
+    last_data: Option<DataStatus>,
 }
 
 impl<'a> Station<'a> {
@@ -107,7 +112,7 @@ impl<'a> Station<'a> {
         let sequence = radio.next_management as u16 + 1;
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
             phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(),
-            mgmt_retries: 0, response_since: None, auth_no_ack_since: None, sequence, retry_frame: false, dropped_header: 0, completed_data: 0, lost_data: 0 };
+            mgmt_retries: 0, response_since: None, auth_no_ack_since: None, sequence, retry_frame: false, dropped_header: 0, completed_data: 0, lost_data: 0, last_data: None };
         station.submit()?;
         Ok(station)
     }
@@ -136,6 +141,8 @@ impl<'a> Station<'a> {
 
     // Only completed data descriptors count. No traffic identifiers, management frames or EAPOL.
     pub fn data_counts(&self) -> (u64, u64) { (self.completed_data, self.lost_data) }
+
+    pub fn take_completion(&mut self) -> Option<DataStatus> { self.last_data.take() }
 
     pub fn linked(&self) -> bool { self.phase == Phase::Up }
 
