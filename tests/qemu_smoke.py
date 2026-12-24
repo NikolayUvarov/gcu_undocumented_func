@@ -503,9 +503,10 @@ def font16():
 
 
 def glyph_lookup():
-    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point."""
+    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point, and to Latin
+    Extended-A or Greek (Π like П) only when no other letter is drawn so."""
     lookup = {}
-    for code, (_, rows) in sorted(font16().items(), reverse=True):
+    for code, (_, rows) in sorted(font16().items(), key=lambda glyph: (0x100 <= glyph[0] < 0x400, glyph[0]), reverse=True):
         lookup[tuple(rows)] = chr(code)
     return lookup
 
@@ -1196,6 +1197,8 @@ def normal_suite(vm):
         # the kernel left it for EL1, and init's system calls reached the kernel's vectors (the suite runs past them).
         el = 2 if "virtualization=on" in (getattr(vm.args, "machine", None) or "") else 1
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
+        # 205-PRT-0022: what the firmware lets the kernel's pages do, asked before the loader jumps there.
+        assert re.search(r"BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: (?:MADE )?EXECUTABLE|BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: THE FIRMWARE DOES NOT TELL", vm.log), vm.log[:6000]
         # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
         # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
         # The boot CPU's stack is the loader's, in its own data (AAVMF and U-Boot alike): boot-services memory only if a
@@ -3822,6 +3825,7 @@ def smp_suite(vm):
     require(vm.service_logs("init", "rtc RESTARTED"), "rtc RESTARTED")
     assert heap_used(vm) == baseline
     workers_check(vm)
+    lazy_pages_check(vm)  # here, as this suite runs on both architectures and on one CPU (000-KRN-0431)
     nnd_check(vm)
     kept, idle = ("register", "WFI") if vm.arch == "aarch64" else ("SIMD", "HLT")
     if vm.arch == "aarch64":
@@ -4415,12 +4419,13 @@ def protection_check(vm):
 def large_image_check(vm):
     """262-KRN-0292: a program whose image spans 72 MiB, from a 6 MiB file, starts and runs: the kernel takes images up to
     IMAGE_MAX (512 MiB, 8 MiB before) and the loader files of that size (4 MiB before). Its image is charged as its pages
-    are. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
+    are: the 72 MiB are nearly all .bss, which is lazy (000-KRN-0431), so only its file's pages and those it touched
+    are charged, less than 2 MiB. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
     output = vm.command("run bigclock &", timeout=90)
     pid = int(re.search(r"STARTED PID=(\d+) NAME=bigclock BACKGROUND", output)[1])
     task = int(re.search(r"^(\d+) bigclock ", vm.command("ps", raw=True), re.M)[1])  # its real PID: ps's rows are not translated
     image = int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {task}", raw=True))[1])
-    assert image == 72 << 20, image
+    assert 0 < image < 2 << 20 and image % 4096 == 0, image  # the lazy .bss is charged as touched (000-KRN-0431)
     time.sleep(1)
     assert re.search(r"^\d+ bigclock ", vm.command("ps", raw=True), re.M), "the large image ran on"
     require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
@@ -4429,8 +4434,8 @@ def large_image_check(vm):
     require(vm.command("run hugeclock &", timeout=60), "NOT A PROGRAM FILE")
     assert not re.search(r"^\d+ hugeclock ", vm.command("ps", raw=True), re.M)
     assert heap_used(vm) == before and frames_free(vm) == frames_before, "a refused image leaves nothing allocated"
-    print("PASS: a program spanning 72 MiB from a 6 MiB file ran; one past IMAGE_MAX (512 MiB) was refused, nothing kept "
-          "(262-KRN-0292)", flush=True)
+    print(f"PASS: a program spanning 72 MiB from a 6 MiB file ran, {image // 1024} KiB of it charged (its .bss lazy, 000-KRN-0431); "
+          "one past IMAGE_MAX (512 MiB) was refused, nothing kept (262-KRN-0292)", flush=True)
 
 
 def memory_suite(vm):
@@ -4699,6 +4704,41 @@ def mappings_check(vm):
     print("PASS: 300+ mappings, MEM_MAP_PRIVATE file CoW, W^X MEM_PROTECT RW->RX execution and PROT_NONE guard fault (264-KRN-0357)", flush=True)
 
 
+def lazy_pages_check(vm):
+    """000-KRN-0431: memlazy's 256 MiB .bss and its lazy ranges under an 8 MiB quota: frames follow the touched pages, not
+    the span; a touch past the quota ends it with EXIT_MEMORY while the others run on."""
+    def memlazy(args, timeout=180):
+        vm.send(f"memlazy {args}\n")
+        return vm.expect("MIND> ", timeout=timeout, after=f"memlazy {args}\n")
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    used, sleeper = {}, int(re.search(r"STARTED PID=(\d+)", vm.command("run memlazy touch 1 hold &"))[1])
+    for pages in (16, 256, 1024):
+        before = frames_free(vm)
+        pid = int(re.search(r"STARTED PID=(\d+)", vm.command(f"run memlazy touch {pages} hold &"))[1])
+        deadline, out = time.monotonic() + 30, ""
+        while f"[MEMLAZY] {pages} OF 65536 PAGES TOUCHED ZERO=true KEPT=true" not in out:
+            assert time.monotonic() < deadline, out
+            out += vm.command(f"logs {pid}")
+            time.sleep(.2)
+        used[pages] = before - frames_free(vm)
+        vm.command(f"kill {pid}")
+    # 1008 pages more take 1008 frames, a page table and a 16 KiB list for each 2 MiB they are spread over (128 of them).
+    grown = used[1024] - used[16]
+    assert 1008 * 4096 <= grown <= 1008 * 4096 + 128 * 5 * 4096, used
+    assert used[1024] < 16 << 20, used
+    output = vm.command('msh -c "memlazy past or { print(error) }"', timeout=180)
+    require_all(output, "[MEMLAZY] 6 MIB TOUCHED", "memlazy touched memory past its quota")
+    assert "QUOTA PASSED" not in output and "[MEMLAZY] 8 MIB" not in output, output
+    require(memlazy("ranges"), "[MEMLAZY] RANGES ALIGNED=true REFUSED=true ZERO=true DISCARDED=true MISUSE=true BUFFER=true PROTECT=true SHARE_REFUSED=true OVER=true AGAIN=true")
+    require(memlazy("threads"), "[MEMLAZY] THREADS=4 WRONG=0")
+    assert sleeper in task_rows(vm), "another task ended with the one past its quota"
+    vm.command(f"kill {sleeper}")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (base_heap, heap_used(vm), base_frames, frames_free(vm))
+    print(f"PASS: lazy zero pages (000-KRN-0431): a 256 MiB .bss took {', '.join(f'{b // 1024} KiB for {p} touched pages' for p, b in used.items())}; "
+          "EXIT_MEMORY past the quota; ranges, MEM_DISCARD, protections and four threads on them", flush=True)
+
+
 def elf_with_extra_sections(source, dest, extra_sections, memory_mib):
     """Builds a copy of `source` with `extra_sections` synthetic ELF64 section headers (> 64 total, > 4 KiB .shstrtab)
     and updates its PT_NOTE MINDREQ2 memory quota to `memory_mib` MiB (262-KRN-0356, 100005-KRN-0416)."""
@@ -4888,6 +4928,7 @@ def package_helpers_check(vm):
 def ladybird_kernel_suite(vm):
     tls_and_threads_check(vm)
     mappings_check(vm)
+    lazy_pages_check(vm)
     shared_and_segmented_images_check(vm)
     package_helpers_check(vm)
 
@@ -17073,14 +17114,22 @@ def tts_neural_suite(args, disk):
 
 
 def large_bss(path):
+    """heap_app with 7 MiB more in its last segment, all of it file data of zeroes: the spawn must take those frames at
+    once, so spawns run out of memory, where a .bss of 2 MiB or more would be lazy (000-KRN-0431). The segment's bytes
+    move to the file's end, padded to its new size, at an offset congruent with its address."""
     data = bytearray(path.read_bytes())
     offset = int.from_bytes(data[32:40], "little")
     count = int.from_bytes(data[56:58], "little")
     loads = [offset + i * 56 for i in range(count)
              if int.from_bytes(data[offset + i * 56:offset + i * 56 + 4], "little") == 1]
     last = loads[-1]
-    size = int.from_bytes(data[last + 40:last + 48], "little") + 7 * 1024 * 1024
-    data[last + 40:last + 48] = size.to_bytes(8, "little")
+    field = lambda at: int.from_bytes(data[last + at:last + at + 8], "little")
+    file_offset, address, file_size, size = field(8), field(16), field(32), field(40) + 7 * 1024 * 1024
+    start = len(data) + (address - len(data)) % 4096
+    segment = bytes(data[file_offset:file_offset + file_size])
+    data += bytes(start - len(data)) + segment + bytes(size - file_size)
+    data[last + 8:last + 16] = start.to_bytes(8, "little")
+    data[last + 32:last + 48] = size.to_bytes(8, "little") + size.to_bytes(8, "little")
     path.write_bytes(data)
 
 
@@ -18814,9 +18863,21 @@ def hold_server(body):
     return server
 
 
+def lazy_bss(data):
+    """The bytes of an ELF's writable segments that the kernel maps at their first touch and charges to the task itself
+    (000-KRN-0431): the whole pages past the file data, where they come to LAZY_BSS_MIN (2 MiB)."""
+    offset, count, page = int.from_bytes(data[32:40], "little"), int.from_bytes(data[56:58], "little"), lambda n: (n + 4095) // 4096 * 4096
+    segments = (struct.unpack_from("<IIQQQQQQ", data, offset + i * 56) for i in range(count))
+    spans = [page(va + memory) - page(va + file) for kind, flags, _, va, _, file, memory, _ in segments if kind == 1 and flags & 2]
+    return sum(span for span in spans if span >= 2 << 20)
+
+
 def session_parsers_check(vm, held, body):
     """109-NET-0010: two downloads at once have their heads parsed in two processes of their own, each holding only its
-    own endpoint, and each ends with its download."""
+    own endpoint, and each ends with its download. The loader's quota for a helper pays for every lazy page `parse` has."""
+    quota = int(re.search(r"const HELPER_MEMORY_MIB: u16 = (\d+);", (ROOT / "loader/src/main.rs").read_text())[1]) << 20
+    due = lazy_bss((ROOT / IMAGE / "parse.elf").read_bytes())
+    assert due + (256 << 10) <= quota, f"parse's lazy .bss of {due} bytes against a helper's quota of {quota}"
     url = f"http://10.0.2.2:{held.server_address[1]}"
     service = vm.services()["parse"]
     for name in ("h1", "h2"):
@@ -20949,6 +21010,9 @@ def slow_radio_check(args):
             vm.command("ping 10.0.4.97")
             until("wlansim", r"\[WLANSIM\] DHCP LEASES OF 20 S FROM NOW ON, NO RENEWAL ANSWERED", 20)
             require(vm.command("wifi leave"), "[WIFI]")
+            # The stack looks at a card's link once a second: joined again before it looked, it would keep the old lease of
+            # an hour and ask for no new one (round 256's gate, 2026-12-24).
+            until("netstack", rf"CARD {down[1]} LINK DOWN: ADDRESS", 20)
             require(front_command(vm, join, 90), "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
             lost = until("netstack", r"LEASE OF 10\.0\.4\.15 ENDED AFTER .*\n(.*\n)*.*DHCP 10\.0\.4\.15/24", 90)
             ended = re.search(rf"\[NETSTACK\] CARD {down[1]} LEASE OF 10\.0\.4\.15 ENDED AFTER (\d+) S, ITS LINK UP: NOT RENEWED, OR TAKEN BACK; "
@@ -24346,7 +24410,8 @@ def tpm_check(args, cpu):
                 require(log, "[KEYSTORE] THE TPM IS ASKED AGAIN EVERY 10 S: THE KEY IT SEALED IS HELD ONCE IT ANSWERS")
                 require(service_log(vm, "blockstore", "[BLOCKSTORE] NOT MOUNTED"),
                         f"[BLOCKSTORE] NOT MOUNTED: ITS VOLUME KEY IS KEPT BY KEYSTORE AS {volume[1]}, WHICH HOLDS NO DEVICE KEY IT MAY USE YET: TRIED AGAIN EVERY 30 S")
-                late = service_log(vm, "keystore", "THE TPM ANSWERS NOW", tries=300)
+                # The line that ends the change: keystore writes the first one, then derives the key's certificate (801-NET-0137).
+                late = service_log(vm, "keystore", f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ", tries=300)
                 require(late, "[KEYSTORE] THE TPM ANSWERS NOW: DEVICE KEY FROM system/keystore/device.sealed (SEALED BY THE TPM), HELD IN PLACE OF THE ONE FOR THIS BOOT")
                 require(late.partition("THE TPM ANSWERS NOW")[2], f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ")
                 require(service_log(vm, "blockstore", "THE MEDIUM MOUNTED", tries=300), "[BLOCKSTORE] KEYSTORE GAVE THE KEPT VOLUME KEY NOW: THE MEDIUM MOUNTED")

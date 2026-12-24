@@ -99,6 +99,7 @@ impl ShellHost<'_> {
             Some(Exit::Code(code)) => Err(alloc::format!("{} exited with {}", word, code)),
             Some(Exit::Killed) => Err(alloc::format!("{} was stopped", word)),
             Some(Exit::Fault(vector)) => Err(alloc::format!("{} ended with a fault (vector {})", word, vector)),
+            Some(Exit::Memory) => Err(alloc::format!("{} touched memory past its quota", word)),
         }
     }
 }

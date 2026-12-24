@@ -30,7 +30,7 @@ const OWN_DIRS: usize = 7; // vfs_server's client badged BADGE_OWNERS: it alone 
 const OWN_ROOT: &str = "system/own"; // the programs' own directories, one by name
 const OWN_SECRETS: usize = 8; // keystore's client badged BADGE_KEY_LOADER: it asks for each program's secrets client (000-KRN-0182)
 // Helpers (1.8, 109-KRN-0096): programs that serve one caller and hold nothing but its endpoint.
-const HELPER_MEMORY_MIB: u16 = 2;
+const HELPER_MEMORY_MIB: u16 = 5; // `parse`'s whole .bss (4.04 MiB) and room: past 2 MiB it is lazy and the helper's own to pay (000-KRN-0431)
 const HELPERS_EACH: usize = 4; // live helpers a caller may have at once
 const HELPERS: usize = 32;
 // Package helpers (1.13, 264-KRN-0358): programs inside a caller's own signed package, charged to that caller.

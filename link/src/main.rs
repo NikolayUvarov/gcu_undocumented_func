@@ -215,6 +215,7 @@ impl Programs {
                     mind::process::Exit::Code(code) => run.end(if run.state == RUN_STOPPED { RUN_STOPPED } else { RUN_ENDED }, code),
                     mind::process::Exit::Killed => run.end(RUN_STOPPED, EXIT_UNKNOWN),
                     mind::process::Exit::Fault(vector) => run.end(RUN_FAULTED, vector as u32),
+                    mind::process::Exit::Memory => run.end(RUN_FAULTED, 14), // a page fault nothing could pay for
                 }
                 continue;
             }

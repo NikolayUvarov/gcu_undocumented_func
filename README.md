@@ -184,7 +184,7 @@ Add `libmind = { path = "../libmind" }` to the crate's `Cargo.toml`. Modules:
 | `uvc` | USB video class (issue 158, with `alloc`): a camera's descriptors (formats, frame sizes, intervals, the streaming interface's alternate settings), the probe and commit controls, the choice of a YUY2 or Motion JPEG frame size by the picture and rate asked for (158-DRV-0084), rate and setting, a camera's modes and the bytes a second its settings carry (158-DRV-0083), and frames assembled from isochronous or bulk payloads |
 | `block` | block device client (`Device`) and the driver loop (`serve`, `Driver`) |
 | `gfx` | `Screen`: pixels, rectangles, 8×8 font text, UTF-8 text in the 8×16 font (`text16`, `glyph16`) |
-| `font16` | MIND Mono 16, the 8×16 text font: a subset of Terminus Font under the SIL OFL 1.1 with Cyrillic, box drawing, block elements and braille ([fonts/](fonts/README.md)) |
+| `font16` | MIND Mono 16, the 8×16 text font: a subset of Terminus Font under the SIL OFL 1.1 with the Latin letters of Europe, Greek, Cyrillic, box drawing, block elements and braille ([fonts/](fonts/README.md)) |
 | `stat` | kernel observation (`STAT`): records of tasks, CPUs, memory, physical map, address spaces, capabilities, endpoints, IRQs, devices, and their names |
 | `rtc`, `fs`, `audio`, `tts` | clients of the RTC, VFS, audio and speech services (`fs::File`, `fs::Dir`, `fs::list`/`mkdir`/`remove`/`rename`/`metadata`/`volume`, `fs::use_endpoint` for a lent VFS client, `fs::check`, `audio::Stream`, `audio::wait_space`, `tts::say`) |
 | `util` | `Decimal`, `FixedBuf` (`core::fmt::Write` into a fixed buffer) |
@@ -725,7 +725,7 @@ if let Some(mut buffer) = mind::mem::Pages::new(8192) {
 | 55 | REBOOT | 0, or `REBOOT_POWER_OFF` to turn the machine off → does not return when it works — process control, or the restart privilege (`init`) |
 | 56 | INPUT_POINTER | 1 to receive pointer events, 0 to stop → 0 |
 | 57 | INPUT_LISTEN | key \| modifiers << 16, 1 to listen or 0 to stop: presses of that key go to the caller's input queue, not the focused task's → 0 — process control |
-| 58 | EXIT_STATUS | PID of one of the last 16 tasks that ended → how it ended: `EXIT_NORMAL \| code << 8`, `EXIT_KILLED`, `EXIT_FAULT \| vector << 8` — process control (issue 166) |
+| 58 | EXIT_STATUS | PID of one of the last 16 tasks that ended → how it ended: `EXIT_NORMAL \| code << 8`, `EXIT_KILLED`, `EXIT_FAULT \| vector << 8`, `EXIT_MEMORY` — process control (issue 166) |
 | 59 | MEMORY_RESERVE | bytes of the frame pool kept for the system band → 0 — platform privilege (issue 169) |
 | 60 | BOOT_CONFIRM | → 1 if the boot was on trial, 0 if not: the trial ends — platform privilege |
 | 61 | FIRMWARE_VARIABLE | firmware privilege handle, `FIRMWARE_GET`/`FIRMWARE_SET`; msg[0] = buffer, msg[1] = its length → the data's length |

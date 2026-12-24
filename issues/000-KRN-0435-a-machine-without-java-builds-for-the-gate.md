@@ -15,7 +15,7 @@
 ## Acceptance criteria
 
 - [x] With no Java in `PATH`, `--only host --group "=build (x86)"` passes the check of the tools, while `"=models (TLC)"`, and a run of the whole part, still say `Missing: java`. Tried on 2026-12-23 with a `PATH` of everything but Java.
-- [ ] "build (x86)" passes on PCU.
+- [x] "build (x86)" passes on PCU. At 05370ce13 on 2026-12-24, with no `java` in its `PATH`: the tree built from nothing in 3,893 s (`--only x86`), then the same group through the host part, as the gate asks for it, on the built tree (`--only host`, 3 s).
 - [ ] In a landing round PCU's lane builds and takes groups, and no build of its runs again.
 
 ## Related
