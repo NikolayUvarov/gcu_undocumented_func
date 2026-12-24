@@ -286,8 +286,6 @@ struct Wlan {
     // The access point (BSSID, channel) the automatic join's try is joining, and those set aside (550-NET-0097).
     joining: Option<([u8; 6], u8)>,
     set_aside: auto::SetAside,
-    // What the stack was told of the link.
-    seen: seen::Seen,
     // A client's join that came while a scan ran, answered once the scan ends (550-NET-0098).
     held_join: Option<(wire::Call, List<u8, 32>, Text<64>, bool)>,
     // The radio's channels, as its `info` gave them.
@@ -312,6 +310,8 @@ struct Wlan {
     tuned_to: u8,
     again: Option<Again>,
     had_radio: bool,
+    // What the stack was told of the link (000-NET-0134).
+    seen: seen::Seen,
     try_began: u64,
     nothing_kept: bool,
     keystore_failed: bool,
@@ -1336,10 +1336,10 @@ fn main(_info: &'static BootInfo) {
                           backlog: Backlog { frames: alloc::vec![0; HELD_FRAMES * FRAME_MAX], slots: [(0, 0, false, 0); HELD_FRAMES], head: 0, count: 0, dropped: 0, said: 0, said_ms: 0 }, deadline: Deadline::after(0, 0), radio: false, own: [0; 6], tx: [0; FRAME_MAX], rx: [0; ETHERNET_MAX],
                           radio_frame: [0; FRAME_MAX + RADIO_HEADER],
                           queue: Queue { frames: alloc::vec![0; QUEUE * ETHERNET_MAX], lens: [0; QUEUE], head: 0, count: 0 }, counters: net::Counters::default(),
-                          waiters: [const { None }; WAITERS], scans: [const { None }; WAITERS], auto: auto::Auto::new(), trying: None, previous: ([0; 32], 0), joining: None, set_aside: auto::SetAside::new(), seen: seen::Seen::default(), held_join: None,
+                          waiters: [const { None }; WAITERS], scans: [const { None }; WAITERS], auto: auto::Auto::new(), trying: None, previous: ([0; 32], 0), joining: None, set_aside: auto::SetAside::new(), held_join: None,
                           channels: ([0; catalogue::CHANNELS], 0), chosen: None, kept: false, running: None, confirmed: false, refused: false, first: false,
                           reader: mind::ipc::mint_badged(Endpoint::SERVICE.0, mind::abi::CAP_WRITE | mind::abi::CAP_GRANT, BADGE_WIFI).ok(), tuned: false, checked: 0, restarted: None,
-                          tuned_to: 0, again: None, had_radio: false, try_began: 0, nothing_kept: false, keystore_failed: false,
+                          tuned_to: 0, again: None, had_radio: false, seen: seen::Seen::default(), try_began: 0, nothing_kept: false, keystore_failed: false,
                           held: None, offered: None, full: fullmac.then(|| Box::new(fullmac::Station::new([0; 6], &[]))), full_said: (0, 0), room: service_turn::Room::default(), minute: (0, 0, 0, 0) };
     if wlan.reader.is_none() { mind::println!("[WLAN] NO READING CLIENT: THE STATION'S ENDPOINT HAS NO RIGHT TO BADGE (wifi.wit's reader answers unsupported)"); }
     let mut scratch = [0u8; net::REQUEST_MAX];
