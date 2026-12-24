@@ -100,6 +100,7 @@ pub mod windowed;
 pub mod avi;
 #[cfg(feature = "alloc")]
 pub mod movie; // Motion JPEG videos in AVI files read for the gallery (267-APP-0283)
+#[cfg(feature = "alloc")]
 pub mod bmp; // BMP pictures read by rows, for wm's backgrounds and gallery (267-APP-0281)
 #[cfg(feature = "alloc")]
 pub mod llm; // language-model provider interface and streaming SSE wire adapters (260-AGT-0001)
