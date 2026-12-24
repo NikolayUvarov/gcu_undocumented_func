@@ -157,3 +157,35 @@ fn ctrl_c_takes_the_line_found_or_the_top_one() {
     let mut short = [0u8; 4];
     assert_eq!(viewer.copied_line(&mut short), 4, "as much as the buffer holds");
 }
+
+#[test]
+fn what_is_asked_is_answered_by_the_mouse() {
+    // 000-APP-0304: the buttons under a line, and the help closed by a press anywhere.
+    let mut buf = vec![0u8; 512];
+    let mut viewer = Viewer::new(Memory(text_file(200), 0), &mut buf, "t");
+    let mut cells = vec![Cell::BLANK; 60 * 12];
+    let on = |viewer: &mut Viewer<Memory>, cells: &mut Vec<Cell>, words: &str| {
+        let screen = draw(viewer, cells);
+        let (x, y) = screen.iter().enumerate().find_map(|(y, line)| line.find(words).map(|at| (line[..at].chars().count() + 1, y))).unwrap_or_else(|| panic!("no {words}: {screen:#?}"));
+        viewer.button(x, y).map(|key| viewer.key(key))
+    };
+    draw(&mut viewer, &mut cells);
+    assert_eq!(viewer.button(30, 5), None, "nothing is asked");
+    viewer.key(k(KEY_F1 + 6)); // F7
+    for ch in "line 150".chars() { viewer.key(Key(event(0, ch as u32, 0))); }
+    assert_eq!(on(&mut viewer, &mut cells, "Текст:"), None, "beside the buttons");
+    assert_eq!(on(&mut viewer, &mut cells, "[ OK ]"), Some(Action::None));
+    assert!(draw(&mut viewer, &mut cells)[1].starts_with("строка 150 line 150"));
+    let top = viewer.top();
+    viewer.key(k(KEY_F1 + 4)); // F5
+    for ch in "7".chars() { viewer.key(Key(event(0, ch as u32, 0))); }
+    assert_eq!(on(&mut viewer, &mut cells, "[ Cancel ]"), Some(Action::None));
+    draw(&mut viewer, &mut cells);
+    assert_eq!((viewer.top(), viewer.button(30, 5)), (top, None));
+    viewer.key(k(KEY_F1));
+    draw(&mut viewer, &mut cells);
+    let key = viewer.button(0, 0).expect("the help is open");
+    assert_eq!(viewer.key(key), Action::None);
+    draw(&mut viewer, &mut cells);
+    assert_eq!(viewer.button(0, 0), None);
+}

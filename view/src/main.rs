@@ -60,7 +60,8 @@ fn main(info: &'static BootInfo) {
             KeyOrPointer::Pointer(p) => {
                 let pressed = p.buttons & !held & POINTER_LEFT != 0;
                 held = p.buttons;
-                match pointer_key(&p, pressed, area, viewer.modifiers) { Some(key) => key, None => continue }
+                let button = if pressed { viewer.button(p.x, p.y).map(|key| (key, 1)) } else { None };
+                match button.or_else(|| pointer_key(&p, pressed, area, viewer.modifiers)) { Some(key) => key, None => continue }
             }
         };
         // Ctrl+C: the line found, else the top one, to the system clipboard (000-APP-0032).

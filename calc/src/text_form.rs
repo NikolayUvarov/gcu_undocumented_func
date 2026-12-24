@@ -5,7 +5,7 @@ use crate::csv::{self, Opened, Reading, SEPARATORS};
 use crate::form::{Form, Told};
 use crate::formula::At;
 use crate::keys::Key;
-use crate::tui::widgets::dialog;
+use crate::tui::widgets::{dialog, Buttons};
 use crate::tui::{Grid, Rect, Theme};
 use crate::value::{Locale, Value};
 use alloc::string::String;
@@ -68,7 +68,8 @@ impl TextForm {
         pressed
     }
 
-    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> Option<(usize, usize)> {
+    /// Draws it; returns where the cursor is, and the buttons.
+    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> (Option<(usize, usize)>, Buttons) {
         let fields = self.form.height();
         let rows = SHOWN.min(grid.rows.saturating_sub(fields + 6)).max(1);
         let inner = dialog(grid, "How the text is read", WIDE.min(grid.cols.saturating_sub(2)), fields + rows + 4, theme);
@@ -76,8 +77,7 @@ impl TextForm {
         let sheet = Rect::new(inner.x + 1, inner.y + fields + 1, inner.w.saturating_sub(2), rows);
         for y in sheet.y..sheet.bottom() { grid.text_padded(sheet.x, y, "", sheet.w, theme.panel); }
         if let Some(first) = &self.first { table(first, grid, sheet, theme); }
-        grid.text_max(inner.x + 1, inner.bottom().saturating_sub(1), "Enter reads the file so, Esc leaves it as it is", inner.w.saturating_sub(2), theme.dialog);
-        cursor
+        (cursor, Buttons::foot(grid, inner, &["Read it so", "Leave it as it is"], theme))
     }
 }
 

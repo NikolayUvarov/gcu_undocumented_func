@@ -1483,3 +1483,100 @@ fn a_search_across_files_waits_while_its_list_is_away() {
     e.key(code(KEY_ESC));
     assert!(e.status().contains("DIALOG=NONE"));
 }
+
+// A press on words of the screen, and the button let go.
+fn on(e: &mut Editor, words: &str) -> Outcome {
+    let screen = labels(e);
+    let (x, y) = screen.iter().enumerate().rev().find_map(|(y, line)| line.find(words).map(|at| (line[..at].chars().count() + 1, y))).unwrap_or_else(|| panic!("no {words}: {screen:#?}"));
+    let outcome = e.pointer(x, y, POINTER_LEFT as u8, 0);
+    e.pointer(x, y, 0, 0);
+    outcome
+}
+
+#[test]
+fn dialogs_are_answered_by_the_mouse() {
+    // 000-APP-0304. A changed text is left without the keyboard, whatever the answer.
+    let changed = || { let mut e = Editor::new(b"one two one\nthree\n".to_vec(), "ram:a.txt", false); typed(&mut e, "x"); e.key(f(10)); e };
+    let mut e = changed();
+    assert_eq!(on(&mut e, "[ Cancel ]"), Outcome::Redraw);
+    assert!(e.dialog.is_none() && e.file().buffer.modified());
+    assert_eq!(on(&mut changed(), "[ Don't save ]"), Outcome::Quit);
+    assert_eq!(on(&mut changed(), "[ Save ]"), Outcome::Save("ram:a.txt".into()));
+    // Beside the buttons nothing happens.
+    let mut e = changed();
+    labels(&mut e);
+    assert_eq!((e.pointer(2, 2, POINTER_LEFT as u8, 0), e.dialog.is_some()), (Outcome::Ignored, true));
+    // A line that is asked for: OK and Cancel.
+    let mut e = Editor::new(b"one two one\nthree\n".to_vec(), "ram:a.txt", false);
+    e.key(fmod(8, MOD_ALT));
+    typed(&mut e, "2");
+    on(&mut e, "[ OK ]");
+    assert_eq!((e.dialog.is_none(), e.file().line()), (true, 1));
+    e.key(fmod(2, MOD_SHIFT));
+    on(&mut e, "[ Cancel ]");
+    assert!(e.dialog.is_none());
+    e.key(fmod(2, MOD_SHIFT));
+    cleared(&mut e, "ram:b.txt");
+    assert_eq!(on(&mut e, "[ OK ]"), Outcome::Save("ram:b.txt".into()));
+    e.saved("ram:b.txt", Ok(18));
+    // A search, and a replacement that asks: its fields, its options and its buttons.
+    e.key(ctrl_code(KEY_HOME));
+    e.key(f(7));
+    cleared(&mut e, "two");
+    on(&mut e, "[ Find ]");
+    assert_eq!((e.dialog.is_none(), e.file().selection()), (true, Some((4, 7))));
+    e.key(f(7));
+    on(&mut e, "[ Cancel ]");
+    assert!(e.dialog.is_none());
+    e.key(ctrl_code(KEY_HOME));
+    e.key(fmod(7, MOD_CTRL));
+    cleared(&mut e, "one");
+    on(&mut e, "Replace with");
+    cleared(&mut e, "1");
+    on(&mut e, "Ask at each place");
+    on(&mut e, "[ Replace ]");
+    assert!(e.status().contains("DIALOG=ASK"), "{}", e.status());
+    on(&mut e, "[ No ]");
+    on(&mut e, "[ Yes ]");
+    assert_eq!((text(&e).as_str(), e.dialog.is_none()), ("one two 1\nthree\n", true));
+    // The help is closed by a press anywhere; the open files by a word at their foot.
+    e.key(f(1));
+    on(&mut e, "edit — keys");
+    assert!(e.dialog.is_none());
+    e.open(b"b".to_vec(), "ram:c.txt", false);
+    e.key(f(4));
+    on(&mut e, "Esc: close");
+    assert_eq!((e.dialog.is_none(), e.file().path.as_str()), (true, "ram:c.txt"));
+    e.key(f(4));
+    e.key(code(KEY_UP));
+    on(&mut e, "Enter: show it");
+    assert_eq!((e.dialog.is_none(), e.file().path.as_str()), (true, "ram:b.txt"));
+    // The file to open: what is chosen, or none.
+    e.listed("data", names(&[("a.txt", false), ("b.txt", false)]));
+    on(&mut e, "[ Cancel ]");
+    assert!(e.dialog.is_none());
+    e.listed("data", names(&[("a.txt", false), ("b.txt", false)]));
+    for _ in 0..2 { e.key(code(KEY_DOWN)); }
+    assert_eq!(on(&mut e, "[ Open ]"), Outcome::Open("data/b.txt".into()));
+}
+
+#[test]
+fn the_words_under_the_lines_found_are_pressed() {
+    let mut e = Editor::new(b"text".to_vec(), "ram:x.txt", false);
+    let mut disk = tree(&[("data/a.txt", "one\ntwo one\n"), ("data/b.txt", "one\n")]);
+    let begin = |e: &mut Editor| { e.key(shift(KEY_F1 + 2)); cleared(e, "one"); on(e, "In the directory"); cleared(e, "data"); on(e, "[ Find ]") };
+    begin(&mut e);
+    assert!(e.status().contains("DIALOG=FOUND"), "{}", e.status());
+    // While it runs: put away, shown again, stopped, closed.
+    on(&mut e, "Alt+F3: later");
+    assert!(e.dialog.is_none());
+    e.key(fmod(3, MOD_ALT));
+    on(&mut e, "Esc: stop");
+    assert!(e.status().contains("DIALOG=FOUND"));
+    on(&mut e, "Esc: close");
+    assert!(e.dialog.is_none());
+    begin(&mut e);
+    while e.busy() { e.work(&mut disk); }
+    on(&mut e, "Shift+F3: search again");
+    assert!(e.status().contains("DIALOG=ACROSS"), "{}", e.status());
+}

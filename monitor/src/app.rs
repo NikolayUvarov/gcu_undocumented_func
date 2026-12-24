@@ -144,8 +144,8 @@ pub fn run(info: &'static BootInfo, name: &str, tool: &mut dyn Tool) {
             let mut grid = term.grid();
             tool.draw(&mut grid, &DARK);
             match problem {
-                Some(Problem::NoAccess) => message(&mut grid, "No access to sysmon", &["This program reads system information through a sysmon client", "that its launcher lends it. Start it from the shell."], &["Quit"], 0, &DARK),
-                Some(Problem::Failed) => message(&mut grid, "sysmon", &["sysmon is not answering; the data shown is old.", "It is retried at every refresh."], &["OK"], 0, &DARK),
+                Some(Problem::NoAccess) => { message(&mut grid, "No access to sysmon", &["This program reads system information through a sysmon client", "that its launcher lends it. Start it from the shell."], &["Quit"], 0, &DARK); }
+                Some(Problem::Failed) => { message(&mut grid, "sysmon", &["sysmon is not answering; the data shown is old.", "It is retried at every refresh."], &["OK"], 0, &DARK); }
                 _ => {}
             }
         }

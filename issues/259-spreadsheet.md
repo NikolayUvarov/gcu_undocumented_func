@@ -93,7 +93,8 @@
 - **2026-12-24, [259-APP-0301](../issues-done/259-APP-0301-charts-in-workbooks.done):** charts read from and written into `.xlsx`, tried on 433 charts out of Excel's own files. Not opened in Excel itself. The whole suites `edit` and `wm` pass with it.
 - **2026-12-24, [259-APP-0303](../issues-done/259-APP-0303-how-a-text-is-read.done):** what parts a text's cells, its encoding, its decimal sign and the order of its dates said by hand, in a dialog that shows the first rows so, or by a script.
 - **Open:** 400 000 different texts still end the program, until the heap gives small objects more (000-KRN-0444, made on KRN's branch, after round 258).
-- **Next:** the dialogs' buttons by touch, borders set by hand.
+- **2026-12-24, [000-APP-0304](../issues-done/000-APP-0304-dialog-buttons-take-a-press.done):** the dialogs are answered by a press on their buttons, of the mouse or a finger.
+- **Next:** borders set by hand.
 - **Waits:** files read in a worker that holds only their bytes (MC-11.11): asked of `KRN` in [requests-KRN.md](requests-KRN.md).
 
 ## Acceptance criteria

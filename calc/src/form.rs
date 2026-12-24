@@ -1,6 +1,6 @@
 //! A dialog of a few lines to type in, boxes to tick and choices (259-APP-0289, 259-APP-0292).
 use crate::keys::{Code, Key};
-use crate::tui::widgets::{dialog, Edit, InputLine};
+use crate::tui::widgets::{dialog, Buttons, Edit, InputLine};
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -80,11 +80,13 @@ impl Form {
         false
     }
 
-    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> Option<(usize, usize)> {
+    /// Draws it as a dialog; returns where the cursor is, and the buttons.
+    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> (Option<(usize, usize)>, Buttons) {
         let noted = if self.note.is_empty() { 0 } else { 2 };
-        let inner = dialog(grid, &self.title, 58, self.height() + 3 + noted, theme);
+        let inner = dialog(grid, &self.title, 58, self.height() + 4 + noted, theme);
         grid.text_max(inner.x + 1, inner.y, &self.note, inner.w.saturating_sub(2), theme.dialog);
-        self.draw_in(grid, Rect::new(inner.x, inner.y + noted, inner.w, inner.h.saturating_sub(noted)), true, theme)
+        let foot = Buttons::foot(grid, inner, &["OK", "Cancel"], theme);
+        (self.draw_in(grid, Rect::new(inner.x, inner.y + noted, inner.w, inner.h.saturating_sub(noted + 1)), true, theme), foot)
     }
     /// Its lines, without the one for what is wrong.
     pub fn height(&self) -> usize { self.fields.iter().map(|(_, field)| if matches!(field, Field::Text(_)) { 2 } else { 1 }).sum() }

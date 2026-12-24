@@ -1,0 +1,40 @@
+# 000-APP-0304 — The buttons of dialogs take a press of the mouse or a finger — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+Found while [`calc`'s dialog on texts](259-APP-0303-how-a-text-is-read.done) was written. It concerns every program with dialogs, so on a phone it is the difference between a program that can be used and one that cannot.
+
+## Problem
+
+`edit`, `fm`, `view`, `calc`, `read`, `gallery` and `rec` drew `[ Save ] [ Don't save ] [ Cancel ]`, but only the keys chose among them. Under a line that is asked for (a name, a text to find, a place to go to) there were no buttons at all, only Enter and Esc on the keyboard. On a phone, or with the mouse alone, a dialog that opened could not be left without the keyboard. `fm` did not read the pointer at all while a copy ran, so a job could not be stopped by a press.
+
+## Plan
+
+1. One place in `mind::tui` that draws a dialog's buttons, remembers where they are, and gives the key a press on one stands for. A program then does what it does with that key, so no answer is written twice.
+2. The same for the words at the foot of a list (`Enter: go to`, `Esc: close`).
+3. All programs of this track with dialogs use it.
+
+## Acceptance criteria
+
+- Every dialog of the seven programs can be answered and closed by presses alone.
+- A press beside the buttons answers nothing.
+- The keys do what they did.
+
+## Resolution
+
+- `libmind/src/tui/widgets.rs`: `Buttons`. `draw` and `foot` draw `[ Name ]`, `words` draws hints; `choose`, `answer` and `keyed` turn a press into a key. `message` and `input_dialog` give their buttons back; `input_dialog` draws `[ OK ] [ Cancel ]` in the line that was empty, so it is as high as it was.
+- `libmind/src/chooser.rs` (a file to open) and `libmind/src/tui/viewer.rs` (the viewer's search and place to go to), used by `edit`, `calc`, `view` and `fm`.
+- `edit`: every question, the search and the replacement, lines found in files, open files. A press on a field's title goes to the field.
+- `fm`: a target, a new directory, what to do with a file that is there or cannot be read, volumes, files found. A running job is stopped by `Esc: stop`; `fm` reads the pointer while it works. Among the files found the first press goes to a file and the next one takes it, so that it can be viewed first.
+- `calc`: the forms, the list of formats, names, conditions and charts, a filter, how a text is read, a book left unsaved. In the lists the first press goes to a line.
+- `read`, `gallery`, `rec`: the line they ask for. In `gallery` a press beside the buttons still leaves it.
+- The help of each is closed by a press anywhere.
+- [docs/tools](../docs/tools/README.md) (F3, 4.1, 4.2, 4.3, 4.19, 4.22) in both languages.
+- **Tested here (2026-12-24, x86-64):**
+  - Host tests, each finding a button by its words on the screen and pressing it: `tests/tui_host.rs`, `tests/edit_host.rs`, `tests/fm_host.rs`, `tests/viewer_host.rs`, `tests/calc_screen_host.rs`. All tests of these files pass.
+  - The `tablet` suite, in QEMU without KVM: `edit` asked whether to save and given up, a file saved under a new name, a text and a book left unsaved, a directory made in `fm`, a place gone to in `view`, all by a VirtIO tablet. The whole suite passes.
+  - The `edit` and `audio` suites, whole: a picture renamed in `gallery` and a recording in `rec` by `[ OK ]`, one left by `[ Cancel ]`; everything else of the seven programs as before. Both pass (18 minutes, exit 0).
+  - All programs that use these widgets build for x86-64; the seven, `wm`, `pins` and the monitors for aarch64 too.
+- **Found, not changed here:** going to a line of a binary file shown as text takes `view` about 7 s in QEMU without KVM (`kernel.elf`, 680 KB), by the keyboard as well: the last page is looked for by walking the last lines again for each row, and these are long.
+- **Not done:** the monitors (`top`, `memmap`, `load`, `hw`, `ipc`, `caps`) read no pointer at all; that is 000-APP-0305.
+- **Not run:** aarch64 in QEMU; a finger on a phone. In `wm` a finger's press reaches a program as the mouse's does.

@@ -3,7 +3,7 @@
 use crate::book::{Seen, Test};
 use crate::form::{Form, Told};
 use crate::keys::{Code, Key};
-use crate::tui::widgets::{dialog, Edit, InputLine, ListState};
+use crate::tui::widgets::{dialog, Buttons, Edit, InputLine, ListState};
 use crate::tui::{Grid, Rect, Theme};
 use crate::formula::exact;
 use crate::value::{read, Locale};
@@ -131,10 +131,13 @@ impl Sieve {
         pressed
     }
 
-    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> Option<(usize, usize)> {
+    /// Draws it; returns where the cursor is, and the buttons.
+    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> (Option<(usize, usize)>, Buttons) {
         // The list has what room there is; without it only the conditions are there.
-        let rows = if self.seen.is_some() { (self.listed.len() + 1).max(6).min(grid.rows.saturating_sub(15).max(2)) } else { 0 };
-        let inner = dialog(grid, &self.title, WIDE, rows + 8 + (rows > 0) as usize, theme);
+        let rows = if self.seen.is_some() { (self.listed.len() + 1).max(6).min(grid.rows.saturating_sub(16).max(2)) } else { 0 };
+        let mut inner = dialog(grid, &self.title, WIDE, rows + 9 + (rows > 0) as usize, theme);
+        let foot = Buttons::foot(grid, inner, &["OK", "Cancel"], theme);
+        inner.h = inner.h.saturating_sub(1);
         let (x, w) = (inner.x, inner.w);
         let mut cursor = None;
         let mut y = inner.y;
@@ -173,7 +176,7 @@ impl Sieve {
             Some(wrong) => { grid.text_max(x + 1, last, wrong, w.saturating_sub(2), theme.error); }
             None => { grid.text_max(x + 1, last, "Space ticks, Enter takes, Esc leaves it", w.saturating_sub(2), theme.dialog); }
         }
-        cursor
+        (cursor, foot)
     }
 }
 

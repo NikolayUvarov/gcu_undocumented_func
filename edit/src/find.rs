@@ -1,7 +1,7 @@
 //! What the editor searches for, and the dialogs that ask it (257-APP-0286).
 use crate::keys::{event, Code, Key};
 use crate::regex::{Error, Options, Regex, Replacement, Search};
-use crate::tui::widgets::{dialog, Edit, InputLine};
+use crate::tui::widgets::{dialog, Buttons, Edit, InputLine};
 use crate::tui::{Grid, Rect, Theme};
 use alloc::format;
 use alloc::string::String;
@@ -143,11 +143,13 @@ impl Finder {
         true
     }
 
-    /// Draws the dialog; returns where the cursor is.
-    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> Option<(usize, usize)> {
+    /// Draws the dialog; returns where the cursor is, and the buttons.
+    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> (Option<(usize, usize)>, Buttons) {
         let fields = self.fields();
         let (title, lines) = match self.purpose { Purpose::Find => ("Find", 1), Purpose::Replace => ("Replace", 2), Purpose::Across => ("Find in files", 3) };
-        let inner: Rect = dialog(grid, title, 64, fields.len() + lines + 4, theme);
+        let mut inner: Rect = dialog(grid, title, 64, fields.len() + lines + 6, theme);
+        let foot = Buttons::foot(grid, inner, &[if self.purpose == Purpose::Replace { "Replace" } else { "Find" }, "Cancel"], theme);
+        inner.h = inner.h.saturating_sub(2);
         self.places.clear();
         let (mut y, mut cursor) = (inner.y, None);
         let width = inner.w.saturating_sub(2);
@@ -162,6 +164,8 @@ impl Finder {
                 if y >= inner.bottom() { break; }
                 let column = line.draw(grid, inner.x + 1, y, width, theme.input);
                 if here { cursor = Some((column, y)); }
+                // Its title is pressed as well.
+                self.places.push((y - 1, field));
             } else {
                 let name = match field { Field::Case => "Capital and small letters differ", Field::Words => "Whole words only", Field::Regular => "Regular expression", Field::Selection => "Only in the selection", _ => "Ask at each place" };
                 grid.text_padded(inner.x + 1, y, &format!("[{}] {}", if self.set(field) { 'x' } else { ' ' }, name), width, if here { theme.selected } else { theme.dialog });
@@ -187,7 +191,7 @@ impl Finder {
                 }
             }
         }
-        cursor
+        (cursor, foot)
     }
 }
 
