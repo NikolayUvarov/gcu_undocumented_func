@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -395,3 +395,20 @@ returned to Android. The 22.394 s median fits the polling interval for
 PPI 19. Vector delivery remains untested. All original card file hashes
 matched. Two new empty Android-directory files failed strict inventory
 equality. No flash or second timer attempt was made.
+
+### Vector preflight, 2026-12-24 UTC
+
+The Android v4 launcher is installed. PRT and KRN reviewed the revised
+image after 17 packaged checks. The [test windows](../docs/boards/xiaomi-mi-max3.md#firmware-state-and-the-first-irq-vector-on-nitrogen-2026-12-24-utc)
+apply to one RAM trial after a foreground confirmation. Android stays
+the default. Neither ordinary kernel entry into init on this phone nor
+native microSD operation has been demonstrated.
+
+### Vector result and control, 2026-12-24 UTC
+
+The [single RAM return](../docs/boards/xiaomi-mi-max3.md#physical-vector-trial-on-nitrogen-2026-12-24-utc)
+was 19.611 s, outside the original window. All 2,010 public card files
+matched the previous inventory. PRT and KRN agreed in 193046cdc to
+one shifted-delay control with predeclared windows. The 15 s result
+remains unexplained. The kernel may differ from 57057e574 only in
+the ten-return delay. Android stays the default.

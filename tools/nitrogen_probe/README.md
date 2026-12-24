@@ -1109,9 +1109,18 @@ instruction before unmasking or hold the first RWP high.
 
 Only IRQ is unmasked for up to one second. The scheduler does not exist
 yet. A timer delivery counts once even if multiple intervals elapsed.
-The interrupted loop must resume ten times to select the 15 s reset.
+The interrupted loop must resume ten times to select the 27 s reset.
 One to nine returns select 21 s, zero select 24 s, all measured from
 the beginning of the observation window. A synchronous exception,
 FIQ or SError takes a separate 66 s return on the exception stack.
 The earlier 30 to 60 s controller waits retain their meanings.
 The test does not start secondary CPUs, user processes or storage.
+
+The vector command also repeats three inherited states separately.
+It selects SP_EL0 before Image entry, enables split EOI at the GIC
+initialization breakpoint or leaves a live physical timer on PPI 30
+there. For each injected state the harness executes instructions in
+the guest, checks the result and restores the original text and scratch
+registers. The GIC initialization breakpoint must be one-shot before
+single-stepping. None of these three controls changes a handset.
+See [the comparison and test hashes](../../docs/boards/xiaomi-mi-max3.md#firmware-state-and-the-first-irq-vector-on-nitrogen-2026-12-24-utc).

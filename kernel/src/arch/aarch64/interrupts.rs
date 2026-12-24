@@ -199,7 +199,7 @@ pub unsafe fn milestone_vector() -> ! {
     }
     asm!("msr daifset, #2", "isb", options(nostack));
     let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: MILESTONE: TIMER PPI VECTOR RETURNS {}\n", returned));
-    super::cpu::milestone_reset_from(start, match returned { 10 => 15, 0 => 24, _ => 21 })
+    super::cpu::milestone_reset_from(start, match returned { 10 => 27, 0 => 24, _ => 21 })
 }
 
 /// This CPU's redistributor: the one whose GICR_TYPER names the CPU's affinity (issue 203).
