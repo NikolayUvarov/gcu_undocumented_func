@@ -60,6 +60,9 @@ fn table(book: &mut Book, rows: &[(&str, &str)]) {
 }
 
 #[test]
+fn the_day_the_clock_counts_from() { assert_eq!(dates::date(dates::YEAR_2000), (2000, 1, 1)); }
+
+#[test]
 fn numbers_are_read() {
     for (text, number) in [("5", 5.0), (" -2.5 ", -2.5), ("+3", 3.0), (".5", 0.5), ("7.", 7.0), ("1e3", 1000.0), ("2.5E-3", 0.0025), ("1,234,567.5", 1234567.5), ("12%", 0.12), ("12.5 %", 0.125), ("\u{2212}4", -4.0)] {
         assert_eq!(read(text, PLAIN), Some(number), "{text}");

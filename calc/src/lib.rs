@@ -31,6 +31,7 @@ pub mod readers;
 pub mod rules;
 pub mod ruling;
 pub mod screen;
+pub mod script;
 pub mod sieve;
 pub mod value;
 pub mod work;

@@ -70,6 +70,8 @@ mod xlsx_styles;
 mod xlsx_tables;
 #[path = "../calc/src/screen.rs"]
 mod screen;
+#[path = "../calc/src/script.rs"]
+mod script;
 #[path = "../calc/src/sieve.rs"]
 mod sieve;
 #[path = "../libmind/src/tui/mod.rs"]
@@ -1433,4 +1435,66 @@ fn any_keys_on_any_screen() {
             s.status();
         }
     }
+}
+
+#[test]
+fn what_a_script_asks_for() {
+    use script::{Job, What};
+    let job = |arguments: &str| script::read(arguments).expect(arguments);
+    for none in ["", "data/costs.ods", "data/", "data/--line.ods", "data/a--line b"] { assert_eq!(script::read(none), None, "{none}: with a screen"); }
+    let values = |words: &[&str]| What::Values(words.iter().map(|&word| word.into()).collect());
+    let of = |file: &str, sheet: Option<&str>, what: What| Ok(Job { file: file.into(), sheet: sheet.map(Into::into), what });
+    assert_eq!(job("data/costs.ods --line B3"), of("data/costs.ods", None, values(&["B3"])));
+    assert_eq!(job("data/my costs.ods  --line  B3 Sheet2!A1:C4   Total "), of("data/my costs.ods", None, values(&["B3", "Sheet2!A1:C4", "Total"])));
+    assert_eq!(job("a.ods --line 'My sheet'!A1 'It''s, that'!B2 C3"), of("a.ods", None, values(&["'My sheet'!A1", "'It''s, that'!B2", "C3"])));
+    assert_eq!(job("a.ods --line B1 =SUM(A1:A3) & \"  x\""), of("a.ods", None, values(&["B1", "=SUM(A1:A3) & \"  x\""])), "a formula goes on to the end");
+    assert_eq!(job("a.ods --line \"=IF(A1>2; \"\"yes\"\"; 0)\" B1"), of("a.ods", None, values(&["=IF(A1>2; \"yes\"; 0)", "B1"])), "one in quotes to where they close");
+    assert_eq!(job("a.ods --line --sheet \"My sheet\" B1"), of("a.ods", Some("My sheet"), values(&["B1"])));
+    assert_eq!(job("a.ods --line --sheets"), of("a.ods", None, What::Sheets));
+    let manner = csv::Manner { separator: ',', comma: false, mark: false, returns: false };
+    assert_eq!(job("a.ods --line --to CSV --sheet Main"), of("a.ods", Some("Main"), What::Print(manner)));
+    assert_eq!(job("a.ods --line --to tsv"), of("a.ods", None, What::Print(csv::Manner { separator: '\t', ..manner })));
+    let saved = |arguments: &str| match job(arguments) { Ok(Job { what: What::Save(path, kind), .. }) => (path, kind), other => panic!("{arguments}: {other:?}") };
+    assert_eq!(saved("data/a.ods --line --to b.xlsx"), ("data/b.xlsx".into(), files::Kind::Xlsx(xlsx::Sort::default())), "beside the file");
+    assert_eq!(saved("data/a.csv --line --to data/b.ods"), ("data/b.ods".into(), files::Kind::Ods));
+    assert_eq!(saved("data/a.csv --line --to old/b.ods").0, "data/old/b.ods");
+    assert_eq!(saved("data/a.csv --line --to database/b.ods").0, "data/database/b.ods");
+    assert_eq!(saved("ram:a.csv --line --to b.ods").0, "ram:b.ods");
+    assert_eq!(saved("ram:a.csv --line --to ram:x/b.ods").0, "ram:x/b.ods");
+    assert_eq!(saved("a.csv --line --to b.ods").0, "b.ods");
+    for (wrong, why) in [
+        ("--line B3", "the file comes before"), ("data/ --line B3", "the file comes before"), ("a.ods --line", "nothing is asked"), ("a.ods --line --sheet X", "nothing is asked"), ("a.ods --line --sheet", "one name"),
+        ("a.ods --line --to", "--to takes"), ("a.ods --line --to b.pdf", "ends with"), ("a.ods --line --to a.ods", "another file"), ("data/a.ods --line --to DATA/A.ODS", "another file"), ("a.ods --line --to csv B3", "values go without"),
+        ("a.ods --line --sheets --to csv", "--to is not known, or not with"), ("a.ods --line --eval B3", "--eval is not known"), ("a.ods --line \"B3", "not closed"), ("a.ods --line 'B3", "not closed"),
+    ] { let said = job(wrong).expect_err(wrong); assert!(said.contains(why) && said.contains("usage: calc FILE --line"), "{wrong}: {said}"); }
+
+    let mut book = Book::new("Main", Locale::default());
+    let main = book.sheets()[0];
+    let other = book.add_sheet("My sheet").unwrap();
+    for (sheet, name, text) in [(main, "A1", "Tea"), (main, "B1", "2.50"), (main, "C1", "2026-12-24"), (main, "A2", "two\twords\nhere"), (main, "B2", "=1/3"), (main, "C2", "=C1+1"), (main, "D2", "=1/0"), (main, "B4", "12%"), (other, "A1", "7:30"), (other, "C3", "TRUE")] {
+        let area = formula::read_range(name, At { sheet, column: 0, row: 0 }, &book).unwrap();
+        book.enter(area.single().unwrap(), text).unwrap();
+    }
+    book.name("Prices", Some(Area { sheet: main, columns: (1, 1), rows: (0, 3) })).unwrap();
+    book.refresh(46_380.5);
+    let mut told = |sheet: u32, asked: &[&str]| script::values(&mut book, sheet, &asked.iter().map(|&word| word.into()).collect::<Vec<String>>());
+    let ok = |text: &str| Ok((String::from(text), false));
+    assert_eq!(told(main, &["B1"]), ok("2.5\n"));
+    assert_eq!(told(main, &["B2", "C2", "A9"]), ok("0.3333333333333333\n2026-12-25\n\n"), "a line each, an empty cell an empty one");
+    assert_eq!(told(main, &["A1:C2"]), ok("Tea\t2.5\t2026-12-24\ntwo words here\t0.3333333333333333\t2026-12-25\n"));
+    assert_eq!(told(main, &["prices"]), ok("2.5\n0.3333333333333333\n\n0.12\n"));
+    assert_eq!(told(main, &["B:B", "A4:XFD4"]).unwrap().0.lines().map(|line| line.matches('\t').count()).collect::<Vec<_>>(), [0, 0, 0, 0, 3], "to the last cell there is");
+    assert_eq!(told(main, &["F7:H9"]), ok("\n"), "nothing there: a line");
+    assert_eq!(told(main, &["'my SHEET'!A1:C3"]), ok("07:30\t\t\n\t\t\n\t\tTRUE\n"));
+    assert_eq!(told(other, &["A1", "Main!A1", "=Main!B1*2", "=A1"]), ok("07:30\nTea\n5\n07:30\n"), "a cell without a sheet is of the one named");
+    assert_eq!(told(main, &["=TODAY()", "=C2-C1", "=\"a\"&B1", "=A1:A2"]).unwrap().0, "2026-12-24\n1\na2.5\nTea\n");
+    assert_eq!(told(main, &["B1", "D2"]), Ok((String::from("2.5\n#DIV/0!\n"), true)), "an error is said, and that it is one");
+    assert!(told(main, &["=SQRT(-1)"]).unwrap().1);
+    assert!(told(main, &["Nothing"]).unwrap_err().contains("Nothing is no cell, range or name"));
+    assert!(told(main, &["Sheet9!A1"]).unwrap_err().contains("is no cell"));
+    assert!(told(main, &["=SUM(1"]).unwrap_err().starts_with("=SUM(1: "));
+    assert_eq!(script::sheets(&book), "Main\nMy sheet\n");
+    assert_eq!((script::sheet_of(&book, None), script::sheet_of(&book, Some("MY sheet"))), (Ok(main), Ok(other)));
+    assert_eq!(script::sheet_of(&book, Some("Third")), Err("there is no sheet Third".into()));
+    assert_eq!(String::from_utf8(csv::write(&book, main, manner)).unwrap(), "Tea,2.5,2026-12-24\n\"two\twords\nhere\",0.3333333333333333,2026-12-25,#DIV/0!\n\n,0.12\n");
 }
