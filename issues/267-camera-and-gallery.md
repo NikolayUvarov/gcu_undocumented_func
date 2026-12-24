@@ -1,6 +1,6 @@
 # 267 — The camera application and a gallery: photos and videos taken, browsed, viewed and played
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (step 1 done, 2026-12-24) · **Blocked by:** — for the gallery and the application on the synthetic source; a real camera through [158](158-video-capture.md)'s UVC driver (`KRN`) and the boards' own cameras (`MOB`); sound in videos through `audio_gw` (`DRV`) · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-11.3, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (steps 1 and 2 done, 2026-12-24) · **Blocked by:** — for the player; a trial with a real camera through [158](158-video-capture.md)'s UVC driver, and the boards' own cameras (`MOB`); the camera's controls in `video.wit` (`KRN`) · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-11.3, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: an application to control the camera, for photos and videos, and a gallery.
 
@@ -68,8 +68,9 @@
   - several pictures marked and thrown away or copied at once, copying to another disk, opening with another program;
   - a trackpad's pinch;
   - the next picture decoded ahead;
-  - tiles and buttons of a size for a finger on a phone's screen;
-  - the pictures `camera` takes, found by the QEMU check, once step 2 is done.
+  - tiles and buttons of a size for a finger on a phone's screen.
+- **Step 2 is done** ([267-APP-0282](../issues-done/267-APP-0282-camera-takes-photos-and-videos.done), 2026-12-24): `camera` without a file is an application with photo and video modes, a shutter, a timer, JPEG photos with EXIF and videos with the microphone's sound, each with a `.json` beside it, on the synthetic source. `gallery` finds its photos in the QEMU check. The microphone's sound, a part of step 5, came with it.
+- **Left of the application:** the camera's controls; a trial with a real camera and a real microphone; buttons of a size for a finger on a phone's screen.
 
 **Budgets:** the gallery's memory and its cache are its own quotas (MC-5.1). The cache is cut oldest first when full, and says so.
 

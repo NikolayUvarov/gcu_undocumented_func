@@ -9467,15 +9467,15 @@ def camera_check(vm):
     # says so; Esc ends it.
     require(vm.command("camera -c 1 -s data/cam1.bmp", timeout=30), "camera: camera 1: the video gateway lists one camera, number 0")
     vm.send("camera -c 0\n")
-    vm.expect("[CAMERA] OPENED test pattern 320X240 AT 10/S", timeout=30)
+    vm.expect("[CAMERA] OPENED test pattern 640X480 AT 30/S: MODE 0 (OF 0 TO 2), 640x480 at 30/s SYNTHETIC", timeout=30)
     since = len(vm.log)
     vm.hmp("sendkey n")
     vm.serial(enter=False)
     vm.logged("[CAMERA] ONE CAMERA ONLY: test pattern", since)
-    # 158-APP-0152: the pattern's three modes (video.wit 1.1): 640x480 at 30, 320x240 at 10, 160x120 at 5. Opened at
-    # 320x240 at 10 it is mode 1; m steps on to mode 2, round to 0, and Shift+m back, each at its own size.
-    for keys, line in (("m", "160X120 AT 5/S: MODE 2 (OF 0 TO 2), 160x120 at 5/s SYNTHETIC"), ("m", "640X480 AT 30/S: MODE 0 (OF 0 TO 2), 640x480 at 30/s SYNTHETIC"),
-                       ("shift-m", "160X120 AT 5/S: MODE 2 (OF 0 TO 2), 160x120 at 5/s SYNTHETIC")):
+    # 158-APP-0152: the pattern's three modes (video.wit 1.1): 640x480 at 30, 320x240 at 10, 160x120 at 5. The largest is
+    # opened, mode 0 (267-APP-0282); m steps on to modes 1 and 2 and round to 0, and Shift+m back, each at its own size.
+    for keys, line in (("m", "320X240 AT 10/S: MODE 1 (OF 0 TO 2), 320x240 at 10/s SYNTHETIC"), ("m", "160X120 AT 5/S: MODE 2 (OF 0 TO 2), 160x120 at 5/s SYNTHETIC"),
+                       ("m", "640X480 AT 30/S: MODE 0 (OF 0 TO 2), 640x480 at 30/s SYNTHETIC"), ("shift-m", "160X120 AT 5/S: MODE 2 (OF 0 TO 2), 160x120 at 5/s SYNTHETIC")):
         since = len(vm.log)
         vm.hmp(f"sendkey {keys}")
         vm.serial(enter=False)
@@ -10172,7 +10172,8 @@ def vfs_suite(args):
         try:
             require(vm.command("cat data/notes.txt"), "line one")
             # With the screenshot, the recording, and the camera's still and video.
-            require(vm.command("ls data"), f"8 ENTRIES, 7 FILES, {15 + size + len(avi_file) + len(half) + len(mtype('data/cam.bmp')) + len(mtype('data/cam.avi'))} BYTES")
+            # data/media/ from screenshot, data/photos/ and data/videos/ from camera (267-APP-0282).
+            require(vm.command("ls data"), f"10 ENTRIES, 7 FILES, {15 + size + len(avi_file) + len(half) + len(mtype('data/cam.bmp')) + len(mtype('data/cam.avi'))} BYTES")
             # Three screenshots and a recording, and PrintScreen's on x86.
             shots = 5 if args.arch == "x86_64" else 4
             require(vm.command("ls data/media"), f"{shots} ENTRIES, {shots} FILES, ")
@@ -11184,6 +11185,41 @@ def read_doc_check(args):
     print("PASS: read on a DOC document (266-APP-0280): its lists' numbers, its table, a note by a press, its contents, a picture of its own in its own pixels, and a spreadsheet refused by name", flush=True)
 
 
+class Painted:
+    """What a program that draws its own pixels has on a screen of 1280 by 800, and what it says for the keys it is sent."""
+
+    def __init__(self, vm):
+        self.vm, self.lookup = vm, glyph_lookup()
+
+    def asked(self, keys, line, timeout=30):
+        # Everything said from the keys on, once `line` was.
+        since = len(self.vm.log)
+        self.vm.send_bytes(keys)
+        self.vm.logged(line, since, timeout=timeout)
+        time.sleep(.3)
+        self.vm.collect()
+        return to_ordinal(ANSI.sub("", self.vm.log[since:]).replace("\r", ""))
+
+    def rows(self, left, top, across, down):
+        # A part of the screen, a row of RGB bytes after another.
+        shot = self.vm.screenshot()
+        first = len(shot) - 1280 * 800 * 3
+        return [shot[first + ((top + y) * 1280 + left) * 3:][:across * 3] for y in range(down)]
+
+    def words(self, top, colour=b"\xd0\xd0\xd0"):
+        # The text of a line of the screen, from its pixels: its rows are no multiple of a cell's.
+        strip = self.rows(8, top, 1264, 16)
+        bits = [[[row[(cell * 8 + at) * 3:][:3] == colour for at in range(8)] for row in strip] for cell in range(158)]
+        return "".join(self.lookup.get(tuple(sum(0x80 >> at for at in range(8) if row[at]) for row in cell), "?") for cell in bits).rstrip()
+
+    def click(self, x, y):
+        self.vm.tablet_at(x, y)
+        time.sleep(.2)
+        for down in (True, False):
+            self.vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+            time.sleep(.2)
+
+
 def gallery_check(args):
     """267-APP-0281: gallery on a disk with pictures of several days: the grid's order and headings, thumbnails in their own
     pixels and upright, one picture at its full size compared pixel for pixel, moved by keys and a drag, the next one, a
@@ -11200,7 +11236,7 @@ def gallery_check(args):
              "photos/phone.jpg": ((data / "exif.jpg").read_bytes(), "2026-12-23 12:00"), "photos/small-shot.PNG": ((data / "rgb.png").read_bytes(), "2026-12-23 09:00"),
              "photos/broken.jpg": ((data / "big.jpg").read_bytes()[:3000], "2026-12-20 09:00"), "photos/notes.txt": (b"no picture", "2026-12-24 11:00"),
              "photos/trash/2020-01-01 old.jpg": ((data / "plain.jpg").read_bytes(), "2020-01-01 09:00"), "photos/trash/2020-01-01 old.txt": (b"left alone", "2020-01-01 09:00")}
-    rgb, lookup = lambda name: (data / name).read_bytes(), glyph_lookup()
+    rgb = lambda name: (data / name).read_bytes()
     # The line under the grid, over its one line of buttons; that under a picture is further up.
     title, foot = 8, 800 - 32 - 20 + 2
 
@@ -11215,24 +11251,8 @@ def gallery_check(args):
         subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", *[str(p) for p in (Path(temp) / "data").iterdir()], "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
         try:
-            def asked(keys, line):
-                since = len(vm.log)
-                vm.send_bytes(keys)
-                vm.logged(line, since)
-                time.sleep(.3)
-                return to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))
-
-            def rows(left, top, across, down):
-                # A part of the screen, a row of RGB bytes after another.
-                shot = vm.screenshot()
-                first = len(shot) - 1280 * 800 * 3
-                return [shot[first + ((top + y) * 1280 + left) * 3:][:across * 3] for y in range(down)]
-
-            def words(top, colour=b"\xd0\xd0\xd0"):
-                # The text of a line of the screen, from its pixels: its rows are no multiple of a cell's.
-                strip = rows(8, top, 1264, 16)
-                bits = [[[row[(cell * 8 + at) * 3:][:3] == colour for at in range(8)] for row in strip] for cell in range(158)]
-                return "".join(lookup.get(tuple(sum(0x80 >> at for at in range(8) if row[at]) for row in cell), "?") for cell in bits).rstrip()
+            screen = Painted(vm)
+            asked, rows, words = screen.asked, screen.rows, screen.words
 
             def near(got, want, by):
                 return all(abs(a - b) <= by for a, b in zip(b"".join(got), want)) and len(b"".join(got)) == len(want)
@@ -11349,6 +11369,151 @@ def gallery_check(args):
             (Path(tempfile.gettempdir()) / "mind-core-gallery.log").write_text(vm.log)
         fsck_volume(image, start, sectors)
     print("PASS: gallery (267-APP-0281): pictures by date with their thumbnails, one at its full size pixel for pixel, moved by keys and a drag, the next ones, a slide show, one turned, one renamed, thrown away, put back and removed for good, thumbnails kept, and a picture opened from fm", flush=True)
+
+
+
+def camera_app_check(args):
+    """267-APP-0282: camera as an application on the synthetic source: photos by Space held down, by the self-timer, by
+    Enter as a BMP and by a click, each the pattern's own frame as gallery shows it, with a file beside it that goes into the
+    trash and back with it; a video ended by Esc; one killed as it is recorded, made whole at the next start."""
+    if not raw_tools():
+        print("SKIP: camera's check needs mkfs.fat and mtools", flush=True)
+        return
+    stem = r"\d{4}-\d\d-\d\d_\d{4}_\d\d(?:-\d)?"
+    # The lines under the picture: what is about to be taken, and what became of it.
+    state, said, bright, red = 720 + 2, 720 + 22, b"\x80\xd0\xff", b"\xff\x50\x50"
+    with tempfile.TemporaryDirectory(prefix="smoke-camera-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept", "video/synthetic": b"the video gateway's test pattern stands in for a camera\n"})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            screen, photos = Painted(vm), []
+            asked, words = screen.asked, screen.words
+
+            def begin():
+                since = len(vm.log)
+                vm.send("camera\n")
+                vm.logged("[CAMERA] OPENED test pattern 640X480 AT 30/S: MODE 0 (OF 0 TO 2), 640x480 at 30/s SYNTHETIC", since, timeout=60)
+                time.sleep(1)
+                vm.collect()
+                return to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))
+
+            def photo(text, kind):
+                taken = re.findall(rf"\[CAMERA\] PHOTO data/photos/({stem}\.{kind}): 640X480, FRAME (\d+), (\d+) BYTES", text)
+                assert len(taken) == 1, text
+                photos.append((taken[0][0], int(taken[0][1]), int(taken[0][2])))
+                assert words(said, bright) == canon(f"{taken[0][0]} is kept"), words(said, bright)
+
+            begin()
+            assert words(state) == canon("Photo · JPEG"), words(state)
+            photo(asked(b"    ", " BYTES"), "jpg")
+            vm.keep("camera", vm.screenshot())
+            time.sleep(1)
+            asked(b"t ", "[CAMERA] A PHOTO IN 3 S")
+            time.sleep(.7)
+            asked(b" ", "[CAMERA] THE TIMER IS STOPPED")
+            time.sleep(3)
+            before = time.monotonic()
+            asked(b" ", "[CAMERA] A PHOTO IN 3 S")
+            assert re.fullmatch(canon("A photo in ") + r"[123]" + canon(" s"), words(state, bright)), words(state, bright)
+            photo(asked(b"", " BYTES"), "jpg")
+            assert time.monotonic() - before > 2.5, "the timer did not wait"
+            # From 3 s to 10, to none; BMP.
+            vm.send_bytes(b"ttf")
+            time.sleep(.7)
+            assert words(state) == canon("Photo · BMP"), words(state)
+            photo(asked(b"\r", " BYTES"), "bmp")
+            vm.send_bytes(b"f")
+            time.sleep(1)
+            since = len(vm.log)
+            screen.click(640, 300)
+            vm.logged(" BYTES", since)
+            time.sleep(.5)
+            photo(to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", "")), "jpg")
+            # The second button, V video.
+            since = len(vm.log)
+            screen.click(140, 784)
+            vm.logged("[CAMERA] VIDEOS NOW", since)
+            time.sleep(.7)
+            assert words(state) == canon("Video · with sound"), words(state)
+            vm.send_bytes(b"a")
+            time.sleep(.5)
+            text = asked(b" ", ", NO SOUND")
+            video = re.search(rf"RECORDING data/videos/({stem})\.avi, NO SOUND", text)[1]
+            time.sleep(4)
+            shown = words(state, red)
+            assert re.search(r"0:0[2-9] ", shown), shown
+            text = asked(b"\x1b", " BYTES")
+            made = re.search(rf"VIDEO data/videos/{video}\.avi: (\d+) FRAMES \((\d+) PICTURES\) 640X480 AT 30/S, SEQUENCE (\d+)\.\.(\d+), TIMESTAMPS ON THE RATE, (\d+) BYTES", text)
+            assert made and int(made[4]) - int(made[3]) + 1 == int(made[1]) and int(made[2]) >= 3, text
+            time.sleep(1)
+            text = asked(b" ", ", NO SOUND")
+            cut = re.search(rf"RECORDING data/videos/({stem})\.avi, NO SOUND", text)[1]
+            time.sleep(3)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1a")
+            vm.logged("SHELL RESUMED.", since)
+            pid = re.findall(r"STARTED PID=(\d+) NAME=camera", to_ordinal(ANSI.sub("", vm.log)))[-1]
+            time.sleep(.5)
+            require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+            text = begin()
+            mended = re.search(rf"\[CAMERA\] REPAIRED data/videos/{cut}\.avi: (\d+) FRAMES \((\d+) PICTURES\), ", text)
+            assert mended and int(mended[2]) >= 1 and "REPAIRED data/videos/" + video not in text, text
+            asked(b"q", "[CAMERA] SHOWN ")
+            time.sleep(.5)
+            # gallery finds the four; each is the pattern's frame of that number.
+            since = len(vm.log)
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] 4 PICTURES IN data/photos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] THUMBNAILS: 4 MADE", since, timeout=60)
+            left = {name: frame for name, frame, _ in photos}
+            for key in (b"\r", b" ", b" ", b" "):
+                text = asked(key, " OF 4, 640x480 AT ", timeout=60)
+                shown = re.search(r"SHOWN data/photos/(\S+): \d OF 4, 640x480 AT (\d+),(\d+)", text)
+                assert shown and shown[1] in left, (left, text)
+                name, x, y = shown.groups()
+                got, frame = screen.rows(int(x), int(y), 640, 480), left.pop(name)
+                colour = lambda x, y: video_pattern(frame, x % 640, y, 640, 480)
+                number = sum(1 << (31 - cell) for cell in range(32) if got[472][(cell * 20 + 10) * 3] > 127)
+                assert number == frame, (name, number, frame)
+                for y in range(0, 480, 7):
+                    for x in range(0, 640, 3):
+                        want = colour(x, y)
+                        # A JPEG's colours run into each other where two bars meet: those places are passed over.
+                        if name.endswith(".jpg") and (y > 440 or colour(x - 16, y) != want or colour(x + 16, y) != want):
+                            continue
+                        dot = got[y][x * 3:x * 3 + 3]
+                        assert all(abs(a - b) <= (12 if name.endswith(".jpg") else 0) for a, b in zip(dot, (want >> 16, want >> 8 & 255, want & 255))), (name, x, y, dot, hex(want))
+            assert not left, left
+            text = asked(b"d", "[GALLERY] SHOWN ")
+            thrown = re.search(rf"TO THE TRASH: data/photos/trash/(\d{{4}}-\d\d-\d\d ({stem})\.\w+)", text)
+            asked(b"q", "[GALLERY] DONE")
+            time.sleep(.5)
+            listing = vm.command("ls data/photos/trash")
+            assert thrown[1] in listing and thrown[1][:-4] + ".json" in listing, (thrown[1], listing)
+            vm.send("gallery\n")
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            asked(b"u", "[GALLERY] PUT BACK: data/photos/" + thrown[2])
+            asked(b"q", "[GALLERY] DONE")
+            time.sleep(.5)
+            listing = vm.command("ls data/photos")
+            assert all(name in listing and name[:-4] + ".json" in listing for name, _, _ in photos), listing
+        finally:
+            vm.close()
+        kept = lambda path: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{path}"], check=True, env=MTOOLS_ENV, capture_output=True).stdout
+        for name, _, size in photos:
+            told, content = json.loads(kept(f"data/photos/{name[:-4]}.json")), kept(f"data/photos/{name}")
+            assert (told["photo"], told["camera"], told["mode"], told["width"], told["height"]) == (name, "test pattern", "640x480 at 30/s SYNTHETIC", 640, 480), told
+            assert (told["taken"][:10], told["taken"][11:19].replace(":", "")) == (name[:10], name[11:15] + name[16:18]), (told, name)
+            assert len(content) == size and (name.endswith(".bmp") or b"Exif\0\0II*\0" in content[:40] and b"test pattern\0" in content[:200]), (name, len(content), size)
+        for name, frames, pictures in ((video, int(made[1]), int(made[2])), (cut, int(mended[1]), int(mended[2]))):
+            avi, told = kept(f"data/videos/{name}.avi"), json.loads(kept(f"data/videos/{name}.json"))
+            chunks = avi_chunks(avi, b"00dc")
+            assert (told["video"], told["camera"]) == (f"{name}.avi", "test pattern"), told
+            assert (len(chunks), sum(1 for c in chunks if c), struct.unpack_from("<I", avi, 48)[0], avi[44] & 0x10) == (frames, pictures, frames, 0x10), (name, len(chunks), frames, pictures)
+            assert chunks[0] and all(c[:2] == b"\xff\xd8" and c[-2:] == b"\xff\xd9" for c in chunks if c), name
+    print(f"PASS: camera as an application: four photos of the test pattern (Space held down, the timer, Enter as a BMP, a click), each its own frame in gallery "
+          f"(the BMP pixel for pixel), the file beside a photo into the trash and back with it; a video of {made[1]} frames ({made[2]} pictures), and one of {mended[1]} "
+          f"frames whose program was killed, made whole at the next start", flush=True)
 
 
 def fat16_chain_link(image, start, name):
@@ -27031,9 +27196,9 @@ def wm_suite(vm):
 
     def camera_fit(cam, natural):
         # 211-APP-0046: on the left half the picture is scaled to fit it whole (more of the bars' pixels); Alt+0 gives the
-        # frame back to the stream's 320 x 240 where it stands, and the picture is the test pattern pixel for pixel: the
-        # frame its counter rows name (mind::video).
-        assert state()[2][cam][2:] == (42, 17), state()
+        # frame back to the stream's 320 x 240 and the 112 lines under it where it stands, and the picture is the test
+        # pattern pixel for pixel: the frame its counter rows name (mind::video).
+        assert state()[2][cam][2:] == (42, 24), state()
         keys("alt-left")
         until(f"[WM] PIXELS {cam} 624X736")
         time.sleep(.6)
@@ -27042,9 +27207,9 @@ def wm_suite(vm):
         assert sum(larger.values()) > 3 * sum(natural.values()), (larger, natural)
         mark = len("".join(seen))
         mode, focus, rects = keys("alt-0")
-        assert rects[cam] == (0, 1, 42, 17), rects
-        while f"[WM] PIXELS {cam} 320X240" not in "".join(seen)[mark:]:
-            wait(f"[WM] PIXELS {cam} 320X240", lines=0)
+        assert rects[cam] == (0, 1, 42, 24), rects
+        while f"[WM] PIXELS {cam} 320X352" not in "".join(seen)[mark:]:
+            wait(f"[WM] PIXELS {cam} 320X352", lines=0)
         bars = [bytes.fromhex(c) for c in ("ffffff", "ffff00", "00ffff", "00ff00", "ff00ff", "ff0000", "0000ff", "000000")]
         for _ in range(10):
             time.sleep(.3)
@@ -27560,9 +27725,10 @@ def wm_suite(vm):
                     keys("esc", text="SETTINGS=Picture:Image file")
                     keys("f3", text="BROWSE=data:..")
                     # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089),
-                    # data/recordings/ once rec was opened (269-APP-0270).
+                    # data/recordings/ once rec was opened (269-APP-0270), data/photos/ and data/videos/ once camera was
+                    # (267-APP-0282).
                     keys("down", text="BROWSE=data:")
-                    for made in ("media", "recordings"):
+                    for made in ("media", "photos", "recordings", "videos"):
                         if last_state().endswith(f"BROWSE=data:{made}"):
                             keys("down", text="BROWSE=data:")
                     assert last_state().endswith("BROWSE=data:sky.bmp"), last_state()
@@ -27744,7 +27910,7 @@ def wm_suite(vm):
         names = [{" ": "spc", "-": "minus", ":": "shift-semicolon", ".": "dot"}.get(c, c) for c in command]
         return keys("alt-r", *names, "ret", text=text)
 
-    _, fitted = camera_window(lambda: run_line("camera", "STARTED camera"), fit=True)
+    _, fitted = camera_window(lambda: run_line("camera -z 320x240 -r 10", "STARTED camera"), fit=True)
     print(f"PASS: wm fit to content (211-APP-0046): camera's picture scaled to the left half ({fitted[0]} of the bars' points), "
           f"Alt+0 back to 320 × 240 where it stood, and the test pattern there pixel for pixel (frame {fitted[1]})", flush=True)
     assert re.findall(r"\[WM\] STARTED camera PID \d+ WITH ([^\n]*)", "".join(seen))[-1].split(",")[-1] == "camera", "wm lends the camera"
@@ -29208,7 +29374,7 @@ def latency_check(args, disk):
     width, height = (int(v) for v in args.latency_mode.split("x"))
     extra = ["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64"]
     cases = (("static desktop", "wm\n", None), ("Showcase at 20 frames a second", f"wm reef {int(args.latency_seconds) + 30} aquarium-motion=showcase aquarium-fps=20\n", None),
-             ("a moving preview", "wm\n", "camera"))
+             ("a moving preview", "wm\n", "camera -z 320x240 -r 10"))
     results = []
     for name, command, start in cases:
         slug = re.sub(r"\W+", "-", name.lower())
@@ -29222,10 +29388,10 @@ def latency_check(args, disk):
             pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
             if start:  # typed in wm's run line, as a user starts it
                 begun = len(vm.log)
-                for key in ("alt-r", *start, "ret"):
+                for key in ("alt-r", *({" ": "spc", "-": "minus"}.get(c, c) for c in start), "ret"):
                     vm.hmp(f"sendkey {key}")
                 vm.serial(enter=False)
-                vm.logged('PIXELS 320X240 "camera 1/1: test pattern, 320x240 at 10/s', begun, timeout=120)  # its lines go to its window
+                vm.logged('PIXELS 320X352 "camera 1/1: test pattern, 320x240 at 10/s', begun, timeout=120)  # its lines go to its window
             time.sleep(3)
             def cpu(after=False):
                 vm.background(pid)
@@ -31644,6 +31810,7 @@ def main():
             read_docx_check(args)
             read_doc_check(args)
             gallery_check(args)
+            camera_app_check(args)
             continue
         if suite == "disk":
             disk_suite(args)

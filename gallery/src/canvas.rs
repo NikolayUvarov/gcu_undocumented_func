@@ -1,4 +1,4 @@
-//! gallery's screen (267-APP-0281): a frame of pixels drawn whole in memory and then put on the program's screen, or into
+//! gallery's screen (267-APP-0281), and camera's through `#[path]` (267-APP-0282): a frame of pixels drawn whole in memory and then put on the program's screen, or into
 //! its window in `wm`, so that nothing flickers; bars of buttons, dialogs of cells, and on a screen the pointer.
 use crate::buttons::{self, Buttons};
 use alloc::vec;
@@ -30,8 +30,9 @@ const CLEAR: Cell = Cell { ch: '\u{FFFF}', style: Style { fg: 0, bg: 0 } };
 pub struct Canvas { fb: *mut u32, stride: usize, pub width: usize, pub height: usize, back: Vec<u32>, windowed: bool, arrow: Option<(usize, usize)> }
 
 impl Canvas {
-    pub fn open(boot: &'static BootInfo, title: &str) -> Option<Self> {
-        let info = mind::windowed::pixels(boot, (boot.width * 3 / 4).clamp(320, 1100), (boot.height * 3 / 4).clamp(240, 760), title);
+    /// The program's screen, or its window, which asks for `size`.
+    pub fn open(boot: &'static BootInfo, size: (usize, usize), title: &str) -> Option<Self> {
+        let info = mind::windowed::pixels(boot, size.0, size.1, title);
         if info.fb_ptr.is_null() { return None; }
         let windowed = mind::windowed::active();
         if !windowed { mind::input::pointer_area((info.width, info.height), 0, 0, info.width, info.height); }

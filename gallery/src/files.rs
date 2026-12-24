@@ -68,7 +68,7 @@ fn trash(dir: &str, found: &mut Vec<File>) {
         found.push(File { path: names::join(dir, name), size: entry.size, modified: entry.modified });
     });
     for path in over {
-        match fs::remove(&path) { Ok(()) => mind::println!("[GALLERY] {}: {} DAYS IN THE TRASH, REMOVED", path, shelf::DAYS), Err(error) => mind::println!("[GALLERY] {}: {:?}", path, error) }
+        match remove(&path) { Ok(()) => mind::println!("[GALLERY] {}: {} DAYS IN THE TRASH, REMOVED", path, shelf::DAYS), Err(why) => mind::println!("[GALLERY] {}: {}", path, why) }
     }
 }
 
@@ -94,6 +94,24 @@ pub fn bytes(path: &str) -> Result<Vec<u8>, String> {
 
 fn there(path: &str) -> bool { fs::File::open(path).is_ok() }
 
+// The file beside a picture in which `camera` says where it comes from; another program's file of that name is not one.
+fn told(path: &str) -> Option<String> {
+    let beside = format!("{}.json", path.rsplit_once('.')?.0);
+    let mut begins = [0; 10];
+    let got = fs::File::open(&beside).ok()?.read_at(0, &mut begins).ok()?;
+    [&b"{\"photo\":\""[..], b"{\"video\":\""].contains(&&begins[..got]).then_some(beside)
+}
+
+// A picture goes where it is put, and what is told of it goes with it.
+fn carry(path: &str, to: &str) -> Result<(), String> {
+    let told = told(path);
+    fs::rename(path, to).map_err(failed)?;
+    if let (Some(told), Some((stem, _))) = (told, to.rsplit_once('.')) {
+        if let Err(error) = fs::rename(&told, &format!("{}.json", stem)) { mind::println!("[GALLERY] {}: {:?}", told, error); }
+    }
+    Ok(())
+}
+
 /// Puts a picture into the trash beside it; returns its path there.
 pub fn throw(path: &str) -> Result<String, String> {
     let (dir, name) = names::part(path);
@@ -101,7 +119,7 @@ pub fn throw(path: &str) -> Result<String, String> {
     fs::mkdir(&trash).map_err(failed)?;
     let date = mind::rtc::local_date_time().map(|(date, _)| date);
     let to = names::join(&trash, &shelf::free(&shelf::thrown(date, name), |name| there(&names::join(&trash, name))));
-    fs::rename(path, &to).map_err(failed)?;
+    carry(path, &to)?;
     Ok(to)
 }
 
@@ -111,7 +129,7 @@ pub fn restore(path: &str) -> Result<String, String> {
     let (_, was) = shelf::whence(name).ok_or("not from this trash")?;
     let dir = names::part(trash).0;
     let to = names::join(dir, &shelf::free(was, |name| there(&names::join(dir, name))));
-    fs::rename(path, &to).map_err(failed)?;
+    carry(path, &to)?;
     Ok(to)
 }
 
@@ -123,11 +141,17 @@ pub fn rename(path: &str, typed: &str) -> Result<String, String> {
     if new == name { return Ok(to); }
     // On a disk whose names differ by case alone the file itself answers to the new name.
     if !new.eq_ignore_ascii_case(name) && there(&to) { return Err(format!("{} is there already", new)); }
-    fs::rename(path, &to).map_err(failed)?;
+    carry(path, &to)?;
     Ok(to)
 }
 
-pub fn remove(path: &str) -> Result<(), String> { fs::remove(path).map_err(failed) }
+/// Removes a picture for good, and what is told of it.
+pub fn remove(path: &str) -> Result<(), String> {
+    let told = told(path);
+    fs::remove(path).map_err(failed)?;
+    if let Some(told) = told { let _ = fs::remove(&told); }
+    Ok(())
+}
 
 /// When and how large a file is now.
 pub fn one(path: &str) -> Result<File, String> {

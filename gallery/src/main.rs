@@ -92,7 +92,7 @@ fn main(boot: &'static BootInfo) {
         }
     };
     let writes = files::confine(base);
-    let Some(canvas) = Canvas::open(boot, "gallery") else { mind::println!("[GALLERY] NO SCREEN"); return };
+    let Some(canvas) = Canvas::open(boot, ((boot.width * 3 / 4).clamp(320, 1100), (boot.height * 3 / 4).clamp(240, 760)), "gallery") else { mind::println!("[GALLERY] NO SCREEN"); return };
     let mut gallery = Gallery { canvas, dirs, flat: named.is_some(), single: named.is_some(), pictures: Vec::new(), trash: Vec::new(), in_trash: false, order: Order::Date, thumbs: Vec::new(), layout: Layout::default(), chosen: 0, top: 0, making: Thumbs::new(), told: false,
         view: None, bars: true, asked: None, sure: None, said: String::new(), held: None, slide: None };
     if !writes { gallery.said = String::from("this place is only read"); }
