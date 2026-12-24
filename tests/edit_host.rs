@@ -18,9 +18,13 @@ mod buffer;
 mod document;
 #[path = "../edit/src/editor.rs"]
 mod editor;
+#[path = "../edit/src/find.rs"]
+mod find;
+#[path = "../libmind/src/regex.rs"]
+mod regex;
 
 use abi::*;
-use buffer::Buffer;
+use buffer::{Buffer, Refused};
 use editor::{Editor, Entry, Outcome, Split};
 use keys::{event, Key};
 use tui::{Cell, Grid, CLASSIC};
@@ -68,14 +72,13 @@ fn piece_table_keeps_bytes_and_lines() {
     assert_eq!(b.char_at(10), Some(('\u{FFFD}', 1)));
     assert_eq!(b.next(10), 11);
     assert_eq!(b.previous(11), 10);
-    b.insert(3, "-три".as_bytes(), false);
+    b.insert(3, "-три".as_bytes(), false).unwrap();
     assert_eq!(b.text(), "one-три\r\ntwo\r\n\u{FFFD}".bytes().take(0).chain(b"one-\xD1\x82\xD1\x80\xD0\xB8\r\ntwo\r\n\xFFbad\xC3\r\nlast".iter().copied()).collect::<Vec<u8>>());
     check_lines(&b);
     // Cyrillic steps by characters.
     assert_eq!(b.next(4), 6);
     assert_eq!(b.previous(6), 4);
-    let removed = b.delete(0, 10, false);
-    assert_eq!(removed, b"one-\xD1\x82\xD1\x80\xD0\xB8".to_vec());
+    b.delete(0, 10, false).unwrap();
     check_lines(&b);
     assert_eq!(&b.text()[..3], b"\r\nt");
     // Undo brings everything back byte for byte.
@@ -100,14 +103,14 @@ fn random_edits_match_a_byte_vector() {
                 let at = random(model.len() + 1);
                 let mut data = Vec::new();
                 for _ in 0..1 + random(3) { data.extend_from_slice(alphabet[random(alphabet.len())]); }
-                b.insert(at, &data, false);
+                b.insert(at, &data, false).unwrap();
                 model.splice(at..at, data.iter().copied());
                 history.push(model.clone()); future.clear();
             }
             5..=7 if !model.is_empty() => {
                 let start = random(model.len());
                 let end = (start + 1 + random(6)).min(model.len());
-                assert_eq!(b.delete(start, end, false), model[start..end].to_vec());
+                b.delete(start, end, false).unwrap();
                 model.drain(start..end);
                 history.push(model.clone()); future.clear();
             }
@@ -164,31 +167,101 @@ fn undo_groups_and_the_save_point() {
     assert!(e.status().contains("MODIFIED=1"));
 }
 
+// 257-APP-0286: many places replaced as one change, each byte and mark where a plain vector has it.
 #[test]
-fn search_and_replace_ignore_case() {
-    let mut b = Buffer::new("Привет, мир! ПРИВЕТ снова. privet\nПривет".as_bytes().to_vec());
-    let first = b.find("привет", 0).unwrap();
-    assert_eq!(first, (0, "Привет".len()));
-    let second = b.find("привет", first.1).unwrap();
-    assert_eq!(&b.text()[second.0..second.1], "ПРИВЕТ".as_bytes());
-    // Wraps around to the start.
-    let last = b.find("привет", second.1).unwrap();
-    assert_eq!(b.find("привет", last.1), Some(first));
-    assert_eq!(b.find("нет такого", 0), None);
-    let all = b.find_all("привет");
-    assert_eq!(all.len(), 3);
-    b.replace_all(&all, "hi".as_bytes());
-    assert_eq!(String::from_utf8(b.text()).unwrap(), "hi, мир! hi снова. privet\nhi");
-    check_lines(&b);
-    // Replace all is one undo step.
+fn replacing_all_matches_a_byte_vector() {
+    let mut seed = 0x51_7CC1_B727_220Au64;
+    let mut random = move |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n.max(1) as u64) as usize };
+    let mut most = 0;
+    for round in 0..300 {
+        let line = |n: usize| ["жук", "a\n", "\r\n", "xyz ", "-"][n];
+        let original: String = (0..random(if round % 10 == 0 { 9000 } else { 60 })).map(|_| line(random(5))).collect();
+        let mut b = Buffer::new(original.clone().into_bytes());
+        // A few edits first, so that the text is in pieces.
+        for _ in 0..random(4) { let at = b.previous(random(b.len() + 1)); let at = b.previous(b.next(at)); b.insert(at, b"+\n", false).unwrap(); }
+        let text = String::from_utf8_lossy(&b.text()).into_owned().into_bytes();
+        if text != b.text() { continue; }
+        // The places: some characters each, none, or some of nothing; what comes there is often the same.
+        let boundary = |at: usize| at == text.len() || text[at] & 0xC0 != 0x80;
+        let (mut places, mut at) = (Vec::new(), 0);
+        while at < text.len() {
+            at += random(8);
+            while at < text.len() && !boundary(at) { at += 1; }
+            let mut end = (at + random(4)).min(text.len());
+            while !boundary(end.min(text.len())) { end += 1; }
+            if at > text.len() || random(if round % 10 == 0 { 9000 } else { 20 }) == 0 { break; }
+            places.push((at, end, ["", "2", "2", "дом", "\r\n\n"][random(5)]));
+            at = end + 1;
+            while at < text.len() && !boundary(at) { at += 1; }
+        }
+        let mut model = Vec::new();
+        let mut moved = std::collections::BTreeMap::new(); // where each place of the text is afterwards
+        let mut last = 0;
+        for &(start, end, new) in &places {
+            for at in last..=start { moved.entry(at).or_insert(model.len() + at - last); }
+            model.extend_from_slice(&text[last..start]);
+            for at in start + 1..end { moved.entry(at).or_insert(model.len()); }
+            model.extend_from_slice(new.as_bytes());
+            last = end;
+        }
+        for at in last..=text.len() { moved.entry(at).or_insert(model.len() + at - last); }
+        model.extend_from_slice(&text[last..]);
+        b.marks = (0..5).map(|_| random(text.len() + 1)).filter(|&at| boundary(at)).collect();
+        let want: Vec<usize> = b.marks.iter().map(|at| moved[at]).collect();
+        let mut next = places.iter();
+        let count = b.replace_all(&text, &mut |out| Ok(next.next().map(|&(start, end, new)| { out.extend_from_slice(new.as_bytes()); (start, end) }))).unwrap();
+        assert_eq!((count, b.text()), (places.len(), model.clone()), "round {round}");
+        most = most.max(count);
+        assert_eq!(b.marks, want, "round {round}: {places:?}");
+        if model.len() < 2000 { check_lines(&b); } else { assert_eq!(b.line_count(), lines_of(&model).len()); }
+        if count == 0 { continue; }
+        assert!(b.undo().is_some());
+        assert_eq!(b.text(), text);
+        assert!(b.marks.iter().all(|&at| boundary(at)));
+        assert!(b.redo().is_some());
+        assert_eq!(b.text(), model);
+        assert!(b.forget() && b.modified() && b.undo().is_none());
+        assert_eq!((b.text(), b.history()), (model, 0));
+        assert_eq!(b.line_count(), lines_of(&b.text()).len());
+    }
+    assert!(most > 1000, "past the number for which each place is a piece: {most}");
+    // Nothing left of what there was.
+    let mut b = Buffer::new(vec![b'a'; 1000]);
+    let mut at = 0;
+    assert_eq!(b.replace_all(&vec![b'a'; 1000], &mut |_| { at += 1; Ok((at <= 1000).then_some((at - 1, at))) }), Ok(1000));
+    assert_eq!((b.text(), b.line_count(), b.byte(0)), (Vec::new(), 1, None));
+    b.insert(0, b"x", false).unwrap();
+    b.undo(); b.undo();
+    assert_eq!(b.len(), 1000);
+}
+
+#[test]
+fn what_is_refused_changes_nothing() {
+    let text = "ab\n".repeat(1000).into_bytes();
+    let mut b = Buffer::new(text.clone());
+    // Stopped after some of them; and one that would make it too large, at once or by all of them together.
+    let mut left = 700;
+    assert_eq!(b.replace_all(&text, &mut |out| { left -= 1; out.push(b'x'); if left == 0 { Err(Refused::Stopped) } else { Ok(Some((3 * (700 - left), 3 * (700 - left) + 1))) } }), Err(Refused::Stopped));
+    let mut at = 0;
+    assert_eq!(b.replace_all(&text, &mut |out| { at += 3; out.resize(100_000, b'x'); Ok((at < 3000).then_some((at, at + 1))) }), Err(Refused::TooLarge));
+    assert_eq!(b.insert(0, &vec![b'x'; buffer::LIMIT], false), Err(Refused::TooLarge));
+    assert_eq!((b.text(), b.modified(), b.undo(), b.history()), (text.clone(), false, None, b.history()));
+    // It grows on the way over the limit and ends below it.
+    let mut long = vec![b'a'; buffer::LIMIT - 100];
+    long[0] = b'b';
+    let mut b = Buffer::new(long.clone());
+    let mut turn = 0;
+    let grown = b.replace_all(&long, &mut |out| { turn += 1; match turn { 1 => { out.resize(200, b'c'); Ok(Some((0, 1))) } 2 => Ok(Some((1000, 2000))), _ => Ok(None) } });
+    assert_eq!((grown, b.len()), (Ok(2), buffer::LIMIT - 100 - 801));
+    // The saved text comes back by undo, even after the rest was forgotten.
+    let mut b = Buffer::new(b"one".to_vec());
+    b.insert(3, b" two", false).unwrap();
+    b.mark_saved();
+    assert!(b.forget() && !b.modified());
+    b.insert(0, b"0 ", false).unwrap();
+    assert!(b.modified());
     b.undo();
-    assert_eq!(String::from_utf8(b.text()).unwrap(), "Привет, мир! ПРИВЕТ снова. privet\nПривет");
-    b.redo();
-    assert_eq!(String::from_utf8(b.text()).unwrap(), "hi, мир! hi снова. privet\nhi");
-    b.replace(0, 2, b"Hello");
-    assert_eq!(&b.text()[..7], b"Hello, ");
-    b.undo();
-    assert_eq!(&b.text()[..4], b"hi, ");
+    assert_eq!((b.text(), b.modified(), b.undo()), (b"one two".to_vec(), false, None));
 }
 
 #[test]
@@ -959,4 +1032,216 @@ fn a_drag_selects() {
     e.pointer(0, 0, 0, 0);
     assert_eq!(e.pointer(5, 2, 0, 0), Outcome::Ignored, "the button is up");
     assert_eq!(e.file().selection(), Some((0, 4)));
+}
+
+// 257-APP-0286: expressions, options, replacements that ask, and what they say.
+
+fn labels(e: &mut Editor) -> Vec<String> { draw(e, 80, 25).0 }
+fn cleared(e: &mut Editor, text: &str) { e.key(code(KEY_END)); for _ in 0..80 { e.key(code(KEY_BACKSPACE)); } typed(e, text); }
+// Turns on the option whose line in the dialog has `name`, with the mouse.
+fn option(e: &mut Editor, name: &str) {
+    let screen = labels(e);
+    let row = screen.iter().position(|line| line.contains(name)).unwrap_or_else(|| panic!("no {name} in {screen:#?}"));
+    let column = screen[row][..screen[row].find(name).unwrap()].chars().count();
+    let was = screen[row].contains("[x]");
+    assert_eq!(e.pointer(column, row, POINTER_LEFT as u8, 0), Outcome::Redraw);
+    e.pointer(column, row, 0, 0);
+    assert_ne!(labels(e)[row].contains("[x]"), was, "{name}");
+}
+
+#[test]
+fn an_expression_finds_and_replaces() {
+    let mut e = Editor::new("let a = 1;\nlet bc = 22;\nконец\n".as_bytes().to_vec(), "ram:a.txt", false);
+    e.key(f(7));
+    typed(&mut e, "\\d+");
+    // As a text it is not there.
+    e.key(enter());
+    assert!(e.notice.as_deref().unwrap().starts_with("Not found"));
+    // The dialog has the last search; Tab and Space turn the third option on.
+    e.key(f(7));
+    for _ in 0..3 { e.key(code(KEY_TAB)); }
+    e.key(chr(' '));
+    let screen = labels(&mut e);
+    assert!(screen_has(&screen, "Expression:") && screen_has(&screen, "[x] Regular expression") && screen_has(&screen, "\\d+"), "{screen:#?}");
+    e.key(enter());
+    assert_eq!(e.file().selection(), Some((8, 9)));
+    e.key(fmod(7, MOD_SHIFT));
+    assert_eq!(e.file().selection(), Some((20, 22)));
+    // Before it, and round the start of the text.
+    e.key(fmod(7, MOD_ALT));
+    assert_eq!((e.file().selection(), e.notice.is_none()), (Some((8, 9)), true));
+    e.key(fmod(7, MOD_ALT));
+    assert_eq!(e.file().selection(), Some((20, 22)));
+    assert!(e.notice.as_deref().unwrap().contains("from the end"));
+    e.key(fmod(7, MOD_SHIFT));
+    assert!(e.notice.as_deref().unwrap().contains("from the start"));
+    // Replaced with its groups; one step for undo; the place in the text stays.
+    e.key(ctrl_code(KEY_END));
+    e.key(code(KEY_UP));
+    e.key(fmod(7, MOD_CTRL));
+    cleared(&mut e, "let (\\w+) = (\\d+);");
+    e.key(enter());
+    typed(&mut e, "$2 -> $1\\n");
+    e.key(enter());
+    assert_eq!(text(&e), "1 -> a\n\n22 -> bc\n\nконец\n");
+    assert!(e.notice.as_deref().unwrap().contains("Replaced 2"));
+    assert_eq!(e.file().line(), 4);
+    e.key(ctrl('u'));
+    assert_eq!(text(&e), "let a = 1;\nlet bc = 22;\nконец\n");
+}
+
+#[test]
+fn what_cannot_be_understood_stays_in_the_dialog() {
+    let mut e = Editor::new(b"abc".to_vec(), "ram:a.txt", false);
+    e.key(fmod(7, MOD_CTRL));
+    typed(&mut e, "a(b");
+    option(&mut e, "Regular expression");
+    // Enter on an option begins; the cursor goes to what is wrong.
+    e.key(enter());
+    assert!(e.status().contains("DIALOG=REPLACE"));
+    let (screen, _, cursor) = draw(&mut e, 80, 25);
+    let (x, y) = cursor.unwrap();
+    assert!(screen_has(&screen, "a ( without its )"), "{screen:#?}");
+    assert_eq!(screen[y].chars().skip(x).take(2).collect::<String>(), "(b");
+    e.key(code(KEY_DELETE));
+    assert!(!screen_has(&labels(&mut e), "without its"));
+    e.key(enter());
+    typed(&mut e, "x$1");
+    e.key(enter());
+    let (screen, _, cursor) = draw(&mut e, 80, 25);
+    let (x, y) = cursor.unwrap();
+    assert!(screen_has(&screen, "there is no such group") && screen[y].chars().skip(x).take(2).collect::<String>() == "$1", "{screen:#?}");
+    assert_eq!(text(&e), "abc");
+    for _ in 0..2 { e.key(code(KEY_DELETE)); }
+    e.key(enter());
+    assert_eq!(text(&e), "xc");
+    // The searches made come back with their options.
+    e.key(f(7));
+    cleared(&mut e, "c");
+    option(&mut e, "Regular expression");
+    option(&mut e, "Whole words only");
+    e.key(enter());
+    e.key(f(7));
+    assert!(screen_has(&labels(&mut e), "[x] Whole words only"));
+    e.key(code(KEY_UP));
+    let screen = labels(&mut e);
+    assert!(screen_has(&screen, "[ ] Whole words only") && screen_has(&screen, "[x] Regular expression") && screen_has(&screen, "ab"), "{screen:#?}");
+    // Past the last one a new one, which stays as it was typed.
+    for _ in 0..3 { e.key(code(KEY_DOWN)); }
+    typed(&mut e, "new");
+    e.key(code(KEY_UP));
+    assert!(!screen_has(&labels(&mut e), "new"));
+    e.key(code(KEY_DOWN));
+    assert!(screen_has(&labels(&mut e), "new"));
+    e.key(code(KEY_ESC));
+    // Whole words of a text, capitals that differ.
+    let mut e = Editor::new(b"cat Cat concat cat".to_vec(), "ram:a.txt", false);
+    e.key(fmod(7, MOD_CTRL));
+    typed(&mut e, "cat");
+    option(&mut e, "Whole words only");
+    option(&mut e, "letters differ");
+    for _ in 0..6 { e.key(code(KEY_UP)); } // to the first line; with no search made, Up does nothing there
+    assert!(!screen_has(&labels(&mut e), "Only in the selection"), "nothing is selected");
+    e.key(enter());
+    typed(&mut e, "$1\\n");
+    e.key(enter());
+    assert_eq!(text(&e), "$1\\n Cat concat $1\\n", "without an expression it is put as it is written");
+}
+
+#[test]
+fn a_replacement_asks_at_each_place_and_stays_in_the_selection() {
+    let fresh = || Editor::new("aa aa aa\naa aa\naa".as_bytes().to_vec(), "ram:a.txt", false);
+    let begin = |e: &mut Editor, find: &str, with: &str, options: &[&str]| {
+        e.key(fmod(7, MOD_CTRL));
+        cleared(e, find);
+        e.key(enter());
+        cleared(e, with);
+        for name in options { option(e, name); }
+        e.key(enter());
+    };
+    let mut e = fresh();
+    e.key(code(KEY_RIGHT)); e.key(code(KEY_RIGHT));
+    // From the cursor on: yes, no, all.
+    begin(&mut e, "aa", "aab", &["Ask at each place"]);
+    let (screen, cells, _) = draw(&mut e, 80, 25);
+    assert!(screen[24].starts_with(" Replace this? [ Yes ] [ No ] [ All ] [ Stop ]"), "{}", screen[24]);
+    assert_ne!(cells[24 * 80 + 17].style, cells[24 * 80 + 25].style, "the answer Enter gives stands out");
+    assert!(e.status().contains("DIALOG=ASK"));
+    assert_eq!(e.file().selection(), Some((3, 5)));
+    e.key(chr('y'));
+    assert_eq!((e.file().selection(), text(&e).as_str()), (Some((7, 9)), "aa aab aa\naa aa\naa"));
+    e.key(chr('Т'));
+    assert_eq!((e.file().line(), text(&e).as_str()), (1, "aa aab aa\naa aa\naa"));
+    e.key(chr('a'));
+    assert_eq!(text(&e), "aa aab aa\naab aab\naab");
+    assert!(e.dialog.is_none() && e.notice.as_deref().unwrap().contains("Replaced 4"));
+    // With the mouse and with Enter; Esc stops and keeps what was done.
+    let mut e = fresh();
+    begin(&mut e, "a", "", &["Ask at each place"]);
+    labels(&mut e);
+    assert_eq!(e.pointer(17, 24, POINTER_LEFT as u8, 0), Outcome::Redraw);
+    e.pointer(17, 24, 0, 0);
+    e.key(enter());
+    e.key(code(KEY_RIGHT)); e.key(enter());
+    e.key(code(KEY_ESC));
+    assert_eq!(text(&e), " aa aa\naa aa\naa");
+    assert!(e.notice.as_deref().unwrap().contains("Replaced 2") && e.file().selection().is_none());
+    e.key(ctrl('u'));
+    assert_eq!(text(&e), "a aa aa\naa aa\naa");
+    // An empty match goes on; the last place ends it.
+    let mut e = Editor::new(b"a\nb".to_vec(), "ram:a.txt", false);
+    begin(&mut e, "^", "> ", &["Regular expression", "Ask at each place"]);
+    e.key(chr('y'));
+    e.key(chr('y'));
+    assert_eq!((text(&e).as_str(), e.dialog.is_none()), ("> a\n> b", true));
+    // A selection of two lines: only there, unless told otherwise; not at the start of the line after it.
+    let mut e = Editor::new(b"a\nb\nc\n".to_vec(), "ram:a.txt", false);
+    e.key(shift(KEY_DOWN)); e.key(shift(KEY_DOWN));
+    e.key(fmod(7, MOD_CTRL));
+    assert!(screen_has(&labels(&mut e), "[x] Only in the selection"));
+    e.key(code(KEY_ESC));
+    begin(&mut e, "^", "- ", &["Regular expression"]);
+    assert_eq!(text(&e), "- a\n- b\nc\n");
+    e.key(ctrl('u'));
+    e.key(ctrl('a'));
+    begin(&mut e, "^(.)$", "$1!", &["Only in the selection"]);
+    assert_eq!(text(&e), "a!\nb!\nc!\n");
+    // A place that ends after the selection is not in it.
+    let mut e = fresh();
+    e.key(ctrl_code(KEY_HOME));
+    e.key(shift(KEY_DOWN)); e.key(shift(KEY_RIGHT));
+    begin(&mut e, "aa", "b", &[]);
+    assert_eq!(text(&e), "b b b\naa aa\naa");
+    // A read-only file is refused before anything is asked.
+    let mut e = Editor::new(b"aa".to_vec(), "ram:a.txt", true);
+    begin(&mut e, "aa", "b", &["Ask at each place"]);
+    assert!(e.dialog.is_none() && e.notice.as_deref().unwrap().contains("READ-ONLY") && text(&e) == "aa");
+}
+
+#[test]
+fn a_long_search_is_stopped_and_memory_is_bounded() {
+    let mut e = Editor::new("ab".repeat(1 << 20).into_bytes(), "ram:a.txt", false);
+    e.stop = || true;
+    e.key(f(7));
+    typed(&mut e, "abc");
+    e.key(enter());
+    assert!(e.notice.as_deref().unwrap().contains("stopped"));
+    e.key(fmod(7, MOD_CTRL));
+    e.key(enter());
+    e.key(enter());
+    assert!(e.notice.as_deref().unwrap().contains("nothing was changed") && !e.file().buffer.modified());
+    // Every change of the whole text keeps the one before; past the bound the earlier ones are given up, and it is said.
+    e.stop = || false;
+    let mut told = 0;
+    for turn in 0..40 {
+        e.key(ctrl('a'));
+        let text = vec![if turn % 2 == 0 { b'x' } else { b'\n' }; 4 << 20];
+        e.paste_text(&text);
+        assert_eq!(e.file().buffer.len(), 4 << 20, "turn {turn}: {:?}", e.notice);
+        told += e.notice.as_deref().is_some_and(|notice| notice.contains("no longer be undone")) as usize;
+        assert!(e.files().iter().map(|file| file.buffer.memory()).sum::<usize>() <= 70 << 20);
+    }
+    assert!(told >= 2, "{told}");
+    e.key(ctrl('u'));
+    assert_eq!(e.file().buffer.bytes(0, 1), b"x", "the last one is still undone");
 }

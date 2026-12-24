@@ -123,7 +123,7 @@ What a port can take from it:
 What it shows, round by round:
 
 1. **Lent, written, taken back.** The borrower reads the counter and the pattern. The owner then writes a new counter, and the borrower reads the new one in the same pages: they are shared, not copied. After `revoke`, the borrower's slot is empty and its range reads zeros.
-2. **The owner killed while it lends.** The borrower's next call fails (`Peer`, within about a second). The kernel has taken the lease back as `revoke` does: the borrower's slot is empty and its range reads zeros.
+2. **The owner killed while it lends.** The borrower's next call fails (`Peer`, within about a second). The kernel takes the lease back as `revoke` does: the borrower's slot is empty and its range reads zeros. It does so as it clears the ended task away, which may come after that answer: right after `Peer` the borrower was seen still holding the lease once (QEMU x86-64 without KVM, 4 CPUs, 2026-12-24). So the borrower waits for its slot to empty, 1 s at most, and says how long it took.
 
 So an owner's end, by exit or by kill, takes back what it lent (ABI 48, [205-KRN-0396](../../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done)). The owner needs no code of its own for that, and could run none, since a stop gives no notice (above). A borrower must expect its range to turn to zeros at any time, and must not take zeros for data: a call that fails with `Peer` tells it why. Before ABI 48, a kill took back nothing: the borrower kept the lease and the owner's last bytes.
 

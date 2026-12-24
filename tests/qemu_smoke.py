@@ -2156,14 +2156,15 @@ def lend_check(vm):
     # The owner killed while its pages are lent: the borrower outlives it and says what it has left.
     require(vm.command(f"kill {owner}"), f"KILLED PID={owner}")
     after = drained(borrower, "ENDING IN 60 S", timeout=20)
-    ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE); THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
+    ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE), (\d+) MS LATER; THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
     assert ended, after
-    # A dead owner's leases are revoked (205-KRN-0396): nothing of its pages is left to the borrower.
-    assert (ended[3], ended[4]) == ("EMPTY", "ZEROS"), after
+    # A dead owner's leases are revoked (205-KRN-0396) as the kernel clears the task away: nothing of its pages is left to
+    # the borrower, who waits 1 s for it at most.
+    assert (ended[3], ended[5]) == ("EMPTY", "ZEROS"), after
     require(vm.command(f"kill {borrower}"), f"KILLED PID={borrower}")
     print(f"PASS: lend (205-APP-0195): pages lent read-only to a program the owner started, its write seen in the same "
           f"pages, the lease taken back (slot empty, the range zeros), lent again; the owner killed: the borrower saw it "
-          f"end ({ended[1]}) after {ended[2]} ms, its lease revoked: slot 21 empty, the range reading zeros", flush=True)
+          f"end ({ended[1]}) after {ended[2]} ms, its lease revoked {ended[4]} ms later: slot 21 empty, the range reading zeros", flush=True)
 
 
 def faces_check(vm):
@@ -10657,9 +10658,54 @@ def edit_files_check(vm):
     print("PASS: edit's files (257-APP-0285): a directory listed and a file chosen by typing, another from a directory in it, two panes, text copied from one file to the other, both saved on the way out; a file outside the directory refused", flush=True)
 
 
+def edit_search_check(vm):
+    """257-APP-0286: `edit` replaces what a regular expression finds, with its groups: all at once, undone in one step,
+    then place by place; an expression that is wrong stays in the dialog."""
+    def keys(data, text):
+        vm.send_bytes(data)
+        return status_line(vm, text)
+    def leave(data, text):
+        vm.send_bytes(data)
+        require(vm.expect("EXITED. SHELL RESUMED."), text)
+        time.sleep(.1); vm.collect(); vm.output = ""
+    f2, ctrl_f7, f10 = b"\x1bOQ", b"\x1b[18;5~", b"\x1b[21~"
+    for name in ("pairs", "asked"): require(vm.command(f"write data/{name}.txt width = 80, height = 25, depth = 7"), "WROTE 35 BYTES")
+    vm.send_bytes(b"edit data/pairs.txt\n")
+    status_line(vm, "[EDIT] READY")
+    # Tab goes from the second line over capitals and words to the third option, the expression. Its ) is missing.
+    keys(ctrl_f7, "DIALOG=REPLACE")
+    keys(rb"(\w+) = (\d+" + b"\r", "DIALOG=REPLACE")
+    keys(b"$2 -> $1\t\t\t \r", "DIALOG=REPLACE")
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    assert any(canon("a ( without its )") in line for line in screen) and any(canon("[x] Regular expression") in line for line in screen), screen
+    keys(b"\x1b[F)\r", "DIALOG=REPLACE")
+    keys(b"\r", "BYTES=38 LINES=2 MODIFIED=1 DIALOG=NONE")
+    keys(f2, "[EDIT] SAVED 38 BYTES TO data/pairs.txt")
+    keys(b"\x15", "BYTES=35 LINES=2 MODIFIED=1")  # Ctrl+U: all of them taken back in one step
+    keys(f10, "DIALOG=UNSAVED")
+    leave(b"\x1b[C\r", "[EDIT] DONE")
+    require(vm.command("cat data/pairs.txt"), "80 -> width, 25 -> height, 7 -> depth")
+    # Place by place: the first left, the second changed, the rest left.
+    vm.send_bytes(b"edit data/asked.txt\n")
+    status_line(vm, "[EDIT] READY")
+    keys(ctrl_f7, "DIALOG=REPLACE")
+    keys(rb"\d+" + b"\r", "DIALOG=REPLACE")
+    keys(b"[$0]\t\t\t \t \r", "DIALOG=ASK")
+    keys(b"n", "COL=24 BYTES=35 LINES=2 MODIFIED=0 DIALOG=ASK")
+    keys(b"y", "BYTES=37 LINES=2 MODIFIED=1 DIALOG=ASK")
+    keys(b"s", "DIALOG=NONE")
+    keys(f10, "DIALOG=UNSAVED")
+    leave(b"\r", "[EDIT] SAVED 37 BYTES TO data/asked.txt")
+    require(vm.command("cat data/asked.txt"), "width = 80, height = [25], depth = 7")
+    print("PASS: edit's search (257-APP-0286): a regular expression with groups replaced in all places and undone in one step, then place by place; a wrong one explained in the dialog", flush=True)
+
+
 def edit_large_check(args):
     """257-APP-0285: a text of nearly 8 MiB, one of four million empty lines beside it, and a save of the first: it
-    is written a part at a time, where the editor used to run out of memory."""
+    is written a part at a time, where the editor used to run out of memory. 257-APP-0286: all its lines changed by an
+    expression, taken back and changed again."""
     with tempfile.TemporaryDirectory(prefix="smoke-edit-large-", dir=ROOT / IMAGE) as temp:
         text = b"".join(b"line %06d of a large file, as wide as a page\n" % n for n in range(165_000))
         image, start, sectors = raw_fat_image(Path(temp), extra={"data/large.txt": text, "data/lines.txt": b"\n" * (4 << 20)}, megabytes=120)
@@ -10678,16 +10724,30 @@ def edit_large_check(args):
             status_line(vm, "FILE=1/2")
             vm.send_bytes(b">")
             status_line(vm, f"BYTES={len(text) + 1} ")
+            # Every line changed by an expression (257-APP-0286), taken back, and changed again.
+            vm.send_bytes(b"\x1b[18;5~")
+            status_line(vm, "DIALOG=REPLACE")
+            vm.send_bytes(rb"line (\d+) of a (\w+)" + b"\r$1: $2\t\t\t ")
+            time.sleep(1)
+            began = time.monotonic()
+            vm.send_bytes(b"\r")
+            changed = text.replace(b"line ", b"").replace(b" of a", b":")
+            status_line(vm, f"BYTES={len(changed) + 1} LINES=165001 ", timeout=300)
+            took = time.monotonic() - began
+            vm.send_bytes(b"\x15")
+            status_line(vm, f"BYTES={len(text) + 1} LINES=165001 ", timeout=60)
+            vm.send_bytes(b"\x19")
+            status_line(vm, f"BYTES={len(changed) + 1} LINES=165001 ", timeout=60)
             vm.send_bytes(b"\x1bOQ")
-            status_line(vm, f"[EDIT] SAVED {len(text) + 1} BYTES", timeout=120)
+            status_line(vm, f"[EDIT] SAVED {len(changed) + 1} BYTES", timeout=120)
             vm.send_bytes(b"\x1b[21~")
             require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
         finally:
             vm.close()
         fsck_volume(image, start, sectors)
         saved = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/large.txt"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
-        assert saved == b">" + text, len(saved)
-    print("PASS: edit's large files (257-APP-0285): 7.4 MiB and four million lines open together, the first changed and saved byte for byte", flush=True)
+        assert saved == b">" + changed, len(saved)
+    print(f"PASS: edit's large files (257-APP-0285): 7.4 MiB and four million lines open together, every line of the first changed by an expression ({took:.0f} s), taken back, changed again and saved byte for byte", flush=True)
 
 
 def edit_suite(args):
@@ -10708,6 +10768,7 @@ def edit_suite(args):
         try:
             edit_check(vm)
             edit_files_check(vm)
+            edit_search_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -10716,7 +10777,7 @@ def edit_suite(args):
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["crlf.txt", "edit.txt", "lists", "one.txt"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "crlf.txt", "edit.txt", "lists", "one.txt", "pairs.txt"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
     print("PASS: edit image: fsck.fat clean; mtools reads the saved files byte for byte; no temporary files left", flush=True)

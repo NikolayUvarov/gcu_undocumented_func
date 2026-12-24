@@ -226,6 +226,7 @@ fn main(info: &'static mind::BootInfo) {
     // The viewer's window lives as long as the program; the viewer gives it back when it closes.
     let window: &'static mut [u8] = Box::leak(alloc::vec![0u8; 64 * 1024].into_boxed_slice());
     let mut fm = Fm::new(window, &mut disk);
+    fm.stop = edit::escaped;
     // `fm <directory>` opens the left panel there (`fm /` at the boot disk's root), `fm <file>` its directory with the
     // cursor on it (000-APP-0067); `fm` alone in data/, where the user may write, when it exists (000-APP-0062).
     let args = mind::process::args_str().trim();

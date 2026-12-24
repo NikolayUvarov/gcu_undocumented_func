@@ -356,6 +356,8 @@ pub struct Fm<'b> {
     volumes: [String; 2], // the volume line of each panel for the information panel
     /// The modifiers held (MOD_*, `mind::input::modifiers`): the key bars show what the keys do with them.
     pub modifiers: u8,
+    /// Whether the user gave up a long search in the editor.
+    pub stop: fn() -> bool,
     /// The command line under the panels: typed text goes there, Enter runs it.
     pub command: InputLine,
     /// Panels hidden with Ctrl+O, Ctrl+F1, Ctrl+F2 or Ctrl+P: their place shows what the command line did.
@@ -377,7 +379,7 @@ impl<'b> Fm<'b> {
     pub fn new(window: &'b mut [u8], disk: &mut dyn Disk) -> Self {
         let mut fm = Self { panels: [Panel::new(Mode::Full), Panel::new(Mode::Brief)], active: 0, menu: MenuBar::new(&MENU_TITLES, &MENU_ITEMS), dialog: None, notice: None,
                             job: None, editor: None, viewer: None, window: Some(window), quick: vec![0; PREVIEW], preview: None, volumes: [String::new(), String::new()],
-                            modifiers: 0, command: InputLine::new(), hidden: [false; 2], output: Vec::new(), size: (0, 0), buttons: 0, click: None };
+                            modifiers: 0, stop: || false, command: InputLine::new(), hidden: [false; 2], output: Vec::new(), size: (0, 0), buttons: 0, click: None };
         fm.load(0, "", None, disk);
         fm.load(1, "", None, disk);
         fm
@@ -474,6 +476,7 @@ impl<'b> Fm<'b> {
         let (text, read_only) = match Self::text(path, new, disk) { Ok(read) => read, Err(why) => { self.notice = Some(why); return; } };
         let mut editor = Editor::new(text, path, read_only);
         editor.system = disk.clipboard();
+        editor.stop = self.stop;
         // fm lends its editor every volume: another file may be opened anywhere (257-APP-0285).
         editor.root = String::from(&path[..path.find(':').map_or(0, |at| at + 1)]);
         // Where the user may write: ram:, log: and data/ on the boot disk.

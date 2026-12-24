@@ -18,7 +18,7 @@ use mind::input::KeyOrPointer;
 use mind::ipc::Endpoint;
 use mind::tui::{Terminal, CLASSIC};
 
-// The open files and their tables of lines (`TOGETHER`), one more while it is read, and what was typed and undone.
+// The open files with what can be undone in them (64 MiB, `Editor::spare`), a copy of one to search in, one more while it is read.
 mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD, memory: 96);
 mind::entry!(main);
 
@@ -89,7 +89,7 @@ fn save(path: &str, text: &Buffer) -> Result<usize, String> {
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 8 MiB, several at once.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find, Shift+F7 next, Ctrl+F7 replace, F8 close, Alt+F8 go to line, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
+    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 8 MiB, several at once.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Alt+F8 go to line, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
@@ -102,6 +102,7 @@ fn main(info: &'static mind::BootInfo) {
     let Some(mut term) = Terminal::open(info, "edit") else { return };
     let mut editor = Editor::new(text, path, read_only);
     editor.root = String::from(root);
+    editor.stop = edit::escaped;
     if named.ends_with('/') { match list(root) { Ok(entries) => editor.listed(root, entries), Err(error) => editor.refused(error) } }
     // The system clipboard where the shell lent it (000-APP-0032); else the editor keeps its own copy, as before.
     editor.system = mind::clipboard::client().is_some();

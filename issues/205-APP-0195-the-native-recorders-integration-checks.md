@@ -50,7 +50,7 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - lent again, the owner is killed.
 
   `tests/lend_host.rs` passes 4 of 4.
-- **Found: before ABI 48 a kill took back nothing.** The plan expected the borrower's mapping to go when the owner dies. Up to ABI 47 it did not: the borrower's call failed with `Peer` within about a second, but its slot still held the lease and its range still read the owner's last bytes. KRN's rule, [205-KRN-0396](205-KRN-0396-memory-lent-by-a-task-that-dies.md) (ABI 48), revokes a dead owner's leases as `CAP_REVOKE` would. `lend_check` now asserts that: after the kill, slot 21 is empty and the range reads zeros. It fails without 0396, so it lands in the same round, after it. The guide says the same, with the earlier behaviour named.
+- **Found: before ABI 48 a kill took back nothing.** The plan expected the borrower's mapping to go when the owner dies. Up to ABI 47 it did not: the borrower's call failed with `Peer` within about a second, but its slot still held the lease and its range still read the owner's last bytes. KRN's rule, [205-KRN-0396](../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done) (ABI 48), revokes a dead owner's leases as `CAP_REVOKE` would. `lend_check` now asserts that: after the kill, slot 21 is empty and the range reads zeros. It fails without 0396, so it lands in the same round, after it. The guide says the same, with the earlier behaviour named.
 - **QEMU (TCG, no KVM) in this session's container, x86-64, 4 CPUs.** The shell suite passed whole, with `skeleton_check` and `lend_check`:
   - `skeleton 2` from the user: both clocks, the system information answering, the network refused by the policy broker (`NoPolicy`), the camera lent, two ticks and its end;
   - `data/skeleton.msh`: nothing lent;
@@ -63,6 +63,10 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - The x86 shell suite ran in QEMU (TCG, 4 CPUs) in this session's container: 23 PASS, 2 SKIP, suite exit 0. The two skipped checks need fixtures that `scripts/x86_fixtures.sh` builds: `secret_stub` and `storewrite_stub`.
   - `lend_check`: "the owner killed: the borrower saw it end (Peer) after 818 ms, its lease revoked: slot 21 empty, the range reading zeros".
   - The landing request names this, and must merge after KRN's 0396 in the same round.
+- **The lease goes shortly after the owner's end is told, not before (2026-12-24).** One run of the shell suite failed here (QEMU x86-64 without KVM, 4 CPUs): the borrower's call answered `Peer` after 203 ms, and its slot still held the lease at that moment.
+  - Why, by the code: the kernel takes a dead task's leases back in `reap` (`kernel/src/scheduler.rs`), when it clears the task away, and a caller is told of the end before that.
+  - The example's borrower now waits for its slot to empty, 1 s at most, and says how long it took; `lend_check` still demands an empty slot and zeros. The next run passed with 0 ms, so a late lease has not been seen with the new code.
+  - KRN is told, as what a borrower may count on is its to say.
 - **The guide** is [docs/api/native-port.md](../docs/api/native-port.md). Its media table is 205-APP-0196's.
 - **Still to do:**
   - the aarch64 build and run of both;

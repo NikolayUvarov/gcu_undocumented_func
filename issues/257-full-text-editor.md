@@ -51,7 +51,8 @@ What a full editor has and `edit` has not:
 
 ## Progress
 
-- **Step 1, buffers and a split view:** done in [257-APP-0285](../issues-done/257-APP-0285-edit-opens-several-files.done) (2026-12-24). `fm`'s editor has them too. Left of the step: regular expressions in search and replace, `Replace all` in time that grows with the text only, and the search across a directory.
+- **Step 1, buffers and a split view:** done in [257-APP-0285](../issues-done/257-APP-0285-edit-opens-several-files.done) (2026-12-24). `fm`'s editor has them too.
+- **Step 1, regular expressions:** done in [257-APP-0286](../issues-done/257-APP-0286-regular-expressions-in-edit.done) (2026-12-24), with an engine of our own (`mind::regex`) instead of `regex-automata`: search and replace with groups, whole words, cases, in the selection, asking at each place. Left of the step: the search across a directory.
 - **Step 5, the system clipboard:** done in [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done), before this issue's plan reached it.
 - **Large files** (step 3) wait for the window. Until then a file has at most 8 MiB and all open files together 32 MiB; since 0285 a save of the largest no longer runs out of memory.
 
