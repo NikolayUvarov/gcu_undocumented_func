@@ -15283,8 +15283,8 @@ def rec_check(args):
         recording, resting = "Space pause  M mark  S stop  Q stop and close", "Space go on  M mark  S stop  Q stop and close"
         ready = "R record  Enter play  N rename  D delete  T trash  F format  Q close"
         try:
-            require(vm.command("rec --help"), "rec — a voice recorder: the microphone into WAV or FLAC files in data/recordings/.")
-            require(vm.command("rec 5x"), "USAGE: REC [TIME] [--mono|--stereo] [--format wav|flac] [--split TIME] [--wav FILE]")
+            require(vm.command("rec --help"), "rec — a voice recorder: the microphone into WAV, FLAC or Opus files in data/recordings/.")
+            require(vm.command("rec 5x"), "USAGE: REC [TIME] [--mono|--stereo] [--format wav|flac|opus] [--split TIME] [--wav FILE]")
             require(vm.command("rec --wav nosuch.wav 3"), "[REC] CANNOT READ NOSUCH.WAV: ")
             log = ran("rec --wav known.wav 4")
             require(log, "[REC] 0 RECORDINGS IN data/recordings")
