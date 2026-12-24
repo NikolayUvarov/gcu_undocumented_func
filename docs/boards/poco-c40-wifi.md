@@ -1437,3 +1437,58 @@ wireless reboot command nor recovery without restarting the phone.
 Source: the Effector operation result, endpoint query and the private
 `collect_logs` ring through 119.696 s on LEG9, SHA-256
 `604ee94459cdea57615ab66cf4a59af9ae36d3749818830fb4c72897269add29`.
+
+### A124 on standby and B125 over USB (2026-12-24 UTC)
+
+On the paired JR510 with USB still selected, the longer capture of
+the preceding A124 reboot shows a code 4 disconnect at 5029.925 s.
+The peer count and deferred count were zero. STOP succeeded but
+CLEAR FLOW timed out on the CE1 ring. WCN stopped at 5029.954 s and
+the next scan returned NoDevice. The rejoin message announces an
+intention. It was not a second connection. USB stayed available for
+more than six hours. Thus this failure also occurred without switching
+the default route away from USB. The private Effector ring fetched
+at 03:11:46 UTC has SHA-256
+`8b25f611762e1d4496869d41f09cb80bdd5ef9699fbd8671c5ed666af8a166ba`.
+
+After a further authorized standalone reboot over USB, Effector
+installed the signed B125 release from A124. The server completed the
+operation with exit code 0 and a new boot ID. The agent again reported
+reboot allowed and no trial pending. The operating system confirmed
+B on disk at 13.514 s with fallback A. The current route was card 0.
+The paired SD build fa7c094e7 contains the WCN diagnostics from
+daaca33bc, the send outcome counters from 186d701cb and the station
+notice from bc5934134. No change to the allowed transmitter or keys.
+Both offline transport checks passed, nine mutations were rejected
+and 150 host cases passed on the paired source. AAVMF selected B125
+and returned to A124 both without confirmation and with an altered
+wcn_wifi.elf. Those two rollback checks were on emulator copies only.
+
+On the same POCO boot the WPA2 keys were confirmed at 14.688 s,
+card 2 was ready at 15.193 s and DHCP on card 2 completed at 176.620 s.
+The first successful send after nine consecutive no-ACK completions
+was logged at 155.404 s, 89820 ms after the first in the run.
+The counter is for ordinary data. It cannot identify a DHCP frame.
+
+With only the host relay paused and the cable still physically connected,
+card 2 became the default at 232.437 s. Effector received fresh contact
+and ran a ring request, which timed out after 120 s. By 352.066 s the
+driver had reported 128 no-ACK completions in 309. The two card 2
+minute samples at 300.226 and 360.250 s were respectively 110 taken,
+0 refused, 48 unanswered, 0 with link down and 107, 0, 52, 0.
+Calls missing their deadlines and radio completion status are separate
+observations. In particular the B125 FullMAC path returned success
+on an explicit failure from the driver. See
+[100005-NET-0135](../../issues/100005-NET-0135-a-frame-a-fullmac-radio-did-not-take-is-said.md).
+Card 2 did not lose its lease during this interval. The relay resumed,
+card 0 regained priority at 393.746 s, and a fresh verified ring through
+424.254 s extended the one before the pause on the same boot.
+Wireless log retrieval and recovery from CLEAR FLOW remain open.
+
+SHA-256 on LEG9, private release and Effector records
+
+- B125 release (42568567 bytes) `4f55bb87e736be82e4d9fb678bd51a523e2dc6a813ff50f6113da5dd47ba4da5`
+- AArch64 manifest `a7bc606ba10320776aab8405bd42bd9c9f4944a79febd0f8c255b6d17f5914d3`
+- Confirmation ring `871a7b7a3dffa99cbc73458012a70f759f87370cca7c2d458ff5330bb17fcb09`
+- Before relay pause `c557aa42f6db4e5f1b4e0dfccec42ef8d57ec7eb8db1791695fa43da436d215b`
+- After relay recovery `aaecbf69838bd693eb43c47ef3ba9ccff62081b305b45fc2ae5bfe3e268a2557`

@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-23, A124 disconnect code 4, flow release timeout) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-24, B125 lost 128 of 309 data ACKs, CLEAR FLOW recovery open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -602,3 +602,7 @@ also reports the first recovery after at least four consecutive radio
 NO ACKs and final totals per session. No DMA ownership, timeout, radio
 limits or packet contents change. Verify against the synthetic bus and
 a second paired slot before attributing a cause.
+
+### B125, 2026-12-24 UTC
+
+The A124 radio also stopped on standby with USB still selected. On B125 the first completed run of nine consecutive missing ACKs spanned 89820 ms to recovery. The later sample reached 128 missing ACKs in 309 ordinary completions. No WCN stop during this relay pause. [Handset run](../docs/boards/poco-c40-wifi.md#a124-on-standby-and-b125-over-usb-2026-12-24-utc).
