@@ -94,3 +94,11 @@ matched the previous inventory. PRT and KRN agreed in 193046cdc to
 one shifted-delay control with predeclared windows. The 15 s result
 remains unexplained. The kernel may differ from 57057e574 only in
 the ten-return delay. Android stays the default.
+
+### Control result, 2026-12-24 UTC
+
+The [shifted control](../docs/boards/xiaomi-mi-max3.md#shifted-vector-control-on-nitrogen-2026-12-24-utc)
+returned unaided in the agreed ten-return window (median 31.350 s).
+All 2,010 public card files still matched. Timing is indirect. The
+ordinary kernel and RAM init need a separate package, 000-KRN-0436
+and review. See 8aa0fbd59 on the message branch.

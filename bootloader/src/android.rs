@@ -71,10 +71,10 @@ unsafe extern "C" fn enter(tree: u64, start: u64, end: u64, heap: u64, frames: u
     let names: &[&str] = if cfg!(virt) { &["linux,dummy-virt"] } else { &["qcom,sdm636"] };
     if board.psci != Some(conduit) || board.gic.is_none()
         || dt.find(|n| n.depth() == 0 && n.compatible(names)).is_none() { refuse("board or PSCI"); }
-    #[cfg(virt)] {
+    #[cfg(any(virt, ram_trial))] {
         info.boot_slot.slot = abi::BOOT_SLOT_A;
         info.boot_slot.trial = 1;
-        info.boot_slot.deadline_s = 5;
+        info.boot_slot.deadline_s = if cfg!(ram_trial) { 57 } else { 5 };
         #[cfg(virt_smp)] { info.cpu_count = 4; }
     }
     let target = ptr::addr_of_mut!(KERNEL).cast::<u8>();
