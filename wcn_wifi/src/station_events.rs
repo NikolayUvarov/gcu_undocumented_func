@@ -41,3 +41,29 @@ impl DataGap {
         Some((missing, now().wrapping_sub(self.first_ms)))
     }
 }
+
+// Same monotonic minute boundaries as netstack, sampled at the radio end of wlanfm.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Sends {
+    pub ok: u64,
+    pub no_ack: u64,
+    pub busy: u64,
+    pub failed: u64,
+    pub reply_lost: u64,
+}
+
+#[derive(Default)]
+pub struct Minutes {
+    minute: u64,
+    pub sends: Sends,
+}
+
+impl Minutes {
+    pub fn roll(&mut self, now_ms: u64) -> Option<(u64, Sends)> {
+        let minute = now_ms / 60_000;
+        if minute == self.minute { return None; }
+        let old = core::mem::replace(&mut self.minute, minute);
+        let counts = core::mem::take(&mut self.sends);
+        (counts != Sends::default()).then_some((old, counts))
+    }
+}

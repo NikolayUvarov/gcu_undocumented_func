@@ -342,3 +342,17 @@ fn a_dead_peer_cannot_become_joined_from_either_queue() {
         assert_eq!(station_events::idle(Some(event), || panic!("consumed a second event")), Some(event));
     }
 }
+
+#[test]
+fn paired_radio_counts_each_interval_once_even_with_an_idle_gap() {
+    use station_events::{Minutes, Sends};
+    let mut m = Minutes::default();
+    assert_eq!(m.roll(59_999), None);
+    m.sends = Sends { ok: 110, no_ack: 48, busy: 2, failed: 1, reply_lost: 4 };
+    assert_eq!(m.roll(60_000), Some((0, Sends { ok: 110, no_ack: 48, busy: 2, failed: 1, reply_lost: 4 })));
+    assert_eq!(m.roll(60_000), None);
+    assert_eq!(m.roll(120_000), None);
+    m.sends.no_ack = 3;
+    assert_eq!(m.roll(360_000), Some((2, Sends { no_ack: 3, ..Default::default() })));
+    assert_eq!(m.sends, Sends::default());
+}

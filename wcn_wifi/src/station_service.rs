@@ -44,6 +44,7 @@ struct Service<'a> {
     cause: Cause,
     burst: bool,
     data_gap: station_events::DataGap,
+    minutes: station_events::Minutes,
 }
 
 impl Service<'_> {
@@ -76,8 +77,10 @@ impl Service<'_> {
                 fm::reply_leave(call, result)
             }
             Request::Send { frame } => {
+                let mut no_ack = false;
                 let result = active.as_mut().ok_or(Error::Invalid).and_then(|session| {
                     let result = session.send(frame);
+                    no_ack = result == Err(station::Error::NoAck);
                     if result == Err(station::Error::Transport) { keep = false; }
                     if result == Err(station::Error::Busy) && !self.burst && option_env!("MIND_POCO_B54_UNIT").is_some() {
                         self.burst = true;
@@ -93,7 +96,16 @@ impl Service<'_> {
                     }
                     result.map_err(fault)
                 });
-                fm::reply_send(call, result)
+                let reply = fm::reply_send(call, result);
+                if option_env!("MIND_POCO_B54_UNIT").is_some() {
+                    let counts = &mut self.minutes.sends;
+                    if result.is_ok() { counts.ok += 1; }
+                    else if no_ack { counts.no_ack += 1; }
+                    else if result == Err(Error::Busy) { counts.busy += 1; }
+                    else { counts.failed += 1; }
+                    if reply.is_err() { counts.reply_lost += 1; }
+                }
+                reply
             }
             Request::Receive => {
                 let n = active.map_or(0, |session| session.receive(&mut self.store.frame));
@@ -193,6 +205,12 @@ impl Service<'_> {
                     if ev.happened == Happened::LinkDown { return true; }
                 }
             }
+            if option_env!("MIND_POCO_B54_UNIT").is_some() {
+                if let Some((minute, s)) = self.minutes.roll(mind::time::monotonic_ns() / 1_000_000) {
+                    mind::println!("[WCN_WIFI] W8: MINUTE {} TX OK {} NO ACK {} BUSY {} OTHER {} LOST REPLIES {}",
+                                   minute, s.ok, s.no_ack, s.busy, s.failed, s.reply_lost);
+                }
+            }
             let frames = session.waiting() as u32;
             self.wake(frames);
             let Ok(msg) = Endpoint::SERVICE.recv_timeout(RECEIVED, 1) else { continue };
@@ -222,7 +240,7 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
     let info = fm::Info { mac: radio.mac, bands: 1, supported: List::from_slice(JR510_SURVEY).unwrap(),
         channels: List::from_slice(dev.listening()).unwrap_or_default(), channel: 0 };
     let mut service = Service { info, store, waiters: [const { None }; WAITERS], pending: None, country: None,
-        cause: Cause::Lost, burst: false, data_gap: station_events::DataGap::default() };
+        cause: Cause::Lost, burst: false, data_gap: station_events::DataGap::default(), minutes: station_events::Minutes::default() };
     mind::println!("[WCN_WIFI] W8: WLANFM 1.1 READY, WAITING FOR STATION POLICY");
     loop {
         let mut buf = Zeroizing::new([0u8; fm::REQUEST_MAX]);
