@@ -1789,6 +1789,60 @@ fn stale_id_or_missing_completion_leaves_dma_owned_until_reset() {
 }
 
 #[test]
+fn paired_late_status_is_observed_but_cannot_complete_or_release_the_frame() {
+    for response in [Some(0), Some(2), Some(4), None] {
+        with_data_peer("tx-held", |dev| {
+            dev.measured = Some(settle);
+            dev.data(&FRAME).unwrap();
+            let (id, at) = dev.io.frames[0];
+            dev.io.return_copy();
+            assert_eq!(dev.poll_data(), Ok(None));
+            for _ in 0..WAIT { now(); }
+            assert_eq!(dev.poll_data(), Ok(None));
+            assert_eq!(dev.data(&FRAME), Err(Error::Busy));
+            assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Idle));
+            let expected = if let Some(status) = response {
+                dev.io.tx_status(id, status);
+                if status == 4 { "LATE INVALID" } else { "LATE STATUS" }
+            } else {
+                for _ in 0..WAIT { now(); }
+                dev.io.tx_status(id, 0);
+                "TIMEOUT"
+            };
+            assert_eq!(dev.poll_data(), Err(Error::Transport));
+            let check = dev.tx_check();
+            assert_eq!(check.step, expected);
+            assert_eq!(check.status, response.filter(|s| *s < 4));
+            assert!(check.elapsed >= WAIT);
+            assert_eq!(check.elapsed >= WAIT * 2, response.is_none());
+            assert!(dev.failed && dev.allowed().is_empty());
+            assert_eq!(dev.data(&FRAME), Err(Error::Transport));
+            assert!(!dev.clear(None));
+            assert_eq!(dev.dma.load(at), 2);
+            assert_eq!(dev.io.frames.len(), 1);
+        });
+    }
+}
+
+#[test]
+fn paired_observation_needs_a_returned_copy_and_an_absent_status() {
+    for status in [true, false] {
+        with_data_peer("tx-held", |dev| {
+            dev.measured = Some(settle);
+            dev.data(&FRAME).unwrap();
+            let (id, at) = dev.io.frames[0];
+            if status { dev.io.tx_status(id, 0); }
+            assert_eq!(dev.poll_data(), Ok(None));
+            for _ in 0..WAIT { now(); }
+            assert_eq!(dev.poll_data(), Err(Error::Transport));
+            assert_eq!(dev.tx_check().step, "TIMEOUT");
+            assert!(dev.tx_check().elapsed < WAIT * 2);
+            assert_eq!(dev.dma.load(at), 2);
+        });
+    }
+}
+
+#[test]
 fn clear_retires_data_before_down_or_fails_on_the_original_deadline() {
     for (copy, status) in [(true, true), (true, false), (false, true)] {
         with_data_peer("tx-held", |dev| {

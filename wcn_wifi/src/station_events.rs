@@ -93,6 +93,9 @@ pub struct Sample {
     pub completed: u64,
     pub sum_us: u64,
     pub max_us: u64,
+    // Twenty millisecond bins with an overflow bin from 500 ms, split by ACK.
+    pub ack: [u32; 26],
+    pub other: [u32; 26],
 }
 
 impl Timing {
@@ -113,8 +116,10 @@ impl Timing {
         self.busy_ms = None;
     }
 
-    pub fn completed(&mut self, us: u64) -> Option<(u8, u64, u64)> {
+    pub fn completed(&mut self, us: u64, ack: bool) -> Option<(u8, u64, u64)> {
         let elapsed = us.saturating_sub(self.posted_us.take()?);
+        let bins = if ack { &mut self.sample.ack } else { &mut self.sample.other };
+        bins[(elapsed / 20_000).min(25) as usize] += 1;
         self.sample.completed += 1;
         self.sample.sum_us += elapsed;
         self.sample.max_us = self.sample.max_us.max(elapsed);
