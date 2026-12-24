@@ -29,6 +29,13 @@
 2. A refused create (a second endpoint while the first is held) leaves the endpoint tables' length unchanged (`stat`).
 3. The kernel budget (`scripts/kernel_budget.py`) is updated in the same commit if it grows.
 
+## Progress
+
+**2026-12-24, on `claude/000-KRN-0443-waits-end-with-their-capability`:**
+
+- **The change.** `ENDPOINT_CREATE` and `SPAWN` ask `endpoints_over`: a request over the quota sweeps the endpoints once and is refused only if it still is over. The sweep is the reaper's own scan in a function of its own (`sweep_endpoints`), marking the table in place. The quota is asked before the tables grow, so a refused create grows nothing; that is read from the code, no check shows it.
+- **The check.** `memtest recreate 1000` in the `busy` suite, with `app2` spinning on every CPU: it fills its quota of 4, then drops and creates an endpoint 1000 times and expects no refusal. It passes on x86-64 with 4 CPUs (x32-128, 17 µs a create on average) and on aarch64 with 1, 2 and 4 CPUs; on the kernel of `main` before it, all 1000 creates were refused (aarch64, 4 CPUs). QEMU's figures, not a machine's.
+
 ## Related
 
 - 262-KRN-0178 (AGT's closing branch): `nnd`'s `new_notices`.
