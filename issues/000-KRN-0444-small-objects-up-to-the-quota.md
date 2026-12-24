@@ -21,10 +21,18 @@ Not in this task: arenas given back to the kernel. As before, a program keeps th
 
 ## Acceptance criteria
 
-- [ ] `tests/heap_host.rs`: small objects go on past the first arenas until the source refuses, none overlaps another or is overwritten, and a freed one is used again; runs in 300 arenas are found, freed and found again; every size up to 2048 at every alignment keeps the alignment.
-- [ ] `calc` opens a table of 100 000 rows and 400 000 cells in QEMU, and it fails without the change.
-- [ ] The groups that run many programs pass on both architectures.
+- [x] `tests/heap_host.rs`: small objects go on past the first arenas until the source refuses, none overlaps another or is overwritten, and a freed one is used again; runs in 300 arenas are found, freed and found again; every size up to 2048 at every alignment keeps the alignment.
+- [x] `calc` opens a table of 100 000 rows and 400 000 cells in QEMU, and it fails without the change.
+- [x] The groups that run many programs pass on both architectures.
 - [ ] APP adds a sheet of 100 000 rows to the `edit` suite.
+
+## Progress
+
+**2026-12-24.** Made in `libmind/src/heap.rs`, on the branch `claude/000-KRN-0444-small-objects-up-to-the-quota`.
+
+- **`calc`,** which is not in `main` yet, from the trial tree of round 258 (5bb9217c1ffe) with this heap (QEMU x86-64, TCG, 4 CPUs, 512 MiB): a CSV of 100 000 rows and 400 000 cells (4.3 MB) is ready in 5.8 s, and `--line D100001 A100001` prints the last row's values. The same `calc` built with `main`'s heap ends with `PANIC: memory allocation of 592 bytes failed`.
+- **Cost on the host** (`rustc -O`, 10 000 live objects of 8 to 707 bytes, 20 million pairs of freeing and allocating, three runs each): 6.1 to 7.6 ns a pair, and 6.9 to 7.4 ns before. The objects lie in 1109 pages, and in 1311 before.
+- **At 37b16beccb:** `x86: keys, shell, tools` (1068 s, acc2) and `aarch64: programs, shell and four CPUs` (638 s, acc1) pass. On the trial tree with this heap, `calc`'s table and the suites of `edit`'s large files, `read`, `gallery` and `camera` pass (QEMU x86-64, TCG).
 
 ## Related
 
