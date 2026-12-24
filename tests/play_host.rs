@@ -1019,6 +1019,29 @@ fn the_cover_is_found_in_every_formats_tags() {
     }
 }
 
+// The widest picture read, two rows of it, white at first: many thousand pixels in a dot, and dots of unequal widths.
+#[test]
+fn a_wide_picture_is_shrunk_to_the_mean_of_its_pixels() {
+    const WIDE: usize = 16384;
+    let pixel = |x: usize, y: usize| if x < 9000 { [255; 3] } else { [(x * 7 + y) & 255, (x * 3 + y * 91) & 255, (x + y * 17) & 255] };
+    let mut bmp = [&b"BM"[..], &[0; 8], &54u32.to_le_bytes(), &40u32.to_le_bytes(), &(WIDE as i32).to_le_bytes(), &(-2i32).to_le_bytes(), &[1, 0, 32, 0], &[0; 24]].concat();
+    for y in 0..2 { for x in 0..WIDE { let [r, g, b] = pixel(x, y); bmp.extend([b as u8, g as u8, r as u8, 0]); } }
+    // Half as many dots across where one row of them is all there is room for.
+    for (most, size) in [1, 2, 3, 7, 100, 4099, 16383].map(|width| ((width, 2), (width, 1))).into_iter().chain([((WIDE, 2), (WIDE, 2)), ((WIDE, 1), (WIDE / 2, 1))]) {
+        let picture = Picture::decode(&bmp, 0, most, &mut || {}).unwrap();
+        assert_eq!((picture.width, picture.height), size);
+        let mut sums = vec![([0usize; 3], 0usize); size.0 * size.1];
+        for y in 0..2 { for x in 0..WIDE {
+            let (sum, count) = &mut sums[y * size.1 / 2 * size.0 + x * size.0 / WIDE];
+            for (sum, c) in sum.iter_mut().zip(pixel(x, y)) { *sum += c; }
+            *count += 1;
+        } }
+        for (at, (dot, (sum, count))) in picture.dots.iter().zip(sums).enumerate() {
+            assert_eq!(*dot as usize, sum.iter().fold(0, |p, c| p << 8 | (c + count / 2) / count), "dot {at} of {size:?}");
+        }
+    }
+}
+
 #[test]
 fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     let read = |name: &str| std::fs::read(format!("tests/data/images/{name}")).unwrap();

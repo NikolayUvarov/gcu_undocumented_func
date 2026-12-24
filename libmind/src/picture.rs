@@ -31,10 +31,32 @@ struct Sum { channels: [u64; 3], count: u32 }
 impl Sum {
     fn add(&mut self, p: u32) { for (sum, c) in self.channels.iter_mut().zip(channels(p)) { *sum += c as u64; } self.count += 1; }
     fn mean(&self) -> u32 { let count = self.count.max(1) as u64; self.channels.iter().fold(0, |p, &sum| p << 8 | ((sum + count / 2) / count) as u32) }
+
+    // Pixels of a row: the channels of 4096 at a time are summed in 20 bits of a word each.
+    fn add_row(&mut self, row: &[u32]) {
+        for part in row.chunks(4096) {
+            let sum = part.iter().fold(0u64, |sum, &p| { let p = p as u64; sum + ((p & 0xFF_0000) << 24 | (p & 0xFF00) << 12 | p & 0xFF) });
+            for (channel, shift) in self.channels.iter_mut().zip([40, 20, 0]) { *channel += sum >> shift & 0xF_FFFF; }
+        }
+        self.count += row.len() as u32;
+    }
+}
+
+/// The means of sums of the same count or two: a division for each of three channels takes longer than all else.
+#[derive(Default)]
+struct Means { count: u32, times: u64 }
+
+impl Means {
+    fn mean(&mut self, sum: &Sum) -> u32 {
+        // Up to so many, `times` / 2^40 gives the very quotient: a sum is less than 256 of its count.
+        if sum.count == 0 || sum.count >= 1 << 16 { return sum.mean(); }
+        if self.count != sum.count { *self = Self { count: sum.count, times: (1 << 40) / sum.count as u64 + 1 }; }
+        sum.channels.iter().fold(0, |p, &c| p << 8 | ((c + (self.count / 2) as u64) * self.times >> 40) as u32)
+    }
 }
 
 /// A picture shrunk to fit in some dots, never enlarged, from its rows as they come.
-struct Shrink<'b> { rows: usize, width: usize, height: usize, columns: Vec<usize>, sums: Vec<Sum>, dots: Vec<u32>, decoded: usize, between: &'b mut dyn FnMut() }
+struct Shrink<'b> { rows: usize, width: usize, height: usize, spans: Vec<u32>, sums: Vec<Sum>, dots: Vec<u32>, decoded: usize, between: &'b mut dyn FnMut() }
 
 /// The dots a picture of size (`w`, `h`) is shrunk to, to fit in `most` across and down; it is never enlarged.
 pub fn shrunk((w, h): (usize, usize), most: (usize, usize)) -> (usize, usize) {
@@ -48,15 +70,21 @@ impl<'b> Shrink<'b> {
         let (width, height) = shrunk((w, h), most);
         let mut dots = Vec::new();
         dots.try_reserve_exact(width * height).map_err(|_| "not enough memory for the picture")?;
-        Ok(Self { rows: h, width, height, columns: (0..w).map(|x| x * width / w).collect(), sums: alloc::vec![Sum::default(); width], dots, decoded: 0, between })
+        // Where each dot's pixels end in a row: pixel x is in dot x * width / w.
+        let spans = (1..=width).map(|dot| (dot * w).div_ceil(width) as u32).collect();
+        Ok(Self { rows: h, width, height, spans, sums: alloc::vec![Sum::default(); width], dots, decoded: 0, between })
     }
 
     fn row(&mut self, y: usize, row: &[u32]) {
-        for (&column, &p) in self.columns.iter().zip(row) { self.sums[column].add(p); }
-        // The last row of a row of dots.
-        if (y + 1) * self.height / self.rows > y * self.height / self.rows {
-            self.dots.extend(self.sums.iter().map(Sum::mean));
-            self.sums.fill(Sum::default());
+        if self.width == row.len() && self.height == self.rows { self.dots.extend_from_slice(row); } else {
+            let mut from = 0;
+            for (sum, &end) in self.sums.iter_mut().zip(&self.spans) { let end = (end as usize).min(row.len()); sum.add_row(&row[from..end]); from = end; }
+            // The last row of a row of dots.
+            if (y + 1) * self.height / self.rows > y * self.height / self.rows {
+                let mut means = Means::default();
+                self.dots.extend(self.sums.iter().map(|sum| means.mean(sum)));
+                self.sums.fill(Sum::default());
+            }
         }
         self.decoded += row.len();
         if self.decoded >= PART { self.decoded = 0; (self.between)(); }
