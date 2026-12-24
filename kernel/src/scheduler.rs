@@ -1335,7 +1335,7 @@ impl Scheduler {
         if runtime.as_ref().is_some_and(|r| r.size > RUNTIME_MAX) { return Err("RUNTIME IMAGE ABOVE 8 MIB"); }
         let start = runtime.as_ref().unwrap_or(&elf);
         let (ro_total, rw_total, ro_count) = elf.page_segments().fold((0usize, 0usize, 0usize), |(ro, rw, rc), (_, sz, f, lazy)| if f & 2 == 0 { (ro + sz, rw, rc + 1) } else { (ro, rw + sz - lazy, rc) });
-        let key = (crate::sha256::digest(file), file.len());
+        let key = match source { Source::Boot(i) => { let mut k = [0u8; 32]; k[..8].copy_from_slice(&(i as u64).to_le_bytes()); (k, usize::MAX) } Source::Image(_) => (crate::sha256::digest(file), file.len()) };
         let cached = (ro_total != 0).then(|| self.shared_images.iter().position(|i| i.key == key)).flatten();
         let screen_bytes = if has_screen { frame_bytes(&self.boot) } else { 0 };
         let stack_bytes = worker.map_or(start.stack, |w| if w.stack == 0 { elf.stack } else { w.stack });

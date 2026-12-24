@@ -105,6 +105,7 @@ The kernel contains no list of services and no per-service capability table. It 
 | `nvt_ts` | the POCO C40's ssi1 page and GPIO block page; `data/firmware/novatek/` read-only; the input privilege | the POCO C40's touch panel, a Novatek NT36525B on SPI (100005-DRV-0145, started by `init` in 100005-KRN-0361): its firmware written into the chip from `data/firmware/novatek/` (the maintainer's own file, never in the repository), the first finger as an absolute pointer, a tap a click; polled every 10 ms; absent unless U-Boot opened ssi1's clocks and named the panel |
 | `unred` | the flow the policy gives program `unred` (its own lines and a `proxy-only` line's listening grant on loopback); `tls`'s client without a badge when `tls` runs; a read-only scope of `data/unred/` | the proxy of the proxy-only mode (104000-KRN-0359, PRX's `unred`): started only once `data/unred/config.json` is there and a line of the policy names it; in the mode `timed` is not started |
 | `msgd` | the flow the policy gives program `msgd` (its listening grant); `tls`'s client without a badge; `parse`; a read-only scope of `data/msgd/`; its private state directory in `SLOT_OWN` | MIND Core's `mmp/2` micro-messenger server (950-COM-0017, started by `init` in 950-KRN-0425): started only once `data/msgd/config.json` exists and the policy grants `msgd` a listening port; serves E2EE envelopes and `<= 256 KiB` ciphertext blobs over TLS 1.3 (`keystore` signs handshakes) |
+| `a733_npu` | with link.conf's `npu-job` only, off by default: the A733 NPU's register page after `init` powered, reset and clocked it; its line (SPI 65); a 64 KiB DMA pool below 4 GiB; a service endpoint | the A733's NPU service for `idl/npu.wit` (178-DRV-0154, granted by `init` in 178-KRN-0341); with the word it is in the TCB for memory, as the NPU's MMU is off |
 | `ramdisk` | service endpoint | an 8 MiB block device in its own memory: the RAM disk `ram:` |
 | `ramdisk#1` | service endpoint | a second instance: the block store's own 8 MiB disk (300-KRN-0001) |
 | `vfs_server` | service endpoint, write-badged clients of the running block drivers and of `ramdisk`, an `rtc` client | mounts the boot disk and `ram:` (FAT12/16/32) and serves files and directories through handles (`idl/vfs.wit`), writing included |
@@ -791,7 +792,7 @@ python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 \
 python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --cpus 1 \
   --busy-elf /tmp/mind-core-busy_app.elf \
   --isolation-elf /tmp/mind-core-isolation_app.elf --heap-elf /tmp/mind-core-heap_app.elf \
-  --suites smp,isolation,heap,services
+  --suites smp,isolation,heap,services,ladybird_kernel
 ```
 
 The suites number applications from 1; the harness counts the boot services in `ps` at startup, adds that number when it sends `fg`/`kill`/`logs` and subtracts it from `PID=` in the output.
