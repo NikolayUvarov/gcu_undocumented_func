@@ -969,6 +969,39 @@ def linux_programs(disk):
     (disk / "data/linux/nine.txt").write_bytes(b"123456789")
 
 
+def linux_missing_check(args, disk):
+    """000-LNK-0064: a machine whose disk has no linuxrt refuses every `linux` start with one error line, and twenty such
+    starts leave the loader's capabilities, its shared memory and the frame pool as the first one left them."""
+    runtime, aside = disk / "linuxrt.elf", disk.parent / f"{disk.name}-linuxrt.elf"
+    runtime.rename(aside)
+    try:
+        vm = VM(args, disk.relative_to(ROOT).as_posix())
+        try:
+            def refused():
+                output = vm.command("linux data/linux/lxprobe code", timeout=60)
+                assert output.count("ERROR: ") == 1 and "ERROR: UNKNOWN PROGRAM" in output and "CODE 42" not in output, output[-1500:]
+            def held():
+                row = re.search(rf"^{loader} PARENT=\d+ loader .* SHARED=(\d+) CAPS=(\d+)", vm.command("stat tasks", raw=True), re.M)
+                return int(row[2]), int(row[1]), frames_free(vm)
+            loader = vm.services()["loader"]
+            settle(vm)
+            refused()
+            before = held()
+            for _ in range(20):
+                refused()
+            for _ in range(20):
+                if (after := held()) == before:
+                    break
+                time.sleep(.25)
+            assert after == before, f"the loader's (capabilities, shared bytes) and the free frames: {before} before 20 refused starts, {after} after"
+        finally:
+            vm.close()
+    finally:
+        aside.rename(runtime)
+    print(f"PASS: without linuxrt on the disk 21 `linux` starts were refused; the loader held {after[0]} capabilities and {after[1]} shared "
+          f"bytes, with {after[2]} bytes of frames free, before and after the last 20 (000-LNK-0064)", flush=True)
+
+
 def linux_suite(vm):
     """000-KRN-0430, 000-LNK-0064: static-pie Linux x86-64 programs run under linuxrt in their own task (`linux` in the
     shell), their output and exit status the same as on Linux. Always: lxprobe (gcc, no libc) checks the initial stack,
@@ -30446,6 +30479,8 @@ def main():
                 svc_boot_check(args)
                 telnet_check(args, disk)
                 sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
+            if suite == "linux" and args.cpu_model is None:  # one more boot, in one of the group's three runs
+                linux_missing_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
                 store_copy_disk_check(args, disk)
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)
