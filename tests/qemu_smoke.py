@@ -20863,7 +20863,8 @@ def slow_radio_check(args):
     (ARP) for 10.0.4.99. While the radio is silent the wired card's network works at once: each ping answered within 2 s,
     and a page fetched over TCP; the station joins once the radio answers; when the station's radio goes silent after the
     join, the wired card keeps working the same way, wlan withdraws the link and the stack takes the wireless card down
-    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works."""
+    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works. Last, the network's
+    server gives 20 s leases and answers no renewal: the stack says the lease ended and takes a new one (100005-NET-0132)."""
     if not args.slow_radio_elf or not raw_tools():
         print("SKIP: the slow radio needs wlansim built with `slow` (scripts/x86_fixtures.sh) and mtools", flush=True)
         return
@@ -20890,7 +20891,7 @@ def slow_radio_check(args):
             time.sleep(.5)
         return log
 
-    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.1 icmp\n"
+    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.97 icmp\nconsole 10.0.4.1 icmp\n"
     with tempfile.TemporaryDirectory(prefix="smoke-slow-radio-", dir=ROOT / IMAGE) as temp:
         image, _, _ = raw_fat_image(Path(temp), {"wlansim.elf": args.slow_radio_elf},
                                     extra={"netpolicy.txt": policy, "data/wifijoin.txt": b"MIND-TEST\nmind test passphrase\n"})
@@ -20943,10 +20944,26 @@ def slow_radio_check(args):
             back = until("netstack", rf"CARD {down[1]} BACK ON ITS NETWORK AFTER \d+ MS|\[NETSTACK\] DHCP 10\.0\.4\.15/24 GATEWAY 10\.0\.4\.1", 60)
             how = "its address kept" if "BACK ON ITS NETWORK" in back else "a new lease"
             require(vm.command("ping 10.0.4.1"), "PING: 3 SENT, 3 RECEIVED")
+            # 100005-NET-0132 (MOB's A122): a lease that no server renews, the link up all along: the stack says the lease
+            # ended and what became of the card's sends, then asks again. The server gives 20 s leases once asked to.
+            vm.command("ping 10.0.4.97")
+            until("wlansim", r"\[WLANSIM\] DHCP LEASES OF 20 S FROM NOW ON, NO RENEWAL ANSWERED", 20)
+            require(vm.command("wifi leave"), "[WIFI]")
+            # The stack looks at a card's link once a second: joined again before it looked, it would keep the old lease of
+            # an hour and ask for no new one (round 256's gate, 2026-12-24).
+            until("netstack", rf"CARD {down[1]} LINK DOWN: ADDRESS", 20)
+            require(front_command(vm, join, 90), "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
+            lost = until("netstack", r"LEASE OF 10\.0\.4\.15 ENDED AFTER .*\n(.*\n)*.*DHCP 10\.0\.4\.15/24", 90)
+            ended = re.search(rf"\[NETSTACK\] CARD {down[1]} LEASE OF 10\.0\.4\.15 ENDED AFTER (\d+) S, ITS LINK UP: NOT RENEWED, OR TAKEN BACK; "
+                              r"SINCE IT BEGAN (\d+) FRAMES TAKEN, \d+ REFUSED, \d+ UNANSWERED, \d+ WITH THE LINK DOWN", lost)
+            assert ended and 15 <= int(ended[1]) <= 60 and int(ended[2]) > 0, lost
+            require(vm.command(f"logs {vm.services()['wlansim']}", raw=True), "[WLANSIM] DHCP RENEWAL NOT ANSWERED")
             assert "FAULT PID=" not in vm.command("faults")
         finally:
             vm.close()
             web.shutdown()
+    print(f"PASS: a lease no server renewed (100005-NET-0132): the stack said after {ended[1]} s that the station's lease had ended with its link up, "
+          f"{ended[2]} frames taken since it began, and took a new one", flush=True)
     print(f"PASS: a radio that answers late: the wired card's pings answered within {silent} ms and a page fetched while it was "
           f"silent, the station joined once it answered and its first scan had found the country; with the joined station's radio silent, within {stalled} ms and a page fetched", flush=True)
     print(f"PASS: the joined station's silent radio (100005-NET-0131): wlan withdrew the {withdrawn[1].lower()} with no event of the radio's, "
@@ -30080,6 +30097,9 @@ def main():
                 continue
             if suite == "net":
                 net_suite(args, disk)
+                continue
+            if suite == "slowradio":  # the net suite's check of a silent radio and a lost lease alone (100005-NET-0132)
+                slow_radio_check(args)
                 continue
             if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
                 proxy_check(args, disk)
