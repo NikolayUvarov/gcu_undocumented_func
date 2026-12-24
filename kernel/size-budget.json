@@ -1,5 +1,5 @@
 {
-  "budget": 9868,
+  "budget": 9988,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -160,6 +160,11 @@
       "date": "2026-12-24",
       "to": 9868,
       "why": "000-KRN-0436 (7 lines: aarch64 7, x86_64 and wasm 1 each, common 2 fewer): the kernel copies a program's code, so only it can clean the data cache over the copy before the first instruction is fetched, and before the pages it copied are mapped (MC-1.2). Without it the architecture does not promise that the copied code runs. 9868 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-24",
+      "to": 9988,
+      "why": "205-KRN-0375 (120 lines: aarch64 112 in kernel/src/arch/aarch64, common 8 in the PCI table; one entry after KRN's review of 2026-12-16). Each part needs the kernel (MC-1.2, MC-3.1). The containment: every CCU, DBI, CFG0 and BAR read and the one Command store go through 205-KRN-0376's contained access, whose vectors only EL1 holds. The tree binding: the exact Orange Pi 4 Pro tuple, its identity map and its conflicts decide what the frame pool may take of the firmware's boot-services memory, before any task exists. The NVMe status model: the parked controller's CC and CSTS and the firmware's admin queues decide whether the kernel may reclaim that memory, or must keep it because a controller could still master into it; a host whose link is down gives it back. The NVMe's queues, commands and data stay in the driver. 9988 lines after it, counted again on top of 000-KRN-0436's 9868, no spare room added."
     }
   ]
 }
