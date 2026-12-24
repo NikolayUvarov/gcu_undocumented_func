@@ -26,8 +26,8 @@ const LARGEST: usize = 128 << 20;
 // The largest document read a part at a time, and how much of it is held before a part is read.
 const WHOLE: u64 = 1 << 30;
 const PART: usize = 1 << 20;
-/// Empty cells one element gives a format to at most: a whole column of them is told as left out.
-const EMPTY: u64 = 1000;
+/// Empty cells one element gives a look to at most, but for whole rows and columns: more are told as left out.
+const EMPTY: u64 = 10_000;
 /// An inch of a column has so many characters: LibreOffice's usual column, 0.889 in, is `WIDTH` wide.
 const PER_INCH: f64 = 1.0 / 0.0889;
 
@@ -108,7 +108,7 @@ impl Sheets {
 
 /// A cell's style as the book has it.
 #[derive(Clone, Copy)]
-struct Known { style: u16, date: bool, plain: bool, lost: bool }
+struct Known { style: u16, lost: bool }
 /// The style cells have that name no other.
 const USUAL: &str = "Default";
 
@@ -250,7 +250,7 @@ impl SheetNames {
 }
 
 /// A sheet being read: each column's own style, for cells that name none, up to which column; the next column and row.
-struct Table { sheet: u32, look: Look, columns: Vec<(u32, String)>, column: u32, row: u32 }
+struct Table { sheet: u32, /** But for its columns' and rows' styles, which the book has at once. */ look: Look, column: u32, row: u32 }
 
 struct Read { book: Book, sheets: Sheets, left: Left, known: BTreeMap<String, Known>, cells: usize, hidden: usize, names: Vec<(String, String)>, areas: Vec<Found>, /** Some cells' styles have conditions. */ mapped: bool, /** Sheets that have begun. */ begun: usize, table: Option<Table> }
 
@@ -287,7 +287,7 @@ impl Read {
                     if self.sheets.hidden.iter().any(|name| *name == owned(&tag, "style-name")) { note(&mut self.left, "hidden sheets, which are shown"); }
                     if said(&tag, "protected") == Some("true") { note(&mut self.left, "protection of sheets"); }
                     if tag.attribute("print-ranges").is_some() { note(&mut self.left, "areas to print"); }
-                    if !tag.empty { self.table = Some(Table { sheet, look: Look::default(), columns: Vec::new(), column: 0, row: 0 }); self.sheet(&mut reader)?; }
+                    if !tag.empty { self.table = Some(Table { sheet, look: Look::default(), column: 0, row: 0 }); self.sheet(&mut reader)?; }
                 }
                 Event::Start(tag) if tag.name == b"table:database-ranges" => if !tag.empty { self.areas = filters::read(&mut reader); },
                 Event::Start(tag) => if !self.other(&mut reader, &tag) { self.sheets.start(&tag); self.named(&tag); },
@@ -300,7 +300,7 @@ impl Read {
     }
     // Names and filters after all sheets are known; a sheet a damaged file does not end.
     fn finish(&mut self) {
-        if let Some(table) = self.table.take() { self.book.set_look(table.sheet, table.look); }
+        if let Some(table) = self.table.take() { self.laid(table); }
         // LibreOffice writes them a second time beside the cells.
         if self.mapped && !self.left.iter().any(|(what, _)| *what == CONDITIONS) { note(&mut self.left, CONDITIONS); }
         for (name, cells) in core::mem::take(&mut self.names) {
@@ -361,32 +361,38 @@ impl Read {
     fn known(&mut self, name: &str) -> Known {
         if let Some(known) = self.known.get(name) { return *known; }
         // A cell that names no style is a usual one.
-        if name.is_empty() { return Known { style: 0, date: false, plain: true, lost: false }; }
+        if name.is_empty() { return Known { style: 0, lost: false }; }
         let (says, data, mapped) = self.sheets.of(name);
         self.mapped |= mapped;
         let format = data.map(|data| self.sheets.numbers.format(data));
         let face = says.face(&self.book.usual);
         let with_format = format.as_ref().and_then(|format| self.book.style_of(format.as_deref()?, face.clone()).ok());
         let style = with_format.or_else(|| self.book.style_of(GENERAL, face).ok()).unwrap_or(0);
-        let its = &self.book.styles()[style as usize];
-        let known = Known { style, date: its.is_date(), plain: &*its.format == GENERAL, lost: data.is_some() && with_format.is_none() };
+        let known = Known { style, lost: data.is_some() && with_format.is_none() };
         self.known.insert(name.into(), known);
         known
+    }
+
+    fn laid(&mut self, mut table: Table) {
+        if let Some(sheet) = self.book.sheet_mut(table.sheet) { (table.look.columns, table.look.rows) = (core::mem::take(&mut sheet.look.columns), core::mem::take(&mut sheet.look.rows)); }
+        self.book.set_look(table.sheet, table.look);
     }
 
     // Goes on with the sheet that has begun, to its end or the part's.
     fn sheet(&mut self, reader: &mut Reader) -> Result<(), &'static str> {
         let Some(mut table) = self.table.take() else { return Ok(()) };
         while let Some(event) = reader.next() {
-            let tag = match event { Event::End(b"table:table") => { self.book.set_look(table.sheet, table.look); return Ok(()); } Event::Start(tag) => tag, _ => continue };
+            let tag = match event { Event::End(b"table:table") => { self.laid(table); return Ok(()); } Event::Start(tag) => tag, _ => continue };
             match local(tag.name) {
                 b"table-column" => {
                     let repeated = count(&tag, "number-columns-repeated").min(COLUMNS - table.column.min(COLUMNS));
                     let hidden = matches!(said(&tag, "visibility"), Some("collapse" | "filter"));
                     let width = if hidden { 0 } else { said(&tag, "style-name").and_then(|name| self.sheets.columns.get(name)).copied().unwrap_or(WIDTH) };
                     if width != WIDTH { for at in table.column..table.column + repeated { table.look.widths.insert(at, width); } }
+                    let known = self.known(&owned(&tag, "default-cell-style-name"));
+                    if repeated > 0 { if let Some(sheet) = self.book.sheet_mut(table.sheet) { sheet.look.line_columns((table.column, table.column + repeated - 1), known.style); } }
+                    if known.lost { note(&mut self.left, "formats of numbers"); }
                     table.column += repeated;
-                    table.columns.push((table.column, owned(&tag, "default-cell-style-name")));
                 }
                 b"table-column-group" | b"table-row-group" => note(&mut self.left, "groups of rows and columns"),
                 b"table-row" => {
@@ -400,7 +406,8 @@ impl Read {
                     }
                     if said(&tag, "style-name").and_then(|name| self.sheets.rows.get(name)) == Some(&true) { note(&mut self.left, "heights of rows"); }
                     let style = owned(&tag, "default-cell-style-name");
-                    if !tag.empty { self.row(reader, At { sheet: table.sheet, column: 0, row }, repeated, &style, &table.columns)?; }
+                    if !style.is_empty() && repeated > 0 { let style = self.known(&style).style; if let Some(sheet) = self.book.sheet_mut(table.sheet) { sheet.look.line_rows((row, row + repeated - 1), style); } }
+                    if !tag.empty { self.row(reader, At { sheet: table.sheet, column: 0, row }, repeated)?; }
                     table.row += repeated;
                 }
                 _ => if !self.other(reader, &tag) { self.named(&tag); },
@@ -410,7 +417,7 @@ impl Read {
         Ok(())
     }
 
-    fn row(&mut self, reader: &mut Reader, mut at: At, rows: u32, style: &str, columns: &[(u32, String)]) -> Result<(), &'static str> {
+    fn row(&mut self, reader: &mut Reader, mut at: At, rows: u32) -> Result<(), &'static str> {
         while let Some(event) = reader.next() {
             let tag = match event { Event::End(b"table:table-row") => break, Event::Start(tag) => tag, _ => continue };
             let name = local(tag.name);
@@ -418,39 +425,68 @@ impl Read {
             let repeated = count(&tag, "number-columns-repeated").min(COLUMNS - at.column.min(COLUMNS));
             if name == b"table-cell" && (count(&tag, "number-columns-spanned") > 1 || count(&tag, "number-rows-spanned") > 1) { note(&mut self.left, "merged cells"); }
             if tag.attribute("number-matrix-columns-spanned").is_some() { note(&mut self.left, "formulas over several cells"); }
-            let own = owned(&tag, "style-name");
-            let named = if !own.is_empty() { &own } else if !style.is_empty() { style } else { columns.iter().find(|(last, _)| *last > at.column).map_or("", |(_, name)| name) };
-            let known = self.known(named);
+            // A cell that names no style has its row's or its column's.
+            let own = Some(owned(&tag, "style-name")).filter(|name| !name.is_empty()).map(|name| self.known(&name));
             let mut text = Text::default();
             if !tag.empty { self.text(reader, tag.name, &mut text); }
             let (content, kind) = self.cell(&tag, text, at);
-            let cells = repeated as u64 * rows as u64;
+            if repeated == 0 || rows == 0 { continue; }
             if matches!(content, Content::Value(Value::Empty)) {
-                // A format of cells without anything in them, and the look of the rest.
-                if known.style != 0 { if cells <= EMPTY { self.fill(at, repeated, rows, None, known.style)?; } else { note(&mut self.left, "looks of empty rows and columns"); } }
+                if let Some(known) = own { self.empty(at, repeated, rows, known.style)?; }
             } else {
-                if known.lost { note(&mut self.left, "formats of numbers"); }
-                // A date, a time or a share is one by its cell, even if no format says so.
-                let given = match kind { Some("date") if !known.date => Some(self.book.date_format()), Some("time") if !known.date => Some("[h]:mm:ss"), Some("percentage") if known.plain => Some("0.00%"), _ => None };
-                let style = given.and_then(|format| self.book.with_format(known.style, format).ok()).unwrap_or(known.style);
-                self.fill(at, repeated, rows, Some(content), style)?;
+                if own.is_some_and(|known| known.lost) { note(&mut self.left, "formats of numbers"); }
+                self.fill(at, repeated, rows, Some((content, kind)), own.map(|known| known.style))?;
             }
             at.column += repeated;
         }
         Ok(())
     }
 
-    fn fill(&mut self, at: At, columns: u32, rows: u32, content: Option<Content>, style: u16) -> Result<(), &'static str> {
+    // Cells without anything in them that have a style.
+    fn empty(&mut self, at: At, columns: u32, rows: u32, style: u16) -> Result<(), &'static str> {
+        let Some(sheet) = self.book.sheet(at.sheet) else { return Ok(()) };
+        if !sheet.look.is_lined() && style == 0 { return Ok(()); }
+        let cells = columns as u64 * rows as u64;
+        let before = at.column as u64 * rows as u64;
+        // To the sheet's end: the whole row looks so, but for the cells before.
+        if at.column + columns == COLUMNS && before <= EMPTY && at.column < columns {
+            if !sheet.look.is_all((at.column, COLUMNS - 1), at.row, style) {
+                let those: Vec<(At, u16)> = (at.row..at.row + rows).flat_map(|row| (0..at.column).map(move |column| At { column, row, ..at })).map(|at| (at, self.book.style_number(at))).collect();
+                if let Some(sheet) = self.book.sheet_mut(at.sheet) { sheet.look.line_rows((at.row, at.row + rows - 1), style); }
+                self.cells = self.cells.saturating_add(those.len());
+                for (at, style) in those { self.book.set_style(at, style); }
+            }
+            return Ok(());
+        }
+        if sheet.look.is_all((at.column, at.column + columns - 1), at.row, style) { return Ok(()); }
+        if cells <= EMPTY { self.fill(at, columns, rows, None, Some(style)) } else { note(&mut self.left, "looks of many empty cells"); Ok(()) }
+    }
+
+    // Cells with this in them, and what kind of value it is; none has a style of its own if `style` is none.
+    fn fill(&mut self, at: At, columns: u32, rows: u32, content: Option<(Content, Option<&str>)>, style: Option<u16>) -> Result<(), &'static str> {
         self.cells = self.cells.saturating_add(columns as usize * rows as usize);
         if self.cells > CELLS { return Err("the file has more cells than calc takes"); }
+        let kind = content.as_ref().and_then(|(_, kind)| *kind);
+        // What became of the last style by the kind of value.
+        let mut last: Option<(u16, u16)> = None;
         for row in at.row..at.row + rows {
             for column in at.column..at.column + columns {
                 let at = At { sheet: at.sheet, column, row };
-                if let Some(content) = &content { self.book.set(at, content.clone()); }
-                if style != 0 { self.book.set_style(at, style); }
+                if let Some((content, _)) = &content { self.book.set(at, content.clone()); }
+                if style.is_none() && kind.is_none() { continue; }
+                let is = style.unwrap_or_else(|| self.book.style_number(at));
+                let to = match last { Some((from, to)) if from == is => to, _ => self.of_kind(is, kind) };
+                last = Some((is, to));
+                self.book.set_style(at, to);
             }
         }
         Ok(())
+    }
+    // A date, a time or a share is one by its cell, even if no format says so.
+    fn of_kind(&mut self, style: u16, kind: Option<&str>) -> u16 {
+        let its = &self.book.styles()[style as usize];
+        let format = match kind { Some("date") if !its.is_date() => self.book.date_format(), Some("time") if !its.is_date() => "[h]:mm:ss", Some("percentage") if &*its.format == GENERAL => "0.00%", _ => return style };
+        self.book.with_format(style, format).unwrap_or(style)
     }
 
     fn text(&mut self, reader: &mut Reader, cell: &[u8], text: &mut Text) {
@@ -686,27 +722,32 @@ fn table(book: &Book, number: u32, kinds: &[Kind], out: &mut Out) {
     let _ = write!(out, "<table:table table:name=\"{}\">", escape(&sheet.name));
     let (columns, rows) = sheet.used();
     let columns = columns.max(sheet.look.widths.last_key_value().map_or(0, |(&last, _)| last + 1)).max(1);
+    // With a look all columns are said: LibreOffice has those after the last look as it does.
+    let columns = if sheet.look.columns.is_empty() { columns } else { COLUMNS };
     let mut at = 0;
     while at < columns {
-        let width = sheet.look.width(at);
-        let times = (at..columns).take_while(|&column| sheet.look.width(column) == width).count() as u32;
-        let _ = write!(out, "<table:table-column table:style-name=\"co{}\"{}{} table:default-cell-style-name=\"Default\"/>", if width == 0 { WIDTH } else { width }, repeated("columns", times), if width == 0 { " table:visibility=\"collapse\"" } else { "" });
+        let (width, style) = (sheet.look.width(at), sheet.look.columns.at(at));
+        let times = (at..columns).take_while(|&column| sheet.look.width(column) == width && sheet.look.columns.at(column) == style).count() as u32;
+        let _ = write!(out, "<table:table-column table:style-name=\"co{}\"{}{} table:default-cell-style-name=\"{}\"/>", if width == 0 { WIDTH } else { width }, repeated("columns", times), if width == 0 { " table:visibility=\"collapse\"" } else { "" }, name_of(style.unwrap_or(0)));
         at += times;
     }
     // Each column's cells from the row being written on.
     let mut held: Vec<_> = sheet.columns_in((0, COLUMNS - 1)).map(|(column, cells)| (column, cells.iter().peekable())).collect();
     let look = &sheet.look;
-    let rows = rows.max(look.hidden.last().map_or(0, |last| last + 1)).max(look.filtered.runs().last().map_or(0, |run| run.1 + 1)).max(1);
+    let rows = rows.max(look.hidden.last().map_or(0, |last| last + 1)).max(look.filtered.runs().last().map_or(0, |run| run.1 + 1)).max(look.rows.used()).max(1);
     let hidden = |row: u32| if look.filtered.has(row) { " table:visibility=\"filter\"" } else if look.hidden.contains(&row) { " table:visibility=\"collapse\"" } else { "" };
+    // Of a row with a look of its own all cells say it, to the last: LibreOffice has it so, and reads no other way.
+    let plain = |own: Option<u16>, times: u32| format!("<table:table-cell{}{}/>", own.map_or(String::new(), |style| format!(" table:style-name=\"{}\"", name_of(style))), repeated("columns", times));
     let mut row = 0;
     while row < rows {
         let how = hidden(row);
+        let own = look.rows.at(row);
         let _ = write!(out, "<table:table-row{}", how);
         let next = held.iter_mut().filter_map(|(_, cells)| cells.peek().map(|(&at, _)| at)).min().unwrap_or(rows);
         if next > row {
             // Rows with nothing in them, all hidden or all not.
-            let times = if look.hidden.is_empty() && look.filtered.is_empty() { next - row } else { (row..next).take_while(|&row| hidden(row) == how).count() as u32 };
-            let _ = write!(out, "{}><table:table-cell/></table:table-row>", repeated("rows", times));
+            let times = look.alike(row).min(next) - row;
+            let _ = write!(out, "{}>{}</table:table-row>", repeated("rows", times), plain(own, if look.is_lined() { COLUMNS } else { 1 }));
             row += times;
             continue;
         }
@@ -714,19 +755,26 @@ fn table(book: &Book, number: u32, kinds: &[Kind], out: &mut Out) {
         let mut written = 0;
         for (column, cells) in &mut held {
             let Some((_, cell)) = cells.next_if(|(&at, _)| at == row) else { continue };
-            if *column > written { let _ = write!(out, "<table:table-cell{}/>", repeated("columns", *column - written)); }
+            if *column > written { out.write(plain(own, *column - written).as_bytes()); }
             written = *column + 1;
-            write_cell(book, At { sheet: number, column: *column, row }, cell, kinds.get(cell.style as usize).copied().unwrap_or(Kind::Number), out);
+            let named = cell.style != 0 || own.is_some() || look.columns.at(*column).is_some();
+            write_cell(book, At { sheet: number, column: *column, row }, cell, named, kinds.get(cell.style as usize).copied().unwrap_or(Kind::Number), out);
         }
+        if look.is_lined() && written < COLUMNS { out.write(plain(own, COLUMNS - written).as_bytes()); }
         out.write(b"</table:table-row>");
         row += 1;
     }
+    // A column looks as it does to its last row.
+    if !look.columns.is_empty() && rows < ROWS { let _ = write!(out, "<table:table-row{}>{}</table:table-row>", repeated("rows", ROWS - rows), plain(None, COLUMNS)); }
     out.write(b"</table:table>");
 }
 
-fn write_cell(book: &Book, at: At, cell: &crate::book::Cell, kind: Kind, out: &mut Out) {
+// A style's name in our files.
+fn name_of(style: u16) -> String { if style == 0 { String::from("Default") } else { format!("ce{}", style) } }
+
+fn write_cell(book: &Book, at: At, cell: &crate::book::Cell, named: bool, kind: Kind, out: &mut Out) {
     out.write(b"<table:table-cell");
-    if cell.style != 0 { let _ = write!(out, " table:style-name=\"ce{}\"", cell.style); }
+    if named { let _ = write!(out, " table:style-name=\"{}\"", name_of(cell.style)); }
     if let Some(formula) = &cell.formula { let _ = write!(out, " table:formula=\"of:={}\"", escape(&formula.written(at, book, Way::File))); }
     match &cell.value {
         Value::Empty => { out.write(b"/>"); return; }
