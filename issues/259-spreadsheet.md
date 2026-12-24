@@ -73,6 +73,11 @@
 
 **6. For scripts.** `calc --eval <file> <cell>` prints a cell's value; `calc --to csv <file>` converts; `msh` scripts can read a sheet.
 
+## Progress
+
+- **2026-12-24, [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done):** the core, a library with host tests: values, dates, formats, formulas, 137 functions, what is computed again, circles, copies, rows and columns put in and taken out.
+- **Next:** the screen, editing and undo; then `.ods` and CSV; sorting, filters and styles; `.xlsx`; charts; `--eval` and `--to csv` for scripts.
+
 ## Acceptance criteria
 
 - **Host tests:**
