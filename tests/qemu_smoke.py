@@ -10881,6 +10881,139 @@ def read_book_check(args):
     print("PASS: read on an FB2 book (266-APP-0275): the description's page, a chapter by the contents, a note by a key and by a press, a link, the title on the shelf, and the same book in a ZIP archive from fm; its cover and a picture in their own pixels, and the picture alone (266-APP-0276)", flush=True)
 
 
+def read_epub_check(args):
+    """266-APP-0278: read on an EPUB 3 book packed as such books are. Its page with the cover, the contents of two depths
+    gone by, a chapter in another file with a style sheet's alignment, a note of a third file by a press on its raised
+    number, a link from file to file, a picture in its own pixels, Enter on the book in fm, and a protected one refused by name."""
+    if not raw_tools():
+        print("SKIP: read's check of EPUB books needs mkfs.fat and mtools", flush=True)
+        return
+    said = "Смотритель поднялся на маяк и зажёг лампу, потому что с моря шёл туман и корабли искали берег."
+
+    def page(body):
+        return f"<?xml version='1.0' encoding='utf-8'?><!DOCTYPE html><html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops'><head><title>x</title><link rel='stylesheet' type='text/css' href='../css/book.css'/></head><body>{body}</body></html>"
+    files = {f"text/ch{i:02}.xhtml": page(f"<h1 id='c{i}'>Глава {i}</h1><p>Начало главы {i}.</p>"
+             + ("<p class='right'>Из журнала маяка</p><p>О лестнице сказано<a class='ref' href='notes.xhtml#n1'>1</a> не всё, <i>см.</i> <a href='ch02.xhtml#map'>раньше</a>.</p><ul><li>Свет</li><li>Колокол</li></ul><table><tr><th>День</th><th>Ветер</th></tr><tr><td>1</td><td>северный</td></tr></table>" if i == 7 else "")
+             + ("<figure id='map'><img src='../images/map.png' alt='Карта берега'/></figure>" if i == 2 else "") + f"<p>{said}</p>" * 40) for i in range(1, 13)}
+    files["text/cover.xhtml"] = page("<div><svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 64 40'><image width='64' height='40' xlink:href='../images/cover.jpg'/></svg></div>")
+    files["text/notes.xhtml"] = page("<h2>Примечания</h2><aside epub:type='footnote' id='n1'><p>Ступеней было двести сорок.</p></aside>")
+    files["css/book.css"] = "p { margin: 0 } .right { text-align: right; text-indent: 0 }\n.ref { vertical-align: super; font-size: 70% }"
+
+    def lines(chapters):
+        return "".join(f"<li><a href='text/ch{i:02}.xhtml'>Глава {i}</a></li>" for i in chapters)
+    files["nav.xhtml"] = page(f"<nav epub:type='toc'><ol><li><span>Часть первая</span><ol>{lines(range(1, 7))}</ol></li><li><span>Часть вторая</span><ol>{lines(range(7, 13))}</ol></li><li><a href='text/notes.xhtml'>Примечания</a></li></ol></nav>")
+    kinds = {"xhtml": "application/xhtml+xml", "css": "text/css", "png": "image/png", "jpg": "image/jpeg"}
+    spine = ["text/cover.xhtml", *sorted(name for name in files if name.startswith("text/ch")), "text/notes.xhtml"]
+    names = [*files, "images/cover.jpg", "images/map.png"]
+    items = "".join(f"<item id='i{n}' href='{name}' media-type='{kinds[name.rsplit('.')[-1]]}'{dict([('nav.xhtml', ' properties=' + repr('nav')), ('images/cover.jpg', ' properties=' + repr('cover-image'))]).get(name, '')}/>" for n, name in enumerate(names))
+    package = ("<?xml version='1.0' encoding='utf-8'?><package xmlns='http://www.idpf.org/2007/opf' version='3.0'><metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title>Огонь &amp; туман</dc:title><dc:creator>Анна Маякова</dc:creator><dc:description>О маяке и море.</dc:description></metadata>"
+               f"<manifest>{items}</manifest><spine>{''.join(f'<itemref idref={chr(39)}i{names.index(name)}{chr(39)}/>' for name in spine)}</spine></package>")
+    container = "<?xml version='1.0'?><container version='1.0' xmlns='urn:oasis:names:tc:opendocument:xmlns:container'><rootfiles><rootfile full-path='OEBPS/content.opf' media-type='application/oebps-package+xml'/></rootfiles></container>"
+    data = ROOT / "tests/data/images"
+
+    def packed(more):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip")
+            archive.writestr("META-INF/container.xml", container)
+            for name, text in more.items():
+                archive.writestr(name, text)
+            archive.writestr("OEBPS/content.opf", package)
+            for name, text in files.items():
+                archive.writestr("OEBPS/" + name, text)
+            archive.write(data / "halvesprog.jpg", "OEBPS/images/cover.jpg")
+            archive.write(data / "big.png", "OEBPS/images/map.png")
+        return out.getvalue()
+    book = packed({})
+    locked = packed({"META-INF/encryption.xml": "<encryption xmlns='urn:oasis:names:tc:opendocument:xmlns:container' xmlns:enc='http://www.w3.org/2001/04/xmlenc#'><enc:EncryptedData><enc:EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#aes128-cbc'/><enc:CipherData><enc:CipherReference URI='OEBPS/text/ch01.xhtml'/></enc:CipherData></enc:EncryptedData></encryption>",
+                     "META-INF/rights.xml": "<adept:rights xmlns:adept='http://ns.adobe.com/adept'/>"})
+    path = "data/books/light.epub"
+    with tempfile.TemporaryDirectory(prefix="smoke-epub-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/locked.epub": locked})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            def shown():
+                time.sleep(.4)
+                return "\n".join(screen_text(vm))
+
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                return since
+
+            def pixels():
+                picture = vm.screenshot()
+                start = len(picture) - 1280 * 800 * 3
+                return lambda x, y: tuple(picture[start + (y * 1280 + x) * 3:][:3])
+
+            since = len(vm.log)
+            vm.send("read data/locked.epub\n")
+            vm.logged("[READ] data/locked.epub: THE BOOK IS PROTECTED (ADOBE ADEPT): ONLY BOOKS WITHOUT PROTECTION ARE READ", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send(f"fm {path.rsplit('/', 1)[0]}\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            # The page of the book itself, for that of its cover, then twelve chapters and the notes; the contents have two parts more.
+            opened = asked(b"\x1b[B\r", f"[READ] OPEN {path}: {len(book)} BYTES, UTF-8, EPUB, 14 CHAPTERS, 16 IN THE CONTENTS, 0 MARKS")
+            vm.logged("[READ] A PROGRESSIVE JPEG OF 64x40 PIXELS SHOWN AS 64x40, READ IN ", opened)
+            screen = shown()
+            at = pixels()
+            cover = [at(*spot) for spot in ((288, 36), (288, 75), (319, 60), (320, 60), (351, 36), (351, 75), (300, 35), (300, 76))]
+            assert cover == [(0xC0, 0x80, 0x40)] * 3 + [(0x40, 0x80, 0xC0)] * 3 + [at(280, 60)] * 2, cover
+            assert all(canon(text) in screen for text in ("Огонь & туман — Анна Маякова", "О маяке и море.")), screen
+            vm.send_bytes(b"c")
+            screen = shown()
+            assert canon("Contents") in screen and all(re.search(r"\d+\.\d % +" + canon(text), screen) for text in ("Часть первая", "Глава 1", "Глава 7", "Примечания")), screen
+            # Over the book's own line, two parts and six chapters, to the seventh.
+            asked(b"\x1b[B" * 9 + b"\r", "[READ] AT 7:0, ")
+            screen = shown()
+            vm.keep("read-epub", vm.screenshot())
+            assert all(canon(text) in screen for text in ("Глава 7", "сказано[1] не всё, см. раньше.", "День │ Ветер", "1 │ северный")), screen
+            # A dot before each item (its glyph is another's the other way round), and a line at the right end of the column of 74 cells.
+            assert all(re.search(r"(?m)^   \S  " + canon(text) + " ", screen) for text in ("Свет", "Колокол")), screen
+            row, line = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("Из журнала маяка") in line)
+            assert line.index(canon("Из журнала маяка")) == 3 + 74 - len("Из журнала маяка"), (row, line)
+            row, line = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("сказано[1]") in line)
+            vm.tablet_at((line.index("[1]") + 1) * 8 + 4, row * 16 + 8)
+            time.sleep(.1)
+            since = len(vm.log)
+            vm.tablet_click()
+            vm.logged("[READ] A NOTE AT 13:", since)
+            screen = shown()
+            assert canon("Ступеней было двести сорок.") in screen and canon("Глава 7") in screen, screen
+            vm.tablet_at(4, 45 * 16)
+            time.sleep(.1)
+            vm.tablet_click()
+            assert canon("Ступеней было двести сорок.") not in shown()
+            # The second link of the page: to a picture in another file.
+            vm.send_bytes(b"o")
+            time.sleep(.3)
+            since = asked(b"\x1b[B\r", "[READ] AT 2:")
+            vm.logged("[READ] A PNG OF 160x96 PIXELS SHOWN AS 160x96, READ IN ", since)
+            screen = shown()
+            assert canon("Карта берега") in screen, screen
+            at = pixels()
+
+            def big(x, y):
+                n = (x * 7919 + y * 104729 + x * y * 31) % 251
+                return (x * 3 + n // 8) & 255, (y * 5 + n // 4) & 255, n & 255
+            tops = [top for top in range(0, 700, 16) if all(at(240 + x, top + y) == big(x, y) for y in range(96) for x in range(160))]
+            assert len(tops) == 1, tops
+            asked(b"b", "[READ] AT 7:0, ")
+            asked(b"q", "[READ] DONE")
+            time.sleep(.5)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-epub.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: read on an EPUB 3 book from fm (266-APP-0278): its cover, contents of two depths, a chapter with a list, a table and a style sheet's alignment, a note by a press, a link and a picture in another file, and a protected book refused by name", flush=True)
+
+
 def fat16_chain_link(image, start, name):
     """The FAT16 volume at sector `start` of `image`: (offsets of the FAT entry of the second cluster of root file
     `name` (8.3, upper case) in every FAT copy, its value)."""
@@ -31226,6 +31359,7 @@ def main():
             edit_suite(args)
             read_check(args)
             read_book_check(args)
+            read_epub_check(args)
             continue
         if suite == "disk":
             disk_suite(args)

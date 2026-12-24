@@ -2,13 +2,13 @@
 //! titles, emphasis, verse, citations, notes and pictures (266-APP-0276), and the contents they make. The document is gone through once, when it
 //! is opened, to find where the chapters begin; a chapter is read from there when it is shown. A file that is not well
 //! formed is read as far as it goes. No system calls: tested on the host by tests/read_host.rs.
-use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone, PICTURE, PICTURE_END};
+use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone};
 use crate::charset::{self, Charset};
+use crate::flow::{add, sized, titled, About, Flow, PEOPLE, STRING};
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::picture;
 use mind::xml::{self, local, Event, Reader, Tag};
 
 /// A chapter longer than this goes on as another at its next paragraph, and by the second number wherever it is.
@@ -18,17 +18,10 @@ const PIECE_MOST: usize = 64 * 1024;
 const CHAPTERS: usize = 20_000;
 const IDS: usize = 100_000;
 const DEEPEST: usize = 48;
-/// Pictures in a document, and the part of a picture's file its size is looked for in first.
+/// Pictures in a document.
 const PICTURES: usize = 20_000;
-const HEAD: usize = 4 * 1024;
-/// What stands for a picture with no words of its own.
-const NAMELESS: &str = "[picture]";
 /// The part of a note that is shown over the page.
 const NOTE: usize = 6 * 1024;
-/// Characters of a title in the contents, of a string of the description, and of a picture's own words; authors named.
-const TITLE: usize = 200;
-const STRING: usize = 400;
-const AUTHORS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Name { Body, Section, Title, Epigraph, Cite, Poem, Stanza, Annotation, Table, P, V, Subtitle, Author, Row, Cell, Strong, Emphasis, Code, Struck, Link, /** A link to a note. */ Note, Line, Image }
@@ -65,20 +58,19 @@ impl State {
 }
 
 /// The document's events made into blocks.
-struct Walk { charset: Charset, state: State, blocks: Vec<Block>, /** Characters of the blocks before. */ count: usize, block: Option<Block>, /** Characters of the block begun. */ length: usize }
+struct Walk { charset: Charset, state: State, flow: Flow }
 
 impl Walk {
-    fn new(charset: Charset, state: State) -> Self { let mut walk = Self { charset, state, blocks: Vec::new(), count: 0, block: None, length: 0 }; walk.begin(); walk }
+    fn new(charset: Charset, state: State) -> Self { let mut walk = Self { charset, state, flow: Flow::default() }; walk.begin(); walk }
 
     // A chapter begins here, perhaps within a paragraph.
     fn begin(&mut self) {
-        self.blocks.clear();
-        (self.count, self.length, self.block) = (0, 0, None);
+        self.flow = Flow::default();
         for open in &mut self.state.open { open.at = 0; }
         if let Some(name) = self.state.block() {
             let gap = core::mem::take(&mut self.state.gap);
             let block = self.new_block(name);
-            self.block = Some(Block { gap: false, indent: false, ..block });
+            self.flow.open(Block { gap: false, indent: false, ..block });
             self.state.gap = gap;
         }
     }
@@ -89,20 +81,15 @@ impl Walk {
         let look = match name { _ if titled => if state.heads() { Look::Title } else if state.notes && state.within(Name::Poem) == 0 { Look::Text } else { Look::Subtitle }, Name::V => Look::Verse, Name::Subtitle => Look::Subtitle, Name::Author => Look::Author, _ => Look::Text };
         let aside = state.within(Name::Epigraph) > 0;
         let inset = if look == Look::Title { 0 } else { state.within(Name::Cite) + 2 * state.within(Name::Poem).min(1) };
-        Block { at: self.count, gap: core::mem::take(&mut self.state.gap), indent: look == Look::Text && name == Name::P && !aside && !titled, look, inset, aside, ..Block::default() }
+        Block { gap: core::mem::take(&mut self.state.gap), indent: look == Look::Text && name == Name::P && !aside && !titled, look, inset, aside, ..Block::default() }
     }
 
-    fn open_block(&mut self, name: Name) { self.block = Some(self.new_block(name)); self.length = 0; }
+    fn open_block(&mut self, name: Name) { let block = self.new_block(name); self.flow.open(block); }
 
     fn close_block(&mut self) {
-        let Some(mut block) = self.block.take() else { return };
-        if block.text.ends_with(' ') { block.text.pop(); self.length -= 1; }
-        if self.length == 0 { self.state.gap |= block.gap; return; }
-        if block.look == Look::Text && self.state.within(Name::Title) > 0 { block.spans.push(Span { from: 0, to: self.length, tone: Tone::Strong }); }
-        for span in &mut block.spans { span.to = span.to.min(self.length); }
-        block.spans.retain(|span| span.from < span.to);
-        self.count += self.length + 1;
-        self.blocks.push(block);
+        let strong = self.state.within(Name::Title) > 0;
+        if let Some(block) = self.flow.block.as_mut().filter(|block| strong && block.look == Look::Text) { block.spans.push(Span { from: 0, to: usize::MAX, tone: Tone::Strong }); }
+        if let Some(empty) = self.flow.close() { self.state.gap |= empty.gap; }
     }
 
     // The innermost element begun ends.
@@ -114,16 +101,14 @@ impl Walk {
             return;
         } };
         let from = open.at as usize;
-        let Some(block) = self.block.as_mut().filter(|_| self.length > from) else { return };
+        if self.flow.length <= from { return; }
         // A bare number, small and raised in print, is told from the word before it.
-        if open.name == Name::Note && block.text.chars().skip(from).all(|ch| ch.is_ascii_digit() || ch == '*') {
-            let at = block.text.char_indices().nth(from).map_or(0, |ch| ch.0);
-            block.text.insert(at, '[');
-            block.text.push(']');
-            for span in block.spans.iter_mut().filter(|span| span.from >= from) { span.from += 1; span.to += 1; }
-            self.length += 2;
+        if open.name == Name::Note && self.flow.since(from).all(|ch| ch.is_ascii_digit() || ch == '*') {
+            self.flow.insert(from, '[');
+            self.flow.plain("]");
         }
-        block.spans.push(Span { from, to: self.length, tone });
+        let to = self.flow.length;
+        if let Some(block) = &mut self.flow.block { block.spans.push(Span { from, to, tone }); }
     }
 
     // A paragraph that was not ended ends where another begins.
@@ -132,7 +117,7 @@ impl Walk {
     // Past the deepest an element is passed over, but not what it holds: there is always room for a paragraph.
     fn push(&mut self, name: Name, tag: usize) {
         let most = if name.holds() { DEEPEST } else { DEEPEST + 16 };
-        if self.state.open.len() < most { self.state.open.push(Open { name, at: self.length as u32, tag: tag as u32 }); }
+        if self.state.open.len() < most { self.state.open.push(Open { name, at: self.flow.length as u32, tag: tag as u32 }); }
     }
 
     fn start(&mut self, name: Name, tag: &Tag, at: usize) {
@@ -148,7 +133,7 @@ impl Walk {
         } else {
             match name {
                 Name::Line => { self.end_block(); self.state.gap = true; }
-                Name::Cell => if self.length > 0 { self.plain(" │ "); },
+                Name::Cell => if self.flow.length > 0 { self.flow.plain(" │ "); },
                 Name::Image => self.picture(tag, at),
                 Name::Link if tag.attribute("type") == Some(b"note") => { self.in_block(); self.push(Name::Note, at); }
                 _ => { self.in_block(); self.push(name, at); }
@@ -163,41 +148,23 @@ impl Walk {
     }
 
     // Text in no paragraph makes one.
-    fn in_block(&mut self) { if self.block.is_none() { self.push(Name::P, 0); self.open_block(Name::P); } }
+    fn in_block(&mut self) { if self.flow.block.is_none() { self.push(Name::P, 0); self.open_block(Name::P); } }
 
     fn picture(&mut self, tag: &Tag, at: usize) {
         let words = ["alt", "title"].into_iter().filter_map(|name| tag.attribute(name)).map(|value| string(self.charset, value)).find(|words| !words.is_empty());
-        let text = match words { Some(words) => format!("{}{}{}", PICTURE, words, PICTURE_END), None => String::from(NAMELESS) };
-        let alone = self.block.is_none();
+        let alone = self.flow.block.is_none();
         if alone { self.state.gap = true; self.push(Name::Row, at); self.open_block(Name::Row); }
-        let from = self.length;
-        self.plain(&text);
-        let to = self.length;
-        if let Some(block) = &mut self.block {
-            block.spans.push(Span { from, to, tone: Tone::Link(at) });
-            if alone { block.look = Look::Picture; }
-        }
+        self.flow.picture(words, at);
+        if let Some(block) = self.flow.block.as_mut().filter(|_| alone) { block.look = Look::Picture; }
         if alone { self.end_block(); self.state.gap = true; }
     }
 
-    // Characters as they are.
-    fn plain(&mut self, text: &str) { if let Some(block) = &mut self.block { block.text.push_str(text); self.length += text.chars().count(); } }
-
     fn text(&mut self, bytes: &[u8], data: bool) {
-        if self.block.is_none() {
+        if self.flow.block.is_none() {
             if bytes.iter().all(u8::is_ascii_whitespace) { return; }
             self.in_block();
         }
-        let Some(block) = &mut self.block else { return };
-        let text = decoded(self.charset, bytes, data);
-        for ch in text.chars() {
-            match ch {
-                ' ' | '\t' | '\r' | '\n' => { if block.text.is_empty() || block.text.ends_with(' ') { continue; } block.text.push(' '); }
-                _ if hidden(ch) => continue,
-                _ => block.text.push(ch),
-            }
-            self.length += 1;
-        }
+        self.flow.text(&decoded(self.charset, bytes, data));
     }
 
     fn event(&mut self, event: &Event, at: usize) {
@@ -209,11 +176,8 @@ impl Walk {
         }
     }
 
-    fn finish(mut self) -> (Vec<Block>, usize) { self.end_block(); (self.blocks, self.count) }
+    fn finish(mut self) -> (Vec<Block>, usize) { self.end_block(); (self.flow.blocks, self.flow.count) }
 }
-
-// Not shown: controls, marks without a width, and those that turn the direction of what follows.
-fn hidden(ch: char) -> bool { ch.is_control() || matches!(ch, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}') }
 
 fn decoded(charset: Charset, bytes: &[u8], data: bool) -> Cow<'_, str> {
     let text = match core::str::from_utf8(bytes) { Ok(text) if charset == Charset::Utf8 || bytes.is_ascii() => Cow::Borrowed(text), _ => Cow::Owned(charset.decode(bytes)) };
@@ -226,17 +190,9 @@ fn decoded(charset: Charset, bytes: &[u8], data: bool) -> Cow<'_, str> {
 // A short text of the document on one line.
 fn string(charset: Charset, bytes: &[u8]) -> String { let mut out = String::new(); add(&mut out, &decoded(charset, &bytes[..bytes.len().min(STRING * 2)], false)); out.truncate(out.trim_end().len()); out }
 
-// `text` added to a line of STRING characters at most, spaces that follow one another as one.
-fn add(out: &mut String, text: &str) {
-    for ch in text.chars().filter(|&ch| ch.is_whitespace() || !hidden(ch)) {
-        if out.len() > STRING * 2 { break; }
-        if !ch.is_whitespace() || ch == '\u{A0}' { out.push(ch); } else if !out.is_empty() && !out.ends_with(' ') { out.push(' '); }
-    }
-}
-
 /// What the description says.
 #[derive(Default)]
-struct Info { title: String, authors: Vec<String>, translators: Vec<String>, series: Vec<String>, date: String, annotation: Option<(usize, usize)>, /** Its picture's tag. */ cover: Option<usize> }
+struct Info { about: About, annotation: Option<(usize, usize)>, /** Its picture's tag. */ cover: Option<usize> }
 
 /// The document from where `state` is begun to `to`.
 struct Chapter { from: usize, to: usize, joined: bool, state: State }
@@ -300,9 +256,9 @@ impl Fb2 {
                     if name.is_some_and(|name| name.holds() || name.is_block()) { walk.end_block(); }
                     let heads = name == Some(Name::Title) && matches!(walk.state.open.last(), Some(open) if matches!(open.name, Name::Section | Name::Body)) && walk.state.heads();
                     // A title begins a chapter, but for one that stands right under another.
-                    if heads && walk.blocks.iter().any(|block| block.look != Look::Title) && self.chapters.len() < CHAPTERS { self.cut(&mut walk, at, false); }
-                    else if far >= PIECE && walk.block.is_none() && walk.state.within(Name::Title) == 0 || far >= PIECE_MOST { self.cut(&mut walk, at, true); }
-                    if heads { title = Some((walk.blocks.len(), walk.state.within(Name::Section).saturating_sub(1))); }
+                    if heads && walk.flow.blocks.iter().any(|block| block.look != Look::Title) && self.chapters.len() < CHAPTERS { self.cut(&mut walk, at, false); }
+                    else if far >= PIECE && walk.flow.block.is_none() && walk.state.within(Name::Title) == 0 || far >= PIECE_MOST { self.cut(&mut walk, at, true); }
+                    if heads { title = Some((walk.flow.blocks.len(), walk.state.within(Name::Section).saturating_sub(1))); }
                     if let Some(id) = tag.attribute("id").filter(|id| !id.is_empty()) {
                         if self.ids.len() < IDS {
                             self.ids.push(Id { name: part(bytes, id), tag: at, place: Place::default(), note: walk.state.notes });
@@ -311,7 +267,7 @@ impl Fb2 {
                     walk.event(&event, at);
                 }
                 Event::Text(_) | Event::Data(_) => {
-                    if far >= PIECE_MOST && walk.block.is_some() {
+                    if far >= PIECE_MOST && walk.flow.block.is_some() {
                         walk.state.data = matches!(event, Event::Data(_));
                         self.cut(&mut walk, at, true);
                         walk.state.data = false;
@@ -328,34 +284,34 @@ impl Fb2 {
             }
             let chapter = self.chapters.len().saturating_sub(1);
             if walk.state.within(Name::Title) == 0 {
-                if let Some((from, depth)) = title.take() { self.entry(&walk.blocks[from.min(walk.blocks.len())..], chapter, depth); }
+                if let Some((from, depth)) = title.take() { self.entry(&walk.flow.blocks[from.min(walk.flow.blocks.len())..], chapter, depth); }
             }
-            if unplaced < self.ids.len() && (walk.block.is_some() || !inside) {
-                let at = walk.block.as_ref().map_or(walk.count, |block| block.at + walk.length);
+            if unplaced < self.ids.len() && (walk.flow.block.is_some() || !inside) {
+                let at = walk.flow.block.as_ref().map_or(walk.flow.count, |block| block.at + walk.flow.length);
                 for id in &mut self.ids[unplaced..] { id.place = Place { chapter, at }; }
                 unplaced = self.ids.len();
             }
         }
         if inside { if let Some(chapter) = self.chapters.last_mut() { chapter.to = bytes.len(); } }
         let last = self.chapters.len().saturating_sub(1);
-        for id in &mut self.ids[unplaced..] { id.place = Place { chapter: last, at: walk.count }; }
+        for id in &mut self.ids[unplaced..] { id.place = Place { chapter: last, at: walk.flow.count }; }
         self.ids.sort_by(|a, b| of(bytes, a.name).cmp(of(bytes, b.name)));
         self.binaries.sort_by(|a, b| of(bytes, a.name).cmp(of(bytes, b.name)));
         self.damaged = reader.damaged;
         // The page of the description is before them all.
-        self.described = !self.info.title.is_empty() || !self.info.authors.is_empty() || self.info.cover.is_some() || self.info.annotation.is_some_and(|(from, to)| from < to);
+        self.described = !self.info.about.is_empty() || self.info.cover.is_some() || self.info.annotation.is_some_and(|(from, to)| from < to);
         if self.described {
             let (from, to) = self.info.annotation.unwrap_or((0, 0));
             self.chapters.insert(0, Chapter { from, to: to.min(from + PIECE_MOST), joined: false, state: State { open: alloc::vec![Open { name: Name::Annotation, at: 0, tag: 0 }], gap: true, ..State::default() } });
             for place in self.ids.iter_mut().map(|id| &mut id.place).chain(self.contents.iter_mut().map(|entry| &mut entry.place)) { place.chapter += 1; }
-            self.contents.insert(0, Entry { title: if self.info.title.is_empty() { String::from("About the book") } else { self.info.title.clone() }, ..Entry::default() });
+            self.contents.insert(0, Entry { title: if self.info.about.title.is_empty() { String::from("About the book") } else { self.info.about.title.clone() }, ..Entry::default() });
         }
         if self.chapters.is_empty() { self.chapters.push(Chapter { from: 0, to: 0, joined: false, state: State::default() }); }
     }
 
     // A chapter begins at `at`, unless the last one has nothing yet: then it begins there.
     fn cut(&mut self, walk: &mut Walk, at: usize, joined: bool) {
-        let empty = walk.blocks.is_empty() && walk.length == 0;
+        let empty = walk.flow.blocks.is_empty() && walk.flow.length == 0;
         if let Some(last) = self.chapters.last_mut() {
             if empty && last.to == usize::MAX { (last.from, last.state, last.joined) = (at, walk.state.clone(), last.joined && joined); walk.begin(); return; }
             last.to = last.to.min(at);
@@ -365,16 +321,8 @@ impl Fb2 {
     }
 
     fn entry(&mut self, blocks: &[Block], chapter: usize, depth: usize) {
-        let mut title = String::new();
-        // An ornament above a title is no part of it.
-        let named = blocks.iter().any(|block| block.text != NAMELESS);
-        for block in blocks.iter().filter(|block| !named || block.text != NAMELESS) {
-            if !title.is_empty() { title.push_str(if title.ends_with(['.', '!', '?', ':', '…']) { " " } else { ". " }); }
-            title.extend(block.text.chars().take(TITLE));
-            if title.chars().count() >= TITLE { break; }
-        }
         let Some(first) = blocks.first() else { return };
-        if self.contents.len() < CHAPTERS { self.contents.push(Entry { title: title.chars().take(TITLE).collect(), depth, place: Place { chapter, at: first.at } }); }
+        if self.contents.len() < CHAPTERS { self.contents.push(Entry { title: titled(blocks), depth, place: Place { chapter, at: first.at } }); }
     }
 
     // The description, from its first tag on: what the book is, not what its file or its paper edition are.
@@ -387,10 +335,10 @@ impl Fb2 {
                     let name = local(tag.name);
                     // It was never ended: what begins here is the book.
                     if name == b"body" { *reader = Reader::within(bytes, reader.start, bytes.len()); return; }
-                    if info && path.len() == 1 && name == b"sequence" && self.info.series.len() < AUTHORS {
+                    if info && path.len() == 1 && name == b"sequence" && self.info.about.series.len() < PEOPLE {
                         let value = |name| tag.attribute(name).map_or(String::new(), |value| string(self.charset, value));
                         let (name, number) = (value("name"), value("number"));
-                        if !name.is_empty() { self.info.series.push(if number.is_empty() { name } else { format!("{}, {}", name, number) }); }
+                        if !name.is_empty() { self.info.about.series.push(if number.is_empty() { name } else { format!("{}, {}", name, number) }); }
                     }
                     if info && path[1..] == [b"coverpage"] && name == b"image" && self.info.cover.is_none() { self.info.cover = Some(reader.start); }
                     if info && path.len() == 1 && name == b"annotation" { self.info.annotation = Some((reader.at(), reader.at())); }
@@ -408,16 +356,16 @@ impl Fb2 {
                             let [first, middle, last, nick] = core::mem::take(&mut person);
                             let whole: Vec<String> = [first, middle, last].into_iter().filter(|part| !part.trim().is_empty()).map(|part| String::from(part.trim())).collect();
                             let whole = if whole.is_empty() { String::from(nick.trim()) } else { whole.join(" ") };
-                            let to = if name == b"author" { &mut self.info.authors } else { &mut self.info.translators };
-                            if !whole.is_empty() && to.len() < AUTHORS { to.push(whole); }
+                            let to = if name == b"author" { &mut self.info.about.authors } else { &mut self.info.about.translators };
+                            if !whole.is_empty() && to.len() < PEOPLE { to.push(whole); }
                         }
                         _ => {}
                     }
                 }
                 Event::Text(text) | Event::Data(text) if info => {
                     let to = match path[1..] {
-                        [b"book-title"] => &mut self.info.title,
-                        [b"date"] => &mut self.info.date,
+                        [b"book-title"] => &mut self.info.about.title,
+                        [b"date"] => &mut self.info.about.date,
                         [b"author" | b"translator", part] => match part { b"first-name" => &mut person[0], b"middle-name" => &mut person[1], b"last-name" => &mut person[2], b"nickname" => &mut person[3], _ => continue },
                         _ => continue,
                     };
@@ -440,15 +388,8 @@ impl Fb2 {
         self.binaries.binary_search_by(|have| of(&self.bytes, have.name).cmp(id)).ok().map(|at| &self.bytes[self.binaries[at].from..self.binaries[at].to])
     }
 
-    // A block that is a picture alone gets its size, if the picture is in the book and is one that is read.
-    fn sized(&self, block: &mut Block) {
-        let &[Span { from: 0, to, tone: Tone::Link(at) }] = &block.spans[..] else { return };
-        if to != block.text.chars().count() { return; }
-        let Some(tag) = self.tag(at).filter(|tag| named(tag.name) == Some(Name::Image)) else { return };
-        block.look = Look::Picture;
-        let Some(file) = self.binary(&tag) else { return };
-        block.picture = picture::size(&base64(file, HEAD)).or_else(|| picture::size(&base64(file, usize::MAX))).map(|(_, size)| size).filter(|size| size.0 > 0 && size.1 > 0);
-    }
+    // The first bytes of the picture at a link, none if it is not in the book.
+    fn head(&self, link: usize, most: usize) -> Option<Vec<u8>> { self.tag(link).filter(|tag| named(tag.name) == Some(Name::Image)).map(|tag| self.binary(&tag).map_or(Vec::new(), |file| base64(file, most))) }
 
     // The note at `id`, as much of it as is shown over a page.
     fn note(&self, id: &Id) -> Vec<Block> {
@@ -514,35 +455,20 @@ impl Book for Fb2 {
         let Some(chapter) = self.chapters.get(index) else { return (Vec::new(), 0) };
         let mut walk = Walk::new(self.charset, chapter.state.clone());
         if index == 0 && self.described {
-            let info = &self.info;
-            if let Some(at) = info.cover {
-                let text = String::from(NAMELESS);
-                walk.blocks.push(Block { look: Look::Picture, spans: alloc::vec![Span { from: 0, to: text.len(), tone: Tone::Link(at) }], text, ..Block::default() });
-            }
-            let mut line = |text: String, look, gap| if !text.is_empty() { walk.count += walk.blocks.last().map_or(0, |block| block.text.chars().count() + 1); walk.blocks.push(Block { at: walk.count, text, look, gap, ..Block::default() }); };
-            line(info.authors.join(", "), Look::Subtitle, info.cover.is_some());
-            line(info.title.clone(), Look::Title, true);
-            line(info.series.join("; "), Look::Subtitle, true);
-            line(if info.translators.is_empty() { String::new() } else { format!("Translated by {}", info.translators.join(", ")) }, Look::Subtitle, true);
-            line(info.date.clone(), Look::Subtitle, true);
-            walk.count += walk.blocks.last().map_or(0, |block| block.text.chars().count() + 1);
+            self.info.about.page(&mut walk.flow, self.info.cover);
         }
         let mut reader = self.reader(chapter);
         while let Some(event) = reader.next() { walk.event(&event, reader.start); }
         // An annotation as long as a book is not shown whole, and says so.
-        if index == 0 && self.info.annotation.is_some_and(|annotation| self.described && annotation.1 > chapter.to) { walk.end_block(); walk.in_block(); walk.plain("[the rest of the annotation is not shown]"); }
+        if index == 0 && self.info.annotation.is_some_and(|annotation| self.described && annotation.1 > chapter.to) { walk.end_block(); walk.in_block(); walk.flow.plain("[the rest of the annotation is not shown]"); }
         let (mut blocks, length) = walk.finish();
-        for block in &mut blocks { self.sized(block); }
+        for block in &mut blocks { sized(block, |link, most| self.head(link, most)); }
         (blocks, length)
     }
 
     fn charset(&self) -> Charset { self.wide.unwrap_or(self.charset) }
     fn again(&mut self, charset: Option<Charset>, _as_is: bool) { if self.wide.is_none() { *self = Self::new(core::mem::take(&mut self.bytes), charset); } }
-    fn name(&self) -> String {
-        let (title, authors) = (&self.info.title, self.info.authors.join(", "));
-        if title.is_empty() || authors.is_empty() { return format!("{}{}", title, authors); }
-        format!("{} — {}", title, authors)
-    }
+    fn name(&self) -> String { self.info.about.name() }
     fn contents(&self) -> &[Entry] { &self.contents }
 
     fn follow(&self, link: usize) -> Target {

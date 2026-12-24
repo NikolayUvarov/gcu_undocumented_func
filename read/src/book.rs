@@ -12,6 +12,10 @@ pub struct Place { pub chapter: usize, pub at: usize }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Look { #[default] Text, Title, Subtitle, Verse, /** Whose the words above are. */ Author, /** What stands in a picture's place. */ Picture }
 
+/// Where the lines of a text stand, if not as its look has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align { #[default] Own, Middle, Right }
+
 /// How some of a block's characters are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone { Strong, Emphasis, Code, Struck, /** What `Book::follow` is asked for. */ Link(usize) }
@@ -36,6 +40,7 @@ pub struct Block {
     /// Its spaces stay as they are, as in a table or a program.
     pub fixed: bool,
     pub look: Look,
+    pub align: Align,
     /// Steps it is set in by, as a citation in a citation is.
     pub inset: usize,
     /// It stands at the right of the page, as an epigraph does.

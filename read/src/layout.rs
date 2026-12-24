@@ -1,7 +1,7 @@
 //! A chapter's blocks as lines of a width (266-APP-0274): broken at spaces and hyphens, and within a word where much of
 //! the line would be left empty; titles in the middle, verse and citations set in, an epigraph at the right
 //! (266-APP-0275); a picture has lines of its own, with its words under it (266-APP-0276). No system calls: tested on the host by tests/read_host.rs.
-use crate::book::{Block, Look, Tone, PICTURE, PICTURE_END};
+use crate::book::{Align, Block, Look, Tone, PICTURE, PICTURE_END};
 use crate::hyphen::Hyphens;
 use alloc::vec::Vec;
 use mind::picture;
@@ -73,7 +73,7 @@ impl Laid {
             let step = if room > INDENT * 4 { INDENT } else { 0 };
             // A line begins no further than the next block does, though a tab took more cells than one.
             let most = blocks.get(index + 1).map_or(usize::MAX, |next| next.at);
-            let words = Some(hyphens).filter(|_| matches!(block.look, Look::Text));
+            let words = Some(hyphens).filter(|_| block.look == Look::Text && block.align == Align::Own);
             let mut pos = 0;
             let picture = block.picture.filter(|_| rows > 0).map(|size| {
                 let worded = block.text.starts_with(PICTURE);
@@ -85,11 +85,11 @@ impl Laid {
                 cells
             });
             while picture.is_none() || pos < text.len() {
-                let stepped = if block.look == Look::Verse { pos > 0 } else { block.indent && pos == 0 };
+                let stepped = block.align == Align::Own && if block.look == Look::Verse { pos > 0 } else { block.indent && pos == 0 };
                 let more = if stepped { step } else { 0 };
                 let (to, hyphen) = if block.fixed { fixed(&text, pos, room) } else { fill(&text, pos, room - more, words) };
                 let used = || text[pos..to].iter().filter(|&&ch| ch != SOFT).count() + hyphen as usize;
-                let indent = left + match block.look { Look::Title | Look::Subtitle | Look::Picture => (room - used().min(room)) / 2, Look::Author => room - used().min(room), _ => more };
+                let indent = left + match (block.look, block.align) { (Look::Title | Look::Subtitle | Look::Picture, _) | (_, Align::Middle) => (room - used().min(room)) / 2, (Look::Author, _) | (_, Align::Right) => room - used().min(room), _ => more };
                 lines.push(Line { kind: Kind::Text, block: index, from: pos, to, at: (block.at + pos).min(most), indent, hyphen });
                 pos = to;
                 while pos < text.len() && (text[pos] == ' ' || text[pos] == SOFT) { pos += 1; }
