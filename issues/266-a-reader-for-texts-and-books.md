@@ -1,6 +1,6 @@
 # 266 — A reader for texts and books: plain text, FB2, EPUB, PDF, DOC and DOCX
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stages 1 and 2 done, 2026-12-24) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stages 1 to 3 done, 2026-12-24) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: a text reader, and a reader of books in FB2, EPUB, PDF, DOC and DOCX.
 
@@ -71,6 +71,9 @@ MIND Core can show a file, but it cannot read a book.
 - **Stage 1, plain text:** done on 2026-12-24, [266-APP-0274](../issues-done/266-APP-0274-read-shows-plain-texts-by-pages.done). `read` shows texts in the five encodings by pages, with the place and the marks of each text kept in `system/own/read/`, words found and broken. The formats to come give the same `Book` (`read/src/book.rs`): chapters of paragraphs, a place as a chapter and a character. Left of it: AArch64 in QEMU, a real machine.
 - **Stage 2, FB2:** the book without its pictures done on 2026-12-24, [266-APP-0275](../issues-done/266-APP-0275-read-shows-fb2-books.done): the description, titles, tones, verse, epigraphs, notes, links and contents, from a file or a ZIP archive, through `mind::xml`, a bounded XML reader. The model of `read/src/book.rs` has what EPUB and DOCX need of these.
   - The pictures and the cover done on 2026-12-24, [266-APP-0276](../issues-done/266-APP-0276-the-pictures-of-fb2-books-in-read.done): in their own pixels on a screen of `read`'s own, in cells in a `wm` window. Progressive JPEGs are read whole since [266-APP-0277](../issues-done/266-APP-0277-progressive-jpeg-read-whole.done).
+- **Stage 3, EPUB:** done on 2026-12-24, [266-APP-0278](../issues-done/266-APP-0278-read-shows-epub-books.done): versions 2 and 3, from the container to the notes, with the emphasis and alignment of style sheets; protected books refused by name.
+  - What a page of text needs beside a parser is now in modules of `read` that the next adapters use: `flow.rs` (blocks from pieces of text, the page of a book's description, pictures) and `archive.rs` (the files of a ZIP archive).
+  - The font has no letters of the old Russian spelling and none of Latin beyond Latin-1, so such books show boxes in their place: a request to KRN (`issues/requests-KRN.md`).
 
 ## Acceptance criteria
 

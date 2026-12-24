@@ -112,6 +112,7 @@ impl View {
                     Code::Enter if !rows.is_empty() => Some(Act::Take(selected)),
                     Code::Esc => { self.done(); None }
                     _ if *what == Act::Marks && !rows.is_empty() && (key.code() == Code::Delete || letter(key) == Some('D')) => Some(Act::Remove(selected)),
+                    _ if letter(key) == Some('Q') => { self.done(); None }
                     _ => None,
                 };
             }
