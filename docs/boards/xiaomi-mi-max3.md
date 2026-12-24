@@ -2128,3 +2128,29 @@ samples to these windows in seconds after SENT for this new image.
 One foreground-confirmed RAM run requires the exact wrapped package
 to pass all 17 checks, the one-line kernel diff against 57057e574
 and publication of the two hashes to PRT and KRN first.
+
+### Shifted vector control on nitrogen (2026-12-24 UTC)
+
+On 7e161518c the guest sent the RAM image once at 04:41:33.092 UTC,
+after the maintainer confirmed in Android. The earlier unconfirmed
+window expired without a jump. The same package passed all 17 QEMU
+cases. Hashes were sent before the run in 8e7ed6040, reviewed in
+a670c20a4. The handset returned without assistance. ADB reported a
+new boot ID and both boot reasons were `bootloader`.
+
+Seven estimates from `return_timing.py` gave **31.350 s** (31.321 to
+31.362 s, maximum round trip 0.437 s). The median lies in the agreed
+30.5 to 32.9 s window. Moving the ten-return delay by 12 s moved
+the median by 11.739 s. This is indirect evidence of ten timer
+interrupts and returns on this payload. The first result remains
+outside its original window. No EL0 task, storage or display was
+tested by this probe. Android remains the default. Rechecking the
+public card inventory by path and SHA-256 found all 2,010 files,
+zero added, missing or changed.
+
+SHA-256 for this run, reported to PRT and KRN in 8aa0fbd59
+
+- Package `ad1e9e25b4115cdd0a54d1b1ea3c21307f884fe6fce55c74650ad29ae95226ab`
+- QEMU cases `70dc6081d015e7ff447025687d22a8b2ce49f9b4fe25e0f873322ef6b140d02d`
+- Transport `27b0996c7f699bf05beaf3a368c620e5c55d5174accd75586e6a2e71a092507b`
+- Timing `bcd8cda62b24b7b6fd0e9758f65259abab359fcd61867a6c8a113b4d7276235e`
