@@ -1,4 +1,4 @@
-# 000-KRN-0443 — A blocked send, receive or interrupt wait ends when the capability it was made with goes
+# 000-KRN-0443 — A blocked receive or interrupt wait ends when the capability it was made with goes, a send when nobody can receive it
 
 **Type:** kernel · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-24) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-3.5
 
@@ -10,13 +10,15 @@ MC-3.5 asks that the fate of operations in progress be defined when authority go
 
 ## Plan
 
-1. A blocked task keeps the handle it waits with, and its wait counts only while that handle still names the object with the right the wait needs.
-2. The endpoint sweep ends every other wait with `ERR_INVALID`, the answer a new call with that handle would get.
-3. `docs/api` and the profile say so.
+1. A task blocked in `IPC_RECV` keeps the handle it waits with, and its wait counts only while that handle still names the endpoint with the right to read. An `IRQ_WAIT` counts while the task holds the interrupt.
+2. The endpoint sweep ends every other such wait with `ERR_INVALID`, the answer a new call with that handle would get.
+3. A send made before its capability went is still delivered: the `isolation` suite's case `b` holds that, and it stays. The sweep ends a send with `ERR_PEER` once no live task can receive on the endpoint, as a new send would be answered.
+4. `docs/api` and the profile say so.
 
 ## Acceptance criteria
 
-- [ ] `ladybird_kernel` on x86-64 and aarch64, 4 CPUs, and on x86-64 with 1 CPU: a wait to receive ends when its capability is revoked, and when it is dropped; a wait to send ends when its capability is dropped.
+- [ ] `ladybird_kernel` on x86-64 and aarch64, 4 CPUs, and on x86-64 with 1 CPU: a wait to receive ends when its capability is revoked, and when it is dropped; a wait to send ends when the endpoint's last capability is dropped.
+- [ ] The `isolation` suite passes as it was, case `b` included.
 - [ ] The landing gate passes.
 
 ## Not shown

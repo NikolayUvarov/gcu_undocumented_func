@@ -157,7 +157,7 @@ struct Task {
     reply_to: Option<(usize, u64, u64)>, // slot, PID and call number of the client awaiting a reply
     call_seq: u64, // number of this task's current call; a reply must name it
     deadline: u64, // uptime ms at which a blocked IPC fails with ERR_TIMEOUT (0: none)
-    waits_on: usize, // the handle a blocked send or receive was made with
+    waits_on: usize, // the handle a blocked receive was made with
     watch: Option<usize>, // endpoint of the lifecycle owner that gets this task's exit notice
     band: u8, budget_ns: u64, period_ns: u64, period_start: u64, consumed: u64, // scheduling context (C7)
     parent: Option<(usize, u64)>, quota_tasks: usize, quota_endpoints: usize, // accounting owner and delegated quotas
@@ -852,14 +852,14 @@ impl Scheduler {
         let task = self.tasks[slot].as_mut().unwrap(); task.state = State::Ready; self.readied.mark(task.cpu);
         let send = task.pending_cap.take(); self.forget_send(send);
     }
-    // Whether the task still holds the capability its wait began with (MC-3.5, 000-KRN-0443).
+    // Whether a blocked task may wait on (MC-3.5, 000-KRN-0443): to receive or for an interrupt while it holds the capability
+    // it began with, to send while someone can receive.
     fn entitled(&self, slot: usize) -> bool {
         let task = self.tasks[slot].as_ref().unwrap();
-        let (ep, right) = match task.state {
-            State::BlockedRecv(ep) => (ep, CAP_READ), State::BlockedSend(ep) => (ep, CAP_WRITE),
-            State::BlockedIrq(irq) => return self.holds(slot, Capability::Interrupt(irq)), _ => return true,
-        };
-        matches!(self.cap(slot, task.waits_on), Some(Capability::Endpoint(id, rights, _)) if id == ep && rights & right != 0)
+        match task.state {
+            State::BlockedRecv(ep) => matches!(self.cap(slot, task.waits_on), Some(Capability::Endpoint(id, rights, _)) if id == ep && rights & CAP_READ != 0),
+            State::BlockedIrq(irq) => self.holds(slot, Capability::Interrupt(irq)), State::BlockedSend(ep) => self.receivable(ep), _ => true,
+        }
     }
     // An ended task's unread console output, kept among the last EXITED_KEPT, so others' exits leave it (205-KRN-0414).
     fn keep_console(&mut self, slot: usize, pid: u64) { let console = core::mem::replace(&mut self.tasks[slot].as_mut().unwrap().console, Queue::new()); if console.is_empty() { return; } if self.exited.len() >= EXITED_KEPT { self.exited.remove(0); } self.exited.push((pid, console)); }
@@ -1046,9 +1046,12 @@ impl Scheduler {
     }
 
     // Frees the endpoints that no capability and no line names any more: at each pass of the reaper, and before a refusal at the quota.
-    // Waits whose capability is gone end first (000-KRN-0443).
+    // The waits that may not go on end first.
     fn sweep_endpoints(&mut self) {
-        for slot in 1..self.tasks.len() { if self.tasks[slot].is_some() && !self.entitled(slot) { self.fail_wait(slot, ERR_INVALID); } }
+        for slot in 1..self.tasks.len() {
+            let Some(state) = self.tasks[slot].as_ref().map(|t| t.state).filter(|_| !self.entitled(slot)) else { continue };
+            self.fail_wait(slot, if matches!(state, State::BlockedSend(_)) { ERR_PEER } else { ERR_INVALID });
+        }
         let used = &mut self.endpoints; used.fill(false); used[..FIRST_ENDPOINT].fill(true);
         for task in self.tasks.iter().flatten() { for cap in task.cspace.iter().flatten().chain(task.pending_cap.as_ref().map(|p| &p.cap)) { if let Capability::Endpoint(id, _, _) = cap { used[*id] = true; } } }
         for b in self.irq_bind.iter().flatten().flatten() { used[b.ep] = true; }
@@ -1711,7 +1714,7 @@ impl Scheduler {
             self.deliver(slot, receiver);
             if !call { return Ok(None); }
         } else {
-            let task = self.tasks[slot].as_mut().unwrap(); task.state = State::BlockedSend(ep); task.waits_on = request.arg1;
+            self.tasks[slot].as_mut().unwrap().state = State::BlockedSend(ep);
         }
         Ok(Some(self.select(sp, cpu)))
     }
@@ -1722,7 +1725,7 @@ impl Scheduler {
         if let Some((irq, i)) = bound { if let Some(b) = self.irq_bind[irq][i].as_mut() { b.pending = false; } self.calm(irq); self.notify_irq(slot, irq); return Ok(None); }
         // An emptied queue of exit notices holds no heap memory (800-KRN-0138).
         if let Some(index) = self.exits.iter().position(|e| e.0 == ep) { let (_, pid, reason) = self.exits.remove(index); if self.exits.is_empty() { self.exits = Vec::new(); } self.notify_exit(slot, pid, reason); return Ok(None); }
-        let sender = (1..self.tasks.len()).filter(|&i| self.tasks[i].as_ref().is_some_and(|t| t.state == State::BlockedSend(ep)) && self.entitled(i)).min_by_key(|&i| self.tasks[i].as_ref().unwrap().send_seq);
+        let sender = (1..self.tasks.len()).filter(|&i| self.tasks[i].as_ref().is_some_and(|t| t.state == State::BlockedSend(ep))).min_by_key(|&i| self.tasks[i].as_ref().unwrap().send_seq);
         if let Some(sender) = sender { self.deliver(sender, slot); return Ok(None); }
         let deadline = self.deadline(request.arg2);
         let task = self.tasks[slot].as_mut().unwrap(); task.state = State::BlockedRecv(ep); task.waits_on = request.arg1; task.deadline = deadline;
