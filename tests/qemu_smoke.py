@@ -17078,7 +17078,7 @@ def rec_list_check(args):
     if not raw_tools():
         print("SKIP: rec's list needs mkfs.fat and mtools", flush=True)
         return
-    today = datetime.datetime.now(datetime.timezone.utc).date()
+    today = datetime.date(2026, 9, 19)  # the machine's own noon and no network time: neither the host's time zone nor its midnight changes the days left
 
     def recording(frames):
         data = b"".join(frames)
@@ -17092,7 +17092,7 @@ def rec_list_check(args):
     with tempfile.TemporaryDirectory(prefix="smoke-rec-", dir=ROOT / IMAGE) as temp:
         image, start, _ = raw_fat_image(Path(temp), extra={f"data/recordings/{at}": data for at, data in extra.items()}, megabytes=124)
         capture = Path(tempfile.gettempdir()) / "mind-core-rec-list.wav"
-        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, rtc=f"{today}T12:00:00", tablet=True, audio=str(capture), audio_card="HDA", extra=["-nic", "none"])
 
         def key(data, text, wait=0.0):
             since = len(vm.log)
