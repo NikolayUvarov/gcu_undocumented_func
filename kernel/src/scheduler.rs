@@ -80,7 +80,9 @@ struct Console { rx: alloc::boxed::Box<Text, Frames>, tx: alloc::boxed::Box<Text
 
 // Where the ELF comes from: a boot image from the UEFI bootloader or a buffer passed by the spawner.
 #[derive(Clone, Copy)]
-enum Source<'a> { Boot(usize), Image(&'a [u8]) }
+enum Source<'a> { Boot(usize), Image(&'a [u8], ImageKey) }
+// Whose read-only segments: (0, a boot image's index), or a spawner's PID and the number it gave (000-KRN-0434).
+type ImageKey = (u64, u64);
 // What a task started with SPAWN_WORKERS keeps of its program for WORKER_START: a boot image's index, or a copy of the
 // ELF and its length (262-KRN-0163).
 enum Program { Boot(usize), File(Region, usize) }
@@ -106,7 +108,7 @@ impl Capability {
 type TaskBox = alloc::boxed::Box<Task, Frames>;
 type Pieces = Vec<(usize, Region), Frames>;
 // Read-only ELF segments shared by content SHA-256 across live instances (262-KRN-0356).
-struct SharedImage { key: ([u8; 32], usize), segments: Vec<(bool, Vec<(usize, Region)>)>, bytes: usize }
+struct SharedImage { key: ImageKey, segments: Vec<(bool, Vec<(usize, Region)>)>, bytes: usize }
 
 fn alloc_pieces(out: &mut Pieces, off: usize, total: usize) -> Result<(), &'static str> {
     let mut done = 0;
@@ -142,7 +144,7 @@ struct Task {
     pid: u64, name: Name, service: bool, state: State, sp: usize, cpu: usize,
     space: paging::Space, heap: crate::user_heap::Heap, context: Region, _exit: Region,
     // due_ms: the end of a timed wait that ended and has not run since; found_ms: when the tick saw it (000-KRN-0276).
-    runs: u64, ticks: u64, due_ms: u64, found_ms: u64, calls: u64, run_ns: u64, sends: u64, receives: u64, started_ns: u64, _image: Pieces, shared_image: Option<([u8; 32], usize)>, ro_charged: usize, _stack: Region, screen: Option<Region>, abi: Region,
+    runs: u64, ticks: u64, due_ms: u64, found_ms: u64, calls: u64, run_ns: u64, sends: u64, receives: u64, started_ns: u64, _image: Pieces, shared_image: Option<ImageKey>, ro_charged: usize, _stack: Region, screen: Option<Region>, abi: Region,
     input: Events<INPUT_QUEUE>, pointer: bool, log: Queue<4096>, console: Queue<4096>, console_read_ns: u64, console_reader: (usize, u64, u64),
     text: Option<alloc::boxed::Box<Text, Frames>>, // its text input, if it was started with one (SPAWN_TEXT)
     // Capability table, grown on demand up to CAP_SLOTS_MAX (issue 171); the generation of each kernel-allocated slot.
@@ -252,7 +254,7 @@ struct Scheduler {
     second: Option<Console>, // the second console channel, the H5's UART1 (100004-KRN-0378)
     states_second: u64, // the second STATES was last written in
     futex_seq: u64, // FIFO arrival counter for FUTEX_WAIT
-    shared_images: Vec<SharedImage>, // read-only ELF segments shared by content SHA-256 (262-KRN-0356)
+    shared_images: Vec<SharedImage>, // read-only ELF segments shared by live instances (262-KRN-0356)
 }
 
 static mut SCHEDULER: Option<Scheduler> = None;
@@ -1315,7 +1317,7 @@ impl Scheduler {
         }
     }
 
-    fn rebalance_shared(&mut self, key: ([u8; 32], usize)) {
+    fn rebalance_shared(&mut self, key: ImageKey) {
         let Some(bytes) = self.shared_images.iter().find(|i| i.key == key).map(|i| i.bytes) else { return };
         let Some(first) = (1..self.tasks.len()).find(|&s| self.tasks[s].as_ref().is_some_and(|t| t.state != State::Exited && t.shared_image == Some(key))) else { return };
         let had = core::mem::replace(&mut self.tasks[first].as_mut().unwrap().ro_charged, bytes);
@@ -1328,19 +1330,21 @@ impl Scheduler {
         // A free slot, or a new chunk of the table (issue 171): the kernel heap is the only limit beyond the quotas.
         let slot = match (1..self.tasks.len()).find(|&i| self.tasks[i].is_none()) { Some(slot) => slot, None => { let len = self.tasks.len(); if !self.tasks.grow() { return Err("OUT OF MEMORY: TASK TABLE"); } len } };
         let pid = self.next_pid; let next_pid = pid.checked_add(1).ok_or("PID SPACE EXHAUSTED")?;
-        let file = match source { Source::Boot(index) => { let image = self.boot.image(index).ok_or("UNKNOWN PROGRAM")?; if image.len == 0 { return Err("UNKNOWN PROGRAM"); } unsafe { core::slice::from_raw_parts(image.data, image.len) } } Source::Image(bytes) => bytes };
+        let file = match source { Source::Boot(index) => { let image = self.boot.image(index).ok_or("UNKNOWN PROGRAM")?; if image.len == 0 { return Err("UNKNOWN PROGRAM"); } unsafe { core::slice::from_raw_parts(image.data, image.len) } } Source::Image(bytes, _) => bytes };
         let elf = elf::Image::parse(file)?;
         let (ro_total, rw_total, ro_count) = elf.page_segments().fold((0usize, 0usize, 0usize), |(ro, rw, rc), (_, sz, f, lazy)| if f & 2 == 0 { (ro + sz, rw, rc + 1) } else { (ro, rw + sz - lazy, rc) });
-        let key = match source { Source::Boot(i) => { let mut k = [0u8; 32]; k[..8].copy_from_slice(&(i as u64).to_le_bytes()); (k, usize::MAX) } Source::Image(_) => (crate::sha256::digest(file), file.len()) };
+        let key = match source { Source::Boot(i) => (0, i as u64), Source::Image(_, key) => key };
         let cached = (ro_total != 0).then(|| self.shared_images.iter().position(|i| i.key == key)).flatten();
+        // What a wrong number names is not mapped where this file has no read-only segment.
+        if let Some(i) = cached { if !elf.page_segments().filter(|s| s.2 & 2 == 0).map(|(at, len, f, _)| (f & 1 != 0, at, len)).eq(self.shared_images[i].segments.iter().map(|(x, ps)| (*x, ps[0].0, ps.iter().map(|(_, r)| r.len()).sum()))) { return Err("IMAGE NUMBER OF ANOTHER PROGRAM"); } }
         let screen_bytes = if has_screen { frame_bytes(&self.boot) } else { 0 };
         let stack_bytes = worker.map_or(elf.stack, |w| if w.stack == 0 { elf.stack } else { w.stack });
-        let kept = match source { Source::Image(bytes) if flags & SPAWN_WORKERS != 0 => bytes.len().div_ceil(4096) * 4096, _ => 0 };
+        let kept = match source { Source::Image(bytes, _) if flags & SPAWN_WORKERS != 0 => bytes.len().div_ceil(4096) * 4096, _ => 0 };
         let ro_alloc = if cached.is_some() { 0 } else { ro_total };
         if !self.leaves_reserve(!service, ro_alloc + rw_total + stack_bytes + kept + screen_bytes + core::mem::size_of::<Task>() + 3 * 4096 + context::size()) { return Err("OUT OF MEMORY: RECOVERY RESERVE"); }
         let program = if flags & SPAWN_WORKERS == 0 { None } else { Some(match source {
             Source::Boot(index) => Program::Boot(index),
-            Source::Image(bytes) => { let mut copy = Region::task(kept, 4096)?; copy.bytes_mut()[..bytes.len()].copy_from_slice(bytes); Program::File(copy, bytes.len()) }
+            Source::Image(bytes, _) => { let mut copy = Region::task(kept, 4096)?; copy.bytes_mut()[..bytes.len()].copy_from_slice(bytes); Program::File(copy, bytes.len()) }
         }) };
         let new_shared = if ro_total != 0 && cached.is_none() {
             let mut segs = Vec::new(); segs.try_reserve_exact(ro_count).map_err(|_| "OUT OF MEMORY: SHARED IMAGE")?;
@@ -1758,7 +1762,7 @@ impl Scheduler {
         // The kept program lives in the caller's task, which stays while the worker is made.
         let source = match &task.program {
             Some(Program::Boot(index)) => Source::Boot(*index),
-            Some(Program::File(copy, len)) => Source::Image(core::slice::from_raw_parts(copy.ptr(), *len)),
+            Some(Program::File(copy, len)) => Source::Image(core::slice::from_raw_parts(copy.ptr(), *len), task.shared_image.unwrap_or_default()),
             None => return Err(ERR_RIGHTS),
         };
         let stack = match request.arg2 { 0 => 0, bytes if bytes <= STACK_MAX_BYTES => bytes.next_multiple_of(4096).max(STACK_MIN_BYTES), _ => return Err(ERR_INVALID) };
@@ -1782,7 +1786,7 @@ impl Scheduler {
         if !self.holds(slot, Capability::Spawn) { return Err(ERR_RIGHTS); }
         // Boot images and services: the platform privilege, or the narrower restart privilege init keeps after boot.
         let platform = self.holds(slot, Capability::Platform) || self.holds(slot, Capability::Restart);
-        let length = request.arg2; let (count, flags) = (request.msg[3] & 0xFF, (request.msg[3] >> 8) & 0xFF);
+        let (length, number) = (request.arg2 & 0xFFFF_FFFF, (request.arg2 >> 32) as u64); let (count, flags) = (request.msg[3] & 0xFF, (request.msg[3] >> 8) & 0xFF);
         if flags & SPAWN_SERVICE != 0 && !platform { return Err(ERR_RIGHTS); }
         let service = flags & SPAWN_SERVICE != 0;
         let charged = if flags & SPAWN_CHARGED != 0 {
@@ -1820,7 +1824,9 @@ impl Scheduler {
             Source::Boot(request.msg[0] & !SPAWN_BOOT)
         } else {
             match self.cap(slot, request.msg[0]) {
-                Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 && request.msg[1] & 0xFFFF_FFFF <= size => Source::Image(core::slice::from_raw_parts(physical as *const u8, request.msg[1] & 0xFFFF_FFFF)),
+                Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 && request.msg[1] & 0xFFFF_FFFF <= size =>
+                    // Number 0: under the child's own PID, which no other image has.
+                    Source::Image(core::slice::from_raw_parts(physical as *const u8, request.msg[1] & 0xFFFF_FFFF), if number == 0 { (self.next_pid, 0) } else { (parent.unwrap().1, number) }),
                 _ => return Err(ERR_INVALID),
             }
         };
@@ -2124,7 +2130,7 @@ impl Scheduler {
         let (first, second) = match r.syscall_num {
             SYSCALL_LOG | SYSCALL_TEXT_READ => ((r.arg1, r.arg2), (0, 0)),
             SYSCALL_TEXT_WRITE | SYSCALL_TASK_LOGS | SYSCALL_CONSOLE_READ | SYSCALL_FIRMWARE_VARIABLE => ((r.msg[0], r.msg[1]), (0, 0)),
-            SYSCALL_SPAWN => ((r.arg1, r.arg2), (r.msg[2], (r.msg[3] & 0xFF) * GRANT_BYTES)),
+            SYSCALL_SPAWN => ((r.arg1, r.arg2 & 0xFFFF_FFFF), (r.msg[2], (r.msg[3] & 0xFF) * GRANT_BYTES)),
             SYSCALL_WORKER_START => ((r.msg[2], r.msg[3].saturating_mul(GRANT_BYTES)), (0, 0)),
             SYSCALL_TASK_LIST => ((r.arg1, r.arg2.saturating_mul(core::mem::size_of::<TaskInfo>())), (0, 0)),
             SYSCALL_FAULTS => ((r.arg1, r.arg2.saturating_mul(core::mem::size_of::<FaultInfo>())), (0, 0)),

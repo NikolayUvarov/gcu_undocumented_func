@@ -8,6 +8,8 @@ use page::Page;
 #[path = "../../common/words.rs"]
 mod words;
 use words::{Window, Word, Words};
+#[path = "../../common/images.rs"]
+mod images;
 use core::fmt::Write;
 use mind::abi::*;
 use mind::fs::{self, File};
@@ -186,15 +188,21 @@ fn with_manifest<R>(path: &str, app: &Installed, f: impl FnOnce(&apppkg::Manifes
 // The check before an installed program runs: its MANIFEST signed by a key the owner's policy trusts for its name, of
 // this architecture and the current version, the program as its file line lists it, and no more asked than the line says.
 // Returns whether the package's manifest names any helper programs (264-KRN-0358).
-fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory: u32, more: u32) -> Result<bool, Error> {
+fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory: u32, more: u32) -> Result<(bool, [u8; images::DIGEST]), Error> {
     with_manifest(path, app, |manifest| {
         let line = manifest.files().find(|f| f.path == app.file.as_str()).ok_or_else(|| refused(path, "NOT IN ITS MANIFEST"))?;
         if !line.matches(image) { return Err(refused(path, "NOT AS ITS MANIFEST LISTS IT")); }
         if flags & !line.requests != 0 || memory as u64 > line.memory { return Err(refused(path, "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
         // A manifest line carries the first word alone, so an application asks nothing of the second (100005-KRN-0416).
         if more != 0 { return Err(refused(path, "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY")); }
-        Ok(manifest.helper_count() > 0)
+        Ok((manifest.helper_count() > 0, line.sha256))
     })
+}
+
+// The number the kernel shares this content's read-only segments by (000-KRN-0434). The loader has one thread.
+fn image_number(digest: &[u8; images::DIGEST]) -> u32 {
+    static mut IMAGES: images::Images<64> = images::Images::new();
+    unsafe { (*core::ptr::addr_of_mut!(IMAGES)).number(digest) }
 }
 
 #[derive(Clone, Copy)]
@@ -263,9 +271,9 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
         )
     };
     let (flags, memory, more) = note.map_err(|why| refused(shown, why))?;
-    let has_helpers = match &app {
+    let (has_helpers, digest) = match &app {
         Some(app) => check_installed(shown, app, &image.as_slice()[..size], flags, memory, more)?,
-        None => false,
+        None => (false, mind::sha256::digest(&image.as_slice()[..size])),
     };
     // A program that asks for it (REQUEST_OWN), run by its name (the booted slot's or the root's) or installed in
     // data/apps/, owns system/own/<name>/; one run by any other path has no identity to own one by (000-KRN-0170).
@@ -303,7 +311,7 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
     let memory_mib = named.unwrap_or(memory.min(APP_MEMORY_MAX) as u16);
     let (tasks, workers) = if named.is_some() { (WORKERS_QUOTA, SPAWN_WORKERS) } else { (0, 0) };
     let endpoints = if has_helpers { PKG_ENDPOINTS } else { APP_ENDPOINTS };
-    let image = Image::Memory { cap, len: size };
+    let image = Image::Memory { cap, len: size, number: image_number(&digest) };
     let spawn = |memory_mib: u16| {
         let quota = Quota { tasks, endpoints, memory_mib };
         match (front.filter(|_| screen != 0), fed) {
@@ -362,13 +370,13 @@ fn load_package_helper(owner: u64, cfg: &HelperLaunch, args: &[u8], extra: &[(u8
         )
         .map_err(|why| refused(full.as_str(), why))?
     };
-    with_manifest(full.as_str(), &cfg.app, |manifest| {
+    let digest = with_manifest(full.as_str(), &cfg.app, |manifest| {
         if !manifest.has_helper(cfg.app.file.as_str()) { return Err(refused(full.as_str(), "NOT NAMED AS A HELPER IN ITS MANIFEST")); }
         let line = manifest.files().find(|f| f.path == cfg.app.file.as_str()).ok_or_else(|| refused(full.as_str(), "NOT IN ITS MANIFEST"))?;
         if !line.matches(&image.as_slice()[..size]) { return Err(refused(full.as_str(), "NOT AS ITS MANIFEST LISTS IT")); }
         if flags & !line.requests != 0 || elf_memory as u64 > line.memory { return Err(refused(full.as_str(), "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
         if more != 0 { return Err(refused(full.as_str(), "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY")); }
-        Ok(())
+        Ok(line.sha256)
     })?;
     let cap = image.share()?;
     let mut grants = [Grant::default(); SPAWN_GRANTS_MAX];
@@ -381,7 +389,7 @@ fn load_package_helper(owner: u64, cfg: &HelperLaunch, args: &[u8], extra: &[(u8
     if !args.is_empty() { text[len + 1..len + 1 + args.len()].copy_from_slice(args); len += 1 + args.len(); }
     let memory_mib = if cfg.memory_mib != 0 { cfg.memory_mib } else { elf_memory.min(APP_MEMORY_MAX) as u16 };
     let quota = Quota { tasks: 0, endpoints: APP_ENDPOINTS, memory_mib };
-    let image = Image::Memory { cap, len: size };
+    let image = Image::Memory { cap, len: size, number: image_number(&digest) };
     let result = if fed {
         mind::process::spawn_charged_fed(&text[..len], image, &grants[..count], 0, quota, owner)
     } else {
@@ -466,13 +474,14 @@ fn spawn_helper(name: &str) -> Result<u64, Error> {
     path_for(name.as_bytes(), &mut path)?;
     let file = File::open(core::str::from_utf8(path.as_bytes()).unwrap()).map_err(file_error)?;
     let (image, size) = read_image(&file)?;
+    let number = image_number(&mind::sha256::digest(&image.as_slice()[..size]));
     let cap = image.share()?;
     let mut text = [0u8; NAME_MAX + 1 + 16];
     let len = name.len() + 1 + b"--session".len();
     text[..name.len()].copy_from_slice(name.as_bytes());
     text[name.len() + 1..len].copy_from_slice(b"--session");
     let quota = Quota { tasks: 0, endpoints: 0, memory_mib: HELPER_MEMORY_MIB };
-    let result = mind::process::spawn_raw(&text[..len], Image::Memory { cap, len: size }, &[grant_moved(SLOT_INIT, RECEIVED_CAP, u8::MAX)], 0, quota);
+    let result = mind::process::spawn_raw(&text[..len], Image::Memory { cap, len: size, number }, &[grant_moved(SLOT_INIT, RECEIVED_CAP, u8::MAX)], 0, quota);
     let _ = ipc::drop_cap(cap);
     result
 }

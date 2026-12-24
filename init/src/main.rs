@@ -2670,7 +2670,7 @@ impl Init {
         if count > 0 { text[name.len() + 1..length].copy_from_slice(&args[..count]); }
         // A replaced service starts from its image in data/link/ (800-KRN-0144): a read-only copy for the kernel to copy.
         let replaced = match self.replaced[index] { Some((object, len)) => Some((ipc::mint(object, CAP_READ, 0, 0)?, len)), None => None };
-        let image = replaced.map_or(Image::Boot(unit_image(index).0), |(cap, len)| Image::Memory { cap, len });
+        let image = replaced.map_or(Image::Boot(unit_image(index).0), |(cap, len)| Image::Memory { cap, len, number: 0 });
         self.mark_start(index);
         // Each scope's badge, read while init still holds it: the spawn moves the scopes to the service.
         let badges: [u16; 3] = core::array::from_fn(|i| if i < taken { mind::dev::cap_info(scopes[i]).1 as u16 } else { 0 });
