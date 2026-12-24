@@ -1,6 +1,6 @@
 # 100005-MOB-0085 — Touch selection and credential recovery on POCO Wi-Fi
 
-**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, A132 saved join with DHCP, touch correction pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
+**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, B135 saved profile and DHCP, physical touch correction pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -152,3 +152,7 @@ B125 includes the updated notice and joined with the saved profile. It did not e
 ### B131 and A132, 2026-12-24 UTC
 
 [Handset evidence](../docs/boards/poco-c40-wifi.md#b131-and-a132-wireless-handovers-2026-12-24-utc). Saved join and DHCP worked. Neither touch selection nor password replacement was exercised in the handover runs.
+
+### B133 to B135, 2026-12-24 UTC
+
+[Handset evidence](../docs/boards/poco-c40-wifi.md#b135-on-sd56-one-wait-after-m2-loss-2026-12-24-utc) and [A134 comparison](../docs/boards/poco-c40-wifi.md#a134-on-sd56-two-handovers-2026-12-24-utc). The saved profile rejoined without a new prompt on B135. This does not exercise the physical keyboard, touch selection, visibility toggle or replacing a wrong password.

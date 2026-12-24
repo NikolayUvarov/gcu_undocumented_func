@@ -1849,3 +1849,159 @@ cases. Two packages matched at 42,578,215 bytes, SHA-256
 All nine altered bundles with recomputed ZIP CRC were refused.
 AAVMF booted the trial and returned to A132 on unconfirmed B133 and
 on a changed driver. The filesystem check passed.
+
+### B133 on SD56 and the awake station comparison (2026-12-24 UTC)
+
+The USB trial confirmed slot B at 12.369 s, sequence 374, fallback
+A132. The first association ended with management status 3 after
+two retries. At 28.629 s the next attempt failed on the key reply,
+HTT status 2 after 325 ms. During cleanup CE2 delivered two messages
+including the delete reply, but no CE1 copy arrived within 500 ms.
+The driver refused to reuse the flow pool. A single standalone
+Effector reboot over USB completed at 06:44:21 UTC. The new boot
+reported the confirmed B133 manifest.
+
+After a missed survey and two failed authentication attempts, both
+keys were installed at 51.613 s and DHCP succeeded at 88.154 s.
+A preflight at 64.407 s correctly kept USB up because the wireless
+lease was absent. The next pause put card 2 in use at 169.819 s.
+One log and a fresh readiness check took 63.1 s from the relay
+pause. Card 0 returned at 266.965 s without another boot.
+
+In [180,240) s the driver posted 164 frames, completed 163 and
+reported 5,571 busy and zero lost replies. Completion mean 94.427 ms,
+maximum 418.752 ms. Of the 135 ACKs, 64 took under 20 ms. The other
+28 completions were all no ACK, none under 120 ms. The median ACK
+fell in [20,40) ms, the median no ACK in [240,260) ms. The values
+do not establish a 100 TU sleep cycle. No data timeout in this
+window exercised the late-status branch.
+
+Private SHA-256
+
+- First boot `c72b1875b78f66c9d9280f2b6c7838ec7818ad364627c628d7d91971b1f40183`
+- Reboot `e2866cce5fe311d5b12660bfeef9fc7d93eda2704d8eaeefcae9bbca50476b31`
+- USB before pause `4260700886fe9985df778588f7682abbd122094732b6e08da5f149a75797af51`
+- Wi-Fi `b80a9aaa1ac9ecb1cd30f700ff02aab6f624d2f754044c60b93a819fbf590288`
+- USB return `868620b2f43ebec267d3a3b3cbe95ef5813d1b21d51f4aa36f08e5bbb7db6eea`
+
+A134 (8faf16166, pair 40812949e) requests STA power save disabled
+for vdev 0 after both measured starts and their power checks, before
+peer creation. WMI 0x9001 and TLV 108 follow the Linux v6.12 ath10k
+[command group](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/wmi-tlv.h#L13-L31),
+[command](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/wmi-tlv.h#L138)
+and [tag](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/wmi-tlv.h#L671)
+definitions (ISC). See the B133 references above for the fields.
+The descriptions next to the two enum constants appear reversed.
+The test uses the numeric value selected by the Linux call path.
+CE3 completion reports a submitted request only. No change to
+transmit power, channel, retry policy, sleep state of the application
+processor or unpaired builds. A missing command copy prevents peer
+creation and leaves the device failed. Both trees passed 86 driver
+and 15 station tests. The paired tree passed 68 other host tests.
+
+### A134 on SD56, two handovers (2026-12-24 UTC)
+
+Signed ZIP SHA-256
+`6c363c510060fa414fde9f8145113b81a8a64827a3b97b84510e2d69819d60a0`.
+The USB update confirmed A, BOOT0 sequence 377, at 11.958 s,
+fallback B133. On the first boot the station stopped during the WPA2 reply. All three
+sends completed without an ACK, the last at 451 ms. STOP succeeded.
+CLEAR FLOW expired after 504 ms. CE2 gave two messages with no
+pending delete reply and CE1 gave none. WCN stopped at 18.530 s.
+There was no release to justify reusing the pool.
+
+A standalone Effector reboot over USB brought up confirmed A134,
+both keys at 17.951 s and DHCP on card 2 at 18.548 s. The physically
+connected USB relay was paused on the host. Card 2 was the default
+from 109.603 to 208.898 s, then from 275.004 to 478.427 s. The first
+pause lasted 95 s. One log and readiness took 43.9 s from the pause
+with the request at +27.06 s. In the second pause three logs and
+readiness finished by +57.3, +169.3 and +201.1 s. The same boot
+returned to card 0 after each pause. This exercised actual Effector
+traffic without unplugging the charging cable or disturbing the AP.
+
+| Uptime on this boot (s) | Posted | ACK | No ACK | Busy | Mean completion (ms) | Max (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| [120,180) | 207 | 187 | 20 | 1204 | 36.319 | 250.801 |
+| [300,360) | 223 | 173 | 50 | 4191 | 50.584 | 267.111 |
+| [360,420) | 218 | 178 | 39 | 4923 | 50.053 | 309.180 |
+| [420,480) | 278 | 247 | 32 | 4467 | 36.665 | 304.810 |
+
+The last interval includes the return to USB. A completion can
+belong to a post in the previous minute. Of the 187 ACKs in the
+first row, 127 took under 20 ms. The 20 no-ACKs took 80–179.999 ms.
+The one-minute mean was lower than B133's. The boots had different
+loss rates and different traffic. The effect of the power-save
+command alone is unknown.
+
+The first 12 complete minutes included 1,214 accepted by the stack
+and 1,214 answered taken by WLAN. Five held drops account for the
+difference from 1,209 WCN posts, all completed. Of 1,029 ACKs, 697
+took under 20 ms. None of the 180 no-ACKs took less than 60 ms.
+The median no-ACK fell in [120,140) ms. There were 16,717 busy
+replies and no missing IPC replies or further station stop. A
+successful short log does not bound the time of a larger transfer.
+
+Private SHA-256
+
+- First boot `f0d1dbc81a6fef1fbc0896980b3290cf23b7de22385cece6b6c8cc727a1ce500`
+- Reboot `bb8676237155bb7faaf7217f2e4dd3e3bb10018b557802dd6fa963fcd5043179`
+- First wireless log `c4429645559c98ca9715aa3b783070b46f7011bf6b7582b8ca8033657b8d186f`
+- First USB return `71ecd7a7846b53195f93813cbbdbdbca8e3959d96aa7e684ea3ab7367a3561bc`
+- Second pause, first log `9d940e80165ceb9a12e421b544bd729cd852291fb3f420dd7efb7e56de16738f`
+- Second log `7f4cd578bd2ec07bfa271e7dc724dab283c67177b6761bcf6e5cdab4f8cf274b`
+- Third log `41328d08a5402a3c4fb563597a9c2fda09d00ea2dfaa3d4a5b30b4f87ac09147`
+- Second USB return `7bedd7fb2f3a117aa35a0af199e74b16bf58e9343dfda0f5be73017a98fd03bd`
+- Final 779.415 s log `c46533a272c45a4205c2c51c859208b1e7aa39ff946d022f2ac346f3953b5dac`
+
+### B135 on SD56, one wait after M2 loss (2026-12-24 UTC)
+
+Station 1a2b750c8, paired tree 75d60a9ea. During initial association,
+a completed M2 send without a MAC ACK need not mean the AP failed
+to receive M2. The measured radio now allows one wait within the
+original 10 s join deadline. Only an incoming frame can advance
+the exchange. The normal supplicant checks the next message, and
+both key confirmations and a successful final reply are still
+required. No new autonomous retry, no reuse of unresolved DMA and
+no change to data sends, rekeys or the power limit. A second loss,
+missing completion or failed final reply still ends the attempt.
+An absent flow release on teardown remains a separate failure.
+
+LEG9 passed 88 driver tests including both new station cases and
+15 station service tests on each tree. The paired tree also passed
+68 related tests. The 42,582,679 byte bundle was reproduced twice.
+All nine changed-file bundles with recomputed ZIP checksums were
+rejected. AAVMF booted trial B, returned to A134 after no confirmation
+and rejected a changed driver before returning to A134. The filesystem
+check passed. Package SHA-256
+`7a5655332dcc33368add1c6c417aba3a7a4808bc4b6b90e860ea36ab5a7e0172`.
+
+Effector updated the handset over USB. The new boot confirmed B135
+on disk at 11.870 s, BOOT1 sequence 380, fallback A134. The first
+association failed at 27.059 s (status 3, two retries). On the same
+boot, the station retried and confirmed both keys at 38.121 s.
+DHCP on card 2 succeeded at 68.346 s. No M2 wait marker was
+observed, so this run does not establish recovery from that fault.
+
+USB was physically connected throughout. The host relay paused
+for 95 s. The default changed to card 2 at 110.522 s. The request
+at +26.68 s yielded a new log over Wi-Fi and readiness by +42.6 s.
+Card 0 returned at 209.830 s. A further USB receipt checked the same
+boot ID. Each longer log had the previous log as an exact prefix.
+
+During [120,180) s the radio completed 189 of 189 posts, 177 ACK,
+12 no ACK, 1,047 busy and no missing replies. Mean 30.879 ms,
+maximum 417.933 ms. The stack and radio sample at different times.
+Through the fourth complete minute all three layers agreed on 389
+taken, answered taken, posted and completed. Of those, 359 had an ACK
+and 30 did not. No held drop was logged. This tests Effector log
+collection across a change in default route. Physical AP loss and
+rejoin and a fresh signed catalog over Wi-Fi remain open.
+
+Private SHA-256
+
+- Trial confirmation `524d1e28507e52cd95dd6405fb1dfa8d395c313ca5c75b7a215c41c99673cd46`
+- USB before pause `5ad4e7cd8cdd014479a55fab30f61bbd05c4c7a769184dd0d88b57b4a49af9e4`
+- Wireless `30844a0c142dddcd97201eb8f8254dde186d36a2474532b1320e6144d6ab637c`
+- USB return `eac6695d8735fb4b9bf31cf99e7c1cf59d957604a259f87e917c7d3aea8b317b`
+- Later USB receipt `2fa3465dd690ad40bb79d8183688a70debb7d6534f5e10c622ea7df16f8adc3c`
