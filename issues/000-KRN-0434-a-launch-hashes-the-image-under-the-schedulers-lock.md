@@ -37,7 +37,7 @@ The copy of the segments stays under the lock, as before 262-KRN-0356. Step 1 me
 
 - [ ] The figures of step 1, recorded with their configurations.
 - [x] A launch holds the scheduler's lock no longer for a large file than for a small one, but for the copy of its writable segments. Shown by the same measurement.
-- [ ] `ladybird_kernel`'s checks of shared images pass on both architectures, on 4 CPUs and on 1.
+- [x] `ladybird_kernel`'s checks of shared images pass on both architectures, on 4 CPUs and on 1.
 
 ## Progress, 2026-12-24
 
@@ -47,7 +47,7 @@ Made on `claude/000-KRN-0434-the-image-named-by-its-spawner`, on 000-KRN-0431 an
 - **The layout is compared** before segments are shared: an image whose read-only segments lie elsewhere than those kept under its number is refused with `ERR_INVALID`.
 - **A worker** shares by the key of its program, without a look at the kept file.
 - **`common/images.rs`** in the loader: the last 64 contents it started, each with a number that is never given twice. `tests/images_host.rs` has 4 tests. The digest of an installed package's file is its manifest's, which the file was just checked against.
-- **SHA-256 left the kernel,** and its size stays at 9,861 lines.
+- **SHA-256 left the kernel.** With 0430 merged it has 9,914 lines, of a budget of 9,915.
 
 **The lock's hold at a launch**, from a line added to both kernels for this measurement. x86-64, QEMU 8.2.2 under TCG, 4 CPUs, this session's container; one program without a screen, its file padded with zeros; 5 launches each, the median and the longest:
 
@@ -63,9 +63,19 @@ Made on `claude/000-KRN-0434-the-image-named-by-its-spawner`, on 000-KRN-0431 an
 
 **Passed at c8714ea94** (acc1): aarch64 "programs, shell and four CPUs", `ladybird_kernel` with its shared images on 4 CPUs among its suites, and "boot and fault containment".
 
+**Passed at 81fda2cf0** (2026-12-24, with 000-KRN-0430 at 604e43cf1 and 000-KRN-0433 merged, QEMU under TCG):
+
+| Where | What |
+|---|---|
+| x32-128 | "host tests" whole (2,639 s), "host tests, crates", "NRL checks" |
+| acc-1, aarch64 | "programs, shell and four CPUs" (679 s), "boot and fault containment" (178 s), "tools" (376 s); `ladybird_kernel` on 1 CPU, run by itself |
+| this session's container, x86-64 | "scheduling, isolation, heap" (286 s), "one CPU" (313 s), "services, storage, audio" (1,660 s) |
+
+**Merged with 000-KRN-0430:** a runtime (`SPAWN_RUNTIME`) is the task's own pages, so the image number names the program's image alone.
+
 **Left:**
-- the x86-64 groups, one CPU among them;
-- the time on a slow board (MOB: the H5), before and after.
+- the lock's hold on aarch64 in QEMU, before and after;
+- the same on a slow board (MOB: the H5).
 
 ## Related
 
