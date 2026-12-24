@@ -40,6 +40,35 @@ def patch_initrd(tree, end, case):
     return f"{width}-bit initrd at Image end {shift:+d}" + (" without end" if partial else "")
 
 
+def execute(ops, invalid):
+    # Execute on the stopped, masked CPU. QEMU's debug stores can miss side effects.
+    lines = ["set $at = $pc", "set $saved = $x0", "set $saved1 = $x1", "set $op = *(unsigned int*)$at",
+             "if ($cpsr & 0x80) == 0", "disconnect", "quit 1", "end"]
+    for opcode in ops:
+        lines.extend([f"set {{unsigned int}}$at = {opcode:#x}", "stepi", "if $pc != $at + 4",
+                      "disconnect", "quit 1", "end", "set $pc = $at"])
+    lines.extend(["set {unsigned int}$at = $op", f"if ({invalid}) || *(unsigned int*)$at != $op",
+                  "disconnect", "quit 1", "end", "set $x0 = $saved", "set $x1 = $saved1"])
+    return lines
+
+
+def inherited(case):
+    if case == "sp0":
+        # MSR SPSel, #0 at the very first instruction of the arm64 Image.
+        return execute([0xd50040bf], "($cpsr & 15) != 4")
+    if case == "split":
+        # MOV x0, #2; MSR ICC_CTLR_EL1, x0; ISB; MRS x0, ICC_CTLR_EL1.
+        return execute([0xd2800040, 0xd518cc80, 0xd5033fdf, 0xd538cc80], "($x0 & 2) == 0")
+    if case == "physical":
+        # Enable virt's physical non-secure PPI 30 on CPU 0. Read back GICR_ISENABLER0.
+        lines = ["set $addr = $x1", "set $x1 = 0x080b0100"]
+        lines += execute([0xd2a80000, 0xb9000020, 0xd5033f9f, 0xb9400020], "($x0 & 0x40000000) == 0")
+        lines += ["set $x1 = $addr"]
+        # CNTP_CVAL_EL0 = 0, CNTP_CTL_EL0 = 1. Check ISTATUS, IMASK and ENABLE.
+        return lines + execute([0xd51be25f, 0xd2800020, 0xd51be220, 0xd5033fdf, 0xd53be220], "($x0 & 7) != 5")
+    raise ValueError(case)
+
+
 def vector_setup(base, sym, prefix, case):
     # Stop after the original GIC setup. Inject only in the VM, after checking the package.
     entry = base + sym[prefix + "interrupts::milestone_vector"]
@@ -57,17 +86,13 @@ def vector_setup(base, sym, prefix, case):
                       "disconnect", "quit 1", "end"])
     if case in ("none", "one"):
         # QEMU's debug register writes need not reach the timer. Run MSR, ISB, MRS on the stopped, masked CPU.
-        lines.extend(["set $at = $pc", "set $saved = $x0", "set $op = *(unsigned int*)$at",
-                      "if ($cpsr & 0x80) == 0", "disconnect", "quit 1", "end"])
-        for opcode in ("0xd51be33f", "0xd5033fdf", "0xd53be320"):
-            lines.extend([f"set {{unsigned int}}$at = {opcode}", "stepi", "if $pc != $at + 4",
-                          "disconnect", "quit 1", "end", "set $pc = $at"])
-        lines.extend(["set {unsigned int}$at = $op", "if ($x0 & 1) != 0 || *(unsigned int*)$at != $op",
-                      "disconnect", "quit 1", "end", "set $x0 = $saved"])
+        lines.extend(execute([0xd51be33f, 0xd5033fdf, 0xd53be320], "($x0 & 1) != 0"))
     return lines
 
 
-def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=False, vector=None):
+def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=False, vector=None, firmware=None):
+    if firmware and (not package or vector != "ok" or stuck or edge is not None or initrd is not None):
+        raise ValueError("use the packaged vector trial for inherited state")
     timer = timer or vector is not None
     if stuck and not timer:
         raise ValueError("RWP injection requires the timer trial")
@@ -129,6 +154,8 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
             lines.extend([f"restore {raw} binary {phys:#x}", f"set $pc = {phys:#x}", f"set $x0 = {dtb:#x}"])
         lines.extend([f"if $x0 != {dtb:#x}", "disconnect", "quit 1", "end", f"restore {tree} binary {dtb:#x}",
                       f"hbreak *{phys + loader['reset']:#x}"])
+        if firmware == "sp0":
+            lines.extend(inherited(firmware))
         if reject:
             # Stop on either target. A later reset from inside the kernel does not qualify.
             lines.extend([f"hbreak *{base:#x}", "continue",
@@ -149,6 +176,8 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
                 for name, value in (("GICD", 0x08000000), ("GICR", 0x080a0000), ("TIMER_PPI", 27)):
                     addr = base + sym[prefix + "board::" + name]
                     lines.append(f"set {{unsigned long long}}{addr:#x} = {value:#x}")
+                if firmware in ("split", "physical"):
+                    lines.extend(inherited(firmware))
                 if stuck:
                     # Give the first wait a read-only RWP value in unused guest RAM instead of the distributor.
                     wait = base + sym[prefix + "interrupts::wait_gic"]
@@ -236,6 +265,9 @@ if __name__ == "__main__":
         for case in ("none", "one", "fault"):
             print(f"Vector control: {case}", flush=True)
             run(args.kernel, 0x40080000, data, vector=case)
+        for case in ("sp0", "split", "physical"):
+            print(f"Inherited state: {case}", flush=True)
+            run(args.kernel, 0x40080000, data, vector="ok", firmware=case)
     if args.guard:
         for offset in (0, 4096):
             run(args.kernel, None, data, edge=offset, **mode)
