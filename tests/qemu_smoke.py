@@ -8955,8 +8955,8 @@ def proxy_service_check(args):
             assert "unred" in services and "timed" not in services, (services, vm.command("dmesg -s init", raw=True)[-3000:], vm.command("dmesg -s unred", raw=True)[-2000:])
             log = ""
             for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
-                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443")
-                if "[UNRED] LISTENING ON TCP 8443" in log:
+                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+                if "[UNRED] LISTENING ON TCP 8443 (HTTPS)" in log:
                     break
                 time.sleep(2)
             require_all(log, "[UNRED] FORWARD PROXY: TCP 7300, 0 ALLOW AND 0 DENY PATTERNS", "[UNRED] LISTENING ON TCP 7300",
@@ -20475,12 +20475,12 @@ def proxy_check(args, disk):
                 time.sleep(.25)
             return text
         log = ""
+        last = "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)"  # the ports open one after another, this one last (000-KRN-0442)
         for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
-            log += unred_logs("[UNRED] LISTENING ON TCP 8443", tries=8)  # `logs` drains: what it gives is kept
-            if "[UNRED] LISTENING ON TCP 8443" in log:
+            log += unred_logs(last, tries=8)  # `logs` drains: what it gives is kept
+            if last in log:
                 break
-        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128",
-                    "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
+        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128", last)
         # listen-https: the boot service's TLS client may present the device, so its listener is not refused.
         require(log, "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
         assert "TLS LISTEN DENIED" not in log, log[-2000:]
