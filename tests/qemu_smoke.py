@@ -283,10 +283,13 @@ class VM:
 
     def program_logs(self, pid, until, tries=80):
         """What program `pid` logged, until `until` is in it. `logs` drains the log, and a line printed in pieces may
-        be drained half at a time ("[MEMTEST] HELD " in one, "144 MiB INTACT=true" in the next), so bodies are joined."""
-        text = ""
+        be drained half at a time ("[MEMTEST] HELD " in one, "144 MiB INTACT=true" in the next), so bodies are joined.
+        `logs_took`: the seconds the longest of its `logs` took."""
+        text, self.logs_took = "", 0
         for _ in range(tries):
+            asked = time.monotonic()
             output = self.command(f"logs {pid}").replace("\r", "")
+            self.logs_took = max(self.logs_took, time.monotonic() - asked)
             body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", output, re.S)
             text += body[1] if body else output
             if until in text:
@@ -1057,14 +1060,18 @@ def big_memory_check(vm):
     log = vm.program_logs(holders[0], "BIG HELD", tries=2400)
     require(log, "[MEMTEST] BIG: OUT OF MEMORY AFTER ")
     most, rest = int(re.search(r"BIG HELD (\d+) MiB", log)[1]), 0
+    waited, filling = 0, 0
     for _ in range(8):
-        output = vm.command("run memtest fill &")
+        began = time.monotonic()
+        output = vm.command("run memtest fill &", timeout=60)
+        waited = max(waited, time.monotonic() - began)
         started = re.search(r"STARTED PID=(\d+)", output)
         if not started:
             require(output, "OUT OF MEMORY")  # not even an image and a stack fit above the reserve
             break
         holders.append(int(started[1]))
         filled = int(re.search(r"FILLED (\d+) KiB", vm.program_logs(holders[-1], "FILLED"))[1])
+        waited, filling = max(waited, vm.logs_took), max(filling, time.monotonic() - began)
         rest += filled
         # Below its 64 blocks of 16 MiB it ran out of memory, or of its 64 blocks with smaller ones among them (which
         # the pool's size decides: 100004-KRN-0301 made it larger); only the first ends the fill.

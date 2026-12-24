@@ -1,5 +1,5 @@
 {
-  "budget": 10057,
+  "budget": 10043,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -175,6 +175,11 @@
       "date": "2026-12-24",
       "to": 10057,
       "why": "205-KRN-0375 (120 lines: aarch64 112 in kernel/src/arch/aarch64, common 8 in the PCI table; one entry after KRN's review of 2026-12-16). Each part needs the kernel (MC-1.2, MC-3.1). The containment: every CCU, DBI, CFG0 and BAR read and the one Command store go through 205-KRN-0376's contained access, whose vectors only EL1 holds. The tree binding: the exact Orange Pi 4 Pro tuple, its identity map and its conflicts decide what the frame pool may take of the firmware's boot-services memory, before any task exists. The NVMe status model: the parked controller's CC and CSTS and the firmware's admin queues decide whether the kernel may reclaim that memory, or must keep it because a controller could still master into it; a host whose link is down gives it back. The NVMe's queues, commands and data stay in the driver. 10057 lines after it, counted again on top of the 9937 of 000-KRN-0434's branch, no spare room added."
+    },
+    {
+      "date": "2026-12-24",
+      "to": 10043,
+      "why": "000-KRN-0445 (14 lines fewer): the kernel's memset, memcpy and memcmp, 29 lines, moved to common/mem_words.rs, where they work by words and serve the programs too; this count does not take common/ in, and they are still part of the kernel's image. 15 lines are user_heap.rs's own unit test of a large block that finds no place. 10043 lines after it, no spare room added."
     }
   ]
 }
