@@ -2166,7 +2166,7 @@ def lend_check(vm):
     ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE), (\d+) MS LATER; THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
     assert ended, after
     # A dead owner's leases are revoked (205-KRN-0396) as the kernel clears the task away: nothing of its pages is left to
-    # the borrower, who waits 1 s for it at most.
+    # the borrower, who waits 5 s for it at most.
     assert (ended[3], ended[5]) == ("EMPTY", "ZEROS"), after
     require(vm.command(f"kill {borrower}"), f"KILLED PID={borrower}")
     print(f"PASS: lend (205-APP-0195): pages lent read-only to a program the owner started, its write seen in the same "
