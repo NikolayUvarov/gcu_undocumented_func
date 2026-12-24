@@ -18872,9 +18872,21 @@ def hold_server(body):
     return server
 
 
+def lazy_bss(data):
+    """The bytes of an ELF's writable segments that the kernel maps at their first touch and charges to the task itself
+    (000-KRN-0431): the whole pages past the file data, where they come to LAZY_BSS_MIN (2 MiB)."""
+    offset, count, page = int.from_bytes(data[32:40], "little"), int.from_bytes(data[56:58], "little"), lambda n: (n + 4095) // 4096 * 4096
+    segments = (struct.unpack_from("<IIQQQQQQ", data, offset + i * 56) for i in range(count))
+    spans = [page(va + memory) - page(va + file) for kind, flags, _, va, _, file, memory, _ in segments if kind == 1 and flags & 2]
+    return sum(span for span in spans if span >= 2 << 20)
+
+
 def session_parsers_check(vm, held, body):
     """109-NET-0010: two downloads at once have their heads parsed in two processes of their own, each holding only its
-    own endpoint, and each ends with its download."""
+    own endpoint, and each ends with its download. The loader's quota for a helper pays for every lazy page `parse` has."""
+    quota = int(re.search(r"const HELPER_MEMORY_MIB: u16 = (\d+);", (ROOT / "loader/src/main.rs").read_text())[1]) << 20
+    due = lazy_bss((ROOT / IMAGE / "parse.elf").read_bytes())
+    assert due + (256 << 10) <= quota, f"parse's lazy .bss of {due} bytes against a helper's quota of {quota}"
     url = f"http://10.0.2.2:{held.server_address[1]}"
     service = vm.services()["parse"]
     for name in ("h1", "h2"):
