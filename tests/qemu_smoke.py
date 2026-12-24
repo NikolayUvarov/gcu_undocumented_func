@@ -9689,8 +9689,10 @@ def camera_sound_check(vm, heard=None):
     or silence at its rate where the host cannot give one): 3 s of frames and as much sound, lined up with the first frame, its drift said; `camera
     -f` leaves a whole file as it is; a recording killed before its end is given its index again up to its last whole
     chunk. The drift is the device's: with the tone (`heard`, what QEMU read of it) the host measures how fast the
-    device went, and the drift must be what that pace gives over the time camera measured it, within 500 ms. Returns
-    what the summary says of the two files and the device's pace."""
+    device went, and the drift must be what that pace gives over the time camera measured it, within 500 ms. An overflow
+    of the gateway takes a part of it away: camera puts as much silence there as brings the sound back to the clock, so
+    what is left is the pace's since the last of them, from none to all of it. Returns what the summary says of the two
+    files and the device's pace."""
     if "[-a]" not in vm.command("camera --help", timeout=30):
         print("SKIP: camera's sound: this tree's camera records no sound (205-APP-0196)", flush=True)
         return None
@@ -9703,8 +9705,11 @@ def camera_sound_check(vm, heard=None):
     pictures, size, samples, rate, chunks, overflows = int(got[1]), int(got[2]), int(got[3]), int(got[4]), int(got[5]), int(got[6])
     lost, began, drift, over = float(got[7] or 0), float(got[8]), float(got[9]), float(got[10])
     # The sound as long as the frames, whatever the gateway dropped while the slow TCG encoder ran (silence in its place),
-    # and its drift the device's: none from silence at its rate, the tone's hurried pace over the time measured.
-    assert samples == 3 * rate and chunks >= 3 and abs(began) < 1000 and abs(drift - (pace - 1) * over) < 500 and (lost > 0) == (overflows > 0), (got.groups(), pace)
+    # and its drift the device's: none from silence at its rate, the tone's hurried pace over the time measured, or over
+    # the part of it after the last overflow. What a fast device dropped may be less than it was ahead by: then none is missing.
+    hurried = (pace - 1) * over
+    drifts = (min(0, hurried) - 500, max(0, hurried) + 500) if overflows else (hurried - 500, hurried + 500)
+    assert samples == 3 * rate and chunks >= 3 and abs(began) < 1000 and drifts[0] < drift < drifts[1] and (lost == 0 or overflows > 0), (got.groups(), pace)
     require(vm.service_logs("audio_gw", "CAPTURE STOPPED"), "[AUDIO] CAPTURE STARTED FOR PID")
     whole = vm.command("camera -f data/sound.avi", timeout=60)
     require(whole, f"[CAMERA] WHOLE data/sound.avi: 30 FRAMES ({pictures} PICTURES), {chunks} SOUND BLOCKS ({samples} SAMPLES AT {rate} HZ), {size} BYTES; NOTHING TO REPAIR")
