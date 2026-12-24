@@ -42,7 +42,7 @@ pub struct Series { pub name: Named, pub values: Area, /** Its own x, where it h
 
 /// A chart's document as its file has it: it is written again as long as the chart is not changed here.
 #[derive(Debug, PartialEq)]
-pub struct Kept { pub parts: Vec<(&'static str, Vec<u8>)>, /** Its addresses in the order [`Chart::cells`] gives them. */ pub addresses: Vec<String>, /** What of it is not shown. */ pub more: Vec<&'static str> }
+pub struct Kept { /** It is a workbook's, not that of an `.ods` file. */ pub office: bool, pub parts: Vec<(&'static str, Vec<u8>)>, /** Its addresses in the order [`Chart::cells`] gives them. */ pub addresses: Vec<String>, /** There are no others in it. */ pub every: bool, /** What of it is not shown. */ pub more: Vec<&'static str> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chart {
@@ -155,6 +155,8 @@ impl Chart {
     }
     /// A sheet it shows cells of was taken out.
     pub fn is_lost(&self, book: &Book) -> bool { self.cells().any(|area| book.sheet(area.sheet).is_none()) }
+    /// Whether a list says which colour is which; of one series alone it says the name, if there is no title.
+    pub fn has_legend(&self) -> bool { self.legend && (self.series.len() > 1 || self.kind == Kind::Pie || self.title.is_empty() && self.series.first().is_some_and(|series| series.name != Named::No)) }
     /// What it is called in a list.
     pub fn called(&self) -> &str { if self.title.is_empty() { &self.name } else { &self.title } }
 }

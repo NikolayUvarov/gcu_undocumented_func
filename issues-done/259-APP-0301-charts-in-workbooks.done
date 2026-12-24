@@ -1,0 +1,41 @@
+# 259-APP-0301 — Charts in `calc`'s `.xlsx` files — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.5, MC-12.1, MC-12.3
+
+The thirteenth step of [259](../issues/259-spreadsheet.md), after [charts](259-APP-0300-charts.done) and [Excel's workbooks](259-APP-0297-excel-workbooks.done).
+
+## Problem
+
+`calc` read a workbook without its charts and wrote none: a book with charts lost them on its way through `.xlsx`, told but not kept.
+
+## Plan
+
+- A workbook's charts read and shown as those of an `.ods`, and written back as they were until they are changed here.
+- Our own charts written as Excel has them, and a book's charts taken from one kind of file into the other.
+- Tried on charts Excel itself made, by the standard's schema and against LibreOffice.
+
+## Acceptance criteria
+
+- Charts of Excel's own files are read with the same kinds, cells, names, titles and scales as LibreOffice reads in them.
+- What `calc` writes has no error by ECMA-376's schema, and LibreOffice reads our charts as they are meant.
+- A chart is saved in a workbook and read again in the system.
+
+## Resolution
+
+- **Reading and writing** (`calc/src/xlsx_charts.rs`, new; `xlsx.rs`): a sheet's drawing, where each chart is, and each chart's document with the styles and the theme that go with it. What of a chart is not shown is told in the form before it is changed, as with an `.ods`.
+- **A chart's document from a file** is written back into a file of the same kind, with its cells' addresses exchanged if they moved. If other formulas in it cannot be followed (19 of 433 charts: titles taken from cells, error bars and the like) and its cells moved, one of our own takes its place. In a file of the other kind it is always one of our own, and what that loses is named before it is saved.
+- **Not kept:** pictures and shapes in a chart, documents over 256 KiB, sheets that are nothing but a chart, and kinds `calc` has not (surfaces, bubbles, those new since 2016). All are told.
+- **An offset past its cell,** as in a book whose columns became narrower, is written from the cell it is over.
+- **Told now for `.ods` too:** places the other way round, and a scale of its own for the x of points. A round chart is no longer said to have its scale the other way round.
+- **Found on the way:** lengths cut off instead of rounded moved a chart a little with each saving; what a missing `plotVisOnly` means goes by the version of Excel. Both are in [the knowledge base](../knowledge/49-spreadsheets.md).
+
+**Tests** (2026-12-24):
+- `tests/calc_chart_host.rs`: 14, three new: charts as Excel writes them; what a drawing puts where; the nine charts of LibreOffice from one kind of file into the other, against its own `.xlsx` of them (`tests/data/calc/charts.xlsx`). 300 books of random charts go there and back in both kinds of file. `tests/calc_files_host.rs`: 22 and one run by hand, damaged workbooks with charts among them; what is read again after damage is written and read once more. `tests/calc_screen_host.rs`: 24, `tests/calc_host.rs`: 26.
+- **Charts of Excel's own,** 433 in 420 workbooks, not in the repository: all read, drawn, written as they were and as our own. 424 of them compared with LibreOffice 24.2.7: the same but for the order of two series in charts of prices, five widths, and what LibreOffice drops; the table is in the knowledge base.
+- **By ECMA's schema:** 2647 parts of our own of them and 780 parts of 60 random books: no error.
+- **Random ones through LibreOffice:** 360 charts of ours come back the same but for names with quotation marks in them (71), which LibreOffice loses, and lists of names asked for with one series (60), which `calc` does not show.
+- Nine of ours looked at in a PDF LibreOffice made of them.
+- Both architectures build without warnings: `calc` has 3 042 808 bytes on x86-64 and 2 766 088 on AArch64, 3 % more than before.
+- **QEMU** (x86-64, TCG, 4 CPUs): `calc_charts_check` by itself, which now saves a chart in a workbook, prints it without a screen from both files alike, opens it again and reads its document on the host. The whole suites: see [259](../issues/259-spreadsheet.md).
+
+**Not checked:** Excel itself; a real machine; AArch64 in QEMU.
