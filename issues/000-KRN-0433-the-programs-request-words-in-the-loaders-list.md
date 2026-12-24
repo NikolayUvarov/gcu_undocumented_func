@@ -24,7 +24,7 @@ APP's part after it: `wm` takes the words from `list-after` and drops its reads 
 
 ## Acceptance criteria
 
-- [ ] `list-after` gives the words of every program on the disk, each marked as known, within a time after the start that the issue records for x86-64 and aarch64 in QEMU. (x86-64: below.)
+- [x] `list-after` gives the words of every program on the disk, each marked as known, within a time after the start that the issue records for x86-64 and aarch64 in QEMU. (Below.)
 - [x] A launch asked for while the loader reads the words waits for one program's read at most.
 - [x] Host tests: a word forgotten when its program changes size or goes; a refused note listed as known with no request, and the refusal logged once.
 - [x] A launch and `inspect-requests` answer from the file and never from a kept word. The first text asked for a program replaced by another of the same size, in QEMU. Nothing in the running system can do that: `vfs_server` gives no client the boot root or the running slot to write (`vfs_server/src/zone.rs`). So this rests on the code, where only the lists read the kept words, and on `check`, which compares every listed word with the file's.
@@ -49,7 +49,11 @@ Measured on x86-64 (QEMU 8.2.2, TCG, 2 GiB, the test disk of 77 programs and 70 
 
 **What the 50 ms are for.** A launch from the shell is several requests. With a turn between any two of them, eight launches right after the prompt took 267 to 596 ms on 1 CPU, against 215 to 351 ms without the reading. With the wait they took 195 to 257 ms while the loader read and 195 to 226 ms after it.
 
-**Left:** the figures on aarch64, and APP's part: `wm` takes the words from `list-after`.
+**On aarch64** (QEMU, TCG, 4 CPUs, the `tools` suite's disk on acc2): the words of 90 programs read in 1.6 s, the longest turn 107 ms.
+
+**Passed at 7bd0a3689:** x86-64 "the window manager" (acc1), aarch64 "programs, shell and four CPUs" (acc2), and on this session's container the x86-64 suites `keys` to `iso` of "keys, shell, tools", `check`'s new row among them. The last suite there, `cameras`, fails in that container with and without this change (`camera_sound_check`, told to APP).
+
+**Left:** aarch64 "tools" again, which stopped at a test of ours that is taken out since, and APP's part: `wm` takes the words from `list-after`.
 
 ## Related
 
