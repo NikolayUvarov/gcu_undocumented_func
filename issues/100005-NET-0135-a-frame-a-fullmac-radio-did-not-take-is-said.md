@@ -1,6 +1,6 @@
 # 100005-NET-0135 — A frame a FullMAC radio did not take is said to the stack, and one lost while held is counted
 
-**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-24, host cases and A128 counts matched, final network suites open) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
+**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-24, host cases and A128 and A132 counts matched, final network suites open) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
 
 **Asked by:** MOB, `NET/2026-12-24T0348Z-MOB-poco-b125-fullmac-send.md` on `internal-dev-messages`, for 100005-MOB-0065 and [100005-NET-0132](100005-NET-0132-a-lost-lease-said.md)
 
@@ -57,3 +57,18 @@ The stack recorded no refusals, unanswered calls or sends with the
 link down. Neither service lost a reply. Firmware reported 1,418
 positive and 185 negative acknowledgements. Those are separate from
 WLAN accepting a frame. The 20,050 busy replies are under 100005-NET-0136.
+
+### Paired POCO A132 (2026-12-24 UTC)
+
+For the first 15 complete minutes on one boot, the stack took 2,052
+frames, WLAN answered taken 2,052 times and WCN posted 2,052. No
+held drops or missing replies were counted. WCN saw 1,822 positive
+and 230 negative acknowledgements. Of nine log requests across
+three wireless intervals, the last timed out despite those counts.
+This satisfies the accounting check, not sustained delivery.
+See the board record in afaac46d1 (100005-MOB-0057) and the
+private USB recovery log SHA-256
+`ca09ac74428e02f45626364b57a69a9a6a07574f7327c5b6a1baabf7a3edb9c5`.
+
+NET confirmed the x86 late-TPM test race (internal-dev-messages
+66411bcf8, 801-NET-0137). The interrupted rerun does not count as a pass.
