@@ -356,3 +356,39 @@ fn paired_radio_counts_each_interval_once_even_with_an_idle_gap() {
     assert_eq!(m.roll(360_000), Some((2, Sends { no_ack: 3, ..Default::default() })));
     assert_eq!(m.sends, Sends::default());
 }
+
+#[test]
+fn busy_repeats_and_latency_follow_the_descriptor_across_minutes() {
+    use station_events::{Sample, Timing};
+    let mut t = Timing::default();
+    t.joined(59_998_000);
+    t.posted(59_998_900);
+    for us in [59_999_000, 59_999_999, 60_000_000] { t.busy(us); }
+    assert_eq!(std::mem::take(&mut t.sample), Sample { repeated: 1, ..Sample::default() });
+    t.busy(60_000_001);
+    assert_eq!(t.completed(60_001_000), Some((1, 3, 2_100)));
+    assert_eq!(t.completed(60_001_010), None);
+    t.posted(60_001_100);
+    t.busy(60_001_101);
+    assert_eq!(t.completed(60_001_200), Some((2, 3, 100)));
+    assert_eq!(t.sample, Sample { repeated: 1, completed: 2, sum_us: 2_200, max_us: 2_100 });
+}
+
+#[test]
+fn first_twenty_timings_restart_at_link_up_without_carrying_a_stale_post() {
+    let mut t = station_events::Timing::default();
+    t.joined(1_000);
+    for n in 1..=22 {
+        t.posted(1_000 + n * 100);
+        let r = t.completed(1_020 + n * 100);
+        assert_eq!(r.is_some(), n <= 20);
+    }
+    t.posted(3_500);
+    t.busy(3_600);
+    t.joined(3_650);
+    t.busy(3_700);
+    assert_eq!(t.completed(3_800), None);
+    t.posted(4_000);
+    assert_eq!(t.completed(5_000), Some((1, 1, 1_000)));
+    assert_eq!((t.sample.completed, t.sample.repeated), (23, 0));
+}

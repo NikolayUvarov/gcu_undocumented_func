@@ -70,3 +70,50 @@ impl Minutes {
         (counts != Sends::default()).then_some((old, counts))
     }
 }
+
+// A paired station has at most one unanswered HTT data descriptor.
+#[derive(Default)]
+pub struct Timing {
+    link_us: u64,
+    first: u8,
+    posted_us: Option<u64>,
+    busy_ms: Option<u64>,
+    pub sample: Sample,
+}
+
+#[derive(Default, PartialEq, Eq, Debug)]
+pub struct Sample {
+    pub repeated: u64,
+    pub completed: u64,
+    pub sum_us: u64,
+    pub max_us: u64,
+}
+
+impl Timing {
+    pub fn joined(&mut self, us: u64) {
+        self.link_us = us;
+        self.first = 0;
+        self.posted_us = None;
+        self.busy_ms = None;
+    }
+
+    pub fn busy(&mut self, us: u64) {
+        let ms = us / 1_000;
+        if self.busy_ms.replace(ms) == Some(ms) { self.sample.repeated += 1; }
+    }
+
+    pub fn posted(&mut self, us: u64) {
+        self.posted_us = Some(us);
+        self.busy_ms = None;
+    }
+
+    pub fn completed(&mut self, us: u64) -> Option<(u8, u64, u64)> {
+        let elapsed = us.saturating_sub(self.posted_us.take()?);
+        self.sample.completed += 1;
+        self.sample.sum_us += elapsed;
+        self.sample.max_us = self.sample.max_us.max(elapsed);
+        if self.first == 20 { return None; }
+        self.first += 1;
+        Some((self.first, us.saturating_sub(self.link_us) / 1_000, elapsed))
+    }
+}

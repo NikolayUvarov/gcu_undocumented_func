@@ -45,6 +45,7 @@ struct Service<'a> {
     burst: bool,
     data_gap: station_events::DataGap,
     minutes: station_events::Minutes,
+    timing: station_events::Timing,
 }
 
 impl Service<'_> {
@@ -86,6 +87,11 @@ impl Service<'_> {
                     }
                     result.map_err(fault)
                 });
+                if option_env!("MIND_POCO_B54_UNIT").is_some() {
+                    let us = mind::time::monotonic_ns() / 1_000;
+                    if result.is_ok() { self.timing.posted(us); }
+                    else if result == Err(Error::Busy) { self.timing.busy(us); }
+                }
                 let reply = fm::reply_send(call, result);
                 if option_env!("MIND_POCO_B54_UNIT").is_some() {
                     let counts = &mut self.minutes.sends;
@@ -188,6 +194,9 @@ impl Service<'_> {
                     let ev = event(e, self.cause);
                     if ev.happened == Happened::LinkUp {
                         self.info.channel = ev.channel;
+                        if option_env!("MIND_POCO_B54_UNIT").is_some() {
+                            self.timing.joined(mind::time::monotonic_ns() / 1_000);
+                        }
                         mind::println!("[WCN_WIFI] W8: PEER AND BOTH KEYS CONFIRMED");
                     }
                     self.pending = Some(ev);
@@ -197,6 +206,9 @@ impl Service<'_> {
             if option_env!("MIND_POCO_B54_UNIT").is_some() {
                 if let Some(status) = session.take_completion() {
                     use station::DataStatus::*;
+                    if let Some((n, age, delay)) = self.timing.completed(mind::time::monotonic_ns() / 1_000) {
+                        mind::println!("[WCN_WIFI] W8: LINK MS {} DATA {} CE4 TID 0 RATE FW {:?} US {}", age, n, status, delay);
+                    }
                     let counts = &mut self.minutes.sends;
                     match status {
                         Ack => counts.ok += 1,
@@ -214,6 +226,9 @@ impl Service<'_> {
                     }
                 }
                 if let Some((minute, s)) = self.minutes.roll(mind::time::monotonic_ns() / 1_000_000) {
+                    let sample = core::mem::take(&mut self.timing.sample);
+                    mind::println!("[WCN_WIFI] W8: TIMING {} BUSY SAME MS {} DONE {} SUM US {} MAX US {}",
+                                   minute, sample.repeated, sample.completed, sample.sum_us, sample.max_us);
                     mind::println!("[WCN_WIFI] W8: MINUTE {} TX OK {} NO ACK {} BUSY {} OTHER {} LOST REPLIES {} POSTED {} DROP {} POSTPONE {}",
                                    minute, s.ok, s.no_ack, s.busy, s.failed, s.reply_lost, s.posted, s.discarded, s.postponed);
                 }
@@ -247,7 +262,8 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
     let info = fm::Info { mac: radio.mac, bands: 1, supported: List::from_slice(JR510_SURVEY).unwrap(),
         channels: List::from_slice(dev.listening()).unwrap_or_default(), channel: 0 };
     let mut service = Service { info, store, waiters: [const { None }; WAITERS], pending: None, country: None,
-        cause: Cause::Lost, burst: false, data_gap: station_events::DataGap::default(), minutes: station_events::Minutes::default() };
+        cause: Cause::Lost, burst: false, data_gap: station_events::DataGap::default(), minutes: station_events::Minutes::default(),
+        timing: station_events::Timing::default() };
     mind::println!("[WCN_WIFI] W8: WLANFM 1.1 READY, WAITING FOR STATION POLICY");
     loop {
         let mut buf = Zeroizing::new([0u8; fm::REQUEST_MAX]);
