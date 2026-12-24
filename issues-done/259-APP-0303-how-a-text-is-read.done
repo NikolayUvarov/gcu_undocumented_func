@@ -29,7 +29,7 @@ A CSV file does not say what parts its cells, which encoding it is in, or whethe
 - [docs/tools](../docs/tools/README.md) (4.22) in both languages, [knowledge/49](../knowledge/49-spreadsheets.md).
 - **Tested here (2026-12-24, x86-64):**
   - Host tests: `a_text_read_as_it_is_said` in `tests/calc_files_host.rs` (separators, a sign of one's own, numbers in quotes, one set of bytes in three encodings, a mark where another encoding is said, both orders of dates, the first rows against the whole of 90 000) and `a_text_is_read_another_way` in `tests/calc_screen_host.rs` (the dialog by keys and by the mouse, saved and opened in it again, refusals, small screens). All four of `calc`'s host files pass.
-  - `calc_text_check` in the `edit` suite, in QEMU without KVM, and all other checks of `calc`: a table in KOI8-R parted by `~`, read by a script and through the dialog, and saved. The whole suite `edit`: running when this was committed.
+  - `calc_text_check` in the `edit` suite, in QEMU without KVM, and all other checks of `calc`: a table in KOI8-R parted by `~`, read by a script and through the dialog, and saved. The whole suite `edit` passes (12 minutes, exit 0); its first run failed at `ls data`, whose count of files did not yet have the new one.
   - `calc` builds for both architectures without warnings.
 - **Not done:** the choice is for reading. A new `.csv` file is written with commas, or with semicolons where the decimal sign is a comma. Texts are always written in UTF-8.
 - **Not run:** aarch64 in QEMU; the dialog by a finger on a phone.

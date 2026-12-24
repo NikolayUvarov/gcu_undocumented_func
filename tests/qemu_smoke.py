@@ -10831,7 +10831,7 @@ def edit_check(vm):
     keys(b"\r", "[EDIT] NOT SAVED denied")
     leave(f10, "[EDIT] DONE")
     require(vm.command("ls ram:"), "1 ENTRIES, 1 FILES")
-    require(vm.command("ls data"), f"4 ENTRIES, 4 FILES, {59 + sum((ROOT / f'tests/data/calc/libreoffice.{kind}').stat().st_size for kind in ('ods', 'xlsx'))} BYTES")  # those for calc
+    require(vm.command("ls data"), f"5 ENTRIES, 5 FILES, {97 + sum((ROOT / f'tests/data/calc/libreoffice.{kind}').stat().st_size for kind in ('ods', 'xlsx'))} BYTES")  # those for calc
     # T4: a Rust file in its language's colours on the classic blue, pixel for pixel: keyword, plain text, comment.
     require(vm.command("write ram:colour.rs fn main() // note"), "WROTE 18 BYTES")  # no braces: msh would read them
     start("ram:colour.rs")
