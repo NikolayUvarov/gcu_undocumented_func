@@ -164,6 +164,7 @@ impl Service<'_> {
         self.data_gap = station_events::DataGap::default();
         let mut stage = session.stage();
         let mut dropped = 0;
+        let mut logged_m2_loss = false;
         mind::println!("[WCN_WIFI] W8: {}", stage);
         loop {
             if !modem() {
@@ -195,6 +196,10 @@ impl Service<'_> {
                     }
                 }
                 return true;
+            }
+            if !logged_m2_loss && session.waited_after_m2_loss() {
+                logged_m2_loss = true;
+                mind::println!("[WCN_WIFI] W8: M2 NO ACK WAIT, JOIN DEADLINE UNCHANGED");
             }
             if option_env!("MIND_POCO_B54_UNIT").is_some() && dropped != session.dropped_header() {
                 dropped = session.dropped_header();

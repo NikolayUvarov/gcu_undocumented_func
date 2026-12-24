@@ -196,6 +196,14 @@ impl Station<'_> {
             (Key::Group(group.id), group.key, group.rsc)
         } else {
             if let Err(e) = self.io.ethernet(&out[..len], self.phase == Phase::Keys) {
+                // A retired M2 can lack a MAC ACK even when the AP received it. Wait once under the original join deadline.
+                if e == Error::NoAck && self.phase == Phase::Keys && !self.m2_loss && self.io.wait_after_m2_loss()
+                    && self.handshake.as_ref().is_some_and(|hs| hs.ptk().is_none())
+                {
+                    self.m2_loss = true;
+                    self.note("M2 NO ACK WAIT", 0, None);
+                    return Ok(());
+                }
                 self.note("HANDSHAKE REPLY TX", 0, None);
                 return self.end(e, 0);
             }

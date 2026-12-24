@@ -61,6 +61,7 @@ struct Io {
 
 impl PeerIo for Io {
     fn prepare(&mut self, ap: Mac, channel: u8) -> bool { assert_eq!((ap, channel), (AP, 8)); self.fail != "prepare" }
+    fn wait_after_m2_loss(&self) -> bool { self.fail.starts_with("wait-") }
     fn pool(&mut self) -> &mut dyn Pool { &mut self.dma }
     fn submit_wmi(&mut self, cmd: &[u8]) -> bool {
         let word = |i: usize| u32::from_le_bytes(cmd[i..i + 4].try_into().unwrap());
@@ -154,7 +155,9 @@ impl PeerIo for Io {
         assert_eq!((&eth[..6], &eth[6..12], &eth[12..14]), (&AP[..], &OWN[..], &[0x88, 0x8e][..]));
         self.tx.borrow_mut().push(eth[14..].to_vec());
         if self.fail == "reply" && self.pair != 0 || self.fail == "missing" { return Err(Error::Transport); }
-        if matches!(self.fail, "noack" | "unclear") { return Err(Error::NoAck); }
+        if self.fail == "wait-incomplete" { return Err(Error::Transport); }
+        if matches!(self.fail, "noack" | "unclear" | "wait-twice") || self.fail == "wait-first" && self.tx.borrow().len() == 3
+            || self.fail == "wait-final" && self.pair != 0 { return Err(Error::NoAck); }
         Ok(())
     }
     fn clear(&mut self, linked_rx: Option<&mut WcnRadio>) -> bool { self.reclaim = linked_rx.is_some(); self.cleared += 1; !matches!(self.fail, "clear" | "unclear") }
@@ -472,6 +475,87 @@ fn handshake(fail: &'static str, bad_mic: bool) {
 
 #[test]
 fn join_rekey_duplicate_and_leave() { handshake("", false); }
+
+#[test]
+fn retired_m2_can_receive_a_repeat_or_a_valid_next_message_without_claiming_link() {
+    for mode in ["late", "repeat", "invalid", "final-loss"] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io { fail: if mode == "final-loss" { "wait-final" } else { "wait-first" }, ..Io::default() };
+        let mut ap = Authenticator::new(PMK, AP, OWN, &scan::own_rsne(), [9; 32]).unwrap();
+        let mut buf = [0; FRAME_MAX];
+        let n = ap.message_1(&mut buf).unwrap();
+        let first = ethernet(&buf[..n]);
+        let sent = io.tx.clone();
+        let mut s = join(&mut r, &mut io);
+        associate(&mut s);
+        let before = s.radio.posted_rx;
+        inject(&mut s, &first, 0, 5).unwrap();
+        assert_eq!(s.radio.posted_rx, (before + 1) % 128);
+        assert_eq!(s.waited_after_m2_loss(), mode != "final-loss");
+        assert!(!s.linked() && s.event().is_none() && s.install.is_none());
+        assert_eq!(s.send(&first), Err(Error::Left));
+        s.tick(250).unwrap();
+        assert_eq!(sent.borrow().len(), 3);
+        if mode == "repeat" {
+            inject(&mut s, &first, 0, 260).unwrap();
+            assert_eq!(sent.borrow().len(), 4);
+        }
+        ap.message_2(sent.borrow().last().unwrap()).unwrap();
+        let n = ap.message_3(&Gtk { id: 1, key: [7; 16] }, [9; 8], &mut buf).unwrap();
+        if mode == "invalid" {
+            buf[81] ^= 1;
+            assert_eq!(inject(&mut s, &ethernet(&buf[..n]), 0, 300), Err(Error::Handshake));
+            assert!(!s.linked() && s.handshake.is_none());
+            continue;
+        }
+        inject(&mut s, &ethernet(&buf[..n]), 0, 300).unwrap();
+        assert!(!s.linked() && s.install.is_some());
+        s.wmi_event(&installed(false, 0), 301).unwrap();
+        assert!(!s.linked() && s.event().is_none());
+        let result = s.wmi_event(&installed(true, 0), 302);
+        if mode == "final-loss" {
+            assert_eq!(result, Err(Error::NoAck));
+            assert!(!s.linked() && !s.waited_after_m2_loss());
+            continue;
+        }
+        result.unwrap();
+        assert!(s.linked());
+        assert!(matches!(s.event(), Some(RadioEvent::LinkUp { .. })));
+        ap.confirmation(sent.borrow().last().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn waiting_once_cannot_extend_the_join_or_rescue_unknown_tx_ownership() {
+    for fail in ["wait-incomplete", "wait-twice", "wait-first"] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io { fail, ..Io::default() };
+        let mut ap = Authenticator::new(PMK, AP, OWN, &scan::own_rsne(), [9; 32]).unwrap();
+        let mut buf = [0; FRAME_MAX];
+        let n = ap.message_1(&mut buf).unwrap();
+        let first = ethernet(&buf[..n]);
+        let mut s = join(&mut r, &mut io);
+        associate(&mut s);
+        let result = inject(&mut s, &first, 0, 5);
+        if fail == "wait-incomplete" {
+            assert_eq!(result, Err(Error::Transport));
+            assert!(!s.waited_after_m2_loss() && !s.radio.ready);
+        } else {
+            result.unwrap();
+            assert!(s.waited_after_m2_loss());
+            if fail == "wait-twice" {
+                assert_eq!(inject(&mut s, &first, 0, 6), Err(Error::NoAck));
+            } else {
+                s.tick(JOIN_MS - 1).unwrap();
+                assert_eq!(s.tick(JOIN_MS), Err(Error::Timeout));
+            }
+        }
+        assert!(!s.linked() && s.handshake.is_none() && *s.pmk == [0; 32]);
+        assert!(matches!(s.event(), Some(RadioEvent::LinkDown { .. })));
+        drop(s);
+        assert_eq!(io.cleared, 1);
+    }
+}
 
 #[test]
 fn only_retired_eapol_loss_recycles_the_batch_and_allows_a_new_join() {
