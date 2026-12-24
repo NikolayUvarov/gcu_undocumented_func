@@ -4855,8 +4855,11 @@ def shared_and_segmented_images_check(vm):
     assert "STARTED PID=" not in bad, bad
 
     # 3. Fragmented frame pool: chop free RAM above MEMORY_RESERVE into 128 KiB holes, then launch 48 MiB segmented image.
-    frags = []
-    for _ in range(3):
+    # A holder touches 140 MiB: holders start until what one leaves untouched cannot hold 48 MiB in one piece, however the
+    # firmware split the memory (000-KRN-0441).
+    frags, untouched = [], None
+    while untouched is None or untouched >= 48 * 1024 * 1024:
+        untouched = frames_free(vm) - 140 * 1024 * 1024
         out_f = vm.command("run memtest fragment 140 &")
         m_f = re.search(r"STARTED PID=(\d+)", out_f)
         if not m_f:
