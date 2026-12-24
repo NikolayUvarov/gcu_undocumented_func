@@ -626,6 +626,7 @@ def hold_frames(vm, frames, leave_mib):
 
 def frames_free(vm):
     # Free bytes of the frame pool for task memory (issue 150), once two readings agree.
+    settle(vm)
     previous = None
     for _ in range(20):
         free = int(re.search(r"FRAMES=\d+ FRAMES_FREE=(\d+)", vm.command("free"))[1])
@@ -643,26 +644,38 @@ def test_bmp(width, height, pixel):
     return b"BM" + struct.pack("<IHHI", 54 + len(rows), 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(rows), 2835, 2835, 0, 0) + rows
 
 
+def settle(vm):
+    """Before a suite's first reading of memory, its baseline. The services' start goes on after the first prompt, and the
+    kernel frees what it held as it ends: its list of revoked memory once nothing references that memory (224 bytes), a
+    4 KiB memory object, and 4320 bytes of arena while the block store mounts its medium (16 CPUs on aarch64, up to 3.6 s
+    after boot). The baseline waits for the loader to have read every program's request words, a buffer of 20 KiB at a
+    time (000-KRN-0433), for no memory object to be pending, and for the block store to wait for requests (read from
+    `stat`: `logs` would drain the lines later checks look for)."""
+    if getattr(vm, "settled", False):
+        return
+    vm.settled = True
+    for _ in range(60):
+        log = vm.command("dmesg -s loader", raw=True)
+        if "[LOADER] REQUEST WORDS OF" in log or "[LOADER] READY" not in log:
+            break
+        time.sleep(1)
+    for _ in range(40):
+        if re.search(r"OBJECTS=0/", vm.command("free")):
+            break
+        time.sleep(.25)
+    store = vm.services().get("blockstore")
+    for _ in range(120):
+        if store is None or re.search(r"STATE=RECV ", vm.command(f"stat {store}", raw=True)):
+            break
+        time.sleep(.25)
+
+
 def heap_used(vm):
     # IDL clients allocate a buffer per call (log lines of the services, for instance), so a reading can catch one in
     # flight: the value counts once two readings in a row agree.
-    if not getattr(vm, "settled", False):
-        # The first reading is a suite's baseline. The services' start goes on after the first prompt, and the kernel frees
-        # what it held as it ends: its list of revoked memory once nothing references that memory (224 bytes), a 4 KiB
-        # memory object, and 4320 bytes of arena while the block store mounts its medium (16 CPUs on aarch64, up to 3.6 s
-        # after boot). The baseline waits for no memory object to be pending and for the block store to wait for requests
-        # (read from `stat`: `logs` would drain the lines later checks look for), then until readings half a second apart
-        # agree.
-        vm.settled = True
-        for _ in range(40):
-            if re.search(r"OBJECTS=0/", vm.command("free")):
-                break
-            time.sleep(.25)
-        store = vm.services().get("blockstore")
-        for _ in range(120):
-            if store is None or re.search(r"STATE=RECV ", vm.command(f"stat {store}", raw=True)):
-                break
-            time.sleep(.25)
+    if not getattr(vm, "heap_settled", False):
+        vm.heap_settled = True
+        settle(vm)  # a suite's baseline: then until readings half a second apart agree
         used = heap_used(vm)
         for _ in range(10):
             time.sleep(.5)
