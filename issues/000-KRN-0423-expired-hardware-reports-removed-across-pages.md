@@ -20,11 +20,11 @@
 
 ## Acceptance criteria
 
-- [ ] **A host test over a FAT fixture:**
+- [x] **A host test over a FAT fixture:**
   - the recent reports first, the expired ones on later pages;
   - all expired ones are gone, no current or unrelated file is touched;
   - a removal that fails midway is said, and the rest goes on.
-- [ ] The QEMU suite that writes hardware reports, run with a fixture volume holding more than one page of them.
+- [x] The QEMU suite that writes hardware reports, run with a fixture volume holding more than one page of them.
 
 ## Progress, 2026-12-24
 
@@ -36,7 +36,7 @@ Made on `claude/000-KRN-0423-expired-reports`:
 - **`tests/reports_host.rs`**, 5 tests over a FAT volume of `vfs_server`'s own writer: the Ryzen's volume of boot 154 (68 expired reports behind the recent ones), any order and counts around a page, reports that do not go, a listing that breaks off, and a volume that lists what it removed.
 - **`tests/usb_image_smoke.py`:** the GPT disk's log partition holds 49 current and 46 expired reports of boot 154 before MIND Core starts; the host then finds the current ones, this boot's and `hw12.txt` alone.
 
-**Left:** that suite's run on both architectures.
+**Passed at 5e8cb2be7** (x32, QEMU): "x86: USB image" and "aarch64: USB image", 46 expired reports gone and 49 current ones kept in each.
 
 ## Related
 
