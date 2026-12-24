@@ -20,7 +20,7 @@ Each wait ends with the last line that the check requires, in full. What the che
 
 ## Acceptance criteria
 
-- [ ] `x86: network, TLS and Effector` (`proxy_check`) and `x86: services, storage, audio` (`proxy_service_check`, in `modes`) pass.
+- [x] `x86: network, TLS and Effector` (`proxy_check`; 2,932 s) and `x86: services, storage, audio` (`proxy_service_check`, in `modes`; 1,474 s) pass (acc2, at 7f765722a).
 
 ## Related
 
