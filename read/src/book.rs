@@ -83,6 +83,8 @@ pub trait Book {
     /// What the format is called, and what of the file could not be read as it.
     fn format(&self) -> &'static str { "TEXT" }
     fn damaged(&self) -> usize { 0 }
+    /// What of the file is not shown as it is, in a line.
+    fn remark(&self) -> &str { "" }
 }
 
 /// How far a place is in the book, in thousandths; `length`: of its chapter.

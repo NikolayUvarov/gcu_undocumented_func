@@ -60,6 +60,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [43-fictionbook-files.md](43-fictionbook-files.md) | FictionBook 2: its schema in short, what 29 books of one library use of it and how one of them is broken; reading XML that is not well formed, pictures on a screen of cells, and what an FB2 book costs to open |
 | [44-progressive-jpeg.md](44-progressive-jpeg.md) | Progressive JPEG read with its scans side by side, so that one row of coefficients is held; what a file may do to such a decoder; how it was checked against libjpeg, and its times |
 | [45-epub-files.md](45-epub-files.md) | EPUB 2 and 3: what of the format a reader of text needs, what books of Project Gutenberg and Wikisource do that the format does not say, how a note is told from a link, how protection is named, what of a style sheet matters, and the checks against another parser |
+| [46-docx-files.md](46-docx-files.md) | DOCX: what of the format a reader of text needs, how lists are numbered, fields, symbol fonts, what files do to a reader, and 1986 test documents of LibreOffice compared with its own text |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
