@@ -21,7 +21,7 @@ Start holders until the last one left less than 48 MiB of what it found free: th
 ## Acceptance criteria
 
 - [x] aarch64, 4 CPUs, `qemu-efi-aarch64` 2024.02: the suite passes on `main`'s kernel, where it failed before.
-- [ ] The gate's machines (2022.02): `aarch64: programs, shell and four CPUs`, `x86: scheduling, isolation, heap` and `x86: one CPU` pass.
+- [x] The gate's machines (2022.02): `aarch64: programs, shell and four CPUs` (acc1, 643 s), `x86: scheduling, isolation, heap` (x32, 217 s) and `x86: one CPU` (x32, 266 s) pass, at 374b0b59d.
 
 ## Related
 
