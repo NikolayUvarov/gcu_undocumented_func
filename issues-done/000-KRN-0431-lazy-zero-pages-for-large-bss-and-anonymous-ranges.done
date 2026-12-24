@@ -56,7 +56,7 @@ Made by LNK under KRN's review, on `claude/000-KRN-0431-lazy-zero-pages`. It is 
   - `large_bss`: the memory suite's 7 MiB became file data, so the out-of-memory rollback still runs out.
 - **KRN's review of 2026-12-22, its two conditions met on 2026-12-23:**
   - **A private mapping turned lazy** no longer keeps the revoked memory's address: its `physical` is 0, checked in `user_heap.rs`'s unit test.
-  - **Boot images whose writable segment has 2 MiB or more past its file data.** The touched pages of these are charged to the program itself, no longer to its spawner. Read with `readelf -lW` from the `02_build.sh` and `ARCH=aarch64 02_build.sh` builds of this branch, 147 and 142 ELF images:
+  - **Boot images whose writable segment has 2 MiB or more past its file data.** The touched pages of these are charged to the program itself, no longer to its spawner. Read with `readelf -lW` from the `02_build.sh` and `ARCH=aarch64 02_build.sh` builds of this branch, 147 and 142 ELF images at first:
 
     | Image | Architecture | File data | Memory size | Memory quota | `.bss` it touches |
     |---|---|---|---|---|---|
@@ -64,9 +64,11 @@ Made by LNK under KRN's review, on `claude/000-KRN-0431-lazy-zero-pages`. It is 
     | `memlazy.elf` | aarch64 | 0x710 | 0x10004000 (256 MiB) | the same | the same |
 
     - Both touch counts are measured by `lazy_pages_check`, from the fall of the pool's free frames. With the 1024 pages spread over the whole `.bss`, the program takes 6815 KiB on x86-64, page tables and the mapping table included.
-    - No other image reaches 2 MiB, so every service and program with a quota from `init`, `loader` or `data/memory.conf` pays for its `.bss` as before. No quota was raised.
-    - The nearest below it is `parse.elf`: 1.98 MiB of whole pages on both architectures, 16 KiB short of `LAZY_BSS_MIN`. If it grows past that, its `.bss` counts against its own quota.
-    - The list holds for these builds only. It does not cover programs installed from packages or branches not in this one.
+    - `parse.elf` reaches it too since 261-COM-0005 and 261-COM-0011 (a1eacf092, in `main` since 2026-12-22): 0x40b000 (4.04 MiB) of whole pages on both architectures; it was 1.98 MiB before, 16 KiB short of `LAZY_BSS_MIN`.
+      - As a service it runs under the default 16 MiB, which covers all of it.
+      - As the loader's `parse --session` helper it had 2 MiB, less than the 2.05 MiB of its mail session's state alone. A session with a large message would have ended with `EXIT_MEMORY`. Found on 2026-12-24 by reading, not by a failed run. `HELPER_MEMORY_MIB` is 5 now, and `session_parsers_check` compares it with the built `parse.elf`.
+    - No other image reaches 2 MiB; the next is `audio_gw.elf` with 1.51 MiB.
+    - Counted again on 2026-12-24 on the landing queue's candidate afef9f622 with this branch: 149 images on x86-64, 159 on aarch64. The list holds for these builds only. It does not cover programs installed from packages or branches not in this one.
 - **Tested** (QEMU under TCG on LEG9 and on the Effector machines; tests, not proofs):
   - x86-64 `ladybird_kernel` on 4 CPUs at 77e1ed577.
   - At b862a7bbf: x86 "host tests, crates", "the communication clients and the agents", "files and block writes".
