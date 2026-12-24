@@ -23,7 +23,7 @@ MOB's review of 2026-12-10 (`PRT/2026-12-10T1524Z-MOB-a733-elf-instruction-visib
 
 ## Acceptance criteria
 
-- [ ] The aarch64 QEMU suites pass: AAVMF, U-Boot, EL1 and EL2 entry.
+- [x] The aarch64 QEMU suites pass: AAVMF, U-Boot, EL1 and EL2 entry.
 - [x] A test that the maintenance covers the whole loaded range (host test of the range and line arithmetic).
 - [ ] On the A733 (with MOB), `MIND>` again with the change, recorded with the loader's build ID.
 
@@ -40,6 +40,14 @@ Made on `claude/205-PRT-0022-the-loaded-kernel-visible-to-fetch`:
 **The contract with the firmware:** the pages of `LOADER_CODE` run and may be written until the kernel installs tables of its own. Where the protocol is there, it is checked; elsewhere it is trusted, and the line says so.
 
 `tests/boot_fetch_host.rs`: 5 tests (the line size from `CTR_EL0`, every byte of a range in a cleaned line and no line outside it, the four answers of a firmware).
+
+**Passed at c1a8fff24** (x32, QEMU):
+- aarch64 under AAVMF, entered at EL1: "boot and fault containment";
+- aarch64 under AAVMF, entered at EL2: "RAM, ACPI and PCI above 4 GiB";
+- aarch64 under U-Boot, entered at EL2: "the board from a device tree, under U-Boot";
+- x86-64 under OVMF: "boot, display, shell, memory, clock". That OVMF does not tell the attributes.
+
+**Left:** the A733's run (MOB).
 
 QEMU can show that the change breaks nothing. It does not model the caches, so that the gap is closed rests on the architecture's text and the code.
 
