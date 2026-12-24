@@ -10883,6 +10883,35 @@ def calc_files_check(vm):
     print("PASS: calc's files (259-APP-0291): a new .ods saved on a FAT disk and read again with its formulas and its cursor, one sheet's values copied as CSV, LibreOffice's file opened from the list with what of it is not shown, a changed CSV saved on the way out")
 
 
+def calc_text_check(vm):
+    """259-APP-0303: a text table whose separator, decimal sign and dates are not as `calc` takes them: said in the dialog, kept
+    when it is saved, and said by a script."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f4, f5, f9, f10, down, right = b"\x1bOS", b"\x1b[15~", b"\x1b[20~", b"\x1b[21~", b"\x1b[B", b"\x1b[C"
+    asked = "calc data/odd.csv --line --separator ~ --decimal comma --dates day A1:C2"
+    lines = vm.command(asked, timeout=30).replace("\r", "").split("\n")
+    assert lines[-3:-1] == ["Кофе\t1.5\t2026-04-03", "Чай\t2.25\t2026-12-24"], lines
+    require(vm.command("calc data/their.ods --line --decimal comma A1"), "ERROR: data/their.ods: this is a workbook and no text")
+    vm.send_bytes(b"calc data/odd.csv\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert ", in KOI8-R. Another way: File, How the text is read" in line and "SHOWN=Кофе~1" in line, line
+    keys(f9 + down * 5 + b"\r", "DIALOG=TEXT")
+    # The sign that is typed, a comma in numbers, the day first.
+    keys(down + b"~" + down * 2 + right + down + right + b"\r", "SHOWN=Кофе TYPED=Кофе UNDO=0/0 FILE=data/odd.csv SAID=Text parted by the sign ~, in KOI8-R")
+    keys(f5 + b"c1\r", "SHOWN=2026-04-03")
+    keys(f5 + b"b2\r", "SHOWN=2.25")
+    keys(b"3.75\r", "AT=B3")
+    # It is written in UTF-8, which is told, and with the same signs.
+    keys(f4, "DIALOG=LOSES")
+    keys(b"\r", "FILE=data/odd.csv SAID=Saved")
+    vm.send_bytes(f10)
+    require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    print("PASS: calc's texts read as they are said (259-APP-0303): a KOI8-R table parted by ~ with commas in its numbers and the day first in its dates, read so by a script and through the dialog, and saved with the same signs", flush=True)
+
+
 def calc_table_check(vm):
     """259-APP-0292: `calc`'s sorting and filters: a table sorted by a column with its totals left in place, the rows of one
     value shown and summed, both kept by the file, and all rows shown again."""
@@ -11216,6 +11245,9 @@ def edit_suite(args):
         mtools("mcopy", "-i", part, str(crlf), "::/data/crlf.txt")
         mtools("mcopy", "-i", part, str(ROOT / "tests/data/calc/libreoffice.ods"), "::/data/their.ods")
         mtools("mcopy", "-i", part, str(ROOT / "tests/data/calc/libreoffice.xlsx"), "::/data/their.xlsx")
+        odd = Path(temp) / "odd.csv"
+        odd.write_bytes("Кофе~1,5~3/4/2026\nЧай~2,25~24/12/2026\n".encode("koi8-r"))
+        mtools("mcopy", "-i", part, str(odd), "::/data/odd.csv")
         ask = Path(temp) / "ask.msh"
         ask.write_text('#!msh\nrequires: file\nlet total = capture("calc data/costs2.ods --line D3")?\nprint("<{trim(total)}>")\ncalc data/costs2.ods --line D3 =1/0 or { print("ended: {error}") }\n')
         mtools("mcopy", "-i", part, str(ask), "::/ask.msh")
@@ -11227,6 +11259,7 @@ def edit_suite(args):
             edit_across_check(vm)
             calc_check(vm)
             calc_files_check(vm)
+            calc_text_check(vm)
             calc_table_check(vm)
             calc_looks_check(vm)
             calc_rules_check(vm)
@@ -11246,10 +11279,11 @@ def edit_suite(args):
             assert "<c:lineChart>" in chart and chart.count("<c:ser>") == 2 and "<c:f>Sheet1!$C$2:$C$4</c:f>" in chart, chart
             assert 'r:id="rId1"' in book.read("xl/drawings/drawing1.xml").decode() and "<drawing " in book.read("xl/worksheets/sheet1.xml").decode()
         assert mtools("mtype", "-i", part, "::/data/edit.txt") == "Line one\nВторая строка\n".encode()
+        assert mtools("mtype", "-i", part, "::/data/odd.csv") == "Кофе~1,5~2026-04-03\nЧай~3,75~2026-12-24\n".encode()
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "charts.ods", "charts.xlsx", "costs.csv", "costs.ods", "costs.xlsx", "costs2.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "said.tsv", "table.ods", "their.ods", "their.xlsx", "theirs.csv"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "charts.ods", "charts.xlsx", "costs.csv", "costs.ods", "costs.xlsx", "costs2.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "odd.csv", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "said.tsv", "table.ods", "their.ods", "their.xlsx", "theirs.csv"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
         # calc's files as other programs see them.

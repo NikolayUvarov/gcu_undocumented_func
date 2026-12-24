@@ -27,7 +27,7 @@
 - **Tested here (2026-12-24, x86-64, QEMU without KVM):**
   - `late_window` with `wm` as it was: `800X480 ""` in 80 × 24 cells, so the check fails. With this change: 160 × 96, said 411 ms after the program's start, in 22 × 8 cells; the program that never says its size came at 800 × 480.
   - `wm_host`: 96 tests. Both architectures build without warnings.
-  - The whole suites `wm` and `tablet`: running when this was committed.
+  - The whole suites `tablet` and `wm` pass (26 minutes).
 - **Not done:** the title is still written before the size in `libmind`, so a `wm` that looks between those two writes sees a title and the room. The order is asked of `KRN` in [requests-KRN.md](../issues/requests-KRN.md).
 - **Not run:** aarch64 in QEMU.
 

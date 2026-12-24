@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use calc::book::Book;
 use calc::chooser::{parent, Entry};
 use calc::dates;
+use calc::csv::Reading;
 use calc::files::{self, File as Own, Opened};
 use calc::formula::At;
 use calc::screen::{Outcome, Screen};
@@ -40,24 +41,30 @@ fn stamp() -> Option<((u32, u32, u32), u32)> {
     Some(((year as u32, month as u32, day as u32), seconds as u32))
 }
 
-// The book in a file; a file that is not there yet is a new book, a directory is no book.
-fn load(path: &str, locale: Locale, may_be_new: bool) -> Result<Opened, String> {
+// A file's bytes.
+fn bytes_of(path: &str) -> Result<Vec<u8>, String> {
     let wrong = |why: &str| format!("{}: {}", path, why);
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(Error::NotFound) if may_be_new => {
-            let book = Book::new("Sheet1", locale);
-            let at = At { sheet: book.sheets()[0], column: 0, row: 0 };
-            return Ok(Opened { book, at, file: Own::new(path, locale), said: String::from("A new file") });
-        }
-        Err(error) => return Err(wrong(&describe(error))),
-    };
+    let file = File::open(path).map_err(|error| wrong(&describe(error)))?;
     if file.size() > files::LIMIT { return Err(wrong(&format!("larger than {} MiB", files::LIMIT >> 20))); }
     let mut bytes = vec![0u8; file.size()];
     let got = file.read_at(0, &mut bytes).map_err(|error| wrong(&describe(error)))?;
     if got != bytes.len() { return Err(wrong("read in part only")); }
+    Ok(bytes)
+}
+
+// The book in a file; a file that is not there yet is a new book, a directory is no book.
+fn load(path: &str, locale: Locale) -> Result<Opened, String> {
+    if let Err(Error::NotFound) = File::open(path) {
+        let book = Book::new("Sheet1", locale);
+        let at = At { sheet: book.sheets()[0], column: 0, row: 0 };
+        return Ok(Opened { book, at, file: Own::new(path, locale), said: String::from("A new file") });
+    }
+    read(path, locale, Reading::default())
+}
+fn read(path: &str, locale: Locale, reading: Reading) -> Result<Opened, String> {
+    let bytes = bytes_of(path)?;
     let read_only = File::open_mode(path, fs::MODE_WRITE).is_err();
-    files::open(&bytes, path, read_only, locale).map_err(wrong)
+    files::open(&bytes, path, read_only, locale, reading).map_err(|why| format!("{}: {}", path, why))
 }
 
 fn save(path: &str, bytes: &[u8]) -> Result<usize, String> {
@@ -74,7 +81,7 @@ fn list(dir: &str) -> Result<Vec<Entry>, String> {
 
 // What a script asked for. 0: done; 1: an error is among the values; 2: it could not be done.
 fn without_screen(job: Job) -> Result<u32, String> {
-    let Opened { mut book, at, file, .. } = load(&job.file, Locale::default(), false)?;
+    let Opened { mut book, at, file, .. } = read(&job.file, Locale::default(), job.reading)?;
     book.refresh(now());
     let sheet = script::sheet_of(&book, job.sheet.as_deref())?;
     match job.what {
@@ -112,7 +119,7 @@ fn next(screen: &Screen, charts: &mut windows::Windows) -> Option<KeyOrPointer> 
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("calc — a spreadsheet: numbers, dates, texts and formulas with 138 functions, on several sheets.\nUsage: calc [file.ods | file.xlsx | file.csv | directory/]   (without either: a new book on ram:)\nWithout a screen, for scripts: calc file --line [--sheet name] and then cells, ranges, names or \"=formulas\", whose values are printed (it ends with 1 if one is an error); or --sheets, their names; --charts, those of its charts, and --chart name, one as bars of text; --to csv or --to tsv, a sheet as text; --to name.xlsx, the book as another file beside it.\nType into a cell, or a formula after =; Enter goes down, Tab right. F1 keys, F2 edit the cell, F3 open, F4 save, Shift+F4 save as, F5 go to, F6 next sheet, F7 find, Ctrl+F7 replace, F8 numbers and dates, F9 menu, F10 quit, F11 charts; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, paste; Ctrl+U undo, Ctrl+Y redo; Ctrl+D, Ctrl+R fill down, right; Ctrl+L, Alt+Down filter.");
+    mind::about!("calc — a spreadsheet: numbers, dates, texts and formulas with 138 functions, on several sheets.\nUsage: calc [file.ods | file.xlsx | file.csv | directory/]   (without either: a new book on ram:)\nWithout a screen, for scripts: calc file --line [--sheet name] and then cells, ranges, names or \"=formulas\", whose values are printed (it ends with 1 if one is an error); or --sheets, their names; --charts, those of its charts, and --chart name, one as bars of text; --to csv or --to tsv, a sheet as text; --to name.xlsx, the book as another file beside it. How a text file is read, where it is not as it looks: --separator semicolon, --encoding cp866, --decimal comma, --dates day.\nType into a cell, or a formula after =; Enter goes down, Tab right. F1 keys, F2 edit the cell, F3 open, F4 save, Shift+F4 save as, F5 go to, F6 next sheet, F7 find, Ctrl+F7 replace, F8 numbers and dates, F9 menu, F10 quit, F11 charts; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, paste; Ctrl+U undo, Ctrl+Y redo; Ctrl+D, Ctrl+R fill down, right; Ctrl+L, Alt+Down filter.");
     let args = mind::process::args_str().trim();
     let job = script::read(args);
     let named = match &job { Some(Ok(job)) => job.file.as_str(), Some(Err(_)) => "", None => args };
@@ -123,7 +130,7 @@ fn main(info: &'static mind::BootInfo) {
         match job.and_then(without_screen) { Ok(code) => mind::process::exit_with(code), Err(why) => { mind::println!("ERROR: {}", why); mind::process::exit_with(2) } }
     }
     let first = if named.is_empty() || named.ends_with('/') { None } else {
-        match load(named, Locale::default(), true) { Ok(opened) => Some(opened), Err(error) => { mind::println!("[CALC] CANNOT OPEN {}", error); return; } }
+        match load(named, Locale::default()) { Ok(opened) => Some(opened), Err(error) => { mind::println!("[CALC] CANNOT OPEN {}", error); return; } }
     };
     let Some(mut term) = Terminal::open(info, "calc") else { return };
     let mut screen = Screen::new(Work::new(Book::new("Sheet1", Locale::default())));
@@ -164,9 +171,13 @@ fn main(info: &'static mind::BootInfo) {
         // What was to follow a saved book: another one, or the end.
         match after {
             Outcome::Quit => break,
-            Outcome::Open(path) => match load(&path, screen.work.book.locale, true) {
+            Outcome::Open(path) => match load(&path, screen.work.book.locale) {
                 Ok(opened) => { mind::println!("[CALC] OPENED {} CELLS OF {} RO={}", opened.book.cells(), path, opened.file.read_only as u8); screen.opened(opened); }
                 Err(error) => { mind::println!("[CALC] CANNOT OPEN {}", error); screen.refused(error); }
+            },
+            Outcome::Read(path) => match bytes_of(&path) {
+                Ok(bytes) => { mind::println!("[CALC] {} BYTES OF {} TO BE READ ANOTHER WAY", bytes.len(), path); screen.text(bytes); }
+                Err(error) => screen.refused(error),
             },
             Outcome::List(dir) => match list(&dir) {
                 Ok(names) => { mind::println!("[CALC] {} NAMES IN {}", names.len(), dir); screen.listed(&dir, names); }

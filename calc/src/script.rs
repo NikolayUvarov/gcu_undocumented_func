@@ -6,7 +6,8 @@ use crate::book::Book;
 use crate::chart::{self, Data};
 use crate::charting;
 use crate::chooser::{join, parent, same};
-use crate::csv::{self, Manner};
+use crate::charset::{self, Charset};
+use crate::csv::{self, Manner, Reading};
 use crate::files::{self, Kind};
 use crate::formula::{read_range, At};
 use crate::value::{Error, Locale, Value};
@@ -18,9 +19,9 @@ use alloc::vec::Vec;
 #[derive(Clone, Debug, PartialEq)]
 pub enum What { /** Values of cells, ranges, names and formulas. */ Values(Vec<String>), /** The names of its sheets. */ Sheets, /** A sheet as text, printed. */ Print(Manner), /** The names of the sheets' charts, and one of them as bars of text. */ Charts, Chart(String), /** The book in a file of its own, of the kind its name says. */ Save(String, Kind) }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Job { pub file: String, /** The sheet for what names none; the first one otherwise. */ pub sheet: Option<String>, pub what: What }
+pub struct Job { pub file: String, /** The sheet for what names none; the first one otherwise. */ pub sheet: Option<String>, pub what: What, /** What is said of a text. */ pub reading: Reading }
 
-pub const USAGE: &str = "calc FILE --line [--sheet NAME] CELL | RANGE | NAME | \"=FORMULA\" … | --sheets | --charts | --chart NAME | --to csv | --to tsv | --to FILE";
+pub const USAGE: &str = "calc FILE --line [--sheet NAME] [--separator tab|semicolon|comma|bar|space|SIGN] [--encoding NAME] [--decimal point|comma] [--dates month|day] CELL | RANGE | NAME | \"=FORMULA\" … | --sheets | --charts | --chart NAME | --to csv | --to tsv | --to FILE";
 
 /// The words of a line: those in double quotes keep their spaces, a sheet's name in single ones too, and what begins with
 /// `=` goes on to the end.
@@ -61,11 +62,15 @@ fn asked(file: &str, line: &str) -> Result<Job, String> {
     let usage = |why: &str| Err(format!("{} (usage: {})", why, USAGE));
     if file.is_empty() || file.ends_with('/') { return usage("the file comes before --line"); }
     let words = match words(line) { Ok(words) => words, Err(why) => return usage(why) };
-    let (mut sheet, mut what, mut values) = (None, None, Vec::new());
+    let (mut sheet, mut what, mut values, mut reading) = (None, None, Vec::new(), Reading::default());
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         match word.as_str() {
             "--sheet" => match words.next() { Some(name) if sheet.is_none() => sheet = Some(name), _ => return usage("--sheet takes one name") },
+            "--separator" => match words.next().as_deref().and_then(sign) { Some(sign) if reading.separator.is_none() => reading.separator = Some(sign), _ => return usage("--separator takes tab, semicolon, comma, bar, space or one sign") },
+            "--encoding" => match words.next().as_deref().and_then(Charset::declared) { Some(charset) if reading.charset.is_none() => reading.charset = Some(charset), _ => return usage(&format!("--encoding takes one of {}", charset::ALL.map(Charset::name).join(", "))) },
+            "--decimal" => match words.next().as_deref() { Some(word @ ("point" | "comma")) if reading.comma.is_none() => reading.comma = Some(word == "comma"), _ => return usage("--decimal takes point or comma") },
+            "--dates" => match words.next().as_deref() { Some(word @ ("month" | "day")) if reading.day_first.is_none() => reading.day_first = Some(word == "day"), _ => return usage("--dates takes what comes first in 1/2/2026: month or day") },
             "--sheets" if what.is_none() => what = Some(What::Sheets),
             "--charts" if what.is_none() => what = Some(What::Charts),
             "--chart" if what.is_none() => match words.next() { Some(name) => what = Some(What::Chart(name)), None => return usage("--chart takes a chart's name or title") },
@@ -86,7 +91,12 @@ fn asked(file: &str, line: &str) -> Result<Job, String> {
         }
     }
     let what = match (what, values.is_empty()) { (Some(what), true) => what, (None, false) => What::Values(values), (Some(_), false) => return usage("values go without --to and --sheets"), (None, true) => return usage("nothing is asked for") };
-    Ok(Job { file: String::from(file), sheet, what })
+    Ok(Job { file: String::from(file), sheet, what, reading })
+}
+
+// A separator by its name, for a shell to whom some of them say something, or itself.
+fn sign(word: &str) -> Option<char> {
+    Some(match word { "tab" => '\t', "semicolon" => ';', "comma" => ',', "bar" => '|', "space" => ' ', _ => { let mut signs = word.chars(); let sign = signs.next().filter(|sign| *sign != '"')?; if signs.next().is_some() { return None; } sign } })
 }
 
 /// The sheet a job is for.
