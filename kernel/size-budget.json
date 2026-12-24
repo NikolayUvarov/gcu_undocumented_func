@@ -1,5 +1,5 @@
 {
-  "budget": 9915,
+  "budget": 9937,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -165,6 +165,11 @@
       "date": "2026-12-24",
       "to": 9915,
       "why": "000-KRN-0430 (+47): SPAWN_RUNTIME's second image (loaded, relocated and mapped beside the program, RuntimeInfo) and UD_ENTRY's diversion of a task's own #UD to its runtime. The kernel must load the runtime as it loads every executable page (W^X), and only the kernel sees the fault; the translation itself stays in user space (linuxrt, 000-LNK-0064) (MC-1.2, MC-1.7)"
+    },
+    {
+      "date": "2026-12-24",
+      "to": 9937,
+      "why": "000-KRN-0440, 000-KRN-0428 and 000-KRN-0443 (23 lines, all common, scheduler.rs): 2 for REAP_LATE_MS and reap_late, by which select takes CPU 0's reaping idle loop within a bound though a task is ready; 7 for endpoints_over and sweep_endpoints, by which a create or a spawn over the quota looks for endpoints nobody names before it is refused; 14 for entitled, fail_wait and the handle a blocked receive was made with, by which a receive or interrupt wait ends when its capability goes and a send when nobody can receive it. The choice of the next task, the capability spaces and the state of a blocked task are the kernel's alone (MC-1.2, MC-3.5, MC-3.13). With 000-KRN-0434, one line fewer than 000-KRN-0430's 9915: 9937 lines after it, no spare room added."
     }
   ]
 }

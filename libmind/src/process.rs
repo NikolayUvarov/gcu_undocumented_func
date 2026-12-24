@@ -122,8 +122,9 @@ pub fn args_str() -> &'static str { core::str::from_utf8(args()).unwrap_or("") }
 /// Where SPAWN takes the ELF from.
 #[derive(Clone, Copy)]
 pub enum Image {
-    /// Memory capability holding `len` bytes of ELF (spawn privilege).
-    Memory { cap: usize, len: usize },
+    /// Memory capability holding `len` bytes of ELF (spawn privilege). Children this task starts with one `number` share
+    /// their read-only segments, so it stands for one content alone; 0 shares nothing (000-KRN-0434).
+    Memory { cap: usize, len: usize, number: u32 },
     /// Boot image by index in `BOOT_FILES` (platform privilege, i.e. init).
     Boot(usize),
 }
@@ -195,9 +196,9 @@ fn spawn_packed(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota
 }
 
 fn spawn_call(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: Quota, front: u64) -> crate::sys::Raw {
-    let (source, len) = match image { Image::Memory { cap, len } => (cap, len | (front as usize) << 32), Image::Boot(index) => (SPAWN_BOOT | index, (front as usize) << 32) };
+    let (source, len, number) = match image { Image::Memory { cap, len, number } => (cap, len | (front as usize) << 32, number as usize), Image::Boot(index) => (SPAWN_BOOT | index, (front as usize) << 32, 0) };
     let packed = grants.len() | flags << 8 | (quota.tasks as usize) << 16 | (quota.endpoints as usize) << 32 | (quota.memory_mib as usize) << 48;
-    syscall(SYSCALL_SPAWN, name.as_ptr() as usize, name.len(), [source, len, grants.as_ptr() as usize, packed])
+    syscall(SYSCALL_SPAWN, name.as_ptr() as usize, name.len() | number << 32, [source, len, grants.as_ptr() as usize, packed])
 }
 
 pub fn alive(pid: u64) -> bool { call(SYSCALL_TASK_ALIVE, pid as usize, 0) == 1 }
