@@ -74,7 +74,7 @@ Rights: `CAP_READ` 1, `CAP_WRITE` 2, `CAP_GRANT` 4, `CAP_KEEP` 8 (may mint recei
 | 12 | `ENDPOINT_CREATE` | → handle of a new endpoint with all rights (endpoint quota). An endpoint leaves the quota when its last capability goes: a create or a `SPAWN` over the quota looks for such endpoints first, and only then is refused with `ERR_LIMIT` (000-KRN-0428) |
 | 10 | `IPC_SEND` | `arg1` = endpoint handle, `arg2` = timeout ms << 32 (issue 172: before, in `arg1`); `msg[0]` = capability handle to transfer (0: none), `msg[1]` = rights mask \| `CAP_TRANSFER_MOVE`, `msg[2..4]` = data [write right] |
 | 22 | `IPC_CALL` | as `IPC_SEND`, `arg2` = slot for a capability in the reply \| timeout ms << 32; waits for the reply: `arg1` = the PID of the task that replied, `msg[2..4]` = reply data [write right] |
-| 11 | `IPC_RECV` | `arg1` = endpoint handle, `arg2` = slot for a received capability \| timeout ms << 32 → `arg1` = sender PID, `arg2` = badge, `msg[0]` = 1 if a capability arrived, `msg[1]` = `MSG_FLAG_*`, `msg[2..4]` = data [read right] |
+| 11 | `IPC_RECV` | `arg1` = endpoint handle, `arg2` = slot for a received capability \| timeout ms << 32 → `arg1` = sender PID, `arg2` = badge, `msg[0]` = 1 if a capability arrived, `msg[1]` = `MSG_FLAG_*`, `msg[2..4]` = data [read right]. A wait to send or to receive ends with `ERR_INVALID` when the handle it was made with is revoked or dropped (000-KRN-0443) |
 | 23 | `IPC_REPLY` | answers the last received call; `msg` as for a send |
 | 31 | `IPC_SAVE_REPLY` | → handle of a one-time reply capability for the last call (answer later) |
 | — | reply through a saved capability | `IPC_REPLY` with `arg1` = the saved handle (`libmind::ipc::reply_saved`) |
@@ -98,7 +98,7 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | 18 | `PORT_OUT` | as `PORT_IN`, `msg[0]` = value |
 | 27 | `PORT_IN_BLOCK` | `arg1` = handle, `arg2` = port, `msg[2]` = buffer, `msg[3]` = 16-bit words (≤ 2048) → words read |
 | 53 | `PORT_OUT_BLOCK` | as `PORT_IN_BLOCK`; the words are written from the buffer → words written |
-| 19 | `IRQ_WAIT` | `arg1` = IRQ handle; blocks until the line fires |
+| 19 | `IRQ_WAIT` | `arg1` = IRQ handle; blocks until the line fires, or ends with `ERR_INVALID` when the capability goes (000-KRN-0443) |
 | 24 | `IRQ_BIND` | `arg1` = IRQ handle, `arg2` = endpoint with read right: the line arrives as `MSG_FLAG_IRQ` messages; up to `IRQ_SHARERS` (4) drivers share a line, each gets every interrupt, and the line stays masked until each has called `IRQ_ACK` |
 | 25 | `IRQ_ACK` | `arg1` = IRQ handle; unmasks the line |
 | 20 | `INPUT_EVENT` | routes decoded input [input privilege] |

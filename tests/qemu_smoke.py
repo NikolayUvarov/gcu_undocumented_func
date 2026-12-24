@@ -4900,6 +4900,19 @@ def shared_and_segmented_images_check(vm):
     print("PASS: shared RO segments + RO write fault + >64-section PT_NOTE request + malformed note refusal + 48 MiB segmented launch in fragmented pool (262-KRN-0356)", flush=True)
 
 
+def ended_waits_check(vm):
+    """000-KRN-0443: a thread's wait to receive or to send ends with ERR_INVALID when the capability it was made with is
+    revoked or dropped."""
+    base_heap = heap_used(vm)
+    for mode in ("revoke", "recv", "send"):
+        vm.send(f"memtest waits {mode}\n")
+        out = vm.expect("MIND> ", timeout=60, after=f"memtest waits {mode}\n")
+        require(out, f"[MEMTEST] WAITS {mode} GONE=true ENDED=Some(Invalid) IN TIME=true")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap
+    print("PASS: a wait ends with the capability it was made with (000-KRN-0443)", flush=True)
+
+
 def package_helpers_check(vm):
     """264-KRN-0358: (1) a non-package boot-disk program calling `loader::begin_helper` is refused with `Rights`; (2) a
     signed `MIND-APP-MANIFEST 2` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
@@ -4954,6 +4967,7 @@ def ladybird_kernel_suite(vm):
     tls_and_threads_check(vm)
     mappings_check(vm)
     lazy_pages_check(vm)
+    ended_waits_check(vm)
     shared_and_segmented_images_check(vm)
     package_helpers_check(vm)
 

@@ -120,6 +120,20 @@ fn recreate(n: usize) {
     mind::println!("[MEMTEST] RECREATED {} TIMES, QUOTA={} REFUSED={} AVERAGE {} NS LONGEST {} US", n, quota, refused, total / n.max(1) as u64, longest / 1000);
 }
 
+// A thread waits on an endpoint while its capability is revoked or dropped: the wait ends with an error (000-KRN-0443).
+fn waits(mode: &str) {
+    let Ok(own) = Endpoint::create() else { return mind::println!("[MEMTEST] WAITS: NO ENDPOINT") };
+    let send = mode == "send";
+    let Ok(child) = ipc::mint(own.0, if send { CAP_WRITE } else { CAP_READ }, 0, 0).map(Endpoint) else { return mind::println!("[MEMTEST] WAITS: NO CHILD") };
+    let thread = mind::thread::spawn(move || if send { child.send_timeout(&Message::new(1, 2), 20_000).err() } else { child.recv_timeout(0, 20_000).err() });
+    let Ok(thread) = thread else { return mind::println!("[MEMTEST] WAITS: NO THREAD") };
+    mind::time::sleep(300);
+    let gone = if mode == "revoke" { ipc::revoke(own.0) == Ok(1) } else { ipc::drop_cap(child.0).is_ok() && ipc::drop_cap(own.0).is_ok() };
+    let start = mind::time::monotonic_ns();
+    let ended = thread.join();
+    mind::println!("[MEMTEST] WAITS {} GONE={} ENDED={:?} IN TIME={}", mode, gone, ended, mind::time::monotonic_ns() - start < 5_000_000_000);
+}
+
 // Whether the contents are the pattern, and their sum, from one word in every 512 bytes (emulation is slow).
 fn check(memory: &[u8]) -> (bool, u64) {
     (0..memory.len() / 512).fold((true, 0u64), |(ok, s), n| {
@@ -807,6 +821,7 @@ fn main(_info: &'static BootInfo) {
         "fill" => fill_all(),
         "endpoints" => endpoints(),
         "recreate" => recreate(mib),
+        "waits" => waits(mind::process::args_str().split_whitespace().nth(1).unwrap_or("")),
         "child" => child(),
         "workers" => workers(mib.min(7), words.next().unwrap_or("")),
         "naps" => naps(mib as u64),
