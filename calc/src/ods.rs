@@ -3,6 +3,7 @@
 //! What `calc` has no place for is counted and told, never left out in silence: the caller asks before it writes over a
 //! file that has more than the book. Formulas are read in ODF's own grammar and computed again.
 use crate::book::{Book, Content, Look, CELLS, SHEETS, WIDTH};
+use crate::filters::{self, Found};
 use crate::dates;
 use crate::format::{Format, Piece};
 use crate::formula::{file_prefix, read_address, Area, At, Expression, Formula, Names, Way, COLUMNS, ROWS};
@@ -40,8 +41,8 @@ pub fn is(bytes: &[u8]) -> bool { bytes.starts_with(b"PK\x03\x04") }
 
 // --- Reading ---
 
-fn said<'a>(tag: &Tag<'a>, name: &str) -> Option<&'a str> { core::str::from_utf8(tag.attribute(name)?).ok() }
-fn owned(tag: &Tag, name: &str) -> String { let mut out = String::new(); unescape(said(tag, name).unwrap_or(""), &mut out); out }
+pub(crate) fn said<'a>(tag: &Tag<'a>, name: &str) -> Option<&'a str> { core::str::from_utf8(tag.attribute(name)?).ok() }
+pub(crate) fn owned(tag: &Tag, name: &str) -> String { let mut out = String::new(); unescape(said(tag, name).unwrap_or(""), &mut out); out }
 fn count(tag: &Tag, name: &str) -> u32 { said(tag, name).and_then(|count| count.parse().ok()).unwrap_or(1).max(1) }
 
 /// A length such as `0.889in` in inches.
@@ -185,7 +186,7 @@ pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
     let mut book = Book::new(&names.next().ok_or("the file has no sheets")?, locale);
     for name in names { book.add_read_sheet(&name); }
     book.loading = true;
-    let mut read = Read { book, sheets, left, known: BTreeMap::new(), cells: 0, hidden: 0, names: Vec::new(), begun: 0, table: None };
+    let mut read = Read { book, sheets, left, known: BTreeMap::new(), cells: 0, hidden: 0, names: Vec::new(), areas: Vec::new(), begun: 0, table: None };
     files.parts("content.xml", &mut |part| read.content(part))?;
     read.finish();
     let Read { mut book, left, .. } = read;
@@ -242,7 +243,7 @@ impl SheetNames {
 /// A sheet being read: each column's own style, for cells that name none, up to which column; the next column and row.
 struct Table { sheet: u32, look: Look, columns: Vec<(u32, String)>, column: u32, row: u32 }
 
-struct Read { book: Book, sheets: Sheets, left: Left, known: BTreeMap<String, Known>, cells: usize, hidden: usize, names: Vec<(String, String)>, /** Sheets that have begun. */ begun: usize, table: Option<Table> }
+struct Read { book: Book, sheets: Sheets, left: Left, known: BTreeMap<String, Known>, cells: usize, hidden: usize, names: Vec<(String, String)>, areas: Vec<Found>, /** Sheets that have begun. */ begun: usize, table: Option<Table> }
 
 /// A cell's text as its paragraphs give it.
 #[derive(Default)]
@@ -279,6 +280,7 @@ impl Read {
                     if tag.attribute("print-ranges").is_some() { note(&mut self.left, "areas to print"); }
                     if !tag.empty { self.table = Some(Table { sheet, look: Look::default(), columns: Vec::new(), column: 0, row: 0 }); self.sheet(&mut reader)?; }
                 }
+                Event::Start(tag) if tag.name == b"table:database-ranges" => if !tag.empty { self.areas = filters::read(&mut reader); },
                 Event::Start(tag) => if !self.other(&mut reader, &tag) { self.sheets.start(&tag); self.named(&tag); },
                 Event::End(name) => self.sheets.end(name),
                 Event::Text(text) => if self.sheets.now.is_none() { let mut out = String::new(); unescape(core::str::from_utf8(text).unwrap_or(""), &mut out); self.sheets.numbers.text(&out); },
@@ -287,11 +289,24 @@ impl Read {
         }
         Ok(())
     }
-    // Names after all sheets are known; a sheet a damaged file does not end.
+    // Names and filters after all sheets are known; a sheet a damaged file does not end.
     fn finish(&mut self) {
         if let Some(table) = self.table.take() { self.book.set_look(table.sheet, table.look); }
         for (name, cells) in core::mem::take(&mut self.names) {
             match read_address(&cells, &self.book) { Some(area) if self.book.name(&name, Some(area)).is_ok() => {} _ => note(&mut self.left, "names of what is no area of cells") }
+        }
+        for found in core::mem::take(&mut self.areas) {
+            // LibreOffice gives such names itself, to the last cells sorted.
+            if !found.filter { if !found.name.starts_with("__Anonymous") { note(&mut self.left, "areas of data"); } continue; }
+            let filter = read_address(&found.cells, &self.book).filter(|area| self.book.sheet(area.sheet).is_some_and(|sheet| sheet.look.filter.is_none())).and_then(|area| Some((area.sheet, found.filter(area, &self.book)?)));
+            match filter { Some((sheet, filter)) => if let Some(sheet) = self.book.sheet_mut(sheet) { sheet.look.filter = Some(filter); }, None => note(&mut self.left, "filters of other kinds: the rows they hide are hidden") }
+        }
+        // Rows hidden by a filter the book has not.
+        for sheet in self.book.sheets().to_vec() {
+            let Some(look) = self.book.sheet_mut(sheet).map(|sheet| &mut sheet.look).filter(|look| !look.filtered.is_empty()) else { continue };
+            let within = look.filter.as_ref().map_or((1, 0), |filter| (filter.rows.0 + 1, filter.rows.1));
+            let rows = core::mem::take(&mut look.filtered);
+            for row in rows.runs().iter().flat_map(|&(first, last)| first..=last) { if (within.0..=within.1).contains(&row) { look.filtered.add((row, row)); } else { look.hidden.insert(row); } }
         }
     }
 
@@ -310,7 +325,7 @@ impl Read {
         if !drawn && !is_other(name) { return false; }
         if tag.empty && !drawn { return true; }
         let what = match name {
-            b"annotation" => "notes", b"tracked-changes" => "changes kept", b"data-pilot-tables" => "pivot tables", b"database-ranges" => "filters and areas of data", b"content-validations" => "checks of what is typed",
+            b"annotation" => "notes", b"tracked-changes" => "changes kept", b"data-pilot-tables" => "pivot tables", b"database-ranges" => "areas of data", b"content-validations" => "checks of what is typed",
             b"conditional-formats" => "formats by conditions", b"shapes" => "", b"forms" | b"scripts" | b"detective" | b"label-ranges" => "", b"scenario" => "scenarios", _ if drawn => "charts, pictures and shapes", _ => "data from other files",
         };
         if !what.is_empty() { note(&mut self.left, what); }
@@ -360,7 +375,12 @@ impl Read {
                 b"table-row" => {
                     let row = table.row;
                     let repeated = count(&tag, "number-rows-repeated").min(ROWS - row.min(ROWS));
-                    if matches!(said(&tag, "visibility"), Some("collapse" | "filter")) { self.hidden += repeated as usize; if self.hidden > 4 * ROWS as usize { return Err("the file has more cells than calc takes"); } table.look.hidden.extend(row..row + repeated); }
+                    let visibility = said(&tag, "visibility");
+                    if matches!(visibility, Some("collapse" | "filter")) && repeated > 0 {
+                        self.hidden += repeated as usize;
+                        if self.hidden > 4 * ROWS as usize { return Err("the file has more cells than calc takes"); }
+                        if visibility == Some("filter") { table.look.filtered.add((row, row + repeated - 1)); } else { table.look.hidden.extend(row..row + repeated); }
+                    }
                     if said(&tag, "style-name").and_then(|name| self.sheets.rows.get(name)) == Some(&true) { note(&mut self.left, "heights of rows"); }
                     let style = owned(&tag, "default-cell-style-name");
                     if !tag.empty { self.row(reader, At { sheet: table.sheet, column: 0, row }, repeated, &style, &table.columns)?; }
@@ -613,6 +633,13 @@ fn content(book: &Book, out: &mut Out) {
         }
         out.write(b"</table:named-expressions>");
     }
+    let filters: Vec<_> = book.sheets().iter().enumerate().filter_map(|(index, &number)| { let filter = book.sheet(number)?.look.filter.as_ref()?; Some((index, number, filter, address(book, Area { sheet: number, columns: filter.columns, rows: filter.rows })?)) }).collect();
+    if !filters.is_empty() {
+        out.write(b"<table:database-ranges>");
+        // The names LibreOffice gives to a sheet's own filter.
+        for (index, sheet_number, filter, cells) in filters { let _ = write!(out, "<table:database-range table:name=\"__Anonymous_Sheet_DB__{}\" table:target-range-address=\"{}\" table:display-filter-buttons=\"true\">{}</table:database-range>", index, escape(&cells), filters::write(filter, sheet_number, book)); }
+        out.write(b"</table:database-ranges>");
+    }
     out.write(b"</office:spreadsheet></office:body></office:document-content>");
 }
 
@@ -646,16 +673,17 @@ fn table(book: &Book, number: u32, kinds: &[Kind], out: &mut Out) {
     }
     // Each column's cells from the row being written on.
     let mut held: Vec<_> = sheet.columns_in((0, COLUMNS - 1)).map(|(column, cells)| (column, cells.iter().peekable())).collect();
-    let rows = rows.max(sheet.look.hidden.last().map_or(0, |last| last + 1)).max(1);
+    let look = &sheet.look;
+    let rows = rows.max(look.hidden.last().map_or(0, |last| last + 1)).max(look.filtered.runs().last().map_or(0, |run| run.1 + 1)).max(1);
+    let hidden = |row: u32| if look.filtered.has(row) { " table:visibility=\"filter\"" } else if look.hidden.contains(&row) { " table:visibility=\"collapse\"" } else { "" };
     let mut row = 0;
     while row < rows {
-        let hidden = sheet.look.hidden.contains(&row);
-        let _ = write!(out, "<table:table-row{}", if hidden { " table:visibility=\"collapse\"" } else { "" });
+        let how = hidden(row);
+        let _ = write!(out, "<table:table-row{}", how);
         let next = held.iter_mut().filter_map(|(_, cells)| cells.peek().map(|(&at, _)| at)).min().unwrap_or(rows);
         if next > row {
             // Rows with nothing in them, all hidden or all not.
-            let other = if hidden { (row..next).find(|at| !sheet.look.hidden.contains(at)) } else { sheet.look.hidden.range(row..next).next().copied() };
-            let times = other.unwrap_or(next) - row;
+            let times = if look.hidden.is_empty() && look.filtered.is_empty() { next - row } else { (row..next).take_while(|&row| hidden(row) == how).count() as u32 };
             let _ = write!(out, "{}><table:table-cell/></table:table-row>", repeated("rows", times));
             row += times;
             continue;

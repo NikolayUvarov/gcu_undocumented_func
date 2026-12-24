@@ -141,6 +141,8 @@ pub struct Formula {
     pub names: Box<[Rc<str>]>,
     /// It has TODAY, NOW or RAND.
     pub volatile: bool,
+    /// It has SUBTOTAL, which passes over rows that are not shown.
+    pub sees_rows: bool,
 }
 
 impl Formula {
@@ -157,14 +159,14 @@ impl Formula {
     }
 
     pub fn of(expression: Expression) -> Self {
-        let (mut ranges, mut names, mut volatile) = (Vec::new(), Vec::new(), false);
+        let (mut ranges, mut names, mut volatile, mut sees_rows) = (Vec::new(), Vec::new(), false, false);
         expression.each(&mut |part| match part {
             Expression::Range(range) => if !ranges.contains(range) { ranges.push(*range) },
             Expression::Name(name) => names.push(name.clone()),
-            Expression::Call(function, _) => volatile |= functions::ALL[*function as usize].volatile,
+            Expression::Call(function, _) => { let function = &functions::ALL[*function as usize]; volatile |= function.volatile; sees_rows |= function.name == "SUBTOTAL"; }
             _ => {}
         });
-        Self { expression, ranges: ranges.into(), names: names.into(), volatile }
+        Self { expression, ranges: ranges.into(), names: names.into(), volatile, sees_rows }
     }
 
     /// As the user reads it in the cell `at`, without the `=`.

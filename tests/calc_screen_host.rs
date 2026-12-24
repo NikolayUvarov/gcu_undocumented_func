@@ -24,6 +24,8 @@ mod eval;
 mod files;
 #[path = "../calc/src/form.rs"]
 mod form;
+#[path = "../calc/src/filters.rs"]
+mod filters;
 #[path = "../calc/src/format.rs"]
 mod format;
 #[path = "../calc/src/formula.rs"]
@@ -42,6 +44,8 @@ mod number_styles;
 mod ods;
 #[path = "../calc/src/screen.rs"]
 mod screen;
+#[path = "../calc/src/sieve.rs"]
+mod sieve;
 #[path = "../libmind/src/tui/mod.rs"]
 mod tui;
 #[path = "../libmind/src/util.rs"]
@@ -534,6 +538,7 @@ fn leaving() {
     assert_eq!(enter(&mut s), Outcome::Quit);
 }
 
+fn menu(screen: &mut Screen, menu: usize, item: usize) -> Outcome { screen.menu.open = true; (screen.menu.menu, screen.menu.item) = (menu, item); enter(screen) }
 fn enter(screen: &mut Screen) -> Outcome { screen.key(Key(event(KEY_ENTER, '\n' as u32, 0))) }
 /// The program's part of an answer: files in memory.
 fn disk(screen: &mut Screen, disk: &mut BTreeMap<String, Vec<u8>>, mut outcome: Outcome) -> Outcome {
@@ -697,7 +702,7 @@ fn everything(book: &Book) -> String {
 fn undo_against_what_was() {
     let mut state = 11u64;
     let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
-    let mut did = [0; 14];
+    let mut did = [0; 17];
     for _ in 0..60 {
         let mut work = Work::new(Book::new("Sheet1", Locale::default()));
         let mut before = vec![everything(&work.book)];
@@ -707,18 +712,28 @@ fn undo_against_what_was() {
             let from = At { sheet, column: dice(5) as u32, row: dice(8) as u32 };
             work.place = Place { anchor: (dice(2) == 0).then(|| At { sheet, column: from.column + dice(3) as u32, row: from.row + dice(3) as u32 }), ..Place::at(from) };
             let steps = work.steps().0;
-            let which = dice(14) as usize;
+            let which = dice(17) as usize;
             match which {
                 0 | 1 => { let text = ["7", "2026-12-24", "Item 1", "", "12%"][dice(5) as usize]; work.enter(text, dice(3) == 0).unwrap(); }
-                2 | 3 => { let text = format!("=SUM({}{}:{}{})+{}", column_name(dice(5) as u32), dice(8) + 1, column_name(dice(5) as u32), dice(8) + 1, dice(9)); work.enter(&text, dice(3) == 0).unwrap(); }
+                2 | 3 => { let text = format!("={}{}{}:{}{})+{}", ["SUM(", "SUBTOTAL(9,", "SUBTOTAL(103,"][dice(3) as usize], column_name(dice(5) as u32), dice(8) + 1, column_name(dice(5) as u32), dice(8) + 1, dice(9)); work.enter(&text, dice(3) == 0).unwrap(); }
                 4 => work.clear(),
-                5 | 6 => { let clip = work.clip(which == 6); let to = At { sheet: sheets[dice(sheets.len() as u64) as usize], column: dice(6) as u32, row: dice(9) as u32 }; work.place = Place::at(to); let _ = work.paste(&clip, [What::All, What::Values, What::Formats][if which == 6 { 0 } else { dice(3) as usize }]); }
+                5 | 6 => if let Ok(clip) = work.clip(which == 6) { let to = At { sheet: sheets[dice(sheets.len() as u64) as usize], column: dice(6) as u32, row: dice(9) as u32 }; work.place = Place::at(to); let _ = work.paste(&clip, [What::All, What::Values, What::Formats][if which == 6 { 0 } else { dice(3) as usize }]); }
                 7 => { let _ = work.fill(dice(2) == 0); }
                 8 => { let _ = work.series(dice(2) == 0); }
                 9 => { let _ = work.shift(dice(2) == 0, dice(2) == 0); }
                 10 => { let _ = work.format(["0.00", "0%", "General"][dice(3) as usize]); }
                 11 => { let name = work.free_name(); match dice(4) { 0 | 1 => { let _ = work.add_sheet(&name); } 2 => { let _ = work.rename_sheet(&name); } _ => { let _ = if dice(2) == 0 { work.remove_sheet() } else { work.move_sheet(true); Ok(()) }; } } }
                 12 => { let _ = work.name(["one", "two"][dice(2) as usize], dice(3) > 0); }
+                13 => { let area = Area { sheet, columns: (dice(3) as u32, 3 + dice(3) as u32), rows: (dice(3) as u32, 4 + dice(5) as u32) }; let by = [work::By { column: area.columns.0, down: dice(2) == 0 }, work::By { column: area.columns.1, down: false }]; let _ = work.sort(area, dice(3) == 0, &by); }
+                14 if work.filtered().is_none() || dice(3) == 0 => { let _ = work.filter_on(); }
+                14 | 15 => {
+                    if let Some(columns) = work.look().filter.as_ref().map(|filter| filter.columns) {
+                        let column = columns.0 + dice((columns.1 - columns.0 + 1) as u64) as u32;
+                        let texts = work.book.texts_of(sheet, column, 100).unwrap();
+                        let test = match dice(4) { 0 => None, 1 => Some(book::Test::Where { tests: vec![">3".into(), "I*".into()], any: dice(2) == 0 }), _ => Some(book::Test::Among(texts.into_iter().filter(|_| dice(2) == 0).map(|seen| seen.text).collect())) };
+                        work.filter_by(column, test);
+                    }
+                }
                 _ => work.relook("test", |look| { look.widths.insert(dice(5) as u32, dice(20) as u16); look.hidden.insert(dice(9) as u32); }),
             }
             if work.steps().0 > steps { did[which] += 1; before.push(everything(&work.book)); }
@@ -734,12 +749,149 @@ fn undo_against_what_was() {
         let mut fresh = Book::new("Sheet1", Locale::default());
         let numbers: Vec<u32> = work.book.sheets().to_vec();
         if numbers == [0] && work.book.names().next().is_none() {
+            fresh.sheet_mut(0).unwrap().look = work.book.sheet(0).unwrap().look.clone();
             for (at, _) in work.book.held(Area { sheet: 0, columns: (0, 40), rows: (0, 60) }) { fresh.set_format(at, &work.book.style(at).format.clone()).unwrap(); fresh.enter(at, &work.book.typed_text(at)).unwrap(); }
             fresh.compute();
             for (at, _) in work.book.held(Area { sheet: 0, columns: (0, 40), rows: (0, 60) }) { assert_eq!(fresh.shown(at), work.book.shown(at), "{at:?}"); }
         }
     }
     assert!(did.iter().all(|&count| count > 20), "{did:?}");
+}
+
+/// A table is put in order and filtered as from the menu and the dialogs (259-APP-0292).
+#[test]
+fn sorting() {
+    let mut s = new();
+    typed(&mut s, "Name\tPrice\tCount\tSum\nTea\t2.5\t4\t=B2*C2\nmilk\t1\t7\t=B3*C3\nBread\t3\t2\t=B4*C4\nTea\t2\t\t=B5*C5\n");
+    goto(&mut s, "B3");
+    let column = |s: &Screen, name: char| (1..=5).map(|row| shown(s, &format!("{name}{row}"))).collect::<Vec<_>>().join(" ");
+    // By the cursor's column at once: the names stay, the formulas go along with their rows.
+    menu(&mut s, 5, 1);
+    assert_eq!(column(&s, 'A'), "Name milk Tea Tea Bread");
+    assert_eq!((column(&s, 'D'), text(&s, "D2")), ("Sum 7 0 10 6".into(), "=B2*C2".into()));
+    assert!(s.status().contains("SAID=4 rows of A1:D5 are in order by B"), "{}", s.status());
+    ctrl(&mut s, 'u');
+    assert_eq!(column(&s, 'A'), "Name Tea milk Bread Tea");
+    // By two columns, the second the largest first; empty cells are last either way.
+    menu(&mut s, 5, 0);
+    assert!(seen(&mut s, "The rows of A1:D5") && seen(&mut s, " By           ◄ B  Price") && seen(&mut s, "[x] The first row has the columns' names"));
+    typed(&mut s, "a");
+    for _ in 0..2 { press(&mut s, KEY_DOWN); }
+    typed(&mut s, "c");
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, " ");
+    enter(&mut s);
+    assert_eq!((column(&s, 'A'), column(&s, 'C')), ("Name Bread milk Tea Tea".into(), "Count 2 7 4 ".into()));
+    assert!(s.status().contains("in order by A, then C, the largest first"), "{}", s.status());
+    // A column selected is not torn from its rows, unless that is asked for.
+    goto(&mut s, "B2:B5");
+    menu(&mut s, 5, 2);
+    assert_eq!((column(&s, 'A'), column(&s, 'B')), ("Name Bread Tea Tea milk".into(), "Price 3 2.5 2 1".into()));
+    menu(&mut s, 5, 0);
+    assert!(seen(&mut s, "The rows of A2:D5") && seen(&mut s, "[ ] Only the selected cells"));
+    press(&mut s, KEY_UP);
+    typed(&mut s, " ");
+    enter(&mut s);
+    assert_eq!((column(&s, 'A'), column(&s, 'B')), ("Name Bread Tea Tea milk".into(), "Price 1 2 2.5 3".into()));
+    // The names are among the texts where all is text; there is nothing to sort in an empty place.
+    goto(&mut s, "H9");
+    menu(&mut s, 5, 0);
+    assert!(s.status().contains("WRONG=there is no table here"), "{}", s.status());
+}
+
+#[test]
+fn filtering() {
+    let mut s = new();
+    typed(&mut s, "Name\tPrice\tDay\nTea\t2.5\t2026-12-24\nmilk\t1\t2026-12-25\nBread\t3\t2026-12-24\nTea\t2\t2026-12-26\n\t9\n=SUBTOTAL(9;B2:B6)\t=SUM(B2:B6)\n");
+    goto(&mut s, "A1:C6");
+    ctrl(&mut s, 'l');
+    assert!(s.status().contains(" ROWS=5/5 "), "{}", s.status());
+    let rows = |s: &mut Screen| { draw(s, 80, 25); s.laid_rows(9) };
+    goto(&mut s, "A3");
+    // The values to tick: the first line is for all of them.
+    s.key(key(KEY_DOWN, MOD_ALT));
+    for text in ["═ Name ═", "[x] all", "[x] Bread", "[x] milk", "[x] Tea", "[x] (empty)"] { assert!(seen(&mut s, text), "{text}"); }
+    typed(&mut s, " ");
+    enter(&mut s);
+    assert!(seen(&mut s, "nothing is ticked"));
+    for _ in 0..3 { press(&mut s, KEY_DOWN); }
+    typed(&mut s, " ");
+    enter(&mut s);
+    assert_eq!(rows(&mut s), [0, 1, 4, 6, 7, 8, 9, 10, 11]);
+    assert!(s.status().contains("AT=A5 ") && s.status().contains("ROWS=2/5") && s.status().contains("2 of 5 rows are shown"), "{}", s.status());
+    assert_eq!((shown(&s, "A7"), shown(&s, "B7")), ("4.5".into(), "17.5".into()));
+    assert!(seen(&mut s, "2 of 5 rows"));
+    // Sums, copies and clearing go by what is shown.
+    goto(&mut s, "B2:B5");
+    assert!(seen(&mut s, "Sum 4.5"));
+    assert_eq!(s.work.copied_text(100).as_deref(), Some("2.5\n2"));
+    press(&mut s, KEY_DELETE);
+    assert_eq!((shown(&s, "B2"), shown(&s, "B3"), shown(&s, "B5"), shown(&s, "A7")), ("".into(), "1".into(), "".into(), "0".into()));
+    ctrl(&mut s, 'u');
+    goto(&mut s, "A2:A5");
+    ctrl(&mut s, 'x');
+    assert!(s.status().contains("WRONG=rows the filter hides are in the way"), "{}", s.status());
+    // A second column on top of the first: only what the first one lets pass is offered.
+    goto(&mut s, "C2");
+    s.key(key(KEY_DOWN, MOD_ALT));
+    assert!(seen(&mut s, "2026-12-26") && !seen(&mut s, "2026-12-25"));
+    // What is typed narrows the list, and what is seen is what is taken.
+    typed(&mut s, "26\n");
+    assert!(!s.status().contains("DIALOG"), "{}", s.status());
+    assert_eq!(rows(&mut s)[..3], [0, 1, 4], "both days have 26 in them");
+    s.key(key(KEY_DOWN, MOD_ALT));
+    typed(&mut s, "-26\n");
+    assert_eq!(rows(&mut s)[..3], [0, 4, 6]);
+    // All of them again, and the filter stays; then by conditions.
+    menu(&mut s, 5, 5);
+    assert!(s.status().contains("ROWS=5/5"), "{}", s.status());
+    goto(&mut s, "B1");
+    s.key(key(KEY_DOWN, MOD_ALT));
+    press(&mut s, KEY_END); press(&mut s, KEY_DOWN);
+    typed(&mut s, "<2");
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, ">2,5"); // a text, as this book has a point in its numbers
+    for _ in 0..2 { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, ".5");
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, " \n");
+    assert_eq!(rows(&mut s)[..5], [0, 2, 3, 5, 6]);
+    // The same conditions are there again, with the sign the user has now.
+    menu(&mut s, 6, 2);
+    s.key(key(KEY_DOWN, MOD_ALT));
+    assert!(seen(&mut s, " >2,5 ") && seen(&mut s, "[x] Either of the two"));
+    press(&mut s, KEY_ESC);
+    // Another price: the rows stay as they are until the filter is applied again; a row put under the table is of it.
+    goto(&mut s, "B3"); typed(&mut s, "2\n");
+    assert_eq!(rows(&mut s)[..3], [0, 2, 3]);
+    menu(&mut s, 5, 6);
+    assert_eq!(rows(&mut s)[..3], [0, 3, 5]);
+    // The sign at a name opens the column's dialog; a press on a value ticks it.
+    let (lines, ..) = draw(&mut s, 80, 25);
+    let names = lines.iter().position(|line| line.contains("Price")).unwrap();
+    let signs: Vec<usize> = lines[names].chars().enumerate().filter(|(_, c)| *c == '▼').map(|(x, _)| x).collect();
+    assert_eq!(signs.len(), 3);
+    s.pointer(signs[0], names, POINTER_LEFT, 0, 0); s.pointer(signs[0], names, 0, 0, 0);
+    assert!(s.status().contains("DIALOG=FILTER"));
+    let (lines, ..) = draw(&mut s, 80, 25);
+    let y = lines.iter().position(|line| line.contains("] Bread")).unwrap();
+    s.pointer(40, y, POINTER_LEFT, 0, 0); s.pointer(40, y, 0, 0, 0);
+    assert!(seen(&mut s, "[ ] Bread"));
+    enter(&mut s);
+    assert_eq!(rows(&mut s)[..3], [0, 5, 6]);
+    // Rows that are shown are taken out alone, and a row above the table moves the filter down.
+    goto(&mut s, "A6");
+    menu(&mut s, 2, 2);
+    assert_eq!(s.work.look().filter.as_ref().unwrap().rows, (0, 4));
+    goto(&mut s, "A1");
+    menu(&mut s, 2, 0);
+    assert_eq!((s.work.look().filter.as_ref().unwrap().rows, rows(&mut s)[..3].to_vec()), ((1, 5), vec![0, 1, 6]));
+    // No filter any more, and it can be taken back.
+    ctrl(&mut s, 'l');
+    assert!(!s.status().contains("ROWS="));
+    assert_eq!(rows(&mut s)[..3], [0, 1, 2]);
+    ctrl(&mut s, 'u');
+    assert!(s.status().contains("ROWS=0/4"), "{}", s.status());
 }
 
 #[test]
@@ -776,7 +928,7 @@ fn any_keys_on_any_screen() {
             let outcome = match dice(10) {
                 0..=2 => { let code = codes[dice(codes.len() as u64) as usize]; s.key(Key(event(code, 0, mods))) }
                 3 => s.key(key(f(1 + dice(10) as u16), mods)),
-                4 | 5 => { let c = ['1', '=', 'A', '2', '+', '(', ')', ':', 'S', 'U', 'c', 'v', 'x', 'd', 'r', 'u', 'y', 'a', ' ', '"', '\'', '.', 'ж'][dice(23) as usize]; s.key(letter(c, mods)) }
+                4 | 5 => { let c = ['1', '=', 'A', '2', '+', '(', ')', ':', 'S', 'U', 'c', 'v', 'x', 'd', 'r', 'u', 'y', 'a', ' ', '"', '\'', '.', 'ж', 'l'][dice(24) as usize]; s.key(letter(c, mods)) }
                 6 => { typed(&mut s, ["=SUM(A1:B9)*2\n", "12\n", "=B2\t", "text\n", "=Sheet1!C:C\n"][dice(5) as usize]); Outcome::Redraw }
                 7 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, POINTER_LEFT, 0, 0),
                 8 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, if dice(2) == 0 { POINTER_LEFT } else { 0 }, 0, 0),

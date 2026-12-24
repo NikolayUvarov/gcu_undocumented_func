@@ -70,7 +70,7 @@ fn list(dir: &str) -> Result<Vec<Entry>, String> {
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("calc — a spreadsheet: numbers, dates, texts and formulas with 137 functions, on several sheets.\nUsage: calc [file.ods | file.csv | directory/]   (without either: a new book on ram:)\nType into a cell, or a formula after =; Enter goes down, Tab right. F1 keys, F2 edit the cell, F3 open, F4 save, Shift+F4 save as, F5 go to, F6 next sheet, F7 find, Ctrl+F7 replace, F8 numbers and dates, F9 menu, F10 quit; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, paste; Ctrl+U undo, Ctrl+Y redo; Ctrl+D, Ctrl+R fill down, right.");
+    mind::about!("calc — a spreadsheet: numbers, dates, texts and formulas with 138 functions, on several sheets.\nUsage: calc [file.ods | file.csv | directory/]   (without either: a new book on ram:)\nType into a cell, or a formula after =; Enter goes down, Tab right. F1 keys, F2 edit the cell, F3 open, F4 save, Shift+F4 save as, F5 go to, F6 next sheet, F7 find, Ctrl+F7 replace, F8 numbers and dates, F9 menu, F10 quit; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, paste; Ctrl+U undo, Ctrl+Y redo; Ctrl+D, Ctrl+R fill down, right; Ctrl+L, Alt+Down filter.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
