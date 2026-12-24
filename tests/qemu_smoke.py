@@ -4901,13 +4901,13 @@ def shared_and_segmented_images_check(vm):
 
 
 def ended_waits_check(vm):
-    """000-KRN-0443: a thread's wait to receive or to send ends with ERR_INVALID when the capability it was made with is
-    revoked or dropped."""
+    """000-KRN-0443: a thread's wait to receive ends with ERR_INVALID when the capability it was made with is revoked or
+    dropped, and its send with ERR_PEER once nobody can receive it."""
     base_heap = heap_used(vm)
-    for mode in ("revoke", "recv", "send"):
+    for mode, error in (("revoke", "Invalid"), ("recv", "Invalid"), ("send", "Peer")):
         vm.send(f"memtest waits {mode}\n")
         out = vm.expect("MIND> ", timeout=60, after=f"memtest waits {mode}\n")
-        require(out, f"[MEMTEST] WAITS {mode} GONE=true ENDED=Some(Invalid) IN TIME=true")
+        require(out, f"[MEMTEST] WAITS {mode} GONE=true ENDED=Some({error}) IN TIME=true")
     task_rows_reaped(vm)
     assert heap_used(vm) == base_heap
     print("PASS: a wait ends with the capability it was made with (000-KRN-0443)", flush=True)
