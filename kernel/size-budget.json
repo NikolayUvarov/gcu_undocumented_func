@@ -1,5 +1,5 @@
 {
-  "budget": 9868,
+  "budget": 9889,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -160,6 +160,11 @@
       "date": "2026-12-24",
       "to": 9868,
       "why": "000-KRN-0436 (7 lines: aarch64 7, x86_64 and wasm 1 each, common 2 fewer): the kernel copies a program's code, so only it can clean the data cache over the copy before the first instruction is fetched, and before the pages it copied are mapped (MC-1.2). Without it the architecture does not promise that the copied code runs. 9868 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-24",
+      "to": 9889,
+      "why": "000-KRN-0440, 000-KRN-0428 and 000-KRN-0443 (21 lines, all common, scheduler.rs): 2 for REAP_LATE_MS and reap_late, by which select takes CPU 0's reaping idle loop within a bound though a task is ready; 7 for endpoints_over and sweep_endpoints, by which a create or a spawn over the quota looks for endpoints nobody names before it is refused; 12 for entitled, fail_wait and the handle a blocked task waits with, by which a wait ends when its capability goes. The choice of the next task, the capability spaces and the state of a blocked task are the kernel's alone (MC-1.2, MC-3.5, MC-3.13). 9889 lines after it, no spare room added."
     }
   ]
 }
