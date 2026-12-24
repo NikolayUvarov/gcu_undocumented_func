@@ -1,0 +1,35 @@
+# 259-APP-0299 — Large sheets in the system — done
+
+**Type:** defect, tools · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+The eleventh step of [259](../issues/259-spreadsheet.md), after [`calc` for scripts](259-APP-0298-calc-for-scripts.done), where the defect was found.
+
+## Problem
+
+`calc` ended with `memory allocation of 592 bytes failed` when it opened a sheet of 100 000 rows and 400 000 cells. Its cells were in a `BTreeMap` by row for each column, and a program's heap has 12 MiB for objects of up to 256 KiB, whatever memory the program asked for. About 120 000 numbers fitted. The memory had been measured on the host only, where there is no such bound: evidence of one configuration taken for another (MC-12.1).
+
+## Plan
+
+- Keep the cells of a column in large blocks, which the heap takes from the kernel one by one.
+- Have the acceptance criterion of 259 on 100 000 rows checked in the system.
+- Ask KRN for a heap that gives small objects as much as the program asked for.
+
+## Acceptance criteria
+
+- 100 000 rows with formulas open, are computed again and saved in the system, with the time and the memory stated.
+- No change to a sheet is much slower than before.
+
+## Resolution
+
+- **`calc/src/column.rs`:** the rows and cells of a column in parts of up to 8192. A full part is 320 KiB of cells. Rows that follow one another fill a part at its end, also in a gap between others; a part that loses most of its cells joins a neighbour with room for both. Rows put in or taken out change numbers and move no cells.
+- **`Book::put`** empties cells from the last on, so that none move up for each one gone.
+- **Memory:** a million numbers take 3.9 MiB of small objects in place of 93, a million different short texts 34 in place of 124. The times of large changes are in [knowledge/49](../knowledge/49-spreadsheets.md): putting in rows is 25 times faster, cells at random places are 8 times slower (2.7 µs each).
+- **In the system** (QEMU x86-64, TCG, 4 CPUs, 512 MiB): a million numbers as CSV open and give a sum in 5.9 s, 300 000 different texts in 3.6 s. **400 000 different texts still end the program:** each is a small object of its own. The request to KRN is in [requests-KRN](../issues/requests-KRN.md).
+
+**Tests:**
+- `tests/calc_host.rs`: 26 pass, one new: twelve columns of 60 random changes each, up to 20 000 rows at once, against a map of the same rows, with the parts' own rules; how many parts there are after rows one after another, at the end and in a gap. `tests/calc_files_host.rs`: 22 pass and 1 is run by hand, `tests/calc_screen_host.rs`: 23.
+- `calc_large_check` in the QEMU suite `edit`: an `.xlsx` of 100 000 rows, 400 000 cells and 200 000 formulas, half of them each after the one above, asked without a screen, opened, its first cell changed with the last one following, saved, and read on the host.
+- The suite `edit` ran here whole on 2026-12-24 (QEMU x86-64, TCG, 4 CPUs, 512 MiB), with this `calc` in the image of 3b8c6d65a: exit 0. The sheet opened in 8 s, was computed again after a change in 0.7 s and saved in 9 s; the program held 19 MiB after it. Alone, before the suite, the same check took 6, 0.5 and 8 s.
+- Both architectures build without warnings (2 602 936 bytes on x86-64, 2 379 256 on AArch64).
+
+**Not checked:** a real machine; AArch64 in QEMU.

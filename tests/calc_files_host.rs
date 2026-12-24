@@ -5,6 +5,8 @@
 extern crate alloc;
 #[path = "../calc/src/book.rs"]
 mod book;
+#[path = "../calc/src/column.rs"]
+mod column;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../calc/src/csv.rs"]

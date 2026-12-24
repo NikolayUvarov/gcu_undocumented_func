@@ -3,6 +3,7 @@
 //! A change marks the formulas it reaches, and only those are computed again. Cells that wait for others are kept in a
 //! list, not on the stack, so a column of a hundred thousand sums, each on the one before, is no trouble. Cells that need
 //! one another in a circle are found there and are `#CIRC!`.
+use crate::column::Column;
 use crate::dates::{self, Kind};
 use crate::eval::{Criterion, Eval, Stop, TEXT};
 use crate::face::{Face, Kept};
@@ -24,8 +25,6 @@ pub enum State { Done, /** Its value is to be computed again. */ Waiting, /** It
 
 #[derive(Clone, Debug)]
 pub struct Cell { pub value: Value, pub formula: Option<Rc<Formula>>, /** Its number in the book's styles. */ pub style: u16, pub state: State }
-
-pub type Column = BTreeMap<u32, Cell>;
 
 /// Cells one under another with the same formula: what depends on what is looked up for all of them at once.
 struct Run { last: u32, formula: Rc<Formula> }
@@ -88,9 +87,9 @@ impl Sheet {
     fn new(name: &str) -> Self { Self { name: name.into(), columns: Vec::new(), runs: BTreeMap::new(), look: Look::default() } }
     pub fn columns_in(&self, (first, last): (u32, u32)) -> impl Iterator<Item = (u32, &Column)> { (first..).zip(self.columns.iter().skip(first as usize).take((last - first) as usize + 1)) }
     /// How many columns and rows from the first have something.
-    pub fn used(&self) -> (u32, u32) { (self.columns.iter().rposition(|column| !column.is_empty()).map_or(0, |last| last as u32 + 1), self.columns.iter().filter_map(|column| column.last_key_value()).map(|(row, _)| row + 1).max().unwrap_or(0)) }
-    fn cell(&self, column: u32, row: u32) -> Option<&Cell> { self.columns.get(column as usize)?.get(&row) }
-    fn cell_mut(&mut self, column: u32, row: u32) -> Option<&mut Cell> { self.columns.get_mut(column as usize)?.get_mut(&row) }
+    pub fn used(&self) -> (u32, u32) { (self.columns.iter().rposition(|column| !column.is_empty()).map_or(0, |last| last as u32 + 1), self.columns.iter().filter_map(Column::last).map(|row| row + 1).max().unwrap_or(0)) }
+    fn cell(&self, column: u32, row: u32) -> Option<&Cell> { self.columns.get(column as usize)?.get(row) }
+    fn cell_mut(&mut self, column: u32, row: u32) -> Option<&mut Cell> { self.columns.get_mut(column as usize)?.get_mut(row) }
 
     fn unrun(&mut self, column: u32, row: u32) {
         let Some((&(_, first), _)) = self.runs.range(..=(column, row)).next_back().filter(|((at, _), run)| *at == column && run.last >= row) else { return };
@@ -243,7 +242,7 @@ impl Book {
     fn take(&mut self, at: At) {
         let Some(sheet) = self.sheet_mut(at.sheet) else { return };
         if sheet.cell(at.column, at.row).is_some_and(|cell| cell.formula.is_some()) { sheet.unrun(at.column, at.row); }
-        if let Some(column) = sheet.columns.get_mut(at.column as usize) { column.remove(&at.row); }
+        if let Some(column) = sheet.columns.get_mut(at.column as usize) { column.remove(at.row); }
     }
     // It has this cell, as it is; a formula is to be computed.
     fn place(&mut self, at: At, cell: Cell) {
@@ -270,7 +269,8 @@ impl Book {
     }
     /// These areas get these cells as they are, and have nothing else.
     pub fn put(&mut self, areas: &[Area], cells: Vec<(At, Cell)>) {
-        for area in areas { for (at, _) in self.held(*area) { self.take(at); } }
+        // From the last on: a cell at the end goes without the others moving up.
+        for area in areas { for (at, _) in self.held(*area).into_iter().rev() { self.take(at); } }
         for (at, cell) in cells { self.place(at, cell); }
         // Many places changed at once: looking up what depends on each would take longer than computing all.
         if areas.len() > 64 { self.all_wait(); } else { self.changed(areas.to_vec()); }
@@ -313,7 +313,7 @@ impl Book {
         let Some(sheet) = self.sheet_mut(at.sheet).filter(|_| at.column < COLUMNS && at.row < ROWS) else { return };
         let usual = sheet.look.style(at.column, at.row);
         match sheet.cell_mut(at.column, at.row) {
-            Some(cell) => { cell.style = style; if style == usual && cell.value == Value::Empty && cell.formula.is_none() { sheet.columns[at.column as usize].remove(&at.row); } }
+            Some(cell) => { cell.style = style; if style == usual && cell.value == Value::Empty && cell.formula.is_none() { sheet.columns[at.column as usize].remove(at.row); } }
             None if style != usual => {
                 if sheet.columns.len() <= at.column as usize { sheet.columns.resize_with(at.column as usize + 1, Column::new); }
                 sheet.columns[at.column as usize].insert(at.row, Cell { value: Value::Empty, formula: None, style, state: State::Done });
@@ -493,11 +493,7 @@ impl Book {
                 sheet.look.rows = sheet.look.rows.shifted(shift);
             } else { sheet.look.columns = sheet.look.columns.shifted(shift); sheet.look.widths = sheet.look.widths.iter().filter_map(|(&column, &width)| Some((shift.place(column)?, width))).collect(); }
             if shift.rows {
-                for column in &mut sheet.columns {
-                    let mut after = column.split_off(&at);
-                    if shift.count < 0 { after = after.split_off(&at.saturating_add(count)); }
-                    column.extend(after.into_iter().map(|(row, cell)| (if shift.count < 0 { row - count } else { row + count }, cell)));
-                }
+                for column in &mut sheet.columns { column.shift(at, shift.count); }
             } else {
                 let columns = sheet.columns.len();
                 if shift.count < 0 { sheet.columns.drain((at as usize).min(columns)..(at.saturating_add(count) as usize).min(columns)); }
@@ -540,7 +536,7 @@ impl Book {
             let Sheet { columns, runs, .. } = sheet;
             for (column, held) in columns.iter().enumerate() {
                 let mut run: Option<(u32, Run)> = None;
-                for (&row, cell) in held {
+                for (&row, cell) in held.iter() {
                     let Some(formula) = &cell.formula else { continue };
                     match &mut run {
                         Some((_, run)) if run.last + 1 == row && Rc::ptr_eq(&run.formula, formula) => run.last = row,
