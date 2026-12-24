@@ -171,12 +171,13 @@ struct Joining { bss: Bss, secret: Option<Secret>, until: u64 }
 struct Held { frames: Vec<u8>, slots: [(usize, u64); HELD_FRAMES], head: usize, count: usize, dropped: u64 }
 
 impl Held {
-    fn push(&mut self, frame: &[u8], now: u64) {
-        if self.count == HELD_FRAMES { self.dropped += 1; return; }
+    fn push(&mut self, frame: &[u8], now: u64) -> Result<(), Error> {
+        if self.count == HELD_FRAMES { self.dropped += 1; return Err(Error::Busy); }
         let at = (self.head + self.count) % HELD_FRAMES;
         self.frames[at * ETHERNET_MAX..at * ETHERNET_MAX + frame.len()].copy_from_slice(frame);
         self.slots[at] = (frame.len(), now);
         self.count += 1;
+        Ok(())
     }
     fn pop(&mut self) { self.head = (self.head + 1) % HELD_FRAMES; self.count -= 1; }
 }
@@ -217,7 +218,7 @@ impl Station {
     pub fn networks(&self) -> &List { &self.list }
     /// The network joined or being joined.
     pub fn network(&self) -> Option<&Bss> { self.join.as_ref().map(|j| &j.bss) }
-    /// Frames held back now, and those dropped unsent in all.
+    /// Frames held back now, and those dropped or refused from the queue in all.
     pub fn holding(&self) -> usize { self.held.count }
     pub fn dropped(&self) -> u64 { self.held.dropped }
 
@@ -435,21 +436,36 @@ impl Station {
     pub fn send(&mut self, frame: &[u8], now: u64, radio: &mut dyn Radio) -> Result<(), Error> {
         if self.state != State::Joined { return Err(Error::NoDevice); }
         if !(ETHERNET_MIN..=ETHERNET_MAX).contains(&frame.len()) || frame[6..12] != self.own { return Err(Error::Invalid); }
-        if self.held.count > 0 || radio.send(frame) == Err(Fault::Busy) { self.held.push(frame, now); }
-        self.flush(now, radio);
-        Ok(())
+        // Drain older frames first. Only Busy says the radio took nothing and may be asked again.
+        if self.flush(now, radio) { return Err(Error::NoDevice); }
+        if self.held.count > 0 { return self.held.push(frame, now); }
+        let result = match radio.send(frame) {
+            Err(Fault::Busy) => radio.send(frame),
+            other => other,
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(Fault::Busy) => self.held.push(frame, now),
+            Err(Fault::Gone | Fault::NoDevice) => Err(Error::NoDevice),
+            Err(_) => Err(Error::Invalid),
+        }
     }
 
     /// The frames held back, oldest first, until the radio is busy again; one past HOLD_MS, or any once the link is
     /// down, is dropped.
-    pub fn flush(&mut self, now: u64, radio: &mut dyn Radio) {
+    /// Return true on an unanswered send. Do not wait on the same radio again in this turn.
+    pub fn flush(&mut self, now: u64, radio: &mut dyn Radio) -> bool {
         while self.held.count > 0 {
             let (len, since) = self.held.slots[self.held.head];
             if self.state != State::Joined || now.saturating_sub(since) > HOLD_MS { self.held.pop(); self.held.dropped += 1; continue; }
             let at = self.held.head * ETHERNET_MAX;
-            if radio.send(&self.held.frames[at..at + len]) == Err(Fault::Busy) { break; }
+            let result = radio.send(&self.held.frames[at..at + len]);
+            if result == Err(Fault::Busy) { break; }
             self.held.pop();
+            if result.is_err() { self.held.dropped += 1; }
+            if result == Err(Fault::Gone) { return true; }
         }
+        false
     }
 
     /// Whether a frame the radio received goes to the stack: joined, and an Ethernet frame's length.

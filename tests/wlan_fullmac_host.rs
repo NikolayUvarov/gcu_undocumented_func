@@ -83,6 +83,8 @@ struct Fake {
     sent: Vec<Vec<u8>>,
     // Sends answered busy before the radio takes one again.
     busy: usize,
+    send_fault: Option<Fault>,
+    attempted: usize,
 }
 
 impl Radio for Fake {
@@ -103,7 +105,9 @@ impl Radio for Fake {
     }
     fn leave(&mut self) -> Result<(), Fault> { self.leaves += 1; Ok(()) }
     fn send(&mut self, frame: &[u8]) -> Result<(), Fault> {
+        self.attempted += 1;
         if self.busy > 0 { self.busy -= 1; return Err(Fault::Busy); }
+        if let Some(fault) = self.send_fault.take() { return Err(fault); }
         self.sent.push(frame.to_vec());
         Ok(())
     }
@@ -586,7 +590,8 @@ fn frames_go_both_ways_and_busy_ones_are_held_in_order() {
     assert_ne!(radio.sent.last().unwrap(), &ethernet(OWN, 60, 6));
     // At most HELD_FRAMES are held.
     radio.busy = 1000;
-    for n in 0..HELD_FRAMES + 1 { s.send(&ethernet(OWN, 60, n as u8), 4000, &mut radio).unwrap(); }
+    for n in 0..HELD_FRAMES { s.send(&ethernet(OWN, 60, n as u8), 4000, &mut radio).unwrap(); }
+    assert_eq!(s.send(&ethernet(OWN, 60, HELD_FRAMES as u8), 4000, &mut radio), Err(Error::Busy));
     assert_eq!((s.holding(), s.dropped()), (HELD_FRAMES, 2));
     // The link down: those held are dropped, none sent.
     radio.busy = 0;
@@ -656,4 +661,50 @@ fn a_gone_radio_withdraws_the_link_a_join_and_a_scan_without_calling_it() {
     assert_eq!(s.tick(SCAN_MS + 1, &mut radio, &mut k), Note::None);
     // Nothing under way: nothing to withdraw.
     assert_eq!(station(&mut radio).gone(), None);
+}
+
+#[test]
+fn fullmac_refusal_is_not_acceptance_or_permission_to_replay() {
+    for fault in [Fault::Failed, Fault::Invalid, Fault::Empty, Fault::Unsupported, Fault::NoDevice, Fault::Gone] {
+        let mut radio = Fake::default();
+        let mut s = scanned(&mut radio, vec![heard(1, b"HOME", 6, 50, wpa2())]);
+        s.join_avoiding(b"HOME", Some(Secret::Kept), &[], 100, &mut radio, &mut keys(&[b"HOME"])).unwrap();
+        s.event(&event(Happened::LinkUp, ap(1), 6, Cause::None, 0), 200, &mut radio);
+        let error = if matches!(fault, Fault::NoDevice | Fault::Gone) { Error::NoDevice } else { Error::Invalid };
+        for busy in [0, 1] {
+            radio.busy = busy;
+            radio.send_fault = Some(fault);
+            let start = radio.attempted;
+            assert_eq!(s.send(&ethernet(OWN, 60, 1), 210, &mut radio), Err(error));
+            assert_eq!((radio.attempted - start, s.holding(), radio.sent.len()), (busy + 1, 0, 0));
+        }
+        radio.busy = 3;
+        s.send(&ethernet(OWN, 60, 2), 220, &mut radio).unwrap();
+        s.send(&ethernet(OWN, 60, 3), 221, &mut radio).unwrap();
+        assert_eq!(s.holding(), 2);
+        radio.send_fault = Some(fault);
+        assert_eq!(s.flush(222, &mut radio), fault == Fault::Gone);
+        assert_eq!(s.holding(), usize::from(fault == Fault::Gone));
+        assert!(!s.flush(223, &mut radio));
+        assert_eq!((s.holding(), s.dropped()), (0, 1));
+        assert_eq!(radio.sent, vec![ethernet(OWN, 60, 3)]);
+        s.send(&ethernet(OWN, 60, 4), 224, &mut radio).unwrap();
+        assert_eq!(radio.sent, vec![ethernet(OWN, 60, 3), ethernet(OWN, 60, 4)]);
+    }
+}
+
+#[test]
+fn unanswered_held_send_ends_this_turn_without_replaying_the_frame() {
+    let mut radio = Fake::default();
+    let mut s = scanned(&mut radio, vec![heard(1, b"HOME", 6, 50, wpa2())]);
+    s.join_avoiding(b"HOME", Some(Secret::Kept), &[], 100, &mut radio, &mut keys(&[b"HOME"])).unwrap();
+    s.event(&event(Happened::LinkUp, ap(1), 6, Cause::None, 0), 200, &mut radio);
+    radio.busy = HELD_FRAMES + 1;
+    for n in 0..HELD_FRAMES { s.send(&ethernet(OWN, 60, n as u8), 210, &mut radio).unwrap(); }
+    radio.send_fault = Some(Fault::Gone);
+    let attempts = radio.attempted;
+    assert_eq!(s.send(&ethernet(OWN, 60, 99), 211, &mut radio), Err(Error::NoDevice));
+    assert_eq!((radio.attempted - attempts, s.holding(), s.dropped()), (1, HELD_FRAMES - 1, 1));
+    assert!(!s.flush(212, &mut radio));
+    assert_eq!(radio.sent, (1..HELD_FRAMES).map(|n| ethernet(OWN, 60, n as u8)).collect::<Vec<_>>());
 }

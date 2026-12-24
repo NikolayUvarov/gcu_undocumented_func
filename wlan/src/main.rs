@@ -809,7 +809,10 @@ impl Wlan {
         let due = self.asking.due(now, POLL_MS as u64);
         let mut brought = false;
         if let Some(full) = self.full.as_mut() {
-            if full.holding() > 0 { full.flush(now, &mut radio); self.busy_ms = now; }
+            if full.holding() > 0 {
+                self.busy_ms = now;
+                if full.flush(now, &mut radio) { return; }
+            }
         }
         for _ in 0..if due { EVENTS } else { 0 } {
             let Ok(Ok(event)) = radio_call(self.deadline, || wlanfm::event(RADIO)) else { break };
@@ -824,7 +827,7 @@ impl Wlan {
             let dropped = full.dropped();
             let (said, said_ms) = self.full_said;
             if dropped != said && (said_ms == 0 || now.saturating_sub(said_ms) >= 60_000) {
-                mind::println!("[WLAN] {} FRAMES THE RADIO HELD BACK AS BUSY DROPPED UNSENT IN ALL ({} MORE): PAST {} MS, BEHIND {} WAITING, OR THE LINK DOWN", dropped, dropped - said, HOLD_MS, HELD_FRAMES);
+                mind::println!("[WLAN] {} FRAMES DROPPED FROM THE FULLMAC QUEUE IN ALL ({} MORE): PAST {} MS, BEHIND {} WAITING, LINK DOWN OR SEND FAILED", dropped, dropped - said, HOLD_MS, HELD_FRAMES);
                 self.full_said = (dropped, now);
             }
         }
@@ -923,7 +926,11 @@ impl Wlan {
                     sent
                 };
                 if sent.is_ok() { self.counters.sent += 1; }
-                net::reply_send(call, sent.map_err(|e| if e == dot11::Error::NoDevice { net::Error::NoDevice } else { net::Error::Invalid }))
+                net::reply_send(call, sent.map_err(|e| match e {
+                    dot11::Error::NoDevice => net::Error::NoDevice,
+                    dot11::Error::Busy if self.full.is_some() => net::Error::Busy,
+                    _ => net::Error::Invalid,
+                }))
             }
             net::Request::Receive => {
                 // Frames the radio holds first, so one that came since the last turn is answered now, not at the next ask.
