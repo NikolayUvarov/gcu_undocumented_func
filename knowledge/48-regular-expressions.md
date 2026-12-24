@@ -29,6 +29,25 @@ What [257-APP-0286](../issues-done/257-APP-0286-regular-expressions-in-edit.done
 
 A line may end in CR LF: `$` is before it, `\n` takes both characters, and `.` neither.
 
+## Lines of a large text, as `grep` wants them
+
+[257-APP-0287](../issues-done/257-APP-0287-a-search-across-files.done), `search/src/grep.rs`: the text is searched in blocks of 64 KiB of whole lines, not line by line. Where nothing matches, the block is passed over at the speed of the table of first bytes.
+
+- **Why it finds the same lines:** a match within one line is also a match of the block at the same place, since `^`, `$` and `\b` look at the line's end in both. So the first match in the block is not after the first line that matches.
+- **The exception** is an expression with `\n`, whose match may go over a line's end. The line it begins in is then searched by itself, and the search goes on from the next line.
+- **Checked** by 4000 random texts and expressions against a search of each line by itself (`tests/search_host.rs`).
+- **Time over 7.4 MiB of 165 000 lines,** the best of five runs on the host, before (`mind::pattern`, line by line) and after:
+
+| Expression | Before | After |
+|---|---|---|
+| `zebra`, in no line | 44 ms | 7 ms |
+| the same with `-i` | 87 ms | 7 ms |
+| `a`, in every line | 31 ms | 22 ms |
+| `[0-9]*77 of`, in 5466 lines | 94 ms | 52 ms |
+| `^line.*9$`, in no line, though each begins as it asks | 48 ms | 187 ms |
+
+The last row is the price of threads: `.*` keeps one alive to each line's end, where the backtracking matcher tries `9` from the end of the line back and gives up.
+
 ## Figures
 
 - **Replacing 165 000 matches** in a text of 7.4 MiB: 60 ms for `line`, 150 ms for `line (\d+) of a (\w+)`, cases ignored. In QEMU x86-64 without KVM the second took 3 s in `edit`, with its drawing and the test's own waiting.

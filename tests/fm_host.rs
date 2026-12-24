@@ -24,6 +24,8 @@ mod buffer;
 mod document;
 #[path = "../edit/src/editor.rs"]
 mod editor;
+#[path = "../edit/src/across.rs"]
+mod across;
 #[path = "../edit/src/find.rs"]
 mod find;
 #[path = "../libmind/src/regex.rs"]
@@ -1515,4 +1517,47 @@ fn the_system_clipboard_in_fms_editor_and_command_line() {
     assert!(fm.command.is_empty());
     fm.edit("ram:clip.txt", true, &mut plain);
     assert!(!fm.editor.as_ref().unwrap().system);
+}
+
+#[test]
+fn files_searched_from_the_editor() {
+    // 257-APP-0287: Shift+F3 in fm's editor searches the files of a directory, on every volume fm reads.
+    let mut disk = Mem::sample();
+    disk.dirs.push("ram:notes".into());
+    disk.add_file("ram:notes/a.txt", b"one\ntwo old\n");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.load(0, "docs", Some("notes.txt"), &mut disk);
+    fm.key(f(4), &mut disk);
+    fm.key(shift_f(3), &mut disk);
+    typed(&mut fm, &mut disk, "OLD");
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.busy(), "{}", fm.status());
+    run(&mut fm, &mut disk);
+    assert!(fm.status().contains("DIALOG=FOUND") && fm.status().contains("PLACE=1/1 SEARCHED=2 STATE=DONE"), "{}", fm.status());
+    assert!(screen_has(&draw(&mut fm, 100, 30), " old/notes.md:1: old"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert_eq!((fm.editor.as_ref().unwrap().file().path.as_str(), fm.editor.as_ref().unwrap().file().selection()), ("docs/old/notes.md", Some((0, 3))));
+    // Another volume, its directory typed; then the whole of it.
+    for (dir, place) in [("ram:notes", " a.txt:2: two old"), ("ram:", " notes/a.txt:2: two old"), ("ram:/", " notes/a.txt:2: two old"), ("A:/docs/old", " notes.md:1: old")] {
+        fm.key(shift_f(3), &mut disk);
+        fm.key(code(KEY_TAB), &mut disk);
+        fm.key(code(KEY_TAB), &mut disk);
+        clear_line(&mut fm, &mut disk);
+        typed(&mut fm, &mut disk, dir);
+        fm.key(code(KEY_ENTER), &mut disk);
+        run(&mut fm, &mut disk);
+        assert!(screen_has(&draw(&mut fm, 100, 30), place), "{}: {:#?}", dir, draw(&mut fm, 100, 30));
+        fm.key(code(KEY_ESC), &mut disk);
+    }
+    // The boot disk whole: everything fm lists there.
+    fm.key(shift_f(3), &mut disk);
+    fm.key(code(KEY_TAB), &mut disk);
+    fm.key(code(KEY_TAB), &mut disk);
+    clear_line(&mut fm, &mut disk);
+    typed(&mut fm, &mut disk, "/");
+    fm.key(code(KEY_ENTER), &mut disk);
+    run(&mut fm, &mut disk);
+    let screen = draw(&mut fm, 100, 30);
+    assert!(screen_has(&screen, " docs/old/notes.md:1: old") && screen_has(&screen, "1 line in 1 of "), "{:#?}", screen);
 }

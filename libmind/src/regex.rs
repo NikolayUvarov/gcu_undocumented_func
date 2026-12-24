@@ -1,4 +1,4 @@
-//! Regular expressions for programs that search in texts (257-APP-0286): `edit`'s find and replace.
+//! Regular expressions for programs that search in texts (257-APP-0286): `edit`'s find and replace, and `grep`.
 //!
 //! An expression is compiled to a small program whose threads walk the text together (Pike's machine), so a search takes
 //! time by the text's length times the expression's, whatever the expression: no input makes it go back over the text.

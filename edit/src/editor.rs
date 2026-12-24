@@ -3,7 +3,8 @@
 use crate::abi::{KEY_DOWN, KEY_F1, KEY_UP, POINTER_LEFT};
 use crate::buffer::Refused;
 use crate::document::{join, parent, same, Changed, Document};
-use crate::find::{self, Asking, Finder, Query, Told, ANSWERS};
+use crate::across::{Across, Files, State};
+use crate::find::{self, Asking, Finder, Purpose, Query, Told, ANSWERS};
 use crate::keys::{self, Code, Key};
 use crate::regex::{Regex, Replacement};
 use crate::tui::widgets::{dialog, fkey_at, fkey_bar, input_dialog, message, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
@@ -35,7 +36,7 @@ pub enum Outcome { Redraw, Ignored, Quit,
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then { Stay, Close, Quit }
 
-pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, Then), Unsaved(usize, Then), Help, Files(ListState), Choose(Chooser) }
+pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, Then), Unsaved(usize, Then), Help, Files(ListState), Choose(Chooser), /** The lines a search across files found. */ Found }
 
 /// A name in a directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,13 +67,13 @@ pub enum Split { None, Beside, Below }
 const TITLES: [&str; 5] = ["File", "Edit", "Search", "View", "Options"];
 const FILE_ITEMS: [&str; 6] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Open files  F4", "Close  F8", "Quit  F10"];
 const EDIT_ITEMS: [&str; 6] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Select all  Ctrl+A"];
-const SEARCH_ITEMS: [&str; 5] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8"];
+const SEARCH_ITEMS: [&str; 7] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3"];
 const VIEW_ITEMS: [&str; 4] = ["Two panes: beside, below, one  F5", "Other pane  F6", "Next file  Ctrl+PgDn", "Previous file  Ctrl+PgUp"];
 const OPTION_ITEMS: [&str; 3] = ["Tab width 4 / 8", "Insert / overwrite  Ins", "Syntax colours on / off"];
 const ITEMS: [&[&str]; 5] = [&FILE_ITEMS, &EDIT_ITEMS, &SEARCH_ITEMS, &VIEW_ITEMS, &OPTION_ITEMS];
-const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Save", "Open", "Files", "Split", "Pane", "Search", "Close", "Menu", "Quit"], shift: ["", "Save as", "", "", "", "", "Next", "", "", ""],
-                                         ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Previous", "Go to", "", ""] };
-const HELP: [&str; 12] = [
+const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Save", "Open", "Files", "Split", "Pane", "Search", "Close", "Menu", "Quit"], shift: ["", "Save as", "In files", "", "", "", "Next", "", "", ""],
+                                         ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "Found", "", "", "", "Previous", "Go to", "", ""] };
+const HELP: [&str; 13] = [
     "Arrows, Home/End, PgUp/PgDn; Ctrl+Home/End: text; Ctrl+←/→: words",
     "Shift + movement selects; Ctrl+A: all; Ctrl+C/X/V: copy, cut, paste",
     "Ctrl+U or Alt+Backspace: undo; Ctrl+Y: redo; Ins: overwrite",
@@ -81,6 +82,7 @@ const HELP: [&str; 12] = [
     "F2: save; Shift+F2: save as; F8: close the file; F10 or Esc: quit",
     "F7: find; Shift+F7: next; Alt+F7: previous; Ctrl+F7: replace",
     "In both: regular expressions, whole words, capitals; Alt+F8: go to line",
+    "Shift+F3: find in the files of a directory; Alt+F3: the lines found",
     "F9: menu (Options: tab width, overwrite, syntax colours); F1: these keys",
     "Files are opened from the first one's directory and those in it.",
     "Line endings (LF or CRLF) and invalid UTF-8 are kept as they are.",
@@ -109,6 +111,11 @@ pub struct Editor {
     // The searches made, the last one last; what was put in place of the last one.
     earlier: Vec<Query>,
     with: String,
+    // The search across files, the last one's names and directory, and the line to go to in a file asked for.
+    across: Option<Across>,
+    names: String,
+    within: Option<String>,
+    going: Option<(String, usize)>,
     /// Asked now and then in a long search: whether the user gave it up.
     pub stop: fn() -> bool,
     // The screen last drawn; where a dialog's list is on it; the tabs, each from a column to one before another.
@@ -130,7 +137,7 @@ impl Editor {
     /// A read-only file says so at once (and READ-ONLY stays in the status line).
     pub fn new(text: Vec<u8>, path: &str, read_only: bool) -> Self {
         Self { files: alloc::vec![Document::new(text, path, read_only)], panes: [0; 2], active: 0, split: Split::None, areas: [Rect::new(0, 1, 80, 20); 2], root: String::from(parent(path)), overwrite: false, tab: 4,
-               clipboard: Vec::new(), system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, notice: read_only.then(|| String::from(Refused::ReadOnly.text())), done: false, earlier: Vec::new(), with: String::new(), stop: || false,
+               clipboard: Vec::new(), system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, notice: read_only.then(|| String::from(Refused::ReadOnly.text())), done: false, earlier: Vec::new(), with: String::new(), across: None, names: String::new(), within: None, going: None, stop: || false,
                size: (80, 22), rows: Rect::default(), buttons_at: [0; ANSWERS.len() + 1], tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, colours: true, then: Then::Stay }
     }
 
@@ -197,6 +204,10 @@ impl Editor {
 
     /// The file `path` read by the program, opened beside those open, or shown if it is one of them.
     pub fn open(&mut self, text: Vec<u8>, path: &str, read_only: bool) {
+        self.opened(text, path, read_only);
+        self.arrive();
+    }
+    fn opened(&mut self, text: Vec<u8>, path: &str, read_only: bool) {
         if self.shown(path) { return; }
         let new = text.is_empty();
         let file = Document::new(text, path, read_only);
@@ -220,7 +231,7 @@ impl Editor {
     }
 
     /// The program could not do what was asked.
-    pub fn refused(&mut self, why: String) { self.say(false, why); }
+    pub fn refused(&mut self, why: String) { self.going = None; self.say(false, why); }
 
     /// The names in the directory `dir`, asked for with `Outcome::List`.
     pub fn listed(&mut self, dir: &str, mut entries: Vec<Entry>) {
@@ -319,16 +330,16 @@ impl Editor {
     }
 
     // The dialog that asks what to find, or also what to put there; a selection of several lines is what it offers to stay in.
-    fn asks(&mut self, replace: bool) {
+    fn asks(&mut self, purpose: Purpose) {
         let file = self.file();
         let selection = file.selection().map(|(start, end)| file.buffer.line_of(start) != file.buffer.line_of(end));
-        self.dialog = Some(Dialog::Find(Finder::new(replace, self.earlier.last(), &self.with, selection)));
+        self.dialog = Some(Dialog::Find(Finder::new(purpose, self.earlier.last(), &self.with, selection)));
     }
 
     // Selects the next match of the last search, or the one before.
     fn find(&mut self, back: bool) {
-        let Some(query) = self.earlier.last().cloned() else { return self.asks(false) };
-        let Ok(regex) = query.compile() else { return self.asks(false) };
+        let Some(query) = self.earlier.last().cloned() else { return self.asks(Purpose::Find) };
+        let Ok(regex) = query.compile() else { return self.asks(Purpose::Find) };
         let file = self.file();
         let from = file.selection().unwrap_or((file.cursor, file.cursor));
         let Some(text) = file.buffer.copied() else { return self.told(Err(Refused::NoMemory)) };
@@ -348,12 +359,23 @@ impl Editor {
         let query = finder.query();
         if query.text.is_empty() { return; }
         let regex = match query.compile() { Ok(regex) => regex, Err(why) => { finder.wrong_in(false, why); self.dialog = Some(Dialog::Find(finder)); return; } };
-        let with = if finder.replace { finder.replacement(&regex, self.file().line_ending()) } else { Ok(Replacement::literal("")) };
+        let with = if finder.purpose == Purpose::Replace { finder.replacement(&regex, self.file().line_ending()) } else { Ok(Replacement::literal("")) };
         let with = match with { Ok(with) => with, Err(why) => { finder.wrong_in(true, why); self.dialog = Some(Dialog::Find(finder)); return; } };
         self.earlier.retain(|one| *one != query);
         if self.earlier.len() == EARLIER { self.earlier.remove(0); }
-        self.earlier.push(query);
-        if !finder.replace { return self.find(false); }
+        self.earlier.push(query.clone());
+        match finder.purpose {
+            Purpose::Find => return self.find(false),
+            Purpose::Replace => {}
+            Purpose::Across => {
+                // `/` and `A:/` are the boot disk's root.
+                let within = finder.within().trim_end_matches('/');
+                let within = within.strip_prefix("A:").or(within.strip_prefix("a:")).unwrap_or(within).trim_start_matches('/');
+                (self.names, self.within) = (String::from(finder.names()), Some(String::from(within)));
+                if let Ok(across) = Across::new(query, finder.names(), within) { (self.across, self.dialog) = (Some(across), Some(Dialog::Found)); }
+                return;
+            }
+        }
         self.with = String::from(finder.with());
         if let Err(why) = self.file().writable() { return self.told(Err(why)); }
         let (file, selection) = (self.file(), self.file().selection());
@@ -362,6 +384,39 @@ impl Editor {
         let rest = file.buffer.len() - to;
         if finder.ask { return self.ask(Asking { regex, with, rest, count: 0, button: 0 }, from, true); }
         self.replace_all(&regex, &with, from, rest, 0);
+    }
+
+    // The dialog of a search across files: in the last one's directory, or the active file's.
+    fn asks_across(&mut self) {
+        let within = self.within.as_deref().unwrap_or(if self.file().path.is_empty() { &self.root } else { parent(&self.file().path) });
+        self.dialog = Some(Dialog::Find(Finder::across(self.earlier.last(), &self.names, if within.is_empty() { "/" } else { within })));
+    }
+
+    /// Whether a search across files goes on: while its list is shown.
+    pub fn busy(&self) -> bool { matches!(self.dialog, Some(Dialog::Found)) && self.across.as_ref().is_some_and(|across| across.state == State::Running) }
+    /// A part of that search: a directory listed, or a part of a file read.
+    pub fn work(&mut self, disk: &mut dyn Files) {
+        let mut stop = self.stop;
+        if let Some(across) = self.across.as_mut().filter(|_| matches!(self.dialog, Some(Dialog::Found))) { across.step(disk, &self.files, &mut stop); }
+    }
+
+    // The chosen line of the list is gone to, its file opened if it is not.
+    fn go(&mut self) -> Outcome {
+        let Some(across) = &self.across else { return Outcome::Redraw };
+        let Some(place) = across.places.get(across.list.selected) else { self.dialog = Some(Dialog::Found); return Outcome::Redraw };
+        let path = across.paths[place.file].clone();
+        self.going = Some((path.clone(), place.line));
+        if self.shown(&path) { self.arrive(); Outcome::Redraw } else { Outcome::Open(path) }
+    }
+    // In the file gone to: what was found in the line, or the line itself where the file has changed since.
+    fn arrive(&mut self) {
+        let (Some((path, line)), Some(across)) = (self.going.take(), &self.across) else { return };
+        let file = &mut self.files[self.panes[self.active]];
+        if !same(&file.path, &path) { return; }
+        let at = file.buffer.line_start(line.min(file.buffer.line_count() - 1));
+        file.move_to(at, false);
+        let (Some(text), mut stop) = (file.buffer.copied(), self.stop) else { return };
+        if let Ok(Some((start, end))) = crate::regex::Search::new(&across.regex).find(&text, at, &mut stop) { if file.buffer.line_of(start) == line { file.select(start, end); } }
     }
 
     fn replace_all(&mut self, regex: &Regex, with: &Replacement, from: usize, rest: usize, before: usize) {
@@ -419,11 +474,13 @@ impl Editor {
             (1, 3) => return self.copied(false),
             (1, 4) => return self.pasted(),
             (1, _) => { let file = self.file_mut(); let end = file.buffer.len(); file.select(0, end); }
-            (2, 0) => self.asks(false),
+            (2, 0) => self.asks(Purpose::Find),
             (2, 1) => self.find(false),
             (2, 2) => self.find(true),
-            (2, 3) => self.asks(true),
-            (2, _) => self.dialog = Some(Dialog::Goto(InputLine::new())),
+            (2, 3) => self.asks(Purpose::Replace),
+            (2, 4) => self.dialog = Some(Dialog::Goto(InputLine::new())),
+            (2, 6) if self.across.is_some() => self.dialog = Some(Dialog::Found),
+            (2, _) => self.asks_across(),
             (3, 0) => self.set_split(match self.split { Split::None => Split::Beside, Split::Beside => Split::Below, Split::Below => Split::None }),
             (3, 1) => self.other_pane(),
             (3, 2) => self.step(1),
@@ -516,6 +573,17 @@ impl Editor {
                 Code::Enter => { self.show(list.selected); false }
                 _ => { list.key(key, self.files.len(), height); true }
             },
+            Dialog::Found => {
+                let Some(across) = &mut self.across else { return Outcome::Redraw };
+                match key.code() {
+                    // The first Esc ends the search, the next one closes the list; closed by F3 it goes on when shown again.
+                    Code::Esc if across.state == State::Running => { across.state = State::Stopped; true }
+                    Code::Esc | Code::F(10) => false,
+                    Code::F(3) => { if key.shift() { self.asks_across(); } false }
+                    Code::Enter => return self.go(),
+                    _ => { across.list.key(key, across.places.len(), height); true }
+                }
+            }
             Dialog::Choose(chooser) => {
                 let (entries, new) = chooser.offered();
                 let len = entries.len() + new.is_some() as usize;
@@ -543,6 +611,7 @@ impl Editor {
                 if let Some(Dialog::Ask(asking)) = self.dialog.take() { self.answer(asking, answer); }
                 return Outcome::Redraw;
             }
+            Some(Dialog::Found) => match &mut self.across { Some(across) => { let len = across.places.len(); (&mut across.list, len) } None => return Outcome::Ignored },
             Some(Dialog::Choose(chooser)) => { let len = { let (entries, new) = chooser.offered(); entries.len() + new.is_some() as usize }; (&mut chooser.list, len) }
             _ => return Outcome::Ignored,
         };
@@ -556,6 +625,7 @@ impl Editor {
         list.selected = row;
         match self.dialog.take() {
             Some(Dialog::Choose(chooser)) => self.chosen(&chooser),
+            Some(Dialog::Found) => self.go(),
             _ => { self.show(row); Outcome::Redraw }
         }
     }
@@ -659,7 +729,7 @@ impl Editor {
             Code::Esc | Code::F(10) => return self.quit(),
             Code::F(1) => self.dialog = Some(Dialog::Help),
             Code::F(2) => return self.command(0, if shift { 2 } else { 1 }),
-            Code::F(3) => return self.command(0, 0),
+            Code::F(3) => return if shift { self.command(2, 5) } else if alt { self.command(2, 6) } else { self.command(0, 0) },
             Code::F(4) => return self.command(0, 3),
             Code::F(5) => return self.command(3, 0),
             Code::F(6) => return self.command(3, 1),
@@ -801,6 +871,31 @@ impl Editor {
                 }
                 None
             }
+            Dialog::Found => {
+                let across = self.across.as_mut()?;
+                let height = rows(grid.rows);
+                let inner = dialog(grid, &format!("Found: {}", across.query.text), grid.cols.saturating_sub(4).min(160), height + 4, theme);
+                let width = inner.w.saturating_sub(2);
+                let told = if across.state == State::Running { format!("{}. Searching {}", across.told(), across.at()) } else { across.told() };
+                grid.text_max(inner.x + 1, inner.y, &told, width, theme.dialog);
+                self.rows = Rect::new(inner.x, inner.y + 1, inner.w, inner.h.saturating_sub(2));
+                across.list.scroll(across.places.len(), self.rows.h);
+                // The paths from the directory searched.
+                let skip = if across.root.is_empty() || across.root.ends_with(':') { across.root.len() } else { across.root.len() + 1 };
+                for (row, (index, place)) in across.places.iter().enumerate().skip(across.list.top).take(self.rows.h).enumerate() {
+                    let (y, chosen) = (self.rows.y + row, index == across.list.selected);
+                    let style = if chosen { theme.selected } else { theme.dialog };
+                    let path = &across.paths[place.file];
+                    grid.text_padded(inner.x, y, &format!(" {}:{}: ", path.get(skip..).unwrap_or(path), place.line + 1), inner.w, style);
+                    let start = 1 + path.get(skip..).unwrap_or(path).chars().count() + 1 + (place.line + 1).ilog10() as usize + 1 + 2;
+                    for (at, c) in place.text.chars().enumerate().take_while(|(at, _)| start + at < inner.w) {
+                        grid.put(inner.x + start + at, y, c, if !chosen && at >= place.found.0 && at < place.found.1 { theme.dialog_frame } else { style });
+                    }
+                }
+                let hint = if across.state == State::Running { "Enter: go there; Esc: stop; Alt+F3: later" } else { "Enter: go there; Shift+F3: search again; Esc: close" };
+                grid.text_max(inner.x + 1, inner.bottom().saturating_sub(1), hint, width, theme.dialog);
+                None
+            }
             Dialog::Choose(chooser) => {
                 let height = rows(grid.rows);
                 let title = format!("Open: {}", if chooser.dir.is_empty() { "/" } else { &chooser.dir });
@@ -823,11 +918,12 @@ impl Editor {
 
     /// One line of state for the log after each key (tests follow it).
     pub fn status(&self) -> String {
-        let dialog = match self.dialog { None => "NONE", Some(Dialog::Find(ref finder)) => if finder.replace { "REPLACE" } else { "FIND" }, Some(Dialog::Ask(_)) => "ASK", Some(Dialog::Goto(_)) => "GOTO", Some(Dialog::SaveAs(..)) => "SAVEAS",
+        let dialog = match self.dialog { None => "NONE", Some(Dialog::Find(ref finder)) => match finder.purpose { Purpose::Find => "FIND", Purpose::Replace => "REPLACE", Purpose::Across => "ACROSS" }, Some(Dialog::Found) => "FOUND", Some(Dialog::Ask(_)) => "ASK", Some(Dialog::Goto(_)) => "GOTO", Some(Dialog::SaveAs(..)) => "SAVEAS",
                                          Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN" };
         let file = self.file();
         let mut status = format!("LINE={} COL={} BYTES={} LINES={} MODIFIED={} DIALOG={} MENU={}", file.line() + 1, file.column_of(file.cursor, self.tab) + 1, file.buffer.len(), file.buffer.line_count(),
                                  file.buffer.modified() as u8, dialog, self.menu.open as u8);
+        if let (Some(Dialog::Found), Some(across)) = (&self.dialog, &self.across) { status += &format!(" PLACE={}/{} SEARCHED={} STATE={}", (across.list.selected + 1).min(across.places.len()), across.places.len(), across.searched, match across.state { State::Running => "RUNNING", State::Done => "DONE", State::Stopped => "STOPPED", State::Full => "FULL" }); }
         if self.files.len() > 1 { status += &format!(" FILE={}/{}", self.panes[self.active] + 1, self.files.len()); }
         if self.split != Split::None { status += &format!(" PANE={} {}", self.active + 1, if self.split == Split::Beside { "BESIDE" } else { "BELOW" }); }
         status

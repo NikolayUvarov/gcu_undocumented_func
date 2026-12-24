@@ -112,7 +112,7 @@ print("done: {total}")
 
 - **Встроенные:** `print(…)`, `len`, `str`, `int` (`err`, если не число), `type`, `lines`, `words`,
   `split(текст, разделитель)`, `join(список, разделитель)`, `trim`, `upper`, `lower`, `replace(текст, что, чем)`,
-  `contains` (строка, список или поле записи), `starts_with`, `ends_with`, `match(текст, образец)` (образцы `grep`:
+  `contains` (строка, список или поле записи), `starts_with`, `ends_with`, `match(текст, образец)` (простой образец:
   `.` `*` `[a-z]` `^` `$`), `push(список, элемент)` (новый список), `range(a, b)`, `keys(запись)`, `ok`, `err`, `fail`,
   `is_ok`, `is_err`, `unwrap`.
 - **От оболочки:**
