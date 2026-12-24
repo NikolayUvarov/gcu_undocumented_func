@@ -36,5 +36,5 @@ Found while [`calc`'s dialog on texts](259-APP-0303-how-a-text-is-read.done) was
   - The `edit` and `audio` suites, whole: a picture renamed in `gallery` and a recording in `rec` by `[ OK ]`, one left by `[ Cancel ]`; everything else of the seven programs as before. Both pass (18 minutes, exit 0).
   - All programs that use these widgets build for x86-64; the seven, `wm`, `pins` and the monitors for aarch64 too.
 - **Found, not changed here:** going to a line of a binary file shown as text takes `view` about 7 s in QEMU without KVM (`kernel.elf`, 680 KB), by the keyboard as well: the last page is looked for by walking the last lines again for each row, and these are long.
-- **Not done:** the monitors (`top`, `memmap`, `load`, `hw`, `ipc`, `caps`) read no pointer at all; that is 000-APP-0305.
+- **Not done:** the monitors (`top`, `memmap`, `load`, `hw`, `ipc`, `caps`) read no pointer at all; that is [000-APP-0305](000-APP-0305-monitors-take-the-pointer.done).
 - **Not run:** aarch64 in QEMU; a finger on a phone. In `wm` a finger's press reaches a program as the mouse's does.

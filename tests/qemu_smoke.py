@@ -30021,6 +30021,26 @@ def tablet_suite(vm, wav):
     time.sleep(.5)
     logged(vm, press_words(vm, "[ Do not save ]"), "[CALC] DONE")
     vm.expect("SHELL RESUMED.")
+    # The monitors (000-APP-0305): a column's title sorts, a word at the foot does what its key does, a press goes to a
+    # task and another opens it, one anywhere closes its window; a view by its title.
+    vm.send("top\n")
+    vm.expect("[TOP] READY")
+    time.sleep(.5)
+    logged(vm, press_words(vm, " PID "), "[TOP] SORT=PID ")
+    logged(vm, press_words(vm, "S services"), " HIDE=1 SELECTED=")
+    logged(vm, press_words(vm, "S services"), " HIDE=0 SELECTED=")
+    if "SELECTED=1 " not in logged(vm, press_words(vm, " init "), "[TOP] SORT=PID "):
+        raise AssertionError("the press did not go to init")
+    logged(vm, press_words(vm, " init "), " SELECTED=1 DETAILS=1 ")
+    logged(vm, press_words(vm, "Task 1"), " SELECTED=1 DETAILS=0 ")
+    logged(vm, press_words(vm, "q quit"), "[TOP] DONE")
+    vm.expect("SHELL RESUMED.")
+    vm.send("memmap\n")
+    vm.expect("[MEMMAP] READY")
+    time.sleep(.5)
+    logged(vm, press_words(vm, "4 Quotas"), "[MEMMAP] VIEW=QUOTAS")
+    logged(vm, press_words(vm, "q quit"), "[MEMMAP] DONE")
+    vm.expect("SHELL RESUMED.")
     # wm: top in the top right quarter; its [▲] maximizes it, [×] next to the screen's right edge closes it.
     start = len(vm.log)
     vm.send("wm fm, top\n")
@@ -30176,7 +30196,7 @@ def tablet_suite(vm, wav):
     loud = [i for i, sample in enumerate(left) if sample]
     assert loud, "beep from the menu: no sound"
     beep_demo_tones(left, rate, loud[0])
-    print("PASS: tablet: the VirtIO tablet's positions; fm clicked through it, 10 Quit in the bottom right corner; edit's File > Quit and view's 10 Quit clicked; the buttons of dialogs pressed (000-APP-0304): a name to save under, a text and a book left unsaved, a directory made, a place gone to; wm's [▲] and [×] at the screen's right edge; "
+    print("PASS: tablet: the VirtIO tablet's positions; fm clicked through it, 10 Quit in the bottom right corner; edit's File > Quit and view's 10 Quit clicked; the buttons of dialogs pressed (000-APP-0304): a name to save under, a text and a book left unsaved, a directory made, a place gone to; top and memmap used by presses alone (000-APP-0305): sorted by a title, a task gone to and opened, a view shown; wm's [▲] and [×] at the screen's right edge; "
           "the desktop menu opened by a right click, a program started from its Clocks submenu; the top bar clicked (help, run); uptime in a console window; "
           "beep from the menu: its lines in its console window, its tones in the WAV; play from the menu with nothing to play says so in its window (268-APP-0269); a window dragged by its title marked until the release", flush=True)
 

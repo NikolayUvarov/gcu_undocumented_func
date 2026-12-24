@@ -3,10 +3,12 @@
 use crate::model::*;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::abi::BootInfo;
+use mind::abi::{BootInfo, POINTER_LEFT};
 use mind::idl::{init as lifecycle, sysinfo};
+use mind::input::Input;
 use mind::ipc::Endpoint;
-use mind::tui::widgets::message;
+use mind::keys::{Code, Key};
+use mind::tui::widgets::{message, Buttons};
 use mind::tui::{Terminal, DARK};
 
 /// sysmon through its client endpoint (idl/sysinfo.wit); every call lends its own buffer and copies the reply out.
@@ -139,13 +141,16 @@ pub fn run(info: &'static BootInfo, name: &str, tool: &mut dyn Tool) {
     let mut problem = tool.refresh(&mut client).err();
     mind::println!("[{}] READY {}x{}{}", name, term.cols(), term.rows(), if problem == Some(Problem::NoAccess) { " NO ACCESS TO SYSMON" } else { "" });
     let mut next = mind::time::uptime_ms() as u64 + tool.interval_ms();
+    mind::input::pointer(true);
+    term.show_pointer(true);
     loop {
+        let mut quit = Buttons::default();
         {
             let mut grid = term.grid();
             tool.draw(&mut grid, &DARK);
             match problem {
-                Some(Problem::NoAccess) => { message(&mut grid, "No access to sysmon", &["This program reads system information through a sysmon client", "that its launcher lends it. Start it from the shell."], &["Quit"], 0, &DARK); }
-                Some(Problem::Failed) => { message(&mut grid, "sysmon", &["sysmon is not answering; the data shown is old.", "It is retried at every refresh."], &["OK"], 0, &DARK); }
+                Some(Problem::NoAccess) => quit = message(&mut grid, "No access to sysmon", &["This program reads system information through a sysmon client", "that its launcher lends it. Start it from the shell."], &["Quit"], 0, &DARK),
+                Some(Problem::Failed) => { message(&mut grid, "sysmon", &["sysmon is not answering; the data shown is old.", "It is retried at every refresh."], &[], 0, &DARK); }
                 _ => {}
             }
         }
@@ -158,9 +163,22 @@ pub fn run(info: &'static BootInfo, name: &str, tool: &mut dyn Tool) {
             next = now + tool.interval_ms();
             continue;
         }
-        let Some(key) = mind::input::wait_key((next - now) as usize) else { continue };
-        if problem == Some(Problem::NoAccess) { if key.is_escape() || key.code() == mind::keys::Code::Enter { break; } continue; }
-        match tool.key(key, &mut client) {
+        let input = mind::input::read_input().or_else(|| { mind::time::sleep((next - now) as usize); mind::input::read_input() });
+        let refused = problem == Some(Problem::NoAccess);
+        let flow = match input {
+            None => continue,
+            Some(Input::Key(event)) => {
+                let Some(key) = Key::from_event(event.to_word()) else { continue };
+                if refused { if matches!(key.code(), Code::Esc | Code::Enter) { break; } continue; }
+                tool.key(key, &mut client)
+            }
+            Some(Input::Pointer(p)) => {
+                let held = p.buttons & POINTER_LEFT != 0;
+                if refused { if held && quit.at(p.x, p.y).is_some() { break; } continue; }
+                match tool.pointer(p.x, p.y, held, p.wheel, &mut client) { Flow::Ignored => continue, flow => flow }
+            }
+        };
+        match flow {
             Flow::Quit => break,
             Flow::Refresh => { problem = tool.refresh(&mut client).err(); next = mind::time::uptime_ms() as u64 + tool.interval_ms(); }
             Flow::Redraw | Flow::Ignored => {}

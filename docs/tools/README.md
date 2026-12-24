@@ -272,8 +272,14 @@ Text (wrap on/off, search, go to offset, UTF-8) and hex (offset, 16 bytes per li
   - `Mem`: the machine's memory, the kernel's **frame pool**: the pages it gives programs' images, stacks, screens, heaps and memory objects, used of all and free (`sysinfo.wit` 4.1 `pool`);
   - `Kern`: the **kernel arena**, apart from it: 64 MiB of the kernel's own structures (tasks, endpoints, capability tables), its largest free block, the tasks and the endpoints.
 - **Table:** PID, PPID, NAME, STATE (RUN, READY, SLEEP, SEND, RECV, CALL, IRQ, EXIT), CPU, %CPU, TIME, SYSC/s, HEAP, SHARED, CAPS, EP, BUDGET (the CPU budget the shell's `budget` sets, as ms per period, `*` while the task waits for its next period; 000-APP-0034); services marked. A task's details name its budget and band.
-- **Keys:** P/M/N/T sort by CPU, memory, PID, time; S hide services; t tree by spawner; Enter — details of a task (address-space summary, capabilities, what it waits for); k kill and r restart through `init`'s lifecycle interface (C6) — before C6 the key shows "use KILL in the shell"; `+`/`-` refresh interval; q or Esc quit.
+- **Keys:** P/M/N/T sort by CPU, memory, PID, time, `o` by the next of them (the column it is sorted by stays on a narrow screen); S hide services; t tree by spawner; Enter — details of a task (address-space summary, capabilities, what it waits for); k kill and r restart through `init`'s lifecycle interface (C6) — before C6 the key shows "use KILL in the shell"; `+`/`-` refresh interval; q or Esc quit.
 - %CPU comes from run-time deltas in ns (F5); without them from tick deltas, with the 10 ms resolution stated on screen.
+- **By the mouse or a finger** (000-APP-0305), here and in `memmap`, `load`, `hw`, `ipc` and `caps`:
+  - the words at the foot of the screen do what their keys do. On a narrow screen they take up to four lines instead of being cut;
+  - a press on a line goes to it, and one on the line chosen does what Enter does (a task's details, an endpoint's holders, what a revoke removes). A press anywhere closes such a window;
+  - the wheel moves a list by three lines; a drag moves it with the finger;
+  - a press on the title of a column that the table can be sorted by sorts by it (`top`: PID, %CPU, MEM, TIME; `ipc`: EP, QUEUE, MESSAGES), and one on a view's title shows that view;
+  - `k` and `r` are asked about as before, and answered by the buttons.
 
 ### 4.5 `memmap` — memory map
 
