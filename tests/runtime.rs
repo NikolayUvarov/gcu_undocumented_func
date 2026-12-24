@@ -492,7 +492,7 @@ fn application_slots_are_distinct_fixed_and_launchers_reach_the_new_ones() {
     assert_eq!(seen.len(), SLOT_DYNAMIC - 1, "every fixed application slot has one name");
     assert_eq!([SLOT_SHELL, SLOT_CLIPBOARD, SLOT_BATTERY, SLOT_WIFI, SLOT_SSH, SLOT_UPDATE, SLOT_MODE, SLOT_COMMANDS, SLOT_APPS, SLOT_OWN, SLOT_SECRETS, SLOT_NN, SLOT_STOREFS, SLOT_RECOVER, SLOT_PASSPHRASE, SLOT_EFFECTOR, SLOT_INSTALL, SLOT_UPDATE_READ, SLOT_BENCH],
         [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]);
-    assert_eq!((SLOT_DYNAMIC, ABI_VERSION), (49, 55));
+    assert_eq!((SLOT_DYNAMIC, ABI_VERSION), (49, 56));
     assert_eq!(SPAWN_CHARGED, 32);
     assert_eq!(SPAWN_CHARGED & (SPAWN_SERVICE | SPAWN_SCREEN | SPAWN_FOREGROUND | SPAWN_TEXT | SPAWN_WORKERS), 0);
     assert!(SPAWN_CHARGED <= 0xFF);

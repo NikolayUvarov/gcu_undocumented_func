@@ -1323,21 +1323,25 @@ impl Scheduler {
     }
 
     // New task from an ELF with the given capabilities; flags are SPAWN_SERVICE / SPAWN_SCREEN.
-    fn spawn_internal(&mut self, source: Source, name: Name, args: &[u8], flags: usize, caps: [Option<Capability>; SLOT_DYNAMIC], nodes: [Node; SLOT_DYNAMIC], parent: Option<(usize, u64)>, charged: Option<(usize, u64)>, quotas: (usize, usize, usize), worker: Option<Worker>) -> Result<u64, &'static str> {
+    fn spawn_internal(&mut self, source: Source, name: Name, args: &[u8], flags: usize, caps: [Option<Capability>; SLOT_DYNAMIC], nodes: [Node; SLOT_DYNAMIC], parent: Option<(usize, u64)>, charged: Option<(usize, u64)>, quotas: (usize, usize, usize), worker: Option<Worker>, runtime: Option<&[u8]>) -> Result<u64, &'static str> {
         let (service, has_screen) = (flags & SPAWN_SERVICE != 0, flags & SPAWN_SCREEN != 0);
         // A free slot, or a new chunk of the table (issue 171): the kernel heap is the only limit beyond the quotas.
         let slot = match (1..self.tasks.len()).find(|&i| self.tasks[i].is_none()) { Some(slot) => slot, None => { let len = self.tasks.len(); if !self.tasks.grow() { return Err("OUT OF MEMORY: TASK TABLE"); } len } };
         let pid = self.next_pid; let next_pid = pid.checked_add(1).ok_or("PID SPACE EXHAUSTED")?;
         let file = match source { Source::Boot(index) => { let image = self.boot.image(index).ok_or("UNKNOWN PROGRAM")?; if image.len == 0 { return Err("UNKNOWN PROGRAM"); } unsafe { core::slice::from_raw_parts(image.data, image.len) } } Source::Image(bytes) => bytes };
         let elf = elf::Image::parse(file)?;
+        // A runtime (SPAWN_RUNTIME, 000-KRN-0430) is the task's start: its entry, stack and TLS; its pages are the task's own.
+        let runtime = runtime.map(elf::Image::parse).transpose()?;
+        if runtime.as_ref().is_some_and(|r| r.size > RUNTIME_MAX) { return Err("RUNTIME IMAGE ABOVE 8 MIB"); }
+        let start = runtime.as_ref().unwrap_or(&elf);
         let (ro_total, rw_total, ro_count) = elf.page_segments().fold((0usize, 0usize, 0usize), |(ro, rw, rc), (_, sz, f, lazy)| if f & 2 == 0 { (ro + sz, rw, rc + 1) } else { (ro, rw + sz - lazy, rc) });
         let key = match source { Source::Boot(i) => { let mut k = [0u8; 32]; k[..8].copy_from_slice(&(i as u64).to_le_bytes()); (k, usize::MAX) } Source::Image(_) => (crate::sha256::digest(file), file.len()) };
         let cached = (ro_total != 0).then(|| self.shared_images.iter().position(|i| i.key == key)).flatten();
         let screen_bytes = if has_screen { frame_bytes(&self.boot) } else { 0 };
-        let stack_bytes = worker.map_or(elf.stack, |w| if w.stack == 0 { elf.stack } else { w.stack });
+        let stack_bytes = worker.map_or(start.stack, |w| if w.stack == 0 { elf.stack } else { w.stack });
         let kept = match source { Source::Image(bytes) if flags & SPAWN_WORKERS != 0 => bytes.len().div_ceil(4096) * 4096, _ => 0 };
         let ro_alloc = if cached.is_some() { 0 } else { ro_total };
-        if !self.leaves_reserve(!service, ro_alloc + rw_total + stack_bytes + kept + screen_bytes + core::mem::size_of::<Task>() + 3 * 4096 + context::size()) { return Err("OUT OF MEMORY: RECOVERY RESERVE"); }
+        if !self.leaves_reserve(!service, ro_alloc + rw_total + runtime.as_ref().map_or(0, |r| r.size) + stack_bytes + kept + screen_bytes + core::mem::size_of::<Task>() + 3 * 4096 + context::size()) { return Err("OUT OF MEMORY: RECOVERY RESERVE"); }
         let program = if flags & SPAWN_WORKERS == 0 { None } else { Some(match source {
             Source::Boot(index) => Program::Boot(index),
             Source::Image(bytes) => { let mut copy = Region::task(kept, 4096)?; copy.bytes_mut()[..bytes.len()].copy_from_slice(bytes); Program::File(copy, bytes.len()) }
@@ -1388,13 +1392,27 @@ impl Scheduler {
                 },
             )?
         };
+        let (program_entry, at) = (entry, paging::USER_RUNTIME - paging::USER_IMAGE);
+        let entry = match &runtime {
+            None => entry,
+            Some(r) => {
+                for (off, len, _, _) in r.page_segments() { let from = image.len(); alloc_pieces(&mut image, at + off, len)?; r.copy_segment(off, len, |o, bytes| write_pieces(&mut image[from..], at + o, bytes)); }
+                let word = |off: usize| { let mut w = [core::ptr::null_mut(); 8]; for (i, p) in w.iter_mut().enumerate() { *p = piece_byte(&image, at + off + i)?; } Some(w) };
+                let data = |off: usize| r.page_segments().any(|(o, l, f, _)| f & 1 == 0 && (o..o + l).contains(&off));
+                r.relocate(paging::USER_RUNTIME, |off| word(off).map(|w| u64::from_le_bytes(w.map(|p| unsafe { *p }))),
+                    |off, val| data(off) && word(off).is_some_and(|w| { for (p, b) in w.into_iter().zip(val.to_le_bytes()) { unsafe { *p = b; } } true }))?
+            }
+        };
         // The code just copied leaves the data cache before a CPU fetches it (000-KRN-0436); a running copy's has.
         for (_, reg) in new_shared.iter().flat_map(|s| &s.segments).filter(|(exec, _)| *exec).flat_map(|(_, ps)| ps) { unsafe { cpu::code_copied(reg.ptr() as usize, reg.len()); } }
         let mut space = paging::Space::new()?;
         if let Some(ro) = cached.map(|i| &self.shared_images[i]).or(new_shared.as_ref()) {
             for (exec, ps) in &ro.segments { for (off, reg) in ps { space.map(paging::USER_IMAGE + *off, reg.ptr() as usize, reg.len(), false, *exec)?; } }
         }
-        for (off, reg) in &image { space.map(paging::USER_IMAGE + *off, reg.ptr() as usize, reg.len(), true, false)?; }
+        for (off, reg) in &image {
+            let flags = runtime.as_ref().and_then(|r| r.page_segments().find(|&(o, l, _, _)| (at + o..at + o + l).contains(off))).map_or(2, |s| s.2);
+            space.map(paging::USER_IMAGE + *off, reg.ptr() as usize, reg.len(), flags & 2 != 0, flags & 1 != 0)?;
+        }
         let stack = Region::task(stack_bytes, 4096)?; let abi = Region::task(8192, 4096)?;
         let text = if flags & SPAWN_TEXT != 0 { Some(alloc::boxed::Box::try_new_in(Text::new(), Frames).map_err(|_| "OUT OF MEMORY: TEXT")?) } else { None };
         let screen = if has_screen { Some(Region::task(screen_bytes, 4096)?) } else { None };
@@ -1410,7 +1428,9 @@ impl Scheduler {
         let args = &args[..args.len().min(ARGS_MAX)];
         unsafe { let page = core::slice::from_raw_parts_mut(abi.ptr().add(ARGS_OFFSET), 2 + ARGS_MAX); page[..2].copy_from_slice(&(args.len() as u16).to_le_bytes()); page[2..2 + args.len()].copy_from_slice(args); }
         if let Some(w) = worker { unsafe { let at = abi.ptr().add(WORKER_OFFSET) as *mut u64; at.write(w.index); at.add(1).write(w.argument); } }
-        unsafe { (abi.ptr().add(TLS_OFFSET) as *mut TlsTemplate).write(elf.tls(paging::USER_IMAGE)); }
+        unsafe { (abi.ptr().add(TLS_OFFSET) as *mut TlsTemplate).write(if runtime.is_some() { start.tls(paging::USER_RUNTIME) } else { elf.tls(paging::USER_IMAGE) }); }
+        let (headers, header_count) = elf.headers_at(paging::USER_IMAGE);
+        if runtime.is_some() { unsafe { (abi.ptr().add(RUNTIME_OFFSET) as *mut RuntimeInfo).write(RuntimeInfo { base: paging::USER_IMAGE as u64, entry: program_entry as u64, headers: headers as u64, header_count: header_count as u64, ud_entry: 0 }); } }
         let exit = Region::task(4096, 4096)?; let stub = context::exit_stub(paging::USER_MAILBOX as u64); unsafe { core::ptr::copy_nonoverlapping(stub.as_ptr(), exit.ptr(), stub.len()); cpu::code_copied(exit.ptr() as usize, stub.len()); } cpu::code_written(); let user_sp = unsafe { context::prepare_stack(stack.ptr() as usize, stack.len()) };
         space.map(paging::USER_STACK, stack.ptr() as usize, stack.len(), true, false)?;
         if let Some(screen) = &screen { space.map(paging::USER_SCREEN, screen.ptr() as usize, screen.len(), true, false)?; }
@@ -1771,7 +1791,7 @@ impl Scheduler {
         let index = (1..=online.max(2)).find(|&index| !taken(index)).ok_or(ERR_LIMIT)?;
         let (caps, nodes, moves, sent) = self.grants(slot, request.msg[2], request.msg[3], false)?;
         let worker = Worker { creator, index, argument: request.arg1 as u64, stack };
-        let pid = self.spawn_internal(source, name, &[], if service { SPAWN_SERVICE } else { 0 }, caps, nodes, Some(creator), None, (0, 0, memory), Some(worker)).map_err(spawn_error)?;
+        let pid = self.spawn_internal(source, name, &[], if service { SPAWN_SERVICE } else { 0 }, caps, nodes, Some(creator), None, (0, 0, memory), Some(worker), None).map_err(spawn_error)?;
         for index in moves.into_iter().flatten() { Self::clear(self.tasks[slot].as_mut().unwrap(), index); }
         self.granted(pid, &sent);
         Ok(pid as usize)
@@ -1781,10 +1801,12 @@ impl Scheduler {
     // exactly the grant list.
     unsafe fn spawn(&mut self, slot: usize, request: &SyscallMailbox, ptr: *mut SyscallMailbox) -> Result<usize, usize> {
         let slot = self.leader(slot);
+        let length = request.arg2; let (count, flags) = (request.msg[3] & 0xFF, (request.msg[3] >> 8) & 0xFF);
+        // A runtime (000-KRN-0430) is x86_64's alone, and never a service's or a worker program's: refused before any right.
+        if flags & SPAWN_RUNTIME != 0 && (!cfg!(target_arch = "x86_64") || flags & (SPAWN_SERVICE | SPAWN_WORKERS) != 0) { return Err(ERR_INVALID); }
         if !self.holds(slot, Capability::Spawn) { return Err(ERR_RIGHTS); }
         // Boot images and services: the platform privilege, or the narrower restart privilege init keeps after boot.
         let platform = self.holds(slot, Capability::Platform) || self.holds(slot, Capability::Restart);
-        let length = request.arg2; let (count, flags) = (request.msg[3] & 0xFF, (request.msg[3] >> 8) & 0xFF);
         if flags & SPAWN_SERVICE != 0 && !platform { return Err(ERR_RIGHTS); }
         let service = flags & SPAWN_SERVICE != 0;
         let charged = if flags & SPAWN_CHARGED != 0 {
@@ -1816,19 +1838,25 @@ impl Scheduler {
         let name_len = text[..length].iter().position(|&b| b == 0).unwrap_or(length);
         if name_len == 0 || name_len > NAME_MAX { return Err(ERR_INVALID); }
         let args = if name_len < length { &text[name_len + 1..length] } else { &[][..] };
-        let (caps, nodes, moves, sent) = self.grants(slot, request.msg[2], count, service)?;
+        let image = |handle: usize, len: usize| match self.cap(slot, handle) {
+            Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 && len <= size => Ok(core::slice::from_raw_parts(physical as *const u8, len)),
+            _ => Err(ERR_INVALID),
+        };
+        // A runtime's capability and length follow the grants (SPAWN_RUNTIME, 000-KRN-0430); x86_64 only.
+        let runtime = if flags & SPAWN_RUNTIME == 0 { None } else {
+            let at = request.msg[2] + count * GRANT_BYTES;
+            if at % 8 != 0 || !task.space.validate_read(at, 16) { return Err(ERR_INVALID); }
+            let word = |i: usize| core::ptr::read_volatile(task.space.readable(at + i * 8).unwrap() as *const usize);
+            Some(image(word(0), word(1))?)
+        };
         let source = if request.msg[0] & SPAWN_BOOT != 0 {
             if !platform { return Err(ERR_RIGHTS); }
             Source::Boot(request.msg[0] & !SPAWN_BOOT)
-        } else {
-            match self.cap(slot, request.msg[0]) {
-                Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 && request.msg[1] & 0xFFFF_FFFF <= size => Source::Image(core::slice::from_raw_parts(physical as *const u8, request.msg[1] & 0xFFFF_FFFF)),
-                _ => return Err(ERR_INVALID),
-            }
-        };
+        } else { Source::Image(image(request.msg[0], request.msg[1] & 0xFFFF_FFFF)?) };
+        let (caps, nodes, moves, sent) = self.grants(slot, request.msg[2], count, service)?;
         // A text input's writer needs a slot in the spawner's table (000-KRN-0094).
         if flags & SPAWN_TEXT != 0 && Self::room(self.tasks[slot].as_mut().unwrap()).is_none() { return Err(ERR_NO_SLOT); }
-        let pid = self.spawn_internal(source, Name::new(&text[..name_len]), args, flags, caps, nodes, parent, charged, quotas, None).map_err(spawn_error)?;
+        let pid = self.spawn_internal(source, Name::new(&text[..name_len]), args, flags, caps, nodes, parent, charged, quotas, None, runtime).map_err(spawn_error)?;
         // Moved capabilities leave the spawner only once the child exists.
         for index in moves.into_iter().flatten() { Self::clear(self.tasks[slot].as_mut().unwrap(), index); }
         self.granted(pid, &sent);
@@ -2126,7 +2154,7 @@ impl Scheduler {
         let (first, second) = match r.syscall_num {
             SYSCALL_LOG | SYSCALL_TEXT_READ => ((r.arg1, r.arg2), (0, 0)),
             SYSCALL_TEXT_WRITE | SYSCALL_TASK_LOGS | SYSCALL_CONSOLE_READ | SYSCALL_FIRMWARE_VARIABLE => ((r.msg[0], r.msg[1]), (0, 0)),
-            SYSCALL_SPAWN => ((r.arg1, r.arg2), (r.msg[2], (r.msg[3] & 0xFF) * GRANT_BYTES)),
+            SYSCALL_SPAWN => ((r.arg1, r.arg2), (r.msg[2], (r.msg[3] & 0xFF) * GRANT_BYTES + 16)),
             SYSCALL_WORKER_START => ((r.msg[2], r.msg[3].saturating_mul(GRANT_BYTES)), (0, 0)),
             SYSCALL_TASK_LIST => ((r.arg1, r.arg2.saturating_mul(core::mem::size_of::<TaskInfo>())), (0, 0)),
             SYSCALL_FAULTS => ((r.arg1, r.arg2.saturating_mul(core::mem::size_of::<FaultInfo>())), (0, 0)),
@@ -2320,6 +2348,11 @@ impl Scheduler {
                         Ok(0)
                     }
                 }
+            }
+            // The task's own #UD to an entry in its runtime (000-KRN-0430); x86_64 only.
+            SYSCALL_UD_ENTRY => {
+                let info = task.abi.ptr().add(RUNTIME_OFFSET) as *mut RuntimeInfo;
+                if !cfg!(target_arch = "x86_64") || (*info).base == 0 || !(request.arg1 == 0 || (paging::USER_RUNTIME..paging::USER_RUNTIME + RUNTIME_MAX).contains(&request.arg1)) { Err(ERR_INVALID) } else { (*info).ud_entry = request.arg1 as u64; Ok(0) }
             }
             SYSCALL_MEM_DISCARD => match task.heap.discard(&mut task.space, request.arg1, request.arg2) {
                 Err(e) => Err(e),
@@ -2706,7 +2739,7 @@ pub fn spawn_init() -> Result<u64, &'static str> {
         // init holds the root quota: as many tasks and endpoints as a quota can say (16 bits in SPAWN; issue 171),
         // and all task memory: the frame pool (issue 150).
         let memory = if crate::frames::ready() { crate::frames::stats().0 } else { s.boot.heap_len };
-        let pid = s.spawn_internal(Source::Boot(0), Name::new(BOOT_SERVICES[0].as_bytes()), &[], SPAWN_SERVICE, caps, nodes, None, None, (QUOTA_MAX, QUOTA_MAX, memory), None)?;
+        let pid = s.spawn_internal(Source::Boot(0), Name::new(BOOT_SERVICES[0].as_bytes()), &[], SPAWN_SERVICE, caps, nodes, None, None, (QUOTA_MAX, QUOTA_MAX, memory), None, None)?;
         s.endpoint_owner[ep] = (1..s.tasks.len()).find(|&i| s.tasks[i].as_ref().is_some_and(|t| t.pid == pid)).map(|i| (i, pid));
         Ok(pid)
     })
@@ -2748,6 +2781,14 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
                             if space.written(address as usize) || space.writable(address as usize).is_some() { space.forget_cached(); return sp; }
                         }
                         if s.try_cow(leader, address as usize, cpu) { return sp; }
+                    }
+                    // The task's own #UD outside its runtime goes to the runtime's entry (000-KRN-0430).
+                    #[cfg(target_arch = "x86_64")]
+                    if let Some(entry) = Some((*(s.tasks[leader].as_ref().unwrap().abi.ptr().add(RUNTIME_OFFSET) as *const RuntimeInfo)).ud_entry as usize)
+                        .filter(|&e| code == 6 && e != 0 && !(paging::USER_RUNTIME..paging::USER_RUNTIME + RUNTIME_MAX).contains(&(pc as usize))) {
+                        let at = UD_SAVE_OFFSET + s.tasks[slot].as_ref().unwrap().thread_index as usize * 4096;
+                        context::divert(sp, entry, s.mailbox(slot) as usize + UD_SAVE_OFFSET, paging::USER_MAILBOX + at);
+                        return sp;
                     }
                     // A page replaced while this CPU reached it (a revoked lease, 000-KRN-0152): mapped by now, so retried.
                     let mut reason = EXIT_FAULT | (code as usize) << 8;

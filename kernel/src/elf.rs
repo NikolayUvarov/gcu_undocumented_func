@@ -52,6 +52,12 @@ impl<'a> Image<'a> {
         }
         base.checked_add(self.entry - self.min).ok_or("ELF ENTRY OVERFLOW")
     }
+    // Where the loaded image holds its program headers (0 where no segment's file data holds them), and their number.
+    pub fn headers_at(&self, base: usize) -> (usize, usize) {
+        let (at, len) = (word(self.data, 32), self.headers.len());
+        let p = self.headers.chunks_exact(56).find(|p| u32_at(p, 0) == PT_LOAD && at >= word(p, 8) && at + len <= word(p, 8) + word(p, 32));
+        (p.map_or(0, |p| base + word(p, 16) - self.min + at - word(p, 8)), len / 56)
+    }
     pub fn tls(&self, base: usize) -> crate::abi::TlsTemplate {
         let (off, filesz, memsz, align) = self.tls;
         if memsz == 0 { return crate::abi::TlsTemplate::default(); }
