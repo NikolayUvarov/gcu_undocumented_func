@@ -3,6 +3,8 @@
 use crate::abi::{KEY_F1, POINTER_LEFT};
 use crate::book::{Book, Look, GENERAL, WIDTH};
 use crate::cell_styles;
+use crate::chart::{Chart, CHARTS};
+use crate::charting::{self, Shown};
 use crate::chooser::{join, parent, same, Chooser, Chosen, Entry as Name};
 use crate::entry::Entry;
 use crate::face::{colour_name, readable, shade, Face, Side, COLOURS};
@@ -29,7 +31,7 @@ use core::cell::RefCell;
 
 /// What a key asks of the program.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome { Redraw, Ignored, Quit, /** This text for the clipboard; the screen keeps the cells themselves. */ Copy(String), /** The clipboard's text is given to [`Screen::pasted`]. */ Paste,
+pub enum Outcome { Redraw, Ignored, Quit, /** This chart is shown in a window; if it can have none, [`Screen::show_chart`]. */ Chart(u32), /** This text for the clipboard; the screen keeps the cells themselves. */ Copy(String), /** The clipboard's text is given to [`Screen::pasted`]. */ Paste,
     /** The book is written to this path as [`Screen::bytes`], then [`Screen::saved`]; if it is not `sure` and there is such a file, [`Screen::exists`] instead. */
     Save { path: String, sure: bool },
     /** This file is read and given to [`Screen::opened`]. */ Open(String),
@@ -42,15 +44,15 @@ pub enum Then { Stay, Quit, New, Open(String) }
 const TITLES: [&str; 7] = ["File", "Edit", "Insert", "Sheet", "Format", "Data", "View"];
 const FILE: [&str; 6] = ["New", "Open  F3", "Save  F4", "Save as  Shift+F4", "What of the file is not shown", "Quit  F10"];
 const EDIT: [&str; 13] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste values only", "Paste formats only", "Clear  Del", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Replace  Ctrl+F7", "Go to  F5"];
-const INSERT: [&str; 9] = ["Rows above", "Columns before", "Take rows out", "Take columns out", "Fill down  Ctrl+D", "Fill right  Ctrl+R", "Series down  Alt+D", "Series right  Alt+R", "Name for the cells"];
+const INSERT: [&str; 10] = ["Rows above", "Columns before", "Take rows out", "Take columns out", "Fill down  Ctrl+D", "Fill right  Ctrl+R", "Series down  Alt+D", "Series right  Alt+R", "Name for the cells", "Charts  F11"];
 const SHEET: [&str; 8] = ["New sheet", "Rename", "Remove", "Move left", "Move right", "Next  F6", "Previous  Shift+F6", "Names"];
 const FORMAT: [&str; 10] = ["Numbers and dates  F8", "Look: letters, place, colours  Shift+F8", "Bold  Ctrl+B", "Italic", "By conditions", "Column width", "Hide columns", "Hide rows", "Show hidden in the selection", "As usual"];
 const DATA: [&str; 7] = ["Sort", "Smallest first by this column", "Largest first by this column", "Filter on / off  Ctrl+L", "Filter by this column  Alt+Down", "Show all rows", "Filter again"];
 const VIEW: [&str; 5] = ["Keep the rows above and columns before", "Formulas in cells / their values", "Decimal point / comma", "Compute again  Shift+F9", "Keys  F1"];
 const ITEMS: [&[&str]; 7] = [&FILE, &EDIT, &INSERT, &SHEET, &FORMAT, &DATA, &VIEW];
-const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Edit", "Open", "Save", "Go to", "Sheet", "Find", "Format", "Menu", "Quit"], shift: ["", "", "", "Save as", "", "Back", "Next", "Look", "Compute", ""], ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "", "", "", ""] };
+const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Edit", "Open", "Save", "Go to", "Sheet", "Find", "Format", "Menu", "Quit"], shift: ["", "", "", "Save as", "Charts", "Back", "Next", "Look", "Compute", ""], ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "", "", "", ""] };
 const TYPING: [&str; 10] = ["Help", "Inside", "Open", "$A$1", "", "Sheet", "", "", "Menu", "Quit"];
-const HELP: [&str; 19] = [
+const HELP: [&str; 20] = [
     "Type a number, a date, a text or a formula after =. Enter goes down, Tab right",
     "F2: edit the cell. Esc: leave it as it was. Del: clear it",
     "In a formula the arrows or a click put a cell in after a sign, Shift a range",
@@ -64,6 +66,7 @@ const HELP: [&str; 19] = [
     "F5: go to a cell or a name. F7: find. Ctrl+F7: replace",
     "F8: formats of numbers and dates. Shift+F8: colours, places. Ctrl+B: bold",
     "Ctrl+L: a filter on the table, or none. Alt+Down: which rows a column shows",
+    "F11: charts of the table here, or of the selected cells",
     "F6: the next sheet. F9: menu. Shift+F9: today's date and random numbers again",
     "The mouse: cells, columns, rows by a press or a drag; one more press on a cell",
     "edits it; the line after a column's name is dragged for the column's width",
@@ -74,8 +77,8 @@ const HELP: [&str; 19] = [
 /// The formats offered.
 const FORMATS: [&str; 18] = [GENERAL, "0", "0.00", "#,##0", "#,##0.00", "0%", "0.00%", "0.00E+00", "$#,##0.00", "#,##0.00 €", "yyyy-mm-dd", "dd.mm.yyyy", "d mmmm yyyy", "dddd, d mmmm", "hh:mm", "hh:mm:ss", "[h]:mm:ss", "@"];
 
-enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>), /** The look the cursor's cell had. */ Look(Face), /** The rule of this number, or a new one for these cells. */ Rule(Option<usize>, Area, Which) }
-enum Dialog { Help, Form(Asked, Form), /** Formats, and one of the user's own. */ Formats(ListState, Form), /** The sheet's rules after a line for a new one. */ Rules(ListState), /** Conditions to choose from. */ Conditions(ListState), Names(ListState), Remove(usize), Choose(Chooser),
+enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>), /** The look the cursor's cell had. */ Look(Face), /** The rule of this number, or a new one for these cells. */ Rule(Option<usize>, Area, Which), /** The chart it was, and whether it is new. */ Chart(Rc<Chart>, bool) }
+enum Dialog { Help, Form(Asked, Form), /** Formats, and one of the user's own. */ Formats(ListState, Form), /** The sheet's rules after a line for a new one. */ Rules(ListState), /** Conditions to choose from. */ Conditions(ListState), /** The sheet's charts after a line for a new one. */ Charts(ListState), /** One as text. */ Chart(Box<Shown>), Names(ListState), Remove(usize), Choose(Chooser),
     /** Which rows are shown by a column. */ Sieve(Box<Sieve>),
     /** The book has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** What the file at this path will not have. */ Loses(String, Vec<String>, usize), /** What of the file is not shown. */ Left }
 
@@ -262,7 +265,7 @@ impl Screen {
         if let Some((shown, rows)) = self.work.filtered() { text += &format!(" ROWS={}/{}", shown, rows); }
         if !self.file.path.is_empty() { text += &format!(" FILE={}", self.file.path); }
         if let Some(entry) = &self.entry { text += &format!(" ENTRY={}", entry.text()); }
-        if let Some(dialog) = &self.dialog { text += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Rules(_) => " DIALOG=RULES", Dialog::Conditions(_) => " DIALOG=CONDITIONS", Dialog::Formats(..) => " DIALOG=FORMATS", Dialog::Names(_) => " DIALOG=NAMES", Dialog::Remove(_) => " DIALOG=REMOVE", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Sieve(_) => " DIALOG=FILTER", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=EXISTS", Dialog::Loses(..) => " DIALOG=LOSES", Dialog::Left => " DIALOG=LEFT" }; }
+        if let Some(dialog) = &self.dialog { text += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Rules(_) => " DIALOG=RULES", Dialog::Conditions(_) => " DIALOG=CONDITIONS", Dialog::Charts(_) => " DIALOG=CHARTS", Dialog::Chart(_) => " DIALOG=CHART", Dialog::Formats(..) => " DIALOG=FORMATS", Dialog::Names(_) => " DIALOG=NAMES", Dialog::Remove(_) => " DIALOG=REMOVE", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Sieve(_) => " DIALOG=FILTER", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=EXISTS", Dialog::Loses(..) => " DIALOG=LOSES", Dialog::Left => " DIALOG=LEFT" }; }
         if let Some((good, notice)) = &self.notice { text += &format!(" {}={}", if *good { "SAID" } else { "WRONG" }, notice); }
         text
     }
@@ -383,6 +386,7 @@ impl Screen {
                 colour_field(colour_field(form, "Letters:", face.ink, "as usual"), "Behind them:", face.ground, "nothing")
             }
             Asked::Rule(index, area, which) => ruling::form(which, index.and_then(|index| self.look().rules.get(index).cloned()).as_deref(), area, &self.work.book, colour_field),
+            Asked::Chart(ref chart, new) => charting::form(chart, new, place.cursor.sheet, &self.work.book),
             Asked::Width => Form::new("Column width").text("Characters, from 1 to 200:", &format!("{}", self.look().width(place.cursor.column))),
             Asked::NewSheet => Form::new("New sheet").text("Its name:", &self.work.free_name()),
             Asked::SheetName => Form::new("The sheet's name").text("Its name:", sheet),
@@ -437,6 +441,15 @@ impl Screen {
                     Err(why) => Err(why),
                 }
             }
+            Asked::Chart(ref was, new) => match charting::made(&form, was, new, self.work.place.cursor.sheet, &self.work.book) {
+                Ok(chart) => {
+                    let (id, chart) = (chart.id, Rc::new(chart));
+                    if new || chart != *was { self.work.relook("a chart", |look| match look.charts.iter_mut().find(|chart| chart.id == id) { Some(old) => *old = chart, None => look.charts.push(chart) }); }
+                    self.follow = true;
+                    return Outcome::Chart(id);
+                }
+                Err(why) => Err(why),
+            },
             Asked::Width => match typed.trim().parse::<u16>() {
                 Ok(width @ 1..=200) => { let columns = self.columns_selected(); self.work.relook("a column's width", |look| for column in columns { set_width(look, column, width); }); Ok(()) }
                 _ => Err("a number from 1 to 200"),
@@ -549,7 +562,8 @@ impl Screen {
             (2, 5) => self.work.fill(false),
             (2, 6) => self.work.series(true),
             (2, 7) => self.work.series(false),
-            (2, _) => { self.ask(Asked::Name); Ok(()) }
+            (2, 8) => { self.ask(Asked::Name); Ok(()) }
+            (2, _) => { self.charts(); Ok(()) }
             (3, 0) => { self.ask(Asked::NewSheet); Ok(()) }
             (3, 1) => { self.ask(Asked::SheetName); Ok(()) }
             (3, 2) => { if self.work.book.sheets().len() > 1 { self.dialog = Some(Dialog::Remove(1)); Ok(()) } else { Err("a book has at least one sheet") } }
@@ -644,6 +658,37 @@ impl Screen {
         self.dialog = Some(Dialog::Rules(list));
     }
 
+    // --- Charts ---
+
+    // The sheet's charts, or the form for its first one.
+    fn charts(&mut self) {
+        if self.work.look().charts.is_empty() { self.new_chart(); return; }
+        let mut list = ListState::default();
+        list.selected = 1;
+        self.dialog = Some(Dialog::Charts(list));
+    }
+    fn new_chart(&mut self) {
+        if self.work.look().charts.len() >= CHARTS { return self.say(false, "too many charts are on this sheet"); }
+        self.ask(Asked::Chart(Rc::new(charting::new(&self.work)), true));
+    }
+    fn charts_key(&mut self, mut list: ListState, key: Key) -> Outcome {
+        let (count, height) = (self.work.look().charts.len(), self.list.h);
+        let id = list.selected.checked_sub(1).and_then(|index| self.work.look().charts.get(index)).map(|chart| chart.id);
+        match (key.code(), id) {
+            (Code::Esc | Code::F(10), _) => return Outcome::Redraw,
+            (Code::Enter, None) => { self.new_chart(); return Outcome::Redraw; }
+            (Code::Enter, Some(id)) => return Outcome::Chart(id),
+            (Code::F(2), Some(id)) => { self.change_chart(id); return Outcome::Redraw; }
+            (Code::Delete, Some(id)) => { self.work.relook("taking a chart away", |look| look.charts.retain(|chart| chart.id != id)); list.scroll(count, height); if count == 1 { self.say(true, "Taken away. Ctrl+U brings it back"); return Outcome::Redraw; } }
+            _ => { list.key(key, count + 1, height); }
+        }
+        self.dialog = Some(Dialog::Charts(list));
+        Outcome::Redraw
+    }
+    fn change_chart(&mut self, id: u32) { if let Some(chart) = self.work.book.chart(id).map(|(_, chart)| chart.clone()) { self.ask(Asked::Chart(chart, false)); } }
+    /// Shows a chart as text: it can have no window.
+    pub fn show_chart(&mut self, id: u32) { if let Some((_, chart)) = self.work.book.chart(id) { self.dialog = Some(Dialog::Chart(Box::new(Shown::new(chart)))); } }
+
     // The cursor leaves a column or row that was hidden.
     fn step_out(&mut self) {
         let (look, area, mut at) = (self.look(), self.work.place.area(), self.work.place.cursor);
@@ -655,7 +700,11 @@ impl Screen {
     // --- Files ---
 
     // What of the cells' looks is not shown and yet kept.
-    fn kept(&self) -> Vec<&'static str> { cell_styles::kept_in_words(self.work.book.styles().iter().map(|style| &style.face)) }
+    fn kept(&self) -> Vec<String> {
+        let sheets = self.work.book.sheets().iter().filter_map(|&sheet| self.work.book.sheet(sheet));
+        let charts = sheets.flat_map(|sheet| &sheet.look.charts).filter_map(|chart| Some((chart.called(), chart.kept.as_ref().filter(|kept| !kept.more.is_empty())?)));
+        cell_styles::kept_in_words(self.work.book.styles().iter().map(|style| &style.face)).into_iter().map(String::from).chain(charts.map(|(name, kept)| format!("of the chart {}, in .ods alone: {}", single(name), kept.more.join(", ")))).collect()
+    }
 
     /// What the book is called.
     fn title(&self) -> &str { if self.file.path.is_empty() { "a new book" } else { files::name_of(&self.file.path) } }
@@ -782,6 +831,7 @@ impl Screen {
             Code::F(2) => self.edit(),
             Code::F(3) => return self.command(0, 1),
             Code::F(4) => return self.command(0, if shift { 3 } else { 2 }),
+            Code::F(5) if shift => return self.command(2, 9),
             Code::F(5) => return self.command(1, 12),
             Code::F(6) => self.next_sheet(shift),
             Code::F(7) => return if ctrl { self.command(1, 11) } else if shift || alt { self.search(alt); Outcome::Redraw } else { self.command(1, 9) },
@@ -789,6 +839,7 @@ impl Screen {
             Code::F(9) if shift => return self.command(6, 3),
             Code::F(9) => { self.menu.open = true; self.menu.menu = 0; self.menu.item = 0; }
             Code::F(10) => return self.then(Then::Quit),
+            Code::F(11) => return self.command(2, 9),
             Code::Char if ctrl => {
                 return match key.letter() {
                     Some('c') => self.command(1, 3), Some('x') => self.command(1, 2), Some('v') => self.command(1, 4), Some('u') => self.command(1, 0), Some('y') => self.command(1, 1),
@@ -826,6 +877,18 @@ impl Screen {
                 }
             }
             Some(Dialog::Rules(list)) => self.rules_key(list, key),
+            Some(Dialog::Charts(list)) => return self.charts_key(list, key),
+            Some(Dialog::Chart(mut shown)) => {
+                let page = height as i64 - 1;
+                match key.code() {
+                    Code::Esc | Code::Enter | Code::F(10) => return Outcome::Redraw,
+                    Code::F(2) => { self.change_chart(shown.id); return Outcome::Redraw; }
+                    Code::Up => shown.scroll(-1, height), Code::Down => shown.scroll(1, height), Code::PageUp => shown.scroll(-page, height), Code::PageDown => shown.scroll(page, height),
+                    Code::Home => shown.top = 0, Code::End => shown.scroll(i32::MAX as i64, height),
+                    _ => {}
+                }
+                self.dialog = Some(Dialog::Chart(shown));
+            }
             Some(Dialog::Conditions(mut list)) => match key.code() {
                 Code::Esc | Code::F(10) => self.rules(),
                 Code::Enter => self.ask(Asked::Rule(None, self.work.place.area(), ruling::ALL[list.selected].1)),
@@ -957,7 +1020,7 @@ impl Screen {
     }
 
     fn dialog_pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32) -> Outcome {
-        let (rows, names, rules) = (self.list, self.work.book.names().count(), self.work.look().rules.len());
+        let (rows, names, rules, charts) = (self.list, self.work.book.names().count(), self.work.look().rules.len(), self.work.look().charts.len());
         let (list, len) = match &mut self.dialog {
             Some(Dialog::Form(_, form)) => return if pressed && form.press(x, y) { Outcome::Redraw } else { Outcome::Ignored },
             Some(Dialog::Sieve(sieve)) => return if sieve.pointer(x, y, pressed, wheel) { Outcome::Redraw } else { Outcome::Ignored },
@@ -970,6 +1033,9 @@ impl Screen {
             Some(Dialog::Formats(list, _)) => (list, FORMATS.len()),
             Some(Dialog::Names(list)) => (list, names),
             Some(Dialog::Rules(list)) => (list, rules + 1),
+            Some(Dialog::Charts(list)) => (list, charts + 1),
+            Some(Dialog::Chart(shown)) if wheel != 0 => { shown.scroll(wheel as i64, rows.h); return Outcome::Redraw; }
+            Some(Dialog::Chart(_)) if pressed => { self.dialog = None; return Outcome::Redraw; }
             Some(Dialog::Conditions(list)) => (list, ruling::ALL.len()),
             _ => return Outcome::Ignored,
         };
@@ -1267,6 +1333,35 @@ impl Screen {
                 grid.text_max(inner.x + 1, inner.y + rows + 2, "Enter: change it. Del: take it away. Alt+Up, Alt+Down: move it.", inner.w.saturating_sub(2), theme.dialog);
                 None
             }
+            Dialog::Charts(list) => {
+                let (book, charts, sheet) = (&self.work.book, &self.work.look().charts, self.work.place.cursor.sheet);
+                let (count, rows) = (charts.len() + 1, room(charts.len() + 1, 9));
+                let inner = dialog(grid, "Charts on this sheet", 72, rows + 4, theme);
+                list.scroll(count, rows);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                for row in list.top..(list.top + rows).min(count) {
+                    let (y, style) = (inner.y + row - list.top, if row == list.selected { theme.selected } else { theme.dialog });
+                    grid.text_padded(inner.x, y, "", inner.w, style);
+                    let Some(chart) = row.checked_sub(1).and_then(|index| charts.get(index)) else { grid.text_max(inner.x + 1, y, "A new one", inner.w.saturating_sub(2), style); continue };
+                    grid.text_max(inner.x + 1, y, &single(chart.called()), 30, style);
+                    grid.text_max(inner.x + 32, y, charting::kind(chart), 16, style);
+                    grid.text_max(inner.x + 49, y, &charting::cells(chart, sheet, book), inner.w.saturating_sub(50), style);
+                }
+                grid.text_max(inner.x + 1, inner.y + rows + 1, "Enter: show it. F2: change it. Del: take it away.", inner.w.saturating_sub(2), theme.dialog);
+                None
+            }
+            Dialog::Chart(shown) => {
+                let Some((_, chart)) = self.work.book.chart(shown.id) else { self.dialog = None; return None };
+                let width = grid.cols.saturating_sub(8).clamp(20, 120);
+                let most = grid.rows.saturating_sub(9).max(1);
+                shown.lines(chart, &self.work, width, most);
+                let rows = shown.count().min(most);
+                let inner = dialog(grid, &single(&shown.title), width + 4, rows + 4, theme);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                for (y, line) in (inner.y..).zip(shown.lines(chart, &self.work, width, rows)) { grid.text_max(inner.x + 1, y, line, inner.w.saturating_sub(2), theme.dialog); }
+                grid.text_max(inner.x + 1, inner.y + rows + 1, if shown.is_long(rows) { "Up, Down: the rest of it. F2: change it. Esc: close." } else { "F2: change it. Esc: close." }, inner.w.saturating_sub(2), theme.dialog);
+                None
+            }
             Dialog::Conditions(list) => {
                 let rows = room(ruling::ALL.len(), 8).min(16);
                 let inner = dialog(grid, "The cells look so if", 50, rows + 2, theme);
@@ -1330,7 +1425,7 @@ impl Screen {
                 if !kept.is_empty() {
                     if !lines.is_empty() { lines.push(String::new()); }
                     lines.push(String::from("Not shown, but kept in an .ods or .xlsx file:"));
-                    lines.extend(kept.iter().map(|what| String::from(*what)));
+                    lines.extend(few("", &kept, room(kept.len(), 9)).into_iter().skip(1));
                 }
                 message(grid, "calc", &lines.iter().map(String::as_str).collect::<Vec<_>>(), &["Close"], 0, theme);
                 None

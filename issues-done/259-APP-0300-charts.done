@@ -1,0 +1,40 @@
+# 259-APP-0300 — Charts in `calc` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.5, MC-12.1, MC-12.3
+
+The twelfth step of [259](../issues/259-spreadsheet.md) and item 5 of its plan, after [large sheets](259-APP-0299-large-sheets-in-the-system.done).
+
+## Problem
+
+Numbers could not be seen as a picture, and a file's charts were lost when it was saved: `calc` named them among "charts, pictures and shapes" and asked first, no more.
+
+## Plan
+
+- Bar, line, pie and scatter charts of a range, in a pixel window of their own in `wm`; text bars in the console and for scripts.
+- Kept in the `.ods` file as LibreOffice has them. What of a file's chart is not shown is kept as long as the chart is not changed here, and told when it is.
+- Charts follow their cells, and every change of one is undone as any other.
+
+## Acceptance criteria
+
+- What is drawn agrees with the numbers, measured in the picture.
+- LibreOffice reads our charts as they are meant, and `calc` its own.
+- A chart is made, seen, changed and saved in the system, in the console and in `wm`.
+
+## Resolution
+
+- **What a chart is** (`calc/src/chart.rs`): kind, how its series stand, their cells, titles, scale, place over the sheet. Which row and column of the cells are names is guessed from what is in them. It is found again as a table when all its parts lie in one, however the file says it.
+- **Drawn** (`calc/src/plot.rs`) with smooth edges into any size, down to a point: eight colours in a fixed order, neighbours of which stay apart with red or green colour blindness (at least 11.8 in OKLab × 100), a list of names from two series on, numbers at the marks where there is room, the values under the pointer.
+- **Windows** (`calc/src/windows.rs`): up to six beside the sheet, each drawn again as its cells or its size change. They have no waker of their own in `mind::windowed`, so while one is open `calc` looks 50 times a second for 3 seconds after it was used, and 10 times later; without one it sleeps as before.
+- **Dialogs** (`calc/src/charting.rs`): F11 opens the form for a new one, or the sheet's list. Shift+F5 does the same, for keyboards and terminals that take F11.
+- **Files** (`calc/src/ods_charts.rs`): a chart's document from a file is kept and written back with only its cells' addresses exchanged, until the chart is changed here; then one of our own takes its place. A `.csv` or `.xlsx` file cannot have charts: they are named among what it loses, before it is written.
+- **For scripts:** `--charts` and `--chart NAME`.
+- **Found by LibreOffice, not by our own round trip:** a chart that says nothing about hidden cells shows them, by the standard and in LibreOffice; `calc` had it the other way round in reading and in writing, so its tests agreed with each other. The own name of a series needs quotes. Both are in [the knowledge base](../knowledge/49-spreadsheets.md).
+
+**Tests:**
+- `tests/calc_chart_host.rs`, new, 11 tests: what is guessed of 13 tables; cells moved, cut and taken out with undo; 20 000 random scales; bars of text at any width; the heights of columns, the lengths of bars and the parts of a pie measured in the picture against their numbers; 1500 random charts at sizes from 1 × 1 to 1600 × 1000; LibreOffice's nine charts read, written again byte for byte but for the numbers beside them, and moved; 300 books of random ones there and back; 4000 damaged documents.
+- `tests/calc_screen_host.rs`: 24, one new, and charts among the 90 books of random changes and the 60 000 random keys. `tests/calc_host.rs`: 26, `tests/calc_files_host.rs`: 22 and one run by hand.
+- **Against LibreOffice 24.2.7:** 360 random charts of ours in 60 books, opened and written by it and read again: the same kinds, cells, names, titles, scales, colours, places and sizes. Nine of ours looked at in a PDF it made.
+- Both architectures build without warnings (`calc` 2 941 656 bytes on x86-64 and 2 680 240 on AArch64, a tenth more than before).
+- **QEMU** (x86-64, TCG, 4 CPUs), the whole suites `edit` and `wm` on 2026-12-24: exit 0. New there: `calc_charts_check` (a chart of the table around the cursor made in the console, saved, listed and printed without a screen, changed in the list, taken away, brought back and read from the file on the host) and `chart_window` (a chart in a window of its own: its bars counted on the screen, more of them once a cell changed, the first number again when that was undone, closed by Esc). Screenshots of the form, the list, the bars of text and the window looked at.
+
+**Not checked:** a real machine; AArch64 in QEMU; the pointer over a chart in the system (on the host only); a finger on a phone. Closing the sheet's window ends `calc` at once, as it does every program with a window of its own, changed book or not: that is so since 0289 and is not mended here.

@@ -7,6 +7,8 @@ extern crate alloc;
 mod book;
 #[path = "../calc/src/column.rs"]
 mod column;
+#[path = "../calc/src/chart.rs"]
+mod chart;
 #[path = "../calc/src/face.rs"]
 mod face;
 #[path = "../calc/src/dates.rs"]

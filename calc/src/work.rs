@@ -6,6 +6,7 @@ use crate::dates;
 use crate::face::Face;
 use crate::lines::{settle, whole, Ground};
 use crate::formula::{column_name, Area, At, Formula, Shift, Wrong, COLUMNS, ROWS};
+use crate::chart::{self, Charts};
 use crate::rules::{self, Rule, Rules};
 use crate::value::{Error, Value};
 use alloc::boxed::Box;
@@ -28,9 +29,9 @@ type Named = Vec<(Rc<str>, Result<Area, Error>)>;
 enum Part {
     /// What these areas held.
     Cells(Vec<Area>, Vec<(At, Cell)>),
-    /// The shift that takes back another one, the cells that one took out, and the formulas, names and rules of all sheets
-    /// as they were.
-    Shift { shift: Shift, lost: Vec<(At, Cell)>, formulas: Vec<(At, Rc<Formula>)>, names: Named, look: Look, rules: Vec<(u32, Rules)> },
+    /// The shift that takes back another one, the cells that one took out, and the formulas, names, rules and charts of
+    /// all sheets as they were.
+    Shift { shift: Shift, lost: Vec<(At, Cell)>, formulas: Vec<(At, Rc<Formula>)>, names: Named, look: Look, rules: Vec<(u32, Rules, Charts)> },
     Look(u32, Look),
     Names(Named),
     /// A sheet's name.
@@ -134,7 +135,7 @@ impl Work {
                 book.put(&[], lost);
                 if !formulas.is_empty() { book.give(formulas); }
                 book.names = names;
-                for (number, rules) in rules { if let Some(sheet) = book.sheet_mut(number) { sheet.look.rules = rules; } }
+                for (number, rules, charts) in rules { if let Some(sheet) = book.sheet_mut(number) { (sheet.look.rules, sheet.look.charts) = (rules, charts); } }
                 if let Some(sheet) = book.sheet_mut(shift.sheet) { sheet.look = look; }
                 book.run_again();
                 back
@@ -161,7 +162,7 @@ impl Work {
         Part::Shift {
             shift: Shift { count: -shift.count, ..shift }, lost: if shift.count < 0 { book.held(gone) } else { Vec::new() },
             formulas: book.formulas().map(|(at, formula)| (at, formula.clone())).collect(), names: book.names.clone(), look: book.sheet(shift.sheet).map(|sheet| sheet.look.clone()).unwrap_or_default(),
-            rules: book.sheets().iter().filter_map(|&number| Some((number, &book.sheet(number)?.look.rules))).filter(|(_, rules)| !rules.is_empty()).map(|(number, rules)| (number, rules.clone())).collect(),
+            rules: book.sheets().iter().filter_map(|&number| Some((number, &book.sheet(number)?.look))).filter(|(_, look)| !look.rules.is_empty() || !look.charts.is_empty()).map(|(number, look)| (number, look.rules.clone(), look.charts.clone())).collect(),
         }
     }
 
@@ -312,20 +313,23 @@ impl Work {
         if whole.1 { left.line_rows(from.rows, 0); }
         let mut look = if from.sheet == to.sheet { left.clone() } else { looks[1].clone() };
         want.lay(&mut look, area);
-        // Rules go along with their cells, and what they ask for is followed in all sheets.
+        // Rules go along with their cells, and what they and charts ask for is followed in all sheets.
         let own: Vec<Rule> = rules::within(&looks[0].rules, from).iter().map(|rule| rule.moved(from, to, true)).collect();
         rules::clear(&mut left.rules, from);
         look.rules = if from.sheet == to.sheet { left.rules.clone() } else { look.rules };
         rules::clear(&mut look.rules, area);
-        let follow = |rules: &mut Rules| for rule in rules { let moved = rule.moved(from, to, false); if moved != **rule { *rule = Rc::new(moved); } };
-        follow(&mut left.rules);
-        follow(&mut look.rules);
+        let follow = |look: &mut Look| {
+            for rule in &mut look.rules { let moved = rule.moved(from, to, false); if moved != **rule { *rule = Rc::new(moved); } }
+            chart::changed(look, |chart| Some(chart.moved(from, to)));
+        };
+        follow(&mut left);
+        follow(&mut look);
         rules::add(&mut look.rules, own).ok_or(TOO_MANY_RULES)?;
         let mut others = Vec::new();
         for &sheet in self.book.sheets().iter().filter(|&&sheet| sheet != from.sheet && sheet != to.sheet) {
             let before = self.look_of(sheet);
             let mut after = before.clone();
-            follow(&mut after.rules);
+            follow(&mut after);
             if after != before { others.push((sheet, before, after)); }
         }
         let cells: Vec<_> = settle(&look, &want, &[area], here, AT_ONCE as u64).ok_or(TOO_MANY)?.into_iter().chain(there).collect();
