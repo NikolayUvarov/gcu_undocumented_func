@@ -1,6 +1,6 @@
 # 000-KRN-0434 — A launch hashes the program's image while it holds the scheduler's lock
 
-**Type:** kernel · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-23) · **Blocked by:** 264-KRN-0358, which brings 262-KRN-0356's shared images · **Roadmap:** A / 000 · **Constitution:** MC-6.3, MC-1.2, MC-12.1
+**Type:** kernel · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** 264-KRN-0358, which brings 262-KRN-0356's shared images · **Roadmap:** A / 000 · **Constitution:** MC-6.3, MC-1.2, MC-12.1
 
 **Found by:** KRN, reading `agy/264-KRN-0358-package-helpers` d37750a72 for its landing
 
@@ -19,7 +19,7 @@
    - the kernel hashes before it takes the lock, over the segments it has already copied to frames of its own, and looks for a match after. A launch that finds one gives its copy back.
 3. The key of a shared image stays bound to the bytes that are mapped, in either way.
 
-## The way chosen, 2026-12-24 (a plan, nothing is made yet)
+## The way chosen, 2026-12-24
 
 Read at candidate afef9f622 of round 256. **The spawner names the image, and the kernel does not hash at all.**
 
@@ -36,8 +36,34 @@ The copy of the segments stays under the lock, as before 262-KRN-0356. Step 1 me
 ## Acceptance criteria
 
 - [ ] The figures of step 1, recorded with their configurations.
-- [ ] A launch holds the scheduler's lock no longer for a large file than for a small one, but for the copy of its writable segments. Shown by the same measurement.
+- [x] A launch holds the scheduler's lock no longer for a large file than for a small one, but for the copy of its writable segments. Shown by the same measurement.
 - [ ] `ladybird_kernel`'s checks of shared images pass on both architectures, on 4 CPUs and on 1.
+
+## Progress, 2026-12-24
+
+Made on `claude/000-KRN-0434-the-image-named-by-its-spawner`, on 000-KRN-0431 and 000-KRN-0433:
+
+- **ABI 56:** `SPAWN`'s `arg2` is the name's length with the image number above it. The kernel keeps shared segments by (spawner's PID, number), boot images by (0, index), and an image with the number 0 by its own PID.
+- **The layout is compared** before segments are shared: an image whose read-only segments lie elsewhere than those kept under its number is refused with `ERR_INVALID`.
+- **A worker** shares by the key of its program, without a look at the kept file.
+- **`common/images.rs`** in the loader: the last 64 contents it started, each with a number that is never given twice. `tests/images_host.rs` has 4 tests. The digest of an installed package's file is its manifest's, which the file was just checked against.
+- **SHA-256 left the kernel,** and its size stays at 9,861 lines.
+
+**The lock's hold at a launch**, from a line added to both kernels for this measurement. x86-64, QEMU 8.2.2 under TCG, 4 CPUs, this session's container; one program without a screen, its file padded with zeros; 5 launches each, the median and the longest:
+
+| File | Before (2e4f5ccce) | After (c8714ea94) |
+|---|---|---|
+| 1 MB | 24.7 ms, 39.9 ms | 1.0 ms, 1.1 ms |
+| 5 MB | 113.9 ms, 206.4 ms | 0.9 ms, 1.0 ms |
+
+- The file as it is (86 KB) took 0.6 to 23 ms in both kernels, by what ran before it. The longer times come when a program that was just killed is started again. Not explained: under TCG a write to a page that held translated code is slow, which would fit.
+- **A program with a screen** (`view`) holds the lock for 15 to 27 ms: its 4 MB screen is zeroed there. That is not this task's.
+
+**A wrong number does no harm.** With a loader changed to give every image the number 1, `app`, `view` and `top` were refused while `clock` ran, with no fault, and a second `clock` shared its segments. Once both had ended, `app` started.
+
+**Left:**
+- the aarch64 and x86 groups;
+- the time on a slow board (MOB: the H5), before and after.
 
 ## Related
 
