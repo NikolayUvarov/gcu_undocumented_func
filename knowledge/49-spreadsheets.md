@@ -100,7 +100,7 @@ LibreOffice 24.2.7 does not follow the standard in five places. None of them giv
 
 ## Looks of cells in an `.ods`
 
-Found with LibreOffice 24.2.7 on Linux, by files it wrote from cells given their looks over UNO, and by comparing 18 properties of 70 cells in its file and in ours made from it.
+Found with LibreOffice 24.2.7 on Linux, by files it wrote from cells given their looks over UNO, and by comparing 18 properties of 108 places in its file and in ours made from it.
 
 - **A cell's style is made from another by name,** and says only what differs: `ce2` from `Default`, `Default` from `style:default-style` of the family `table-cell`. The usual font stands only in the last, so a reader that stops at `Default` loses it.
 - **A heading may take back what its parent has:** `fo:font-weight="normal"`, `fo:wrap-option="no-wrap"`, `style:use-window-font-color="true"` in place of a colour. These say something only where the parent says otherwise.
@@ -108,6 +108,9 @@ Found with LibreOffice 24.2.7 on Linux, by files it wrote from cells given their
 - **The place in a column takes two attributes:** `style:text-align-source="fix"` of the cell and `fo:text-align="start|center|end"` of the paragraph. With `value-type` the value's own place holds, whatever the second says (ODF 1.3 part 3, 20.364).
 - **A font is named by `style:font-name`,** the name of a `style:font-face` in the same document; `content.xml` and `styles.xml` each have their own list. `fo:font-family` in the style itself, with no list, is read as well.
 - **Whole rows and columns:** a coloured column is `table:default-cell-style-name` of its `table:table-column`; a coloured row is one cell repeated to the last column.
+  - A cell that names no style in such a column has the column's; one that is to look as usual says `Default`.
+  - The look of the last `table:table-column` goes on to the sheet's last column: a file that names six columns, the sixth coloured, has all after it coloured. So all 16 384 are to be named (259-APP-0294).
+  - After the last row in use a coloured column needs rows repeated to 1 048 576, which LibreOffice writes itself.
 - **Formats by conditions stand twice:** as `style:map` in the cell's style and as `calcext:conditional-formats` after the rows.
 
 **Colours of a file are for white paper.** Of LibreOffice's own cell styles `Heading 1` has black letters given as a colour, which on a dark screen means only "as usual". `calc` measures contrast with squares in place of the screen's curve; by WCAG's formula all 500 pairs of 25 grounds and 20 inks then have more than 2.5 to 1.

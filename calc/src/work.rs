@@ -4,6 +4,7 @@
 use crate::book::{Book, Cell, Content, Filter, Look, Rows, Sheet, Test, CELLS, GENERAL, SHEETS};
 use crate::dates;
 use crate::face::Face;
+use crate::lines::{settle, whole, Ground};
 use crate::formula::{column_name, Area, At, Formula, Shift, Wrong, COLUMNS, ROWS};
 use crate::value::{Error, Value};
 use alloc::boxed::Box;
@@ -62,7 +63,7 @@ struct Step { parts: Vec<Part>, what: &'static str, /** What was selected before
 
 /// Cells copied or cut.
 #[derive(Clone)]
-pub struct Clip { pub area: Area, cells: Vec<(At, Cell)>, /** They go away from there when they are pasted. */ pub cut: bool }
+pub struct Clip { pub area: Area, cells: Vec<(At, Cell)>, /** How places look that have no cell: of whole columns and rows. */ ground: Ground, /** They go away from there when they are pasted. */ pub cut: bool }
 
 /// A column a table is put in order by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,11 +169,25 @@ impl Work {
     }
     // Only an area without such rows.
     fn unfiltered(&self, area: Area) -> Done { if self.shown(area) == [area] { Ok(()) } else { Err("rows the filter hides are in the way: show all rows first") } }
-    // The areas get these cells.
-    fn change(&mut self, what: &'static str, areas: Vec<Area>, cells: Vec<(At, Cell)>) {
-        let before = areas.iter().flat_map(|area| self.book.held(*area)).collect();
-        self.book.put(&areas, cells);
-        self.did(what, vec![Part::Cells(areas, before)]);
+    // Areas of one sheet get these cells, and places without one look as `want` has it; `after`: how the sheet lies then.
+    fn change(&mut self, what: &'static str, areas: Vec<Area>, cells: impl IntoIterator<Item = (At, Cell)>, want: &Ground, after: Option<Look>) -> Done {
+        let Some(sheet) = areas.first().map(|area| area.sheet) else { return Ok(()) };
+        let look = self.look_of(sheet);
+        let cells = settle(after.as_ref().unwrap_or(&look), want, &areas, cells.into_iter().collect(), AT_ONCE as u64).ok_or(TOO_MANY)?;
+        let before: Vec<_> = areas.iter().flat_map(|area| self.book.held(*area)).collect();
+        self.room(cells.len().saturating_sub(before.len()) as u64)?;
+        self.book.put(&areas, cells.into_iter().collect());
+        let mut parts = vec![Part::Cells(areas, before)];
+        if let Some(after) = after.filter(|after| *after != look) { self.book.set_look(sheet, after); parts.push(Part::Look(sheet, look)); }
+        self.did(what, parts);
+        Ok(())
+    }
+    fn look_of(&self, sheet: u32) -> Look { self.book.sheet(sheet).map(|sheet| sheet.look.clone()).unwrap_or_default() }
+    // The cells of an area, and cells for places that look as their rows and columns do.
+    fn full(&self, area: Area) -> Done<Vec<(At, Cell)>> {
+        let held = self.book.held(area);
+        let Some(sheet) = self.book.sheet(area.sheet).filter(|sheet| sheet.look.is_lined()) else { return Ok(held) };
+        Ok(settle(&Look::NONE, &Ground::of(&sheet.look), &[area], held.into_iter().collect(), AT_ONCE as u64).ok_or(TOO_MANY)?.into_iter().collect())
     }
 
     /// The cell takes what was typed, and the rest of what is selected with it if `all`.
@@ -185,9 +200,11 @@ impl Work {
         let before = areas.iter().flat_map(|area| self.book.held(*area)).collect();
         self.book.enter(at, text)?;
         if all && area.single().is_none() {
-            let clip = Clip { area: Area::cell(at), cells: self.book.held(Area::cell(at)), cut: false };
-            let cells = areas.iter().flat_map(|area| self.tiles(&clip, *area, What::All)).collect();
-            self.book.put(&areas, cells);
+            let clip = Clip { area: Area::cell(at), cells: self.full(Area::cell(at)).unwrap_or_default(), ground: Ground::USUAL, cut: false };
+            let cells = areas.iter().flat_map(|area| self.tiles(&clip, *area, What::All, &Ground::USUAL)).collect();
+            // No more than are selected, which is not too many.
+            let cells = settle(&self.look_of(at.sheet), &Ground::USUAL, &areas, cells, AT_ONCE as u64).unwrap_or_default();
+            self.book.put(&areas, cells.into_iter().collect());
         }
         self.did("typing", vec![Part::Cells(areas, before)]);
         Ok(())
@@ -196,8 +213,9 @@ impl Work {
     /// Empties what is selected; how the cells are shown stays.
     pub fn clear(&mut self) {
         let areas = self.shown(self.place.area());
-        let cells: Vec<_> = areas.iter().flat_map(|area| self.book.held(*area)).filter(|(_, cell)| cell.style != 0).map(|(at, cell)| (at, Cell { value: Value::Empty, formula: None, ..cell })).collect();
-        self.change("clearing", areas, cells);
+        let cells: Vec<_> = areas.iter().flat_map(|area| self.book.held(*area)).map(|(at, cell)| (at, Cell { value: Value::Empty, formula: None, ..cell })).collect();
+        // No cell is added, so there are never too many.
+        let _ = self.change("clearing", areas, cells, &Ground::of(&self.look_of(self.place.cursor.sheet)), None);
     }
 
     /// What is selected; of a filtered table the rows shown, as if there were no others.
@@ -205,18 +223,21 @@ impl Work {
         let area = self.place.area();
         if cut { self.unfiltered(area)?; }
         let (mut cells, mut rows) = (Vec::new(), 0);
-        for part in self.shown(area) {
-            cells.extend(self.book.held(part).into_iter().map(|(at, cell)| (At { row: at.row - part.rows.0 + area.rows.0 + rows, ..at }, cell)));
+        let parts = self.shown(area);
+        // Whole columns and rows take their look along as such.
+        let lined = parts == [area] && whole(area) != (false, false);
+        for part in parts {
+            cells.extend((if lined { self.book.held(part) } else { self.full(part)? }).into_iter().map(|(at, cell)| (At { row: at.row - part.rows.0 + area.rows.0 + rows, ..at }, cell)));
             rows += part.height();
         }
         if rows == 0 { return Err("the filter hides all of it"); }
-        Ok(Clip { area: Area { rows: (area.rows.0, area.rows.0 + rows - 1), ..area }, cells, cut })
+        Ok(Clip { area: Area { rows: (area.rows.0, area.rows.0 + rows - 1), ..area }, cells, ground: if lined { Ground::of(&self.look_of(area.sheet)) } else { Ground::USUAL }, cut })
     }
 
-    // The cells of `clip` over all of `to`, once and again.
-    fn tiles(&self, clip: &Clip, to: Area, what: What) -> Vec<(At, Cell)> {
+    // The cells of `clip` over all of `to`, once and again, where places without one look as `want` has it.
+    fn tiles(&self, clip: &Clip, to: Area, what: What, want: &Ground) -> Vec<(At, Cell)> {
         let mut cells: BTreeMap<At, Cell> = if what == What::All { BTreeMap::new() } else { self.book.held(to).into_iter().collect() };
-        if what == What::Formats { for cell in cells.values_mut() { cell.style = 0; } }
+        if what == What::Formats { cells.retain(|at, cell| { cell.style = want.style(*at); cell.value != Value::Empty || cell.formula.is_some() }); }
         for (at, cell) in &clip.cells {
             let (column, row) = (at.column - clip.area.columns.0 + to.columns.0, at.row - clip.area.rows.0 + to.rows.0);
             for column in (column..=to.columns.1).step_by(clip.area.width() as usize) {
@@ -224,7 +245,7 @@ impl Work {
                     let at = At { sheet: to.sheet, column, row };
                     match what {
                         What::All => { cells.insert(at, cell.clone()); }
-                        What::Values => { let style = cells.get(&at).map_or(0, |cell| cell.style); cells.insert(at, Cell { formula: None, style, ..cell.clone() }); }
+                        What::Values => { let style = self.book.style_number(at); cells.insert(at, Cell { formula: None, style, ..cell.clone() }); }
                         What::Formats => { cells.entry(at).or_insert_with(|| Cell { value: Value::Empty, formula: None, ..cell.clone() }).style = cell.style; }
                     }
                 }
@@ -245,8 +266,11 @@ impl Work {
         self.room((size(area) / size(clip.area)).saturating_mul(clip.cells.len() as u64))?;
         // One row goes into each that is shown.
         let areas = if height == 1 { self.shown(area) } else { self.unfiltered(area)?; vec![area] };
-        let cells = areas.iter().flat_map(|area| self.tiles(clip, *area, what)).collect();
-        self.change("pasting", areas, cells);
+        let mut look = self.look_of(to.sheet);
+        let want = if what == What::Values { Ground::of(&look) } else { clip.ground.tiled(clip.area, area) };
+        if what != What::Values && areas == [area] { want.lay(&mut look, area); }
+        let cells: Vec<_> = areas.iter().flat_map(|area| self.tiles(clip, *area, what, &want)).collect();
+        self.change("pasting", areas, cells, &want, Some(look))?;
         self.select(area);
         Ok(())
     }
@@ -258,7 +282,19 @@ impl Work {
         if self.book.sheet(from.sheet).is_none() { return Err("the cells that were cut are gone"); }
         self.unfiltered(from)?;
         self.unfiltered(area)?;
-        let cells: Vec<_> = self.book.moved(from, to).into_iter().filter(|(at, _)| !from.has(*at) || area.has(*at)).collect();
+        let new = |at: At| At { sheet: to.sheet, column: at.column - from.columns.0 + to.column, row: at.row - from.rows.0 + to.row };
+        let (whole, looks) = (whole(from), [self.look_of(from.sheet), self.look_of(to.sheet)]);
+        let (mut here, mut there) = (BTreeMap::new(), Vec::new());
+        // Whole columns and rows take their look along as such, others in cells.
+        let mut want = Ground::USUAL;
+        if whole != (false, false) { want = Ground::of(&looks[0]).tiled(from, area); } else { here.extend(self.full(from)?.into_iter().map(|(at, cell)| (new(at), cell))); }
+        for (at, cell) in self.book.moved(from, to) { if area.has(at) { here.insert(at, cell); } else if !from.has(at) { there.push((at, cell)); } }
+        let mut left = looks[0].clone();
+        if whole.0 { left.line_columns(from.columns, 0); }
+        if whole.1 { left.line_rows(from.rows, 0); }
+        let mut look = if from.sheet == to.sheet { left.clone() } else { looks[1].clone() };
+        want.lay(&mut look, area);
+        let cells: Vec<_> = settle(&look, &want, &[area], here, AT_ONCE as u64).ok_or(TOO_MANY)?.into_iter().chain(there).collect();
         let mut areas = vec![from, area];
         areas.extend(cells.iter().filter(|(at, _)| !area.has(*at)).map(|(at, _)| Area::cell(*at)));
         let names = self.book.names.clone();
@@ -271,7 +307,12 @@ impl Work {
         let mut before: BTreeMap<At, Cell> = BTreeMap::new();
         for area in &areas { before.extend(self.book.held(*area)); }
         self.book.put(&areas, cells);
-        self.did("moving", vec![Part::Names(names), Part::Cells(areas, before.into_iter().collect())]);
+        let [was, other] = looks;
+        self.book.set_look(from.sheet, left);
+        self.book.set_look(to.sheet, look);
+        let mut parts = vec![Part::Names(names), Part::Cells(areas, before.into_iter().collect()), Part::Look(from.sheet, was)];
+        if from.sheet != to.sheet { parts.push(Part::Look(to.sheet, other)); }
+        self.did("moving", parts);
         self.select(area);
         Ok(())
     }
@@ -289,12 +330,11 @@ impl Work {
         if (if down { self.place.area().height() } else { self.place.area().width() }) == 1 { *first = first.checked_sub(1).ok_or("nothing is there to fill from")?; }
         let from = if down { Area { rows: (area.rows.0, area.rows.0), ..area } } else { Area { columns: (area.columns.0, area.columns.0), ..area } };
         let rest = if down { Area { rows: (area.rows.0 + 1, area.rows.1), ..area } } else { Area { columns: (area.columns.0 + 1, area.columns.1), ..area } };
-        let clip = Clip { area: from, cells: self.book.held(from), cut: false };
+        let clip = Clip { area: from, cells: self.full(from)?, ground: Ground::USUAL, cut: false };
         self.room(clip.cells.len() as u64 * (size(rest) / size(from)))?;
         let areas = self.shown(rest);
-        let cells = areas.iter().flat_map(|area| self.tiles(&clip, *area, What::All)).collect();
-        self.change("filling", areas, cells);
-        Ok(())
+        let cells: Vec<_> = areas.iter().flat_map(|area| self.tiles(&clip, *area, What::All, &Ground::USUAL)).collect();
+        self.change("filling", areas, cells, &Ground::USUAL, None)
     }
 
     /// Goes on with what the first cells of each selected column (or row) begin: 1, 2, 3; 10, 20; days; months; `Item 1`.
@@ -319,8 +359,7 @@ impl Work {
             }
         }
         if !begun { return Err("the first cell is empty: nothing to go on with"); }
-        self.change("a series", vec![area], cells);
-        Ok(())
+        self.change("a series", vec![area], cells, &Ground::of(&self.look_of(area.sheet)), None)
     }
 
     /// The format of the selected cells' numbers.
@@ -331,23 +370,23 @@ impl Work {
     }
     /// No format and no look of their own.
     pub fn as_usual(&mut self) -> Done { self.restyle("a format", |_, _| Ok(0)) }
-    // Another style for each one of the selected cells. Of whole columns and rows, those up to the last that has something.
+    // Another style for each one of the selected cells, and for whole columns and rows as such.
     fn restyle(&mut self, what: &'static str, to: impl Fn(&mut Book, u16) -> Done<u16>) -> Done {
         let mut area = self.place.area();
-        let used = self.book.sheet(area.sheet).map_or((0, 0), |sheet| sheet.used());
-        if matches!(self.place.whole, Whole::Columns | Whole::All) { area.rows.1 = used.1.max(self.place.cursor.row + 1) - 1; }
-        if matches!(self.place.whole, Whole::Rows | Whole::All) { area.columns.1 = used.0.max(self.place.cursor.column + 1) - 1; }
-        self.room(size(area))?;
-        let style = to(&mut self.book, 0)?;
-        let mut styles = BTreeMap::from([(0, style)]);
+        let mut look = self.look_of(area.sheet);
+        // Rows the filter hides stay as they are: of whole columns it is then the cells up to the last that has something.
+        if area.rows == (0, ROWS - 1) && !look.filtered.is_empty() { area.rows.1 = self.book.sheet(area.sheet).map_or(0, |sheet| sheet.used().1).max(self.place.cursor.row + 1) - 1; }
+        if whole(area) == (false, false) { self.room(size(area))?; }
         let areas = self.shown(area);
-        let mut cells: BTreeMap<At, Cell> = areas.iter().flat_map(|area| self.book.held(*area)).collect();
-        for cell in cells.values_mut() {
-            cell.style = match styles.get(&cell.style) { Some(style) => *style, None => { let style = to(&mut self.book, cell.style)?; styles.insert(cell.style, style); style } };
-        }
-        if style != 0 { for area in &areas { for column in area.columns.0..=area.columns.1 { for row in area.rows.0..=area.rows.1 { cells.entry(At { sheet: area.sheet, column, row }).or_insert(Cell { value: Value::Empty, formula: None, style, state: crate::book::State::Done }); } } } }
-        self.change(what, areas, cells.into_iter().collect());
-        Ok(())
+        let mut cells: Vec<(At, Cell)> = areas.iter().flat_map(|area| self.book.held(*area)).collect();
+        if cells.len() > AT_ONCE { return Err(TOO_MANY); }
+        let (book, mut styles, mut wrong) = (&mut self.book, BTreeMap::new(), None);
+        let mut turned = |style: u16| *styles.entry(style).or_insert_with(|| to(book, style).unwrap_or_else(|why| { wrong = Some(why); 0 }));
+        for (_, cell) in &mut cells { cell.style = turned(cell.style); }
+        let want = Ground::turned(&look, area, turned);
+        if let Some(why) = wrong { return Err(why); }
+        for area in &areas { want.lay(&mut look, *area); }
+        self.change(what, areas, cells, &want, Some(look))
     }
 
     /// Text pasted from elsewhere: lines, their cells parted by tabs, each as if it were typed.
@@ -362,7 +401,7 @@ impl Work {
         self.room(size(area))?;
         self.unfiltered(area)?;
         let before = self.book.held(area);
-        self.book.put(&[area], before.iter().filter(|(_, cell)| cell.style != 0).map(|(at, cell)| (*at, Cell { value: Value::Empty, formula: None, ..cell.clone() })).collect());
+        self.book.put(&[area], before.iter().filter(|(at, cell)| cell.style != self.look().style(at.column, at.row)).map(|(at, cell)| (*at, Cell { value: Value::Empty, formula: None, ..cell.clone() })).collect());
         // What depends on them is looked up once, for all.
         self.book.loading = true;
         for (row, line) in rows.iter().enumerate() {
@@ -512,8 +551,12 @@ impl Work {
         for ((_, from), row) in sorted.iter().zip(&rows) { to[(from - first) as usize] = *row; }
         let mut areas: Vec<Area> = Vec::new();
         for &row in &rows { match areas.last_mut() { Some(last) if last.rows.1 + 1 == row => last.rows.1 = row, _ => areas.push(Area { rows: (row, row), ..area }) } }
-        let cells = areas.iter().flat_map(|area| self.book.held(*area)).map(|(at, cell)| (At { row: to[(at.row - first) as usize], ..at }, cell)).collect();
-        self.change("sorting", areas, cells);
+        // What a whole row looks like goes along with its cells; the look of columns is there already.
+        let lined = !self.look().rows.is_empty();
+        let mut cells = Vec::new();
+        for area in &areas { cells.extend((if lined { self.full(*area)? } else { self.book.held(*area) }).into_iter().map(|(at, cell)| (At { row: to[(at.row - first) as usize], ..at }, cell))); }
+        let want = if lined { Ground::USUAL } else { Ground::of(self.look()) };
+        self.change("sorting", areas, cells, &want, None)?;
         Ok(rows.len())
     }
 

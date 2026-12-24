@@ -15,6 +15,8 @@ mod eval;
 mod format;
 #[path = "../calc/src/formula.rs"]
 mod formula;
+#[path = "../calc/src/lines.rs"]
+mod lines;
 #[path = "../calc/src/functions.rs"]
 mod functions;
 #[path = "../calc/src/readers.rs"]

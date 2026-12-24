@@ -1,0 +1,42 @@
+# 259-APP-0294 — Looks of whole rows and columns in `calc` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.3, MC-11.5, MC-12.1, MC-12.3
+
+The seventh step of [259](../issues/259-spreadsheet.md), after [how cells look](259-APP-0293-how-cells-look.done).
+
+## Problem
+
+A look belonged to a cell, so a coloured column was coloured as far as the last row in use, by a cell for each place. What was typed below it had the usual look. A coloured row or column of another program's file was lost when `calc` saved it, which it said.
+
+## Plan
+
+- Whole rows and columns have a look of their own, to the sheet's end, without a cell for each place (MC-5.1).
+- An `.ods` file keeps it as LibreOffice does.
+
+## Acceptance criteria
+
+- Whatever is done to whole rows, columns and cells, each place looks as if each had been changed by itself.
+- What is typed into a coloured column has its look.
+- A file of LibreOffice with a coloured row and a coloured column comes back the same, as LibreOffice sees it, up to the last row and column.
+
+## Resolution
+
+- **Runs of lines** (`lines.rs`). A sheet has the styles of its columns and of its rows, each as runs from the first to the last. A place without a cell looks as its row does, else as its column. A cell without anything in it is held only where a place looks otherwise, such as where a column coloured later crosses a coloured row. A sheet with a coloured column holds one run more, and no cell.
+- **A change of whole columns or rows** (`work.rs`) changes the runs and the cells there are. It is one step for undo.
+  - Copied, cut and pasted as whole, they take their look along. Copied in part, the places have it as cells: up to 300 000, else `calc` says that they are too many at once.
+  - Rows put in between two of one look have it too. Sorting takes the look of a whole row along with its cells.
+  - With rows left out by a filter, a change of whole columns goes to the cells of the rows shown, up to the last in use. The hidden ones stay as they are.
+- **In a file** (`ods.rs`): a column's look is `table:default-cell-style-name`, and a row's a cell repeated to the last column.
+  - **All 16 384 columns are written** once one of them has a look. LibreOffice gives the look of the last column that is named to all after it; the comparison of far places showed it.
+  - Runs of empty cells with a look that go to the last column are read as the row's look. Others become cells up to 10 000 in one run (1000 before); that more are left out is told.
+- **A cut pasted over a formula** that refers to what was cut left that formula there, if the cell that came was empty. The model below found it.
+
+**Tests:**
+- `tests/calc_screen_host.rs`: 20 pass, two new. 150 pairs of sheets with 40 random changes each (typing, clearing, looks, copies and cuts between the sheets, fills, rows and columns put in and taken out; of cells, whole rows, whole columns and all) against a model that knows 352 places by themselves, the last row and column among them. The books of random changes now select whole rows and columns too, all but for fills.
+- `tests/calc_files_host.rs`: 13 pass, one new. 300 books with random lines there and back, each place compared; empty cells of other programs' files, few and too many.
+- LibreOffice 24.2.7 over UNO: 18 properties, the format and the text of 108 places, column 101, column 16 384, row 1001 and row 1 048 576 among them, are the same in its own file and in ours after `calc` read and wrote it.
+- Both architectures build without warnings (1 936 632 bytes on x86-64, 1 770 344 on AArch64). 500 000 cells are written and read as fast as before.
+- A sheet with coloured rows and columns was looked at as a picture.
+- `calc_looks_check` of the QEMU suite `edit` goes on with a bold column and a yellow row, typed into at row 900, undone, done again and read again from the file. Its keys were tried on the screen's code on the host; the suite waits for acc-1 (x86-64) as this is written.
+
+**Not checked:** other programs than LibreOffice; a finger on a phone; a real machine; AArch64 in QEMU.

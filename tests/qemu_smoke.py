@@ -10920,9 +10920,26 @@ def calc_looks_check(vm):
     line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
     assert "AT=B2 SELECTED=B2 SHOWN=2.5 TYPED=2.5 UNDO=0/0 LOOK=right, red on light yellow FILE=data/looks.ods" in line and "SAID" not in line, line
     keys(f5 + b"a1\r", "SHOWN=Name TYPED=Name UNDO=0/0 LOOK=bold, right, red on light yellow FILE=data/looks.ods")
+    # A whole column bold and a whole row on light yellow (259-APP-0294): what is typed far down has the column's look.
+    keys(f5 + b"c:c\r" + b"\x02", "AT=C1 SELECTED=C:C SHOWN= TYPED= UNDO=1/0 CHANGED LOOK=bold FILE=data/looks.ods")
+    keys(f5 + b"5:5\r" + look, "DIALOG=FORM")
+    keys(down * 4 + b"llll\r", "AT=A5 SELECTED=5:5 SHOWN= TYPED= UNDO=2/0 CHANGED LOOK=on light yellow FILE=data/looks.ods")
+    keys(f5 + b"c900\r" + b"7\r", "AT=C901 SELECTED=C901 SHOWN= TYPED= UNDO=3/0 CHANGED LOOK=bold FILE=data/looks.ods")
+    keys(f5 + b"c5\r", "AT=C5 SELECTED=C5 SHOWN= TYPED= UNDO=3/0 CHANGED LOOK=bold, on light yellow FILE=data/looks.ods")
+    keys(b"\x15" * 2, "UNDO=1/2 CHANGED FILE=data/looks.ods SAID=Undone")
+    keys(b"\x19" * 2, "UNDO=3/0 CHANGED LOOK=bold FILE=data/looks.ods SAID=Done again")
+    keys(f4, "UNDO=3/0 LOOK=bold FILE=data/looks.ods SAID=Saved")
     vm.send_bytes(f10)
     leave()
-    print("PASS: calc's looks (259-APP-0293): bold by a key, a place and colours from the dialog with what was bold left so, undone and done again, kept by the .ods file and read again", flush=True)
+    vm.send_bytes(b"calc data/looks.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=C900 SELECTED=C900 SHOWN=7 TYPED=7 UNDO=0/0 LOOK=bold FILE=data/looks.ods" in line and "SAID" not in line, line
+    keys(f5 + b"c1048576\r", "AT=C1048576 SELECTED=C1048576 SHOWN= TYPED= UNDO=0/0 LOOK=bold FILE=data/looks.ods")
+    keys(f5 + b"xfd5\r", "AT=XFD5 SELECTED=XFD5 SHOWN= TYPED= UNDO=0/0 LOOK=on light yellow FILE=data/looks.ods")
+    keys(f5 + b"b2\r", "SHOWN=2.5 TYPED=2.5 UNDO=0/0 LOOK=right, red on light yellow FILE=data/looks.ods")
+    vm.send_bytes(f10)
+    leave()
+    print("PASS: calc's looks (259-APP-0293, 0294): bold by a key, a place and colours from the dialog with what was bold left so, a whole column and a whole row to the sheet's end, undone and done again, kept by the .ods file and read again", flush=True)
 
 
 def edit_suite(args):

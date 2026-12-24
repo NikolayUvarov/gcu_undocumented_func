@@ -25,6 +25,8 @@ mod filters;
 mod format;
 #[path = "../calc/src/formula.rs"]
 mod formula;
+#[path = "../calc/src/lines.rs"]
+mod lines;
 #[path = "../calc/src/functions.rs"]
 mod functions;
 #[path = "../calc/src/readers.rs"]
@@ -52,7 +54,8 @@ mod maths {
 use book::{Book, Filter, Test};
 use face::{Face, Side};
 use format::Format;
-use formula::{Area, At, Formula, Way};
+use formula::{Area, At, Formula, Way, COLUMNS, ROWS};
+use lines::Lines;
 use value::{Error, Locale, Value};
 
 const PLAIN: Locale = Locale { comma: false, russian: false };
@@ -195,7 +198,10 @@ fn look(book: &mut Book, at: At, face: Face) {
 }
 
 fn same_books(a: &Book, b: &Book) {
-    let sheets = |book: &Book| book.sheets().iter().map(|&sheet| (book.sheet(sheet).unwrap().name.clone(), book.sheet(sheet).unwrap().look.clone(), book.sheet(sheet).unwrap().used())).collect::<Vec<_>>();
+    let sheets = |book: &Book| book.sheets().iter().map(|&sheet| (book.sheet(sheet).unwrap().name.clone(), book::Look { columns: Lines::NONE, rows: Lines::NONE, ..book.sheet(sheet).unwrap().look.clone() }, book.sheet(sheet).unwrap().used())).collect::<Vec<_>>();
+    // Their styles may have other numbers.
+    let lines = |book: &Book| book.sheets().iter().map(|&sheet| { let look = &book.sheet(sheet).unwrap().look; [&look.columns, &look.rows].map(|lines| lines.runs().iter().map(|&(first, last, style)| { let style = &book.styles()[style as usize]; (first, last, style.format.to_string(), style.face.clone()) }).collect::<Vec<_>>()) }).collect::<Vec<_>>();
+    assert_eq!(lines(a), lines(b));
     assert_eq!(sheets(a), sheets(b));
     assert_eq!((a.face(0), &a.usual), (b.face(0), &b.usual));
     for (&one, &other) in a.sheets().iter().zip(b.sheets()) {
@@ -230,6 +236,70 @@ fn our_file_is_read_as_the_same_book() {
     same_books(&empty, &ods::read(&ods::write(&empty, at("A1"), None), PLAIN).unwrap().book);
 }
 
+/// Whole columns and rows with looks (259-APP-0294), any of them, in a file of ours and back; and what is noted of a file
+/// whose empty places have too many looks of their own.
+#[test]
+fn looks_of_lines_there_and_back() {
+    let mut state = 5u64;
+    let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state % sides) as u32 };
+    let mut rows_to_the_end = 0;
+    for round in 0..300 {
+        let mut book = Book::new("One", PLAIN);
+        book.add_sheet("Two").unwrap();
+        let faces = [Face { bold: true, ..Face::default() }, Face { ground: Some(0xFFFF00), ..Face::default() }, Face { ink: Some(0xC00000), side: Side::Right, ..Face::default() }];
+        let mut styles: Vec<u16> = faces.into_iter().map(|face| book.with_face(0, face).unwrap()).collect();
+        styles.push(book.with_format(styles[1], "0.00").unwrap());
+        styles.push(0);
+        for sheet in [0, 1] {
+            let mut look = book::Look::default();
+            for _ in 0..dice(4) { let first = [dice(12), dice(12), COLUMNS - 1 - dice(3)][dice(3) as usize]; look.columns.set((first, [first + dice(3), COLUMNS - 1][(dice(6) == 0) as usize].min(COLUMNS - 1)), Some(styles[dice(4) as usize])); }
+            for _ in 0..dice(4) { let first = [dice(20), dice(20), 5000, ROWS - 1 - dice(3)][dice(4) as usize]; let style = styles[dice(5) as usize]; if style == 0 && look.columns.is_empty() { continue; } look.rows.set((first, [first + dice(3), ROWS - 1][(dice(6) == 0) as usize].min(ROWS - 1)), Some(style)); }
+            if dice(3) == 0 { look.widths.insert(dice(14), 1 + dice(30) as u16); look.hidden.insert(dice(24)); }
+            rows_to_the_end += look.rows.used() / ROWS;
+            // Where rows begin to be others, found without a look at each.
+            let filtered: Vec<u32> = (0..40).filter(|_| dice(4) == 0).collect();
+            let look_too = book::Look { hidden: (0..40).filter(|_| dice(3) == 0).collect(), filtered: book::Rows::of(filtered.into_iter()), ..look.clone() };
+            let how = |row: u32| (look_too.filtered.has(row), look_too.filtered.has(row) || look_too.hidden.contains(&row), look_too.rows.at(row));
+            for row in 0..50 { assert!((row + 1..60).find(|&other| how(other) != how(row)).map_or(look_too.alike(row) >= 60, |other| look_too.alike(row) == other), "{row} {look_too:?}"); }
+            book.set_look(sheet, look);
+            for _ in 0..dice(12) {
+                let at = At { sheet, column: dice(14), row: dice(24) };
+                if dice(3) > 0 { book.enter(at, ["7", "word", "=1+1"][dice(3) as usize]).unwrap(); }
+                book.set_style(at, styles[dice(5) as usize]);
+            }
+        }
+        book.compute();
+        let bytes = ods::write(&book, at("A1"), None);
+        let opened = ods::read(&bytes, PLAIN).unwrap();
+        assert!(opened.left.is_empty(), "{round}: {:?}", opened.left);
+        // A row that looks as usual may come back as cells that do: each place is what it was.
+        for sheet in [0, 1] { for column in (0..18).chain(COLUMNS - 5..COLUMNS) { for row in (0..28).chain(4998..5006).chain(ROWS - 5..ROWS) {
+            let at = At { sheet, column, row };
+            let (was, is) = (book.style(at), opened.book.style(at));
+            assert_eq!((&*was.format, &was.face, book.typed_text(at)), (&*is.format, &is.face, opened.book.typed_text(at)), "{round}: {at:?}");
+        } } }
+        assert!(opened.book.cells() < book.cells() + 14 * 24 * 2, "{round}: {} of {}", opened.book.cells(), book.cells());
+        assert!(ods::write(&opened.book, at("A1"), None).len() < 2 * bytes.len());
+    }
+    assert!(rows_to_the_end > 10);
+
+    // Coloured places without anything in them, as others write them: a few are cells, those to the end a row's look, and
+    // that too many are left out is said. Each: how many before them, how many, in how many rows, the cells and rows.
+    let sheet = |before: u32, columns: u32, rows: u32| {
+        let first = if before > 0 { format!("<table:table-cell table:number-columns-repeated=\"{before}\"/>") } else { String::new() };
+        let cells = format!("{first}<table:table-cell table:style-name=\"ce1\" table:number-columns-repeated=\"{columns}\"/>");
+        let style = "<office:automatic-styles><style:style style:name=\"ce1\" style:family=\"table-cell\" style:parent-style-name=\"Default\"><style:table-cell-properties fo:background-color=\"#ffff00\"/></style:style></office:automatic-styles>";
+        archive(&format!("<office:document-content>{style}<office:body><office:spreadsheet><table:table table:name=\"One\"><table:table-row table:number-rows-repeated=\"{rows}\">{cells}</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"))
+    };
+    for (before, columns, rows, cells, lined) in [(1, 30, 300, 9000, 0), (1, 30, 400, 0, 0), (1, COLUMNS - 1, 100, 100, 100), (1, COLUMNS - 1, 9000, 9000, 9000), (1, COLUMNS - 1, 20_000, 0, 0), (0, COLUMNS, ROWS, 0, ROWS), (5000, 2, 20_000, 0, 0)] {
+        let opened = ods::read(&sheet(before, columns, rows), PLAIN).unwrap();
+        assert_eq!((opened.book.cells(), opened.book.sheet(0).unwrap().look.rows.used()), (cells, lined), "{before} {columns} {rows}");
+        assert_eq!(opened.left, if cells == 0 && lined == 0 { vec![("looks of many empty cells", 1)] } else { vec![] }, "{before} {columns} {rows}");
+        let ground = |at: At| opened.book.style(at).face.ground;
+        if lined > 0 || cells > 0 { assert_eq!((ground(at("AC2")), ground(At { sheet: 0, column: 0, row: 1 })), (Some(0xFFFF00), (before == 0).then_some(0xFFFF00))); }
+    }
+}
+
 /// Cells that look in many ways (259-APP-0293), made in LibreOffice: what is shown of them, what is kept, what is told.
 #[test]
 fn looks_of_libreoffice() {
@@ -242,7 +312,7 @@ fn looks_of_libreoffice() {
     let lines = |cell: &str| cell_styles::borders(&book.style(at(cell)).face, &book.usual);
     assert_eq!([lines("B3"), lines("B4"), lines("B5")], [(false, false), (true, true), (true, false)]);
     assert_eq!(cell_styles::kept_in_words(book.styles().iter().map(|style| &style.face)), ["fonts and sizes of letters", "lines above, below and across cells", "lines under, over and through texts", "texts over several lines of a cell", "turned texts", "texts high or in the middle of a row"]);
-    assert_eq!(left.iter().map(|(what, _)| *what).collect::<Vec<_>>(), ["looks of empty rows and columns", "formats by conditions"], "{left:?}");
+    assert_eq!(left.iter().map(|(what, _)| *what).collect::<Vec<_>>(), ["formats by conditions"], "{left:?}");
     // Written, it has all of it still.
     let bytes = ods::write(&book, cursor, None);
     if let Ok(directory) = std::env::var("MIND_WRITE") { std::fs::write(format!("{directory}/looks.ods"), &bytes).unwrap(); }

@@ -21,6 +21,7 @@ pub mod form;
 pub mod format;
 pub mod formula;
 pub mod functions;
+pub mod lines;
 pub mod maths;
 pub mod number_styles;
 pub mod ods;
