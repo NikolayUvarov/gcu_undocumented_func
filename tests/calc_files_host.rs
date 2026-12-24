@@ -41,6 +41,18 @@ mod inflate;
 mod number_styles;
 #[path = "../calc/src/ods.rs"]
 mod ods;
+#[path = "../calc/src/package.rs"]
+mod package;
+#[path = "../calc/src/xlsx.rs"]
+mod xlsx;
+#[path = "../calc/src/xlsx_filters.rs"]
+mod xlsx_filters;
+#[path = "../calc/src/xlsx_rules.rs"]
+mod xlsx_rules;
+#[path = "../calc/src/xlsx_styles.rs"]
+mod xlsx_styles;
+#[path = "../calc/src/xlsx_tables.rs"]
+mod xlsx_tables;
 #[path = "../calc/src/value.rs"]
 mod value;
 #[path = "../libmind/src/xml.rs"]
@@ -93,7 +105,7 @@ fn read_style(text: &str, name: &str) -> Option<String> {
 #[test]
 fn formats_go_there_and_back() {
     let formats = ["General", "0", "0.00", "#,##0", "#,##0.00", "0%", "0.00%", "0.00E+00", "##0.0E+0", "$#,##0.00", "#,##0.00 €", "yyyy-mm-dd", "dd.mm.yyyy", "dd.mm.yy hh:mm", "d mmmm yyyy", "dddd, d mmmm", "ddd d mmm yy", "hh:mm", "hh:mm:ss", "h:mm AM/PM", "[h]:mm:ss", "[mm]:ss", "mm:ss.00", "@",
-        "#,##0.00;[Red]-#,##0.00", "0.0\" kg\"", "[Blue][>=100]0;[Red][<0]-0;0.0", "0,", "#,##0,,", "0000", "0.##", "0.0?", "# ?0", "0;-0;\"zero\"", "0;-0;\"zero\";\"text \"@", "\"Q\"0", "0;(0)", "\"<&>\"0\" \\\"", "000\"-\"00\"-\"00", "[Green]0.0", "\"no number\"", "0.00;-0.00;"];
+        "#,##0.00;[Red]-#,##0.00", "0.0\" kg\"", "[Blue][>=100]0;[Red][<0]-0;0.0", "0,", "#,##0,,", "0000", "0.##", "0.0?", "# ?0", "0;-0;\"zero\"", "0;-0;\"zero\";\"text \"@", "\"Q\"0", "0;(0)", "# ?/?", "# ??/??", "# ?/8", "?/?", "0 0/0", "# ???/???;-# ???/???", "\"<&>\"0\" \\\"", "000\"-\"00\"-\"00", "[Green]0.0", "\"no number\"", "0.00;-0.00;"];
     let values = [Value::Number(1234.5678), Value::Number(-0.5), Value::Number(0.0), Value::Number(46380.77), Value::Number(-98765.4321), Value::Number(150.0), Value::Number(0.123456), Value::text("some"), Value::Logical(true)];
     for line in formats {
         let back = there_and_back(line);
@@ -106,7 +118,6 @@ fn formats_go_there_and_back() {
     }
     // Those most used come back as they were.
     for line in ["General", "0", "0.00", "#,##0.00", "0%", "yyyy-mm-dd", "dd.mm.yyyy", "[h]:mm:ss", "0.00E+00", "$#,##0.00", "#,##0.00;[Red]-#,##0.00"] { assert_eq!(there_and_back(line), line); }
-    assert_eq!(read_style(r#"<number:number-style style:name="N1"><number:fraction number:min-integer-digits="0"/></number:number-style>"#, "N1"), None);
 }
 
 #[test]
@@ -137,7 +148,7 @@ fn formulas_go_there_and_back() {
 #[test]
 fn a_file_of_libreoffice() {
     let bytes = std::fs::read("tests/data/calc/libreoffice.ods").unwrap();
-    assert!(ods::is(&bytes));
+    assert!(package::is(&bytes));
     let ods::Opened { mut book, left, at: cursor } = ods::read(&bytes, PLAIN).unwrap();
     assert_eq!(book.sheets().iter().map(|&sheet| book.sheet(sheet).unwrap().name.as_str()).collect::<Vec<_>>(), ["Main", "Other", "Second sheet"]);
     assert_eq!(cursor, at("A1"));
@@ -212,7 +223,9 @@ fn same_books(a: &Book, b: &Book) {
     let lines = |book: &Book| book.sheets().iter().map(|&sheet| { let look = &book.sheet(sheet).unwrap().look; [&look.columns, &look.rows].map(|lines| lines.runs().iter().map(|&(first, last, style)| { let style = &book.styles()[style as usize]; (first, last, style.format.to_string(), style.face.clone()) }).collect::<Vec<_>>()) }).collect::<Vec<_>>();
     assert_eq!(lines(a), lines(b));
     assert_eq!(sheets(a), sheets(b));
-    assert_eq!((a.face(0), &a.usual), (b.face(0), &b.usual));
+    // A workbook names a font for the usual cell, whatever it is.
+    assert_eq!(a.face(0), b.face(0));
+    if !a.usual.is_empty() || b.usual.iter().all(|(_, value)| &**value != "Calibri") { assert_eq!(a.usual, b.usual); }
     for (&one, &other) in a.sheets().iter().zip(b.sheets()) {
         for (cell, held) in a.held(book::all_of(one)) {
             let place = At { sheet: other, ..cell };
@@ -221,6 +234,52 @@ fn same_books(a: &Book, b: &Book) {
         assert_eq!(a.held(book::all_of(one)).len(), b.held(book::all_of(other)).len());
     }
     assert_eq!(a.names().map(|(name, area)| (name.to_string(), area)).collect::<Vec<_>>(), b.names().map(|(name, area)| (name.to_string(), area)).collect::<Vec<_>>());
+}
+
+/// Both kinds of files that hold a whole book.
+type Kinds = [(fn(&Book, At) -> Vec<u8>, fn(&[u8], Locale) -> Result<package::Opened, &'static str>); 2];
+const KINDS: Kinds = [(|book, at| ods::write(book, at, None), ods::read), (|book, at| xlsx::write(book, at, xlsx::Sort { macros: false, template: false }, None), xlsx::read)];
+
+/// A workbook has all a book has; what Excel has no way for is told.
+#[test]
+fn our_workbook_is_read_as_the_same_book() {
+    for locale in [PLAIN, COMMA] {
+        let mut book = sample(locale);
+        for (cell, text) in [("J1", "_x0041_ and _x"), ("J2", "bell \u{7} and \u{1F600}"), ("J3", "=J1&\"_x000D_\""), ("J4", "'=1+1"), ("J5", "'5"), ("J6", "=\"\""), ("J7", "1e300"), ("J8", "0.30000000000000004"), ("J9", "=XLOOKUP(1,B1:B3,B1:B3,\"none\")"), ("J10", "=NOT(FALSE)"), ("J11", "=NA()"), ("J12", "=CEILING(2.5,1)+FLOOR(-2.5,1)"), ("J13", "='Лист № 2'!B2+area")] {
+            let text = if locale.comma { text.replace(',', ";").replace("0.3", "0,3").replace("2.5", "2,5") } else { text.into() };
+            book.enter(at(cell), &text).unwrap_or_else(|wrong| panic!("{cell} {text}: {wrong:?}"));
+        }
+        book.compute();
+        assert_eq!(xlsx::lost(&book), Vec::<String>::new());
+        let bytes = xlsx::write(&book, on(1, "C7"), Default::default(), Some(((2026, 12, 24), 47_000)));
+        if let Ok(directory) = std::env::var("MIND_WRITE") { std::fs::write(format!("{directory}/ours-{}.xlsx", locale.russian), &bytes).unwrap(); }
+        assert!(xlsx::is(&bytes) && !xlsx::is(&ods::write(&book, at("A1"), None)));
+        let opened = xlsx::read(&bytes, locale).unwrap();
+        assert_eq!(opened.left, [("values of formulas with functions calc has not", 1)]);
+        assert_eq!(opened.at, on(1, "C7"));
+        same_books(&book, &opened.book);
+        let again = xlsx::write(&opened.book, opened.at, Default::default(), Some(((2026, 12, 24), 47_000)));
+        let third = xlsx::read(&again, locale).unwrap();
+        assert!(xlsx::write(&third.book, third.at, Default::default(), Some(((2026, 12, 24), 47_000))) == again);
+        // Something of another's after the archive's end.
+        assert_eq!(xlsx::read(&[&bytes[..], b"{\"signed\": \"PK\"}"].concat(), locale).unwrap().book.cells(), book.cells());
+    }
+    // Names Excel does not take, a text longer than it takes, and more colours than two in a scale.
+    let mut book = Book::new("a sheet's name [1] that is longer than 31", PLAIN);
+    for name in ["A sheet's name _1_ that is long", "'quoted'", "x:y"] { book.add_read_sheet(name); }
+    let mut put = |cell: &str, text: String| book.put(&[Area::cell(at(cell))], vec![(at(cell), book::Cell { value: Value::text(&text), formula: None, style: 0, state: book::State::Done })]);
+    put("A1", format!("{}é", "x".repeat(32_766)));
+    put("A2", format!("{}\u{1F600}y", "x".repeat(32_766)));
+    book.enter(at("A3"), "=SUM('x:y'!A1,2)").unwrap();
+    book.compute();
+    assert_eq!(xlsx::lost(&book), ["3 sheets' names, which Excel would not take: they get others", "the end of a text longer than 32,767 characters"]);
+    let opened = xlsx::read(&xlsx::write(&book, at("A1"), Default::default(), None), PLAIN).unwrap();
+    let names: Vec<&str> = opened.book.sheets().iter().map(|&sheet| &*opened.book.sheet(sheet).unwrap().name).collect();
+    assert_eq!((names, opened.book.typed_text(at("A3"))), (vec!["a sheet's name _1_ that is lo_2", "A sheet's name _1_ that is long", "_quoted_", "x_y"], "=SUM(x_y!A1,2)".to_string()));
+    assert_eq!(["A1", "A2"].map(|cell| match opened.book.value(at(cell)) { Value::Text(text) => text.encode_utf16().count(), _ => 0 }), [32_767, 32_766]);
+    assert_eq!(*opened.book.value(at("A3")), Value::Number(2.0));
+    let empty = Book::new("One", PLAIN);
+    same_books(&empty, &xlsx::read(&xlsx::write(&empty, at("A1"), Default::default(), None), PLAIN).unwrap().book);
 }
 
 #[test]
@@ -262,7 +321,7 @@ fn looks_of_lines_there_and_back() {
         for sheet in [0, 1] {
             let mut look = book::Look::default();
             for _ in 0..dice(4) { let first = [dice(12), dice(12), COLUMNS - 1 - dice(3)][dice(3) as usize]; look.columns.set((first, [first + dice(3), COLUMNS - 1][(dice(6) == 0) as usize].min(COLUMNS - 1)), Some(styles[dice(4) as usize])); }
-            for _ in 0..dice(4) { let first = [dice(20), dice(20), 5000, ROWS - 1 - dice(3)][dice(4) as usize]; let style = styles[dice(5) as usize]; if style == 0 && look.columns.is_empty() { continue; } look.rows.set((first, [first + dice(3), ROWS - 1][(dice(6) == 0) as usize].min(ROWS - 1)), Some(style)); }
+            for _ in 0..dice(4) { let first = [dice(20), dice(20), 5000, ROWS - 1 - dice(3)][dice(4) as usize]; let style = styles[dice(5) as usize]; if style == 0 && look.columns.is_empty() { continue; } let to_the_end = dice(6) == 0 && (round % 2 == 0 || round < 20); look.rows.set((first, [first + dice(3), ROWS - 1][to_the_end as usize].min(ROWS - 1)), Some(style)); }
             if dice(3) == 0 { look.widths.insert(dice(14), 1 + dice(30) as u16); look.hidden.insert(dice(24)); }
             rows_to_the_end += look.rows.used() / ROWS;
             // Where rows begin to be others, found without a look at each.
@@ -278,8 +337,10 @@ fn looks_of_lines_there_and_back() {
             }
         }
         book.compute();
-        let bytes = ods::write(&book, at("A1"), None);
-        let opened = ods::read(&bytes, PLAIN).unwrap();
+        // A workbook has each of its rows on its own, which a million of them takes a while.
+        let (write, read) = KINDS[round % 2];
+        let bytes = write(&book, at("A1"));
+        let opened = read(&bytes, PLAIN).unwrap();
         assert!(opened.left.is_empty(), "{round}: {:?}", opened.left);
         // A row that looks as usual may come back as cells that do: each place is what it was.
         for sheet in [0, 1] { for column in (0..18).chain(COLUMNS - 5..COLUMNS) { for row in (0..28).chain(4998..5006).chain(ROWS - 5..ROWS) {
@@ -288,7 +349,7 @@ fn looks_of_lines_there_and_back() {
             assert_eq!((&*was.format, &was.face, book.typed_text(at)), (&*is.format, &is.face, opened.book.typed_text(at)), "{round}: {at:?}");
         } } }
         assert!(opened.book.cells() < book.cells() + 14 * 24 * 2, "{round}: {} of {}", opened.book.cells(), book.cells());
-        assert!(ods::write(&opened.book, at("A1"), None).len() < 2 * bytes.len());
+        assert!(write(&opened.book, at("A1")).len() < 2 * bytes.len());
     }
     assert!(rows_to_the_end > 10);
 
@@ -421,6 +482,7 @@ fn conditions_of_libreoffice() {
     }
 }
 
+/// A generator of random numbers for books, rules and looks.
 struct Lot(u64);
 impl Lot {
     fn next(&mut self, below: usize) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0 >> 11) as usize % below }
@@ -437,7 +499,7 @@ fn any_rule(lot: &mut Lot, sheet: u32, book: &Book) -> Rule {
     let kind = match lot.next(6) {
         0 => { let count = 2 + lot.next(2); Kind::Scale((0..count).map(|_| (mark(lot), lot.next(1 << 24) as u32)).collect()) }
         1 => Kind::Bar(Bar { from: mark(lot), to: mark(lot), ink: lot.next(1 << 24) as u32, below: lot.next(1 << 24) as u32, shortest: lot.next(50) as f64 / 100.0, longest: (50 + lot.next(50)) as f64 / 100.0, axis: lot.of(&[Axis::Zero, Axis::Middle, Axis::None]), alone: lot.next(2) == 0, kept: if lot.next(2) == 0 { vec![("gradient", "false".into())] } else { vec![] } }),
-        2 => { let (set, count) = lot.of(&[("3Arrows", 3), ("4TrafficLights", 4), ("5Quarters", 5)]); Kind::Signs { set: set.into(), marks: (0..count).map(|_| mark(lot)).collect(), alone: lot.next(2) == 0 } }
+        2 => { let (set, count) = lot.of(&[("3Arrows", 3), ("4TrafficLights", 4), ("5Quarters", 5)]); Kind::Signs { set: set.into(), marks: (0..count).map(|_| mark(lot)).collect(), alone: lot.next(2) == 0, reversed: false } }
         _ => {
             let test = match lot.next(8) {
                 0 | 1 => rules::Test::Compare(lot.of(&[O::Same, O::Other, O::Less, O::LessOrSame, O::More, O::MoreOrSame]), formula(lot)),
@@ -448,7 +510,7 @@ fn any_rule(lot: &mut Lot, sheet: u32, book: &Book) -> Rule {
             };
             Kind::When(test, Rc::new(Paint {
                 name: lot.of(&["Condition 1", "Condition 2", "Моё \"<&>\"", "a_b"]).into(), bold: lot.of(&[None, Some(true), Some(false)]), slanted: lot.of(&[None, Some(true), Some(false)]), side: lot.of(&[None, None, Some(Side::Left), Some(Side::Middle), Some(Side::Usual)]),
-                ink: lot.of(&[None, Some(Some(0x123456)), Some(None)]), ground: lot.of(&[None, Some(Some(0xFFFF00)), Some(None)]), format: lot.of(&[None, None, Some("0.00".into()), Some("yyyy-mm-dd".into()), Some("#,##0.0;[Red]-0".into())]), kept: Default::default(),
+                ink: lot.of(&[None, Some(Some(0x123456)), Some(None)]), ground: lot.of(&[None, Some(Some(0xFFFF00)), Some(None)]), format: lot.of(&[None, None, Some("0.00".into()), Some("yyyy-mm-dd".into()), Some("#,##0.0;[Red]-0".into())]), kept: Default::default(), then: Default::default(),
             }))
         }
     };
@@ -476,6 +538,68 @@ fn conditions_there_and_back() {
         let third = ods::read(&ods::write(&opened.book, at("A1"), None), book.locale).unwrap();
         for sheet in 0..2 { assert_eq!(opened.book.sheet(sheet).unwrap().look.rules, third.book.sheet(sheet).unwrap().look.rules); }
     }
+}
+
+fn part_of(bytes: &[u8], name: &str) -> String { let archive = zip::Archive::open(bytes, zip::Limits::PACKAGE).unwrap(); let mut out = Vec::new(); archive.read(&archive.find(name).unwrap(), &mut |piece| { out.extend_from_slice(piece); true }).unwrap(); String::from_utf8(out).unwrap() }
+
+/// Rules in a workbook and back: every cell has the look it had. Excel goes by rules in its own way, which each says.
+#[test]
+fn conditions_in_a_workbook() {
+    use rules::Then;
+    let mut lot = Lot(0x9E3779B97F4A7C15);
+    let mut others = 0;
+    for round in 0..400 {
+        let mut book = Book::new("Main", if round % 2 == 0 { PLAIN } else { COMMA });
+        book.add_sheet("Лист, (№ 2)").unwrap();
+        for sheet in 0..2 {
+            for column in 0..10 { for row in 0..18 { if lot.next(3) > 0 { let text = lot.of(&["5", "-2", "0", "17", "12", "word", "a \"b\", (c)", "TRUE", "=1/0", "46380", "46379"]); book.enter(At { sheet, column, row }, text).unwrap(); } } }
+            let all: Vec<Rc<Rule>> = (0..lot.next(6)).map(|_| {
+                let mut rule = any_rule(&mut lot, sheet, &book);
+                let formula = |text: &str| Rc::new(Formula::read(text, on(sheet, "A1"), &book, Way::File).unwrap());
+                // Excel has these only for bars, and only counts that are numbers.
+                let own = |mark: &mut Mark| match mark { Mark::LeastOr0 => *mark = Mark::Least, Mark::MostOr0 => *mark = Mark::Most, _ => {} };
+                match &mut rule.kind {
+                    Kind::Scale(marks) => marks.iter_mut().for_each(|(mark, _)| own(mark)),
+                    Kind::Signs { marks, reversed, .. } => { marks.iter_mut().for_each(own); *reversed = lot.next(2) == 0; }
+                    Kind::When(test, paint) => {
+                        if let rules::Test::Among { count, .. } = test { *count = formula(["1", "10", "25", "100"][lot.next(4)]); }
+                        Rc::make_mut(paint).then = lot.of(&[Then::Marks, Then::All, Then::Nothing]);
+                    }
+                    Kind::Bar(_) => {}
+                }
+                Rc::new(rule)
+            }).collect();
+            book.set_look(sheet, book::Look { rules: all, ..Default::default() });
+        }
+        book.refresh(46380.5);
+        book.compute();
+        let bytes = xlsx::write(&book, at("A1"), Default::default(), None);
+        let mut opened = xlsx::read(&bytes, book.locale).unwrap();
+        assert!(opened.left.is_empty(), "{:?}", opened.left);
+        opened.book.refresh(46380.5);
+        opened.book.compute();
+        let mut lost = xlsx::lost(&book);
+        let places = (0..2).flat_map(|sheet| &book.sheet(sheet).unwrap().look.rules).filter(|rule| matches!(&rule.kind, Kind::When(_, paint) if paint.side.is_some())).count();
+        if places > 0 { assert_eq!(lost.remove(0), if places == 1 { "where a format by a condition puts the text: Excel leaves it where it is".to_string() } else { format!("{places} formats by conditions that put their texts in other places: Excel leaves them where they are") }); }
+        // Some of LibreOffice's go for a cell in a way of their own, which is told.
+        if !lost.is_empty() { assert!(lost.iter().all(|what| what.contains("it stops all") || what.contains("they stop all")), "{lost:?}"); others += 1; continue; }
+        for sheet in 0..2 {
+            let shown = |book: &Book| {
+                let mut known = Known::default();
+                let mut dresser = Dresser::new(book, book::all_of(sheet), 1, &mut known);
+                (0..200).map(|cell| {
+                    let dress = dresser.at(At { sheet, column: cell % 10, row: cell / 10 });
+                    let paint = dress.paint.map(|paint| (paint.over(&Face { bold: true, ..Face::default() }), paint.over(&Face { ink: Some(1), ground: Some(2), slanted: true, side: Side::Right, ..Face::default() }), paint.format.clone()));
+                    (cell, paint, dress.ground, dress.bar.map(|(from, to, ink)| ((from * 1e6).round(), (to * 1e6).round(), ink)), dress.sign, dress.alone)
+                }).collect::<Vec<_>>()
+            };
+            for (a, b) in shown(&book).into_iter().zip(shown(&opened.book)) { assert_eq!(a, b, "round {round} sheet {sheet} of {:?}: {}", book.value(At { sheet, column: a.0 % 10, row: a.0 / 10 }), part_of(&bytes, &format!("xl/worksheets/sheet{}.xml", sheet + 1)).split_once("</sheetData>").unwrap().1); }
+        }
+        // From then on nothing changes.
+        let third = xlsx::read(&xlsx::write(&opened.book, at("A1"), Default::default(), None), book.locale).unwrap();
+        for sheet in 0..2 { assert_eq!(opened.book.sheet(sheet).unwrap().look.rules, third.book.sheet(sheet).unwrap().look.rules); }
+    }
+    assert!((20..200).contains(&others), "{others}");
 }
 
 /// Conditions of a file that has only ODF's own, and those that cannot be read.
@@ -556,10 +680,11 @@ fn filters_in_files() {
             set(&mut book, 1, &[(1, among(&["Tea"]))]);
             assert_eq!(hidden(&book, 0), rows, "{tests:?}");
             book.sheet_mut(0).unwrap().look.hidden.insert(9);
-            let bytes = ods::write(&book, at("A1"), None);
-            let opened = ods::read(&bytes, locale).unwrap();
-            assert_eq!(opened.left, []);
-            same_books(&book, &opened.book);
+            for (write, read) in KINDS {
+                let opened = read(&write(&book, at("A1")), locale).unwrap();
+                assert_eq!(opened.left, []);
+                same_books(&book, &opened.book);
+            }
         }
     }
     // LibreOffice's own, made by `filter.py` in 24.2: the values are as its user saw them.
@@ -644,6 +769,122 @@ fn filters_of_libreoffice() {
     assert_eq!(opened.book.sheet(3).unwrap().look, book::Look::default());
 }
 
+/// An archive of these documents.
+fn package(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = deflate::Archive::new(None);
+    for (name, content) in parts { out.file(name, true); out.write(content.as_bytes()); }
+    out.finish()
+}
+/// A workbook of these sheets, of a workbook's own words and styles.
+fn workbook(sheets: &[&str], own: &str, more: &[(&str, &str)]) -> Vec<u8> {
+    let names: Vec<String> = (1..=sheets.len()).map(|at| format!("xl/worksheets/sheet{at}.xml")).collect();
+    let list: String = (1..=sheets.len()).map(|at| format!("<sheet name=\"S{at}\" sheetId=\"{at}\" r:id=\"r{at}\"/>")).collect();
+    let relations: String = (1..=sheets.len()).map(|at| format!("<Relationship Id=\"r{at}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{at}.xml\"/>")).collect();
+    let main = format!("<workbook>{}</workbook>", own.replace("<sheets/>", &format!("<sheets>{list}</sheets>")));
+    let relations = format!("<Relationships>{relations}<Relationship Id=\"t\" Type=\"x/sharedStrings\" Target=\"/xl/sharedStrings.xml\"/><Relationship Id=\"s\" Type=\"x/styles\" Target=\"Styles.xml\"/></Relationships>");
+    let mut parts = vec![("[Content_Types].xml", "<Types/>"), ("_rels/.rels", "<Relationships><Relationship Id=\"a\" Type=\"x/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"), ("xl/workbook.xml", &main), ("xl/_rels/workbook.xml.rels", &relations)];
+    parts.extend(names.iter().map(String::as_str).zip(sheets.iter().copied()));
+    parts.extend(more);
+    package(&parts)
+}
+
+/// Cells in all the ways a workbook may say them, some of which no program here writes.
+#[test]
+fn cells_in_every_way() {
+    let sheet = r#"<x:worksheet xmlns:x="m"><x:sheetFormatPr defaultRowHeight="15"/><x:cols><x:col min="2" max="3" width="19.140625" customWidth="1"/><x:col min="4" max="4" width="9" hidden="1"/></x:cols><x:sheetData>
+        <x:row r="1"><x:c r="A1" t="s"><x:v>0</x:v></x:c><x:c t="s"><x:v>1</x:v></x:c><x:c t="s"><x:v>9</x:v></x:c><x:c t="inlineStr"><x:is><x:t xml:space="preserve"> in place </x:t></x:is></x:c><x:c t="b"><x:v>1</x:v></x:c><x:c t="e"><x:v>#DIV/0!</x:v></x:c><x:c t="d" s="1"><x:v>2026-12-24</x:v></x:c><x:c><x:v>1.5E3</x:v></x:c><x:c t="str"><x:v>a_x000D__x000a_b_x005F_x0041_</x:v></x:c></x:row>
+        <x:row><x:c><x:f t="shared" ref="A2:A5" si="0">B2*$C$1+S2!A1</x:f><x:v>5</x:v></x:c><x:c><x:v>2</x:v></x:c></x:row>
+        <x:row r="4" hidden="1"><x:c><x:f t="shared" si="0"/><x:v>0</x:v></x:c><x:c s="2"><x:v>0.25</x:v></x:c></x:row>
+        <x:row r="5"><x:c r="A5"><x:f>_xlfn.IFNA(_xlfn.XLOOKUP(1,B:B,C:C),7)</x:f><x:v>7</x:v></x:c><x:c r="C5"><x:f>_xlfn._xlws.SORT(A1:A3)</x:f><x:v>3</x:v></x:c><x:c r="D5"><x:f>1+</x:f><x:v>8</x:v></x:c><x:c r="E5"><x:f t="array" ref="E5">SUM(B2:B4*2)</x:f><x:v>4.5</x:v></x:c><x:c r="F5"><x:f>[1]Other!A1</x:f><x:v>6</x:v></x:c></x:row>
+        </x:sheetData><x:mergeCells count="2"><x:mergeCell ref="A1:B1"/><x:mergeCell ref="A2:B2"/></x:mergeCells></x:worksheet>"#;
+    let texts = r#"<sst count="2"><si><t>one</t></si><si><r><rPr><b/></rPr><t>two </t></r><r><t xml:space="preserve">parts</t></r><rPh sb="0" eb="1"><t>said</t></rPh></si></sst>"#;
+    let styles = r#"<styleSheet><numFmts><numFmt numFmtId="170" formatCode="dd\.mm\.yyyy"/><numFmt numFmtId="171" formatCode="0\ %"/></numFmts><fonts><font/></fonts><fills><fill/></fills><borders><border/></borders><cellXfs><xf/><xf numFmtId="170"/><xf numFmtId="171"/></cellXfs></styleSheet>"#;
+    let own = r#"<bookViews><workbookView activeTab="1"/></bookViews><sheets/><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">S1!$A$1:$B$2</definedName><definedName name="part">S2!$A$1:$A$3</definedName><definedName name="three">1+2</definedName></definedNames>"#;
+    let second = "<worksheet><sheetViews><sheetView><pane xSplit=\"1\" ySplit=\"2\" topLeftCell=\"B3\" activePane=\"bottomRight\" state=\"frozen\"/><selection pane=\"bottomRight\" activeCell=\"C4\"/></sheetView></sheetViews><sheetData><row r=\"1\"><c r=\"A1\"><v>3</v></c></row></sheetData></worksheet>";
+    let bytes = workbook(&[sheet, second], own, &[("xl/SharedStrings.xml", texts), ("xl/styles.xml", styles)]);
+    let opened = xlsx::read(&bytes, PLAIN).unwrap();
+    let book = opened.book;
+    let shown = |name: &str| (book.value(at(name)).clone(), Some(book.typed_text(at(name))).filter(|text| text.starts_with('=')));
+    for (name, value) in [("A1", "one"), ("B1", "two parts"), ("D1", " in place "), ("I1", "a\nb_x0041_")] { assert_eq!(shown(name), (Value::text(value), None), "{name}"); }
+    assert_eq!([shown("C1").0, shown("E1").0, shown("F1").0, shown("H1").0], [Value::Empty, Value::Logical(true), Value::Error(Error::Div0), Value::Number(1500.0)]);
+    assert_eq!((shown("G1").0, book.shown(at("G1")).0), (Value::Number(46380.0), "24.12.2026".into()));
+    assert_eq!((shown("A2"), shown("A4")), ((Value::Number(3.0), Some("=B2*$C$1+'S2'!A1".into())), (Value::Number(0.0), Some("=B4*$C$1+'S2'!A3".into()))));
+    assert_eq!(book.shown(at("B4")).0, "25 %");
+    // A function that is not here stays by its name, one of an unknown way of writing and one of another file as their values.
+    assert_eq!((shown("D5"), shown("E5").1, shown("F5")), ((Value::Number(8.0), None), Some("=SUM(B2:B4*2)".into()), (Value::Number(6.0), None)));
+    assert_eq!(shown("C5").0, Value::Error(Error::Name));
+    let look = &book.sheet(0).unwrap().look;
+    assert_eq!((look.widths.iter().map(|(&column, &width)| (column, width)).collect::<Vec<_>>(), look.hidden.iter().copied().collect::<Vec<_>>()), (vec![(1, 20), (2, 20), (3, 0)], vec![3]));
+    assert_eq!((book.sheet(1).unwrap().look.frozen, opened.at), ((1, 2), on(1, "C4")));
+    assert_eq!(book.names().map(|(name, _)| name.to_string()).collect::<Vec<_>>(), ["part"]);
+    let left = [("texts of several looks", 1), ("values of formulas with functions calc has not", 1), ("formulas calc cannot read, kept as their values", 2), ("formulas over several cells", 1), ("merged cells", 2), ("names of what is no area of cells", 1), ("areas to print", 1)];
+    assert_eq!(opened.left, left);
+    // Days counted from 1904: only those are numbers of other days.
+    let dates = r#"<worksheet><sheetData><row r="1"><c r="A1" s="1"><v>44918</v></c><c r="B1"><v>44918</v></c></row></sheetData></worksheet>"#;
+    let opened = xlsx::read(&workbook(&[dates], "<workbookPr date1904=\"1\"/><sheets/>", &[("xl/styles.xml", styles)]), PLAIN).unwrap();
+    assert_eq!([opened.book.shown(at("A1")).0, opened.book.shown(at("B1")).0], ["24.12.2026", "44918"]);
+    // What is no workbook, or one of another kind.
+    let one = |name: &str, target: &str| package(&[("[Content_Types].xml", "<Types/>"), ("_rels/.rels", &format!("<Relationships><Relationship Id=\"a\" Type=\"x/officeDocument\" Target=\"{target}\"/></Relationships>")), (name, "<document/>")]);
+    for (bytes, why) in [(one("xl/workbook.bin", "xl/workbook.bin"), "a binary Excel file, .xlsb: calc reads .xlsx"), (one("word/document.xml", "word/document.xml"), "this is no spreadsheet"), (one("other.xml", "none.xml"), "this is no .xlsx file"), (bytes[..bytes.len() - 30].to_vec(), "this is no whole .xlsx file"), (workbook(&["<worksheet><sheetData><row r=\"1048577\"/></sheetData></worksheet>"], "<sheets/>", &[]), "the file has more rows than calc takes")] {
+        assert_eq!(xlsx::read(&bytes, PLAIN).err(), Some(why));
+    }
+}
+
+/// The books LibreOffice's `.ods` files have are in the workbooks it saved from them.
+#[test]
+fn workbooks_of_libreoffice() {
+    let both = |name: &str| (ods::read(&std::fs::read(format!("tests/data/calc/{name}.ods")).unwrap(), PLAIN).unwrap(), xlsx::read(&std::fs::read(format!("tests/data/calc/{name}.xlsx")).unwrap(), PLAIN).unwrap());
+    let (ours, theirs) = both("libreoffice");
+    let mut others = Vec::new();
+    for sheet in 0..3 {
+        assert_eq!(ours.book.sheet(sheet).unwrap().name, theirs.book.sheet(sheet).unwrap().name);
+        for (cell, held) in ours.book.held(book::all_of(sheet)) {
+            let near = match (&held.value, theirs.book.value(cell)) { (Value::Number(one), Value::Number(other)) => (one - other).abs() <= 1e-9 * one.abs().max(1.0), (one, other) => one == other };
+            if !near || ours.book.typed_text(cell) != theirs.book.typed_text(cell) && held.formula.is_some() || ours.book.shown(cell) != theirs.book.shown(cell) { others.push((ours.book.typed_text(cell), theirs.book.typed_text(cell), ours.book.shown(cell).0, theirs.book.shown(cell).0)); }
+        }
+        let (one, other) = (&ours.book.sheet(sheet).unwrap().look, &theirs.book.sheet(sheet).unwrap().look);
+        assert_eq!((&one.hidden, one.frozen), (&other.hidden, other.frozen));
+    }
+    assert_eq!(others, []);
+    let told = |opened: ods::Opened| opened.left.into_iter().collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(told(ours), told(theirs));
+    let (ours, theirs) = both("rules");
+    let of = |book: &Book| book.sheet(0).unwrap().look.rules.iter().map(|rule| format!("{:?}", rule.areas)).collect::<Vec<_>>();
+    assert_eq!(of(&ours.book), of(&theirs.book));
+    assert!(theirs.left.is_empty(), "{:?}", theirs.left);
+}
+
+/// Formulas as Excel has them in its files.
+#[test]
+fn formulas_of_excel_there_and_back() {
+    let mut book = Book::new("Main", PLAIN);
+    for name in ["My sheet", "O'Neil", "R1"] { book.add_read_sheet(name); }
+    let place = at("C5");
+    for (typed, file) in [
+        ("$A$1+A$2-$A3", "$A$1+A$2-$A3"), ("SUM(A1:B2,'My sheet'!C3)", "SUM(A1:B2,'My sheet'!C3)"), ("SUM(B:B)+SUM($2:3)", "SUM(B:B)+SUM($2:3)"), ("'O''Neil'!A1", "'O''Neil'!A1"), ("'R1'!A1", "'R1'!A1"), ("Main!A1", "Main!A1"),
+        ("IF(A1=\"a \"\"b\"\"\",TRUE,FALSE)", "IF(A1=\"a \"\"b\"\"\",TRUE,FALSE)"), ("IF(A1,,5)", "IF(A1,,5)"), ("-2^2%", "-2^2%"), ("(1+2.5)*3", "(1+2.5)*3"), ("#REF!+1", "#REF!+1"), ("1/0<>#N/A", "1/0<>#N/A"),
+        ("CONCAT(\"a\",1)", "_xlfn.CONCAT(\"a\",1)"), ("XLOOKUP(1,A1:A2,B1:B2)", "_xlfn.XLOOKUP(1,A1:A2,B1:B2)"), ("TODAY()", "TODAY()"), ("FOO(1)", "FOO(1)"), ("CEILING(A1,2)", "CEILING(A1,2)"), ("CEILING(A1)", "_xlfn.CEILING.MATH(A1)"), ("FLOOR(A1,A2,1)", "_xlfn.FLOOR.MATH(A1,A2,1)"),
+    ] {
+        let formula = Formula::new(typed, place, &book, PLAIN).unwrap_or_else(|wrong| panic!("{typed}: {wrong:?}"));
+        assert_eq!(formula.written(place, &book, Way::Office), file);
+        let back = Formula::read(file, place, &book, Way::Office).unwrap_or_else(|wrong| panic!("{file}: {wrong:?}"));
+        assert_eq!(back.text(place, &book, PLAIN), typed, "{file}");
+    }
+    // Arguments Excel must have.
+    for (typed, file) in [("IF(A1)", "IF(A1,TRUE)"), ("ROUND(A1)", "ROUND(A1,0)"), ("INDEX(A1:B2)", "INDEX(A1:B2,0)")] { assert_eq!(Formula::new(typed, place, &book, PLAIN).unwrap().written(place, &book, Way::Office), file); }
+    // As others write them; CEILING and FLOOR go by the sign of the step there.
+    for (file, typed) in [("_xlfn.STDEV.S(A1:A2)", "STDEV(A1:A2)"), ("CEILING(-2.4,-2)", "CEILING(-2.4,-2,-2<0)"), ("_xlfn._xlws.FILTER(A1:A2,B1:B2)", "COM.MICROSOFT.FILTER(A1:A2,B1:B2)"), ("SUM( A1 , 2 )", "SUM(A1,2)"), ("TRUE()", "TRUE")] {
+        assert_eq!(Formula::read(file, place, &book, Way::Office).unwrap_or_else(|wrong| panic!("{file}: {wrong:?}")).text(place, &book, PLAIN), typed, "{file}");
+    }
+    assert_eq!(Formula::read("_xlfn._xlws.FILTER(A1:A2,B1:B2)", place, &book, Way::Office).unwrap().written(place, &book, Way::Office), "_xlfn._xlws.FILTER(A1:A2,B1:B2)");
+    for wrong in ["[1]Main!A1", "Nowhere!A1", "A1:", "[.A1]", "{1,2"] { assert!(Formula::read(wrong, place, &book, Way::Office).is_err(), "{wrong}"); }
+    // In a rule for a whole column the cell above the first is the sheet's last one.
+    let above = Formula::read("A1048576", at("A1"), &book, Way::Office).unwrap();
+    let all = Area { sheet: 0, columns: (0, 0), rows: (0, ROWS - 1) };
+    let here = above.over_edges(all, false);
+    assert_eq!((here.text(at("A2"), &book, PLAIN), here.over_edges(all, true) == above), ("A1".into(), true));
+}
+
 fn archive(content: &str) -> Vec<u8> {
     let mut out = deflate::Archive::new(None);
     out.file("content.xml", true);
@@ -706,6 +947,30 @@ fn damaged(whole: &[u8]) {
         let to = (from + next(300)).min(bytes.len());
         bytes.drain(from..to);
         let _ = ods::read(&archive(&String::from_utf8(bytes).unwrap()), PLAIN);
+    }
+}
+
+/// The same for workbooks: each of their documents damaged in turn.
+#[test]
+fn damaged_workbooks_do_no_harm() {
+    let ours = xlsx::write(&sample(PLAIN), at("A1"), Default::default(), None);
+    let mut lot = Lot(11);
+    for whole in [std::fs::read("tests/data/calc/libreoffice.xlsx").unwrap(), std::fs::read("tests/data/calc/rules.xlsx").unwrap(), ours] {
+        for cut in (0..whole.len()).step_by(997) { assert!(xlsx::read(&whole[..cut], PLAIN).is_err()); }
+        let parts: Vec<(String, String)> = { let archive = zip::Archive::open(&whole, zip::Limits::PACKAGE).unwrap(); archive.entries().map(|entry| (entry.name.to_string(), part_of(&whole, entry.name))).collect() };
+        for at in 0..parts.len() {
+            for _ in 0..30 {
+                let mut bytes: Vec<u8> = parts[at].1.chars().map(|c| if c.is_ascii() { c as u8 } else { b'?' }).collect();
+                for _ in 0..lot.next(12) { let at = lot.next(bytes.len()); bytes[at] = lot.of(b"<>/\"='0:.;[9A"); }
+                let from = lot.next(bytes.len());
+                let to = (from + lot.next(200)).min(bytes.len());
+                bytes.drain(from..to);
+                let mut damaged = parts.clone();
+                damaged[at].1 = String::from_utf8(bytes).unwrap();
+                let list: Vec<(&str, &str)> = damaged.iter().map(|(name, content)| (name.as_str(), content.as_str())).collect();
+                if let Ok(opened) = xlsx::read(&package(&list), PLAIN) { let _ = xlsx::write(&opened.book, opened.at, Default::default(), None); }
+            }
+        }
     }
 }
 

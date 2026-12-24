@@ -1,6 +1,6 @@
 # Spreadsheets: what OpenFormula settles, what it leaves open, and how a book is computed
 
-What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files, and [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done) with filters. Figures were measured on 2026-12-24 with the code of those tasks.
+What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done) with filters, and [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done) with Excel's workbooks. Figures were measured on 2026-12-24 with the code of those tasks.
 
 ## The standard
 
@@ -17,7 +17,7 @@ Where a reader may expect something else:
 | `0^0` | 0, 1 or an error, as the program chooses. `calc`: `#NUM!` |
 | `1="1"`, `1<"a"` | left to the program. `calc`: numbers, then texts, then logical values; never equal across kinds |
 | `"5"+1` | left to the program. `calc` reads the text as a number or a date, else `#VALUE!` |
-| `CEILING(5;-2)` | an error: the number and the step must have one sign |
+| `CEILING(5;-2)` | an error: the number and the step must have one sign. `CEILING(-5;2)` is one too by the text; `calc` and Excel give -4 |
 | 1900 as a leap year | left to the program. With 30 December 1899 as day 0, the days from 1 March 1900 on agree with programs that take 1900 for one |
 
 ## Three things that are easy to get wrong
@@ -149,6 +149,55 @@ From files LibreOffice 24.2.7 wrote (one from a workbook with every kind Excel h
 **Bars:** with an axis at 0 (the usual) `min-length` and `max-length` do nothing: 0 stands at `-low / (high - low)` of the cell, and each side is measured by its own end. In the middle 0 stands at a half, both sides measured by the larger end. Without an axis a bar is `min + (max - min) · share` long, from the left.
 
 **Of 302 400 cells** 199 were different in the first 30 books, 129 in the next 20 and 51 in the last 40, which had fewer of the known cases in them. For this run empty cells were counted as LibreOffice does. Those looked at, the most frequent in each run, are all in the table above. Of the scales and bars 75 cells were different: 74 in one book where the values, their least and their greatest were all 0, and one bar shorter than a point of the picture. Not compared: formats of numbers from a condition; other programs; Excel itself.
+
+## Excel's `.xlsx`
+
+**Sources and samples:**
+
+- ECMA-376, first edition, part 4 (`Office Open XML Part 4 - Markup Language Reference`) and its transitional schemas, from ecma-international.org. Facts are taken from it, no text.
+- 145 workbooks from the tests of open packages, all under the MIT licence: readxl 1.6.0 (47), tidyxl 1.0.10 (42), xlsx2csv 0.8.8 (36), openxlsx 4.2.9 (17), openxlsx2 1.32 (3), and two of our own made with openpyxl. 103 of the 145 name an Excel as their maker, 10 a LibreOffice. They stay out of the repository.
+- Five are refused, as they should be: four with a password and one `.xlsb`. Of each of the other 142 LibreOffice 24.2.7 made an `.ods`, which was read by `calc` and compared with what it makes of the `.xlsx`. **Excel itself was not at hand:** what is said of it here is from the standard, from files it wrote, or marked as believed.
+
+**What a reader has to expect:**
+
+- **Names in the package:** documents are found by `_rels/*.rels`, from the package's own to the sheets', not by usual names; the letters may differ from the archive's (`SharedStrings.xml`), a target may begin with `/`. All elements may have a prefix (`x:worksheet`).
+- **Data after the archive's end.** One maker adds a few words of its own there. A strict reader of ZIP refuses such a file, LibreOffice opens it.
+- **A cell may lack its place** (`r`): it is the next one, and so with rows.
+- **`_x000D_` in a text** is the sign of that number, `_x005F_` an underscore before such a one; the same goes for formulas.
+- **Two `workbookPr`** may be there, the second in an extension; only the first says from which year days are counted (`date1904`).
+- **The first two fills of a file are "none" and "gray125" whatever stands there.** So it is believed of Excel, and `calc` does so. Four of the workbooks have solid black as the first, and LibreOffice shows their plain cells black on black.
+- **A style's colour** may be a number of the theme with a tint. The theme's order is light 1, dark 1, light 2, dark 2, then the accents, not that of its document. `indexed` 64 and 65 are the screen's own two.
+- **Shared formulas** stand once; the others name its number, and their references go along.
+- **A formula over the sheet's edge.** In a rule for the whole of column A the cell above is `A1048576`: a sheet goes on at its other side. `calc` reads such a reference as the nearer way, and writes it so.
+- **Of a filter's rows** nothing says which were hidden by the filter and which by hand.
+- **A workbook with a password** is an OLE file like the old `.xls`, with a stream named `EncryptedPackage`.
+
+**Names of functions.** Those Excel has since 2010 have `_xlfn.` before them, two more `_xlfn._xlws.` (`FILTER`, `SORT`). Without it Excel shows `#NAME?` (believed). `CEILING` and `FLOOR` go by the sign of the step there, OpenFormula's by a third argument: ours are written as `_xlfn.CEILING.MATH` where the step is not a number above 0. `IF` with one argument, `ROUND` with one and `INDEX` with one are not allowed: the missing one is written.
+
+**What LibreOffice needs to see in one,** each found by a file of ours it read otherwise:
+
+- `cellStyleXfs` with the usual look, or it reads other letters for cells that look as usual.
+- `s="0"` in an empty cell of a coloured row or column that is to look as usual, or the cell has the row's look.
+- `operator` and `text` beside the formula in a rule about texts. It goes by `text` alone, so a text in a cell (`LEFT(B1,LEN($H$1))=$H$1`) is written as a formula's rule. In `SEARCH` of such a rule `*` and `?` stand for any signs: they get `~` before them.
+- `stopIfTrue` where the rules are not to add up. In Excel all rules a cell meets give it what those before leave open; in LibreOffice the first gives the whole look. `calc` keeps for each rule which way is meant.
+
+**Kept by one and not by the other.** LibreOffice ignores in a rule `stdDev`, the equal sign of an average, and `reverse` of a set of signs. From an `.ods` with a filter it made an `.xlsx`, without a screen, whose conditions have empty values (`val=""`). Rules' places in a column have an element in the schema (`alignment` of a `dxf`), which LibreOffice does not read, nor Excel (believed: its dialog has no such page); `calc` says so before it saves. A sheet's name has at most 31 characters and none of `[ ] : * ? / \`, a text at most 32 767: longer ones are cut, and told.
+
+**What came out,** with 288 334 cells of the 142 workbooks:
+
+| Different | How many | Why |
+|---|---|---|
+| Values | 8133, of them 7979 empty texts that LibreOffice drops | The others: pivot tables it computes again (68), formulas with other files' cells it makes errors of and `calc` keeps as values (81), 5 more |
+| Letters and grounds | 139 | Gradients and patterns, mixed to one colour in another way (63); the first fill (36); pivot tables LibreOffice gives a look of its own (29); half a step in a tint (4); a colour of a theme the file has not (4); an empty cell without `s`, given its row's look (3) |
+| Places in a column | 33 | Pivot tables (19); justified, spread and the like, which `calc` has not |
+| Fonts, borders and more that is only kept | 14 827 | Nearly all in seven workbooks (14 375): the file has no `cellStyleXfs`, so LibreOffice takes a usual look of its own and names in each cell what differs from it (8571); a font without a word in it (`<font/>`), or none said (1690); bottom said for each cell where it is the usual (1176); a font named on one side only (2938). The others were not looked at one by one |
+| Frozen lines, widths | 110 | LibreOffice writes no frozen lines where it runs without a screen (69); widths (41) |
+| Rules' looks | 29 | A workbook made for it: `stdDev`, the equal sign of an average, `reverse` |
+| Formulas | 12 | Capitals of a name |
+
+- **Ours by the standard:** the 813 parts of the workbooks `calc` wrote from these, and the 800 of 160 random ones with rules, have no error by `sml.xsd` (but `xml:space`, which it has no place for and Excel writes itself). openpyxl and LibreOffice open them.
+- **Random rules:** of 160 books of two sheets with one rule each, written by `calc` and read by LibreOffice, what is left different is LibreOffice's own: quotes in a text lost in its `.ods`, a bar whose least and greatest are both "the largest", a set of signs the other way round.
+- **Time,** on the host: 500 000 cells written in 0.57 s and read in 0.52 s (`.ods`: 0.88 s and 2.08 s). A million coloured rows are written one by one, as the format has no way to say "to the end": 0.52 s and 2.5 MB, where an `.ods` takes a line.
 
 ## A DEFLATE writer
 

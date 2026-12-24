@@ -4,7 +4,7 @@
 use crate::book::Book;
 use crate::formula::{exact, file_prefix, read_address, Area, At, Formula, Operator, Way};
 use crate::number_styles::escape;
-use crate::ods::{owned, said};
+use crate::package::{owned, said};
 use crate::rules::{apart, Axis, Bar, Has, Kind, Mark, Paint, Rule, Span, Test};
 use crate::value::Locale;
 use crate::xml::{local, Event, Reader, Tag};
@@ -99,7 +99,7 @@ pub fn read(reader: &mut Reader, sheet: u32, book: &Book, paint: &mut dyn FnMut(
                 let alone = said(tag, "show-value") == Some("false");
                 open = Some(match name {
                     b"color-scale" => Kind::Scale(Vec::new()),
-                    b"icon-set" => Kind::Signs { set: owned(tag, "icon-set-type").as_str().into(), marks: Vec::new(), alone },
+                    b"icon-set" => Kind::Signs { set: owned(tag, "icon-set-type").as_str().into(), marks: Vec::new(), alone, reversed: false },
                     _ => {
                         let ink = colour(said(tag, "positive-color")).unwrap_or(0x638EC6);
                         Kind::Bar(Bar {
@@ -122,7 +122,7 @@ pub fn read(reader: &mut Reader, sheet: u32, book: &Book, paint: &mut dyn FnMut(
                 let whole = marks.len() == entries;
                 found(open.take().filter(|_| whole).and_then(|kind| match kind {
                     Kind::Scale(_) => (2..=16).contains(&marks.len()).then_some(Kind::Scale(marks)),
-                    Kind::Signs { set, alone, .. } => (2..=16).contains(&marks.len()).then(|| Kind::Signs { set, marks: marks.into_iter().map(|(mark, _)| mark).collect(), alone }),
+                    Kind::Signs { set, alone, .. } => (2..=16).contains(&marks.len()).then(|| Kind::Signs { set, marks: marks.into_iter().map(|(mark, _)| mark).collect(), alone, reversed: false }),
                     Kind::Bar(bar) => { let mut marks = marks.into_iter().map(|(mark, _)| mark); Some(Kind::Bar(Bar { from: marks.next()?, to: marks.next()?, ..bar })) }
                     Kind::When(..) => None,
                 }));
@@ -229,7 +229,7 @@ pub fn write(book: &Book, sheet: u32, names: &Names) -> String {
                 for (name, value) in &bar.kept { out += &format!(" calcext:{}=\"{}\"", name, escape(value)); }
                 out += &format!("{}>{}{}</calcext:data-bar>", if bar.alone { ALONE } else { "" }, entry(&bar.from, ""), entry(&bar.to, ""));
             }
-            Kind::Signs { set, marks, alone } => {
+            Kind::Signs { set, marks, alone, .. } => {
                 out += &format!("<calcext:icon-set calcext:icon-set-type=\"{}\">", escape(set));
                 for (at, mark) in marks.iter().enumerate() { out += &entry(mark, if *alone && at == 0 { ALONE } else { "" }); }
                 out += "</calcext:icon-set>";

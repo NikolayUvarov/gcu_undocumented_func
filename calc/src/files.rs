@@ -4,8 +4,10 @@ use crate::book::Book;
 use crate::charset::{self, Charset};
 use crate::csv::{self, Manner};
 use crate::formula::At;
-use crate::ods::{self, Left};
+use crate::package::{self, Left};
+use crate::rules::Then;
 use crate::value::Locale;
+use crate::{ods, xlsx};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -16,7 +18,7 @@ pub const LIMIT: usize = 64 << 20;
 const LOOKED: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { /** An OpenDocument spreadsheet: the whole book. */ Ods, /** The values of one sheet as text. */ Text(Manner) }
+pub enum Kind { /** An OpenDocument spreadsheet: the whole book. */ Ods, /** An Excel workbook: the whole book too. */ Xlsx(xlsx::Sort), /** The values of one sheet as text. */ Text(Manner) }
 
 /// What the program knows of the book's file; a new book has no path.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +33,7 @@ pub fn name_of(path: &str) -> &str { path.rsplit(['/', ':']).next().unwrap_or(pa
 pub fn kind_of(path: &str, locale: Locale) -> Option<Kind> {
     let ends = |with: &str| name_of(path).rfind('.').is_some_and(|dot| name_of(path)[dot + 1..].eq_ignore_ascii_case(with));
     if ends("ods") { return Some(Kind::Ods); }
+    for (name, macros, template) in [("xlsx", false, false), ("xlsm", true, false), ("xltx", false, true), ("xltm", true, true)] { if ends(name) { return Some(Kind::Xlsx(xlsx::Sort { macros, template })); } }
     if ends("csv") { return Some(Kind::Text(Manner::of(locale))); }
     (ends("tsv") || ends("tab") || ends("txt")).then(|| Kind::Text(Manner { separator: '\t', ..Manner::of(locale) }))
 }
@@ -45,11 +48,18 @@ impl File {
 
 /// The book in a file's bytes.
 pub fn open(bytes: &[u8], path: &str, read_only: bool, locale: Locale) -> Result<Opened, &'static str> {
-    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) { return Err("an old Excel file: calc reads .ods, .csv and .tsv"); }
+    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        // A workbook with a password is within a file like the old ones, under this name.
+        let is_locked = bytes.windows(32).any(|part| part.iter().step_by(2).eq(b"EncryptedPackage") && part.iter().skip(1).step_by(2).all(|&b| b == 0));
+        return Err(if is_locked { "the file is locked with a password" } else { "an old Excel file, .xls: calc reads .xlsx, .ods, .csv and .tsv" });
+    }
     let file = |kind, left| File { path: String::from(path), kind, left, read_only, agreed: 0 };
-    if ods::is(bytes) {
-        let opened = ods::read(bytes, locale)?;
-        let file = file(Kind::Ods, opened.left);
+    if package::is(bytes) {
+        let is_xlsx = xlsx::is(bytes);
+        let opened = if is_xlsx { xlsx::read(bytes, locale)? } else { ods::read(bytes, locale)? };
+        // Under a wrong name it is still what it is.
+        let kind = if is_xlsx { kind_of(path, locale).filter(|kind| matches!(kind, Kind::Xlsx(_))).unwrap_or(Kind::Xlsx(xlsx::Sort::default())) } else { Kind::Ods };
+        let file = file(kind, opened.left);
         let said = if file.left.is_empty() { String::new() } else { format!("Not shown, and lost if it is saved here: {}", file.left_in_words().join(", ")) };
         return Ok(Opened { book: opened.book, at: opened.at, file, said });
     }
@@ -75,8 +85,11 @@ pub fn lost(book: &Book, sheet: u32, kind: Kind) -> Vec<String> {
     let mut lost = Vec::new();
     if kind == Kind::Ods {
         if book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)?.look.filter.as_ref()).any(|filter| !crate::filters::fits(filter)) { lost.push(String::from("a filter with two conditions in more than ten columns: the rows it shows are written")); }
+        if book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).any(|sheet| (0..sheet.look.rules.len()).any(|at| sheet.look.rules[at].differs(&sheet.look.rules[at + 1..], Then::default()))) { lost.push(String::from("formats by conditions that go for a cell together, or stop all after them: the first of them goes, and the scales, bars and signs")); }
+        if book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).any(|sheet| sheet.look.rules.iter().any(|rule| matches!(rule.kind, crate::rules::Kind::Signs { reversed: true, .. }))) { lost.push(String::from("the other way round of signs before numbers: the largest get the last sign")); }
         return lost;
     }
+    if let Kind::Xlsx(_) = kind { return xlsx::lost(book); }
     let others = book.sheets().len() - 1;
     if others > 0 { lost.push(format!("{} other sheet{}", others, if others == 1 { "" } else { "s" })); }
     let formulas = book.sheet(sheet).map_or(0, |sheet| sheet.columns_in((0, crate::formula::COLUMNS - 1)).flat_map(|(_, column)| column.values()).filter(|cell| cell.formula.is_some()).count());
@@ -89,5 +102,5 @@ pub fn lost(book: &Book, sheet: u32, kind: Kind) -> Vec<String> {
 
 /// The bytes of the file; `sheet` is the one a file of one sheet gets, `when` the time put into an archive.
 pub fn write(book: &Book, at: At, kind: Kind, when: Option<((u32, u32, u32), u32)>) -> Vec<u8> {
-    match kind { Kind::Ods => ods::write(book, at, when), Kind::Text(manner) => csv::write(book, at.sheet, manner) }
+    match kind { Kind::Ods => ods::write(book, at, when), Kind::Xlsx(sort) => xlsx::write(book, at, sort, when), Kind::Text(manner) => csv::write(book, at.sheet, manner) }
 }

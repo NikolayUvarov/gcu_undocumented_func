@@ -381,7 +381,7 @@ fn navigation_open_run_and_view() {
     fm.panels[0].arrange(Some("Costs.ODS"));
     fm.key(code(KEY_ENTER), &mut disk);
     assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("calc"), Some("Costs.ODS")));
-    for (name, is) in [("a.csv", true), ("a.tsv", true), ("a.xlsx", false), (".ods", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_table(), is, "{}", name); }
+    for (name, is) in [("a.csv", true), ("a.tsv", true), ("a.xlsx", true), ("a.XLSM", true), ("a.xls", false), (".ods", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_table(), is, "{}", name); }
     let text = disk.files.iter().find(|f| f.0 == "readme.txt").unwrap().1.borrow().clone();
     disk.add_file("readme.md", &text);
     fm.key(ctrl('r'), &mut disk);

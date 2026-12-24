@@ -50,16 +50,19 @@ fn number(of: Of, name: &str) -> Option<u8> { KEPT.iter().position(|(other, kept
 #[derive(Clone, Debug, Default)]
 pub struct Says(BTreeMap<&'static str, String>);
 
+/// What is kept under an attribute's name, given without its prefix.
+pub(crate) fn kept_of<'a>(kept: &'a Kept, name: &str) -> Option<&'a str> { kept.iter().find(|(at, _)| plain(KEPT[*at as usize].1) == name).map(|(_, value)| &**value) }
+
 /// The fonts a file names, each with its attributes for a style.
 #[derive(Debug, Default)]
 pub struct Fonts(BTreeMap<String, Vec<(&'static str, String)>>);
 impl Fonts {
     /// `style:font-face`.
     pub fn add(&mut self, tag: &Tag) {
-        let own = |name: &str| Some(crate::ods::owned(tag, name)).filter(|value| !value.is_empty() && value.len() <= LONGEST);
+        let own = |name: &str| Some(crate::package::owned(tag, name)).filter(|value| !value.is_empty() && value.len() <= LONGEST);
         let Some(family) = own("font-family") else { return };
         let more = [("font-family-generic", own("font-family-generic")), ("font-pitch", own("font-pitch"))];
-        self.0.insert(crate::ods::owned(tag, "name"), core::iter::once(("font-family", family)).chain(more.into_iter().filter_map(|(name, value)| Some((name, value?)))).collect());
+        self.0.insert(crate::package::owned(tag, "name"), core::iter::once(("font-family", family)).chain(more.into_iter().filter_map(|(name, value)| Some((name, value?)))).collect());
     }
 }
 
@@ -76,18 +79,21 @@ fn covered(name: &str) -> &'static str {
 }
 
 impl Says {
+    /// An attribute that another kind of file says in its own way.
+    pub fn say(&mut self, name: &'static str, value: &str) { self.0.insert(name, value.into()); }
+
     /// Takes in one of a style's elements of attributes.
     pub fn add(&mut self, tag: &Tag, fonts: &Fonts) {
         let of = match local(tag.name) { b"table-cell-properties" => Of::Cell, b"paragraph-properties" => Of::Paragraph, _ => Of::Text };
         for (name, _) in tag.attributes() {
             let Ok(name) = core::str::from_utf8(local(name)) else { continue };
             let known = SHOWN.iter().find(|(other, shown)| *other == of && *shown == name).map(|(_, shown)| *shown).or_else(|| number(of, name).map(|at| plain(KEPT[at as usize].1)));
-            let value = crate::ods::owned(tag, name);
+            let value = crate::package::owned(tag, name);
             if let Some(known) = known.filter(|_| value.len() <= LONGEST) { self.0.insert(known, value); }
             // A font is named by its place in the file, which may be another one's in ours.
             for (from, to) in [("font-name", ""), ("font-name-asian", "-asian"), ("font-name-complex", "-complex")] {
                 if of != Of::Text || name != from { continue; }
-                for (name, value) in fonts.0.get(&crate::ods::owned(tag, name)).into_iter().flatten() {
+                for (name, value) in fonts.0.get(&crate::package::owned(tag, name)).into_iter().flatten() {
                     if let Some(at) = number(Of::Text, &format!("{}{}", name, to)) { self.0.insert(plain(KEPT[at as usize].1), value.clone()); }
                 }
             }
@@ -123,6 +129,7 @@ impl Says {
             name: name.into(), format, bold: says("font-weight").map(|weight| weight == "bold" || weight.parse().is_ok_and(|weight: u32| weight >= 600)), slanted: says("font-style").map(|style| matches!(style, "italic" | "oblique")),
             side, ink: if says("use-window-font-color") == Some("true") { Some(None) } else { colour("color") }, ground: colour("background-color"),
             kept: KEPT.iter().enumerate().filter_map(|(at, (_, name, _))| Some((at as u8, Rc::from(self.0.get(plain(name))?.as_str())))).collect(),
+            then: Default::default(),
         }
     }
 }
