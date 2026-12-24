@@ -5,6 +5,9 @@
 #[path = "../../common/page.rs"]
 mod page;
 use page::Page;
+#[path = "../../common/words.rs"]
+mod words;
+use words::{Word, Words};
 use core::fmt::Write;
 use mind::abi::*;
 use mind::fs::{self, File};
@@ -719,22 +722,67 @@ fn inspect(name: &str) -> Result<loader::Needs, loader::Error> {
     Ok(loader::Needs { console: flags & REQUEST_CONSOLE != 0, sysinfo: flags & REQUEST_SYSINFO != 0, file: flags & REQUEST_FILE != 0, lifecycle: flags & REQUEST_LIFECYCLE != 0, log: flags & REQUEST_LOG != 0, files: flags & REQUEST_FILES != 0 })
 }
 
-// Each *.elf program where applications are (the disk root, or the booted slot), except the kernel; services are marked.
-fn each_program(mut visit: impl FnMut(loader::Program)) {
-    let _ = fs::list(apps_dir().trim_end_matches('/'), |entry| {
+// The programs' request words as the lists give them (1.15, 000-KRN-0433).
+type Kept = Words<512>;
+
+// Each *.elf program where applications are (the disk root, or the booted slot), except the kernel; services are marked,
+// and need no word. A pass keeps `kept` to what the directory holds.
+fn each_program(kept: &mut Kept, mut visit: impl FnMut(loader::Program)) {
+    kept.begin();
+    let whole = fs::list(apps_dir().trim_end_matches('/'), |entry| {
         if entry.is_dir || entry.name.len() < 5 || !entry.name[entry.name.len() - 4..].eq_ignore_ascii_case(b".elf") { return; }
         let name = task_name(entry.name);
         if name.as_bytes() == b"kernel" { return; }
         let service = BOOT_SERVICES.iter().any(|s| s.as_bytes() == name.as_bytes());
-        if let Some(name) = Text::new(core::str::from_utf8(name.as_bytes()).unwrap_or("?")) { visit(loader::Program { name, size: entry.size as u64, service }); }
+        let Some(name) = Text::new(core::str::from_utf8(name.as_bytes()).unwrap_or("?")) else { return };
+        let size = entry.size as u64;
+        let (note, requests) = match kept.meet(name.as_str().as_bytes(), size, if service { Word::None } else { Word::Unread }) {
+            Word::Unread => (loader::Note::Unread, 0), Word::Read(word) => (loader::Note::Read, word), Word::None => (loader::Note::None, 0),
+        };
+        visit(loader::Program { name, size, service, note, requests });
     });
+    kept.end(whole.is_ok());
+}
+
+// The word of program `name` for the lists. `Unread` when its drive does not answer or the file is another by now.
+fn word_of(name: &[u8], size: u64) -> Word {
+    let file = match open(name) { Ok((file, _, _)) => file, Err(Error::NotFound) => return Word::None, Err(_) => return Word::Unread };
+    if file.size() as u64 != size { return Word::Unread; }
+    let mut answered = true;
+    let note = request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or_else(|_| { answered = false; 0 }), file.size() <= IMAGE_SECTION_FALLBACK_MAX);
+    match note {
+        _ if !answered => Word::Unread,
+        Ok((flags, _, _)) => Word::Read(flags),
+        Err(why) => { refused(core::str::from_utf8(name).unwrap_or("?"), why); Word::None }
+    }
+}
+
+const QUIET_MS: u32 = 50; // without a request after the last one, before the loader reads on
+
+// Whether a turn between two requests has something to read.
+fn unread(kept: &Kept) -> bool { !kept.listed() || kept.next().is_some() }
+
+// That turn: the first one reads the directory, each other one program's note. The words are for the lists alone: a
+// launch and `inspect*` read the file (MC-3.11). `first`: when the reading began and its longest turn, which is what a
+// request may wait for it, for one line of the log.
+fn read_next(kept: &mut Kept, first: &mut Option<(usize, usize)>) {
+    let began = mind::time::uptime_ms();
+    match kept.next() {
+        None => each_program(kept, |_| {}),
+        Some((name, len, size)) => kept.put(&name[..len], size, word_of(&name[..len], size)),
+    }
+    let now = mind::time::uptime_ms();
+    if let Some((_, longest)) = first { *longest = (*longest).max(now - began); }
+    if unread(kept) { return; }
+    let (read, none) = kept.counts();
+    if let Some((since, longest)) = first.take() { mind::println!("[LOADER] REQUEST WORDS OF {} PROGRAMS READ IN {} MS, {} WITHOUT ONE; THE LONGEST TURN {} MS", read, now - since, none, longest); }
 }
 
 // `list`: the first 128 the directory gives; a cut list is logged once, as `list-after` gives every one (000-KRN-0339).
-fn programs() -> List<loader::Program, 128> {
+fn programs(kept: &mut Kept) -> List<loader::Program, 128> {
     static CUT_SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     let (mut list, mut left) = (List::default(), 0usize);
-    each_program(|program| if !list.push(program) { left += 1 });
+    each_program(kept, |program| if !list.push(program) { left += 1 });
     if left > 0 && !CUT_SAID.swap(true, core::sync::atomic::Ordering::Relaxed) {
         mind::println!("[LOADER] list: {} PROGRAMS ON THE DISK, THE FIRST 128 GIVEN; list-after GIVES EVERY ONE", 128 + left);
     }
@@ -742,10 +790,10 @@ fn programs() -> List<loader::Program, 128> {
 }
 
 // `list-after`: the first 64 programs after (`name`, `size`) in the order of names, then sizes (000-KRN-0339).
-fn programs_after(name: &str, size: u64) -> List<loader::Program, 64> {
+fn programs_after(kept: &mut Kept, name: &str, size: u64) -> List<loader::Program, 64> {
     fn key(p: &loader::Program) -> (&[u8], u64) { (p.name.as_str().as_bytes(), p.size) }
     let mut page: Page<loader::Program, 64> = Page::new();
-    each_program(|p| if key(&p) > (name.as_bytes(), size) { page.offer(p, |a, b| key(a) < key(b)) });
+    each_program(kept, |p| if key(&p) > (name.as_bytes(), size) { page.offer(p, |a, b| key(a) < key(b)) });
     let mut list = List::default();
     for p in page.items() { list.push(p); }
     list
@@ -791,8 +839,18 @@ fn main(info: &'static BootInfo) {
     find_slot_apps();
     mind::println!("[LOADER] READY");
     let launcher = unsafe { &mut *core::ptr::addr_of_mut!(LAUNCHER) };
+    static mut KEPT: Kept = Kept::new();
+    let kept = unsafe { &mut *core::ptr::addr_of_mut!(KEPT) };
+    let mut first = Some((mind::time::uptime_ms(), 0));
+    let mut quiet = 1;
     loop {
-        let Ok(request) = Endpoint::SERVICE.recv(RECEIVED_CAP) else { continue };
+        // While words are left to read, a request that waits goes first, and a turn without one reads a program's. After
+        // a request the next is waited for longer, so a launch, which is several, waits for one turn at most.
+        let reading = unread(kept);
+        let request = match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if reading { quiet } else { 0 }) {
+            Ok(request) => { quiet = QUIET_MS; request }
+            Err(_) => { quiet = 1; if reading { read_next(kept, &mut first); } continue }
+        };
         let owner = request.sender;
         // A helpers-only client (the updater's, 109-KRN-0117) may list, inspect and start helpers, and start no program.
         let refuse = request.badge == mind::process::BADGE_HELPERS_ONLY;
@@ -812,8 +870,8 @@ fn main(info: &'static BootInfo) {
             Ok((loader::Request::Abort { .. }, call)) if refuse => loader::reply_abort(call, Err(denied)),
             Ok((loader::Request::Watch { .. }, call)) if refuse => { let _ = ipc::drop_cap(RECEIVED_CAP); loader::reply_watch(call, Err(denied)) }
             Ok((loader::Request::Stop { .. }, call)) if refuse => loader::reply_stop(call, Err(denied)),
-            Ok((loader::Request::List, call)) => loader::reply_list(call, programs().as_slice()),
-            Ok((loader::Request::ListAfter { name, size }, call)) => loader::reply_list_after(call, programs_after(name.as_str(), size).as_slice()),
+            Ok((loader::Request::List, call)) => loader::reply_list(call, programs(kept).as_slice()),
+            Ok((loader::Request::ListAfter { name, size }, call)) => loader::reply_list_after(call, programs_after(kept, name.as_str(), size).as_slice()),
             Ok((loader::Request::Run { name, args }, call)) => loader::reply_run(call, launcher.run(owner, name.as_str(), args.as_str())),
             Ok((loader::Request::Begin { name, args }, call)) => loader::reply_begin(call, launcher.begin(owner, name.as_str(), args.as_str())),
             Ok((loader::Request::BeginHelper { helper, args, memory_mib }, call)) => loader::reply_begin_helper(call, launcher.begin_helper(owner, helper.as_str(), args.as_str(), memory_mib)),

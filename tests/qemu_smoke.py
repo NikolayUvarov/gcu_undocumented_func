@@ -2388,6 +2388,7 @@ def clipboard_check(vm):
         pid = re.search(r"STARTED PID=(\d+) NAME=clipstub", started)[1]
         require(vm.service_logs("clipboard", "READ REFUSED"), f"[CLIPBOARD] READ REFUSED TO PID {pid}: Behind")
         require(vm.command("clipnone", timeout=30), "CLIP STUB: NO CLIPBOARD CLIENT")
+        launch_reads_the_file(vm, len(text))
     else:
         print("SKIP: clipboard: a program in front and behind (000-APP-0032): no tests/clip_stub build (scripts/x86_fixtures.sh)", flush=True)
     for path in ("ram:clip1.txt", "ram:clip2.txt"):
@@ -2571,6 +2572,20 @@ CHECKS_PASS = ["clocks advance", "memory: write, read back", "memory: quota hold
                "ram: consistent", "programs on the disk", "its own directory", "system/own/ hidden", "the boot", "the modes", "a mode change refused",
                "a replace refused", "vfs_server", "loader", "sysmon", "shell"]
 CHECK_ROW = re.compile(r"^│ ([✓✗○]) │ (.+?) +│ (.*?) *│$", re.M)  # PIDs are renumbered, so widths vary
+
+
+def launch_reads_the_file(vm, copied):
+    """000-KRN-0433: the loader's list keeps a program's request word by name and size, but a launch reads the file: with
+    clipnone, a file of the same size, under clipstub's name, clipstub starts with what that file asks for."""
+    vm.service_logs("loader", "[LOADER] REQUEST WORDS OF ")
+    runs = lambda: re.search(r"CLIP STUB: [^\r\n]*", vm.command("clipstub", timeout=30))[0]
+    move = lambda *names: require(vm.command("mv {}.elf {}.elf".format(*names)), "OK")
+    assert runs() == f"CLIP STUB: PASTED {copied} BYTES"
+    move("clipstub", "clipkept"); move("clipnone", "clipstub")
+    assert runs() == "CLIP STUB: NO CLIPBOARD CLIENT"
+    move("clipstub", "clipnone"); move("clipkept", "clipstub")
+    assert runs() == f"CLIP STUB: PASTED {copied} BYTES"
+    print("PASS: a program replaced by one of the same size starts with the new file's request word (000-KRN-0433)", flush=True)
 
 
 def check_tool_check(vm):

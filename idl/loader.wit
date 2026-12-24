@@ -5,17 +5,27 @@
 /// may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
 /// at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416). A
 /// running installed package may start the helper programs its signed manifest names, with only the capabilities it lends
-/// and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358).
-package mind:loader@1.14.0;
+/// and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). The lists give
+/// each program's request word, which the loader reads between its requests (1.15, 000-KRN-0433): `program` has two more
+/// fields, and its older layout is gone, so a program built before 1.15 that asks for a list is built again (MC-12.4).
+package mind:loader@1.15.0;
 
 interface loader {
     /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
     enum error { not-found, invalid, no-memory, limit, busy, rights, sessions, unreadable }
-    /// A program file in the root of the boot disk.
+    /// What the loader knows of a listed program's request note (1.15): `unread`, not read yet, or not readable now: ask
+    /// again later, or `inspect-requests`; `read`, `requests` is its first word; `none`, it has no word to give: a service,
+    /// a refused note (the loader's log names the reason once), or a name the list cuts at 16 characters.
+    enum note { unread, read, none }
+    /// A program file in the root of the boot disk. `requests` (1.15, 0 unless `note` is `read`) is for a menu: it is kept
+    /// by name and size, so a file replaced by one of the same size may have another. A launcher asks `inspect-requests`,
+    /// which reads the file each time (MC-3.11).
     record program {
         name: string<16>,
         size: u64,
         service: bool,
+        note: note,
+        requests: u32,
     }
     /// What a program asks its launcher for (`mind::request!`, read from its ELF). It grants nothing.
     record needs { console: bool, sysinfo: bool, file: bool, lifecycle: bool, log: bool, files: bool }
