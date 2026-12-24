@@ -3984,11 +3984,15 @@ def revocation_steps_check(vm):
 def workers_check(vm):
     """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU
     and two on one (801-KRN-0333), each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
-    its workers. Without the owner's line it starts none."""
+    its workers. Without the owner's line it starts none, or a single one if its request note asks for it (000-KRN-0448)."""
     def memtest(args):
         vm.send(f"memtest {args}\n")
         return vm.expect("MIND> ", timeout=120, after=f"memtest {args}\n")
     require(memtest("workers 1"), "[MEMTEST] WORKER 1 REFUSED Rights")
+    # 000-KRN-0448: memtest with more::WORKER in its note starts one without the owner's line, never two at once.
+    vm.send("oneworker workers 2\n")
+    output = vm.expect("MIND> ", timeout=120, after="oneworker workers 2\n")
+    require_all(output, "[MEMTEST] WORKER 2 REFUSED Other", "[MEMTEST] WORKERS 1 STARTED, 1 COUNTED 200000 EACH")
     vm.command("mkdir data")
     require(vm.command("write data/memory.conf memtest 160"), "WROTE 12 BYTES")
     cpus = vm.cpus
@@ -4010,7 +4014,7 @@ def workers_check(vm):
     require(output, "kbench: 2 measurements, 0 failed")
     require(vm.command("rm data/memory.conf"), "OK")
     held = f"held, the program and its {cpus - 1} workers ran on {cpus} CPUs, and killing it ended them" if cpus > 1 else "one CPU: no held check"
-    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line; {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
+    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line, one for a program whose note asks for it (000-KRN-0448); {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
 
 
 def nnd_check(vm):
@@ -33016,6 +33020,12 @@ def main():
                     shutil.copy(ROOT / f"tests/data/images/halves.{kind}", disk / f"data/sky.{kind}")
                 (disk / "video").mkdir()
                 (disk / "video/synthetic").write_text("the video gateway's test pattern stands in for a camera\n")
+            if suite in ("smp", "workers"):
+                # oneworker: memtest asking for one worker of its own (more::WORKER 4 in the second word, 000-KRN-0448).
+                elf = bytearray((disk / "memtest.elf").read_bytes())
+                note = elf.index(b"MINDREQ2") + 16
+                elf[note:note + 4] = (4).to_bytes(4, "little")
+                (disk / "oneworker.elf").write_bytes(elf)
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())
