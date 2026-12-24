@@ -60,7 +60,9 @@ Measured on x86-64 before the rest and the window were added (QEMU 8.2.2, TCG, 2
 
 **Passed at 7bd0a3689:** x86-64 "the window manager" (acc1), aarch64 "programs, shell and four CPUs" (acc2), and on this session's container the x86-64 suites `keys` to `iso` of "keys, shell, tools", `check`'s new row among them. The last suite there, `cameras`, fails in that container with and without this change (`camera_sound_check`, told to APP).
 
-**Left:** aarch64 "tools" again, which stopped at a test of ours that is taken out since, and APP's part: `wm` takes the words from `list-after`.
+**Passed at 2e4f5ccce** (acc1, 2026-12-24): aarch64 "tools" (348 s) and x86-64 "keys, shell, tools" (1,011 s), `cameras` among its suites there.
+
+**Left:** the landing, and APP's part: `wm` takes the words from `list-after`.
 
 ## Related
 
