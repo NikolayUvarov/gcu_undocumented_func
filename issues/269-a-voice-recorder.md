@@ -71,10 +71,10 @@ The list is a view over the recordings as objects, not a directory tree of its o
 ## Progress
 
 - **[269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done)** (2026-12-24): the program `rec`. It records, pauses, marks and stops; the files, their split and their completion after a cut; the host tests and `rec_check` in the `audio` suite.
+- **[269-APP-0271](../issues-done/269-APP-0271-rec-plays-renames-and-keeps-its-recordings.done)** (2026-12-24): the list in `rec`. It plays a recording from any place or mark at 0.5 to 2 times the speed with the pitch kept, renames it with its marks, and keeps the deleted ones for 30 days; `rec_list_check` in the `audio` suite. Copying to another disk stays with `fm`, since `rec` reaches only its own directory.
 - **Next:**
-  1. the list of recordings in `rec`: play, seek, 0.5 to 2 times the speed at the same pitch, jump to a mark, rename, the trash for 30 days, copy;
-  2. a FLAC encoder;
-  3. an Opus encoder.
+  1. a FLAC encoder;
+  2. an Opus encoder.
 - **Waits on others:** who may have the microphone and the mark while it is open ([205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md)); a real microphone ([551](551-sound-on-pcs.md)).
 
 ## Related

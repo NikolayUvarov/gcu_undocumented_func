@@ -66,3 +66,9 @@ pub fn order(a: &str, b: &str) -> core::cmp::Ordering {
 
 /// `1 mark`, `2 marks`.
 pub fn count(n: usize, thing: &str) -> String { format!("{} {}{}", n, thing, if n == 1 { "" } else { "s" }) }
+
+/// Per cent as times: `1`, `1.25`, `0.5`.
+pub fn times(percent: u32) -> String {
+    let text = format!("{}.{:02}", percent / 100, percent % 100);
+    String::from(text.trim_end_matches('0').trim_end_matches('.'))
+}

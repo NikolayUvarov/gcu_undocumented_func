@@ -1,12 +1,15 @@
 //! rec's parts (269-APP-0270) on the host: the WAV it writes, and the same sound got back when the recording is cut
 //! after any second; one channel or two as the sound shows; the split into files with nothing lost between; the marks
-//! kept beside each file; a full disk; the names, times and the level meter.
+//! kept beside each file; a full disk; the names, times and the level meter; a recording played back, its marks, the trash
+//! and new names (269-APP-0271).
 extern crate alloc;
 extern crate self as mind;
 
 #[allow(dead_code)]
 #[path = "../libmind/src/json.rs"]
 mod json;
+#[path = "../rec/src/deck.rs"]
+mod deck;
 #[allow(dead_code)]
 #[path = "../rec/src/level.rs"]
 mod level;
@@ -14,6 +17,11 @@ mod level;
 mod names;
 #[path = "../rec/src/notes.rs"]
 mod notes;
+#[allow(dead_code)]
+#[path = "../rec/src/shelf.rs"]
+mod shelf;
+#[path = "../libmind/src/stretch.rs"]
+mod stretch;
 #[path = "../rec/src/tape.rs"]
 mod tape;
 #[path = "../rec/src/wav.rs"]
@@ -314,4 +322,97 @@ fn the_meter_jumps_up_falls_slowly_and_holds_the_highest() {
     assert_eq!(meter.shown(11_600), [(-54, -60), (-60, -60)]);
     meter.take(&[i16::MIN, 1], 11_700, db);
     assert_eq!((meter.shown(11_700)[0], meter.peak), ((0, 0), 0));
+}
+
+/// A recording in memory, and the places it was read at.
+struct Kept { samples: Vec<i16>, reads: Vec<u64> }
+
+impl deck::Sound for Kept {
+    fn read(&mut self, frame: u64, out: &mut [i16]) -> usize {
+        let from = &self.samples[(frame as usize * 2).min(self.samples.len())..];
+        let count = out.len().min(from.len());
+        out[..count].copy_from_slice(&from[..count]);
+        self.reads.push(frame);
+        count / 2
+    }
+}
+
+/// All that `deck` plays from here on, taken a buffer at a time.
+fn played(deck: &mut deck::Deck, kept: &mut Kept) -> Vec<i16> {
+    let mut out = Vec::new();
+    while !deck.done() { deck.make(kept, 2048); let ready = deck.ready().0; let n = ready.len().min(2048); out.extend_from_slice(&ready[..n]); deck.taken(n); }
+    out
+}
+
+#[test]
+fn a_recording_plays_as_it_is_from_any_place_and_at_other_speeds() {
+    let rate = RATE as usize;
+    let mut kept = Kept { samples: made(4 * rate, true), reads: Vec::new() };
+    let samples = kept.samples.clone();
+    let mut deck = deck::Deck::new(RATE, 4 * rate as u64);
+    assert_eq!((deck.length(), deck.ms(0), deck.done()), (4000, 0, false));
+    assert!(played(&mut deck, &mut kept) == samples, "at its own speed: sample for sample");
+    assert_eq!((deck.ms(0), deck.ms(rate as u64), deck.done()), (4000, 3000, true));
+    // From the middle, twice as fast and then half: as long as that takes, and the place told by what is still queued.
+    deck.seek(2000);
+    assert_eq!((deck.ms(0), deck.done()), (2000, false));
+    assert!(played(&mut deck, &mut kept) == samples[4 * rate..]);
+    for (steps, percent, frames) in [(4, 200, 2 * rate), (2, 150, 4 * rate * 2 / 3), (-2, 50, 8 * rate), (-9, 50, 8 * rate), (9, 200, 2 * rate)] {
+        let mut deck = deck::Deck::new(RATE, 4 * rate as u64);
+        for _ in 0..i32::abs(steps) { deck.speed(steps > 0, 0); }
+        assert_eq!(deck.percent(), percent);
+        let got = played(&mut deck, &mut kept).len() / 2;
+        assert!(got.abs_diff(frames) < rate * 8 / 100, "{got} frames for {frames} at {percent} %");
+        assert_eq!((deck.ms(0), deck.ms(4800)), (4000, 4000 - percent as u64));
+    }
+    // A step on the way goes on from what is heard, not from what was read.
+    let mut deck = deck::Deck::new(RATE, 4 * rate as u64);
+    deck.make(&mut kept, rate * 2);
+    let n = deck.ready().0.len();
+    deck.taken(n);
+    let heard = deck.ms(rate as u64 / 2);
+    assert!((500..560).contains(&heard), "{heard}");
+    assert_eq!(deck.speed(true, heard), 125);
+    kept.reads.clear();
+    deck.make(&mut kept, 100);
+    assert_eq!((kept.reads[0], deck.ms(0) <= heard + 1), (heard * RATE as u64 / 1000, true));
+    // Past the end is the end; an empty one ends at once.
+    deck.seek(9999);
+    assert_eq!((deck.ms(0), played(&mut deck, &mut kept).len()), (4000, 0));
+    assert!(played(&mut deck::Deck::new(RATE, 0), &mut Kept { samples: Vec::new(), reads: Vec::new() }).is_empty());
+}
+
+#[test]
+fn marks_are_gone_to_one_by_one() {
+    let marks = [1000, 5000, 5200, 9000];
+    let next = |ms| deck::mark(&marks, ms, true);
+    assert_eq!([next(0), next(1000), next(5000), next(9000)], [Some(1000), Some(5000), Some(5200), None]);
+    // Back goes to the mark just passed, pressed again soon after to the one before it, at last to the start.
+    let back = |ms| deck::mark(&marks, ms, false);
+    assert_eq!([back(20_000), back(9500), back(6000), back(2600), back(1200), back(0)], [Some(9000), Some(5200), Some(1000), Some(1000), Some(0), Some(0)]);
+    assert_eq!((deck::mark(&[], 700, true), deck::mark(&[], 700, false)), (None, Some(0)));
+}
+
+#[test]
+fn the_trash_keeps_a_recording_for_its_days_under_its_name() {
+    let name = "2026-12-13_1423_07.wav";
+    assert_eq!(shelf::thrown(Some((2026, 12, 24)), name), "2026-12-24 2026-12-13_1423_07.wav");
+    assert_eq!(shelf::whence("2026-12-24 2026-12-13_1423_07.wav"), Some(((2026, 12, 24), name)));
+    assert_eq!(shelf::whence(&shelf::thrown(None, "Урок 5.wav")), Some(((0, 0, 0), "Урок 5.wav")));
+    for other in ["", "2026-12-24", "2026-12-24_a.wav", "2026-12-2x a.wav", "2026-12-24 a.json", "Урок пять, часть 2.wav", "+026-12-24 a.wav"] { assert_eq!(shelf::whence(other), None, "{other}"); }
+    let stays = |thrown, today| shelf::stays(Some(thrown), Some(today));
+    assert_eq!([stays(100, 100), stays(100, 129), stays(100, 130), stays(100, 500), stays(100, 99)], [Some(30), Some(1), Some(0), Some(0), None]);
+    assert_eq!((shelf::stays(None, Some(5)), shelf::stays(Some(5), None)), (None, None));
+}
+
+#[test]
+fn a_new_name_is_one_a_file_can_have() {
+    let good = |typed: &str| shelf::title(typed).unwrap();
+    assert_eq!([good(" Interview "), good("Урок 5.wav"), good("a.b"), good("end. ")], ["Interview.wav", "Урок 5.wav", "a.b.wav", "end.wav"]);
+    for bad in ["", "  ", ".wav", "...", "a/b", "a\\b", "c:", "a\tb", ".hidden", "why?", &"x".repeat(61)] { assert!(shelf::title(bad).is_err(), "{bad:?}"); }
+    assert_eq!(good(&"ж".repeat(60)).chars().count(), 64);
+    let taken = ["a.wav", "a (2).wav"];
+    let free = |name: &str| shelf::free(name, |name| taken.contains(&name));
+    assert_eq!((free("b.wav"), free("a.wav")), ("b.wav".into(), "a (3).wav".into()));
+    assert_eq!([50, 75, 100, 125, 200].map(names::times), ["0.5", "0.75", "1", "1.25", "2"]);
 }

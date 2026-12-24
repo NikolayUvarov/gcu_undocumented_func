@@ -55,6 +55,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [38-covers-in-sound-files.md](38-covers-in-sound-files.md) | Pictures in FLAC, ID3v2 and Ogg tags: where they are, which one is the cover, and what a tag may do to one; a picture in character cells by quarter blocks; the picture at an eighth of its size that a progressive JPEG begins with, against libjpeg's |
 | [39-apple-lossless-in-mp4.md](39-apple-lossless-in-mp4.md) | Apple Lossless as `mind::alac` decodes it and the MP4 file around it as `mind::mp4` reads it: where the sources are and what each leaves out, the packet's parts, five things that are easy to get wrong, where FFmpeg's decoder parts from Apple's, the channel orders, iTunes's tags |
 | [40-recording-sound-without-losing-it.md](40-recording-sound-without-losing-it.md) | How long each sound device's gateway keeps the microphone's sound for a late reader (341 ms on HD Audio), what a second's write and flush took in QEMU, why `rec` writes 16 KiB at a time, and what a recording cut short looks like |
+| [41-speech-faster-and-slower-at-its-pitch.md](41-speech-faster-and-slower-at-its-pitch.md) | How `rec` plays speech at 0.5 to 2 times its speed with its pitch kept (WSOLA): the lengths chosen and why, the pitch and the length measured, and what nobody has listened to yet |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

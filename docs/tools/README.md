@@ -742,7 +742,7 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
     - on AC'97 the keys too, on a file whose tone says its second: → 10 s on, Space's silence and the same second after it, ← 10 s back, N, Q;
     - on HD Audio a playlist with a stream and a missing file, a name with spaces, presses on the bar, the time, the list and the bottom line on `play`'s own screen, a list that repeats, and Enter on a FLAC in `fm`; then a list kept, replaced, picked, played by name and removed, and `play` alone going on where it stopped, in the same boot; then a FLAC and an MP3 with gains of −6 and −12 dB, heard at those levels; and before them a FLAC with a JPEG cover and an MP3 with a PNG one of 1500 by 1500 pixels, each seen in its place on the screen in its colours, with no underrun.
 
-### 4.19 `rec` — a voice recorder (269-APP-0270)
+### 4.19 `rec` — a voice recorder (269-APP-0270, 269-APP-0271)
 
 - **What it does.** `rec` records the microphone into WAV files in `data/recordings/`, on a screen of its own or in a `wm` window ("Sound and voice" in the menu). `rec TIME` (`30`, `90s`, `5m`, `2h`) records at once, for that long, and ends. `listen` ([docs/voice](../voice/README.md)) stays the microphone's test: it keeps nothing.
 - **Keys:** R records, Space pauses and goes on, M marks the place, S stops, Q or Esc stops and closes. A press on a word of the bottom line does the same. Paused, `rec` lets the microphone go, so nothing is heard and another program may take it; if one has it when the recording is to go on, the screen says so.
@@ -753,8 +753,15 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
 - **What a power cut costs:** the last second, and what a disk slower than the sound has not taken yet. The sound is written in pieces of 16 KiB, so that the microphone is not left waiting, and flushed every second. The header's lengths are completed at the stop; a file whose stop never came is completed from its size when `rec` next starts, and the log says so.
 - **The disk.** The screen shows the time left. A recording ends by itself, with its file whole, when only the reserve is left: a twentieth of the disk, at most 256 MB. The reserve is `rec`'s own rule: `vfs_server` keeps no quota for it.
 - **What it reaches** (MC-3.1). The launcher lends it the user's files (`REQUEST_FILES`); before it records anything, `rec` trades every file client it has for one of `data/recordings/` alone. The microphone is the gateway's client every program has until [205-KRN-0429](../../issues/205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md) lends it like the camera; the mark on the screen comes with that task too.
-- **Not done yet:** playing the recordings, renaming and removing them in `rec` itself (269's next task); FLAC and Opus. Until then `fm` and `play` do it, `play` with files up to 160 MB: 14 minutes in two channels, 29 in one.
-- **Tests:** `tests/rec_host.rs` (a cut at any time, torn writes, the split, one channel or two, a full disk, marks, names) and `rec_check` in the audio suite: a known sound recorded and got back byte for byte, 30 s of QEMU's microphone with a pause, the keys and presses, a killed `rec` and a stopped QEMU. A real microphone: not yet.
+- **The list** (269-APP-0271) has the recordings newest first, with their length, channels, marks and losses. The arrows, the wheel or a press move the cursor.
+  - **Playing:** Enter, or a press on the recording under the cursor. Space pauses, ← and → go 10 seconds back and on, B and N go to the mark before and the next, a press on the bar goes to that place, S or Esc stops. The file is read as it plays, so its length does not matter.
+  - **Speed:** - and + step from 0.5 to 2 times by a quarter, with the voice at its own pitch (`mind::stretch`).
+  - **A new name:** N asks for it. The marks go with the recording. A name that is taken is refused.
+  - **The trash:** D moves a recording to `data/recordings/trash/`, under the date it was thrown away on. T shows the trash with the days each one has left: R brings one back, D pressed twice removes it for good. After 30 days it is removed when `rec` next starts, or when the trash is opened. Without a clock nothing is removed by itself.
+  - Any `.wav` in `data/recordings/` with the header `rec` writes is listed; `rec` never changes one whose name it did not give, unless asked to. A recording at another rate than the sound device's is left to `play`.
+- **Copying to another disk** is `fm`'s: `rec` reaches only its own directory, and a client of every disk for the sake of one key would undo that.
+- **Not done yet:** FLAC and Opus. `play` takes files up to 160 MB: 14 minutes in two channels, 29 in one.
+- **Tests:** `tests/rec_host.rs` (a cut at any time, torn writes, the split, one channel or two, a full disk, marks, names, playing at every speed, the trash), `tests/stretch_host.rs` (the pitch and the length at each speed), and in the audio suite `rec_list_check` (the list, by what QEMU's sound device was given) and `rec_check`: a known sound recorded and got back byte for byte, 30 s of QEMU's microphone with a pause, the keys and presses, a killed `rec` and a stopped QEMU. A real microphone: not yet.
 
 ## 5. Phases
 
