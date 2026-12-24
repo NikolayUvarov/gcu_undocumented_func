@@ -75,6 +75,19 @@ Checked with LibreOffice 24.2.7 on Linux: files it wrote from a workbook of ours
 
 **These numbers are of a host and do not hold in the system.** A program's heap there gives small objects (up to 256 KiB) 12 MiB in all, in sizes of powers of two (`libmind/src/heap.rs`), and a `BTreeMap` node of 592 bytes takes 1024. A workbook of 100 000 rows and 400 000 cells, 35 MiB on the host, ended `calc` with `memory allocation of 592 bytes failed` in QEMU (x86-64, 512 MiB, a quota of 320 MiB; 2026-12-24, 259-APP-0298). By the heap's sizes, counted on acc-1, 160 000 cells take 14.9 MiB with numbers and 19.8 MiB with short texts, so about 120 000 and 95 000 of them fit. A program that keeps very many small objects has to be tried in the system.
 
+**Cells in large parts** (259-APP-0299): the cells of a column lie in vectors of up to 8192, 320 KiB each, which the heap takes from the kernel as blocks of their own; the row numbers lie beside them. Against a `BTreeMap` by row on the same book, in small objects by the heap's sizes: a million numbers 3.9 MiB in place of 93, a million texts 34 MiB in place of 124. Times on the host (this container, one run each, 300 000 rows):
+
+| | `BTreeMap` | Parts |
+|---|---|---|
+| 900 000 cells laid | 156 ms | 50 ms |
+| A column of 300 000 cleared, copied back | 46 + 78 ms | 36 + 36 ms |
+| 200 000 in its middle cleared, copied back | 33 + 52 ms | 49 + 31 ms |
+| 30 single rows put in or taken out | 2904 ms | 116 ms |
+| 100 000 cells at random places | 32 ms | 268 ms |
+| 300 000 cells of three columns read 20 times | 1279 ms | 726 ms |
+
+Where a new part begins decides the time. A gap filled from its top took 367 ms while the rows went into the front of the part below; with a part of its own for them it takes 31.
+
 100 000 rows of 5 cells on acc-1: the `.ods` written in 0.92 s and read in 1.29 s; as CSV written in 58 ms and read in 0.20 s (before the reading in parts).
 
 **CSV has no standard way to say what it is.** What `calc` goes by:

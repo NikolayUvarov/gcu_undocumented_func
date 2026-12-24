@@ -5,6 +5,8 @@
 extern crate alloc;
 #[path = "../calc/src/book.rs"]
 mod book;
+#[path = "../calc/src/column.rs"]
+mod column;
 #[path = "../calc/src/face.rs"]
 mod face;
 #[path = "../calc/src/dates.rs"]
@@ -752,4 +754,49 @@ fn areas_are_put_apart() {
         } }
         assert!(rules::apart(parts.clone()).len() <= parts.len());
     }
+}
+
+#[test]
+fn a_column_is_as_a_map_of_its_rows() {
+    use column::{Column, MOST};
+    use std::collections::BTreeMap;
+    let cell = |n: u32| book::Cell { value: Value::Number(n as f64), formula: None, style: 0, state: book::State::Done };
+    let same = |column: &Column, map: &BTreeMap<u32, u32>, what: &str| {
+        column.check();
+        assert!(column.iter().map(|(&row, cell)| (row, cell.value.clone())).eq(map.iter().map(|(&row, &n)| (row, Value::Number(n as f64)))), "{what}");
+        assert_eq!((column.len(), column.last(), column.is_empty()), (map.len(), map.keys().next_back().copied(), map.is_empty()), "{what}");
+    };
+    let mut lot = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = |below: u32| { lot ^= lot << 13; lot ^= lot >> 7; lot ^= lot << 17; (lot >> 20) as u32 % below };
+    for round in 0..12 {
+        let (mut column, mut map) = (Column::new(), BTreeMap::new());
+        for step in 0..60 {
+            let (from, many) = (next(60_000), [1, 40, 3000, 20_000][next(4) as usize]);
+            match next(9) {
+                0 | 1 => for row in from..from + many { column.insert(row, cell(step)); map.insert(row, step); },
+                2 => for row in (from..from + many).rev() { column.insert(row, cell(step)); map.insert(row, step); },
+                3 => for _ in 0..many { let row = next(80_000); column.insert(row, cell(step)); map.insert(row, step); },
+                4 => for row in from..from + many { column.remove(row); map.remove(&row); },
+                5 => for row in (from..from + many).rev() { column.remove(row); map.remove(&row); },
+                6 => { column.shift(from, many as i32); map = map.into_iter().map(|(row, n)| (if row >= from { row + many } else { row }, n)).collect(); }
+                7 => { column.shift(from, -(many as i32)); map = map.into_iter().filter(|(row, _)| !(from..from + many).contains(row)).map(|(row, n)| (if row >= from { row - many } else { row }, n)).collect(); }
+                _ => { for (_, cell) in column.range_mut(from..=from + many) { cell.value = Value::Number(step as f64 + 100.0); } for (_, n) in map.range_mut(from..=from + many) { *n = step + 100; } }
+            }
+            same(&column, &map, &format!("round {round}, step {step}"));
+            for _ in 0..20 {
+                let (from, to) = (next(90_000), next(90_000));
+                if from <= to { assert!(column.range(from..=to).map(|(row, _)| row).eq(map.range(from..=to).map(|(row, _)| row))); assert!(column.range(from..=to).rev().map(|(row, _)| row).eq(map.range(from..=to).rev().map(|(row, _)| row))); }
+                assert_eq!((column.get(from).is_some(), column.get_mut(from).is_some()), (map.contains_key(&from), map.contains_key(&from)));
+            }
+        }
+    }
+    // Rows one after another fill their parts, at the end of a column and in a gap of it.
+    let mut column = Column::new();
+    for row in 0..100_000 { column.insert(row, cell(0)); }
+    assert_eq!(column.parts(), 100_000usize.div_ceil(MOST));
+    column.shift(50_000, 100_000);
+    for row in 50_000..150_000 { column.insert(row, cell(1)); }
+    assert!(column.len() == 200_000 && column.parts() <= 200_000usize.div_ceil(MOST) + 2, "{} parts", column.parts());
+    for row in (0..200_000).rev() { column.remove(row); }
+    assert!(column.is_empty() && column.last().is_none() && column.range(0..=9).next().is_none());
 }

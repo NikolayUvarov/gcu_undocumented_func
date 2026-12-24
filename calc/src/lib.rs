@@ -10,6 +10,7 @@ pub const CLIPBOARD: usize = mind::clipboard::MAX;
 
 pub mod book;
 pub mod cell_styles;
+pub mod column;
 pub mod conditions;
 pub mod csv;
 pub mod dates;
