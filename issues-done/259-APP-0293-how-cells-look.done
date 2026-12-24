@@ -1,0 +1,45 @@
+# 259-APP-0293 — How cells look in `calc`: bold, italic, places and colours — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.3, MC-11.5, MC-12.1, MC-12.3
+
+The sixth step of [259](../issues/259-spreadsheet.md), after [sorting and filters](259-APP-0292-sorting-and-filters.done).
+
+## Problem
+
+A cell had a format for its number and nothing else. A table from another program lost its headings' bold letters, its colours, fonts and borders when `calc` saved it, and said so.
+
+## Plan
+
+- Cells with bold and italic letters, a place in the column, a colour of the letters and one behind them, as 259's plan asks.
+- What a screen of characters cannot show (fonts, sizes, borders, turned texts) is kept and written again.
+
+## Acceptance criteria
+
+- A look is a change like others: undone and done again, copied, filled and sorted with its cell.
+- A file of LibreOffice comes back from `calc` with the same looks, as LibreOffice sees them.
+- Colours chosen for white paper can be read on the screen here.
+- What is not shown is told, and told apart from what is lost.
+
+## Resolution
+
+- **A style is a format and a face** (`book.rs`, `face.rs`). Cells hold the style's number, as before, so copies, fills, sorting, undo and "Paste formats only" carry the look with no code of their own. A change of the format keeps the face, and the other way round; "As usual" takes both away.
+- **On the screen** (`screen.rs`): a cell has one colour for its sign and one behind it, and no bold or slanted letters.
+  - Bold is brighter, italic has a colour of its own; on a colour of its own a bold text is what stands out most from it.
+  - A colour that has less contrast than 3 to 1 with what is behind it is moved to white or black until it has. Black letters on nothing are the usual ones.
+  - The line between two cells of one colour is a shade of it, so a coloured row is one band. A border of the file at a cell's left or right is a bright line. Lines above and below have no place, as rows touch.
+  - A text too long for its column begins at the left, whatever its place: its beginning is what is looked for.
+- **Changing it:** Ctrl+B; the dialog of Shift+F8 with a sample line; Italic in the menu. The dialog changes only what was changed in it, so cells that look in several ways keep the rest. 19 colours by name; another one from a file stays in the list.
+- **In a file** (`cell_styles.rs`): 63 attributes are kept beside the seven that are shown. Each is taken from the style itself or else from what it is made from, up to the file's default style; a word for all sides (`fo:border`) stands in for each side. A style keeps only what is not as in the usual cell, so a font used everywhere is held once. Fonts are kept by their family, as their names are a file's own.
+- **Told** (MC-11.5): "What of the file is not shown" has two lists, what is lost and what is kept. The question before saving names only what is lost. A CSV says that it has no looks.
+- **Still lost, and told:** the looks of whole empty rows and columns, formats by conditions, several looks inside one text.
+
+**Tests:**
+- `tests/calc_screen_host.rs`: 18 pass, two new: looks by keys, the menu and the dialog; 500 pairs of colours, each shown with more than 2.5 to 1 by WCAG's formula, and left alone where they had 4. The books of random changes now change looks too.
+- `tests/calc_files_host.rs`: 12 pass, two new: a file of LibreOffice with 20 looks and one whose usual cell is bold, blue and of another font, there and back; attributes one by one, inherited, in circles, too long.
+- LibreOffice 24.2.7 over UNO: 18 properties, the format and the text of 70 cells in each of two files, its own and ours after `calc` read and wrote them. All are the same but for the empty cells of a coloured row and a coloured column.
+- Both architectures build without warnings (1 930 648 bytes on x86-64, 1 770 760 on aarch64).
+- The dialogs and the sheet were looked at as pictures, 80 × 25 and 45 × 30.
+- The QEMU suite `edit` has a new check, `calc_looks_check`: bold by a key, a place and colours from the dialog, undone and done again, read again from the `.ods` on a FAT disk. Its keys were tried on the screen's code on the host; the suite was run on acc-1 (x86-64, 4 CPUs, no KVM) on 2026-12-24 with 0294 and 0295 in it: exit 0. A run before that ended with exit 1: all checks of `calc` had passed, and `gallery_film_check` failed on one break in the sound on a busy machine, which is mended in f9f9d1f77.
+
+**Not checked:** other programs than LibreOffice; a finger on a phone; a real machine; AArch64 in QEMU.
+**Limits:** 65 535 styles in a book. Borders are kept but cannot be set. Lines under and through a text are kept and not shown.

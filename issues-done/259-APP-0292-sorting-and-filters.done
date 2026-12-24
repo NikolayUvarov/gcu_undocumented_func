@@ -1,0 +1,46 @@
+# 259-APP-0292 — `calc` sorts rows and filters them — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.3, MC-11.5, MC-12.1, MC-12.3
+
+The fifth step of [259](../issues/259-spreadsheet.md), after [the files](259-APP-0291-calc-opens-and-saves-files.done).
+
+## Problem
+
+A table could be typed, computed and saved, but not put in order, and nobody could ask it for a part of its rows.
+
+## Plan
+
+- Rows sorted by one or more columns, either way, with a row of names that stays.
+- A filter by the values a column has and by conditions, as 259's plan asks, kept in the file.
+- What is done to cells while rows are left out touches the rows that are shown only.
+
+## Acceptance criteria
+
+- Sorting and filtering are changes like others: undone and done again.
+- A filter written into an `.ods` is read again as it was, and LibreOffice shows the same rows by it, also when it applies it anew.
+- LibreOffice's own filters are read where `calc` can say the same; where it cannot, that is told.
+- A QEMU check.
+
+## Resolution
+
+- **Sorting** (`Work::sort`): up to three columns, each either way; numbers, texts, FALSE and TRUE, errors, empty cells last both ways; rows that are alike keep their order. Formulas go along as copies do. Rows not shown stay where they are.
+- **What the table is** (`Work::block`): the cells around the cursor, as far as they touch. A last row with a formula over several rows above it is a row of totals: it is neither sorted nor hidden. Without that rule the first filter of a table with a sum under it hid the sum.
+- **Filters** (`book.rs`, `sieve.rs`): a sheet has at most one; a column's test is a set of ticked texts, or one or two conditions as `COUNTIF` reads them. The texts are kept with a point in their numbers, so that neither a change of the decimal sign nor a file changes a filter.
+  - Rows left out by the filter are kept apart from rows hidden by hand, as `.ods` keeps them.
+  - The dialog offers only values of rows that the other columns let pass. What is typed narrows the list, and what is seen is what is taken.
+  - Copies, clearing, fills, formats and the sums in the top line go by the rows shown. A cut, a series and a paste of several rows across rows left out are refused with a reason: each would write to cells the user does not see.
+- **`SUBTOTAL`**, the 138th function: 1 to 11 without the rows of the filter, 101 to 111 also without those hidden by hand, and never counting another `SUBTOTAL`. It is computed again when the rows shown change.
+- **In a file** (`filters.rs`): as LibreOffice reads it, which is not in all places as the standard has it. Conditions of which any is enough are multiplied out over the columns, up to ten columns with two each; more are told before the file is written. What was found is in [knowledge/49](../knowledge/49-spreadsheets.md).
+  - Not read, and told, with the rows then hidden by hand: the largest or smallest so many, conditions in one of several columns, more than two conditions in a column, regular expressions beyond `*` and `?`, conditions that mind capitals, several filters on a sheet.
+- **The screen:** a menu Data; `▼` at each name, green where the column has a test; how many rows are shown; a dialog may choose from a list (`Field::Pick`) and say something above its fields.
+
+**Tests:**
+- `tests/calc_screen_host.rs`: 16 tests, all pass; the books of random changes are now also sorted and filtered, undone and done again, and compared whole.
+- `tests/calc_host.rs`: 19 pass, with `SUBTOTAL` among the functions.
+- `tests/calc_files_host.rs`: 9 pass, two of them new: 11 filters of ours in both decimal signs there and back, 19 as LibreOffice and the standard write them, and a file with four that LibreOffice 24.2.7 made (`tests/data/calc/filters.ods`).
+- LibreOffice 24.2.7 opened 22 files of ours over UNO, applied the filter anew, and left out the same rows in each.
+- Both architectures build without warnings (1 779 968 bytes on x86-64, 1 640 288 on aarch64).
+- The QEMU suite `edit` passes with `calc_table_check` in it (x86-64 on 4 CPUs without KVM, on acc-1 through Effector, 2026-12-24): a table sorted with its totals left in place, the rows of one name shown and summed, both read again from the `.ods` on a FAT disk, all rows shown again; the host finds the two rows and the condition in the file.
+
+**Not checked:** other programs than LibreOffice; a finger on a phone; a real machine; AArch64 in QEMU.
+**Limits:** a filter's list has at most 50 000 values. Colours are nothing to sort or filter by, as `calc` has none yet. Letters are in the order of their codes, with `ё` after `е`: no rules of a language beyond that.

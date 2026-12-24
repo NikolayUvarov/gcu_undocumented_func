@@ -1,0 +1,53 @@
+# 257-APP-0286 — Regular expressions in `edit`'s search and replace — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-5.1, MC-11.3, MC-12.1, MC-12.3
+
+The second part of the first step of [257](../issues/257-full-text-editor.md). The search across a directory follows.
+
+## Problem
+
+- **`edit` finds a text only,** its case ignored; it knows no whole words and no expressions, and replaces everywhere at once.
+- **`Replace all` takes time by the square of the matches:** 40 000 of them in 1.8 MiB took 4.3 s on the host, and by the same square the 165 000 of a text of 7.4 MiB would take over a minute (reckoned, not run).
+- **What can be undone has no bound:** each change keeps the bytes it removed. Past the program's memory the editor ends with a panic and the changes are lost.
+
+## Plan
+
+- An engine for regular expressions in `libmind`, without dependencies, whose time grows with the text only.
+- The dialogs: options, the earlier searches, what is wrong with an expression.
+- Every change of the text through one place that keeps pieces instead of bytes, and is refused when there is no memory.
+
+## Acceptance criteria
+
+- Host tests: the engine against a stated reference; replacing against a plain vector of bytes; the dialogs; what is refused changes nothing.
+- In QEMU: a replacement by an expression with groups; a text of nearly 8 MiB with a match in every line.
+- Documentation in both languages.
+
+## Resolution
+
+- **`mind::regex`** (`libmind/src/regex.rs`): groups, alternatives, counted and shortest repeats, classes, words' edges, over bytes that may hold invalid UTF-8. All ways through an expression are followed together, so no expression goes back over the text. An expression has at most 2000 steps and 40 groups in one another; a longer one is refused. [knowledge/48](../knowledge/48-regular-expressions.md) has the method, the comparison with Python and the figures.
+- **In `edit`** (`edit/src/find.rs`, `editor.rs`), and in `fm`'s editor, which is the same module:
+  - F7, Shift+F7 and Alt+F7 (new) find, find the next and the previous; Ctrl+F7 replaces;
+  - options: capitals and small letters differ, whole words, regular expression, only in the selection, ask at each place;
+  - Up and Down bring back the last 20 searches with their options, until the editor ends;
+  - an expression that is not understood stays in the dialog with the reason, the cursor on the place;
+  - Esc stops a long search, and a stopped replacement changes nothing.
+- **The text** (`edit/src/buffer.rs`):
+  - a change keeps the pieces it removed, not their bytes, so undo costs no copy;
+  - all places replaced are one change; more than 512 of them are written as one new stretch of text;
+  - the cursor, and the other pane's place in the same file, stay at their words.
+- **Memory:** the open files with what can be undone in them take 64 MiB of the program's 96 at most (MC-5.1). Past that the longest history is given up, and a message names the file. A change there is no memory for is refused, and the text stays as it was.
+- **Tests:**
+  - `tests/regex_host.rs` (7 passed): 6000 random expressions as Python 3.13 finds them (`tests/data/regex`), every letter that has a lower case, line ends, replacements, 27 wrong expressions and the place of what is wrong, 200 000 random expressions, expressions that would hang a backtracking matcher;
+  - `tests/edit_host.rs` (27 passed, 6 of them new or rewritten): up to thousands of places replaced against a plain vector, with marks, undo and redo; what is refused; the dialogs; asking; the selection; the bound on memory;
+  - `edit_search_check` and `edit_large_check` in the `edit` suite (QEMU x86-64 without KVM, 4 CPUs): the dialogs, a replacement with groups that asks, the previous match, a wrong expression; 165 001 lines of 7.4 MiB changed by an expression with groups in 3 s, undone, redone and saved byte for byte. By hand there: Esc stopped a search of the same text in half a second. The suites `edit`, `shell` and `tools` passed on 2026-12-24 (`shell` on its second run; the first failed in the `lend` example, which this task does not touch: [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md)).
+  - Both architectures build; AArch64 was not run.
+- **Found on the way:** the first run in QEMU ended the editor with a panic on the text of 7.4 MiB. The length of the new stretch was reckoned wrongly, and the host test never had more than 512 places. It has now.
+
+**What changed for the user:** the search dialog keeps the text searched for last and its options; Alt+F7 is new; the Search menu has five items; `Replace all` leaves the cursor at its word.
+
+**Not done, and named so:**
+
+- the search across a directory, and `grep` with the same expressions: the next task;
+- a line that says a long search is running, before it ends: only Esc is answered (13 s for a hard expression over 7.4 MiB in QEMU without KVM);
+- back references and look-around in expressions: this method cannot do them;
+- on a real machine and by touch: not tried.

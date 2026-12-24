@@ -1,6 +1,6 @@
 # 269 — A voice recorder: recordings made, kept, listened to and managed
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (planned, 2026-12-13) · **Blocked by:** — in QEMU; real microphones as [551](551-sound-on-pcs.md) (`DRV`) brings them; compressed recordings after [268](268-an-audio-player.md)'s FLAC and Opus decoders, whose encoders are written with them · **Roadmap:** track G (user services: audio) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — in QEMU; real microphones as [551](551-sound-on-pcs.md) (`DRV`) brings them; compressed recordings after [268](268-an-audio-player.md)'s FLAC and Opus decoders, whose encoders are written with them · **Roadmap:** track G (user services: audio) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: a voice recorder.
 
@@ -67,6 +67,19 @@ The list is a view over the recordings as objects, not a directory tree of its o
   - deleted and restored from the trash.
 - **On a real machine** (MC-12.1), as 551 brings its microphone: a 10-minute recording on the MacBook Pro or with the Ryzen's USB speakerphone, its overruns counted.
 - **Docs:** a section in `docs/tools/README.md` and `README_RU.md`, and in `docs/voice/README.md` beside `listen`.
+
+## Progress
+
+- **[269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done)** (2026-12-24): the program `rec`. It records, pauses, marks and stops; the files, their split and their completion after a cut; the host tests and `rec_check` in the `audio` suite.
+- **[269-APP-0271](../issues-done/269-APP-0271-rec-plays-renames-and-keeps-its-recordings.done)** (2026-12-24): the list in `rec`. It plays a recording from any place or mark at 0.5 to 2 times the speed with the pitch kept, renames it with its marks, and keeps the deleted ones for 30 days; `rec_list_check` in the `audio` suite. Copying to another disk stays with `fm`, since `rec` reaches only its own directory.
+  - The suites run on 0270 and 0271 together (2026-12-24, x86-64 in QEMU under TCG): `audio` and `shell` passed. `tablet` failed: its check pressed a fixed row of `wm`'s menu for `play`, and `rec` had moved it down by one. `wm` was not reached. 0272 mends the check and runs both again.
+- **[269-APP-0272](../issues-done/269-APP-0272-rec-records-in-flac.done)** (2026-12-24): a FLAC encoder, `mind::flacenc`, and `rec`'s recordings in FLAC when the user chooses it; `rec_flac_check` in the `audio` suite.
+  - The suites `tablet`, `wm` and `audio` run on it (a1e4ffaaa, 2026-12-24, x86-64 in QEMU under TCG, 4 CPUs): all three passed.
+- **[269-APP-0273](../issues-done/269-APP-0273-rec-records-speech-in-opus.done)** (2026-12-24): an encoder of speech in Opus, `mind::opus::enc`, and `rec`'s recordings in Ogg Opus at about 23 kbit/s; `rec_opus_check` in the `audio` suite.
+  - The suites `audio`, `tablet` and `wm` passed on it (QEMU x86-64, TCG, 4 CPUs, a full image of fa7811560, 2026-12-24). The first run stopped at `rec_check`, which still expected the help and usage texts from before Opus; the check was brought up to date.
+- **The criteria met in QEMU and on the host:** all of them but one. The QEMU checks are in the `audio` suite (`rec_check`, `rec_list_check`, `rec_flac_check`, `rec_opus_check`), not in one of their own.
+- **Left of this task:** a 10-minute recording on a real machine, its overruns counted.
+- **Waits on others:** who may have the microphone and the mark while it is open ([205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md)); a real microphone ([551](551-sound-on-pcs.md)).
 
 ## Related
 

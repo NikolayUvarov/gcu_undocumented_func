@@ -70,6 +70,11 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 - **Host tests:** `tests/camera_host.rs`, 12 of 12 pass.
 - **QEMU** (TCG, x86-64, 4 CPUs, this container, two busy loops beside it): the `cameras` suite passed. The host measured the tone at 1.437 of real time. `camera` said +1179.5 ms over 3044.4 ms, where 1330.4 ms was expected. These are QEMU's figures (MC-12.1).
 
+**2026-12-24, the check failed in KRN's container on every run** (their message of 04:09 UTC: the pace 1.43, the drift under 70 ms, 6 to 10 overflows):
+- **The check was wrong, not `camera`.** After an overflow `camera` puts back what the clock lacks, so the drift begins anew there. The check asked for the drift of the whole recording, and for some sound lost beside every overflow. A device ahead of the clock may lose nothing by it.
+- **Mended:** with overflows the drift may be from none to all of what the pace gives, within the same 500 ms; without them all of it, as before ([knowledge/13](../knowledge/13-checking-recordings-in-qemu.md), section 2a).
+- **QEMU** (TCG, x86-64, 4 CPUs, this session's container): the `cameras` suite passed with 3 overflows and 0.0 ms lost, which the old check would have refused. KRN's container has not run it yet.
+
 **2026-12-21, step 4, H.264, H.265, AAC and MP4 written down** in [knowledge/28](../knowledge/28-video-and-sound-codecs-for-the-recorder.md). Nothing was built; these are sources read on that day, not checks.
 
 - **The A733's engine** (its datasheet V0.93, section 3.5):

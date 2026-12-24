@@ -1,0 +1,48 @@
+# 257-APP-0287 — `edit` searches the files of a directory, and `grep` takes its regular expressions — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
+
+The last part of the first step of [257](../issues/257-full-text-editor.md).
+
+## Problem
+
+- **`edit` searches one file at a time.** To find a word in a directory a person leaves the editor for `grep`, and then goes to the line by its number.
+- **`grep` has the simple patterns** of `mind::pattern` (`.`, `*`, `[a-z]`, `^`, `$`), while the editor has `mind::regex`: two languages for one thing.
+- **`grep` cannot look for two words:** its pattern ends at the first space, whatever is around it.
+
+## Plan
+
+- A search a step at a time, so that keys are answered while it runs, over files the program is lent and nothing else (MC-3.1).
+- The lines found in a list that can be left and come back to.
+- `grep` on `mind::regex`, with its options kept, and quotes around a pattern with spaces.
+
+## Acceptance criteria
+
+- Host tests: the order of files, masks, what is left out and why, bounds, texts with unsaved changes, going to a line; `grep` against a search of each line by itself.
+- In QEMU: a search over a directory with a directory in it, going to a line in an open file and in one that is not; `grep` with groups, words and quotes.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/across.rs`,** used by `edit` and by `fm`'s editor:
+  - Shift+F3 asks for a text or an expression, the files' names and a directory; Alt+F3 shows the lines found again;
+  - a step lists one directory, or reads 256 KiB of a file, or searches one file; the program draws every 100 ms and answers keys between the steps;
+  - a file open in the editor is searched as it is there, with its unsaved changes;
+  - Enter or a click goes to the line and selects what was found; the file is opened if it is not;
+  - left out, counted and named: files over 8 MiB, files with a NUL in their first 4 KiB, what could not be read. Bounds: 5000 lines, 32 directories deep.
+- **`grep`** (`search/src/grep.rs`): `mind::regex` in blocks of 64 KiB instead of line by line; `-w` whole words, `-F` the pattern as it is; `"two words"` in double quotes, for paths as well. A line longer than a block is searched in pieces and counted once. [knowledge/48](../knowledge/48-regular-expressions.md) says why the blocks find the same lines, and has the times before and after.
+- **Changed for the user of `grep`** (no older form is kept, before the first release): `+ ? { } ( ) |` are signs of the expression now and need a `\\` before them to be themselves, or `-F`; a pattern that begins with `"` ends at the next one; the message for a wrong pattern names the character.
+- **Left as they are:** `mind::pattern`'s simple expressions, for `msh`'s `match` and the agent's `grep_files`, which are other tracks' uses of it.
+- **Found on the way:** the key bar (`mind::tui::fkey_bar`) subtracted past zero on a screen one column wide; a program with overflow checks would have ended there. A test draws the editor on such a screen now.
+- **Tests:**
+  - `tests/edit_host.rs` (33 passed, 6 new): the order, masks, what is left out; expressions over lines' ends; 400 random trees against each file's lines; the bounds; the list, going to a line, a file changed since; leaving and stopping;
+  - `tests/fm_host.rs` (24 passed, 1 new): the same from `fm`'s editor on two volumes;
+  - `tests/search_host.rs` (9 passed, 4 new or rewritten): 4000 random texts and expressions against each line by itself, lines longer than a block, quotes, options.
+  - QEMU, x86-64 without KVM, 4 CPUs, 2026-12-24, on this work merged with `main` of round 257: the suites `edit`, `tools`, `shell`, `tablet`, `wm`, `audio`, `vfs`, `store`, `normal` and `cameras` pass, the new checks of `edit` and `grep` among them.
+  - Both architectures build; AArch64 was not run.
+
+**Not done, and named so:**
+
+- replacing across files;
+- a jump to a line from `grep -n`'s or a compiler's output (step 7 of 257);
+- on a real machine and by touch: not tried.
