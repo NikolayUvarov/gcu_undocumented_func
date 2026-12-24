@@ -1,6 +1,6 @@
 # 000-KRN-0439 — `dev-ubuntu26` in the landing gate, and PCU without the update from the previous release
 
-**Type:** tooling · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — (its aarch64 and host parts wait for `scripts/setup_build_env.sh`, run as root by the maintainer) · **Roadmap:** A / 000 · **Constitution:** MC-12.1, MC-12.9
+**Type:** tooling · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** the machine's data disk (its lane); the part on PCU waits for nothing · **Roadmap:** A / 000 · **Constitution:** MC-12.1, MC-12.9
 
 **Asked by:** the maintainer, 2026-12-24: one more computer for the gates; check that it is fit and tell every track.
 
@@ -40,6 +40,19 @@
 | x86: no PIT | 143 s | acc-2 137 to 140 s |
 | x86: TSC measured again | 49 s | 50 to 51 s |
 | x86: Secure Boot with our keys | 25 s | 22 to 30 s |
+| x86: keys, shell, tools | 1,116 s | x32-128 955 to 959 s, acc-1 1,015 s |
+| x86: services, storage, audio | 1,674 s | acc-1 1,397 s, acc-2 1,458 s |
+| x86: files and block writes | 1,496 s | x32-128 1,290 s, acc-1 1,366 s |
+| x86: the window manager | 1,275 s | x32-128 1,157 s |
+
+**What differs there and what to do about it:**
+- **`swtpm` and AppArmor.** "x86: network, TLS and Effector" stopped after 1,420 s, at the TPM check: `swtpm: Could not open UnixIO socket: Permission denied`. Ubuntu 26.04's profile (`/etc/apparmor.d/usr.bin.swtpm`) lets it write under `/home`, `/tmp` and `/var/tmp` alone, and the lane's `TMPDIR` was on `/work`. In `/var/tmp` it made its socket. The group has not been run again since.
+- **`TMPDIR=/var/tmp/mind-KRN`** follows: `/tmp` is too small, `/work` refused.
+- **An operation's `timeout_seconds`** is 3,600 at most; a reservation renewed carries it further.
+
+**Stopped at 12:26 UTC.** While the next build ran, the disk that holds `/work` left the SATA bus and came back under another name, and the file system turned read-only. It had recorded errors since 2026-11-23. The maintainer looks at the disk; nothing runs there until then. aarch64 and the host tests were never tried, as the packages are not installed.
+
+**The part on PCU** is made on `claude/000-KRN-0439-a-gate-machine-on-ubuntu-26`: `KEPT_OFF` in `scripts/land.py`, with a line in `tests/land_test.py`. The lane `dev26` itself is not on the branch.
 
 ## Related
 
