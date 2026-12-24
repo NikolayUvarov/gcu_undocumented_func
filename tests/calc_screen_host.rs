@@ -14,6 +14,8 @@ mod chooser;
 mod csv;
 #[path = "../calc/src/cell_styles.rs"]
 mod cell_styles;
+#[path = "../calc/src/conditions.rs"]
+mod conditions;
 #[path = "../calc/src/face.rs"]
 mod face;
 #[path = "../calc/src/dates.rs"]
@@ -40,6 +42,10 @@ mod lines;
 mod functions;
 #[path = "../calc/src/readers.rs"]
 mod readers;
+#[path = "../calc/src/rules.rs"]
+mod rules;
+#[path = "../calc/src/ruling.rs"]
+mod ruling;
 #[path = "../libmind/src/fs/volumes.rs"]
 mod fs;
 #[path = "../libmind/src/inflate.rs"]
@@ -761,7 +767,7 @@ fn looks_of_cells() {
     typed(&mut s, "7\n");
     assert_eq!((shown(&s, "B2"), face(&s, "B2")), ("7.00".into(), "right, red on light yellow".into()));
     goto(&mut s, "B2");
-    menu(&mut s, 4, 8);
+    menu(&mut s, 4, 9);
     assert_eq!((shown(&s, "B2"), face(&s, "B2")), ("7".into(), "".into()));
     ctrl(&mut s, 'u');
     menu(&mut s, 4, 3);
@@ -874,12 +880,14 @@ fn undo_against_what_was() {
 /// itself. The places are the first ones and some far off; what is put in among them is taken from the book.
 #[test]
 fn lines_against_places() {
-    type There = std::collections::BTreeMap<At, (String, String)>;
+    type There = std::collections::BTreeMap<At, (String, String, String)>;
     let mut state = 7u64;
     let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
     let (columns, rows): (Vec<u32>, Vec<u32>) = ((0..9).chain([100, COLUMNS - 1]).collect(), (0..14).chain([1000, ROWS - 1]).collect());
-    let is = |book: &Book, at: At| { let style = book.style(at); (book.typed_text(at), format!("{} {:?}", style.format, style.face)) };
-    let mut did = [0; 9];
+    // Formats by conditions (259-APP-0296) by their names: which of them a place has.
+    let ruled = |book: &Book, at: At| { let mut all: Vec<String> = book.sheet(at.sheet).unwrap().look.rules.iter().filter(|rule| rule.has(at)).map(|rule| match &rule.kind { rules::Kind::When(_, paint) => paint.name.to_string(), _ => unreachable!() }).collect(); all.sort(); all.join(" ") };
+    let is = |book: &Book, at: At| { let style = book.style(at); (book.typed_text(at), format!("{} {:?}", style.format, style.face), ruled(book, at)) };
+    let mut did = [0; 11];
     for _ in 0..150 {
         let mut book = Book::new("One", Locale::default());
         book.add_sheet("Two").unwrap();
@@ -892,10 +900,10 @@ fn lines_against_places() {
             work.place = Place { anchor: (dice(2) == 0).then(|| At { sheet: from.sheet, column: from.column + dice(3) as u32, row: from.row + dice(3) as u32 }), whole, ..Place::at(from) };
             let area = work.place.area();
             let was = model.clone();
-            let which = dice(9) as usize;
+            let which = dice(11) as usize;
             let mut to = area;
             let done = match which {
-                0 => { let text = ["7", "word", "", "1.5"][dice(4) as usize]; let many = whole == Whole::No && dice(2) == 0; let style = was[&from].1.clone(); for (at, there) in &mut model { if *at == from { there.0 = text.into(); } else if many && area.has(*at) { *there = (text.into(), style.clone()); } } work.enter(text, many).map_err(|wrong| wrong.why) }
+                0 => { let text = ["7", "word", "", "1.5"][dice(4) as usize]; let many = whole == Whole::No && dice(2) == 0; let style = was[&from].1.clone(); for (at, there) in &mut model { if *at == from { there.0 = text.into(); } else if many && area.has(*at) { (there.0, there.1) = (text.into(), style.clone()); } } work.enter(text, many).map_err(|wrong| wrong.why) }
                 1 => { for (at, there) in &mut model { if area.has(*at) { there.0.clear(); } } work.clear(); Ok(()) }
                 2..=4 => {
                     let colour = Some([0xFFFF00, 0x123456][dice(2) as usize]);
@@ -913,10 +921,10 @@ fn lines_against_places() {
                     for (place, there) in &mut model {
                         if to.has(*place) {
                             match was.get(&At { sheet: area.sheet, column: place.column - at.column + area.columns.0, row: place.row - at.row + area.rows.0 }) {
-                                Some(source) => match what { What::All => *there = source.clone(), What::Formats => there.1 = source.1.clone(), What::Values => if !source.0.is_empty() { there.0 = source.0.clone(); } },
+                                Some(source) => match what { What::All => *there = source.clone(), What::Formats => (there.1, there.2) = (source.1.clone(), source.2.clone()), What::Values => if !source.0.is_empty() { there.0 = source.0.clone(); } },
                                 None => *there = is(&work.book, *place),
                             }
-                        } else if which == 6 && area.has(*place) { *there = (String::new(), is(&work.book, *place).1); }
+                        } else if which == 6 && area.has(*place) { *there = (String::new(), is(&work.book, *place).1, String::new()); }
                     }
                     done
                 }
@@ -926,6 +934,17 @@ fn lines_against_places() {
                     let far = if whole != Whole::No { None } else if down { if area.height() > 1 { Some(area.rows.0) } else { area.rows.0.checked_sub(1) } } else if area.width() > 1 { Some(area.columns.0) } else { area.columns.0.checked_sub(1) };
                     if let Some(first) = far { for (at, there) in &mut model { if area.has(*at) { *there = was[&if down { At { row: first, ..*at } } else { At { column: first, ..*at } }].clone(); } } work.fill(down) } else { Ok(()) }
                 }
+                9 => {
+                    let name = ["a", "b", "c"][dice(3) as usize];
+                    for (at, there) in &mut model { if area.has(*at) && !there.2.split(' ').any(|its| its == name) { let mut all: Vec<&str> = there.2.split(' ').filter(|its| !its.is_empty()).chain([name]).collect(); all.sort(); there.2 = all.join(" "); } }
+                    let kind = rules::Kind::When(rules::Test::Error(name == "a"), std::rc::Rc::new(rules::Paint { name: name.into(), ..Default::default() }));
+                    work.relook("a rule", |look| match look.rules.iter().position(|rule| rule.kind == kind) {
+                        Some(index) => { let rule = std::rc::Rc::make_mut(&mut look.rules[index]); rule.areas = rules::apart(rule.areas.iter().copied().chain([area]).collect()); }
+                        None => look.rules.insert(0, std::rc::Rc::new(rules::Rule { areas: vec![area], kind })),
+                    });
+                    Ok(())
+                }
+                10 => { for (at, there) in &mut model { if area.has(*at) { (there.1, there.2) = ("General ".to_string() + &format!("{:?}", Face::default()), String::new()); } } work.as_usual() }
                 _ => {
                     let (lines, out) = (dice(2) == 0, dice(2) == 0);
                     if matches!(whole, Whole::No) || matches!((whole, lines), (Whole::Rows, true) | (Whole::Columns, false)) {
@@ -946,11 +965,19 @@ fn lines_against_places() {
             };
             match done { Ok(()) => did[which] += 1, Err(why) => { assert!(which == 8 && why.contains("no room"), "{which} {whole:?} {area:?} {to:?}: {why}"); model = was; } }
             for (at, there) in &model { assert_eq!(&is(&work.book, *at), there, "step {step}: {which} {whole:?} of {area:?} to {to:?}, at {at:?}"); }
+            for sheet in [0, 1] {
+                // No place is twice in a rule, and none of them is there twice or for nothing.
+                let all = &work.book.sheet(sheet).unwrap().look.rules;
+                for (index, rule) in all.iter().enumerate() {
+                    assert!(!rule.areas.is_empty() && all[..index].iter().all(|other| other.kind != rule.kind), "step {step}: {which}: {all:?}");
+                    for (index, area) in rule.areas.iter().enumerate() { assert!(area.sheet == sheet && rule.areas[..index].iter().all(|other| other.columns.1 < area.columns.0 || area.columns.1 < other.columns.0 || other.rows.1 < area.rows.0 || area.rows.1 < other.rows.0), "step {step}: {which}: {rule:?}"); }
+                }
+            }
             // A cell with nothing in it is held only where its place would look otherwise.
             for sheet in [0, 1] { let look = &work.book.sheet(sheet).unwrap().look; for (at, cell) in work.book.held(all_of(sheet)) { assert!(cell.value != Value::Empty || cell.style != look.style(at.column, at.row), "step {step}: {which} {whole:?}, {at:?}"); } }
         }
         while work.undo().is_some() {}
-        assert!(work.book.cells() == 0 && !work.look().is_lined());
+        assert!(work.book.cells() == 0 && !work.look().is_lined() && [0, 1].iter().all(|&sheet| work.book.sheet(sheet).unwrap().look.rules.is_empty()));
     }
     assert!(did.iter().all(|&count| count > 100), "{did:?}");
 }
@@ -988,6 +1015,197 @@ fn looks_of_lines() {
     assert_eq!((shown(&s, "A2").as_str(), look(&s, "B2").as_str(), look(&s, "A2").as_str(), look(&s, "B3").as_str(), look(&s, "C2").as_str()), ("Milk", "", "", "bold, on yellow", "bold"));
     while s.work.undo().is_some() {}
     assert!(!s.work.look().is_lined() && s.work.book.cells() == 0);
+}
+
+/// Formats by conditions (259-APP-0296) as from the menu and the dialogs: a new one, its cells as they are drawn, another
+/// before it, changed, moved, taken away, and each step undone.
+#[test]
+fn formats_by_conditions() {
+    let mut s = new();
+    typed(&mut s, "5\n12\n-4\ntext\n20\n");
+    let bg = |s: &mut Screen, row: usize| draw(s, 80, 25).1[(row + 2) * 80 + 6].style.bg;
+    let plain = tui::CLASSIC.panel.bg;
+    goto(&mut s, "A1:A5");
+    menu(&mut s, 4, 4);
+    assert!(s.status().contains("DIALOG=RULES") && seen(&mut s, "A new one for A1:A5"), "{}", s.status());
+    enter(&mut s);
+    assert!(s.status().contains("DIALOG=CONDITIONS") && seen(&mut s, "it is more than"));
+    enter(&mut s);
+    assert!(s.status().contains("DIALOG=FORM") && seen(&mut s, "New format by a condition") && seen(&mut s, "For the cells:"));
+    // Without a value it stays and says why.
+    enter(&mut s);
+    assert!(seen(&mut s, "a value is needed"));
+    typed(&mut s, "10\n");
+    // Done, the cells are seen again.
+    assert!(!s.status().contains("DIALOG"), "{}", s.status());
+    goto(&mut s, "A9");
+    assert_eq!([1, 2, 3, 4, 5].map(|row| bg(&mut s, row) != plain), [false, true, false, false, true]);
+    goto(&mut s, "A2");
+    assert!(s.status().contains(" WORN=red on light red") && draw(&mut s, 80, 25).0[0].contains("by a condition"), "{}", s.status());
+    // It goes for what is typed there at once.
+    typed(&mut s, "1\n");
+    goto(&mut s, "A9");
+    assert_eq!([1, 2, 5].map(|row| bg(&mut s, row) != plain), [false, false, true]);
+
+    // A formula, relative to the first cell; the new one goes before the other.
+    goto(&mut s, "A1:A5");
+    menu(&mut s, 4, 4);
+    press(&mut s, KEY_HOME);
+    enter(&mut s);
+    let formula = ruling::ALL.iter().position(|(_, which)| *which == ruling::Which::Formula).unwrap();
+    for _ in 0..formula { press(&mut s, KEY_DOWN); }
+    enter(&mut s);
+    typed(&mut s, "A1>A$1");
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, " "); // bold
+    enter(&mut s);
+    let words = |s: &Screen| s.work.look().rules.iter().map(|rule| format!("{} {}", ruling::cells(rule, 40), ruling::in_words(rule, &s.work.book))).collect::<Vec<_>>();
+    assert_eq!(words(&s), ["A1:A5 =A1>A$1", "A1:A5 it is more than 10"]);
+    goto(&mut s, "A5");
+    assert!(s.status().contains(" WORN=bold, red on light red"), "{}", s.status());
+    // The list opens at the first that is for the cell; Alt+Down puts it after the other, Del takes it away.
+    menu(&mut s, 4, 4);
+    assert!(seen(&mut s, "it is more than 10") && seen(&mut s, "A1>A$1"));
+    s.key(key(KEY_DOWN, MOD_ALT));
+    assert_eq!(words(&s), ["A1:A5 it is more than 10", "A1:A5 =A1>A$1"]);
+    s.key(key(KEY_DOWN, MOD_ALT));
+    s.key(key(KEY_UP, MOD_ALT));
+    assert_eq!(words(&s), ["A1:A5 =A1>A$1", "A1:A5 it is more than 10"]);
+    press(&mut s, KEY_DELETE);
+    assert_eq!(words(&s), ["A1:A5 it is more than 10"]);
+    // The one left is changed: another value and other cells, wrong ones first.
+    enter(&mut s);
+    assert!(seen(&mut s, "Format by a condition") && seen(&mut s, "Take this format away"));
+    ctrl(&mut s, 'y');
+    typed(&mut s, "=B1+4");
+    for _ in 0..5 { press(&mut s, KEY_DOWN); }
+    ctrl(&mut s, 'y');
+    typed(&mut s, "nothing\n");
+    assert!(s.status().contains("DIALOG=FORM") && seen(&mut s, "cells of this sheet are needed"), "{:?}", draw(&mut s, 80, 25).0);
+    ctrl(&mut s, 'y');
+    typed(&mut s, "A1:A3 A2:A5 C1\n");
+    assert_eq!(words(&s), ["A1:A5 C1 it is more than =B1+4"]);
+    // A formula typed is that of the cell the form names, though the rule begins with another one now.
+    menu(&mut s, 4, 4);
+    enter(&mut s);
+    assert!(seen(&mut s, "(formulas as A1 has them)"));
+    ctrl(&mut s, 'y');
+    typed(&mut s, "=B1+5");
+    for _ in 0..5 { press(&mut s, KEY_DOWN); }
+    ctrl(&mut s, 'y');
+    typed(&mut s, "A4:A5\n");
+    assert_eq!(words(&s), ["A4:A5 it is more than =B4+5"]);
+    s.work.undo().unwrap();
+    // Its cells go with the rows put in, its formulas with the cells, and a copy has it.
+    goto(&mut s, "A3");
+    s.work.place.whole = Whole::Rows;
+    s.work.shift(true, false).unwrap();
+    assert_eq!(words(&s), ["A1:A6 C1 it is more than =B1+4"]);
+    goto(&mut s, "A6");
+    ctrl(&mut s, 'c');
+    goto(&mut s, "E9");
+    menu(&mut s, 1, 6);
+    assert_eq!(words(&s), ["A1:A6 C1 E9 it is more than =B1+4"]);
+    goto(&mut s, "E9");
+    assert!(!s.status().contains(" WORN="), "{}", s.status());
+    typed(&mut s, "30\n");
+    goto(&mut s, "E9");
+    assert!(s.status().contains(" WORN="), "{}", s.status());
+    // "As usual" takes it from these cells only.
+    menu(&mut s, 4, 9);
+    assert_eq!(words(&s), ["A1:A6 C1 it is more than =B1+4"]);
+    // Taken away by the form.
+    goto(&mut s, "A1");
+    menu(&mut s, 4, 4);
+    enter(&mut s);
+    for _ in 0..6 { press(&mut s, KEY_DOWN); }
+    typed(&mut s, " \n");
+    assert!(words(&s).is_empty() && !s.status().contains("DIALOG"));
+    // By touch: a line of the lists is pressed.
+    let tap = |s: &mut Screen, words: &str| {
+        let lines = draw(s, 80, 25).0;
+        let y = lines.iter().position(|line| line.contains(words)).unwrap_or_else(|| panic!("{words}: {lines:#?}"));
+        let x = lines[y].split(words).next().unwrap().chars().count() + 2;
+        s.pointer(x, y, POINTER_LEFT, 0, 0);
+        s.pointer(x, y, 0, 0, 0);
+    };
+    menu(&mut s, 4, 4);
+    tap(&mut s, "A new one for A1");
+    if s.status().contains("DIALOG=RULES") { tap(&mut s, "A new one for A1"); }
+    assert!(s.status().contains("DIALOG=CONDITIONS"), "{}", s.status());
+    tap(&mut s, "it is there only once");
+    if s.status().contains("DIALOG=CONDITIONS") { tap(&mut s, "it is there only once"); }
+    assert!(s.status().contains("DIALOG=FORM") && seen(&mut s, "it is there only once"), "{}", s.status());
+    press(&mut s, KEY_ESC);
+    // Step by step to where it began, and again to the end.
+    let mut steps = 0;
+    while s.work.undo().is_some() { steps += 1; }
+    assert!(s.work.look().rules.is_empty() && s.work.book.cells() == 0 && steps > 12, "{steps}");
+    for _ in 0..steps { s.work.redo().unwrap(); }
+    assert!(words(&s).is_empty() && s.work.redo().is_none());
+}
+
+/// Colours, bars and signs as they are drawn, with numbers and without them.
+#[test]
+fn colours_bars_and_signs_are_drawn() {
+    let mut s = new();
+    typed(&mut s, "0\t0\t0\n5\t5\t5\n10\t10\t10\n-5\t\ttext\n");
+    let which = |words: &str| ruling::ALL.iter().find(|(other, _)| *other == words).unwrap().1;
+    for (cells, words) in [("B1:B4", "colours: white to blue"), ("A1:A4", "bars, as long as the number is large"), ("C1:C4", "arrows before the numbers")] {
+        goto(&mut s, cells);
+        menu(&mut s, 4, 4);
+        press(&mut s, KEY_HOME);
+        enter(&mut s);
+        for _ in 0..ruling::ALL.iter().position(|(_, other)| *other == which(words)).unwrap() { press(&mut s, KEY_DOWN); }
+        enter(&mut s);
+        enter(&mut s);
+        press(&mut s, KEY_ESC);
+    }
+    goto(&mut s, "E9");
+    let (lines, cells, _) = draw(&mut s, 80, 25);
+    let row = |row: usize| lines[row + 2].chars().skip(4).take(33).collect::<String>();
+    // A bar of 5 of 10 with -5 at its other side: a third of 10 characters to the left, two thirds to the right.
+    assert_eq!([row(1), row(2), row(3), row(4)], ["         0│         0│▼        0│", "   ▍  ▋  5│         5│►        5│", "   ▍    10│        10│▲       10│", "   ▍    -5│          │text      │"].map(String::from), "{lines:#?}");
+    let bg = |column: usize, row: usize| cells[(row + 2) * 80 + column].style.bg;
+    assert_eq!((bg(16, 1), bg(16, 3), bg(16, 4)), (0xFFFFFF, 0x5A8AC6, tui::CLASSIC.panel.bg));
+    assert_eq!((bg(8, 2), bg(9, 3), bg(13, 3), bg(5, 4)), (0x4A86C8, 0x4A86C8, 0x4A86C8, 0xE04040));
+    assert!(bg(13, 2) == tui::CLASSIC.panel.bg && bg(5, 2) == tui::CLASSIC.panel.bg);
+    goto(&mut s, "A3");
+    assert!(s.status().contains(" BAR=33-100%"), "{}", s.status());
+    goto(&mut s, "C3");
+    assert!(s.status().contains(" SIGN=▲"), "{}", s.status());
+    // The numbers are not shown: the bars and signs still are.
+    for name in ["A1", "C1"] {
+        goto(&mut s, name);
+        menu(&mut s, 4, 4);
+        enter(&mut s);
+        typed(&mut s, " \n");
+        press(&mut s, KEY_ESC);
+    }
+    goto(&mut s, "E9");
+    let (lines, ..) = draw(&mut s, 80, 25);
+    let row = |row: usize| lines[row + 2].chars().skip(4).take(33).collect::<String>();
+    assert_eq!([row(1), row(3)], ["          │         0│         ▼│", "   ▍      │        10│         ▲│"].map(String::from));
+    // Another book has nothing of what was worked out for this one.
+    let mut other = new();
+    for plain in [false, true] {
+        let mut opened = files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "x.ods", false, Locale::default()).unwrap();
+        // One rule left, that goes for no cell.
+        if plain { let mut look = opened.book.sheet(0).unwrap().look.clone(); look.rules.drain(..40); opened.book.set_look(0, look); }
+        other.opened(opened);
+        other.work.place = Place::at(at("F4"));
+        assert_eq!(draw(&mut other, 110, 25).1[5 * 110 + 50].style.bg != 0xFBAA77, plain);
+        assert_eq!(!other.status().contains("WORN="), plain, "{}", other.status());
+        assert_eq!(other.work.look().rules.len(), if plain { 1 } else { 41 });
+    }
+    // On every width of the columns and of the screen.
+    for width in [1, 2, 3, 40] {
+        let mut look = s.work.look().clone();
+        for column in 0..3 { look.widths.insert(column, width); }
+        let sheet = s.work.place.cursor.sheet;
+        s.work.book.set_look(sheet, look);
+        for cols in 1..90 { draw(&mut s, cols, 25); }
+    }
 }
 
 /// A table is put in order and filtered as from the menu and the dialogs (259-APP-0292).
@@ -1152,6 +1370,8 @@ fn any_keys_on_any_screen() {
     for round in 0..40 {
         let mut s = Screen::new(Work::new(Book::new("Sheet1", Locale::default())));
         s.system = round % 2 == 0;
+        // Every kind of format by a condition to go about in.
+        if round % 4 == 1 { s.opened(files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "rules.ods", false, Locale::default()).unwrap()); }
         let (mut cols, mut rows) = (80, 25);
         for _ in 0..1500 {
             if dice(50) == 0 { (cols, rows) = [(80, 25), (160, 50), (1, 1), (20, 6), (12, 9), (300, 4), (45, 80)][dice(7) as usize]; }
@@ -1162,6 +1382,7 @@ fn any_keys_on_any_screen() {
                 3 => s.key(key(f(1 + dice(10) as u16), mods)),
                 4 | 5 => { let c = ['1', '=', 'A', '2', '+', '(', ')', ':', 'S', 'U', 'c', 'v', 'x', 'd', 'r', 'u', 'y', 'a', ' ', '"', '\'', '.', 'ж', 'l', 'b'][dice(25) as usize]; s.key(letter(c, mods)) }
                 6 => { typed(&mut s, ["=SUM(A1:B9)*2\n", "12\n", "=B2\t", "text\n", "=Sheet1!C:C\n"][dice(5) as usize]); Outcome::Redraw }
+                7 if dice(8) == 0 => { press(&mut s, KEY_ESC); menu(&mut s, 4, 4) }
                 7 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, POINTER_LEFT, 0, 0),
                 8 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, if dice(2) == 0 { POINTER_LEFT } else { 0 }, 0, 0),
                 _ => s.pointer(1, 1, 0, dice(7) as i32 - 3, dice(5) as i32 - 2),

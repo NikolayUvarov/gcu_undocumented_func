@@ -11224,6 +11224,53 @@ def calc_looks_check(vm):
     print("PASS: calc's looks (259-APP-0293, 0294): bold by a key, a place and colours from the dialog with what was bold left so, a whole column and a whole row to the sheet's end, undone and done again, kept by the .ods file and read again", flush=True)
 
 
+def calc_rules_check(vm):
+    """259-APP-0296: `calc`'s formats by conditions: cells red above a number, bars of the numbers, both as what is typed
+    changes, kept by the file and read again, taken back and done again, and one taken away in the list."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f4, f5, f10, up, down, right, home, end = b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[F"
+    rules = b"\x1b[20~" + right * 4 + down * 4 + b"\r"
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/rules.ods\n")
+    status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    keys(b"5\r12\r20\r", "AT=A4 SELECTED=A4 SHOWN= TYPED= UNDO=3/0")
+    keys(f5 + b"a1:a3\r", "AT=A1 SELECTED=A1:A3 ")
+    keys(rules, "DIALOG=RULES")
+    keys(b"\r", "DIALOG=CONDITIONS")
+    keys(b"\r", "DIALOG=FORM")
+    keys(b"10\r", "AT=A1 SELECTED=A1:A3 SHOWN=5 TYPED=5 UNDO=4/0 CHANGED FILE=data/rules.ods")
+    keys(f5 + b"a2\r", "AT=A2 SELECTED=A2 SHOWN=12 TYPED=12 UNDO=4/0 CHANGED WORN=red on light red FILE=data/rules.ods")
+    keys(b"1\r" + f5 + b"a2\r", "AT=A2 SELECTED=A2 SHOWN=1 TYPED=1 UNDO=5/0 CHANGED FILE=data/rules.ods")
+    # Bars for the same cells, from 0 to the largest.
+    keys(f5 + b"a1:a3\r", "AT=A1 SELECTED=A1:A3 ")
+    keys(rules, "DIALOG=RULES")
+    keys(home + b"\r", "DIALOG=CONDITIONS")
+    keys(end + up * 3 + b"\r", "DIALOG=FORM")
+    keys(b"\r", "AT=A1 SELECTED=A1:A3 SHOWN=5 TYPED=5 UNDO=6/0 CHANGED BAR=0-25% ")
+    keys(f5 + b"a3\r", "AT=A3 SELECTED=A3 SHOWN=20 TYPED=20 UNDO=6/0 CHANGED WORN=red on light red BAR=0-100% ")
+    keys(b"\x15" * 2, "UNDO=4/2 CHANGED WORN=red on light red FILE=data/rules.ods SAID=Undone")
+    keys(b"\x19" * 2, "AT=A1 SELECTED=A1:A3 SHOWN=5 TYPED=5 UNDO=6/0 CHANGED BAR=0-25% ")
+    keys(f5 + b"a3\r", "AT=A3 SELECTED=A3 SHOWN=20 ")
+    keys(f4, "SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/rules.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=A3 SELECTED=A3 SHOWN=20 TYPED=20 UNDO=0/0 WORN=red on light red BAR=0-100% " in line and "SAID" not in line, line
+    # The bars are the first in the list, and the other rule stays when they go.
+    keys(rules, "DIALOG=RULES")
+    keys(b"\x1b[3~", "UNDO=1/0 CHANGED WORN=red on light red FILE=data/rules.ods DIALOG=RULES")
+    keys(b"\x1b", "AT=A3 SELECTED=A3 SHOWN=20 TYPED=20 UNDO=1/0 CHANGED WORN=red on light red FILE=data/rules.ods")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    leave()
+    print("PASS: calc's formats by conditions (259-APP-0296): cells above a number in a look of their own and bars of the numbers from the dialogs, gone when another number is typed, undone and done again, kept by the .ods file and read again, one taken away in the list", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -11249,6 +11296,7 @@ def edit_suite(args):
             calc_files_check(vm)
             calc_table_check(vm)
             calc_looks_check(vm)
+            calc_rules_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -11257,7 +11305,7 @@ def edit_suite(args):
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "table.ods", "their.ods"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "table.ods", "their.ods"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
         # calc's files as other programs see them.

@@ -111,9 +111,44 @@ Found with LibreOffice 24.2.7 on Linux, by files it wrote from cells given their
   - A cell that names no style in such a column has the column's; one that is to look as usual says `Default`.
   - The look of the last `table:table-column` goes on to the sheet's last column: a file that names six columns, the sixth coloured, has all after it coloured. So all 16 384 are to be named (259-APP-0294).
   - After the last row in use a coloured column needs rows repeated to 1 048 576, which LibreOffice writes itself.
-- **Formats by conditions stand twice:** as `style:map` in the cell's style and as `calcext:conditional-formats` after the rows.
+- **Formats by conditions stand twice:** as `style:map` in the cell's style and as `calcext:conditional-formats` after the rows; see the next section.
 
 **Colours of a file are for white paper.** Of LibreOffice's own cell styles `Heading 1` has black letters given as a colour, which on a dark screen means only "as usual". `calc` measures contrast with squares in place of the screen's curve; by WCAG's formula all 500 pairs of 25 grounds and 20 inks then have more than 2.5 to 1.
+
+## Formats by conditions in an `.ods`
+
+From files LibreOffice 24.2.7 wrote (one from a workbook with every kind Excel has, [tests/data/calc/rules.ods](../tests/data/calc/rules.ods)), and from what it makes of ours: 90 books of 40 sheets with random conditions each, 302 400 cells, exported as HTML and compared cell by cell; 3 books with random colour scales and bars, 10 080 cells, exported as PDF and measured in the picture ([259-APP-0296](../issues-done/259-APP-0296-formats-by-conditions.done)).
+
+**What stands in the file:**
+
+- ODF 1.3 (part 3, 16.3) has `style:map` in a cell's style, with a condition and the name of another style. It can compare and ask a formula, no more. LibreOffice writes it where it can, and all of its conditions once more in elements of its own, `calcext:conditional-formats` after a table's rows. Where both are there it goes by its own; ours alone are read by it whole.
+- One `calcext:conditional-format` has a list of areas (`Rules.A1:Rules.A10 Rules.E1:Rules.E10`) and one condition or several, in their order. A formula in one is as the cell `calcext:base-cell-address` has it.
+- The values: `>5`, `!=5`, `="x"`, `between(2,[.$D$1])`, `not-between(…)`, `formula-is(…)`, `begins-with("al")`, `ends-with`, `contains-text`, `not-contains-text`, `duplicate`, `unique`, `top-elements(3)`, `bottom-percent(20)`, `above-average`, `below-equal-average`, `is-error`, `is-no-error`. A day is an element of its own, `calcext:date-is`, with `calcext:date="last-7-days"` and the like.
+- `calcext:apply-style-name` is the name the user sees (`ConditionalStyle_1`), while `style:map` has the encoded one (`ConditionalStyle_5f_1`).
+- `calcext:show-value="false"` of an icon set stands in its first entry; of a bar, in the bar itself.
+
+**A condition's style is applied with all that its parents say.** A style made from `Default` that only asks for a yellow ground also sets the letters to the colour `Default` names, if it names one, over the cell's own. The same goes for `style:data-style-name`: with `N0` in `Default`, a day under a condition was shown as `46368`. So `Default` must not name a format of numbers.
+
+**Which cells a condition goes for:**
+
+| | LibreOffice 24.2.7 | `calc` |
+|---|---|---|
+| A text and a number compared | Only "not equal" goes | The same |
+| The first condition met | Gives the whole look, the others none of it | The same |
+| A week | From Sunday; "the last 7 days" are today and six before it | The same |
+| TRUE and FALSE | 1 and 0 | The same |
+| "10 % of the largest" | So many cells, rounded down | The same |
+| Empty cells in an average, among the largest, in "more than once" | 0, and alike | Not counted |
+| "More than once" of texts | `Tea` and `tea` are two | One, as in `COUNTIF` |
+| A reference that leaves the sheet | Goes on at its other side | `#REF!`, the condition does not go |
+| An error in the condition's formula | Taken for 0 | The condition does not go |
+| "Has not" where the text asked for is a number in another cell | Never goes | The number as a text |
+
+**Colours by a number:** the mark reached first counts, `value <= mark`. A percent is one of the way from the first mark to the last where these are numbers or formulas, not from the least value to the greatest. With the last mark below the first there is no colour. The parts of a colour are cut off, not rounded.
+
+**Bars:** with an axis at 0 (the usual) `min-length` and `max-length` do nothing: 0 stands at `-low / (high - low)` of the cell, and each side is measured by its own end. In the middle 0 stands at a half, both sides measured by the larger end. Without an axis a bar is `min + (max - min) · share` long, from the left.
+
+**Of 302 400 cells** 199 were different in the first 30 books, 129 in the next 20 and 51 in the last 40, which had fewer of the known cases in them. For this run empty cells were counted as LibreOffice does. Those looked at, the most frequent in each run, are all in the table above. Of the scales and bars 75 cells were different: 74 in one book where the values, their least and their greatest were all 0, and one bar shorter than a point of the picture. Not compared: formats of numbers from a condition; other programs; Excel itself.
 
 ## A DEFLATE writer
 

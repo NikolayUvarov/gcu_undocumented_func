@@ -11,6 +11,8 @@ mod charset;
 mod csv;
 #[path = "../calc/src/cell_styles.rs"]
 mod cell_styles;
+#[path = "../calc/src/conditions.rs"]
+mod conditions;
 #[path = "../calc/src/face.rs"]
 mod face;
 #[path = "../calc/src/dates.rs"]
@@ -31,6 +33,8 @@ mod lines;
 mod functions;
 #[path = "../calc/src/readers.rs"]
 mod readers;
+#[path = "../calc/src/rules.rs"]
+mod rules;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../calc/src/number_styles.rs"]
@@ -197,8 +201,13 @@ fn look(book: &mut Book, at: At, face: Face) {
     book.put(&[Area::cell(at)], vec![(at, book::Cell { style, ..cell })]);
 }
 
+// What is kept of the usual cell is said of every style in a file of ours: more of it may be there.
+fn rules_shown(book: &Book, sheet: u32) -> rules::Rules {
+    let kind = |kind: &rules::Kind| if let rules::Kind::When(test, paint) = kind { rules::Kind::When(test.clone(), rules::Paint { kept: Default::default(), ..(**paint).clone() }.into()) } else { kind.clone() };
+    book.sheet(sheet).unwrap().look.rules.iter().map(|rule| rules::Rule { areas: rule.areas.clone(), kind: kind(&rule.kind) }.into()).collect()
+}
 fn same_books(a: &Book, b: &Book) {
-    let sheets = |book: &Book| book.sheets().iter().map(|&sheet| (book.sheet(sheet).unwrap().name.clone(), book::Look { columns: Lines::NONE, rows: Lines::NONE, ..book.sheet(sheet).unwrap().look.clone() }, book.sheet(sheet).unwrap().used())).collect::<Vec<_>>();
+    let sheets = |book: &Book| book.sheets().iter().map(|&sheet| (book.sheet(sheet).unwrap().name.clone(), book::Look { columns: Lines::NONE, rows: Lines::NONE, rules: rules_shown(book, sheet), ..book.sheet(sheet).unwrap().look.clone() }, book.sheet(sheet).unwrap().used())).collect::<Vec<_>>();
     // Their styles may have other numbers.
     let lines = |book: &Book| book.sheets().iter().map(|&sheet| { let look = &book.sheet(sheet).unwrap().look; [&look.columns, &look.rows].map(|lines| lines.runs().iter().map(|&(first, last, style)| { let style = &book.styles()[style as usize]; (first, last, style.format.to_string(), style.face.clone()) }).collect::<Vec<_>>()) }).collect::<Vec<_>>();
     assert_eq!(lines(a), lines(b));
@@ -312,7 +321,7 @@ fn looks_of_libreoffice() {
     let lines = |cell: &str| cell_styles::borders(&book.style(at(cell)).face, &book.usual);
     assert_eq!([lines("B3"), lines("B4"), lines("B5")], [(false, false), (true, true), (true, false)]);
     assert_eq!(cell_styles::kept_in_words(book.styles().iter().map(|style| &style.face)), ["fonts and sizes of letters", "lines above, below and across cells", "lines under, over and through texts", "texts over several lines of a cell", "turned texts", "texts high or in the middle of a row"]);
-    assert_eq!(left.iter().map(|(what, _)| *what).collect::<Vec<_>>(), ["formats by conditions"], "{left:?}");
+    assert!(left.is_empty() && !book.sheet(0).unwrap().look.rules.is_empty(), "{left:?}");
     // Written, it has all of it still.
     let bytes = ods::write(&book, cursor, None);
     if let Ok(directory) = std::env::var("MIND_WRITE") { std::fs::write(format!("{directory}/looks.ods"), &bytes).unwrap(); }
@@ -359,7 +368,150 @@ fn looks_by_their_attributes() {
     assert_eq!(read(&(style("x", "y", "<style:text-properties fo:font-weight=\"bold\"/>") + &style("y", "x", ""))).0.in_words(), "bold");
     assert_eq!(read(&style("x", "nowhere", "")).0, Face::default());
     assert_eq!(one(&format!("<style:table-cell-properties fo:border=\"{}\"/>", "1".repeat(300))), Face::default());
-    assert_eq!(read(&style("x", "", "<style:map style:condition=\"cell-content()&gt;5\" style:apply-style-name=\"y\"/>")).1, [("formats by conditions", 1)]);
+}
+
+// --- Formats by conditions (259-APP-0296) ---
+
+use rules::{Axis, Bar, Dresser, Has, Kind, Known, Mark, Paint, Rule, Span};
+use std::rc::Rc;
+
+/// Every kind of rule LibreOffice has: read from its file, seen as it shows them, and there again in ours.
+#[test]
+fn conditions_of_libreoffice() {
+    let opened = ods::read(&std::fs::read("tests/data/calc/rules.ods").unwrap(), PLAIN).unwrap();
+    assert!(opened.left.is_empty(), "{:?}", opened.left);
+    let mut book = opened.book;
+    book.refresh(46380.5);
+    book.compute();
+    let bytes = ods::write(&book, opened.at, None);
+    if let Ok(directory) = std::env::var("MIND_WRITE") { std::fs::write(format!("{directory}/rules.ods"), &bytes).unwrap(); }
+    let again = ods::read(&bytes, PLAIN).unwrap();
+    assert!(again.left.is_empty(), "{:?}", again.left);
+    let mut again = again.book;
+    again.refresh(46380.5);
+    again.compute();
+    same_books(&book, &again);
+    for (one, other) in book.sheet(0).unwrap().look.rules.iter().zip(&again.sheet(0).unwrap().look.rules) { if let (Kind::When(_, one), Kind::When(_, other)) = (&one.kind, &other.kind) { assert!(one.kept.iter().all(|kept| other.kept.contains(kept)), "{one:?} {other:?}"); } }
+    for book in [&book, &again] {
+        let rules = &book.sheet(0).unwrap().look.rules;
+        assert_eq!((rules.len(), rules.iter().filter(|rule| matches!(&rule.kind, Kind::When(..))).count()), (41, 36));
+        assert_eq!(rules[0].areas, [Area { sheet: 0, columns: (0, 0), rows: (0, 9) }, Area { sheet: 0, columns: (4, 4), rows: (0, 9) }]);
+        assert_eq!(rules[40].areas, [Area { sheet: 0, columns: (10, 10), rows: (0, ROWS - 1) }]);
+        let mut known = Known::default();
+        let mut dresser = Dresser::new(book, book::all_of(0), 1, &mut known);
+        let mut column = |column: u32| (0..10).map(|row| {
+            let dress = dresser.at(At { sheet: 0, column, row });
+            let mut words = dress.paint.map_or(String::new(), |paint| paint.over(&Face::default()).in_words());
+            if let Some(ground) = dress.ground { words += &format!("{ground:06x}"); }
+            if let Some((from, to, _)) = dress.bar { words += &format!("{:.0}-{:.0}", from * 100.0, to * 100.0); }
+            if let Some((sign, _)) = dress.sign { words.push(sign); }
+            words + if dress.alone { " alone" } else { "" }
+        }).collect::<Vec<_>>().join("; ");
+        let (yellow, green) = ("black on yellow", "black on light green");
+        assert_eq!(column(0), format!("italic, black; {yellow}; {yellow}; {yellow}; italic, black; bold, red; bold, red; bold, red; bold, red; italic, black"));
+        assert_eq!(column(1), format!("{yellow}; {green}; {yellow}; italic, black; {green}; {green}; bold, red; italic, black; bold, red; {green}"));
+        assert_eq!(column(2), [yellow; 10].join("; "));
+        assert_eq!(column(3), [green; 10].join("; "));
+        assert_eq!(column(5), "f8696b; f98971; fbaa77; fdca7d; ffeb84; d8df81; b1d47f; 8ac97d; 63be7b; ffeb84");
+        assert_eq!(column(6), "ffffff; f0f8f2; d6eedc; bce3c6; a3d8b1; 89cd9b; 6fc385; 63be7b; 63be7b; a3d8b1");
+        assert_eq!(column(7), "0-10; 0-20; 0-30; 0-40; 0-50; 0-60; 0-70; 0-80; 0-90; 0-50");
+        assert_eq!(column(8), "▼; ▼; ▼; ►; ►; ►; ▲; ▲; ▲; ►");
+        assert_eq!(column(9), "▼ alone; ► alone; ► alone; ► alone; ► alone; ► alone; ► alone; ▲ alone; ▲ alone; ► alone");
+        assert_eq!(column(10), [""; 10].join("; "));
+    }
+}
+
+struct Lot(u64);
+impl Lot {
+    fn next(&mut self, below: usize) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0 >> 11) as usize % below }
+    fn of<T: Clone>(&mut self, from: &[T]) -> T { from[self.next(from.len())].clone() }
+}
+fn any_rule(lot: &mut Lot, sheet: u32, book: &Book) -> Rule {
+    use formula::Operator as O;
+    let mut areas = Vec::new();
+    for _ in 0..1 + lot.next(3) { let (column, row) = (lot.next(6) as u32, lot.next(9) as u32); areas.push(Area { sheet, columns: (column, column + lot.next(4) as u32), rows: (row, if lot.next(6) == 0 { ROWS - 1 } else { row + lot.next(9) as u32 }) }); }
+    let areas = rules::apart(areas);
+    let first = Rule { areas: areas.clone(), kind: Kind::Scale(Vec::new()) }.first();
+    let formula = |lot: &mut Lot| { let text = lot.of(&["5", "-2.5", "\"a \"\"b\"\", (c)\"", "\"\"", "[.$H$1]", "[.A1]", "[.$A1]+[.A$2]", "TRUE()", "SUM([.$A$1:.$F$14];2)", "[$'Лист, (№ 2)'.B2]", "MOD([.A1];2)=1"]); Rc::new(Formula::read(text, first, book, Way::File).unwrap()) };
+    let mark = |lot: &mut Lot| { let number = lot.next(200) as f64 / 2.0; match lot.next(8) { 0 => Mark::Least, 1 => Mark::Most, 2 => Mark::LeastOr0, 3 => Mark::MostOr0, 4 => Mark::Number(number - 50.0), 5 => Mark::Percent(number), 6 => Mark::Percentile(number), _ => Mark::Formula(formula(lot)) } };
+    let kind = match lot.next(6) {
+        0 => { let count = 2 + lot.next(2); Kind::Scale((0..count).map(|_| (mark(lot), lot.next(1 << 24) as u32)).collect()) }
+        1 => Kind::Bar(Bar { from: mark(lot), to: mark(lot), ink: lot.next(1 << 24) as u32, below: lot.next(1 << 24) as u32, shortest: lot.next(50) as f64 / 100.0, longest: (50 + lot.next(50)) as f64 / 100.0, axis: lot.of(&[Axis::Zero, Axis::Middle, Axis::None]), alone: lot.next(2) == 0, kept: if lot.next(2) == 0 { vec![("gradient", "false".into())] } else { vec![] } }),
+        2 => { let (set, count) = lot.of(&[("3Arrows", 3), ("4TrafficLights", 4), ("5Quarters", 5)]); Kind::Signs { set: set.into(), marks: (0..count).map(|_| mark(lot)).collect(), alone: lot.next(2) == 0 } }
+        _ => {
+            let test = match lot.next(8) {
+                0 | 1 => rules::Test::Compare(lot.of(&[O::Same, O::Other, O::Less, O::LessOrSame, O::More, O::MoreOrSame]), formula(lot)),
+                2 => rules::Test::Between(lot.next(2) == 0, formula(lot), formula(lot)), 3 => rules::Test::Formula(formula(lot)), 4 => rules::Test::Text(lot.of(&[Has::Within, Has::Not, Has::Begins, Has::Ends]), formula(lot)),
+                5 => rules::Test::Among { largest: lot.next(2) == 0, share: lot.next(2) == 0, count: formula(lot) },
+                6 => match lot.next(3) { 0 => rules::Test::Repeated(lot.next(2) == 0), 1 => rules::Test::Average { above: lot.next(2) == 0, same: lot.next(2) == 0 }, _ => rules::Test::Error(lot.next(2) == 0) },
+                _ => rules::Test::Day(lot.of(&[Span::Yesterday, Span::Today, Span::Tomorrow, Span::Last7, Span::LastWeek, Span::ThisWeek, Span::NextWeek, Span::LastMonth, Span::ThisMonth, Span::NextMonth, Span::LastYear, Span::ThisYear, Span::NextYear])),
+            };
+            Kind::When(test, Rc::new(Paint {
+                name: lot.of(&["Condition 1", "Condition 2", "Моё \"<&>\"", "a_b"]).into(), bold: lot.of(&[None, Some(true), Some(false)]), slanted: lot.of(&[None, Some(true), Some(false)]), side: lot.of(&[None, None, Some(Side::Left), Some(Side::Middle), Some(Side::Usual)]),
+                ink: lot.of(&[None, Some(Some(0x123456)), Some(None)]), ground: lot.of(&[None, Some(Some(0xFFFF00)), Some(None)]), format: lot.of(&[None, None, Some("0.00".into()), Some("yyyy-mm-dd".into()), Some("#,##0.0;[Red]-0".into())]), kept: Default::default(),
+            }))
+        }
+    };
+    Rule { areas, kind }
+}
+
+/// Any rules at all in a file of ours and back.
+#[test]
+fn conditions_there_and_back() {
+    let mut lot = Lot(0x9E3779B97F4A7C15);
+    let rules = |book: &Book| book.sheets().iter().map(|&sheet| book.sheet(sheet).unwrap().look.rules.iter().map(|rule| {
+        // Two looks under one name get names of their own.
+        let kind = if let Kind::When(test, paint) = &rule.kind { Kind::When(test.clone(), Rc::new(Paint { name: "".into(), ..(**paint).clone() })) } else { rule.kind.clone() };
+        (rule.areas.clone(), kind)
+    }).collect::<Vec<_>>()).collect::<Vec<_>>();
+    for round in 0..300 {
+        let mut book = Book::new("Main", if round % 2 == 0 { PLAIN } else { COMMA });
+        book.add_sheet("Лист, (№ 2)").unwrap();
+        book.enter(at("A1"), "3").unwrap();
+        for sheet in 0..2 { let all = (0..lot.next(7)).map(|_| Rc::new(any_rule(&mut lot, sheet, &book))).collect(); book.set_look(sheet, book::Look { rules: all, ..Default::default() }); }
+        let opened = ods::read(&ods::write(&book, at("A1"), None), book.locale).unwrap();
+        assert!(opened.left.is_empty(), "{:?}", opened.left);
+        assert_eq!(rules(&book), rules(&opened.book), "round {round}");
+        // Their names stay from then on.
+        let third = ods::read(&ods::write(&opened.book, at("A1"), None), book.locale).unwrap();
+        for sheet in 0..2 { assert_eq!(opened.book.sheet(sheet).unwrap().look.rules, third.book.sheet(sheet).unwrap().look.rules); }
+    }
+}
+
+/// Conditions of a file that has only ODF's own, and those that cannot be read.
+#[test]
+fn conditions_by_their_words() {
+    let read = |maps: &str, more: &str| {
+        let content = format!("<office:automatic-styles><style:style style:name=\"x\" style:family=\"table-cell\">{maps}</style:style><style:style style:name=\"red_5f_one\" style:display-name=\"red_one\" style:family=\"table-cell\"><style:text-properties fo:color=\"#c00000\"/></style:style></office:automatic-styles><table:table table:name=\"a\"><table:table-row table:number-rows-repeated=\"3\"><table:table-cell table:style-name=\"x\" office:value-type=\"float\" office:value=\"7\"/><table:table-cell/><table:table-cell table:style-name=\"x\"/></table:table-row>{more}</table:table><table:table table:name=\"b\"/>");
+        let opened = ods::read(&archive(&content), PLAIN).unwrap();
+        let rules: Vec<(Vec<Area>, rules::Test, Face)> = opened.book.sheet(0).unwrap().look.rules.iter().map(|rule| match &rule.kind { Kind::When(test, paint) => (rule.areas.clone(), test.clone(), paint.over(&Face::default())), other => panic!("{other:?}") }).collect();
+        (rules, opened.left)
+    };
+    let map = |condition: &str, base: &str| format!("<style:map style:condition=\"{condition}\" style:apply-style-name=\"red_5f_one\"{base}/>");
+    let book = Book::new("a", PLAIN);
+    let f = |text: &str| Rc::new(Formula::read(text, at("A1"), &book, Way::File).unwrap());
+    let places = vec![Area { sheet: 0, columns: (0, 0), rows: (0, 2) }, Area { sheet: 0, columns: (2, 2), rows: (0, 2) }];
+    for (words, test) in [
+        ("cell-content()&gt;5", rules::Test::Compare(formula::Operator::More, f("5"))), ("cell-content() != [.B1]", rules::Test::Compare(formula::Operator::Other, f("[.B1]"))), ("cell-content-is-between(1,[.B1])", rules::Test::Between(true, f("1"), f("[.B1]"))),
+        ("cell-content-is-not-between(1;2,3)", rules::Test::Between(false, f("1"), f("3"))), ("is-true-formula(MOD([.A1];2)=1)", rules::Test::Formula(f("MOD([.A1];2)=1"))),
+    ] {
+        let (rules, left) = read(&map(words, " style:base-cell-address=\"a.A1\""), "");
+        if words.contains("1;2") { assert!(rules.is_empty() && left == [("formats by conditions", 1)], "{words} {rules:?} {left:?}"); continue; }
+        assert_eq!((rules, left), (vec![(places.clone(), test, Face { ink: Some(0xC00000), ..Face::default() })], vec![]), "{words}");
+    }
+    // Where LibreOffice's own are there too, these are what goes.
+    let own = |inside: &str| format!("<calcext:conditional-formats><calcext:conditional-format calcext:target-range-address=\"a.B2:a.C3\">{inside}</calcext:conditional-format></calcext:conditional-formats>");
+    let (rules, left) = read(&map("cell-content()&gt;5", ""), &own("<calcext:condition calcext:apply-style-name=\"red_one\" calcext:value=\"=1\" calcext:base-cell-address=\"a.B2\"/>"));
+    assert_eq!((rules.len(), rules[0].0[0], rules[0].2.ink, left.is_empty()), (1, Area { sheet: 0, columns: (1, 2), rows: (1, 2) }, Some(0xC00000), true));
+    // What says nothing that can be understood is told of, and the others stay.
+    let odd = ["<calcext:condition calcext:apply-style-name=\"red_one\" calcext:value=\"smells-of(1)\"/>", "<calcext:date-is calcext:style=\"red_one\" calcext:date=\"some-day\"/>", "<calcext:color-scale/>", "<calcext:color-scale><calcext:color-scale-entry calcext:type=\"minimum\"/></calcext:color-scale>",
+        "<calcext:data-bar><calcext:formatting-entry calcext:type=\"number\" calcext:value=\"many\"/><calcext:formatting-entry calcext:type=\"maximum\"/></calcext:data-bar>", "<calcext:icon-set/>", "<calcext:condition calcext:apply-style-name=\"red_one\" calcext:value=\"&gt;1+\"/>"];
+    let (rules, left) = read("", &own(&(odd.concat() + "<calcext:condition calcext:apply-style-name=\"nowhere\" calcext:value=\"duplicate\"/>")));
+    assert_eq!((rules, left), (vec![(vec![Area { sheet: 0, columns: (1, 2), rows: (1, 2) }], rules::Test::Repeated(true), Face::default())], vec![("formats by conditions", odd.len())]));
+    for address in ["b.A1", "a.A1:b.C3", "", "nowhere.A1", "a.A0", "a.A1 b.A1"] {
+        let (rules, left) = read("", &own("<calcext:condition calcext:apply-style-name=\"red_one\" calcext:value=\"duplicate\"/>").replace("a.B2:a.C3", address));
+        assert!(rules.is_empty() && left == [("formats by conditions", 1)], "{address} {rules:?} {left:?}");
+    }
 }
 
 /// Filters (259-APP-0292) in a file: ours come back as they were, and LibreOffice's are read where `calc` can say the same.
@@ -535,7 +687,7 @@ fn a_long_document_is_read_in_parts() {
 
 #[test]
 fn damaged_files_do_no_harm() {
-    for name in ["libreoffice", "looks"] { damaged(&std::fs::read(format!("tests/data/calc/{name}.ods")).unwrap()); }
+    for name in ["libreoffice", "looks", "rules"] { damaged(&std::fs::read(format!("tests/data/calc/{name}.ods")).unwrap()); }
 }
 fn damaged(whole: &[u8]) {
     for cut in (0..whole.len()).step_by(997) { assert!(ods::read(&whole[..cut], PLAIN).is_err()); }
