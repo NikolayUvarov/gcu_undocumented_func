@@ -1,0 +1,45 @@
+# 267-APP-0281 — `gallery` shows the pictures on the disk: a grid of thumbnails and a viewer — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-11.3, MC-11.11, MC-12.1, MC-12.3
+
+The first step of [267](../issues/267-camera-and-gallery.md): the grid and the viewer on BMP, PNG and JPEG.
+
+## Problem
+
+Nothing lists the pictures on a disk as pictures, and nothing opens one at its size or zooms it. Only `wm`'s background shows a picture, and `screenshot` writes files that no program shows.
+
+## Plan
+
+- **One reader of BMP** in `libmind`, taken out of `wm`'s background, beside `jpegdec` and `png`; `mind::picture` reads all three.
+- **`gallery`:** the grid with thumbnails, one picture alone with its zoom, turning and a slide show, names, a trash.
+- **Its rights:** one directory of the user's files, and its own for the thumbnails.
+- **Where it is started from:** the shell, `wm`'s menu and Enter in `fm`.
+
+## Acceptance criteria
+
+- Host tests: the thumbnails kept, used and made again after a change; BMP on a stated corpus, and damaged files refused without a crash; the order, the grid, zoom, EXIF.
+- In QEMU: pictures found, thumbnails and one picture compared pixel for pixel, one renamed, thrown away and put back, thumbnails kept for the next start.
+- Documentation in both languages.
+
+## Resolution
+
+- **`libmind/src/bmp.rs`** reads uncompressed BMPs of 1, 4, 8, 16, 24 and 32 bits a pixel, with a palette or masks, a row at a time. `wm`'s background uses it, and so takes the other depths too; `play`'s covers and `read`'s pictures take BMP through `mind::picture`.
+- **`mind::picture`** takes pictures of up to 16 384 pixels a side and 134 megapixels, and says when there is no memory for one instead of ending the program.
+- **`gallery/`** is the program: `album.rs` (order, days, the grid), `look.rs` (zoom and what is painted), `turn.rs` and `exif.rs` (how a picture lies), `cache.rs` and `thumbs.rs` (thumbnails), `files.rs` (the one directory it may write in, the trash), `canvas.rs` and `main.rs`. The trash's names are those of `rec` ([269-APP-0271](269-APP-0271-rec-plays-renames-and-keeps-its-recordings.done)).
+- **The user's files** are asked for, and that client is given up at once for one of a single directory (MC-3.1). `fs` lends one scope at a time, so without a name the directory is `data`, which `data/photos` and `data/media` are both in.
+- **What it does, its keys and its limits:** [docs/tools](../docs/tools/README.md), section 4.21.
+- **Where it differs from 267's plan:**
+  - thumbnails are in the program's own directory, `system/own/gallery/`, and not under `data/apps/`: no other program reads them there;
+  - the file is held whole (at most 48 MB) and the picture at the size it is shown at, or up to 24 megapixels when it is zoomed.
+- **Tests:**
+  - `tests/gallery_host.rs` (11) and `tests/image_host.rs` (13, of them 2 on BMP; the files are made by `tests/data/images/make.py` with Pillow 13.0.0). `fm_host`, `wm_host`, `read_host`, `play_host`, `rec_host`, `progressive_host` and `video_host` pass with the shared modules changed.
+  - `gallery_check` in the `edit` suite, alone (QEMU x86-64, TCG).
+  - Looked at there: 27 made photographs, on a screen and in a `wm` window; a picture at a volume's root, on the RAM disk, in a place that is only read, and a damaged one. A JPEG of 4000 × 3000 pixels was read in 1.0 to 1.3 s under TCG, which says nothing of a real machine.
+  - `gallery`, `fm`, `wm`, `read`, `play`, `rec`, `camera` and `video_gw` build for both architectures.
+
+**Not done, and named so** (left in 267):
+- the turn given by hand is not kept; several pictures are not marked at once; no copying and no opening with another program;
+- a trackpad's pinch; the next picture decoded ahead; videos, GIF and WebP;
+- on a phone's screen the tiles and the buttons are as small as on a monitor.
+
+Not run: AArch64 in QEMU, a real machine, a finger, real photographs, the rest of the `edit` suite and the `wm`, `tablet` and `normal` suites on this image.

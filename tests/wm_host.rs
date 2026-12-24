@@ -23,6 +23,8 @@ mod launcher;
 mod keyboard;
 #[path = "../wm/src/shortcuts.rs"]
 mod shortcuts;
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]

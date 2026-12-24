@@ -1,6 +1,6 @@
 # 267 — The camera application and a gallery: photos and videos taken, browsed, viewed and played
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (planned, 2026-12-13) · **Blocked by:** — for the gallery and the application on the synthetic source; a real camera through [158](158-video-capture.md)'s UVC driver (`KRN`) and the boards' own cameras (`MOB`); sound in videos through `audio_gw` (`DRV`) · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-11.3, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (step 1 done, 2026-12-24) · **Blocked by:** — for the gallery and the application on the synthetic source; a real camera through [158](158-video-capture.md)'s UVC driver (`KRN`) and the boards' own cameras (`MOB`); sound in videos through `audio_gw` (`DRV`) · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-11.3, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: an application to control the camera, for photos and videos, and a gallery.
 
@@ -60,6 +60,16 @@
 3. the player for `camera`'s and `record`'s AVIs;
 4. a real camera, as soon as 158's UVC driver is in `main`;
 5. sound in videos, GIF and WebP, and the camera's controls.
+
+**Progress.**
+- **Step 1 is done** ([267-APP-0281](../issues-done/267-APP-0281-gallery-shows-the-pictures-on-the-disk.done), 2026-12-24): `gallery` with the grid, the viewer, a slide show, names and the trash. Its thumbnails are in the program's own directory, `system/own/gallery/`, and not under `data/apps/`.
+- **Left of the gallery, besides videos, GIF and WebP:**
+  - a turn given by hand kept for the next time;
+  - several pictures marked and thrown away or copied at once, copying to another disk, opening with another program;
+  - a trackpad's pinch;
+  - the next picture decoded ahead;
+  - tiles and buttons of a size for a finger on a phone's screen;
+  - the pictures `camera` takes, found by the QEMU check, once step 2 is done.
 
 **Budgets:** the gallery's memory and its cache are its own quotas (MC-5.1). The cache is cut oldest first when full, and says so.
 

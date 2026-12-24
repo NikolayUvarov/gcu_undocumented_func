@@ -49,6 +49,9 @@ mod jpegdec;
 #[path = "../libmind/src/png.rs"]
 mod png;
 #[allow(dead_code)]
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
+#[allow(dead_code)]
 #[path = "../libmind/src/picture.rs"]
 mod picture;
 
@@ -1066,7 +1069,7 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     }
     // What is no picture, one of another kind and one cut anywhere are refused.
     let (jpeg, png) = (read("halves.jpg"), read("halves.png"));
-    for (data, why) in [(&b""[..], "neither a JPEG nor a PNG"), (b"-->", "neither a JPEG nor a PNG"), (b"GIF89a\x10\0\x10\0", "neither a JPEG nor a PNG")] {
+    for (data, why) in [(&b""[..], "neither a JPEG, a PNG nor a BMP"), (b"-->", "neither a JPEG, a PNG nor a BMP"), (b"GIF89a\x10\0\x10\0", "neither a JPEG, a PNG nor a BMP")] {
         assert_eq!(Picture::decode(data, 0, (128, 128), &mut || {}).err(), Some(why));
     }
     for data in [&jpeg, &png] { for cut in 0..data.len() - 16 { assert!(Picture::decode(&data[..cut], 0, (128, 128), &mut || {}).is_err(), "{cut} of {}", data.len()); } }

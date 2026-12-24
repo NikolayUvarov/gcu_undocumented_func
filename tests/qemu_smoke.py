@@ -7,6 +7,7 @@ FAT roots are created below usb_root and removed, leaving the built OS intact.
 """
 import argparse
 import base64
+import calendar
 import cmath
 import codecs
 import hashlib
@@ -11181,6 +11182,173 @@ def read_doc_check(args):
             (Path(tempfile.gettempdir()) / "mind-core-read-doc.log").write_text(vm.log)
         fsck_volume(image, start, sectors)
     print("PASS: read on a DOC document (266-APP-0280): its lists' numbers, its table, a note by a press, its contents, a picture of its own in its own pixels, and a spreadsheet refused by name", flush=True)
+
+
+def gallery_check(args):
+    """267-APP-0281: gallery on a disk with pictures of several days: the grid's order and headings, thumbnails in their own
+    pixels and upright, one picture at its full size compared pixel for pixel, moved by keys and a drag, the next one, a
+    picture renamed, thrown away, put back and removed for good, thumbnails kept for the next start, and a picture opened
+    from fm. A picture whose days in the trash are over is removed, what else lies there is left alone."""
+    if not raw_tools():
+        print("SKIP: gallery's check needs mkfs.fat and mtools", flush=True)
+        return
+    data, width, height = ROOT / "tests/data/images", 1600, 1000
+    sea = [b"".join(bytes((x * 7 + y & 255, y * 5 & 255, (x ^ y) & 255)) for x in range(width)) for y in range(height)]
+    bmp = b"BM" + struct.pack("<IIIIiiHHIIiiII", 54 + width * height * 3, 0, 54, 40, width, height, 1, 24, 0, 0, 2835, 2835, 0, 0) + b"".join(reversed(sea))
+    # The pictures, each with when it was written: by the host's clock in UTC, as mtools takes it.
+    files = {"photos/2026-12/sea.bmp": (bmp, "2026-12-24 10:00"), "media/screen-001.bmp": ((data / "bmp565.bmp").read_bytes(), "2026-12-24 09:00"),
+             "photos/phone.jpg": ((data / "exif.jpg").read_bytes(), "2026-12-23 12:00"), "photos/small-shot.PNG": ((data / "rgb.png").read_bytes(), "2026-12-23 09:00"),
+             "photos/broken.jpg": ((data / "big.jpg").read_bytes()[:3000], "2026-12-20 09:00"), "photos/notes.txt": (b"no picture", "2026-12-24 11:00"),
+             "photos/trash/2020-01-01 old.jpg": ((data / "plain.jpg").read_bytes(), "2020-01-01 09:00"), "photos/trash/2020-01-01 old.txt": (b"left alone", "2020-01-01 09:00")}
+    rgb, lookup = lambda name: (data / name).read_bytes(), glyph_lookup()
+    # The line under the grid, over its one line of buttons; that under a picture is further up.
+    title, foot = 8, 800 - 32 - 20 + 2
+
+    with tempfile.TemporaryDirectory(prefix="smoke-gallery-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        for name, (content, when) in files.items():
+            path = Path(temp) / "data" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            seconds = calendar.timegm(time.strptime(when, "%Y-%m-%d %H:%M"))
+            os.utime(path, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", *[str(p) for p in (Path(temp) / "data").iterdir()], "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                time.sleep(.3)
+                return to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))
+
+            def rows(left, top, across, down):
+                # A part of the screen, a row of RGB bytes after another.
+                shot = vm.screenshot()
+                first = len(shot) - 1280 * 800 * 3
+                return [shot[first + ((top + y) * 1280 + left) * 3:][:across * 3] for y in range(down)]
+
+            def words(top, colour=b"\xd0\xd0\xd0"):
+                # The text of a line of the screen, from its pixels: its rows are no multiple of a cell's.
+                strip = rows(8, top, 1264, 16)
+                bits = [[[row[(cell * 8 + at) * 3:][:3] == colour for at in range(8)] for row in strip] for cell in range(158)]
+                return "".join(lookup.get(tuple(sum(0x80 >> at for at in range(8) if row[at]) for row in cell), "?") for cell in bits).rstrip()
+
+            def near(got, want, by):
+                return all(abs(a - b) <= by for a, b in zip(b"".join(got), want)) and len(b"".join(got)) == len(want)
+
+            # The part of sea.bmp from pixel (x, y) on, as the screen has it.
+            part = lambda x, y, across, down: [b"".join(sea[y + row][at * 3:at * 3 + 3][::-1] for at in range(x, x + across)) for row in range(down)]
+            since = len(vm.log)
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] data/photos/trash/2020-01-01 old.jpg: 30 DAYS IN THE TRASH, REMOVED", since)
+            vm.logged("[GALLERY] 5 PICTURES IN data/photos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] data/photos/broken.jpg: ", since)
+            vm.logged("[GALLERY] THUMBNAILS: 4 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ", since)
+            time.sleep(.3)
+            vm.keep("gallery", vm.screenshot())
+            # Seven tiles of 168 by 128 across; under the second day the phone's picture, upright, and the small one.
+            tile = lambda column, row: (28 + column * 176, 32 + row)
+            (x, y), (sx, sy) = tile(0, 200), tile(1, 200)
+            upright = b"".join(rgb("plain.jpg.rgb")[(23 - x) * 120 + y * 3:][:3] for y in range(40) for x in range(24))
+            assert near(rows(x + 72, y + 44, 24, 40), upright, 8), "the picture taken upright lies on its side, or is elsewhere"
+            small = b"".join(bytes((x * 6 & 255, y * 10 & 255, (x + y) * 4 & 255)) for y in range(24) for x in range(40))
+            assert b"".join(rows(sx + 64, sy + 52, 40, 24)) == small, "a small picture's thumbnail is not its own pixels"
+            assert (words(title), words(foot)) == (canon("5 pictures, by date"), canon("sea.bmp   1600×1000   4688 KB   24 December 2026 10:00")), (words(title), words(foot))
+            # Alone, fitted; then at its full size, the very pixels, moved by a key and by a drag.
+            text = asked(b"\r", "[GALLERY] SHOWN data/photos/2026-12/sea.bmp: 1 OF 5, ")
+            shown = re.search(r"sea\.bmp: 1 OF 5, (\d+)x(\d+) AT (\d+),(\d+)", text)
+            across, down, left, top = map(int, shown.groups())
+            assert (top, across + 2 * left, across // 16) == (0, 1280, down // 10), text
+            vm.keep("gallery-fitted", vm.screenshot())
+            text = asked(b"1", "[GALLERY] AT 100 %: 1600x1000 FROM ")
+            x, y = map(int, re.search(r"FROM (\d+),(\d+)", text).groups())
+            assert (x, y) == (160, (1000 - down) // 2), text
+            assert rows(0, 0, 1280, down) == part(x, y, 1280, down), "the picture at its full size is not its own pixels"
+            vm.send_bytes(b"\x1b[C\x1b[C\x1b[B")
+            time.sleep(.5)
+            assert rows(0, 0, 1280, down) == part(x + 128, y + 64, 1280, down), "moved by the arrows it is elsewhere"
+            vm.tablet_at(700, 300)
+            vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+            for step in range(1, 6):
+                vm.tablet_at(700 + step * 20, 300 + step * 10)
+                time.sleep(.05)
+            vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+            time.sleep(.5)
+            # The pointer is drawn where it was left.
+            assert rows(0, 0, 780, down) == part(x + 28, y + 14, 780, down), "the drag did not move it by its length"
+            asked(b"0", "[GALLERY] AT ")
+            # The next ones, in the grid's order: a small one keeps its size, one is turned upright.
+            text = asked(b"\x1b[C", "[GALLERY] SHOWN data/media/screen-001.bmp: 2 OF 5, 13x7 AT ")
+            left, top = map(int, re.search(r"13x7 AT (\d+),(\d+)", text).groups())
+            assert b"".join(rows(left, top, 13, 7)) == rgb("bmp565.bmp.rgb"), "the small picture is not its own pixels"
+            asked(b" ", "[GALLERY] SHOWN data/photos/phone.jpg: 3 OF 5, 24x40 AT ")
+            assert words(down + 2) == canon("3/5   phone.jpg   24×40 JPEG   100 %   taken 2026-11-30 09:08   MIND Phone 1"), words(down + 2)
+            # The slide show has the whole screen; a key ends it. One turned by hand is turned.
+            since = len(vm.log)
+            asked(b"s", "[GALLERY] SHOWN data/photos/phone.jpg: 3 OF 5, 24x40 AT 628,380")
+            vm.logged("[GALLERY] SHOWN data/photos/small-shot.PNG: 4 OF 5, 40x24 AT 620,388", since)
+            time.sleep(.3)
+            assert b"".join(rows(620, 388, 40, 24)) == small and len(set(b"".join(rows(0, 700, 1280, 100)))) <= 3, "the slide show has not the whole screen"
+            vm.send_bytes(b" ")
+            time.sleep(.3)
+            assert words(foot) == canon("the slide show is over"), words(foot)
+            vm.send_bytes(b"r")
+            time.sleep(.3)
+            turned = b"".join(small[((23 - x) * 40 + y) * 3:][:3] for y in range(40) for x in range(24))
+            assert b"".join(rows(628, (down - 40) // 2, 24, 40)) == turned, "a picture turned by hand is not turned"
+            asked(b"\x1b[D", "[GALLERY] SHOWN data/photos/phone.jpg: 3 OF 5, 24x40 AT ")
+            # Thrown away; in the trash; put back; the next takes its place each time.
+            text = asked(b"d", "[GALLERY] SHOWN data/photos/small-shot.PNG: 3 OF 4, 40x24 AT ")
+            thrown = re.search(r"TO THE TRASH: (data/photos/trash/\d{4}-\d\d-\d\d phone\.jpg)", text)[1]
+            asked(b"n", "")
+            vm.send_bytes(b"\x7f" * 10)
+            asked("Берег\r".encode(), "[GALLERY] RENAMED: data/photos/Берег.PNG")
+            asked(b"g", "")
+            asked(b"t", "[GALLERY] THUMBNAILS: 5 MADE, ")
+            assert (words(title), words(foot)) == (canon("The trash: 1 picture"), canon("phone.jpg   24×40   1 KB   23 December 2026 12:00   30 days left")), (words(title), words(foot))
+            asked(b"u", "[GALLERY] PUT BACK: data/photos/phone.jpg")
+            assert words(title) == canon("The trash: 0 pictures"), words(title)
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            # For good only when it is asked for twice.
+            vm.send_bytes(b"\x1b[F")
+            asked(b"d", "[GALLERY] TO THE TRASH: ")
+            asked(b"t", "")
+            asked(b"d", "")
+            assert words(foot) == canon("D once more removes it for good"), words(foot)
+            asked(b"d", "[GALLERY] REMOVED: data/photos/trash/")
+            asked(b"q", "[GALLERY] DONE")
+            # Again: the thumbnails are there, but of a picture written anew since.
+            vm.command("rm data/photos/2026-12/sea.bmp")
+            taken = vm.command("screenshot data/photos/2026-12/sea.bmp", timeout=60)
+            assert "SCREENSHOT data/photos/2026-12/sea.bmp: 1280x800, 3072054 BYTES" in taken, taken
+            since = len(vm.log)
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] 4 PICTURES IN data/photos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] THUMBNAILS: 1 MADE, 3 KEPT FROM BEFORE, 0 NOT TO BE READ", since)
+            # By directory the phone's picture is the first of the second one's.
+            asked(b"o", "")
+            assert words(title) == canon("4 pictures, by folder"), words(title)
+            assert near(rows(*(at + by for at, by in zip(tile(0, 200), (72, 44))), 24, 40), upright, 24), "a thumbnail kept is not the picture's"
+            asked(b"\x1b", "[GALLERY] DONE")
+            # From fm, Enter shows a picture, and Esc ends where it was opened.
+            since = len(vm.log)
+            vm.send("fm data/media\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            asked(b"\x1b[B\r", "[GALLERY] SHOWN data/media/screen-001.bmp: 1 OF 1, 13x7 AT ")
+            asked(b"\x1b", "[GALLERY] DONE")
+            time.sleep(.5)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+            listing = vm.command("ls data/photos/trash")
+            assert "old.txt" in listing and "1 ENTRIES" in listing, listing
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: gallery (267-APP-0281): pictures by date with their thumbnails, one at its full size pixel for pixel, moved by keys and a drag, the next ones, a slide show, one turned, one renamed, thrown away, put back and removed for good, thumbnails kept, and a picture opened from fm", flush=True)
 
 
 def fat16_chain_link(image, start, name):
@@ -31475,6 +31643,7 @@ def main():
             read_epub_check(args)
             read_docx_check(args)
             read_doc_check(args)
+            gallery_check(args)
             continue
         if suite == "disk":
             disk_suite(args)

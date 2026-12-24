@@ -570,8 +570,8 @@ impl<'b> Fm<'b> {
                 },
                 Err(why) => why,
             });
-        } else if (entry.is_sound() || entry.is_text()) && !Self::in_store(&path, disk) {
-            let program = if entry.is_sound() { "play" } else { "read" };
+        } else if (entry.is_sound() || entry.is_text() || entry.is_picture()) && !Self::in_store(&path, disk) {
+            let program = if entry.is_sound() { "play" } else if entry.is_picture() { "gallery" } else { "read" };
             self.notice = Some(match disk.run(program, &path) {
                 Ok(started) => started.text(program),
                 Err(error) => format!("Cannot start {}: {}", program, error),
@@ -1151,6 +1151,7 @@ impl<'b> Fm<'b> {
             if entry.is_script() { lines.push((String::from("  a script: Enter runs it in the shell's window, asked there"), false)); }
             if entry.is_sound() { lines.push((String::from("  a sound: Enter plays it"), false)); }
             if entry.is_text() { lines.push((String::from("  a text or a book: Enter opens it in read"), false)); }
+            if entry.is_picture() { lines.push((String::from("  a picture: Enter shows it in gallery"), false)); }
         }
         for (i, (text, head)) in lines.iter().enumerate().take(inner.h) {
             grid.text_max(inner.x + 1, inner.y + i, text, inner.w.saturating_sub(2), if *head { theme.header } else { theme.panel });
