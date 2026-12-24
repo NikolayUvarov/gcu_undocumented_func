@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, A128 confirmed, six Wi-Fi logs, catalog and wireless update open) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, B129 confirmed via USB, Wi-Fi timed out, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -166,3 +166,7 @@ Effector confirmed B125 with A124 as fallback. The separate reboot permission pe
 ### A128, 2026-12-24 UTC
 
 [A128 on the handset](../docs/boards/poco-c40-wifi.md#a128-deferred-data-completion-2026-12-24-utc). The signed upgrade used USB. Both wireless trials delivered three fresh logs and returned to USB with the same boot ID.
+
+### B129, 2026-12-24 UTC
+
+[B129 on the handset](../docs/boards/poco-c40-wifi.md#b129-paired-timing-baseline-2026-12-24-utc). USB confirmed B129. A wireless log arrived but the next heartbeat timed out. A separate wireless log request expired. Both switches recovered to USB without changing the boot ID.
