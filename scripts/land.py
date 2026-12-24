@@ -341,8 +341,11 @@ SLOW_CAP = 1200
 # its other lane in rounds 105, 106 and 107, each time at a different timed wait, and passed there alone each time.
 # i9 (000-KRN-0296): under TCG the guest's TSC is WSL2's raw TSC, which is not its clock, so the groups that hold the
 # guest's clock to the host's (timed_check, clock_suite) fail there at times.
-# PCU: no aarch64 group since 000-KRN-0419 (000-KRN-0331 kept the link's two off it before); its 4 CPUs take no 16-CPU guest.
-KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"}}
+# PCU: no aarch64 group since 000-KRN-0419 (000-KRN-0331 kept the link's two off it before); its 4 CPUs take no 16-CPU
+# guest, and the update from the previous release builds that release too: 4197 s there held round 257's gate for 21
+# minutes (000-KRN-0439).
+KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
+            "x86: an update from the previous release": {"pcu"}}
 
 
 def pick(queue, lane, ready, seconds, broken=()):
