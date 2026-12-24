@@ -111,6 +111,13 @@ impl Started {
     }
 }
 
+// What the editor's search across files reads (257-APP-0287).
+struct Searched<'a>(&'a mut dyn Disk);
+impl crate::across::Files for Searched<'_> {
+    fn list(&mut self, dir: &str) -> Result<Vec<EditEntry>, String> { Ok(self.0.list(dir)?.into_iter().map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()) }
+    fn open(&mut self, path: &str) -> Result<Box<dyn Source>, String> { self.0.open(path).ok_or_else(|| String::from("cannot be opened")) }
+}
+
 /// A boxed source as a `Source`.
 pub struct Boxed(pub Box<dyn Source>);
 impl Source for Boxed {
@@ -388,7 +395,7 @@ impl<'b> Fm<'b> {
     pub fn viewing(&self) -> bool { self.viewer.is_some() }
 
     /// A job runs and needs `work` to be called (it is not waiting for an answer).
-    pub fn busy(&self) -> bool { self.job.as_ref().is_some_and(|job| job.failure.is_none() && !job.asking) }
+    pub fn busy(&self) -> bool { self.editor.as_ref().is_some_and(|editor| editor.busy()) || self.job.as_ref().is_some_and(|job| job.failure.is_none() && !job.asking) }
 
     fn volume_line(path: &str, disk: &mut dyn Disk) -> String {
         let (volume, _) = panel::volume(path);
@@ -682,6 +689,7 @@ impl<'b> Fm<'b> {
     /// Does a slice of the running job (a step, or up to `SLICE` bytes of a copy); the caller serves keys and the
     /// screen between calls.
     pub fn work(&mut self, disk: &mut dyn Disk) {
+        if let Some(editor) = self.editor.as_mut().filter(|editor| editor.busy()) { return editor.work(&mut Searched(disk)); }
         if !self.busy() { return; }
         let job = self.job.as_mut().unwrap();
         if job.index < job.steps.len() {
