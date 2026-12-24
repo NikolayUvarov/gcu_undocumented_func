@@ -22,7 +22,12 @@
 /// can write every byte of its header, so the manager decides from its own state, and grants a whole screen only after
 /// the user's yes or for a program its owner listed; the compositor's marks stay above it. `mind::window` has the
 /// fields' accessors; no call changed.
-package mind:window@2.1.0;
+/// 2.2 (000-KRN-0447): a program may take a close itself. The state (at 128: 0 shown, 1 hidden, 2 closed, the manager's
+/// and the broker's) gains 3, asks, which the program writes over a 2 alone: it asks its user in the window first, and
+/// the manager shows the window as before. The program then ends, or writes 0 over its 3: it stays. A manager may close
+/// again meanwhile (2). A program that takes nothing ends at a 2, as in 2.1. The program can write the state as every
+/// byte of its header, so a 3 obliges the manager to nothing: it still ends a program by the user's word.
+package mind:window@2.2.0;
 
 interface window {
     /// Why a request failed. `denied`: not the manager, or not the window's owner; `busy`: another manager is attached.

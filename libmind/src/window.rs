@@ -58,10 +58,12 @@ pub fn fit_pixels(width: usize, height: usize) -> (usize, usize) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Text = 1, Pixels = 2 }
 
-/// What the manager asks of the program (written by the manager and the broker).
+/// What the manager asks of the program (written by the manager and the broker), and the program's answer to a close
+/// (window.wit 2.2, 000-KRN-0447): the program writes the state only over `STATE_CLOSE` and its own `STATE_ASKS`.
 pub const STATE_SHOWN: u32 = 0;
 pub const STATE_HIDDEN: u32 = 1; // no manager shows it: drawing less is fine
 pub const STATE_CLOSE: u32 = 2; // the window is closed: the program should end
+pub const STATE_ASKS: u32 = 3; // the program took the close and asks its user first: shown until it ends or stays
 
 // Offsets in the header. The program writes MAGIC..DAMAGE and the title, the manager WANTED, STATE and the event head.
 const O_MAGIC: usize = 0;
@@ -230,6 +232,13 @@ impl Surface {
         self.u32(O_EVENT_TAIL).store(tail.wrapping_add(1), Ordering::Release);
         Some(word)
     }
+
+    /// The program takes the manager's close and asks its user first (window.wit 2.2): the state reads `STATE_ASKS`. False
+    /// without a close to take.
+    pub fn take_close(&self) -> bool { self.answer(STATE_CLOSE, STATE_ASKS) }
+    /// The user stays: the window is shown as before. False when the manager wrote another state meanwhile.
+    pub fn stay(&self) -> bool { self.answer(STATE_ASKS, STATE_SHOWN) }
+    fn answer(&self, from: u32, to: u32) -> bool { self.u32(O_STATE).compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire).is_ok() }
 
     // Manager and broker side.
 

@@ -29006,6 +29006,46 @@ def wm_suite(vm):
     print(f"PASS: wm fit to content (211-APP-0046): camera's picture scaled to the left half ({fitted[0]} of the bars' points), "
           f"Alt+0 back to 320 × 240 where it stood, and the test pattern there pixel for pixel (frame {fitted[1]})", flush=True)
     assert re.findall(r"\[WM\] STARTED camera PID \d+ WITH ([^\n]*)", "".join(seen))[-1].split(",")[-1] == "camera", "wm lends the camera"
+
+    def asking_window():
+        # 000-KRN-0447: a program that takes the closes of its window itself stays after the first, its window open and
+        # its waits whole, and ends at the second.
+        run_line("wintest ask q", "STARTED wintest")
+        pid = re.findall(r"\[WM\] STARTED wintest PID (\d+)", "".join(seen))[-1]
+        while not windows_of(pid):
+            wait("[WM] WINDOW", lines=0)
+        window = windows_of(pid)[-1]
+        while state()[1] != window:
+            wait()
+        said, waits = [], []
+
+        def logged(text):
+            # Its log, until it has the line `text`, while wm waits in the background.
+            for _ in range(24):
+                vm.background(wm_pid)
+                said.append(vm.command(f"logs {pid}").replace("\r", ""))
+                vm.send(f"fg {wm_pid}\n")
+                vm.expect(f"FOREGROUND PID={wm_pid}")
+                if f"{text}\n" in "".join(said):
+                    return
+                time.sleep(.5)
+            raise AssertionError((text, said))
+
+        for close, then in ((1, "STAYS"), (2, "ENDS")):
+            keys("alt-w", text=f"[WM] CLOSE {window}")
+            logged(f"[WINTEST] q {then}")
+            told = re.search(rf"\[WINTEST\] q CLOSE {close} ASKED (\d+) MS, STATE ASKS=true", "".join(said))
+            assert told and int(told[1]) >= 500, said
+            waits.append(int(told[1]))
+            if close == 1:
+                time.sleep(1)  # a program that ends takes its window with it within half a second
+                assert any("STAYED" in row for row in inside(window)), inside(window)
+        until(f"GONE {window}")
+        while window in state()[2]:
+            wait()
+        print(f"PASS: wm: a program that takes its window's close itself (000-KRN-0447) asked for {waits[0]} ms and stayed, its window open; closed again, it asked for {waits[1]} ms and ended", flush=True)
+
+    asking_window()
     run_line("console", "STARTED console")
     console_pid = re.findall(r"\[WM\] STARTED console PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
     assert "camera" in console_pid[1], console_pid
