@@ -4,6 +4,7 @@
 //! What `calc` cannot show it keeps and writes again: fonts and their sizes, borders, lines under a text and more.
 use crate::face::{Face, Kept, Side};
 use crate::number_styles::escape;
+use crate::rules::Paint;
 use crate::xml::{local, Tag};
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -110,14 +111,18 @@ impl Says {
         kept
     }
 
-    pub fn face(&self, usual: &Kept) -> Face {
+    pub fn face(&self, usual: &Kept) -> Face { Face { kept: self.kept(Some(usual)), ..self.paint("", None).over(&Face::default()) } }
+
+    /// Only what the style says, for cells that look so by a condition.
+    pub fn paint(&self, name: &str, format: Option<Rc<str>>) -> Paint {
         let says = |name: &str| self.0.get(name).map(String::as_str);
-        let colour = |name: &str| says(name).and_then(|value| u32::from_str_radix(value.strip_prefix('#').filter(|digits| digits.len() == 6)?, 16).ok());
+        let colour = |name: &str| says(name).map(|value| u32::from_str_radix(value.strip_prefix('#').filter(|digits| digits.len() == 6)?, 16).ok());
         // The place is the value's own where the style does not say that it is the paragraph's.
-        let side = if says("text-align-source") == Some("value-type") { Side::Usual } else { match says("text-align") { Some("start" | "left") => Side::Left, Some("center") => Side::Middle, Some("end" | "right") => Side::Right, _ => Side::Usual } };
-        Face {
-            bold: says("font-weight").is_some_and(|weight| weight == "bold" || weight.parse().is_ok_and(|weight: u32| weight >= 600)), slanted: matches!(says("font-style"), Some("italic" | "oblique")),
-            side, ink: if says("use-window-font-color") == Some("true") { None } else { colour("color") }, ground: colour("background-color"), kept: self.kept(Some(usual)),
+        let side = if says("text-align-source") == Some("value-type") { Some(Side::Usual) } else { match says("text-align") { Some("start" | "left") => Some(Side::Left), Some("center") => Some(Side::Middle), Some("end" | "right") => Some(Side::Right), _ => None } };
+        Paint {
+            name: name.into(), format, bold: says("font-weight").map(|weight| weight == "bold" || weight.parse().is_ok_and(|weight: u32| weight >= 600)), slanted: says("font-style").map(|style| matches!(style, "italic" | "oblique")),
+            side, ink: if says("use-window-font-color") == Some("true") { Some(None) } else { colour("color") }, ground: colour("background-color"),
+            kept: KEPT.iter().enumerate().filter_map(|(at, (_, name, _))| Some((at as u8, Rc::from(self.0.get(plain(name))?.as_str())))).collect(),
         }
     }
 }
@@ -153,6 +158,19 @@ pub fn kept_in_words<'a>(faces: impl Iterator<Item = &'a Face>) -> Vec<&'static 
     }
     [(Told::Fonts, "fonts and sizes of letters"), (Told::Borders, "lines above, below and across cells"), (Told::Lines, "lines under, over and through texts"), (Told::Wrapped, "texts over several lines of a cell"), (Told::Turned, "turned texts"), (Told::Height, "texts high or in the middle of a row")]
         .into_iter().filter(|(told, _)| found.contains(told)).map(|(_, words)| words).collect()
+}
+
+/// The elements of a style for cells that look so by a condition: what it says nothing of is the cell's own. It is made
+/// from the usual cell's, which looks as `face` and has `usual` kept.
+pub fn write_paint(paint: &Paint, face: &Face, usual: &Kept, out: &mut String) {
+    // What that one says already is not said again.
+    let paint = Paint {
+        bold: paint.bold.filter(|&bold| !(bold && face.bold)), slanted: paint.slanted.filter(|&slanted| !(slanted && face.slanted)), side: paint.side.filter(|&side| side == Side::Usual || side != face.side),
+        ink: paint.ink.filter(|&ink| ink.is_none() || ink != face.ink), ground: paint.ground.filter(|&ground| ground.is_none() || ground != face.ground), kept: paint.kept.iter().filter(|kept| !usual.contains(kept)).cloned().collect(), ..paint.clone()
+    };
+    // Where it takes something back, it has to say so.
+    let usual = Face { bold: paint.bold == Some(false), slanted: paint.slanted == Some(false), side: if paint.side == Some(Side::Usual) { Side::Left } else { Side::Usual }, ink: (paint.ink == Some(None)).then_some(0), ground: (paint.ground == Some(None)).then_some(0), kept: Kept::new() };
+    write(&paint.over(&Face::default()), &paint.kept, &usual, out);
 }
 
 /// The elements of a style that looks so, `kept` with it; `usual`: what it is made from, whose look it may have to take back.

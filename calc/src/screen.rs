@@ -14,13 +14,18 @@ use crate::keys::{self, Code, Key};
 use crate::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, message, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Rect, Style, Theme};
 use crate::value::{general, Value};
+use crate::rules::{Dress, Dresser, Known, Paint, Rule, AREAS};
+use crate::ruling::{self, Which};
 use crate::sieve::{self, Sieve};
 use crate::work::{area_name, is_general, By, Clip, Done, Find, Place, What, Whole, Work};
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 /// What a key asks of the program.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,7 +44,7 @@ const FILE: [&str; 6] = ["New", "Open  F3", "Save  F4", "Save as  Shift+F4", "Wh
 const EDIT: [&str; 13] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste values only", "Paste formats only", "Clear  Del", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Replace  Ctrl+F7", "Go to  F5"];
 const INSERT: [&str; 9] = ["Rows above", "Columns before", "Take rows out", "Take columns out", "Fill down  Ctrl+D", "Fill right  Ctrl+R", "Series down  Alt+D", "Series right  Alt+R", "Name for the cells"];
 const SHEET: [&str; 8] = ["New sheet", "Rename", "Remove", "Move left", "Move right", "Next  F6", "Previous  Shift+F6", "Names"];
-const FORMAT: [&str; 9] = ["Numbers and dates  F8", "Look: letters, place, colours  Shift+F8", "Bold  Ctrl+B", "Italic", "Column width", "Hide columns", "Hide rows", "Show hidden in the selection", "As usual"];
+const FORMAT: [&str; 10] = ["Numbers and dates  F8", "Look: letters, place, colours  Shift+F8", "Bold  Ctrl+B", "Italic", "By conditions", "Column width", "Hide columns", "Hide rows", "Show hidden in the selection", "As usual"];
 const DATA: [&str; 7] = ["Sort", "Smallest first by this column", "Largest first by this column", "Filter on / off  Ctrl+L", "Filter by this column  Alt+Down", "Show all rows", "Filter again"];
 const VIEW: [&str; 5] = ["Keep the rows above and columns before", "Formulas in cells / their values", "Decimal point / comma", "Compute again  Shift+F9", "Keys  F1"];
 const ITEMS: [&[&str]; 7] = [&FILE, &EDIT, &INSERT, &SHEET, &FORMAT, &DATA, &VIEW];
@@ -69,8 +74,8 @@ const HELP: [&str; 19] = [
 /// The formats offered.
 const FORMATS: [&str; 18] = [GENERAL, "0", "0.00", "#,##0", "#,##0.00", "0%", "0.00%", "0.00E+00", "$#,##0.00", "#,##0.00 €", "yyyy-mm-dd", "dd.mm.yyyy", "d mmmm yyyy", "dddd, d mmmm", "hh:mm", "hh:mm:ss", "[h]:mm:ss", "@"];
 
-enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>), /** The look the cursor's cell had. */ Look(Face) }
-enum Dialog { Help, Form(Asked, Form), /** Formats, and one of the user's own. */ Formats(ListState, Form), Names(ListState), Remove(usize), Choose(Chooser),
+enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>), /** The look the cursor's cell had. */ Look(Face), /** The rule of this number, or a new one for these cells. */ Rule(Option<usize>, Area, Which) }
+enum Dialog { Help, Form(Asked, Form), /** Formats, and one of the user's own. */ Formats(ListState, Form), /** The sheet's rules after a line for a new one. */ Rules(ListState), /** Conditions to choose from. */ Conditions(ListState), Names(ListState), Remove(usize), Choose(Chooser),
     /** Which rows are shown by a column. */ Sieve(Box<Sieve>),
     /** The book has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** What the file at this path will not have. */ Loses(String, Vec<String>, usize), /** What of the file is not shown. */ Left }
 
@@ -124,6 +129,8 @@ pub struct Screen {
     laid: Laid,
     list: Rect,
     totals: Option<(Area, u64, Totals)>,
+    // What the sheet's rules make of the cells.
+    dresses: RefCell<Known>,
     /// The program is asked for the time, for [`Screen::time`].
     pub ask_time: bool,
 }
@@ -137,7 +144,7 @@ const SELECTED: Style = Style::new(0xFFFFFF, 0x0060B0);
 impl Screen {
     pub fn new(work: Work) -> Self {
         let file = File::new("", work.book.locale);
-        Self { work, views: BTreeMap::new(), top: (0, 0), follow: true, entry: None, over: None, began: None, dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, clip: None, clip_text: None, system: false, find: Find::default(), with: String::new(), formulas: false, file, root: String::new(), then: Then::Stay, saving: None, modifiers: 0, buttons: 0, drag: Drag::No, widened: None, size: (80, 25), laid: Laid::default(), list: Rect::default(), totals: None, ask_time: true }
+        Self { work, views: BTreeMap::new(), top: (0, 0), follow: true, entry: None, over: None, began: None, dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, clip: None, clip_text: None, system: false, find: Find::default(), with: String::new(), formulas: false, file, root: String::new(), then: Then::Stay, saving: None, modifiers: 0, buttons: 0, drag: Drag::No, widened: None, size: (80, 25), laid: Laid::default(), list: Rect::default(), totals: None, dresses: RefCell::default(), ask_time: true }
     }
 
     // --- What is shown and selected ---
@@ -247,10 +254,15 @@ impl Screen {
         text += &format!(" UNDO={}/{}{}", done, undone, if self.work.modified() { " CHANGED" } else { "" });
         let look = book.style(place.cursor).face.in_words();
         if !look.is_empty() { text += &format!(" LOOK={}", look); }
+        let dress = Dresser::new(book, Area::cell(place.cursor), self.work.version, &mut self.dresses.borrow_mut()).at(place.cursor);
+        let own = &book.style(place.cursor).face;
+        if let Cow::Owned(look) = worn(own, &dress) { text += &format!(" WORN={}", look.in_words()); }
+        if let Some((from, to, ink)) = dress.bar { text += &format!(" BAR={}-{}% {}", (from * 100.0) as u32, (to * 100.0) as u32, colour_name(ink)); }
+        if let Some((sign, _)) = dress.sign { text += &format!(" SIGN={}", sign); }
         if let Some((shown, rows)) = self.work.filtered() { text += &format!(" ROWS={}/{}", shown, rows); }
         if !self.file.path.is_empty() { text += &format!(" FILE={}", self.file.path); }
         if let Some(entry) = &self.entry { text += &format!(" ENTRY={}", entry.text()); }
-        if let Some(dialog) = &self.dialog { text += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Formats(..) => " DIALOG=FORMATS", Dialog::Names(_) => " DIALOG=NAMES", Dialog::Remove(_) => " DIALOG=REMOVE", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Sieve(_) => " DIALOG=FILTER", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=EXISTS", Dialog::Loses(..) => " DIALOG=LOSES", Dialog::Left => " DIALOG=LEFT" }; }
+        if let Some(dialog) = &self.dialog { text += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Rules(_) => " DIALOG=RULES", Dialog::Conditions(_) => " DIALOG=CONDITIONS", Dialog::Formats(..) => " DIALOG=FORMATS", Dialog::Names(_) => " DIALOG=NAMES", Dialog::Remove(_) => " DIALOG=REMOVE", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Sieve(_) => " DIALOG=FILTER", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=EXISTS", Dialog::Loses(..) => " DIALOG=LOSES", Dialog::Left => " DIALOG=LEFT" }; }
         if let Some((good, notice)) = &self.notice { text += &format!(" {}={}", if *good { "SAID" } else { "WRONG" }, notice); }
         text
     }
@@ -370,6 +382,7 @@ impl Screen {
                 let form = Form::new(format!("Look of {}", self.selected_name())).tick("Bold", face.bold).tick("Italic", face.slanted).pick("Place:", SIDES.iter().map(|(name, _)| String::from(*name)).collect(), SIDES.iter().position(|(_, side)| *side == face.side).unwrap_or(0));
                 colour_field(colour_field(form, "Letters:", face.ink, "as usual"), "Behind them:", face.ground, "nothing")
             }
+            Asked::Rule(index, area, which) => ruling::form(which, index.and_then(|index| self.look().rules.get(index).cloned()).as_deref(), area, &self.work.book, colour_field),
             Asked::Width => Form::new("Column width").text("Characters, from 1 to 200:", &format!("{}", self.look().width(place.cursor.column))),
             Asked::NewSheet => Form::new("New sheet").text("Its name:", &self.work.free_name()),
             Asked::SheetName => Form::new("The sheet's name").text("Its name:", sheet),
@@ -411,6 +424,17 @@ impl Screen {
                         if new.ink != was.ink { face.ink = new.ink; }
                         if new.ground != was.ground { face.ground = new.ground; }
                     })
+                }
+            }
+            Asked::Rule(index, area, which) => {
+                let was = index.and_then(|index| self.work.look().rules.get(index).cloned());
+                match self.ruled(which, &form, was.as_deref(), area) {
+                    Ok(rule) => {
+                        let mut rules = self.work.look().rules.clone();
+                        match (index, rule) { (Some(index), Some(rule)) => rules[index] = Rc::new(rule), (Some(index), None) => { rules.remove(index); } (None, Some(rule)) => rules.insert(0, Rc::new(rule)), (None, None) => {} }
+                        self.set_rules(rules)
+                    }
+                    Err(why) => Err(why),
                 }
             }
             Asked::Width => match typed.trim().parse::<u16>() {
@@ -545,13 +569,14 @@ impl Screen {
             (4, 1) => { self.ask(Asked::Look(self.work.book.style(self.work.place.cursor).face.clone())); Ok(()) }
             (4, 2) => { let bold = !self.work.book.style(self.work.place.cursor).face.bold; self.work.face(|face| face.bold = bold) }
             (4, 3) => { let slanted = !self.work.book.style(self.work.place.cursor).face.slanted; self.work.face(|face| face.slanted = slanted) }
-            (4, 4) => { self.ask(Asked::Width); Ok(()) }
-            (4, 5) if self.work.place.whole == Whole::Rows || area.width() == COLUMNS => Err("all columns are selected"),
-            (4, 5) => { let columns = self.columns_selected(); self.work.relook("hiding columns", |look| for column in columns { set_width(look, column, 0); }); self.step_out(); Ok(()) }
-            (4, 6) if area.height() == ROWS => Err("all rows are selected"),
-            (4, 6) if area.height() > crate::work::AT_ONCE as u32 => Err("too many rows at once"),
-            (4, 6) => { self.work.relook("hiding rows", |look| look.hidden.extend(area.rows.0..=area.rows.1)); self.step_out(); Ok(()) }
-            (4, 7) => { self.work.relook("showing what was hidden", |look| { look.hidden.retain(|&row| row < area.rows.0 || row > area.rows.1); look.widths.retain(|&column, width| *width != 0 || column < area.columns.0 || column > area.columns.1); }); Ok(()) }
+            (4, 4) => { self.rules(); Ok(()) }
+            (4, 5) => { self.ask(Asked::Width); Ok(()) }
+            (4, 6) if self.work.place.whole == Whole::Rows || area.width() == COLUMNS => Err("all columns are selected"),
+            (4, 6) => { let columns = self.columns_selected(); self.work.relook("hiding columns", |look| for column in columns { set_width(look, column, 0); }); self.step_out(); Ok(()) }
+            (4, 7) if area.height() == ROWS => Err("all rows are selected"),
+            (4, 7) if area.height() > crate::work::AT_ONCE as u32 => Err("too many rows at once"),
+            (4, 7) => { self.work.relook("hiding rows", |look| look.hidden.extend(area.rows.0..=area.rows.1)); self.step_out(); Ok(()) }
+            (4, 8) => { self.work.relook("showing what was hidden", |look| { look.hidden.retain(|&row| row < area.rows.0 || row > area.rows.1); look.widths.retain(|&column, width| *width != 0 || column < area.columns.0 || column > area.columns.1); }); Ok(()) }
             (4, _) => self.work.as_usual(),
             (5, 0) => { let (table, cells) = self.work.table(); if table.height() < 2 { Err("there is no table here to put in order") } else { self.ask(Asked::Sort(table, cells)); Ok(()) } }
             (5, 1) => self.sort_by(false),
@@ -581,6 +606,44 @@ impl Screen {
         self.told(done);
         Outcome::Redraw
     }
+    // --- Formats by conditions ---
+
+    // The rule a form has: none if it is to be taken away.
+    fn ruled(&self, which: Which, form: &Form, was: Option<&Rule>, area: Area) -> Result<Option<Rule>, &'static str> {
+        let paint = ruling::painted(which, form, was, &self.work.book, |field, was| picked_colour(form, field, was));
+        ruling::made(which, form, was, area, &self.work.book, paint)
+    }
+    fn set_rules(&mut self, rules: crate::rules::Rules) -> Done {
+        if rules.iter().map(|rule| rule.areas.len()).sum::<usize>() > AREAS { return Err("too many cells apart from each other"); }
+        self.work.relook("a format by a condition", |look| look.rules = rules);
+        Ok(())
+    }
+    // The list of rules, with the first of those for the cursor's cell chosen.
+    fn rules(&mut self) {
+        let at = self.work.place.cursor;
+        let mut list = ListState::default();
+        list.selected = self.work.look().rules.iter().position(|rule| rule.has(at)).map_or(0, |index| index + 1);
+        self.dialog = Some(Dialog::Rules(list));
+    }
+    fn rules_key(&mut self, mut list: ListState, key: Key) {
+        let (count, height, chosen) = (self.work.look().rules.len(), self.list.h, list.selected);
+        match (key.code(), chosen.checked_sub(1)) {
+            (Code::Esc | Code::F(10), _) => return,
+            (Code::Enter, None) => { self.dialog = Some(Dialog::Conditions(ListState::default())); return; }
+            (Code::Enter, Some(index)) => {
+                let which = self.work.look().rules.get(index).map(|rule| Which::of(&rule.kind));
+                if let Some(which) = which { self.ask(Asked::Rule(Some(index), self.work.place.area(), which)); }
+                return;
+            }
+            (Code::Delete, Some(index)) => { let mut rules = self.work.look().rules.clone(); rules.remove(index); let done = self.set_rules(rules); self.told(done); list.scroll(count, height); }
+            // The first that goes for a cell is the one it looks by.
+            (Code::Up, Some(index)) if key.alt() => if index > 0 { let mut rules = self.work.look().rules.clone(); rules.swap(index, index - 1); let done = self.set_rules(rules); self.told(done); list.select(chosen - 1, count + 1, height); },
+            (Code::Down, Some(index)) if key.alt() => if index + 1 < count { let mut rules = self.work.look().rules.clone(); rules.swap(index, index + 1); let done = self.set_rules(rules); self.told(done); list.select(chosen + 1, count + 1, height); },
+            _ => { list.key(key, count + 1, height); }
+        }
+        self.dialog = Some(Dialog::Rules(list));
+    }
+
     // The cursor leaves a column or row that was hidden.
     fn step_out(&mut self) {
         let (look, area, mut at) = (self.look(), self.work.place.area(), self.work.place.cursor);
@@ -687,6 +750,7 @@ impl Screen {
         (self.entry, self.over, self.began, self.dialog, self.notice) = (None, None, None, None, None);
         // The cells kept are of the other book; their text is the clipboard's.
         (self.clip, self.clip_text, self.widened, self.totals) = (None, None, None, None);
+        self.dresses = RefCell::default();
         (self.drag, self.then, self.saving) = (Drag::No, Then::Stay, None);
         if !said.is_empty() { self.say(true, said); }
     }
@@ -761,6 +825,12 @@ impl Screen {
                     _ => { list.key(key, names.len(), height); self.dialog = Some(Dialog::Names(list)); }
                 }
             }
+            Some(Dialog::Rules(list)) => self.rules_key(list, key),
+            Some(Dialog::Conditions(mut list)) => match key.code() {
+                Code::Esc | Code::F(10) => self.rules(),
+                Code::Enter => self.ask(Asked::Rule(None, self.work.place.area(), ruling::ALL[list.selected].1)),
+                _ => { list.key(key, ruling::ALL.len(), height); self.dialog = Some(Dialog::Conditions(list)); }
+            },
             Some(Dialog::Sieve(mut sieve)) => { let chosen = sieve.key(key); self.sieve_done(sieve, chosen); }
             Some(Dialog::Choose(mut chooser)) => match chooser.key(key) { Chosen::Nothing => self.dialog = Some(Dialog::Choose(chooser)), chosen => return self.chosen(chosen) },
             Some(Dialog::Unsaved(mut selected)) => match buttons_key(key, &mut selected, 3) {
@@ -887,7 +957,7 @@ impl Screen {
     }
 
     fn dialog_pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32) -> Outcome {
-        let (rows, names) = (self.list, self.work.book.names().count());
+        let (rows, names, rules) = (self.list, self.work.book.names().count(), self.work.look().rules.len());
         let (list, len) = match &mut self.dialog {
             Some(Dialog::Form(_, form)) => return if pressed && form.press(x, y) { Outcome::Redraw } else { Outcome::Ignored },
             Some(Dialog::Sieve(sieve)) => return if sieve.pointer(x, y, pressed, wheel) { Outcome::Redraw } else { Outcome::Ignored },
@@ -899,6 +969,8 @@ impl Screen {
             }
             Some(Dialog::Formats(list, _)) => (list, FORMATS.len()),
             Some(Dialog::Names(list)) => (list, names),
+            Some(Dialog::Rules(list)) => (list, rules + 1),
+            Some(Dialog::Conditions(list)) => (list, ruling::ALL.len()),
             _ => return Outcome::Ignored,
         };
         if wheel != 0 { let to = (list.selected as i64 + wheel as i64).clamp(0, len as i64 - 1) as usize; list.select(to, len, rows.h); return Outcome::Redraw; }
@@ -1016,9 +1088,14 @@ impl Screen {
             if totals.numbers > 0 { state = format!("Sum {}  Average {}  ", general(totals.sum, 12, locale), general(totals.sum / totals.numbers as f64, 6, locale)); }
             state += &format!("Count {}", totals.count);
         } else {
+            let dress = Dresser::new(&self.work.book, Area::cell(place.cursor), self.work.version, self.dresses.get_mut()).at(place.cursor);
             let style = self.work.book.style(place.cursor);
-            if !is_general(&style.format) { state = String::from(&*style.format); }
-            let look = style.face.in_words();
+            let format = dress.paint.as_ref().and_then(|paint| paint.format.as_ref()).unwrap_or(&style.format);
+            if !is_general(format) { state = String::from(&**format); }
+            let own = style.face.in_words();
+            let look = worn(&style.face, &dress).in_words();
+            // What a condition gives it is told from its own look.
+            let look = match (dress.paint.is_some() || dress.ground.is_some(), look.is_empty()) { (true, true) => String::from("as usual by a condition"), (true, false) => format!("{} by a condition", look), _ => own };
             if !look.is_empty() { state = if state.is_empty() { look } else { format!("{}  {}", state, look) }; }
         }
         if let Some((shown, rows)) = self.work.filtered().filter(|(shown, rows)| shown < rows) { state = format!("{} of {} rows  {}", shown, rows, state); }
@@ -1051,16 +1128,21 @@ impl Screen {
         let pointed = self.entry.as_ref().and_then(|entry| entry.pointed).map(|pointed| Place { cursor: pointed.from, anchor: Some(pointed.to), whole: Whole::No }.area());
         let frozen = self.look().frozen;
         let line = |edge: bool| if edge { theme.frame } else { theme.dim };
+        let mut known = self.dresses.take();
+        let window = { let ends = |all: Option<u32>, last: Option<u32>| (all.unwrap_or(0), last.unwrap_or(0)); let (columns, rows) = (&self.laid.columns, &self.laid.rows); Area { sheet, columns: ends(columns.first().map(|column| column.0), columns.last().map(|column| column.0)), rows: ends(rows.first().map(|row| row.0), rows.last().map(|row| row.0)) } };
+        let mut dresser = Dresser::new(&self.work.book, window, self.work.version, &mut known);
         for &(row, y) in &self.laid.rows {
             // First what is behind the cells, then their texts, which may go on over empty ones.
             let (book, columns) = (&self.work.book, &self.laid.columns);
-            let face = |column: u32| &book.style(At { sheet, column, row }).face;
+            let dresses: Vec<Dress> = if dresser.is_empty() { Vec::new() } else { columns.iter().map(|&(column, ..)| dresser.at(At { sheet, column, row })).collect() };
+            let faces: Vec<Cow<Face>> = columns.iter().enumerate().map(|(index, &(column, ..))| { let own = &book.style(At { sheet, column, row }).face; match dresses.get(index) { Some(dress) => worn(own, dress), None => Cow::Borrowed(own) } }).collect();
             for (index, &(column, x, wide)) in columns.iter().enumerate() {
-                let (at, own) = (At { sheet, column, row }, face(column));
+                let (at, own) = (At { sheet, column, row }, &*faces[index]);
                 let style = if at == cursor { theme.selected } else if pointed.is_some_and(|pointed| pointed.has(at)) { theme.ok } else if area.has(at) { SELECTED } else { own.ground.map_or(theme.panel, |ground| Style::new(own.ink_on(ground, None), ground)) };
                 grid.fill(Rect::new(x, y, wide.min(w - x), 1), ' ', style);
+                if let Some(bar) = dresses.get(index).and_then(|dress| dress.bar).filter(|_| style.bg == own.ground.unwrap_or(theme.panel.bg)) { draw_bar(grid, (x, y, wide), bar, style); }
                 // Between two cells of one colour the line is one of its shades; a border of the file is a bright one.
-                let next = columns.get(index + 1).filter(|next| next.0 == column + 1).map(|next| face(next.0));
+                let next = columns.get(index + 1).filter(|next| next.0 == column + 1).map(|_| &*faces[index + 1]);
                 let ground = own.ground.filter(|&ground| next.is_none_or(|next| next.ground == Some(ground)));
                 let bordered = cell_styles::borders(own, &book.usual).1 || next.is_some_and(|next| cell_styles::borders(next, &book.usual).0);
                 let usual = line(column + 1 == frozen.0);
@@ -1076,9 +1158,18 @@ impl Screen {
                 let value = book.value(at);
                 let formula = self.formulas && book.cell(at).is_some_and(|cell| cell.formula.is_some());
                 if *value == Value::Empty && !formula { continue; }
-                let (text, colour) = if formula { (book.typed_text(at), None) } else { book.shown_in(at, wide) };
+                let dress = dresses.get(index).filter(|_| !formula);
+                // A sign stands before the number, in its place if that is not shown.
+                let sign = dress.and_then(|dress| dress.sign);
+                let kept = if sign.is_some() { wide.saturating_sub(2) } else { wide };
+                let format = dress.and_then(|dress| dress.paint.as_ref()?.format.as_ref()).and_then(|format| Some((Format::new(format).ok()?, is_general(format))));
+                let (text, colour) = if formula { (book.typed_text(at), None) } else if dress.is_some_and(|dress| dress.alone) { (String::new(), None) } else if let Some((format, plain)) = &format { book.shown_by(at, kept, format, *plain) } else { book.shown_in(at, kept) };
                 let (text, length) = { let text = single(&text); let length = text.chars().count(); (text, length) };
-                let face = &book.style(at).face;
+                let face = &*faces[index];
+                if let Some((sign, colour)) = sign {
+                    let x = if text.is_empty() { x + wide.saturating_sub(1) } else { x };
+                    if x < w { let under = grid.get(x, y).style; grid.put(x, y, sign, Style::new(readable(colour, under.bg), under.bg)); }
+                }
                 // A text with no room in its place begins at the left, and goes on.
                 let text_like = formula || matches!(value, Value::Text(_));
                 let left = text_like && (length > wide || matches!(face.side, Side::Usual | Side::Left));
@@ -1090,7 +1181,7 @@ impl Screen {
                     }
                 }
                 let right = match face.side { Side::Usual => matches!(value, Value::Number(_)), side => side == Side::Right };
-                let start = x + if left || face.side == Side::Left { 0 } else if right { wide.saturating_sub(length) } else { wide.saturating_sub(length) / 2 };
+                let start = x + if left { 0 } else if face.side == Side::Left { wide - kept } else if right { wide.saturating_sub(length) } else { wide.saturating_sub(length) / 2 };
                 for (at, c) in (start..w.min(x + room)).zip(text.chars()) {
                     let under = grid.get(at, y).style;
                     let chosen = [theme.selected, theme.ok, SELECTED].contains(&under);
@@ -1101,6 +1192,7 @@ impl Screen {
                 if left && length > room && x + room <= w { let style = grid.get(x + room - 1, y).style; grid.put(x + room - 1, y, '…', style); }
             }
         }
+        self.dresses.replace(known);
         // A sign at the names of a filtered table: a press on it opens the column's dialog.
         let look = self.work.book.sheet(sheet).map(|sheet| &sheet.look);
         if let Some(filter) = look.and_then(|look| look.filter.as_ref()).filter(|_| self.entry.is_none()) {
@@ -1149,11 +1241,44 @@ impl Screen {
         let title = self.title().to_string();
         let kept = if matches!(self.dialog, Some(Dialog::Left)) { self.kept() } else { Vec::new() };
         if let Some(Dialog::Form(Asked::Look(was), form)) = &mut self.dialog {
-            let face = looked(was, form);
-            let ground = face.ground.unwrap_or(theme.panel.bg);
-            form.sample = Some((String::from("  Text and 123.45  "), Style::new(face.ink_on(ground, face.ground.is_none().then_some(usual_inks(theme))), ground)));
+            form.sample = Some((String::from("  Text and 123.45  "), face_style(&looked(was, form), theme)));
+        }
+        if let Some(Dialog::Form(Asked::Rule(index, _, which), form)) = &self.dialog {
+            let was = index.and_then(|index| self.work.look().rules.get(index).cloned());
+            let sample = ruling::shows(*which).then(|| { let paint = ruling::painted(*which, form, was.as_deref(), &self.work.book, |field, was| picked_colour(form, field, was)); let face = paint.over(&Face::default()); (String::from("  Text and 123.45  "), face_style(&face, theme)) });
+            if let Some(Dialog::Form(_, form)) = &mut self.dialog { form.sample = sample; }
         }
         match self.dialog.as_mut()? {
+            Dialog::Rules(list) => {
+                let (book, rules) = (&self.work.book, &self.work.look().rules);
+                let (count, rows) = (rules.len() + 1, room(rules.len() + 1, 10));
+                let inner = dialog(grid, "Formats by conditions", 76, rows + 4, theme);
+                list.scroll(count, rows);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                for row in list.top..(list.top + rows).min(count) {
+                    let (y, style) = (inner.y + row - list.top, if row == list.selected { theme.selected } else { theme.dialog });
+                    grid.text_padded(inner.x, y, "", inner.w, style);
+                    let Some(rule) = row.checked_sub(1).and_then(|index| rules.get(index)) else { grid.text_max(inner.x + 1, y, &format!("A new one for {}", area_name(self.work.place.area())), inner.w.saturating_sub(2), style); continue };
+                    grid.text_max(inner.x + 1, y, &ruling::cells(rule, 18), 18, style);
+                    grid.text_max(inner.x + 20, y, &ruling::in_words(rule, book), inner.w.saturating_sub(30), style);
+                    grid.text(inner.right().saturating_sub(8), y, if ruling::shows(Which::of(&rule.kind)) { " Text " } else { "      " }, face_style(&ruling::sample(rule), theme));
+                }
+                grid.text_max(inner.x + 1, inner.y + rows + 1, "The first condition that is met gives a cell its look.", inner.w.saturating_sub(2), theme.dialog);
+                grid.text_max(inner.x + 1, inner.y + rows + 2, "Enter: change it. Del: take it away. Alt+Up, Alt+Down: move it.", inner.w.saturating_sub(2), theme.dialog);
+                None
+            }
+            Dialog::Conditions(list) => {
+                let rows = room(ruling::ALL.len(), 8).min(16);
+                let inner = dialog(grid, "The cells look so if", 50, rows + 2, theme);
+                list.scroll(ruling::ALL.len(), rows);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                for (row, (words, _)) in ruling::ALL.iter().enumerate().skip(list.top).take(rows) {
+                    let (y, style) = (inner.y + row - list.top, if row == list.selected { theme.selected } else { theme.dialog });
+                    grid.text_padded(inner.x, y, "", inner.w, style);
+                    grid.text_max(inner.x + 1, y, words, inner.w.saturating_sub(2), style);
+                }
+                None
+            }
             Dialog::Help => {
                 let inner = dialog(grid, "calc", 80, HELP.len() + 2, theme);
                 for (y, line) in (inner.y..inner.bottom()).zip(HELP) { grid.text_max(inner.x, y, line, inner.w, theme.dialog); }
@@ -1230,16 +1355,46 @@ fn single(text: &str) -> String { text.chars().map(|c| if c.is_control() { ' ' }
 // The colours of a plain, a bold and a slanted cell's signs.
 fn usual_inks(theme: &Theme) -> [u32; 3] { [theme.panel.fg, theme.directory.fg, SLANTED] }
 
+// How a sign looks in a cell of that face.
+fn face_style(face: &Face, theme: &Theme) -> Style {
+    let ground = face.ground.unwrap_or(theme.panel.bg);
+    Style::new(face.ink_on(ground, face.ground.is_none().then_some(usual_inks(theme))), ground)
+}
+// A cell's look with what the rules make of it.
+fn worn<'a>(face: &'a Face, dress: &Dress) -> Cow<'a, Face> {
+    if dress.paint.is_none() && dress.ground.is_none() { return Cow::Borrowed(face); }
+    let mut face = dress.paint.as_ref().map_or_else(|| face.clone(), |paint: &Rc<Paint>| paint.over(face));
+    if dress.ground.is_some() { face.ground = dress.ground; }
+    Cow::Owned(face)
+}
+// A bar behind a cell's text, to an eighth of a character: a part of one is a block of the colour before or after it.
+fn draw_bar(grid: &mut Grid, (x, y, wide): (usize, usize, usize), (from, to, ink): (f64, f64, u32), behind: Style) {
+    let eighths = |part: f64| (part * (wide * 8) as f64 + 0.5) as usize;
+    let (from, mut to) = (eighths(from), eighths(to));
+    // What is there is seen, however little.
+    if to == from { return; }
+    to = to.max(from + 1);
+    for at in from / 8..to.div_ceil(8) {
+        if x + at >= grid.cols { break; }
+        let (first, last) = (from.saturating_sub(at * 8), (to - at * 8).min(8));
+        let block = |eighths: usize| char::from_u32(0x2590 - eighths as u32).unwrap_or(' ');
+        // One that begins in the middle: the block is what is before it.
+        let (sign, style) = if first == 0 && last == 8 { (' ', Style::new(ink, ink)) } else if first == 0 { (block(last), Style::new(ink, behind.bg)) } else { (block(first), Style::new(behind.bg, ink)) };
+        grid.put(x + at, y, sign, style);
+    }
+}
+
 // The choices for a colour: as usual, one of those offered, or the one it was.
 fn colours(was: Option<u32>) -> Vec<Option<u32>> { core::iter::once(None).chain(COLOURS.iter().map(|(_, colour)| Some(*colour))).chain(Some(was).filter(|was| was.is_some_and(|was| COLOURS.iter().all(|(_, colour)| *colour != was)))).collect() }
 fn colour_field(form: Form, label: &'static str, was: Option<u32>, usual: &str) -> Form {
     let colours = colours(was);
     form.pick(label, colours.iter().map(|colour| colour.map_or(String::from(usual), colour_name)).collect(), colours.iter().position(|colour| *colour == was).unwrap_or(0))
 }
+fn picked_colour(form: &Form, field: usize, was: Option<u32>) -> Option<u32> { colours(was).get(form.picked(field)).copied().flatten() }
 const SIDES: [(&str, Side); 4] = [("as usual", Side::Usual), ("left", Side::Left), ("in the middle", Side::Middle), ("right", Side::Right)];
 // The look a form has chosen, of a cell that looked as `was` does.
 fn looked(was: &Face, form: &Form) -> Face {
-    let colour = |field: usize, was: Option<u32>| colours(was).get(form.picked(field)).copied().flatten();
+    let colour = |field: usize, was: Option<u32>| picked_colour(form, field, was);
     Face { bold: form.ticked(0), slanted: form.ticked(1), side: SIDES[form.picked(2)].1, ink: colour(3, was.ink), ground: colour(4, was.ground), kept: was.kept.clone() }
 }
 
