@@ -2005,3 +2005,126 @@ were left in place. The comparison does not cover other partitions.
 | Guest timer log | `c4b25b23f09e57f02b8e9aef37cf65f46edd41009e689a473b0756550c2a93a1` |
 | Observer summary | `6512417e79f32392161de3b768812dac521a0ae376c33156ca933d4f195bf38d` |
 | Each public-file count summary | `47fdc5c493a6732c06b316f9670a74e4f64545a380b18595bd59dc34c5cb2202` |
+
+### Firmware state and the first IRQ vector on nitrogen, 2026-12-24 UTC
+
+This is a RAM trial before scheduling. The earlier phone return timed
+a polled interrupt. It did not exercise exception entry or a second
+acknowledgement. PRT and KRN reviewed the vector probe in 271ce9704.
+A loader can leave the EL1 stack selector, the GICv3 end-of-interrupt
+mode or other private enables in a state the normal QEMU boot does
+not exercise.
+
+On LEG9, build the normal and milestone-vector targets as in
+[the probe instructions](../../tools/nitrogen_probe/README.md#timer-irqs-before-scheduling-100005-krn-0421).
+Both wrapped images below contain the original handset tree. The test
+checks those bytes before relocating the load in the VM. At controller
+entry it checks GICv3, GICD 0x17a00000, GICR 0x17b00000 and INTID 19
+before substituting virt's addresses and INTID 27. One CPU runs. The
+guest stops before the reset SMC. These runs do not exercise the actual
+handset interrupt controller.
+
+- The original package at 415093434 passed 14 QEMU checks with ordinary
+  firmware state. SHA-256 of package and test log, respectively,
+  `5b6ddad9ac4edb8da31f4b3ebd4d66acb6140ea001cd6b6ce5f57114daf0ec80`
+  and `1dab2a9bbd02031eda842a2778c01eda2022846950bfcba4f8420cf53551cc80`.
+- At d32731168, entry from EL1 preserves the caller's SP while selecting
+  SP_EL1. GICv3 masks private interrupts other than the required SGIs
+  and timer, waits on GICR_CTLR.RWP before writing IGROUPR0 and selects
+  combined priority drop and deactivation. The budget recount at
+  3ef362aba adds six privileged lines. Two local wraps of the revised
+  kernel produced the same 172032 bytes from the 36368384-byte Image.
+- The early debugger control using a register write did not reliably
+  stop the timer. Step guest instructions, check their effect, restore
+  the original instruction, PC and scratch registers. A persistent
+  breakpoint at interrupts::init stopped two controls again before
+  the guest initialized its GIC. The one-shot breakpoint at 57057e574
+  replaces it. The comparison below uses only the corrected harness.
+
+| State injected separately with IRQs masked | Old package | Corrected package |
+|---|---|---|
+| SP_EL0 selected at Image entry | No return within 38 s | 15.006 s |
+| ICC_CTLR_EL1.EOImode set before init | 21.007 s, partial return branch | 15.006 s |
+| PPI 30 enabled and physical timer already expired | No return within 38 s | 15.006 s |
+
+Both timeouts reached the vector probe. Their end state beyond the
+deadline is unknown. A delay of 15 s requires ten separate observations
+by the resumed loop. All 17 checks passed on the corrected package
+with `--vector --guard --initrd-guard`. They include three placements,
+the three inherited states, a stalled distributor (30.003 s), no tick
+(24.019 s), a single tick (21.024 s), an undefined instruction
+(66.006 s), both sides of the WLAN bound and five initrd bounds.
+All four invalid placements reset before entering the kernel.
+The valid paths stopped with DAIF masked. SHA-256 on LEG9
+
+- New v0 package `b1ec184f0c2a15f273fd99c9eb68fae9788661f1cdb19e60cc434f9f887d7b15`
+- Test log `f680e262c1b1f2832c7250976b5fdcf394676e2ac63b1823324720bf343df953`
+- Installed Android launcher v4 `512d066ebe26134241360fec8aa6424df9134ada6e614624046c076e3199b650`
+
+PRT and KRN agreed in 666fc950b to one owner-confirmed RAM run of
+the new hash. The v4 application requires the distinct vector action
+in the foreground. The checked bench transport still starts in Android.
+No flash or change to its default boot is part of the trial.
+
+Before the physical run, compare seven samples of Android return time
+against the following fixed windows. All times are seconds after the
+guest reports SENT, with the same indirect timing method as above.
+Windows in the GIC row apply individually to the six delays, not to
+the gaps between them. An out-of-window result is unexplained.
+
+| Return | Interpretation |
+|---|---|
+| 19.1–19.6 | Ten returns through the vector |
+| 25.1–25.6 | One to nine returns |
+| 28.1–28.6 | No returns |
+| 30, 36, 42, 48, 54 or 60 plus 4.1–4.6 | GIC wait, including redistributor disable RWP at 60 |
+| 70.1–71.6 | Other exception, timed from the exception itself |
+| None in 100 s | Recover with Power, no second attempt |
+
+### Physical vector trial on nitrogen, 2026-12-24 UTC
+
+The owner confirmed the v4 launcher in the foreground. The guest sent
+the reviewed b1ec184f image at 04:26:12.449 UTC. Android returned on
+its own and reported a new boot ID and completion by 04:27:11 UTC.
+Both boot reasons were `bootloader`. The seven samples from
+`return_timing.py` gave a median of 19.611 s, range 19.582 to 19.632,
+maximum ADB round trip 0.437 s. The median exceeded 19.6 by 0.011 s.
+This result is **unexplained** under the original windows. Even though
+the other programmed delays are at least 21 s, there is no measured
+reset site. An independent reset cannot be ruled out.
+
+An initial comparison against the older 1,999-file list found 11
+additional files, none missing or changed. A second full read used
+the latest pre-trial inventory of 2,008 files and the two previously
+observed empty temporary files. The names and SHA-256 of all 2,010
+public card files matched exactly. This says nothing about raw sectors
+or private Android storage. No card write or flash command was issued.
+
+| Private evidence on LEG9 | SHA-256 |
+|---|---|
+| Guest boot log | `4a30dbc587b2319b924115fe6485d20160e6158b656e0e825241192983c6dcc9` |
+| Timing summary | `d8b082a57e617682f80e224cc4ee95fab5f4633b8c9e42120772897e2f60aab6` |
+| File counts against the timer inventory | `5ddb277e8a4e1ecea2355cc80d3c2bf1df108c00f1630b032f1fa1b1a62a00fc` |
+
+### Shifted vector control, fixed before a second package
+
+In 193046cdc, PRT and KRN reported restart offsets from 3.611 to
+5.816 s over 25 earlier observations. Some include time spent by
+the probe before starting its delay. The new check changes only
+the ten-return delay from 15 to 27 s. Match the median of seven
+samples to these windows in seconds after SENT for this new image.
+
+| Window | Interpretation |
+|---|---|
+| 24.5–26.9 | One to nine returns |
+| 27.5–29.9 | Zero returns |
+| 30.5–32.9 | Ten returns |
+| 33.5–35.9 plus 0, 6, 12, 18, 24 or 30 | GIC wait |
+| 69.5–72.9 | Other exception |
+| Near 19.6 | Earlier than every programmed delay, investigate an independent reset |
+| Other | Unexplained |
+| No return within 100 s | Power recovery, no repeat |
+
+One foreground-confirmed RAM run requires the exact wrapped package
+to pass all 17 checks, the one-line kernel diff against 57057e574
+and publication of the two hashes to PRT and KRN first.

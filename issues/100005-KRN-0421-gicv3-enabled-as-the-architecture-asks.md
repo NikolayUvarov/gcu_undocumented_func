@@ -1,6 +1,6 @@
 # 100005-KRN-0421 — GICv3 enabled as the architecture asks: affinity routing set with the distributor off, each RWP and the redistributor's wake bounded and read back
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** remaining suites and handoff number coordination · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-24) · **Blocked by:** remaining suites and handoff number coordination · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, `PRT/2026-12-20T0749Z-MOB-nitrogen-gic-timer-and-kernel-tree.md`, for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session
 
@@ -75,3 +75,22 @@ deliveries in the ordinary IRQ path. Only the interrupted loop credits
 returns. Require the exact wrapped image in QEMU with ten, one and
 zero returns, a forced synchronous exception, stalled RWP and both
 memory guards. Submit the code for review before a physical run.
+
+### Inherited firmware state, 2026-12-24 UTC
+
+At 57057e574 the corrected debugger controls reproduce two timeouts
+and a partial return on the earlier package. The revised kernel keeps
+the entry stack address while selecting SP_EL1, clears private enables
+before setting groups and selects combined EOI. All 17 packaged QEMU
+cases passed. See [the comparison](../docs/boards/xiaomi-mi-max3.md#firmware-state-and-the-first-irq-vector-on-nitrogen-2026-12-24-utc).
+PRT and KRN agreed to one owner-confirmed RAM run in 666fc950b.
+Full suites, the ABI transition and hardware results are still open.
+
+### Vector result and control, 2026-12-24 UTC
+
+The [single RAM return](../docs/boards/xiaomi-mi-max3.md#physical-vector-trial-on-nitrogen-2026-12-24-utc)
+was 19.611 s, outside the original window. All 2,010 public card files
+matched the previous inventory. PRT and KRN agreed in 193046cdc to
+one shifted-delay control with predeclared windows. The 15 s result
+remains unexplained. The kernel may differ from 57057e574 only in
+the ten-return delay. Android stays the default.

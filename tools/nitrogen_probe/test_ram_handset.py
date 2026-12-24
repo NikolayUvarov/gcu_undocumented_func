@@ -96,7 +96,7 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
     timer = timer or vector is not None
     if stuck and not timer:
         raise ValueError("RWP injection requires the timer trial")
-    delay = 30 if stuck else {"ok": 15, "one": 21, "none": 24, "fault": 66}.get(vector, 18 if timer else 12)
+    delay = 30 if stuck else {"ok": 27, "one": 21, "none": 24, "fault": 66}.get(vector, 18 if timer else 12)
     observe = vector is not None and not stuck
     timed_loop = observe and vector != "fault"
     with tempfile.TemporaryDirectory() as tmp:
