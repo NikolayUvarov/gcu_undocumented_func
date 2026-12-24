@@ -464,6 +464,9 @@ impl Fabric {
                     if self.fault == "w8b-join-flow-late-peer" { deleted[4] ^= 2; }
                     let id = if self.fault == "w8b-join-flow-late-other" { 0x6008 } else { 0x6007 };
                     self.report(id, 451, &deleted, None);
+                    if self.fault == "w8b-join-flow-late-stats" {
+                        self.report(wmi::WMI_UPDATE_STATS_EVENTID, 71, &[0; 8], None);
+                    }
                 }
             }
             0x5005 | 0x5007 => {}
@@ -485,6 +488,15 @@ impl CeBus for Fabric {
         match pipe {
             1 | 2 => {
                 let msg = self.incoming[pipe - 1].pop_front().unwrap();
+                if pipe == 2 && msg[8..12] == wmi::WMI_UPDATE_STATS_EVENTID.to_le_bytes() {
+                    if self.fault == "w8b-join-flow-late-stats" {
+                        let mut release = [0; 16];
+                        release[0] = 0x19;
+                        release[12] = 21;
+                        self.queue(1, htc_packet(2, &release));
+                    }
+                    if self.fault == "tx-after-stats" { self.tx_status(self.frames.last().unwrap().0, 0); }
+                }
                 if pipe == 2 && msg[8..12] == 0x6007u32.to_le_bytes() {
                     if self.fault == "w8b-join-flow-late-copy" { return; }
                     if self.fault == "w8b-join-flow-late-release" {
@@ -1382,7 +1394,7 @@ fn measured_probe_returns_its_pool_before_the_active_start() {
 fn active_flow_after_stop_distinguishes_idle_data_and_wrong_release_without_reuse() {
     for fault in ["w8b-join-flow-no-stop", "w8b-join-flow-data", "w8b-join-flow-id", "w8b-join-flow-copy", "w8b-join-flow",
                   "w8b-join-flow-late-release", "w8b-join-flow-late-only", "w8b-join-flow-late-peer",
-                  "w8b-join-flow-late-copy", "w8b-join-flow-late-other"] {
+                  "w8b-join-flow-late-copy", "w8b-join-flow-late-other", "w8b-join-flow-late-stats"] {
         let (mut io, mut dma) = Fabric::new();
         io.fault = "w8b-join-flow";
         let mut htc = endpoint();
@@ -1403,8 +1415,8 @@ fn active_flow_after_stop_distinguishes_idle_data_and_wrong_release_without_reus
         let posted = dev.dma.load(wmi::POOL_SIZE);
         let cleared = dev.clear(Some(&mut radio));
         assert!(dev.check().stopped && dev.peers.empty());
-        if matches!(fault, "w8b-join-flow" | "w8b-join-flow-late-release") {
-            if fault == "w8b-join-flow-late-release" { assert!(dev.delete_reply.is_none()); }
+        if matches!(fault, "w8b-join-flow" | "w8b-join-flow-late-release" | "w8b-join-flow-late-stats") {
+            if fault != "w8b-join-flow" { assert!(dev.delete_reply.is_none() && dev.io.incoming[1].is_empty()); }
             assert!(cleared && !dev.failed && dev.flow_pool.is_none() && dev.flow_failure().is_none());
             continue;
         }
@@ -1692,6 +1704,55 @@ fn either_order_of_copy_and_status_keeps_the_frame_until_both_arrive() {
             assert!(dev.clear(None));
         });
     }
+}
+
+#[test]
+fn control_progress_cannot_wake_the_consumer_or_retire_data_before_status() {
+    for wake in [true, false] {
+        with_data_peer("tx-timeout", |dev| {
+            dev.data(&FRAME).unwrap();
+            let (_, at) = dev.io.frames[0];
+            if wake { dev.io.fault = "tx-after-stats"; }
+            dev.io.report(wmi::WMI_UPDATE_STATS_EVENTID, 71, &[0; 8], None);
+            assert_eq!(dev.poll_data(), Ok(None));
+            assert_eq!(dev.tx_check().ce1_copies, 1);
+            assert_eq!(dev.tx_check().ce2_copies, 0);
+            assert_eq!(dev.poll_data(), Ok(None));
+            assert_eq!(dev.tx_check().ce2_copies, 1);
+            assert_eq!(dev.tx_check().last_wmi, Some(wmi::WMI_UPDATE_STATS_EVENTID));
+            assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Idle));
+            assert_eq!(dev.data(&FRAME), Err(Error::Busy));
+            assert_eq!(dev.dma.load(at), 2);
+            if wake {
+                assert_eq!(dev.poll_data(), Ok(Some(DataStatus::Ack)));
+                assert_eq!(dev.tx_check().polls, 3);
+                assert_eq!(dev.dma.load(at), 0);
+                assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
+                assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Wmi(16)));
+                assert!(dev.clear(None));
+            } else {
+                for _ in 0..WAIT { now(); }
+                assert_eq!(dev.poll_data(), Err(Error::Transport));
+                assert_eq!(dev.dma.load(at), 2);
+                assert!(dev.failed && !dev.clear(None));
+            }
+        });
+    }
+}
+
+#[test]
+fn invalid_control_during_data_poison_does_not_accept_a_later_ack() {
+    with_data_peer("tx-held", |dev| {
+        dev.data(&FRAME).unwrap();
+        let (id, at) = dev.io.frames[0];
+        dev.io.return_copy();
+        dev.io.report(0x6007, 451, &[0; 12], None);
+        assert_eq!(dev.poll_data(), Err(Error::Transport));
+        dev.io.tx_status(id, 0);
+        assert!(dev.failed && dev.allowed().is_empty());
+        assert_eq!(dev.poll_data(), Err(Error::Transport));
+        assert_eq!(dev.dma.load(at), 2);
+    });
 }
 
 #[test]

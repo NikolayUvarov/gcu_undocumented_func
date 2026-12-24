@@ -65,7 +65,13 @@ impl Minutes {
     pub fn roll(&mut self, now_ms: u64) -> Option<(u64, Sends)> {
         let minute = now_ms / 60_000;
         if minute == self.minute { return None; }
-        let old = core::mem::replace(&mut self.minute, minute);
+        let sample = self.take();
+        self.minute = minute;
+        sample
+    }
+
+    pub fn take(&mut self) -> Option<(u64, Sends)> {
+        let old = self.minute;
         let counts = core::mem::take(&mut self.sends);
         (counts != Sends::default()).then_some((old, counts))
     }

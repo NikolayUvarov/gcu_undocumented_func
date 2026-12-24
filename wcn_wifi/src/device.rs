@@ -148,6 +148,10 @@ pub struct TxCheck {
     pub submitted_ms: usize,
     pub status: Option<u8>,
     pub copied: bool,
+    pub polls: usize,
+    pub ce1_copies: usize,
+    pub ce2_copies: usize,
+    pub last_wmi: Option<u32>,
     pub last_htt: Option<u8>,
     pub elapsed: usize,
     pub deferred: usize,
@@ -492,6 +496,11 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         Ok(())
     }
 
+    fn stop_notice(id: u32) -> bool {
+        matches!(id, wmi::WMI_MGMT_RX_EVENTID | 0x401f | 0x4002 |
+            wmi::WMI_UPDATE_STATS_EVENTID | wmi::WMI_ROAM_SCAN_CHANNEL_LIST_EVENTID)
+    }
+
     fn vdev_ack(&mut self, starting: bool) -> Result<(), Error> {
         let start = (self.now)();
         let mut packet = [0; BUF];
@@ -500,8 +509,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             let Incoming::Wmi(n) = self.read(false, &mut packet)? else { continue; };
             let (id, mut iter) = WmiIter::parse(&packet[..n]).map_err(|_| Error::Transport)?;
             let Ok(Some((tag, rest))) = iter.next_tlv() else { return Err(Error::Transport); };
-            if id == wmi::WMI_MGMT_RX_EVENTID || matches!(id, 0x401f | 0x4002) || !starting &&
-                matches!(id, wmi::WMI_UPDATE_STATS_EVENTID | wmi::WMI_ROAM_SCAN_CHANNEL_LIST_EVENTID) {
+            if matches!(id, wmi::WMI_MGMT_RX_EVENTID | 0x401f | 0x4002) || !starting && Self::stop_notice(id) {
                 continue;
             }
             // Late diagnostic responses cannot acknowledge STOP.
@@ -614,17 +622,25 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             let before = self.htt;
             let mut read = self.defer_since(true, Some(start));
             if self.htt != before && self.mapping.step == "HTT" { last_htt = Some(self.mapping.kind); }
-            // A late peer-delete reply can wait behind STOP on CE2. Only CE1 can release the pool.
-            if read.is_ok() && self.htt == before && self.delete_reply.is_some() {
+            // STOP may precede both the delete reply and other notifications. Only CE1 releases a pool.
+            if read.is_ok() && self.htt == before && self.flow_pool.is_some() {
                 let rx = self.rx;
                 read = self.pending(2, 64, rx % 64).and_then(|pending| {
                     if !pending { return Ok(()); }
                     let mut out = Zeroizing::new([0; BUF]);
-                    if self.read_since(false, &mut out, Some(start))? != Incoming::Idle {
-                        self.mapping.detail = "LATE WMI";
-                        return Err(Error::Transport);
+                    match self.read_since(false, &mut out, Some(start))? {
+                        Incoming::Idle => Ok(()),
+                        Incoming::Wmi(n) if Self::stop_notice(self.mapping.event) => {
+                            let (_, mut tags) = WmiIter::parse(&out[..n]).map_err(|_| Error::Transport)?;
+                            if tags.next_tlv().map_err(|_| Error::Transport)?.is_none() { return Err(Error::Transport); }
+                            while tags.next_tlv().map_err(|_| Error::Transport)?.is_some() {}
+                            Ok(())
+                        }
+                        _ => {
+                            self.mapping.detail = "LATE WMI";
+                            Err(Error::Transport)
+                        }
                     }
-                    Ok(())
                 });
                 if self.rx != rx && self.mapping.step == "WMI" { last_wmi = Some(self.mapping.event); }
             }
@@ -660,11 +676,25 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         Ok(())
     }
 
-    fn tx_progress(&mut self) -> Result<Option<bool>, Error> {
+    fn tx_progress(&mut self, start: usize) -> Result<Option<bool>, Error> {
+        self.tx_check.polls += 1;
         self.tx_check.step = "COPY";
         self.tx_check.copied = self.tx.reap(self.io, self.dma).map_err(|_| Error::Transport)?;
         self.tx_check.step = "STATUS";
-        self.defer(true)?;
+        let before = self.htt;
+        self.defer_since(true, Some(start))?;
+        if self.htt != before {
+            self.tx_check.ce1_copies += 1;
+        } else if self.tx_check.status.is_none() && self.pending(2, 64, self.rx % 64)? {
+            // Keep CE2 moving during a slow TX. Deliver management only after the descriptor retires.
+            let rx = self.rx;
+            let result = self.defer_since(false, Some(start));
+            if self.rx != rx {
+                self.tx_check.ce2_copies += 1;
+                if self.mapping.step == "WMI" { self.tx_check.last_wmi = Some(self.mapping.event); }
+            }
+            result?;
+        }
         self.tx.finish(self.dma).map_err(|_| Error::Transport)
     }
 
@@ -693,7 +723,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             self.tx_check = TxCheck { step: "SUBMIT", attempts, submitted_ms, ..TxCheck::default() };
             self.tx.submit(self.io, self.dma, eth, no_encrypt).map_err(|_| Error::Transport)?;
             loop {
-                if let Some(ok) = self.tx_progress()? {
+                if let Some(ok) = self.tx_progress(start)? {
                     self.tx_check.step = "DONE";
                     // Only an explicitly unacknowledged EAPOL reply may reuse its bytes with a fresh descriptor.
                     if ok || !eapol || self.tx_check.status != Some(2) || attempts == 3 { return Ok(ok); }
@@ -777,7 +807,7 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
             self.poison();
             return Err(Error::Transport);
         }
-        let result = self.tx_progress();
+        let result = self.tx_progress(start);
         self.tx_check.deferred = self.queue.count;
         let status = match (result, self.tx_check.status) {
             (Ok(None), _) => return Ok(None),
