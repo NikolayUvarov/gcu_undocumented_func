@@ -24410,7 +24410,8 @@ def tpm_check(args, cpu):
                 require(log, "[KEYSTORE] THE TPM IS ASKED AGAIN EVERY 10 S: THE KEY IT SEALED IS HELD ONCE IT ANSWERS")
                 require(service_log(vm, "blockstore", "[BLOCKSTORE] NOT MOUNTED"),
                         f"[BLOCKSTORE] NOT MOUNTED: ITS VOLUME KEY IS KEPT BY KEYSTORE AS {volume[1]}, WHICH HOLDS NO DEVICE KEY IT MAY USE YET: TRIED AGAIN EVERY 30 S")
-                late = service_log(vm, "keystore", "THE TPM ANSWERS NOW", tries=300)
+                # The line that ends the change: keystore writes the first one, then derives the key's certificate (801-NET-0137).
+                late = service_log(vm, "keystore", f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ", tries=300)
                 require(late, "[KEYSTORE] THE TPM ANSWERS NOW: DEVICE KEY FROM system/keystore/device.sealed (SEALED BY THE TPM), HELD IN PLACE OF THE ONE FOR THIS BOOT")
                 require(late.partition("THE TPM ANSWERS NOW")[2], f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ")
                 require(service_log(vm, "blockstore", "THE MEDIUM MOUNTED", tries=300), "[BLOCKSTORE] KEYSTORE GAVE THE KEPT VOLUME KEY NOW: THE MEDIUM MOUNTED")
