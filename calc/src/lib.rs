@@ -41,6 +41,7 @@ pub mod sieve;
 pub mod value;
 pub mod work;
 pub mod xlsx;
+pub mod xlsx_charts;
 pub mod xlsx_filters;
 pub mod xlsx_rules;
 pub mod xlsx_styles;

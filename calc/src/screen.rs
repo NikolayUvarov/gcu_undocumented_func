@@ -703,7 +703,7 @@ impl Screen {
     fn kept(&self) -> Vec<String> {
         let sheets = self.work.book.sheets().iter().filter_map(|&sheet| self.work.book.sheet(sheet));
         let charts = sheets.flat_map(|sheet| &sheet.look.charts).filter_map(|chart| Some((chart.called(), chart.kept.as_ref().filter(|kept| !kept.more.is_empty())?)));
-        cell_styles::kept_in_words(self.work.book.styles().iter().map(|style| &style.face)).into_iter().map(String::from).chain(charts.map(|(name, kept)| format!("of the chart {}, in .ods alone: {}", single(name), kept.more.join(", ")))).collect()
+        cell_styles::kept_in_words(self.work.book.styles().iter().map(|style| &style.face)).into_iter().map(String::from).chain(charts.map(|(name, kept)| format!("of the chart {}, in {} alone: {}", single(name), if kept.office { ".xlsx" } else { ".ods" }, kept.more.join(", ")))).collect()
     }
 
     /// What the book is called.

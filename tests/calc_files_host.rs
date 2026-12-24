@@ -51,6 +51,8 @@ mod ods_charts;
 mod package;
 #[path = "../calc/src/xlsx.rs"]
 mod xlsx;
+#[path = "../calc/src/xlsx_charts.rs"]
+mod xlsx_charts;
 #[path = "../calc/src/xlsx_filters.rs"]
 mod xlsx_filters;
 #[path = "../calc/src/xlsx_rules.rs"]
@@ -855,10 +857,7 @@ fn workbooks_of_libreoffice() {
     }
     assert_eq!(others, []);
     let told = |opened: ods::Opened| opened.left.into_iter().collect::<std::collections::BTreeMap<_, _>>();
-    // A workbook's charts are not read yet.
-    let mut others = told(theirs);
-    assert_eq!(others.remove("charts, pictures and shapes"), Some(1));
-    assert_eq!(told(ours), others);
+    assert_eq!(told(ours), told(theirs));
     let (ours, theirs) = both("rules");
     let of = |book: &Book| book.sheet(0).unwrap().look.rules.iter().map(|rule| format!("{:?}", rule.areas)).collect::<Vec<_>>();
     assert_eq!(of(&ours.book), of(&theirs.book));
@@ -966,7 +965,7 @@ fn damaged(whole: &[u8]) {
 fn damaged_workbooks_do_no_harm() {
     let ours = xlsx::write(&sample(PLAIN), at("A1"), Default::default(), None);
     let mut lot = Lot(11);
-    for whole in [std::fs::read("tests/data/calc/libreoffice.xlsx").unwrap(), std::fs::read("tests/data/calc/rules.xlsx").unwrap(), ours] {
+    for whole in [std::fs::read("tests/data/calc/libreoffice.xlsx").unwrap(), std::fs::read("tests/data/calc/rules.xlsx").unwrap(), std::fs::read("tests/data/calc/charts.xlsx").unwrap(), ours] {
         for cut in (0..whole.len()).step_by(997) { assert!(xlsx::read(&whole[..cut], PLAIN).is_err()); }
         let parts: Vec<(String, String)> = { let archive = zip::Archive::open(&whole, zip::Limits::PACKAGE).unwrap(); archive.entries().map(|entry| (entry.name.to_string(), part_of(&whole, entry.name))).collect() };
         for at in 0..parts.len() {
@@ -979,7 +978,7 @@ fn damaged_workbooks_do_no_harm() {
                 let mut damaged = parts.clone();
                 damaged[at].1 = String::from_utf8(bytes).unwrap();
                 let list: Vec<(&str, &str)> = damaged.iter().map(|(name, content)| (name.as_str(), content.as_str())).collect();
-                if let Ok(opened) = xlsx::read(&package(&list), PLAIN) { let _ = xlsx::write(&opened.book, opened.at, Default::default(), None); }
+                if let Ok(opened) = xlsx::read(&package(&list), PLAIN) { xlsx::read(&xlsx::write(&opened.book, opened.at, Default::default(), None), PLAIN).unwrap(); }
             }
         }
     }

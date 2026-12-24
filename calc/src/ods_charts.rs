@@ -20,6 +20,10 @@ pub const KIND: &str = "application/vnd.oasis.opendocument.chart";
 /// The longest document that is kept.
 const KEPT: usize = 256 << 10;
 
+/// A chart, and what of it is neither shown nor kept.
+pub(crate) type Seen = (Chart, Vec<&'static str>);
+pub(crate) const TOO_LONG: &str = "looks of charts too long to be kept";
+
 /// A frame over a sheet with an object in it.
 pub(crate) struct Framed { pub sheet: u32, /** The object's directory in the file. */ pub object: String, pub name: String, pub place: Place }
 
@@ -48,7 +52,7 @@ impl Says {
 fn unquoted(text: &str) -> String { text.strip_prefix('"').and_then(|text| text.strip_suffix('"')).map_or_else(|| String::from(text), |text| text.replace("\"\"", "\"")) }
 
 /// The chart in the document of an object; None: it is no chart. What it is where the book can have none of the kind.
-pub(crate) fn read(document: &[u8], styles: Option<Vec<u8>>, framed: &Framed, book: &Book) -> Option<Result<Chart, &'static str>> {
+pub(crate) fn read(document: &[u8], styles: Option<Vec<u8>>, framed: &Framed, book: &Book) -> Option<Result<Seen, &'static str>> {
     let mut reader = Reader::new(document);
     let (mut looks, mut now) = (BTreeMap::<String, Says>::new(), None::<(String, Says)>);
     let mut chart = Chart { name: framed.name.clone(), legend: false, place: framed.place, ..Chart::default() };
@@ -81,13 +85,19 @@ pub(crate) fn read(document: &[u8], styles: Option<Vec<u8>>, framed: &Framed, bo
                         axis = (!tag.empty && !second).then_some(which);
                         let says = look();
                         if says.logarithmic { note("a logarithmic scale"); }
-                        match which { 0 => chart.upwards = !says.reversed, 1 if !second => { chart.bounds = says.bounds; if says.reversed { note("a scale the other way round"); } } _ => {} }
+                        let (round, points) = (matches!(class.as_deref(), Some("circle" | "ring" | "radar" | "filled-radar")), class.as_deref() == Some("scatter"));
+                        match which {
+                            0 => { chart.upwards = !says.reversed; if says.reversed && !round && chart.kind != Kind::Bars { note("its places the other way round"); } if points && says.bounds != Bounds::default() { note("the ends of its scale across"); } }
+                            1 if !second => { chart.bounds = says.bounds; if says.reversed && !round { note("a scale the other way round"); } }
+                            _ => {}
+                        }
                     }
                     b"categories" => categories = tag.attribute("cell-range-address").map(|_| owned(&tag, "cell-range-address")),
                     b"series" => {
                         let says = look();
                         if says.labelled { note("the values at its marks"); }
-                        if class_of(&tag).is_some_and(|own| class.as_ref().is_some_and(|class| *class != own)) { note("series of other kinds beside the first"); }
+                        let round = |class: &str| matches!(class, "circle" | "ring");
+                        if class_of(&tag).is_some_and(|own| class.as_ref().is_some_and(|class| *class != own && !(round(class) && round(&own)))) { note("series of other kinds beside the first"); }
                         let bar = matches!(class.as_deref(), Some("bar" | "circle" | "ring" | "area"));
                         let ink = if bar { says.fill } else { says.stroke.or(says.fill) };
                         raw.push((owned(&tag, "values-cell-range-address"), tag.attribute("label-cell-address").map(|_| owned(&tag, "label-cell-address")), Vec::new(), owned(&tag, "label-string"), false));
@@ -142,9 +152,11 @@ pub(crate) fn read(document: &[u8], styles: Option<Vec<u8>>, framed: &Framed, bo
     let mut left: Vec<&String> = addresses.iter().collect();
     each_address(&content, &mut |address, _| { left.retain(|other| **other != address); None });
     if left.is_empty() && content.len() + styles.len() <= KEPT {
-        chart.kept = Some(Rc::new(Kept { parts: [("content.xml", content), ("styles.xml", styles)].into_iter().filter(|(_, bytes)| !bytes.is_empty()).collect(), addresses, more }));
+        chart.kept = Some(Rc::new(Kept { office: false, every: true, parts: [("content.xml", content), ("styles.xml", styles)].into_iter().filter(|(_, bytes)| !bytes.is_empty()).collect(), addresses, more }));
+        return Some(Ok((chart, Vec::new())));
     }
-    Some(Ok(chart))
+    more.push(TOO_LONG);
+    Some(Ok((chart, more)))
 }
 
 fn skip(reader: &mut Reader, name: &[u8]) {
@@ -187,14 +199,17 @@ fn address(area: Area, book: &Book) -> Option<String> {
 
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" office:version=\"1.3\">";
 
+/// The addresses of the chart's cells now, in the order of the `old` ones; None: they are the same.
+pub(crate) fn changed(chart: &Chart, old: &[String], written: &dyn Fn(Area) -> Option<String>, read: &dyn Fn(&str) -> Option<Area>) -> Option<Vec<String>> {
+    let all = old.iter().zip(chart.cells()).all(|(old, area)| read(old) == Some(area));
+    if all { None } else { Some(chart.cells().filter_map(written).collect()) }
+}
+
 /// The parts of the chart's object, each with its name; None if none of its cells is there any more.
 pub(crate) fn write(chart: &Chart, book: &Book) -> Option<Vec<(&'static str, Vec<u8>)>> {
     if chart.is_lost(book) { return None; }
-    let Some(kept) = &chart.kept else { return Some(Vec::from([("content.xml", own(chart, book)?.into_bytes())])) };
-    let new: Vec<String> = chart.cells().filter_map(|area| address(area, book)).collect();
-    let same = |old: &str, new: &str| old == new || read_address(old, book) == read_address(new, book);
-    let all = kept.addresses.iter().zip(&new).all(|(old, new)| same(old, new));
-    if all { return Some(kept.parts.clone()); }
+    let Some(kept) = chart.kept.as_ref().filter(|kept| !kept.office) else { return Some(Vec::from([("content.xml", own(chart, book)?.into_bytes())])) };
+    let Some(new) = changed(chart, &kept.addresses, &|area| address(area, book), &|old| read_address(old, book)) else { return Some(kept.parts.clone()) };
     let whole = chart.cells().reduce(|a, b| if a.sheet == b.sheet { Area { sheet: a.sheet, columns: (a.columns.0.min(b.columns.0), a.columns.1.max(b.columns.1)), rows: (a.rows.0.min(b.rows.0), a.rows.1.max(b.rows.1)) } } else { a }).and_then(|area| address(area, book)).unwrap_or_default();
     Some(kept.parts.iter().map(|(name, bytes)| (*name, if *name == "content.xml" { each_address(bytes, &mut |old, is_whole| if is_whole { Some(whole.clone()) } else { kept.addresses.iter().position(|other| *other == old).and_then(|at| new.get(at).cloned()) }) } else { bytes.clone() })).collect())
 }
@@ -233,8 +248,7 @@ fn own(chart: &Chart, book: &Book) -> Option<String> {
     let _ = write!(out, "</office:automatic-styles><office:body><office:chart><chart:chart svg:width=\"{:.4}in\" svg:height=\"{:.4}in\" xlink:href=\"..\" xlink:type=\"simple\" chart:class=\"chart:{}\" chart:style-name=\"chart\">", chart.place.size.0, chart.place.size.1, class);
     let title = |out: &mut String, text: &str, style: &str| if !text.is_empty() { let _ = write!(out, "<chart:title chart:style-name=\"{}\"><text:p>{}</text:p></chart:title>", style, escape(text)); };
     title(&mut out, &chart.title, "title");
-    // Of one series alone it says the name, if there is no title.
-    if chart.legend && (chart.series.len() > 1 || chart.kind == Kind::Pie || chart.title.is_empty() && chart.series[0].name != Named::No) { let _ = write!(out, "<chart:legend chart:legend-position=\"{}\" chart:style-name=\"bare\"/>", if chart.kind == Kind::Pie { "end" } else { "top" }); }
+    if chart.has_legend() { let _ = write!(out, "<chart:legend chart:legend-position=\"{}\" chart:style-name=\"bare\"/>", if chart.kind == Kind::Pie { "end" } else { "top" }); }
     let labels = match (chart.names.is_some(), chart.series.iter().any(|series| matches!(series.name, Named::Cells(_)))) { (true, true) => "both", (true, false) => "column", (false, true) => "row", (false, false) => "none" };
     let _ = write!(out, "<chart:plot-area chart:style-name=\"plot\" chart:data-source-has-labels=\"{}\"><chart:axis chart:dimension=\"x\" chart:name=\"primary-x\" chart:style-name=\"x\">", labels);
     title(&mut out, &chart.titles[0], "across");

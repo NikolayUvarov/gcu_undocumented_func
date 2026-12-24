@@ -1,6 +1,6 @@
 # Spreadsheets: what OpenFormula settles, what it leaves open, and how a book is computed
 
-What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done) with filters, [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done) with Excel's workbooks, and [259-APP-0300](../issues-done/259-APP-0300-charts.done) with charts. Figures were measured on 2026-12-24 with the code of those tasks.
+What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done) with filters, [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done) with Excel's workbooks, and [259-APP-0300](../issues-done/259-APP-0300-charts.done) and [259-APP-0301](../issues-done/259-APP-0301-charts-in-workbooks.done) with charts. Figures were measured on 2026-12-24 with the code of those tasks.
 
 ## The standard
 
@@ -239,6 +239,40 @@ From nine charts LibreOffice 24.2.7 made over UNO ([tests/data/calc/charts.ods](
 - **Ours by the standard:** the 813 parts of the workbooks `calc` wrote from these, and the 800 of 160 random ones with rules, have no error by `sml.xsd` (but `xml:space`, which it has no place for and Excel writes itself). openpyxl and LibreOffice open them.
 - **Random rules:** of 160 books of two sheets with one rule each, written by `calc` and read by LibreOffice, what is left different is LibreOffice's own: quotes in a text lost in its `.ods`, a bar whose least and greatest are both "the largest", a set of signs the other way round.
 - **Time,** on the host: 500 000 cells written in 0.57 s and read in 0.52 s (`.ods`: 0.88 s and 2.08 s). A million coloured rows are written one by one, as the format has no way to say "to the end": 0.52 s and 2.5 MB, where an `.ods` takes a line.
+
+## Charts in an `.xlsx`
+
+From ECMA-376, part 4 (DrawingML, charts) and its transitional schemas; from the 433 charts `calc` read in 420 workbooks, 414 of them out of the tests of [Excel::Writer::XLSX 1.16](https://metacpan.org/dist/Excel-Writer-XLSX) (CPAN; they name Excel 12, that is 2007, as their maker) and the rest from packages named above; and from 360 random charts of ours, which LibreOffice 24.2.7 opened and wrote again ([259-APP-0301](../issues-done/259-APP-0301-charts-in-workbooks.done)). The workbooks stay out of the repository. **Excel itself was not at hand.**
+
+**Where a chart stands:** the sheet's `drawing` names `xl/drawings/drawingN.xml`, and this in a `graphicFrame` names `xl/charts/chartN.xml`, each through the relations of its own part.
+
+- A place is from cell to cell (`twoCellAnchor`), from a cell with a size (`oneCellAnchor`), or from the sheet's corner (`absoluteAnchor`). Lengths are in 914 400ths of an inch and whole: cut off instead of rounded, a chart moved a little with each saving.
+- Between two cells the frame's own size is usually 0, so it is found from the widths and heights of what is between them. Hidden columns count for nothing in `calc`; LibreOffice made five of the 424 charts compared an inch or two wider, two of them beside a hidden column or set widths.
+- What goes with a chart by its own relations: the styles Excel has written since 2013 (`chartStyle`, `chartColorStyle`), a theme of its own, and pictures and shapes in it.
+
+**What is easy to get wrong:**
+
+| What | How it is |
+|---|---|
+| The order of elements | The schema's, everywhere. Excel is believed to refuse a file with another; LibreOffice takes it |
+| `plotVisOnly` missing | LibreOffice shows the hidden cells then if the file is of Excel 2007 (`AppVersion` 12), and leaves them out for one of version 16: tried with one workbook and that number alone exchanged. `calc` shows them, as nearly all files that say nothing are of the first kind |
+| `roundedCorners` missing | Rounded by the schema's default, so a plain chart has to say 0 |
+| Bars that lie | The first place is lowest, as in an `.ods`. With `maxMin` the axis of values goes to the top, and needs `crosses` `max` to stay below |
+| Points | Each series has its own `xVal`: no x is taken from the first |
+| The order of series | `order`, not their order in the file. LibreOffice exchanges the first two of a chart of prices (11 of 11) |
+| Colours | None said: the accents of the theme in turn. A colour may be an accent with `lumMod`, `lumOff`, `tint` or `shade` |
+| The numbers beside a formula (`numCache`) | Not needed: LibreOffice and openpyxl do without them, openpyxl writes none |
+| A series named by a text | `<c:tx><c:v>`, the plain text. LibreOffice loses a name with a quotation mark in it when it writes its `.ods`: `With "quotes"` was gone, `Doubled ""quotes""` was there |
+
+**What came out:**
+
+| Compared | Result |
+|---|---|
+| 424 charts of the workbooks, against what `calc` reads in the `.ods` LibreOffice made of them | The same kinds, stacks, titles, scales, legends and colours. Different: the first two series of prices (11 charts), x said once or twice (1), "Chart Title" for a title without a text (1), widths (5), and what is only told: LibreOffice drops the links of titles to cells, the numbers and error bars at some lines, and the lines between series |
+| Our own of each of them, made anew, by ECMA's schema | No error in 2647 parts. Of those kept as they were two errors, both in one file that has them from its maker |
+| 360 random ones of ours, by the schema and through LibreOffice | No error in 780 parts. Different: names of a series with quotes in them (71), and the list of names asked for with one series (60), which `calc` neither shows nor writes |
+
+**Not tried:** Excel itself; how a chart looks in another program beyond nine of ours in a PDF of LibreOffice's; charts since Excel 2016 (`chartEx`: waterfalls, trees, maps), which are told and not read.
 
 ## A DEFLATE writer
 

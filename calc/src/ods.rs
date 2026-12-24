@@ -145,8 +145,8 @@ pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
         let part = |name: &str| files.read(&format!("{}/{}", frame.object, name));
         let chart = match part("content.xml")? { Some(document) => ods_charts::read(&document, part("styles.xml")?, &frame, &book), None => None };
         match (chart, book.sheet_mut(frame.sheet)) {
-            (Some(Ok(chart)), Some(sheet)) if sheet.look.charts.len() < CHARTS => sheet.look.charts.push(Rc::new(chart)),
-            (Some(Ok(_)), _) => note(&mut left, "charts: there are too many"),
+            (Some(Ok((chart, lost))), Some(sheet)) if sheet.look.charts.len() < CHARTS => { sheet.look.charts.push(Rc::new(chart)); for what in lost { note(&mut left, what); } }
+            (Some(Ok(_)), _) => note(&mut left, TOO_MANY),
             (Some(Err(why)), _) => note(&mut left, why),
             (None, _) => note(&mut left, SHAPES),
         }
@@ -177,7 +177,8 @@ fn skip(reader: &mut Reader, name: &[u8]) {
     }
 }
 const CONDITIONS: &str = "formats by conditions";
-const SHAPES: &str = "pictures and shapes";
+pub(crate) const SHAPES: &str = "pictures and shapes";
+pub(crate) const TOO_MANY: &str = "charts: there are too many";
 /// What is passed over whole: its tables and cells are not the book's.
 fn is_other(name: &[u8]) -> bool { matches!(name, b"tracked-changes" | b"dde-links" | b"shapes" | b"frame" | b"annotation" | b"data-pilot-tables" | b"database-ranges" | b"content-validations" | b"forms" | b"consolidation" | b"scenario" | b"conditional-formats" | b"sparkline-groups" | b"detective" | b"scripts" | b"label-ranges" | b"table-source") }
 
