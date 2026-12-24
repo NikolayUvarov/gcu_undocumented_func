@@ -80,6 +80,10 @@ Since then:
 - x32-128, x86-64: "scheduling, isolation, heap" (240 s), "one CPU" (278 s), "16 CPUs" (120 s), "RAM above 4 GiB" (1,589 s);
 - acc-1, aarch64: "programs, shell and four CPUs" (644 s), "16 CPUs" (205 s), "tools" (356 s).
 
+**Passed at 0ff227f76** (2026-12-24, that tree with today's `main` merged; after it only the version in `docs/idl/README.md` changed):
+- x32-128: "host tests" whole (2,563 s), "host tests, crates", "NRL checks", "network driver without legacy";
+- acc-1, x86-64: "keys, shell, tools" (1,020 s, `cameras` among its suites) and "the window manager" (1,202 s).
+
 **Left:** the landing, and APP's part: `wm` takes the words from `list-after`.
 
 ## Related
