@@ -22090,6 +22090,9 @@ def slow_radio_check(args):
             vm.command("ping 10.0.4.97")
             until("wlansim", r"\[WLANSIM\] DHCP LEASES OF 20 S FROM NOW ON, NO RENEWAL ANSWERED", 20)
             require(vm.command("wifi leave"), "[WIFI]")
+            # The stack looks at a card's link once a second: joined again before it looked, it would keep the old lease of
+            # an hour and ask for no new one (round 256's gate, 2026-12-24).
+            until("netstack", rf"CARD {down[1]} LINK DOWN: ADDRESS", 20)
             require(front_command(vm, join, 90), "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
             lost = until("netstack", r"LEASE OF 10\.0\.4\.15 ENDED AFTER .*\n(.*\n)*.*DHCP 10\.0\.4\.15/24", 90)
             ended = re.search(rf"\[NETSTACK\] CARD {down[1]} LEASE OF 10\.0\.4\.15 ENDED AFTER (\d+) S, ITS LINK UP: NOT RENEWED, OR TAKEN BACK; "
