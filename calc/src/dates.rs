@@ -100,6 +100,9 @@ fn calendar(text: &str, locale: Locale) -> Option<i64> {
     day(year, month, of_month)
 }
 
+/// The part of a day: one division, so that every way to say a time gives the same number.
+pub fn of_day(hours: f64, minutes: f64, seconds: f64) -> f64 { (hours * 3600.0 + minutes * 60.0 + seconds) / 86_400.0 }
+
 fn time(text: &str) -> Option<f64> {
     let mut parts = text.split(':');
     let mut whole = |most: i64| { let part = parts.next()?; let n: i64 = part.parse().ok().filter(|_| part.bytes().all(|b| b.is_ascii_digit()) && part.len() <= 4)?; (n <= most).then_some(n) };
@@ -107,7 +110,7 @@ fn time(text: &str) -> Option<f64> {
     let (hours, minutes) = (whole(9999)?, whole(59)?);
     let seconds = match parts.next() { Some(part) => { let plain = Locale::default(); read(part, plain).filter(|&s| (0.0..60.0).contains(&s) && part.starts_with(|c: char| c.is_ascii_digit()) && !part.ends_with('%'))? } None => 0.0 };
     if parts.next().is_some() { return None; }
-    Some((hours * 3600 + minutes * 60) as f64 / 86_400.0 + seconds / 86_400.0)
+    Some(of_day(hours as f64, minutes as f64, seconds))
 }
 
 pub const MONTHS: [[&str; 12]; 2] = [

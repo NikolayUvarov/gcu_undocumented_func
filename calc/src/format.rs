@@ -18,10 +18,10 @@ use alloc::vec::Vec;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Colour { Black, Blue, Cyan, Green, Magenta, Red, White, Yellow }
 
-const COLOURS: [(&str, Colour); 8] = [("black", Colour::Black), ("blue", Colour::Blue), ("cyan", Colour::Cyan), ("green", Colour::Green), ("magenta", Colour::Magenta), ("red", Colour::Red), ("white", Colour::White), ("yellow", Colour::Yellow)];
+pub(crate) const COLOURS: [(&str, Colour); 8] = [("black", Colour::Black), ("blue", Colour::Blue), ("cyan", Colour::Cyan), ("green", Colour::Green), ("magenta", Colour::Magenta), ("red", Colour::Red), ("white", Colour::White), ("yellow", Colour::Yellow)];
 
 #[derive(Clone, Debug, PartialEq)]
-enum Piece {
+pub(crate) enum Piece {
     Text(String),
     /// `0`, `#` or `?`.
     Digit(char),
@@ -40,16 +40,16 @@ enum Piece {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Condition { sign: Sign, than: f64 }
+pub(crate) struct Condition { pub sign: Sign, pub than: f64 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sign { Less, LessOrSame, More, MoreOrSame, Same, Other }
+pub(crate) enum Sign { Less, LessOrSame, More, MoreOrSame, Same, Other }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Part { pieces: Vec<Piece>, colour: Option<Colour>, condition: Option<Condition>, /** Digits in groups of three. */ groups: bool, /** Thousands left out. */ thousands: u32 }
+pub(crate) struct Part { pub pieces: Vec<Piece>, pub colour: Option<Colour>, pub condition: Option<Condition>, /** Digits in groups of three. */ pub groups: bool, /** Thousands left out. */ pub thousands: u32 }
 
 /// A format taken apart.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Format { parts: Vec<Part> }
+pub struct Format { pub(crate) parts: Vec<Part> }
 
 impl Format {
     /// `General`.
@@ -172,7 +172,7 @@ impl Format {
 }
 
 impl Condition {
-    fn new(text: &str) -> Option<Self> {
+    pub(crate) fn new(text: &str) -> Option<Self> {
         let (sign, rest) = [("<=", Sign::LessOrSame), (">=", Sign::MoreOrSame), ("<>", Sign::Other), ("<", Sign::Less), (">", Sign::More), ("=", Sign::Same)].iter().find_map(|&(name, sign)| text.strip_prefix(name).map(|rest| (sign, rest)))?;
         Some(Self { sign, than: crate::value::read(rest, Locale::default())? })
     }
@@ -180,7 +180,7 @@ impl Condition {
 }
 
 impl Part {
-    fn is_date(&self) -> bool { self.pieces.iter().any(|piece| matches!(piece, Piece::Year(_) | Piece::Month(_) | Piece::Day(_) | Piece::Hour(_) | Piece::Minute(_) | Piece::Second(_) | Piece::Length(..) | Piece::Half)) }
+    pub(crate) fn is_date(&self) -> bool { self.pieces.iter().any(|piece| matches!(piece, Piece::Year(_) | Piece::Month(_) | Piece::Day(_) | Piece::Hour(_) | Piece::Minute(_) | Piece::Second(_) | Piece::Length(..) | Piece::Half)) }
 
     fn number(&self, number: f64, locale: Locale) -> String {
         if self.is_date() { return self.date(number, locale); }

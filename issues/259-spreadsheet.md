@@ -76,8 +76,12 @@
 ## Progress
 
 - **2026-12-24, [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done):** the core, a library with host tests: values, dates, formats, formulas, 137 functions, what is computed again, circles, copies, rows and columns put in and taken out.
+- **2026-12-24, [259-APP-0289](../issues-done/259-APP-0289-the-screen-of-a-spreadsheet.done):** the screen, in the console and in a `wm` window: typing and pointing at cells, selecting, copies, cuts, fills and series, rows and columns, sheets, names, formats, find and replace, undo and redo. Two things differ from the plan above:
+  - `TODAY` and `NOW` are computed again by Shift+F9, as F9 is the menu in every program here;
+  - rows have no height of their own: on a screen of characters each is one line.
 - **2026-12-24, [259-APP-0290](../issues-done/259-APP-0290-deflate-and-zip-written.done):** DEFLATE and a ZIP archive written (`mind::deflate`), which `.ods` needs.
-- **Next:** the screen, editing and undo; then `.ods` and CSV; sorting, filters and styles; `.xlsx`; charts; `--eval` and `--to csv` for scripts.
+- **2026-12-24, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done):** `.ods` and CSV read and written, F3, F4 and Shift+F4, a file on the command line and from `fm`; what a file has and the book has not is told, and asked about before it is lost. Files are read in `calc` itself, not yet in a parser session (MC-11.11).
+- **Next:** sorting, filters and styles; `.xlsx`; charts; `--eval` and `--to csv` for scripts; files read in a parser session.
 
 ## Acceptance criteria
 

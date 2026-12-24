@@ -159,18 +159,24 @@ pub fn round(number: f64, places: i32, how: Rounding) -> f64 {
 pub fn floor(number: f64) -> f64 { let near = maths::round(number); if same(number, near) { near } else { maths::floor(number) } }
 
 /// A number as it is written without a format, `digits` of it at most: 0.1, 1200000, 1.5E+20.
-pub fn general(number: f64, digits: usize, locale: Locale) -> String {
+pub fn general(number: f64, digits: usize, locale: Locale) -> String { written(number, digits, false, locale) }
+/// The same in at most `width` characters: with fewer digits, or with an exponent where all its digits before the point
+/// have no room; None where that has none either.
+pub fn general_within(number: f64, width: usize, locale: Locale) -> Option<String> {
+    [false, true].into_iter().find_map(|exponent| (1..=width.min(DIGITS)).rev().map(|digits| written(number, digits, exponent, locale)).find(|text| text.chars().count() <= width))
+}
+fn written(number: f64, digits: usize, with_exponent: bool, locale: Locale) -> String {
     let mut decimal = Decimal::new(number);
     if decimal.is_zero() { return String::from("0"); }
     let digits = digits.clamp(1, DIGITS);
-    let scientific = |decimal: &Decimal| !(-5..DIGITS as i32).contains(&decimal.exponent());
+    let scientific = |decimal: &Decimal| with_exponent || !(-5..DIGITS as i32).contains(&decimal.exponent());
     let places = digits as i32 - 1 - decimal.exponent();
     decimal = decimal.round(places, Rounding::Nearest);
     let mut out = String::new();
     if decimal.negative { out.push('-'); }
     let exponent = decimal.exponent();
     if scientific(&decimal) { decimal = decimal.shifted(-exponent); }
-    let shown = decimal.exponent() == exponent;
+    let shown = decimal.exponent() == exponent && !with_exponent;
     for place in -(decimal.whole().max(1) as i32)..0 { out.push((decimal.digit(place) + b'0') as char); }
     if decimal.places() > 0 { out.push(locale.point()); for place in 0..decimal.places() as i32 { out.push((decimal.digit(place) + b'0') as char); } }
     if !shown { out += &format!("E{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.unsigned_abs()); }

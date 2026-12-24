@@ -10,7 +10,6 @@ mod archive;
 mod book;
 #[path = "../../play/src/buttons.rs"]
 mod buttons;
-mod charset;
 mod compound;
 mod css;
 mod doc;
@@ -38,6 +37,7 @@ use alloc::vec::Vec;
 use book::{Book, Lines, Place, Target};
 use keep::{Kept, Mark};
 use mind::abi::BootInfo;
+use mind::charset;
 use mind::fs::{own, File};
 use mind::input::KeyOrPointer;
 use pages::Pager;

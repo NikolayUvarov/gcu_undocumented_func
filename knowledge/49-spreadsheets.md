@@ -1,12 +1,12 @@
 # Spreadsheets: what OpenFormula settles, what it leaves open, and how a book is computed
 
-What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`. Figures were measured on 2026-12-24 with the code of that task.
+What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, and [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files. Figures were measured on 2026-12-24 with the code of those tasks.
 
 ## The standard
 
 - **Source:** [OpenDocument 1.3, part 4: Recalculated Formula (OpenFormula) Format](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part4-formula/OpenDocument-v1.3-os-part4-formula.html), OASIS Standard; the file read has SHA-256 `66c0252e7fc9851c8e0dcbc3651cba344db51a927e0b9de2d27bdea9bbd62559`. Facts are taken from it, no text.
 - **It has no test cases.** Each function has a definition, some an example.
-- **Seven functions people use are not in it:** `CONCAT`, `IFS`, `MAXIFS`, `MINIFS`, `SWITCH`, `TEXTJOIN`, `XLOOKUP`. A file must name them in some other way; how LibreOffice does was not checked yet.
+- **Seven functions people use are not in it:** `CONCAT`, `IFS`, `MAXIFS`, `MINIFS`, `SWITCH`, `TEXTJOIN`, `XLOOKUP`. LibreOffice writes them into a file as `COM.MICROSOFT.CONCAT` and so on, and `calc` does the same.
 
 Where a reader may expect something else:
 
@@ -44,6 +44,39 @@ Intel Core i3-12100, Linux, one core, `rustc` nightly-2026-10-02 with optimisati
 - **Memory:** 50 MiB for the 600 000 cells. A formula copied down a column is one tree, because its references are kept relative to its cell.
 - **Stack:** a formula of 64 nested functions needed between 128 and 192 KiB on x86-64. AArch64 was not measured.
 - Not measured on MIND Core itself yet.
+
+## Files
+
+Checked with LibreOffice 24.2.7 on Linux: files it wrote from a workbook of ours, and `calc`'s own opened in it, without a screen and over its UNO interface.
+
+**What LibreOffice writes into an `.ods`** that a reader has to expect:
+
+- A truth is a formula: `of:=TRUE()` with `office:value-type="boolean"`.
+- An error is a text: `office:value-type="string" office:string-value="" calcext:value-type="error"`, with its name in the paragraph.
+- Two spaces in a row stand in the paragraph as they are, though the standard makes one of them and has `text:s` for more. LibreOffice reads them back as two, so they must not be joined.
+- The usual column is 0.889 in wide, 10 characters of `calc`.
+
+**What LibreOffice needs to see in one:**
+
+- The view of a sheet (the sheet shown, the cursor, rows and columns that stay) is taken from `settings.xml` only if the namespace `ooo` (`http://openoffice.org/2004/office`) is declared there. Without it the file opens with no complaint and all of that is lost.
+- A conversion without a screen (`soffice --headless --convert-to`) writes no views and loses rows and columns that stay, so it is no test of them. Opening the file over UNO is.
+
+**What costs memory.** A million cells are about 150 MiB of `content.xml`, packed into 8 MB. Held whole beside the book, they went over a limit of 128 MiB: `calc` wrote a file it then refused to read. It now reads the document a part of about 1 MiB at a time, cut after a row that is in no table of a cell or a shape, and goes through it twice, as a formula may name a sheet that comes later.
+
+| A million cells (acc-1, Linux) | Memory |
+|---|---|
+| The book: numbers and formulas | 81 MiB |
+| The book: texts, each another one | 126 MiB |
+| More while an `.ods` is read | 2 to 5 MiB |
+| More while an `.ods` is written | 6 to 22 MiB, the file among them |
+
+100 000 rows of 5 cells there: the `.ods` written in 0.92 s and read in 1.29 s; as CSV written in 58 ms and read in 0.20 s (before the reading in parts).
+
+**CSV has no standard way to say what it is.** What `calc` goes by:
+
+- The separator is the one with which the most rows have as many cells as the first. Where two do as well, the comma comes last: in `1,5;2,5` it is in the numbers.
+- A picture of a few kilobytes can pass for UTF-16 when the encoding is guessed. A text has no control characters but line ends, tabs, a form feed and `1A`; anything else is refused before it is taken for a table.
+- `007`, `+7 999 …` and numbers of more than 15 digits are codes, not amounts: read as numbers they come back changed.
 
 ## A DEFLATE writer
 
