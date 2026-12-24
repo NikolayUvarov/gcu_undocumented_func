@@ -118,7 +118,7 @@ after an error**:
 
 | Function | Returns |
 |---|---|
-| `capture("command line")` | `ok(text)`: what the command printed, kept off the screen; or `err(reason)` |
+| `capture("command line")` | `ok(text)`: what the command printed, kept off the screen, without the shell's own line that a program started; or `err(reason)` |
 | `ps()` | `ok([{pid, name, state, cpu, service, focus, console}, …])` |
 | `services()` | `ok([name, …])`: the services running |
 | `files(dir)` | `ok([{name, size, dir}, …])` |

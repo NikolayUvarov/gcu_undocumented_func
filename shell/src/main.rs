@@ -205,6 +205,7 @@ struct Shell {
     log_next: Option<u64>, // the next system log record shown above the prompt, until the first key (211-PRT-0004)
     beat: (u64, u64), // until then: the line of the `UP n S` heartbeat above the prompt, and the second it shows
     redirecting: bool, // a command's output goes into a file (`>`, 000-APP-0074): no prompt meanwhile
+    captured: bool, // a script keeps what a command prints (`capture`): that is all it gets (259-APP-0298)
     piped: Option<alloc::vec::Vec<u8>>, // what the command before `|` printed, for the next program started (000-APP-0074)
     feed: Option<(mind::io::Writer, alloc::vec::Vec<u8>, usize)>, // that program's text input: its writer, the bytes and how many went
     safe: safe::Safe, // what the boot's log said of a safe start (000-APP-0086)
@@ -1219,14 +1220,17 @@ impl Shell {
         let task = list[..count].iter().find(|t| t.pid == pid);
         let file = name.rsplit(|&b| b == b'/').next().unwrap_or(name);
         let stem = if file.len() > 4 && file[file.len() - 4..].eq_ignore_ascii_case(b".elf") { &file[..file.len() - 4] } else { file };
-        // The shell's notice, not the program's output: on the screen while that goes into a file (000-APP-0074).
-        let held = if self.redirecting { self.term.capture.take() } else { None };
-        let _ = write!(self.term, "STARTED PID={} NAME=", pid);
-        match task { Some(t) => { let _ = write!(self.term, "{}", label(&t.name)); } None => for &b in stem { self.term.print_char(b.to_ascii_lowercase()); } }
         // Started from the shell's window in a window of its own: the window's session goes on (211-APP-0040).
         let windowed = self.windowed.take() == Some(pid);
-        let _ = writeln!(self.term, " {}", if windowed { "IN A WINDOW" } else if background { "BACKGROUND" } else { "FOREGROUND" });
-        if self.redirecting { self.term.capture = held; }
+        // The shell's notice, not the program's output: on the screen while that goes into a file (000-APP-0074), and
+        // nowhere while a script captures it.
+        if !self.captured {
+            let held = if self.redirecting { self.term.capture.take() } else { None };
+            let _ = write!(self.term, "STARTED PID={} NAME=", pid);
+            match task { Some(t) => { let _ = write!(self.term, "{}", label(&t.name)); } None => for &b in stem { self.term.print_char(b.to_ascii_lowercase()); } }
+            let _ = writeln!(self.term, " {}", if windowed { "IN A WINDOW" } else if background { "BACKGROUND" } else { "FOREGROUND" });
+            if self.redirecting { self.term.capture = held; }
+        }
         self.owners[self.next_owner] = (pid, self.active as u8);
         self.next_owner = (self.next_owner + 1) % OWNERS;
         if background || windowed { return; }
@@ -1924,7 +1928,7 @@ fn new_shell(term: Console, own: u64, room: (usize, usize)) -> alloc::boxed::Box
                             console: None,
                             names: alloc::vec::Vec::new(), voice: voicectl::Voice::default(),
                             parked: [const { None }; SESSIONS], active: 0, shown: 0, windows: [const { None }; WINDOWS], room, windowed: None, commands: given_commands(), gave_up: 0, managers: alloc::vec::Vec::new(), unasked: false, console_link: false, domain: None, owners: [(0, 0); OWNERS], next_owner: 0, fronts: [None; 4], serial: Uart::open(SLOT_SERIAL),
-                            msh: Interpreter::default(), cwd: String::new(), script: None, log_next: None, beat: (0, u64::MAX), redirecting: false, piped: None, feed: None, safe: safe::Safe::default(), shot: None, nn: nnclients::Badges::new(), nn_due: 0, improve: improvenote::Seen::new(), asking: None, flow_due: 0, secret: None, pass: passctl::State::new(mind::time::uptime_ms() as u64), gone_front: None, screened: None, clip: clipctl::Clip::new() })
+                            msh: Interpreter::default(), cwd: String::new(), script: None, log_next: None, beat: (0, u64::MAX), redirecting: false, captured: false, piped: None, feed: None, safe: safe::Safe::default(), shot: None, nn: nnclients::Badges::new(), nn_due: 0, improve: improvenote::Seen::new(), asking: None, flow_due: 0, secret: None, pass: passctl::State::new(mind::time::uptime_ms() as u64), gone_front: None, screened: None, clip: clipctl::Clip::new() })
 }
 
 mind::entry!(main);

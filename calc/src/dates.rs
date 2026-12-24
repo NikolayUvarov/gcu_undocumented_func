@@ -6,6 +6,8 @@ use alloc::vec::Vec;
 
 /// The days from 1970-01-01 back to day 0.
 const EPOCH: i64 = 25569;
+/// The day 2000-01-01, which the clock's days are counted from (`mind::rtc::local_now`).
+pub const YEAR_2000: i64 = 36_526;
 /// The first day of the year 1 and the last of 9999.
 pub const FIRST: i64 = -693593;
 pub const LAST: i64 = 2958465;

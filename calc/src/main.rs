@@ -1,7 +1,8 @@
 #![no_std]
 #![no_main]
 // calc: a spreadsheet (calc::screen), in the console or in a wm window. It asks its launcher for its file (`REQUEST_FILE`),
-// as `edit` does: a client confined to the file's directory (`ram:` without a file), and for the clipboard.
+// as `edit` does: a client confined to the file's directory (`ram:` without a file), and for the clipboard. With `--line`
+// after the file it has no screen (calc::script).
 extern crate alloc;
 use alloc::format;
 use alloc::string::String;
@@ -13,6 +14,7 @@ use calc::dates;
 use calc::files::{self, File as Own, Opened};
 use calc::formula::At;
 use calc::screen::{Outcome, Screen};
+use calc::script::{self, Job, What};
 use calc::value::Locale;
 use calc::work::Work;
 use mind::abi::*;
@@ -24,25 +26,25 @@ use mind::tui::{Terminal, CLASSIC};
 
 // A million cells take 80 to 130 MiB, and as much once more while another file is opened; what can be undone 32 MiB, and a
 // change of 300 000 cells 60 MiB while it is made.
-mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD, memory: 320);
+mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD | REQUEST_LINE, memory: 320);
 mind::entry!(main);
 
 /// Now in days since 30 December 1899, local time; 0 without a clock.
-fn now() -> f64 { mind::rtc::local_now().map_or(0.0, |(days, seconds)| days as f64 + 25_569.0 + seconds as f64 / 86_400.0) }
+fn now() -> f64 { mind::rtc::local_now().map_or(0.0, |(days, seconds)| (days as i64 + dates::YEAR_2000) as f64 + seconds as f64 / 86_400.0) }
 
 /// The day and the time now, for an archive.
 fn stamp() -> Option<((u32, u32, u32), u32)> {
     let (days, seconds) = mind::rtc::local_now()?;
-    let (year, month, day) = dates::date(days as i64 + 25_569);
+    let (year, month, day) = dates::date(days as i64 + dates::YEAR_2000);
     Some(((year as u32, month as u32, day as u32), seconds as u32))
 }
 
 // The book in a file; a file that is not there yet is a new book, a directory is no book.
-fn load(path: &str, locale: Locale) -> Result<Opened, String> {
+fn load(path: &str, locale: Locale, may_be_new: bool) -> Result<Opened, String> {
     let wrong = |why: &str| format!("{}: {}", path, why);
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(Error::NotFound) => {
+        Err(Error::NotFound) if may_be_new => {
             let book = Book::new("Sheet1", locale);
             let at = At { sheet: book.sheets()[0], column: 0, row: 0 };
             return Ok(Opened { book, at, file: Own::new(path, locale), said: String::from("A new file") });
@@ -69,14 +71,42 @@ fn list(dir: &str) -> Result<Vec<Entry>, String> {
     Ok(names)
 }
 
+// What a script asked for. 0: done; 1: an error is among the values; 2: it could not be done.
+fn without_screen(job: Job) -> Result<u32, String> {
+    let Opened { mut book, at, file, .. } = load(&job.file, Locale::default(), false)?;
+    book.refresh(now());
+    let sheet = script::sheet_of(&book, job.sheet.as_deref())?;
+    match job.what {
+        What::Values(asked) => {
+            let (text, failed) = script::values(&mut book, sheet, &asked)?;
+            mind::process::log(text.as_bytes());
+            return Ok(failed as u32);
+        }
+        What::Sheets => mind::process::log(script::sheets(&book).as_bytes()),
+        What::Print(manner) => mind::process::log(&calc::csv::write(&book, sheet, manner)),
+        What::Save(path, kind) => {
+            let at = if sheet == at.sheet { at } else { At { sheet, column: 0, row: 0 } };
+            let bytes = save(&path, &files::write(&book, at, kind, stamp())).map_err(|why| format!("{}: {}", path, why))?;
+            mind::println!("{}: {} bytes", path, bytes);
+            for lost in file.left_in_words().into_iter().chain(files::lost(&book, sheet, kind)) { mind::println!("not in it: {}", lost); }
+        }
+    }
+    Ok(0)
+}
+
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("calc — a spreadsheet: numbers, dates, texts and formulas with 138 functions, on several sheets.\nUsage: calc [file.ods | file.xlsx | file.csv | directory/]   (without either: a new book on ram:)\nType into a cell, or a formula after =; Enter goes down, Tab right. F1 keys, F2 edit the cell, F3 open, F4 save, Shift+F4 save as, F5 go to, F6 next sheet, F7 find, Ctrl+F7 replace, F8 numbers and dates, F9 menu, F10 quit; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, paste; Ctrl+U undo, Ctrl+Y redo; Ctrl+D, Ctrl+R fill down, right; Ctrl+L, Alt+Down filter.");
-    let named = mind::process::args_str().trim();
+    mind::about!("calc — a spreadsheet: numbers, dates, texts and formulas with 138 functions, on several sheets.\nUsage: calc [file.ods | file.xlsx | file.csv | directory/]   (without either: a new book on ram:)\nWithout a screen, for scripts: calc file --line [--sheet name] and then cells, ranges, names or \"=formulas\", whose values are printed (it ends with 1 if one is an error); or --sheets, their names; --to csv or --to tsv, a sheet as text; --to name.xlsx, the book as another file beside it.\nType into a cell, or a formula after =; Enter goes down, Tab right. F1 keys, F2 edit the cell, F3 open, F4 save, Shift+F4 save as, F5 go to, F6 next sheet, F7 find, Ctrl+F7 replace, F8 numbers and dates, F9 menu, F10 quit; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, paste; Ctrl+U undo, Ctrl+Y redo; Ctrl+D, Ctrl+R fill down, right; Ctrl+L, Alt+Down filter.");
+    let args = mind::process::args_str().trim();
+    let job = script::read(args);
+    let named = match &job { Some(Ok(job)) => job.file.as_str(), Some(Err(_)) => "", None => args };
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_scope(Endpoint(SLOT_FILE), root); }
+    if let Some(job) = job.clone() {
+        match job.and_then(without_screen) { Ok(code) => mind::process::exit_with(code), Err(why) => { mind::println!("ERROR: {}", why); mind::process::exit_with(2) } }
+    }
     let first = if named.is_empty() || named.ends_with('/') { None } else {
-        match load(named, Locale::default()) { Ok(opened) => Some(opened), Err(error) => { mind::println!("[CALC] CANNOT OPEN {}", error); return; } }
+        match load(named, Locale::default(), true) { Ok(opened) => Some(opened), Err(error) => { mind::println!("[CALC] CANNOT OPEN {}", error); return; } }
     };
     let Some(mut term) = Terminal::open(info, "calc") else { return };
     let mut screen = Screen::new(Work::new(Book::new("Sheet1", Locale::default())));
@@ -116,7 +146,7 @@ fn main(info: &'static mind::BootInfo) {
         // What was to follow a saved book: another one, or the end.
         match after {
             Outcome::Quit => break,
-            Outcome::Open(path) => match load(&path, screen.work.book.locale) {
+            Outcome::Open(path) => match load(&path, screen.work.book.locale, true) {
                 Ok(opened) => { mind::println!("[CALC] OPENED {} CELLS OF {} RO={}", opened.book.cells(), path, opened.file.read_only as u8); screen.opened(opened); }
                 Err(error) => { mind::println!("[CALC] CANNOT OPEN {}", error); screen.refused(error); }
             },

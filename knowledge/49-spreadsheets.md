@@ -73,7 +73,9 @@ Checked with LibreOffice 24.2.7 on Linux: files it wrote from a workbook of ours
 | More while an `.ods` is read | 2 to 5 MiB |
 | More while an `.ods` is written | 6 to 22 MiB, the file among them |
 
-100 000 rows of 5 cells there: the `.ods` written in 0.92 s and read in 1.29 s; as CSV written in 58 ms and read in 0.20 s (before the reading in parts).
+**These numbers are of a host and do not hold in the system.** A program's heap there gives small objects (up to 256 KiB) 12 MiB in all, in sizes of powers of two (`libmind/src/heap.rs`), and a `BTreeMap` node of 592 bytes takes 1024. A workbook of 100 000 rows and 400 000 cells, 35 MiB on the host, ended `calc` with `memory allocation of 592 bytes failed` in QEMU (x86-64, 512 MiB, a quota of 320 MiB; 2026-12-24, 259-APP-0298). By the heap's sizes, counted on acc-1, 160 000 cells take 14.9 MiB with numbers and 19.8 MiB with short texts, so about 120 000 and 95 000 of them fit. A program that keeps very many small objects has to be tried in the system.
+
+100 000 rows of 5 cells on acc-1: the `.ods` written in 0.92 s and read in 1.29 s; as CSV written in 58 ms and read in 0.20 s (before the reading in parts).
 
 **CSV has no standard way to say what it is.** What `calc` goes by:
 

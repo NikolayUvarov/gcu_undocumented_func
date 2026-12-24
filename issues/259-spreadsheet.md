@@ -87,7 +87,9 @@
 - **2026-12-24, [259-APP-0295](../issues-done/259-APP-0295-circles-and-wide-tables.done):** some circles had `calc` compute for ever; mended, and compared with every path from each cell to each. A change in a wide table of different formulas is computed again up to 300 times faster.
 - **2026-12-24, [259-APP-0296](../issues-done/259-APP-0296-formats-by-conditions.done):** formats by conditions: looks by a value, a text, a day or a formula, colours, bars and signs by a number, kept in the `.ods` file as LibreOffice has them.
 - **2026-12-24, [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done):** `.xlsx` read and written, compared with LibreOffice on 142 workbooks, 140 of them of other people. Not opened in Excel itself yet.
-- **Next:** charts; `--eval` and `--to csv` for scripts; files read in a parser session.
+- **2026-12-24, [259-APP-0298](../issues-done/259-APP-0298-calc-for-scripts.done):** `calc FILE --line …` for scripts: values, a sheet as CSV, a book as another kind of file. `TODAY()` had been 30 years late since 0288 and is right now.
+- **Open, found with 0298:** a sheet of 100 000 rows and 400 000 cells ends the program in the system: the heap has 12 MiB for small objects, and a book is made of them. On the host, where the earlier numbers were taken, it opens in 35 MiB. So the last acceptance criterion does not hold yet.
+- **Next:** cells kept so that a large sheet fits; charts; files read in a parser session.
 
 ## Acceptance criteria
 
