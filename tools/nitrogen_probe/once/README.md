@@ -3,7 +3,12 @@
 The APK presents the pending operation on a connected phone. The
 trusted PC prepares the payload and controls USB. This is a lab tool
 for [100005-MOB-0083](../../../issues/100005-MOB-0083-xiaomi-max-backup-boot.md).
-Version 4 adds the interrupt return probe (`vector`) and distinguishes the read-only SDCC2 pad probe, the pre-interrupt
+Version 5 adds a distinct `init` confirmation for a RAM-only kernel
+and its first EL0 task. No previous mode accepts that confirmation.
+Use it only for a reviewed one-CPU package after matching the package
+hash and the controls. Keep USB connected. After 100 s without a
+return, use Power. A dead tick can prevent the trial reset.
+The app also offers the interrupt return probe (`vector`) and distinguishes the read-only SDCC2 pad probe, the pre-interrupt
 kernel test (`milestone`) and the separate timer test (`timer`). Each
 operation requires its own foreground confirmation. An earlier APK cannot confirm a vector request. Never substitute
 an approval for another mode. Before `--mode vector`, check the
@@ -42,7 +47,7 @@ in the host runner. It uses a single FASTBOOT RAM download. No permanent
 boot selection is stored. Windows may need elevation for the temporary
 FASTBOOT share. The helper alone cannot reboot the phone.
 
-For `--mode milestone` use the version 4 APK and the same serial.
+For `--mode milestone` use the version 5 APK and the same serial.
 The host checks the unlocked nitrogen build before arming. Approval
 is specific to a single request and describes a RAM-only test with
 a timed PSCI reset and possible need for manual recovery. It gives no

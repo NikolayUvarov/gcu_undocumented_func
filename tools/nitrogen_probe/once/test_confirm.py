@@ -95,6 +95,12 @@ class RequestTest(unittest.TestCase):
                                                  sleep=self.step), approved == requested)
                 self.assertEqual(self.actions[-3:], [requested, "take", "cancel"])
 
+    def test_init_does_not_arm_over_a_locked_display(self):
+        self.policy = self.policy.replace("showing=false", "showing=true")
+        with self.assertRaises(confirm.NotForeground):
+            confirm.request(self.shell, "init")
+        self.assertFalse(self.actions)
+
     def test_vector_requires_its_own_visible_window(self):
         self.displays = "mCurrentFocus=Window{94ac u0 com.android.settings/.Settings}"
         with self.assertRaises(confirm.NotForeground):
