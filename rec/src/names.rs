@@ -10,18 +10,21 @@ pub fn stem((year, month, day): (u32, u32, u32), seconds: u32) -> String {
 /// The name on a machine with no clock: `recording-007`.
 pub fn undated(n: usize) -> String { format!("recording-{:03}", n) }
 
-/// What the files a recording may be in end with: the sound as it is, and FLAC (269-APP-0272).
+/// What the files a recording may be in end with: the sound as it is, FLAC (269-APP-0272), and Opus (269-APP-0273).
 pub const WAV: &str = ".wav";
 pub const FLAC: &str = ".flac";
-pub const KINDS: [&str; 2] = [WAV, FLAC];
+pub const OPUS: &str = ".opus";
+pub const KINDS: [&str; 3] = [WAV, FLAC, OPUS];
 
 /// A file's name before its ending, and the ending; None: no recording's.
 pub fn split(file: &str) -> Option<(&str, &'static str)> { KINDS.iter().find_map(|&kind| Some((file.strip_suffix(kind)?, kind))) }
 
-/// The kind of files a word stands for, `wav` or `flac`.
+/// The kind of files a word stands for, `wav`, `flac` or `opus`.
 pub fn kind(word: &str) -> Option<&'static str> { KINDS.into_iter().find(|kind| kind[1..].eq_ignore_ascii_case(word)) }
-/// How a kind is called: `WAV`, `FLAC`.
+/// How a kind is called: `WAV`, `FLAC`, `OPUS`.
 pub fn called(kind: &str) -> String { kind[1..].to_uppercase() }
+/// The kind after `kind`, the first after the last.
+pub fn next(kind: &str) -> &'static str { KINDS[KINDS.iter().position(|&k| k == kind).map_or(0, |at| (at + 1) % KINDS.len())] }
 
 /// The file of part `n`, from 1 on: a recording longer than one file goes on in `-2.wav`, `-3.wav`, …
 pub fn part(stem: &str, n: usize, kind: &str) -> String { if n <= 1 { format!("{}{}", stem, kind) } else { format!("{}-{}{}", stem, n, kind) } }

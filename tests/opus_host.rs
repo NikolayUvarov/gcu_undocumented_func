@@ -10,8 +10,12 @@ mod flac;
 #[allow(dead_code)]
 #[path = "../libmind/src/ogg.rs"]
 mod ogg;
+#[allow(dead_code)]
 #[path = "../libmind/src/opus.rs"]
 mod opus;
+#[allow(dead_code)]
+#[path = "../libmind/src/resample.rs"]
+mod resample;
 
 use opus::ogg::{Decoder, Error};
 

@@ -2,7 +2,8 @@
 #![no_main]
 // rec: a voice recorder (269-APP-0270). It records the microphone into data/recordings/, on the medium every second, with a
 // pause, marks and a level meter; a file a power cut left is completed at the next start. The recordings are played back,
-// renamed and put into a trash for 30 days from a list (269-APP-0271). They are WAV or FLAC files (269-APP-0272).
+// renamed and put into a trash for 30 days from a list (269-APP-0271). They are WAV, FLAC (269-APP-0272) or Opus files
+// (269-APP-0273).
 extern crate alloc;
 
 #[path = "../../play/src/buttons.rs"]
@@ -14,6 +15,7 @@ mod notes;
 #[path = "../../play/src/output.rs"]
 mod output;
 mod shelf;
+mod speech;
 mod stream;
 mod tape;
 mod view;
@@ -31,7 +33,7 @@ use mind::ipc::Endpoint;
 use mind::keys::Key;
 use mind::sys::Error;
 use mind::voice::{Source, Wav};
-use mind::flacenc;
+use mind::{flacenc, opus::enc as opus};
 use notes::Notes;
 use output::{Output, BUFFER, FRAMES_PER_BUFFER, PRIME};
 use tape::{Disk, Tape};
@@ -43,7 +45,7 @@ mind::request!(REQUEST_FILES);
 
 /// Where recordings are kept, and all of the disk `rec` reaches.
 const PLACE: &str = "data/recordings";
-/// What the user chose in the list, beside the recordings: `format=flac`.
+/// What the user chose in the list, beside the recordings: `format=opus`.
 const CHOICES: &str = "rec.conf";
 const RATE: u32 = AUDIO_RATE as u32;
 /// A recording goes on in a new file after so long, unless `--split` says otherwise; and the longest it may say.
@@ -63,7 +65,7 @@ const STEP_MS: u64 = 10_000;
 /// How often the screen follows the level.
 const DRAW_MS: u64 = 100;
 
-const USAGE: &str = "REC [TIME] [--mono|--stereo] [--format wav|flac] [--split TIME] [--wav FILE]  (TIME: 30, 90s, 5m, 2h)";
+const USAGE: &str = "REC [TIME] [--mono|--stereo] [--format wav|flac|opus] [--split TIME] [--wav FILE]  (TIME: 30, 90s, 5m, 2h)";
 
 #[derive(Default)]
 struct Options { seconds: Option<u64>, channels: Option<u16>, kind: Option<&'static str>, split: Option<u64>, wav: Option<String> }
@@ -172,9 +174,9 @@ impl Disk for Store {
         self.room = room()?;
         Ok(())
     }
-    fn end(&mut self, header: &[u8], size: u64) -> Result<(), Fault> {
+    fn end(&mut self, at: u64, part: &[u8], size: u64) -> Result<(), Fault> {
         let Some((mut file, _)) = self.file.take() else { return Ok(()) };
-        file.write_at(0, header)?;
+        if !part.is_empty() { file.write_at(at as usize, part)?; }
         if file.size() as u64 > size { file.truncate(size as usize)?; }
         Ok(file.flush()?)
     }
@@ -277,12 +279,28 @@ impl stream::Bytes for Reel {
     fn read(&self, at: u64, out: &mut [u8]) -> usize { self.0.read_at(at as usize, out).unwrap_or_else(|error| { mind::println!("[REC] NOT READ: {:?}", error); 0 }) }
 }
 
-/// A recording's sound: the samples of a WAV as they are in its file, or a FLAC stream's.
-enum Take { Plain { file: Reel, channels: usize, bytes: Vec<u8> }, Packed(stream::Reader<Reel>) }
+/// A recording's sound: the samples of a WAV as they are in its file, or those of a FLAC or an Opus stream.
+enum Take { Plain { file: Reel, channels: usize, bytes: Vec<u8> }, Packed(stream::Reader<Reel>), Speech(alloc::boxed::Box<speech::Reader<Reel>>) }
+
+impl Take {
+    fn open(name: &str, format: wav::Format) -> Result<Option<Self>, mind::fs::Error> {
+        let file = File::open(&path(name))?;
+        let size = file.size() as u64;
+        Ok(match kind(name) {
+            names::FLAC => stream::Reader::open(Reel(file), size).map(Take::Packed),
+            names::OPUS => speech::Reader::open(Reel(file), size).map(|reader| Take::Speech(alloc::boxed::Box::new(reader))),
+            _ => Some(Take::Plain { file: Reel(file), channels: format.channels as usize, bytes: Vec::new() }),
+        })
+    }
+}
 
 impl deck::Sound for Take {
     fn read(&mut self, frame: u64, out: &mut [i16]) -> usize {
-        let (file, channels, bytes) = match self { Take::Plain { file, channels, bytes } => (file, *channels, bytes), Take::Packed(reader) => return reader.read(frame, out) };
+        let (file, channels, bytes) = match self {
+            Take::Plain { file, channels, bytes } => (file, *channels, bytes),
+            Take::Packed(reader) => return reader.read(frame, out),
+            Take::Speech(reader) => return reader.read(frame, out),
+        };
         let one = channels * 2;
         bytes.resize(out.len() / 2 * one, 0);
         let got = stream::Bytes::read(file, wav::HEADER as u64 + frame * one as u64, bytes) / one;
@@ -308,8 +326,7 @@ impl Playing {
         let deck = Deck::new(format.rate, frames);
         let marks = read_notes(&names::notes(name), deck.length()).marks;
         mind::println!("[REC] PLAYING {}, {} MS, {} MARKS", name, deck.length(), marks.len());
-        let sound = if flac(name) { Take::Packed(reader(name).map_err(failed)?.ok_or_else(|| format!("{} is no recording", name))?) }
-            else { Take::Plain { file: Reel(File::open(&path(name)).map_err(failed)?), channels: format.channels as usize, bytes: Vec::new() } };
+        let sound = Take::open(name, format).map_err(failed)?.ok_or_else(|| format!("{} is no recording", name))?;
         Ok(Self { name: String::from(name), sound, deck, output: Output::new(), marks, held: false })
     }
 
@@ -490,7 +507,7 @@ fn exists(name: &str) -> bool { mind::fs::metadata(&path(name)).is_ok() }
 // Whether there is a recording of that name, of whatever kind: two would have their marks in one file.
 fn taken(name: &str) -> bool { names::split(name).is_some_and(|(stem, _)| names::KINDS.iter().any(|&kind| exists(&names::part(stem, 1, kind)))) }
 
-fn flac(name: &str) -> bool { name.ends_with(names::FLAC) }
+fn kind(name: &str) -> &'static str { names::split(name).map_or(names::WAV, |(_, kind)| kind) }
 
 // What the user asks of the list: a new name, the trash and back. `sure`: what was asked to be removed for good, once.
 fn manage(view: &mut View, act: Act, sure: &mut Option<String>) {
@@ -542,27 +559,33 @@ fn whole(name: &str) -> Result<Option<Length>, mind::fs::Error> {
     let (state, size) = state(name)?;
     Ok(match state {
         State::Whole(format, frames) => Some(Length { format, frames, bytes: sound(name, format, frames, size) }),
-        State::Cut(format, frames) if flac(name) && frames > 0 => Some(Length { format, frames, bytes: sound(name, format, frames, size) }),
+        // One completed after a cut, or still being written, says how much there is of it.
+        State::Cut(format, frames) if kind(name) != names::WAV && frames > 0 => Some(Length { format, frames, bytes: sound(name, format, frames, size) }),
         _ => None,
     })
 }
 
-fn sound(name: &str, format: wav::Format, frames: u64, size: u64) -> u64 { if flac(name) { size - flacenc::HEADER as u64 } else { frames * format.frame() as u64 } }
+fn sound(name: &str, format: wav::Format, frames: u64, size: u64) -> u64 {
+    match kind(name) { names::FLAC => size - flacenc::HEADER as u64, names::OPUS => size - opus::HEADER as u64, _ => frames * format.frame() as u64 }
+}
 
 fn state(name: &str) -> Result<(State, u64), mind::fs::Error> {
     let (mut head, file) = ([0; wav::HEADER], File::open(&path(name))?);
-    let got = file.read_at(0, &mut head)?;
     let size = file.size() as u64;
-    Ok((if flac(name) { stream::state(&head[..got], size) } else { wav::state(&head[..got], size) }, size))
+    if kind(name) == names::OPUS { return Ok((speech::state(&Reel(file), size), size)); }
+    let got = file.read_at(0, &mut head)?;
+    Ok((if kind(name) == names::FLAC { stream::state(&head[..got], size) } else { wav::state(&head[..got], size) }, size))
 }
 
-fn reader(name: &str) -> Result<Option<stream::Reader<Reel>>, mind::fs::Error> {
+// The end of the last whole block or page of a stream whose stop never came, and the frames up to it.
+fn last(name: &str) -> Result<Option<(u64, u64)>, mind::fs::Error> {
     let file = File::open(&path(name))?;
     let size = file.size() as u64;
-    Ok(stream::Reader::open(Reel(file), size))
+    if kind(name) == names::OPUS { return Ok(speech::last(&Reel(file), size).map(|(end, frames, _)| (end, frames))); }
+    Ok(stream::Reader::open(Reel(file), size).and_then(|mut reader| reader.last()))
 }
 
-// The recording `name`, its header written if its stop never came; None: no sound in it, or not `rec`'s.
+// The recording `name`, completed if its stop never came; None: no sound in it, or not `rec`'s.
 fn complete(name: &str) -> Result<Option<Length>, mind::fs::Error> {
     let (state, size) = state(name)?;
     let empty = || { mind::fs::remove(&path(name))?; mind::println!("[REC] {}: CUT BEFORE ANY SOUND WAS IN IT, REMOVED", name); Ok(None) };
@@ -572,20 +595,25 @@ fn complete(name: &str) -> Result<Option<Length>, mind::fs::Error> {
         State::Empty => return empty(),
         State::Cut(format, frames) => (format, frames),
     };
-    let (end, frames) = if !flac(name) { (wav::HEADER as u64 + said * format.frame() as u64, said) } else {
-        match reader(name)?.and_then(|mut reader| reader.last()) {
+    let kind = kind(name);
+    let (end, frames) = if kind == names::WAV { (wav::HEADER as u64 + said * format.frame() as u64, said) } else {
+        match last(name)? {
             // Completed before, and nothing was written since.
             Some((end, frames)) if end == size && frames == said => return whole(name),
             Some(last) => last,
-            None if size < (flacenc::HEADER + flacenc::LONGEST) as u64 => return empty(),
+            None if size < if kind == names::FLAC { flacenc::HEADER + flacenc::LONGEST } else { opus::HEADER + opus::PAGE } as u64 => return empty(),
             None => { mind::println!("[REC] {}: NO WHOLE BLOCK OF SOUND NEAR ITS END, LEFT AS IT IS", name); return Ok(None); }
         }
     };
     let mut file = File::open_mode(&path(name), MODE_WRITE)?;
     // One that has grown meanwhile is still being written.
     if end < size && file.size() as u64 == size { file.truncate(end as usize)?; }
-    if flac(name) { file.write_at(0, &flacenc::head(format.rate, format.channels, &flacenc::Whole { frames, ..Default::default() }))?; }
-    else { file.write_at(0, &wav::header(format, Some((end - wav::HEADER as u64) as u32)))?; }
+    match kind {
+        names::FLAC => file.write_at(0, &flacenc::head(format.rate, format.channels, &flacenc::Whole { frames, ..Default::default() })).map(|_| ())?,
+        // Its pages count the frames: with what a cut left of one gone, nothing is to be written.
+        names::OPUS => {}
+        _ => file.write_at(0, &wav::header(format, Some((end - wav::HEADER as u64) as u32))).map(|_| ())?,
+    }
     file.flush()?;
     mind::println!("[REC] {}: ITS STOP NEVER CAME, COMPLETED WITH {} MS", name, frames * 1000 / format.rate as u64);
     Ok(Some(Length { format, frames, bytes: sound(name, format, frames, end) }))
@@ -616,7 +644,7 @@ fn asked(view: &mut View) -> Option<Act> {
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
-    mind::about!("rec — a voice recorder: the microphone into WAV or FLAC files in data/recordings/.\nUsage: rec [TIME] [--mono|--stereo] [--format wav|flac] [--split TIME] [--wav FILE]\nR records, Space pauses (the microphone is let go) and goes on, M marks the place, S stops, Q or Esc stops and closes; the words of the bottom line do the same by a press. With TIME (30, 90s, 5m, 2h) it records at once, for that long, and ends. A file is 16-bit at 48 kHz, named by the date and time it began (2026-12-13_1423_07.wav): WAV has the sound as it is, FLAC the same sound in fewer bytes; F in the list changes between the two, which is remembered, and --format says it for one run. It has one channel where both carry the same sound, or as --mono or --stereo says; after an hour, or --split, it goes on in a new one (…-2.wav) with nothing lost between. Sound is written every second, so a power cut loses at most the last one, and the next start completes the file. The marks, and where sound was lost, are kept beside it (.json). It stops by itself when the disk has only its reserve left: a twentieth of it, at most 256 MB.\nThe list has the recordings there are. Enter, or a press on the one under the cursor, plays it: Space pauses, the left and right arrows go 10 s back and on, - and + play it from half to twice as fast at the same pitch, B and N go from mark to mark, a press on the bar goes to that place, S stops. N gives a recording another name, D puts it into the trash, where it stays for 30 days, T shows the trash: R brings one back, D pressed twice removes it for good.\n--wav records a 48 kHz WAV file at its own pace instead of the microphone, for tests.");
+    mind::about!("rec — a voice recorder: the microphone into WAV, FLAC or Opus files in data/recordings/.\nUsage: rec [TIME] [--mono|--stereo] [--format wav|flac|opus] [--split TIME] [--wav FILE]\nR records, Space pauses (the microphone is let go) and goes on, M marks the place, S stops, Q or Esc stops and closes; the words of the bottom line do the same by a press. With TIME (30, 90s, 5m, 2h) it records at once, for that long, and ends. A file is 16-bit at 48 kHz, named by the date and time it began (2026-12-13_1423_07.wav): WAV has the sound as it is, FLAC the same sound in fewer bytes, OPUS speech alone in 3 KB a second; F in the list goes from one to the next, which is remembered, and --format says it for one run. It has one channel where both carry the same sound, or as --mono or --stereo says; after an hour, or --split, it goes on in a new one (…-2.wav) with nothing lost between. Sound is written every second, so a power cut loses at most the last one, and the next start completes the file. The marks, and where sound was lost, are kept beside it (.json). It stops by itself when the disk has only its reserve left: a twentieth of it, at most 256 MB.\nThe list has the recordings there are. Enter, or a press on the one under the cursor, plays it: Space pauses, the left and right arrows go 10 s back and on, - and + play it from half to twice as fast at the same pitch, B and N go from mark to mark, a press on the bar goes to that place, S stops. N gives a recording another name, D puts it into the trash, where it stays for 30 days, T shows the trash: R brings one back, D pressed twice removes it for good.\n--wav records a 48 kHz WAV file at its own pace instead of the microphone, for tests.");
     let Some(mut options) = options(mind::process::args_str()) else { mind::println!("USAGE: {}", USAGE); return };
     let mut input = match options.wav.as_deref().map_or(Ok(Input::Microphone), Input::file) { Ok(input) => input, Err(why) => { mind::println!("[REC] {}", why.to_uppercase()); return; } };
     let mut view = View::open(boot);
@@ -677,7 +705,7 @@ fn main(boot: &'static BootInfo) {
                     } }
                 }
                 Act::Format => {
-                    let kind = if options.kind == Some(names::FLAC) { names::WAV } else { names::FLAC };
+                    let kind = names::next(options.kind.unwrap_or(names::WAV));
                     (options.kind, view.records) = (Some(kind), names::called(kind));
                     mind::println!("[REC] RECORDS {} FROM NOW ON", view.records);
                     if let Err(error) = keep_kind(kind) { view.said = format!("{} until rec is closed: the choice is not kept: {:?}", view.records, error); }

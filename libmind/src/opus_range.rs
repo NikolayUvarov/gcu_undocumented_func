@@ -1,8 +1,11 @@
 //! Opus's range decoder (RFC 6716 section 4.1), after the reference implementation's `entdec.c`: symbols from the
-//! front of a frame, raw bits from its back, and the bits used so far in whole and eighth bits.
+//! front of a frame, raw bits from its back, and the bits used so far in whole and eighth bits. And the encoder of what
+//! the speech layer writes, after `entenc.c` (269-APP-0273).
 //! A port of code of RFC 6716's Appendix A: Copyright 1994-2011 IETF Trust, Xiph.Org, Skype Limited, Octasic, Jean-Marc
 //! Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo; BSD-3-Clause,
 //! LICENSES/BSD-3-Clause-opus.txt.
+
+use alloc::vec::Vec;
 
 const SYM_BITS: u32 = 8;
 const CODE_TOP: u32 = 1 << 31;
@@ -178,4 +181,77 @@ impl<'a> Range<'a> {
 
     /// Gives up the last `bytes` of the frame (the redundant CELT frame of a SILK or hybrid one).
     pub fn shrink(&mut self, bytes: u32) { self.storage -= bytes.min(self.storage); }
+}
+
+/// What a range decoder reads, written: symbols only, as the speech layer has no raw bits.
+#[derive(Clone)]
+pub struct Writer {
+    buf: Vec<u8>,
+    /// The state after the last symbol: the decoder has the same once it has read as many.
+    pub rng: u32,
+    val: u32,
+    // A byte not yet safe from a carry, and how many of ones follow it.
+    rem: Option<u8>,
+    ext: u32,
+}
+
+impl Writer {
+    pub fn new() -> Self { Writer { buf: Vec::new(), rng: CODE_TOP, val: 0, rem: None, ext: 0 } }
+
+    // Nine bits: a byte and the carry into those before it.
+    fn carry_out(&mut self, c: u32) {
+        if c == 255 { self.ext += 1; return; }
+        let carry = (c >> SYM_BITS) as u8;
+        if let Some(rem) = self.rem { self.buf.push(rem.wrapping_add(carry)); }
+        for _ in 0..self.ext { self.buf.push(255u8.wrapping_add(carry)); }
+        (self.ext, self.rem) = (0, Some(c as u8));
+    }
+
+    fn normalize(&mut self) {
+        while self.rng <= CODE_BOT {
+            self.carry_out(self.val >> 23);
+            self.val = (self.val << SYM_BITS) & (CODE_TOP - 1);
+            self.rng <<= SYM_BITS;
+        }
+    }
+
+    /// A bit whose chance of being one is 1/2^logp.
+    pub fn bit_logp(&mut self, one: bool, logp: u32) {
+        let s = self.rng >> logp;
+        let r = self.rng - s;
+        if one { self.val += r; }
+        self.rng = if one { s } else { r };
+        self.normalize();
+    }
+
+    /// A symbol by an inverse cumulative table of 256.
+    pub fn icdf(&mut self, symbol: usize, icdf: &[u8]) {
+        let r = self.rng >> 8;
+        if symbol > 0 {
+            self.val += self.rng - r * icdf[symbol - 1] as u32;
+            self.rng = r * (icdf[symbol - 1] - icdf[symbol]) as u32;
+        } else {
+            self.rng -= r * icdf[0] as u32;
+        }
+        self.normalize();
+    }
+
+    /// The fewest bytes that are read as the symbols written, whatever follows them.
+    pub fn done(mut self) -> Vec<u8> {
+        let mut l = 32 - ilog(self.rng);
+        let mut mask = (CODE_TOP - 1) >> l;
+        let mut end = (self.val + mask) & !mask;
+        if end | mask >= self.val + self.rng {
+            l += 1;
+            mask >>= 1;
+            end = (self.val + mask) & !mask;
+        }
+        while l > 0 {
+            self.carry_out(end >> 23);
+            end = (end << SYM_BITS) & (CODE_TOP - 1);
+            l -= SYM_BITS as i32;
+        }
+        if self.rem.is_some() || self.ext > 0 { self.carry_out(0); }
+        self.buf
+    }
 }

@@ -74,7 +74,11 @@ The list is a view over the recordings as objects, not a directory tree of its o
 - **[269-APP-0271](../issues-done/269-APP-0271-rec-plays-renames-and-keeps-its-recordings.done)** (2026-12-24): the list in `rec`. It plays a recording from any place or mark at 0.5 to 2 times the speed with the pitch kept, renames it with its marks, and keeps the deleted ones for 30 days; `rec_list_check` in the `audio` suite. Copying to another disk stays with `fm`, since `rec` reaches only its own directory.
   - The suites run on 0270 and 0271 together (2026-12-24, x86-64 in QEMU under TCG): `audio` and `shell` passed. `tablet` failed: its check pressed a fixed row of `wm`'s menu for `play`, and `rec` had moved it down by one. `wm` was not reached. 0272 mends the check and runs both again.
 - **[269-APP-0272](../issues-done/269-APP-0272-rec-records-in-flac.done)** (2026-12-24): a FLAC encoder, `mind::flacenc`, and `rec`'s recordings in FLAC when the user chooses it; `rec_flac_check` in the `audio` suite.
-- **Next:** an Opus encoder.
+  - The suites `tablet`, `wm` and `audio` run on it (a1e4ffaaa, 2026-12-24, x86-64 in QEMU under TCG, 4 CPUs): all three passed.
+- **[269-APP-0273](../issues-done/269-APP-0273-rec-records-speech-in-opus.done)** (2026-12-24): an encoder of speech in Opus, `mind::opus::enc`, and `rec`'s recordings in Ogg Opus at about 23 kbit/s; `rec_opus_check` in the `audio` suite.
+  - The suites `audio`, `tablet` and `wm` run on it.
+- **The criteria met in QEMU and on the host:** all of them but one. The QEMU checks are in the `audio` suite (`rec_check`, `rec_list_check`, `rec_flac_check`, `rec_opus_check`), not in one of their own.
+- **Left of this task:** a 10-minute recording on a real machine, its overruns counted.
 - **Waits on others:** who may have the microphone and the mark while it is open ([205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md)); a real microphone ([551](551-sound-on-pcs.md)).
 
 ## Related
