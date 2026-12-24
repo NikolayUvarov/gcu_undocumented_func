@@ -1,20 +1,21 @@
-//! The cover in a file's tags on play's screen (268-APP-0264): a JPEG or PNG shrunk as its rows come, so that a large one
+//! A picture on a screen of cells (268-APP-0264, 266-APP-0276): a JPEG or PNG shrunk as its rows come, so that a large one
 //! is never held whole, and drawn with the quarter blocks (U+2580 to U+259F), four dots of two colours in a cell. No
 //! system calls: tested on the host by tests/play_host.rs.
+use crate::{jpegdec, png};
 use alloc::vec::Vec;
-use mind::{jpegdec, png};
 
-/// The longest side kept, in dots: twice what the largest cover on the screen has.
-const SIDE: usize = 128;
 /// The widest or tallest picture read.
 const LIMIT: usize = 4096;
+/// The kind of a picture that is an eighth of what is stored.
+const EIGHTH: &str = "PROGRESSIVE JPEG";
 /// Pixels decoded between two calls of `between`.
 const PART: usize = 1 << 16;
 
-pub struct Cover {
+pub struct Picture {
     /// "JPEG" or "PNG", and the size it is stored at.
     pub kind: &'static str, pub stored: (usize, usize),
-    width: usize, height: usize, dots: Vec<u32>,
+    /// The dots kept, 0xRRGGBB, row by row.
+    pub width: usize, pub height: usize, pub dots: Vec<u32>,
 }
 
 /// The block for each choice of the dots (1 the upper left, 2 the upper right, 4 the lower left, 8 the lower right).
@@ -31,13 +32,14 @@ impl Sum {
     fn mean(&self) -> u32 { self.channels.iter().fold(0, |p, &sum| p << 8 | (sum + self.count / 2) / self.count.max(1)) }
 }
 
-/// A picture shrunk to SIDE on its longer side, never enlarged, from its rows as they come.
+/// A picture shrunk to fit in some dots, never enlarged, from its rows as they come.
 struct Shrink<'b> { rows: usize, width: usize, height: usize, columns: Vec<usize>, sums: Vec<Sum>, dots: Vec<u32>, decoded: usize, between: &'b mut dyn FnMut() }
 
 impl<'b> Shrink<'b> {
-    fn new((w, h): (usize, usize), between: &'b mut dyn FnMut()) -> Self {
-        let longest = w.max(h).max(SIDE);
-        let (width, height) = ((w * SIDE / longest).max(1), (h * SIDE / longest).max(1));
+    fn new((w, h): (usize, usize), most: (usize, usize), between: &'b mut dyn FnMut()) -> Self {
+        let (across, down) = (most.0.clamp(1, w), most.1.clamp(1, h));
+        // The side that must shrink more says by how much.
+        let (width, height) = if w * down >= h * across { (across, (h * across / w).max(1)) } else { ((w * down / h).max(1), down) };
         Self { rows: h, width, height, columns: (0..w).map(|x| x * width / w).collect(), sums: alloc::vec![Sum::default(); width], dots: Vec::with_capacity(width * height), decoded: 0, between }
     }
 
@@ -52,43 +54,52 @@ impl<'b> Shrink<'b> {
         if self.decoded >= PART { self.decoded = 0; (self.between)(); }
     }
 
-    fn cover(self, kind: &'static str, stored: (usize, usize)) -> Result<Cover, &'static str> {
+    fn picture(self, kind: &'static str, stored: (usize, usize)) -> Result<Picture, &'static str> {
         if self.dots.len() != self.width * self.height { return Err("a picture of fewer rows than it says"); }
-        Ok(Cover { kind, stored, width: self.width, height: self.height, dots: self.dots })
+        Ok(Picture { kind, stored, width: self.width, height: self.height, dots: self.dots })
     }
 }
 
-impl Cover {
-    /// `between` is called every `PART` pixels: a large picture takes longer than the sound that is queued. A progressive
-    /// JPEG gives an eighth of its size, which is enough for the dots of most (268-APP-0265).
-    pub fn decode(data: &[u8], between: &mut dyn FnMut()) -> Result<Self, &'static str> {
-        let (kind, stored) = if let Some(size) = png::size(data) { ("PNG", size) } else if let Some(size) = jpegdec::size(data) { ("JPEG", size) } else { return Err("neither a JPEG nor a PNG") };
+/// What `data` is, "JPEG" or "PNG", and the size it is stored at; its beginning is enough.
+pub fn size(data: &[u8]) -> Option<(&'static str, (usize, usize))> { png::size(data).map(|size| ("PNG", size)).or_else(|| jpegdec::size(data).map(|size| ("JPEG", size))) }
+
+impl Picture {
+    /// Shrunk to fit in `most` dots across and down; what is clear in it is `under`. `between` is called every `PART`
+    /// pixels: a large picture takes longer than the sound that is queued. A progressive JPEG gives an eighth of its size,
+    /// which is enough for the dots of most covers (268-APP-0265).
+    pub fn decode(data: &[u8], under: u32, most: (usize, usize), between: &mut dyn FnMut()) -> Result<Self, &'static str> {
+        let (kind, stored) = size(data).ok_or("neither a JPEG nor a PNG")?;
         let (w, h) = stored;
         if w == 0 || h == 0 || w > LIMIT || h > LIMIT { return Err("too large a picture, or an empty one"); }
-        let mut whole = Shrink::new(stored, between);
-        let decoded = if kind == "PNG" { png::decode(data, 0, LIMIT, &mut |y, row| whole.row(y, row)) } else { jpegdec::decode(data, LIMIT, &mut |y, row| whole.row(y, row)) };
-        if decoded != Err(jpegdec::PROGRESSIVE) { return decoded.and_then(|_| whole.cover(kind, stored)); }
-        let mut small = Shrink::new((w.div_ceil(8), h.div_ceil(8)), whole.between);
+        let mut whole = Shrink::new(stored, most, between);
+        let decoded = if kind == "PNG" { png::decode(data, under, LIMIT, &mut |y, row| whole.row(y, row)) } else { jpegdec::decode(data, LIMIT, &mut |y, row| whole.row(y, row)) };
+        if decoded != Err(jpegdec::PROGRESSIVE) { return decoded.and_then(|_| whole.picture(kind, stored)); }
+        let mut small = Shrink::new((w.div_ceil(8), h.div_ceil(8)), most, whole.between);
         jpegdec::preview(data, LIMIT, &mut |y, row| small.row(y, row))?;
-        small.cover("PROGRESSIVE JPEG", stored)
+        small.picture(EIGHTH, stored)
     }
+
+    /// Whether it was shrunk from all of its pixels, and not from an eighth of them.
+    pub fn whole(&self) -> bool { self.kind != EIGHTH }
 
     /// The cells it takes in at most `cols` by `rows`, its shape kept: a cell is twice as tall as wide.
     pub fn fit(&self, cols: usize, rows: usize) -> (usize, usize) { fit(self.stored, cols, rows) }
 
-    /// The cells of a picture `cols` by `rows`, in order: the character, its colour and the ground's.
-    pub fn cells(&self, cols: usize, rows: usize) -> impl Iterator<Item = (usize, usize, char, u32, u32)> + '_ {
+    /// A cell of a picture `cols` by `rows`: the character, its colour and the ground's.
+    pub fn cell(&self, x: usize, y: usize, cols: usize, rows: usize) -> (char, u32, u32) {
         // The mean of the dots kept that fall in a dot shown, one of them at least.
-        let dot = move |x: usize, y: usize| {
+        let dot = |x: usize, y: usize| {
             let span = |at: usize, of: usize, side: usize| { let from = at * side / of; from..((at + 1) * side / of).max(from + 1) };
             let mut sum = Sum::default();
             for y in span(y, rows * 2, self.height) { for x in span(x, cols * 2, self.width) { sum.add(self.dots[y * self.width + x]); } }
             sum.mean()
         };
-        (0..rows).flat_map(move |y| (0..cols).map(move |x| {
-            let (ch, fg, bg) = block([dot(x * 2, y * 2), dot(x * 2 + 1, y * 2), dot(x * 2, y * 2 + 1), dot(x * 2 + 1, y * 2 + 1)]);
-            (x, y, ch, fg, bg)
-        }))
+        block([dot(x * 2, y * 2), dot(x * 2 + 1, y * 2), dot(x * 2, y * 2 + 1), dot(x * 2 + 1, y * 2 + 1)])
+    }
+
+    /// Its cells in order, each with its column and row.
+    pub fn cells(&self, cols: usize, rows: usize) -> impl Iterator<Item = (usize, usize, char, u32, u32)> + '_ {
+        (0..rows).flat_map(move |y| (0..cols).map(move |x| { let (ch, fg, bg) = self.cell(x, y, cols, rows); (x, y, ch, fg, bg) }))
     }
 }
 

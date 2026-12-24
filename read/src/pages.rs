@@ -58,7 +58,7 @@ impl Pager {
             None => {
                 if self.laid.len() >= KEPT { self.laid.remove(0); }
                 let (blocks, length) = book.chapter(chapter);
-                self.laid.push((chapter, Laid::new(&blocks, length, self.setting.width, &self.hyphens)));
+                self.laid.push((chapter, Laid::new(&blocks, length, self.setting.width, self.setting.rows, &self.hyphens)));
                 self.laid.len() - 1
             }
         };
@@ -93,14 +93,18 @@ impl Pager {
     fn begin_at(&mut self, book: &dyn Book, top: Spot) { self.top = top; self.place = self.place_of(book, top); }
 
     /// What the screen shows now.
-    pub fn page(&mut self, book: &dyn Book) -> Page {
+    pub fn page(&mut self, book: &dyn Book) -> Page { self.page_from(book, self.top) }
+
+    fn page_from(&mut self, book: &dyn Book, top: Spot) -> Page {
         let mut columns = Vec::with_capacity(self.setting.columns);
-        let mut next = Some(self.top).filter(|&top| self.line(book, top).is_some());
+        let mut next = Some(top).filter(|&top| self.line(book, top).is_some());
         for _ in 0..self.setting.columns {
             let mut column = Vec::with_capacity(self.setting.rows);
             while let Some(spot) = next {
                 // A chapter that begins a page ends the column before it.
                 if column.len() == self.setting.rows || spot.line == 0 && !column.is_empty() && !book.joined(spot.chapter) { break; }
+                // A picture is not parted: it begins the next column if it does not fit in this one.
+                if !column.is_empty() && self.line(book, spot).is_some_and(|line| line.kind == Kind::Picture && line.from == 0 && column.len() + line.to > self.setting.rows) { break; }
                 if !(column.is_empty() && self.is_blank(book, spot)) { column.push(spot); }
                 next = self.after(book, spot);
             }
@@ -122,11 +126,31 @@ impl Pager {
     /// The page before: the one this was come to from, or as many lines back.
     pub fn previous(&mut self, book: &dyn Book) -> bool {
         if let Some(top) = self.back.pop() { self.begin_at(book, top); return true; }
-        let was = self.top;
+        // An empty line above the page is as good as on it.
+        let mut was = self.top;
+        while let Some(before) = self.before(book, was).filter(|&before| self.is_blank(book, before)) { was = before; }
         let top = self.up_from(book, was, self.setting.rows * self.setting.columns);
+        let mut top = self.reaching(book, top, was);
+        while top < was && self.is_blank(book, top) { match self.after(book, top) { Some(after) => top = after, None => break } }
         self.begin_at(book, top);
         top != was
     }
+
+    // The first line from `top` on, before `to`, whose page goes on to `to` and does not begin within a picture: one that
+    // did not fit in its column leaves the page shorter.
+    fn reaching(&mut self, book: &dyn Book, top: Spot, to: Spot) -> Spot {
+        let mut from = top;
+        while from < to {
+            if self.within(book, from) == 0 && self.page_from(book, from).next.is_none_or(|next| next >= to) { return from; }
+            match self.after(book, from) { Some(after) => from = after, None => break }
+        }
+        // The line before `to`, from its beginning if it is a picture's.
+        let Some(last) = self.before(book, to).filter(|_| top < to) else { return top };
+        Spot { line: last.line - self.within(book, last), ..last }
+    }
+
+    // How many lines of its picture are before a line.
+    fn within(&mut self, book: &dyn Book, spot: Spot) -> usize { self.line(book, spot).map_or(0, |line| if line.kind == Kind::Picture { line.from } else { 0 }) }
 
     // `lines` lines back from `spot`, but not past the start of a chapter that begins a page, unless `spot` is it.
     fn up_from(&mut self, book: &dyn Book, spot: Spot, lines: usize) -> Spot {
@@ -160,6 +184,7 @@ impl Pager {
         let Some(chapter) = (0..book.chapters()).rev().find(|&chapter| !self.chapter(book, chapter).lines.is_empty()) else { return };
         let last = Spot { chapter, line: self.chapter(book, chapter).lines.len() - 1 };
         let top = self.up_from(book, last, self.setting.rows * self.setting.columns - 1);
+        let top = if self.page_from(book, top).next.is_some() || self.within(book, top) > 0 { self.reaching(book, top, Spot { line: last.line + 1, ..last }) } else { top };
         self.back.clear();
         self.begin_at(book, top);
     }
@@ -174,7 +199,9 @@ impl Pager {
     pub fn show(&mut self, book: &dyn Book, place: Place) {
         if self.shows(book, place) { return; }
         self.go(book, place);
-        let top = self.up_from(book, self.top, (self.setting.rows / 4).min(3));
+        let (was, mut top) = (self.top, self.up_from(book, self.top, (self.setting.rows / 4).min(3)));
+        // With lines above it a picture may not fit any more.
+        while top < was && !self.page_from(book, top).columns.iter().flatten().any(|&shown| shown == was) { match self.after(book, top) { Some(after) => top = after, None => break } }
         self.begin_at(book, top);
     }
 

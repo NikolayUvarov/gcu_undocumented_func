@@ -48,11 +48,12 @@ mod jpegdec;
 #[allow(dead_code)]
 #[path = "../libmind/src/png.rs"]
 mod png;
+#[allow(dead_code)]
+#[path = "../libmind/src/picture.rs"]
+mod picture;
 
 #[path = "../play/src/buttons.rs"]
 mod buttons;
-#[path = "../play/src/cover.rs"]
-mod cover;
 #[path = "../play/src/layout.rs"]
 mod layout;
 #[path = "../play/src/level.rs"]
@@ -64,7 +65,7 @@ mod source;
 #[path = "../play/src/stream.rs"]
 mod stream;
 
-use cover::{block, Cover};
+use picture::{block, Picture};
 use buttons::{lines, place, Press};
 use layout::{Act, Layout, CLOSE, LISTS, NAMING, NOTHING, PLAYING};
 use level::{Level, Levels};
@@ -570,7 +571,7 @@ fn a_press_does_what_is_drawn_there() {
     let short = Layout::new(80, 26, LISTS, 7, 5, 3, 2, None, None);
     assert_eq!((short.at(2, 9), short.at(2, 10), short.scrolled(5)), (Some(Act::Row(2)), None, 0));
     // A cover (268-APP-0264): beside the rest where 40 cells are left, else between the bar and the list; none where it would be small.
-    let square = |cols, rows| cover::fit((600, 600), cols, rows);
+    let square = |cols, rows| picture::fit((600, 600), cols, rows);
     let shown = |cols, rows| Layout::new(cols, rows, PLAYING, 7, 5, 100, 50, None, Some(&square));
     let l = shown(80, 26);
     assert_eq!((l.cover, l.width, l.bar_width, l.top, l.room), (Some((44, 1, 34, 17)), 40, 28, 7, 16));
@@ -582,7 +583,7 @@ fn a_press_does_what_is_drawn_there() {
     // No size breaks it, and what it answers is a row there is or a cell of the bar.
     for buttons in [PLAYING, NAMING, LISTS] { for cols in 0..90 { for rows in 0..30 { for count in [0, 1, 40] {
       for size in [(0, 0), (600, 600), (600, 200), (30, 4000)] {
-        let fit = |cols, rows| cover::fit(size, cols, rows);
+        let fit = |cols, rows| picture::fit(size, cols, rows);
         let l = Layout::new(cols, rows, buttons, 7, 5, count, count / 2, None, Some(&fit));
         if let Some((x, y, w, h)) = l.cover {
             assert!(w > 0 && h >= 6 && x >= 2 && x + w <= cols - 2 && y >= 1 && y + h < l.frame, "{cols} {rows} {size:?}");
@@ -1020,7 +1021,7 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     let read = |name: &str| std::fs::read(format!("tests/data/images/{name}")).unwrap();
     // Not enlarged: 64 by 40 flat halves, in cells of four dots, each dot sixteen pixels or so.
     for (name, kind) in [("halves.png", "PNG"), ("halves.jpg", "JPEG")] {
-        let cover = Cover::decode(&read(name), &mut || {}).unwrap();
+        let cover = Picture::decode(&read(name), 0, (128, 128), &mut || {}).unwrap();
         assert_eq!((cover.kind, cover.stored, cover.fit(100, 5), cover.fit(8, 100)), (kind, (64, 40), (16, 5), (6, 2)));
         for (x, y, ch, _, bg) in cover.cells(16, 5) { assert_eq!((ch, bg), (' ', if x < 8 { 0xC08040 } else { 0x4080C0 }), "{name} {x} {y}"); }
         // The halves meet inside a cell of an odd number of them.
@@ -1031,7 +1032,7 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     // 160 by 96 shrunk to 128 by 77: each dot against the mean of its pixels, from the picture's own formula.
     let big = |x: usize, y: usize| { let n = (x * 7919 + y * 104_729 + x * y * 31) % 251; [(x * 3 + n / 8) & 255, (y * 5 + n / 4) & 255, n & 255] };
     let mut calls = 0;
-    let cover = Cover::decode(&read("big.png"), &mut || calls += 1).unwrap();
+    let cover = Picture::decode(&read("big.png"), 0, (128, 128), &mut || calls += 1).unwrap();
     assert_eq!((cover.stored, cover.fit(64, 40), calls), ((160, 96), (63, 19), 0));
     let (cols, rows) = (32, 9);
     let own = |c: usize, y: usize| (0..160).filter(move |x| x * 128 / 160 == c).flat_map(move |x| (0..96).filter(move |v| v * 76 / 96 == y).map(move |v| big(x, v)));
@@ -1050,7 +1051,7 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     }
     // A progressive one, by the eighth of its size its first scan gives (268-APP-0265): blue falls to the right and down, red
     // rises to the right and green down.
-    let cover = Cover::decode(&read("eighth444.jpg"), &mut || {}).unwrap();
+    let cover = Picture::decode(&read("eighth444.jpg"), 0, (128, 128), &mut || {}).unwrap();
     assert_eq!((cover.kind, cover.stored, cover.fit(40, 9)), ("PROGRESSIVE JPEG", (203, 90), (36, 8)));
     let corners: Vec<u32> = cover.cells(36, 8).filter(|(x, y, ..)| [0, 35].contains(x) && [0, 7].contains(y)).map(|(.., bg)| bg).collect();
     for (seen, wanted) in corners.iter().zip([0x0505F0, 0xF90570, 0x05F98A, 0xF9F90A]) {
@@ -1059,9 +1060,9 @@ fn a_cover_is_shrunk_to_the_mean_of_its_pixels() {
     // What is no picture, one of another kind and one cut anywhere are refused.
     let (jpeg, png) = (read("halves.jpg"), read("halves.png"));
     for (data, why) in [(&b""[..], "neither a JPEG nor a PNG"), (b"-->", "neither a JPEG nor a PNG"), (b"GIF89a\x10\0\x10\0", "neither a JPEG nor a PNG")] {
-        assert_eq!(Cover::decode(data, &mut || {}).err(), Some(why));
+        assert_eq!(Picture::decode(data, 0, (128, 128), &mut || {}).err(), Some(why));
     }
-    for data in [&jpeg, &png] { for cut in 0..data.len() - 16 { assert!(Cover::decode(&data[..cut], &mut || {}).is_err(), "{cut} of {}", data.len()); } }
+    for data in [&jpeg, &png] { for cut in 0..data.len() - 16 { assert!(Picture::decode(&data[..cut], 0, (128, 128), &mut || {}).is_err(), "{cut} of {}", data.len()); } }
 }
 
 #[test]

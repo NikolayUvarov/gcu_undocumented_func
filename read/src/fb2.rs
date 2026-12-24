@@ -1,13 +1,14 @@
 //! A FictionBook 2 file as a book (266-APP-0275): the page of its description, then its sections as chapters, with their
-//! titles, emphasis, verse, citations and notes, and the contents they make. The document is gone through once, when it
+//! titles, emphasis, verse, citations, notes and pictures (266-APP-0276), and the contents they make. The document is gone through once, when it
 //! is opened, to find where the chapters begin; a chapter is read from there when it is shown. A file that is not well
 //! formed is read as far as it goes. No system calls: tested on the host by tests/read_host.rs.
-use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone};
+use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone, PICTURE, PICTURE_END};
 use crate::charset::{self, Charset};
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use mind::picture;
 use mind::xml::{self, local, Event, Reader, Tag};
 
 /// A chapter longer than this goes on as another at its next paragraph, and by the second number wherever it is.
@@ -17,6 +18,11 @@ const PIECE_MOST: usize = 64 * 1024;
 const CHAPTERS: usize = 20_000;
 const IDS: usize = 100_000;
 const DEEPEST: usize = 48;
+/// Pictures in a document, and the part of a picture's file its size is looked for in first.
+const PICTURES: usize = 20_000;
+const HEAD: usize = 4 * 1024;
+/// What stands for a picture with no words of its own.
+const NAMELESS: &str = "[picture]";
 /// The part of a note that is shown over the page.
 const NOTE: usize = 6 * 1024;
 /// Characters of a title in the contents, of a string of the description, and of a picture's own words; authors named.
@@ -161,7 +167,7 @@ impl Walk {
 
     fn picture(&mut self, tag: &Tag, at: usize) {
         let words = ["alt", "title"].into_iter().filter_map(|name| tag.attribute(name)).map(|value| string(self.charset, value)).find(|words| !words.is_empty());
-        let text = match words { Some(words) => format!("[picture: {}]", words), None => String::from("[picture]") };
+        let text = match words { Some(words) => format!("{}{}{}", PICTURE, words, PICTURE_END), None => String::from(NAMELESS) };
         let alone = self.block.is_none();
         if alone { self.state.gap = true; self.push(Name::Row, at); self.open_block(Name::Row); }
         let from = self.length;
@@ -230,7 +236,7 @@ fn add(out: &mut String, text: &str) {
 
 /// What the description says.
 #[derive(Default)]
-struct Info { title: String, authors: Vec<String>, translators: Vec<String>, series: Vec<String>, date: String, annotation: Option<(usize, usize)> }
+struct Info { title: String, authors: Vec<String>, translators: Vec<String>, series: Vec<String>, date: String, annotation: Option<(usize, usize)>, /** Its picture's tag. */ cover: Option<usize> }
 
 /// The document from where `state` is begun to `to`.
 struct Chapter { from: usize, to: usize, joined: bool, state: State }
@@ -238,7 +244,10 @@ struct Chapter { from: usize, to: usize, joined: bool, state: State }
 /// An element that may be linked to: its name's place in the document, its tag's, and its own in the book.
 struct Id { name: (u32, u32), tag: usize, place: Place, note: bool }
 
-pub struct Fb2 { bytes: Vec<u8>, charset: Charset, /** The document was in UTF-16. */ wide: Option<Charset>, info: Info, /** The first chapter is the description's page. */ described: bool, chapters: Vec<Chapter>, contents: Vec<Entry>, ids: Vec<Id>, damaged: usize }
+/// A picture's file in Base64: its name's place in the document, and its own.
+struct Binary { name: (u32, u32), from: usize, to: usize }
+
+pub struct Fb2 { bytes: Vec<u8>, charset: Charset, /** The document was in UTF-16. */ wide: Option<Charset>, info: Info, /** The first chapter is the description's page. */ described: bool, chapters: Vec<Chapter>, contents: Vec<Entry>, ids: Vec<Id>, binaries: Vec<Binary>, damaged: usize }
 
 /// Whether `bytes` are a FictionBook document, in UTF-16 too.
 pub fn is(bytes: &[u8]) -> bool {
@@ -252,7 +261,7 @@ impl Fb2 {
         let found = encoding(&bytes);
         let wide = Some(found).filter(|found| found.unit() == 2);
         let (charset, bytes) = match wide { Some(wide) => (Charset::Utf8, narrow(&bytes, wide)), None => (charset.filter(|charset| charset.unit() == 1).unwrap_or(found), bytes) };
-        let mut book = Self { bytes: Vec::new(), charset, wide, info: Info::default(), described: false, chapters: Vec::new(), contents: Vec::new(), ids: Vec::new(), damaged: 0 };
+        let mut book = Self { bytes: Vec::new(), charset, wide, info: Info::default(), described: false, chapters: Vec::new(), contents: Vec::new(), ids: Vec::new(), binaries: Vec::new(), damaged: 0 };
         book.go_through(&bytes);
         book.bytes = bytes;
         book
@@ -276,6 +285,11 @@ impl Fb2 {
                         self.cut(&mut walk, at, false);
                         (inside, bodies) = (true, bodies + 1);
                     }
+                    Event::Start(tag) if local(tag.name) == b"binary" => {
+                        if let (Some(id), true) = (tag.attribute("id"), !tag.empty && self.binaries.len() < PICTURES) { self.binaries.push(Binary { name: part(bytes, id), from: reader.at(), to: reader.at() }); }
+                        continue;
+                    }
+                    Event::End(name) if local(name) == b"binary" => { if let Some(last) = self.binaries.last_mut().filter(|last| last.to == last.from) { last.to = at; } continue; }
                     _ => continue,
                 }
             }
@@ -291,8 +305,7 @@ impl Fb2 {
                     if heads { title = Some((walk.blocks.len(), walk.state.within(Name::Section).saturating_sub(1))); }
                     if let Some(id) = tag.attribute("id").filter(|id| !id.is_empty()) {
                         if self.ids.len() < IDS {
-                            let from = id.as_ptr() as usize - bytes.as_ptr() as usize;
-                            self.ids.push(Id { name: (from as u32, (from + id.len()) as u32), tag: at, place: Place::default(), note: walk.state.notes });
+                            self.ids.push(Id { name: part(bytes, id), tag: at, place: Place::default(), note: walk.state.notes });
                         }
                     }
                     walk.event(&event, at);
@@ -326,10 +339,11 @@ impl Fb2 {
         if inside { if let Some(chapter) = self.chapters.last_mut() { chapter.to = bytes.len(); } }
         let last = self.chapters.len().saturating_sub(1);
         for id in &mut self.ids[unplaced..] { id.place = Place { chapter: last, at: walk.count }; }
-        self.ids.sort_by(|a, b| id_name(bytes, a).cmp(id_name(bytes, b)));
+        self.ids.sort_by(|a, b| of(bytes, a.name).cmp(of(bytes, b.name)));
+        self.binaries.sort_by(|a, b| of(bytes, a.name).cmp(of(bytes, b.name)));
         self.damaged = reader.damaged;
         // The page of the description is before them all.
-        self.described = !self.info.title.is_empty() || !self.info.authors.is_empty() || self.info.annotation.is_some_and(|(from, to)| from < to);
+        self.described = !self.info.title.is_empty() || !self.info.authors.is_empty() || self.info.cover.is_some() || self.info.annotation.is_some_and(|(from, to)| from < to);
         if self.described {
             let (from, to) = self.info.annotation.unwrap_or((0, 0));
             self.chapters.insert(0, Chapter { from, to: to.min(from + PIECE_MOST), joined: false, state: State { open: alloc::vec![Open { name: Name::Annotation, at: 0, tag: 0 }], gap: true, ..State::default() } });
@@ -352,7 +366,9 @@ impl Fb2 {
 
     fn entry(&mut self, blocks: &[Block], chapter: usize, depth: usize) {
         let mut title = String::new();
-        for block in blocks {
+        // An ornament above a title is no part of it.
+        let named = blocks.iter().any(|block| block.text != NAMELESS);
+        for block in blocks.iter().filter(|block| !named || block.text != NAMELESS) {
             if !title.is_empty() { title.push_str(if title.ends_with(['.', '!', '?', ':', '…']) { " " } else { ". " }); }
             title.extend(block.text.chars().take(TITLE));
             if title.chars().count() >= TITLE { break; }
@@ -376,6 +392,7 @@ impl Fb2 {
                         let (name, number) = (value("name"), value("number"));
                         if !name.is_empty() { self.info.series.push(if number.is_empty() { name } else { format!("{}, {}", name, number) }); }
                     }
+                    if info && path[1..] == [b"coverpage"] && name == b"image" && self.info.cover.is_none() { self.info.cover = Some(reader.start); }
                     if info && path.len() == 1 && name == b"annotation" { self.info.annotation = Some((reader.at(), reader.at())); }
                     if !tag.empty && path.len() < DEEPEST { path.push(name); }
                 }
@@ -413,7 +430,25 @@ impl Fb2 {
 
     fn reader(&self, chapter: &Chapter) -> Reader<'_> { let reader = Reader::within(&self.bytes, chapter.from, chapter.to); if chapter.state.data { reader.in_data() } else { reader } }
 
-    fn find(&self, id: &[u8]) -> Option<&Id> { self.ids.binary_search_by(|have| id_name(&self.bytes, have).cmp(id)).ok().map(|at| &self.ids[at]) }
+    fn find(&self, id: &[u8]) -> Option<&Id> { self.ids.binary_search_by(|have| of(&self.bytes, have.name).cmp(id)).ok().map(|at| &self.ids[at]) }
+
+    fn tag(&self, at: usize) -> Option<Tag<'_>> { match Reader::within(&self.bytes, at, self.bytes.len()).next() { Some(Event::Start(tag)) => Some(tag), _ => None } }
+
+    // The picture's file, in Base64, that an image's tag names.
+    fn binary(&self, image: &Tag) -> Option<&[u8]> {
+        let id = image.attribute("href")?.trim_ascii().strip_prefix(b"#")?;
+        self.binaries.binary_search_by(|have| of(&self.bytes, have.name).cmp(id)).ok().map(|at| &self.bytes[self.binaries[at].from..self.binaries[at].to])
+    }
+
+    // A block that is a picture alone gets its size, if the picture is in the book and is one that is read.
+    fn sized(&self, block: &mut Block) {
+        let &[Span { from: 0, to, tone: Tone::Link(at) }] = &block.spans[..] else { return };
+        if to != block.text.chars().count() { return; }
+        let Some(tag) = self.tag(at).filter(|tag| named(tag.name) == Some(Name::Image)) else { return };
+        block.look = Look::Picture;
+        let Some(file) = self.binary(&tag) else { return };
+        block.picture = picture::size(&base64(file, HEAD)).or_else(|| picture::size(&base64(file, usize::MAX))).map(|(_, size)| size).filter(|size| size.0 > 0 && size.1 > 0);
+    }
 
     // The note at `id`, as much of it as is shown over a page.
     fn note(&self, id: &Id) -> Vec<Block> {
@@ -432,7 +467,21 @@ impl Fb2 {
     }
 }
 
-fn id_name<'a>(bytes: &'a [u8], id: &Id) -> &'a [u8] { &bytes[id.name.0 as usize..id.name.1 as usize] }
+// A name's place in the document, and the name there.
+fn part(bytes: &[u8], name: &[u8]) -> (u32, u32) { let from = name.as_ptr() as usize - bytes.as_ptr() as usize; (from as u32, (from + name.len()) as u32) }
+fn of(bytes: &[u8], name: (u32, u32)) -> &[u8] { &bytes[name.0 as usize..name.1 as usize] }
+
+// Base64 to its end or for `most` bytes; what is none of its letters is passed over.
+fn base64(text: &[u8], most: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity((text.len() / 4 * 3 + 3).min(most));
+    let (mut bits, mut have) = (0u32, 0);
+    for &b in text {
+        let six = match b { b'A'..=b'Z' => b - b'A', b'a'..=b'z' => b - b'a' + 26, b'0'..=b'9' => b - b'0' + 52, b'+' => 62, b'/' => 63, b'=' => break, _ => continue };
+        (bits, have) = (bits << 6 | six as u32, have + 6);
+        if have >= 8 { have -= 8; if out.len() == most { break; } out.push((bits >> have) as u8); }
+    }
+    out
+}
 
 // The encoding of a document: what its first line says, unless the bytes say otherwise.
 fn encoding(bytes: &[u8]) -> Charset {
@@ -466,8 +515,12 @@ impl Book for Fb2 {
         let mut walk = Walk::new(self.charset, chapter.state.clone());
         if index == 0 && self.described {
             let info = &self.info;
+            if let Some(at) = info.cover {
+                let text = String::from(NAMELESS);
+                walk.blocks.push(Block { look: Look::Picture, spans: alloc::vec![Span { from: 0, to: text.len(), tone: Tone::Link(at) }], text, ..Block::default() });
+            }
             let mut line = |text: String, look, gap| if !text.is_empty() { walk.count += walk.blocks.last().map_or(0, |block| block.text.chars().count() + 1); walk.blocks.push(Block { at: walk.count, text, look, gap, ..Block::default() }); };
-            line(info.authors.join(", "), Look::Subtitle, false);
+            line(info.authors.join(", "), Look::Subtitle, info.cover.is_some());
             line(info.title.clone(), Look::Title, true);
             line(info.series.join("; "), Look::Subtitle, true);
             line(if info.translators.is_empty() { String::new() } else { format!("Translated by {}", info.translators.join(", ")) }, Look::Subtitle, true);
@@ -478,7 +531,9 @@ impl Book for Fb2 {
         while let Some(event) = reader.next() { walk.event(&event, reader.start); }
         // An annotation as long as a book is not shown whole, and says so.
         if index == 0 && self.info.annotation.is_some_and(|annotation| self.described && annotation.1 > chapter.to) { walk.end_block(); walk.in_block(); walk.plain("[the rest of the annotation is not shown]"); }
-        walk.finish()
+        let (mut blocks, length) = walk.finish();
+        for block in &mut blocks { self.sized(block); }
+        (blocks, length)
     }
 
     fn charset(&self) -> Charset { self.wide.unwrap_or(self.charset) }
@@ -491,8 +546,8 @@ impl Book for Fb2 {
     fn contents(&self) -> &[Entry] { &self.contents }
 
     fn follow(&self, link: usize) -> Target {
-        let Some(Event::Start(tag)) = Reader::within(&self.bytes, link, self.bytes.len()).next() else { return Target::Nowhere };
-        if named(tag.name) == Some(Name::Image) { return Target::Picture; }
+        let Some(tag) = self.tag(link) else { return Target::Nowhere };
+        if named(tag.name) == Some(Name::Image) { return if self.binary(&tag).is_some() { Target::Picture } else { Target::Nowhere }; }
         let to = tag.attribute("href").unwrap_or(b"").trim_ascii();
         let Some(id) = to.strip_prefix(b"#") else { return if to.is_empty() { Target::Nowhere } else { Target::Outside(string(self.charset, to)) } };
         match self.find(id) {
@@ -501,6 +556,7 @@ impl Book for Fb2 {
             None => Target::Nowhere,
         }
     }
+    fn picture(&self, link: usize) -> Option<Vec<u8>> { self.tag(link).filter(|tag| named(tag.name) == Some(Name::Image)).and_then(|tag| self.binary(&tag)).map(|file| base64(file, usize::MAX)) }
     fn format(&self) -> &'static str { "FB2" }
     fn damaged(&self) -> usize { self.damaged }
 }
