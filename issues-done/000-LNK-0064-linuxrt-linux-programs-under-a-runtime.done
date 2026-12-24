@@ -68,3 +68,4 @@ On `claude/000-LNK-0064-linuxrt`, stacked on 000-KRN-0430 and 000-KRN-0431 and m
     - acc-2: "the board from a device tree, under U-Boot", "RAM, ACPI and PCI above 4 GiB", "the communication clients and the agents".
   - "aarch64: files and the block store" failed once on x32-128 after 352 s and passed in the four runs after it (x32-128 twice, acc-1, acc-2). The failed run's own message was not kept, so its cause is not known.
   - The other groups were not run again. All of them run after `main` with 264-KRN-0358 is merged, before the landing request.
+- **On round 257's candidate 13f6ae31f665, merged locally on 2026-12-24:** `linux` stands last in `loader.wit` now. Before, it stood after `abort` and gave every later function another number, against the rule of docs/idl/README.md: a program built earlier would have called the wrong one.

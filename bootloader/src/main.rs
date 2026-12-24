@@ -12,7 +12,7 @@ use uefi::table::boot::{AllocateType, BootServices, MemoryType, OpenProtocolAttr
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 #[path = "../../common/abi.rs"] mod abi;
-use abi::{BootInfo, BootSlot, BootVolume, LaunchRecord, ProgramImage, StatPhys, BOOT_HANDOFF_VERSION, PHOTO_PAUSE_MAX_S, BOOT_SLOT_A, BOOT_SLOT_B, BOOT_SLOT_ROOT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, TRIAL_DEADLINE_S, BOOT_SAFE, VOLUME_ELTORITO, VOLUME_GPT, VOLUME_MBR, VOLUME_UNKNOWN}; mod edid; mod elf_reloc; mod keychain; mod mark; mod slots; mod verify;
+use abi::{BootInfo, BootSlot, BootVolume, LaunchRecord, ProgramImage, StatPhys, BOOT_HANDOFF_VERSION, PHOTO_PAUSE_MAX_S, BOOT_SLOT_A, BOOT_SLOT_B, BOOT_SLOT_ROOT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, TRIAL_DEADLINE_S, BOOT_SAFE, VOLUME_ELTORITO, VOLUME_GPT, VOLUME_MBR, VOLUME_UNKNOWN}; mod edid; mod elf_reloc; #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))] mod fetch; mod keychain; mod mark; mod slots; mod verify;
 // The key file's format, the updater's and the parser's own (351-UPD-0029).
 #[path = "../../libmind/src/release.rs"]
 #[allow(dead_code)]
@@ -427,7 +427,8 @@ fn check_elf(data: &[u8]) -> Result<(&Elf64_Ehdr, &[Elf64_Phdr], u64, u64), &'st
 fn load_elf(boot_services: &BootServices, file_data: &[u8]) -> Result<u64, &'static str> {
     let (ehdr, phdrs, min_vaddr, max_vaddr) = check_elf(file_data)?;
     let total_size = max_vaddr - min_vaddr;
-    let base_addr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, total_size as usize / 4096 + 1).map_err(|_| "out of memory")?;
+    let pages = total_size as usize / 4096 + 1;
+    let base_addr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_CODE, pages).map_err(|_| "out of memory")?;
     for phdr in phdrs.iter().filter(|p| p.p_type == 1) {
         let dest = (base_addr + phdr.p_vaddr - min_vaddr) as *mut u8;
         unsafe {
@@ -437,7 +438,23 @@ fn load_elf(boot_services: &BootServices, file_data: &[u8]) -> Result<u64, &'sta
     }
     let image = unsafe { core::slice::from_raw_parts_mut(base_addr as *mut u8, total_size as usize) };
     for phdr in phdrs.iter().filter(|p| p.p_type == 2) { elf_reloc::apply(image, min_vaddr, base_addr, phdr.p_vaddr, phdr.p_filesz as usize).map_err(|_| "invalid ELF relocations")?; }
+    unsafe { fetch::visible(base_addr as usize, total_size as usize); }
+    let runs = kernel_runs(boot_services, base_addr..base_addr + pages as u64 * 4096)?;
+    let _ = writeln!(Serial, "BOOT: KERNEL AT {:#x}, {} PAGES: {}\r", base_addr, pages, runs);
     Ok(base_addr + ehdr.e_entry - min_vaddr)
+}
+
+// The kernel's pages run and are written until it has tables of its own: a firmware that keeps attributes (UEFI 2.10,
+// EFI_MEMORY_ATTRIBUTE_PROTOCOL) is asked, as LOADER_CODE alone does not promise it (205-PRT-0022).
+fn kernel_runs(services: &BootServices, pages: core::ops::Range<u64>) -> Result<&'static str, &'static str> {
+    use uefi::{proto::security::MemoryProtection, table::boot::MemoryAttribute};
+    let kept = MemoryAttribute::EXECUTE_PROTECT | MemoryAttribute::READ_ONLY | MemoryAttribute::READ_PROTECT;
+    let firmware = services.get_handle_for_protocol::<MemoryProtection>().ok().and_then(|handle| {
+        let params = OpenProtocolParams { handle, agent: services.image_handle(), controller: None };
+        unsafe { services.open_protocol::<MemoryProtection>(params, OpenProtocolAttributes::GetProtocol) }.ok()
+    });
+    let blocked = || firmware.as_ref().and_then(|f| f.get_memory_attributes(pages.clone()).ok()).map(|a| a.intersects(kept));
+    fetch::runs(blocked, || firmware.as_ref().is_some_and(|f| f.clear_memory_attributes(pages.clone(), kept).is_ok()))
 }
 
 // The x86 AP start page below 1 MiB and the APIC IDs of the enabled CPUs (BSP first, from MP services).

@@ -35,10 +35,6 @@ interface loader {
     commit: func(session: u32) -> result<u64, error>;
     /// Drops a session and the capabilities granted to it (1.1).
     abort: func(session: u32) -> result<_, error>;
-    /// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
-    /// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
-    /// where the kernel has no runtimes (aarch64) and on a helper's session (1.15, 000-LNK-0064).
-    linux: func(session: u32, list-capabilities: bool) -> result<_, error>;
     /// What the program `name` requests (1.1).
     inspect: func(name: string<64>) -> result<needs, error>;
     /// The raw request flags of `name` (`mind::process::REQUEST_*`), including flags `needs` has no field for (1.2).
@@ -91,4 +87,8 @@ interface loader {
     /// The verified identity of live task `pid` started by the loader: `<package>/<helper>` lowercased for an installed
     /// package's program or helper, `<name>` lowercased for a boot-disk program, or `not-found` (1.14, 264-KRN-0358).
     program-of: func(pid: u64) -> result<string<64>, error>;
+    /// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
+    /// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
+    /// where the kernel has no runtimes (aarch64) and on a helper's session (1.15, 000-LNK-0064).
+    linux: func(session: u32, list-capabilities: bool) -> result<_, error>;
 }
