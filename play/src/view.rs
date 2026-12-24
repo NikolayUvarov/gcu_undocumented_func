@@ -4,7 +4,7 @@
 //! under is typed (268-APP-0260); the file plays on meanwhile. The cover in the file's tags shows beside them (268-APP-0264).
 
 use crate::cover::Cover;
-use crate::layout::{place, Act, Layout, Press, LISTS, NAMING, PLAYING};
+use crate::layout::{place, Act, Buttons, Layout, Press, LISTS, NAMING, PLAYING};
 use crate::level::Levels;
 use crate::queue::{Kept, Queue, Repeat};
 use crate::source::clock;
@@ -26,6 +26,8 @@ enum Pane { Files, Name(InputLine), Lists(Vec<String>, ListState) }
 
 pub struct View {
     term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pub levels: Levels, pane: Pane, cover: Option<Cover>,
+    /// With no file to play: why, and what the window then offers (268-APP-0269).
+    pub nothing: (String, Buttons),
     // A line under the tags until the next key or press: what became of a list.
     said: String,
     /// The name of a list already kept that Enter was pressed on once: a second time replaces it.
@@ -39,7 +41,7 @@ impl View {
         let mut term = Terminal::open(info, "play");
         if let Some(term) = term.as_mut() { mind::input::pointer(true); term.show_pointer(true); }
         let mut view = Self {
-            term, files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), levels: Levels::Off, pane: Pane::Files, cover: None, said: String::new(), replaces: String::new(),
+            term, files: Vec::new(), notes: Vec::new(), now: Now::default(), queue: Queue::new(0), levels: Levels::Off, pane: Pane::Files, cover: None, nothing: (String::new(), PLAYING), said: String::new(), replaces: String::new(),
             layout: Layout::default(), scroll: None, button: Press::default(), moved: false,
         };
         view.take(kept, index);
@@ -154,12 +156,13 @@ impl View {
         let (mut left, mut right, mut title) = (String::new(), String::new(), String::new());
         let _ = write!(left, "{} {}:{:02} ", if now.paused { "||" } else { "> " }, m, s);
         let _ = write!(right, " {}:{:02}", tm, ts);
-        let _ = write!(title, "play — {}/{}{}{}{}", now.index + 1, self.files.len(),
+        let idle = self.files.is_empty();
+        if idle { title.push_str("play"); } else { let _ = write!(title, "play — {}/{}{}{}{}", now.index + 1, self.files.len(),
                        match self.queue.repeat { Repeat::Off => "", Repeat::All => " · repeat all", Repeat::One => " · repeat one" }, if self.queue.shuffled() { " · shuffled" } else { "" },
-                       match self.levels { Levels::Off => "", Levels::Track => " · levels by track", Levels::Album => " · levels by album" });
+                       match self.levels { Levels::Off => "", Levels::Track => " · levels by track", Levels::Album => " · levels by album" }); }
         let format = if now.level.is_empty() { now.format.clone() } else { alloc::format!("{} · {}", now.format, now.level) };
         let (buttons, count, current) = match &self.pane {
-            Pane::Files => (PLAYING, self.files.len(), now.index),
+            Pane::Files => (if idle { self.nothing.1 } else { PLAYING }, self.files.len(), now.index),
             Pane::Name(_) => (NAMING, 0, 0),
             Pane::Lists(names, state) => (LISTS, names.len(), state.selected),
         };
@@ -169,10 +172,10 @@ impl View {
         let area = Rect::new(0, 0, cols, layout.frame);
         grid.frame_titled(area, Line::Double, &title, theme.frame, theme.header);
         let inner = area.inner();
-        let name = self.files.get(now.index).map_or("", String::as_str);
+        let name = self.files.get(now.index).unwrap_or(&self.nothing.0).as_str();
         let lines = [(name, theme.accent), (format.as_str(), theme.dim), (now.tags.as_str(), theme.panel), (self.said.as_str(), theme.accent)];
         for (row, (text, style)) in lines.into_iter().enumerate().take(inner.h) { grid.text_max(x, inner.y + row, text, width, style); }
-        if layout.has_line() {
+        if layout.has_line() && !idle {
             grid.text(x, layout.line, &left, theme.panel);
             // The track on a lighter ground, so that what is left of the file shows too.
             grid.bar(layout.bar, layout.line, layout.bar_width, now.position.min(now.total), now.total.max(1), theme.accent, Style::new(theme.dim.fg, theme.dialog.bg));

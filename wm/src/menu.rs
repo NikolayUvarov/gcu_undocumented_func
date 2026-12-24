@@ -49,7 +49,7 @@ pub const CATEGORIES: [(&str, &[&str]); 6] = [
     ("Files", &["fm", "edit", "view", "find", "grep", "df", "fsck", "format"]),
     ("System", &["console", "top", "memmap", "load", "hw", "ipc", "caps", "dmesg", "svc", "keys", "keymap", "screenshot", "uptime", "pinmap"]),
     ("Clocks", &["clock", "dzen-clock"]),
-    ("Sound and voice", &["beep", "say", "listen", "hear"]),
+    ("Sound and voice", &["beep", "say", "listen", "hear", "play"]),
     ("Network", &["wifi", "netcheck"]),
     ("Tests and performance", &["check", "bench", "kbench", "netbench", "memtest", "panelgrid"]),
 ];

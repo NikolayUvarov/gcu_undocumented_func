@@ -63,7 +63,7 @@ mod source;
 mod stream;
 
 use cover::{block, Cover};
-use layout::{lines, place, Act, Layout, Press, LISTS, NAMING, PLAYING};
+use layout::{lines, place, Act, Layout, Press, CLOSE, LISTS, NAMING, NOTHING, PLAYING};
 use level::{Level, Levels};
 use queue::{is_playlist, is_sound, kept_as, place_read, place_text, playlist, Kept, Queue, Repeat, PLAYLIST_FILES};
 use source::{clock, float24, stereo, Refusal, Source, LIMIT};
@@ -538,7 +538,7 @@ fn a_press_asks_once_and_the_next_one_again() {
 fn a_press_does_what_is_drawn_there() {
     let cell = |text: &str| text.chars().count();
     // Every button is whole on the screen at any width it fits, in as many lines as that takes, and none lie on another.
-    for buttons in [PLAYING, NAMING, LISTS] { for cols in 22..130 {
+    for buttons in [PLAYING, NAMING, LISTS, NOTHING, CLOSE] { for cols in 22..130 {
         let mut last = (0, 0);
         for (x, line, text, _) in place(buttons, cols) {
             assert!(x + cell(text) <= cols && (line, x) > last, "{} columns: {}", cols, text);

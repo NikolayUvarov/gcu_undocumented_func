@@ -17,6 +17,9 @@ pub const PLAYING: Buttons = &[("Space pause", Act::Pause), ("← 10 s", Act::Ba
     ("Q stop", Act::Quit), ("R repeat", Act::Repeat), ("S shuffle", Act::Shuffle), ("K keep the list", Act::Name), ("L lists", Act::Lists), ("G levels", Act::Levels)];
 pub const NAMING: Buttons = &[("Enter keep the list", Act::Keep), ("Esc back", Act::Leave)];
 pub const LISTS: Buttons = &[("Enter play", Act::Load), ("Del remove", Act::Remove), ("Esc back", Act::Leave)];
+/// With nothing to play (268-APP-0269): a kept list may be picked; without an audio device there is only the way out.
+pub const NOTHING: Buttons = &[("L lists", Act::Lists), ("Q close", Act::Quit)];
+pub const CLOSE: Buttons = &[("Q close", Act::Quit)];
 /// Cells between two buttons, and before the first.
 const GAP: usize = 2;
 
