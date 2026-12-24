@@ -3765,6 +3765,14 @@ def busy_suite(vm):
     fixture = vm.command("logs 1")
     require(fixture, "BUSY FIXTURE")
     avx_expected(vm, fixture)
+    # A dropped endpoint's quota is back for the next create though no CPU is ever idle: app2 on each never waits (000-KRN-0428).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    vm.send("memtest recreate 1000\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest recreate 1000\n")
+    require(out, "[MEMTEST] RECREATED 1000 TIMES, QUOTA=4 REFUSED=0 ")
+    print(re.search(r"\[MEMTEST\] RECREATED.*", out)[0].strip())
+    for spinner in spinners:
+        require(vm.command(f"kill {spinner}"), f"KILLED PID={spinner}")
     # Scheduling budget (C7): 20 ms per 100 ms keeps the busy loop near 20 % of its CPU (enforced at the 10 ms tick).
     require(vm.command("budget 1 20 100"), "BUDGET PID=1 20 MS PER 100 MS")
     def run_ms():
@@ -3794,6 +3802,20 @@ def busy_suite(vm):
     share = ran / (ran + idle)
     wall = ran / ((time.monotonic() - start) * 1000)
     assert share > 0.9, ("no budget: the loop takes the time other tasks leave on its CPU", share, ran, idle, others, wall)
+    # A killed program's memory is back though CPU 0 is never idle: app2 on each CPU never waits (000-KRN-0440).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    free = lambda: int(re.search(r"FRAMES_FREE=(\d+)", vm.command("free"))[1])
+    before = free()
+    pid = re.search(r"PID=(\d+)", vm.command("run clock &"))[1]
+    time.sleep(1)
+    held = before - free()
+    vm.command(f"kill {pid}")
+    deadline = time.monotonic() + 5
+    while (left := before - free()) > 0 and time.monotonic() < deadline:
+        time.sleep(.2)
+    assert held > 1 << 20 and left <= 0, f"a killed program held {held} bytes, {left} of them 5 s after its end"
+    for spinner in spinners:
+        vm.command(f"kill {spinner}")
     require(vm.command("kill 1"), "KILLED PID=1")
     vm.command("kill 2")
     assert heap_used(vm) == baseline
@@ -4886,8 +4908,11 @@ def shared_and_segmented_images_check(vm):
     assert "STARTED PID=" not in bad, bad
 
     # 3. Fragmented frame pool: chop free RAM above MEMORY_RESERVE into 128 KiB holes, then launch 48 MiB segmented image.
-    frags = []
-    for _ in range(3):
+    # A holder touches 140 MiB: holders start until what one leaves untouched cannot hold 48 MiB in one piece, however the
+    # firmware split the memory (000-KRN-0441).
+    frags, untouched = [], None
+    while untouched is None or untouched >= 48 * 1024 * 1024:
+        untouched = frames_free(vm) - 140 * 1024 * 1024
         out_f = vm.command("run memtest fragment 140 &")
         m_f = re.search(r"STARTED PID=(\d+)", out_f)
         if not m_f:
@@ -4904,6 +4929,19 @@ def shared_and_segmented_images_check(vm):
     task_rows_reaped(vm)
     assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
     print("PASS: shared RO segments + RO write fault + >64-section PT_NOTE request + malformed note refusal + 48 MiB segmented launch in fragmented pool (262-KRN-0356)", flush=True)
+
+
+def ended_waits_check(vm):
+    """000-KRN-0443: a thread's wait to receive or to send ends with ERR_INVALID when the capability it was made with is
+    revoked or dropped."""
+    base_heap = heap_used(vm)
+    for mode in ("revoke", "recv", "send"):
+        vm.send(f"memtest waits {mode}\n")
+        out = vm.expect("MIND> ", timeout=60, after=f"memtest waits {mode}\n")
+        require(out, f"[MEMTEST] WAITS {mode} GONE=true ENDED=Some(Invalid) IN TIME=true")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap
+    print("PASS: a wait ends with the capability it was made with (000-KRN-0443)", flush=True)
 
 
 def package_helpers_check(vm):
@@ -4960,6 +4998,7 @@ def ladybird_kernel_suite(vm):
     tls_and_threads_check(vm)
     mappings_check(vm)
     lazy_pages_check(vm)
+    ended_waits_check(vm)
     shared_and_segmented_images_check(vm)
     package_helpers_check(vm)
 

@@ -157,6 +157,7 @@ struct Task {
     reply_to: Option<(usize, u64, u64)>, // slot, PID and call number of the client awaiting a reply
     call_seq: u64, // number of this task's current call; a reply must name it
     deadline: u64, // uptime ms at which a blocked IPC fails with ERR_TIMEOUT (0: none)
+    waits_on: usize, // the handle a blocked send or receive was made with
     watch: Option<usize>, // endpoint of the lifecycle owner that gets this task's exit notice
     band: u8, budget_ns: u64, period_ns: u64, period_start: u64, consumed: u64, // scheduling context (C7)
     parent: Option<(usize, u64)>, quota_tasks: usize, quota_endpoints: usize, // accounting owner and delegated quotas
@@ -424,10 +425,12 @@ impl Scheduler {
         // A budget is refilled at the start of each of its periods, along each task's payer chain (264-KRN-0358).
         for &slot in &mine { self.refill_payers(slot, now); }
         let [system, application] = self.cursor[cpu];
-        let next = match task_state::next_in(&mine, system, |i| self.ready(i, cpu, BAND_SYSTEM as u8)) {
+        // CPU 0's idle loop alone reaps: a pass long due goes before a ready task, so that a program that never waits keeps
+        // neither a dead task's memory nor what it lent (000-KRN-0440).
+        let next = if cpu == 0 && reap_late() { 0 } else { match task_state::next_in(&mine, system, |i| self.ready(i, cpu, BAND_SYSTEM as u8)) {
             0 => { let next = task_state::next_in(&mine, application, |i| self.ready(i, cpu, BAND_APPLICATION as u8)); self.cursor[cpu][1] = next; next }
             next => { self.cursor[cpu][0] = next; next }
-        };
+        } };
         self.on_cpu[cpu] = mine;
         self.current[cpu] = next;
         let next_leader = if next == 0 { 0 } else { self.leader(next) };
@@ -635,6 +638,11 @@ impl Scheduler {
         let created = (FIRST_ENDPOINT..self.endpoints.len()).filter(|&e| self.endpoints[e] && self.endpoint_owner[e] == Some((slot, pid))).count();
         created + self.tasks.iter().flatten().filter(|t| t.state != State::Exited && t.parent == Some((slot, pid))).map(|t| t.quota_endpoints).sum::<usize>()
     }
+    // Whether `more` endpoints pass the quota of the task in `slot`, once those that nothing names any more are swept (000-KRN-0428).
+    fn endpoints_over(&mut self, slot: usize, more: usize) -> bool {
+        let over = |s: &Self| s.used_endpoints(slot) + more > s.tasks[slot].as_ref().unwrap().quota_endpoints;
+        over(self) && { self.sweep_endpoints(); over(self) }
+    }
     fn live(&self, slot: usize) -> bool { slot != 0 && self.tasks[slot].as_ref().is_some_and(|t| t.state != State::Exited) }
     // How child `pid` of the task in `slot` (`parent`) ended: from its entry until it is reclaimed, then from the last ones.
     fn ended_child(&self, slot: usize, parent: u64, pid: u64) -> Option<usize> {
@@ -744,7 +752,7 @@ impl Scheduler {
             th.state = State::Exited; th.futex.2 = 0; th.thread_index = 0;
             if k != 0 { self.uncharge(slot, k); }
             self.forget_send(tsend);
-            if let Some((caller, cpid, cseq)) = treply { if self.awaits_reply(caller, cpid, cseq, slot) { self.fail_reply(caller); } }
+            if let Some((caller, cpid, cseq)) = treply { if self.awaits_reply(caller, cpid, cseq, slot) { self.fail_wait(caller, ERR_PEER); } }
             if alive && at != cpu::id() && self.current[at] == other { unsafe { cpu::wake(at); } }
         }
         // The console's channel ends with the last live task that holds it: the kernel's line and log are its own again.
@@ -766,9 +774,9 @@ impl Scheduler {
         // Messages queued for an instance that no longer exists are not handed to the next one (MC-6.4).
         for other in 1..self.tasks.len() {
             let Some(State::BlockedSend(ep)) = self.tasks[other].as_ref().map(|t| t.state) else { continue };
-            if !self.receivable(ep) { let sender = self.tasks[other].as_mut().unwrap(); let send = sender.pending_cap.take(); sender.state = State::Ready; self.readied.mark(sender.cpu); self.forget_send(send); unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!((*self.mailbox(other)).result), ERR_PEER); } }
+            if !self.receivable(ep) { self.fail_wait(other, ERR_PEER); }
         }
-        for other in 1..self.tasks.len() { if self.tasks[other].as_ref().is_some_and(|t| t.state == State::BlockedReply(slot)) { self.fail_reply(other); } }
+        for other in 1..self.tasks.len() { if self.tasks[other].as_ref().is_some_and(|t| t.state == State::BlockedReply(slot)) { self.fail_wait(other, ERR_PEER); } }
         if self.foreground == slot {
             // Output the focus owner has not read yet is kept until EXITED_KEPT more tasks exited with output.
             self.keep_console(slot, pid);
@@ -837,10 +845,21 @@ impl Scheduler {
     fn awaits_reply(&self, client: usize, pid: u64, seq: u64, server: usize) -> bool {
         self.tasks[client].as_ref().is_some_and(|t| t.pid == pid && t.call_seq == seq && t.state == State::BlockedReply(server))
     }
-    fn fail_reply(&mut self, slot: usize) {
+    // Ends a task's wait with `error`; what it was sending stays its own.
+    fn fail_wait(&mut self, slot: usize, error: usize) {
         let mailbox = self.mailbox(slot);
-        unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!((*mailbox).result), ERR_PEER); }
+        unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!((*mailbox).result), error); }
         let task = self.tasks[slot].as_mut().unwrap(); task.state = State::Ready; self.readied.mark(task.cpu);
+        let send = task.pending_cap.take(); self.forget_send(send);
+    }
+    // Whether the task still holds the capability its wait began with (MC-3.5, 000-KRN-0443).
+    fn entitled(&self, slot: usize) -> bool {
+        let task = self.tasks[slot].as_ref().unwrap();
+        let (ep, right) = match task.state {
+            State::BlockedRecv(ep) => (ep, CAP_READ), State::BlockedSend(ep) => (ep, CAP_WRITE),
+            State::BlockedIrq(irq) => return self.holds(slot, Capability::Interrupt(irq)), _ => return true,
+        };
+        matches!(self.cap(slot, task.waits_on), Some(Capability::Endpoint(id, rights, _)) if id == ep && rights & right != 0)
     }
     // An ended task's unread console output, kept among the last EXITED_KEPT, so others' exits leave it (205-KRN-0414).
     fn keep_console(&mut self, slot: usize, pid: u64) { let console = core::mem::replace(&mut self.tasks[slot].as_mut().unwrap().console, Queue::new()); if console.is_empty() { return; } if self.exited.len() >= EXITED_KEPT { self.exited.remove(0); } self.exited.push((pid, console)); }
@@ -1023,10 +1042,18 @@ impl Scheduler {
         // Tree entries nothing holds or derives from any more are forgotten, a few each pass (000-KRN-0104).
         self.sweep_tree();
         if self.orphans.is_empty() && self.orphans.capacity() != 0 { self.orphans = Vec::new(); } // an empty list holds no heap memory
-        let mut used = alloc::vec![false; self.endpoints.len()]; used[..FIRST_ENDPOINT].fill(true);
+        self.sweep_endpoints();
+    }
+
+    // Frees the endpoints that no capability and no line names any more: at each pass of the reaper, and before a refusal at the quota.
+    // Waits whose capability is gone end first (000-KRN-0443).
+    fn sweep_endpoints(&mut self) {
+        for slot in 1..self.tasks.len() { if self.tasks[slot].is_some() && !self.entitled(slot) { self.fail_wait(slot, ERR_INVALID); } }
+        let used = &mut self.endpoints; used.fill(false); used[..FIRST_ENDPOINT].fill(true);
         for task in self.tasks.iter().flatten() { for cap in task.cspace.iter().flatten().chain(task.pending_cap.as_ref().map(|p| &p.cap)) { if let Capability::Endpoint(id, _, _) = cap { used[*id] = true; } } }
         for b in self.irq_bind.iter().flatten().flatten() { used[b.ep] = true; }
         for (ep, owner) in self.endpoint_owner.iter_mut().enumerate() { if !used[ep] { *owner = None; } }
+        for task in self.tasks.iter_mut().flatten() { task.watch = task.watch.filter(|&ep| used[ep]); }
         self.exits.retain(|e| used[e.0]); // notices for an endpoint nobody holds any more
         if self.exits.is_empty() && self.exits.capacity() != 0 { self.exits = Vec::new(); }
         // Unused endpoints at the end of a grown table go, back to its first size at least (issue 171).
@@ -1035,7 +1062,6 @@ impl Scheduler {
             used.truncate(keep); used.shrink_to_fit();
             self.endpoint_owner.truncate(keep); self.endpoint_owner.shrink_to_fit(); self.accounting.endpoint.truncate(keep); self.accounting.endpoint.shrink_to_fit();
         }
-        self.endpoints = used;
     }
 
     // FIRMWARE_VARIABLE (351-KRN-0027): the request is copied in, the firmware sees only kernel memory, the answer is
@@ -1456,7 +1482,7 @@ impl Scheduler {
         let nodes = table;
         let shared_image = (ro_total != 0).then_some(key);
         let payer = charged.or(parent);
-        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap, context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
+        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap, context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, waits_on: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
         // Image (RW frames + shared RO frames on the first live holder, transferred on exit), stack, screen and kernel structures go to the payer (MC-3.13, 262-KRN-0356, 264-KRN-0358).
         task.kernel = kernel_bytes(&task);
         let ro_charge = if ro_total == 0 || self.tasks.iter().flatten().any(|t| t.state != State::Exited && t.shared_image == Some(key)) { 0 } else { ro_total };
@@ -1542,7 +1568,7 @@ impl Scheduler {
             other => Some(other),
         }
     }
-    fn blocked(&self, state: State) -> Option<usize> { (1..self.tasks.len()).find(|&i| self.tasks[i].as_ref().is_some_and(|t| t.state == state)) }
+    fn blocked(&self, state: State) -> Option<usize> { (1..self.tasks.len()).find(|&i| self.tasks[i].as_ref().is_some_and(|t| t.state == state) && self.entitled(i)) }
     // Someone alive can still receive on the endpoint (otherwise a send would wait forever). Its creator, the usual
     // receiver, first: a send to a busy service passed over every task's capabilities each time (171-KRN-0009).
     fn receivable(&self, ep: usize) -> bool {
@@ -1566,7 +1592,7 @@ impl Scheduler {
         let seq = if call { let sender = self.tasks[from].as_mut().unwrap(); sender.call_seq += 1; sender.call_seq } else { 0 };
         let receiver = self.tasks[to].as_mut().unwrap();
         let previous = if call { receiver.reply_to.replace((from, caller_pid, seq)) } else { None };
-        if let Some((old, old_pid, old_seq)) = previous { if self.awaits_reply(old, old_pid, old_seq, to_leader) { self.fail_reply(old); } }
+        if let Some((old, old_pid, old_seq)) = previous { if self.awaits_reply(old, old_pid, old_seq, to_leader) { self.fail_wait(old, ERR_PEER); } }
         let sender = self.tasks[from].as_mut().unwrap();
         if call { sender.state = State::BlockedReply(to_leader); } else { (*from_mb).result = 0; sender.state = State::Ready; self.readied.mark(sender.cpu); }
     }
@@ -1621,7 +1647,7 @@ impl Scheduler {
             return;
         }
         let mut woken = false;
-        for task in self.tasks.iter_mut().flatten() { if task.state == State::BlockedIrq(irq as u8) { task.state = State::Ready; woken = true; self.readied.mark(task.cpu); } }
+        while let Some(waiter) = self.blocked(State::BlockedIrq(irq as u8)) { let task = self.tasks[waiter].as_mut().unwrap(); task.state = State::Ready; woken = true; self.readied.mark(task.cpu); }
         if !woken { if self.irq_pending[irq] { self.storm(irq); } self.irq_pending[irq] = true; }
     }
 
@@ -1685,7 +1711,7 @@ impl Scheduler {
             self.deliver(slot, receiver);
             if !call { return Ok(None); }
         } else {
-            self.tasks[slot].as_mut().unwrap().state = State::BlockedSend(ep);
+            let task = self.tasks[slot].as_mut().unwrap(); task.state = State::BlockedSend(ep); task.waits_on = request.arg1;
         }
         Ok(Some(self.select(sp, cpu)))
     }
@@ -1696,10 +1722,10 @@ impl Scheduler {
         if let Some((irq, i)) = bound { if let Some(b) = self.irq_bind[irq][i].as_mut() { b.pending = false; } self.calm(irq); self.notify_irq(slot, irq); return Ok(None); }
         // An emptied queue of exit notices holds no heap memory (800-KRN-0138).
         if let Some(index) = self.exits.iter().position(|e| e.0 == ep) { let (_, pid, reason) = self.exits.remove(index); if self.exits.is_empty() { self.exits = Vec::new(); } self.notify_exit(slot, pid, reason); return Ok(None); }
-        let sender = (1..self.tasks.len()).filter(|&i| self.tasks[i].as_ref().is_some_and(|t| t.state == State::BlockedSend(ep))).min_by_key(|&i| self.tasks[i].as_ref().unwrap().send_seq);
+        let sender = (1..self.tasks.len()).filter(|&i| self.tasks[i].as_ref().is_some_and(|t| t.state == State::BlockedSend(ep)) && self.entitled(i)).min_by_key(|&i| self.tasks[i].as_ref().unwrap().send_seq);
         if let Some(sender) = sender { self.deliver(sender, slot); return Ok(None); }
         let deadline = self.deadline(request.arg2);
-        let task = self.tasks[slot].as_mut().unwrap(); task.state = State::BlockedRecv(ep); task.deadline = deadline;
+        let task = self.tasks[slot].as_mut().unwrap(); task.state = State::BlockedRecv(ep); task.waits_on = request.arg1; task.deadline = deadline;
         Ok(Some(self.select(sp, cpu)))
     }
     // Reply to the last client or to the client from a saved reply capability (arg1 is its slot).
@@ -1819,12 +1845,13 @@ impl Scheduler {
             let payer = self.find(pid).filter(|&s| self.live(s) && self.descends_from(s, slot)).ok_or(ERR_NOT_FOUND)?;
             Some((payer, pid))
         } else { None };
+        if self.endpoints_over(slot, (request.msg[3] >> 32) & 0xFFFF) { return Err(ERR_LIMIT); }
         let spawner = self.tasks[slot].as_ref().unwrap();
         // The child's memory quota is at most its payer's and the spawner's: the subtree's memory is charged to all (MC-3.13, 264-KRN-0358).
         let max_memory = charged.map_or(spawner.memory_quota, |(s, _)| self.tasks[s].as_ref().unwrap().memory_quota.min(spawner.memory_quota));
         let memory = match request.msg[3] >> 48 { 0 => HEAP_MAX_BYTES.min(max_memory), SPAWN_MEMORY_ALL => max_memory, mib => mib << 20 };
         let quotas = ((request.msg[3] >> 16) & 0xFFFF, (request.msg[3] >> 32) & 0xFFFF, memory);
-        if self.used_tasks(slot) + 1 + quotas.0 > spawner.quota_tasks || self.used_endpoints(slot) + quotas.1 > spawner.quota_endpoints || memory > max_memory { return Err(ERR_LIMIT); }
+        if self.used_tasks(slot) + 1 + quotas.0 > spawner.quota_tasks || memory > max_memory { return Err(ERR_LIMIT); }
         let parent = Some((slot, spawner.pid));
         let task = self.tasks[slot].as_ref().unwrap();
         if length == 0 || length > NAME_MAX + 1 + ARGS_MAX || count > SPAWN_GRANTS_MAX || !task.space.validate_read(request.arg1, length) { return Err(ERR_INVALID); }
@@ -2082,7 +2109,7 @@ impl Scheduler {
             input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: 0, console_reader: (0, 0, 0), text: None,
             cspace: Vec::new_in(Frames), generations: Vec::new_in(Frames), nodes: Vec::new_in(Frames),
             kernel: kbytes, ran_out: true, home: target_cpu, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0,
-            reply_to: None, call_seq: 0, deadline: 0, watch: None, band, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0,
+            reply_to: None, call_seq: 0, deadline: 0, waits_on: 0, watch: None, band, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0,
             parent: None, quota_tasks: 0, quota_endpoints: 0, memory_quota: 0, memory_tree: 0, payer: None, exit_reason: 0, handed_by: None,
             program: None, worker_of: None, tls, thread_of: Some((leader, leader_pid)), thread_index: idx, thread_exited: false, clear_tid, futex: ((0, 0), 0, 0),
         }, Frames) else { self.uncharge(leader, kbytes); return Err(ERR_NO_MEMORY); };
@@ -2111,7 +2138,7 @@ impl Scheduler {
             (core::mem::take(&mut t.clear_tid), core::mem::take(&mut t.thread_index), t.pending_cap.take(), t.reply_to.take())
         };
         self.forget_send(send);
-        if let Some((caller, cpid, cseq)) = reply { if self.awaits_reply(caller, cpid, cseq, leader) { self.fail_reply(caller); } }
+        if let Some((caller, cpid, cseq)) = reply { if self.awaits_reply(caller, cpid, cseq, leader) { self.fail_wait(caller, ERR_PEER); } }
         if clear != 0 {
             let key = {
                 let lt = self.tasks[leader].as_ref().unwrap();
@@ -2381,8 +2408,8 @@ impl Scheduler {
                 self.next_wake = self.next_wake.min(deadline); return self.select(sp, cpu);
             }
             SYSCALL_EXIT => { self.terminate(leader, true, EXIT_NORMAL | (request.arg1 & 0xFF_FFFF) << 8); return self.select(sp, cpu); }
+            SYSCALL_ENDPOINT_CREATE if self.endpoints_over(leader, 1) => Err(ERR_LIMIT),
             SYSCALL_ENDPOINT_CREATE => match (self.new_endpoint(), Self::room(task)) {
-                _ if self.used_endpoints(leader) >= task.quota_endpoints => Err(ERR_LIMIT),
                 (Some(ep), Some(_)) => { self.endpoints[ep] = true; self.endpoint_owner[ep] = Some((leader, task.pid)); let node = self.root(); Ok(Self::insert(task, Capability::Endpoint(ep, ENDPOINT_ALL, 0), node).unwrap()) }
                 _ => Err(ERR_NO_SLOT),
             },
@@ -2876,7 +2903,9 @@ unsafe fn between_pieces(cpu: usize, event: Event, sp: usize) -> usize {
 static REAP_SOON: AtomicBool = AtomicBool::new(true);
 static REAPED_MS: AtomicU64 = AtomicU64::new(0);
 const REAP_MS: u64 = 10;
+const REAP_LATE_MS: u64 = 50; // without a pass this long, CPU 0 takes one though a task is ready
 fn reap_soon() { REAP_SOON.store(true, Ordering::Release); }
+fn reap_late() -> bool { interrupts::milliseconds().wrapping_sub(REAPED_MS.load(Ordering::Relaxed)) >= REAP_LATE_MS }
 pub fn reap() {
     let now = interrupts::milliseconds();
     if !REAP_SOON.swap(false, Ordering::AcqRel) && now.wrapping_sub(REAPED_MS.load(Ordering::Relaxed)) < REAP_MS { return; }
