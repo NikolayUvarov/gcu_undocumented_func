@@ -26,6 +26,7 @@ pub enum DataStatus { Ack, NoAck, Discard, Postpone }
 /// Data success transfers ownership. EAPOL requires a completed HTT send.
 pub trait PeerIo {
     fn prepare(&mut self, ap: Mac, channel: u8) -> bool;
+    fn wait_after_m2_loss(&self) -> bool { false }
     fn pool(&mut self) -> &mut dyn Pool;
     fn submit_wmi(&mut self, command: &[u8]) -> bool;
     fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> Result<(), Error>;
@@ -79,6 +80,7 @@ pub struct Station<'a> {
     mgmt_retries: u8,
     response_since: Option<u64>,
     auth_no_ack_since: Option<u64>,
+    m2_loss: bool,
     sequence: u16,
     retry_frame: bool,
     dropped_header: u8,
@@ -112,7 +114,7 @@ impl<'a> Station<'a> {
         let sequence = radio.next_management as u16 + 1;
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
             phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(),
-            mgmt_retries: 0, response_since: None, auth_no_ack_since: None, sequence, retry_frame: false, dropped_header: 0, completed_data: 0, lost_data: 0, last_data: None };
+            mgmt_retries: 0, response_since: None, auth_no_ack_since: None, m2_loss: false, sequence, retry_frame: false, dropped_header: 0, completed_data: 0, lost_data: 0, last_data: None };
         station.submit()?;
         Ok(station)
     }
@@ -131,6 +133,8 @@ impl<'a> Station<'a> {
     }
 
     pub fn join_check(&self) -> JoinCheck { self.last }
+
+    pub fn waited_after_m2_loss(&self) -> bool { self.m2_loss }
 
     fn note(&mut self, step: &'static str, bytes: usize, status: Option<u16>) {
         self.last = JoinCheck { step, bytes: bytes.min(u16::MAX as usize) as u16, status,
