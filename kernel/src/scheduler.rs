@@ -87,8 +87,9 @@ type ImageKey = (u64, u64);
 // ELF and its length (262-KRN-0163).
 enum Program { Boot(usize), File(Region, usize) }
 // A heap block of more than ZERO_APART bytes: taken and charged under the scheduler's lock, zeroed after the CPU lets go
-// of it, then mapped for its task under the lock again; the task stays in its ALLOC meanwhile (262-KRN-0160).
-const ZERO_APART: usize = 64 * 1024 * 1024;
+// of it, then mapped for its task under the lock again; the task stays in its ALLOC meanwhile (262-KRN-0160). A program
+// that takes smaller blocks one after another holds up the other CPUs all the same: 64 of 16 MiB did for seconds (000-KRN-0445).
+const ZERO_APART: usize = 256 * 1024;
 struct Zeroing { slot: usize, pid: u64, memory: Region, small: bool }
 // A worker being started: its creator, its index and argument word, and its stack in bytes (0: what the ELF asks).
 #[derive(Clone, Copy)]
