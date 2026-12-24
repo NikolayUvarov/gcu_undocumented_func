@@ -10,15 +10,28 @@ pub fn stem((year, month, day): (u32, u32, u32), seconds: u32) -> String {
 /// The name on a machine with no clock: `recording-007`.
 pub fn undated(n: usize) -> String { format!("recording-{:03}", n) }
 
+/// What the files a recording may be in end with: the sound as it is, and FLAC (269-APP-0272).
+pub const WAV: &str = ".wav";
+pub const FLAC: &str = ".flac";
+pub const KINDS: [&str; 2] = [WAV, FLAC];
+
+/// A file's name before its ending, and the ending; None: no recording's.
+pub fn split(file: &str) -> Option<(&str, &'static str)> { KINDS.iter().find_map(|&kind| Some((file.strip_suffix(kind)?, kind))) }
+
+/// The kind of files a word stands for, `wav` or `flac`.
+pub fn kind(word: &str) -> Option<&'static str> { KINDS.into_iter().find(|kind| kind[1..].eq_ignore_ascii_case(word)) }
+/// How a kind is called: `WAV`, `FLAC`.
+pub fn called(kind: &str) -> String { kind[1..].to_uppercase() }
+
 /// The file of part `n`, from 1 on: a recording longer than one file goes on in `-2.wav`, `-3.wav`, …
-pub fn part(stem: &str, n: usize) -> String { if n <= 1 { format!("{}.wav", stem) } else { format!("{}-{}.wav", stem, n) } }
+pub fn part(stem: &str, n: usize, kind: &str) -> String { if n <= 1 { format!("{}{}", stem, kind) } else { format!("{}-{}{}", stem, n, kind) } }
 
 /// The file of a recording's marks, beside it.
-pub fn notes(file: &str) -> String { format!("{}.json", file.strip_suffix(".wav").unwrap_or(file)) }
+pub fn notes(file: &str) -> String { format!("{}.json", split(file).map_or(file, |(stem, _)| stem)) }
 
 /// Whether `rec` gives a file such a name: only those are looked into, completed and listed.
 pub fn ours(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".wav") else { return false };
+    let Some((stem, _)) = split(name) else { return false };
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     // A part's number, if there is one, is no part of the name's pattern.
     let after = |rest: &str| rest.is_empty() || rest.strip_prefix('-').is_some_and(digits);
@@ -55,7 +68,7 @@ pub fn size(bytes: u64) -> String {
 /// Newest first, the parts of one recording in their order: the names' dates and times say which that is.
 pub fn order(a: &str, b: &str) -> core::cmp::Ordering {
     fn of(name: &str) -> (&str, usize) {
-        let stem = name.strip_suffix(".wav").unwrap_or(name);
+        let stem = split(name).map_or(name, |(stem, _)| stem);
         // The part's number is past the dated name's 18 characters, or past `recording-` and its number.
         let from = if stem.starts_with("recording-") { 10 } else { stem.len().min(18) };
         match stem.get(from..).and_then(|rest| rest.find('-').map(|at| from + at)) { Some(at) => (&stem[..at], stem[at + 1..].parse().unwrap_or(1)), None => (stem, 1) }

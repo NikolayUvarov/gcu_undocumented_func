@@ -1,4 +1,4 @@
-# FLAC: what our decoder rests on, and FFmpeg's encoder as a test source
+# FLAC: what our decoder and encoder rest on, and FFmpeg's encoder as a test source
 
 What [268-APP-0253](../issues-done/268-APP-0253-a-flac-decoder.done) used and found while writing `mind::flac` (`libmind/src/flac.rs`) and its corpus (`tests/data/flac/`).
 
@@ -34,3 +34,29 @@ What [268-APP-0253](../issues-done/268-APP-0253-a-flac-decoder.done) used and fo
   - 1500 streams with one to eight random bytes changed.
 
   These are tests, not a proof of the decoder's safety (MC-12.2).
+
+## Our encoder (`mind::flacenc`, [269-APP-0272](../issues-done/269-APP-0272-rec-records-in-flac.done))
+
+- **What it writes:** 16-bit sound of one or two channels in blocks of 4096 frames. A block's channels are written the shortest of these ways:
+  - a constant;
+  - the best of the five fixed predictors;
+  - linear prediction of order 4 or 8, its coefficients in 14 bits (Levinson and Durbin on the windowed autocorrelation);
+  - the samples as they are.
+
+  Two channels are left as they are, or one of them or their middle is written with their difference, by which has the smallest second differences. It stays within the streamable subset (RFC 9639, section 7).
+- **A block that cannot be shortened is up to 1/32 longer than its sound,** not equal to it: the difference of two 16-bit channels takes 17 bits. The longest block is `LONGEST`, 16 928 bytes with its head and foot. A reader that takes a file in windows must hold one whole.
+- **A block's number** is coded as UTF-8 codes a character. In a stream of one block size it counts blocks, not samples, and only the last block may be shorter. So a recorder cannot write a short block at a pause and go on.
+- **A stream cut anywhere** is read to its last whole block: the two CRCs tell it. The length and the MD5 in STREAMINFO may be left zero, for "not known" (section 8.2), which is what the head of a recording under way has.
+- **Compared with FFmpeg 6.1.1** (this track's container, x86-64, 2026-12-24), in per cent of the sound's bytes. The sound: the decoded stereo output (`.dec`, 16-bit at 48 kHz) of five of the IETF's Opus test vectors (RFC 8251). FFmpeg had `-frame_size 4096` and no padding.
+
+  | Vector | `mind::flacenc` | FFmpeg, level 5 | FFmpeg, level 8 |
+  |---|---|---|---|
+  | 01 | 34.7 | 34.5 | 33.8 |
+  | 02 | 12.6 | 13.4 | 13.1 |
+  | 05 | 20.2 | 20.2 | 19.9 |
+  | 08 | 25.5 | 25.9 | 25.5 |
+  | 11 | 32.1 | 32.0 | 31.3 |
+
+- **Speed:** 30 s of that stereo sound in 0.07 to 0.13 s on the host (`rustc -O`), over 200 times real time. Nothing was measured on a board.
+- **Decoded by others:** FFmpeg gave each of these files back byte for byte. So did the decoder in `tests/qemu_smoke.py` (`flac_samples`, written from the RFC, which shares no code with `mind::flac`) for 20 s of the second.
+- **Not tried:** the reference program `flac`, which this container does not have, and any player on another system.

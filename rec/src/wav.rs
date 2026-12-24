@@ -41,10 +41,11 @@ pub fn header(format: Format, sound: Option<u32>) -> [u8; HEADER] {
 /// What a file with a recording's name is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// Completed: its sound's bytes.
-    Whole(Format, u32),
-    /// Its stop never came, or the header counts other than what is there: the bytes of whole frames to keep.
-    Cut(Format, u32),
+    /// Completed: the frames in it.
+    Whole(Format, u64),
+    /// Its stop never came, or the header counts other than what is there: the frames to keep. In FLAC those its head
+    /// says, 0 for none: a `rec` that found it still being written completed it too early.
+    Cut(Format, u64),
     /// Cut before any sound was in it.
     Empty,
     /// Not written by `rec`: left as it is.
@@ -63,6 +64,7 @@ pub fn state(head: &[u8], size: u64) -> State {
     // Every byte but the two lengths is as `header` writes it.
     if head != header(format, (data != OPEN).then_some(data).filter(|n| n.checked_add(HEADER as u32).is_some())) { return State::Other; }
     let there = (size - HEADER as u64).min(MOST);
-    if data as u64 == there { return State::Whole(format, data); }
-    match (there / format.frame() as u64 * format.frame() as u64) as u32 { 0 => State::Empty, sound => State::Cut(format, sound) }
+    let frames = there / format.frame() as u64;
+    if data as u64 == there { return State::Whole(format, frames); }
+    if frames == 0 { State::Empty } else { State::Cut(format, frames) }
 }

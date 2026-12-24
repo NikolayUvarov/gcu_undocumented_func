@@ -36,17 +36,17 @@ pub struct Decoder<'a> {
     bytes: &'a [u8],
     first: usize,
     at: usize,
-    info: Info,
     comments: Option<(usize, usize)>,
     picture: Option<Picture<'a>>,
-    work: Vec<i64>,
-    out: Vec<i32>,
-    last: Option<Block>,
+    frames: Frames,
     /// Frames that failed a check and were skipped.
     pub skipped: u32,
     /// Bytes between frames that began no frame.
     pub junk: usize,
 }
+
+/// The frames of a stream one at a time, from whatever bytes of it are at hand (269-APP-0272).
+pub struct Frames { info: Info, work: Vec<i64>, out: Vec<i32>, last: Option<Block> }
 
 fn be(bytes: &[u8]) -> u64 { bytes.iter().fold(0, |value, &byte| value << 8 | byte as u64) }
 fn le32(bytes: &[u8], at: usize) -> Option<usize> { Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize) }
@@ -86,17 +86,10 @@ impl<'a> Decoder<'a> {
             if last { break; }
         }
         let info = info.ok_or(Error::Metadata)?;
-        let need = info.max_block as usize * info.channels as usize;
-        if memory(&info) > quota { return Err(Error::TooLarge); }
-        let (mut work, mut out) = (Vec::new(), Vec::new());
-        work.try_reserve_exact(need).map_err(|_| Error::TooLarge)?;
-        out.try_reserve_exact(need).map_err(|_| Error::TooLarge)?;
-        work.resize(need, 0);
-        out.resize(need, 0);
-        Ok(Self { bytes, first: at, at, info, comments, picture, work, out, last: None, skipped: 0, junk: 0 })
+        Ok(Self { bytes, first: at, at, comments, picture, frames: Frames::new(info, quota)?, skipped: 0, junk: 0 })
     }
 
-    pub fn info(&self) -> &Info { &self.info }
+    pub fn info(&self) -> &Info { &self.frames.info }
     pub fn picture(&self) -> Option<Picture<'a>> { self.picture }
 
     /// The value of the first Vorbis comment named `name` (case ignored), when it is UTF-8.
@@ -117,12 +110,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// The samples of `channel` in the last frame decoded.
-    pub fn samples(&self, channel: usize) -> &[i32] {
-        let Some(block) = self.last else { return &[] };
-        if channel >= self.info.channels as usize { return &[]; }
-        let from = channel * self.info.max_block as usize;
-        &self.out[from..from + block.samples]
-    }
+    pub fn samples(&self, channel: usize) -> &[i32] { self.frames.samples(channel) }
 
     /// The next frame that passes its checks, or None at the end of the stream.
     pub fn next_frame(&mut self) -> Option<Block> {
@@ -133,25 +121,25 @@ impl<'a> Decoder<'a> {
                 self.at = next;
                 continue;
             }
-            match self.frame(self.at) {
-                Some((block, end)) => { self.at = end; self.last = Some(block); return Some(block); }
-                None => { self.skipped += 1; self.last = None; self.at = find_sync(self.bytes, self.at + 1).unwrap_or(self.bytes.len()); }
+            match self.frames.decode(self.bytes, self.at) {
+                Some((block, end)) => { self.at = end; return Some(block); }
+                None => { self.skipped += 1; self.at = find_sync(self.bytes, self.at + 1).unwrap_or(self.bytes.len()); }
             }
         }
         self.junk += self.bytes.len() - self.at.min(self.bytes.len());
         self.at = self.bytes.len();
-        self.last = None;
+        self.frames.last = None;
         None
     }
 
     /// Decodes the frame that holds sample `target` (None past the end) and continues from the frame after it: a bisection over the bytes by the frames' own sample numbers, then frame by frame.
     pub fn seek(&mut self, target: u64) -> Option<Block> {
         let (mut low, mut high) = (self.first, self.bytes.len());
-        let near = (self.info.max_frame as usize).max(4096) * 2;
+        let near = (self.frames.info.max_frame as usize).max(4096) * 2;
         while high - low > near {
             let middle = low + (high - low) / 2;
-            match self.frame_from(middle, high) {
-                Some((at, block)) if block.first <= target => low = at,
+            match self.frames.find(self.bytes, middle, high) {
+                Some((at, block, _)) if block.first <= target => low = at,
                 _ => high = middle,
             }
         }
@@ -159,31 +147,71 @@ impl<'a> Decoder<'a> {
         while let Some(block) = self.next_frame() { if block.first + block.samples as u64 > target { return Some(block); } }
         None
     }
+}
 
-    // The first frame that passes its checks at or after `from` and starts before `limit`.
-    fn frame_from(&mut self, from: usize, limit: usize) -> Option<(usize, Block)> {
+impl Info {
+    /// What a stream whose first bytes are `head`, 42 of them, says of itself.
+    pub fn read(head: &[u8]) -> Option<Self> {
+        let head = head.get(..42)?;
+        if head[..4] != *b"fLaC" || head[4] & 0x7F != 0 || head[5..8] != [0, 0, 34] { return None; }
+        stream_info(&head[8..]).ok()
+    }
+}
+
+impl Frames {
+    /// Refused when STREAMINFO's longest block would take more than `quota` bytes.
+    pub fn new(info: Info, quota: usize) -> Result<Self, Error> {
+        let need = info.max_block as usize * info.channels as usize;
+        if memory(&info) > quota { return Err(Error::TooLarge); }
+        let (mut work, mut out) = (Vec::new(), Vec::new());
+        work.try_reserve_exact(need).map_err(|_| Error::TooLarge)?;
+        out.try_reserve_exact(need).map_err(|_| Error::TooLarge)?;
+        work.resize(need, 0);
+        out.resize(need, 0);
+        Ok(Self { info, work, out, last: None })
+    }
+
+    pub fn info(&self) -> &Info { &self.info }
+
+    /// The samples of `channel` in the last frame decoded.
+    pub fn samples(&self, channel: usize) -> &[i32] {
+        let Some(block) = self.last else { return &[] };
+        if channel >= self.info.channels as usize { return &[]; }
+        let from = channel * self.info.max_block as usize;
+        &self.out[from..from + block.samples]
+    }
+
+    /// The first frame that passes its checks at or after `from` and starts before `limit`: where it is, and its end.
+    pub fn find(&mut self, bytes: &[u8], from: usize, limit: usize) -> Option<(usize, Block, usize)> {
         let mut at = from;
-        while let Some(sync) = find_sync(self.bytes, at).filter(|&sync| sync < limit) {
-            if let Some((block, _)) = self.frame(sync) { return Some((sync, block)); }
+        while let Some(sync) = find_sync(bytes, at).filter(|&sync| sync < limit) {
+            if let Some((block, end)) = self.decode(bytes, sync) { return Some((sync, block, end)); }
             at = sync + 1;
         }
         None
     }
 
+    /// The frame that begins at `at`, and its end; None when it fails a check.
+    pub fn decode(&mut self, bytes: &[u8], at: usize) -> Option<(Block, usize)> {
+        let decoded = self.frame(bytes, at);
+        self.last = decoded.map(|(block, _)| block);
+        decoded
+    }
+
     // One frame at `at`: its header, its subframes, its padding and CRC-16, then the channels decorrelated.
-    fn frame(&mut self, at: usize) -> Option<(Block, usize)> {
-        let (header, length) = parse_header(self.bytes, at, &self.info)?;
+    fn frame(&mut self, bytes: &[u8], at: usize) -> Option<(Block, usize)> {
+        let (header, length) = parse_header(bytes, at, &self.info)?;
         let max = self.info.max_block as usize;
         if header.size > max || header.channels != self.info.channels as usize { return None; }
-        let mut bits = Bits { bytes: self.bytes, position: (at + length) * 8 };
+        let mut bits = Bits { bytes, position: (at + length) * 8 };
         for channel in 0..header.channels {
             let side = matches!((header.assignment, channel), (8, 1) | (9, 0) | (10, 1));
             let from = channel * max;
             subframe(&mut bits, &mut self.work[from..from + header.size], header.bits + side as u32)?;
         }
         let end = bits.position.div_ceil(8);
-        let stored = self.bytes.get(end..end + 2)?;
-        if crc16(&self.bytes[at..end]) != be(stored) as u16 { return None; }
+        let stored = bytes.get(end..end + 2)?;
+        if crc16(&bytes[at..end]) != be(stored) as u16 { return None; }
         let (n, low, high) = (header.size, -(1i64 << (header.bits - 1)), (1i64 << (header.bits - 1)) - 1);
         for i in 0..n {
             for channel in 0..header.channels {
@@ -430,5 +458,5 @@ const fn crc16_table() -> [u16; 256] {
 static CRC8: [u8; 256] = crc8_table();
 static CRC16: [u16; 256] = crc16_table();
 
-fn crc8(bytes: &[u8]) -> u8 { bytes.iter().fold(0, |crc, &b| CRC8[(crc ^ b) as usize]) }
-fn crc16(bytes: &[u8]) -> u16 { bytes.iter().fold(0, |crc, &b| crc << 8 ^ CRC16[((crc >> 8) as u8 ^ b) as usize]) }
+pub(crate) fn crc8(bytes: &[u8]) -> u8 { bytes.iter().fold(0, |crc, &b| CRC8[(crc ^ b) as usize]) }
+pub(crate) fn crc16(bytes: &[u8]) -> u16 { bytes.iter().fold(0, |crc, &b| crc << 8 ^ CRC16[((crc >> 8) as u8 ^ b) as usize]) }

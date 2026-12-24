@@ -2,7 +2,7 @@
 #![no_main]
 // rec: a voice recorder (269-APP-0270). It records the microphone into data/recordings/, on the medium every second, with a
 // pause, marks and a level meter; a file a power cut left is completed at the next start. The recordings are played back,
-// renamed and put into a trash for 30 days from a list (269-APP-0271).
+// renamed and put into a trash for 30 days from a list (269-APP-0271). They are WAV or FLAC files (269-APP-0272).
 extern crate alloc;
 
 #[path = "../../play/src/buttons.rs"]
@@ -14,6 +14,7 @@ mod notes;
 #[path = "../../play/src/output.rs"]
 mod output;
 mod shelf;
+mod stream;
 mod tape;
 mod view;
 mod wav;
@@ -30,6 +31,7 @@ use mind::ipc::Endpoint;
 use mind::keys::Key;
 use mind::sys::Error;
 use mind::voice::{Source, Wav};
+use mind::flacenc;
 use notes::Notes;
 use output::{Output, BUFFER, FRAMES_PER_BUFFER, PRIME};
 use tape::{Disk, Tape};
@@ -41,6 +43,8 @@ mind::request!(REQUEST_FILES);
 
 /// Where recordings are kept, and all of the disk `rec` reaches.
 const PLACE: &str = "data/recordings";
+/// What the user chose in the list, beside the recordings: `format=flac`.
+const CHOICES: &str = "rec.conf";
 const RATE: u32 = AUDIO_RATE as u32;
 /// A recording goes on in a new file after so long, unless `--split` says otherwise; and the longest it may say.
 const SPLIT_S: u64 = 3600;
@@ -59,10 +63,10 @@ const STEP_MS: u64 = 10_000;
 /// How often the screen follows the level.
 const DRAW_MS: u64 = 100;
 
-const USAGE: &str = "REC [TIME] [--mono|--stereo] [--split TIME] [--wav FILE]  (TIME: 30, 90s, 5m, 2h)";
+const USAGE: &str = "REC [TIME] [--mono|--stereo] [--format wav|flac] [--split TIME] [--wav FILE]  (TIME: 30, 90s, 5m, 2h)";
 
 #[derive(Default)]
-struct Options { seconds: Option<u64>, channels: Option<u16>, split: Option<u64>, wav: Option<String> }
+struct Options { seconds: Option<u64>, channels: Option<u16>, kind: Option<&'static str>, split: Option<u64>, wav: Option<String> }
 
 fn options(args: &str) -> Option<Options> {
     let (mut options, mut words) = (Options::default(), args.split_whitespace());
@@ -70,6 +74,7 @@ fn options(args: &str) -> Option<Options> {
         match word {
             "--mono" => options.channels = Some(1),
             "--stereo" => options.channels = Some(2),
+            "--format" => options.kind = Some(names::kind(words.next()?)?),
             "--split" => options.split = Some(names::time(words.next()?).filter(|&s| s <= SPLIT_MOST_S)?),
             "--wav" => options.wav = Some(String::from(words.next()?)),
             time => options.seconds = Some(names::time(time)?),
@@ -191,7 +196,7 @@ impl Session {
         let stem = free_stem();
         input.start()?;
         mind::println!("[REC] RECORDING {}{}", stem, options.seconds.map_or(String::new(), |s| format!(" FOR {} S", s)));
-        let tape = Tape::new(stem, RATE, options.channels, options.split.unwrap_or(SPLIT_S) * RATE as u64);
+        let tape = Tape::new(stem, options.kind.unwrap_or(names::WAV), RATE, options.channels, options.split.unwrap_or(SPLIT_S) * RATE as u64);
         Ok(Self { tape, disk, meter: Meter::default(), paused: false, heard: now_ms(), most: options.seconds.map(|s| s * RATE as u64), chunk: alloc::vec![0; 8192], behind: false })
     }
 
@@ -253,11 +258,11 @@ impl Session {
 
     // What the screen says of it.
     fn show(&mut self, view: &mut View) {
-        let (tape, second) = (&self.tape, wav::Format { rate: RATE, channels: self.tape.channels().unwrap_or(2) }.second());
+        let tape = &self.tape;
         view.now.doing = if self.paused { Doing::Paused } else { Doing::Recording };
         view.now.name = tape.name();
         view.now.ms = tape.ms();
-        view.now.detail = format!("{}{} · {}", match tape.channels() { Some(1) => "mono · ", Some(_) => "stereo · ", None => "" }, names::size(tape.bytes()), names::left(self.disk.room / second));
+        view.now.detail = format!("{}{} · {}", match tape.channels() { Some(1) => "mono · ", Some(_) => "stereo · ", None => "" }, names::size(tape.bytes()), names::left(self.disk.room / tape.second()));
         view.now.notes = [(tape.all_marks, "", "mark", ""), (tape.all_lost, "sound lost ", "time", ": the program or the disk was late")].iter()
             .filter(|n| n.0 > 0).map(|&(n, before, thing, after)| format!("{}{}{}", before, names::count(n, thing), after)).collect::<Vec<_>>().join(" · ");
         view.now.levels = self.meter.shown(now_ms());
@@ -265,17 +270,24 @@ impl Session {
     }
 }
 
-/// A recording's sound, read from its file.
-struct Take { file: File, channels: usize, bytes: Vec<u8> }
+/// A recording's file, read. What cannot be read ends it, as its end does.
+struct Reel(File);
+
+impl stream::Bytes for Reel {
+    fn read(&self, at: u64, out: &mut [u8]) -> usize { self.0.read_at(at as usize, out).unwrap_or_else(|error| { mind::println!("[REC] NOT READ: {:?}", error); 0 }) }
+}
+
+/// A recording's sound: the samples of a WAV as they are in its file, or a FLAC stream's.
+enum Take { Plain { file: Reel, channels: usize, bytes: Vec<u8> }, Packed(stream::Reader<Reel>) }
 
 impl deck::Sound for Take {
     fn read(&mut self, frame: u64, out: &mut [i16]) -> usize {
-        let one = self.channels * 2;
-        self.bytes.resize(out.len() / 2 * one, 0);
-        // What cannot be read ends it, as its end does.
-        let got = self.file.read_at(wav::HEADER + frame as usize * one, &mut self.bytes).unwrap_or_else(|error| { mind::println!("[REC] NOT READ: {:?}", error); 0 }) / one;
-        for (pair, bytes) in out.chunks_exact_mut(2).zip(self.bytes[..got * one].chunks_exact(one)) {
-            for (c, sample) in pair.iter_mut().enumerate() { let at = c.min(self.channels - 1) * 2; *sample = i16::from_le_bytes([bytes[at], bytes[at + 1]]); }
+        let (file, channels, bytes) = match self { Take::Plain { file, channels, bytes } => (file, *channels, bytes), Take::Packed(reader) => return reader.read(frame, out) };
+        let one = channels * 2;
+        bytes.resize(out.len() / 2 * one, 0);
+        let got = stream::Bytes::read(file, wav::HEADER as u64 + frame * one as u64, bytes) / one;
+        for (pair, bytes) in out.chunks_exact_mut(2).zip(bytes[..got * one].chunks_exact(one)) {
+            for (c, sample) in pair.iter_mut().enumerate() { let at = c.min(channels - 1) * 2; *sample = i16::from_le_bytes([bytes[at], bytes[at + 1]]); }
         }
         got
     }
@@ -287,16 +299,17 @@ struct Playing { name: String, sound: Take, deck: Deck, output: Output, marks: V
 impl Playing {
     fn open(name: &str) -> Result<Self, String> {
         let failed = |error| format!("cannot play {}: {:?}", name, error);
-        let (format, bytes) = whole(name).map_err(failed)?.ok_or_else(|| format!("{} is no recording", name))?;
+        let Length { format, frames, .. } = whole(name).map_err(failed)?.ok_or_else(|| format!("{} is no recording", name))?;
         match mind::audio::info() {
             Ok(info) if info.present && info.rate as u32 == format.rate => {}
             Ok(info) if info.present => return Err(format!("{} is of {} Hz: play plays it", name, format.rate)),
             _ => return Err(String::from("no audio device")),
         }
-        let deck = Deck::new(format.rate, bytes as u64 / format.frame() as u64);
+        let deck = Deck::new(format.rate, frames);
         let marks = read_notes(&names::notes(name), deck.length()).marks;
         mind::println!("[REC] PLAYING {}, {} MS, {} MARKS", name, deck.length(), marks.len());
-        let sound = Take { file: File::open(&path(name)).map_err(failed)?, channels: format.channels as usize, bytes: Vec::new() };
+        let sound = if flac(name) { Take::Packed(reader(name).map_err(failed)?.ok_or_else(|| format!("{} is no recording", name))?) }
+            else { Take::Plain { file: Reel(File::open(&path(name)).map_err(failed)?), channels: format.channels as usize, bytes: Vec::new() } };
         Ok(Self { name: String::from(name), sound, deck, output: Output::new(), marks, held: false })
     }
 
@@ -368,7 +381,7 @@ impl Playing {
 
 // The name a recording begun now gets: the time, or the next second none has yet; a number with no clock.
 fn free_stem() -> String {
-    let taken = |stem: &str| mind::fs::metadata(&path(&names::part(stem, 1))).is_ok();
+    let taken = |stem: &str| taken(&names::part(stem, 1, names::WAV));
     let dated = mind::rtc::local_date_time().and_then(|(date, seconds)| (seconds..86_400).map(|s| names::stem(date, s)).find(|stem| !taken(stem)));
     dated.unwrap_or_else(|| (1..).map(names::undated).find(|stem| !taken(stem)).unwrap_or_default())
 }
@@ -394,28 +407,28 @@ fn files(within: &str) -> (Vec<(String, u32)>, Vec<String>) {
     let _ = Dir::open(&path(within)).and_then(|dir| dir.list(|e| {
         let name = e.name_str();
         if e.is_dir { return; }
-        if name.ends_with(".wav") { found.push((String::from(name), e.modified)); } else if name.ends_with(".json") { beside.push(String::from(name)); }
+        if names::split(name).is_some() { found.push((String::from(name), e.modified)); } else if name.ends_with(".json") { beside.push(String::from(name)); }
     }));
     (found, beside)
 }
 
-// The recordings there are, newest first. One whose stop never came is completed from its size: only its header is
-// written, and a frame cut in two goes, so a recording another `rec` makes meanwhile comes to no harm. A file with a name
+// The recordings there are, newest first. One whose stop never came is completed: only its header is written, and what
+// a cut left of a frame goes, so a recording another `rec` makes meanwhile comes to no harm. A file with a name
 // `rec` does not give is one it was renamed to when it is whole, and else left alone.
 fn look() -> Vec<Kept> {
     let (found, beside) = files("");
     let mut kept = Vec::new();
     for (name, modified) in found {
         let ours = names::ours(&name);
-        let (format, sound) = match if ours { complete(&name) } else { whole(&name) } { Ok(Some(whole)) => whole, Ok(None) => continue, Err(error) => { mind::println!("[REC] {}: {:?}", name, error); continue; } };
-        let ms = sound as u64 * 1000 / format.second();
+        let Length { format, frames, bytes } = match if ours { complete(&name) } else { whole(&name) } { Ok(Some(whole)) => whole, Ok(None) => continue, Err(error) => { mind::println!("[REC] {}: {:?}", name, error); continue; } };
+        let ms = frames * 1000 / format.rate as u64;
         let notes = names::notes(&name);
         let notes = if beside.contains(&notes) { read_notes(&notes, ms) } else { Notes::default() };
         let mut more = String::new();
         for (n, before, thing) in [(notes.marks.len(), "", "mark"), (notes.lost.len(), "sound lost ", "time")] { if n > 0 { more += &format!(" · {}{}", before, names::count(n, thing)); } }
         let (year, month, day, hour, minute, second) = mind::fs::fat_time(modified);
-        let when = if ours { name.clone() } else { names::part(&names::stem((year, month, day), hour * 3600 + minute * 60 + second), 1) };
-        kept.push((when, Kept { ms, bytes: sound as u64, channels: format.channels, more, title: name.clone(), name }));
+        let when = if ours { name.clone() } else { names::part(&names::stem((year, month, day), hour * 3600 + minute * 60 + second), 1, names::WAV) };
+        kept.push((when, Kept { ms, bytes, channels: format.channels, more, title: name.clone(), name }));
     }
     kept.sort_by(|a, b| names::order(&a.0, &b.0));
     kept.into_iter().map(|(_, kept)| kept).collect()
@@ -437,9 +450,9 @@ fn trash() -> Vec<Kept> {
             match discard(&at) { Ok(()) => mind::println!("[REC] {}: {} DAYS IN THE TRASH, REMOVED", was, shelf::DAYS), Err(error) => mind::println!("[REC] {}: {:?}", at, error) }
             continue;
         }
-        let Ok(Some((format, sound))) = whole(&at) else { continue };
+        let Ok(Some(Length { format, frames, bytes })) = whole(&at) else { continue };
         let more = left.map_or(String::new(), |days| format!(" · {} left", names::count(days as usize, "day")));
-        kept.push(Kept { ms: sound as u64 * 1000 / format.second(), bytes: sound as u64, channels: format.channels, more, title: String::from(was), name: at });
+        kept.push(Kept { ms: frames * 1000 / format.rate as u64, bytes, channels: format.channels, more, title: String::from(was), name: at });
     }
     kept.sort_by(|a, b| b.name.cmp(&a.name));
     kept
@@ -457,7 +470,7 @@ fn discard(name: &str) -> Result<(), mind::fs::Error> {
 fn carry(from: &str, to: &str) -> Result<(), mind::fs::Error> {
     if from == to { return Ok(()); }
     let (old, new, same) = (names::notes(from), names::notes(to), from.eq_ignore_ascii_case(to));
-    if !same && exists(to) { return Err(mind::fs::Error::Exists); }
+    if !same && taken(to) { return Err(mind::fs::Error::Exists); }
     if !same {
         // What an earlier recording of that name left beside it is not this one's.
         let _ = mind::fs::remove(&path(&new));
@@ -474,6 +487,11 @@ fn carry(from: &str, to: &str) -> Result<(), mind::fs::Error> {
 
 fn exists(name: &str) -> bool { mind::fs::metadata(&path(name)).is_ok() }
 
+// Whether there is a recording of that name, of whatever kind: two would have their marks in one file.
+fn taken(name: &str) -> bool { names::split(name).is_some_and(|(stem, _)| names::KINDS.iter().any(|&kind| exists(&names::part(stem, 1, kind)))) }
+
+fn flac(name: &str) -> bool { name.ends_with(names::FLAC) }
+
 // What the user asks of the list: a new name, the trash and back. `sure`: what was asked to be removed for good, once.
 fn manage(view: &mut View, act: Act, sure: &mut Option<String>) {
     let asked_before = sure.take();
@@ -488,18 +506,18 @@ fn manage(view: &mut View, act: Act, sure: &mut Option<String>) {
     let Some((name, title)) = view.chosen().map(|k| (k.name.clone(), k.title.clone())) else { return };
     let in_trash = view.now.doing == Doing::Trash;
     let done = match act {
-        Act::Rename => { view.name(title.strip_suffix(".wav").unwrap_or(&title)); return; }
-        Act::Named => match shelf::title(&typed.unwrap_or_default()) {
+        Act::Rename => { view.name(names::split(&title).map_or(title.as_str(), |(stem, _)| stem)); return; }
+        Act::Named => match shelf::title(&typed.unwrap_or_default(), names::split(&name).map_or(names::WAV, |(_, kind)| kind)) {
             Ok(new) => carry(&name, &new).map(|()| { mind::println!("[REC] {} IS NOW {}", name, new); (Some(new.clone()), new) }),
             Err(why) => { view.said = String::from(why); return; }
         },
         Act::Delete if in_trash && asked_before.as_ref() != Some(&name) => { view.said = format!("{} cannot be got back then: once more to remove it", title); *sure = Some(name); return; }
         Act::Delete if in_trash => discard(&name).map(|()| { mind::println!("[REC] {} REMOVED FOR GOOD", title); (None, format!("{} is removed", title)) }),
         Act::Delete => mind::fs::mkdir(&path(shelf::TRASH)).and_then(|()| {
-            let to = shelf::free(&shelf::thrown(mind::rtc::local_date_time().map(|(date, _)| date), &name), |to| exists(&format!("{}/{}", shelf::TRASH, to)));
+            let to = shelf::free(&shelf::thrown(mind::rtc::local_date_time().map(|(date, _)| date), &name), |to| taken(&format!("{}/{}", shelf::TRASH, to)));
             carry(&name, &format!("{}/{}", shelf::TRASH, to))
         }).map(|()| { mind::println!("[REC] {} INTO THE TRASH", name); (None, format!("{} is in the trash for {} days", name, shelf::DAYS)) }),
-        Act::Restore => { let to = shelf::free(&title, |to| exists(to)); carry(&name, &to).map(|()| { mind::println!("[REC] {} BACK FROM THE TRASH", to); (None, format!("{} is back", to)) }) }
+        Act::Restore => { let to = shelf::free(&title, taken); carry(&name, &to).map(|()| { mind::println!("[REC] {} BACK FROM THE TRASH", to); (None, format!("{} is back", to)) }) }
         _ => return,
     };
     match done {
@@ -516,31 +534,74 @@ fn read_notes(name: &str, ms: u64) -> Notes {
     Notes::read(&text[..size], ms).unwrap_or_else(|_| { mind::println!("[REC] {}: NOT READ", name); Notes::default() })
 }
 
-// A recording as its header has it, if it is whole.
-fn whole(name: &str) -> Result<Option<(wav::Format, u32)>, mind::fs::Error> { Ok(match state(name)? { State::Whole(format, sound) => Some((format, sound)), _ => None }) }
+/// A recording's sound: its format, its frames and the bytes they take in the file.
+struct Length { format: wav::Format, frames: u64, bytes: u64 }
 
-fn state(name: &str) -> Result<State, mind::fs::Error> {
-    let (mut head, file) = ([0; wav::HEADER], File::open(&path(name))?);
-    let got = file.read_at(0, &mut head)?;
-    Ok(wav::state(&head[..got], file.size() as u64))
+// A recording as its header has it, if it is whole.
+fn whole(name: &str) -> Result<Option<Length>, mind::fs::Error> {
+    let (state, size) = state(name)?;
+    Ok(match state {
+        State::Whole(format, frames) => Some(Length { format, frames, bytes: sound(name, format, frames, size) }),
+        State::Cut(format, frames) if flac(name) && frames > 0 => Some(Length { format, frames, bytes: sound(name, format, frames, size) }),
+        _ => None,
+    })
 }
 
-// The recording `name`: its format and its bytes of sound, its header written if its stop never came; None: no sound in
-// it, or not `rec`'s.
-fn complete(name: &str) -> Result<Option<(wav::Format, u32)>, mind::fs::Error> {
-    match state(name)? {
-        State::Whole(format, sound) => Ok(Some((format, sound))),
-        State::Other => Ok(None),
-        State::Empty => { mind::fs::remove(&path(name))?; mind::println!("[REC] {}: CUT BEFORE ANY SOUND WAS IN IT, REMOVED", name); Ok(None) }
-        State::Cut(format, sound) => {
-            let mut file = File::open_mode(&path(name), MODE_WRITE)?;
-            if file.size() > wav::HEADER + sound as usize { file.truncate(wav::HEADER + sound as usize)?; }
-            file.write_at(0, &wav::header(format, Some(sound)))?;
-            file.flush()?;
-            mind::println!("[REC] {}: ITS STOP NEVER CAME, COMPLETED WITH {} MS", name, sound as u64 * 1000 / format.second());
-            Ok(Some((format, sound)))
+fn sound(name: &str, format: wav::Format, frames: u64, size: u64) -> u64 { if flac(name) { size - flacenc::HEADER as u64 } else { frames * format.frame() as u64 } }
+
+fn state(name: &str) -> Result<(State, u64), mind::fs::Error> {
+    let (mut head, file) = ([0; wav::HEADER], File::open(&path(name))?);
+    let got = file.read_at(0, &mut head)?;
+    let size = file.size() as u64;
+    Ok((if flac(name) { stream::state(&head[..got], size) } else { wav::state(&head[..got], size) }, size))
+}
+
+fn reader(name: &str) -> Result<Option<stream::Reader<Reel>>, mind::fs::Error> {
+    let file = File::open(&path(name))?;
+    let size = file.size() as u64;
+    Ok(stream::Reader::open(Reel(file), size))
+}
+
+// The recording `name`, its header written if its stop never came; None: no sound in it, or not `rec`'s.
+fn complete(name: &str) -> Result<Option<Length>, mind::fs::Error> {
+    let (state, size) = state(name)?;
+    let empty = || { mind::fs::remove(&path(name))?; mind::println!("[REC] {}: CUT BEFORE ANY SOUND WAS IN IT, REMOVED", name); Ok(None) };
+    let (format, said) = match state {
+        State::Whole(..) => return whole(name),
+        State::Other => return Ok(None),
+        State::Empty => return empty(),
+        State::Cut(format, frames) => (format, frames),
+    };
+    let (end, frames) = if !flac(name) { (wav::HEADER as u64 + said * format.frame() as u64, said) } else {
+        match reader(name)?.and_then(|mut reader| reader.last()) {
+            // Completed before, and nothing was written since.
+            Some((end, frames)) if end == size && frames == said => return whole(name),
+            Some(last) => last,
+            None if size < (flacenc::HEADER + flacenc::LONGEST) as u64 => return empty(),
+            None => { mind::println!("[REC] {}: NO WHOLE BLOCK OF SOUND NEAR ITS END, LEFT AS IT IS", name); return Ok(None); }
         }
-    }
+    };
+    let mut file = File::open_mode(&path(name), MODE_WRITE)?;
+    // One that has grown meanwhile is still being written.
+    if end < size && file.size() as u64 == size { file.truncate(end as usize)?; }
+    if flac(name) { file.write_at(0, &flacenc::head(format.rate, format.channels, &flacenc::Whole { frames, ..Default::default() }))?; }
+    else { file.write_at(0, &wav::header(format, Some((end - wav::HEADER as u64) as u32)))?; }
+    file.flush()?;
+    mind::println!("[REC] {}: ITS STOP NEVER CAME, COMPLETED WITH {} MS", name, frames * 1000 / format.rate as u64);
+    Ok(Some(Length { format, frames, bytes: sound(name, format, frames, end) }))
+}
+
+// The kind of files the user chose in the list, kept beside the recordings; WAV until then.
+fn chosen_kind() -> &'static str {
+    let mut text = [0; 64];
+    let size = File::open(&path(CHOICES)).and_then(|mut file| file.read(&mut text)).unwrap_or(0);
+    core::str::from_utf8(&text[..size]).ok().and_then(|text| names::kind(text.trim().strip_prefix("format=")?)).unwrap_or(names::WAV)
+}
+
+fn keep_kind(kind: &str) -> Result<(), mind::fs::Error> {
+    let mut file = File::create(&path(CHOICES))?;
+    file.write(format!("format={}\n", &kind[1..]).as_bytes())?;
+    file.flush()
 }
 
 // The next thing a key or the pointer asks for; events that ask for nothing are read past.
@@ -555,8 +616,8 @@ fn asked(view: &mut View) -> Option<Act> {
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
-    mind::about!("rec — a voice recorder: the microphone into WAV files in data/recordings/.\nUsage: rec [TIME] [--mono|--stereo] [--split TIME] [--wav FILE]\nR records, Space pauses (the microphone is let go) and goes on, M marks the place, S stops, Q or Esc stops and closes; the words of the bottom line do the same by a press. With TIME (30, 90s, 5m, 2h) it records at once, for that long, and ends. A file is 16-bit at 48 kHz, named by the date and time it began (2026-12-13_1423_07.wav), with one channel where both carry the same sound, or as --mono or --stereo says; after an hour, or --split, it goes on in a new one (…-2.wav) with nothing lost between. Sound is written every second, so a power cut loses at most the last one, and the next start completes the file. The marks, and where sound was lost, are kept beside it (.json). It stops by itself when the disk has only its reserve left: a twentieth of it, at most 256 MB.\nThe list has the recordings there are. Enter, or a press on the one under the cursor, plays it: Space pauses, the left and right arrows go 10 s back and on, - and + play it from half to twice as fast at the same pitch, B and N go from mark to mark, a press on the bar goes to that place, S stops. N gives a recording another name, D puts it into the trash, where it stays for 30 days, T shows the trash: R brings one back, D pressed twice removes it for good.\n--wav records a 48 kHz WAV file at its own pace instead of the microphone, for tests.");
-    let Some(options) = options(mind::process::args_str()) else { mind::println!("USAGE: {}", USAGE); return };
+    mind::about!("rec — a voice recorder: the microphone into WAV or FLAC files in data/recordings/.\nUsage: rec [TIME] [--mono|--stereo] [--format wav|flac] [--split TIME] [--wav FILE]\nR records, Space pauses (the microphone is let go) and goes on, M marks the place, S stops, Q or Esc stops and closes; the words of the bottom line do the same by a press. With TIME (30, 90s, 5m, 2h) it records at once, for that long, and ends. A file is 16-bit at 48 kHz, named by the date and time it began (2026-12-13_1423_07.wav): WAV has the sound as it is, FLAC the same sound in fewer bytes; F in the list changes between the two, which is remembered, and --format says it for one run. It has one channel where both carry the same sound, or as --mono or --stereo says; after an hour, or --split, it goes on in a new one (…-2.wav) with nothing lost between. Sound is written every second, so a power cut loses at most the last one, and the next start completes the file. The marks, and where sound was lost, are kept beside it (.json). It stops by itself when the disk has only its reserve left: a twentieth of it, at most 256 MB.\nThe list has the recordings there are. Enter, or a press on the one under the cursor, plays it: Space pauses, the left and right arrows go 10 s back and on, - and + play it from half to twice as fast at the same pitch, B and N go from mark to mark, a press on the bar goes to that place, S stops. N gives a recording another name, D puts it into the trash, where it stays for 30 days, T shows the trash: R brings one back, D pressed twice removes it for good.\n--wav records a 48 kHz WAV file at its own pace instead of the microphone, for tests.");
+    let Some(mut options) = options(mind::process::args_str()) else { mind::println!("USAGE: {}", USAGE); return };
     let mut input = match options.wav.as_deref().map_or(Ok(Input::Microphone), Input::file) { Ok(input) => input, Err(why) => { mind::println!("[REC] {}", why.to_uppercase()); return; } };
     let mut view = View::open(boot);
     if !view.shows() && options.seconds.is_none() { mind::println!("[REC] NO SCREEN: SAY FOR HOW LONG ({})", USAGE); return; }
@@ -564,6 +625,8 @@ fn main(boot: &'static BootInfo) {
     match confine() {
         Ok(()) => {
             trash();
+            let kind = *options.kind.get_or_insert_with(chosen_kind);
+            view.records = names::called(kind);
             view.take(look(), None);
             mind::println!("[REC] {} RECORDINGS IN {}", view.kept.len(), PLACE);
             if options.seconds.is_some() {
@@ -612,6 +675,12 @@ fn main(boot: &'static BootInfo) {
                     if act == Act::Play { if let Some(name) = view.chosen().map(|k| k.name.clone()) {
                         match Playing::open(&name) { Ok(begun) => playing = Some(begun), Err(why) => { mind::println!("[REC] {}", why.to_uppercase()); view.said = why; } }
                     } }
+                }
+                Act::Format => {
+                    let kind = if options.kind == Some(names::FLAC) { names::WAV } else { names::FLAC };
+                    (options.kind, view.records) = (Some(kind), names::called(kind));
+                    mind::println!("[REC] RECORDS {} FROM NOW ON", view.records);
+                    if let Err(error) = keep_kind(kind) { view.said = format!("{} until rec is closed: the choice is not kept: {:?}", view.records, error); }
                 }
                 act => match &mut playing { Some(playing) => view.said = playing.asked(act), None => manage(&mut view, act, &mut sure) },
             }

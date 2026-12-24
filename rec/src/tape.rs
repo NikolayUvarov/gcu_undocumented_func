@@ -1,10 +1,11 @@
 //! A recording under way (269-APP-0270): the microphone's sound taken as it comes, written a piece at a time, so that
 //! the microphone is never left waiting for long, and flushed every second, so that a cut loses at most the last one; one
-//! channel where both carry the same; a new file at every `limit`, with no sound lost between two. What it writes to is a
-//! trait: tests/rec_host.rs cuts it after every flush.
+//! channel where both carry the same; a new file at every `limit`, with no sound lost between two; as WAV, or as FLAC
+//! (269-APP-0272), whose blocks are its pieces. What it writes to is a trait: tests/rec_host.rs cuts it after every flush.
 use crate::names;
 use crate::notes::{Notes, MOST};
 use crate::wav::{header, Format, HEADER};
+use mind::flacenc::{self, Encoder, BLOCK};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -26,12 +27,11 @@ pub trait Disk {
     fn notes(&mut self, name: &str, text: Option<&str>) -> Result<(), Self::Error>;
 }
 
-/// The file being written: its format and the frames in it.
-#[derive(Clone, Copy)]
-struct Open { format: Format, frames: u64 }
+/// The file being written: its format, the frames in it, its bytes, and what writes it when it is FLAC.
+struct Open { format: Format, frames: u64, size: u64, coder: Option<Encoder> }
 
 pub struct Tape {
-    stem: String, rate: u32, limit: u64,
+    stem: String, rate: u32, limit: u64, kind: &'static str,
     // The channels: as asked for, or as the sound shows once some is written.
     asked: Option<u16>, channels: Option<u16>,
     // Left and right samples not written yet; the frames written since the last flush.
@@ -42,21 +42,28 @@ pub struct Tape {
 }
 
 impl Tape {
-    /// `limit`: the frames one file takes at most. `channels`: 1 or 2, or None to go by the sound.
-    pub fn new(stem: String, rate: u32, channels: Option<u16>, limit: u64) -> Self {
-        Self { stem, rate, limit: limit.max(1), asked: channels, channels, held: Vec::new(), loose: 0, open: None, part: 1, before: 0, bytes: 0, marks: Vec::new(), lost: Vec::new(), kept: true, noted: false, all_marks: 0, all_lost: 0 }
+    /// `kind`: what its files end with, `names::WAV` or `FLAC`. `limit`: the frames one file takes at most. `channels`:
+    /// 1 or 2, or None to go by the sound.
+    pub fn new(stem: String, kind: &'static str, rate: u32, channels: Option<u16>, limit: u64) -> Self {
+        Self { stem, kind, rate, limit: limit.max(1), asked: channels, channels, held: Vec::new(), loose: 0, open: None, part: 1, before: 0, bytes: 0, marks: Vec::new(), lost: Vec::new(), kept: true, noted: false, all_marks: 0, all_lost: 0 }
     }
 
     /// The file being written, or the one the next sound begins.
-    pub fn name(&self) -> String { names::part(&self.stem, self.part) }
+    pub fn name(&self) -> String { names::part(&self.stem, self.part, self.kind) }
     /// The last file begun: at the end the recording's only one, or its last.
-    pub fn last(&self) -> String { names::part(&self.stem, self.files().max(1)) }
+    pub fn last(&self) -> String { names::part(&self.stem, self.files().max(1), self.kind) }
     pub fn channels(&self) -> Option<u16> { self.channels }
     /// The files begun.
     pub fn files(&self) -> usize { self.part - 1 + self.open.is_some() as usize }
     /// Bytes written, of all files.
     pub fn bytes(&self) -> u64 { self.bytes }
-    fn frames(&self) -> u64 { self.open.map_or(0, |open| open.frames) }
+    /// The bytes a second of sound takes, by what is written so far.
+    pub fn second(&self) -> u64 {
+        let format = Format { rate: self.rate, channels: self.channels.unwrap_or(2) };
+        let frames = self.before + self.frames();
+        if frames < self.rate as u64 { format.second() } else { (self.bytes as u128 * self.rate as u128 / frames as u128).max(1) as u64 }
+    }
+    fn frames(&self) -> u64 { self.open.as_ref().map_or(0, |open| open.frames) }
     fn here(&self) -> u64 { self.frames() + self.held.len() as u64 / 2 }
     /// The recording's length so far.
     pub fn ms(&self) -> u64 { self.at_ms(self.before + self.here()) }
@@ -92,16 +99,23 @@ impl Tape {
         Ok(true)
     }
 
-    /// What is held is written too, and every mark: at a pause, or before the end.
+    /// What is held is written too, and every mark: at a pause. In FLAC less than a block (85 ms) stays held, as only a
+    /// stream's last may be short.
     pub fn rest<D: Disk>(&mut self, disk: &mut D) -> Result<(), D::Error> {
-        while !self.held.is_empty() { self.write(disk)?; }
+        let least = if self.kind == names::FLAC { BLOCK } else { 1 };
+        while self.held.len() / 2 >= least { self.write(disk)?; }
+        self.settle_all(disk)
+    }
+
+    fn settle_all<D: Disk>(&mut self, disk: &mut D) -> Result<(), D::Error> {
         if self.loose > 0 { self.settle(disk)?; }
         self.keep_notes(disk, true)
     }
 
     /// The recording ends: its last file is whole. False when there is no sound in it, and so no file.
     pub fn finish<D: Disk>(&mut self, disk: &mut D) -> Result<bool, D::Error> {
-        self.rest(disk)?;
+        while !self.held.is_empty() { self.write(disk)?; }
+        self.settle_all(disk)?;
         self.close(disk, true)?;
         Ok(self.files() > 0)
     }
@@ -120,6 +134,7 @@ impl Tape {
 
     // The frames up to the next place in the file where a piece ends, or to its limit.
     fn piece(&self, channels: u16) -> u64 {
+        if self.kind == names::FLAC { return BLOCK as u64; }
         let frame = channels as usize * 2;
         let at = HEADER + self.frames() as usize * frame;
         (((at / PIECE + 1) * PIECE - at) / frame) as u64
@@ -137,23 +152,34 @@ impl Tape {
         }
         self.channels = Some(channels);
         let frames = next(self, channels);
-        let mut sound = Vec::with_capacity(frames * channels as usize * 2);
-        for f in self.held[..frames * 2].chunks_exact(2) {
-            if channels == 2 { sound.extend_from_slice(&f[0].to_le_bytes()); sound.extend_from_slice(&f[1].to_le_bytes()); }
-            else { sound.extend_from_slice(&(((f[0] as i32 + f[1] as i32) / 2) as i16).to_le_bytes()); }
-        }
+        let taken = &self.held[..frames * 2];
+        let sound: Vec<i16> = if channels == 2 { taken.to_vec() } else { taken.chunks_exact(2).map(|f| ((f[0] as i32 + f[1] as i32) / 2) as i16).collect() };
         if self.open.is_none() {
             let format = Format { rate: self.rate, channels };
-            disk.begin(&self.name(), &header(format, None))?;
-            self.open = Some(Open { format, frames: 0 });
+            let coder = (self.kind == names::FLAC).then(|| Encoder::new(self.rate, channels));
+            if coder.is_some() { disk.begin(&self.name(), &flacenc::head(self.rate, channels, &flacenc::Whole::default()))?; } else { disk.begin(&self.name(), &header(format, None))?; }
+            self.open = Some(Open { format, frames: 0, size: 0, coder });
         }
-        disk.add(&sound)?;
+        let Some(open) = &mut self.open else { return Ok(()) };
+        let mut bytes = Vec::with_capacity(sound.len() * 2);
+        if let Some(coder) = &mut open.coder {
+            let before = coder.count.clone();
+            coder.block(&sound, &mut bytes);
+            // A block the disk does not take is none of the stream's: its sound is still held.
+            disk.add(&bytes).inspect_err(|_| coder.count = before)?;
+        } else {
+            bytes.extend(sound.iter().flat_map(|s| s.to_le_bytes()));
+            disk.add(&bytes)?;
+        }
+        open.frames += frames as u64;
+        open.size += bytes.len() as u64;
+        self.bytes += bytes.len() as u64;
+        self.loose += frames as u64;
         self.held.drain(..frames * 2);
-        (self.bytes, self.loose) = (self.bytes + sound.len() as u64, self.loose + frames as u64);
-        if let Some(open) = &mut self.open { open.frames += frames as u64; }
         if self.frames() >= self.limit { return self.close(disk, false); }
         // Another piece would make it more than a second.
-        if self.loose + (PIECE / (channels as usize * 2)) as u64 > self.rate as u64 { self.settle(disk)?; }
+        let piece = if self.kind == names::FLAC { BLOCK } else { PIECE / (channels as usize * 2) };
+        if self.loose + piece as u64 > self.rate as u64 { self.settle(disk)?; }
         Ok(())
     }
 
@@ -166,8 +192,9 @@ impl Tape {
 
     // The marks of the sound that is in the file, beside it; `last`: at its very end too, as no file follows.
     fn keep_notes<D: Disk>(&mut self, disk: &mut D, last: bool) -> Result<(), D::Error> {
-        let Some(open) = self.open.filter(|_| !self.kept) else { return Ok(()) };
-        let within = |list: &[u64]| list.iter().filter(|&&at| at < open.frames || last && at == open.frames).map(|&at| self.at_ms(at)).collect::<Vec<u64>>();
+        if self.open.is_none() || self.kept { return Ok(()); }
+        let frames = self.frames();
+        let within = |list: &[u64]| list.iter().filter(|&&at| at < frames || last && at == frames).map(|&at| self.at_ms(at)).collect::<Vec<u64>>();
         let notes = Notes { marks: within(&self.marks), lost: within(&self.lost) };
         self.kept = notes.marks.len() == self.marks.len() && notes.lost.len() == self.lost.len();
         if notes.is_empty() && !self.noted { return Ok(()); }
@@ -178,17 +205,20 @@ impl Tape {
 
     // The file is whole; the next sound begins another, with the marks that stand in it.
     fn close<D: Disk>(&mut self, disk: &mut D, last: bool) -> Result<(), D::Error> {
-        let Some(open) = self.open else { return Ok(()) };
+        if self.open.is_none() { return Ok(()); }
         self.kept = false;
         let notes = self.keep_notes(disk, last);
-        let sound = open.frames * open.format.frame() as u64;
-        (self.open, self.loose) = (None, 0);
+        let Some(open) = self.open.take() else { return Ok(()) };
+        self.loose = 0;
         for list in [&mut self.marks, &mut self.lost] {
             list.retain(|&at| at > open.frames || !last && at == open.frames);
             list.iter_mut().for_each(|at| *at -= open.frames);
         }
         (self.before, self.part, self.kept, self.noted) = (self.before + open.frames, self.part + 1, self.marks.is_empty() && self.lost.is_empty(), false);
-        disk.end(&header(open.format, Some(sound as u32)), HEADER as u64 + sound)?;
+        match &open.coder {
+            Some(coder) => disk.end(&coder.whole(), flacenc::HEADER as u64 + open.size)?,
+            None => disk.end(&header(open.format, Some(open.size as u32)), HEADER as u64 + open.size)?,
+        }
         notes
     }
 }
