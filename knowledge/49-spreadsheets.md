@@ -95,6 +95,8 @@ Where a new part begins decides the time. A gap filled from its top took 367 ms 
 - The separator is the one with which the most rows have as many cells as the first. Where two do as well, the comma comes last: in `1,5;2,5` it is in the numbers.
 - A picture of a few kilobytes can pass for UTF-16 when the encoding is guessed. A text has no control characters but line ends, tabs, a form feed and `1A`; anything else is refused before it is taken for a table.
 - `007`, `+7 999 …` and numbers of more than 15 digits are codes, not amounts: read as numbers they come back changed.
+- `3/4/2026` says nothing of its order; only a number over 12 does. A file of one country read by the rule of another gets wrong days without an error, and the days over the 12th stay texts, which is how to see it. `calc` lets the order be said (259-APP-0303).
+- Where the comma is both the separator and the decimal sign, the numbers are in quotes (`"1,5","2,25"`). With the comma as the separator `calc` takes no comma for a decimal sign by itself; it has to be said.
 
 ## Filters in an `.ods`
 

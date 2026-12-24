@@ -38,6 +38,7 @@ pub mod ruling;
 pub mod screen;
 pub mod script;
 pub mod sieve;
+pub mod text_form;
 pub mod value;
 pub mod work;
 pub mod xlsx;
