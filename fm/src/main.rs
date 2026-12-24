@@ -25,7 +25,8 @@ use mind::tui::{Terminal, CLASSIC};
 
 // The user's files to work on; system information only to lend to the monitors it starts; the block store as the
 // volume `store:` (300-APP-0038); the shell's commands, to run a script in the shell's window (000-APP-0067).
-mind::request!(REQUEST_FILES | REQUEST_SYSINFO | REQUEST_BLOCKSTORE | REQUEST_SHELL | REQUEST_CLIPBOARD);
+// Memory for the files open in its editor, as `edit` has it.
+mind::request!(REQUEST_FILES | REQUEST_SYSINFO | REQUEST_BLOCKSTORE | REQUEST_SHELL | REQUEST_CLIPBOARD, memory: 96);
 
 struct DiskFile(File);
 impl Source for DiskFile {

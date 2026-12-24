@@ -4,7 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// The largest text the editor opens (the per-task heap is 16 MiB).
+/// The largest text the editor opens.
 pub const LIMIT: usize = 8 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,31 +26,35 @@ pub struct Buffer {
     added: Vec<u8>,
     pieces: Vec<Piece>,
     len: usize,
-    lines: Vec<usize>, // byte offset where each line starts; lines[0] == 0
+    lines: Vec<u32>, // byte offset where each line starts; lines[0] == 0
     undo: Vec<Group>,
     redo: Vec<Group>,
     saved: usize, // undo depth at the last save (usize::MAX: never matches)
     open_group: bool,
     changed: usize, // the first line changed since `take_changed` (usize::MAX: none)
+    /// Places in the text that stay where they are in it while it changes before and after them (257-APP-0285).
+    pub marks: Vec<usize>,
 }
 
 impl Buffer {
     pub fn new(original: Vec<u8>) -> Self {
         let len = original.len();
         let pieces = if len > 0 { vec![Piece { source: Source::Original, start: 0, len }] } else { Vec::new() };
-        let mut lines = vec![0];
-        lines.extend(original.iter().enumerate().filter(|(_, &b)| b == b'\n').map(|(i, _)| i + 1));
-        Self { original, added: Vec::new(), pieces, len, lines, undo: Vec::new(), redo: Vec::new(), saved: 0, open_group: false, changed: usize::MAX }
+        // Counted first: a table that grows by doubling could take twice the room.
+        let mut lines = Vec::with_capacity(1 + original.iter().filter(|&&b| b == b'\n').count());
+        lines.push(0);
+        lines.extend(original.iter().enumerate().filter(|(_, &b)| b == b'\n').map(|(i, _)| i as u32 + 1));
+        Self { original, added: Vec::new(), pieces, len, lines, undo: Vec::new(), redo: Vec::new(), saved: 0, open_group: false, changed: usize::MAX, marks: Vec::new() }
     }
 
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn line_count(&self) -> usize { self.lines.len() }
     /// Byte offset of the start of line `line` (0-based; clamped).
-    pub fn line_start(&self, line: usize) -> usize { self.lines[line.min(self.lines.len() - 1)] }
+    pub fn line_start(&self, line: usize) -> usize { self.lines[line.min(self.lines.len() - 1)] as usize }
     /// Byte offset of the end of line `line`, before its line ending.
     pub fn line_end(&self, line: usize) -> usize {
-        let next = if line + 1 < self.lines.len() { self.lines[line + 1] - 1 } else { return self.len };
+        let next = if line + 1 < self.lines.len() { self.lines[line + 1] as usize - 1 } else { return self.len };
         if next > self.line_start(line) && self.byte(next - 1) == Some(b'\r') { next - 1 } else { next }
     }
     /// The first line changed since the last call, if any (the highlighter's states after it are stale).
@@ -60,7 +64,7 @@ impl Buffer {
     }
 
     /// The line that holds byte offset `at`.
-    pub fn line_of(&self, at: usize) -> usize { self.lines.partition_point(|&start| start <= at) - 1 }
+    pub fn line_of(&self, at: usize) -> usize { self.lines.partition_point(|&start| start as usize <= at) - 1 }
 
     fn slice(&self, piece: &Piece) -> &[u8] {
         let data = match piece.source { Source::Original => &self.original, Source::Added => &self.added };
@@ -92,6 +96,9 @@ impl Buffer {
         }
         out
     }
+
+    /// Bytes of memory it takes: its text and what is known of its lines.
+    pub fn memory(&self) -> usize { self.original.len() + self.added.capacity() + self.lines.capacity() * 4 }
 
     /// The whole text.
     pub fn text(&self) -> Vec<u8> { self.bytes(0, self.len) }
@@ -135,11 +142,10 @@ impl Buffer {
         self.len += data.len();
         let line = self.line_of(at);
         self.changed = self.changed.min(line);
-        for start in &mut self.lines[line + 1..] { *start += data.len(); }
-        let new: Vec<usize> = data.iter().enumerate().filter(|(_, &b)| b == b'\n').map(|(i, _)| at + i + 1).collect();
-        let tail = self.lines.split_off(line + 1);
-        self.lines.extend(new);
-        self.lines.extend(tail);
+        for start in &mut self.lines[line + 1..] { *start += data.len() as u32; }
+        let new = data.iter().enumerate().filter(|(_, &b)| b == b'\n').map(|(i, _)| (at + i + 1) as u32);
+        self.lines.splice(line + 1..line + 1, new);
+        for mark in self.marks.iter_mut().filter(|mark| **mark > at) { *mark += data.len(); }
     }
 
     fn raw_delete(&mut self, start: usize, end: usize) -> Vec<u8> {
@@ -152,8 +158,9 @@ impl Buffer {
         self.pieces.drain(first..last);
         self.len -= end - start;
         let n = end - start;
-        self.lines.retain(|&s| s <= start || s > end);
-        for s in &mut self.lines { if *s > end { *s -= n; } }
+        self.lines.retain(|&s| s as usize <= start || s as usize > end);
+        for s in &mut self.lines { if *s as usize > end { *s -= n as u32; } }
+        for mark in &mut self.marks { *mark = if *mark > end { *mark - n } else { (*mark).min(start) }; }
         removed
     }
 
@@ -253,7 +260,7 @@ impl Buffer {
     pub fn mark_saved(&mut self) { self.close_group(); self.saved = self.undo.len(); }
 
     /// The line ending the text uses: CRLF if its first line ends so.
-    pub fn crlf(&self) -> bool { self.lines.len() > 1 && self.lines[1] >= 2 && self.byte(self.lines[1] - 2) == Some(b'\r') }
+    pub fn crlf(&self) -> bool { self.lines.len() > 1 && self.lines[1] >= 2 && self.byte(self.lines[1] as usize - 2) == Some(b'\r') }
 
     /// The character at `at` and its length; an invalid byte is U+FFFD of length 1.
     pub fn char_at(&self, at: usize) -> Option<(char, usize)> {

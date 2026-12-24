@@ -2,23 +2,28 @@
 #![no_main]
 // edit: text editor (edit::editor). It asks its launcher for its file (`REQUEST_FILE`): the shell lends a VFS client
 // confined to the file's directory (`ram:` without a file), writable where the user may write, in SLOT_FILE; the
-// editor keeps using full paths (`mind::fs::use_scope`). Without it the editor has the read-only client every
-// application gets, and a file opens read-only.
+// editor keeps using full paths (`mind::fs::use_scope`), and other files are opened from there too (257-APP-0285).
+// Without it the editor has the read-only client every application gets, and a file opens read-only.
 extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use edit::buffer::LIMIT;
-use edit::editor::{Editor, Outcome};
+use edit::buffer::{Buffer, LIMIT};
+use edit::document::parent;
+use edit::editor::{Editor, Entry, Outcome};
 use mind::abi::*;
 use mind::fs::{self, Dir, Error, File};
 use mind::input::KeyOrPointer;
 use mind::ipc::Endpoint;
 use mind::tui::{Terminal, CLASSIC};
 
-mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD);
+// The open files and their tables of lines (`TOGETHER`), one more while it is read, and what was typed and undone.
+mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD, memory: 96);
 mind::entry!(main);
+
+/// Bytes written to the disk at once.
+const PART: usize = 1 << 20;
 
 fn describe(error: Error) -> String {
     match error {
@@ -46,9 +51,15 @@ fn load(path: &str) -> Result<(Vec<u8>, bool), String> {
     Ok((text, read_only))
 }
 
+fn list(dir: &str) -> Result<Vec<Entry>, String> {
+    let mut entries = Vec::new();
+    fs::list(dir, |e| if let Ok(name) = core::str::from_utf8(e.name) { if name != "." && name != ".." { entries.push(Entry { name: String::from(name), dir: e.is_dir }); } }).map_err(|error| format!("{}: {}", dir, describe(error)))?;
+    Ok(entries)
+}
+
 // Writes a staging file of its own, flushes it, then puts it in place of `path` (FAT has no atomic replace: if the rename
 // fails after the old file is gone, the text is in the staging file).
-fn save(path: &str, text: &[u8]) -> Result<usize, String> {
+fn save(path: &str, text: &Buffer) -> Result<usize, String> {
     // A staging file of its own: name.tmp, else name.tmp1, …, never one that exists (175-APP-0035).
     let mut staged = None;
     for n in 0..100 {
@@ -61,7 +72,9 @@ fn save(path: &str, text: &[u8]) -> Result<usize, String> {
     }
     let Some((mut file, temporary)) = staged else { return Err(format!("{}.tmp to {}.tmp99 all exist", path, path)) };
     let written = (|| -> Result<(), Error> {
-        file.write_at(0, text)?;
+        // A part at a time: no second copy of a large text is held.
+        let mut part = vec![0u8; PART.min(text.len())];
+        for at in (0..text.len()).step_by(PART) { let got = text.read(at, &mut part); file.write_at(at, &part[..got])?; }
         file.flush()
     })();
     drop(file);
@@ -76,23 +89,20 @@ fn save(path: &str, text: &[u8]) -> Result<usize, String> {
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("edit — text editor: UTF-8 text in Russian and English, up to 8 MiB.\nUsage: edit [file]   (without a file: a new one on ram:)\nF1 keys, F2 save, Shift+F2 save as, F7 find, Shift+F7 next, Ctrl+F7 replace, Alt+F8 go to line, F9 menu, F10 or Esc quit.\nFiles on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
-    let path = mind::process::args_str().trim();
-    if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT {
-        // The client's root is the file's directory.
-        let base = if path.is_empty() { String::from("ram:") } else {
-            let (volume, rest) = fs::split(path);
-            let parent = rest.rfind('/').map_or("", |i| &rest[..i]);
-            if volume.is_empty() { String::from(parent) } else { format!("{}:{}", volume, parent) }
-        };
-        fs::use_scope(Endpoint(SLOT_FILE), &base);
-    }
+    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 8 MiB, several at once.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find, Shift+F7 next, Ctrl+F7 replace, F8 close, Alt+F8 go to line, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
+    let named = mind::process::args_str().trim();
+    // The client's root is the file's directory, or the directory named.
+    let root = if named.is_empty() { "ram:" } else { parent(named) };
+    if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_scope(Endpoint(SLOT_FILE), root); }
+    let path = if named.ends_with('/') { "" } else { named };
     let (text, read_only) = match load(path) {
         Ok(loaded) => loaded,
         Err(error) => { mind::println!("[EDIT] CANNOT OPEN {}", error); return; }
     };
     let Some(mut term) = Terminal::open(info, "edit") else { return };
     let mut editor = Editor::new(text, path, read_only);
+    editor.root = String::from(root);
+    if named.ends_with('/') { match list(root) { Ok(entries) => editor.listed(root, entries), Err(error) => editor.refused(error) } }
     // The system clipboard where the shell lent it (000-APP-0032); else the editor keeps its own copy, as before.
     editor.system = mind::clipboard::client().is_some();
     mind::println!("[EDIT] READY {} RO={}", editor.status(), read_only as u8);
@@ -113,11 +123,11 @@ fn main(info: &'static mind::BootInfo) {
                 outcome => { mind::println!("[EDIT] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel); outcome }
             },
         };
-        let (path, quit) = match outcome {
+        let after = match outcome {
             Outcome::Copy(text) => {
                 match core::str::from_utf8(&text).map_err(|_| mind::clipboard::Error::Invalid).and_then(mind::clipboard::copy) {
                     Ok(generation) => mind::println!("[EDIT] COPIED {} BYTES TO THE CLIPBOARD, GENERATION {}", text.len(), generation),
-                    Err(error) => { mind::println!("[EDIT] NOT COPIED TO THE CLIPBOARD: {}", error.text()); editor.notice = Some(String::from("Copied here only: the clipboard did not take it")); }
+                    Err(error) => { mind::println!("[EDIT] NOT COPIED TO THE CLIPBOARD: {}", error.text()); editor.refused(String::from("Copied here only: the clipboard did not take it")); }
                 }
                 continue;
             }
@@ -128,17 +138,29 @@ fn main(info: &'static mind::BootInfo) {
                 }
                 continue;
             }
-            Outcome::Quit => break,
-            Outcome::Save(path) => (path, false),
-            Outcome::SaveAndQuit(path) => (path, true),
-            Outcome::Redraw | Outcome::Ignored => { mind::println!("[EDIT] {}", editor.status()); continue; }
+            Outcome::Save(path) => {
+                let result = save(&path, &editor.file().buffer);
+                match &result { Ok(bytes) => mind::println!("[EDIT] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[EDIT] NOT SAVED {}", error) }
+                editor.saved(&path, result)
+            }
+            Outcome::Open(path) => {
+                match load(&path) {
+                    Ok((text, read_only)) => { mind::println!("[EDIT] OPENED {} BYTES OF {} RO={}", text.len(), path, read_only as u8); editor.open(text, &path, read_only); }
+                    Err(error) => { mind::println!("[EDIT] CANNOT OPEN {}", error); editor.refused(error); }
+                }
+                Outcome::Redraw
+            }
+            Outcome::List(dir) => {
+                match list(&dir) {
+                    Ok(entries) => { mind::println!("[EDIT] {} NAMES IN {}", entries.len(), dir); editor.listed(&dir, entries); }
+                    Err(error) => { mind::println!("[EDIT] CANNOT LIST {}", error); editor.refused(error); }
+                }
+                Outcome::Redraw
+            }
+            done => done,
         };
-        let result = save(&path, &editor.buffer.text());
-        match &result { Ok(bytes) => mind::println!("[EDIT] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[EDIT] NOT SAVED {}", error) }
-        let saved = result.is_ok();
-        editor.saved(&path, result);
+        if after == Outcome::Quit { break; }
         mind::println!("[EDIT] {}", editor.status());
-        if quit && saved { break; }
     }
     mind::println!("[EDIT] DONE");
 }

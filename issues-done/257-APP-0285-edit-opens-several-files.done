@@ -1,0 +1,52 @@
+# 257-APP-0285 — `edit` opens several files, in one pane or two — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-12.1, MC-12.3
+
+The first part of the first step of [257](../issues/257-full-text-editor.md): buffers and a split view. Regular expressions and the search across a directory follow.
+
+## Problem
+
+- `edit` holds one file. To copy from one text to another, or to look at a second place of the same text, the user leaves the editor.
+- **It ends with a panic on files it says it opens.** The limit is 8 MiB a file, in a program with 16 MiB of memory:
+  - a save builds a second copy of the whole text, and there is no room for it: a text of 7.4 MiB, changed and saved, ended the editor and lost the change ("memory allocation of 7755001 bytes failed", QEMU x86-64, 2026-12-24, at 8205695db);
+  - the table of lines grows by doubling at eight bytes a line: a file of 6 MiB of line ends did not open at all ("memory allocation of 8388608 bytes failed", the same run).
+
+## Plan
+
+- An open file becomes its own module: the text, its name, the place in it, the undo.
+- Several of them, a line of tabs, a list; one opened from its directory; two panes of one file or two.
+- Leaving asks about each changed file.
+- Memory asked for by the program, bounded for all files together, and a save in parts.
+- `fm`'s editor, the same module, gets the same.
+
+## Acceptance criteria
+
+- Host tests: several files, each with its place and undo; one file in two panes, each place kept while the other pane changes the text; the choice of a file; leaving with several changed files, with a cancel and with a save that failed.
+- In QEMU: two files in a split view; a text of nearly 8 MiB changed and saved.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/document.rs`** is one open file: the text, its name, its language, the place and the selection, movement, changes and its drawing into a part of the screen. `editor.rs` keeps the files, the panes, the dialogs and the keys.
+- **One file in two panes** has one text, one undo and two places. The place of the pane without the keys is held as marks in the piece table, which move with the text; so it stays at its words whatever the other pane does.
+- **Files** are opened with F3 from a list of the directory, narrowed by typing, or by a typed path; F4 lists the open ones, Ctrl+PgDn and Ctrl+PgUp go through them, F8 closes one. A file opens once, and none is saved under another open one's name. Names are compared as their volume compares them: the FAT volumes ignore the letters' case, the store's do not.
+- **The program's rights do not grow:** the shell lends it the first file's directory, as before, and other files come from there and below (MC-3.1). `edit data/` names a directory and starts with the list.
+- **Memory:**
+  - `edit` and `fm` ask for up to 96 MiB (MC-5.1). Files open together take 32 MiB at most, lines counted at four bytes each; one more is refused with a message;
+  - the table of lines is counted before it is made, and has four bytes a line instead of eight;
+  - a save writes the text a part at a time (1 MiB in `edit`, a slice in `fm`).
+- **The mouse** selects by a drag, takes tabs and rows of the lists, and its wheel moves the pane under it.
+- **`fm`'s editor** has all of this, and opens files of every volume, as `fm` does.
+- **What changed for the user:** F3 to F6 and F8 did nothing in `edit`, and now do the above; the File menu has six items; a drag selects.
+- **Tests:**
+  - `tests/edit_host.rs` (22 passed, 7 of them new: several files, a file open once, closing and leaving, the list of a directory, the list of open files, two panes, and 16 000 random keys and presses in random panes and files, after each of which every place is inside its text), `tests/fm_host.rs` (23 passed, two files and a third on another volume in its editor);
+  - QEMU x86-64 (TCG, 2026-12-24), new in the `edit` suite: a directory listed and a file chosen by typing, another from a directory in it, two panes, text copied from one file to the other, both saved on the way out, a file outside the directory refused; and 7.4 MiB of text open beside four million empty lines, changed and saved byte for byte;
+  - the suites `edit`, `shell`, `tools`, `tablet`, `store` and `normal` passed whole on the same day. After them only the comparison of names was corrected (FAT and store volumes), and the editor's part of `edit` passed again with it;
+  - `edit` and `fm` build for x86-64 and AArch64. Not run on AArch64.
+
+**Not done, and named so:**
+
+- a sign of a line cut at the pane's edge, and wrapping of long lines (257, settings);
+- files outside the first one's directory in `edit`: the user starts it on a directory above, or uses `fm`;
+- `Replace all` in a large text with very many matches still takes time by the square of them and memory for its undo: the next task, with regular expressions;
+- on a real machine and by touch: not tried.
