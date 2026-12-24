@@ -44,7 +44,13 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         let result = self.command(&cmd[..n]).and_then(|()| self.vdev_ack(true))
             .and_then(|()| self.report_limit(cap, sleep));
         if result.is_err() { self.stop_power_probe()?; }
-        result
+        result?;
+
+        // B54 comparison only. CE3 completion confirms the request, not a firmware sleep state.
+        self.stage = "MEASURED PS OFF";
+        let mut mode = [0; 16];
+        WmiWriter::new(&mut mode, 0x9001).unwrap().tlv(108, &[0; 8]).unwrap();
+        self.command(&mode)
     }
 
     fn b54_table(&mut self) -> Result<(), Error> {
