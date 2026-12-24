@@ -503,9 +503,10 @@ def font16():
 
 
 def glyph_lookup():
-    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point."""
+    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point, and to Latin
+    Extended-A or Greek (Π like П) only when no other letter is drawn so."""
     lookup = {}
-    for code, (_, rows) in sorted(font16().items(), reverse=True):
+    for code, (_, rows) in sorted(font16().items(), key=lambda glyph: (0x100 <= glyph[0] < 0x400, glyph[0]), reverse=True):
         lookup[tuple(rows)] = chr(code)
     return lookup
 
@@ -1196,6 +1197,8 @@ def normal_suite(vm):
         # the kernel left it for EL1, and init's system calls reached the kernel's vectors (the suite runs past them).
         el = 2 if "virtualization=on" in (getattr(vm.args, "machine", None) or "") else 1
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
+        # 205-PRT-0022: what the firmware lets the kernel's pages do, asked before the loader jumps there.
+        assert re.search(r"BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: (?:MADE )?EXECUTABLE|BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: THE FIRMWARE DOES NOT TELL", vm.log), vm.log[:6000]
         # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
         # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
         # The boot CPU's stack is the loader's, in its own data (AAVMF and U-Boot alike): boot-services memory only if a
@@ -21007,6 +21010,9 @@ def slow_radio_check(args):
             vm.command("ping 10.0.4.97")
             until("wlansim", r"\[WLANSIM\] DHCP LEASES OF 20 S FROM NOW ON, NO RENEWAL ANSWERED", 20)
             require(vm.command("wifi leave"), "[WIFI]")
+            # The stack looks at a card's link once a second: joined again before it looked, it would keep the old lease of
+            # an hour and ask for no new one (round 256's gate, 2026-12-24).
+            until("netstack", rf"CARD {down[1]} LINK DOWN: ADDRESS", 20)
             require(front_command(vm, join, 90), "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
             lost = until("netstack", r"LEASE OF 10\.0\.4\.15 ENDED AFTER .*\n(.*\n)*.*DHCP 10\.0\.4\.15/24", 90)
             ended = re.search(rf"\[NETSTACK\] CARD {down[1]} LEASE OF 10\.0\.4\.15 ENDED AFTER (\d+) S, ITS LINK UP: NOT RENEWED, OR TAKEN BACK; "
@@ -24404,7 +24410,8 @@ def tpm_check(args, cpu):
                 require(log, "[KEYSTORE] THE TPM IS ASKED AGAIN EVERY 10 S: THE KEY IT SEALED IS HELD ONCE IT ANSWERS")
                 require(service_log(vm, "blockstore", "[BLOCKSTORE] NOT MOUNTED"),
                         f"[BLOCKSTORE] NOT MOUNTED: ITS VOLUME KEY IS KEPT BY KEYSTORE AS {volume[1]}, WHICH HOLDS NO DEVICE KEY IT MAY USE YET: TRIED AGAIN EVERY 30 S")
-                late = service_log(vm, "keystore", "THE TPM ANSWERS NOW", tries=300)
+                # The line that ends the change: keystore writes the first one, then derives the key's certificate (801-NET-0137).
+                late = service_log(vm, "keystore", f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ", tries=300)
                 require(late, "[KEYSTORE] THE TPM ANSWERS NOW: DEVICE KEY FROM system/keystore/device.sealed (SEALED BY THE TPM), HELD IN PLACE OF THE ONE FOR THIS BOOT")
                 require(late.partition("THE TPM ANSWERS NOW")[2], f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ")
                 require(service_log(vm, "blockstore", "THE MEDIUM MOUNTED", tries=300), "[BLOCKSTORE] KEYSTORE GAVE THE KEPT VOLUME KEY NOW: THE MEDIUM MOUNTED")

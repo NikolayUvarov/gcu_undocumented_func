@@ -34,6 +34,7 @@ pub unsafe fn disable_interrupts() {}
 pub unsafe fn halt_here() -> ! { super::host::stop(2) }
 /// The emulator decodes each instruction from memory: nothing is cached to clean.
 pub fn code_written() {}
+pub unsafe fn code_copied(_start: usize, _len: usize) {}
 /// RNDR comes from the page's random source.
 pub fn features() -> u64 { crate::abi::FEATURE_ENTROPY }
 pub fn valid_tls(_pointer: u64) -> bool { true }

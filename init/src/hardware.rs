@@ -8,32 +8,31 @@ use mind::ipc::Endpoint;
 use mind::mem::Mapping;
 use mind::platform;
 use mind::util::FixedBuf;
+use crate::reports;
 
-const KEEP: u32 = 50; // as many reports as vfs_server keeps boot logs
-
-// The number in `prefix`NNNN`suffix`, any case.
-fn number(name: &[u8], prefix: &[u8], suffix: &[u8]) -> Option<u32> {
-    if name.len() != prefix.len() + 4 + suffix.len() || !name[..prefix.len()].eq_ignore_ascii_case(prefix) || !name[prefix.len() + 4..].eq_ignore_ascii_case(suffix) { return None; }
-    core::str::from_utf8(&name[prefix.len()..prefix.len() + 4]).ok()?.parse().ok()
+// The log volume's root, for reports.rs.
+struct Log { files: Endpoint, root: u32 }
+impl reports::Directory for Log {
+    fn list(&mut self, start: u32, each: &mut dyn FnMut(&[u8])) -> Option<usize> {
+        let Ok(Ok(list)) = vfs::list(self.files, self.root, start) else { return None };
+        for entry in list.as_slice() { each(entry.name.as_str().as_bytes()); }
+        Some(list.len())
+    }
+    fn remove(&mut self, number: u32) -> bool { matches!(vfs::remove(self.files, self.root, report_name(number).as_str()), Ok(Ok(_))) }
+}
+fn report_name(number: u32) -> FixedBuf<16> {
+    let mut name = FixedBuf::new();
+    let _ = core::fmt::Write::write_fmt(&mut name, format_args!("hw{:04}.txt", number));
+    name
 }
 
-// This boot's log number (the highest bootNNNN.log, which vfs_server made before it served anyone); reports older than
-// KEEP boots are removed.
+// This boot's log number; the reports of boots past the last KEEP leave the volume (000-KRN-0423).
 fn this_boot(files: Endpoint, root: u32) -> u32 {
-    let (mut this, mut start) = (0, 0);
-    let mut old = [0u32; 16]; let mut old_count = 0;
-    loop {
-        let Ok(Ok(list)) = vfs::list(files, root, start) else { break };
-        for entry in list.as_slice() {
-            let name = entry.name.as_str().as_bytes();
-            if let Some(n) = number(name, b"boot", b".log") { this = this.max(n); }
-            if let Some(n) = number(name, b"hw", b".txt") { if old_count < old.len() { old[old_count] = n; old_count += 1; } }
-        }
-        if list.len() < 16 { break; }
-        start += list.len() as u32;
-    }
-    for &n in &old[..old_count] {
-        if n + KEEP <= this { let mut name = FixedBuf::<16>::new(); let _ = core::fmt::Write::write_fmt(&mut name, format_args!("hw{:04}.txt", n)); let _ = vfs::remove(files, root, name.as_str()); }
+    let mut log = Log { files, root };
+    let (this, whole) = reports::this_boot(&mut log);
+    let swept = reports::sweep(&mut log, this);
+    if swept.removed + swept.stayed != 0 || !whole || !swept.whole {
+        mind::println!("[INIT] {} HARDWARE REPORTS PAST THE LAST {} BOOTS REMOVED, {} NOT{}", swept.removed, reports::KEEP, swept.stayed, if whole && swept.whole { "" } else { "; THE LOG VOLUME'S LIST BROKE OFF" });
     }
     this
 }
@@ -62,10 +61,9 @@ pub fn report(keeper: usize) {
     if let Some(text) = object(PLATFORM_REPORT, 0) {
         let bytes = text.1.as_slice();
         let bytes = &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())];
-        let mut name = FixedBuf::<16>::new();
         match vfs::root(files, "log") {
             Ok(Ok(root)) => {
-                let _ = core::fmt::Write::write_fmt(&mut name, format_args!("hw{:04}.txt", this_boot(files, root)));
+                let name = report_name(this_boot(files, root));
                 if write(files, root, name.as_str(), bytes) { mind::println!("[INIT] HARDWARE REPORT: log:{}, {} BYTES", name.as_str(), bytes.len()); }
                 else { mind::println!("[INIT] HARDWARE REPORT NOT WRITTEN ({} BYTES)", bytes.len()); }
                 tables(files, root);
@@ -83,7 +81,7 @@ pub fn boot_log(keeper: usize) -> u32 {
     let Ok(client) = mind::ipc::mint_badged(keeper, crate::CLIENT, mind::fs::BADGE_USER) else { return 0 };
     let files = Endpoint(client);
     let mut this = 0;
-    if let Ok(Ok(root)) = vfs::root(files, "log") { this = this_boot(files, root); let _ = vfs::close(files, root); }
+    if let Ok(Ok(root)) = vfs::root(files, "log") { this = reports::this_boot(&mut Log { files, root }).0; let _ = vfs::close(files, root); }
     let _ = mind::ipc::drop_cap(client);
     this
 }

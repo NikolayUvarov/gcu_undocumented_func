@@ -1392,6 +1392,8 @@ impl Scheduler {
                 },
             )?
         };
+        // The code just copied leaves the data cache before a CPU fetches it (000-KRN-0436); a running copy's has.
+        for (_, reg) in new_shared.iter().flat_map(|s| &s.segments).filter(|(exec, _)| *exec).flat_map(|(_, ps)| ps) { unsafe { cpu::code_copied(reg.ptr() as usize, reg.len()); } }
         let mut space = paging::Space::new()?;
         if let Some(ro) = cached.map(|i| &self.shared_images[i]).or(new_shared.as_ref()) {
             for (exec, ps) in &ro.segments { for (off, reg) in ps { space.map(paging::USER_IMAGE + *off, reg.ptr() as usize, reg.len(), false, *exec)?; } }
@@ -1413,7 +1415,7 @@ impl Scheduler {
         unsafe { let page = core::slice::from_raw_parts_mut(abi.ptr().add(ARGS_OFFSET), 2 + ARGS_MAX); page[..2].copy_from_slice(&(args.len() as u16).to_le_bytes()); page[2..2 + args.len()].copy_from_slice(args); }
         if let Some(w) = worker { unsafe { let at = abi.ptr().add(WORKER_OFFSET) as *mut u64; at.write(w.index); at.add(1).write(w.argument); } }
         unsafe { (abi.ptr().add(TLS_OFFSET) as *mut TlsTemplate).write(elf.tls(paging::USER_IMAGE)); }
-        let exit = Region::task(4096, 4096)?; let stub = context::exit_stub(paging::USER_MAILBOX as u64); unsafe { core::ptr::copy_nonoverlapping(stub.as_ptr(), exit.ptr(), stub.len()); } cpu::code_written(); let user_sp = unsafe { context::prepare_stack(stack.ptr() as usize, stack.len()) };
+        let exit = Region::task(4096, 4096)?; let stub = context::exit_stub(paging::USER_MAILBOX as u64); unsafe { core::ptr::copy_nonoverlapping(stub.as_ptr(), exit.ptr(), stub.len()); cpu::code_copied(exit.ptr() as usize, stub.len()); } cpu::code_written(); let user_sp = unsafe { context::prepare_stack(stack.ptr() as usize, stack.len()) };
         space.map(paging::USER_STACK, stack.ptr() as usize, stack.len(), true, false)?;
         if let Some(screen) = &screen { space.map(paging::USER_SCREEN, screen.ptr() as usize, screen.len(), true, false)?; }
         space.map(paging::USER_INFO, abi.ptr() as usize, 4096, false, false)?; space.map(paging::USER_MAILBOX, abi.ptr() as usize + 4096, 4096, true, false)?; space.map(paging::USER_EXIT, exit.ptr() as usize, 4096, false, true)?;
@@ -2521,10 +2523,7 @@ impl Scheduler {
                 Err(e) => Err(e),
                 Ok(exec) => {
                     if exec {
-                        #[cfg(target_arch = "aarch64")]
-                        for p in (request.arg1..request.arg1 + request.arg2).step_by(4096) {
-                            if let Some(phys) = task.space.readable(p) { cpu::write_back(phys, 4096); }
-                        }
+                        for p in (request.arg1..request.arg1 + request.arg2).step_by(4096) { if let Some(at) = task.space.readable(p) { cpu::code_copied(at, 4096); } }
                         cpu::code_written();
                     }
                     let where_active = self.active_elsewhere(leader, cpu);
