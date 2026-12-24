@@ -4,9 +4,9 @@
 //! system calls: tested on the host by tests/read_host.rs.
 use crate::archive::Files;
 use crate::book::Align;
-use crate::documents::{utf8, Documents};
+use crate::documents::{utf8, Documents, Kept};
 use crate::flow::{add, About};
-use crate::making::{target, Font, Kind, Left, Making, Run, Shape, MOST};
+use crate::making::{full, target, whole as with_notes, Font, Kind, Left, Making, Run, Shape, CELL, CELL_LINES, TABLES};
 use crate::numbers::{Form, Level, List, Numbers, Scheme, LEVELS};
 use crate::xhtml::string;
 use alloc::format;
@@ -22,11 +22,6 @@ const LISTS: usize = 8192;
 const NOTES: usize = 20_000;
 /// Styles one after another that one is based on.
 const BASED: usize = 32;
-/// A cell with a longer text, or more paragraphs, is shown as paragraphs.
-const CELL: usize = 600;
-const CELL_LINES: usize = 6;
-/// Tables within one another whose rows are looked through for that.
-const TABLES: usize = 3;
 /// The largest part but for the document, and the words taken of a chart.
 const PART: usize = 8 << 20;
 const WORDS: usize = 300;
@@ -192,26 +187,16 @@ impl Styles {
     fn based(&self, style: &Style) -> Style {
         let mut out = style.clone();
         let mut next = style;
-        out.kind = kind(&style.name).unwrap_or_default();
+        out.kind = Kind::named(&style.name).unwrap_or_default();
         for _ in 0..BASED {
             let Some(base) = self.find(&next.based).map(|at| &self.all[at]) else { break };
             (out.says, out.set) = (out.says.or(base.says), out.set.or(base.set));
-            if out.kind == Kind::Text { if let Some(kind @ (Kind::Title(_) | Kind::Quote)) = kind(&base.name) { out.kind = kind; } }
+            if out.kind == Kind::Text { if let Some(kind @ (Kind::Title(_) | Kind::Quote)) = Kind::named(&base.name) { out.kind = kind; } }
             next = base;
         }
         // A title's level is said by its outline too, whatever its name is, and the last one is none.
         match out.set.level { Some(9) if matches!(out.kind, Kind::Title(_)) => out.kind = Kind::Subtitle, Some(level @ 0..=8) => out.kind = Kind::Title(level), _ => {} }
         out
-    }
-}
-
-// What the paragraphs of a style are, by its name: these are the same in every language of the program.
-fn kind(name: &str) -> Option<Kind> {
-    let name = name.to_ascii_lowercase();
-    let level = |rest: &str| rest.trim().parse::<u8>().ok().filter(|level| (1..=9).contains(level)).map(|level| level - 1);
-    match name.as_str() {
-        "title" => Some(Kind::Title(0)), "subtitle" | "toc heading" => Some(Kind::Subtitle), "quote" | "intense quote" | "block text" => Some(Kind::Quote),
-        name => name.strip_prefix("heading ").and_then(level).map(Kind::Title).or_else(|| name.strip_prefix("toc ").and_then(level).map(Kind::Contents)),
     }
 }
 
@@ -331,6 +316,23 @@ impl<'a> Formula<'a> {
     }
 }
 
+// How a section begins is said of it (17.6.22), at its end; what it was before a change is within what it is.
+fn sections(bytes: &[u8], names: &Names) -> Vec<bool> {
+    let (mut reader, mut out, mut open) = (Reader::new(bytes), Vec::new(), 0);
+    while let Some(event) = reader.next() {
+        match event {
+            Event::Start(tag) => match names.name(tag.name) {
+                Name::Text(b"sectPr") => { if open == 0 { out.push(false); } open += !tag.empty as usize; }
+                Name::Text(b"type") if open == 1 => if let Some(goes_on) = out.last_mut() { *goes_on = matches!(value(&tag), b"continuous" | b"nextColumn"); },
+                _ => {}
+            },
+            Event::End(name) => if names.name(name) == Name::Text(b"sectPr") { open = open.saturating_sub(1); },
+            _ => {}
+        }
+    }
+    out
+}
+
 /// What a document is read with.
 struct Around<'a> { files: &'a Files<'a>, styles: &'a Styles, relations: Vec<Relation> }
 
@@ -361,15 +363,17 @@ struct Body<'a, 'b> {
     formula: Formula<'b>,
     /// What a picture is of; whether an object has shown one.
     about: String, pictured: bool,
-    /// The section that ends begins no page after it.
-    goes_on: bool,
+    /// Of each section, whether it goes on where the one before ends; how many of them have ended.
+    sections: Vec<bool>, section: usize,
     /// The note being read, and those that were.
     note: Option<usize>, notes: Vec<(usize, String)>,
 }
 
 impl<'a, 'b> Body<'a, 'b> {
     fn new(around: Around<'a>, making: &'b mut Making, numbers: &'b mut Numbers, bytes: &'b [u8]) -> Self {
-        Self { around, making, numbers, bytes, names: Names::of(bytes), paragraph: Read::default(), run: Own::default(), outer: Vec::new(), passed: None, choices: Vec::new(), words: None, spaces: false, formula: Formula::default(), about: String::new(), pictured: false, goes_on: true, note: None, notes: Vec::new() }
+        let names = Names::of(bytes);
+        let sections = sections(bytes, &names);
+        Self { around, making, numbers, bytes, names, paragraph: Read::default(), run: Own::default(), outer: Vec::new(), passed: None, choices: Vec::new(), words: None, spaces: false, formula: Formula::default(), about: String::new(), pictured: false, sections, section: 0, note: None, notes: Vec::new() }
     }
 
     fn related(&self, id: Option<&[u8]>) -> Option<&Relation> { let id = string(id?); self.around.relations.binary_search_by(|one| one.id.cmp(&id)).ok().map(|at| &self.around.relations[at]) }
@@ -461,9 +465,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 b"pPrChange" => return true,
                 b"pStyle" => self.paragraph.style = self.around.styles.find(&string(value(tag))),
                 b"framePr" => self.paragraph.letter = tag.attribute("dropCap").is_some_and(|drop| drop != b"none"),
-                b"sectPr" => (self.goes_on, self.paragraph.last) = (false, true),
-                b"type" => self.goes_on = matches!(value(tag), b"continuous" | b"nextColumn"),
-                b"headerReference" | b"footerReference" => {}
+                b"sectPr" => self.section += !core::mem::replace(&mut self.paragraph.last, true) as usize,
                 _ => self.paragraph.set.read(name, tag),
             }
             return false;
@@ -475,7 +477,7 @@ impl<'a, 'b> Body<'a, 'b> {
         match name {
             b"document" => self.spaces = tag.attribute("space") == Some(b"preserve"),
             b"p" => { if !self.paragraph.joins || !self.making.is_open() { self.making.begin(Shape::default()); } self.paragraph = Read::default(); self.end_links(self.outer.last().map_or(0, |outer| outer.2)); }
-            b"pPr" => { self.paragraph.within = !tag.empty; self.goes_on = true; }
+            b"pPr" => self.paragraph.within = !tag.empty,
             b"r" => { self.run = Own { links: self.making.links(), ..Own::default() }; self.manner(); }
             b"footnote" | b"endnote" => {
                 let id = tag.attribute("id").and_then(digits);
@@ -602,7 +604,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 if self.paragraph.last && !self.paragraph.shaped { self.paragraph.set.list = Some(0); }
                 self.shape();
                 self.making.end();
-                if !core::mem::replace(&mut self.goes_on, true) { self.making.end_page(); }
+                if self.paragraph.last && self.sections.get(self.section) != Some(&true) { self.making.end_page(); }
             }
             b"tbl" => self.making.end_table(),
             b"tr" => self.making.end_row(),
@@ -637,10 +639,9 @@ pub fn book(bytes: Vec<u8>, most: usize) -> Result<Documents, String> {
     making.left = Left { macros: of(&related, "vbaProject").is_some(), outside, ..Left::default() };
     let notes = ["footnotes", "endnotes"].map(|kind| of(&related, kind));
     let mut damaged = !read as usize + Body::new(Around { files: &files, styles: &styles, relations: related }, &mut making, &mut numbers, &text).read();
-    let full = || format!("the document has more than {} MB of text", MOST >> 20);
     if making.is_full() { return Err(full()); }
     drop(text);
-    let mut made = making.finish();
+    let made = making.finish();
 
     // The notes, in the order they are referred to in.
     let mut texts: Vec<(usize, String)> = Vec::new();
@@ -650,14 +651,11 @@ pub fn book(bytes: Vec<u8>, most: usize) -> Result<Documents, String> {
         damaged += body.read();
         texts.append(&mut body.notes);
     }
-    texts.sort_by_key(|text| text.0);
-    if made.len() + texts.iter().map(|text| text.1.len() + 64).sum::<usize>() > MOST { return Err(full()); }
-    if !texts.is_empty() { made.push_str("<h1 class='page'>Notes</h1>"); }
-    for (at, text) in texts { made.push_str(&format!("<div id='f{}' epub:type='footnote'>{}</div>", at, text)); }
+    let made = with_notes(made, texts)?;
 
     let about = of(&root, "core-properties").and_then(|path| whole(&files, &path)).map(|bytes| about(&bytes)).unwrap_or_default();
     drop(files);
-    let mut book = Documents::made("DOCX", most, about, &path, made.into_bytes(), bytes, making.left.said());
+    let mut book = Documents::made("DOCX", most, about, &path, made, Kept::Archive(bytes), making.left.said());
     book.damaged += damaged;
     Ok(book)
 }

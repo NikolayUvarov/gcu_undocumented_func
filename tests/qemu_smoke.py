@@ -11069,7 +11069,7 @@ def read_docx_check(args):
     document = out.getvalue()
     path = "data/papers/plan.docx"
     with tempfile.TemporaryDirectory(prefix="smoke-docx-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/locked.docx": bytes.fromhex("D0CF11E0A1B11AE1") + bytes(1528)})
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/locked.docx": (ROOT / "tests/data/read/locked.docx").read_bytes()})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
         try:
             def shown():
@@ -11084,7 +11084,7 @@ def read_docx_check(args):
 
             since = len(vm.log)
             vm.send("read data/locked.docx\n")
-            vm.logged("[READ] data/locked.docx: A FILE OF AN OLD OFFICE PROGRAM, OR AN ENCRYPTED ONE: NEITHER IS READ YET", since)
+            vm.logged("[READ] data/locked.docx: AN ENCRYPTED DOCUMENT", since)
             vm.logged("MIND> ", since)
             since = len(vm.log)
             vm.send(f"fm {path.rsplit('/', 1)[0]}\n")
@@ -11133,6 +11133,78 @@ def read_docx_check(args):
             (Path(tempfile.gettempdir()) / "mind-core-read-docx.log").write_text(vm.log)
         fsck_volume(image, start, sectors)
     print("PASS: read on a DOCX document (266-APP-0279): its table, a list numbered in two depths, a deletion and macros said and left out, a note by a press, its contents, a picture beside the text in its own pixels, and an encrypted one refused by name", flush=True)
+
+
+def read_doc_check(args):
+    """266-APP-0280: read on a DOC document of Word 97 from fm, the one tests/read_host.rs makes (tests/data/read/pilot.doc):
+    the numbers of its lists, a table, words that are hidden left out, a note by a press on its number, its contents by the
+    styles, a picture of its stream of data in its own pixels, and a spreadsheet refused by name."""
+    if not raw_tools():
+        print("SKIP: read's check of DOC documents needs mkfs.fat and mtools", flush=True)
+        return
+    document, path = (ROOT / "tests/data/read/pilot.doc").read_bytes(), "data/papers/pilot.doc"
+    # The name of the stream that has the text, changed to that of a table's.
+    other = document.replace("WordDocument".encode("utf-16-le"), "Workbook\0\0\0\0".encode("utf-16-le")).replace(bytes([26, 0, 2, 1]), bytes([18, 0, 2, 1]))
+    with tempfile.TemporaryDirectory(prefix="smoke-doc-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/sums.doc": other})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            def shown():
+                time.sleep(.4)
+                return "\n".join(screen_text(vm))
+
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                return since
+
+            since = len(vm.log)
+            vm.send("read data/sums.doc\n")
+            vm.logged("[READ] data/sums.doc: A SPREADSHEET, NOT A TEXT", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send(f"fm {path.rsplit('/', 1)[0]}\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            opened = asked(b"\x1b[B\r", f"[READ] OPEN {path}: {len(document)} BYTES, UTF-8, DOC, 2 CHAPTERS, 4 IN THE CONTENTS, 0 MARKS")
+            screen = shown()
+            vm.keep("read-doc", vm.screenshot())
+            assert all(canon(text) in screen for text in ("Отчет & план", "Первая глава", "Обычный жирный только курсив лишнее КРУПНО и m^2.", "§ IV Раздел", "День │ Ветер", "1 │ северный", "Слово[1] и дело.")) and canon("скрыто") not in screen, screen
+            lines = [line.strip() for half in ([line[:80] for line in screen.splitlines()], [line[80:] for line in screen.splitlines()]) for line in half]
+            numbered = [line for line in lines if re.match(r"\d\.", line)]
+            assert numbered == [canon(text) for text in ("1. раз", "1.a) а", "1.b) б", "2. два", "2.a) снова а", "3. три", "1. сначала", "2. и дальше")], numbered
+            vm.logged("[READ] A JPEG OF 40x24 PIXELS SHOWN AS 40x24, READ IN ", opened)
+            picture, pixels = vm.screenshot(), (ROOT / "tests/data/images/plain.jpg.rgb").read_bytes()
+            first = len(picture) - 1280 * 800 * 3
+            # A decoder may differ by a little from the one that made the pixels to compare with.
+            near = [(top, left) for top in range(16, 760, 4) for left in range(0, 1240, 8) if all(max(abs(a - b) for a, b in zip(picture[first + ((top + y) * 1280 + left) * 3:][:120], pixels[y * 120:][:120])) <= 8 for y in range(24))]
+            assert len(near) == 1, near
+            row, line_shown = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("Слово[1]") in line)
+            vm.tablet_at((line_shown.index("[1]") + 1) * 8 + 4, row * 16 + 8)
+            time.sleep(.1)
+            since = len(vm.log)
+            vm.tablet_click()
+            vm.logged("[READ] A NOTE AT 1:", since)
+            screen = shown()
+            assert canon("О слове.") in screen and canon("Первая глава") in screen, screen
+            vm.send_bytes(b"\x1b")
+            time.sleep(.3)
+            vm.send_bytes(b"c")
+            screen = shown()
+            assert canon("Contents") in screen and all(re.search(r"\d+\.\d % +" + canon(text), screen) for text in ("Первая глава", "§ IV Раздел", "§ V Другой раздел", "Notes")), screen
+            vm.send_bytes(b"\x1b")
+            time.sleep(.3)
+            asked(b"q", "[READ] DONE")
+            time.sleep(.5)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-doc.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: read on a DOC document (266-APP-0280): its lists' numbers, its table, a note by a press, its contents, a picture of its own in its own pixels, and a spreadsheet refused by name", flush=True)
 
 
 def fat16_chain_link(image, start, name):
@@ -31482,6 +31554,7 @@ def main():
             read_book_check(args)
             read_epub_check(args)
             read_docx_check(args)
+            read_doc_check(args)
             continue
         if suite == "disk":
             disk_suite(args)

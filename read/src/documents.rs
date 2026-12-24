@@ -3,6 +3,7 @@
 //! unpacked again when it is shown. Nothing outside the file is looked for (MC-11.5). No system calls: tested on the host
 //! by tests/read_host.rs.
 use crate::archive::Files;
+use crate::compound::Parts;
 use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone};
 use crate::charset::{self, Charset};
 use crate::css::Sheets;
@@ -54,8 +55,19 @@ impl Chapter { fn whole() -> Self { Self { document: 0, from: 0, to: 0, joined: 
 /// An element that may be linked to: its name, its document, its place, and where it begins if it may be a note.
 struct Id { name: (u32, u32), document: u32, place: Place, note: Option<u32>, /** It says it is one. */ said: bool }
 
+/// What has the pictures of a document that was made.
+pub enum Kept { Archive(Vec<u8>), /** By their numbers. */ Parts(Parts) }
+
 /// Where the documents and the pictures of a book are.
-enum Source { Nothing, /** An archive has both. */ Archive(Vec<u8>), /** One document was made, and the archive has the pictures. */ Made(Rc<Vec<u8>>, Vec<u8>) }
+enum Source { Nothing, /** An archive has both. */ Archive(Vec<u8>), /** One document was made. */ Made(Rc<Vec<u8>>, Kept) }
+
+/// The files of a book, once its archive is open.
+enum Opened<'a> { Archive(Files<'a>), Parts(&'a Parts) }
+impl Opened<'_> {
+    /// As many bytes of a file as are asked for.
+    fn read(&self, path: &str, most: usize) -> Option<Vec<u8>> { match self { Self::Archive(files) => Some(files.read(files.find(path)?, most).0), Self::Parts(parts) => parts.read(path, most) } }
+    fn has(&self, path: &str) -> bool { match self { Self::Archive(files) => files.find(path).is_some(), Self::Parts(parts) => parts.read(path, 0).is_some() } }
+}
 
 pub struct Documents {
     format: &'static str,
@@ -132,13 +144,13 @@ impl Documents {
         if book.described { book.chapters.push(Chapter::whole()); }
         book
     }
-    /// Of one document made of a file in `format`, an archive that has its pictures; `path`: what the links in it are from.
-    pub fn made(format: &'static str, most: usize, about: About, path: &str, text: Vec<u8>, archive: Vec<u8>, remark: String) -> Self {
+    /// Of one document made of a file in `format`, which is `kept` for its pictures; `path`: what the links in it are from.
+    pub fn made(format: &'static str, most: usize, about: About, path: &str, text: Vec<u8>, kept: Kept, remark: String) -> Self {
         let mut book = Self::empty(format, most);
         (book.about, book.remark, book.flowing) = (about, remark, true);
         let text = Rc::new(text);
         book.go_through(path, &text, 0, Vec::new());
-        book.source = Source::Made(text, archive);
+        book.source = Source::Made(text, kept);
         book.sorted();
         book
     }
@@ -309,7 +321,7 @@ impl Documents {
     // The place of an element of a document, or of the document itself.
     fn place(&self, document: usize, id: &[u8]) -> Place { let place = self.id(document, id).map_or(Place { chapter: self.documents[document].chapter, at: 0 }, |id| id.place); Place { chapter: place.chapter.min(self.chapters.len().saturating_sub(1)), ..place } }
 
-    fn files(&self) -> Option<Files<'_>> { match &self.source { Source::Nothing => None, Source::Archive(bytes) | Source::Made(_, bytes) => Files::open(bytes).ok() } }
+    fn files(&self) -> Option<Opened<'_>> { match &self.source { Source::Nothing => None, Source::Archive(bytes) | Source::Made(_, Kept::Archive(bytes)) => Files::open(bytes).ok().map(Opened::Archive), Source::Made(_, Kept::Parts(parts)) => Some(Opened::Parts(parts)) } }
 
     // A document as it was gone through, unpacked again if it is not one of the last.
     fn text(&self, document: usize) -> Rc<Vec<u8>> {
@@ -318,7 +330,7 @@ impl Documents {
         if let Some(at) = kept.iter().position(|one| one.0 == document) { let one = kept.remove(at); kept.push(one); }
         else {
             while kept.len() == KEPT || kept.iter().map(|one| one.1.len()).sum::<usize>() > DOCUMENT / 2 { kept.remove(0); }
-            let bytes = self.files().and_then(|files| Some(utf8(files.read(files.find(&self.documents[document].path)?, DOCUMENT).0))).unwrap_or_default();
+            let bytes = self.files().and_then(|files| files.read(&self.documents[document].path, DOCUMENT)).map(utf8).unwrap_or_default();
             kept.push((document, Rc::new(bytes)));
         }
         kept[kept.len() - 1].1.clone()
@@ -396,7 +408,7 @@ impl Book for Documents {
         if blocks.iter().any(|block| block.look == Look::Picture) {
             let files = self.files();
             for block in blocks.iter_mut().filter(|block| block.look == Look::Picture) {
-                sized(block, |link, most| { let path = self.pictured(link, false)?; Some(files.as_ref().and_then(|files| Some(files.read(files.find(&path)?, most).0)).unwrap_or_default()) });
+                sized(block, |link, most| { let path = self.pictured(link, false)?; Some(files.as_ref().and_then(|files| files.read(&path, most)).unwrap_or_default()) });
             }
         }
         (blocks, length)
@@ -409,7 +421,7 @@ impl Book for Documents {
     fn contents(&self) -> &[Entry] { &self.contents }
 
     fn follow(&self, link: usize) -> Target {
-        if let Some(path) = self.pictured(link, true) { return if self.files().is_some_and(|files| files.find(&path).is_some()) { Target::Picture } else { Target::Nowhere }; }
+        if let Some(path) = self.pictured(link, true) { return if self.files().is_some_and(|files| files.has(&path)) { Target::Picture } else { Target::Nowhere }; }
         let Some((document, at)) = self.at(link) else { return Target::Nowhere };
         let text = self.text(document);
         let Some(Event::Start(tag)) = Reader::within(&text, at, text.len()).next() else { return Target::Nowhere };
@@ -428,8 +440,7 @@ impl Book for Documents {
     }
     fn picture(&self, link: usize) -> Option<Vec<u8>> {
         let path = self.pictured(link, true)?;
-        let files = self.files()?;
-        Some(files.read(files.find(&path)?, self.most).0)
+        self.files()?.read(&path, self.most)
     }
     fn format(&self) -> &'static str { self.format }
     fn remark(&self) -> &str { &self.remark }
