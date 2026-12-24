@@ -56,6 +56,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [39-apple-lossless-in-mp4.md](39-apple-lossless-in-mp4.md) | Apple Lossless as `mind::alac` decodes it and the MP4 file around it as `mind::mp4` reads it: where the sources are and what each leaves out, the packet's parts, five things that are easy to get wrong, where FFmpeg's decoder parts from Apple's, the channel orders, iTunes's tags |
 | [40-recording-sound-without-losing-it.md](40-recording-sound-without-losing-it.md) | How long each sound device's gateway keeps the microphone's sound for a late reader (341 ms on HD Audio), what a second's write and flush took in QEMU, why `rec` writes 16 KiB at a time, and what a recording cut short looks like |
 | [41-speech-faster-and-slower-at-its-pitch.md](41-speech-faster-and-slower-at-its-pitch.md) | How `rec` plays speech at 0.5 to 2 times its speed with its pitch kept (WSOLA): the lengths chosen and why, the pitch and the length measured, and what nobody has listened to yet |
+| [42-reading-plain-texts.md](42-reading-plain-texts.md) | How `read` tells an old Russian encoding from the bytes and how short a text may be for it; telling prose broken at a column from verse, measured on eight books; where a word may be broken in Russian and English, and the licences of TeX's patterns |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

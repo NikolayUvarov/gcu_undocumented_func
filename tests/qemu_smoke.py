@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import wave
@@ -10611,6 +10612,135 @@ def edit_suite(args):
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
         assert sorted(n.rsplit("/", 1)[-1] for n in names) == ["crlf.txt", "edit.txt"], names
     print("PASS: edit image: fsck.fat clean; mtools reads the saved files byte for byte; no temporary files left", flush=True)
+
+
+def read_check(args):
+    """266-APP-0274: read, the reader of texts, on a raw disk of its own. A long text in Windows-1251 whose lines are
+    broken at 70 characters: its encoding found and its lines joined, pages turned by a key and by a press, words found,
+    a page marked, half the way gone to by a press on the bar and back. The machine is then cut off; after the next boot
+    `read` alone lists the text, and opens it at the page it was left at, with its mark. Another encoding and the file's
+    own lines on demand, and Enter on the text in fm."""
+    if not raw_tools():
+        print("SKIP: read's check needs mkfs.fat and mtools", flush=True)
+        return
+    said = ["Старый смотритель поднялся на маяк, когда солнце уже касалось воды, и зажёг лампу.", "Ночью пришёл туман, и корабли шли вдоль берега медленно, подавая голоса.",
+            "Утром он записал в журнал ветер, волну и число парусов у горизонта.", "Чайка сидела на перилах и смотрела на него одним глазом."]
+    entries = [f"{i}-я запись. " + " ".join(said[(i + k) % 4] for k in range(1 + i % 5)) for i in range(1, 801)]
+    book = "\r\n\r\n".join("\r\n".join(textwrap.wrap(entry, 70, break_on_hyphens=False)) for entry in entries).encode("cp1251")
+    path = "data/books/tale.txt"
+    with tempfile.TemporaryDirectory(prefix="smoke-read-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/note.txt": "Коротко.\n".encode()})
+        disk, logs = image.relative_to(ROOT).as_posix(), ""
+
+        def shown(vm):
+            time.sleep(.4)
+            return "\n".join(screen_text(vm))
+
+        def turned(vm, how):
+            # Where the page shown after `how`, keys or a press at a cell, begins, and how far it is.
+            since = len(vm.log)
+            if isinstance(how, bytes):
+                vm.send_bytes(how)
+            else:
+                vm.tablet_at(how[0] * 8 + 4, how[1] * 16 + 8)
+                time.sleep(.1)
+                vm.tablet_click()
+            vm.logged("[READ] AT ", since)
+            vm.logged(" %", since)
+            return re.search(r"\[READ\] AT (\d+:\d+), (\d+\.\d) %", ANSI.sub("", vm.log[since:])).groups()
+
+        vm = VM(args, disk, raw=True, snapshot=False, tablet=True)
+        try:
+            require(vm.command("read --help"), "read — a reader of texts.")
+            require(vm.command("read data/nosuch.txt"), "[READ] data/nosuch.txt: NO SUCH FILE")
+            since = len(vm.log)
+            vm.send("read data/note.txt\n")
+            vm.logged("[READ] AT 0:0, 100.0 %", since)
+            assert canon("Коротко.") in shown(vm)
+            vm.send_bytes(b"q")
+            vm.logged("[READ] DONE", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged(f"[READ] OPEN {path}: {len(book)} BYTES, Windows-1251, LINES JOINED, 0 MARKS", since)
+            vm.logged("[READ] AT 0:0, ", since)
+            screen = shown(vm)
+            vm.keep("read", vm.screenshot())
+            assert all(canon(text) in screen for text in ("tale.txt", "Windows-1251", "1-я запись. Ночью пришёл туман", "Menu")), screen
+            # Two columns on a screen of 160 cells, and no line as short as the file's.
+            assert re.search(canon("Ночью пришёл туман") + ".{30,}" + canon("запись"), screen), screen
+            assert turned(vm, b" ")[0] != "0:0"
+            vm.send_bytes(b"/")
+            time.sleep(.2)
+            found = turned(vm, "600-Я ЗАПИСЬ".encode() + b"\r")
+            require(vm.log[since:], "[READ] FOUND AT ")
+            screen = shown(vm)
+            assert canon("600-я запись.") in screen, screen
+            vm.send_bytes(b"m")
+            vm.logged("[READ] MARKED: 1", since)
+            # The bar is 144 cells from cell 9 on; the buttons' own row is the last.
+            half = turned(vm, (9 + 72, 49))
+            assert 49.5 <= float(half[1]) <= 50.5, half
+            assert turned(vm, b"b") == found
+            # A press on the right of the page turns it.
+            left = turned(vm, (150, 25))
+            assert float(left[1]) > float(found[1]), (found, left)
+            time.sleep(4)
+        finally:
+            vm.close()
+            logs += vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read.log").write_text(logs)
+        vm = VM(args, disk, raw=True, snapshot=False)
+        try:
+            since = len(vm.log)
+            vm.send("read\n")
+            vm.logged("[READ] 1 TEXTS READ BEFORE", since)
+            screen = shown(vm)
+            assert re.search(r"tale\.txt +" + re.escape(left[1]) + " %", screen), (left, screen)
+            assert turned(vm, b"\r") == left
+            require(vm.log[since:], f"[READ] OPEN {path}: {len(book)} BYTES, Windows-1251, LINES JOINED, 1 MARKS")
+            vm.send_bytes(b"l")
+            screen = shown(vm)
+            assert canon("Marks: Enter goes") in screen, screen
+            assert turned(vm, b"\r") == found
+            # KOI8-R is the next in the list; the letters are then others.
+            vm.send_bytes(b"e")
+            time.sleep(.2)
+            vm.send_bytes(b"\x1b[B\r")
+            vm.logged("[READ] AGAIN: KOI8-R, ", since)
+            screen = shown(vm)
+            assert canon("запись") not in screen, screen
+            vm.send_bytes(b"e")
+            time.sleep(.2)
+            vm.send_bytes(b"\x1b[A\r")
+            vm.logged("[READ] AGAIN: Windows-1251, LINES JOINED", since)
+            vm.send_bytes(b"w")
+            vm.logged("[READ] AGAIN: Windows-1251, LINES AS THEY ARE", since)
+            screen = shown(vm)
+            lines = [canon(line) for line in book.decode("cp1251").split("\r\n") if len(line) > 60]
+            assert sum(line in screen for line in lines) > 5, screen
+            vm.send_bytes(b"w")
+            time.sleep(.3)
+            vm.send_bytes(b"q")
+            vm.logged("[READ] DONE", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send("fm data/books\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            assert turned(vm, b"\x1b[B\r") == found
+            vm.send_bytes(b"q")
+            vm.logged("[READ] DONE", since)
+            time.sleep(.5)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            logs += "\n=== the next boot ===\n" + vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read.log").write_text(logs)
+        fsck_volume(image, start, sectors)
+    print(f"PASS: read (266-APP-0274): {len(book)} bytes of Windows-1251 broken at 70 characters read in two columns, words found, a page marked, the bar pressed; "
+          f"after the machine was cut off the text opened at {left[1]} %, where it was left, with its mark; another encoding, the file's own lines, Enter in fm", flush=True)
 
 
 def fat16_chain_link(image, start, name):
@@ -30953,6 +31083,7 @@ def main():
             continue
         if suite == "edit":
             edit_suite(args)
+            read_check(args)
             continue
         if suite == "disk":
             disk_suite(args)

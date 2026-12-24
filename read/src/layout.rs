@@ -1,0 +1,116 @@
+//! A chapter's blocks as lines of a width (266-APP-0274): broken at spaces and hyphens, and within a word where much of
+//! the line would be left empty. No system calls: tested on the host by tests/read_host.rs.
+use crate::book::Block;
+use crate::hyphen::Hyphens;
+use alloc::vec::Vec;
+
+/// A place a word may be broken at that the text itself gives; it is shown only there.
+const SOFT: char = '\u{AD}';
+/// How far a paragraph's first line is set in.
+const INDENT: usize = 3;
+/// A word is broken when more than this part of the line would be left empty.
+const EMPTY: usize = 8;
+/// A break in a paragraph's last word leaves so many characters for its last line, at least.
+const LAST: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind { Text, /** An empty line. */ Blank }
+
+/// A line of the screen: characters `from..to` of a block, the first of them the chapter's character `at`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line { pub kind: Kind, pub block: usize, pub from: usize, pub to: usize, pub at: usize, pub indent: usize, pub hyphen: bool }
+
+/// A chapter laid out.
+pub struct Laid { pub blocks: Vec<Vec<char>>, pub lines: Vec<Line>, pub length: usize }
+
+impl Laid {
+    pub fn new(blocks: &[Block], length: usize, width: usize, hyphens: &Hyphens) -> Self {
+        let width = width.max(1);
+        let (mut texts, mut lines) = (Vec::with_capacity(blocks.len()), Vec::new());
+        for (index, block) in blocks.iter().enumerate() {
+            if block.gap { lines.push(Line { kind: Kind::Blank, block: index, from: 0, to: 0, at: block.at, indent: 0, hyphen: false }); }
+            let text: Vec<char> = block.text.chars().collect();
+            let first = if block.indent && width > INDENT * 4 { INDENT } else { 0 };
+            let mut pos = 0;
+            loop {
+                let indent = if pos == 0 { first } else { 0 };
+                let (to, hyphen) = if block.fixed { fixed(&text, pos, width) } else { fill(&text, pos, width - indent, hyphens) };
+                lines.push(Line { kind: Kind::Text, block: index, from: pos, to, at: block.at + pos, indent, hyphen });
+                pos = to;
+                while pos < text.len() && (text[pos] == ' ' || text[pos] == SOFT) { pos += 1; }
+                if pos >= text.len() { break; }
+            }
+            texts.push(text);
+        }
+        Self { blocks: texts, lines, length }
+    }
+
+    /// The line `at` is on: the last that begins at it or before, the first of text if `at` is before them all.
+    pub fn line_of(&self, at: usize) -> usize {
+        let after = self.lines.partition_point(|line| line.at <= at);
+        after.saturating_sub(1)
+    }
+
+    /// The characters a line shows, each with its place in the block.
+    pub fn shown(&self, line: &Line) -> impl Iterator<Item = (usize, char)> + '_ {
+        let (from, to) = (line.from, line.to);
+        let text: &[char] = if line.kind == Kind::Text { &self.blocks[line.block][from..to] } else { &[] };
+        text.iter().enumerate().filter(|(_, &ch)| ch != SOFT).map(move |(i, &ch)| (from + i, ch))
+    }
+}
+
+fn dash(ch: char) -> bool { matches!(ch, '—' | '–' | '-') }
+
+// Where a line of `text` from `pos` on ends, its spaces kept: at the last space that fits, else where the width ends.
+fn fixed(text: &[char], pos: usize, width: usize) -> (usize, bool) {
+    if text.len() - pos <= width { return (text.len(), false); }
+    let end = pos + width;
+    let word = |i: &usize| text[*i] == ' ' && text[pos..*i].iter().any(|&ch| ch != ' ');
+    ((pos..=end).rev().find(word).unwrap_or(end), false)
+}
+
+// Where a line of `text` from `pos` on ends in `room` cells, and whether a hyphen is shown there.
+fn fill(text: &[char], pos: usize, room: usize, hyphens: &Hyphens) -> (usize, bool) {
+    // The cells the line has at its last place to end, and that place.
+    let (mut used, mut best, mut i) = (0usize, None::<(usize, usize, bool)>, pos);
+    while i < text.len() {
+        let ch = text[i];
+        match ch {
+            SOFT => if used < room { best = Some((used, i, true)); },
+            ' ' => {
+                // A dash stays with the word before it, and the one a speech begins with, with the word after.
+                let next = text[i..].iter().position(|&ch| ch != ' ').map(|n| i + n);
+                let before_dash = next.is_some_and(|n| dash(text[n]) && text.get(n + 1).is_none_or(|&ch| ch == ' '));
+                let after_dash = i == pos || text[pos..i].iter().all(|&ch| dash(ch) || ch == ' ');
+                if !before_dash && !after_dash && text[i - 1] != ' ' { best = Some((used, i, false)); }
+                used += 1;
+            }
+            _ => {
+                if used >= room { break; }
+                used += 1;
+                let goes_on = i > pos && text.get(i + 1).is_some_and(|ch| ch.is_alphanumeric());
+                if goes_on && (ch == '/' || dash(ch) && text[i - 1].is_alphanumeric()) { best = Some((used, i + 1, false)); }
+            }
+        }
+        i += 1;
+    }
+    if i >= text.len() { return (text.len(), false); }
+    let left = room - best.map_or(0, |b| b.0).min(room);
+    if left * EMPTY > room {
+        if let Some(at) = part(text, pos, i, room, best.is_none(), hyphens).filter(|&at| best.is_none_or(|b| at > b.1)) { return (at, true); }
+    }
+    match best { Some((_, at, hyphen)) => (at, hyphen), None => ((pos + 1..=i).rev().find(|&at| text[at - 1] != ' ').unwrap_or(pos + 1), false) }
+}
+
+// The last place to break the word at `i`, which does not fit in `room` cells from `pos` on; an address has none, and a
+// word with a hyphen of its own is broken only there, unless it is all the line has (`alone`).
+fn part(text: &[char], pos: usize, i: usize, room: usize, alone: bool, hyphens: &Hyphens) -> Option<usize> {
+    let end = |mut step: usize, take: &dyn Fn(char) -> bool| { while step < text.len() && take(text[step]) { step += 1; } step };
+    let start = |mut step: usize, take: &dyn Fn(char) -> bool| { while step > pos && take(text[step - 1]) { step -= 1; } step };
+    let token = start(i, &|ch| ch != ' ')..end(i, &|ch| ch != ' ');
+    if text[token.clone()].iter().any(|&ch| ch == SOFT || matches!(ch, '/' | '@' | '_' | '\\') || ch.is_ascii_digit()) { return None; }
+    if !alone && text[token].iter().any(|&ch| dash(ch)) { return None; }
+    let word = start(i, &char::is_alphabetic)..end(i, &char::is_alphabetic);
+    let from = word.start;
+    hyphens.places(&text[word]).into_iter().map(|place| from + place).filter(|&at| at > pos && at - pos < room && at + LAST <= text.len()).max()
+}
