@@ -285,6 +285,10 @@ pub unsafe fn disable_interrupts() { asm!("msr daifset, #2"); }
 pub unsafe fn halt_here() -> ! { asm!("msr daifset, #0xf"); loop { asm!("wfi"); } }
 /// Code was written to memory a task will execute (program images, the exit page).
 pub fn code_written() { unsafe { asm!("dsb ish", "ic ialluis", "dsb ish", "isb"); } }
+/// User thread pointer in TPIDR_EL0, which EL0 may also write directly (650-KRN-0354).
+pub fn valid_tls(_pointer: u64) -> bool { true }
+pub unsafe fn read_tls() -> u64 { let v: u64; asm!("mrs {}, tpidr_el0", out(reg) v, options(nomem, nostack)); v }
+pub unsafe fn write_tls(pointer: u64) { asm!("msr tpidr_el0, {}", in(reg) pointer, options(nomem, nostack)); }
 
 /// What the processor offers programs (BootInfo.cpu_features): RNDR and SHA-256 when ID_AA64ISAR0_EL1 lists them.
 pub fn features() -> u64 {

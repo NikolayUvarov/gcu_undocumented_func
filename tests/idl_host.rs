@@ -118,6 +118,8 @@ mod idl {
     pub mod video;
     #[path = "../../tests/idl/video_1_0.rs"]
     pub mod video_1_0;
+    #[path = "../../libmind/src/idl/loader.rs"]
+    pub mod loader;
 }
 
 use idl::codec::{Text, Wire, Writer};
@@ -430,4 +432,46 @@ fn a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_int
     // A deferred call maps its buffer as it is deferred: the slot it came in holds another request's when it is answered.
     let offer = idl::update::check(serve(deferring_checker)).unwrap().unwrap();
     assert_eq!((offer.channel.as_str(), offer.version), ("stable", 7), "answered into the deferred call's own buffer");
+}
+
+fn loader_1_14_server(request: &ipc::Received) {
+    use idl::loader;
+    let _ = match loader::decode(request, ipc::SERVER_SLOT) {
+        Ok((loader::Request::InspectMoreRequests { name }, call)) => {
+            let reply = if name.as_str() == "panelgrid" { Ok(1) } else { Err(loader::Error::NotFound) };
+            loader::reply_inspect_more_requests(call, reply)
+        }
+        Ok((loader::Request::BeginHelper { helper, args, memory_mib }, call)) => {
+            let reply = if helper.as_str() == "worker.elf" && args.as_str() == "--ping" && memory_mib == 24 {
+                Ok(77)
+            } else {
+                Err(loader::Error::Rights)
+            };
+            loader::reply_begin_helper(call, reply)
+        }
+        Ok((loader::Request::LimitCpu { session, budget_us, period_us }, call)) => {
+            let reply = if session == 77 && budget_us <= period_us && period_us >= 10_000 { Ok(()) } else { Err(loader::Error::Invalid) };
+            loader::reply_limit_cpu(call, reply)
+        }
+        Ok((loader::Request::ProgramOf { pid }, call)) => {
+            loader::reply_program_of(call, if pid == 42 { Ok("pkghelp/worker") } else { Err(loader::Error::NotFound) })
+        }
+        Ok((_, _)) => wire::reject(Reject::Invalid),
+        Err(reason) => wire::reject(reason),
+    };
+}
+
+#[test]
+fn loader_1_14_encodes_and_decodes_more_requests_package_helper_sessions_cpu_limits_and_program_identities() {
+    use idl::loader;
+    assert_eq!(loader::VERSION, (1, 14, 0));
+    let endpoint = serve(loader_1_14_server);
+    assert_eq!(loader::inspect_more_requests(endpoint, "panelgrid"), Ok(Ok(1)));
+    assert_eq!(loader::inspect_more_requests(endpoint, "missing"), Ok(Err(loader::Error::NotFound)));
+    assert_eq!(loader::begin_helper(endpoint, "worker.elf", "--ping", 24), Ok(Ok(77)));
+    assert_eq!(loader::begin_helper(endpoint, "unlisted.elf", "", 0), Ok(Err(loader::Error::Rights)));
+    assert_eq!(loader::limit_cpu(endpoint, 77, 25_000, 100_000), Ok(Ok(())));
+    assert_eq!(loader::limit_cpu(endpoint, 77, 50_000, 5_000), Ok(Err(loader::Error::Invalid)));
+    assert_eq!(loader::program_of(endpoint, 42).unwrap().unwrap().as_str(), "pkghelp/worker");
+    assert_eq!(loader::program_of(endpoint, 99), Ok(Err(loader::Error::NotFound)));
 }
