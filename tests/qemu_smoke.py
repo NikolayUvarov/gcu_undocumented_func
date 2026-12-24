@@ -15151,6 +15151,7 @@ def rec_check(args):
             return since
 
         recording, resting = "Space pause  M mark  S stop  Q stop and close", "Space go on  M mark  S stop  Q stop and close"
+        ready = "R record  Enter play  N rename  D delete  T trash  Q close"
         try:
             require(vm.command("rec --help"), "rec — a voice recorder: the microphone into WAV files in data/recordings/.")
             require(vm.command("rec 5x"), "USAGE: REC [TIME] [--mono|--stereo] [--split TIME] [--wav FILE]")
@@ -15195,7 +15196,7 @@ def rec_check(args):
             vm.logged("[REC] 5 RECORDINGS IN data/recordings", since, timeout=30)
             time.sleep(1)
             assert "[REC] RECORDING" not in vm.log[since:], vm.log[since:]
-            press("R record  Q close", "R record", "[REC] INTO data/recordings/")
+            press(ready, "R record", "[REC] INTO data/recordings/")
             time.sleep(1)
             asked = press(recording, "S stop", "[REC] STOPPED: ")
             by_hand = re.search(r"\[REC\] STOPPED: (\S+), \d+ MS, STEREO, 1 FILE, (\d+) BYTES OF SOUND", ANSI.sub("", vm.log[asked:]))
@@ -15203,7 +15204,7 @@ def rec_check(args):
             time.sleep(.5)
             shown = "\n".join(screen_text(vm))
             assert canon("Recordings: 6, ") in shown and canon(by_hand[1]) in shown and canon("1 mark") in shown, shown
-            press("R record  Q close", "Q close", "[REC] DONE")
+            press(ready, "Q close", "[REC] DONE")
             vm.logged("MIND> ", since, timeout=10)
             # Killed while it records: the next start completes the file.
             since = len(vm.log)
@@ -15254,6 +15255,121 @@ def rec_check(args):
     print(f"PASS: rec: 4 s of a known sound in the microphone's place recorded byte for byte, one channel; 5 s split every 2 s with nothing lost between; "
           f"{'QEMU' + chr(39) + 's test tone' if tone else 'a silent microphone'} recorded for 30 s of sound, paused at {paused} ms with the microphone let go, marked at {mark} ms, "
           f"sound lost {heard[3]} times; killed while it recorded, the file completed at the next start with {cut[1]} ms; QEMU stopped {seconds:.1f} s into another, {whole:.1f} s of it on the disk (269-APP-0270)")
+
+
+def rec_list_check(args):
+    """269-APP-0271: rec's list of recordings on a raw disk that has two, one whose second k is a tone of 1000 + 50 k Hz
+    with two marks beside it, and a trash of two, thrown away long ago and five days ago. The first of the trash is gone at
+    the start. The tone is played: to the next mark by a key, to a place by a press on the bar, then twice as fast, each
+    heard in QEMU's capture at the pitch of the second it is, and at twice the speed for half as long. The recording is
+    renamed with its marks, put into the trash and got back; the other one of the trash is removed for good."""
+    import datetime
+    import wave
+    if not raw_tools():
+        print("SKIP: rec's list needs mkfs.fat and mtools", flush=True)
+        return
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+
+    def recording(frames):
+        data = b"".join(frames)
+        return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(data)) + data
+
+    tone = recording(struct.pack("<h", round(12000 * math.sin(2 * math.pi * (1000 + 50 * (i // 48000)) * i / 48000))) for i in range(30 * 48000))
+    short = recording(struct.pack("<h", 0) for _ in range(48000))
+    name, marks = "2026-01-02_0304_05.wav", [12000, 21000]
+    extra = {name: tone, name[:-4] + ".json": json.dumps({"recording": name, "marks_ms": marks, "lost_ms": []}).encode(), "2026-01-01_0000_00.wav": short,
+             "trash/2020-01-01 Old.wav": short, "trash/2020-01-01 Old.json": b"{}", f"trash/{today - datetime.timedelta(days=5)} Later.wav": short}
+    with tempfile.TemporaryDirectory(prefix="smoke-rec-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={f"data/recordings/{at}": data for at, data in extra.items()}, megabytes=124)
+        capture = Path(tempfile.gettempdir()) / "mind-core-rec-list.wav"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+
+        def key(data, text, wait=0.0):
+            since = len(vm.log)
+            vm.send_bytes(data)
+            vm.logged(text, since, timeout=30)
+            time.sleep(wait)
+            return ANSI.sub("", vm.log[since:]).replace("\r", "")
+
+        def shown(*texts):
+            screen = ""
+            for _ in range(20):
+                screen = "\n".join(screen_text(vm))
+                if all(canon(text) in screen for text in texts):
+                    return
+                time.sleep(.2)
+            raise AssertionError((texts, screen))
+
+        try:
+            since = len(vm.log)
+            vm.send("rec\n")
+            vm.logged("[REC] 2 RECORDINGS IN data/recordings", since, timeout=30)
+            require(ANSI.sub("", vm.log[since:]), "[REC] Old.wav: 30 DAYS IN THE TRASH, REMOVED")
+            shown(name, "0:30  mono · 2 marks", "R record  Enter play  N rename  D delete  T trash  Q close")
+            key(b"\r", f"[REC] PLAYING {name}, 30000 MS, 2 MARKS", 1.5)
+            to_mark = re.search(r"\[REC\] FROM (\d+) MS TO 12000 MS", key(b"n", " TO 12000 MS", 1.5))
+            assert to_mark and 500 < int(to_mark[1]) < 4000, vm.log[-2000:]
+            shown("► playing  0:1", "of 0:30 · 1x")
+            vm.keep("rec-list", vm.screenshot())
+            # The bar is 156 cells wide from cell 2 on: two thirds of it are the recording's twentieth second.
+            since = len(vm.log)
+            vm.tablet_at((2 + 104) * 8 + 4, 3 * 16 + 8)
+            time.sleep(.1)
+            vm.tablet_click()
+            vm.logged(" TO 20000 MS", since, timeout=30)
+            time.sleep(1.2)
+            for percent in (125, 150, 175, 200):
+                key(b"+", f"[REC] SPEED {percent} % AT ")
+            time.sleep(2.5)
+            shown("· 2x")
+            stopped = re.search(rf"\[REC\] PLAYED {re.escape(name)} TO (\d+) MS, (\d+) UNDERRUNS", key(b"s", " UNDERRUNS"))
+            assert stopped and 24000 < int(stopped[1]) < 30000, vm.log[-2000:]
+            # A new name typed over the old one; one that is taken is refused.
+            vm.send_bytes(b"n")
+            time.sleep(.3)
+            shown("A new name:", "Enter rename  Esc cancel")
+            vm.send_bytes(b"\x7f" * 18 + b"2026-01-01_0000_00\r")
+            shown("there is a recording of that name")
+            vm.send_bytes(b"n")
+            time.sleep(.3)
+            key(b"\x7f" * 18 + "Разговор 1".encode() + b"\r", f"[REC] {name} IS NOW Разговор 1.wav")
+            shown("Разговор 1.wav", "0:30  mono · 2 marks", "Recordings: 2, ")
+            key(b"d", "[REC] Разговор 1.wav INTO THE TRASH")
+            shown("Recordings: 1, ")
+            key(b"t", "[REC] 2 IN THE TRASH")
+            shown("In the trash: 2, ", "Разговор 1.wav", "30 days left", "Later.wav", "25 days left")
+            key(b"r", "[REC] Разговор 1.wav BACK FROM THE TRASH")
+            vm.send_bytes(b"d")
+            shown("Later.wav cannot be got back then")
+            key(b"d", "[REC] Later.wav REMOVED FOR GOOD")
+            shown("The trash is empty")
+            vm.send_bytes(b"\x1b")
+            shown("Recordings: 2, ", "Разговор 1.wav", "0:30  mono · 2 marks")
+            since = len(vm.log)
+            vm.send_bytes(b"q")
+            vm.logged("[REC] DONE", since, timeout=10)
+            vm.logged("MIND> ", since, timeout=10)
+            require(vm.command("sync"), "OK")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-rec-list.log").write_text(vm.log)
+        on_disk = lambda tool, at: subprocess.run([tool, "-b" if tool == "mdir" else "-n", "-i", f"{image}@@{start * 512}", f"::/data/recordings/{at}"], env=MTOOLS_ENV, capture_output=True).stdout
+        assert on_disk("mtype", "Разговор 1.wav") == tone, "the renamed recording is not what it was"
+        assert json.loads(on_disk("mtype", "Разговор 1.json")) == {"recording": "Разговор 1.wav", "marks_ms": marks, "lost_ms": []}
+        left_there = on_disk("mdir", "").decode() + on_disk("mdir", "trash").decode()
+        assert "Old" not in left_there and "Later" not in left_there and name[:-4] not in left_there, left_there
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    begins = next(i for i, sample in enumerate(left) if abs(sample) > 1000)
+    runs = [((hz - 1000) // 50, (last - first) / rate + 0.04) for hz, first, last in tone_runs(left, rate, begins, len(left), [1000 + 50 * k for k in range(30)]) if hz]
+    seconds = [second for second, _ in runs]
+    marked, pressed = seconds.index(12), seconds.index(20)
+    assert seconds[0] == 0 and marked < pressed and seconds[marked:pressed] == list(range(12, 12 + pressed - marked)), runs
+    fast = [length for second, length in runs[pressed + 2:-1] if second > 21]
+    assert len(fast) >= 2 and all(0.4 < length < 0.6 for length in fast), runs
+    print(f"PASS: rec's list (269-APP-0271): a recording played from its start, from its mark at 12 s and from a press on the bar at 20 s, each heard at that second's tone; at twice the speed seconds of {', '.join(f'{length:.2f}' for length in fast)} s "
+          f"at their own pitch, {stopped[2]} underruns; renamed with its marks, into the trash and back byte for byte; one of the trash removed for good, one whose 30 days were over at the start", flush=True)
 
 
 def play_files(disk):
@@ -30733,6 +30849,7 @@ def main():
                 sound_kept_check(args, disk)
                 play_check(args, disk)  # 268-APP-0255, on AC'97 and HD Audio
                 rec_check(args)  # 269-APP-0270, on a raw disk of its own
+                rec_list_check(args)  # 269-APP-0271, on another
             if suite == "ttsneural":  # 252-APP-0128: with a model disk of its own; named only, in no gate group
                 tts_neural_suite(args, disk)
                 continue

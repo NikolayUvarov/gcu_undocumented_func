@@ -14,10 +14,10 @@ pub struct Notes { pub marks: Vec<u64>, pub lost: Vec<u64> }
 impl Notes {
     pub fn is_empty(&self) -> bool { self.marks.is_empty() && self.lost.is_empty() }
 
-    /// The file's text, for the recording `name`.
+    /// The file's text, for the recording `name`, which is there for a reader: no program reads it back.
     pub fn text(&self, name: &str) -> String {
         let mut text = String::new();
-        let _ = write!(text, "{{\"recording\":\"{}\",\"marks_ms\":{:?},\"lost_ms\":{:?}}}\n", name, self.marks, self.lost);
+        let _ = write!(text, "{{\"recording\":\"{}\",\"marks_ms\":{:?},\"lost_ms\":{:?}}}\n", name.replace(['"', '\\'], "'"), self.marks, self.lost);
         text
     }
 

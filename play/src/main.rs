@@ -15,6 +15,7 @@ mod buttons;
 mod cover;
 mod layout;
 mod level;
+mod output;
 mod queue;
 mod source;
 mod stream;
@@ -32,6 +33,7 @@ use mind::keys::Key;
 use mind::mem::Pages;
 use queue::{Kept, Repeat, LAST};
 use level::{Level, Levels};
+use output::{Output, BUFFER, FRAMES_PER_BUFFER, PRIME};
 use source::{clock, Source};
 use stream::Stream;
 use view::{Now, View};
@@ -78,8 +80,7 @@ fn main(boot: &'static BootInfo) {
             return;
         }
     };
-    // The ring's free buffers while nothing plays; more seen later (another program was playing) are taken instead.
-    let mut output = Output { max_free: mind::audio::wait_space(1).unwrap_or(1).max(1), written: 0, underruns: 0 };
+    let mut output = Output::new();
     let (mut stream, mut ahead) = (Stream::new(device, QUOTA), Ahead::Nothing);
     let mut view = View::open(boot, kept, index);
     view.levels = Levels::read(&own_text(LEVELS).unwrap_or_default());
@@ -466,7 +467,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
     let mut link = now.source.link_at(origin);
     // What ends the playing, and whether a key did (what is queued is then dropped).
     let (after, by_key) = loop {
-        let played = output.played();
+        let played = played(output);
         if let Some((track, at, filter)) = joined.take_if(|(_, at, _)| played >= *at) {
             ended(&now, origin + at.saturating_sub(start) * now.rate as u64 / device as u64, output.underruns - before);
             view.queue.ended();
@@ -544,16 +545,16 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
             // The picture is in the file's own pages, or copied from them, and the sound goes on from them meanwhile.
             let (path, started, picture) = (now.path.clone(), mind::time::monotonic_ns(), if now.source.link() == link { now.source.picture() } else { None });
             let made = joined.as_mut().map_or(&mut now, |(track, ..)| track);
-            show_cover(view, &path, picture, started, &mut || if !paused { output.keep_up(stream, made, most); });
+            show_cover(view, &path, picture, started, &mut || if !paused { keep_up(output, stream, made, most); });
             continue;
         }
         if paused { mind::time::sleep(50); continue; }
         if stream.ended() && stream.pcm.is_empty() && queued == 0 && joined.is_none() { break (After::Ended, false); }
         let full = queued > most;
         // With nothing queued (a start, a seek, a pause's end, an underrun) PRIME buffers are made before the device goes on.
-        let want = if queued == 0 { PRIME } else { 1 } * 2 * FRAMES_PER_BUFFER as usize;
+        let want = if queued == 0 { PRIME } else { 1 } * BUFFER;
         if !full && (stream.pcm.len() >= want || stream.ended() && !stream.pcm.is_empty()) {
-            if let Err(error) = output.write(stream) { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
+            if let Err(error) = write(output, stream) { mind::println!("[PLAY] PLAY ERROR: {:?}", error); break (After::Quit, true); }
             continue;
         }
         let made = joined.as_mut().map_or(&mut now, |(track, ..)| track);
@@ -576,7 +577,7 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
         let near = stream.ended() || total.saturating_sub(position) <= NEXT_S * rate;
         if !next.filter(|_| near).is_some_and(|index| ahead.step(index, &view.files[index], room)) { mind::time::sleep(10); }
     };
-    let played = origin + output.played().saturating_sub(start) * now.rate as u64 / device as u64;
+    let played = origin + played(output).saturating_sub(start) * now.rate as u64 / device as u64;
     if by_key { let _ = mind::audio::stop(); }
     ended(&now, played, output.underruns - before);
     if let Some((track, ..)) = joined { put_back(ahead, track); }
@@ -589,42 +590,20 @@ fn play(view: &mut View, stream: &mut Stream, output: &mut Output, device: u32, 
 // The next file again from its start, as it was before its sound was made.
 fn put_back(ahead: &mut Ahead, mut track: Track) { track.source.seek(0); *ahead = Ahead::Ready(track); }
 
-/// The gateway's queue as its free buffers tell it (`audio.wit`'s wait): `max_free` when it is empty, each buffer 4096
-/// bytes of 16-bit stereo. What has played is what was written less what is queued, by the device's own clock.
-struct Output { max_free: usize, written: u64, underruns: u32 }
+// The frames heard since the last start or seek.
+fn played(output: &mut Output) -> u64 { let queued = output.queued(); output.written - queued }
 
-/// Frames in one of the gateway's buffers.
-const FRAMES_PER_BUFFER: u64 = 1024;
-/// Buffers made and written at once when nothing is queued: 171 ms at 48 kHz, what a late turn of the program may take.
-const PRIME: usize = 8;
+// Whole buffers of the sound made, or what is left at its end, to the device.
+fn write(output: &mut Output, stream: &mut Stream) -> mind::Result<()> {
+    let done = output.write(&stream.pcm, stream.ended())?;
+    stream.pcm.drain(..done);
+    Ok(())
+}
 
-impl Output {
-    fn free(&mut self) -> usize { let free = mind::audio::wait_space(1).unwrap_or(self.max_free); self.max_free = self.max_free.max(free); free }
-    fn queued(&mut self) -> u64 { let free = self.free(); ((self.max_free - free) as u64 * FRAMES_PER_BUFFER).min(self.written) }
-    fn played(&mut self) -> u64 { self.written - self.queued() }
-    // Whole buffers of the sound made, or what is left at its end; `audio::play` takes 8192 samples at a time.
-    fn write(&mut self, stream: &mut Stream) -> mind::Result<()> {
-        const BUFFER: usize = 2 * FRAMES_PER_BUFFER as usize;
-        let whole = if stream.ended() { stream.pcm.len() } else { stream.pcm.len() / BUFFER * BUFFER };
-        self.note_underrun();
-        let mut done = 0;
-        while done < whole {
-            let accepted = mind::audio::play(&stream.pcm[done..whole])?;
-            if accepted == 0 { break; }
-            done += accepted;
-        }
-        if done == 0 { let _ = mind::audio::wait_space(1); }
-        stream.pcm.drain(..done);
-        self.written += done as u64 / 2;
-        Ok(())
+// The queue filled from the file whose sound is being made, while something long is done; its end is left to `play`.
+fn keep_up(output: &mut Output, stream: &mut Stream, made: &mut Track, most: u64) {
+    while output.queued() <= most {
+        let ready = stream.pcm.len() >= BUFFER;
+        if if ready { write(output, stream).is_err() } else { stream.ended() || !stream.feed(&mut made.source, &made.level) } { return; }
     }
-    // The queue filled from the file whose sound is being made, while something long is done; its end is left to `play`.
-    fn keep_up(&mut self, stream: &mut Stream, made: &mut Track, most: u64) {
-        while self.queued() <= most {
-            let ready = stream.pcm.len() >= 2 * FRAMES_PER_BUFFER as usize;
-            if if ready { self.write(stream).is_err() } else { stream.ended() || !stream.feed(&mut made.source, &made.level) } { return; }
-        }
-    }
-    // A write that finds the queue empty after the first came too late: the device ran dry.
-    fn note_underrun(&mut self) { if self.written > 0 && self.free() >= self.max_free { self.underruns += 1; } }
 }
