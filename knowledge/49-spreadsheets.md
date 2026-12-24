@@ -1,6 +1,6 @@
 # Spreadsheets: what OpenFormula settles, what it leaves open, and how a book is computed
 
-What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, and [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files. Figures were measured on 2026-12-24 with the code of those tasks.
+What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files, and [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done) with filters. Figures were measured on 2026-12-24 with the code of those tasks.
 
 ## The standard
 
@@ -77,6 +77,23 @@ Checked with LibreOffice 24.2.7 on Linux: files it wrote from a workbook of ours
 - The separator is the one with which the most rows have as many cells as the first. Where two do as well, the comma comes last: in `1,5;2,5` it is in the numbers.
 - A picture of a few kilobytes can pass for UTF-16 when the encoding is guessed. A text has no control characters but line ends, tabs, a form feed and `1A`; anything else is refused before it is taken for a table.
 - `007`, `+7 999 …` and numbers of more than 15 digits are codes, not amounts: read as numbers they come back changed.
+
+## Filters in an `.ods`
+
+From [OpenDocument 1.3, part 3](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html), 9.5 and 19.688, and from LibreOffice 24.2.7 over UNO: files with 42 variants of a filter were opened, their conditions read back, and the filter applied anew. A sheet's filter is a `table:database-range` named `__Anonymous_Sheet_DB__0` (the sheet's number) with a `table:filter`; the rows it leaves out have `table:visibility="filter"`.
+
+LibreOffice 24.2.7 does not follow the standard in five places. None of them gives a message, and the wrong rows show only when the filter is applied again:
+
+| What | What it does | What `calc` writes |
+|---|---|---|
+| "Any of these" inside "all of these" (`filter-or` in `filter-and`) | Drops the inner part. The other way round it reads | The conditions multiplied out: `filter-or` of `filter-and` |
+| `begins`, `ends`, `contains` with `!` before them | `begins`, `ends`, `!begins`, `!ends` and `!contains` are taken for "equal". Its own names are `begins-with`, `ends-with`, `does-not-begin-with`, `does-not-end-with`, `does-not-contain`; `contains` is the same in both | LibreOffice's names; both are read |
+| `!empty` | Writes it, and reads it back as "equal to nothing" | `!=` with an empty value |
+| `*` and `?` in the value of `=` | They stand for themselves in a filter, also when the document says wildcards are used | `match` with a regular expression |
+| `match` | Is a property of the whole filter, taken from its last condition | Conditions with `match` last; then also texts with `.`, `(` and the like as expressions |
+
+- The values of `filter-set-item` are texts as the user sees them: `1,5` where a comma is the decimal sign, `2026-12-24` for a day so formatted. A reader has to compare them with what the cells show.
+- Not tried: other programs, and older or newer versions of LibreOffice.
 
 ## A DEFLATE writer
 

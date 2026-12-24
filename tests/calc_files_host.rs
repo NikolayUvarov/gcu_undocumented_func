@@ -15,6 +15,8 @@ mod dates;
 mod deflate;
 #[path = "../calc/src/eval.rs"]
 mod eval;
+#[path = "../calc/src/filters.rs"]
+mod filters;
 #[path = "../calc/src/format.rs"]
 mod format;
 #[path = "../calc/src/formula.rs"]
@@ -41,7 +43,7 @@ mod maths {
     pub fn pow(x: f64, y: f64) -> f64 { x.powf(y) }
 }
 
-use book::Book;
+use book::{Book, Filter, Test};
 use format::Format;
 use formula::{Area, At, Formula, Way};
 use value::{Error, Locale, Value};
@@ -170,7 +172,7 @@ fn sample(locale: Locale) -> Book {
     book.set_format(at("B1"), "#,##0.00;[Red]-#,##0.00").unwrap();
     book.set_format(at("F2"), "0.000").unwrap(); // nothing in it
     book.name("area", Some(Area { sheet: 0, columns: (1, 1), rows: (0, 2) })).unwrap();
-    let look = book::Look { widths: [(0, 22), (1, 0), (5, 7), (6, 7)].into(), hidden: [2, 11, 12, 13, 30].into(), frozen: (1, 2) };
+    let look = book::Look { widths: [(0, 22), (1, 0), (5, 7), (6, 7)].into(), hidden: [2, 11, 12, 13, 30].into(), frozen: (1, 2), ..Default::default() };
     book.set_look(0, look);
     book.refresh(46380.5);
     book.compute();
@@ -210,6 +212,136 @@ fn our_file_is_read_as_the_same_book() {
     }
     let empty = Book::new("One", PLAIN);
     same_books(&empty, &ods::read(&ods::write(&empty, at("A1"), None), PLAIN).unwrap().book);
+}
+
+/// Filters (259-APP-0292) in a file: ours come back as they were, and LibreOffice's are read where `calc` can say the same.
+#[test]
+fn filters_in_files() {
+    let table = |locale: Locale| {
+        let mut book = Book::new("One", locale);
+        book.add_sheet("Two").unwrap();
+        let comma = |text: &str| if locale.comma { text.replace('.', ",") } else { text.into() };
+        for sheet in 0..2 {
+            for (row, line) in [["Name", "Price", "Day"], ["Tea", "1.5", "2026-12-24"], ["Milk*", "2.25", "2026-12-25"], ["Bread & <jam>", "3", "2026-12-26"], ["", "4", "2026-12-27"]].iter().enumerate() {
+                for (column, text) in line.iter().enumerate() { book.enter(At { sheet, column: column as u32 + 1, row: row as u32 + 2 }, &if column == 1 { comma(text) } else { text.to_string() }).unwrap(); }
+            }
+        }
+        book.compute();
+        book
+    };
+    let area = |sheet| Area { sheet, columns: (1, 3), rows: (2, 6) };
+    let set = |book: &mut Book, sheet: u32, tests: &[(u32, Test)]| {
+        book.sheet_mut(sheet).unwrap().look.filter = Some(Filter { columns: area(sheet).columns, rows: area(sheet).rows, tests: tests.iter().cloned().collect() });
+        book.sift(sheet);
+    };
+    let among = |texts: &[&str]| Test::Among(texts.iter().map(|text| text.to_string()).collect());
+    let when = |any: bool, tests: &[&str]| Test::Where { tests: tests.iter().map(|text| text.to_string()).collect(), any };
+    let hidden = |book: &Book, sheet: u32| book.sheet(sheet).unwrap().look.filtered.runs().to_vec();
+    for locale in [PLAIN, COMMA] {
+        for (tests, rows) in [
+            (vec![(1, among(&["Tea", "Milk*", ""]))], vec![(5, 5)]),
+            (vec![(1, among(&["Bread & <jam>"])), (2, among(&["1.5", "3"]))], vec![(3, 4), (6, 6)]),
+            (vec![(1, when(true, &["T*", "milk~*"]))], vec![(5, 6)]),
+            (vec![(1, when(false, &["<>*ea*", "<>"])), (2, when(false, &[">2", "<=3"]))], vec![(3, 3), (5, 6)]),
+            (vec![(1, when(true, &["=", "?ea"])), (3, when(false, &[">2026-12-24"]))], vec![(3, 5)]),
+            (vec![(2, when(true, &["1.5", ">3.5"])), (3, when(true, &["<2026-12-25", "2026-12-26"]))], vec![(4, 6)]),
+            (vec![(1, when(false, &["<>*b", "*a?"]))], vec![(3, 6)]),
+            (vec![(1, when(true, &["~~T*a?~*", "<>*(a.b)\\?c*"])), (2, when(true, &["<>", "="])), (3, when(true, &["tea", "a.b"]))], vec![(3, 6)]),
+            (vec![(1, when(false, &["tea"]))], vec![(4, 6)]),
+            (vec![(1, when(false, &["<>"]))], vec![(6, 6)]),
+            (vec![], vec![]),
+        ] {
+            let mut book = table(locale);
+            set(&mut book, 0, &tests);
+            set(&mut book, 1, &[(1, among(&["Tea"]))]);
+            assert_eq!(hidden(&book, 0), rows, "{tests:?}");
+            book.sheet_mut(0).unwrap().look.hidden.insert(9);
+            let bytes = ods::write(&book, at("A1"), None);
+            let opened = ods::read(&bytes, locale).unwrap();
+            assert_eq!(opened.left, []);
+            same_books(&book, &opened.book);
+        }
+    }
+    // LibreOffice's own, made by `filter.py` in 24.2: the values are as its user saw them.
+    let row = |visible: bool, cells: &str| format!("<table:table-row{}>{cells}</table:table-row>", if visible { "" } else { " table:visibility=\"filter\"" });
+    let sheet = |name: &str, hidden: &[usize]| {
+        let mut out = format!("<table:table table:name=\"{name}\">");
+        for (index, (text, number)) in [("Name", None), ("Tea", Some(1.5)), ("Milk", Some(2.25)), ("Bread", Some(3.0)), ("Tea", Some(4.0))].iter().enumerate() {
+            let number = number.map_or("<table:table-cell office:value-type=\"string\"><text:p>Price</text:p></table:table-cell>".into(), |number: f64| format!("<table:table-cell office:value-type=\"float\" office:value=\"{number}\"/>"));
+            out += &row(!hidden.contains(&index), &format!("<table:table-cell office:value-type=\"string\"><text:p>{text}</text:p></table:table-cell>{number}"));
+        }
+        out + "</table:table>"
+    };
+    let read = |attributes: &str, inner: &str, rows: &[usize]| {
+        let content = format!("<office:spreadsheet>{}<table:database-ranges><table:database-range table:name=\"sorted\" table:target-range-address=\"One.A1:One.B2\"/><table:database-range table:name=\"__Anonymous_Sheet_DB__0\" table:target-range-address=\"One.A1:One.B5\" {attributes}>{inner}</table:database-range></table:database-ranges></office:spreadsheet>", sheet("One", rows));
+        ods::read(&archive(&content), PLAIN).unwrap()
+    };
+    let one = |rest: &str| format!("<table:filter-condition table:field-number=\"0\" {rest}/>");
+    let price = |rest: &str| format!("<table:filter-condition table:field-number=\"1\" table:data-type=\"number\" {rest}/>");
+    let and = |inner: &str| format!("<table:filter><table:filter-and>{inner}</table:filter-and></table:filter>");
+    let or = |inner: &str| format!("<table:filter><table:filter-or>{inner}</table:filter-or></table:filter>");
+    for (inner, tests, rows) in [
+        (and("<table:filter-condition table:value=\"Tea\" table:operator=\"=\" table:field-number=\"0\"><table:filter-set-item table:value=\"Tea\"/><table:filter-set-item table:value=\"Milk\"/></table:filter-condition>"), vec![(0, among(&["Tea", "Milk"]))], vec![3]),
+        ("<table:filter><table:filter-condition table:value=\"2,25\" table:operator=\"=\" table:field-number=\"1\"/></table:filter>".into(), vec![(1, among(&["2.25"]))], vec![1, 3, 4]),
+        (and(&(price("table:value=\"2\" table:operator=\"&gt;\"") + &price("table:value=\"3\" table:operator=\"&lt;=\""))), vec![(1, when(false, &[">2", "<=3"]))], vec![1, 4]),
+        (or(&(one("table:value=\"ea\" table:operator=\"contains\"") + &one("table:value=\"ilk\" table:operator=\"ends-with\""))), vec![(0, when(true, &["*ea*", "*ilk"]))], vec![]),
+        (or(&(one("table:value=\"Tea\" table:operator=\"=\"") + &one("table:value=\"Milk\" table:operator=\"=\""))), vec![(0, among(&["Tea", "Milk"]))], vec![3]),
+        (or(&(one("table:value=\"Tea\" table:operator=\"=\"") + &one("table:value=\"M\" table:operator=\"begins-with\""))), vec![(0, when(true, &["Tea", "M*"]))], vec![3]),
+        (and(&(one("table:value=\"\" table:data-type=\"number\" table:operator=\"!empty\"") + &price("table:value=\"4\" table:operator=\"!=\""))), vec![(0, when(false, &["<>"])), (1, when(false, &["<>4"]))], vec![4]),
+        // Two columns with either of two conditions, as ODF would have it and as LibreOffice reads it.
+        (and(&format!("<table:filter-or>{}{}</table:filter-or><table:filter-or>{}{}</table:filter-or>", one("table:value=\"T\" table:operator=\"begins\""), one("table:value=\"k\" table:operator=\"ends\""), price("table:value=\"2\" table:operator=\"&lt;\""), price("table:value=\"3\" table:operator=\"&gt;\""))), vec![(0, when(true, &["T*", "*k"])), (1, when(true, &["<2", ">3"]))], vec![2, 3]),
+        (or(&["T", "M"].iter().flat_map(|name| ["1.5", "4"].map(|number| format!("<table:filter-and>{}{}</table:filter-and>", price(&format!("table:value=\"{number}\" table:operator=\"=\"")), one(&format!("table:value=\"^{name}.*$\" table:operator=\"match\""))))).collect::<String>()), vec![(0, when(true, &["T*", "M*"])), (1, when(true, &["1.5", "4"]))], vec![2, 3]),
+        (String::new(), vec![], vec![]),
+    ] {
+        let opened = read("table:display-filter-buttons=\"true\"", &inner, &rows);
+        assert_eq!(opened.left, [("areas of data", 1)], "{inner}");
+        let look = &opened.book.sheet(0).unwrap().look;
+        assert_eq!(look.filter, Some(Filter { columns: (0, 1), rows: (0, 4), tests: tests.into_iter().collect() }), "{inner}");
+        // Applied here it hides the same rows.
+        let mut book = opened.book;
+        let filtered = hidden(&book, 0);
+        book.sift(0);
+        assert_eq!(filtered.iter().flat_map(|&(first, last)| first as usize..=last as usize).collect::<Vec<_>>(), rows);
+        assert_eq!(hidden(&book, 0), filtered, "{inner}");
+    }
+    for (attributes, inner) in [
+        ("", or(&(one("table:value=\"Tea\" table:operator=\"=\"") + &price("table:value=\"4\" table:operator=\"&gt;\"")))),
+        ("", and(&one("table:value=\"2\" table:operator=\"top values\""))),
+        ("", and(&one("table:value=\"T.*\" table:operator=\"match\""))),
+        ("", and(&(one("table:value=\"a\" table:operator=\"contains\"") + &one("table:value=\"e\" table:operator=\"contains\"") + &one("table:value=\"i\" table:operator=\"contains\"")))),
+        ("", and(&"<table:filter-or>".repeat(40))),
+        // Three of the four ways of two and two.
+        ("", or(&[("T", 1), ("T", 4), ("M", 4)].map(|(name, number)| format!("<table:filter-and>{}{}</table:filter-and>", price(&format!("table:value=\"{number}\" table:operator=\"=\"")), one(&format!("table:value=\"{name}\" table:operator=\"begins-with\"")))).concat())),
+        ("", and(&one("table:value=\"Tea\" table:operator=\"=\" table:case-sensitive=\"true\""))),
+        ("", and("<table:filter-condition table:field-number=\"9\" table:operator=\"empty\"/>")),
+        ("table:contains-header=\"false\"", and(&one("table:value=\"Tea\" table:operator=\"=\""))),
+    ] {
+        let opened = read(attributes, &inner, &[2, 3]);
+        assert!(opened.left.contains(&("filters of other kinds: the rows they hide are hidden", 1)), "{inner}: {:?}", opened.left);
+        let look = &opened.book.sheet(0).unwrap().look;
+        assert_eq!((look.filter.is_none(), look.filtered.is_empty(), &look.hidden), (true, true, &[2, 3].into()), "{inner}");
+    }
+}
+
+/// Four sheets with a filter each, made in LibreOffice 24.2 over UNO.
+#[test]
+fn filters_of_libreoffice() {
+    let mut opened = ods::read(&std::fs::read("tests/data/calc/filters.ods").unwrap(), PLAIN).unwrap();
+    // The last one has conditions that would need more than two in a column.
+    assert_eq!(opened.left, [("filters of other kinds: the rows they hide are hidden", 1)]);
+    for (sheet, tests, rows) in [
+        (0, vec![(0, Test::Among(["Tea", "Milk"].map(String::from).into()))], vec![(3, 3), (5, 5)]),
+        (1, vec![(1, Test::Where { tests: vec![">2".into(), "<=4".into()], any: false })], vec![(1, 1), (5, 5)]),
+        (2, vec![(0, Test::Where { tests: vec!["T*".into(), "<>".into()], any: false }), (1, Test::Where { tests: vec!["<>4".into()], any: false })], vec![(2, 5)]),
+    ] {
+        for _ in 0..2 {
+            let look = &opened.book.sheet(sheet).unwrap().look;
+            assert_eq!((look.filter.as_ref().unwrap(), look.filtered.runs()), (&Filter { columns: (0, 2), rows: (0, 5), tests: tests.iter().cloned().collect() }, &rows[..]));
+            // Applied here, it leaves out the same rows.
+            opened.book.sift(sheet);
+        }
+    }
+    assert_eq!(opened.book.sheet(3).unwrap().look, book::Look::default());
 }
 
 fn archive(content: &str) -> Vec<u8> {

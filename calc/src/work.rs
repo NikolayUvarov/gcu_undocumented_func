@@ -1,7 +1,7 @@
 //! A book that is worked on (259-APP-0289): every change is a step that can be undone and done again.
 //!
 //! A step holds what was there before; taking it back gives the step that does it again, so both ways are the same code.
-use crate::book::{Book, Cell, Content, Look, Sheet, CELLS, GENERAL, SHEETS};
+use crate::book::{Book, Cell, Content, Filter, Look, Rows, Sheet, Test, CELLS, GENERAL, SHEETS};
 use crate::dates;
 use crate::formula::{column_name, Area, At, Formula, Shift, Wrong, COLUMNS, ROWS};
 use crate::value::{Error, Value};
@@ -62,6 +62,10 @@ struct Step { parts: Vec<Part>, what: &'static str, /** What was selected before
 /// Cells copied or cut.
 #[derive(Clone)]
 pub struct Clip { pub area: Area, cells: Vec<(At, Cell)>, /** They go away from there when they are pasted. */ pub cut: bool }
+
+/// A column a table is put in order by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct By { pub column: u32, /** The largest first. */ pub down: bool }
 
 /// What of copied cells is pasted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,7 +133,7 @@ impl Work {
                 book.run_again();
                 back
             }
-            Part::Look(number, look) => { let before = book.sheet_mut(number).map(|sheet| core::mem::replace(&mut sheet.look, look)); Part::Look(number, before.unwrap_or_default()) }
+            Part::Look(number, look) => { let before = book.sheet_mut(number).map(|sheet| core::mem::replace(&mut sheet.look, look)); book.rows_changed(); Part::Look(number, before.unwrap_or_default()) }
             Part::Names(names) => { let before = core::mem::replace(&mut book.names, names); book.all_wait(); Part::Names(before) }
             Part::Name(number, name) => { let before = book.sheet_mut(number).map(|sheet| core::mem::replace(&mut sheet.name, name)); Part::Name(number, before.unwrap_or_default()) }
             Part::Sheet(number, there) => {
@@ -157,6 +161,12 @@ impl Work {
     // --- Cells ---
 
     fn room(&self, more: u64) -> Done { if more > AT_ONCE as u64 || self.book.cells() as u64 + more > CELLS as u64 { Err(TOO_MANY) } else { Ok(()) } }
+    // What of an area the filter leaves on the screen: a change of what is selected goes by it, and no further.
+    fn shown(&self, area: Area) -> Vec<Area> {
+        match self.book.sheet(area.sheet) { Some(sheet) if !sheet.look.filtered.is_empty() && area.height() > 1 => sheet.look.filtered.others(area.rows).into_iter().map(|rows| Area { rows, ..area }).collect(), _ => vec![area] }
+    }
+    // Only an area without such rows.
+    fn unfiltered(&self, area: Area) -> Done { if self.shown(area) == [area] { Ok(()) } else { Err("rows the filter hides are in the way: show all rows first") } }
     // The areas get these cells.
     fn change(&mut self, what: &'static str, areas: Vec<Area>, cells: Vec<(At, Cell)>) {
         let before = areas.iter().flat_map(|area| self.book.held(*area)).collect();
@@ -169,25 +179,38 @@ impl Work {
         let (at, area) = (self.place.cursor, self.place.area());
         let area = if all { area } else { Area::cell(at) };
         if self.room(size(area)).is_err() { return Err(Wrong { at: 0, why: TOO_MANY }); }
-        let before = self.book.held(area);
+        let mut areas = self.shown(area);
+        if !areas.iter().any(|area| area.has(at)) { areas.push(Area::cell(at)); }
+        let before = areas.iter().flat_map(|area| self.book.held(*area)).collect();
         self.book.enter(at, text)?;
         if all && area.single().is_none() {
             let clip = Clip { area: Area::cell(at), cells: self.book.held(Area::cell(at)), cut: false };
-            let cells = self.tiles(&clip, area, What::All);
-            self.book.put(&[area], cells);
+            let cells = areas.iter().flat_map(|area| self.tiles(&clip, *area, What::All)).collect();
+            self.book.put(&areas, cells);
         }
-        self.did("typing", vec![Part::Cells(vec![area], before)]);
+        self.did("typing", vec![Part::Cells(areas, before)]);
         Ok(())
     }
 
     /// Empties what is selected; how the cells are shown stays.
     pub fn clear(&mut self) {
-        let area = self.place.area();
-        let cells: Vec<_> = self.book.held(area).into_iter().filter(|(_, cell)| cell.style != 0).map(|(at, cell)| (at, Cell { value: Value::Empty, formula: None, ..cell })).collect();
-        self.change("clearing", vec![area], cells);
+        let areas = self.shown(self.place.area());
+        let cells: Vec<_> = areas.iter().flat_map(|area| self.book.held(*area)).filter(|(_, cell)| cell.style != 0).map(|(at, cell)| (at, Cell { value: Value::Empty, formula: None, ..cell })).collect();
+        self.change("clearing", areas, cells);
     }
 
-    pub fn clip(&self, cut: bool) -> Clip { let area = self.place.area(); Clip { area, cells: self.book.held(area), cut } }
+    /// What is selected; of a filtered table the rows shown, as if there were no others.
+    pub fn clip(&self, cut: bool) -> Done<Clip> {
+        let area = self.place.area();
+        if cut { self.unfiltered(area)?; }
+        let (mut cells, mut rows) = (Vec::new(), 0);
+        for part in self.shown(area) {
+            cells.extend(self.book.held(part).into_iter().map(|(at, cell)| (At { row: at.row - part.rows.0 + area.rows.0 + rows, ..at }, cell)));
+            rows += part.height();
+        }
+        if rows == 0 { return Err("the filter hides all of it"); }
+        Ok(Clip { area: Area { rows: (area.rows.0, area.rows.0 + rows - 1), ..area }, cells, cut })
+    }
 
     // The cells of `clip` over all of `to`, once and again.
     fn tiles(&self, clip: &Clip, to: Area, what: What) -> Vec<(At, Cell)> {
@@ -219,8 +242,10 @@ impl Work {
         let whole = |span: u32, of: u32| if span.is_multiple_of(of) { span } else { of };
         let area = Area { sheet: to.sheet, columns: (to.column, to.column + whole(selected.width(), width) - 1), rows: (to.row, to.row + whole(selected.height(), height) - 1) };
         self.room((size(area) / size(clip.area)).saturating_mul(clip.cells.len() as u64))?;
-        let cells = self.tiles(clip, area, what);
-        self.change("pasting", vec![area], cells);
+        // One row goes into each that is shown.
+        let areas = if height == 1 { self.shown(area) } else { self.unfiltered(area)?; vec![area] };
+        let cells = areas.iter().flat_map(|area| self.tiles(clip, *area, what)).collect();
+        self.change("pasting", areas, cells);
         self.select(area);
         Ok(())
     }
@@ -230,6 +255,8 @@ impl Work {
         let from = clip.area;
         let area = Area { sheet: to.sheet, columns: (to.column, to.column + from.width() - 1), rows: (to.row, to.row + from.height() - 1) };
         if self.book.sheet(from.sheet).is_none() { return Err("the cells that were cut are gone"); }
+        self.unfiltered(from)?;
+        self.unfiltered(area)?;
         let cells: Vec<_> = self.book.moved(from, to).into_iter().filter(|(at, _)| !from.has(*at) || area.has(*at)).collect();
         let mut areas = vec![from, area];
         areas.extend(cells.iter().filter(|(at, _)| !area.has(*at)).map(|(at, _)| Area::cell(*at)));
@@ -263,8 +290,9 @@ impl Work {
         let rest = if down { Area { rows: (area.rows.0 + 1, area.rows.1), ..area } } else { Area { columns: (area.columns.0 + 1, area.columns.1), ..area } };
         let clip = Clip { area: from, cells: self.book.held(from), cut: false };
         self.room(clip.cells.len() as u64 * (size(rest) / size(from)))?;
-        let cells = self.tiles(&clip, rest, What::All);
-        self.change("filling", vec![rest], cells);
+        let areas = self.shown(rest);
+        let cells = areas.iter().flat_map(|area| self.tiles(&clip, *area, What::All)).collect();
+        self.change("filling", areas, cells);
         Ok(())
     }
 
@@ -272,6 +300,7 @@ impl Work {
     pub fn series(&mut self, down: bool) -> Done {
         let area = self.place.area();
         self.room(size(area))?;
+        self.unfiltered(area)?;
         let (mut cells, mut begun) = (Vec::new(), false);
         let lines = if down { area.columns } else { area.rows };
         for line in lines.0..=lines.1 {
@@ -301,9 +330,10 @@ impl Work {
         if matches!(self.place.whole, Whole::Rows | Whole::All) { area.columns.1 = used.0.max(self.place.cursor.column + 1) - 1; }
         self.room(size(area))?;
         let style = self.book.style_of(format).map_err(|_| "this is no number format")?;
-        let mut cells: BTreeMap<At, Cell> = self.book.held(area).into_iter().map(|(at, cell)| (at, Cell { style, ..cell })).collect();
-        if style != 0 { for column in area.columns.0..=area.columns.1 { for row in area.rows.0..=area.rows.1 { cells.entry(At { sheet: area.sheet, column, row }).or_insert(Cell { value: Value::Empty, formula: None, style, state: crate::book::State::Done }); } } }
-        self.change("a format", vec![area], cells.into_iter().collect());
+        let areas = self.shown(area);
+        let mut cells: BTreeMap<At, Cell> = areas.iter().flat_map(|area| self.book.held(*area)).map(|(at, cell)| (at, Cell { style, ..cell })).collect();
+        if style != 0 { for area in &areas { for column in area.columns.0..=area.columns.1 { for row in area.rows.0..=area.rows.1 { cells.entry(At { sheet: area.sheet, column, row }).or_insert(Cell { value: Value::Empty, formula: None, style, state: crate::book::State::Done }); } } } }
+        self.change("a format", areas, cells.into_iter().collect());
         Ok(())
     }
 
@@ -317,6 +347,7 @@ impl Work {
         if to.column + width > COLUMNS || to.row + height > ROWS { return Err("the sheet ends before the last of the cells"); }
         let area = Area { sheet: to.sheet, columns: (to.column, to.column + width - 1), rows: (to.row, to.row + height - 1) };
         self.room(size(area))?;
+        self.unfiltered(area)?;
         let before = self.book.held(area);
         self.book.put(&[area], before.iter().filter(|(_, cell)| cell.style != 0).map(|(at, cell)| (*at, Cell { value: Value::Empty, formula: None, ..cell.clone() })).collect());
         // What depends on them is looked up once, for all.
@@ -342,8 +373,9 @@ impl Work {
         let used = self.book.sheet(area.sheet)?.used();
         let (last_column, last_row) = (area.columns.1.min(used.0.max(area.columns.0 + 1) - 1), area.rows.1.min(used.1.max(area.rows.0 + 1) - 1));
         let mut text = String::new();
-        for row in area.rows.0..=last_row {
-            if row > area.rows.0 { text.push('\n'); }
+        let rows = self.shown(Area { rows: (area.rows.0, last_row), ..area });
+        for (count, row) in rows.iter().flat_map(|area| area.rows.0..=area.rows.1).enumerate() {
+            if count > 0 { text.push('\n'); }
             for column in area.columns.0..=last_column {
                 if column > area.columns.0 { text.push('\t'); }
                 let shown = self.book.shown(At { sheet: area.sheet, column, row }).0;
@@ -361,14 +393,26 @@ impl Work {
         let area = self.place.area();
         let (at, count) = if rows { (area.rows.0, area.height()) } else { (area.columns.0, area.width()) };
         if count == if rows { ROWS } else { COLUMNS } { return Err(if rows { "all rows are selected" } else { "all columns are selected" }); }
-        let shift = Shift { sheet: area.sheet, rows, at, count: if out { -(count as i32) } else { count as i32 } };
-        let before = Self::before(&self.book, shift);
-        self.book.shift(shift)?;
-        self.did(match (rows, out) { (true, false) => "putting rows in", (true, true) => "taking rows out", (false, false) => "putting columns in", (false, true) => "taking columns out" }, vec![before]);
+        let mut parts = Vec::new();
+        if rows && out {
+            // Those the filter hides stay; from the last ones on, so that the others are where they were.
+            let shown = self.shown(area);
+            if shown.len() > 1 && shown.len() * self.book.formulas().count() > AT_ONCE { return Err(TOO_MANY); }
+            for part in shown.iter().rev() {
+                let shift = Shift { sheet: area.sheet, rows, at: part.rows.0, count: -(part.height() as i32) };
+                parts.push(Self::before(&self.book, shift));
+                self.book.shift(shift)?;
+            }
+        } else {
+            let shift = Shift { sheet: area.sheet, rows, at, count: if out { -(count as i32) } else { count as i32 } };
+            parts.push(Self::before(&self.book, shift));
+            self.book.shift(shift)?;
+        }
+        self.did(match (rows, out) { (true, false) => "putting rows in", (true, true) => "taking rows out", (false, false) => "putting columns in", (false, true) => "taking columns out" }, parts);
         Ok(())
     }
 
-    pub fn look(&self) -> &Look { static NONE: Look = Look { widths: BTreeMap::new(), hidden: alloc::collections::BTreeSet::new(), frozen: (0, 0) }; self.book.sheet(self.place.cursor.sheet).map_or(&NONE, |sheet| &sheet.look) }
+    pub fn look(&self) -> &Look { static NONE: Look = Look::NONE; self.book.sheet(self.place.cursor.sheet).map_or(&NONE, |sheet| &sheet.look) }
     /// Changes how the sheet lies on the screen.
     pub fn relook(&mut self, what: &'static str, change: impl FnOnce(&mut Look)) {
         let sheet = self.place.cursor.sheet;
@@ -377,7 +421,123 @@ impl Work {
         self.relooked(what, sheet, before);
     }
     /// The sheet's look was changed from what it was `before`: one step, however it went.
-    pub fn relooked(&mut self, what: &'static str, sheet: u32, before: Look) { if self.book.sheet(sheet).is_some_and(|sheet| sheet.look != before) { self.did(what, vec![Part::Look(sheet, before)]); } }
+    pub fn relooked(&mut self, what: &'static str, sheet: u32, before: Look) { if self.book.sheet(sheet).is_some_and(|sheet| sheet.look != before) { self.book.rows_changed(); self.did(what, vec![Part::Look(sheet, before)]); } }
+
+    // --- Tables: sorting and filters ---
+
+    /// The table around a cell, up to an empty row or column on each side, without the rows under it that sum it up.
+    pub fn block(&self, at: At) -> Area {
+        let mut area = self.around(at);
+        // Such a row has a formula of several cells above it, and is not one of many alike.
+        let sums = |area: Area| (area.columns.0..=area.columns.1).any(|column| {
+            let at = At { sheet: area.sheet, column, row: area.rows.1 };
+            let Some(formula) = self.book.cell(at).and_then(|cell| cell.formula.as_ref()) else { return false };
+            if self.book.cell(At { row: at.row - 1, ..at }).and_then(|cell| cell.formula.as_ref()) == Some(formula) { return false; }
+            formula.ranges.iter().filter_map(|range| range.area(at)).any(|of| of.sheet == area.sheet && of.height() > 1 && of.rows.0 >= area.rows.0 && of.rows.1 < at.row && of.columns.0 <= area.columns.1 && of.columns.1 >= area.columns.0)
+        });
+        while area.height() > 2 && sums(area) { area.rows.1 -= 1; }
+        area
+    }
+    fn around(&self, at: At) -> Area {
+        let mut area = Area::cell(at);
+        let Some(sheet) = self.book.sheet(at.sheet) else { return area };
+        let any = |columns: (u32, u32), rows: (u32, u32)| sheet.columns_in(columns).any(|(_, held)| held.range(rows.0..=rows.1).any(|(_, cell)| cell.value != Value::Empty || cell.formula.is_some()));
+        loop {
+            let before = area;
+            // One more on each side: cells at a corner belong to it too.
+            let wider = |span: (u32, u32), size: u32| (span.0.saturating_sub(1), (span.1 + 1).min(size - 1));
+            while area.rows.1 + 1 < ROWS && any(wider(area.columns, COLUMNS), (area.rows.1 + 1, area.rows.1 + 1)) { area.rows.1 += 1; }
+            while area.rows.0 > 0 && any(wider(area.columns, COLUMNS), (area.rows.0 - 1, area.rows.0 - 1)) { area.rows.0 -= 1; }
+            while area.columns.1 + 1 < COLUMNS && any((area.columns.1 + 1, area.columns.1 + 1), wider(area.rows, ROWS)) { area.columns.1 += 1; }
+            while area.columns.0 > 0 && any((area.columns.0 - 1, area.columns.0 - 1), wider(area.rows, ROWS)) { area.columns.0 -= 1; }
+            if area == before { return area; }
+        }
+    }
+    /// The table to be sorted or filtered, with its whole rows: for one cell or whole columns the filter's, or the cells
+    /// around; for more cells their rows. And the selected cells, if they are fewer columns than that.
+    pub fn table(&self) -> (Area, Option<Area>) {
+        let area = self.place.area();
+        let mut table = self.block(self.place.cursor);
+        let used = self.book.sheet(area.sheet).map_or(0, |sheet| sheet.used().1);
+        let few = area.single().is_none() && self.place.whole != Whole::Columns;
+        if few { table.rows = (area.rows.0, area.rows.1.min(used.max(area.rows.0 + 1) - 1)); }
+        else if let Some(filter) = &self.look().filter {
+            // Rows under the filter's table that go on with it are of it too.
+            if table.columns.0 <= filter.columns.1 && filter.columns.0 <= table.columns.1 && table.rows.0 <= filter.rows.1 + 1 && filter.rows.0 <= table.rows.1 { table.rows = (filter.rows.0, filter.rows.1.max(table.rows.1)); }
+        }
+        if area.single().is_some() || self.place.whole == Whole::Rows || self.place.whole == Whole::All { return (table, None); }
+        table.columns = (table.columns.0.min(area.columns.0), table.columns.1.max(area.columns.1));
+        let cells = Area { rows: table.rows, ..area };
+        (table, (cells != table).then_some(cells))
+    }
+    /// Whether the first row looks like the names of the columns: texts, with something else under one of them.
+    pub fn has_names(&self, area: Area) -> bool {
+        if self.look().filter.as_ref().is_some_and(|filter| filter.rows.0 == area.rows.0) { return true; }
+        let value = |column: u32, row: u32| self.book.value(At { sheet: area.sheet, column, row });
+        area.height() > 1 && (area.columns.0..=area.columns.1).all(|column| matches!(value(column, area.rows.0), Value::Text(_)))
+            && (area.columns.0..=area.columns.1).any(|column| (area.rows.0 + 1..=area.rows.1.min(area.rows.0 + 20)).any(|row| !matches!(value(column, row), Value::Text(_) | Value::Empty)))
+    }
+    /// Puts the rows of a table in order by some of its columns, the first of them first; `names`: its first row stays.
+    /// Rows that are not shown stay where they are. Formulas go along as copies do. How many rows were put in order.
+    pub fn sort(&mut self, area: Area, names: bool, by: &[By]) -> Done<usize> {
+        let look = self.look();
+        let first = area.rows.0 + names as u32;
+        let rows: Vec<u32> = (first..=area.rows.1).filter(|&row| !look.hides(row)).collect();
+        if rows.len() < 2 { return Err("fewer than two rows to put in order"); }
+        self.room(rows.len() as u64 * area.width() as u64)?;
+        let mut sorted: Vec<(Vec<Value>, u32)> = rows.iter().map(|&row| (by.iter().map(|by| self.book.value(At { sheet: area.sheet, column: by.column, row }).clone()).collect(), row)).collect();
+        sorted.sort_by(|(a, _), (b, _)| {
+            for ((a, b), by) in a.iter().zip(b).zip(by) {
+                // Empty cells are last either way.
+                let order = match (a, b) { (Value::Empty, Value::Empty) => continue, (Value::Empty, _) => core::cmp::Ordering::Greater, (_, Value::Empty) => core::cmp::Ordering::Less, _ if by.down => b.order(a), _ => a.order(b) };
+                if order.is_ne() { return order; }
+            }
+            core::cmp::Ordering::Equal
+        });
+        if sorted.iter().map(|(_, row)| *row).eq(rows.iter().copied()) { return Ok(rows.len()); }
+        let mut to = vec![0; (area.rows.1 - first) as usize + 1];
+        for ((_, from), row) in sorted.iter().zip(&rows) { to[(from - first) as usize] = *row; }
+        let mut areas: Vec<Area> = Vec::new();
+        for &row in &rows { match areas.last_mut() { Some(last) if last.rows.1 + 1 == row => last.rows.1 = row, _ => areas.push(Area { rows: (row, row), ..area }) } }
+        let cells = areas.iter().flat_map(|area| self.book.held(*area)).map(|(at, cell)| (At { row: to[(at.row - first) as usize], ..at }, cell)).collect();
+        self.change("sorting", areas, cells);
+        Ok(rows.len())
+    }
+
+    // Changes the filter of the sheet and applies it.
+    fn refilter(&mut self, what: &'static str, change: impl FnOnce(&mut Option<Filter>)) {
+        let sheet = self.place.cursor.sheet;
+        let before = self.look().clone();
+        // Rows put under the table belong to it.
+        let last = before.filter.as_ref().map(|filter| self.block(At { sheet, column: filter.columns.0, row: filter.rows.0 }).rows.1);
+        if let Some(cells) = self.book.sheet_mut(sheet) {
+            if let (Some(filter), Some(last)) = (&mut cells.look.filter, last) { filter.rows.1 = filter.rows.1.max(last); }
+            change(&mut cells.look.filter);
+            cells.look.filtered = Rows::NONE;
+        }
+        self.book.sift(sheet);
+        self.relooked(what, sheet, before);
+    }
+    /// A filter on the table that is selected or around the cursor, or none if there is one.
+    pub fn filter_on(&mut self) -> Done {
+        if self.look().filter.is_some() { self.refilter("no filter", |filter| *filter = None); return Ok(()); }
+        // Of cells that are selected just these.
+        let (table, cells) = self.table();
+        let area = cells.unwrap_or(table);
+        if area.height() < 2 { return Err("a filter needs a row of names and rows under it"); }
+        self.refilter("a filter", |filter| *filter = Some(Filter { columns: area.columns, rows: area.rows, tests: BTreeMap::new() }));
+        Ok(())
+    }
+    /// The filter as the user has it: whether there is one, and how many of how many rows it lets be seen.
+    pub fn filtered(&self) -> Option<(u32, u32)> { let look = self.look(); look.filter.as_ref().map(|filter| { let rows = filter.rows.1 - filter.rows.0; (rows - (look.filtered.count() as u32).min(rows), rows) }) }
+    /// What the rows shown have in a column of the filter's table; none for all.
+    pub fn filter_by(&mut self, column: u32, test: Option<Test>) {
+        self.refilter("a filter", |filter| if let Some(filter) = filter { match test { Some(test) => { filter.tests.insert(column, test); } None => { filter.tests.remove(&column); } } });
+    }
+    /// Shows all rows of the table; the filter stays, without conditions.
+    pub fn filter_nothing(&mut self) { self.refilter("showing all rows", |filter| if let Some(filter) = filter { filter.tests.clear(); }); }
+    /// Applies the filter to the cells as they are now.
+    pub fn filter_again(&mut self) { self.refilter("the filter again", |_| {}); }
 
     pub fn add_sheet(&mut self, name: &str) -> Done {
         if self.book.sheets().len() >= SHEETS { return Err("no more sheets in one book"); }
