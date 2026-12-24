@@ -29892,13 +29892,21 @@ def tablet_suite(vm, wav):
     assert accent_on_left_edge(dropped) == 0, "no mark after the release"
     # play from the menu with nothing to play (268-APP-0269): its window says how to begin and offers the kept lists.
     start = len(vm.log)
-    assert "MODE=MENU" in click(100, 16, "MODE=MENU", button="right")  # above beep's window, where it was dragged
-    vm.tablet_at(103 * 8 + 4, 21 * 16 + 8)
-    time.sleep(.3)
-    # Its row in the list beside the menu, which grows with the programs there are.
-    rows = [y for y, row in enumerate(screen_text(vm)) if re.search(rf"\b{canon('play')}\b", row[120:140])]
-    vm.serial(enter=False)
-    assert len(rows) == 1 and 21 < rows[0] < 30, rows
+    # Below beep's window, where it was dragged up: clock's may be small or as large as the quarter above it.
+    assert dropped[1] + dropped[3] <= 45, dropped
+    assert "MODE=MENU" in click(100, 45, "MODE=MENU", button="right")
+
+    def row_of(text, left, right):
+        # The menu ends at the screen's foot, and its lists grow with the programs there are.
+        for _ in range(20):
+            time.sleep(.2)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            rows = [y for y, row in enumerate(screen) if y > 24 and re.search(rf"\b{canon(text)}\b", row[left:right])]
+            if len(rows) == 1: return rows[0]
+        raise AssertionError((text, rows, screen))
+    vm.tablet_at(103 * 8 + 4, row_of("Sound and voice", 100, 126) * 16 + 8)
+    rows = [row_of("play", 125, 140)]
     pid = re.search(r"\[WM\] STARTED play PID (\d+)", click(127, rows[0], "[WM] STARTED play PID"))[1]
     window = re.search(fr"\[WM\] WINDOW (\d+) PID {pid} ", logged(vm, start, f"PID {pid} TEXT"))[1]
 
