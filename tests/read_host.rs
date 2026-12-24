@@ -45,6 +45,10 @@ mod book;
 mod charset;
 #[path = "../read/src/css.rs"]
 mod css;
+#[path = "../read/src/documents.rs"]
+mod documents;
+#[path = "../read/src/docx.rs"]
+mod docx;
 #[path = "../read/src/epub.rs"]
 mod epub;
 #[path = "../read/src/fb2.rs"]
@@ -63,6 +67,10 @@ mod keep;
 #[allow(dead_code)]
 #[path = "../read/src/layout.rs"]
 mod layout;
+#[path = "../read/src/making.rs"]
+mod making;
+#[path = "../read/src/numbers.rs"]
+mod numbers;
 #[allow(dead_code)]
 #[path = "../read/src/pages.rs"]
 mod pages;
@@ -564,7 +572,7 @@ fn a_book_in_other_encodings_and_archives() {
     assert_eq!(refused(&stored(&[(b"readme.txt", b"no")])), "an archive without a book that can be read");
     assert_eq!(refused(&stored(&[(b"a.fb2", b"no")])), "the archive's book is not FB2");
     assert_eq!(refused(b"PK\x03\x04 and nothing else"), "the archive cannot be read: Malformed");
-    assert_eq!(refused(&stored(&[(b"a.fb2", &vec![b' '; 2 << 20])])), "the archive holds a file larger than 1 MB, or too many files");
+    assert_eq!(refused(&stored(&[(b"a.fb2", &vec![b' '; 2 << 20])])), "the book in the archive is larger than 1 MB");
 }
 
 // A ZIP archive of files as they are.
@@ -936,7 +944,7 @@ fn elements_are_set_as_they_stand_in_print() {
     assert_eq!(body("<p>Один</p><p>\n Два  <span>и</span>\n три </p>Просто<div>текст</div>"), ["> Text: Один", "> Text: Два и три", "> Text: Просто", "> Text: текст"]);
     assert_eq!(body("<blockquote><p>Запись.</p></blockquote><p>Да</p><hr/><p>Нет</p><p>&#160;</p><p>Конец</p>"), ["| > Text 1: Запись.", "| > Text: Да", "| Text: * * *", "| > Text: Нет", "| > Text: Конец"]);
     // Lists within lists, their numbers, and those that have marks of their own.
-    assert_eq!(body("<ul><li>Раз</li><li><p>Два</p><p>ещё</p><ol start='3'><li>три<li value='7'>семь</li><li>восемь</li></ol></li><li>• Сам</li></ul>"), ["| Verse: •  Раз", "Verse: •  Два", "Text 1: ещё", "| Verse 1: 3. три", "Verse 1: 7. семь", "Verse 1: 8. восемь", "| Verse: • Сам"]);
+    assert_eq!(body("<ul><li>Раз</li><li><p>Два</p><p>ещё</p><ol start='3'><li>три<li value='7'>семь</li><li>восемь</li></ol></li><li>• Сам</li></ul>"), ["| Verse: •  Раз", "Verse: •  Два", "Text 1: ещё", "Verse 1: 3. три", "Verse 1: 7. семь", "Verse 1: 8. восемь", "Verse: • Сам"]);
     assert_eq!(body("<nav><ol><li><a href='#x'>Глава</a></li></ol></nav><dl><dt>Слово</dt><dd>что это</dd></dl>"), ["| Text 1: Глава", "| > Text: Слово", "Text 1: что это"]);
     // Verse: lines ended one by one, an empty one between stanzas; long ones are paragraphs.
     assert_eq!(body("<p>Гори, гори, огонь,<br/>Над тёмною водой.<br/><br/>Плыви домой.</p><p>Проза.</p>"), ["Verse: Гори, гори, огонь,", "Verse: Над тёмною водой.", "| Verse: Плыви домой.", "> Text: Проза."]);
@@ -1010,7 +1018,7 @@ fn an_epub_is_put_together_from_its_files() {
     let refused = |bytes: &[u8]| formats::book(bytes.to_vec(), None, false, 1 << 20).err().expect("refused");
     assert_eq!(refused(&stored(&[(b"mimetype", b"application/epub+zip")])), "an EPUB file without its package");
     assert_eq!(refused(&epub("", &["b.xhtml"], &[])), "an EPUB file without a document that can be read");
-    assert_eq!(refused(&epub("", &["a.xhtml"], &[("a.xhtml", &vec![b' '; 2 << 20])])), "the archive holds a file larger than 1 MB, or too many files");
+    assert_eq!(refused(&epub("", &["a.xhtml"], &[("a.xhtml", &vec![b' '; 9 << 20])])), "a document of the book is larger than 8 MB");
     // Protection is named; fonts turned about are not it, and neither is a word of rights alone.
     let method = |name: &str| format!("<encryption xmlns:enc='x'><enc:EncryptedData><enc:EncryptionMethod Algorithm='{name}'/><KeyInfo><EncryptionMethod Algorithm='rsa'/></KeyInfo><enc:CipherData><enc:CipherReference URI='OEBPS/a.xhtml'/></enc:CipherData></enc:EncryptedData></encryption>");
     let text = xhtml("", "<p>Да</p>");
@@ -1079,6 +1087,238 @@ fn mutated_epubs_are_read_without_a_crash() {
         }
     }
     assert!(opened > 4000 && whole > 3500, "{} {}", opened, whole);
+}
+
+// ---- DOCX (266-APP-0279) ----
+
+const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const STYLES: &str = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Times'/></w:rPr></w:rPrDefault></w:docDefaults>
+    <w:style w:type='paragraph' w:default='1' w:styleId='a'><w:name w:val='Normal'/></w:style>
+    <w:style w:type='paragraph' w:styleId='1'><w:name w:val='heading 1'/><w:basedOn w:val='a'/><w:pPr><w:pageBreakBefore/><w:outlineLvl w:val='0'/></w:pPr><w:rPr><w:b/></w:rPr></w:style>
+    <w:style w:type='paragraph' w:styleId='2'><w:name w:val='Мой раздел'/><w:basedOn w:val='a'/><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='3'/></w:numPr><w:outlineLvl w:val='1'/></w:pPr></w:style>
+    <w:style w:type='paragraph' w:styleId='q'><w:name w:val='Quote'/></w:style><w:style w:type='paragraph' w:styleId='q2'><w:name w:val='Мой отрывок'/><w:basedOn w:val='q'/></w:style>
+    <w:style w:type='paragraph' w:styleId='t1'><w:name w:val='toc 1'/></w:style><w:style w:type='paragraph' w:styleId='t2'><w:name w:val='toc 2'/></w:style>
+    <w:style w:type='paragraph' w:styleId='c'><w:name w:val='Listing'/><w:rPr><w:rFonts w:ascii='Courier New'/></w:rPr></w:style>
+    <w:style w:type='character' w:styleId='s'><w:name w:val='Strong'/><w:rPr><w:b/></w:rPr></w:style>
+    <w:style w:type='character' w:styleId='e'><w:name w:val='Both'/><w:basedOn w:val='s'/><w:rPr><w:i/></w:rPr></w:style>";
+const NUMBERING: &str = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl><w:lvl w:ilvl='1'><w:start w:val='1'/><w:numFmt w:val='lowerLetter'/><w:lvlText w:val='%1.%2)'/></w:lvl></w:abstractNum>
+    <w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:numFmt w:val='bullet'/><w:lvlText w:val='&#xF0B7;'/></w:lvl></w:abstractNum>
+    <w:abstractNum w:abstractNumId='2'><w:lvl w:ilvl='0'><w:start w:val='4'/><w:numFmt w:val='upperRoman'/><w:lvlText w:val='§ %1'/><w:pStyle w:val='2'/></w:lvl></w:abstractNum>
+    <w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num><w:num w:numId='2'><w:abstractNumId w:val='1'/></w:num><w:num w:numId='3'><w:abstractNumId w:val='2'/></w:num>
+    <w:num w:numId='4'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='0'><w:startOverride w:val='1'/></w:lvlOverride></w:num>";
+
+// A document of a body; `more`: what other parts and relations it has, as (id, kind, target, what is in it).
+fn docx_with(body: &str, more: &[(&str, &str, &str, &[u8])]) -> Vec<u8> {
+    let word = |root: &str, inner: &str| format!("<?xml version='1.0'?><w:{root} xmlns:w='{WORD}' xmlns:r='{OFFICE}' xmlns:wp='urn:wp' xmlns:a='urn:a' xmlns:v='urn:v' xmlns:o='urn:o' xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math' xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006' xmlns:wps='urn:wps'>{inner}</w:{root}>").into_bytes();
+    let links: String = more.iter().filter(|one| !one.0.is_empty()).map(|(id, kind, target, bytes)| format!("<Relationship Id='{id}' Type='{OFFICE}/{kind}' Target='{target}'{}/>", if bytes.is_empty() && target.contains(':') { " TargetMode='External'" } else { "" })).collect();
+    let rels = |links: &str| format!("<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>{links}</Relationships>").into_bytes();
+    let mut files = vec![
+        (String::from("[Content_Types].xml"), b"<Types/>".to_vec()),
+        (String::from("_rels/.rels"), rels(&format!("<Relationship Id='a' Type='{OFFICE}/officeDocument' Target='word/document.xml'/><Relationship Id='b' Type='http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties' Target='docProps/core.xml'/>"))),
+        (String::from("docProps/core.xml"), b"<cp:coreProperties xmlns:cp='c' xmlns:dc='d'><dc:title>\xD0\x9E\xD1\x82\xD1\x87\xD1\x91\xD1\x82 &amp; \xD0\xBF\xD0\xBB\xD0\xB0\xD0\xBD</dc:title><dc:creator>\xD0\x90. \xD0\x9C\xD0\xB0\xD1\x8F\xD0\xBA\xD0\xBE\xD0\xB2\xD0\xB0</dc:creator></cp:coreProperties>".to_vec()),
+        (String::from("word/_rels/document.xml.rels"), rels(&format!("<Relationship Id='s' Type='{OFFICE}/styles' Target='styles.xml'/><Relationship Id='n' Type='{OFFICE}/numbering' Target='/word/numbering.xml'/>{links}"))),
+        (String::from("word/document.xml"), word("document", &format!("<w:body>{body}<w:sectPr/></w:body>"))),
+        (String::from("word/styles.xml"), word("styles", STYLES)), (String::from("word/numbering.xml"), word("numbering", NUMBERING)),
+    ];
+    for (_, kind, target, bytes) in more.iter().filter(|one| !one.3.is_empty()) { files.push((format!("word/{target}"), if matches!(*kind, "footnotes" | "endnotes") { word(kind, std::str::from_utf8(bytes).unwrap()) } else { bytes.to_vec() })); }
+    let files: Vec<(&[u8], &[u8])> = files.iter().map(|(name, bytes)| (name.as_bytes(), bytes.as_slice())).collect();
+    stored(&files)
+}
+fn docx_of(body: &str) -> Box<dyn Book> { opened(&docx_with(body, &[])) }
+// A paragraph with a style, and with what else it says.
+fn para(style: &str, text: &str) -> String { let style = if style.is_empty() || style.starts_with('<') { String::from(style) } else { format!("<w:pStyle w:val='{style}'/>") }; format!("<w:p><w:pPr>{style}</w:pPr>{text}</w:p>") }
+fn run(says: &str, text: &str) -> String { format!("<w:r><w:rPr>{says}</w:rPr><w:t xml:space='preserve'>{text}</w:t></w:r>") }
+fn words_of(book: &dyn Book) -> Vec<String> { (0..book.chapters()).flat_map(|chapter| book.chapter(chapter).0).filter(|block| !block.text.trim().is_empty()).map(|block| block.text).collect() }
+
+#[test]
+fn styles_and_lists_of_a_document() {
+    let list = |list: &str, level: usize, text: &str| para(&format!("<w:numPr><w:ilvl w:val='{level}'/><w:numId w:val='{list}'/></w:numPr>"), &run("", text));
+    let body = [
+        para("1", &run("", "Первая глава")),
+        para("", &[run("", "Обычный "), run("<w:rStyle w:val='s'/>", "жирный"), run("<w:rStyle w:val='e'/><w:b w:val='0'/>", " только курсив"), run("<w:strike/>", " лишнее"), run("<w:caps/>", " крупно"), run("<w:vanish/>", " скрыто"), run("", " и m"), run("<w:vertAlign w:val='superscript'/>", "2"), run("", ".")].concat()),
+        para("<w:jc w:val='center'/>", &run("", "Посередине")), para("<w:jc w:val='right'/>", &run("", "Справа")),
+        para("2", &run("", "Раздел")), para("q", &run("", "Цитата.")), para("q2", &run("", "Её продолжение.")),
+        list("1", 0, "раз"), list("1", 1, "а"), list("1", 1, "б"), list("1", 0, "два"), list("1", 1, "снова а"),
+        para("", &run("", "Между списками.")), list("1", 0, "три"), list("4", 0, "сначала"), list("4", 0, "и дальше"), list("2", 0, "точка"),
+        para("2", &run("", "Другой раздел")), para("c", &run("", "let a = 1;")), para("c", &run("", "  a + 1")),
+        para("", &format!("{}<w:r><w:tab/><w:br/><w:t> вторая&#160;строка </w:t><w:noBreakHyphen/><w:t>1</w:t></w:r>", run("", "Строка"))),
+    ].concat();
+    let book = docx_of(&body);
+    assert_eq!((book.format(), book.name().as_str(), book.damaged(), book.remark()), ("DOCX", "Отчёт & план — А. Маякова", 0, ""));
+    assert_eq!(lines_of(&*book, 0), [
+        "| Title: Первая глава", "| > Text: Обычный жирный только курсив лишнее КРУПНО и m^2.", "Text: Посередине", "Text: Справа",
+        "| Title: § IV Раздел", "| > Text 1: Цитата.", "> Text 1: Её продолжение.",
+        "| Verse: 1. раз", "Verse 1: 1.a) а", "Verse 1: 1.b) б", "Verse: 2. два", "Verse 1: 2.a) снова а", "| > Text: Между списками.", "| Verse: 3. три", "Verse: 1. сначала", "Verse: 2. и дальше", "Verse: •  точка",
+        "| Title: § V Другой раздел", "| Text: let a = 1;", "Text:   a + 1", "| Verse: Строка", "Verse: вторая\u{A0}строка-1",
+    ]);
+    let blocks = book.chapter(0).0;
+    assert_eq!((toned(&blocks[1], |tone| tone == Tone::Strong), toned(&blocks[1], |tone| tone == Tone::Emphasis), toned(&blocks[1], |tone| tone == Tone::Struck)), (vec![String::from("жирный")], vec![String::from(" только курсив")], vec![String::from(" лишнее")]));
+    assert_eq!((blocks[2].align, blocks[3].align, blocks[18].fixed), (book::Align::Middle, book::Align::Right, true));
+    assert_eq!(book.contents().iter().map(|entry| (entry.depth, entry.title.as_str())).collect::<Vec<_>>(), [(0, "Первая глава"), (1, "§ IV Раздел"), (1, "§ V Другой раздел")]);
+}
+
+#[test]
+fn numbers_are_written_as_the_format_names_them() {
+    use numbers::{Form, Level, List, Mark, Numbers, Scheme};
+    for (name, expected) in [("decimal", "1 4 27 40"), ("decimalZero", "01 04 27 40"), ("upperRoman", "I IV XXVII XL"), ("lowerRoman", "i iv xxvii xl"), ("upperLetter", "A D AA NN"), ("lowerLetter", "a d aa nn"), ("russianLower", "а г э лл"), ("ordinal", "1st 4th 27th 40th"), ("numberInDash", "- 1 - - 4 - - 27 - - 40 -"), ("chicago", "* § ‡‡‡‡‡‡‡ §§§§§§§§§§"), ("hebrew1", "1 4 27 40"), ("none", "   ")] {
+        assert_eq!([1, 4, 27, 40].map(|number| Form::named(name.as_bytes()).write(number)).join(" "), expected, "{name}");
+    }
+    assert_eq!([0, 1994, 3999, 10_000].map(|number| Form::Roman.write(number)), ["0", "MCMXCIV", "MMMCMXCIX", "10000"]);
+    assert_eq!([11, 12, 13, 21, 22, 23, 111, 101].map(|number| Form::Ordinal.write(number)), ["11th", "12th", "13th", "21st", "22nd", "23rd", "111th", "101st"]);
+    let mut scheme = Scheme::new(7);
+    for (at, text) in ["%1", "%1.%2", "%1.%2.%3", "(%4)"].into_iter().enumerate() { scheme.levels[at] = Level { text: String::from(text), form: if at == 0 { Form::Roman } else { Form::Decimal }, legal: at == 2, restart: (at == 3).then_some(1), ..Level::default() }; }
+    let list = |id: u32, scheme: u32| { let mut list = List::new(id); list.scheme = scheme; list };
+    let mut numbers = Numbers { schemes: vec![scheme], lists: vec![list(1, 7), list(2, 9)] };
+    // The fourth level begins anew after the first alone, the third writes all as decimals, and one that was skipped is counted, as LibreOffice does.
+    let mut says = |levels: &[usize]| levels.iter().map(|&level| match numbers.next(1, level) { Some(Mark::Text(text)) => text, other => format!("{:?}", other) }).collect::<Vec<_>>().join(" ");
+    assert_eq!(says(&[2, 3, 3, 1, 3, 2, 0, 3, 1, 1]), "1.1.1 (1) (2) I.2 (3) 1.2.2 II (1) II.2 II.3");
+    assert_eq!((numbers.next(2, 0), numbers.next(3, 0)), (None, None));
+}
+
+#[test]
+fn tables_notes_and_links_of_a_document() {
+    let cell = |inner: String| format!("<w:tc><w:tcPr/>{inner}</w:tc>");
+    let row = |says: &str, cells: &[&str]| format!("<w:tr><w:trPr>{says}</w:trPr>{}</w:tr>", cells.iter().map(|text| cell(para("", &run("", text)))).collect::<String>());
+    let note = |name: &str, id: i32| format!("<w:r><w:{name}Reference w:id='{id}'/></w:r>");
+    let long = "слово и дело ".repeat(60);
+    let body = [
+        para("", &format!("{}{}{}{}", run("", "Слово"), note("footnote", 2), run("", " и другое"), note("endnote", 5))),
+        format!("<w:tbl><w:tblPr/><w:tblGrid/>{}{}{}{}</w:tbl>", row("<w:tblHeader/>", &["День", "Ветер"]), row("", &["1", "северный"]), row("", &["", "южный"]), row("", &["2", &long])),
+        para("", &format!("<w:bookmarkStart w:id='1' w:name='Место 1'/>{}<w:hyperlink w:anchor='Место 1'>{}</w:hyperlink><w:hyperlink r:id='out' w:anchor='x'>{}</w:hyperlink><w:hyperlink w:anchor='нет'>{}</w:hyperlink>{}", run("", "Сюда "), run("", "сюда"), run("", " наружу"), run("", " никуда"), note("footnote", 1))),
+    ].concat();
+    let notes = format!("<w:footnote w:id='0' w:type='separator'><w:p/></w:footnote><w:footnote w:id='1'>{}</w:footnote><w:footnote w:id='2'>{}{}</w:footnote>", para("", &run("", " Вторая.")), para("", &format!("<w:r><w:footnoteRef/></w:r>{}", run("", " О слове."))), para("", &run("", "Ещё о нём.")));
+    let ends = format!("<w:endnote w:id='5'>{}</w:endnote>", para("", &run("", "В конце.")));
+    let book = opened(&docx_with(&body, &[("f", "footnotes", "footnotes.xml", notes.as_bytes()), ("e", "endnotes", "endnotes.xml", ends.as_bytes()), ("out", "hyperlink", "https://example.org/a?b=1&amp;c=2", b"")]));
+    assert_eq!(lines_of(&*book, 0), [
+        "> Text: Слово[1] и другое[i]", "| Text: День │ Ветер", "Text: 1 │ северный", "Text: \u{A0} │ южный", "| > Text: 2", &format!("> Text: {}", long.trim_end()), "> Text: Сюда сюда наружу никуда[2]",
+    ]);
+    assert_eq!(lines_of(&*book, 1), ["| Title: Notes", "| > Text: [1] О слове.", "> Text: Ещё о нём.", "> Text: [i] В конце.", "> Text: [2] Вторая."]);
+    assert_eq!((book.chapters(), book.damaged(), book.remark(), book.joined(1)), (2, 0, "", false));
+    let blocks = book.chapter(0).0;
+    let of = |block: &Block| block.spans.iter().filter_map(|span| match span.tone { Tone::Link(link) => Some(link), _ => None }).map(|link| match book.follow(link) { Target::Note(blocks, _) => blocks.iter().map(|block| block.text.as_str()).collect::<Vec<_>>().join("/"), Target::Place(place) => format!("{}:{}", place.chapter, place.at), Target::Outside(address) => address, Target::Nowhere => String::from("-"), Target::Picture => String::from("picture") }).collect::<Vec<_>>();
+    assert_eq!(of(&blocks[0]), ["[1] О слове./Ещё о нём.", "[i] В конце."]);
+    assert_eq!(of(&blocks[6]), [&format!("0:{}", blocks[6].at), "https://example.org/a?b=1&c=2#x", "-", "[2] Вторая."]);
+}
+
+#[test]
+fn fields_drawings_and_changes_of_a_document() {
+    let field = |says: &str, gives: &str| format!("<w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText xml:space='preserve'>{says}</w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r>{gives}<w:r><w:fldChar w:fldCharType='end'/></w:r>");
+    let drawing = |kind: &str, inner: &str| format!("<w:r><w:drawing><wp:{kind}><wp:docPr id='1' name='x' descr='Карта берега'/>{inner}</wp:{kind}></w:drawing></w:r>");
+    let boxed = |inner: String| format!("<mc:AlternateContent><mc:Choice Requires='wps'><w:drawing><wp:anchor><wps:txbx><w:txbxContent>{inner}</w:txbxContent></wps:txbx></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>{inner}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent>");
+    let body = [
+        para("t1", &format!("<w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText> TOC \\o </w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r><w:hyperlink w:anchor='_T1'>{}{}</w:hyperlink>", run("", "Глава"), field(" PAGEREF _T1 \\h ", &run("<w:webHidden/>", "7")))),
+        para("t2", "<w:r><w:t>Раздел</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r>"),
+        para("1", &format!("<w:bookmarkStart w:id='1' w:name='_T1'/>{}", run("", "Глава"))),
+        para("", &format!("{}{}{}", run("", "Адрес: "), field(" HYPERLINK \"https://example.org/\" \\l \"a b\" ", &run("", "сюда")), field(" DATE \\@ \"d\" ", &run("", ", день 5")))),
+        para("", &format!("<w:r><w:fldChar w:fldCharType='begin'><w:ffData><w:checkBox><w:default w:val='0'/><w:checked/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r>{}<w:r><w:sym w:font='Wingdings' w:char='F0FC'/><w:sym w:font='Symbol' w:char='F061'/></w:r>", run("", " да, ☐ нет "))),
+        para("", &format!("{}{}{}", run("", "Сло"), drawing("anchor", "<a:blip r:embed='pic'/>"), run("", "во"))),
+        para("", &format!("{}{}{}", run("", "Знак "), drawing("inline", "<a:blip r:embed='pic'/>"), run("", " в строке"))),
+        para("", &format!("{}<w:r>{}</w:r>", run("", "Рядом рамка."), boxed(para("", &run("", "В рамке."))))),
+        para("", &format!("{}<w:del w:id='1'><w:r><w:delText>старый</w:delText></w:r>{}</w:del><w:ins w:id='2'>{}</w:ins><w:r><w:commentReference w:id='1'/></w:r>", run("", "Текст "), field("PAGE", "<w:r><w:delText>3</w:delText></w:r>"), run("", "новый"))),
+        para("", &format!("{}<m:oMath><m:f><m:num><m:r><m:t>a+b</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f><m:r><m:t>=</m:t></m:r><m:rad><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:oMath>", run("", "Формула "))),
+        para("", "<w:r><w:object><v:shape style='width:9pt'><v:imagedata r:id='gone' o:title='Лист расчёта'/></v:shape><o:OLEObject Type='Embed' ProgID='Excel.Sheet.8' r:id='ole'/></w:object></w:r>"),
+        String::from("<w:altChunk r:id='x'/>"),
+    ].concat();
+    let map = image("plain.jpg");
+    let book = opened(&docx_with(&body, &[("pic", "image", "media/map.jpg", &map), ("gone", "image", "media/gone.emf", b""), ("m", "vbaProject", "vbaProject.bin", b"macros"), ("far", "image", "https://example.org/a.png", b"")]));
+    let shown: Vec<String> = (0..book.chapters()).flat_map(|chapter| lines_of(&*book, chapter)).collect();
+    assert_eq!(shown, [
+        "| Verse: Глава", "Verse 1: Раздел", "| Title: Глава", "| > Text: Адрес: сюда, день 5", "> Text: [x] да, [ ] нет ✓α", "> Text: Слово", "| Picture: [picture: Карта берега]", "| > Text: Знак [picture: Карта берега] в строке",
+        "> Text: Рядом рамка.", "| > Text: В рамке.", "| > Text: Текст новый", "> Text: Формула (a+b)/2=√x", "| Picture: [picture]",
+    ]);
+    assert_eq!(book.remark(), "never run: macros, 1 object; not shown: 1 comment, 1 deletion, 1 part of another format; not fetched: 1 thing outside the file");
+    let all: Vec<Block> = (0..book.chapters()).flat_map(|chapter| book.chapter(chapter).0).collect();
+    let links: Vec<usize> = all.iter().flat_map(|block| &block.spans).filter_map(|span| match span.tone { Tone::Link(link) => Some(link), _ => None }).collect();
+    assert!(matches!(book.follow(links[0]), Target::Place(place) if book.chapter(place.chapter).0.iter().any(|block| block.at == place.at && block.text == "Глава" && block.look == Look::Title)));
+    assert!(matches!(book.follow(links[1]), Target::Outside(address) if address == "https://example.org/#a b"));
+    assert_eq!(pictures_of(&*book).into_iter().filter_map(|link| book.picture(link)).map(|bytes| bytes == map).collect::<Vec<_>>(), [true]);
+}
+
+#[test]
+fn paragraphs_whose_end_was_deleted_are_one() {
+    let numbered = "<w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr>";
+    let gone = |text: &str| format!("<w:del w:id='1'><w:r><w:delText>{text}</w:delText></w:r></w:del>");
+    let ended = |inner: &str| para(&format!("{numbered}<w:rPr><w:del w:id='2'/><w:b/></w:rPr>"), inner);
+    let body = [
+        para(numbered, &run("", "раз")), ended(&gone("удалён весь")), para(numbered, &run("", "два")), ended(&[run("", "три "), gone("и ещё ")].concat()), para("1", &run("", "продолжение")),
+        // A section that ends in a paragraph of its own has no number, and a page begins after it.
+        para(&format!("{numbered}<w:sectPr/>"), ""), para(numbered, &run("", "три")), para(&format!("{numbered}<w:sectPr><w:type w:val='continuous'/></w:sectPr>"), &run("", "четыре")),
+        // Of a change of how it looks, what there is now.
+        para(&format!("{numbered}<w:pPrChange w:id='3'><w:pPr><w:pStyle w:val='1'/></w:pPr></w:pPrChange>"), &format!("<w:r><w:rPr><w:rPrChange w:id='4'><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr><w:t>пять</w:t></w:r>{}", run("", "."))),
+        ended(&run("", "последний")),
+    ].concat();
+    let book = docx_of(&body);
+    assert_eq!((0..book.chapters()).flat_map(|chapter| lines_of(&*book, chapter)).collect::<Vec<_>>(), ["| Verse: 1. раз", "Verse: 2. два", "| Title: три продолжение", "| Verse: 3. три", "Verse: 4. четыре", "Verse: 5. пять.", "| > Text: последний"]);
+    assert_eq!((book.remark(), book.damaged()), ("not shown: 2 deletions", 0));
+}
+
+#[test]
+fn a_document_that_is_no_text_is_refused() {
+    let refused = |bytes: Vec<u8>| formats::book(bytes, None, false, 4 << 20).err().expect("a refusal");
+    let of = |root: &str, path: &str, text: &str| stored(&[(b"[Content_Types].xml", b"<Types/>"), (b"_rels/.rels", format!("<Relationships><Relationship Id='a' Type='{OFFICE}/officeDocument' Target='{root}'/></Relationships>").as_bytes()), (path.as_bytes(), text.as_bytes())]);
+    assert_eq!(refused(of("xl/workbook.xml", "xl/workbook.xml", "<workbook/>")), "a spreadsheet, not a text");
+    assert_eq!(refused(of("ppt/presentation.xml", "ppt/presentation.xml", "<p:presentation xmlns:p='x'/>")), "a presentation, not a text");
+    assert_eq!(refused(of("word/document.xml", "word/other.xml", "")), "an office file without its document");
+    assert_eq!(refused(of("word/document.xml", "word/document.xml", "<html/>")), "an office file that is not a text");
+    assert_eq!(refused(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 and more".to_vec()), "a file of an old office program, or an encrypted one: neither is read yet");
+    assert!(refused(docx_with(&para("", &run("", &"слово ".repeat(700_000))), &[])).contains("larger than 4 MB"));
+    // One paragraph may not repeat what is written once without end: what is made has its bound.
+    let much = docx_with(&"<w:p><w:bookmarkStart w:name='b'/><w:r><w:t>&lt;</w:t></w:r></w:p>".repeat(400_000), &[]);
+    assert_eq!(formats::book(much, None, false, 32 << 20).err().as_deref(), None);
+}
+
+#[test]
+fn long_documents_are_whole() {
+    let list = para("<w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr>", &run("", "слово и дело"));
+    let row = format!("<w:tr><w:tc>{0}</w:tc><w:tc>{0}</w:tc></w:tr>", para("", &run("", "слово")));
+    for (inner, expected) in [
+        (para("", &run("", "слово и дело ")).repeat(20_000), "словоидело".repeat(20_000)), (para("", &run("<w:b/>", &"слово и дело ".repeat(20_000))), "словоидело".repeat(20_000)),
+        (list.repeat(9000), (1..=9000).map(|n| format!("{n}.словоидело")).collect::<String>()), (format!("<w:tbl>{}</w:tbl>", row.repeat(8000)), "слово│слово".repeat(8000)), (para("c", &run("", "слово и дело")).repeat(20_000), "словоидело".repeat(20_000)),
+    ] {
+        let book = docx_of(&[para("1", &run("", "Начало")), inner, para("1", &run("", "Конец"))].concat());
+        assert_eq!((book.damaged(), book.contents().len()), (0, 2));
+        is_whole(&*book);
+        let text: String = words_of(&*book).concat().chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(text == format!("Начало{expected}Конец"), "{}", &expected[..40]);
+        assert!(book.chapters() > 3 && (0..book.chapters()).all(|chapter| book.weight(chapter) < 80 * 1024));
+    }
+    // What is within itself without end is read, however deep it is.
+    for (begin, end) in [("<w:tbl><w:tr><w:tc>", "</w:tc></w:tr></w:tbl>"), ("<w:p><w:r><w:pict><v:shape><v:textbox><w:txbxContent>", "</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"), ("<w:sdt><w:sdtContent>", "</w:sdtContent></w:sdt>"), ("<w:p><m:oMath><m:d><m:e>", ""), ("<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r>", "</w:p>"), ("<w:p><w:hyperlink w:anchor='a'>", "")] {
+        let book = docx_of(&[begin.repeat(5000), para("", &run("", "глубоко")), end.repeat(5000), para("", &run("", "после"))].concat());
+        is_whole(&*book);
+    }
+}
+
+#[test]
+fn mutated_documents_are_read_without_a_crash() {
+    let mut seed = 0x9E6C_63D0_876A_3F35u64;
+    let mut random = move |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below.max(1) };
+    const TAGS: [&str; 64] = [
+        "<w:p><w:r><w:t>маяк</w:t></w:r></w:p>", "<w:r><w:t> берег </w:t></w:r>", "<w:p>", "</w:p>", "<w:p>", "</w:p>", "<w:pPr>", "</w:pPr>", "<w:pStyle w:val='1'/>", "<w:pStyle w:val='2'/>", "<w:pStyle w:val='t2'/>", "<w:pStyle w:val='q'/>", "<w:pStyle w:val='c'/>", "<w:numPr>", "</w:numPr>", "<w:ilvl w:val='3'/>", "<w:numId w:val='1'/>", "<w:numId w:val='4'/>",
+        "<w:r>", "</w:r>", "<w:r>", "</w:r>", "<w:rPr>", "</w:rPr>", "<w:b/>", "<w:i/>", "<w:vanish/>", "<w:t>", "</w:t>", "<w:t>", "</w:t>", "<w:br/>", "<w:br w:type='page'/>", "<w:tab/>", "<w:tbl>", "</w:tbl>", "<w:tr>", "</w:tr>", "<w:tc>", "</w:tc>",
+        "<w:fldChar w:fldCharType='begin'/>", "<w:instrText>", "</w:instrText>", "<w:fldChar w:fldCharType='separate'/>", "<w:fldChar w:fldCharType='end'/>", "<w:footnoteReference w:id='1'/>", "<w:footnoteReference w:customMarkFollows='1' w:id='2'/>", "<w:hyperlink w:anchor='a'>", "</w:hyperlink>", "<w:bookmarkStart w:name='a'/>",
+        "<w:txbxContent>", "</w:txbxContent>", "<wp:anchor>", "</wp:anchor>", "<a:blip r:embed='pic'/>", "<w:del>", "</w:del>", "<m:oMath>", "</m:oMath>", "<m:f><m:num>", "</m:num></m:f>", "<m:t>", "</m:t>", "<w:framePr w:dropCap='drop'/>",
+    ];
+    let notes = format!("<w:footnote w:id='1'>{}</w:footnote><w:footnote w:id='2'>{}</w:footnote>", para("", &run("", "О слове.")), para("", &run("", "О деле.")));
+    let picture = png_of(9, 9);
+    let (mut read, mut whole) = (0, 0);
+    for round in 0..5000 {
+        let mut soup: String = (0..random(90)).map(|_| format!("{}{}", TAGS[random(TAGS.len())], ["", "", " ", "слово и дело", " PAGEREF a \\h ", "&#xF0B7;", "7"][random(7)])).collect();
+        if round % 50 == 0 { soup = soup.repeat(200); }
+        let mut bytes = docx_with(&soup, &[("f", "footnotes", "footnotes.xml", notes.as_bytes()), ("pic", "image", "media/map.png", &picture)]);
+        if round % 2 == 1 { for _ in 0..random(6) + 1 { let at = random(bytes.len()); bytes[at] = [random(256) as u8, b'<', b'>', b'/', b'\'', b':', b'&'][random(7)]; } if random(20) > 0 { mended(&mut bytes); } }
+        let Ok(book) = formats::book(bytes, None, false, 4 << 20) else { continue };
+        read += 1;
+        whole += (is_whole(&*book) > 0) as usize;
+        if round % 10 == 0 {
+            let mut pager = Pager::new();
+            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2) });
+            let mut pages = 1;
+            while pager.next(&*book) { pages += 1; assert!(pages < 40_000); }
+        }
+    }
+    assert!(read > 4000 && whole > 1800, "{} {}", read, whole);
 }
 
 // The sums of an archive's files set to what the files are.

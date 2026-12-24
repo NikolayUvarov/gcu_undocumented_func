@@ -21,6 +21,8 @@ const VERSE: usize = 200;
 const MARK: usize = 4;
 /// The mark of an item whose list has none, but which may have one in its text.
 const PLAIN: u32 = u32::MAX;
+/// The mark of an item that has one in its text, whatever it is.
+const MARKED: u32 = u32::MAX - 1;
 /// Added to the place of a link that is a small raised number: a note's, most likely.
 pub const NOTED: usize = 1 << 62;
 
@@ -69,7 +71,7 @@ struct Open { kind: Kind, element: Element, style: Style, /** The character it b
 
 /// What is begun at some place of a document, enough to read on from there.
 #[derive(Clone, Default)]
-pub struct State { open: Vec<Open>, gap: bool, /** The mark of the item begun, which has no text yet: its number, 0 for a dot, or PLAIN. */ item: Option<u32>, /** The lines of the paragraph were ended one by one. */ lines: bool, /** A paragraph is begun. */ inside: bool, /** Elements that are begun past the deepest. */ deeper: usize, pub data: bool }
+pub struct State { open: Vec<Open>, gap: bool, /** The mark of the item begun, which has no text yet: its number, 0 for a dot, PLAIN or MARKED. */ item: Option<u32>, /** The lines of the paragraph were ended one by one. */ lines: bool, /** A paragraph is begun. */ inside: bool, /** Elements that are begun past the deepest. */ deeper: usize, pub data: bool }
 
 impl State {
     fn style(&self) -> Style { self.open.last().map_or(Style::default(), |open| open.style) }
@@ -109,7 +111,7 @@ impl<'a> Walk<'a> {
     // `text`: what the block begins with, for a list whose items have marks in their texts.
     fn open_block(&mut self, text: &str) {
         let state = &mut self.state;
-        let marked = text.trim_start().starts_with(['•', '·', '■', '●', '–', '—']);
+        let marked = state.item == Some(MARKED) || text.trim_start().starts_with(['•', '·', '■', '●', '–', '—']);
         let item = state.item.take().filter(|&number| number != PLAIN || marked);
         let titled = state.titled();
         let own = state.last(|kind| !kind.within()).map(|open| open.kind);
@@ -126,7 +128,7 @@ impl<'a> Walk<'a> {
         state.inside = true;
         self.flow.open(Block { look, align, gap, indent, fixed, inset: if titled.is_some() { 0 } else { steps }, ..Block::default() });
         (self.run, self.begun) = (Default::default(), Some(self.flow.count));
-        match item { Some(0 | PLAIN) => if !marked { self.flow.plain("•  "); }, Some(number) => self.flow.plain(&format!("{}. ", number)), None => {} }
+        match item { Some(0 | PLAIN | MARKED) => if !marked { self.flow.plain("•  "); }, Some(number) => self.flow.plain(&format!("{}. ", number)), None => {} }
         for open in &mut self.state.open { open.at = self.flow.length as u32; }
     }
 
@@ -157,6 +159,9 @@ impl<'a> Walk<'a> {
     // A paragraph ends, or in a cell only a word does.
     fn part(&mut self) { if self.state.celled() { self.flow.text(" "); } else { self.end_block(); } }
 
+    // Whether an element is set apart where it is: a list within a list is not.
+    fn apart(&self, kind: Kind) -> bool { kind.apart() && !self.state.celled() && !(kind.listed() && self.state.count(Kind::listed) > 0) }
+
     fn pop(&mut self) {
         let Some(open) = self.state.open.pop() else { return };
         let from = open.at as usize;
@@ -179,7 +184,7 @@ impl<'a> Walk<'a> {
             kind => {
                 self.part();
                 self.state.lines = false;
-                self.state.gap |= kind.apart() && !self.state.celled();
+                self.state.gap |= self.apart(kind);
                 if kind == Kind::Item { self.state.item = None; }
             }
         }
@@ -238,12 +243,13 @@ impl<'a> Walk<'a> {
         if let Some(words) = words.filter(|_| !style.hidden && !style.silent) { self.text(&words); style.silent = true; }
         if tag.empty && kind.within() { return; }
         if !style.hidden {
-            self.state.gap |= kind.apart() && !self.state.celled();
+            self.state.gap |= self.apart(kind);
             match kind {
                 Kind::Cell if self.flow.length > 0 => { self.end_run(); self.flow.text(" "); self.flow.plain("│ "); self.run = (Tones::default(), self.flow.length); }
                 Kind::Item => {
                     let list = self.state.open.iter_mut().rev().find(|open| open.kind.listed());
                     self.state.item = list.map(|list| {
+                        if tag.attribute("marked").is_some() { return MARKED; }
                         if style.unmarked || says.plain == Some(true) { return PLAIN; }
                         if list.kind == Kind::Bullets { return 0; }
                         let number = tag.attribute("value").and_then(digits).unwrap_or(list.number);

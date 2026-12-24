@@ -2,8 +2,8 @@
 #![no_main]
 // read: a reader of texts (266-APP-0274). It shows a text a page at a time, its lines joined into paragraphs, in the
 // encoding it finds, and keeps the place and the marks of each text it was given. FB2 books show their titles, emphasis,
-// verse, notes, contents (266-APP-0275) and pictures (266-APP-0276), and so do EPUB books (266-APP-0278); other formats
-// come after them (266).
+// verse, notes, contents (266-APP-0275) and pictures (266-APP-0276), and so do EPUB books (266-APP-0278) and DOCX
+// documents (266-APP-0279); other formats come after them (266).
 extern crate alloc;
 
 mod archive;
@@ -12,6 +12,8 @@ mod book;
 mod buttons;
 mod charset;
 mod css;
+mod documents;
+mod docx;
 mod epub;
 mod fb2;
 mod find;
@@ -20,6 +22,8 @@ mod formats;
 mod hyphen;
 mod keep;
 mod layout;
+mod making;
+mod numbers;
 mod pages;
 mod pictures;
 mod text;
@@ -56,7 +60,7 @@ pub fn title(path: &str) -> &str { path.rsplit(['/', ':']).next().unwrap_or(path
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
-    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip) or an EPUB book without protection (.epub) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from, S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
+    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip), an EPUB book without protection (.epub) or a DOCX document (.docx, .docm, .dotx) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from, S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
     let path = mind::process::args_str().trim();
     let windowed = mind::windowed::requested();
     let mut opened = None;
@@ -107,6 +111,7 @@ fn open(path: &str) -> Result<(Reading, String), String> {
     let how = match book.lines() { Lines::Nothing => format!("{}, {} CHAPTERS, {} IN THE CONTENTS", book.format(), book.chapters(), book.contents().len()), lines => String::from(said_of(lines)) };
     mind::println!("[READ] OPEN {}: {} BYTES, {}, {}, {} MARKS", path, size, book.charset().name(), how, kept.marks.len());
     if book.damaged() > 0 { mind::println!("[READ] {} PLACES OF IT ARE NOT WELL FORMED", book.damaged()); }
+    if !book.remark().is_empty() { mind::println!("[READ] {}", book.remark().to_uppercase()); }
     Ok((Reading { title: if kept.name.is_empty() { String::from(title(path)) } else { kept.name.clone() }, book, pager, kept, hit: None }, name))
 }
 
@@ -151,7 +156,7 @@ fn first(reading: &mut Reading, name: &str) {
 // The text is read until it is closed (true), or the texts read before are asked for.
 fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
     view.title(&format!("read {}", reading.title));
-    view.said = match reading.book.damaged() { 0 => String::new(), count => format!("{} places of the file are damaged: something may be missing", count) };
+    view.said = match reading.book.damaged() { 0 => String::from(reading.book.remark()), count => format!("{} places of the file are damaged: something may be missing", count) };
     view.begin();
     let (mut words, mut came, mut shown, mut unkept) = (String::new(), Vec::new(), None, false);
     view.draw(&mut reading);

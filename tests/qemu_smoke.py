@@ -10995,6 +10995,122 @@ def read_epub_check(args):
     print("PASS: read on an EPUB 3 book from fm (266-APP-0278): its cover, contents of two depths, a chapter with a list, a table and a style sheet's alignment, a note by a press, a link and a picture in another file, and a protected book refused by name", flush=True)
 
 
+def read_docx_check(args):
+    """266-APP-0279: read on a DOCX document from fm. Its table on lines of its own with the head's row, a list of two depths
+    numbered as its scheme says, words deleted from it left out and counted, a note by a press on its number, its contents
+    by the titles, a picture beside the text after its paragraph in its own pixels, and an encrypted one refused by name."""
+    if not raw_tools():
+        print("SKIP: read's check of DOCX documents needs mkfs.fat and mtools", flush=True)
+        return
+    word, office = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    said = "Смотритель поднялся на маяк и зажёг лампу, потому что с моря шёл туман и корабли искали берег."
+
+    def text(words, says=""):
+        return f"<w:r><w:rPr>{says}</w:rPr><w:t xml:space='preserve'>{words}</w:t></w:r>"
+
+    def line(inner, says=""):
+        return f"<w:p><w:pPr>{says}</w:pPr>{inner}</w:p>"
+
+    def item(level, words):
+        return line(text(words), f"<w:numPr><w:ilvl w:val='{level}'/><w:numId w:val='1'/></w:numPr>")
+
+    def titled(words):
+        return line(text(words), "<w:pStyle w:val='1'/>")
+
+    def row(cells, says=""):
+        return f"<w:tr><w:trPr>{says}</w:trPr>{''.join(f'<w:tc>{line(text(cell))}</w:tc>' for cell in cells)}</w:tr>"
+    body = (titled("План работ") + line(text("О лестнице сказано") + "<w:r><w:footnoteReference w:id='1'/></w:r>" + text(" не всё") + "<w:del w:id='1'><w:r><w:delText>, но это зачёркнуто</w:delText></w:r></w:del>" + text("; ") + text("важное", "<w:b/>") + text("."))
+            + f"<w:tbl>{row(['День', 'Ветер'], '<w:tblHeader/>')}{row(['1', 'северный'])}{row(['2', 'южный'])}</w:tbl>"
+            + item(0, "Поднять лампу") + item(1, "проверить трос") + item(1, "смазать блок") + item(0, "Зажечь свет") + line(text(said)) * 40
+            + titled("Карта") + line(text("Вот ") + "<w:r><w:drawing><wp:anchor><wp:docPr id='1' name='x' descr='Карта берега'/><a:blip r:embed='map'/></wp:anchor></w:drawing></w:r>" + text("берег.")) + line(text(said)) * 40)
+    space = f"xmlns:w='{word}' xmlns:r='{office}' xmlns:wp='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'"
+
+    def links(*all):
+        return "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>" + "".join(f"<Relationship Id='{name}' Type='{kind if ':' in kind else office + '/' + kind}' Target='{to}'/>" for name, kind, to in all) + "</Relationships>"
+
+    def level(depth, form, shown):
+        return f"<w:lvl w:ilvl='{depth}'><w:start w:val='1'/><w:numFmt w:val='{form}'/><w:lvlText w:val='{shown}'/></w:lvl>"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'/>")
+        archive.writestr("_rels/.rels", links(("a", "officeDocument", "word/document.xml"), ("b", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", "docProps/core.xml")))
+        archive.writestr("docProps/core.xml", "<cp:coreProperties xmlns:cp='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title>Работы &amp; дни</dc:title><dc:creator>Анна Маякова</dc:creator></cp:coreProperties>")
+        archive.writestr("word/document.xml", f"<w:document {space}><w:body>{body}<w:sectPr/></w:body></w:document>")
+        archive.writestr("word/_rels/document.xml.rels", links(("s", "styles", "styles.xml"), ("n", "numbering", "numbering.xml"), ("f", "footnotes", "footnotes.xml"), ("map", "image", "media/map.png"), ("m", "http://schemas.microsoft.com/office/2006/relationships/vbaProject", "vbaProject.bin")))
+        archive.writestr("word/styles.xml", f"<w:styles {space}><w:style w:type='paragraph' w:styleId='1'><w:name w:val='heading 1'/></w:style></w:styles>")
+        archive.writestr("word/numbering.xml", f"<w:numbering {space}><w:abstractNum w:abstractNumId='0'>{level(0, 'decimal', '%1.')}{level(1, 'russianLower', '%1.%2)')}</w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num></w:numbering>")
+        archive.writestr("word/footnotes.xml", f"<w:footnotes {space}><w:footnote w:id='1'>{line('<w:r><w:footnoteRef/></w:r>' + text(' Ступеней было двести сорок.'))}</w:footnote></w:footnotes>")
+        archive.writestr("word/vbaProject.bin", b"nothing of this is read")
+        archive.write(ROOT / "tests/data/images/big.png", "word/media/map.png")
+    document = out.getvalue()
+    path = "data/papers/plan.docx"
+    with tempfile.TemporaryDirectory(prefix="smoke-docx-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/locked.docx": bytes.fromhex("D0CF11E0A1B11AE1") + bytes(1528)})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            def shown():
+                time.sleep(.4)
+                return "\n".join(screen_text(vm))
+
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                return since
+
+            since = len(vm.log)
+            vm.send("read data/locked.docx\n")
+            vm.logged("[READ] data/locked.docx: A FILE OF AN OLD OFFICE PROGRAM, OR AN ENCRYPTED ONE: NEITHER IS READ YET", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send(f"fm {path.rsplit('/', 1)[0]}\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            opened = asked(b"\x1b[B\r", f"[READ] OPEN {path}: {len(document)} BYTES, UTF-8, DOCX, 2 CHAPTERS, 3 IN THE CONTENTS, 0 MARKS")
+            vm.logged("[READ] NEVER RUN: MACROS; NOT SHOWN: 1 DELETION", opened)
+            screen = shown()
+            vm.keep("read-docx", vm.screenshot())
+            assert all(canon(text) in screen for text in ("План работ", "сказано[1] не всё; важное.", "День │ Ветер", "1 │ северный", "2 │ южный", "never run: macros; not shown: 1 deletion")) and canon("зачёркнуто") not in screen, screen
+            rows = [line[:80].rstrip() for line in screen.splitlines()]
+            numbered = [next(line for line in rows if canon(words) in line) for words in ("Поднять лампу", "проверить трос", "смазать блок", "Зажечь свет")]
+            assert numbered == [canon(text) for text in ("   1. Поднять лампу", "      1.а) проверить трос", "      1.б) смазать блок", "   2. Зажечь свет")], numbered
+            row, line_shown = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("сказано[1]") in line)
+            vm.tablet_at((line_shown.index("[1]") + 1) * 8 + 4, row * 16 + 8)
+            time.sleep(.1)
+            since = len(vm.log)
+            vm.tablet_click()
+            vm.logged("[READ] A NOTE AT 1:", since)
+            screen = shown()
+            assert canon("Ступеней было двести сорок.") in screen and canon("План работ") in screen, screen
+            vm.send_bytes(b"\x1b")
+            time.sleep(.3)
+            vm.send_bytes(b"c")
+            screen = shown()
+            assert canon("Contents") in screen and all(re.search(r"\d+\.\d % +" + canon(text), screen) for text in ("План работ", "Карта", "Notes")), screen
+            since = asked(b"\x1b[B\r", "[READ] AT 0:")
+            vm.logged("[READ] A PNG OF 160x96 PIXELS SHOWN AS 160x96, READ IN ", since)
+            screen = shown()
+            assert canon("Вот берег.") in screen and canon("Карта берега") in screen, screen
+            picture = vm.screenshot()
+            first = len(picture) - 1280 * 800 * 3
+
+            def big(x, y):
+                n = (x * 7919 + y * 104729 + x * y * 31) % 251
+                return (x * 3 + n // 8) & 255, (y * 5 + n // 4) & 255, n & 255
+            tops = [top for top in range(0, 700, 16) if all(tuple(picture[first + ((top + y) * 1280 + 240 + x) * 3:][:3]) == big(x, y) for y in range(96) for x in range(160))]
+            assert len(tops) == 1, tops
+            asked(b"q", "[READ] DONE")
+            time.sleep(.5)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-docx.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: read on a DOCX document (266-APP-0279): its table, a list numbered in two depths, a deletion and macros said and left out, a note by a press, its contents, a picture beside the text in its own pixels, and an encrypted one refused by name", flush=True)
+
+
 def fat16_chain_link(image, start, name):
     """The FAT16 volume at sector `start` of `image`: (offsets of the FAT entry of the second cluster of root file
     `name` (8.3, upper case) in every FAT copy, its value)."""
@@ -31285,6 +31401,7 @@ def main():
             read_check(args)
             read_book_check(args)
             read_epub_check(args)
+            read_docx_check(args)
             continue
         if suite == "disk":
             disk_suite(args)

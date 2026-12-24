@@ -5,9 +5,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use mind::zip::{Archive, Entry, Error, Limits};
 
-/// Files in an archive, and how many times larger than itself it may be unpacked.
+/// Files in an archive, and the bytes of one and of all of them: only as many are unpacked as `read` is asked for.
 const ENTRIES: usize = 16 * 1024;
-const TIMES: u64 = 8;
+const ENTRY: u64 = 1 << 30;
+const TOTAL: u64 = 8 << 30;
 /// Deflate makes no more of a byte: the sizes themselves are what is bounded.
 const RATIO: u64 = 1100;
 
@@ -15,18 +16,17 @@ const RATIO: u64 = 1100;
 pub struct Files<'a> { archive: Archive<'a>, entries: Vec<Entry<'a>> }
 
 impl<'a> Files<'a> {
-    /// `most`: the bytes of the largest file that is unpacked.
-    pub fn open(bytes: &'a [u8], most: usize) -> Result<Self, Error> {
-        let archive = Archive::open(bytes, Limits { entries: ENTRIES, name: 1024, entry: most as u64, total: TIMES * most as u64, ratio: RATIO })?;
+    pub fn open(bytes: &'a [u8]) -> Result<Self, Error> {
+        let archive = Archive::open(bytes, Limits { entries: ENTRIES, name: 1024, entry: ENTRY, total: TOTAL, ratio: RATIO })?;
         let mut entries: Vec<Entry<'a>> = archive.entries().collect();
         entries.sort_unstable_by_key(|entry| entry.name);
         Ok(Self { archive, entries })
     }
 
     /// Why an archive is refused.
-    pub fn said(error: Error, most: usize) -> String {
+    pub fn said(error: Error) -> String {
         match error {
-            Error::Limit => format!("the archive holds a file larger than {} MB, or too many files", most >> 20),
+            Error::Limit => String::from("the archive holds too many files, or one that is too large"),
             Error::Encrypted => String::from("the archive is encrypted"),
             Error::Name => String::from("the archive has two files of one name, or a name that is none"),
             error => format!("the archive cannot be read: {:?}", error),
