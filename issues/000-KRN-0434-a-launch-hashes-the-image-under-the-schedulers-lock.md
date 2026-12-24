@@ -61,8 +61,10 @@ Made on `claude/000-KRN-0434-the-image-named-by-its-spawner`, on 000-KRN-0431 an
 
 **A wrong number does no harm.** With a loader changed to give every image the number 1, `app`, `view` and `top` were refused while `clock` ran, with no fault, and a second `clock` shared its segments. Once both had ended, `app` started.
 
+**Passed at c8714ea94** (acc1): aarch64 "programs, shell and four CPUs", `ladybird_kernel` with its shared images on 4 CPUs among its suites, and "boot and fault containment".
+
 **Left:**
-- the aarch64 and x86 groups;
+- the x86-64 groups, one CPU among them;
 - the time on a slow board (MOB: the H5), before and after.
 
 ## Related
