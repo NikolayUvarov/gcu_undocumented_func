@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-24, A130 one Wi-Fi log then two incomplete wireless windows) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-24, A132 three handovers, final transfer timeout, loss and rejoin open) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -193,4 +193,8 @@ B125 got a card 2 lease at 176.620 s. Both route changes completed. No wireless 
 
 ### A130, 2026-12-24 UTC
 
-[A130 journals](../docs/boards/poco-c40-wifi.md#a130-usb-recovery-and-late-completions-2026-12-24-utc). The saved profile reached DHCP twice. Neither wireless interval survived a full minute. A matched retry cost comparison is still open.
+[A130 journals](../docs/boards/poco-c40-wifi.md#a130-usb-recovery-and-late-completions-2026-12-24-utc). The saved profile reached DHCP twice. Neither wireless interval survived a full minute. NET accepted the B129 upper bound in place of further matched trials (internal-dev-messages 4a23d0114).
+
+### B131 and A132, 2026-12-24 UTC
+
+[Handset evidence](../docs/boards/poco-c40-wifi.md#b131-and-a132-wireless-handovers-2026-12-24-utc). A132 completed eight log transfers over Wi-Fi across three USB pauses. The ninth timed out. Losing the physical access point and joining again remain untested here.

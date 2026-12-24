@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-24, A130 two data timeouts, B131 teardown and retry checks) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-24, A132 2052 completions, 230 without ACK, B133 latency checks) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -634,3 +634,7 @@ sets of counters on the paired handset and verify wired recovery.
 ### A130, 2026-12-24 UTC
 
 [A130 journals](../docs/boards/poco-c40-wifi.md#a130-usb-recovery-and-late-completions-2026-12-24-utc). Five starts included two CLEAR FLOW stalls, one incomplete EAPOL TX and two data completion timeouts. B131 tests cover the first two paths. The live data timeout remains open.
+
+### B131 and A132, 2026-12-24 UTC
+
+[Handset evidence](../docs/boards/poco-c40-wifi.md#b131-and-a132-wireless-handovers-2026-12-24-utc). B131 missed a completion on the second handover. A132 completed all 2,052 posts counted through 900 s. The last log transfer timed out without a station stop. B133 adds separate ACK and other completion histograms, and bounded late-status observation.
