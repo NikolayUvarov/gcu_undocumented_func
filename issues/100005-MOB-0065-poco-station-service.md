@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-24, B129 hold queue lost three, 336 stack replies, retry comparison pending) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-24, A130 one Wi-Fi log then two incomplete wireless windows) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -190,3 +190,7 @@ B125 got a card 2 lease at 176.620 s. Both route changes completed. No wireless 
 ### B129, 2026-12-24 UTC
 
 [B129 on the handset](../docs/boards/poco-c40-wifi.md#b129-paired-timing-baseline-2026-12-24-utc). Only 141 of 12,152 busy replies occurred within the same millisecond as the preceding busy reply. No acceptance claim for 100005-NET-0136 follows from this baseline.
+
+### A130, 2026-12-24 UTC
+
+[A130 journals](../docs/boards/poco-c40-wifi.md#a130-usb-recovery-and-late-completions-2026-12-24-utc). The saved profile reached DHCP twice. Neither wireless interval survived a full minute. A matched retry cost comparison is still open.

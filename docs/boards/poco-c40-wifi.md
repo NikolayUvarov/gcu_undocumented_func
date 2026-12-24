@@ -1653,3 +1653,74 @@ Private evidence SHA-256
 - First wireless log `ce5d585e63b9ef05ef6e721478253ef73143e7838f03140ceb3efac3f33c4a1a`
 - 95 s host trial `2a109ab27527272bc682fe340c80816f2ec32322df7a8980efd90462974b16f5`
 - Full 500.142 s log before the next update `3fb7d07fa5fa5df1bfcd11009125bf00e2b9af11199ef1845d34c0c2898ade23`
+
+### A130, USB recovery and late completions (2026-12-24 UTC)
+
+A130 paired da85f1d7d with the NET-0136 change 5c9ec828c.
+The driver was unchanged from B129. Same handset, UZ channel 8,
+5 dBm cap, one saved profile, no change in antenna or power policy.
+USB confirmed A at 11.962 s, BOOT0 sequence 365, fallback B.
+These are separate boots. Times below are seconds since their own reset.
+
+1. At 17.971 the WPA2 reply had two completed attempts, status 2
+   on the last. Submission at 310 ms, total 470 ms. Peer IDs retired
+   and STOP succeeded. CLEAR FLOW timed out after 508 ms without a
+   CE1 copy. The peer-delete reply was outstanding and CE2 had work.
+2. At 18.458 a second WPA2 submission at 304 ms had a completed
+   copy but no matching status within 500 ms. No teardown or reuse.
+3. Both keys at 18.321, DHCP at 19.514. The first three data frames
+   were acknowledged. Diagnostics used CE4, TID 0, rate chosen by
+   firmware. Card 2 became default at 108.580. No scan in the log
+   between key installation and failure. During a 95 s USB relay pause,
+   requested one log at 26.58 s, fresh log and heartbeat by 42.6 s.
+   At 163.854 an ordinary data copy lacked a completion at the 500 ms
+   deadline (last HTT type 0x12, two deferred). Final tally 20 no-ACK
+   of 181 completed. Card 2 counted 182 taken, zero unanswered, four
+   with link down through 180.140. USB became default at 207.845.
+   Only 55.274 s of wireless service after the route switch. No full
+   wireless minute to compare. A successful log did not imply a stable link.
+4. At 19.171 three completed attempts had ended without ACK (last
+   submitted at 200 ms, total 298 ms). CLEAR FLOW expired with zero
+   CE1 copies after 500 ms. This time the delete reply was already
+   consumed and CE2 had work. A delayed delete alone cannot account
+   for both stalls. Pending indices do not identify the message.
+
+5. Keys at 19.121, DHCP at 19.427, first three acknowledged. Card 2
+   became default at 106.878. No fresh ready heartbeat for a request
+   after the initial delay. One held frame dropped at 129.123. At
+   130.167 the same 500 ms completion timeout (copy done, HTT 0x12
+   last, two deferred) ended the session after 23.289 s of wireless
+   routing. Four no-ACK of 43 completed. Card 2 counted 47 taken, none
+   unanswered and 17 with link down through 180.041. Card 0 was default
+   at 204.129 after the scheduled 95 s pause. A fresh USB log arrived.
+   Neither short run isolates the effect of the NET-0136 hold timer.
+
+Private SHA-256, in the same order, followed by the transferred log
+and the A130 release. The third and fifth journals include the restored route.
+
+- `40b8b2d14dd7e693636288b3d7b77f4d463c7ed5140ad27467a4e64408ab2a8e`
+- `1173b2e071c8b781be4ca65670ea5ec58f61f21d84b6cefc6cd094c7e9874358`
+- `862339d24aff6f5615b24b4f8ec9a7eb3eb87aae8c9966c411387009cfd8ead3`
+- `b00335712f6d0f62c3137d70585e9f6a939daeb5a8c689f2eb1824211a289fdc`
+- `0da26c282c1e7ab92e8401337d7612e0e0b8428a93e188abc15083f6b53c6d47`
+- `69aa42aa30aa51635f60961f281bfe832682216a48fab44f39b7f73ca3a142a2`
+- `26779f02bbde9c9857d3553a30ad616db49449947e4cc2fc32bf21f6fc75a261`
+
+### B131 checks before installation (2026-12-24 UTC)
+
+Changes cc2a01d47 and paired 63819f9d9 leave data retries, power
+and country unchanged. For a confirmed EAPOL no-ACK, the remaining
+time must cover at least the previous attempt and 125 ms. The shared
+limit stays 500 ms. After STOP, while awaiting the matching HTT pool
+release and a delete response, a quiet CE1 allows a checked CE2 read
+under that same teardown deadline. The WMI response cannot grant
+ownership. A pending CE2 index is no evidence of its contents.
+
+Both trees passed 82 driver tests including withholding a pool release
+until after delete, wrong peer, missing release and stuck copy. On the
+paired tree the six other suites passed 81 tests. Two packages matched
+at 42,573,335 bytes (SHA-256
+`a3deb175b5506912d5aaaeb8008a06b011906cb67b7ab454841eb11d4b83af06`).
+Nine modified bundles with recomputed ZIP CRC were refused. AAVMF
+booted B once, returned to A on unconfirmed B and on a changed
+wcn_wifi.elf, then passed the filesystem check.
