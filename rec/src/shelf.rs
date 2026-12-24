@@ -33,7 +33,7 @@ pub fn stays(thrown: Option<u32>, today: Option<u32>) -> Option<u32> { Some(DAYS
 pub fn title(typed: &str, kind: &str) -> Result<String, &'static str> {
     let name = typed.trim();
     let name = name.strip_suffix(kind).unwrap_or(name).trim_end_matches([' ', '.']);
-    if name.is_empty() { return Err("a recording needs a name"); }
+    if name.is_empty() { return Err("a name is needed"); }
     if name.chars().count() > LONGEST { return Err("the name is too long"); }
     if name.starts_with('.') || name.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c)) { return Err("a name has none of \\ / : * ? \" < > | and does not begin with a dot"); }
     Ok(format!("{}{}", name, kind))

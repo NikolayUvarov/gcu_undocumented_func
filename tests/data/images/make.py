@@ -104,3 +104,45 @@ halves.save(HERE / "halvesprog.jpg", quality=95, subsampling=0, progressive=True
 # Fixed Huffman codes only.
 packer = zlib.compressobj(9, zlib.DEFLATED, 15, 9, zlib.Z_FIXED)
 (HERE / "fixed.zlib").write_bytes(packer.compress(b"MIND Core " * 50 + bytes(range(256))) + packer.flush())
+
+# BMPs of 267-APP-0281, each with Pillow's own decoding beside it: the kinds Pillow writes, and by hand those it only reads.
+BW, BH = 13, 7
+little = picture(BW, BH, lambda x, y: (x * 19 & 255, y * 36 & 255, (x + y) * 12 & 255))
+
+
+def hand(name, bits, rows, extra=b"", packing=0, colours=0, down=False):
+    stride = (BW * bits + 31) // 32 * 4
+    data = b"".join(row.ljust(stride, b"\0") for row in (rows if down else reversed(rows)))
+    offset = 54 + len(extra)
+    head = b"BM" + (offset + len(data)).to_bytes(4, "little") + bytes(4) + offset.to_bytes(4, "little")
+    info = (40, BW, (-BH if down else BH) & 0xFFFFFFFF)
+    head += b"".join(v.to_bytes(4, "little") for v in info) + (1).to_bytes(2, "little") + bits.to_bytes(2, "little")
+    head += b"".join(v.to_bytes(4, "little") for v in (packing, len(data), 2835, 2835, colours, 0))
+    (HERE / name).write_bytes(head + extra + data)
+
+
+def pixels(im):
+    raw = im.tobytes()
+    return [[tuple(raw[(y * BW + x) * 3:][:3]) for x in range(BW)] for y in range(BH)]
+
+
+rows = pixels(little)
+little.save(HERE / "bmp24.bmp")
+little.convert("RGBA").save(HERE / "bmp32.bmp")
+little.convert("L").save(HERE / "bmp8grey.bmp")
+little.quantize(40).save(HERE / "bmp8.bmp")
+little.convert("1").save(HERE / "bmp1.bmp")
+hand("bmp24down.bmp", 24, [b"".join(bytes((b, g, r)) for r, g, b in row) for row in rows], down=True)
+hand("bmp555.bmp", 16, [b"".join((r >> 3 << 10 | g >> 3 << 5 | b >> 3).to_bytes(2, "little") for r, g, b in row) for row in rows])
+masks = b"".join(v.to_bytes(4, "little") for v in (0xF800, 0x7E0, 0x1F))
+hand("bmp565.bmp", 16, [b"".join((r >> 3 << 11 | g >> 2 << 5 | b >> 3).to_bytes(2, "little") for r, g, b in row) for row in rows], masks, 3)
+nibbles = [[(x * 5 + y) % 11 for x in range(BW)] + [0] for y in range(BH)]
+hand("bmp4.bmp", 4, [bytes(row[i] << 4 | row[i + 1] for i in range(0, BW + 1, 2)) for row in nibbles], b"".join(bytes((c * 23, 255 - c * 20, c * 9, 0)) for c in range(11)), 0, 11)
+for name in ("bmp24", "bmp32", "bmp8grey", "bmp8", "bmp1", "bmp24down", "bmp555", "bmp565", "bmp4"):
+    (HERE / f"{name}.bmp.rgb").write_bytes(Image.open(HERE / f"{name}.bmp").convert("RGB").tobytes())
+
+# A photo as a phone held upright writes one: its picture lies on its side, and EXIF says so.
+exif = Image.Exif()
+exif[0x112], exif[0x10F], exif[0x110], exif[0x132] = 6, "MIND", "MIND Phone 1", "2026:12:01 00:00:00"
+exif.get_ifd(0x8769)[0x9003] = "2026:11:30 09:08:07"
+rgb.save(HERE / "exif.jpg", quality=75, exif=exif)

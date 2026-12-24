@@ -6,7 +6,7 @@
 //! desktop's cells nothing covers. Host-tested in tests/wm_host.rs. `aquarium` (000-APP-0171) is a reef of fish drawn
 //! in glyphs, one a cell, under the windows; the information is drawn over its glyphs, outlined, with no box.
 use crate::aquarium::{self, Aquarium};
-use crate::{jpegdec, png};
+use crate::{bmp, jpegdec, png};
 use alloc::{format, string::String, vec, vec::Vec};
 
 /// Where `wm` keeps the configuration, among the user's files.
@@ -687,39 +687,15 @@ impl<'a> Cover<'a> {
     }
 }
 
-// An uncompressed BMP (24 or 32 bits a pixel, rows from the bottom or the top): its size, and its rows top first.
-fn bmp(data: &[u8], rows: &mut dyn FnMut(usize, &[u32])) -> Result<(), &'static str> {
-    const BAD: &str = "not a BMP that can be read (24 or 32 bits a pixel, uncompressed)";
-    let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or(BAD);
-    let u16_at = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).ok_or(BAD);
-    let (offset, w, h) = (u32_at(10)? as usize, u32_at(18)? as i32, u32_at(22)? as i32);
-    let (bits, compression) = (u16_at(28)?, u32_at(30)?);
-    if !(bits == 24 || bits == 32) || !(compression == 0 || (compression == 3 && bits == 32)) || w <= 0 || h == 0 { return Err(BAD); }
-    let (iw, ih) = (w as usize, h.unsigned_abs() as usize);
-    let bytes = bits as usize / 8;
-    let stride = (iw * bytes + 3) & !3;
-    if iw > LIMIT || ih > LIMIT || offset + stride * ih > data.len() { return Err("a BMP cut short, or larger than 8192 pixels a side"); }
-    let mut pixels = vec![0u32; iw];
-    for y in 0..ih {
-        let row = offset + if h > 0 { ih - 1 - y } else { y } * stride;
-        for (x, p) in pixels.iter_mut().enumerate() { let at = row + x * bytes; *p = (data[at + 2] as u32) << 16 | (data[at + 1] as u32) << 8 | data[at] as u32; }
-        rows(y, &pixels);
-    }
-    Ok(())
-}
-
 /// The picture in `data` (a BMP, a PNG or a JPEG, told by its first bytes) scaled to cover `frame` of
 /// `width` × `height` pixels, transparency over DARK; why not when it cannot be read.
 pub fn cover(data: &[u8], frame: &mut [u32], width: usize, height: usize) -> Result<(), &'static str> {
     if width == 0 || height == 0 || frame.len() < width * height { return Err("no frame to cover"); }
-    let size = if data.starts_with(b"BM") && data.len() >= 26 {
-        let u32_at = |at: usize| u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as i32;
-        Some((u32_at(18).max(0) as usize, u32_at(22).unsigned_abs() as usize))
-    } else if data.starts_with(b"\x89PNG") { png::size(data) } else if data.starts_with(&[0xFF, 0xD8]) { jpegdec::size(data) } else { return Err("not a BMP, PNG or JPEG") };
+    let size = if data.starts_with(b"BM") { bmp::size(data) } else if data.starts_with(b"\x89PNG") { png::size(data) } else if data.starts_with(&[0xFF, 0xD8]) { jpegdec::size(data) } else { return Err("not a BMP, PNG or JPEG") };
     let mut cover = Cover::new(frame, width, height, size.ok_or("a picture cut short")?)?;
     let mut take = |y: usize, row: &[u32]| cover.take(y, row);
     match data[0] {
-        b'B' => bmp(data, &mut take)?,
+        b'B' => { bmp::decode(data, LIMIT, &mut take)?; }
         0x89 => { png::decode(data, DARK, LIMIT, &mut take)?; }
         _ => match jpegdec::decode(data, LIMIT, &mut take) {
             Err(jpegdec::PROGRESSIVE) => { jpegdec::progressive(data, LIMIT, &mut take)?; }

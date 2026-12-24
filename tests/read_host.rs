@@ -32,6 +32,8 @@ mod jpegdec;
 #[allow(dead_code)]
 #[path = "../libmind/src/png.rs"]
 mod png;
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
 #[allow(dead_code)]
 #[path = "../libmind/src/picture.rs"]
 mod picture;

@@ -1,16 +1,17 @@
-//! A picture on a screen of cells (268-APP-0264, 266-APP-0276): a JPEG or PNG shrunk as its rows come, so that a large one
-//! is never held whole, and drawn with the quarter blocks (U+2580 to U+259F), four dots of two colours in a cell. No
-//! system calls: tested on the host by tests/play_host.rs.
-use crate::{jpegdec, png};
+//! A picture on a screen (268-APP-0264, 266-APP-0276, 267-APP-0281): a JPEG, PNG or BMP shrunk as its rows come, so that a
+//! large one is never held whole, and drawn in cells with the quarter blocks (U+2580 to U+259F), four dots of two colours in
+//! a cell. No system calls: tested on the host by tests/play_host.rs.
+use crate::{bmp, jpegdec, png};
 use alloc::vec::Vec;
 
-/// The widest or tallest picture read.
-const LIMIT: usize = 4096;
+/// The widest or tallest picture read, and the most pixels one has: a phone's 108 megapixels are read.
+const LIMIT: usize = 16384;
+const AREA: usize = 1 << 27;
 /// Pixels decoded between two calls of `between`.
 const PART: usize = 1 << 16;
 
 pub struct Picture {
-    /// "JPEG", "PROGRESSIVE JPEG" or "PNG", and the size it is stored at.
+    /// "JPEG", "PROGRESSIVE JPEG", "PNG" or "BMP", and the size it is stored at.
     pub kind: &'static str, pub stored: (usize, usize),
     /// An eighth of its size where more was wanted: what a damaged progressive JPEG may still give.
     pub coarse: bool,
@@ -25,22 +26,29 @@ fn channels(p: u32) -> [u32; 3] { [p >> 16 & 255, p >> 8 & 255, p & 255] }
 
 /// Sums of a colour's channels, and how many pixels are in them.
 #[derive(Clone, Copy, Default)]
-struct Sum { channels: [u32; 3], count: u32 }
+struct Sum { channels: [u64; 3], count: u32 }
 
 impl Sum {
-    fn add(&mut self, p: u32) { for (sum, c) in self.channels.iter_mut().zip(channels(p)) { *sum += c; } self.count += 1; }
-    fn mean(&self) -> u32 { self.channels.iter().fold(0, |p, &sum| p << 8 | (sum + self.count / 2) / self.count.max(1)) }
+    fn add(&mut self, p: u32) { for (sum, c) in self.channels.iter_mut().zip(channels(p)) { *sum += c as u64; } self.count += 1; }
+    fn mean(&self) -> u32 { let count = self.count.max(1) as u64; self.channels.iter().fold(0, |p, &sum| p << 8 | ((sum + count / 2) / count) as u32) }
 }
 
 /// A picture shrunk to fit in some dots, never enlarged, from its rows as they come.
 struct Shrink<'b> { rows: usize, width: usize, height: usize, columns: Vec<usize>, sums: Vec<Sum>, dots: Vec<u32>, decoded: usize, between: &'b mut dyn FnMut() }
 
+/// The dots a picture of size (`w`, `h`) is shrunk to, to fit in `most` across and down; it is never enlarged.
+pub fn shrunk((w, h): (usize, usize), most: (usize, usize)) -> (usize, usize) {
+    let (across, down) = (most.0.clamp(1, w), most.1.clamp(1, h));
+    // The side that must shrink more says by how much.
+    if w * down >= h * across { (across, (h * across / w).max(1)) } else { ((w * down / h).max(1), down) }
+}
+
 impl<'b> Shrink<'b> {
-    fn new((w, h): (usize, usize), most: (usize, usize), between: &'b mut dyn FnMut()) -> Self {
-        let (across, down) = (most.0.clamp(1, w), most.1.clamp(1, h));
-        // The side that must shrink more says by how much.
-        let (width, height) = if w * down >= h * across { (across, (h * across / w).max(1)) } else { ((w * down / h).max(1), down) };
-        Self { rows: h, width, height, columns: (0..w).map(|x| x * width / w).collect(), sums: alloc::vec![Sum::default(); width], dots: Vec::with_capacity(width * height), decoded: 0, between }
+    fn new((w, h): (usize, usize), most: (usize, usize), between: &'b mut dyn FnMut()) -> Result<Self, &'static str> {
+        let (width, height) = shrunk((w, h), most);
+        let mut dots = Vec::new();
+        dots.try_reserve_exact(width * height).map_err(|_| "not enough memory for the picture")?;
+        Ok(Self { rows: h, width, height, columns: (0..w).map(|x| x * width / w).collect(), sums: alloc::vec![Sum::default(); width], dots, decoded: 0, between })
     }
 
     fn row(&mut self, y: usize, row: &[u32]) {
@@ -60,24 +68,25 @@ impl<'b> Shrink<'b> {
     }
 }
 
-/// What `data` is, "JPEG" or "PNG", and the size it is stored at; its beginning is enough.
-pub fn size(data: &[u8]) -> Option<(&'static str, (usize, usize))> { png::size(data).map(|size| ("PNG", size)).or_else(|| jpegdec::size(data).map(|size| ("JPEG", size))) }
+/// What `data` is, "JPEG", "PNG" or "BMP", and the size it is stored at; its beginning is enough.
+pub fn size(data: &[u8]) -> Option<(&'static str, (usize, usize))> { png::size(data).map(|size| ("PNG", size)).or_else(|| jpegdec::size(data).map(|size| ("JPEG", size))).or_else(|| bmp::size(data).map(|size| ("BMP", size))) }
 
 impl Picture {
     /// Shrunk to fit in `most` dots across and down; what is clear in it is `under`. `between` is called every `PART`
     /// pixels: a large picture takes longer than the sound that is queued. Of a progressive JPEG an eighth of its size is
     /// read where it is enough (268-APP-0265).
     pub fn decode(data: &[u8], under: u32, most: (usize, usize), between: &mut dyn FnMut()) -> Result<Self, &'static str> {
-        let (kind, stored) = size(data).ok_or("neither a JPEG nor a PNG")?;
+        let (kind, stored) = size(data).ok_or("neither a JPEG, a PNG nor a BMP")?;
         let (w, h) = stored;
-        if w == 0 || h == 0 || w > LIMIT || h > LIMIT { return Err("too large a picture, or an empty one"); }
-        let mut whole = Shrink::new(stored, most, between);
-        let decoded = if kind == "PNG" { png::decode(data, under, LIMIT, &mut |y, row| whole.row(y, row)) } else { jpegdec::decode(data, LIMIT, &mut |y, row| whole.row(y, row)) };
+        if w == 0 || h == 0 || w > LIMIT || h > LIMIT || w * h > AREA { return Err("too large a picture, or an empty one"); }
+        let mut whole = Shrink::new(stored, most, between)?;
+        let row = &mut |y: usize, row: &[u32]| whole.row(y, row);
+        let decoded = match kind { "PNG" => png::decode(data, under, LIMIT, row), "BMP" => bmp::decode(data, LIMIT, row), _ => jpegdec::decode(data, LIMIT, row) };
         if decoded != Err(jpegdec::PROGRESSIVE) { return decoded.and_then(|_| whole.picture(kind, stored)); }
         let (kind, eighth) = ("PROGRESSIVE JPEG", (w.div_ceil(8), h.div_ceil(8)));
         let coarse = whole.width > eighth.0 || whole.height > eighth.1;
         if coarse && jpegdec::progressive(data, LIMIT, &mut |y, row| whole.row(y, row)).is_ok() { return whole.picture(kind, stored); }
-        let mut small = Shrink::new(eighth, most, whole.between);
+        let mut small = Shrink::new(eighth, most, whole.between)?;
         jpegdec::preview(data, LIMIT, &mut |y, row| small.row(y, row))?;
         Ok(Picture { coarse, ..small.picture(kind, stored)? })
     }

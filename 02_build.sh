@@ -197,6 +197,7 @@ USER_CRATES=(
     "play:play:play.elf"
     "rec:rec:rec.elf"
     "read:read:read.elf"
+    "gallery:gallery:gallery.elf"
     "panelgrid:panelgrid:panelgrid.elf"
     "skeleton:skeleton:skeleton.elf"
     "lend:lend:lend.elf"
