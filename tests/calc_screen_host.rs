@@ -68,6 +68,8 @@ mod ods_charts;
 mod package;
 #[path = "../calc/src/xlsx.rs"]
 mod xlsx;
+#[path = "../calc/src/xlsx_charts.rs"]
+mod xlsx_charts;
 #[path = "../calc/src/xlsx_filters.rs"]
 mod xlsx_filters;
 #[path = "../calc/src/xlsx_rules.rs"]
@@ -1541,10 +1543,16 @@ fn charts_are_made_and_shown() {
     ctrl(&mut s, 'u');
     assert_eq!(s.work.look().charts.len(), 2);
     assert_eq!(files::lost(&s.work.book, 0, files::Kind::Ods), Vec::<String>::new());
-    for path in ["a.csv", "a.xlsx"] { assert!(files::lost(&s.work.book, 0, files::kind_of(path, Locale::default()).unwrap()).contains(&"2 charts".into()), "{path}"); }
-    let opened = files::open(&s.bytes(None), "a.ods", false, Locale::default()).unwrap();
-    assert_eq!(opened.said, "With 2 charts: F11 on their sheet");
-    s.opened(opened);
+    let kind = |path: &str| files::kind_of(path, Locale::default()).unwrap();
+    assert!(files::lost(&s.work.book, 0, kind("a.csv")).contains(&"2 charts".into()));
+    assert_eq!(files::lost(&s.work.book, 0, kind("a.xlsx")), Vec::<String>::new());
+    for path in ["a.xlsx", "a.ods"] {
+        s.file.kind = kind(path);
+        let opened = files::open(&s.bytes(None), path, false, Locale::default()).unwrap();
+        assert_eq!(opened.said, "With 2 charts: F11 on their sheet");
+        s.opened(opened);
+        assert_eq!(s.work.look().charts.len(), 2);
+    }
     assert_eq!(s.work.look().charts.iter().map(|chart| chart.called()).collect::<Vec<_>>(), ["Sales", "Chart 2"]);
     // Points have x before them without being told so.
     let mut s = new();

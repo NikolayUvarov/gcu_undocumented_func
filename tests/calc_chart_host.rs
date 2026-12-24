@@ -1,4 +1,4 @@
-//! Host tests of `calc`'s charts (calc/src/chart.rs, plot.rs, ods_charts.rs, 259-APP-0300): what of a table is shown, how a
+//! Host tests of `calc`'s charts (calc/src/chart.rs, plot.rs, ods_charts.rs, xlsx_charts.rs, 259-APP-0300, 0301): what of a table is shown, how a
 //! chart follows its cells, scales, bars of text, pictures, and files with charts of LibreOffice's and our own.
 #![allow(dead_code)]
 extern crate alloc;
@@ -54,6 +54,8 @@ mod plot;
 mod font16;
 #[path = "../calc/src/xlsx.rs"]
 mod xlsx;
+#[path = "../calc/src/xlsx_charts.rs"]
+mod xlsx_charts;
 #[path = "../calc/src/xlsx_filters.rs"]
 mod xlsx_filters;
 #[path = "../calc/src/xlsx_rules.rs"]
@@ -365,6 +367,8 @@ fn any_chart(dice: &mut Dice, book: &Book) -> Chart {
     if dice.of(4) == 0 { chart.series[0].name = Named::Text("Its \"own\" & name".into()); }
     if dice.of(2) == 0 { chart.place.cell = Some((dice.of(12) as u32, dice.of(40) as u32)); }
     chart.place.offset = (dice.of(100) as f64 / 64.0, dice.of(100) as f64 / 64.0);
+    // Inside its cell.
+    if chart.place.cell.is_some() { chart.place.offset = (chart.place.offset.0 * 0.4, chart.place.offset.1 * 0.13); }
     chart
 }
 
@@ -482,6 +486,27 @@ fn our_charts_there_and_back() {
         let again = ods::write(&back.book, back.at, None);
         let twice = ods::write(&ods::read(&again, PLAIN).unwrap().book, back.at, None);
         assert!(again == twice);
+        // As a workbook, and from there on.
+        let bytes = xlsx::write(&book, At { sheet: 0, column: 0, row: 0 }, Default::default(), None);
+        let back = xlsx::read(&bytes, PLAIN).unwrap();
+        assert!(back.left.is_empty(), "{:?}", back.left);
+        let (a, b) = (charts(&book), charts(&back.book));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            let mut a = (**a).clone();
+            for (index, series) in a.series.iter_mut().enumerate() { series.colour = if a.kind == Kind::Pie { None } else { Some(series.colour.unwrap_or_else(|| chart::colour(index))) }; }
+            a.legend = b.legend;
+            // What a chart of its kind has no place for.
+            if matches!(a.kind, Kind::Points | Kind::Pie) { a.stack = Stack::Beside; }
+            if a.kind == Kind::Pie { (a.titles, a.bounds) = Default::default(); }
+            assert!(b.legend || a.series.len() == 1);
+            same(&a, b);
+            let kept = b.kept.as_ref().unwrap();
+            assert!(kept.office && kept.every && kept.more.is_empty(), "{:?}", kept.more);
+        }
+        let again = xlsx::write(&back.book, back.at, Default::default(), None);
+        let twice = xlsx::write(&xlsx::read(&again, PLAIN).unwrap().book, back.at, Default::default(), None);
+        assert!(again == twice);
     }
 }
 
@@ -492,11 +517,11 @@ fn what_is_not_shown_is_told() {
     let document = |class: &str, plot: &str, more: &str| format!("<office:document-content><office:automatic-styles><style:style style:name=\"p\" style:family=\"chart\"><style:chart-properties {plot}/></style:style></office:automatic-styles><office:body><office:chart><chart:chart chart:class=\"chart:{class}\"><chart:plot-area chart:style-name=\"p\" table:cell-range-address=\"Sheet1.A1:Sheet1.B6\"><chart:axis chart:dimension=\"x\" chart:name=\"primary-x\"><chart:categories table:cell-range-address=\"Sheet1.A2:Sheet1.A6\"/></chart:axis>{more}</chart:plot-area></chart:chart></office:chart></office:body></office:document-content>");
     let series = "<chart:series chart:values-cell-range-address=\"Sheet1.B2:Sheet1.B6\" chart:label-cell-address=\"Sheet1.B1\"/>";
     let read = |text: &str| ods_charts::read(text.as_bytes(), None, &framed, &book);
-    let more = |class: &str, plot: &str, with: &str| { let chart = read(&document(class, plot, with)).unwrap().unwrap(); (chart.kind, chart.kept.as_ref().unwrap().more.join("; ")) };
+    let more = |class: &str, plot: &str, with: &str| { let chart = read(&document(class, plot, with)).unwrap().unwrap().0; (chart.kind, chart.kept.as_ref().unwrap().more.join("; ")) };
     assert_eq!(more("bar", "", series), (Kind::Columns, String::new()));
     assert_eq!(more("bar", "chart:vertical=\"true\"", series), (Kind::Bars, String::new()));
     // Without a word on hidden cells they are shown.
-    for (says, hidden) in [("", true), ("chart:include-hidden-cells=\"true\"", true), ("chart:include-hidden-cells=\"false\"", false)] { assert_eq!(read(&document("bar", says, series)).unwrap().unwrap().hidden, hidden, "{says}"); }
+    for (says, hidden) in [("", true), ("chart:include-hidden-cells=\"true\"", true), ("chart:include-hidden-cells=\"false\"", false)] { assert_eq!(read(&document("bar", says, series)).unwrap().unwrap().0.hidden, hidden, "{says}"); }
     assert_eq!(more("bar", "chart:three-dimensional=\"true\"", series), (Kind::Columns, "three dimensions".into()));
     assert_eq!(more("bar", "chart:data-label-number=\"value\"", series), (Kind::Columns, "the values at its marks".into()));
     assert_eq!(more("radar", "", series), (Kind::Lines, "a net: it is shown as lines".into()));
@@ -512,7 +537,7 @@ fn what_is_not_shown_is_told() {
     assert_eq!(refused(&document("bar", "", &series.replace("Sheet1.B2", "Gone.B2"))), "charts of cells in several places");
     assert!(read("<office:document-content><office:body><office:text/></office:body></office:document-content>").is_none(), "a text, no chart");
     // A series that is a name only.
-    let chart = read(&document("bar", "", "<chart:series chart:values-cell-range-address=\"Sheet1.B2:Sheet1.B6\" loext:label-string=\"&quot;All &amp; sundry&quot;\"/>")).unwrap().unwrap();
+    let chart = read(&document("bar", "", "<chart:series chart:values-cell-range-address=\"Sheet1.B2:Sheet1.B6\" loext:label-string=\"&quot;All &amp; sundry&quot;\"/>")).unwrap().unwrap().0;
     assert_eq!(chart.series, [Series { name: Named::Text("All & sundry".into()), values: area("B2:B6"), across: None, colour: None }]);
 }
 
@@ -528,7 +553,7 @@ fn damaged_charts_do_no_harm() {
         for round in 0..1000 {
             let mut bytes = whole.clone();
             if round % 2 == 0 { for _ in 0..dice.of(12) { let at = dice.of(bytes.len() as u64) as usize; bytes[at] = b"<>/\"='0:.;["[dice.of(11) as usize]; } } else { let from = dice.of(bytes.len() as u64) as usize; let to = (from + dice.of(400) as usize).min(bytes.len()); bytes.drain(from..to); }
-            if let Some(Ok(chart)) = ods_charts::read(&bytes, None, &framed, &book) {
+            if let Some(Ok((chart, _))) = ods_charts::read(&bytes, None, &framed, &book) {
                 read += 1;
                 painted(&chart, &book, 300, 200, None);
                 chart::text(&chart, &Data::of(&chart, &book), 60);
@@ -537,6 +562,164 @@ fn damaged_charts_do_no_harm() {
         }
     }
     assert!(read > 500, "{read}");
+}
+
+/// A chart's document as Excel writes one, its spaces taken out: `plot` within the plot's area, `more` after it.
+fn office(plot: &str, more: &str) -> String {
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:date1904 val=\"0\"/><c:chart><c:plotArea><c:layout/>{plot}</c:plotArea><c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>{more}</c:chartSpace>")
+}
+/// A series of the second column with its numbers beside it, what it looks like, and what stands after that.
+fn one(number: u32, column: &str, look: &str, rest: &str) -> String {
+    let values = "<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>7</c:v></c:pt></c:numCache>";
+    format!("<c:ser><c:idx val=\"{number}\"/><c:order val=\"{number}\"/><c:tx><c:strRef><c:f>Sheet1!${column}$1</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>Old</c:v></c:pt></c:strCache></c:strRef></c:tx>{look}{rest}<c:cat><c:strRef><c:f>Sheet1!$A$2:$A$6</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>Old</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Sheet1!${column}$2:${column}$6</c:f>{values}</c:numRef></c:val></c:ser>")
+}
+const AXES: &str = "<c:catAx><c:axId val=\"1\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:crossAx val=\"2\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:scaling><c:orientation val=\"minMax\"/><c:max val=\"300\"/><c:min val=\"-50\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"l\"/><c:majorGridlines/><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Thousands</a:t></a:r><a:r><a:t> &amp; more</a:t></a:r></a:p><a:p><a:r><a:t>a month</a:t></a:r></a:p></c:rich></c:tx></c:title><c:crossAx val=\"1\"/><c:majorUnit val=\"50\"/></c:valAx>";
+
+#[test]
+fn charts_as_excel_writes_them() {
+    let mut book = book(SALES);
+    book.name("Norths", Some(area("B2:B6"))).unwrap();
+    let framed = ods_charts::Framed { sheet: 0, object: "xl/charts/chart1.xml".into(), name: "Chart 1".into(), place: Default::default() };
+    let colours = xlsx_styles::Colours::new();
+    let read = |text: &str| xlsx_charts::read(text.as_bytes(), vec![("chartStyle", b"<cs/>".to_vec())], &framed, &book, &colours);
+    let axes = "<c:axId val=\"1\"/><c:axId val=\"2\"/>";
+    let fill = |colour: &str| format!("<c:spPr><a:solidFill>{colour}</a:solidFill><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"010203\"/></a:solidFill></a:ln></c:spPr>");
+    let bars = |more: &str, rest: &str| office(&format!("<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>{}{}{more}{axes}</c:barChart>{AXES}{rest}", one(1, "C", &fill("<a:schemeClr val=\"accent2\"><a:lumMod val=\"50000\"/></a:schemeClr>"), ""), one(0, "B", &fill("<a:srgbClr val=\"AA5500\"><a:alpha val=\"50000\"/></a:srgbClr>"), "")), "");
+    let (chart, lost) = read(&bars("", "")).unwrap().unwrap();
+    assert!(lost.is_empty());
+    assert_eq!((chart.kind, chart.stack, chart.table(), chart.bounds, chart.titles[1].as_str(), chart.title.as_str(), chart.hidden), (Kind::Columns, Stack::Beside, Some(Table { cells: area("A1:C6"), titled: true, named: true, by_rows: false }), Bounds { from: Some(-50.0), to: Some(300.0), step: Some(50.0) }, "Thousands & more a month", "", false));
+    // By its order the second comes first; and a colour of the theme is made darker.
+    assert_eq!(chart.series.iter().map(|series| series.colour).collect::<Vec<_>>(), [Some(0xAA5500), Some(0x632523)], "{:x?}", chart.series);
+    let kept = chart.kept.as_ref().unwrap();
+    assert!(kept.office && kept.every && kept.more.is_empty() && kept.parts.len() == 2 && kept.addresses.len() == 5);
+    assert!(!String::from_utf8_lossy(&kept.parts[0].1).contains("Cache") && String::from_utf8_lossy(&kept.parts[0].1).contains("lumMod"), "the numbers its cells had are not kept");
+    // As long as its cells are where they were, it is what it was.
+    assert_eq!(xlsx_charts::write(&chart, &book, &book).unwrap(), kept.parts);
+    let moved = chart.moved(area("A1:D6"), At { sheet: 0, column: 2, row: 9 });
+    let parts = xlsx_charts::write(&moved, &book, &book).unwrap();
+    let text = String::from_utf8(parts[0].1.clone()).unwrap();
+    assert!(parts.len() == 2 && text.contains("<c:f>Sheet1!$C$11:$C$15</c:f>") && text.contains("<c:f>Sheet1!$E$10</c:f>") && text.contains("lumMod") && !text.contains("$B$"), "{text}");
+    let more = |text: &str| { let (chart, _) = read(text).unwrap().unwrap(); (chart.kind, chart.kept.map_or(String::from("not kept"), |kept| kept.more.join("; "))) };
+    let second = AXES.replace("val=\"1\"/>", "val=\"3\"/>").replace("val=\"2\"/>", "val=\"4\"/>");
+    let line = format!("<c:lineChart><c:grouping val=\"standard\"/>{}<c:axId val=\"3\"/><c:axId val=\"4\"/></c:lineChart>{second}", one(2, "D", "", ""));
+    assert_eq!(more(&bars("", &line)), (Kind::Columns, "series of other kinds beside the first; a second scale".into()));
+    assert_eq!(more(&bars("", &line.replace("<c:delete val=\"0\"/>", "<c:delete val=\"1\"/>"))).1, "series of other kinds beside the first", "an axis nobody sees");
+    assert_eq!(more(&bars("<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"1\"/></c:dLbls>", "<c:dTable><c:showKeys val=\"1\"/></c:dTable>")).1, "the values at its marks; the table under it");
+    assert_eq!(more(&bars("<c:dLbls><c:showLegendKey val=\"1\"/><c:showVal val=\"0\"/></c:dLbls>", "")).1, "");
+    let kind = |kind: &str, rest: &str| office(&format!("<c:{kind}>{}{axes}</c:{kind}>{AXES}", one(0, "B", "", rest)), "");
+    assert_eq!(more(&kind("bar3DChart", "")), (Kind::Columns, "three dimensions".into()));
+    assert_eq!(more(&kind("areaChart", "<c:trendline><c:name>x</c:name><c:trendlineType val=\"linear\"/></c:trendline>")), (Kind::Lines, "areas: they are shown as lines; trend lines and error bars".into()));
+    assert_eq!(more(&kind("radarChart", "")).0, Kind::Lines);
+    assert_eq!(more(&kind("stockChart", "")).0, Kind::Lines);
+    assert_eq!(more(&kind("doughnutChart", "<c:dPt><c:idx val=\"0\"/></c:dPt>")), (Kind::Pie, "rings: the first is shown as a pie".into()));
+    assert_eq!(more(&kind("lineChart", "<c:dPt><c:idx val=\"0\"/></c:dPt>")), (Kind::Lines, "colours of single marks".into()));
+    assert_eq!(more(&kind("barChart", "").replace("minMax", "maxMin")), (Kind::Columns, "a scale the other way round; its places the other way round".into()));
+    // A picture in it: it is read, and not kept.
+    let (chart, lost) = read(&bars("", "").replace("</c:chartSpace>", "<c:userShapes r:id=\"rId1\"/></c:chartSpace>")).unwrap().unwrap();
+    assert!(chart.kept.is_none() && lost == ["pictures and shapes in charts"]);
+    // Bars go up, unless the file says the other way round.
+    let lying = |way: &str| read(&bars("", "").replacen("val=\"col\"", "val=\"bar\"", 1).replacen("minMax", way, 1)).unwrap().unwrap().0;
+    assert!(lying("minMax").upwards && !lying("maxMin").upwards && lying("minMax").kind == Kind::Bars && lying("maxMin").kept.unwrap().more.is_empty());
+    // Points: each has its own x in the file, and here they share what is the same.
+    let point = |number: u32, x: &str, y: &str, look: &str| format!("<c:ser><c:idx val=\"{number}\"/><c:order val=\"{number}\"/>{look}<c:marker><c:symbol val=\"circle\"/><c:spPr><a:solidFill><a:srgbClr val=\"00FF0{number}\"/></a:solidFill></c:spPr></c:marker>{}<c:yVal><c:numRef><c:f>Sheet1!{y}</c:f></c:numRef></c:yVal></c:ser>", if x.is_empty() { String::new() } else { format!("<c:xVal><c:numRef><c:f>Sheet1!{x}</c:f></c:numRef></c:xVal>") });
+    let points = |series: &str| read(&office(&format!("<c:scatterChart><c:scatterStyle val=\"lineMarker\"/>{series}{axes}</c:scatterChart>{}", AXES.replace("catAx", "valAx")), "")).unwrap().unwrap().0;
+    let bare = "<c:spPr><a:ln w=\"28575\"><a:noFill/></a:ln></c:spPr>";
+    let chart = points(&(point(0, "$B$2:$B$6", "$C$2:$C$6", bare) + &point(1, "$B$2:$B$6", "$D$2:$D$6", bare)));
+    assert_eq!((chart.kind, chart.names, chart.series.iter().map(|series| (series.values, series.across, series.colour)).collect::<Vec<_>>()), (Kind::Points, Some(area("B2:B6")), vec![(area("C2:C6"), None, Some(0x00FF00)), (area("D2:D6"), None, Some(0x00FF01))]));
+    assert!(chart.kept.as_ref().unwrap().more.is_empty() && chart.kept.as_ref().unwrap().every);
+    let chart = points(&(point(0, "", "$C$2:$C$6", "") + &point(1, "$B$2:$B$6", "$D$2:$D$6", bare)));
+    assert_eq!((chart.names, chart.series[0].across, chart.series[1].across), (None, None, Some(area("B2:B6"))), "the first has none: its places are counted");
+    assert_eq!(chart.kept.as_ref().unwrap().more, ["lines between its points"]);
+    // Titles, of a cell too: it stays one as long as the chart's cells do.
+    let titled = bars("", "").replace("<c:plotArea>", "<c:title><c:tx><c:strRef><c:f>Sheet1!$A$1</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>From a cell</c:v></c:pt></c:strCache></c:strRef></c:tx></c:title><c:plotArea>");
+    let chart = read(&titled).unwrap().unwrap().0;
+    assert_eq!((chart.title.as_str(), &chart.kept.as_ref().unwrap().more[..], chart.kept.as_ref().unwrap().every), ("From a cell", &["a title taken from a cell: it is a text here"][..], false));
+    assert_eq!(xlsx_charts::write(&chart, &book, &book).unwrap().len(), 2);
+    let parts = xlsx_charts::write(&chart.moved(area("A1:D6"), At { sheet: 0, column: 2, row: 9 }), &book, &book).unwrap();
+    assert!(parts.len() == 1 && String::from_utf8_lossy(&parts[0].1).contains("<a:t>From a cell</a:t>"), "moved, it is one of ours");
+    // Names, and what is none of the book's cells.
+    let of = |cells: &str| read(&bars("", "").replace("Sheet1!$B$2:$B$6", cells)).unwrap().map(|(chart, _)| chart.series[0].values);
+    for name in ["Norths", "Sheet1!Norths", "[0]!Norths", "'Book 1.xlsx'!Norths", "Sheet1!$B$6:$B$2"] { assert_eq!(of(name), Ok(area("B2:B6")), "{name}"); }
+    assert_eq!(of("(Sheet1!$B$2:$B$3,Sheet1!$B$5:$B$6)"), Err("charts of cells in several places"));
+    assert_eq!(of("[1]Sheet1!$B$2:$B$6"), Err("charts of cells in other files"));
+    assert_eq!(of("Sheet1!#REF!"), Err("charts whose cells are gone"));
+    assert_eq!(read(&bars("", "").replace("<c:numRef><c:f>Sheet1!$B$2:$B$6</c:f>", "<c:numLit>").replace("</c:numRef></c:val></c:ser></c:barChart>", "</c:numLit></c:val></c:ser></c:barChart>")).unwrap().map(|_| ()), Err("charts with numbers of their own"));
+    assert_eq!(read(&kind("bubbleChart", "")).unwrap().map(|_| ()), Err("charts of kinds calc has not"));
+    assert_eq!(read(&office("", "")).unwrap().map(|_| ()), Err("charts of kinds calc has not"));
+    assert!(read("<xdr:wsDr/>").is_none());
+    // Damaged ones do no harm.
+    let (whole, mut dice, mut seen) = (titled + &bars("", &line), Dice(9), 0);
+    for round in 0..3000 {
+        let mut text = whole.clone().into_bytes();
+        if round % 2 == 0 { for _ in 0..dice.of(12) { let at = dice.of(text.len() as u64) as usize; text[at] = b"<>/\"='0:.;["[dice.of(11) as usize]; } } else { let from = dice.of(text.len() as u64) as usize; let to = (from + dice.of(400) as usize).min(text.len()); text.drain(from..to); }
+        if let Some(Ok((chart, _))) = xlsx_charts::read(&text, Vec::new(), &framed, &book, &colours) {
+            seen += 1;
+            painted(&chart, &book, 300, 200, None);
+            xlsx_charts::write(&chart, &book, &book);
+            xlsx_charts::write(&chart.moved(area("A1:D6"), At { sheet: 0, column: 2, row: 9 }), &book, &book);
+        }
+    }
+    assert!(seen > 500, "{seen}");
+}
+
+#[test]
+fn where_a_drawing_puts_its_charts() {
+    let mut work = Work::new(book(SALES));
+    let relation = |id: &str, kind: &str, target: &str| xlsx::Relation { id: id.into(), kind: kind.into(), target: target.into() };
+    let relations = [relation("rId1", "chart", "xl/charts/chart1.xml"), relation("rId2", "chartEx", "xl/charts/chartEx1.xml"), relation("rId3", "image", "xl/media/image1.png")];
+    let corner = |name: &str, of: [i64; 4]| format!("<xdr:{name}><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{name}>", of[0], of[1], of[2], of[3]);
+    let frame = |id: &str| format!("<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"2\" name=\"Its &amp; name\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"5\" y=\"5\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData><c:chart r:id=\"{id}\"/></a:graphicData></a:graphic></xdr:graphicFrame>");
+    let two = |from, to, what: &str| format!("<xdr:twoCellAnchor editAs=\"oneCell\">{}{}{what}<xdr:clientData/></xdr:twoCellAnchor>", corner("from", from), corner("to", to));
+    let drawing = [
+        two([4, 457_200, 8, 0], [11, 304_800, 22, 76_200], &frame("rId1")),
+        format!("<xdr:oneCellAnchor>{}<xdr:ext cx=\"1828800\" cy=\"914400\"/>{}<xdr:clientData/></xdr:oneCellAnchor>", corner("from", [1, 0, 2, 0]), frame("rId1")),
+        format!("<xdr:absoluteAnchor><xdr:pos x=\"914400\" y=\"457200\"/><xdr:ext cx=\"1828800\" cy=\"914400\"/>{}<xdr:clientData/></xdr:absoluteAnchor>", frame("rId1")),
+        two([0, 0, 0, 0], [1, 0, 1, 0], "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"5\" name=\"Picture\"/></xdr:nvPicPr></xdr:pic>"),
+        two([0, 0, 0, 0], [1, 0, 1, 0], &format!("<mc:AlternateContent><mc:Choice Requires=\"cx1\">{}</mc:Choice><mc:Fallback><xdr:sp/></mc:Fallback></mc:AlternateContent>", frame("rId2").replace("c:chart", "cx:chart"))),
+    ].concat();
+    let drawing = format!("<xdr:wsDr>{drawing}</xdr:wsDr>");
+    let (all, newer, others) = xlsx_charts::placed(drawing.as_bytes(), &relations, 0, &work.book);
+    assert_eq!((all.len(), newer, others), (3, 1, 1));
+    assert!(all.iter().all(|one| one.name == "Its & name" && one.object == "xl/charts/chart1.xml"));
+    let near = |place: chart::Place, cell, offset: (f64, f64), size: (f64, f64)| { let all = [(place.offset.0, offset.0), (place.offset.1, offset.1), (place.size.0, size.0), (place.size.1, size.1)]; assert!(place.cell == cell && all.iter().all(|(a, b)| (a - b).abs() < 1e-6), "{place:?}"); };
+    // Seven columns of 64 dots and fourteen rows of 20.
+    near(all[0].place, Some((4, 8)), (0.5, 0.0), (7.0 * 64.0 / 96.0 - 0.5 + 1.0 / 3.0, 14.0 * 20.0 / 96.0 + 1.0 / 12.0));
+    near(all[1].place, Some((1, 2)), (0.0, 0.0), (2.0, 1.0));
+    near(all[2].place, None, (1.0, 0.5), (2.0, 1.0));
+    // A hidden column under it is no part of its width.
+    work.relook("a column", |look| { look.widths.insert(5, 0); });
+    near(xlsx_charts::placed(drawing.as_bytes(), &relations, 0, &work.book).0[0].place, Some((4, 8)), (0.5, 0.0), (6.0 * 64.0 / 96.0 - 0.5 + 1.0 / 3.0, 14.0 * 20.0 / 96.0 + 1.0 / 12.0));
+    // One further from its cell than this is wide or high is written from the cell it is over.
+    let look = &work.book.sheet(0).unwrap().look;
+    let far = Chart { place: chart::Place { cell: Some((4, 8)), offset: (100.0 / 96.0, 45.0 / 96.0), size: (2.0, 1.0) }, ..Chart::default() };
+    let written = xlsx_charts::drawing([&far].into_iter(), look);
+    assert!(written.contains(&corner("from", [6, 36 * 9525, 10, 5 * 9525])), "{written}");
+    let relations = [relation("rId1", "chart", "xl/charts/chart1.xml")];
+    near(xlsx_charts::placed(written.as_bytes(), &relations, 0, &work.book).0[0].place, Some((6, 10)), (36.0 / 96.0, 5.0 / 96.0), (2.0, 1.0));
+}
+
+#[test]
+fn from_one_kind_of_file_to_another() {
+    // LibreOffice's charts as a workbook of ours: what goes with them alone is told, and nothing else is lost.
+    let opened = ods::read(&std::fs::read("tests/data/calc/charts.ods").unwrap(), PLAIN).unwrap();
+    let bytes = xlsx::write(&opened.book, opened.at, Default::default(), None);
+    let back = xlsx::read(&bytes, PLAIN).unwrap();
+    assert!(back.left.is_empty(), "{:?}", back.left);
+    for (a, b) in charts(&opened.book).iter().zip(charts(&back.book)) {
+        assert_eq!((&a.name, a.kind, a.stack, &a.title, &a.titles, a.bounds, a.names, a.hidden, a.upwards), (&b.name, b.kind, b.stack, &b.title, &b.titles, b.bounds, b.names, b.hidden, b.upwards));
+        assert_eq!(a.series.iter().map(|series| (&series.name, series.values, series.across)).collect::<Vec<_>>(), b.series.iter().map(|series| (&series.name, series.values, series.across)).collect::<Vec<_>>());
+        assert!((a.place.size.0 - b.place.size.0).abs() < 1e-3 && a.place.cell == b.place.cell);
+    }
+    // And the same, which LibreOffice made a workbook of.
+    let theirs = xlsx::read(&std::fs::read("tests/data/calc/charts.xlsx").unwrap(), PLAIN).unwrap();
+    assert!(theirs.left.is_empty(), "{:?}", theirs.left);
+    let theirs = charts(&theirs.book);
+    assert_eq!(theirs.len(), 9);
+    for (a, b) in charts(&opened.book).iter().zip(&theirs) {
+        assert_eq!((a.kind, a.stack, &a.title, &a.titles, a.bounds, a.names, a.upwards), (b.kind, b.stack, &b.title, &b.titles, b.bounds, b.names, b.upwards), "{}", a.name);
+        assert_eq!(a.series.iter().map(|series| (&series.name, series.values, series.across)).collect::<Vec<_>>(), b.series.iter().map(|series| (&series.name, series.values, series.across)).collect::<Vec<_>>(), "{}", a.name);
+        assert!((a.place.size.0 - b.place.size.0).abs() < 0.3 && (a.place.size.1 - b.place.size.1).abs() < 0.3, "{:?} {:?}", a.place, b.place);
+    }
 }
 
 // Pictures of a file's charts, to be looked at: LOOK is a directory, BOOK the file.

@@ -11339,7 +11339,7 @@ def calc_script_check(vm):
 
 
 def calc_charts_check(vm):
-    """259-APP-0300: `calc`'s charts in the console: one made of the cells around the cursor and shown as lines of text, kept
+    """259-APP-0300, 259-APP-0301: `calc`'s charts in the console: one made of the cells around the cursor and shown as lines of text, kept
     by the file, changed in the list, taken away and back, told when a file cannot have it, and printed for a script."""
     def keys(data, text, timeout=10):
         vm.send_bytes(data)
@@ -11379,13 +11379,22 @@ def calc_charts_check(vm):
     keys(b"\x1b[3~", "UNDO=2/0 CHANGED FILE=data/charts.ods")
     keys(b"\x15", "UNDO=1/1 CHANGED FILE=data/charts.ods SAID=Undone")
     keys(save_as, "DIALOG=SAVEAS")
-    keys(b"\x7f" * len("ods") + b"xlsx\r", "DIALOG=LOSES")
+    keys(b"\x7f" * len("ods") + b"csv\r", "DIALOG=LOSES")
     keys(b"\x1b", "UNDO=1/1 CHANGED FILE=data/charts.ods")
     keys(f4, "SAID=Saved")
+    # 259-APP-0301: a workbook has it as well.
+    keys(save_as, "DIALOG=SAVEAS")
+    keys(b"\x7f" * len("ods") + b"xlsx\r", "FILE=data/charts.xlsx SAID=Saved")
     vm.send_bytes(f10)
     leave()
-    assert told("calc data/charts.ods --line --charts") == ["Sheet1\tChart 1\tLines\tSales"]
-    print("PASS: calc's charts in the console (259-APP-0300): bars of the table around the cursor as lines of text, kept by the .ods file, listed and printed without a screen, changed to lines in the list, taken away and back, and told of before a workbook that cannot have it", flush=True)
+    for file in ("charts.ods", "charts.xlsx"): assert told(f"calc data/{file} --line --charts") == ["Sheet1\tChart 1\tLines\tSales"], file
+    assert told("calc data/charts.xlsx --line --chart sales") == told("calc data/charts.ods --line --chart sales")
+    vm.send_bytes(b"calc data/charts.xlsx\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "SAID=With a chart: F11 on its sheet" in line, line
+    vm.send_bytes(f10)
+    leave()
+    print("PASS: calc's charts in the console (259-APP-0300, 259-APP-0301): bars of the table around the cursor as lines of text, kept by the .ods file, listed and printed without a screen, changed to lines in the list, taken away and back, told of before a file that cannot have it, and the same in a workbook", flush=True)
 
 
 def calc_large_check(args):
@@ -11490,11 +11499,15 @@ def edit_suite(args):
             assert {"Object 1/content.xml", "content.xml"} <= set(book.namelist()), book.namelist()
             chart = book.read("Object 1/content.xml").decode()
             assert 'chart:class="chart:line"' in chart and chart.count("<chart:series ") == 2 and 'Sheet1.C2:Sheet1.C4' in chart, chart
+        with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/charts.xlsx"))) as book:
+            chart = book.read("xl/charts/chart1.xml").decode()
+            assert "<c:lineChart>" in chart and chart.count("<c:ser>") == 2 and "<c:f>Sheet1!$C$2:$C$4</c:f>" in chart, chart
+            assert 'r:id="rId1"' in book.read("xl/drawings/drawing1.xml").decode() and "<drawing " in book.read("xl/worksheets/sheet1.xml").decode()
         assert mtools("mtype", "-i", part, "::/data/edit.txt") == "Line one\nВторая строка\n".encode()
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "charts.ods", "costs.csv", "costs.ods", "costs.xlsx", "costs2.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "said.tsv", "table.ods", "their.ods", "their.xlsx", "theirs.csv"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "charts.ods", "charts.xlsx", "costs.csv", "costs.ods", "costs.xlsx", "costs2.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "said.tsv", "table.ods", "their.ods", "their.xlsx", "theirs.csv"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
         # calc's files as other programs see them.

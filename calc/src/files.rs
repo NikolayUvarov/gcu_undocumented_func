@@ -88,8 +88,14 @@ fn charts(book: &Book) -> impl Iterator<Item = &Rc<Chart>> { book.sheets().iter(
 /// What a book has that a file of this kind does not hold.
 pub fn lost(book: &Book, sheet: u32, kind: Kind) -> Vec<String> {
     let mut lost = Vec::new();
-    let without = charts(book).filter(|chart| kind != Kind::Ods || chart.is_lost(book)).count();
-    if without > 0 { lost.push(match (without, kind) { (1, Kind::Ods) => String::from("a chart whose cells are gone"), (_, Kind::Ods) => format!("{} charts whose cells are gone", without), (1, _) => String::from("a chart"), _ => format!("{} charts", without) }); }
+    let holds = !matches!(kind, Kind::Text(_));
+    let without = charts(book).filter(|chart| !holds || chart.is_lost(book)).count();
+    let end = if holds { " whose cells are gone" } else { "" };
+    if without > 0 { lost.push(if without == 1 { format!("a chart{}", end) } else { format!("{} charts{}", without, end) }); }
+    // What is kept of a chart is for files of its own kind.
+    let mut more: Vec<&str> = Vec::new();
+    for chart in charts(book).filter(|_| holds) { for what in chart.kept.as_ref().filter(|kept| kept.office != matches!(kind, Kind::Xlsx(_))).map_or(&[][..], |kept| &kept.more) { if !more.contains(what) { more.push(what); } } }
+    if !more.is_empty() { lost.push(format!("of charts: {}", more.join(", "))); }
     if kind == Kind::Ods {
         if book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)?.look.filter.as_ref()).any(|filter| !crate::filters::fits(filter)) { lost.push(String::from("a filter with two conditions in more than ten columns: the rows it shows are written")); }
         if book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).any(|sheet| (0..sheet.look.rules.len()).any(|at| sheet.look.rules[at].differs(&sheet.look.rules[at + 1..], Then::default()))) { lost.push(String::from("formats by conditions that go for a cell together, or stop all after them: the first of them goes, and the scales, bars and signs")); }
