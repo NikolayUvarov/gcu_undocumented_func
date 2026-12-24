@@ -1718,14 +1718,19 @@ fn control_progress_cannot_wake_the_consumer_or_retire_data_before_status() {
             assert_eq!(dev.tx_check().ce1_copies, 1);
             assert_eq!(dev.tx_check().ce2_copies, 0);
             assert_eq!(dev.poll_data(), Ok(None));
+            // The UP command returns its HTC credit before the injected control event.
             assert_eq!(dev.tx_check().ce2_copies, 1);
+            assert_eq!(dev.tx_check().last_wmi, None);
+            assert_eq!(dev.htc.credits(1), 1);
+            assert_eq!(dev.poll_data(), Ok(None));
+            assert_eq!(dev.tx_check().ce2_copies, 2);
             assert_eq!(dev.tx_check().last_wmi, Some(wmi::WMI_UPDATE_STATS_EVENTID));
             assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Idle));
             assert_eq!(dev.data(&FRAME), Err(Error::Busy));
             assert_eq!(dev.dma.load(at), 2);
             if wake {
                 assert_eq!(dev.poll_data(), Ok(Some(DataStatus::Ack)));
-                assert_eq!(dev.tx_check().polls, 3);
+                assert_eq!(dev.tx_check().polls, 4);
                 assert_eq!(dev.dma.load(at), 0);
                 assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
                 assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Wmi(16)));
@@ -1747,6 +1752,9 @@ fn invalid_control_during_data_poison_does_not_accept_a_later_ack() {
         let (id, at) = dev.io.frames[0];
         dev.io.return_copy();
         dev.io.report(0x6007, 451, &[0; 12], None);
+        assert_eq!(dev.poll_data(), Ok(None));
+        assert_eq!(dev.htc.credits(1), 1);
+        assert_eq!(dev.tx_check().last_wmi, None);
         assert_eq!(dev.poll_data(), Err(Error::Transport));
         dev.io.tx_status(id, 0);
         assert!(dev.failed && dev.allowed().is_empty());
