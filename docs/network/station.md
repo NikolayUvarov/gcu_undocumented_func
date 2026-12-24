@@ -85,6 +85,7 @@ The log says, besides the lines above:
 
 | Line | Meaning |
 |---|---|
+| `[WLAN] FULLMAC MINUTE 2 REPLIED TAKEN 7 REFUSED 2 LOST TAKEN 1 REFUSED 0` | For the elapsed monotonic minute, seven acceptances and two refusals reached the stack. One acceptance and no refusal failed at reply time. A late reply cannot undo the send. Taken includes queued frames. Drops while held are counted separately. A request timing out before dispatch has no reply here. Idle minutes are silent. |
 | `[WLAN] FULLMAC RADIO 02:11:22:33:44:55, 13 CHANNELS OF ITS OWN, 11 UNDER ITS LIMITS NOW: ITS FIRMWARE SCANS, JOINS AND MAKES THE HANDSHAKE` | the FullMAC radio answered |
 | `[WLAN] NO COUNTRY CHOSEN: A FULLMAC RADIO'S SCAN NAMES NO ACCESS POINT'S COUNTRY, SO NONE IS ANNOUNCED` | followed by `COUNTRY 00 (NONE CHOSEN, NONE ANNOUNCED: …)` |
 | `[WLAN] LINK UP: A0:36:BC:11:F8:8C ON CHANNEL 6` | joined |

@@ -22,6 +22,42 @@ pub const PAGES: usize = 16;
 pub const HELD_FRAMES: usize = 16;
 pub const HOLD_MS: u64 = 1000;
 
+/// A completed send and an IPC reply reaching the caller are separate events.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct SendReplies {
+    pub taken: u64,
+    pub refused: u64,
+    pub lost_taken: u64,
+    pub lost_refused: u64,
+}
+
+impl SendReplies {
+    pub fn record(&mut self, taken: bool, delivered: bool) {
+        match (taken, delivered) {
+            (true, true) => self.taken += 1,
+            (false, true) => self.refused += 1,
+            (true, false) => self.lost_taken += 1,
+            (false, false) => self.lost_refused += 1,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct SendMinutes {
+    minute: u64,
+    pub replies: SendReplies,
+}
+
+impl SendMinutes {
+    pub fn advance(&mut self, now_ms: u64) -> Option<(u64, SendReplies)> {
+        let minute = now_ms / 60_000;
+        if minute == self.minute { return None; }
+        let old = core::mem::replace(&mut self.minute, minute);
+        let replies = core::mem::take(&mut self.replies);
+        (replies != SendReplies::default()).then_some((old, replies))
+    }
+}
+
 /// Why a radio call failed: wlanfm's errors, and `Gone` when the call reached no radio (no answer, or its driver ended).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault { NoDevice, Busy, Empty, Invalid, Unsupported, Failed, Gone }
