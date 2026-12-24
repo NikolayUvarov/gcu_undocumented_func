@@ -422,10 +422,12 @@ impl Scheduler {
         // A budget is refilled at the start of each of its periods, along each task's payer chain (264-KRN-0358).
         for &slot in &mine { self.refill_payers(slot, now); }
         let [system, application] = self.cursor[cpu];
-        let next = match task_state::next_in(&mine, system, |i| self.ready(i, cpu, BAND_SYSTEM as u8)) {
+        // CPU 0's idle loop alone reaps: a pass long due goes before a ready task, so that a program that never waits keeps
+        // neither a dead task's memory nor what it lent (000-KRN-0440).
+        let next = if cpu == 0 && reap_late() { 0 } else { match task_state::next_in(&mine, system, |i| self.ready(i, cpu, BAND_SYSTEM as u8)) {
             0 => { let next = task_state::next_in(&mine, application, |i| self.ready(i, cpu, BAND_APPLICATION as u8)); self.cursor[cpu][1] = next; next }
             next => { self.cursor[cpu][0] = next; next }
-        };
+        } };
         self.on_cpu[cpu] = mine;
         self.current[cpu] = next;
         let next_leader = if next == 0 { 0 } else { self.leader(next) };
@@ -2830,7 +2832,9 @@ unsafe fn between_pieces(cpu: usize, event: Event, sp: usize) -> usize {
 static REAP_SOON: AtomicBool = AtomicBool::new(true);
 static REAPED_MS: AtomicU64 = AtomicU64::new(0);
 const REAP_MS: u64 = 10;
+const REAP_LATE_MS: u64 = 50; // without a pass this long, CPU 0 takes one though a task is ready
 fn reap_soon() { REAP_SOON.store(true, Ordering::Release); }
+fn reap_late() -> bool { interrupts::milliseconds().wrapping_sub(REAPED_MS.load(Ordering::Relaxed)) >= REAP_LATE_MS }
 pub fn reap() {
     let now = interrupts::milliseconds();
     if !REAP_SOON.swap(false, Ordering::AcqRel) && now.wrapping_sub(REAPED_MS.load(Ordering::Relaxed)) < REAP_MS { return; }

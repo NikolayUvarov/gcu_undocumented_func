@@ -3764,6 +3764,20 @@ def busy_suite(vm):
     share = ran / (ran + idle)
     wall = ran / ((time.monotonic() - start) * 1000)
     assert share > 0.9, ("no budget: the loop takes the time other tasks leave on its CPU", share, ran, idle, others, wall)
+    # A killed program's memory is back though CPU 0 is never idle: app2 on each CPU never waits (000-KRN-0440).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    free = lambda: int(re.search(r"FRAMES_FREE=(\d+)", vm.command("free"))[1])
+    before = free()
+    pid = re.search(r"PID=(\d+)", vm.command("run clock &"))[1]
+    time.sleep(1)
+    held = before - free()
+    vm.command(f"kill {pid}")
+    deadline = time.monotonic() + 5
+    while (left := before - free()) > 0 and time.monotonic() < deadline:
+        time.sleep(.2)
+    assert held > 1 << 20 and left <= 0, f"a killed program held {held} bytes, {left} of them 5 s after its end"
+    for spinner in spinners:
+        vm.command(f"kill {spinner}")
     require(vm.command("kill 1"), "KILLED PID=1")
     vm.command("kill 2")
     assert heap_used(vm) == baseline
