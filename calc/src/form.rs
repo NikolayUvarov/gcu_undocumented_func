@@ -1,13 +1,13 @@
 //! A dialog of a few lines to type in, boxes to tick and choices (259-APP-0289, 259-APP-0292).
 use crate::keys::{Code, Key};
 use crate::tui::widgets::{dialog, Edit, InputLine};
-use crate::tui::{Grid, Rect, Theme};
+use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::string::String;
 use alloc::vec::Vec;
 
 pub enum Field { Text(InputLine), Tick(bool), /** One of these. */ Pick(Vec<String>, usize) }
 
-pub struct Form { title: String, /** A line above the fields. */ note: String, fields: Vec<(&'static str, Field)>, focus: usize, pub wrong: Option<String>, rows: Rect }
+pub struct Form { title: String, /** A line above the fields. */ note: String, fields: Vec<(&'static str, Field)>, focus: usize, pub wrong: Option<String>, /** A line under the fields while nothing is wrong: how what is chosen looks. */ pub sample: Option<(String, Style)>, rows: Rect }
 
 // Where a choice begins after its label.
 const PICK: usize = 14;
@@ -16,7 +16,7 @@ const PICK: usize = 14;
 pub enum Told { Nothing, Cancel, Go }
 
 impl Form {
-    pub fn new(title: impl Into<String>) -> Self { Self { title: title.into(), note: String::new(), fields: Vec::new(), focus: 0, wrong: None, rows: Rect::default() } }
+    pub fn new(title: impl Into<String>) -> Self { Self { title: title.into(), note: String::new(), fields: Vec::new(), focus: 0, wrong: None, sample: None, rows: Rect::default() } }
     pub fn text(mut self, label: &'static str, text: &str) -> Self { let mut line = InputLine::new(); line.set(text); self.fields.push((label, Field::Text(line))); self }
     pub fn note(mut self, note: String) -> Self { self.note = note; self }
     pub fn pick(mut self, label: &'static str, options: Vec<String>, selected: usize) -> Self { self.fields.push((label, Field::Pick(options, selected))); self }
@@ -116,6 +116,7 @@ impl Form {
                 }
             }
         }
+        if let Some((text, style)) = self.sample.as_ref().filter(|_| self.wrong.is_none()) { grid.text_centered(Rect::new(inner.x + 1, y, inner.w.saturating_sub(2), 1), y, text, *style); }
         if let Some(wrong) = &self.wrong { grid.text_max(inner.x + 1, y, wrong, inner.w.saturating_sub(2), theme.error); }
         cursor
     }

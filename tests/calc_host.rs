@@ -5,6 +5,8 @@
 extern crate alloc;
 #[path = "../calc/src/book.rs"]
 mod book;
+#[path = "../calc/src/face.rs"]
+mod face;
 #[path = "../calc/src/dates.rs"]
 mod dates;
 #[path = "../calc/src/eval.rs"]

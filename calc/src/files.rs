@@ -81,6 +81,7 @@ pub fn lost(book: &Book, sheet: u32, kind: Kind) -> Vec<String> {
     if others > 0 { lost.push(format!("{} other sheet{}", others, if others == 1 { "" } else { "s" })); }
     let formulas = book.sheet(sheet).map_or(0, |sheet| sheet.columns_in((0, crate::formula::COLUMNS - 1)).flat_map(|(_, column)| column.values()).filter(|cell| cell.formula.is_some()).count());
     if formulas > 0 { lost.push(format!("{} formula{}, written as {} value{}", formulas, if formulas == 1 { "" } else { "s" }, if formulas == 1 { "its" } else { "their" }, if formulas == 1 { "" } else { "s" })); }
+    if book.sheet(sheet).is_some_and(|sheet| sheet.columns_in((0, crate::formula::COLUMNS - 1)).any(|(_, column)| column.values().any(|cell| book.face(cell.style) != book.face(0)))) { lost.push(String::from("how cells look: colours, bold letters, places")); }
     if book.sheet(sheet).is_some_and(|sheet| sheet.look.filter.is_some()) { lost.push(String::from("the filter: all rows are written")); }
     lost
 }

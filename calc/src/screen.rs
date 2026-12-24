@@ -2,8 +2,10 @@
 //! clipboard and the files (259-APP-0291) are asked of the program with an [`Outcome`].
 use crate::abi::{KEY_F1, POINTER_LEFT};
 use crate::book::{Book, Look, GENERAL, WIDTH};
+use crate::cell_styles;
 use crate::chooser::{join, parent, same, Chooser, Chosen, Entry as Name};
 use crate::entry::Entry;
+use crate::face::{colour_name, readable, shade, Face, Side, COLOURS};
 use crate::files::{self, File, Kind, Opened};
 use crate::form::{Form, Told};
 use crate::format::{Colour, Format};
@@ -37,13 +39,13 @@ const FILE: [&str; 6] = ["New", "Open  F3", "Save  F4", "Save as  Shift+F4", "Wh
 const EDIT: [&str; 13] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste values only", "Paste formats only", "Clear  Del", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Replace  Ctrl+F7", "Go to  F5"];
 const INSERT: [&str; 9] = ["Rows above", "Columns before", "Take rows out", "Take columns out", "Fill down  Ctrl+D", "Fill right  Ctrl+R", "Series down  Alt+D", "Series right  Alt+R", "Name for the cells"];
 const SHEET: [&str; 8] = ["New sheet", "Rename", "Remove", "Move left", "Move right", "Next  F6", "Previous  Shift+F6", "Names"];
-const FORMAT: [&str; 6] = ["Numbers and dates  F8", "Column width", "Hide columns", "Hide rows", "Show hidden in the selection", "As usual"];
+const FORMAT: [&str; 9] = ["Numbers and dates  F8", "Look: letters, place, colours  Shift+F8", "Bold  Ctrl+B", "Italic", "Column width", "Hide columns", "Hide rows", "Show hidden in the selection", "As usual"];
 const DATA: [&str; 7] = ["Sort", "Smallest first by this column", "Largest first by this column", "Filter on / off  Ctrl+L", "Filter by this column  Alt+Down", "Show all rows", "Filter again"];
 const VIEW: [&str; 5] = ["Keep the rows above and columns before", "Formulas in cells / their values", "Decimal point / comma", "Compute again  Shift+F9", "Keys  F1"];
 const ITEMS: [&[&str]; 7] = [&FILE, &EDIT, &INSERT, &SHEET, &FORMAT, &DATA, &VIEW];
-const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Edit", "Open", "Save", "Go to", "Sheet", "Find", "Format", "Menu", "Quit"], shift: ["", "", "", "Save as", "", "Back", "Next", "", "Compute", ""], ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "", "", "", ""] };
+const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Edit", "Open", "Save", "Go to", "Sheet", "Find", "Format", "Menu", "Quit"], shift: ["", "", "", "Save as", "", "Back", "Next", "Look", "Compute", ""], ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "", "", "", ""] };
 const TYPING: [&str; 10] = ["Help", "Inside", "Open", "$A$1", "", "Sheet", "", "", "Menu", "Quit"];
-const HELP: [&str; 18] = [
+const HELP: [&str; 19] = [
     "Type a number, a date, a text or a formula after =. Enter goes down, Tab right",
     "F2: edit the cell. Esc: leave it as it was. Del: clear it",
     "In a formula the arrows or a click put a cell in after a sign, Shift a range",
@@ -54,7 +56,8 @@ const HELP: [&str; 18] = [
     "Ctrl+C, Ctrl+X, Ctrl+V: copy, cut, paste; the references go along",
     "Ctrl+U: undo. Ctrl+Y: do it again",
     "Ctrl+D, Ctrl+R: fill down, right. Alt+D, Alt+R: go on with 1, 2 or with dates",
-    "F5: go to a cell or a name. F7: find. Ctrl+F7: replace. F8: numbers and dates",
+    "F5: go to a cell or a name. F7: find. Ctrl+F7: replace",
+    "F8: formats of numbers and dates. Shift+F8: colours, places. Ctrl+B: bold",
     "Ctrl+L: a filter on the table, or none. Alt+Down: which rows a column shows",
     "F6: the next sheet. F9: menu. Shift+F9: today's date and random numbers again",
     "The mouse: cells, columns, rows by a press or a drag; one more press on a cell",
@@ -66,7 +69,7 @@ const HELP: [&str; 18] = [
 /// The formats offered.
 const FORMATS: [&str; 18] = [GENERAL, "0", "0.00", "#,##0", "#,##0.00", "0%", "0.00%", "0.00E+00", "$#,##0.00", "#,##0.00 €", "yyyy-mm-dd", "dd.mm.yyyy", "d mmmm yyyy", "dddd, d mmmm", "hh:mm", "hh:mm:ss", "[h]:mm:ss", "@"];
 
-enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>) }
+enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>), /** The look the cursor's cell had. */ Look(Face) }
 enum Dialog { Help, Form(Asked, Form), /** Formats, and one of the user's own. */ Formats(ListState, Form), Names(ListState), Remove(usize), Choose(Chooser),
     /** Which rows are shown by a column. */ Sieve(Box<Sieve>),
     /** The book has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** What the file at this path will not have. */ Loses(String, Vec<String>, usize), /** What of the file is not shown. */ Left }
@@ -125,6 +128,8 @@ pub struct Screen {
     pub ask_time: bool,
 }
 
+// Italic letters' colour: the screen has no slanted ones.
+const SLANTED: u32 = 0xFFD8A0;
 // At the name of each column of a filtered table.
 const SIGN: char = '▼';
 const SELECTED: Style = Style::new(0xFFFFFF, 0x0060B0);
@@ -240,6 +245,8 @@ impl Screen {
         let mut text = format!("SHEET={} AT={} SELECTED={} SHOWN={} TYPED={}", name, area_name(Area::cell(place.cursor)), area_name(place.area()), book.shown(place.cursor).0, book.typed_text(place.cursor));
         let (done, undone) = self.work.steps();
         text += &format!(" UNDO={}/{}{}", done, undone, if self.work.modified() { " CHANGED" } else { "" });
+        let look = book.style(place.cursor).face.in_words();
+        if !look.is_empty() { text += &format!(" LOOK={}", look); }
         if let Some((shown, rows)) = self.work.filtered() { text += &format!(" ROWS={}/{}", shown, rows); }
         if !self.file.path.is_empty() { text += &format!(" FILE={}", self.file.path); }
         if let Some(entry) = &self.entry { text += &format!(" ENTRY={}", entry.text()); }
@@ -359,6 +366,10 @@ impl Screen {
                 if cells.is_some() { form.tick("Only the selected cells, not their whole rows", false) } else { form }
             }
             Asked::Goto => Form::new("Go to").text("A cell, cells or a name (B7, C2:D9, Sheet2!A1):", ""),
+            Asked::Look(ref face) => {
+                let form = Form::new(format!("Look of {}", self.selected_name())).tick("Bold", face.bold).tick("Italic", face.slanted).pick("Place:", SIDES.iter().map(|(name, _)| String::from(*name)).collect(), SIDES.iter().position(|(_, side)| *side == face.side).unwrap_or(0));
+                colour_field(colour_field(form, "Letters:", face.ink, "as usual"), "Behind them:", face.ground, "nothing")
+            }
             Asked::Width => Form::new("Column width").text("Characters, from 1 to 200:", &format!("{}", self.look().width(place.cursor.column))),
             Asked::NewSheet => Form::new("New sheet").text("Its name:", &self.work.free_name()),
             Asked::SheetName => Form::new("The sheet's name").text("Its name:", sheet),
@@ -387,6 +398,19 @@ impl Screen {
                     Some(area) => { self.show_sheet(area.sheet); self.select(area); Ok(()) }
                     None if typed.trim().is_empty() => Ok(()),
                     None => Err("neither a cell nor a name"),
+                }
+            }
+            Asked::Look(ref was) => {
+                // Only what was changed: the cells may look in many ways.
+                let new = looked(was, &form);
+                if new == *was { Ok(()) } else {
+                    self.work.face(|face| {
+                        if new.bold != was.bold { face.bold = new.bold; }
+                        if new.slanted != was.slanted { face.slanted = new.slanted; }
+                        if new.side != was.side { face.side = new.side; }
+                        if new.ink != was.ink { face.ink = new.ink; }
+                        if new.ground != was.ground { face.ground = new.ground; }
+                    })
                 }
             }
             Asked::Width => match typed.trim().parse::<u16>() {
@@ -478,7 +502,7 @@ impl Screen {
             (0, 1) => return Outcome::List(String::from(if self.file.path.is_empty() { &self.root } else { parent(&self.file.path) })),
             (0, 2) => { self.then = Then::Stay; return self.save(); }
             (0, 3) => { self.then = Then::Stay; self.ask(Asked::SaveAs); Ok(()) }
-            (0, 4) => { if self.file.left.is_empty() { self.say(true, "The book has all of its file"); } else { self.dialog = Some(Dialog::Left); } Ok(()) }
+            (0, 4) => { if self.file.left.is_empty() && self.kept().is_empty() { self.say(true, "The book has all of its file"); } else { self.dialog = Some(Dialog::Left); } Ok(()) }
             (0, _) => return self.then(Then::Quit),
             (1, 0) => { match self.work.undo() { Some(what) => self.say(true, format!("Undone: {}", what)), None => self.say(false, "nothing to undo") } self.follow = true; Ok(()) }
             (1, 1) => { match self.work.redo() { Some(what) => self.say(true, format!("Done again: {}", what)), None => self.say(false, "nothing to do again") } self.follow = true; Ok(()) }
@@ -518,14 +542,17 @@ impl Screen {
                 self.dialog = Some(Dialog::Formats(list, Form::new("").text("One of your own:", own)));
                 Ok(())
             }
-            (4, 1) => { self.ask(Asked::Width); Ok(()) }
-            (4, 2) if self.work.place.whole == Whole::Rows || area.width() == COLUMNS => Err("all columns are selected"),
-            (4, 2) => { let columns = self.columns_selected(); self.work.relook("hiding columns", |look| for column in columns { set_width(look, column, 0); }); self.step_out(); Ok(()) }
-            (4, 3) if area.height() == ROWS => Err("all rows are selected"),
-            (4, 3) if area.height() > crate::work::AT_ONCE as u32 => Err("too many rows at once"),
-            (4, 3) => { self.work.relook("hiding rows", |look| look.hidden.extend(area.rows.0..=area.rows.1)); self.step_out(); Ok(()) }
-            (4, 4) => { self.work.relook("showing what was hidden", |look| { look.hidden.retain(|&row| row < area.rows.0 || row > area.rows.1); look.widths.retain(|&column, width| *width != 0 || column < area.columns.0 || column > area.columns.1); }); Ok(()) }
-            (4, _) => self.work.format(GENERAL),
+            (4, 1) => { self.ask(Asked::Look(self.work.book.style(self.work.place.cursor).face.clone())); Ok(()) }
+            (4, 2) => { let bold = !self.work.book.style(self.work.place.cursor).face.bold; self.work.face(|face| face.bold = bold) }
+            (4, 3) => { let slanted = !self.work.book.style(self.work.place.cursor).face.slanted; self.work.face(|face| face.slanted = slanted) }
+            (4, 4) => { self.ask(Asked::Width); Ok(()) }
+            (4, 5) if self.work.place.whole == Whole::Rows || area.width() == COLUMNS => Err("all columns are selected"),
+            (4, 5) => { let columns = self.columns_selected(); self.work.relook("hiding columns", |look| for column in columns { set_width(look, column, 0); }); self.step_out(); Ok(()) }
+            (4, 6) if area.height() == ROWS => Err("all rows are selected"),
+            (4, 6) if area.height() > crate::work::AT_ONCE as u32 => Err("too many rows at once"),
+            (4, 6) => { self.work.relook("hiding rows", |look| look.hidden.extend(area.rows.0..=area.rows.1)); self.step_out(); Ok(()) }
+            (4, 7) => { self.work.relook("showing what was hidden", |look| { look.hidden.retain(|&row| row < area.rows.0 || row > area.rows.1); look.widths.retain(|&column, width| *width != 0 || column < area.columns.0 || column > area.columns.1); }); Ok(()) }
+            (4, _) => self.work.as_usual(),
             (5, 0) => { let (table, cells) = self.work.table(); if table.height() < 2 { Err("there is no table here to put in order") } else { self.ask(Asked::Sort(table, cells)); Ok(()) } }
             (5, 1) => self.sort_by(false),
             (5, 2) => self.sort_by(true),
@@ -563,6 +590,9 @@ impl Screen {
     }
 
     // --- Files ---
+
+    // What of the cells' looks is not shown and yet kept.
+    fn kept(&self) -> Vec<&'static str> { cell_styles::kept_in_words(self.work.book.styles().iter().map(|style| &style.face)) }
 
     /// What the book is called.
     fn title(&self) -> &str { if self.file.path.is_empty() { "a new book" } else { files::name_of(&self.file.path) } }
@@ -691,14 +721,14 @@ impl Screen {
             Code::F(5) => return self.command(1, 12),
             Code::F(6) => self.next_sheet(shift),
             Code::F(7) => return if ctrl { self.command(1, 11) } else if shift || alt { self.search(alt); Outcome::Redraw } else { self.command(1, 9) },
-            Code::F(8) => return self.command(4, 0),
+            Code::F(8) => return self.command(4, shift as usize),
             Code::F(9) if shift => return self.command(6, 3),
             Code::F(9) => { self.menu.open = true; self.menu.menu = 0; self.menu.item = 0; }
             Code::F(10) => return self.then(Then::Quit),
             Code::Char if ctrl => {
                 return match key.letter() {
                     Some('c') => self.command(1, 3), Some('x') => self.command(1, 2), Some('v') => self.command(1, 4), Some('u') => self.command(1, 0), Some('y') => self.command(1, 1),
-                    Some('o') => self.command(0, 1), Some('s') => self.command(0, 2), Some('a') => self.command(1, 8), Some('d') => self.command(2, 4), Some('r') => self.command(2, 5), Some('l') => self.command(5, 3),
+                    Some('o') => self.command(0, 1), Some('s') => self.command(0, 2), Some('a') => self.command(1, 8), Some('d') => self.command(2, 4), Some('r') => self.command(2, 5), Some('l') => self.command(5, 3), Some('b') => self.command(4, 2),
                     Some(' ') => { let area = self.work.place.area(); self.select(Area { rows: (0, ROWS - 1), ..area }); Outcome::Redraw }
                     _ => Outcome::Ignored,
                 };
@@ -986,8 +1016,10 @@ impl Screen {
             if totals.numbers > 0 { state = format!("Sum {}  Average {}  ", general(totals.sum, 12, locale), general(totals.sum / totals.numbers as f64, 6, locale)); }
             state += &format!("Count {}", totals.count);
         } else {
-            let format = &self.work.book.style(place.cursor).format;
-            if !is_general(format) { state = String::from(&**format); }
+            let style = self.work.book.style(place.cursor);
+            if !is_general(&style.format) { state = String::from(&*style.format); }
+            let look = style.face.in_words();
+            if !look.is_empty() { state = if state.is_empty() { look } else { format!("{}  {}", state, look) }; }
         }
         if let Some((shown, rows)) = self.work.filtered().filter(|(shown, rows)| shown < rows) { state = format!("{} of {} rows  {}", shown, rows, state); }
         let used = grid.text_max(1, 0, &format!("calc: {}{}{}", self.title(), if self.work.modified() { " *" } else { "" }, if self.file.read_only { " (read only)" } else { "" }), w.saturating_sub(2), theme.status);
@@ -1021,11 +1053,22 @@ impl Screen {
         let line = |edge: bool| if edge { theme.frame } else { theme.dim };
         for &(row, y) in &self.laid.rows {
             // First what is behind the cells, then their texts, which may go on over empty ones.
-            for &(column, x, wide) in &self.laid.columns {
-                let at = At { sheet, column, row };
-                let style = if at == cursor { theme.selected } else if pointed.is_some_and(|pointed| pointed.has(at)) { theme.ok } else if area.has(at) { SELECTED } else { theme.panel };
+            let (book, columns) = (&self.work.book, &self.laid.columns);
+            let face = |column: u32| &book.style(At { sheet, column, row }).face;
+            for (index, &(column, x, wide)) in columns.iter().enumerate() {
+                let (at, own) = (At { sheet, column, row }, face(column));
+                let style = if at == cursor { theme.selected } else if pointed.is_some_and(|pointed| pointed.has(at)) { theme.ok } else if area.has(at) { SELECTED } else { own.ground.map_or(theme.panel, |ground| Style::new(own.ink_on(ground, None), ground)) };
                 grid.fill(Rect::new(x, y, wide.min(w - x), 1), ' ', style);
-                grid.put(x + wide, y, '│', line(column + 1 == frozen.0));
+                // Between two cells of one colour the line is one of its shades; a border of the file is a bright one.
+                let next = columns.get(index + 1).filter(|next| next.0 == column + 1).map(|next| face(next.0));
+                let ground = own.ground.filter(|&ground| next.is_none_or(|next| next.ground == Some(ground)));
+                let bordered = cell_styles::borders(own, &book.usual).1 || next.is_some_and(|next| cell_styles::borders(next, &book.usual).0);
+                let usual = line(column + 1 == frozen.0);
+                let style = match ground {
+                    Some(ground) => Style::new(if bordered { readable(theme.directory.fg, ground) } else if column + 1 == frozen.0 { readable(usual.fg, ground) } else { shade(ground) }, ground),
+                    None => if bordered { theme.directory } else { usual },
+                };
+                grid.put(x + wide, y, '│', style);
             }
             for (index, &(column, x, wide)) in self.laid.columns.iter().enumerate() {
                 let at = At { sheet, column, row };
@@ -1035,7 +1078,10 @@ impl Screen {
                 if *value == Value::Empty && !formula { continue; }
                 let (text, colour) = if formula { (book.typed_text(at), None) } else { book.shown_in(at, wide) };
                 let (text, length) = { let text = single(&text); let length = text.chars().count(); (text, length) };
-                let left = formula || matches!(value, Value::Text(_));
+                let face = &book.style(at).face;
+                // A text with no room in its place begins at the left, and goes on.
+                let text_like = formula || matches!(value, Value::Text(_));
+                let left = text_like && (length > wide || matches!(face.side, Side::Usual | Side::Left));
                 let mut room = wide;
                 if left && length > wide {
                     for pair in self.laid.columns[index..].windows(2) {
@@ -1043,10 +1089,12 @@ impl Screen {
                         room += pair[1].2 + 1;
                     }
                 }
-                let start = x + if left { 0 } else if matches!(value, Value::Number(_)) { wide.saturating_sub(length) } else { wide.saturating_sub(length) / 2 };
+                let right = match face.side { Side::Usual => matches!(value, Value::Number(_)), side => side == Side::Right };
+                let start = x + if left || face.side == Side::Left { 0 } else if right { wide.saturating_sub(length) } else { wide.saturating_sub(length) / 2 };
                 for (at, c) in (start..w.min(x + room)).zip(text.chars()) {
                     let under = grid.get(at, y).style;
-                    let fg = if under.bg == theme.panel.bg { colour.map_or(theme.panel.fg, rgb) } else { under.fg };
+                    let chosen = [theme.selected, theme.ok, SELECTED].contains(&under);
+                    let fg = if chosen { under.fg } else { colour.map_or_else(|| face.ink_on(under.bg, (under.bg == theme.panel.bg).then_some(usual_inks(theme))), |colour| readable(rgb(colour), under.bg)) };
                     grid.put(at, y, c, Style::new(fg, under.bg));
                 }
                 // A text cut off shows that it goes on.
@@ -1099,6 +1147,12 @@ impl Screen {
         let name = self.work.book.sheet(self.sheet()).map_or(String::new(), |sheet| sheet.name.clone());
         let value = self.work.book.value(self.work.place.cursor).clone();
         let title = self.title().to_string();
+        let kept = if matches!(self.dialog, Some(Dialog::Left)) { self.kept() } else { Vec::new() };
+        if let Some(Dialog::Form(Asked::Look(was), form)) = &mut self.dialog {
+            let face = looked(was, form);
+            let ground = face.ground.unwrap_or(theme.panel.bg);
+            form.sample = Some((String::from("  Text and 123.45  "), Style::new(face.ink_on(ground, face.ground.is_none().then_some(usual_inks(theme))), ground)));
+        }
         match self.dialog.as_mut()? {
             Dialog::Help => {
                 let inner = dialog(grid, "calc", 80, HELP.len() + 2, theme);
@@ -1147,7 +1201,12 @@ impl Screen {
             }
             Dialog::Left => {
                 let left = self.file.left_in_words();
-                let lines = few("The file has, and calc does not show:", &left, room(left.len(), 8));
+                let mut lines = if left.is_empty() { Vec::new() } else { few("The file has, and calc does not show:", &left, room(left.len(), 8 + if kept.is_empty() { 0 } else { kept.len() + 2 })) };
+                if !kept.is_empty() {
+                    if !lines.is_empty() { lines.push(String::new()); }
+                    lines.push(String::from("Not shown, but kept in an .ods file:"));
+                    lines.extend(kept.iter().map(|what| String::from(*what)));
+                }
                 message(grid, "calc", &lines.iter().map(String::as_str).collect::<Vec<_>>(), &["Close"], 0, theme);
                 None
             }
@@ -1167,6 +1226,22 @@ fn few(heading: &str, lines: &[String], room: usize) -> Vec<String> {
 
 // A cell's text on one line.
 fn single(text: &str) -> String { text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect() }
+
+// The colours of a plain, a bold and a slanted cell's signs.
+fn usual_inks(theme: &Theme) -> [u32; 3] { [theme.panel.fg, theme.directory.fg, SLANTED] }
+
+// The choices for a colour: as usual, one of those offered, or the one it was.
+fn colours(was: Option<u32>) -> Vec<Option<u32>> { core::iter::once(None).chain(COLOURS.iter().map(|(_, colour)| Some(*colour))).chain(Some(was).filter(|was| was.is_some_and(|was| COLOURS.iter().all(|(_, colour)| *colour != was)))).collect() }
+fn colour_field(form: Form, label: &'static str, was: Option<u32>, usual: &str) -> Form {
+    let colours = colours(was);
+    form.pick(label, colours.iter().map(|colour| colour.map_or(String::from(usual), colour_name)).collect(), colours.iter().position(|colour| *colour == was).unwrap_or(0))
+}
+const SIDES: [(&str, Side); 4] = [("as usual", Side::Usual), ("left", Side::Left), ("in the middle", Side::Middle), ("right", Side::Right)];
+// The look a form has chosen, of a cell that looked as `was` does.
+fn looked(was: &Face, form: &Form) -> Face {
+    let colour = |field: usize, was: Option<u32>| colours(was).get(form.picked(field)).copied().flatten();
+    Face { bold: form.ticked(0), slanted: form.ticked(1), side: SIDES[form.picked(2)].1, ink: colour(3, was.ink), ground: colour(4, was.ground), kept: was.kept.clone() }
+}
 
 fn rgb(colour: Colour) -> u32 {
     match colour { Colour::Black => 0x000000, Colour::Blue => 0x5599FF, Colour::Cyan => 0x55FFFF, Colour::Green => 0x55FF55, Colour::Magenta => 0xFF55FF, Colour::Red => 0xFF7777, Colour::White => 0xFFFFFF, Colour::Yellow => 0xFFFF55 }

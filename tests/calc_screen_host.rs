@@ -12,6 +12,10 @@ mod charset;
 mod chooser;
 #[path = "../calc/src/csv.rs"]
 mod csv;
+#[path = "../calc/src/cell_styles.rs"]
+mod cell_styles;
+#[path = "../calc/src/face.rs"]
+mod face;
 #[path = "../calc/src/dates.rs"]
 mod dates;
 #[path = "../libmind/src/deflate.rs"]
@@ -70,6 +74,7 @@ const CLIPBOARD: usize = 65536;
 use abi::*;
 use std::collections::BTreeMap;
 use book::Book;
+use face::Side;
 use formula::{column_name, read_range, Area, At, COLUMNS, ROWS};
 use keys::{event, Key};
 use screen::{Outcome, Screen};
@@ -691,10 +696,101 @@ fn everything(book: &Book) -> String {
     for &sheet in book.sheets() {
         let held = book.sheet(sheet).unwrap();
         all += &format!("[{} {:?}]", held.name, held.look);
-        for (at, _) in book.held(Area { sheet, columns: (0, 40), rows: (0, 60) }) { all += &format!("{}{}:{}|{}|{};", column_name(at.column), at.row + 1, book.typed_text(at), book.shown(at).0, book.style(at).format); }
+        for (at, _) in book.held(Area { sheet, columns: (0, 40), rows: (0, 60) }) { all += &format!("{}{}:{}|{}|{};", column_name(at.column), at.row + 1, book.typed_text(at), book.shown(at).0, book.style(at).format); let look = book.style(at).face.in_words(); if !look.is_empty() { all += &format!("({look})"); } }
     }
     for (name, area) in book.names() { all += &format!("{name}={area:?}"); }
     all
+}
+
+/// How cells look: by keys, the menu and the dialog, on the screen, taken back, and what a CSV does not get
+/// (259-APP-0293).
+#[test]
+fn looks_of_cells() {
+    let mut s = new();
+    typed(&mut s, "Name\tPrice\nTea\t1.5\nMilk\t2\n");
+    let face = |s: &Screen, name: &str| s.work.book.style(at(name)).face.in_words();
+    let cell_at = |s: &mut Screen, x: usize, y: usize| { let (_, cells, _) = draw(s, 80, 25); cells[y * 80 + x] };
+    // Bold for all by the cell the cursor is in, and off again.
+    goto(&mut s, "A1:B1");
+    ctrl(&mut s, 'b');
+    assert_eq!((face(&s, "A1"), face(&s, "B1"), face(&s, "A2")), ("bold".into(), "bold".into(), "".into()));
+    goto(&mut s, "D9");
+    let panel = tui::CLASSIC.panel;
+    assert_eq!((cell_at(&mut s, 4, 3).ch, cell_at(&mut s, 4, 3).style.fg, cell_at(&mut s, 4, 4).style), ('N', 0xFFFFFF, panel));
+    // The dialog: the place, letters and ground of a selection that looks in two ways; what was not touched stays.
+    goto(&mut s, "A1:B2");
+    s.key(key(f(8), MOD_SHIFT));
+    assert!(s.status().contains("DIALOG=FORM") && seen(&mut s, "Look of A1:B2") && seen(&mut s, "Text and 123.45"));
+    for _ in 0..2 { press(&mut s, KEY_DOWN); }
+    typed(&mut s, "r"); // right
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, "r"); // red
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, "llll"); // light grey, red, orange, yellow
+    typed(&mut s, "\n");
+    assert_eq!((face(&s, "A1"), face(&s, "B2")), ("bold, right, red on light yellow".into(), "right, red on light yellow".into()));
+    goto(&mut s, "A1");
+    assert!(s.status().contains("LOOK=bold, right, red on light yellow") && draw(&mut s, 80, 25).0[0].contains("bold, right, red on light yellow"), "{}", s.status());
+    goto(&mut s, "D9");
+    let lines = draw(&mut s, 80, 25).0;
+    assert!(lines[3].starts_with("  1       Name│     Price│") && lines[4].starts_with("  2        Tea│       1.5│"), "{lines:?}");
+    // The line between two cells of one colour is of that colour; the one after them is the sheet's.
+    let (inside, between, after) = (cell_at(&mut s, 5, 3), cell_at(&mut s, 14, 3), cell_at(&mut s, 25, 3));
+    assert_eq!((inside.style, between.ch, between.style.bg, after.ch, after.style), (tui::Style::new(0xC00000, 0xFFF2CC), '│', 0xFFF2CC, '│', tui::CLASSIC.dim));
+    // A text at the right that is too long goes on over the empty cells after it, from the left.
+    goto(&mut s, "D5");
+    typed(&mut s, "A text longer than the column\n");
+    goto(&mut s, "D5");
+    s.work.face(|face| { face.side = Side::Right; face.ink = Some(0x000080); }).unwrap();
+    goto(&mut s, "A9");
+    assert!(draw(&mut s, 80, 25).0[7].contains("│A text longer than the column"));
+    // Dark blue for white paper is lighter on the blue of the screen.
+    let ink = cell_at(&mut s, 37, 7).style;
+    assert!(ink.bg == panel.bg && ink.fg != 0x000080, "{ink:?}");
+    // Numbers keep their looks when their format changes, and "as usual" takes both.
+    goto(&mut s, "B2");
+    s.work.format("0.00").unwrap();
+    assert_eq!((shown(&s, "B2"), face(&s, "B2")), ("1.50".into(), "right, red on light yellow".into()));
+    press(&mut s, KEY_DELETE);
+    typed(&mut s, "7\n");
+    assert_eq!((shown(&s, "B2"), face(&s, "B2")), ("7.00".into(), "right, red on light yellow".into()));
+    goto(&mut s, "B2");
+    menu(&mut s, 4, 8);
+    assert_eq!((shown(&s, "B2"), face(&s, "B2")), ("7".into(), "".into()));
+    ctrl(&mut s, 'u');
+    menu(&mut s, 4, 3);
+    assert_eq!(face(&s, "B2"), "italic, right, red on light yellow");
+    // A copy has the look with it, and a paste of formats alone brings it too.
+    goto(&mut s, "A1");
+    ctrl(&mut s, 'c');
+    goto(&mut s, "A3");
+    menu(&mut s, 1, 6);
+    assert_eq!((text(&s, "A3"), face(&s, "A3")), ("Milk".into(), "bold, right, red on light yellow".into()));
+    // Nothing chosen changes nothing; Esc leaves it.
+    let steps = s.work.steps();
+    s.key(key(f(8), MOD_SHIFT));
+    typed(&mut s, "\n");
+    s.key(key(f(8), MOD_SHIFT));
+    typed(&mut s, " ");
+    press(&mut s, KEY_ESC);
+    assert_eq!(s.work.steps(), steps);
+    assert_eq!(files::lost(&s.work.book, 0, files::Kind::Text(csv::Manner::of(Locale::default()))), ["how cells look: colours, bold letters, places"]);
+}
+
+/// The colours of signs can be read on what is behind them, whatever a file says.
+#[test]
+fn colours_that_can_be_read() {
+    let light = |colour: u32| [(16, 0.2126), (8, 0.7152), (0, 0.0722)].iter().map(|(shift, part)| { let c = (colour >> shift & 0xFF) as f64 / 255.0; part * if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } }).sum::<f64>();
+    let contrast = |a: u32, b: u32| { let (a, b) = (light(a), light(b)); (a.max(b) + 0.05) / (a.min(b) + 0.05) };
+    let mut worst = 99.0f64;
+    for ground in face::COLOURS.iter().map(|(_, colour)| *colour).chain([0x0000AA, 0x101820, 0x777777, 0xFF00FF, 0x00FF00, 0x0000FF]) {
+        for ink in face::COLOURS.iter().map(|(_, colour)| *colour).chain([ground]) {
+            let (is, was) = (face::readable(ink, ground), contrast(ink, ground));
+            worst = worst.min(contrast(is, ground));
+            if was > 4.0 { assert_eq!(is, ink, "{ink:06X} on {ground:06X}"); }
+        }
+    }
+    assert!(worst > 2.5, "{worst}");
 }
 
 /// Any changes, taken back one by one and done again: each time the book is what it was then.
@@ -702,8 +798,8 @@ fn everything(book: &Book) -> String {
 fn undo_against_what_was() {
     let mut state = 11u64;
     let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
-    let mut did = [0; 17];
-    for _ in 0..60 {
+    let mut did = [0; 18];
+    for _ in 0..90 {
         let mut work = Work::new(Book::new("Sheet1", Locale::default()));
         let mut before = vec![everything(&work.book)];
         for _ in 0..60 {
@@ -712,7 +808,7 @@ fn undo_against_what_was() {
             let from = At { sheet, column: dice(5) as u32, row: dice(8) as u32 };
             work.place = Place { anchor: (dice(2) == 0).then(|| At { sheet, column: from.column + dice(3) as u32, row: from.row + dice(3) as u32 }), ..Place::at(from) };
             let steps = work.steps().0;
-            let which = dice(17) as usize;
+            let which = dice(18) as usize;
             match which {
                 0 | 1 => { let text = ["7", "2026-12-24", "Item 1", "", "12%"][dice(5) as usize]; work.enter(text, dice(3) == 0).unwrap(); }
                 2 | 3 => { let text = format!("={}{}{}:{}{})+{}", ["SUM(", "SUBTOTAL(9,", "SUBTOTAL(103,"][dice(3) as usize], column_name(dice(5) as u32), dice(8) + 1, column_name(dice(5) as u32), dice(8) + 1, dice(9)); work.enter(&text, dice(3) == 0).unwrap(); }
@@ -734,6 +830,7 @@ fn undo_against_what_was() {
                         work.filter_by(column, test);
                     }
                 }
+                16 => { let colour = [None, Some(0xFFFF00), Some(0x123456)][dice(3) as usize]; let _ = match dice(4) { 0 => work.as_usual(), 1 => work.face(|face| face.bold = !face.bold), 2 => work.face(|face| face.ground = colour), _ => work.face(|face| face.side = Side::Middle) }; }
                 _ => work.relook("test", |look| { look.widths.insert(dice(5) as u32, dice(20) as u16); look.hidden.insert(dice(9) as u32); }),
             }
             if work.steps().0 > steps { did[which] += 1; before.push(everything(&work.book)); }
@@ -928,7 +1025,7 @@ fn any_keys_on_any_screen() {
             let outcome = match dice(10) {
                 0..=2 => { let code = codes[dice(codes.len() as u64) as usize]; s.key(Key(event(code, 0, mods))) }
                 3 => s.key(key(f(1 + dice(10) as u16), mods)),
-                4 | 5 => { let c = ['1', '=', 'A', '2', '+', '(', ')', ':', 'S', 'U', 'c', 'v', 'x', 'd', 'r', 'u', 'y', 'a', ' ', '"', '\'', '.', 'ж', 'l'][dice(24) as usize]; s.key(letter(c, mods)) }
+                4 | 5 => { let c = ['1', '=', 'A', '2', '+', '(', ')', ':', 'S', 'U', 'c', 'v', 'x', 'd', 'r', 'u', 'y', 'a', ' ', '"', '\'', '.', 'ж', 'l', 'b'][dice(25) as usize]; s.key(letter(c, mods)) }
                 6 => { typed(&mut s, ["=SUM(A1:B9)*2\n", "12\n", "=B2\t", "text\n", "=Sheet1!C:C\n"][dice(5) as usize]); Outcome::Redraw }
                 7 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, POINTER_LEFT, 0, 0),
                 8 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, if dice(2) == 0 { POINTER_LEFT } else { 0 }, 0, 0),

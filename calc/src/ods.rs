@@ -2,7 +2,9 @@
 //!
 //! What `calc` has no place for is counted and told, never left out in silence: the caller asks before it writes over a
 //! file that has more than the book. Formulas are read in ODF's own grammar and computed again.
-use crate::book::{Book, Content, Look, CELLS, SHEETS, WIDTH};
+use crate::book::{Book, Content, Look, CELLS, GENERAL, SHEETS, WIDTH};
+use crate::cell_styles::{self, Fonts, Says};
+use crate::face::{Face, Kept};
 use crate::filters::{self, Found};
 use crate::dates;
 use crate::format::{Format, Piece};
@@ -52,59 +54,63 @@ fn inches(text: &str) -> Option<f64> {
     Some(number / match &text[end..] { "in" => 1.0, "cm" => 2.54, "mm" => 25.4, "pt" => 72.0, "pc" => 6.0, "px" => 96.0, _ => return None })
 }
 
+/// `parent`: what it is made from; `mapped`: it looks another way by conditions.
 #[derive(Default)]
-struct CellStyle { parent: String, data: Option<String>, looks: bool }
+struct CellStyle { parent: Option<String>, data: Option<String>, says: Says, mapped: bool }
 /// What the file's styles say.
 #[derive(Default)]
-struct Sheets { cells: BTreeMap<String, CellStyle>, columns: BTreeMap<String, u16>, rows: BTreeMap<String, bool>, hidden: Vec<String>, numbers: Styles, now: Option<(String, Family)> }
+struct Sheets { /** By name; without one the look all others begin from. */ cells: BTreeMap<String, CellStyle>, fonts: Fonts, columns: BTreeMap<String, u16>, rows: BTreeMap<String, bool>, hidden: Vec<String>, numbers: Styles, now: Option<(String, Family)> }
 enum Family { Cell(CellStyle), Column, Row, Table, Other }
 
 impl Sheets {
     fn start(&mut self, tag: &Tag) {
         if self.now.is_none() && self.numbers.start(tag) { return; }
         match (local(tag.name), &mut self.now) {
+            (b"default-style", _) if said(tag, "family") == Some("table-cell") && !tag.empty => self.now = Some((String::new(), Family::Cell(CellStyle::default()))),
+            (b"font-face", _) => self.fonts.add(tag),
             (b"style", _) => {
-                let family = match said(tag, "family") { Some("table-cell") => Family::Cell(CellStyle { parent: owned(tag, "parent-style-name"), data: tag.attribute("data-style-name").map(|_| owned(tag, "data-style-name")), looks: false }), Some("table-column") => Family::Column, Some("table-row") => Family::Row, Some("table") => Family::Table, _ => Family::Other };
+                // Without a name in the file for what it is made from it is made from the usual one.
+                let parent = |tag: &Tag| match owned(tag, "parent-style-name") { parent if !parent.is_empty() => parent, _ if said(tag, "name") == Some(USUAL) => String::new(), _ => String::from(USUAL) };
+                let family = match said(tag, "family") { Some("table-cell") => Family::Cell(CellStyle { parent: Some(parent(tag)), data: tag.attribute("data-style-name").map(|_| owned(tag, "data-style-name")), ..CellStyle::default() }), Some("table-column") => Family::Column, Some("table-row") => Family::Row, Some("table") => Family::Table, _ => Family::Other };
                 self.now = Some((owned(tag, "name"), family));
                 if tag.empty { self.end(tag.name); }
             }
-            (b"table-cell-properties" | b"text-properties" | b"paragraph-properties", Some((_, Family::Cell(style)))) => style.looks |= tag.attributes().any(|(name, value)| match local(name) {
-                b"background-color" => value != b"transparent",
-                b"border" | b"border-top" | b"border-bottom" | b"border-left" | b"border-right" => value != b"none",
-                b"font-weight" | b"font-style" => value != b"normal",
-                b"text-underline-style" | b"text-line-through-style" => value != b"none",
-                b"wrap-option" => value == b"wrap",
-                b"color" | b"font-name" | b"font-family" | b"font-size" | b"text-align" | b"vertical-align" | b"rotation-angle" => true,
-                _ => false,
-            }),
-            (b"map", Some((_, Family::Cell(style)))) => style.looks = true,
+            (b"table-cell-properties" | b"text-properties" | b"paragraph-properties", Some((name, Family::Cell(style)))) => {
+                style.says.add(tag, &self.fonts);
+                if name.is_empty() { self.country(tag); }
+            }
+            (b"map", Some((_, Family::Cell(style)))) => style.mapped = true,
             (b"table-column-properties", Some((name, Family::Column))) => if let Some(width) = said(tag, "column-width").and_then(inches) { self.columns.insert(name.clone(), maths::round(width * PER_INCH).clamp(1.0, 255.0) as u16); },
             (b"table-row-properties", Some((name, Family::Row))) => { self.rows.insert(name.clone(), said(tag, "use-optimal-row-height") == Some("false")); }
             (b"table-properties", Some((name, Family::Table))) => if said(tag, "display") == Some("false") { self.hidden.push(name.clone()); },
-            // The country whose currency a sign without text is.
-            (b"text-properties", None) => if let Some(sign) = said(tag, "country").and_then(number_styles::currency_of) { self.numbers.currency.get_or_insert(sign); },
+            (b"text-properties", None) => self.country(tag),
             _ => {}
         }
     }
+    // The country whose currency a sign without text is.
+    fn country(&mut self, tag: &Tag) { if let Some(sign) = said(tag, "country").and_then(number_styles::currency_of) { self.numbers.currency.get_or_insert(sign); } }
     fn end(&mut self, name: &[u8]) {
-        if self.now.is_none() { self.numbers.end(name); } else if local(name) == b"style" { if let Some((name, Family::Cell(style))) = self.now.take() { self.cells.insert(name, style); } }
+        if self.now.is_none() { self.numbers.end(name); } else if matches!(local(name), b"style" | b"default-style") { if let Some((name, Family::Cell(style))) = self.now.take() { self.cells.insert(name, style); } }
     }
-    // Of the style and those it is made from: whether it looks another way than all cells do, and its number style.
-    fn of(&self, name: &str) -> (bool, Option<&str>) {
-        let (mut name, mut looks) = (name, false);
+    // Of the style and those it is made from: what they say, its number style, and whether it has conditions.
+    fn of(&self, name: &str) -> (Says, Option<&str>, bool) {
+        let (mut name, mut says, mut data, mut mapped) = (Some(name), Says::default(), None, false);
         for _ in 0..16 {
-            let Some(style) = self.cells.get(name) else { break };
-            if name != "Default" { looks |= style.looks; }
-            if let Some(data) = &style.data { return (looks, Some(data)); }
-            name = &style.parent;
+            let Some(style) = name.and_then(|name| self.cells.get(name)) else { break };
+            says.after(&style.says);
+            data = data.or(style.data.as_deref());
+            mapped |= style.mapped;
+            name = style.parent.as_deref();
         }
-        (looks, None)
+        (says, data, mapped)
     }
 }
 
 /// A cell's style as the book has it.
 #[derive(Clone, Copy)]
-struct Known { style: u16, date: bool, looks: bool, lost: bool }
+struct Known { style: u16, date: bool, plain: bool, lost: bool }
+/// The style cells have that name no other.
+const USUAL: &str = "Default";
 
 struct Files<'a> { archive: zip::Archive<'a> }
 impl Files<'_> {
@@ -185,8 +191,10 @@ pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
     let mut names = names.into_iter();
     let mut book = Book::new(&names.next().ok_or("the file has no sheets")?, locale);
     for name in names { book.add_read_sheet(&name); }
+    let kept = sheets.of(USUAL).0.kept(None);
+    book.set_usual(Face { kept: Kept::new(), ..sheets.of(USUAL).0.face(&kept) }, kept);
     book.loading = true;
-    let mut read = Read { book, sheets, left, known: BTreeMap::new(), cells: 0, hidden: 0, names: Vec::new(), areas: Vec::new(), begun: 0, table: None };
+    let mut read = Read { book, sheets, left, known: BTreeMap::new(), cells: 0, hidden: 0, names: Vec::new(), areas: Vec::new(), mapped: false, begun: 0, table: None };
     files.parts("content.xml", &mut |part| read.content(part))?;
     read.finish();
     let Read { mut book, left, .. } = read;
@@ -215,6 +223,7 @@ fn skip(reader: &mut Reader, name: &[u8]) {
         match event { Event::Start(tag) if tag.name == name && !tag.empty => depth += 1, Event::End(other) if other == name => { depth -= 1; if depth == 0 { return; } } _ => {} }
     }
 }
+const CONDITIONS: &str = "formats by conditions";
 /// What is passed over whole: its tables and cells are not the book's.
 fn is_other(name: &[u8]) -> bool { matches!(name, b"tracked-changes" | b"dde-links" | b"shapes" | b"frame" | b"annotation" | b"data-pilot-tables" | b"database-ranges" | b"content-validations" | b"forms" | b"consolidation" | b"scenario" | b"conditional-formats" | b"sparkline-groups" | b"detective" | b"scripts" | b"label-ranges" | b"table-source") }
 
@@ -243,7 +252,7 @@ impl SheetNames {
 /// A sheet being read: each column's own style, for cells that name none, up to which column; the next column and row.
 struct Table { sheet: u32, look: Look, columns: Vec<(u32, String)>, column: u32, row: u32 }
 
-struct Read { book: Book, sheets: Sheets, left: Left, known: BTreeMap<String, Known>, cells: usize, hidden: usize, names: Vec<(String, String)>, areas: Vec<Found>, /** Sheets that have begun. */ begun: usize, table: Option<Table> }
+struct Read { book: Book, sheets: Sheets, left: Left, known: BTreeMap<String, Known>, cells: usize, hidden: usize, names: Vec<(String, String)>, areas: Vec<Found>, /** Some cells' styles have conditions. */ mapped: bool, /** Sheets that have begun. */ begun: usize, table: Option<Table> }
 
 /// A cell's text as its paragraphs give it.
 #[derive(Default)]
@@ -292,6 +301,8 @@ impl Read {
     // Names and filters after all sheets are known; a sheet a damaged file does not end.
     fn finish(&mut self) {
         if let Some(table) = self.table.take() { self.book.set_look(table.sheet, table.look); }
+        // LibreOffice writes them a second time beside the cells.
+        if self.mapped && !self.left.iter().any(|(what, _)| *what == CONDITIONS) { note(&mut self.left, CONDITIONS); }
         for (name, cells) in core::mem::take(&mut self.names) {
             match read_address(&cells, &self.book) { Some(area) if self.book.name(&name, Some(area)).is_ok() => {} _ => note(&mut self.left, "names of what is no area of cells") }
         }
@@ -326,7 +337,7 @@ impl Read {
         if tag.empty && !drawn { return true; }
         let what = match name {
             b"annotation" => "notes", b"tracked-changes" => "changes kept", b"data-pilot-tables" => "pivot tables", b"database-ranges" => "areas of data", b"content-validations" => "checks of what is typed",
-            b"conditional-formats" => "formats by conditions", b"shapes" => "", b"forms" | b"scripts" | b"detective" | b"label-ranges" => "", b"scenario" => "scenarios", _ if drawn => "charts, pictures and shapes", _ => "data from other files",
+            b"conditional-formats" => CONDITIONS, b"shapes" => "", b"forms" | b"scripts" | b"detective" | b"label-ranges" => "", b"scenario" => "scenarios", _ if drawn => "charts, pictures and shapes", _ => "data from other files",
         };
         if !what.is_empty() { note(&mut self.left, what); }
         if tag.empty { return true; }
@@ -349,10 +360,16 @@ impl Read {
 
     fn known(&mut self, name: &str) -> Known {
         if let Some(known) = self.known.get(name) { return *known; }
-        let (looks, data) = self.sheets.of(name);
+        // A cell that names no style is a usual one.
+        if name.is_empty() { return Known { style: 0, date: false, plain: true, lost: false }; }
+        let (says, data, mapped) = self.sheets.of(name);
+        self.mapped |= mapped;
         let format = data.map(|data| self.sheets.numbers.format(data));
-        let style = format.as_ref().and_then(|format| self.book.style_of(format.as_deref()?).ok());
-        let known = Known { style: style.unwrap_or(0), date: style.is_some_and(|style| self.book.styles()[style as usize].is_date()), looks, lost: data.is_some() && style.is_none() };
+        let face = says.face(&self.book.usual);
+        let with_format = format.as_ref().and_then(|format| self.book.style_of(format.as_deref()?, face.clone()).ok());
+        let style = with_format.or_else(|| self.book.style_of(GENERAL, face).ok()).unwrap_or(0);
+        let its = &self.book.styles()[style as usize];
+        let known = Known { style, date: its.is_date(), plain: &*its.format == GENERAL, lost: data.is_some() && with_format.is_none() };
         self.known.insert(name.into(), known);
         known
     }
@@ -410,14 +427,12 @@ impl Read {
             let cells = repeated as u64 * rows as u64;
             if matches!(content, Content::Value(Value::Empty)) {
                 // A format of cells without anything in them, and the look of the rest.
-                if known.style != 0 { if cells <= EMPTY { self.fill(at, repeated, rows, None, known.style)?; } else { note(&mut self.left, "formats of empty rows and columns"); } }
-                if known.looks && cells <= EMPTY { note(&mut self.left, "cells with fonts, colours, borders or places of their own"); }
+                if known.style != 0 { if cells <= EMPTY { self.fill(at, repeated, rows, None, known.style)?; } else { note(&mut self.left, "looks of empty rows and columns"); } }
             } else {
-                if known.looks { note(&mut self.left, "cells with fonts, colours, borders or places of their own"); }
                 if known.lost { note(&mut self.left, "formats of numbers"); }
                 // A date, a time or a share is one by its cell, even if no format says so.
-                let given = match kind { Some("date") if !known.date => Some(self.book.date_format()), Some("time") if !known.date => Some("[h]:mm:ss"), Some("percentage") if known.style == 0 => Some("0.00%"), _ => None };
-                let style = given.and_then(|format| self.book.style_of(format).ok()).unwrap_or(known.style);
+                let given = match kind { Some("date") if !known.date => Some(self.book.date_format()), Some("time") if !known.date => Some("[h]:mm:ss"), Some("percentage") if known.plain => Some("0.00%"), _ => None };
+                let style = given.and_then(|format| self.book.with_format(known.style, format).ok()).unwrap_or(known.style);
                 self.fill(at, repeated, rows, Some(content), style)?;
             }
             at.column += repeated;
@@ -571,7 +586,9 @@ pub fn write(book: &Book, at: At, when: Option<((u32, u32, u32), u32)>) -> Vec<u
     let _ = write!(out, "{}<office:document-meta {}><office:meta><meta:generator>MIND Core calc</meta:generator></office:meta></office:document-meta>", FIRST, SPACES);
     out.file("styles.xml", true);
     let (language, country) = if book.locale.russian { ("ru", "RU") } else { ("en", "US") };
-    let _ = write!(out, "{}<office:document-styles {}><office:styles><style:default-style style:family=\"table-cell\"><style:text-properties fo:language=\"{}\" fo:country=\"{}\"/></style:default-style><number:number-style style:name=\"N0\"><number:number number:min-integer-digits=\"1\"/></number:number-style><style:style style:name=\"Default\" style:family=\"table-cell\" style:data-style-name=\"N0\"/></office:styles></office:document-styles>", FIRST, SPACES, language, country);
+    let mut usual = String::new();
+    cell_styles::write(book.face(0), &book.usual, &Face::default(), &mut usual);
+    let _ = write!(out, "{}<office:document-styles {}><office:styles><style:default-style style:family=\"table-cell\"><style:text-properties fo:language=\"{}\" fo:country=\"{}\"/></style:default-style><number:number-style style:name=\"N0\"><number:number number:min-integer-digits=\"1\"/></number:number-style><style:style style:name=\"Default\" style:family=\"table-cell\" style:data-style-name=\"N0\">{}</style:style></office:styles></office:document-styles>", FIRST, SPACES, language, country, usual);
     out.file("settings.xml", true);
     settings(book, at, &mut out);
     out.file("content.xml", true);
@@ -610,13 +627,18 @@ fn content(book: &Book, out: &mut Out) {
     widths.dedup();
     for width in widths { let _ = write!(out, "<style:style style:name=\"co{}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{:.4}in\"/></style:style>", width, width as f64 / PER_INCH); }
     let mut kinds = Vec::new();
+    // Each format once, by the number of the first style that has it.
+    let mut formats: BTreeMap<&str, usize> = BTreeMap::from([(GENERAL, 0)]);
     for (number, style) in book.styles().iter().enumerate() {
         let format = style.parsed();
         kinds.push(kind_of(format));
         if number == 0 { continue; }
         let mut text = String::new();
-        number_styles::write(format, &format!("N{}", number), &mut text);
-        let _ = write!(out, "{}<style:style style:name=\"ce{}\" style:family=\"table-cell\" style:parent-style-name=\"Default\" style:data-style-name=\"N{}\"/>", text, number, number);
+        let first = *formats.entry(&*style.format).or_insert(number);
+        if first == number { number_styles::write(format, &format!("N{}", number), &mut text); }
+        text += &format!("<style:style style:name=\"ce{}\" style:family=\"table-cell\" style:parent-style-name=\"Default\" style:data-style-name=\"N{}\">", number, first);
+        cell_styles::write(&style.face, &style.face.kept, book.face(0), &mut text);
+        let _ = write!(out, "{}</style:style>", text);
     }
     out.write(b"</office:automatic-styles><office:body><office:spreadsheet><table:calculation-settings table:case-sensitive=\"false\" table:automatic-find-labels=\"false\" table:use-regular-expressions=\"false\" table:use-wildcards=\"true\"/>");
     for &sheet in book.sheets() { table(book, sheet, &kinds, out); }
