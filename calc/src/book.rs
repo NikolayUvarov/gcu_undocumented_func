@@ -12,6 +12,7 @@ use crate::formula::{exact, read_range, Area, At, Expression, Formula, Names, Op
 use crate::functions::{self, Shown};
 use crate::lines::Lines;
 use crate::readers::{look, Readers, LOOKS};
+use crate::chart::{self, Charts};
 use crate::rules::{Rule, Rules};
 use crate::value::{general, general_within, read, Error, Locale, Value};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -34,7 +35,7 @@ struct Run { last: u32, formula: Rc<Formula> }
 pub struct Look { /** Columns that are not [`WIDTH`] wide; 0: hidden. */ pub widths: BTreeMap<u32, u16>, /** Rows the user hid. */ pub hidden: BTreeSet<u32>, /** How many of the first columns and rows stay on the screen. */ pub frozen: (u32, u32),
     pub filter: Option<Filter>, /** Rows the filter left out when it was last applied. */ pub filtered: Rows,
     /** How whole columns look, and whole rows, which go before them. */ pub columns: Lines, pub rows: Lines,
-    /** Formats by conditions. */ pub rules: Rules }
+    /** Formats by conditions. */ pub rules: Rules, pub charts: Charts }
 
 /// Which rows of a table are shown (259-APP-0292).
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +76,7 @@ pub const WIDTH: u16 = 10;
 pub const CELLS: usize = 1_000_000;
 pub const SHEETS: usize = 1000;
 impl Look {
-    pub const NONE: Self = Self { widths: BTreeMap::new(), hidden: BTreeSet::new(), frozen: (0, 0), filter: None, filtered: Rows::NONE, columns: Lines::NONE, rows: Lines::NONE, rules: Rules::new() };
+    pub const NONE: Self = Self { widths: BTreeMap::new(), hidden: BTreeSet::new(), frozen: (0, 0), filter: None, filtered: Rows::NONE, columns: Lines::NONE, rows: Lines::NONE, rules: Rules::new(), charts: Charts::new() };
     pub fn width(&self, column: u32) -> u16 { self.widths.get(&column).copied().unwrap_or(WIDTH) }
     /// Whether a row is not shown, by the user or the filter.
     pub fn hides(&self, row: u32) -> bool { self.hidden.contains(&row) || self.filtered.has(row) }
@@ -163,6 +164,8 @@ impl Book {
     pub(crate) fn sheet_mut(&mut self, sheet: u32) -> Option<&mut Sheet> { self.sheets.get_mut(sheet as usize)?.as_mut() }
     /// The sheets' numbers in their order.
     pub fn sheets(&self) -> &[u32] { &self.order }
+    /// A chart by its number, and the sheet it is on.
+    pub fn chart(&self, id: u32) -> Option<(u32, &Rc<chart::Chart>)> { self.order.iter().find_map(|&sheet| Some((sheet, self.sheet(sheet)?.look.charts.iter().find(|chart| chart.id == id)?))) }
 
     // Whether a sheet may be named so, but for `except` that has the name.
     fn may_name(&self, name: &str, except: Option<u32>) -> Result<(), &'static str> {
@@ -518,8 +521,9 @@ impl Book {
             let span = if shift.rows { &mut old.rows } else { &mut old.columns };
             match shift.span(*span) { Some(moved) => *span = moved, None => *area = Err(Error::Ref) }
         }
-        // The rules of all sheets may ask for its cells.
-        for sheet in self.sheets.iter_mut().flatten() {
+        // The rules and charts of all sheets may ask for its cells.
+        for (number, sheet) in (0..).zip(&mut self.sheets).filter_map(|(number, sheet)| Some((number, sheet.as_mut()?))) {
+            chart::changed(&mut sheet.look, |chart| chart.shifted(shift, number));
             if !sheet.look.rules.is_empty() { sheet.look.rules = sheet.look.rules.iter().filter_map(|rule| Rule::shifted(rule, shift).map(Rc::new)).collect(); }
         }
         // A column that had a test is gone, and its test with it.

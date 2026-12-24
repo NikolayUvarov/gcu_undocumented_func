@@ -3,6 +3,8 @@
 //! The word `--line` is what runs a program here without a screen (`REQUEST_LINE`). The file comes before it, as the
 //! launcher lends the directory of the first word.
 use crate::book::Book;
+use crate::chart::{self, Data};
+use crate::charting;
 use crate::chooser::{join, parent, same};
 use crate::csv::{self, Manner};
 use crate::files::{self, Kind};
@@ -14,11 +16,11 @@ use alloc::vec::Vec;
 
 /// What is asked of the book.
 #[derive(Clone, Debug, PartialEq)]
-pub enum What { /** Values of cells, ranges, names and formulas. */ Values(Vec<String>), /** The names of its sheets. */ Sheets, /** A sheet as text, printed. */ Print(Manner), /** The book in a file of its own, of the kind its name says. */ Save(String, Kind) }
+pub enum What { /** Values of cells, ranges, names and formulas. */ Values(Vec<String>), /** The names of its sheets. */ Sheets, /** A sheet as text, printed. */ Print(Manner), /** The names of the sheets' charts, and one of them as bars of text. */ Charts, Chart(String), /** The book in a file of its own, of the kind its name says. */ Save(String, Kind) }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job { pub file: String, /** The sheet for what names none; the first one otherwise. */ pub sheet: Option<String>, pub what: What }
 
-pub const USAGE: &str = "calc FILE --line [--sheet NAME] CELL | RANGE | NAME | \"=FORMULA\" … | --sheets | --to csv | --to tsv | --to FILE";
+pub const USAGE: &str = "calc FILE --line [--sheet NAME] CELL | RANGE | NAME | \"=FORMULA\" … | --sheets | --charts | --chart NAME | --to csv | --to tsv | --to FILE";
 
 /// The words of a line: those in double quotes keep their spaces, a sheet's name in single ones too, and what begins with
 /// `=` goes on to the end.
@@ -65,6 +67,8 @@ fn asked(file: &str, line: &str) -> Result<Job, String> {
         match word.as_str() {
             "--sheet" => match words.next() { Some(name) if sheet.is_none() => sheet = Some(name), _ => return usage("--sheet takes one name") },
             "--sheets" if what.is_none() => what = Some(What::Sheets),
+            "--charts" if what.is_none() => what = Some(What::Charts),
+            "--chart" if what.is_none() => match words.next() { Some(name) => what = Some(What::Chart(name)), None => return usage("--chart takes a chart's name or title") },
             "--to" if what.is_none() => {
                 let Some(to) = words.next() else { return usage("--to takes csv, tsv or a file") };
                 let manner = Manner { returns: false, ..Manner::of(Locale::default()) };
@@ -92,6 +96,21 @@ pub fn sheet_of(book: &Book, name: Option<&str>) -> Result<u32, String> {
     book.sheets().iter().copied().find(|&sheet| book.sheet(sheet).is_some_and(|held| alike(&held.name))).ok_or_else(|| format!("there is no sheet {}", name))
 }
 
+/// The charts, one on a line: the sheet, the name, the kind and the title.
+pub fn charts(book: &Book, only: Option<u32>) -> String {
+    let mut text = String::new();
+    for sheet in book.sheets().iter().filter(|&&sheet| only.is_none_or(|only| only == sheet)).filter_map(|&sheet| book.sheet(sheet)) {
+        for chart in &sheet.look.charts { text += &[&sheet.name, &chart.name, charting::kind(chart), &chart.title].map(|word| word.replace(['\t', '\n'], " ")).join("\t"); text.push('\n'); }
+    }
+    text
+}
+/// A chart as bars of text, by its name or its title.
+pub fn chart(book: &Book, only: Option<u32>, name: &str) -> Result<String, String> {
+    let sheets = book.sheets().iter().filter(|&&sheet| only.is_none_or(|only| only == sheet));
+    let charts: Vec<_> = sheets.filter_map(|&sheet| book.sheet(sheet)).flat_map(|sheet| &sheet.look.charts).collect();
+    let found = charts.iter().find(|chart| chart.name.eq_ignore_ascii_case(name)).or_else(|| charts.iter().find(|chart| chart.title.to_lowercase() == name.to_lowercase())).ok_or_else(|| format!("there is no chart {}", name))?;
+    Ok(chart::text(found, &Data::of(found, book), 78).join("\n") + "\n")
+}
 /// The names of the sheets, a line each.
 pub fn sheets(book: &Book) -> String { book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).fold(String::new(), |all, sheet| all + &sheet.name + "\n") }
 

@@ -4,6 +4,7 @@
 // as `edit` does: a client confined to the file's directory (`ram:` without a file), and for the clipboard. With `--line`
 // after the file it has no screen (calc::script).
 extern crate alloc;
+mod windows;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -19,7 +20,7 @@ use calc::value::Locale;
 use calc::work::Work;
 use mind::abi::*;
 use mind::fs::{self, Error, File};
-use mind::input::KeyOrPointer;
+use mind::input::{Input, Key, KeyOrPointer};
 use mind::ipc::Endpoint;
 use mind::staged::{self, describe};
 use mind::tui::{Terminal, CLASSIC};
@@ -83,6 +84,9 @@ fn without_screen(job: Job) -> Result<u32, String> {
             return Ok(failed as u32);
         }
         What::Sheets => mind::process::log(script::sheets(&book).as_bytes()),
+        // Those of all sheets if none is named.
+        What::Charts => mind::process::log(script::charts(&book, job.sheet.as_ref().map(|_| sheet)).as_bytes()),
+        What::Chart(name) => mind::process::log(script::chart(&book, job.sheet.as_ref().map(|_| sheet), &name)?.as_bytes()),
         What::Print(manner) => mind::process::log(&calc::csv::write(&book, sheet, manner)),
         What::Save(path, kind) => {
             let at = if sheet == at.sheet { at } else { At { sheet, column: 0, row: 0 } };
@@ -94,8 +98,21 @@ fn without_screen(job: Job) -> Result<u32, String> {
     Ok(0)
 }
 
+// What the user does next; None: something else is to be drawn again. With charts beside it their windows are looked at too.
+fn next(screen: &Screen, charts: &mut windows::Windows) -> Option<KeyOrPointer> {
+    if charts.is_empty() { return mind::input::wait_key_pointer_or_modifiers(screen.modifiers); }
+    loop {
+        charts.turn(screen);
+        while let Some(input) = mind::input::read_input() {
+            match input { Input::Key(event) => if let Some(key) = Key::from_event(event.to_word()) { return Some(KeyOrPointer::Key(key)); }, Input::Pointer(pointer) => return Some(KeyOrPointer::Pointer(pointer)) }
+        }
+        if charts.is_empty() || mind::input::modifiers() != screen.modifiers || mind::windowed::resize_pending() { return None; }
+        mind::time::sleep(charts.pause());
+    }
+}
+
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("calc — a spreadsheet: numbers, dates, texts and formulas with 138 functions, on several sheets.\nUsage: calc [file.ods | file.xlsx | file.csv | directory/]   (without either: a new book on ram:)\nWithout a screen, for scripts: calc file --line [--sheet name] and then cells, ranges, names or \"=formulas\", whose values are printed (it ends with 1 if one is an error); or --sheets, their names; --to csv or --to tsv, a sheet as text; --to name.xlsx, the book as another file beside it.\nType into a cell, or a formula after =; Enter goes down, Tab right. F1 keys, F2 edit the cell, F3 open, F4 save, Shift+F4 save as, F5 go to, F6 next sheet, F7 find, Ctrl+F7 replace, F8 numbers and dates, F9 menu, F10 quit; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, paste; Ctrl+U undo, Ctrl+Y redo; Ctrl+D, Ctrl+R fill down, right; Ctrl+L, Alt+Down filter.");
+    mind::about!("calc — a spreadsheet: numbers, dates, texts and formulas with 138 functions, on several sheets.\nUsage: calc [file.ods | file.xlsx | file.csv | directory/]   (without either: a new book on ram:)\nWithout a screen, for scripts: calc file --line [--sheet name] and then cells, ranges, names or \"=formulas\", whose values are printed (it ends with 1 if one is an error); or --sheets, their names; --charts, those of its charts, and --chart name, one as bars of text; --to csv or --to tsv, a sheet as text; --to name.xlsx, the book as another file beside it.\nType into a cell, or a formula after =; Enter goes down, Tab right. F1 keys, F2 edit the cell, F3 open, F4 save, Shift+F4 save as, F5 go to, F6 next sheet, F7 find, Ctrl+F7 replace, F8 numbers and dates, F9 menu, F10 quit, F11 charts; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, paste; Ctrl+U undo, Ctrl+Y redo; Ctrl+D, Ctrl+R fill down, right; Ctrl+L, Alt+Down filter.");
     let args = mind::process::args_str().trim();
     let job = script::read(args);
     let named = match &job { Some(Ok(job)) => job.file.as_str(), Some(Err(_)) => "", None => args };
@@ -118,6 +135,7 @@ fn main(info: &'static mind::BootInfo) {
     mind::println!("[CALC] READY {}", screen.status());
     mind::input::pointer(true);
     term.show_pointer(true);
+    let mut charts = windows::Windows::new((info.width, info.height));
     loop {
         screen.modifiers = mind::input::modifiers();
         if screen.ask_time { screen.time(now()); }
@@ -125,7 +143,7 @@ fn main(info: &'static mind::BootInfo) {
         term.set_cursor(cursor);
         term.present();
         // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-        let Some(input) = mind::input::wait_key_pointer_or_modifiers(screen.modifiers) else { continue };
+        let Some(input) = next(&screen, &mut charts) else { continue };
         let outcome = match input {
             KeyOrPointer::Key(key) => screen.key(key),
             KeyOrPointer::Pointer(p) => match screen.pointer(p.x, p.y, p.buttons, p.wheel, p.across) {
@@ -154,6 +172,7 @@ fn main(info: &'static mind::BootInfo) {
                 Ok(names) => { mind::println!("[CALC] {} NAMES IN {}", names.len(), dir); screen.listed(&dir, names); }
                 Err(error) => { mind::println!("[CALC] CANNOT LIST {}", error); screen.refused(error); }
             },
+            Outcome::Chart(id) => if !charts.show(id, &screen) { screen.show_chart(id); },
             Outcome::Copy(text) => match mind::clipboard::copy(&text) {
                 Ok(generation) => mind::println!("[CALC] COPIED {} BYTES TO THE CLIPBOARD, GENERATION {}", text.len(), generation),
                 Err(error) => { mind::println!("[CALC] NOT COPIED TO THE CLIPBOARD: {}", error.text()); screen.refused(format!("Copied here only: {}", error.text())); }
