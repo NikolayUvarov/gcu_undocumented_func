@@ -19,6 +19,10 @@ Wait for the second line, which names the key TPM A sealed. It ends the change. 
 
 The race itself is not reproduced: the wait is on the last line written, so there is no gap left to read in.
 
+## Progress, 2026-12-24
+
+Made on `claude/801-NET-0137-the-late-tpm-check`. `tpm_check` alone, with the new wait, passed in this session's container (x86-64, QEMU 8.2.2, swtpm, 218 s; the system built from 000-KRN-0437's branch).
+
 ## Related
 
 [801-NET-0087](../issues-done/801-NET-0087-keystore-takes-a-tpm-that-answers-late.done).
