@@ -1,6 +1,6 @@
 # 000-KRN-0433 — The programs' request words in the loader's list
 
-**Type:** `loader`, `idl` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** 264-KRN-0358 (`loader.wit` 1.14 and the loader's note reader), in round 257 · **Roadmap:** H / 205 · **Constitution:** MC-3.11, MC-6.3, MC-12.4
+**Type:** `loader`, `idl` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** 264-KRN-0358 (`loader.wit` 1.14 and the loader's note reader), in `main` since round 257 · **Roadmap:** H / 205 · **Constitution:** MC-3.11, MC-6.3, MC-12.4
 
 **Asked by:** APP, `KRN/2026-12-23T1257Z-APP-request-the-programs-request-words.md` on `internal-dev-messages`, for [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md)
 
@@ -76,7 +76,11 @@ Since then:
 
 **The suites' memory baseline waits for the reading (2026-12-24).** On 000-KRN-0434, which stands on this branch, `ladybird_kernel` failed once in this session's container: `FRAMES_FREE` 336,088,392 at the end against a baseline of 336,063,272. The baseline was taken 2.4 s after the start, while the loader still read the words. The kernel's counts then held one shared buffer of 20 KiB and a page table more than before and after, so nothing leaked. The same could have failed any suite here. Now a suite's first reading of the heap or of the frame pool waits until the loader stands in its wait and makes no system call for 1.2 s, longer than it rests between two programs (`settle` in `tests/qemu_smoke.py`). Asking the log did not do: `dmesg` is a program, and the suites count theirs from the first, so four groups failed at once on x32-128.
 
-**Left:** the landing, where the gate runs aarch64 at 2.0, and APP's part: `wm` takes the words from `list-after`.
+**Passed at 20235768d** (2026-12-24, with `main` of round 257 merged, the baseline's wait in it):
+- x32-128, x86-64: "scheduling, isolation, heap" (240 s), "one CPU" (278 s), "16 CPUs" (120 s), "RAM above 4 GiB" (1,589 s);
+- acc-1, aarch64: "programs, shell and four CPUs" (644 s), "16 CPUs" (205 s), "tools" (356 s).
+
+**Left:** the landing, and APP's part: `wm` takes the words from `list-after`.
 
 ## Related
 
