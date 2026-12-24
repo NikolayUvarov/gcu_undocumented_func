@@ -786,6 +786,8 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
 
     fn peer_id(&self, id: u16) -> bool { self.peers.contains(id) }
 
+    fn wait_after_m2_loss(&self) -> bool { self.measured.is_some() }
+
     fn prepare(&mut self, ap: [u8; 6], channel: u8) -> bool {
         if self.setup(ap, channel).is_ok() { return true; }
         self.poison();
