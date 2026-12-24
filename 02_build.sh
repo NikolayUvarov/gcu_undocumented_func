@@ -191,6 +191,7 @@ USER_CRATES=(
     "pixwin:pixwin:pixwin.elf"
     "play:play:play.elf"
     "rec:rec:rec.elf"
+    "read:read:read.elf"
     "panelgrid:panelgrid:panelgrid.elf"
     "skeleton:skeleton:skeleton.elf"
     "lend:lend:lend.elf"

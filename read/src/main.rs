@@ -1,0 +1,328 @@
+#![no_std]
+#![no_main]
+// read: a reader of texts (266-APP-0274). It shows a text a page at a time, its lines joined into paragraphs, in the
+// encoding it finds, and keeps the place and the marks of each text it was given. Books' formats come after it (266).
+extern crate alloc;
+
+mod book;
+#[path = "../../play/src/buttons.rs"]
+mod buttons;
+mod charset;
+mod find;
+mod hyphen;
+mod keep;
+mod layout;
+mod pages;
+mod text;
+mod view;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use book::{Book, Place};
+use keep::{Kept, Mark};
+use mind::abi::BootInfo;
+use mind::fs::{own, File};
+use mind::input::KeyOrPointer;
+use pages::Pager;
+use text::Text;
+use view::{Act, Reading, View};
+
+// A screen of its own, and its own directory for what it keeps of each text; it only reads the user's files.
+mind::request!(REQUEST_OWN, memory: 96);
+
+/// The largest text taken: it is held whole.
+const LARGEST: usize = 32 << 20;
+/// The place is kept when no key came for so long after a page was turned.
+const KEEP_MS: usize = 2000;
+/// A record of a text, at most.
+const RECORD: usize = 64 * 1024;
+/// Words of a mark's row.
+const WORDS: usize = 48;
+/// Places gone from, to come back to.
+const CAME: usize = 100;
+
+/// A text's name without the directories.
+pub fn title(path: &str) -> &str { path.rsplit(['/', ':']).next().unwrap_or(path) }
+
+mind::entry!(main);
+fn main(boot: &'static BootInfo) {
+    mind::about!("read — a reader of texts.\nUsage: read [FILE]\nIt shows a text a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, B goes back to where such a jump was made from, S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
+    let path = mind::process::args_str().trim();
+    let windowed = mind::windowed::requested();
+    let mut opened = None;
+    if !path.is_empty() {
+        opened = match open(path) {
+            Ok(reading) => Some(Ok(reading)),
+            Err(why) => { mind::println!("[READ] {}: {}", path, why.to_uppercase()); if !windowed { mind::process::exit_with(1); } Some(Err(format!("{}: {}", title(path), why))) }
+        };
+    }
+    let Some(mut view) = View::open(boot) else { mind::println!("[READ] NO SCREEN"); return };
+    loop {
+        let closed = match opened.take() {
+            Some(Ok(reading)) => read(&mut view, reading),
+            Some(Err(why)) => { view.said = why; false }
+            None => false,
+        };
+        if closed { break; }
+        let Some(path) = shelf(&mut view) else { break };
+        opened = Some(open(&path).map_err(|why| { mind::println!("[READ] {}: {}", path, why.to_uppercase()); format!("{}: {}", title(&path), why) }));
+    }
+    mind::input::pointer(false);
+    mind::println!("[READ] DONE");
+}
+
+fn bytes(path: &str) -> Result<Vec<u8>, String> {
+    let failed = |error| match error { mind::fs::Error::NotFound => String::from("no such file"), error => format!("cannot be read: {:?}", error) };
+    let file = File::open(path).map_err(failed)?;
+    if file.size() > LARGEST { return Err(format!("larger than {} MB; view shows it", LARGEST >> 20)); }
+    let mut bytes = alloc::vec![0u8; file.size()];
+    let mut done = 0;
+    while done < bytes.len() {
+        let got = file.read_at(done, &mut bytes[done..]).map_err(failed)?;
+        if got == 0 { return Err(String::from("ends before its size")); }
+        done += got;
+    }
+    Ok(bytes)
+}
+
+fn open(path: &str) -> Result<(Reading, String), String> {
+    let bytes = bytes(path)?;
+    let (size, name) = (bytes.len(), keep::name(&bytes));
+    let mut kept = record(&name).unwrap_or_default();
+    kept.path = String::from(path);
+    let text = Text::new(bytes, kept.charset, kept.as_is);
+    let mut pager = Pager::new();
+    pager.go(&text, kept.place);
+    mind::println!("[READ] OPEN {}: {} BYTES, {}, {}, {} MARKS", path, size, text.charset.name(), if text.joins() && !text.as_is { "LINES JOINED" } else { "LINES AS THEY ARE" }, kept.marks.len());
+    Ok((Reading { title: String::from(title(path)), text, pager, kept, hit: None }, name))
+}
+
+// What is kept of a text; a program run by its path has no directory for it.
+fn record(name: &str) -> Option<Kept> {
+    if !own::given() { return None; }
+    let mut text = alloc::vec![0u8; RECORD];
+    let size = own::read(name, &mut text).ok()?;
+    match Kept::read(&text[..size]) { Ok(kept) => Some(kept), Err(_) => { mind::println!("[READ] {} IS DAMAGED AND LEFT OUT", name); None } }
+}
+
+fn records() -> Vec<(String, Kept)> {
+    let mut names = Vec::new();
+    let _ = own::list(|entry| if !entry.is_dir && entry.name_str().ends_with(".json") { names.push(String::from(entry.name_str())); });
+    let mut all: Vec<(String, Kept)> = names.into_iter().filter_map(|name| record(&name).map(|kept| (name, kept))).collect();
+    all.sort_by(|a, b| b.1.seen.cmp(&a.1.seen));
+    all
+}
+
+// Whether the text is worth a record: more than a page, or marked.
+fn keeps(reading: &mut Reading) -> bool {
+    own::given() && (!reading.kept.marks.is_empty() || reading.pager.place() != Place::default() || reading.pager.page(&reading.text).next.is_some())
+}
+
+fn keep(reading: &mut Reading, name: &str) {
+    if !keeps(reading) { return; }
+    reading.kept.place = reading.pager.place();
+    reading.kept.thousandths = reading.pager.thousandths(&reading.text);
+    if let Err(error) = own::write(name, reading.kept.text().as_bytes()) { mind::println!("[READ] THE PLACE IS NOT KEPT: {:?}", error); }
+}
+
+// When a text is opened its record becomes the latest, and the oldest are left out past the most there may be.
+fn first(reading: &mut Reading, name: &str) {
+    if !keeps(reading) { return; }
+    let all = records();
+    let latest = all.iter().map(|one| one.1.seen).max().unwrap_or(0);
+    reading.kept.seen = mind::rtc::unix_time().unwrap_or(0).max(latest + 1);
+    for (old, _) in all.iter().filter(|one| one.0 != name).skip(keep::TEXTS - 1) { let _ = own::remove(old); }
+    keep(reading, name);
+}
+
+// The text is read until it is closed (true), or the texts read before are asked for.
+fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
+    view.title(&format!("read {}", reading.title));
+    view.said.clear();
+    let (mut words, mut came, mut shown, mut unkept) = (String::new(), Vec::new(), None, false);
+    view.draw(&mut reading);
+    first(&mut reading, &name);
+    loop {
+        let place = reading.pager.place();
+        if shown != Some(place) {
+            unkept |= shown.is_some();
+            shown = Some(place);
+            let far = reading.pager.thousandths(&reading.text);
+            mind::println!("[READ] AT {}:{}, {}.{} %", place.chapter, place.at, far / 10, far % 10);
+        }
+        let Some(input) = next(if unkept { KEEP_MS } else { usize::MAX }) else {
+            if unkept { keep(&mut reading, &name); unkept = false; } else { view.draw(&mut reading); }
+            continue;
+        };
+        let act = match input { KeyOrPointer::Key(key) => { view.said.clear(); view.key(key) } KeyOrPointer::Pointer(p) => view.pointer(p) };
+        let Some(act) = act else { if matches!(input, KeyOrPointer::Pointer(p) if p.buttons == 0 && p.wheel == 0) { view.settle(); } else { view.draw(&mut reading); } continue };
+        view.said.clear();
+        match act {
+            Act::Quit | Act::Shelf => { keep(&mut reading, &name); view.title("read"); return act == Act::Quit; }
+            _ => view.said = asked(view, &mut reading, act, &mut words, &mut came),
+        }
+        if matches!(act, Act::Typed | Act::Mark | Act::Remove(_) | Act::Take(_) | Act::Lines) { keep(&mut reading, &name); }
+        view.draw(&mut reading);
+    }
+}
+
+// The next key or pointer event; None after `ms` without one, or when the window has another size.
+fn next(ms: usize) -> Option<KeyOrPointer> {
+    let until = (mind::time::monotonic_ns() / 1_000_000).saturating_add(ms as u64);
+    loop {
+        while let Some(input) = mind::input::read_input() {
+            match input {
+                mind::input::Input::Key(event) => if let Some(key) = mind::keys::Key::from_event(event.to_word()) { return Some(KeyOrPointer::Key(key)); },
+                mind::input::Input::Pointer(pointer) => return Some(KeyOrPointer::Pointer(pointer)),
+            }
+        }
+        if mind::windowed::resize_pending() || mind::time::monotonic_ns() / 1_000_000 >= until { return None; }
+        mind::time::sleep(1000);
+    }
+}
+
+// What a key or a press asks for is done; what is said of it.
+fn asked(view: &mut View, reading: &mut Reading, act: Act, words: &mut String, came: &mut Vec<Place>) -> String {
+    let Reading { text, pager, kept, hit, .. } = reading;
+    let from = pager.place();
+    let mut said = String::new();
+    match act {
+        Act::Next => { if !pager.next(text) { said = String::from("this is the end"); } }
+        Act::Previous => { pager.previous(text); }
+        Act::Scroll(lines) => { pager.scroll(text, lines); }
+        Act::Home => pager.go(text, Place::default()),
+        Act::End => pager.end(text),
+        Act::Go(thousandths) => pager.go_thousandths(text, thousandths),
+        Act::Find => view.ask(act, words),
+        Act::Percent => view.ask(act, ""),
+        Act::Typed => match view.done() {
+            Some((Act::Find, typed)) => { *words = typed; said = found(text, pager, hit, words, from, false); }
+            Some((_, typed)) => match thousandths(&typed) { Some(to) => pager.go_thousandths(text, to), None => said = String::from("a number from 0 to 100 is wanted") },
+            None => {}
+        },
+        Act::Again | Act::Before if words.is_empty() => view.ask(Act::Find, ""),
+        Act::Again | Act::Before => {
+            let back = act == Act::Before;
+            // On from what was found, if it is still on the screen.
+            let at = hit.filter(|hit| pager.shows(text, hit.place)).map_or(from, |hit| if back { hit.place } else { Place { at: hit.place.at + 1, ..hit.place } });
+            said = found(text, pager, hit, words, at, back);
+        }
+        Act::Mark => {
+            let page = pager.page(text);
+            let (first, after) = (from, page.next.map(|next| Place { chapter: next.chapter, at: pager.line(text, next).map_or(0, |line| line.at) }));
+            let before = kept.marks.len();
+            kept.marks.retain(|mark| mark.place < first || after.is_some_and(|after| mark.place >= after));
+            if kept.marks.len() < before { said = String::from("the mark is removed"); }
+            else if before == keep::MARKS { said = format!("a text has {} marks at most", keep::MARKS); }
+            else {
+                let mark = Mark { place: from, words: first_words(text, pager) };
+                kept.marks.insert(kept.marks.partition_point(|other| other.place < from), mark);
+                said = format!("marked: {}", kept.marks.len());
+            }
+            mind::println!("[READ] {}", said.to_uppercase());
+        }
+        Act::Marks if kept.marks.is_empty() => said = String::from("no marks yet: M makes one"),
+        Act::Marks => { let rows = rows(text, pager, kept); view.list(act, rows, kept.marks.partition_point(|mark| mark.place < from)); }
+        Act::Charsets => view.list(act, charset::ALL.iter().map(|charset| String::from(charset.name())).collect(), charset::ALL.iter().position(|&charset| charset == text.charset).unwrap_or(0)),
+        Act::Remove(row) => {
+            if row < kept.marks.len() { kept.marks.remove(row); }
+            if kept.marks.is_empty() { view.done(); } else { let rows = rows(text, pager, kept); view.list(Act::Marks, rows, row); }
+        }
+        Act::Take(row) => match view.done() {
+            Some((Act::Marks, _)) => if let Some(mark) = kept.marks.get(row) { pager.go(text, mark.place); },
+            Some(_) => { kept.charset = charset::ALL.get(row).copied(); again(text, pager, kept, hit); said = format!("read as {}", text.charset.name()); }
+            None => {}
+        },
+        Act::Lines => {
+            kept.as_is = !kept.as_is;
+            again(text, pager, kept, hit);
+            said = String::from(if kept.as_is { "lines as the file has them" } else if text.joins() { "lines joined into paragraphs" } else { "the file has a paragraph a line" });
+        }
+        Act::Back => match came.pop() { Some(place) => pager.go(text, place), None => said = String::from("no jump to go back from") },
+        Act::Quit | Act::Shelf => {}
+    }
+    // A jump can be gone back from.
+    if pager.place() != from && matches!(act, Act::Home | Act::End | Act::Go(_) | Act::Typed | Act::Again | Act::Before | Act::Take(_)) {
+        if came.len() == CAME { came.remove(0); }
+        came.push(from);
+    }
+    said
+}
+
+// The text taken apart again, in another encoding or with its lines another way; what was found has moved.
+fn again(text: &mut Text, pager: &mut Pager, kept: &Kept, hit: &mut Option<find::Hit>) {
+    let was = core::mem::replace(text, Text::new(Vec::new(), None, false));
+    *text = was.again(kept.charset, kept.as_is);
+    *hit = None;
+    pager.set(text, pager.setting());
+    mind::println!("[READ] AGAIN: {}, {}", text.charset.name(), if text.joins() && !text.as_is { "LINES JOINED" } else { "LINES AS THEY ARE" });
+}
+
+fn found(text: &Text, pager: &mut Pager, hit: &mut Option<find::Hit>, words: &str, from: Place, back: bool) -> String {
+    let Some((new, round)) = find::find(text, words, from, back) else {
+        *hit = None;
+        mind::println!("[READ] NOT FOUND");
+        return if words.trim().is_empty() { String::new() } else { format!("not found: {}", words.trim()) };
+    };
+    *hit = Some(new);
+    pager.show(text, new.place);
+    mind::println!("[READ] FOUND AT {}:{}{}", new.place.chapter, new.place.at, if round { ", ROUND THE END" } else { "" });
+    String::from(match (round, back) { (false, _) => "", (true, false) => "found from the beginning on", (true, true) => "found from the end back" })
+}
+
+// A number of percent, with a tenth or without, in thousandths.
+fn thousandths(text: &str) -> Option<usize> {
+    let text = text.trim().trim_end_matches('%').trim_end();
+    let (whole, tenth) = text.split_once(['.', ',']).unwrap_or((text, "0"));
+    let part: usize = if tenth.len() == 1 { tenth.parse().ok()? } else { return None };
+    whole.parse::<usize>().ok().map(|whole| whole.saturating_mul(10).saturating_add(part)).filter(|&to| to <= 1000)
+}
+
+// What the page begins with, for a mark.
+fn first_words(text: &Text, pager: &mut Pager) -> String {
+    let page = pager.page(text);
+    let mut words = String::new();
+    for &spot in page.columns.iter().flatten().take(3) {
+        let Some(line) = pager.line(text, spot) else { break };
+        if !words.is_empty() && !line.hyphen { words.push(' '); }
+        words.extend(pager.chapter(text, spot.chapter).shown(&line).map(|(_, ch)| ch));
+        if words.chars().count() >= WORDS { break; }
+    }
+    words.chars().take(WORDS).collect()
+}
+
+fn rows(text: &Text, pager: &mut Pager, kept: &Kept) -> Vec<String> {
+    kept.marks.iter().map(|mark| {
+        let length = if mark.place.chapter < text.chapters() { pager.chapter(text, mark.place.chapter).length } else { 0 };
+        let far = book::thousandths(text, mark.place, length);
+        format!("{:>3}.{} %  {}", far / 10, far % 10, mark.words)
+    }).collect()
+}
+
+// The texts read before; the one to read, or none when it is closed.
+fn shelf(view: &mut View) -> Option<String> {
+    view.title("read");
+    let mut all = records();
+    mind::println!("[READ] {} TEXTS READ BEFORE", all.len());
+    loop {
+        let kept: Vec<Kept> = all.iter().map(|one| one.1.clone()).collect();
+        view.draw_shelf(&kept);
+        let act = loop {
+            match next(usize::MAX) {
+                Some(KeyOrPointer::Key(key)) => { let act = view.shelf_key(key, kept.len()); if act.is_none() { view.draw_shelf(&kept); } else { break act; } }
+                Some(KeyOrPointer::Pointer(p)) => { let act = view.shelf_pointer(p, kept.len()); if act.is_some() { break act; } if p.wheel != 0 { view.draw_shelf(&kept); } else { view.settle(); } }
+                None => view.draw_shelf(&kept),
+            }
+        };
+        view.said.clear();
+        match act {
+            Some(Act::Take(row)) => return all.get(row).map(|one| one.1.path.clone()),
+            Some(Act::Remove(row)) if row < all.len() => {
+                let (name, one) = all.remove(row);
+                match own::remove(&name) { Ok(()) => mind::println!("[READ] FORGOTTEN: {}", one.path), Err(error) => view.said = format!("not removed: {:?}", error) }
+            }
+            _ => return None,
+        }
+    }
+}

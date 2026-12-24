@@ -173,7 +173,7 @@ const HELP: [&str; 19] = [
     "  a program with arguments; Esc clears it; Alt+Enter adds the name under the cursor",
     "Ctrl+O — hide or show the panels; Ctrl+F1 / Ctrl+F2 — the left / right panel;",
     "  Ctrl+P — the other panel",
-    "Tab — other panel; Enter — open a directory, run a program, play a sound, view a file",
+    "Tab — other panel; Enter — open a directory, run a program, play a sound, read a text",
     "Backspace — parent directory; ↑ ↓ PgUp PgDn Home End (← → in brief mode)",
     "F3 — view; F4 — edit (Shift+F4: a new file); F9 — menu; F10 or Esc — quit",
     "F5 — copy, F6 — move or rename, F7 — make a directory, F8 — delete:",
@@ -570,10 +570,11 @@ impl<'b> Fm<'b> {
                 },
                 Err(why) => why,
             });
-        } else if entry.is_sound() && !Self::in_store(&path, disk) {
-            self.notice = Some(match disk.run("play", &path) {
-                Ok(started) => started.text("play"),
-                Err(error) => format!("Cannot start play: {}", error),
+        } else if (entry.is_sound() || entry.is_text()) && !Self::in_store(&path, disk) {
+            let program = if entry.is_sound() { "play" } else { "read" };
+            self.notice = Some(match disk.run(program, &path) {
+                Ok(started) => started.text(program),
+                Err(error) => format!("Cannot start {}: {}", program, error),
             });
         } else { self.view(&path, disk); }
     }
@@ -1149,6 +1150,7 @@ impl<'b> Fm<'b> {
             if entry.is_program() { lines.push((String::from("  a program: Enter starts it"), false)); }
             if entry.is_script() { lines.push((String::from("  a script: Enter runs it in the shell's window, asked there"), false)); }
             if entry.is_sound() { lines.push((String::from("  a sound: Enter plays it"), false)); }
+            if entry.is_text() { lines.push((String::from("  a text: Enter opens it in read"), false)); }
         }
         for (i, (text, head)) in lines.iter().enumerate().take(inner.h) {
             grid.text_max(inner.x + 1, inner.y + i, text, inner.w.saturating_sub(2), if *head { theme.header } else { theme.panel });

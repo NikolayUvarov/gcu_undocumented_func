@@ -1,6 +1,6 @@
 # 266 — A reader for texts and books: plain text, FB2, EPUB, PDF, DOC and DOCX
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (planned, 2026-12-13) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stage 1 done, 2026-12-24) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: a text reader, and a reader of books in FB2, EPUB, PDF, DOC and DOCX.
 
@@ -65,6 +65,11 @@ MIND Core can show a file, but it cannot read a book.
 **Budgets.**
 - The reader's memory is its own quota (MC-5.1). A book larger than it is opened chapter by chapter, never failing silently.
 - An adapter's time on one file is bounded and reported.
+
+## Progress
+
+- **Stage 1, plain text:** done on 2026-12-24, [266-APP-0274](../issues-done/266-APP-0274-read-shows-plain-texts-by-pages.done). `read` shows texts in the five encodings by pages, with the place and the marks of each text kept in `system/own/read/`, words found and broken. The formats to come give the same `Book` (`read/src/book.rs`): chapters of paragraphs, a place as a chapter and a character. Left of it: AArch64 in QEMU, a real machine.
+- **Stage 2, FB2:** next. The model has no emphasis, headings, notes or contents yet; they come with it.
 
 ## Acceptance criteria
 

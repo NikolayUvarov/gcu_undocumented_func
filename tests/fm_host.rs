@@ -348,7 +348,15 @@ fn navigation_open_run_and_view() {
     }
     assert_eq!((disk.runs.as_slice(), disk.args.as_slice()), (&["play".to_string(), "play".to_string()][..], &["My Song.FLAC".to_string(), "list.m3u8".to_string()][..]));
     assert!(fm.notice.as_deref().unwrap().contains("Started play as PID 42"), "{:?}", fm.notice);
+    // A text is read's (266-APP-0274); a file of no such kind is viewed here.
     fm.panels[0].arrange(Some("readme.txt"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!fm.viewing());
+    assert_eq!((disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (Some("read"), Some("readme.txt")));
+    let text = disk.files.iter().find(|f| f.0 == "readme.txt").unwrap().1.borrow().clone();
+    disk.add_file("readme.md", &text);
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("readme.md"));
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(fm.viewing());
     assert!(fm.status().contains("VIEW=1 "), "{}", fm.status());
