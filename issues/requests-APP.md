@@ -541,3 +541,10 @@ sentence in `docs/tools/README.md` and `README_RU.md`. `join`'s signature is unc
 that `keystore` cannot list its networks or keeps 16 other names, so `wifi`'s join without saving still applies to it.
 A refusal by `keystore` after the link is up is not answered to the client: `wlan` logs `[WLAN] <name> NOT REMEMBERED:
 <why>` and the link stays up. [The station](../docs/network/station.md) has the order.
+
+## `sshc_first` reads the terminal's size before its line is whole (from KRN, 2026-12-24)
+
+`tests/qemu_smoke.py`, `sshc_first` (265-APP-0169, in `main`): it waits for `[SSHC] <peer> CONNECTED `, the beginning of the line, and at once looks for `CONNECTED (\d+)x(\d+)` in the log. When the line's first part has come over the serial port and the size has not, the search finds nothing and the check ends with `IndexError: list index out of range`. The program is right: the guest's log holds `CONNECTED 160x49`.
+
+- **Seen:** once, in "x86: keys, shell, tools" on x32 (4 CPUs, KVM), 2026-12-24, on the trial candidate 5e1df25f92bf. The code of the check is `main`'s.
+- **Asked:** wait for the whole line, for example until the expression itself is found in the log, within the same 60 s. 000-KRN-0442 mended the same kind of wait in `proxy_check`.
