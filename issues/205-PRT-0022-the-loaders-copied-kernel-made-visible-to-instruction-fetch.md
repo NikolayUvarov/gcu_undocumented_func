@@ -1,6 +1,6 @@
 # 205-PRT-0022 — The loader's copied kernel made visible to instruction fetch on aarch64
 
-**Type:** `bootloader`, aarch64 · **Owner:** `PRT` · **Priority:** P1 · **Status:** open (2026-12-10) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3
+**Type:** `bootloader`, aarch64 · **Owner:** `PRT` · **Priority:** P1 · **Status:** in progress (2026-12-24) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -24,8 +24,24 @@ MOB's review of 2026-12-10 (`PRT/2026-12-10T1524Z-MOB-a733-elf-instruction-visib
 ## Acceptance criteria
 
 - [ ] The aarch64 QEMU suites pass: AAVMF, U-Boot, EL1 and EL2 entry.
-- [ ] A test that the maintenance covers the whole loaded range (host test of the range and line arithmetic).
+- [x] A test that the maintenance covers the whole loaded range (host test of the range and line arithmetic).
 - [ ] On the A733 (with MOB), `MIND>` again with the change, recorded with the loader's build ID.
+
+## Progress, 2026-12-24
+
+Made on `claude/205-PRT-0022-the-loaded-kernel-visible-to-fetch`:
+
+- **The maintenance** (`bootloader/src/fetch.rs`): after the last relocation, `DC CVAU` over the whole loaded range by the line `CTR_EL0` gives, nothing where IDC is set; then DSB ISH, `IC IALLUIS`, DSB ISH, ISB. The whole instruction cache rather than the range, so that no alias of an address is left; DIC then needs no case of its own. It does not depend on the exception level.
+- **The memory's kind.** The kernel's pages are `LOADER_CODE` now, not `LOADER_DATA`. Both kernels treat the two kinds alike in the memory map.
+- **The attributes.** Where the firmware has `EFI_MEMORY_ATTRIBUTE_PROTOCOL`, the loader reads those of the kernel's pages and lifts a protection from running or writing. A kernel that stays protected is refused as one that does not load, so the other slot is tried and the screen says why. A firmware without the protocol, or one that does not answer it, boots as before.
+- **What it says:** `BOOT: KERNEL AT <address>, <n> PAGES: EXECUTABLE`, `MADE EXECUTABLE` or `THE FIRMWARE DOES NOT TELL ITS ATTRIBUTES`.
+- **x86** takes the same path but for the caches, which it keeps coherent itself.
+
+**The contract with the firmware:** the pages of `LOADER_CODE` run and may be written until the kernel installs tables of its own. Where the protocol is there, it is checked; elsewhere it is trusted, and the line says so.
+
+`tests/boot_fetch_host.rs`: 5 tests (the line size from `CTR_EL0`, every byte of a range in a cleaned line and no line outside it, the four answers of a firmware).
+
+QEMU can show that the change breaks nothing. It does not model the caches, so that the gap is closed rests on the architecture's text and the code.
 
 ## Related
 

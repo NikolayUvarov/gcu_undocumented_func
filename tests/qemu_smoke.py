@@ -1196,6 +1196,8 @@ def normal_suite(vm):
         # the kernel left it for EL1, and init's system calls reached the kernel's vectors (the suite runs past them).
         el = 2 if "virtualization=on" in (getattr(vm.args, "machine", None) or "") else 1
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
+        # 205-PRT-0022: what the firmware lets the kernel's pages do, asked before the loader jumps there.
+        assert re.search(r"BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: (?:MADE )?EXECUTABLE|BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: THE FIRMWARE DOES NOT TELL", vm.log), vm.log[:6000]
         # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
         # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
         # The boot CPU's stack is the loader's, in its own data (AAVMF and U-Boot alike): boot-services memory only if a
