@@ -1,8 +1,7 @@
-# 000-NET-0133 — `keystore` forgets a Wi-Fi network only once the file without it is written
+# 000-NET-0133 — `keystore` forgets a Wi-Fi network only once the file without it is written — done
+**Type:** `keystore`, `wpa` · **Owner:** `NET` · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** D / 550 · **Constitution:** MC-11.9, MC-12.3
 
-**Type:** `keystore`, `wpa` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-23) · **Blocked by:** — · **Roadmap:** D / 550 · **Constitution:** MC-11.9, MC-12.3
-
-**Asked by:** APP, `NET/2026-12-23T1956Z-APP-a-request-keystore-forget-after-a-failed-save.md` on `internal-dev-messages`, from its review of MOB's 2b275e1c7 ([100005-MOB-0085](100005-MOB-0085-poco-wifi-input.md)). Read in the source; not reproduced in a run.
+**Asked by:** APP, `NET/2026-12-23T1956Z-APP-a-request-keystore-forget-after-a-failed-save.md` on `internal-dev-messages`, from its review of MOB's 2b275e1c7 ([100005-MOB-0085](../issues/100005-MOB-0085-poco-wifi-input.md)). Read in the source; not reproduced in a run.
 
 ## Problem
 
@@ -26,7 +25,7 @@ A deadline is another case. `wlan` stops waiting while `keystore` may still writ
 ## Acceptance criteria
 
 - [x] Host test: a write that fails answers its error, the network is still listed with its key, and the next `forget` writes the file without it and answers `true` (`wpa/tests/vectors.rs`).
-- [ ] QEMU: the `net` suite's `forget` and what follows it pass on both architectures. x86-64 passed (below); aarch64 waits for the landing round's gate.
+- [x] QEMU: the `net` suite's `forget` and what follows it pass on both architectures: x86-64 (below), and both in the landing round's gate.
 
 ## Progress, 2026-12-23
 
@@ -35,6 +34,10 @@ A deadline is another case. `wlan` stops waiting while `keystore` may still writ
 - **The group did not end there:** "network, TLS and Effector" stopped in `tls`, at the harness's own NTS server. The container's Python module `cryptography` does not load (`pyo3_runtime.PanicException: Python API call failed`). The suites before that point passed, `keystore`'s own checks among them; the rest of the group was not run.
 - **A write that fails** was tried in the host test only, not on a volume in QEMU.
 
+## Resolution
+
+Landed in round 257 (`main` 13f6ae31f665, 2026-12-24). "network, TLS and Effector" passed on x86-64 and aarch64 in the landing gate `r257c` of 13f6ae31f665, 57 groups passed with no second run, the `tls` suite that this session's container could not run among them. A write that fails was tried in the host test only.
+
 ## Related
 
-[550-NET-0024](../issues-done/550-NET-0024-remembered-wi-fi-networks.done) (the kept networks), [100005-MOB-0085](100005-MOB-0085-poco-wifi-input.md), 801-NET-0079 (a boot on trial).
+[550-NET-0024](550-NET-0024-remembered-wi-fi-networks.done) (the kept networks), [100005-MOB-0085](../issues/100005-MOB-0085-poco-wifi-input.md), 801-NET-0079 (a boot on trial).

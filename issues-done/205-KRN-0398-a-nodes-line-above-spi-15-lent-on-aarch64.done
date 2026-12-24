@@ -64,7 +64,7 @@ Each of these services polls today.
 ## Related
 
 - [178-KRN-0341](../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md): part B's line.
-- [205-KRN-0388](../issues/205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.md): no interrupt until this task.
+- [205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done): no interrupt until this task.
 - 205-KRN-0352 (in `issues-done/`): the GMAC polls.
 
 **Tested again** at 3442690972, with main's round 243 merged and 205-KRN-0396 merged under it: this session's container, QEMU under TCG.

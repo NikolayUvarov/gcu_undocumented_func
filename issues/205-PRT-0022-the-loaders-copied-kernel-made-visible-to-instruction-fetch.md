@@ -47,6 +47,8 @@ Made on `claude/205-PRT-0022-the-loaded-kernel-visible-to-fetch`:
 - aarch64 under U-Boot, entered at EL2: "the board from a device tree, under U-Boot";
 - x86-64 under OVMF: "boot, display, shell, memory, clock". That OVMF does not tell the attributes.
 
+**In `main` since round 257** (13f6ae31f665, 2026-12-24); every aarch64 group passed in its gate.
+
 **Left:** the A733's run (MOB).
 
 QEMU can show that the change breaks nothing. It does not model the caches, so that the gap is closed rests on the architecture's text and the code.

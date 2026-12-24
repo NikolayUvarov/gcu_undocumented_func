@@ -1,8 +1,7 @@
-# 000-KRN-0437 — More letters in MIND Mono 16
+# 000-KRN-0437 — More letters in MIND Mono 16 — done
+**Type:** fonts, tests · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** G / 000 · **Constitution:** MC-12.3
 
-**Type:** fonts, tests · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — · **Roadmap:** G / 000 · **Constitution:** MC-12.3
-
-**Asked by:** APP, for [266](266-a-reader-for-texts-and-books.md) (`issues/requests-KRN.md`, 2026-12-24)
+**Asked by:** APP, for [266](../issues/266-a-reader-for-texts-and-books.md) (`issues/requests-KRN.md`, 2026-12-24)
 
 ## Problem
 
@@ -56,6 +55,10 @@ Made on `claude/000-KRN-0437-more-letters`:
 - **Passed on acc2** (x86-64): "keys, shell, tools" at caf956ff3 and "the window manager" at 6d24acfe1. Here: `font_test` and the eight host suites that draw or check text (`wm_host`, `window_host`, `glyph_scale_host`, `msg_host`, `www_host`, `mail_host`, `mastodon_host`, `telegram_host`; 152 tests).
 - **Not taken:** polytonic Greek (U+1F00 to U+1FFF), which the source has only in part.
 
+## Resolution
+
+Landed in round 257 (`main` 13f6ae31f665, 2026-12-24). The font has every letter asked for, and APP's reader can show them. In the landing gate `r257c` of 13f6ae31f665, 57 groups passed with no second run, the suites that read the screen passed on both architectures.
+
 ## Related
 
-[266](266-a-reader-for-texts-and-books.md) (the reader that shows the books), [fonts/README.md](../fonts/README.md) (the font's source and licence).
+[266](../issues/266-a-reader-for-texts-and-books.md) (the reader that shows the books), [fonts/README.md](../fonts/README.md) (the font's source and licence).
