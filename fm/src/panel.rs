@@ -41,6 +41,8 @@ impl Entry {
         let ends = |with: &str| self.name.len() > with.len() && self.name.as_bytes()[self.name.len() - with.len()..].eq_ignore_ascii_case(with.as_bytes());
         !self.dir && [".txt", ".fb2", ".fb2.zip", ".fbz", ".epub", ".docx", ".docm", ".dotx", ".doc", ".dot"].into_iter().any(ends)
     }
+    /// A table `calc` opens (259-APP-0291).
+    pub fn is_table(&self) -> bool { !self.dir && ["ods", "csv", "tsv"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
     /// A picture or a video `gallery` shows (267-APP-0281, 267-APP-0283; `gallery/src/names.rs` has the same names).
     pub fn is_picture(&self) -> bool { !self.dir && ["jpg", "jpeg", "png", "bmp", "avi"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
 }

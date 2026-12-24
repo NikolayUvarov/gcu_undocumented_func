@@ -10549,7 +10549,7 @@ def edit_check(vm):
         keys(shift_f2, "DIALOG=SAVEAS")
         keys(b"\x7f" * 16, "DIALOG=SAVEAS")
         keys(outside, "DIALOG=SAVEAS")
-        keys(b"\r", "[EDIT] NOT SAVED denied: the editor may change only its file's directory")
+        keys(b"\r", "[EDIT] NOT SAVED denied: only the file's directory may be changed")
     leave(f10, "[EDIT] DONE")
     # A file with CR LF line endings keeps them; a new line gets one too.
     assert "BYTES=15 LINES=3 MODIFIED=0" in start("data/crlf.txt")
@@ -10569,7 +10569,7 @@ def edit_check(vm):
     keys(b"\r", "[EDIT] NOT SAVED denied")
     leave(f10, "[EDIT] DONE")
     require(vm.command("ls ram:"), "1 ENTRIES, 1 FILES")
-    require(vm.command("ls data"), "2 ENTRIES, 2 FILES, 59 BYTES")
+    require(vm.command("ls data"), f"3 ENTRIES, 3 FILES, {59 + (ROOT / 'tests/data/calc/libreoffice.ods').stat().st_size} BYTES")  # that one for calc
     # T4: a Rust file in its language's colours on the classic blue, pixel for pixel: keyword, plain text, comment.
     require(vm.command("write ram:colour.rs fn main() // note"), "WROTE 18 BYTES")  # no braces: msh would read them
     start("ram:colour.rs")
@@ -10789,6 +10789,96 @@ def edit_large_check(args):
     print(f"PASS: edit's large files (257-APP-0285): 7.4 MiB and four million lines open together, every line of the first changed by an expression ({took:.0f} s), taken back, changed again and saved byte for byte", flush=True)
 
 
+def calc_check(vm):
+    """259-APP-0289: `calc`: a small table typed in, its sums, references that go along with a copy, a fill, dates, a second
+    sheet, undo and redo, the system clipboard, and leaving a changed book only when told to."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f2, f5, f6, f8, f10 = b"\x1bOQ", b"\x1b[15~", b"\x1b[17~", b"\x1b[19~", b"\x1b[21~"
+    up, down, right, left = b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D"
+    ctrl = lambda letter: bytes([ord(letter) & 31])
+    vm.send_bytes(b"calc\n")
+    line = status_line(vm, "[CALC] READY", timeout=20)
+    assert "SHEET=Sheet1 AT=A1 SELECTED=A1 SHOWN= TYPED= UNDO=0/0" in line, line
+    keys(b"Item\tPrice\tCount\tSum\rTea\t2.5\t4\t=B2*C2\rCoffee\t7.25\t2\r", "AT=A4 SELECTED=A4 SHOWN= TYPED= UNDO=11/0")
+    # A formula goes along with its copy; another one takes the cells pointed at by arrows.
+    keys(f5 + b"d2\r", "AT=D2 SELECTED=D2 SHOWN=10 TYPED==B2*C2")
+    keys(ctrl("c"), "[CALC] COPIED 2 BYTES TO THE CLIPBOARD")
+    keys(down + ctrl("v"), "AT=D3 SELECTED=D3 SHOWN=14.5 TYPED==B3*C3")
+    assert "PASTED 2 BYTES FROM THE CLIPBOARD" in vm.log
+    keys(down + b"=SUM(" + up, "ENTRY==SUM(D3")
+    keys(b"\x1b[1;2A", "ENTRY==SUM(D2:D3")
+    keys(b")\r", "AT=D5")
+    keys(up, "AT=D4 SELECTED=D4 SHOWN=24.5 TYPED==SUM(D2:D3) UNDO=13/0 CHANGED")
+    # A change is computed at once; undone and done again.
+    keys(f5 + b"C2\r" + b"40\r", "AT=C3")
+    keys(f5 + b"d4\r", "SHOWN=114.5 TYPED==SUM(D2:D3)")
+    keys(ctrl("u"), "AT=C2 SELECTED=C2 SHOWN=4 TYPED=4 UNDO=13/1")
+    keys(f5 + b"d4\r", "SHOWN=24.5")
+    keys(ctrl("y"), "AT=C2 SELECTED=C2 SHOWN=40 TYPED=40 UNDO=14/0")
+    keys(f5 + b"d4\r", "SHOWN=114.5")
+    # A second sheet with a formula of the first; days filled down.
+    keys(b"\x1b[20~" + right * 3 + b"\r", "DIALOG=FORM")
+    keys(b"\r", "SHEET=Sheet2 AT=A1")
+    keys(b"=Sheet1!D4*2\r" + up, "SHOWN=229 TYPED==Sheet1!D4*2")
+    keys(right + b"2026-12-30\r" + f5 + b"B1:B4\r", "SELECTED=B1:B4 SHOWN=2026-12-30")
+    # From the menu: a serial line has no Alt+D.
+    keys(b"\x1b[20~" + right * 2 + down * 6 + b"\r" + f5 + b"B4\r", "AT=B4 SELECTED=B4 SHOWN=2027-01-02 TYPED=2027-01-02")
+    keys(f6, "SHEET=Sheet1 AT=D4")
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    for text in ("Coffee", "7.25", "114.5", "=SUM(D2:D3)", "Sheet1   Sheet2"): assert any(canon(text) in line for line in screen), (text, screen)
+    # A wrong formula stays to be mended; a changed book is left only when told to.
+    keys(f5 + b"A9\r=1+*2\r", "ENTRY==1+*2 WRONG=")
+    keys(b"\x1b", "AT=A9 SELECTED=A9 SHOWN= TYPED= ")
+    keys(f10, "DIALOG=UNSAVED")
+    keys(b"\x1b", "SHEET=Sheet1 AT=A9 SELECTED=A9 SHOWN= TYPED= ")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    print("PASS: calc (259-APP-0289): a table typed in and computed, a formula copied through the system clipboard with its references, cells pointed at, a change computed at once, undone and done again, a second sheet, days filled down, a wrong formula mended, a changed book left only when told to", flush=True)
+
+
+def calc_files_check(vm):
+    """259-APP-0291: `calc` with files on a real disk: a new one saved and read again, a copy of one sheet's values as CSV,
+    LibreOffice's file from the list with what of it is not shown, and a changed book saved on the way out."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f3, f4, f5, f10, save_as = b"\x1bOR", b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[14;2~"
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/costs.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "UNDO=0/0 FILE=data/costs.ods SAID=A new file" in line, line
+    keys(b"Tea\t2.5\t4\t=B1*C1\rCoffee\t7.25\t2\t=B2*C2\r\t\t\t=SUM(D1:D2)\r", "AT=A4 SELECTED=A4 SHOWN= TYPED= UNDO=9/0 CHANGED FILE=data/costs.ods")
+    keys(f4, "UNDO=9/0 FILE=data/costs.ods SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/costs.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "SHEET=Sheet1 AT=A4 " in line and "FILE=data/costs.ods" in line and "SAID" not in line, line
+    keys(f5 + b"d3\r", "SHOWN=24.5 TYPED==SUM(D1:D2) UNDO=0/0 FILE=data/costs.ods")
+    # The values as CSV are a copy; then another file, with things calc has not.
+    keys(save_as, "DIALOG=SAVEAS")
+    keys(b"\x7f" * len("ods") + b"csv\r", "DIALOG=LOSES")
+    keys(b"\r", "FILE=data/costs.ods SAID=A copy in costs.csv")
+    keys(f3, "DIALOG=OPEN")
+    keys(b"their\r", "FILE=data/their.ods SAID=Not shown, and lost if it is saved here: ")
+    keys(f3, "DIALOG=OPEN")
+    keys(b"costs.c\r", "SHOWN=Tea TYPED=Tea UNDO=0/0 FILE=data/costs.csv SAID=Text parted by commas, in UTF-8")
+    # Changed, and saved when it is left.
+    keys(f5 + b"b1\r3\r", "AT=B2")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(b"\r")
+    leave()
+    print("PASS: calc's files (259-APP-0291): a new .ods saved on a FAT disk and read again with its formulas and its cursor, one sheet's values copied as CSV, LibreOffice's file opened from the list with what of it is not shown, a changed CSV saved on the way out")
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -10803,12 +10893,15 @@ def edit_suite(args):
         mtools = lambda *command: subprocess.run(list(command), env=MTOOLS_ENV, check=True, capture_output=True).stdout
         mtools("mmd", "-i", part, "::/data")
         mtools("mcopy", "-i", part, str(crlf), "::/data/crlf.txt")
+        mtools("mcopy", "-i", part, str(ROOT / "tests/data/calc/libreoffice.ods"), "::/data/their.ods")
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         try:
             edit_check(vm)
             edit_files_check(vm)
             edit_search_check(vm)
             edit_across_check(vm)
+            calc_check(vm)
+            calc_files_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -10817,9 +10910,16 @@ def edit_suite(args):
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "crlf.txt", "edit.txt", "lists", "one.txt", "pairs.txt"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "crlf.txt", "edit.txt", "lists", "one.txt", "pairs.txt", "their.ods"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
+        # calc's files as other programs see them.
+        assert mtools("mtype", "-i", part, "::/data/costs.csv") == b"Tea,3,4,10\r\nCoffee,7.25,2,14.5\r\n,,,24.5\r\n"
+        with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/costs.ods"))) as book:
+            first, content = book.infolist()[0], book.read("content.xml").decode()
+            assert book.testzip() is None and (first.filename, first.compress_type) == ("mimetype", zipfile.ZIP_STORED) and book.read(first) == b"application/vnd.oasis.opendocument.spreadsheet"
+        assert 'table:formula="of:=SUM([.D1:.D2])"' in content and 'office:value="24.5"' in content, content[-1500:]
+        assert mtools("mtype", "-i", part, "::/data/their.ods") == (ROOT / "tests/data/calc/libreoffice.ods").read_bytes()
     print("PASS: edit image: fsck.fat clean; mtools reads the saved files byte for byte; no temporary files left", flush=True)
 
 

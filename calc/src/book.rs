@@ -8,8 +8,8 @@ use crate::eval::{Eval, Stop, TEXT};
 use crate::format::{Colour, Format};
 use crate::formula::{exact, read_range, Area, At, Expression, Formula, Names, Operator, Range, Shift, Wrong, COLUMNS, ROWS};
 use crate::functions::{self, Shown};
-use crate::value::{general, read, Error, Locale, Value};
-use alloc::collections::BTreeMap;
+use crate::value::{general, general_within, read, Error, Locale, Value};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
@@ -26,9 +26,20 @@ pub type Column = BTreeMap<u32, Cell>;
 /// Cells one under another with the same formula: what depends on what is looked up for all of them at once.
 struct Run { last: u32, formula: Rc<Formula> }
 
-pub struct Sheet { pub name: String, columns: Vec<Column>, runs: BTreeMap<(u32, u32), Run> }
+/// How a sheet lies on a screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look { /** Columns that are not [`WIDTH`] wide; 0: hidden. */ pub widths: BTreeMap<u32, u16>, /** Rows not shown. */ pub hidden: BTreeSet<u32>, /** How many of the first columns and rows stay on the screen. */ pub frozen: (u32, u32) }
+/// How many characters a column shows if the user did not say.
+pub const WIDTH: u16 = 10;
+/// How many cells and sheets a book has at most; a file with more is refused, so none is written that is not read again.
+pub const CELLS: usize = 1_000_000;
+pub const SHEETS: usize = 1000;
+impl Look { pub fn width(&self, column: u32) -> u16 { self.widths.get(&column).copied().unwrap_or(WIDTH) } }
+
+pub struct Sheet { pub name: String, pub(crate) columns: Vec<Column>, runs: BTreeMap<(u32, u32), Run>, pub look: Look }
 
 impl Sheet {
+    fn new(name: &str) -> Self { Self { name: name.into(), columns: Vec::new(), runs: BTreeMap::new(), look: Look::default() } }
     pub fn columns_in(&self, (first, last): (u32, u32)) -> impl Iterator<Item = (u32, &Column)> { (first..).zip(self.columns.iter().skip(first as usize).take((last - first) as usize + 1)) }
     /// How many columns and rows from the first have something.
     pub fn used(&self) -> (u32, u32) { (self.columns.iter().rposition(|column| !column.is_empty()).map_or(0, |last| last as u32 + 1), self.columns.iter().filter_map(|column| column.last_key_value()).map(|(row, _)| row + 1).max().unwrap_or(0)) }
@@ -55,6 +66,10 @@ impl Sheet {
 /// How a cell is shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style { pub format: Rc<str>, parsed: Format }
+impl Style {
+    pub fn is_date(&self) -> bool { self.parsed.is_date() }
+    pub(crate) fn parsed(&self) -> &Format { &self.parsed }
+}
 
 pub const GENERAL: &str = "General";
 
@@ -64,9 +79,9 @@ pub enum Content { Value(Value), Formula(Rc<Formula>) }
 
 pub struct Book {
     /// By their numbers, which stay the sheets' own.
-    sheets: Vec<Option<Sheet>>,
-    order: Vec<u32>,
-    names: Vec<(Rc<str>, Result<Area, Error>)>,
+    pub(crate) sheets: Vec<Option<Sheet>>,
+    pub(crate) order: Vec<u32>,
+    pub(crate) names: Vec<(Rc<str>, Result<Area, Error>)>,
     styles: Vec<Style>,
     pub locale: Locale,
     now: f64,
@@ -89,14 +104,14 @@ impl Book {
     /// A book with one sheet, `name`.
     pub fn new(name: &str, locale: Locale) -> Self {
         let general = Style { format: GENERAL.into(), parsed: Format::plain() };
-        let sheet = Sheet { name: name.into(), columns: Vec::new(), runs: BTreeMap::new() };
+        let sheet = Sheet::new(name);
         Self { sheets: vec![Some(sheet)], order: vec![0], names: Vec::new(), styles: vec![general], locale, now: 0.0, random: core::cell::Cell::new(1), waiting: Vec::new(), loading: false, computed: 0 }
     }
 
     // --- Sheets and names ---
 
     pub fn sheet(&self, sheet: u32) -> Option<&Sheet> { self.sheets.get(sheet as usize)?.as_ref() }
-    fn sheet_mut(&mut self, sheet: u32) -> Option<&mut Sheet> { self.sheets.get_mut(sheet as usize)?.as_mut() }
+    pub(crate) fn sheet_mut(&mut self, sheet: u32) -> Option<&mut Sheet> { self.sheets.get_mut(sheet as usize)?.as_mut() }
     /// The sheets' numbers in their order.
     pub fn sheets(&self) -> &[u32] { &self.order }
 
@@ -109,10 +124,19 @@ impl Book {
     }
     pub fn add_sheet(&mut self, name: &str) -> Result<u32, &'static str> {
         self.may_name(name, None)?;
-        self.sheets.push(Some(Sheet { name: name.into(), columns: Vec::new(), runs: BTreeMap::new() }));
+        self.sheets.push(Some(Sheet::new(name)));
         self.order.push(self.sheets.len() as u32 - 1);
         Ok(self.sheets.len() as u32 - 1)
     }
+    /// A sheet a file has: its name may be one a user may not give, but is another's no more than theirs.
+    pub(crate) fn add_read_sheet(&mut self, name: &str) -> u32 {
+        let mut name = String::from(name);
+        while name.trim().is_empty() || Names::sheet(self, &name).is_some() { name += "_"; }
+        self.sheets.push(Some(Sheet::new(&name)));
+        self.order.push(self.sheets.len() as u32 - 1);
+        self.sheets.len() as u32 - 1
+    }
+    pub(crate) fn set_look(&mut self, sheet: u32, look: Look) { if let Some(sheet) = self.sheet_mut(sheet) { sheet.look = look; } }
     /// Formulas know a sheet by its number: they show its new name.
     pub fn rename_sheet(&mut self, sheet: u32, name: &str) -> Result<(), &'static str> {
         self.may_name(name, Some(sheet))?;
@@ -148,11 +172,16 @@ impl Book {
 
     pub fn cell(&self, at: At) -> Option<&Cell> { self.sheet(at.sheet)?.cell(at.column, at.row) }
     pub fn value(&self, at: At) -> &Value { self.cell(at).map_or(&Value::Empty, |cell| &cell.value) }
-    fn formulas(&self) -> impl Iterator<Item = (At, &Rc<Formula>)> { self.order.iter().filter_map(|&sheet| self.sheet(sheet).map(|cells| (sheet, cells))).flat_map(|(sheet, cells)| cells.runs.iter().flat_map(move |(&(column, first), run)| (first..=run.last).map(move |row| (At { sheet, column, row }, &run.formula)))) }
+    pub(crate) fn formulas(&self) -> impl Iterator<Item = (At, &Rc<Formula>)> { self.order.iter().filter_map(|&sheet| self.sheet(sheet).map(|cells| (sheet, cells))).flat_map(|(sheet, cells)| cells.runs.iter().flat_map(move |(&(column, first), run)| (first..=run.last).map(move |row| (At { sheet, column, row }, &run.formula)))) }
 
     /// Gives a cell its content; how it is shown stays. Its value and those of what depends on it come with
     /// [`Book::compute`].
     pub fn set(&mut self, at: At, content: Content) {
+        self.lay(at, content);
+        if !self.loading { self.changed(Area::cell(at)); }
+    }
+    // The same without a word to what depends on it.
+    fn lay(&mut self, at: At, content: Content) {
         if at.column >= COLUMNS || at.row >= ROWS { return; }
         // The same formula as the one above, below or beside is held once.
         let content = match content { Content::Formula(formula) => Content::Formula(self.shared(at, formula)), value => value };
@@ -167,38 +196,59 @@ impl Book {
             sheet.columns[at.column as usize].insert(at.row, Cell { value, formula, style, state });
             if state == State::Waiting { self.waiting.push(at); }
         }
-        if !self.loading { self.changed(Area::cell(at)); }
     }
     fn shared(&self, at: At, formula: Rc<Formula>) -> Rc<Formula> {
         let beside = [(0i64, -1i64), (-1, 0), (0, 1)];
         beside.iter().filter_map(|&(column, row)| self.cell(At { sheet: at.sheet, column: u32::try_from(at.column as i64 + column).ok()?, row: u32::try_from(at.row as i64 + row).ok()? })?.formula.as_ref()).find(|other| ***other == *formula).cloned().unwrap_or(formula)
     }
 
-    /// The cells from `from` to `to`'s place and right and down of it, formulas with their references going along.
-    pub fn copy(&mut self, from: Area, to: At) {
-        let Some(sheet) = self.sheet(from.sheet) else { return };
-        // All read first: the two may overlap.
-        let mut cells = Vec::new();
-        for (column, held) in sheet.columns_in(from.columns) { for (row, cell) in held.range(from.rows.0..=from.rows.1) { cells.push((column - from.columns.0, row - from.rows.0, cell.clone())); } }
-        let target = Area { sheet: to.sheet, columns: (to.column, (to.column + from.width() - 1).min(COLUMNS - 1)), rows: (to.row, (to.row + from.height() - 1).min(ROWS - 1)) };
-        self.clear(target);
-        for (column, row, cell) in cells {
-            let at = At { sheet: to.sheet, column: to.column + column, row: to.row + row };
-            self.set(at, match cell.formula { Some(formula) => Content::Formula(formula), None => Content::Value(cell.value) });
+    /// The cells of `area` that have something.
+    pub fn held(&self, area: Area) -> Vec<(At, Cell)> {
+        let Some(sheet) = self.sheet(area.sheet) else { return Vec::new() };
+        sheet.columns_in(area.columns).flat_map(|(column, held)| held.range(area.rows.0..=area.rows.1).map(move |(&row, cell)| (At { sheet: area.sheet, column, row }, cell.clone()))).collect()
+    }
+    /// These areas get these cells and have nothing else.
+    pub fn put(&mut self, areas: &[Area], cells: Vec<(At, Cell)>) {
+        for area in areas { for (at, _) in self.held(*area) { self.set_style(at, 0); self.lay(at, Content::Value(Value::Empty)); } }
+        for (at, cell) in cells {
+            self.lay(at, match cell.formula { Some(formula) => Content::Formula(formula), None => Content::Value(cell.value) });
             self.set_style(at, cell.style);
         }
+        // Many places changed at once: looking up what depends on each would take longer than computing all.
+        if areas.len() > 64 { self.all_wait(); } else { for area in areas { self.changed(*area); } }
+    }
+    /// The cells from `from` to `to`'s place and right and down of it, formulas with their references going along.
+    pub fn copy(&mut self, from: Area, to: At) {
+        let target = Area { sheet: to.sheet, columns: (to.column, (to.column + from.width() - 1).min(COLUMNS - 1)), rows: (to.row, (to.row + from.height() - 1).min(ROWS - 1)) };
+        // All read first: the two may overlap.
+        let cells = self.held(from).into_iter().map(|(at, cell)| (At { sheet: to.sheet, column: at.column - from.columns.0 + to.column, row: at.row - from.rows.0 + to.row }, cell)).filter(|(at, _)| target.has(*at)).collect();
+        self.put(&[target], cells);
     }
     /// Empties cells; how they are shown goes too.
-    pub fn clear(&mut self, area: Area) {
-        let Some(sheet) = self.sheet(area.sheet) else { return };
-        let there: Vec<At> = sheet.columns_in(area.columns).flat_map(|(column, held)| held.range(area.rows.0..=area.rows.1).map(move |(&row, _)| At { sheet: area.sheet, column, row })).collect();
-        for at in there { self.set_style(at, 0); self.set(at, Content::Value(Value::Empty)); }
+    pub fn clear(&mut self, area: Area) { self.put(&[area], Vec::new()); }
+    /// How many cells have something.
+    pub fn cells(&self) -> usize { self.sheets.iter().flatten().flat_map(|sheet| &sheet.columns).map(|column| column.len()).sum() }
+
+    /// What the book's formulas are after the cells of `area` went to `to`, those in it at their new places: only what is
+    /// another one than before, and all that moved.
+    pub fn moved(&self, area: Area, to: At) -> Vec<(At, Cell)> {
+        let mut cells = Vec::new();
+        for (at, formula) in self.formulas().filter(|(at, _)| !area.has(*at)) {
+            if let Some(moved) = formula.moved(area, to, at, at) { cells.push((at, Cell { value: Value::Empty, formula: Some(Rc::new(moved)), style: self.cell(at).map_or(0, |cell| cell.style), state: State::Waiting })); }
+        }
+        for (at, mut cell) in self.held(area) {
+            let new = At { sheet: to.sheet, column: at.column - area.columns.0 + to.column, row: at.row - area.rows.0 + to.row };
+            if let Some(formula) = &cell.formula { if let Some(moved) = formula.moved(area, to, at, new) { cell.formula = Some(Rc::new(moved)); } }
+            cells.push((new, cell));
+        }
+        cells
     }
 
     // --- How cells are shown ---
 
     pub fn style(&self, at: At) -> &Style { self.styles.get(self.cell(at).map_or(0, |cell| cell.style as usize)).unwrap_or(&self.styles[0]) }
-    fn set_style(&mut self, at: At, style: u16) {
+    pub(crate) fn styles(&self) -> &[Style] { &self.styles }
+    pub(crate) fn set_style(&mut self, at: At, style: u16) {
         let Some(sheet) = self.sheet_mut(at.sheet).filter(|_| at.column < COLUMNS && at.row < ROWS) else { return };
         match sheet.cell_mut(at.column, at.row) {
             Some(cell) => { cell.style = style; if style == 0 && cell.value == Value::Empty && cell.formula.is_none() { sheet.columns[at.column as usize].remove(&at.row); } }
@@ -210,19 +260,42 @@ impl Book {
         }
     }
     pub fn set_format(&mut self, at: At, format: &str) -> Result<(), Error> {
-        let style = match self.styles.iter().position(|style| &*style.format == format) {
-            Some(style) => style,
-            None => { let parsed = Format::new(format)?; if self.styles.len() > u16::MAX as usize { return Err(Error::Num); } self.styles.push(Style { format: format.into(), parsed }); self.styles.len() - 1 }
-        };
-        self.set_style(at, style as u16);
+        let style = self.style_of(format)?;
+        self.set_style(at, style);
         Ok(())
+    }
+    /// The number of the style with this format; a new one if there was none.
+    pub fn style_of(&mut self, format: &str) -> Result<u16, Error> {
+        if let Some(style) = self.styles.iter().position(|style| &*style.format == format) { return Ok(style as u16); }
+        let parsed = Format::new(format)?;
+        if self.styles.len() > u16::MAX as usize { return Err(Error::Num); }
+        self.styles.push(Style { format: format.into(), parsed });
+        Ok(self.styles.len() as u16 - 1)
     }
     /// The cell as it is shown, and the colour its format asks for.
     pub fn shown(&self, at: At) -> (String, Option<Colour>) { self.style(at).parsed.show(self.value(at), self.locale) }
+    /// The same in a column `width` characters wide: a number without a format loses digits, not its size, and one that
+    /// still has no room is `###`. A text may be longer.
+    pub fn shown_in(&self, at: At, width: usize) -> (String, Option<Colour>) {
+        let (text, colour) = self.shown(at);
+        let Value::Number(number) = *self.value(at) else { return (text, colour) };
+        if text.chars().count() <= width { return (text, colour); }
+        let shorter = if &*self.style(at).format == GENERAL { general_within(number, width, self.locale) } else { None };
+        (shorter.unwrap_or_else(|| "#".repeat(width)), colour)
+    }
 
     // --- What a user types ---
 
     pub fn date_format(&self) -> &'static str { if self.locale.russian { "dd.mm.yyyy" } else { "yyyy-mm-dd" } }
+    /// The format a date or a time gets that comes without one.
+    pub(crate) fn format_for(&self, number: f64, kind: Kind) -> &'static str {
+        let seconds = dates::clock(number).3 != 0;
+        match kind {
+            Kind::Date => self.date_format(),
+            Kind::Time => if number >= 1.0 { "[h]:mm:ss" } else if seconds { "hh:mm:ss" } else { "hh:mm" },
+            Kind::Both => match (self.locale.russian, seconds) { (true, false) => "dd.mm.yyyy hh:mm", (true, true) => "dd.mm.yyyy hh:mm:ss", (false, false) => "yyyy-mm-dd hh:mm", (false, true) => "yyyy-mm-dd hh:mm:ss" },
+        }
+    }
 
     /// The cell takes what was typed: a formula after `=`, a number, a percentage, a date or a time, TRUE or FALSE, and
     /// otherwise a text; after `'` always a text.
@@ -249,13 +322,7 @@ impl Book {
         if let Some(rest) = text.strip_prefix('\'') { return (Value::text(rest), None); }
         if let Some(number) = read(trimmed, self.locale) { return (Value::Number(number), trimmed.ends_with('%').then(|| if trimmed.contains(self.locale.point()) { "0.00%" } else { "0%" })); }
         if let Some((number, kind)) = dates::read_date(trimmed, self.locale) {
-            let seconds = dates::clock(number).3 != 0;
-            let format = match kind {
-                Kind::Date => self.date_format(),
-                Kind::Time => if number >= 1.0 { "[h]:mm:ss" } else if seconds { "hh:mm:ss" } else { "hh:mm" },
-                Kind::Both => match (self.locale.russian, seconds) { (true, false) => "dd.mm.yyyy hh:mm", (true, true) => "dd.mm.yyyy hh:mm:ss", (false, false) => "yyyy-mm-dd hh:mm", (false, true) => "yyyy-mm-dd hh:mm:ss" },
-            };
-            return (Value::Number(number), Some(format));
+            return (Value::Number(number), Some(self.format_for(number, kind)));
         }
         if trimmed.eq_ignore_ascii_case("true") { return (Value::Logical(true), None); }
         if trimmed.eq_ignore_ascii_case("false") { return (Value::Logical(false), None); }
@@ -337,6 +404,8 @@ impl Book {
         }
         if let Some(sheet) = self.sheet_mut(shift.sheet) {
             let (at, count) = (shift.at, shift.count.unsigned_abs());
+            if shift.rows { sheet.look.hidden = sheet.look.hidden.iter().filter_map(|&row| shift.place(row)).collect(); }
+            else { sheet.look.widths = sheet.look.widths.iter().filter_map(|(&column, &width)| Some((shift.place(column)?, width))).collect(); }
             if shift.rows {
                 for column in &mut sheet.columns {
                     let mut after = column.split_off(&at);
@@ -349,13 +418,20 @@ impl Book {
                 else if (at as usize) < columns { sheet.columns.splice(at as usize..at as usize, (0..count).map(|_| Column::new())); }
             }
         }
-        for (at, formula) in formulas { if let Some(cell) = self.sheet_mut(at.sheet).and_then(|sheet| sheet.cell_mut(at.column, at.row)) { cell.formula = Some(formula); } }
+        self.give(formulas);
         for (_, area) in &mut self.names {
             let Ok(old) = area else { continue };
             if old.sheet != shift.sheet { continue; }
             let span = if shift.rows { &mut old.rows } else { &mut old.columns };
             match shift.span(*span) { Some(moved) => *span = moved, None => *area = Err(Error::Ref) }
         }
+        self.run_again();
+        Ok(())
+    }
+    // Cells that have a formula get these ones; `run_again` follows.
+    pub(crate) fn give(&mut self, formulas: Vec<(At, Rc<Formula>)>) { for (at, formula) in formulas { if let Some(cell) = self.sheet_mut(at.sheet).and_then(|sheet| sheet.cell_mut(at.column, at.row)) { cell.formula = Some(formula); } } }
+    // Finds the runs of all formulas again, and has all of them computed.
+    pub(crate) fn run_again(&mut self) {
         for sheet in self.sheets.iter_mut().flatten() {
             sheet.runs.clear();
             let Sheet { columns, runs, .. } = sheet;
@@ -372,12 +448,11 @@ impl Book {
             }
         }
         self.all_wait();
-        Ok(())
     }
 
     // --- Computing ---
 
-    fn all_wait(&mut self) {
+    pub(crate) fn all_wait(&mut self) {
         self.waiting = self.formulas().map(|(at, _)| at).collect();
         for sheet in self.sheets.iter_mut().flatten() { for column in &mut sheet.columns { for cell in column.values_mut() { if cell.formula.is_some() { cell.state = State::Waiting; } } } }
     }
@@ -387,7 +462,7 @@ impl Book {
     }
 
     // Marks every formula that depends on `area`, and what depends on those.
-    fn changed(&mut self, area: Area) {
+    pub(crate) fn changed(&mut self, area: Area) {
         let mut areas = vec![area];
         while let Some(area) = areas.pop() {
             let mut found = Vec::new();

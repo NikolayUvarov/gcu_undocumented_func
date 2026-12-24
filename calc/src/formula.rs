@@ -111,6 +111,18 @@ pub enum Expression {
     Unknown(Rc<str>, Vec<Expression>),
 }
 
+/// How a formula is written: as the user types it, or as an OpenDocument file has it (ODF 1.3 part 4), where a reference is
+/// in brackets, `[$'My sheet'.A1:.B2]`, a function's arguments are parted by `;`, and the decimal sign is a point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way { Typed(Locale), File }
+impl Way {
+    fn locale(self) -> Locale { match self { Self::Typed(locale) => locale, Self::File => Locale::default() } }
+    fn comma_parts(self) -> bool { matches!(self, Self::Typed(locale) if !locale.comma) }
+}
+/// Functions OpenFormula has not: a file names them as Excel's, as LibreOffice writes them.
+const FOREIGN: [&str; 7] = ["CONCAT", "IFS", "MAXIFS", "MINIFS", "SWITCH", "TEXTJOIN", "XLOOKUP"];
+const PREFIXES: [&str; 4] = ["COM.MICROSOFT.", "_XLFN.", "ORG.LIBREOFFICE.", "ORG.OPENOFFICE."];
+
 /// The names a formula uses for sheets.
 pub trait Names {
     fn sheet(&self, name: &str) -> Option<u32>;
@@ -133,10 +145,11 @@ pub struct Formula {
 
 impl Formula {
     /// The formula `text` is, without the `=` before it, for the cell `at`.
-    pub fn new(text: &str, at: At, names: &dyn Names, locale: Locale) -> Result<Self, Wrong> {
+    pub fn new(text: &str, at: At, names: &dyn Names, locale: Locale) -> Result<Self, Wrong> { Self::read(text, at, names, Way::Typed(locale)) }
+    pub fn read(text: &str, at: At, names: &dyn Names, way: Way) -> Result<Self, Wrong> {
         let text: Vec<char> = text.chars().collect();
         if text.len() > LENGTH { return Err(Wrong { at: LENGTH, why: "the formula is too long" }); }
-        let mut parser = Parser { text: &text, at: 0, cell: at, names, locale, depth: 0 };
+        let mut parser = Parser { text: &text, at: 0, cell: at, names, way, depth: 0 };
         let expression = parser.level(0)?;
         parser.spaces();
         if parser.at < text.len() { return Err(parser.wrong(if text[parser.at] == ')' { "a ) without its (" } else { "an operator is expected here" })); }
@@ -155,9 +168,10 @@ impl Formula {
     }
 
     /// As the user reads it in the cell `at`, without the `=`.
-    pub fn text(&self, at: At, names: &dyn Names, locale: Locale) -> String {
+    pub fn text(&self, at: At, names: &dyn Names, locale: Locale) -> String { self.written(at, names, Way::Typed(locale)) }
+    pub fn written(&self, at: At, names: &dyn Names, way: Way) -> String {
         let mut out = String::new();
-        self.expression.write(&mut out, at, names, locale);
+        self.expression.write(&mut out, at, names, way);
         out
     }
 
@@ -166,6 +180,13 @@ impl Formula {
         let touched = |range: &Range| range.shifted(shift, from, to) != Some(*range);
         if !self.ranges.iter().any(touched) { return None; }
         Some(Self::of(self.expression.mapped(&|range| range.shifted(shift, from, to))))
+    }
+
+    /// The formula of a cell that was `from` and is `to`, after the cells of `area` went to `new`; none if it stays the
+    /// same.
+    pub fn moved(&self, area: Area, new: At, from: At, to: At) -> Option<Self> {
+        if self.ranges.iter().all(|range| range.moved(area, new, from, to) == *range) { return None; }
+        Some(Self::of(self.expression.mapped(&|range| Some(range.moved(area, new, from, to)))))
     }
 }
 
@@ -197,20 +218,36 @@ impl Shift {
 impl Range {
     fn shifted(&self, shift: Shift, from: At, to: At) -> Option<Self> {
         let Some(area) = self.area(from) else { return Some(*self) };
-        let mut range = *self;
-        let axes = |corner: Corner| if shift.rows { corner.row } else { corner.column };
-        let (base, base_to) = if shift.rows { (from.row, to.row) } else { (from.column, to.column) };
         let whole = matches!((self.shape, shift.rows), (Shape::Columns, true) | (Shape::Rows, false));
         let span = if shift.rows { area.rows } else { area.columns };
         let moved = if area.sheet == shift.sheet && !whole { shift.span(span)? } else { span };
-        // The corners stay in the order the user gave them.
-        let turned = axes(self.from).place(base, shift.size()) > axes(self.to).place(base, shift.size());
-        let (first, last) = if turned { (moved.1, moved.0) } else { moved };
-        for (corner, at) in [(&mut range.from, first), (&mut range.to, last)] {
-            let axis = if shift.rows { &mut corner.row } else { &mut corner.column };
-            *axis = Axis::new(axis.fixed, at, base_to);
+        Some(self.laid(if shift.rows { Area { rows: moved, ..area } } else { Area { columns: moved, ..area } }, from, to))
+    }
+
+    // The same reference in the cell `to` in place of `from`, to `area`; the corners stay in the order the user gave them.
+    fn laid(&self, area: Area, from: At, to: At) -> Self {
+        let mut range = *self;
+        let turned = |a: Axis, b: Axis, base: u32, size: u32, span: (u32, u32)| if a.place(base, size) > b.place(base, size) { (span.1, span.0) } else { span };
+        let columns = turned(self.from.column, self.to.column, from.column, COLUMNS, area.columns);
+        let rows = turned(self.from.row, self.to.row, from.row, ROWS, area.rows);
+        for (corner, column, row) in [(&mut range.from, columns.0, rows.0), (&mut range.to, columns.1, rows.1)] {
+            corner.column = Axis::new(corner.column.fixed, column, to.column);
+            corner.row = Axis::new(corner.row.fixed, row, to.row);
         }
-        Some(range)
+        range
+    }
+
+    // After the cells of `area` went to `new`: a reference to them follows, and one in a cell that went stays where it was.
+    fn moved(&self, area: Area, new: At, from: At, to: At) -> Self {
+        let Some(mut place) = self.area(from) else { return *self };
+        let inside = place.sheet == area.sheet && area.columns.0 <= place.columns.0 && place.columns.1 <= area.columns.1 && area.rows.0 <= place.rows.0 && place.rows.1 <= area.rows.1;
+        if inside {
+            let along = |span: (u32, u32), from: u32, to: u32| (span.0 - from + to, span.1 - from + to);
+            place = Area { sheet: new.sheet, columns: along(place.columns, area.columns.0, new.column), rows: along(place.rows, area.rows.0, new.row) };
+        }
+        let mut range = self.laid(place, from, to);
+        range.sheet = self.sheet.map(|_| place.sheet).or((place.sheet != to.sheet).then_some(place.sheet));
+        range
     }
 }
 
@@ -224,6 +261,9 @@ impl Expression {
             _ => {}
         }
     }
+
+    /// Whether a function there is none of is in it.
+    pub fn has_unknown(&self) -> bool { let mut has = false; self.each(&mut |part| has |= matches!(part, Self::Unknown(..))); has }
 
     // The same with other references; one that is no more is #REF!.
     fn mapped(&self, f: &dyn Fn(&Range) -> Option<Range>) -> Self {
@@ -242,30 +282,31 @@ impl Expression {
         }
     }
 
-    fn write(&self, out: &mut String, at: At, names: &dyn Names, locale: Locale) {
+    fn write(&self, out: &mut String, at: At, names: &dyn Names, way: Way) {
         match self {
-            Self::Number(number) => *out += &exact(*number, locale),
+            Self::Number(number) => *out += &exact(*number, way.locale()),
             Self::Text(text) => { out.push('"'); *out += &text.replace('"', "\"\""); out.push('"'); }
-            Self::Logical(logical) => *out += if *logical { "TRUE" } else { "FALSE" },
+            Self::Logical(logical) => { *out += if *logical { "TRUE" } else { "FALSE" }; if way == Way::File { *out += "()"; } }
             Self::Error(error) => *out += error.name(),
-            Self::Range(range) => range.write(out, at, names),
+            Self::Range(range) => range.write(out, at, names, way),
             Self::Name(name) => *out += name,
             Self::Missing => {}
-            Self::Group(inner) => { out.push('('); inner.write(out, at, names, locale); out.push(')'); }
-            Self::Minus(inner) => { out.push('-'); inner.write(out, at, names, locale); }
-            Self::Plus(inner) => { out.push('+'); inner.write(out, at, names, locale); }
-            Self::Percent(inner) => { inner.write(out, at, names, locale); out.push('%'); }
+            Self::Group(inner) => { out.push('('); inner.write(out, at, names, way); out.push(')'); }
+            Self::Minus(inner) => { out.push('-'); inner.write(out, at, names, way); }
+            Self::Plus(inner) => { out.push('+'); inner.write(out, at, names, way); }
+            Self::Percent(inner) => { inner.write(out, at, names, way); out.push('%'); }
             Self::Chain(first, rest) => {
-                first.write(out, at, names, locale);
-                for (operator, part) in rest { *out += operator.sign(); part.write(out, at, names, locale); }
+                first.write(out, at, names, way);
+                for (operator, part) in rest { *out += operator.sign(); part.write(out, at, names, way); }
             }
             Self::Call(..) | Self::Unknown(..) => {
                 let (name, arguments) = match self { Self::Call(function, arguments) => (functions::ALL[*function as usize].name, arguments), Self::Unknown(name, arguments) => (&**name, arguments), _ => return };
+                if way == Way::File && FOREIGN.contains(&name) { *out += PREFIXES[0]; }
                 *out += name;
                 out.push('(');
                 for (n, argument) in arguments.iter().enumerate() {
-                    if n > 0 { out.push(if locale.comma { ';' } else { ',' }); }
-                    argument.write(out, at, names, locale);
+                    if n > 0 { out.push(if way.comma_parts() { ',' } else { ';' }); }
+                    argument.write(out, at, names, way);
                 }
                 out.push(')');
             }
@@ -298,20 +339,26 @@ fn plain(name: &str) -> bool {
     name.starts_with(|c: char| c.is_alphabetic() || c == '_') && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !looks_like_cell
 }
 
+/// `Sheet2!`, or `'My sheet'!`: what comes before a reference to another sheet.
+pub fn sheet_prefix(name: &str) -> String { if plain(name) { alloc::format!("{}!", name) } else { alloc::format!("'{}'!", name.replace('\'', "''")) } }
+
+/// `$Sheet2`, or `$'My sheet'`: the same in a file, before a point.
+pub fn file_prefix(name: &str) -> String { if plain(name) { alloc::format!("${}", name) } else { alloc::format!("$'{}'", name.replace('\'', "''")) } }
+
 impl Range {
-    fn write(&self, out: &mut String, at: At, names: &dyn Names) {
-        let Some(area) = self.area(at) else { *out += Error::Ref.name(); return };
-        if let Some(sheet) = self.sheet {
-            let Some(name) = names.sheet_name(sheet) else { *out += Error::Ref.name(); return };
-            if plain(name) { *out += name; } else { out.push('\''); *out += &name.replace('\'', "''"); out.push('\''); }
-            out.push('!');
-        }
-        let _ = area;
+    fn write(&self, out: &mut String, at: At, names: &dyn Names, way: Way) {
+        let name = self.sheet.map(|sheet| names.sheet_name(sheet));
+        if self.area(at).is_none() || name == Some(None) { *out += Error::Ref.name(); return; }
+        let file = way == Way::File;
+        if file { out.push('['); }
+        match name.flatten() { Some(name) if file => *out += &file_prefix(name), Some(name) => *out += &sheet_prefix(name), None => {} }
+        if file { out.push('.'); }
         let column = |out: &mut String, axis: Axis| { if axis.fixed { out.push('$'); } *out += &column_name(axis.place(at.column, COLUMNS).unwrap_or(0)); };
         let row = |out: &mut String, axis: Axis| { if axis.fixed { out.push('$'); } *out += &alloc::format!("{}", axis.place(at.row, ROWS).unwrap_or(0) + 1); };
         let corner = |out: &mut String, corner: Corner| { if self.shape != Shape::Rows { column(out, corner.column); } if self.shape != Shape::Columns { row(out, corner.row); } };
         corner(out, self.from);
-        if self.shape != Shape::Cell { out.push(':'); corner(out, self.to); }
+        if self.shape != Shape::Cell { *out += if file { ":." } else { ":" }; corner(out, self.to); }
+        if file { out.push(']'); }
     }
 }
 
@@ -331,17 +378,28 @@ fn row_at(text: &[char], at: usize) -> Option<(bool, u32, usize)> {
     (end > start && (1..=ROWS).contains(&row)).then(|| (fixed, row - 1, end))
 }
 type Place = ((bool, u32), (bool, u32));
+// The same where the column or the row may be left out.
+type Loose = (Option<(bool, u32)>, Option<(bool, u32)>);
 fn corner_at(text: &[char], at: usize) -> Option<(Place, usize)> { let (fixed_column, column, middle) = column_at(text, at)?; let (fixed_row, row, end) = row_at(text, middle)?; Some((((fixed_column, column), (fixed_row, row)), end)) }
 
 /// The cell or range `text` names, such as `B7`, `Sheet2!A1:C3` or `C:C`: what "go to" takes.
 pub fn read_range(text: &str, at: At, names: &dyn Names) -> Option<Area> {
     let text: Vec<char> = text.trim().chars().collect();
-    let mut parser = Parser { text: &text, at: 0, cell: at, names, locale: Locale::default(), depth: 0 };
+    let mut parser = Parser { text: &text, at: 0, cell: at, names, way: Way::Typed(Locale::default()), depth: 0 };
     let range = parser.range().ok()??;
     if parser.at == text.len() { range.area(at) } else { None }
 }
 
-struct Parser<'a> { text: &'a [char], at: usize, cell: At, names: &'a dyn Names, locale: Locale, depth: usize }
+/// The cells a file's address names, such as `$Sheet2.$A$1:.$C$3`: what it says of a name.
+pub fn read_address(text: &str, names: &dyn Names) -> Option<Area> {
+    let text: Vec<char> = text.trim().chars().collect();
+    let at = At { sheet: 0, column: 0, row: 0 };
+    let mut parser = Parser { text: &text, at: 0, cell: at, names, way: Way::File, depth: 0 };
+    let range = parser.address().ok()?;
+    if parser.at == text.len() { range.area(at) } else { None }
+}
+
+struct Parser<'a> { text: &'a [char], at: usize, cell: At, names: &'a dyn Names, way: Way, depth: usize }
 
 impl Parser<'_> {
     fn wrong(&self, why: &'static str) -> Wrong { Wrong { at: self.at, why } }
@@ -388,7 +446,7 @@ impl Parser<'_> {
 
     fn one(&mut self) -> Result<Expression, Wrong> {
         let Some(&c) = self.text.get(self.at) else { return Err(self.wrong("the formula ends too early")) };
-        if let Some(range) = self.range()? { return Ok(Expression::Range(range)); }
+        if self.way == Way::File { if c == '[' { return self.bracket(); } } else if let Some(range) = self.range()? { return Ok(Expression::Range(range)); }
         match c {
             '(' => {
                 let open = self.at;
@@ -406,7 +464,7 @@ impl Parser<'_> {
                 self.at += error.name().len();
                 Ok(Expression::Error(error))
             }
-            c if c.is_ascii_digit() || c == self.locale.point() => self.number(),
+            c if c.is_ascii_digit() || c == self.way.locale().point() => self.number(),
             c if c.is_alphabetic() || c == '_' => self.word(),
             '=' | '<' | '>' | '&' | '*' | '/' | '^' | '%' | ')' | ';' | ',' => Err(self.wrong("a value is expected here")),
             _ => Err(self.wrong("no formula has this character here")),
@@ -431,7 +489,7 @@ impl Parser<'_> {
         let start = self.at;
         let digits = |parser: &mut Self| { let from = parser.at; while parser.text.get(parser.at).is_some_and(char::is_ascii_digit) { parser.at += 1; } parser.at - from };
         digits(self);
-        if self.text.get(self.at) == Some(&self.locale.point()) { self.at += 1; digits(self); }
+        if self.text.get(self.at) == Some(&self.way.locale().point()) { self.at += 1; digits(self); }
         if let Some('e' | 'E') = self.text.get(self.at) {
             let before = self.at;
             self.at += 1;
@@ -439,7 +497,7 @@ impl Parser<'_> {
             if digits(self) == 0 { self.at = before; }
         }
         let text: String = self.text[start..self.at].iter().collect();
-        read(&text, self.locale).map(Expression::Number).ok_or(Wrong { at: start, why: "no number is written so" })
+        read(&text, self.way.locale()).map(Expression::Number).ok_or(Wrong { at: start, why: "no number is written so" })
     }
 
     fn word(&mut self) -> Result<Expression, Wrong> {
@@ -454,7 +512,10 @@ impl Parser<'_> {
         self.at += 1;
         let arguments = self.deeper(|parser| parser.arguments(open))?;
         let name = word.to_uppercase();
-        let Some(number) = functions::find(&name) else { return Ok(Expression::Unknown(name.as_str().into(), arguments)) };
+        // A file may say whose function it is; one there is none of keeps all of its name.
+        let own = if self.way == Way::File { PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(&name) } else { &name };
+        let Some(number) = functions::find(own) else { return Ok(Expression::Unknown(name.as_str().into(), arguments)) };
+        if self.way == Way::File && arguments.is_empty() { if let "TRUE" | "FALSE" = own { return Ok(Expression::Logical(own == "TRUE")); } }
         let function = &functions::ALL[number];
         if arguments.len() < function.least as usize { return Err(Wrong { at: self.at - 1, why: "the function needs more arguments" }); }
         if arguments.len() > function.most as usize { return Err(Wrong { at: self.at - 1, why: "the function takes fewer arguments" }); }
@@ -468,13 +529,13 @@ impl Parser<'_> {
         if self.next_is(")") { self.at += 1; return Ok(arguments); }
         loop {
             self.spaces();
-            let ends = |c: Option<&char>, locale: Locale| matches!(c, Some(')' | ';')) || c == Some(&',') && !locale.comma;
-            arguments.push(if ends(self.text.get(self.at), self.locale) { Expression::Missing } else { self.level(0)? });
+            let ends = |c: Option<&char>, way: Way| matches!(c, Some(')' | ';')) || c == Some(&',') && way.comma_parts();
+            arguments.push(if ends(self.text.get(self.at), self.way) { Expression::Missing } else { self.level(0)? });
             self.spaces();
             match self.text.get(self.at) {
                 Some(')') => { self.at += 1; return Ok(arguments); }
-                c if ends(c, self.locale) => self.at += 1,
-                Some(_) => return Err(self.wrong(if self.locale.comma { "an operator, ; or ) is expected here" } else { "an operator, a comma or ) is expected here" })),
+                c if ends(c, self.way) => self.at += 1,
+                Some(_) => return Err(self.wrong(if self.way.comma_parts() { "an operator, a comma or ) is expected here" } else { "an operator, ; or ) is expected here" })),
                 None => return Err(Wrong { at: open, why: "a ( without its )" }),
             }
             if arguments.len() == u8::MAX as usize { return Err(self.wrong("too many arguments")); }
@@ -488,6 +549,67 @@ impl Parser<'_> {
         let found = self.cells(sheet);
         if found.is_none() { if sheet.is_some() { return Err(self.wrong("a cell is expected after the sheet's name")); } self.at = start; }
         Ok(found)
+    }
+
+    // A file's reference, `[.A1]`; one whose cells are gone is #REF!.
+    fn bracket(&mut self) -> Result<Expression, Wrong> {
+        self.at += 1;
+        let start = self.at;
+        let range = self.address();
+        if range.is_ok() && self.next_is("]") { self.at += 1; return range.map(Expression::Range); }
+        let Some(end) = self.text[start..].iter().position(|&c| c == ']') else { return Err(self.wrong("a ] is expected here")) };
+        if !self.text[start..start + end].iter().collect::<String>().contains("#REF!") { return Err(range.err().unwrap_or(self.wrong("a ] is expected here"))); }
+        self.at = start + end + 1;
+        Ok(Expression::Error(Error::Ref))
+    }
+    // `$Sheet2.A1:.B3`, `.A:.C`, `.1:.3`.
+    fn address(&mut self) -> Result<Range, Wrong> {
+        let sheet = self.file_sheet()?;
+        let first = self.file_corner()?;
+        let colon = self.next_is(":");
+        let last = if colon {
+            self.at += 1;
+            let other = self.file_sheet()?;
+            if other.is_some() && other != sheet { return Err(self.wrong("cells of several sheets")); }
+            self.file_corner()?
+        } else { first };
+        let cell = self.cell;
+        let axis = |place: Option<(bool, u32)>, all: u32, from: u32| { let (fixed, at) = place.unwrap_or((true, all)); Axis::new(fixed, at, from) };
+        let corner = |(column, row): Loose, all: (u32, u32)| Corner { column: axis(column, all.0, cell.column), row: axis(row, all.1, cell.row) };
+        // Rows from the first to the last are whole columns, however they are written.
+        let whole = |first: Option<(bool, u32)>, last: Option<(bool, u32)>, size: u32| match (first, last) { (None, None) => Some(true), (Some(first), Some(last)) => Some(first.1 == 0 && last.1 == size - 1), _ => None };
+        let shape = match (whole(first.0, last.0, COLUMNS), whole(first.1, last.1, ROWS)) {
+            (Some(_), Some(_)) if !colon && first.0.is_some() && first.1.is_some() => Shape::Cell,
+            (Some(false), Some(false)) if colon => Shape::Cells,
+            (Some(_), Some(true)) if colon && first.0.is_some() => Shape::Columns,
+            (Some(true), Some(false)) if colon => Shape::Rows,
+            _ => return Err(self.wrong("a cell is expected here")),
+        };
+        let (first, last) = match shape { Shape::Columns => ((first.0, None), (last.0, None)), Shape::Rows => ((None, first.1), (None, last.1)), _ => (first, last) };
+        Ok(Range { sheet, shape, from: corner(first, (0, 0)), to: corner(last, (COLUMNS - 1, ROWS - 1)) })
+    }
+    // The sheet before a point, and the point.
+    fn file_sheet(&mut self) -> Result<Option<u32>, Wrong> {
+        let start = self.at;
+        if self.next_is("$") { self.at += 1; }
+        let name = if self.next_is("'") { self.quoted('\'')? } else {
+            let end = self.text[self.at..].iter().position(|&c| matches!(c, '.' | ']' | ':')).map_or(self.text.len(), |n| self.at + n);
+            let name = self.text[self.at..end].iter().collect();
+            self.at = end;
+            name
+        };
+        if !self.next_is(".") { return Err(self.wrong("a point is expected after the sheet's name")); }
+        self.at += 1;
+        if name.is_empty() { return Ok(None); }
+        self.names.sheet(&name).map(Some).ok_or(Wrong { at: start, why: "no sheet is named so" })
+    }
+    fn file_corner(&mut self) -> Result<Loose, Wrong> {
+        let column = column_at(self.text, self.at);
+        if let Some(column) = column { self.at = column.2; }
+        let row = row_at(self.text, self.at);
+        if let Some(row) = row { self.at = row.2; }
+        if column.is_none() && row.is_none() { return Err(self.wrong("a cell is expected here")); }
+        Ok((column.map(|(fixed, at, _)| (fixed, at)), row.map(|(fixed, at, _)| (fixed, at))))
     }
 
     // `Sheet2!` or `'My sheet'!`.

@@ -11,7 +11,9 @@ mod util;
 #[path = "../libmind/src/tui/mod.rs"]
 mod tui;
 #[path = "../libmind/src/fs/volumes.rs"]
-mod volumes;
+mod fs;
+#[path = "../libmind/src/chooser.rs"]
+mod chooser;
 #[path = "../edit/src/buffer.rs"]
 mod buffer;
 #[path = "../edit/src/document.rs"]
@@ -31,7 +33,8 @@ mod regex;
 
 use abi::*;
 use buffer::{Buffer, Refused};
-use editor::{Editor, Entry, Outcome, Split};
+use chooser::Entry;
+use editor::{Editor, Outcome, Split};
 use keys::{event, Key};
 use tui::{Cell, Grid, CLASSIC};
 
@@ -1271,7 +1274,7 @@ impl tui::viewer::Source for Piece {
 impl across::Files for Tree {
     fn list(&mut self, dir: &str) -> Result<Vec<Entry>, String> {
         if self.closed.iter().any(|closed| closed == dir) { return Err(format!("{}: denied", dir)); }
-        let head = document::join(dir, "");
+        let head = chooser::join(dir, "");
         let mut entries: Vec<Entry> = Vec::new();
         for path in self.files.iter().map(|(path, _)| path).chain(&self.huge).chain(&self.closed) {
             let Some(rest) = path.strip_prefix(&head) else { continue };

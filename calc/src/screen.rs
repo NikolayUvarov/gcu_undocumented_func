@@ -1,0 +1,1091 @@
+//! `calc`'s screen (259-APP-0289): the sheet, the line above it, keys, the mouse and dialogs. It does no I/O: the
+//! clipboard and the files (259-APP-0291) are asked of the program with an [`Outcome`].
+use crate::abi::{KEY_F1, POINTER_LEFT};
+use crate::book::{Book, Look, GENERAL, WIDTH};
+use crate::chooser::{join, parent, same, Chooser, Chosen, Entry as Name};
+use crate::entry::Entry;
+use crate::files::{self, File, Kind, Opened};
+use crate::form::{Form, Told};
+use crate::format::{Colour, Format};
+use crate::formula::{column_name, read_range, sheet_prefix, Area, At, COLUMNS, ROWS};
+use crate::keys::{self, Code, Key};
+use crate::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, message, KeyBars, ListState, MenuAction, MenuBar};
+use crate::tui::{Grid, Rect, Style, Theme};
+use crate::value::{general, Value};
+use crate::work::{area_name, is_general, Clip, Done, Find, Place, What, Whole, Work};
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+/// What a key asks of the program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome { Redraw, Ignored, Quit, /** This text for the clipboard; the screen keeps the cells themselves. */ Copy(String), /** The clipboard's text is given to [`Screen::pasted`]. */ Paste,
+    /** The book is written to this path as [`Screen::bytes`], then [`Screen::saved`]; if it is not `sure` and there is such a file, [`Screen::exists`] instead. */
+    Save { path: String, sure: bool },
+    /** This file is read and given to [`Screen::opened`]. */ Open(String),
+    /** The names in this directory are given to [`Screen::listed`]. */ List(String) }
+
+/// What follows once a changed book was saved or given up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Then { Stay, Quit, New, Open(String) }
+
+const TITLES: [&str; 6] = ["File", "Edit", "Insert", "Sheet", "Format", "View"];
+const FILE: [&str; 6] = ["New", "Open  F3", "Save  F4", "Save as  Shift+F4", "What of the file is not shown", "Quit  F10"];
+const EDIT: [&str; 13] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste values only", "Paste formats only", "Clear  Del", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Replace  Ctrl+F7", "Go to  F5"];
+const INSERT: [&str; 9] = ["Rows above", "Columns before", "Take rows out", "Take columns out", "Fill down  Ctrl+D", "Fill right  Ctrl+R", "Series down  Alt+D", "Series right  Alt+R", "Name for the cells"];
+const SHEET: [&str; 8] = ["New sheet", "Rename", "Remove", "Move left", "Move right", "Next  F6", "Previous  Shift+F6", "Names"];
+const FORMAT: [&str; 6] = ["Numbers and dates  F8", "Column width", "Hide columns", "Hide rows", "Show hidden in the selection", "As usual"];
+const VIEW: [&str; 5] = ["Keep the rows above and columns before", "Formulas in cells / their values", "Decimal point / comma", "Compute again  Shift+F9", "Keys  F1"];
+const ITEMS: [&[&str]; 6] = [&FILE, &EDIT, &INSERT, &SHEET, &FORMAT, &VIEW];
+const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Edit", "Open", "Save", "Go to", "Sheet", "Find", "Format", "Menu", "Quit"], shift: ["", "", "", "Save as", "", "Back", "Next", "", "Compute", ""], ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "", "", "", ""] };
+const TYPING: [&str; 10] = ["Help", "Inside", "Open", "$A$1", "", "Sheet", "", "", "Menu", "Quit"];
+const HELP: [&str; 17] = [
+    "Type a number, a date, a text or a formula after =. Enter goes down, Tab right",
+    "F2: edit the cell. Esc: leave it as it was. Del: clear it",
+    "In a formula the arrows or a click put a cell in after a sign, Shift a range",
+    "F4 in a formula: $ before column and row. Tab: the rest of a function's name",
+    "Alt+Enter: what was typed goes into all selected cells",
+    "Ctrl+arrows: the edge of a block. Ctrl+Home, Ctrl+End: the first and last cell",
+    "Shift+movement selects. Shift+Space: rows. Ctrl+Space: columns. Ctrl+A: all",
+    "Ctrl+C, Ctrl+X, Ctrl+V: copy, cut, paste; the references go along",
+    "Ctrl+U: undo. Ctrl+Y: do it again",
+    "Ctrl+D, Ctrl+R: fill down, right. Alt+D, Alt+R: go on with 1, 2 or with dates",
+    "F5: go to a cell or a name. F7: find. Ctrl+F7: replace. F8: numbers and dates",
+    "F6: the next sheet. F9: menu. Shift+F9: today's date and random numbers again",
+    "The mouse: cells, columns, rows by a press or a drag; one more press on a cell",
+    "edits it; the line after a column's name is dragged for the column's width",
+    "F3: open. F4: save, with Shift under another name. .ods keeps the whole book,",
+    ".csv and .tsv the values of one sheet",
+    "Esc closes this.",
+];
+/// The formats offered.
+const FORMATS: [&str; 18] = [GENERAL, "0", "0.00", "#,##0", "#,##0.00", "0%", "0.00%", "0.00E+00", "$#,##0.00", "#,##0.00 €", "yyyy-mm-dd", "dd.mm.yyyy", "d mmmm yyyy", "dddd, d mmmm", "hh:mm", "hh:mm:ss", "[h]:mm:ss", "@"];
+
+enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace }
+enum Dialog { Help, Form(Asked, Form), /** Formats, and one of the user's own. */ Formats(ListState, Form), Names(ListState), Remove(usize), Choose(Chooser),
+    /** The book has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** What the file at this path will not have. */ Loses(String, Vec<String>, usize), /** What of the file is not shown. */ Left }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drag { No, Cells, Columns, Rows, /** A column's edge, from where it begins. */ Edge(u32, usize), Point }
+
+/// The sheet's place on the screen.
+#[derive(Clone, Default)]
+struct Laid { /** The width of the rows' numbers. */ side: usize, columns: Vec<(u32, usize, usize)>, rows: Vec<(u32, usize)>, tabs: Vec<(Option<u32>, usize, usize)> }
+
+/// Sum, count and the numbers' count of what is selected.
+#[derive(Clone, Copy, Default)]
+struct Totals { sum: f64, count: usize, numbers: usize }
+
+pub struct Screen {
+    pub work: Work,
+    /// The first column and row shown after those that stay, and what was selected, by sheet.
+    views: BTreeMap<u32, ((u32, u32), Place)>,
+    top: (u32, u32),
+    // Whether the screen goes where the cursor is; the wheel leaves it.
+    follow: bool,
+    entry: Option<Entry>,
+    // The sheet shown while a formula is typed in a cell of another one.
+    over: Option<u32>,
+    // The column Enter goes back to after Tab.
+    began: Option<u32>,
+    dialog: Option<Dialog>,
+    pub menu: MenuBar<'static>,
+    notice: Option<(bool, String)>,
+    clip: Option<Clip>,
+    // What of it the clipboard got.
+    clip_text: Option<String>,
+    /// Whether the program holds the system's clipboard.
+    pub system: bool,
+    find: Find,
+    with: String,
+    /// Cells show their formulas.
+    pub formulas: bool,
+    pub file: File,
+    /// The directory the program's files are in; it can go no higher.
+    pub root: String,
+    then: Then,
+    // Where the book is being written, and whether as a copy, which is not the book's own file.
+    saving: Option<(String, Kind, bool)>,
+    pub modifiers: u8,
+    buttons: u8,
+    drag: Drag,
+    // How a sheet lay before a column's edge was dragged.
+    widened: Option<(u32, Look)>,
+    size: (usize, usize),
+    laid: Laid,
+    list: Rect,
+    totals: Option<(Area, u64, Totals)>,
+    /// The program is asked for the time, for [`Screen::time`].
+    pub ask_time: bool,
+}
+
+const SELECTED: Style = Style::new(0xFFFFFF, 0x0060B0);
+
+impl Screen {
+    pub fn new(work: Work) -> Self {
+        let file = File::new("", work.book.locale);
+        Self { work, views: BTreeMap::new(), top: (0, 0), follow: true, entry: None, over: None, began: None, dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, clip: None, clip_text: None, system: false, find: Find::default(), with: String::new(), formulas: false, file, root: String::new(), then: Then::Stay, saving: None, modifiers: 0, buttons: 0, drag: Drag::No, widened: None, size: (80, 25), laid: Laid::default(), list: Rect::default(), totals: None, ask_time: true }
+    }
+
+    // --- What is shown and selected ---
+
+    fn sheet(&self) -> u32 { self.over.unwrap_or(self.work.place.cursor.sheet) }
+    // The cell the screen follows: the one pointed at, or the cursor's.
+    fn followed(&self) -> At {
+        match self.entry.as_ref().and_then(|entry| entry.pointed) { Some(pointed) if pointed.to.sheet == self.sheet() => pointed.to, _ if self.over.is_some() => At { sheet: self.sheet(), column: self.top.0, row: self.top.1 }, _ => self.work.place.cursor }
+    }
+    fn look(&self) -> Look { self.work.book.sheet(self.sheet()).map(|sheet| sheet.look.clone()).unwrap_or_default() }
+    fn say(&mut self, good: bool, text: impl Into<String>) { self.notice = Some((good, text.into())); }
+    fn told(&mut self, done: Done) { if let Err(why) = done { self.say(false, why); } }
+    /// The time it is, in days: TODAY and NOW are computed again, and RAND.
+    pub fn time(&mut self, now: f64) { self.ask_time = false; self.work.book.refresh(now); self.work.version += 1; }
+    /// The program could not do what was asked.
+    pub fn refused(&mut self, why: String) { self.say(false, why); }
+
+    fn show_sheet(&mut self, sheet: u32) {
+        if sheet == self.sheet() { return; }
+        self.views.insert(self.sheet(), (self.top, self.work.place));
+        let (top, place) = self.views.get(&sheet).copied().unwrap_or(((0, 0), Place::at(At { sheet, column: 0, row: 0 })));
+        self.top = top;
+        self.follow = true;
+        if self.entry.is_some() { self.over = (self.work.place.cursor.sheet != sheet).then_some(sheet); } else { self.work.place = place; }
+    }
+    fn next_sheet(&mut self, back: bool) {
+        let sheets = self.work.book.sheets();
+        let at = sheets.iter().position(|&sheet| sheet == self.sheet()).unwrap_or(0);
+        self.show_sheet(sheets[(at + if back { sheets.len() - 1 } else { 1 }) % sheets.len()]);
+    }
+
+    // The next column or row that is not hidden, `by` steps on; the last one there is, if there are fewer.
+    fn stepped(&self, look: &Look, columns: bool, from: u32, by: i64) -> u32 {
+        let hidden = |at: u32| if columns { look.width(at) == 0 } else { look.hidden.contains(&at) };
+        let (mut at, mut left, last) = (from, by.unsigned_abs(), if columns { COLUMNS } else { ROWS } - 1);
+        let mut seen = from;
+        while left > 0 && if by < 0 { at > 0 } else { at < last } { at = if by < 0 { at - 1 } else { at + 1 }; if !hidden(at) { seen = at; left -= 1; } }
+        seen
+    }
+    fn filled(&self, at: At) -> bool { self.work.book.cell(at).is_some_and(|cell| cell.value != Value::Empty || cell.formula.is_some()) }
+    // Ctrl and an arrow: the last cell of a block, or the first of the next one.
+    fn edge(&self, from: At, (column, row): (i64, i64)) -> At {
+        let next = |at: At| -> Option<At> { Some(At { sheet: at.sheet, column: u32::try_from(at.column as i64 + column).ok().filter(|&column| column < COLUMNS)?, row: u32::try_from(at.row as i64 + row).ok().filter(|&row| row < ROWS)? }) };
+        let Some(first) = next(from) else { return from };
+        if self.filled(from) && self.filled(first) {
+            let mut at = first;
+            while let Some(other) = next(at).filter(|&other| self.filled(other)) { at = other; }
+            return at;
+        }
+        // Over empty cells by what there is, not cell by cell.
+        let Some(sheet) = self.work.book.sheet(from.sheet) else { return from };
+        let there = |held: &crate::book::Column, row: u32| held.get(&row).is_some_and(|cell| cell.value != Value::Empty || cell.formula.is_some());
+        let found = if row != 0 {
+            sheet.columns_in((from.column, from.column)).next().and_then(|(_, held)| {
+                let full = |(&row, cell): (&u32, &crate::book::Cell)| (cell.value != Value::Empty || cell.formula.is_some()).then_some(row);
+                if row > 0 { held.range(first.row..).find_map(full) } else { held.range(..=first.row).rev().find_map(full) }
+            }).map(|row| At { row, ..from })
+        } else if column > 0 { sheet.columns_in((first.column, COLUMNS - 1)).find(|(_, held)| there(held, from.row)).map(|(column, _)| At { column, ..from }) }
+        else { sheet.columns_in((0, first.column)).filter(|(_, held)| there(held, from.row)).last().map(|(column, _)| At { column, ..from }) };
+        found.unwrap_or(match (column, row) { (0, 1..) => At { row: ROWS - 1, ..from }, (0, _) => At { row: 0, ..from }, (1.., _) => At { column: COLUMNS - 1, ..from }, _ => At { column: 0, ..from } })
+    }
+    // Where a key that moves goes from a cell.
+    fn goes(&self, key: Key, from: At) -> Option<At> {
+        let look = self.look();
+        let page = self.laid.rows.len().max(2) as i64 - 1;
+        let used = self.work.book.sheet(from.sheet).map_or((0, 0), |sheet| sheet.used());
+        let direction = match key.code() { Code::Up => (0, -1), Code::Down => (0, 1), Code::Left => (-1, 0), Code::Right => (1, 0), _ => (0, 0) };
+        Some(match key.code() {
+            Code::Up | Code::Down | Code::Left | Code::Right if key.ctrl() => self.edge(from, direction),
+            Code::Up | Code::Down => At { row: self.stepped(&look, false, from.row, direction.1), ..from },
+            Code::Left | Code::Right => At { column: self.stepped(&look, true, from.column, direction.0), ..from },
+            Code::PageUp if !key.ctrl() => At { row: self.stepped(&look, false, from.row, -page), ..from },
+            Code::PageDown if !key.ctrl() => At { row: self.stepped(&look, false, from.row, page), ..from },
+            Code::Home if key.ctrl() => At { sheet: from.sheet, column: 0, row: 0 },
+            Code::Home => At { column: 0, ..from },
+            Code::End if key.ctrl() => At { sheet: from.sheet, column: used.0.max(1) - 1, row: used.1.max(1) - 1 },
+            Code::End => At { column: (0..used.0).rev().find(|&column| self.filled(At { column, ..from })).unwrap_or(0), ..from },
+            _ => return None,
+        })
+    }
+    fn go(&mut self, to: At, select: bool) {
+        let place = &mut self.work.place;
+        if select { place.anchor.get_or_insert(place.cursor); place.cursor = to; } else { *place = Place::at(to); }
+        if place.anchor == Some(place.cursor) && place.whole == Whole::No { place.anchor = None; }
+        self.follow = true;
+    }
+    // After Enter or Tab.
+    fn on(&mut self, key: Key) {
+        let from = self.work.place.cursor;
+        let look = self.look();
+        let back = if key.shift() { -1 } else { 1 };
+        if key.code() == Code::Tab {
+            self.began.get_or_insert(from.column);
+            self.go(At { column: self.stepped(&look, true, from.column, back), ..from }, false);
+        } else {
+            let column = self.began.take().unwrap_or(from.column);
+            self.go(At { column, row: self.stepped(&look, false, from.row, back), ..from }, false);
+        }
+    }
+
+    /// What is going on, in a line, for the log.
+    pub fn status(&self) -> String {
+        let (book, place) = (&self.work.book, self.work.place);
+        let name = book.sheet(self.sheet()).map_or("", |sheet| &sheet.name);
+        let mut text = format!("SHEET={} AT={} SELECTED={} SHOWN={} TYPED={}", name, area_name(Area::cell(place.cursor)), area_name(place.area()), book.shown(place.cursor).0, book.typed_text(place.cursor));
+        let (done, undone) = self.work.steps();
+        text += &format!(" UNDO={}/{}{}", done, undone, if self.work.modified() { " CHANGED" } else { "" });
+        if !self.file.path.is_empty() { text += &format!(" FILE={}", self.file.path); }
+        if let Some(entry) = &self.entry { text += &format!(" ENTRY={}", entry.text()); }
+        if let Some(dialog) = &self.dialog { text += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Formats(..) => " DIALOG=FORMATS", Dialog::Names(_) => " DIALOG=NAMES", Dialog::Remove(_) => " DIALOG=REMOVE", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=EXISTS", Dialog::Loses(..) => " DIALOG=LOSES", Dialog::Left => " DIALOG=LEFT" }; }
+        if let Some((good, notice)) = &self.notice { text += &format!(" {}={}", if *good { "SAID" } else { "WRONG" }, notice); }
+        text
+    }
+
+    // --- Typing ---
+
+    // The cell's text to be changed, or a new one.
+    fn begin(&mut self, text: &str, inside: bool) { self.entry = Some(Entry::new(text, inside)); self.follow = true; }
+    fn edit(&mut self) { let text = self.work.book.typed_text(self.work.place.cursor); self.work.place = Place::at(self.work.place.cursor); self.begin(&text, true); }
+
+    // The cell takes what was typed; false if it cannot.
+    fn commit(&mut self, all: bool) -> bool {
+        let Some(mut entry) = self.entry.take() else { return true };
+        let text = entry.text();
+        if !all && text == self.work.book.typed_text(self.work.place.cursor) { self.back_home(); return true; }
+        let mut result = self.work.enter(&text, all);
+        // Parentheses left open at the end are closed.
+        for closed in 1..=8 { if result.is_err_and(|wrong| wrong.why.starts_with("a ( without")) { result = self.work.enter(&format!("{}{}", text, ")".repeat(closed)), all); } }
+        match result {
+            Ok(()) => { self.back_home(); true }
+            Err(wrong) => {
+                self.say(false, wrong.why);
+                entry.cursor = wrong.at.min(text.chars().count());
+                (entry.inside, entry.pointed) = (true, None);
+                self.entry = Some(entry);
+                self.back_home();
+                false
+            }
+        }
+    }
+    // From the sheet a formula pointed into, to its own.
+    fn back_home(&mut self) { if self.over.is_some() { let sheet = self.work.place.cursor.sheet; self.views.insert(self.sheet(), (self.top, Place::at(At { sheet: self.sheet(), column: self.top.0, row: self.top.1 }))); self.over = None; if let Some(((column, row), _)) = self.views.get(&sheet) { self.top = (*column, *row); } } self.follow = true; }
+
+    // The cells from one to another go into the formula being typed.
+    fn point(&mut self, from: At, to: At) {
+        let home = self.work.place.cursor.sheet;
+        let sheet = if from.sheet == home { String::new() } else { self.work.book.sheet(from.sheet).map_or(String::new(), |sheet| sheet_prefix(&sheet.name)) };
+        if let Some(entry) = &mut self.entry { entry.point(from, to, &sheet); }
+        self.follow = true;
+    }
+
+    fn entry_key(&mut self, key: Key) -> Outcome {
+        let comma = self.work.book.locale.comma;
+        let sheet = self.sheet();
+        let Some(entry) = &mut self.entry else { return Outcome::Ignored };
+        match key.code() {
+            Code::Esc => { self.entry = None; self.back_home(); }
+            Code::Enter => { let all = key.alt() || key.ctrl(); if self.commit(all) && !all { self.on(key); } }
+            Code::Tab if !key.shift() && entry.complete() => {}
+            Code::Tab => { if self.commit(false) { self.on(key); } }
+            Code::F(1) => self.dialog = Some(Dialog::Help),
+            Code::F(2) => entry.inside = !entry.inside,
+            Code::F(4) => { entry.fix(); }
+            Code::F(6) => self.next_sheet(key.shift()),
+            Code::PageUp | Code::PageDown if key.ctrl() => { let back = key.code() == Code::PageUp; self.next_sheet(back); }
+            Code::Char if key.ctrl() && key.letter() == Some('v') => return Outcome::Paste,
+            // The cell takes what was typed first.
+            Code::F(3 | 9 | 10) => if self.commit(false) { return self.key(key); },
+            Code::Char if key.ctrl() && matches!(key.letter(), Some('s' | 'o')) => if self.commit(false) { return self.key(key); },
+            Code::Up | Code::Down | Code::Left | Code::Right | Code::Home | Code::End | Code::PageUp | Code::PageDown if !entry.inside => {
+                if entry.may_point(comma) {
+                    let pointed = entry.pointed.filter(|pointed| pointed.to.sheet == sheet);
+                    let from = pointed.map_or(if self.over.is_some() { At { sheet, column: self.top.0, row: self.top.1 } } else { self.work.place.cursor }, |pointed| pointed.to);
+                    // On another sheet the first key points at the first cell seen there.
+                    let to = if pointed.is_none() && self.over.is_some() { Some(from) } else { self.goes(key, from) };
+                    if let Some(to) = to { self.point(if key.shift() { pointed.map_or(from, |pointed| pointed.from) } else { to }, to); }
+                } else if self.commit(false) { self.began = None; return self.key(key); }
+            }
+            _ => if !entry.key(key) { return Outcome::Ignored; },
+        }
+        Outcome::Redraw
+    }
+
+    // --- Copies ---
+
+    fn copy(&mut self, cut: bool) -> Outcome {
+        let clip = self.work.clip(cut);
+        let text = self.work.copied_text(crate::CLIPBOARD);
+        self.say(true, format!("{} {}: Ctrl+V pastes, Esc forgets{}", if cut { "Cut" } else { "Copied" }, area_name(clip.area), if self.system && text.is_none() { "; too much for the clipboard, so here only" } else { "" }));
+        self.clip = Some(clip);
+        self.clip_text = text.clone();
+        match text { Some(text) if self.system => Outcome::Copy(text), _ => Outcome::Redraw }
+    }
+    /// The clipboard's text; none where it did not answer. The cells copied here, if it is theirs.
+    pub fn pasted(&mut self, text: Option<&str>) {
+        if let Some(entry) = &mut self.entry { if let Some(line) = text.or(self.clip_text.as_deref()).and_then(|text| text.lines().next()) { entry.insert(line); } return; }
+        let own = self.clip.is_some() && (text.is_none() || self.clip_text.is_none() || text == self.clip_text.as_deref());
+        match text { Some(text) if !own => { let done = self.work.paste_text(text); self.told(done); self.follow = true; } _ => self.paste_own(What::All) }
+    }
+    fn paste_own(&mut self, what: What) {
+        let Some(clip) = self.clip.take() else { return self.say(false, "nothing was copied") };
+        let mut clip = clip;
+        if what != What::All { clip.cut = false; }
+        let done = self.work.paste(&clip, what);
+        // Cells that were cut are pasted once.
+        if !clip.cut || done.is_err() { self.clip = Some(clip); }
+        self.told(done);
+        self.follow = true;
+    }
+
+    // --- Commands ---
+
+    fn ask(&mut self, asked: Asked) {
+        let place = self.work.place;
+        let sheet = self.work.book.sheet(place.cursor.sheet).map_or("", |sheet| &sheet.name);
+        let form = match asked {
+            Asked::SaveAs => Form::new("Save as").text("The file: .ods for the whole book, .csv or .tsv for a sheet:", &if self.file.path.is_empty() { join(&self.root, "book.ods") } else { self.file.path.clone() }),
+            Asked::Goto => Form::new("Go to").text("A cell, cells or a name (B7, C2:D9, Sheet2!A1):", ""),
+            Asked::Width => Form::new("Column width").text("Characters, from 1 to 200:", &format!("{}", self.look().width(place.cursor.column))),
+            Asked::NewSheet => Form::new("New sheet").text("Its name:", &self.work.free_name()),
+            Asked::SheetName => Form::new("The sheet's name").text("Its name:", sheet),
+            Asked::Name => Form::new("A name for formulas").text("The name of the selected cells:", ""),
+            Asked::Find => Form::new("Find").text("Text:", &self.find.text).tick("Capital letters are others than small ones", self.find.case).tick("The cell has nothing else", self.find.whole).tick("In formulas, not in what they give", self.find.typed),
+            Asked::Replace => Form::new("Replace").text("Text:", &self.find.text).text("With:", &self.with).tick("Capital letters are others than small ones", self.find.case).tick("The cell has nothing else", self.find.whole),
+        };
+        self.dialog = Some(Dialog::Form(asked, form));
+    }
+
+    // What a form asked for; what it cannot take stays in it.
+    fn answer(&mut self, asked: Asked, mut form: Form) -> Outcome {
+        let typed = String::from(form.typed(0));
+        let done: Done = match asked {
+            Asked::SaveAs => return self.save_as(form),
+            Asked::Goto => {
+                let at = At { sheet: self.sheet(), ..self.work.place.cursor };
+                match read_range(&typed, at, &self.work.book).or_else(|| self.work.book.named(typed.trim()).ok()) {
+                    Some(area) => { self.show_sheet(area.sheet); self.select(area); Ok(()) }
+                    None if typed.trim().is_empty() => Ok(()),
+                    None => Err("neither a cell nor a name"),
+                }
+            }
+            Asked::Width => match typed.trim().parse::<u16>() {
+                Ok(width @ 1..=200) => { let columns = self.columns_selected(); self.work.relook("a column's width", |look| for column in columns { set_width(look, column, width); }); Ok(()) }
+                _ => Err("a number from 1 to 200"),
+            },
+            Asked::NewSheet => { self.views.insert(self.sheet(), (self.top, self.work.place)); let done = self.work.add_sheet(typed.trim()); if done.is_ok() { self.top = (0, 0); } done }
+            Asked::SheetName => self.work.rename_sheet(typed.trim()),
+            Asked::Name => self.work.name(typed.trim(), true),
+            Asked::Find => {
+                self.find = Find { text: typed, case: form.ticked(1), whole: form.ticked(2), typed: form.ticked(3) };
+                self.search(false);
+                Ok(())
+            }
+            Asked::Replace => {
+                self.find = Find { text: typed, case: form.ticked(2), whole: form.ticked(3), typed: true };
+                self.with = String::from(form.typed(1));
+                if !self.find.text.is_empty() {
+                    let with = self.with.clone();
+                    let (count, wrong) = self.work.replace(&self.find.clone(), &with);
+                    let more = if wrong > 0 { format!("; {} left as they were, no formula would be there", wrong) } else { String::new() };
+                    self.say(count > 0, if count > 0 || wrong > 0 { format!("Replaced in {} cells{}", count, more) } else { String::from("Not found") });
+                }
+                Ok(())
+            }
+        };
+        self.follow = true;
+        if let Err(why) = done { form.wrong = Some(String::from(why)); self.dialog = Some(Dialog::Form(asked, form)); }
+        Outcome::Redraw
+    }
+
+    fn search(&mut self, back: bool) {
+        if self.find.text.is_empty() { return self.ask(Asked::Find); }
+        match self.work.find(&self.find, back) { Some(at) => self.go(at, false), None => self.say(false, format!("Not found: {}", self.find.text)) }
+    }
+
+    fn select(&mut self, area: Area) {
+        let whole = match (area.columns == (0, COLUMNS - 1), area.rows == (0, ROWS - 1)) { (true, true) => Whole::All, (false, true) => Whole::Columns, (true, false) => Whole::Rows, _ => Whole::No };
+        let corner = |column: u32, row: u32| At { sheet: area.sheet, column, row };
+        // Of whole columns the cursor is in the row it was in.
+        let (first, last) = match whole {
+            Whole::No => (corner(area.columns.0, area.rows.0), corner(area.columns.1, area.rows.1)),
+            Whole::Columns => (corner(area.columns.0, self.top.1), corner(area.columns.1, self.top.1)),
+            Whole::Rows => (corner(self.top.0, area.rows.0), corner(self.top.0, area.rows.1)),
+            Whole::All => (self.work.place.cursor, self.work.place.cursor),
+        };
+        self.work.place = Place { cursor: first, anchor: (first != last || whole != Whole::No).then_some(last), whole };
+        self.follow = true;
+    }
+    // At most as many as there is something to say about: a whole row selected is no sixteen thousand widths.
+    fn columns_selected(&self) -> Vec<u32> {
+        let area = self.work.place.area();
+        let used = self.work.book.sheet(area.sheet).map_or(0, |sheet| sheet.used().0);
+        (area.columns.0..=if self.work.place.whole == Whole::No || self.work.place.whole == Whole::Columns { area.columns.1 } else { area.columns.1.min(used.max(self.work.place.cursor.column + 1) - 1) }).collect()
+    }
+
+    fn command(&mut self, menu: usize, item: usize) -> Outcome {
+        let area = self.work.place.area();
+        let done: Done = match (menu, item) {
+            (0, 0) => return self.then(Then::New),
+            (0, 1) => return Outcome::List(String::from(if self.file.path.is_empty() { &self.root } else { parent(&self.file.path) })),
+            (0, 2) => { self.then = Then::Stay; return self.save(); }
+            (0, 3) => { self.then = Then::Stay; self.ask(Asked::SaveAs); Ok(()) }
+            (0, 4) => { if self.file.left.is_empty() { self.say(true, "The book has all of its file"); } else { self.dialog = Some(Dialog::Left); } Ok(()) }
+            (0, _) => return self.then(Then::Quit),
+            (1, 0) => { match self.work.undo() { Some(what) => self.say(true, format!("Undone: {}", what)), None => self.say(false, "nothing to undo") } self.follow = true; Ok(()) }
+            (1, 1) => { match self.work.redo() { Some(what) => self.say(true, format!("Done again: {}", what)), None => self.say(false, "nothing to do again") } self.follow = true; Ok(()) }
+            (1, 2) => return self.copy(true),
+            (1, 3) => return self.copy(false),
+            (1, 4) => { if self.system { return Outcome::Paste; } self.pasted(None); Ok(()) }
+            (1, 5) => { self.paste_own(What::Values); Ok(()) }
+            (1, 6) => { self.paste_own(What::Formats); Ok(()) }
+            (1, 7) => { self.work.clear(); Ok(()) }
+            (1, 8) => { self.select(Area { sheet: area.sheet, columns: (0, COLUMNS - 1), rows: (0, ROWS - 1) }); Ok(()) }
+            (1, 9) => { self.ask(Asked::Find); Ok(()) }
+            (1, 10) => { self.search(false); Ok(()) }
+            (1, 11) => { self.ask(Asked::Replace); Ok(()) }
+            (1, _) => { self.ask(Asked::Goto); Ok(()) }
+            (2, 0) => self.work.shift(true, false),
+            (2, 1) => self.work.shift(false, false),
+            (2, 2) => self.work.shift(true, true),
+            (2, 3) => self.work.shift(false, true),
+            (2, 4) => self.work.fill(true),
+            (2, 5) => self.work.fill(false),
+            (2, 6) => self.work.series(true),
+            (2, 7) => self.work.series(false),
+            (2, _) => { self.ask(Asked::Name); Ok(()) }
+            (3, 0) => { self.ask(Asked::NewSheet); Ok(()) }
+            (3, 1) => { self.ask(Asked::SheetName); Ok(()) }
+            (3, 2) => { if self.work.book.sheets().len() > 1 { self.dialog = Some(Dialog::Remove(1)); Ok(()) } else { Err("a book has at least one sheet") } }
+            (3, 3) => { self.work.move_sheet(false); Ok(()) }
+            (3, 4) => { self.work.move_sheet(true); Ok(()) }
+            (3, 5) => { self.next_sheet(false); Ok(()) }
+            (3, 6) => { self.next_sheet(true); Ok(()) }
+            (3, _) => { if self.work.book.names().next().is_some() { self.dialog = Some(Dialog::Names(ListState::default())); Ok(()) } else { Err("no cells have a name: Insert, Name for the cells") } }
+            (4, 0) => {
+                let format = self.work.book.style(self.work.place.cursor).format.clone();
+                let mut list = ListState::default();
+                if let Some(at) = FORMATS.iter().position(|other| **other == *format) { list.selected = at; }
+                let own = if FORMATS.contains(&&*format) { "" } else { &*format };
+                self.dialog = Some(Dialog::Formats(list, Form::new("").text("One of your own:", own)));
+                Ok(())
+            }
+            (4, 1) => { self.ask(Asked::Width); Ok(()) }
+            (4, 2) if self.work.place.whole == Whole::Rows || area.width() == COLUMNS => Err("all columns are selected"),
+            (4, 2) => { let columns = self.columns_selected(); self.work.relook("hiding columns", |look| for column in columns { set_width(look, column, 0); }); self.step_out(); Ok(()) }
+            (4, 3) if area.height() == ROWS => Err("all rows are selected"),
+            (4, 3) if area.height() > crate::work::AT_ONCE as u32 => Err("too many rows at once"),
+            (4, 3) => { self.work.relook("hiding rows", |look| look.hidden.extend(area.rows.0..=area.rows.1)); self.step_out(); Ok(()) }
+            (4, 4) => { self.work.relook("showing what was hidden", |look| { look.hidden.retain(|&row| row < area.rows.0 || row > area.rows.1); look.widths.retain(|&column, width| *width != 0 || column < area.columns.0 || column > area.columns.1); }); Ok(()) }
+            (4, _) => self.work.format(GENERAL),
+            (5, 0) => {
+                let cursor = self.work.place.cursor;
+                let (first, top) = (self.look().frozen, self.top);
+                // Again, or in the first cell: nothing stays any more. What is scrolled away above does not stay either.
+                let frozen = if first != (0, 0) { (0, 0) } else { (cursor.column, cursor.row) };
+                if frozen.0 as usize > self.laid.columns.len() || frozen.1 as usize > self.laid.rows.len().saturating_sub(1) || top != (0, 0) && first == (0, 0) { self.say(false, "go to the sheet's start first: only what is on the screen can stay there"); return Outcome::Redraw; }
+                self.work.relook("what stays on the screen", |look| look.frozen = frozen);
+                self.top = (0, 0);
+                Ok(())
+            }
+            (5, 1) => { self.formulas = !self.formulas; Ok(()) }
+            (5, 2) => { let locale = &mut self.work.book.locale; locale.comma = !locale.comma; Ok(()) }
+            (5, 3) => { self.ask_time = true; Ok(()) }
+            _ => { self.dialog = Some(Dialog::Help); Ok(()) }
+        };
+        if matches!(menu, 1 | 2 | 4) { self.follow = true; }
+        self.told(done);
+        Outcome::Redraw
+    }
+    // The cursor leaves a column or row that was hidden.
+    fn step_out(&mut self) {
+        let (look, area, mut at) = (self.look(), self.work.place.area(), self.work.place.cursor);
+        if look.width(at.column) == 0 { at.column = self.stepped(&look, true, area.columns.1, 1); if look.width(at.column) == 0 { at.column = self.stepped(&look, true, area.columns.0, -1); } }
+        if look.hidden.contains(&at.row) { at.row = self.stepped(&look, false, area.rows.1, 1); if look.hidden.contains(&at.row) { at.row = self.stepped(&look, false, area.rows.0, -1); } }
+        self.go(at, false);
+    }
+
+    // --- Files ---
+
+    /// What the book is called.
+    fn title(&self) -> &str { if self.file.path.is_empty() { "a new book" } else { files::name_of(&self.file.path) } }
+
+    // What is asked for; a changed book is saved or given up first.
+    fn then(&mut self, then: Then) -> Outcome {
+        if !self.work.modified() { return self.go_on(then); }
+        self.then = then;
+        self.dialog = Some(Dialog::Unsaved(0));
+        Outcome::Redraw
+    }
+    fn go_on(&mut self, then: Then) -> Outcome {
+        match then {
+            Then::Stay => {}
+            Then::Quit => return Outcome::Quit,
+            Then::Open(path) => return Outcome::Open(path),
+            Then::New => {
+                let locale = self.work.book.locale;
+                let book = Book::new("Sheet1", locale);
+                let at = At { sheet: book.sheets()[0], column: 0, row: 0 };
+                self.opened(Opened { book, at, file: File::new("", locale), said: String::new() });
+            }
+        }
+        Outcome::Redraw
+    }
+
+    fn save(&mut self) -> Outcome {
+        if self.file.path.is_empty() || self.file.read_only { self.ask(Asked::SaveAs); return Outcome::Redraw; }
+        self.save_to(self.file.path.clone(), self.file.kind)
+    }
+    // A file of another name that does not hold the whole book is a copy: the book stays with its own.
+    fn save_to(&mut self, path: String, kind: Kind) -> Outcome {
+        let own = !self.file.path.is_empty() && same(&path, &self.file.path);
+        let mut lost = files::lost(&self.work.book, self.sheet(), kind);
+        let copy = !own && !lost.is_empty();
+        if own { lost.extend(self.file.left_in_words()); if lost.len() <= self.file.agreed { lost.clear(); } }
+        self.saving = Some((path.clone(), kind, copy));
+        if lost.is_empty() { return Outcome::Save { path, sure: own }; }
+        self.dialog = Some(Dialog::Loses(path, lost, 0));
+        Outcome::Redraw
+    }
+    // The name typed for the book's file.
+    fn save_as(&mut self, mut form: Form) -> Outcome {
+        let typed = form.typed(0).trim();
+        if typed.is_empty() { self.then = Then::Stay; return Outcome::Redraw; }
+        let dir = if self.file.path.is_empty() { &self.root } else { parent(&self.file.path) };
+        let mut path = if typed.contains([':', '/']) { String::from(typed) } else { join(dir, typed) };
+        let name = files::name_of(&path);
+        if !name.is_empty() && !name.contains('.') { path.push_str(".ods"); }
+        match if same(&path, &self.file.path) { Some(self.file.kind) } else { files::kind_of(&path, self.work.book.locale) } {
+            Some(kind) => self.save_to(path, kind),
+            None => { form.wrong = Some(String::from("the name ends with .ods, .csv or .tsv")); self.dialog = Some(Dialog::Form(Asked::SaveAs, form)); Outcome::Redraw }
+        }
+    }
+
+    /// What is written for [`Outcome::Save`]; `when`: the time now.
+    pub fn bytes(&self, when: Option<((u32, u32, u32), u32)>) -> Vec<u8> {
+        files::write(&self.work.book, self.work.place.cursor, self.saving.as_ref().map_or(self.file.kind, |(_, kind, _)| *kind), when)
+    }
+    /// There is such a file already, and it was not said that it may go.
+    pub fn exists(&mut self, path: String) { self.dialog = Some(Dialog::Over(path, 1)); }
+    /// The file was written, of so many bytes, or not.
+    pub fn saved(&mut self, result: Result<usize, String>) -> Outcome {
+        let then = core::mem::replace(&mut self.then, Then::Stay);
+        let Some((path, kind, copy)) = self.saving.take() else { return Outcome::Redraw };
+        let bytes = match result { Ok(bytes) => bytes, Err(why) => { self.say(false, format!("Not saved: {}", why)); return Outcome::Redraw; } };
+        if copy {
+            let own = if self.file.path.is_empty() { String::from("in no file yet") } else { format!("in {}", self.title()) };
+            self.say(true, format!("A copy in {}: {} bytes. The book itself is {}", files::name_of(&path), bytes, own));
+        } else {
+            self.work.mark_saved();
+            self.file = File { path, kind, left: Vec::new(), read_only: false, agreed: files::lost(&self.work.book, self.sheet(), kind).len() };
+            self.say(true, format!("Saved {} bytes", bytes));
+        }
+        self.go_on(then)
+    }
+
+    /// The names in the directory `dir`, asked for with [`Outcome::List`].
+    pub fn listed(&mut self, dir: &str, names: Vec<Name>) { self.dialog = Some(Dialog::Choose(Chooser::new(dir, &self.root, names))); }
+    // What the chooser asked for.
+    fn chosen(&mut self, chosen: Chosen) -> Outcome {
+        match chosen { Chosen::List(dir) => Outcome::List(dir), Chosen::Open(path) => self.then(Then::Open(path)), Chosen::Nothing | Chosen::Cancel => Outcome::Redraw }
+    }
+
+    /// Another book is shown, with nothing to undo.
+    pub fn opened(&mut self, opened: Opened) {
+        let Opened { book, at, file, said } = opened;
+        self.work = Work::new(book);
+        self.work.place = Place::at(at);
+        self.views.clear();
+        (self.top, self.follow, self.ask_time, self.file) = ((0, 0), true, true, file);
+        (self.entry, self.over, self.began, self.dialog, self.notice) = (None, None, None, None, None);
+        // The cells kept are of the other book; their text is the clipboard's.
+        (self.clip, self.clip_text, self.widened, self.totals) = (None, None, None, None);
+        (self.drag, self.then, self.saving) = (Drag::No, Then::Stay, None);
+        if !said.is_empty() { self.say(true, said); }
+    }
+
+    // --- Keys ---
+
+    pub fn key(&mut self, key: Key) -> Outcome {
+        if self.dialog.is_some() { return self.dialog_key(key); }
+        if self.menu.open {
+            if key.code() == Code::F(10) { self.menu.open = false; return self.then(Then::Quit); }
+            if let MenuAction::Chosen(menu, item) = self.menu.key(key) { return self.command(menu, item); }
+            return Outcome::Redraw;
+        }
+        self.notice = None;
+        if self.entry.is_some() { return self.entry_key(key); }
+        let (shift, ctrl, alt) = (key.shift(), key.ctrl(), key.alt());
+        if !matches!(key.code(), Code::Tab | Code::Enter | Code::Char) { self.began = None; }
+        if let Some(to) = self.goes(key, self.work.place.cursor) { if !shift { self.work.place.whole = Whole::No; } self.go(to, shift); return Outcome::Redraw; }
+        match key.code() {
+            Code::PageUp => self.next_sheet(true),
+            Code::PageDown => self.next_sheet(false),
+            Code::Enter | Code::Tab => self.on(key),
+            Code::Backspace if alt => return self.command(1, 0),
+            Code::Backspace => { self.work.place = Place::at(self.work.place.cursor); self.begin("", false); }
+            Code::Delete => return self.command(1, 7),
+            Code::Esc => { if self.clip.take().is_none() { self.work.place = Place::at(self.work.place.cursor); } self.clip_text = None; }
+            Code::F(1) => self.dialog = Some(Dialog::Help),
+            Code::F(2) => self.edit(),
+            Code::F(3) => return self.command(0, 1),
+            Code::F(4) => return self.command(0, if shift { 3 } else { 2 }),
+            Code::F(5) => return self.command(1, 12),
+            Code::F(6) => self.next_sheet(shift),
+            Code::F(7) => return if ctrl { self.command(1, 11) } else if shift || alt { self.search(alt); Outcome::Redraw } else { self.command(1, 9) },
+            Code::F(8) => return self.command(4, 0),
+            Code::F(9) if shift => return self.command(5, 3),
+            Code::F(9) => { self.menu.open = true; self.menu.menu = 0; self.menu.item = 0; }
+            Code::F(10) => return self.then(Then::Quit),
+            Code::Char if ctrl => {
+                return match key.letter() {
+                    Some('c') => self.command(1, 3), Some('x') => self.command(1, 2), Some('v') => self.command(1, 4), Some('u') => self.command(1, 0), Some('y') => self.command(1, 1),
+                    Some('o') => self.command(0, 1), Some('s') => self.command(0, 2), Some('a') => self.command(1, 8), Some('d') => self.command(2, 4), Some('r') => self.command(2, 5),
+                    Some(' ') => { let area = self.work.place.area(); self.select(Area { rows: (0, ROWS - 1), ..area }); Outcome::Redraw }
+                    _ => Outcome::Ignored,
+                };
+            }
+            Code::Char if alt => return match key.letter() { Some('d') => self.command(2, 6), Some('r') => self.command(2, 7), _ => Outcome::Ignored },
+            Code::Char if shift && key.char() == Some(' ') => { let area = self.work.place.area(); self.select(Area { columns: (0, COLUMNS - 1), ..area }); }
+            Code::Char => match key.text() { Some(c) => { self.begin("", false); if let Some(entry) = &mut self.entry { entry.insert(c.encode_utf8(&mut [0; 4])); } } None => return Outcome::Ignored },
+            _ => return Outcome::Ignored,
+        }
+        Outcome::Redraw
+    }
+
+    fn dialog_key(&mut self, key: Key) -> Outcome {
+        let height = self.list.h;
+        match self.dialog.take() {
+            None => return Outcome::Ignored,
+            Some(Dialog::Help) => if !matches!(key.code(), Code::Esc | Code::Enter | Code::F(1) | Code::F(10)) { self.dialog = Some(Dialog::Help); },
+            Some(Dialog::Form(asked, mut form)) => match form.key(key) { Told::Nothing => self.dialog = Some(Dialog::Form(asked, form)), Told::Cancel => self.then = Then::Stay, Told::Go => return self.answer(asked, form) },
+            Some(Dialog::Formats(mut list, mut form)) => match key.code() {
+                Code::Up | Code::Down | Code::PageUp | Code::PageDown => { list.key(key, FORMATS.len(), height); self.dialog = Some(Dialog::Formats(list, form)); }
+                _ => match form.key(key) { Told::Nothing => self.dialog = Some(Dialog::Formats(list, form)), Told::Cancel => {} Told::Go => self.format(list, form) },
+            },
+            Some(Dialog::Names(mut list)) => {
+                let names: Vec<String> = self.work.book.names().map(|(name, _)| String::from(name)).collect();
+                let name = names.get(list.selected).cloned().unwrap_or_default();
+                match key.code() {
+                    Code::Esc | Code::F(10) => {}
+                    Code::Enter => match self.work.book.named(&name) { Ok(area) => { self.show_sheet(area.sheet); self.select(area); } Err(_) => self.say(false, "its cells are gone") },
+                    Code::Delete => { let done = self.work.name(&name, false); self.told(done); if names.len() > 1 { list.scroll(names.len() - 1, height); self.dialog = Some(Dialog::Names(list)); } }
+                    _ => { list.key(key, names.len(), height); self.dialog = Some(Dialog::Names(list)); }
+                }
+            }
+            Some(Dialog::Choose(mut chooser)) => match chooser.key(key) { Chosen::Nothing => self.dialog = Some(Dialog::Choose(chooser)), chosen => return self.chosen(chosen) },
+            Some(Dialog::Unsaved(mut selected)) => match buttons_key(key, &mut selected, 3) {
+                Some(Some(0)) => return self.save(),
+                Some(Some(1)) => { let then = core::mem::replace(&mut self.then, Then::Stay); return self.go_on(then); }
+                Some(_) => self.then = Then::Stay,
+                None => self.dialog = Some(Dialog::Unsaved(selected)),
+            },
+            Some(Dialog::Over(path, mut selected)) => match buttons_key(key, &mut selected, 3) {
+                Some(Some(0)) => return Outcome::Save { path, sure: true },
+                Some(Some(1)) => self.ask(Asked::SaveAs),
+                Some(_) => self.then = Then::Stay,
+                None => self.dialog = Some(Dialog::Over(path, selected)),
+            },
+            Some(Dialog::Loses(path, lost, mut selected)) => match buttons_key(key, &mut selected, 3) {
+                Some(Some(0)) => { let sure = same(&path, &self.file.path); return Outcome::Save { path, sure }; }
+                Some(Some(1)) => self.ask(Asked::SaveAs),
+                Some(_) => self.then = Then::Stay,
+                None => self.dialog = Some(Dialog::Loses(path, lost, selected)),
+            },
+            Some(Dialog::Left) => if !matches!(key.code(), Code::Esc | Code::Enter | Code::F(10)) { self.dialog = Some(Dialog::Left); },
+            Some(Dialog::Remove(mut selected)) => match buttons_key(key, &mut selected, 2) {
+                Some(Some(0)) => { let sheet = self.sheet(); let done = self.work.remove_sheet(); if done.is_ok() { self.views.remove(&sheet); self.top = (0, 0); self.follow = true; } self.told(done); }
+                Some(_) => {}
+                None => self.dialog = Some(Dialog::Remove(selected)),
+            },
+        }
+        Outcome::Redraw
+    }
+    fn format(&mut self, list: ListState, mut form: Form) {
+        let own = String::from(form.typed(0));
+        let format = if own.trim().is_empty() { FORMATS[list.selected] } else { &own };
+        if let Err(why) = self.work.format(format) { form.wrong = Some(String::from(why)); self.dialog = Some(Dialog::Formats(list, form)); }
+    }
+
+    // --- The mouse ---
+
+    /// The mouse at cell (x, y) of the screen last drawn; `wheel` goes up and down, `across` to the sides.
+    pub fn pointer(&mut self, x: usize, y: usize, buttons: u8, wheel: i32, across: i32) -> Outcome {
+        let held = buttons & POINTER_LEFT != 0;
+        let pressed = held && self.buttons & POINTER_LEFT == 0;
+        self.buttons = buttons;
+        if !held {
+            self.drag = Drag::No;
+            // The whole drag of a column's edge is one step.
+            if let Some((sheet, before)) = self.widened.take() { self.work.relooked("a column's width", sheet, before); }
+        }
+        if self.dialog.is_some() { return self.dialog_pointer(x, y, pressed, wheel); }
+        if self.menu.open {
+            let before = (self.menu.menu, self.menu.item);
+            return match self.menu.pointer(x, y, 0, pressed) { Some(MenuAction::Chosen(menu, item)) => self.command(menu, item), Some(MenuAction::None) if (self.menu.menu, self.menu.item) == before => Outcome::Ignored, _ => Outcome::Redraw };
+        }
+        let (width, height) = self.size;
+        if wheel != 0 || across != 0 {
+            let look = self.look();
+            let frozen = look.frozen;
+            let by = if self.modifiers & crate::abi::MOD_SHIFT != 0 { (wheel, 0) } else { (across, wheel) };
+            let top = (self.stepped(&look, true, self.top.0.max(frozen.0), by.0 as i64).max(frozen.0), self.stepped(&look, false, self.top.1.max(frozen.1), 3 * by.1 as i64).max(frozen.1));
+            if top == self.top { return Outcome::Ignored; }
+            (self.top, self.follow) = (top, false);
+            return Outcome::Redraw;
+        }
+        if pressed && y + 1 == height { return Key::from_event(keys::event(KEY_F1 + fkey_at(width, x) - 1, 0, self.modifiers)).map_or(Outcome::Ignored, |key| self.key(key)); }
+        if pressed && y + 2 == height {
+            let Some(&(sheet, ..)) = self.laid.tabs.iter().find(|&&(_, from, to)| x >= from && x < to) else { return Outcome::Ignored };
+            self.notice = None;
+            match sheet { Some(sheet) => self.show_sheet(sheet), None if self.entry.is_none() => self.ask(Asked::NewSheet), None => {} }
+            return Outcome::Redraw;
+        }
+        if pressed && y == 1 { if self.entry.is_none() { self.edit(); } return Outcome::Redraw; }
+        self.on_sheet(x, y, pressed)
+    }
+
+    fn on_sheet(&mut self, x: usize, y: usize, pressed: bool) -> Outcome {
+        let sheet = self.sheet();
+        let laid = &self.laid;
+        // Past the edge while dragging, the nearest cell; the sheet goes on under the mouse.
+        let column = laid.columns.iter().rev().find(|&&(_, from, _)| x >= from).or(laid.columns.first()).map(|&(column, ..)| column);
+        let row = laid.rows.iter().rev().find(|&&(_, at)| y >= at).or(laid.rows.first()).map(|&(row, _)| row);
+        let (Some(column), Some(row)) = (column, row) else { return Outcome::Ignored };
+        let at = At { sheet, column, row };
+        if !pressed {
+            let before = self.work.place;
+            match self.drag {
+                Drag::No => return Outcome::Ignored,
+                Drag::Edge(column, from) => { let width = x.saturating_sub(from).clamp(1, 200) as u16; if self.look().width(column) == width { return Outcome::Ignored; } if let Some(sheet) = self.work.book.sheet_mut(sheet) { set_width(&mut sheet.look, column, width); } return Outcome::Redraw; }
+                Drag::Point => { let Some(pointed) = self.entry.as_ref().and_then(|entry| entry.pointed) else { return Outcome::Ignored }; if pointed.to == at { return Outcome::Ignored; } self.point(pointed.from, at); return Outcome::Redraw; }
+                Drag::Cells => self.go(at, true),
+                Drag::Columns => self.work.place.cursor.column = column,
+                Drag::Rows => self.work.place.cursor.row = row,
+            }
+            return if self.work.place == before { Outcome::Ignored } else { Outcome::Redraw };
+        }
+        self.notice = None;
+        if y < 2 { return Outcome::Ignored; }
+        let (on_top, on_side) = (y == 2, x < laid.side);
+        // The line after a column's name: its width, and that of one hidden after it.
+        if on_top && self.entry.is_none() {
+            if let Some(&(column, from, _)) = laid.columns.iter().find(|&&(_, from, wide)| x == from + wide) {
+                self.widened = Some((sheet, self.look()));
+                self.drag = Drag::Edge(column, from);
+                return Outcome::Ignored;
+            }
+        }
+        if self.entry.is_some() {
+            let comma = self.work.book.locale.comma;
+            if self.entry.as_ref().is_some_and(|entry| entry.may_point(comma)) && !on_top && !on_side { self.drag = Drag::Point; self.point(at, at); return Outcome::Redraw; }
+            if !self.commit(false) { return Outcome::Redraw; }
+        }
+        self.began = None;
+        match (on_top, on_side) {
+            (true, true) => return self.command(1, 8),
+            (true, false) => { self.select(Area { sheet, columns: (column, column), rows: (0, ROWS - 1) }); self.follow = false; self.drag = Drag::Columns; }
+            (false, true) => { self.select(Area { sheet, columns: (0, COLUMNS - 1), rows: (row, row) }); self.follow = false; self.drag = Drag::Rows; }
+            _ if self.work.place == Place::at(at) => self.edit(),
+            _ => { let select = self.modifiers & crate::abi::MOD_SHIFT != 0; self.go(at, select); self.drag = Drag::Cells; }
+        }
+        Outcome::Redraw
+    }
+
+    fn dialog_pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32) -> Outcome {
+        let (rows, names) = (self.list, self.work.book.names().count());
+        let (list, len) = match &mut self.dialog {
+            Some(Dialog::Form(_, form)) => return if pressed && form.press(x, y) { Outcome::Redraw } else { Outcome::Ignored },
+            Some(Dialog::Help | Dialog::Left) if pressed => { self.dialog = None; return Outcome::Redraw; }
+            Some(Dialog::Choose(chooser)) => {
+                let Some(chosen) = chooser.pointer(x, y, pressed, wheel) else { return Outcome::Ignored };
+                if chosen != Chosen::Nothing { self.dialog = None; }
+                return self.chosen(chosen);
+            }
+            Some(Dialog::Formats(list, _)) => (list, FORMATS.len()),
+            Some(Dialog::Names(list)) => (list, names),
+            _ => return Outcome::Ignored,
+        };
+        if wheel != 0 { let to = (list.selected as i64 + wheel as i64).clamp(0, len as i64 - 1) as usize; list.select(to, len, rows.h); return Outcome::Redraw; }
+        let row = list.top + y.saturating_sub(rows.y);
+        if !pressed || !rows.contains(x, y) || row >= len { return Outcome::Ignored; }
+        list.selected = row;
+        match self.dialog.take() {
+            Some(Dialog::Formats(list, _)) => { let done = self.work.format(FORMATS[list.selected]); self.told(done); }
+            other => { self.dialog = other; return self.dialog_key(Key(keys::event(crate::abi::KEY_ENTER, '\n' as u32, 0))); }
+        }
+        Outcome::Redraw
+    }
+
+    // --- Drawing ---
+
+    // Which columns and rows are on the screen, and where.
+    fn lay(&mut self, width: usize, height: usize) {
+        let look = self.look();
+        let room = height.saturating_sub(5);
+        let follow = self.followed();
+        // Rows: those that stay, then the others from the first one shown.
+        let frozen = (look.frozen.0, look.frozen.1.min(room.saturating_sub(1) as u32));
+        let staying: Vec<u32> = (0..frozen.1).filter(|row| !look.hidden.contains(row)).collect();
+        let left = room.saturating_sub(staying.len()).max(1);
+        self.top.1 = self.top.1.clamp(frozen.1, ROWS - 1);
+        if self.follow && follow.row >= frozen.1 {
+            let first = self.stepped(&look, false, follow.row, 1 - left as i64).max(frozen.1);
+            self.top.1 = self.top.1.clamp(first, follow.row);
+        }
+        let others = (self.top.1..ROWS).filter(|row| !look.hidden.contains(row)).take(left);
+        self.laid.rows = staying.into_iter().chain(others).zip(3..).take(room).collect();
+        let last = self.laid.rows.last().map_or(0, |(row, _)| row + 1);
+        self.laid.side = (last.checked_ilog10().unwrap_or(0) as usize + 1).max(3) + 1;
+        // Columns: each with a line after it.
+        let side = self.laid.side;
+        let taken: usize = (0..frozen.0).map(|column| look.width(column)).filter(|&width| width > 0).map(|width| width as usize + 1).sum();
+        let left = width.saturating_sub(side + taken);
+        self.top.0 = self.top.0.clamp(frozen.0, COLUMNS - 1);
+        if self.follow && follow.column >= frozen.0 {
+            if follow.column < self.top.0 { self.top.0 = follow.column; } else {
+                let (mut first, mut used) = (follow.column, look.width(follow.column) as usize);
+                while first > self.top.0 && used + 1 + look.width(first - 1) as usize <= left { used += match look.width(first - 1) { 0 => 0, width => width as usize + 1 }; first -= 1; }
+                self.top.0 = first;
+            }
+        }
+        self.laid.columns.clear();
+        let mut x = side;
+        for column in (0..frozen.0).chain(self.top.0..COLUMNS) {
+            if x >= width { break; }
+            let wide = look.width(column) as usize;
+            if wide > 0 { self.laid.columns.push((column, x, wide)); x += wide + 1; }
+        }
+    }
+
+    fn total(&mut self) -> Totals {
+        let area = self.work.place.area();
+        if let Some((of, version, totals)) = self.totals { if of == area && version == self.work.version { return totals; } }
+        let mut totals = Totals::default();
+        if let Some(sheet) = self.work.book.sheet(area.sheet) {
+            for (_, held) in sheet.columns_in(area.columns) { for (_, cell) in held.range(area.rows.0..=area.rows.1) { match cell.value { Value::Empty => {} Value::Number(number) => { totals.sum += number; totals.count += 1; totals.numbers += 1; } _ => totals.count += 1 } } }
+        }
+        self.totals = Some((area, self.work.version, totals));
+        totals
+    }
+
+    /// Draws the screen; gives where the cursor is.
+    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> Option<(usize, usize)> {
+        let (w, h) = (grid.cols, grid.rows);
+        self.size = (w, h);
+        self.lay(w, h);
+        grid.clear(theme.panel);
+        self.draw_top(grid, theme);
+        self.draw_cells(grid, theme);
+        let mut cursor = None;
+        if let Some(mut entry) = self.entry.take() {
+            // In the line above the sheet, and in the cell where it is on the screen.
+            let from = self.line_start();
+            let (text, at) = entry.seen(w.saturating_sub(from));
+            grid.text_padded(from, 1, &text, w.saturating_sub(from), theme.input);
+            cursor = Some((from + at, 1));
+            let own = self.work.place.cursor;
+            let place = (self.over.is_none()).then(|| (self.laid.columns.iter().find(|(column, ..)| *column == own.column), self.laid.rows.iter().find(|(row, _)| *row == own.row)));
+            if let Some((Some(&(_, x, wide)), Some(&(_, y)))) = place {
+                let room = w.saturating_sub(x);
+                let (text, at) = entry.seen(room);
+                grid.text_padded(x, y, &text, (text.chars().count() + 1).max(wide).min(room), theme.input);
+                cursor = Some((x + at, y));
+            }
+            self.entry = Some(entry);
+        }
+        self.draw_tabs(grid, theme);
+        fkey_bar(grid, h.saturating_sub(1), if self.entry.is_some() { &TYPING } else { KEYS.labels(self.modifiers) }, theme);
+        if let Some((good, notice)) = self.notice.as_ref().filter(|_| self.modifiers == 0) { grid.text_padded(0, h.saturating_sub(1), notice, w, if *good { theme.ok } else { theme.error }); }
+        if self.menu.open { self.menu.draw(grid, 0, theme); return None; }
+        if self.dialog.is_some() { return self.draw_dialog(grid, theme); }
+        cursor
+    }
+
+    // Where the text begins in the line above the sheet.
+    fn line_start(&self) -> usize { self.selected_name().chars().count().max(9) + 4 }
+    fn selected_name(&self) -> String { area_name(self.work.place.area()) }
+
+    // The status line, the line with what is in the cell, and the columns' names.
+    fn draw_top(&mut self, grid: &mut Grid, theme: &Theme) {
+        let w = grid.cols;
+        let (place, locale) = (self.work.place, self.work.book.locale);
+        grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
+        let mut state = String::new();
+        if place.area().single().is_none() {
+            let totals = self.total();
+            if totals.numbers > 0 { state = format!("Sum {}  Average {}  ", general(totals.sum, 12, locale), general(totals.sum / totals.numbers as f64, 6, locale)); }
+            state += &format!("Count {}", totals.count);
+        } else {
+            let format = &self.work.book.style(place.cursor).format;
+            if !is_general(format) { state = String::from(&**format); }
+        }
+        let used = grid.text_max(1, 0, &format!("calc: {}{}{}", self.title(), if self.work.modified() { " *" } else { "" }, if self.file.read_only { " (read only)" } else { "" }), w.saturating_sub(2), theme.status);
+        if state.chars().count() + used + 4 <= w { grid.text_right(w, 0, &format!("{} ", state), theme.status); }
+        let from = self.line_start();
+        grid.text(1, 1, &self.selected_name(), theme.header);
+        grid.put(from - 2, 1, '│', theme.dim);
+        grid.text_max(from, 1, &single(&self.work.book.typed_text(place.cursor)), w.saturating_sub(from), theme.directory);
+        let area = place.area();
+        grid.fill(Rect::new(0, 2, w, 1), ' ', theme.menu);
+        for &(column, x, wide) in &self.laid.columns {
+            let selected = self.over.is_none() && area.columns.0 <= column && column <= area.columns.1;
+            let style = if selected { theme.menu_selected } else { theme.menu };
+            let name = column_name(column);
+            let room = wide.min(w - x);
+            grid.fill(Rect::new(x, 2, room, 1), ' ', style);
+            grid.text_max(x + room.saturating_sub(name.len()) / 2, 2, &name, room, style);
+            grid.put(x + wide, 2, '│', theme.menu);
+        }
+        for &(row, y) in &self.laid.rows {
+            let selected = self.over.is_none() && area.rows.0 <= row && row <= area.rows.1;
+            grid.fill(Rect::new(0, y, self.laid.side - 1, 1), ' ', if selected { theme.menu_selected } else { theme.menu });
+            grid.text_right(self.laid.side - 1, y, &format!("{}", row + 1), if selected { theme.menu_selected } else { theme.menu });
+        }
+    }
+
+    fn draw_cells(&mut self, grid: &mut Grid, theme: &Theme) {
+        let (sheet, w, area, cursor) = (self.sheet(), grid.cols, self.work.place.area(), self.work.place.cursor);
+        let pointed = self.entry.as_ref().and_then(|entry| entry.pointed).map(|pointed| Place { cursor: pointed.from, anchor: Some(pointed.to), whole: Whole::No }.area());
+        let frozen = self.look().frozen;
+        let line = |edge: bool| if edge { theme.frame } else { theme.dim };
+        for &(row, y) in &self.laid.rows {
+            // First what is behind the cells, then their texts, which may go on over empty ones.
+            for &(column, x, wide) in &self.laid.columns {
+                let at = At { sheet, column, row };
+                let style = if at == cursor { theme.selected } else if pointed.is_some_and(|pointed| pointed.has(at)) { theme.ok } else if area.has(at) { SELECTED } else { theme.panel };
+                grid.fill(Rect::new(x, y, wide.min(w - x), 1), ' ', style);
+                grid.put(x + wide, y, '│', line(column + 1 == frozen.0));
+            }
+            for (index, &(column, x, wide)) in self.laid.columns.iter().enumerate() {
+                let at = At { sheet, column, row };
+                let book = &self.work.book;
+                let value = book.value(at);
+                let formula = self.formulas && book.cell(at).is_some_and(|cell| cell.formula.is_some());
+                if *value == Value::Empty && !formula { continue; }
+                let (text, colour) = if formula { (book.typed_text(at), None) } else { book.shown_in(at, wide) };
+                let (text, length) = { let text = single(&text); let length = text.chars().count(); (text, length) };
+                let left = formula || matches!(value, Value::Text(_));
+                let mut room = wide;
+                if left && length > wide {
+                    for pair in self.laid.columns[index..].windows(2) {
+                        if room >= length || pair[1].0 != pair[0].0 + 1 || self.filled(At { column: pair[1].0, ..at }) { break; }
+                        room += pair[1].2 + 1;
+                    }
+                }
+                let start = x + if left { 0 } else if matches!(value, Value::Number(_)) { wide.saturating_sub(length) } else { wide.saturating_sub(length) / 2 };
+                for (at, c) in (start..w.min(x + room)).zip(text.chars()) {
+                    let under = grid.get(at, y).style;
+                    let fg = if under.bg == theme.panel.bg { colour.map_or(theme.panel.fg, rgb) } else { under.fg };
+                    grid.put(at, y, c, Style::new(fg, under.bg));
+                }
+                // A text cut off shows that it goes on.
+                if left && length > room && x + room <= w { let style = grid.get(x + room - 1, y).style; grid.put(x + room - 1, y, '…', style); }
+            }
+        }
+        // A line under the rows that stay.
+        if let Some(&(_, y)) = self.laid.rows.iter().rfind(|(row, _)| *row < frozen.1) { for &(_, x, wide) in &self.laid.columns { let style = grid.get(x + wide, y).style; grid.put(x + wide, y, '┼', Style::new(theme.frame.fg, style.bg)); } }
+    }
+
+    fn draw_tabs(&mut self, grid: &mut Grid, theme: &Theme) {
+        let (w, y) = (grid.cols, grid.rows.saturating_sub(2));
+        grid.fill(Rect::new(0, y, w, 1), ' ', theme.panel);
+        self.laid.tabs.clear();
+        let sheets = self.work.book.sheets();
+        let name = |sheet: u32| self.work.book.sheet(sheet).map_or(String::new(), |sheet| format!(" {} ", sheet.name));
+        let own = sheets.iter().position(|&sheet| sheet == self.sheet()).unwrap_or(0);
+        // From the first sheet that lets the one shown be seen.
+        let (mut first, mut room) = (own, w.saturating_sub(name(sheets[own]).chars().count() + 5));
+        while first > 0 && name(sheets[first - 1]).chars().count() < room { first -= 1; room -= name(sheets[first]).chars().count() + 1; }
+        let mut x = 0;
+        for (index, &sheet) in sheets.iter().enumerate().skip(first) {
+            if x >= w { break; }
+            let used = grid.text(x, y, &name(sheet), if index == own { theme.selected } else { theme.menu });
+            self.laid.tabs.push((Some(sheet), x, x + used));
+            x += used + 1;
+        }
+        if x + 3 <= w { grid.text(x, y, " + ", theme.menu); self.laid.tabs.push((None, x, x + 3)); x += 5; }
+        // The functions that begin as what is being typed.
+        if let Some(entry) = &self.entry {
+            let mut offered = entry.offered();
+            if let Some(first) = offered.next() {
+                x += grid.text_max(x, y, &format!("Tab: {}(  ", first), w.saturating_sub(x), theme.accent);
+                for name in offered { if x + name.len() > w { break; } x += grid.text(x, y, name, theme.panel) + 1; }
+            }
+        }
+    }
+
+    fn draw_dialog(&mut self, grid: &mut Grid, theme: &Theme) -> Option<(usize, usize)> {
+        let room = |of: usize, more: usize| of.clamp(1, grid.rows.saturating_sub(more).max(1));
+        let name = self.work.book.sheet(self.sheet()).map_or(String::new(), |sheet| sheet.name.clone());
+        let value = self.work.book.value(self.work.place.cursor).clone();
+        let title = self.title().to_string();
+        match self.dialog.as_mut()? {
+            Dialog::Help => {
+                let inner = dialog(grid, "calc", 80, HELP.len() + 2, theme);
+                for (y, line) in (inner.y..inner.bottom()).zip(HELP) { grid.text_max(inner.x, y, line, inner.w, theme.dialog); }
+                None
+            }
+            Dialog::Form(_, form) => form.draw(grid, theme),
+            Dialog::Formats(list, form) => {
+                let (locale, rows) = (self.work.book.locale, room(FORMATS.len(), 10));
+                let inner = dialog(grid, "Numbers and dates", 58, rows + 6, theme);
+                list.scroll(FORMATS.len(), rows);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                // Each with what it makes of the cell, or of a number and a day where it is no number.
+                let sample = |format: &Format| match &value { Value::Number(_) => value.clone(), _ => Value::Number(if format.is_date() { 46380.75 } else { 1234.5 }) };
+                for (row, format) in FORMATS.iter().enumerate().skip(list.top).take(rows) {
+                    let (y, style) = (inner.y + row - list.top, if row == list.selected { theme.selected } else { theme.dialog });
+                    grid.text_padded(inner.x, y, "", inner.w, style);
+                    grid.text_max(inner.x + 1, y, format, 20, style);
+                    if let Ok(parsed) = Format::new(format) { grid.text_max(inner.x + 24, y, &parsed.show(&sample(&parsed), locale).0, inner.w.saturating_sub(25), style); }
+                }
+                form.draw_in(grid, Rect::new(inner.x, inner.y + rows + 1, inner.w, 2), theme)
+            }
+            Dialog::Names(list) => {
+                let names: Vec<_> = self.work.book.names().collect();
+                let rows = room(names.len(), 8);
+                let inner = dialog(grid, "Names: Enter goes there, Del takes one away", 58, rows + 2, theme);
+                list.scroll(names.len(), rows);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                for (row, (name, area)) in names.iter().enumerate().skip(list.top).take(rows) {
+                    let (y, style) = (inner.y + row - list.top, if row == list.selected { theme.selected } else { theme.dialog });
+                    grid.text_padded(inner.x, y, "", inner.w, style);
+                    grid.text_max(inner.x + 1, y, name, 24, style);
+                    let place = match area { Ok(area) => format!("{}{}", self.work.book.sheet(area.sheet).map_or(String::new(), |sheet| sheet_prefix(&sheet.name)), area_name(*area)), Err(error) => String::from(error.name()) };
+                    grid.text_max(inner.x + 26, y, &place, inner.w.saturating_sub(27), style);
+                }
+                None
+            }
+            Dialog::Choose(chooser) => Some(chooser.draw(grid, room(16, 9), "No files here", theme)),
+            Dialog::Unsaved(selected) => { message(grid, "calc", &[&format!("{} has changed.", title)], &["Save", "Do not save", "Cancel"], *selected, theme); None }
+            Dialog::Over(path, selected) => { message(grid, "calc", &[&format!("There is a file {} already.", files::name_of(path))], &["Write over it", "Another name", "Cancel"], *selected, theme); None }
+            Dialog::Loses(path, lost, selected) => {
+                let lines = few(&format!("{} will not have:", files::name_of(path)), lost, room(lost.len(), 8));
+                message(grid, "Save", &lines.iter().map(String::as_str).collect::<Vec<_>>(), &["Save", "Another name", "Cancel"], *selected, theme);
+                None
+            }
+            Dialog::Left => {
+                let left = self.file.left_in_words();
+                let lines = few("The file has, and calc does not show:", &left, room(left.len(), 8));
+                message(grid, "calc", &lines.iter().map(String::as_str).collect::<Vec<_>>(), &["Close"], 0, theme);
+                None
+            }
+            Dialog::Remove(selected) => { message(grid, "calc", &[&format!("Remove the sheet {}?", name), "What refers to it becomes #REF!. Ctrl+U brings it back."], &["Remove", "Keep"], *selected, theme); None }
+        }
+    }
+}
+
+fn set_width(look: &mut Look, column: u32, width: u16) { if width == WIDTH { look.widths.remove(&column); } else { look.widths.insert(column, width); } }
+
+// A heading and as many of the lines as there is room for.
+fn few(heading: &str, lines: &[String], room: usize) -> Vec<String> {
+    let shown = if lines.len() > room { room - 1 } else { lines.len() };
+    let more = (shown < lines.len()).then(|| format!("and {} more", lines.len() - shown));
+    core::iter::once(String::from(heading)).chain(lines[..shown].iter().cloned()).chain(more).collect()
+}
+
+// A cell's text on one line.
+fn single(text: &str) -> String { text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect() }
+
+fn rgb(colour: Colour) -> u32 {
+    match colour { Colour::Black => 0x000000, Colour::Blue => 0x5599FF, Colour::Cyan => 0x55FFFF, Colour::Green => 0x55FF55, Colour::Magenta => 0xFF55FF, Colour::Red => 0xFF7777, Colour::White => 0xFFFFFF, Colour::Yellow => 0xFFFF55 }
+}

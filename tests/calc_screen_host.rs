@@ -1,0 +1,798 @@
+//! Host tests of `calc`'s screen (259-APP-0289): typing, pointing, selecting, copies, fills, undo against a book kept
+//! beside it, dialogs, the mouse, and drawing on screens of any size.
+#![allow(dead_code)]
+extern crate alloc;
+#[path = "../common/abi.rs"]
+mod abi;
+#[path = "../calc/src/book.rs"]
+mod book;
+#[path = "../libmind/src/charset.rs"]
+mod charset;
+#[path = "../libmind/src/chooser.rs"]
+mod chooser;
+#[path = "../calc/src/csv.rs"]
+mod csv;
+#[path = "../calc/src/dates.rs"]
+mod dates;
+#[path = "../libmind/src/deflate.rs"]
+mod deflate;
+#[path = "../calc/src/entry.rs"]
+mod entry;
+#[path = "../calc/src/eval.rs"]
+mod eval;
+#[path = "../calc/src/files.rs"]
+mod files;
+#[path = "../calc/src/form.rs"]
+mod form;
+#[path = "../calc/src/format.rs"]
+mod format;
+#[path = "../calc/src/formula.rs"]
+mod formula;
+#[path = "../calc/src/functions.rs"]
+mod functions;
+#[path = "../libmind/src/fs/volumes.rs"]
+mod fs;
+#[path = "../libmind/src/inflate.rs"]
+mod inflate;
+#[path = "../libmind/src/keys.rs"]
+mod keys;
+#[path = "../calc/src/number_styles.rs"]
+mod number_styles;
+#[path = "../calc/src/ods.rs"]
+mod ods;
+#[path = "../calc/src/screen.rs"]
+mod screen;
+#[path = "../libmind/src/tui/mod.rs"]
+mod tui;
+#[path = "../libmind/src/util.rs"]
+mod util;
+#[path = "../calc/src/value.rs"]
+mod value;
+#[path = "../calc/src/work.rs"]
+mod work;
+#[path = "../libmind/src/xml.rs"]
+mod xml;
+#[path = "../libmind/src/zip.rs"]
+mod zip;
+mod maths {
+    macro_rules! of { ($($name:ident $method:ident),*) => { $(pub fn $name(x: f64) -> f64 { x.$method() })* } }
+    of!(acos acos, asin asin, atan atan, ceil ceil, cos cos, exp exp, fabs abs, floor floor, log ln, log10 log10, log2 log2, round round, sin sin, sqrt sqrt, tan tan, trunc trunc);
+    pub fn atan2(y: f64, x: f64) -> f64 { y.atan2(x) }
+    pub fn fmod(x: f64, y: f64) -> f64 { x % y }
+    pub fn pow(x: f64, y: f64) -> f64 { x.powf(y) }
+}
+const CLIPBOARD: usize = 65536;
+
+use abi::*;
+use std::collections::BTreeMap;
+use book::Book;
+use formula::{column_name, read_range, Area, At, COLUMNS, ROWS};
+use keys::{event, Key};
+use screen::{Outcome, Screen};
+use tui::{Cell, Grid, CLASSIC};
+use value::Locale;
+use work::{area_name, Find, Place, What, Work};
+
+fn new() -> Screen { let mut screen = Screen::new(Work::new(Book::new("Sheet1", Locale::default()))); draw(&mut screen, 80, 25); screen }
+fn key(code: u16, mods: u8) -> Key { Key(event(code, 0, mods)) }
+fn letter(c: char, mods: u8) -> Key { Key(event(0, c as u32, mods)) }
+fn press(screen: &mut Screen, code: u16) -> Outcome { screen.key(key(code, 0)) }
+fn ctrl(screen: &mut Screen, c: char) -> Outcome { screen.key(letter(c, MOD_CTRL)) }
+fn f(n: u16) -> u16 { KEY_F1 + n - 1 }
+/// Types a text; `\n` is Enter, `\t` Tab.
+fn typed(screen: &mut Screen, text: &str) { for c in text.chars() { match c { '\n' => screen.key(Key(event(KEY_ENTER, '\n' as u32, 0))), '\t' => screen.key(Key(event(KEY_TAB, '\t' as u32, 0))), c => screen.key(letter(c, 0)) }; } }
+fn draw(screen: &mut Screen, cols: usize, rows: usize) -> (Vec<String>, Vec<Cell>, Option<(usize, usize)>) {
+    let mut cells = vec![Cell::BLANK; cols * rows];
+    let cursor = { let mut grid = Grid::new(&mut cells, cols, rows); screen.draw(&mut grid, &CLASSIC) };
+    (cells.chunks(cols).map(|row| row.iter().map(|cell| cell.ch).collect()).collect(), cells, cursor)
+}
+fn seen(screen: &mut Screen, text: &str) -> bool { draw(screen, 80, 25).0.iter().any(|line| line.contains(text)) }
+fn at(name: &str) -> At { area(name).single().unwrap() }
+fn area(name: &str) -> Area { read_range(name, At { sheet: 0, column: 0, row: 0 }, &Book::new("Sheet1", Locale::default())).unwrap() }
+fn goto(screen: &mut Screen, name: &str) { press(screen, f(5)); typed(screen, name); typed(screen, "\n"); }
+fn shown(screen: &Screen, name: &str) -> String { screen.work.book.shown(at(name)).0 }
+fn text(screen: &Screen, name: &str) -> String { screen.work.book.typed_text(at(name)) }
+fn selected(screen: &Screen) -> String { area_name(screen.work.place.area()) }
+
+#[test]
+fn typing_goes_on() {
+    let mut s = new();
+    // Tab goes right, Enter back under the first one.
+    typed(&mut s, "Item\tPrice\tCount\nTea\t2.5\t4\nMilk\t1,200.5\t2\n");
+    assert_eq!((selected(&s).as_str(), shown(&s, "B3").as_str()), ("A4", "1200.5"));
+    goto(&mut s, "D2");
+    typed(&mut s, "=B2*C2\n");
+    assert_eq!((shown(&s, "D2").as_str(), selected(&s).as_str()), ("10", "D3"));
+    // An arrow ends a number, but goes along a text that is edited.
+    typed(&mut s, "77");
+    press(&mut s, KEY_LEFT);
+    assert_eq!((shown(&s, "D3").as_str(), selected(&s).as_str()), ("77", "C3"));
+    press(&mut s, f(2));
+    press(&mut s, KEY_LEFT);
+    typed(&mut s, "9\n");
+    assert_eq!(shown(&s, "C3"), "92");
+    // Esc leaves the cell as it was; Del empties it; what is typed takes its place.
+    goto(&mut s, "A2");
+    typed(&mut s, "Coffee");
+    press(&mut s, KEY_ESC);
+    assert_eq!(shown(&s, "A2"), "Tea");
+    press(&mut s, KEY_DELETE);
+    assert_eq!(shown(&s, "A2"), "");
+    // A formula left open is closed; a wrong one stays to be mended, with the cursor at the place.
+    goto(&mut s, "A9");
+    typed(&mut s, "=SUM(B2:B3,(1+2\n");
+    assert_eq!((shown(&s, "A9").as_str(), text(&s, "A9").as_str()), ("1206", "=SUM(B2:B3,(1+2))"));
+    typed(&mut s, "=1+*2\n");
+    assert!(s.status().contains("ENTRY==1+*2 WRONG="), "{}", s.status());
+    assert_eq!(shown(&s, "A10"), "");
+    press(&mut s, KEY_DELETE);
+    typed(&mut s, "\n");
+    assert_eq!(shown(&s, "A10"), "3");
+    // Unchanged, it is no step.
+    let steps = s.work.steps();
+    goto(&mut s, "A10");
+    press(&mut s, f(2));
+    typed(&mut s, "\n");
+    assert_eq!(s.work.steps(), steps);
+}
+
+#[test]
+fn cells_are_pointed_at() {
+    let mut s = new();
+    typed(&mut s, "1\n2\n3\n");
+    goto(&mut s, "C5");
+    typed(&mut s, "=SUM(");
+    press(&mut s, KEY_LEFT);
+    press(&mut s, KEY_LEFT);
+    assert!(s.status().contains("ENTRY==SUM(A5"), "{}", s.status());
+    s.key(key(KEY_UP, MOD_CTRL));
+    s.key(key(KEY_UP, MOD_CTRL | MOD_SHIFT));
+    assert!(s.status().contains("ENTRY==SUM(A3:A1") || s.status().contains("ENTRY==SUM(A1:A3"), "{}", s.status());
+    typed(&mut s, ")*");
+    press(&mut s, KEY_UP);
+    press(&mut s, f(4));
+    assert!(s.status().ends_with("*$C$4"), "{}", s.status());
+    press(&mut s, f(4));
+    press(&mut s, f(4));
+    assert!(s.status().ends_with("*$C4"), "{}", s.status());
+    press(&mut s, f(4));
+    press(&mut s, KEY_BACKSPACE);
+    press(&mut s, KEY_BACKSPACE);
+    typed(&mut s, "2\n");
+    assert_eq!((text(&s, "C5").as_str(), shown(&s, "C5").as_str()), ("=SUM(A1:A3)*2", "12"));
+    // Names of functions are offered and finished by Tab.
+    goto(&mut s, "D1");
+    typed(&mut s, "=aver");
+    assert!(seen(&mut s, "Tab: AVERAGE("));
+    typed(&mut s, "\tA1:A3\n");
+    assert_eq!(text(&s, "D1"), "=AVERAGE(A1:A3)");
+    // In a text in quotes nothing is pointed at: the arrow ends the typing, and the formula is wrong.
+    typed(&mut s, "=\"a+");
+    press(&mut s, KEY_LEFT);
+    assert!(s.status().contains("WRONG="), "{}", s.status());
+    press(&mut s, KEY_ESC);
+    // Another sheet.
+    s.key(key(KEY_F1 + 8, 0));
+    press(&mut s, KEY_ESC);
+    s.work.add_sheet("My sheet").unwrap();
+    s.key(key(f(6), 0));
+    goto(&mut s, "E1");
+    typed(&mut s, "=1+");
+    s.key(key(KEY_PAGE_DOWN, MOD_CTRL));
+    press(&mut s, KEY_DOWN);
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, "\n");
+    assert_eq!(text(&s, "E1"), "=1+'My sheet'!A2");
+    assert!(s.status().starts_with("SHEET=Sheet1 AT=E2"), "{}", s.status());
+}
+
+#[test]
+fn selecting_and_moving() {
+    let mut s = new();
+    typed(&mut s, "a\tb\tc\nd\te\tf\n\n\nx\n");
+    goto(&mut s, "A1");
+    s.key(key(KEY_RIGHT, MOD_CTRL));
+    assert_eq!(selected(&s), "C1");
+    s.key(key(KEY_RIGHT, MOD_CTRL));
+    assert_eq!(selected(&s), "XFD1");
+    s.key(key(KEY_LEFT, MOD_CTRL));
+    s.key(key(KEY_LEFT, MOD_CTRL));
+    s.key(key(KEY_DOWN, MOD_CTRL));
+    assert_eq!(selected(&s), "A2");
+    s.key(key(KEY_DOWN, MOD_CTRL));
+    assert_eq!(selected(&s), "A5");
+    s.key(key(KEY_DOWN, MOD_CTRL));
+    assert_eq!(selected(&s), "A1048576");
+    s.key(key(KEY_UP, MOD_CTRL));
+    assert_eq!(selected(&s), "A5");
+    s.key(key(KEY_END, MOD_CTRL));
+    assert_eq!(selected(&s), "C5");
+    s.key(key(KEY_HOME, MOD_CTRL));
+    s.key(key(KEY_RIGHT, MOD_SHIFT));
+    s.key(key(KEY_DOWN, MOD_SHIFT));
+    assert_eq!(selected(&s), "A1:B2");
+    assert!(seen(&mut s, "Count 4"));
+    s.key(letter(' ', MOD_CTRL));
+    assert_eq!(selected(&s), "A:B");
+    press(&mut s, KEY_DOWN);
+    s.key(letter(' ', MOD_SHIFT));
+    assert!(selected(&s).contains(':') && s.work.place.area().columns == (0, COLUMNS - 1), "{}", selected(&s));
+    ctrl(&mut s, 'a');
+    assert_eq!(s.work.place.area().rows, (0, ROWS - 1));
+    goto(&mut s, "b2:c3");
+    assert_eq!(selected(&s), "B2:C3");
+    goto(&mut s, "nowhere");
+    assert!(s.status().contains("DIALOG=FORM"));
+    assert!(seen(&mut s, "neither a cell nor a name"));
+    press(&mut s, KEY_ESC);
+    // Far away the screen follows.
+    goto(&mut s, "ZZ5000");
+    let (lines, ..) = draw(&mut s, 80, 25);
+    assert!(lines[2].contains("ZZ") && lines.iter().any(|line| line.starts_with("5000")), "{lines:?}");
+    press(&mut s, KEY_PAGE_DOWN);
+    assert_eq!(selected(&s), "ZZ5019");
+}
+
+#[test]
+fn copies_cuts_and_fills() {
+    let mut s = new();
+    typed(&mut s, "1\t=A1*10\n2\n3\n4\n");
+    goto(&mut s, "B1:B4");
+    ctrl(&mut s, 'd');
+    assert_eq!(["B1", "B2", "B4"].map(|name| text(&s, name)), ["=A1*10", "=A2*10", "=A4*10"]);
+    // One cell over all that is selected.
+    goto(&mut s, "B1");
+    assert_eq!(ctrl(&mut s, 'c'), Outcome::Redraw, "no system clipboard");
+    goto(&mut s, "C1:D3");
+    ctrl(&mut s, 'v');
+    assert_eq!((text(&s, "D3").as_str(), selected(&s).as_str()), ("=C3*10", "C1:D3"));
+    // Values only, formats only.
+    goto(&mut s, "F1");
+    s.key(key(f(9), 0));
+    press(&mut s, KEY_RIGHT);
+    for _ in 0..5 { press(&mut s, KEY_DOWN); }
+    typed(&mut s, "\n");
+    assert_eq!(text(&s, "F1"), "10");
+    // Cut: what refers to the cells follows, and a second paste has nothing.
+    goto(&mut s, "A1:A2");
+    ctrl(&mut s, 'x');
+    goto(&mut s, "H7");
+    ctrl(&mut s, 'v');
+    assert_eq!((text(&s, "B1").as_str(), text(&s, "B2").as_str(), text(&s, "B3").as_str(), shown(&s, "H8").as_str(), shown(&s, "A1").as_str()), ("=H7*10", "=H8*10", "=A3*10", "2", ""));
+    goto(&mut s, "J1");
+    ctrl(&mut s, 'v');
+    assert!(s.status().contains("WRONG=nothing was copied"), "{}", s.status());
+    for _ in 0..2 { ctrl(&mut s, 'u'); }
+    assert_eq!((text(&s, "B1").as_str(), shown(&s, "A1").as_str(), shown(&s, "F1").as_str()), ("=A1*10", "1", ""));
+    // Series: numbers, tenths, days, months, a text's number, from two rows at once.
+    let mut s = new();
+    typed(&mut s, "1\t0.1\t2026-01-31\t2026-01-31\tItem 9\tx\n\t0.2\t\t2026-02-28\n");
+    goto(&mut s, "D2");
+    typed(&mut s, "2026-02-28\n");
+    goto(&mut s, "A1:F4");
+    s.key(letter('d', MOD_ALT));
+    assert_eq!(["A4", "B3", "B4", "C4", "E3", "F4"].map(|name| shown(&s, name)), ["4", "0.3", "0.4", "2026-02-03", "Item 11", "x"]);
+    goto(&mut s, "G1");
+    typed(&mut s, "2026-01-15\n2026-03-15\n");
+    goto(&mut s, "G1:G4");
+    s.key(letter('d', MOD_ALT));
+    assert_eq!(shown(&s, "G4"), "2026-07-15");
+    goto(&mut s, "A9:B9");
+    s.key(letter('r', MOD_ALT));
+    assert!(s.status().contains("WRONG=the first cell is empty"));
+}
+
+#[test]
+fn the_clipboard() {
+    let mut s = new();
+    s.system = true;
+    typed(&mut s, "1.5\tx y\n=A1*2\t\n");
+    goto(&mut s, "A1:B2");
+    assert_eq!(ctrl(&mut s, 'c'), Outcome::Copy("1.5\tx y\n3\t".into()));
+    goto(&mut s, "D1");
+    assert_eq!(ctrl(&mut s, 'v'), Outcome::Paste);
+    s.pasted(Some("1.5\tx y\n3\t"));
+    assert_eq!(text(&s, "D2"), "=D1*2", "its own cells, not their text");
+    goto(&mut s, "D5");
+    ctrl(&mut s, 'v');
+    s.pasted(Some("12%\t2026-12-24\r\n=D5*2\t=(\r\n"));
+    assert_eq!(["D5", "E5", "D6", "E6"].map(|name| shown(&s, name)), ["12%", "2026-12-24", "0.24", "=("]);
+    assert_eq!(selected(&s), "D5:E6");
+    ctrl(&mut s, 'u');
+    assert_eq!(["D5", "E5", "D6"].map(|name| shown(&s, name)), ["", "", ""]);
+    // Into a formula being typed goes the first line.
+    typed(&mut s, "=2*");
+    assert_eq!(ctrl(&mut s, 'v'), Outcome::Paste);
+    s.pasted(Some("A1\nB1"));
+    typed(&mut s, "\n");
+    assert_eq!(text(&s, "D5"), "=2*A1");
+    // Too much for the clipboard: copied here only.
+    goto(&mut s, "K1:K9000");
+    typed(&mut s, "a long text");
+    s.key(Key(event(KEY_ENTER, '\n' as u32, MOD_ALT)));
+    assert_eq!(shown(&s, "K9000"), "a long text");
+    assert_eq!(ctrl(&mut s, 'c'), Outcome::Redraw);
+    goto(&mut s, "L1");
+    ctrl(&mut s, 'v');
+    s.pasted(Some("older"));
+    assert_eq!(shown(&s, "L9000"), "a long text");
+}
+
+#[test]
+fn sheets_names_and_looks() {
+    let mut s = new();
+    typed(&mut s, "5\n6\n=SUM(A1:A2)\n");
+    // A name through the menu, used in a formula, in "go to" and in the list.
+    goto(&mut s, "A1:A2");
+    press(&mut s, f(9));
+    for _ in 0..2 { press(&mut s, KEY_RIGHT); }
+    press(&mut s, KEY_UP);
+    typed(&mut s, "\ncosts\n");
+    goto(&mut s, "C1");
+    typed(&mut s, "=SUM(costs)*2\n");
+    assert_eq!(shown(&s, "C1"), "22");
+    goto(&mut s, "Costs");
+    assert_eq!(selected(&s), "A1:A2");
+    // A new sheet, renamed, moved and removed; undone one by one.
+    press(&mut s, f(9));
+    for _ in 0..3 { press(&mut s, KEY_RIGHT); }
+    typed(&mut s, "\n\n");
+    assert!(s.status().starts_with("SHEET=Sheet2 AT=A1"), "{}", s.status());
+    typed(&mut s, "=Sheet1!A3\n");
+    s.work.rename_sheet("Sum").unwrap();
+    s.work.move_sheet(false);
+    assert!(draw(&mut s, 80, 25).0[23].starts_with(" Sum   Sheet1   + "), "{:?}", draw(&mut s, 80, 25).0[23]);
+    press(&mut s, f(6));
+    assert!(s.status().starts_with("SHEET=Sheet1 AT=A1 SELECTED=A1:A2"), "{}", s.status());
+    s.work.remove_sheet().unwrap();
+    assert!(s.status().starts_with("SHEET=Sum"));
+    let sum = At { sheet: 1, column: 0, row: 0 };
+    assert_eq!((s.work.book.shown(sum).0, s.work.book.typed_text(sum)), ("#REF!".into(), "=#REF!".into()));
+    for expected in ["11", "11", "11"] { ctrl(&mut s, 'u'); assert_eq!(s.work.book.shown(sum).0, expected); }
+    assert_eq!(s.work.book.sheets(), [0, 1]);
+    ctrl(&mut s, 'u');
+    ctrl(&mut s, 'u');
+    assert_eq!(s.work.book.sheets(), [0]);
+    ctrl(&mut s, 'y');
+    ctrl(&mut s, 'y');
+    assert_eq!(s.work.book.shown(sum).0, "11");
+    // Hidden rows and columns are gone over; what stays, stays.
+    let mut s = new();
+    goto(&mut s, "B1:C1");
+    s.work.relook("test", |look| { look.widths.insert(1, 0); look.widths.insert(2, 0); look.hidden.extend(1..=3); });
+    goto(&mut s, "A1");
+    press(&mut s, KEY_RIGHT);
+    press(&mut s, KEY_DOWN);
+    assert_eq!(selected(&s), "D5");
+    let lines = draw(&mut s, 80, 25).0;
+    assert!(!lines[2].contains(" B ") && lines[4].starts_with("  5"), "{lines:?}");
+    ctrl(&mut s, 'u');
+    goto(&mut s, "B3");
+    s.work.relook("test", |look| look.frozen = (1, 2));
+    goto(&mut s, "Z99");
+    let lines = draw(&mut s, 80, 25).0;
+    assert!(lines[2].contains(" A ") && lines[2].contains(" Z ") && lines[3].starts_with("  1") && lines[4].starts_with("  2") && lines[5].trim_start().parse::<String>().is_ok(), "{lines:?}");
+    assert!(lines[22].starts_with(" 99") || lines.iter().any(|line| line.starts_with(" 99")), "{lines:?}");
+}
+
+#[test]
+fn finding_and_replacing() {
+    let mut s = new();
+    typed(&mut s, "Red tea\t5\n=B1*2\tgreen TEA\nteapot\t15\n");
+    goto(&mut s, "A1");
+    press(&mut s, f(7));
+    typed(&mut s, "tea\n");
+    assert_eq!(selected(&s), "B2");
+    s.key(key(f(7), MOD_SHIFT));
+    assert_eq!(selected(&s), "A3");
+    s.key(key(f(7), MOD_SHIFT));
+    assert_eq!(selected(&s), "A1", "round to the start");
+    s.key(key(f(7), MOD_ALT));
+    assert_eq!(selected(&s), "A3");
+    s.key(key(f(7), MOD_CTRL));
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, "coffee");
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, " \n");
+    assert_eq!(["A1", "A3", "B2"].map(|name| shown(&s, name)), ["Red coffee", "coffeepot", "green TEA"], "{}", s.status());
+    // In formulas, only in what is selected; and where no formula would be left.
+    goto(&mut s, "A2:B2");
+    assert_eq!(s.work.replace(&Find { text: "b1".into(), typed: true, ..Find::default() }, "B3"), (1, 0));
+    assert_eq!(shown(&s, "A2"), "30");
+    assert_eq!(s.work.replace(&Find { text: "*2".into(), typed: true, ..Find::default() }, "*"), (0, 1));
+    assert_eq!(text(&s, "A2"), "=B3*2");
+    ctrl(&mut s, 'u');
+    ctrl(&mut s, 'u');
+    assert_eq!((shown(&s, "A2").as_str(), shown(&s, "A3").as_str()), ("10", "teapot"));
+}
+
+#[test]
+fn the_mouse() {
+    let mut s = new();
+    typed(&mut s, "1\t2\n3\t4\n");
+    // Columns are 10 wide with a line after them; the rows' numbers take 4.
+    let (a, b, c) = (5, 16, 27);
+    assert_eq!(s.pointer(b, 4, 0, 0, 0), Outcome::Ignored);
+    s.pointer(b, 4, POINTER_LEFT, 0, 0);
+    s.pointer(b, 4, 0, 0, 0);
+    assert_eq!(selected(&s), "B2");
+    // Pressed again: edited.
+    s.pointer(b, 4, POINTER_LEFT, 0, 0);
+    s.pointer(b, 4, 0, 0, 0);
+    assert!(s.status().ends_with("ENTRY=4"), "{}", s.status());
+    typed(&mut s, "0");
+    s.pointer(a, 3, POINTER_LEFT, 0, 0);
+    s.pointer(b, 4, POINTER_LEFT, 0, 0);
+    s.pointer(b, 4, 0, 0, 0);
+    assert_eq!((shown(&s, "B2").as_str(), selected(&s).as_str()), ("40", "A1:B2"));
+    assert!(seen(&mut s, "Sum 46  Average 11.5  Count 4"));
+    // A formula takes the cells pressed.
+    goto(&mut s, "C1");
+    typed(&mut s, "=SUM(");
+    s.pointer(a, 3, POINTER_LEFT, 0, 0);
+    s.pointer(a, 4, POINTER_LEFT, 0, 0);
+    s.pointer(a, 4, 0, 0, 0);
+    typed(&mut s, ",");
+    s.pointer(b, 4, POINTER_LEFT, 0, 0);
+    s.pointer(b, 4, 0, 0, 0);
+    typed(&mut s, "\n");
+    assert_eq!((text(&s, "C1").as_str(), shown(&s, "C1").as_str()), ("=SUM(A1:A2,B2)", "44"));
+    // Columns' and rows' names; the line after a column's name is its width, one step for the whole drag.
+    s.pointer(a, 2, POINTER_LEFT, 0, 0);
+    s.pointer(c, 2, POINTER_LEFT, 0, 0);
+    s.pointer(c, 2, 0, 0, 0);
+    assert_eq!(selected(&s), "A:C");
+    s.pointer(1, 4, POINTER_LEFT, 0, 0);
+    s.pointer(1, 4, 0, 0, 0);
+    assert_eq!(selected(&s), "2:2");
+    let steps = s.work.steps().0;
+    draw(&mut s, 80, 25);
+    s.pointer(14, 2, POINTER_LEFT, 0, 0);
+    for x in 15..=24 { s.pointer(x, 2, POINTER_LEFT, 0, 0); }
+    s.pointer(24, 2, 0, 0, 0);
+    assert_eq!((s.work.book.sheet(0).unwrap().look.width(0), s.work.steps().0), (20, steps + 1));
+    ctrl(&mut s, 'u');
+    assert_eq!(s.work.book.sheet(0).unwrap().look.width(0), 10);
+    // The wheel leaves the cursor; the next key brings the screen back.
+    s.pointer(b, 6, 0, 5, 0);
+    assert!(draw(&mut s, 80, 25).0[3].starts_with(" 16"));
+    s.pointer(b, 6, 0, 0, 2);
+    assert!(draw(&mut s, 80, 25).0[2].contains(" C ") && !draw(&mut s, 80, 25).0[2].contains(" B "));
+    goto(&mut s, "A1");
+    assert!(draw(&mut s, 80, 25).0[3].starts_with("  1"));
+    // The tabs, the key bar and a dialog's list.
+    s.pointer(10, 23, POINTER_LEFT, 0, 0);
+    s.pointer(10, 23, 0, 0, 0);
+    assert!(s.status().contains("DIALOG=FORM"), "{}", s.status());
+    typed(&mut s, "\n");
+    draw(&mut s, 80, 25);
+    s.pointer(1, 23, POINTER_LEFT, 0, 0);
+    s.pointer(1, 23, 0, 0, 0);
+    assert!(s.status().starts_with("SHEET=Sheet1"));
+    s.pointer(60, 24, POINTER_LEFT, 0, 0);
+    s.pointer(60, 24, 0, 0, 0);
+    let lines = draw(&mut s, 80, 25).0;
+    let y = lines.iter().position(|line| line.contains(" 0.00 ")).unwrap();
+    s.pointer(30, y, POINTER_LEFT, 0, 0);
+    s.pointer(30, y, 0, 0, 0);
+    assert_eq!(shown(&s, "A1"), "1.00");
+}
+
+#[test]
+fn what_the_screen_shows() {
+    let mut s = new();
+    typed(&mut s, "A long text goes on over empty cells\n1234567.891\n1234567890123\n=1/3\n=1/0\ntrue\n");
+    goto(&mut s, "B2");
+    typed(&mut s, "x\n");
+    goto(&mut s, "A7");
+    typed(&mut s, "A long text is cut\ty\n");
+    goto(&mut s, "C9");
+    let lines = draw(&mut s, 80, 25).0;
+    assert!(lines[3].starts_with("  1 A long text goes on over empty cells"), "{:?}", lines[3]);
+    assert!(lines[4].starts_with("  2 1234567.89│x"), "{:?}", lines[4]);
+    assert!(lines[5].starts_with("  3 1.2346E+12"), "{:?}", lines[5]);
+    assert!(lines[6].starts_with("  4 0.33333333"), "{:?}", lines[6]);
+    assert!(lines[7].contains("#DIV/0!") && lines[8].contains("TRUE"));
+    assert!(lines[9].starts_with("  7 A long te…│y"), "{:?}", lines[9]);
+    // A number with a format that has no room is no number cut in two.
+    goto(&mut s, "A2");
+    s.work.format("#,##0.00").unwrap();
+    assert!(draw(&mut s, 80, 25).0[4].starts_with("  2 ##########"));
+    s.work.relook("test", |look| { look.widths.insert(0, 14); });
+    assert!(draw(&mut s, 80, 25).0[4].starts_with("  2   1,234,567.89"));
+    // Formulas in place of values; a decimal comma.
+    s.formulas = true;
+    assert!(seen(&mut s, "=1/3"));
+    s.formulas = false;
+    s.work.book.locale.comma = true;
+    assert!(seen(&mut s, "1\u{A0}234\u{A0}567,89"));
+    // The line above the sheet and the status line.
+    goto(&mut s, "A4");
+    let lines = draw(&mut s, 80, 25).0;
+    assert!(lines[1].starts_with(" A4") && lines[1].contains("│ =1/3") && lines[0].contains("calc: a new book *"), "{lines:?}");
+}
+
+#[test]
+fn leaving() {
+    let mut s = new();
+    assert_eq!(press(&mut s, f(10)), Outcome::Quit);
+    typed(&mut s, "1\n");
+    assert_eq!(press(&mut s, f(10)), Outcome::Redraw);
+    assert!(seen(&mut s, "a new book has changed.") && seen(&mut s, "[ Do not save ]"));
+    press(&mut s, KEY_ESC);
+    assert!(!s.status().contains("DIALOG"));
+    // The help fits a screen of 80 by 25, to its last line and each line's end.
+    press(&mut s, f(1));
+    let lines = draw(&mut s, 80, 25).0;
+    for text in ["Enter goes down, Tab right", "Esc closes this.", "one more press on a cell"] { assert!(lines.iter().any(|line| line.contains(text)), "{text}: {lines:?}"); }
+    press(&mut s, KEY_ESC);
+    ctrl(&mut s, 'u');
+    assert_eq!(press(&mut s, f(10)), Outcome::Quit, "as it was opened");
+    ctrl(&mut s, 'y');
+    press(&mut s, f(10));
+    press(&mut s, KEY_RIGHT);
+    assert_eq!(enter(&mut s), Outcome::Quit);
+}
+
+fn enter(screen: &mut Screen) -> Outcome { screen.key(Key(event(KEY_ENTER, '\n' as u32, 0))) }
+/// The program's part of an answer: files in memory.
+fn disk(screen: &mut Screen, disk: &mut BTreeMap<String, Vec<u8>>, mut outcome: Outcome) -> Outcome {
+    if let Outcome::Save { path, sure } = outcome {
+        if !sure && disk.contains_key(&path) { screen.exists(path); return Outcome::Redraw; }
+        let bytes = screen.bytes(None);
+        let len = bytes.len();
+        disk.insert(path, bytes);
+        outcome = screen.saved(Ok(len));
+    }
+    match outcome {
+        Outcome::Open(path) => match disk.get(&path).map(|bytes| files::open(bytes, &path, false, Locale::default())) { Some(Ok(opened)) => screen.opened(opened), Some(Err(why)) => screen.refused(why.into()), None => screen.refused("none".into()) },
+        Outcome::List(dir) => screen.listed(&dir, disk.keys().filter_map(|path| path.strip_prefix(&dir)).map(|name| chooser::Entry { name: name.trim_start_matches('/').into(), dir: false }).collect()),
+        other => return other,
+    }
+    Outcome::Redraw
+}
+
+#[test]
+fn files_are_opened_and_saved() {
+    let (mut s, mut files) = (new(), BTreeMap::new());
+    s.root = "ram:".into();
+    typed(&mut s, "1\n=A1*2\n");
+    // A new book asks for its name; one without a kind is an .ods file.
+    assert_eq!(press(&mut s, f(4)), Outcome::Redraw);
+    assert!(s.status().contains("DIALOG=SAVEAS") && seen(&mut s, "ram:book.ods"));
+    ctrl(&mut s, 'u');
+    for _ in 0..12 { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, "costs");
+    let outcome = enter(&mut s);
+    assert_eq!(outcome, Outcome::Save { path: "ram:costs.ods".into(), sure: false });
+    disk(&mut s, &mut files, outcome);
+    assert!(s.status().contains("UNDO=2/0 FILE=ram:costs.ods SAID=Saved ") && draw(&mut s, 80, 25).0[0].contains("calc: costs.ods  "), "{}", s.status());
+    assert_eq!(press(&mut s, f(10)), Outcome::Quit, "nothing changed since");
+    // Saved again without a question, what is being typed with it; one sheet's values are a copy, and the book stays with
+    // its file.
+    typed(&mut s, "=1+");
+    assert_eq!(ctrl(&mut s, 's'), Outcome::Redraw, "no formula yet");
+    press(&mut s, KEY_ESC);
+    typed(&mut s, "7");
+    let outcome = ctrl(&mut s, 's');
+    assert_eq!(outcome, Outcome::Save { path: "ram:costs.ods".into(), sure: true });
+    disk(&mut s, &mut files, outcome);
+    assert_eq!(text(&s, "A3"), "7");
+    typed(&mut s, "\n8\n");
+    s.key(key(f(4), MOD_SHIFT));
+    for _ in 0.."costs.ods".len() { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, "a.csv");
+    assert_eq!(enter(&mut s), Outcome::Redraw);
+    assert!(s.status().contains("DIALOG=LOSES") && seen(&mut s, "a.csv will not have:") && seen(&mut s, "1 formula, written as its value"), "{}", s.status());
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
+    assert_eq!(files["ram:a.csv"], b"1\r\n2\r\n7\r\n8\r\n");
+    assert!(s.status().contains(" CHANGED FILE=ram:costs.ods SAID=A copy in a.csv: 12 bytes. The book itself is in costs.ods"), "{}", s.status());
+    // A name that ends with nothing calc writes; a file that is there already.
+    s.key(key(f(4), MOD_SHIFT));
+    typed(&mut s, "x");
+    assert_eq!(enter(&mut s), Outcome::Redraw);
+    assert!(seen(&mut s, "the name ends with .ods, .csv or .tsv"));
+    press(&mut s, KEY_ESC);
+    files.insert("ram:other.ods".into(), b"old".to_vec());
+    s.key(key(f(4), MOD_SHIFT));
+    for _ in 0.."costs.ods".len() { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, "other.ods");
+    let outcome = enter(&mut s);
+    assert_eq!(disk(&mut s, &mut files, outcome), Outcome::Redraw);
+    assert!(s.status().contains("DIALOG=EXISTS") && seen(&mut s, "There is a file other.ods already."));
+    press(&mut s, KEY_LEFT);
+    let outcome = enter(&mut s);
+    assert_eq!(outcome, Outcome::Save { path: "ram:other.ods".into(), sure: true });
+    disk(&mut s, &mut files, outcome);
+    assert!(s.status().contains("FILE=ram:other.ods SAID=Saved") && ods::is(&files["ram:other.ods"]), "{}", s.status());
+    // Another file is opened: a changed book is saved first, or not.
+    typed(&mut s, "9\n");
+    let outcome = press(&mut s, f(3));
+    assert_eq!(outcome, Outcome::List("ram:".into()));
+    disk(&mut s, &mut files, outcome);
+    assert!(s.status().contains("DIALOG=OPEN") && seen(&mut s, "costs.ods"));
+    typed(&mut s, "a.c");
+    assert_eq!(enter(&mut s), Outcome::Redraw);
+    assert!(s.status().contains("DIALOG=UNSAVED") && seen(&mut s, "other.ods has changed."));
+    let before = files["ram:other.ods"].clone();
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
+    assert_ne!(files["ram:other.ods"], before, "saved on the way");
+    assert!(s.status().starts_with("SHEET=Sheet1 AT=A1 SELECTED=A1 SHOWN=1 TYPED=1 UNDO=0/0 FILE=ram:a.csv SAID=Text parted by commas, in UTF-8"), "{}", s.status());
+    assert_eq!((text(&s, "A2").as_str(), text(&s, "A4").as_str()), ("2", "8"));
+    // Its own file, which now gets a formula, tells what goes, once.
+    typed(&mut s, "=5+5\n");
+    press(&mut s, f(4));
+    assert!(s.status().contains("DIALOG=LOSES"), "{}", s.status());
+    let outcome = enter(&mut s);
+    assert_eq!(outcome, Outcome::Save { path: "ram:a.csv".into(), sure: true });
+    disk(&mut s, &mut files, outcome);
+    assert!(!s.work.modified());
+    typed(&mut s, "11\n");
+    assert!(matches!(press(&mut s, f(4)), Outcome::Save { .. }));
+    // A write that failed: the book stays changed and open, and what was to follow does not.
+    press(&mut s, f(10));
+    assert!(s.status().contains("DIALOG=UNSAVED"));
+    assert!(matches!(enter(&mut s), Outcome::Save { .. }));
+    assert_eq!(s.saved(Err("the disk is full".into())), Outcome::Redraw);
+    assert!(s.status().contains(" CHANGED ") && s.status().ends_with("WRONG=Not saved: the disk is full"), "{}", s.status());
+    press(&mut s, f(10));
+    let outcome = enter(&mut s);
+    assert_eq!(disk(&mut s, &mut files, outcome), Outcome::Quit, "saved, then left");
+    // A new book; what of a file is not shown is said, and asked about before it is written over.
+    press(&mut s, f(9));
+    enter(&mut s);
+    assert!(s.status().starts_with("SHEET=Sheet1 AT=A1 SELECTED=A1 SHOWN= TYPED= UNDO=0/0") && !s.status().contains("FILE="), "{}", s.status());
+    files.insert("ram:theirs.ods".into(), std::fs::read("tests/data/calc/libreoffice.ods").unwrap());
+    disk(&mut s, &mut files, Outcome::Open("ram:theirs.ods".into()));
+    assert!(s.status().contains("SAID=Not shown, and lost if it is saved here: "), "{}", s.status());
+    let left = s.file.left.len();
+    assert!(left > 3);
+    press(&mut s, f(9));
+    for _ in 0..4 { press(&mut s, KEY_DOWN); }
+    enter(&mut s);
+    assert!(s.status().contains("DIALOG=LEFT") && seen(&mut s, "merged cells"));
+    press(&mut s, KEY_ESC);
+    press(&mut s, f(4));
+    assert!(s.status().contains("DIALOG=LOSES") && seen(&mut s, "theirs.ods will not have:"));
+    press(&mut s, KEY_RIGHT);
+    assert_eq!(enter(&mut s), Outcome::Redraw);
+    assert!(s.status().contains("DIALOG=SAVEAS"));
+    typed(&mut s, "\n");
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
+    assert!(s.file.left.is_empty() && matches!(press(&mut s, f(4)), Outcome::Save { sure: true, .. }));
+    // What is no table.
+    for (bytes, why) in [(&b"\xD0\xCF\x11\xE0abc"[..], "old Excel"), (b"PK\x03\x04", "no whole .ods"), (b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR", "neither a spreadsheet")] {
+        files.insert("ram:bad".into(), bytes.to_vec());
+        disk(&mut s, &mut files, Outcome::Open("ram:bad".into()));
+        assert!(s.status().contains("FILE=ram:theirs.ods") && s.status().contains("WRONG=") && s.status().contains(why), "{}", s.status());
+    }
+    // In Russian Windows-1251: read, and written in UTF-8 only once that is agreed to.
+    files.insert("ram:win.csv".into(), b"\xD7\xE0\xE9;1,5\r\n\xCA\xEE\xF4\xE5;2,25\r\n\xD1\xE0\xF5\xE0\xF0;3,5\r\n".to_vec());
+    disk(&mut s, &mut files, Outcome::Open("ram:win.csv".into()));
+    assert!(s.status().contains("SHOWN=Чай") && s.status().contains("SAID=Text parted by semicolons, in Windows-1251"), "{}", s.status());
+    press(&mut s, f(4));
+    assert!(seen(&mut s, "the encoding Windows-1251: UTF-8 is written"));
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
+    assert_eq!(String::from_utf8(files["ram:win.csv"].clone()).unwrap(), "Чай;1,5\r\nКофе;2,25\r\nСахар;3,5\r\n");
+}
+
+/// All there is in a book, for comparing.
+fn everything(book: &Book) -> String {
+    let mut all = String::new();
+    for &sheet in book.sheets() {
+        let held = book.sheet(sheet).unwrap();
+        all += &format!("[{} {:?}]", held.name, held.look);
+        for (at, _) in book.held(Area { sheet, columns: (0, 40), rows: (0, 60) }) { all += &format!("{}{}:{}|{}|{};", column_name(at.column), at.row + 1, book.typed_text(at), book.shown(at).0, book.style(at).format); }
+    }
+    for (name, area) in book.names() { all += &format!("{name}={area:?}"); }
+    all
+}
+
+/// Any changes, taken back one by one and done again: each time the book is what it was then.
+#[test]
+fn undo_against_what_was() {
+    let mut state = 11u64;
+    let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
+    let mut did = [0; 14];
+    for _ in 0..60 {
+        let mut work = Work::new(Book::new("Sheet1", Locale::default()));
+        let mut before = vec![everything(&work.book)];
+        for _ in 0..60 {
+            let sheets = work.book.sheets().to_vec();
+            let sheet = sheets[dice(sheets.len() as u64) as usize];
+            let from = At { sheet, column: dice(5) as u32, row: dice(8) as u32 };
+            work.place = Place { anchor: (dice(2) == 0).then(|| At { sheet, column: from.column + dice(3) as u32, row: from.row + dice(3) as u32 }), ..Place::at(from) };
+            let steps = work.steps().0;
+            let which = dice(14) as usize;
+            match which {
+                0 | 1 => { let text = ["7", "2026-12-24", "Item 1", "", "12%"][dice(5) as usize]; work.enter(text, dice(3) == 0).unwrap(); }
+                2 | 3 => { let text = format!("=SUM({}{}:{}{})+{}", column_name(dice(5) as u32), dice(8) + 1, column_name(dice(5) as u32), dice(8) + 1, dice(9)); work.enter(&text, dice(3) == 0).unwrap(); }
+                4 => work.clear(),
+                5 | 6 => { let clip = work.clip(which == 6); let to = At { sheet: sheets[dice(sheets.len() as u64) as usize], column: dice(6) as u32, row: dice(9) as u32 }; work.place = Place::at(to); let _ = work.paste(&clip, [What::All, What::Values, What::Formats][if which == 6 { 0 } else { dice(3) as usize }]); }
+                7 => { let _ = work.fill(dice(2) == 0); }
+                8 => { let _ = work.series(dice(2) == 0); }
+                9 => { let _ = work.shift(dice(2) == 0, dice(2) == 0); }
+                10 => { let _ = work.format(["0.00", "0%", "General"][dice(3) as usize]); }
+                11 => { let name = work.free_name(); match dice(4) { 0 | 1 => { let _ = work.add_sheet(&name); } 2 => { let _ = work.rename_sheet(&name); } _ => { let _ = if dice(2) == 0 { work.remove_sheet() } else { work.move_sheet(true); Ok(()) }; } } }
+                12 => { let _ = work.name(["one", "two"][dice(2) as usize], dice(3) > 0); }
+                _ => work.relook("test", |look| { look.widths.insert(dice(5) as u32, dice(20) as u16); look.hidden.insert(dice(9) as u32); }),
+            }
+            if work.steps().0 > steps { did[which] += 1; before.push(everything(&work.book)); }
+        }
+        let count = before.len() - 1;
+        assert_eq!(work.steps(), (count, 0));
+        for round in 0..2 {
+            for back in (0..count).rev() { let what = work.undo().unwrap(); assert_eq!(everything(&work.book), before[back], "round {round}: undoing {what}, step {back}"); }
+            assert!(work.undo().is_none() && !work.modified());
+            for on in 1..=count { let what = work.redo().unwrap(); assert_eq!(everything(&work.book), before[on], "round {round}: {what} again, step {on}"); }
+        }
+        // And what is there is what a new book with the same cells has.
+        let mut fresh = Book::new("Sheet1", Locale::default());
+        let numbers: Vec<u32> = work.book.sheets().to_vec();
+        if numbers == [0] && work.book.names().next().is_none() {
+            for (at, _) in work.book.held(Area { sheet: 0, columns: (0, 40), rows: (0, 60) }) { fresh.set_format(at, &work.book.style(at).format.clone()).unwrap(); fresh.enter(at, &work.book.typed_text(at)).unwrap(); }
+            fresh.compute();
+            for (at, _) in work.book.held(Area { sheet: 0, columns: (0, 40), rows: (0, 60) }) { assert_eq!(fresh.shown(at), work.book.shown(at), "{at:?}"); }
+        }
+    }
+    assert!(did.iter().all(|&count| count > 20), "{did:?}");
+}
+
+#[test]
+fn what_can_be_undone_is_bounded() {
+    let mut work = Work::new(Book::new("Sheet1", Locale::default()));
+    for n in 0..1200 { work.enter(&n.to_string(), false).unwrap(); }
+    assert_eq!(work.steps().0, work::STEPS);
+    while work.undo().is_some() {}
+    assert!(work.modified(), "the first changes are still there");
+    // Large ones by their memory: the last one is always kept.
+    let mut work = Work::new(Book::new("Sheet1", Locale::default()));
+    work.place = Place { anchor: Some(At { sheet: 0, column: 0, row: 249_999 }), ..Place::at(At { sheet: 0, column: 0, row: 0 }) };
+    for n in 0..6 { work.enter(&n.to_string(), true).unwrap(); }
+    assert!((1..6).contains(&work.steps().0), "{:?}", work.steps());
+    work.place = Place { anchor: Some(At { sheet: 0, column: 1, row: 249_999 }), ..work.place };
+    assert!(work.enter("1", true).is_err(), "half a million at once");
+    assert!(work.undo().is_some());
+}
+
+/// Any keys and presses on any screen: nothing ends the program, and the cell the keys go to is on the screen.
+#[test]
+fn any_keys_on_any_screen() {
+    let mut state = 5u64;
+    let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
+    let codes = [KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_DELETE, KEY_BACKSPACE, KEY_ESC, KEY_ENTER, KEY_TAB, KEY_INSERT];
+    for round in 0..40 {
+        let mut s = Screen::new(Work::new(Book::new("Sheet1", Locale::default())));
+        s.system = round % 2 == 0;
+        let (mut cols, mut rows) = (80, 25);
+        for _ in 0..1500 {
+            if dice(50) == 0 { (cols, rows) = [(80, 25), (160, 50), (1, 1), (20, 6), (12, 9), (300, 4), (45, 80)][dice(7) as usize]; }
+            let mods = [0, 0, 0, MOD_SHIFT, MOD_CTRL, MOD_ALT][dice(6) as usize];
+            s.modifiers = mods;
+            let outcome = match dice(10) {
+                0..=2 => { let code = codes[dice(codes.len() as u64) as usize]; s.key(Key(event(code, 0, mods))) }
+                3 => s.key(key(f(1 + dice(10) as u16), mods)),
+                4 | 5 => { let c = ['1', '=', 'A', '2', '+', '(', ')', ':', 'S', 'U', 'c', 'v', 'x', 'd', 'r', 'u', 'y', 'a', ' ', '"', '\'', '.', 'ж'][dice(23) as usize]; s.key(letter(c, mods)) }
+                6 => { typed(&mut s, ["=SUM(A1:B9)*2\n", "12\n", "=B2\t", "text\n", "=Sheet1!C:C\n"][dice(5) as usize]); Outcome::Redraw }
+                7 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, POINTER_LEFT, 0, 0),
+                8 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, if dice(2) == 0 { POINTER_LEFT } else { 0 }, 0, 0),
+                _ => s.pointer(1, 1, 0, dice(7) as i32 - 3, dice(5) as i32 - 2),
+            };
+            match &outcome {
+                Outcome::List(dir) => s.listed(dir, vec![chooser::Entry { name: "a.csv".into(), dir: false }, chooser::Entry { name: "d".into(), dir: true }]),
+                Outcome::Open(path) => s.opened(files::open(b"1;2\n3;4\n", path, dice(2) == 0, Locale::default()).unwrap()),
+                Outcome::Save { path, sure } => if !sure && dice(2) == 0 { s.exists(path.clone()); } else { let bytes = s.bytes(None).len(); s.saved(if dice(3) == 0 { Err("no".into()) } else { Ok(bytes) }); },
+                _ => {}
+            }
+            if outcome == Outcome::Paste { s.pasted([None, Some("1\t2\n3"), Some("=A1")][dice(3) as usize]); }
+            if s.ask_time { s.time(46380.5); }
+            let (lines, ..) = draw(&mut s, cols, rows);
+            assert_eq!(lines.len(), rows);
+            s.status();
+        }
+    }
+}

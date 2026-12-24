@@ -3,7 +3,8 @@
 //! reached through `Disk` (vfs_server in the system, memory in tests).
 use crate::panel::{VFS_ENTRY_ARCHIVE, VFS_ENTRY_HIDDEN, VFS_ENTRY_READ_ONLY, VFS_ENTRY_SYSTEM};
 use crate::buffer::Buffer;
-use crate::editor::{Editor, Entry as EditEntry, Outcome as EditOutcome};
+use crate::chooser::Entry as EditEntry;
+use crate::editor::{Editor, Outcome as EditOutcome};
 use crate::abi::{KEY_DOWN, KEY_F1, KEY_UP, POINTER_LEFT, POINTER_RIGHT};
 use crate::keys::{self, Code, Key};
 use crate::panel::{self, display, inside, is_root, join, matches, parent, resolve, same_volume, Entry, Mode, Panel, Sort};
@@ -571,7 +572,8 @@ impl<'b> Fm<'b> {
     }
 
     /// Enter: a directory is opened, a program started, a script run by the shell, a sound or a playlist played by
-    /// `play` (268-APP-0259), any other file viewed. A file of the block store is viewed: `play` gets no client of it.
+    /// `play` (268-APP-0259), a text, a picture and a table shown by `read`, `gallery` and `calc`, any other file viewed.
+    /// A file of the block store is viewed: `play` gets no client of it.
     fn open(&mut self, disk: &mut dyn Disk) {
         let Some((path, entry)) = self.current_path() else { return };
         if entry.is_up() { self.up(disk); }
@@ -589,8 +591,8 @@ impl<'b> Fm<'b> {
                 },
                 Err(why) => why,
             });
-        } else if (entry.is_sound() || entry.is_text() || entry.is_picture()) && !Self::in_store(&path, disk) {
-            let program = if entry.is_sound() { "play" } else if entry.is_picture() { "gallery" } else { "read" };
+        } else if (entry.is_sound() || entry.is_text() || entry.is_picture() || entry.is_table()) && !Self::in_store(&path, disk) {
+            let program = if entry.is_sound() { "play" } else if entry.is_picture() { "gallery" } else if entry.is_table() { "calc" } else { "read" };
             self.notice = Some(match disk.run(program, &path) {
                 Ok(started) => started.text(program),
                 Err(error) => format!("Cannot start {}: {}", program, error),
@@ -1172,6 +1174,7 @@ impl<'b> Fm<'b> {
             if entry.is_sound() { lines.push((String::from("  a sound: Enter plays it"), false)); }
             if entry.is_text() { lines.push((String::from("  a text or a book: Enter opens it in read"), false)); }
             if entry.is_picture() { lines.push((String::from("  a picture or a video: Enter shows it in gallery"), false)); }
+            if entry.is_table() { lines.push((String::from("  a table: Enter opens it in calc"), false)); }
         }
         for (i, (text, head)) in lines.iter().enumerate().take(inner.h) {
             grid.text_max(inner.x + 1, inner.y + i, text, inner.w.saturating_sub(2), if *head { theme.header } else { theme.panel });

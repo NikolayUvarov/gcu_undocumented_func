@@ -1,7 +1,7 @@
 //! A search across the files of a directory (257-APP-0287), a step at a time, so that keys are answered between them.
 use crate::buffer::LIMIT;
-use crate::document::{join, same, Document};
-use crate::editor::Entry;
+use crate::chooser::{join, same, Entry};
+use crate::document::Document;
 use crate::find::Query;
 use crate::pattern::matches;
 use crate::regex::{Error, Regex, Search};

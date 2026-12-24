@@ -2,7 +2,8 @@
 //! directories are asked of the program with an `Outcome`, which reports back with `saved`, `open`, `listed` or `refused`.
 use crate::abi::{KEY_DOWN, KEY_F1, KEY_UP, POINTER_LEFT};
 use crate::buffer::Refused;
-use crate::document::{join, parent, same, Changed, Document};
+use crate::chooser::{parent, same, Chooser, Chosen, Entry};
+use crate::document::{Changed, Document};
 use crate::across::{Across, Files, State};
 use crate::find::{self, Asking, Finder, Purpose, Query, Told, ANSWERS};
 use crate::keys::{self, Code, Key};
@@ -37,28 +38,6 @@ pub enum Outcome { Redraw, Ignored, Quit,
 pub enum Then { Stay, Close, Quit }
 
 pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, Then), Unsaved(usize, Then), Help, Files(ListState), Choose(Chooser), /** The lines a search across files found. */ Found }
-
-/// A name in a directory.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry { pub name: String, pub dir: bool }
-
-/// The names of a directory to choose a file from, those that hold what was typed.
-pub struct Chooser { dir: String, line: InputLine, entries: Vec<Entry>, list: ListState }
-
-impl Chooser {
-    // The rows offered: names that begin with what was typed, then those that hold it; and what was typed as a new name.
-    fn offered(&self) -> (Vec<&Entry>, Option<&str>) {
-        let typed = self.line.as_str().trim();
-        let lower = typed.to_lowercase();
-        if typed.contains(['/', ':']) { return (Vec::new(), Some(typed)); }
-        let mut found: Vec<(bool, &Entry)> = self.entries.iter().filter_map(|entry| entry.name.to_lowercase().find(&lower).map(|at| (at > 0, entry))).filter(|(_, entry)| typed.is_empty() || entry.name != "..").collect();
-        // The very name first, then one the volume takes for it.
-        let named = |entry: &Entry| same(&join(&self.dir, &entry.name), &join(&self.dir, typed));
-        found.sort_by_key(|&(inside, entry)| (entry.name != typed, !named(entry), inside));
-        let new = !typed.is_empty() && !found.first().is_some_and(|(_, entry)| named(entry));
-        (found.into_iter().map(|(_, entry)| entry).collect(), new.then_some(typed))
-    }
-}
 
 /// How the panes lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,11 +213,7 @@ impl Editor {
     pub fn refused(&mut self, why: String) { self.going = None; self.say(false, why); }
 
     /// The names in the directory `dir`, asked for with `Outcome::List`.
-    pub fn listed(&mut self, dir: &str, mut entries: Vec<Entry>) {
-        entries.sort_by_key(|entry| (!entry.dir, entry.name.to_lowercase()));
-        if !same(dir, &self.root) && !dir.is_empty() && !dir.ends_with(':') { entries.insert(0, Entry { name: String::from(".."), dir: true }); }
-        self.dialog = Some(Dialog::Choose(Chooser { dir: String::from(dir), line: InputLine::new(), entries, list: ListState::default() }));
-    }
+    pub fn listed(&mut self, dir: &str, entries: Vec<Entry>) { self.dialog = Some(Dialog::Choose(Chooser::new(dir, &self.root, entries))); }
 
     /// The active file was saved (or not) as `path`.
     pub fn saved(&mut self, path: &str, result: Result<usize, String>) -> Outcome {
@@ -492,21 +467,13 @@ impl Editor {
         Outcome::Redraw
     }
 
-    // The row of the chooser's list that was taken: a directory is listed, a file opened.
-    fn chosen(&mut self, chooser: &Chooser) -> Outcome {
-        let (entries, new) = chooser.offered();
-        let path = match (entries.get(chooser.list.selected), new) {
-            (Some(entry), _) if entry.name == ".." => return Outcome::List(String::from(parent(&chooser.dir))),
-            (Some(entry), _) if entry.dir => return Outcome::List(join(&chooser.dir, &entry.name)),
-            (Some(entry), _) => join(&chooser.dir, &entry.name),
-            (None, Some(typed)) if typed.trim_end_matches('/') == ".." && !same(&chooser.dir, &self.root) => return Outcome::List(String::from(parent(&chooser.dir))),
-            // From the top directory, a path of its own, or one from the directory shown.
-            (None, Some(typed)) if typed.starts_with('/') => join(&self.root, typed.trim_start_matches('/')),
-            (None, Some(typed)) => if typed.contains(':') || (!self.root.is_empty() && typed.get(..self.root.len() + 1).is_some_and(|head| same(head, &join(&self.root, "")))) { String::from(typed) } else { join(&chooser.dir, typed) },
-            (None, None) => return Outcome::Redraw,
-        };
-        if path.ends_with('/') { return Outcome::List(String::from(path.trim_end_matches('/'))); }
-        if self.shown(&path) { Outcome::Redraw } else { Outcome::Open(path) }
+    // What the chooser asked for: a directory is listed, a file opened.
+    fn chosen(&mut self, chosen: Chosen) -> Outcome {
+        match chosen {
+            Chosen::List(dir) => Outcome::List(dir),
+            Chosen::Open(path) => if self.shown(&path) { Outcome::Redraw } else { Outcome::Open(path) },
+            Chosen::Nothing | Chosen::Cancel => Outcome::Redraw,
+        }
     }
 
     fn dialog_key(&mut self, key: Key) -> Outcome {
@@ -584,16 +551,7 @@ impl Editor {
                     _ => { across.list.key(key, across.places.len(), height); true }
                 }
             }
-            Dialog::Choose(chooser) => {
-                let (entries, new) = chooser.offered();
-                let len = entries.len() + new.is_some() as usize;
-                match key.code() {
-                    Code::Esc | Code::F(3 | 10) => false,
-                    Code::Enter => return self.chosen(chooser),
-                    Code::Up | Code::Down | Code::PageUp | Code::PageDown => { chooser.list.key(key, len, height); true }
-                    _ => { if chooser.line.key(key) == Edit::Changed { chooser.list = ListState::default(); } true }
-                }
-            }
+            Dialog::Choose(chooser) => match chooser.key(key) { Chosen::Nothing => true, Chosen::Cancel => false, chosen => return self.chosen(chosen) },
         };
         if keep && self.dialog.is_none() { self.dialog = Some(dialog); }
         Outcome::Redraw
@@ -612,7 +570,11 @@ impl Editor {
                 return Outcome::Redraw;
             }
             Some(Dialog::Found) => match &mut self.across { Some(across) => { let len = across.places.len(); (&mut across.list, len) } None => return Outcome::Ignored },
-            Some(Dialog::Choose(chooser)) => { let len = { let (entries, new) = chooser.offered(); entries.len() + new.is_some() as usize }; (&mut chooser.list, len) }
+            Some(Dialog::Choose(chooser)) => {
+                let Some(chosen) = chooser.pointer(x, y, pressed, wheel) else { return Outcome::Ignored };
+                if chosen != Chosen::Nothing { self.dialog = None; }
+                return self.chosen(chosen);
+            }
             _ => return Outcome::Ignored,
         };
         if wheel != 0 && len > 0 {
@@ -624,7 +586,6 @@ impl Editor {
         if !pressed || !rows.contains(x, y) || row >= len { return Outcome::Ignored; }
         list.selected = row;
         match self.dialog.take() {
-            Some(Dialog::Choose(chooser)) => self.chosen(&chooser),
             Some(Dialog::Found) => self.go(),
             _ => { self.show(row); Outcome::Redraw }
         }
@@ -896,23 +857,7 @@ impl Editor {
                 grid.text_max(inner.x + 1, inner.bottom().saturating_sub(1), hint, width, theme.dialog);
                 None
             }
-            Dialog::Choose(chooser) => {
-                let height = rows(grid.rows);
-                let title = format!("Open: {}", if chooser.dir.is_empty() { "/" } else { &chooser.dir });
-                let inner = dialog(grid, &title, 64, height + 4, theme);
-                let column = chooser.line.draw(grid, inner.x + 1, inner.y, inner.w.saturating_sub(2), theme.input);
-                self.rows = Rect::new(inner.x, inner.y + 2, inner.w, inner.h.saturating_sub(2));
-                let (mut list, (entries, new)) = (chooser.list, chooser.offered());
-                let len = entries.len() + new.is_some() as usize;
-                list.scroll(len, self.rows.h);
-                if len == 0 { grid.text_max(inner.x + 1, self.rows.y, "No files here: a name makes one", inner.w.saturating_sub(2), theme.dialog); }
-                for index in list.top..len.min(list.top + self.rows.h) {
-                    let text = match entries.get(index) { Some(entry) => format!(" {}{}", entry.name, if entry.dir { "/" } else { "" }), None => format!(" {}   (as typed)", new.unwrap_or("")) };
-                    grid.text_padded(inner.x, self.rows.y + index - list.top, &text, inner.w, if index == list.selected { theme.selected } else { theme.dialog });
-                }
-                chooser.list = list;
-                Some((column, inner.y))
-            }
+            Dialog::Choose(chooser) => Some(chooser.draw(grid, rows(grid.rows), "No files here: a name makes one", theme)),
         })
     }
 

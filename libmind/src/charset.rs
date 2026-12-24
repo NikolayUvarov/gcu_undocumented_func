@@ -2,7 +2,6 @@
 //! from the bytes and decoded. No system calls: tested on the host by tests/read_host.rs.
 use alloc::string::String;
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Charset { Utf8, Utf16Le, Utf16Be, Windows1251, Koi8R, Cp866 }
 
