@@ -56,6 +56,7 @@ struct Fabric {
     registers: BTreeMap<usize, u32>,
     incoming: [VecDeque<Vec<u8>>; 2],
     sent: Vec<u32>,
+    frames: Vec<(u16, usize)>,
     fault: &'static str,
 }
 
@@ -71,7 +72,19 @@ impl Fabric {
                 registers.insert(ce + key, value);
             }
         }
-        (Self { ram: Memory(ram.0.clone()), registers, incoming: Default::default(), sent: vec![], fault: "" }, ram)
+        (Self { ram: Memory(ram.0.clone()), registers, incoming: Default::default(), sent: vec![], frames: vec![], fault: "" }, ram)
+    }
+
+    fn return_copy(&mut self) {
+        let ce = ce_base(4);
+        let next = self.read32(ce + REG_SR_WR_INDEX);
+        assert_ne!(self.read32(ce + REG_CURRENT_SRRI), next);
+        self.registers.insert(ce + REG_CURRENT_SRRI, next);
+    }
+
+    fn tx_status(&mut self, id: u16, status: u8) {
+        let [lo, hi] = id.to_le_bytes();
+        self.queue(1, htc_packet(2, &[7, status, 1, 0, lo, hi, 0, 0]));
     }
 
     fn queue(&mut self, pipe: usize, packet: Vec<u8>) {
@@ -92,6 +105,9 @@ impl Fabric {
 
     fn command(&mut self, addr: usize) {
         let command = self.ram.load(addr + 8);
+        if command == wmi::WMI_VDEV_DOWN_CMDID && self.fault == "tx-held" {
+            assert_eq!(self.ram.load(self.frames.last().unwrap().1), 0, "DOWN before TX retirement");
+        }
         let compare = self.fault.starts_with("w8b-air");
         let measured = self.fault.starts_with("w8b-join");
         let active = measured && self.sent.contains(&0x5006);
@@ -477,7 +493,11 @@ impl CeBus for Fabric {
             4 => match self.ram.load(addr + 8) as u8 {
                 6 => {}
                 1 => {
-                    let id = (self.ram.load(addr + 12) >> 16) as u8;
+                    let id = (self.ram.load(addr + 12) >> 16) as u16;
+                    let ext = (self.ram.load(addr + 16) - BASE) as usize;
+                    self.frames.push((id, (self.ram.load(ext + 24) - BASE) as usize));
+                    // The test releases the copy and returns the HTT status independently.
+                    if self.fault == "tx-held" { return; }
                     if self.fault.starts_with("late-map") {
                         let mut map = vec![3, 0, 255, 7];
                         map.extend_from_slice(&AP);
@@ -510,7 +530,7 @@ impl CeBus for Fabric {
                     };
                     if self.fault != "tx-timeout" && !(self.fault == "tx-lost-retry" && id == 1) {
                         let returned = if self.fault == "tx-stale" { id.wrapping_sub(1) } else { id };
-                        self.queue(1, htc_packet(2, &[7, status, 1, 0, returned, 0, 0, 0]));
+                        self.tx_status(returned, status);
                     }
                 }
                 _ => panic!("unexpected CE4 command"),
@@ -1581,30 +1601,118 @@ fn late_peer_deletion_can_be_consumed_once_during_the_next_survey() {
     }
 }
 
+const FRAME: [u8; 14] = [2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 8, 0];
+
+fn with_data_peer(fault: &'static str, run: impl FnOnce(&mut Device<'_, Fabric, Memory>)) {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    dev.set_country(&mut enabled(dev.dma), *b"UZ", &[(8, 10, false)]).unwrap();
+    assert!(dev.prepare(AP, 8));
+    assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
+    dev.io.fault = fault;
+    run(&mut dev);
+}
+
 #[test]
-fn data_noack_has_a_completed_id_and_the_next_data_frame_can_succeed() {
-    for fault in ["tx-recover", "tx-stale", "tx-drop", "tx-timeout", "tx-postpone"] {
-        let (mut io, mut dma) = Fabric::new();
-        io.fault = fault;
-        let mut htc = endpoint();
-        let mut queue = Queue::new();
-        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
-        let mut radio = enabled(dev.dma);
-        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
-        assert!(dev.prepare(AP, 8));
-        assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
-        let frame = [2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 8, 0];
-        if fault == "tx-recover" {
-            for expected in [Err(Error::NoAck), Err(Error::NoAck), Ok(())] {
-                assert_eq!(dev.data(&frame), expected);
-                assert_eq!(dev.tx_check().attempts, 1);
-                assert!(dev.tx_check().copied && !dev.failed);
-                assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
-            }
-            assert!(dev.clear(None));
-        } else {
-            assert_eq!(dev.data(&frame), Err(Error::Transport), "{fault}");
+fn each_completed_data_status_retires_one_id_without_retry() {
+    use crate::station::DataStatus::{Ack, Discard, NoAck, Postpone};
+    with_data_peer("", |dev| {
+        let cases = [("tx-recover", NoAck, 2), ("tx-recover", NoAck, 2), ("tx-recover", Ack, 0),
+                     ("tx-drop", Discard, 1), ("tx-postpone", Postpone, 3), ("", Ack, 0)];
+        for (id, (fault, expected, status)) in cases.into_iter().enumerate() {
+            dev.io.fault = fault;
+            assert_eq!(dev.data(&FRAME), Ok(()));
+            assert_eq!(dev.io.frames[id].0, id as u16);
+            assert_eq!(dev.data(&FRAME), Err(Error::Busy));
+            assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Idle));
+            assert_eq!(dev.poll_data(), Ok(None));
+            assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Idle));
+            assert_eq!(dev.poll_data(), Ok(Some(expected)), "{fault}");
+            assert_eq!(dev.poll_data(), Ok(None));
+            assert_eq!((dev.tx_check().attempts, dev.tx_check().status), (1, Some(status)));
+            assert!(dev.tx_check().copied && !dev.failed);
+            assert_eq!(dev.io.frames.len(), id + 1);
+            assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
         }
+        assert!(dev.clear(None));
+    });
+}
+
+#[test]
+fn either_order_of_copy_and_status_keeps_the_frame_until_both_arrive() {
+    for copy_first in [true, false] {
+        with_data_peer("tx-held", |dev| {
+            dev.data(&FRAME).unwrap();
+            let (id, at) = dev.io.frames[0];
+            assert_eq!(dev.poll_data(), Ok(None));
+            if copy_first { dev.io.return_copy(); } else { dev.io.tx_status(id, 0); }
+            assert_eq!(dev.poll_data(), Ok(None));
+            assert_eq!(dev.tx_check().copied, copy_first);
+            assert_eq!(dev.tx_check().status, (!copy_first).then_some(0));
+            assert_eq!(dev.data(&[0x55; 14]), Err(Error::Busy));
+            assert_eq!(dev.dma.load(at), 2);
+            if copy_first { dev.io.tx_status(id, 0); } else { dev.io.return_copy(); }
+            assert_eq!(dev.poll_data(), Ok(Some(DataStatus::Ack)));
+            assert_eq!(dev.dma.load(at), 0);
+            assert_eq!(dev.io.frames.len(), 1);
+            assert!(dev.clear(None));
+        });
+    }
+}
+
+#[test]
+fn stale_id_or_missing_completion_leaves_dma_owned_until_reset() {
+    for fault in ["tx-stale", "tx-timeout", "tx-held"] {
+        with_data_peer(fault, |dev| {
+            dev.data(&FRAME).unwrap();
+            let (id, at) = dev.io.frames[0];
+            if fault == "tx-held" { dev.io.tx_status(id, 0); }
+            assert_eq!(dev.poll_data(), Ok(None));
+            assert_eq!(dev.tx_check().copied, fault != "tx-held");
+            if fault != "tx-stale" {
+                for _ in 0..WAIT { now(); }
+            }
+            assert_eq!(dev.poll_data(), Err(Error::Transport), "{fault}");
+            assert_eq!(dev.tx_check().step, if fault == "tx-stale" { "INVALID" } else { "TIMEOUT" });
+            assert!(dev.failed && dev.allowed().is_empty());
+            if fault == "tx-held" { dev.io.return_copy(); } else { dev.io.tx_status(id, 0); }
+            assert_eq!(dev.poll_data(), Err(Error::Transport));
+            assert_eq!(dev.data(&FRAME), Err(Error::Transport));
+            assert!(!dev.clear(None));
+            assert_eq!(dev.dma.load(at), 2);
+            assert_eq!(dev.io.frames.len(), 1);
+        });
+    }
+}
+
+#[test]
+fn clear_retires_data_before_down_or_fails_on_the_original_deadline() {
+    for (copy, status) in [(true, true), (true, false), (false, true)] {
+        with_data_peer("tx-held", |dev| {
+            let start = now();
+            dev.data(&FRAME).unwrap();
+            let (id, at) = dev.io.frames[0];
+            let commands = dev.io.sent.len();
+            if copy { dev.io.return_copy(); }
+            if status { dev.io.tx_status(id, 2); }
+            for _ in 0..WAIT * 3 / 4 { now(); }
+            if copy && status {
+                assert!(dev.clear(None));
+                assert_eq!(dev.io.sent[commands], wmi::WMI_VDEV_DOWN_CMDID);
+                assert_eq!(dev.dma.load(at), 0);
+                assert_eq!(dev.tx_check().status, Some(2));
+            } else {
+                assert!(!dev.clear(None));
+                let elapsed = now().wrapping_sub(start);
+                assert!((WAIT..WAIT + 10).contains(&elapsed), "elapsed {elapsed}");
+                assert!(dev.failed && dev.tx_check().step == "TIMEOUT");
+                assert_eq!(dev.io.sent.len(), commands);
+                assert_eq!(dev.dma.load(at), 2);
+            }
+            assert_eq!(dev.io.frames.len(), 1);
+        });
     }
 }
 
@@ -1673,29 +1781,38 @@ fn deferred_fifo_wraps_headers_and_payloads_and_wipes_retired_bytes() {
 
 #[test]
 fn receive_burst_during_data_send_reaches_tx_completion_and_drains_in_order() {
-    let (mut io, mut dma) = Fabric::new();
-    io.fault = "tx-burst";
-    let mut htc = endpoint();
-    let mut queue = Queue::new();
-    let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
-    let mut radio = enabled(dev.dma);
-    dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
-    assert!(dev.prepare(AP, 8));
-    assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
-    let frame = [2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 8, 0];
-    dev.data(&frame).unwrap();
-    assert_eq!((dev.tx_check().deferred, dev.tx_check().status), (19, Some(0)));
-    assert_eq!(dev.data(&frame), Err(Error::Busy));
-    let mut buf = [0; BUF];
-    assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(8)));
-    for i in 0..18 {
-        assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(20)));
-        assert_eq!(buf[2], i);
-    }
-    dev.io.fault = "";
-    dev.data(&frame).unwrap();
-    assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(8)));
-    assert!(!dev.failed && dev.queue.used == 0 && dev.clear(None));
+    with_data_peer("tx-burst", |dev| {
+        let mut buf = [0; BUF];
+        dev.data(&FRAME).unwrap();
+        for count in 1..=19 {
+            assert_eq!(dev.poll_data(), Ok(None));
+            assert_eq!(dev.next(&mut buf), Ok(Incoming::Idle));
+            assert_eq!(dev.queue.count, count);
+        }
+        assert_eq!(dev.poll_data(), Ok(Some(DataStatus::Ack)));
+        assert_eq!((dev.tx_check().deferred, dev.tx_check().status), (19, Some(0)));
+        assert_eq!(dev.data(&FRAME), Err(Error::Busy));
+        assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(8)));
+        for i in 0..18 {
+            if i == 10 {
+                assert_eq!(dev.queue.count, 8);
+                assert_eq!(dev.data(&FRAME), Err(Error::Busy));
+            }
+            if i == 11 {
+                assert_eq!(dev.queue.count, 7);
+                dev.io.fault = "";
+                dev.data(&FRAME).unwrap();
+                assert_eq!(dev.poll_data(), Ok(None));
+                assert_eq!(dev.next(&mut buf), Ok(Incoming::Idle));
+                assert_eq!(dev.poll_data(), Ok(Some(DataStatus::Ack)));
+            }
+            assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(20)));
+            assert_eq!(buf[2], i);
+        }
+        assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(8)));
+        assert_eq!(dev.io.frames.len(), 2);
+        assert!(!dev.failed && dev.queue.used == 0 && dev.clear(None));
+    });
 }
 
 #[test]
