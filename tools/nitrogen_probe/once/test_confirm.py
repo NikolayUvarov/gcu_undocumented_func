@@ -87,15 +87,19 @@ class RequestTest(unittest.TestCase):
         self.states = ["armed", "milestone", "absent"]
         self.assertFalse(self.run_once())
 
-    def test_timer_approval_cannot_cross_modes(self):
+    def test_each_approval_is_specific_to_its_mode(self):
         for requested in confirm.MODES:
             for approved in confirm.MODES:
-                if "timer" not in (requested, approved):
-                    continue
                 self.states = ["armed", approved, "absent"]
                 self.assertEqual(confirm.request(self.shell, requested, clock=lambda: self.now,
                                                  sleep=self.step), approved == requested)
                 self.assertEqual(self.actions[-3:], [requested, "take", "cancel"])
+
+    def test_vector_requires_its_own_visible_window(self):
+        self.displays = "mCurrentFocus=Window{94ac u0 com.android.settings/.Settings}"
+        with self.assertRaises(confirm.NotForeground):
+            confirm.request(self.shell, "vector")
+        self.assertFalse(self.actions)
 
     def test_timer_requires_visible_unlocked_phone(self):
         self.policy = self.policy.replace("showing=false", "showing=true")

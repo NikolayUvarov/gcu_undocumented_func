@@ -39,8 +39,10 @@ public final class Launcher extends Activity {
             if (ready) sent = false;
             boolean preview = ready && Ticket.PREVIEW.equals(shown.mode);
             boolean timer = ready && Ticket.TIMER.equals(shown.mode);
-            boolean kernel = ready && (timer || Ticket.MILESTONE.equals(shown.mode));
+            boolean vector = ready && Ticket.VECTOR.equals(shown.mode);
+            boolean kernel = ready && (vector || timer || Ticket.MILESTONE.equals(shown.mode));
             status.setText(ready ? (preview ? "Проверка связи с ПК. Телефон останется в Android."
+                    : vector ? "Проверка прерываний таймера MIND. Экран может оставаться чёрным. Оставьте кабель подключённым."
                     : timer ? "Проверка таймера MIND из памяти. Экран может оставаться чёрным. Оставьте кабель подключённым."
                     : kernel ? "Пробный запуск ядра MIND из памяти. Экран может оставаться чёрным. Рабочий стол не запустится."
                     : "ПК готов запустить проверку контактов microSD из памяти. Это диагностический образ.")
@@ -91,10 +93,12 @@ public final class Launcher extends Activity {
         if (seen == null || seen != Ticket.active()) return;
         boolean preview = Ticket.PREVIEW.equals(seen.mode);
         boolean timer = Ticket.TIMER.equals(seen.mode);
-        boolean kernel = timer || Ticket.MILESTONE.equals(seen.mode);
+        boolean vector = Ticket.VECTOR.equals(seen.mode);
+        boolean kernel = vector || timer || Ticket.MILESTONE.equals(seen.mode);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle(preview ? "Проверить связь с ПК?" : kernel ? "Запустить ядро один раз?" : "Перезагрузить телефон?")
             .setMessage(preview ? "Проверка завершится в Android." :
+                vector ? "Сохраните работу и оставьте кабель подключённым. ПК один раз запустит ядро MIND из памяти без прошивки. Проверка прерываний займёт от 15 до 66 секунд. Если через 100 секунд экран останется чёрным, удерживайте питание для возврата в Android." :
                 timer ? "Сохраните работу и оставьте кабель подключённым. ПК запустит ядро MIND из памяти для проверки таймера. Прошивки не будет. До перезапуска пройдёт от 18 до 60 секунд. Если через 90 секунд экран останется чёрным, удерживайте питание для возврата в Android." :
                 kernel ? "Сохраните работу и оставьте кабель подключённым. ПК загрузит тестовое ядро через FASTBOOT без прошивки. Через 12 секунд после запуска таймера ядро запросит перезагрузку в Android. Если телефон зависнет, понадобится ручная перезагрузка." :
                 "Сохраните работу. Телефон перейдёт в FASTBOOT для одной проверки microSD. Оставьте кабель подключённым.")

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-MODES = ("preview", "pads", "milestone", "timer")
+MODES = ("preview", "pads", "milestone", "timer", "vector")
 PACKAGE = "os.mindcore.nitrogen.once"
 URI = "content://" + PACKAGE
 
@@ -30,7 +30,7 @@ def foreground(policy, displays):
 def request(shell, mode="preview", wait=55, clock=time.monotonic, sleep=time.sleep, armed=None):
     if mode not in MODES or not 0 < wait <= 55:
         raise ValueError("invalid mode or lifetime")
-    if mode in ("pads", "milestone", "timer"):
+    if mode != "preview":
         for name, expected in (("ro.product.device", "nitrogen"),
                                ("ro.build.version.incremental", "V12.0.1.0.QEDMIXM"),
                                ("sys.boot_completed", "1"), ("ro.boot.flash.locked", "0")):
