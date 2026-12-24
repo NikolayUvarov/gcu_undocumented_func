@@ -49,6 +49,8 @@ pub fn sum(a: f64, b: f64) -> f64 { let sum = a + b; if (a < 0.0) != (b < 0.0) &
 pub struct Locale { /** 1,5 and not 1.5; a function's arguments are then parted by `;` only. */ pub comma: bool, /** The names of months and days in Russian. */ pub russian: bool }
 
 impl Locale {
+    /// The same with a point in numbers: how a filter's texts are kept.
+    pub fn neutral(self) -> Self { Self { comma: false, ..self } }
     pub fn point(self) -> char { if self.comma { ',' } else { '.' } }
     /// Between groups of three digits.
     pub fn group(self) -> char { if self.comma { '\u{A0}' } else { ',' } }

@@ -3,7 +3,7 @@
 use crate::dates;
 use crate::eval::{compare, power, whole, Answer, Eval, Mask, Operand, Stop, Sum};
 use crate::format::Format;
-use crate::formula::{Area, Expression, COLUMNS, ROWS};
+use crate::formula::{Area, At, Expression, COLUMNS, ROWS};
 use crate::maths;
 use crate::value::{floor, round, same, Error, Rounding, Value};
 use alloc::string::String;
@@ -35,7 +35,7 @@ pub fn find(name: &str) -> Option<usize> {
 }
 
 /// By name, in order.
-pub static ALL: [Function; 137] = [
+pub static ALL: [Function; 138] = [
     f("ABS", 1, 1, |e, a| math(e, a, maths::fabs)),
     f("ACOS", 1, 1, |e, a| math(e, a, maths::acos)),
     f("AND", 1, MANY, |e, a| { let mut all = true; e.logicals(a, &mut |logical| all &= logical)?; Ok(all.into()) }),
@@ -312,6 +312,7 @@ pub static ALL: [Function; 137] = [
         e.join(&mut out, &text[done..])?;
         Ok((&*out).into())
     }),
+    f("SUBTOTAL", 2, MANY, subtotal),
     f("SUM", 1, MANY, |e, a| Ok(added(e, a)?.0.into())),
     f("SUMIF", 2, 3, |e, a| Ok(added_if(e, a)?.0.into())),
     f("SUMIFS", 3, MANY, |e, a| Ok(added_where(e, Some(e.area(&a[0])?), &a[1..])?.0.into())),
@@ -391,6 +392,42 @@ pub static ALL: [Function; 137] = [
     f("YEAR", 1, 1, |e, a| Ok((dates::date(e.day(&a[0])?).0 as f64).into())),
 ];
 
+// The function the first argument names, of the cells in rows that are shown and that have no SUBTOTAL themselves; from
+// 101 on, rows the user hid are passed over as those a filter left out.
+fn subtotal(e: &Eval, a: Arguments) -> Answer<Operand> {
+    let which = e.integer(&a[0])?;
+    let (which, all_hidden) = if which > 100 { (which - 100, true) } else { (which, false) };
+    if !(1..=11).contains(&which) { return Err(Error::Value.into()); }
+    let (mut numbers, mut count) = (Vec::new(), 0u64);
+    for argument in &a[1..] {
+        let area = e.area(argument)?;
+        let look = &e.book.sheet(area.sheet).ok_or(Error::Ref)?.look;
+        e.each(area, &mut |column, row, value| {
+            let at = At { sheet: area.sheet, column: area.columns.0 + column, row: area.rows.0 + row };
+            let out = if all_hidden { look.hides(at.row) } else { look.filtered.has(at.row) };
+            if out || e.book.cell(at).and_then(|cell| cell.formula.as_ref()).is_some_and(|formula| formula.sees_rows) { return Ok(true); }
+            count += 1;
+            match value { Value::Number(number) => numbers.push(*number), Value::Error(error) if !matches!(which, 2 | 3) => return Err((*error).into()), _ => {} }
+            Ok(true)
+        })?;
+    }
+    numbers.sort_by(f64::total_cmp);
+    let sum = || { let mut sum = Sum::default(); for number in &numbers { sum.add(*number); } sum.total() };
+    Ok(match which {
+        1 => return mean(sum(), numbers.len() as u64),
+        2 => (numbers.len() as f64).into(),
+        3 => (count as f64).into(),
+        4 => numbers.last().copied().unwrap_or(0.0).into(),
+        5 => numbers.first().copied().unwrap_or(0.0).into(),
+        6 => if numbers.is_empty() { 0.0 } else { numbers.iter().product::<f64>() }.into(),
+        7 => maths::sqrt(spread_of(&numbers, 1)?).into(),
+        8 => maths::sqrt(spread_of(&numbers, 0)?).into(),
+        9 => sum().into(),
+        10 => spread_of(&numbers, 1)?.into(),
+        _ => spread_of(&numbers, 0)?.into(),
+    })
+}
+
 fn math(e: &Eval, a: Arguments, of: fn(f64) -> f64) -> Answer<Operand> { Ok(of(e.number(&a[0])?).into()) }
 
 fn rounded(e: &Eval, a: Arguments, how: Rounding) -> Answer<Operand> { let number = e.number(&a[0])?; Ok(round(number, e.integer_or(a, 1, 0)?.clamp(-400, 400) as i32, how).into()) }
@@ -436,12 +473,14 @@ fn counted(e: &Eval, a: Arguments) -> Answer<Operand> { let mut count = 0u64; e.
 
 // The sum of the squares of the distances from the mean, by the number of values less `less` of them.
 fn spread(e: &Eval, a: Arguments, less: usize) -> Answer<f64> {
-    let numbers = e.sorted(a)?;
+    spread_of(&e.sorted(a)?, less)
+}
+fn spread_of(numbers: &[f64], less: usize) -> Answer<f64> {
     if numbers.len() <= less { return Err(Error::Div0.into()); }
     let (mut sum, mut squares) = (Sum::default(), Sum::default());
-    for &number in &numbers { sum.add(number); }
+    for &number in numbers { sum.add(number); }
     let mean = sum.total() / numbers.len() as f64;
-    for number in &numbers { squares.add((number - mean) * (number - mean)); }
+    for number in numbers { squares.add((number - mean) * (number - mean)); }
     Ok(squares.total() / (numbers.len() - less) as f64)
 }
 

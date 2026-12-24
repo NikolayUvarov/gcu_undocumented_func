@@ -4,7 +4,7 @@
 //! list, not on the stack, so a column of a hundred thousand sums, each on the one before, is no trouble. Cells that need
 //! one another in a circle are found there and are `#CIRC!`.
 use crate::dates::{self, Kind};
-use crate::eval::{Eval, Stop, TEXT};
+use crate::eval::{Criterion, Eval, Stop, TEXT};
 use crate::format::{Colour, Format};
 use crate::formula::{exact, read_range, Area, At, Expression, Formula, Names, Operator, Range, Shift, Wrong, COLUMNS, ROWS};
 use crate::functions::{self, Shown};
@@ -28,13 +28,53 @@ struct Run { last: u32, formula: Rc<Formula> }
 
 /// How a sheet lies on a screen.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Look { /** Columns that are not [`WIDTH`] wide; 0: hidden. */ pub widths: BTreeMap<u32, u16>, /** Rows not shown. */ pub hidden: BTreeSet<u32>, /** How many of the first columns and rows stay on the screen. */ pub frozen: (u32, u32) }
+pub struct Look { /** Columns that are not [`WIDTH`] wide; 0: hidden. */ pub widths: BTreeMap<u32, u16>, /** Rows the user hid. */ pub hidden: BTreeSet<u32>, /** How many of the first columns and rows stay on the screen. */ pub frozen: (u32, u32),
+    pub filter: Option<Filter>, /** Rows the filter left out when it was last applied. */ pub filtered: Rows }
+
+/// Which rows of a table are shown (259-APP-0292).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Filter { pub columns: (u32, u32), /** The first one has the columns' names and is always shown. */ pub rows: (u32, u32), /** By column; a row is shown if it passes all. */ pub tests: BTreeMap<u32, Test> }
+#[derive(Clone, Debug, PartialEq)]
+pub enum Test { /** The cell shows one of these. */ Among(BTreeSet<String>), /** The cell is as these say, written as for COUNTIF: all of them, or `any`. */ Where { tests: Vec<String>, any: bool } } // with a point in numbers, whatever the user's sign is
+/// A text that cells of a column show, as a test has it and as the user sees it, and how many cells have it.
+pub struct Seen { pub text: String, pub shown: String, pub count: usize }
+
+/// Rows, as runs of them one after another.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rows(Vec<(u32, u32)>);
+impl Rows {
+    pub const NONE: Self = Self(Vec::new());
+    /// Of rows in their order.
+    pub fn of(rows: impl Iterator<Item = u32>) -> Self { let mut all = Self::NONE; for row in rows { all.add((row, row)); } all }
+    /// More rows, after those that are here.
+    pub fn add(&mut self, rows: (u32, u32)) { match self.0.last_mut() { Some(last) if last.1 + 1 == rows.0 => last.1 = rows.1, _ => self.0.push(rows) } }
+    pub fn has(&self, row: u32) -> bool { self.0.get(self.0.partition_point(|run| run.1 < row)).is_some_and(|run| run.0 <= row) }
+    pub fn is_empty(&self) -> bool { self.0.is_empty() }
+    pub fn runs(&self) -> &[(u32, u32)] { &self.0 }
+    pub fn count(&self) -> usize { self.0.iter().map(|(first, last)| (last - first) as usize + 1).sum() }
+    /// `rows` without these, run by run.
+    pub fn others(&self, rows: (u32, u32)) -> Vec<(u32, u32)> {
+        let (mut others, mut from) = (Vec::new(), rows.0);
+        for &(first, last) in &self.0[self.0.partition_point(|run| run.1 < rows.0)..] {
+            if first > rows.1 { break; }
+            if first > from { others.push((from, first - 1)); }
+            from = last + 1;
+        }
+        if from <= rows.1 { others.push((from, rows.1)); }
+        others
+    }
+}
 /// How many characters a column shows if the user did not say.
 pub const WIDTH: u16 = 10;
 /// How many cells and sheets a book has at most; a file with more is refused, so none is written that is not read again.
 pub const CELLS: usize = 1_000_000;
 pub const SHEETS: usize = 1000;
-impl Look { pub fn width(&self, column: u32) -> u16 { self.widths.get(&column).copied().unwrap_or(WIDTH) } }
+impl Look {
+    pub const NONE: Self = Self { widths: BTreeMap::new(), hidden: BTreeSet::new(), frozen: (0, 0), filter: None, filtered: Rows::NONE };
+    pub fn width(&self, column: u32) -> u16 { self.widths.get(&column).copied().unwrap_or(WIDTH) }
+    /// Whether a row is not shown, by the user or the filter.
+    pub fn hides(&self, row: u32) -> bool { self.hidden.contains(&row) || self.filtered.has(row) }
+}
 
 pub struct Sheet { pub name: String, pub(crate) columns: Vec<Column>, runs: BTreeMap<(u32, u32), Run>, pub look: Look }
 
@@ -404,8 +444,10 @@ impl Book {
         }
         if let Some(sheet) = self.sheet_mut(shift.sheet) {
             let (at, count) = (shift.at, shift.count.unsigned_abs());
-            if shift.rows { sheet.look.hidden = sheet.look.hidden.iter().filter_map(|&row| shift.place(row)).collect(); }
-            else { sheet.look.widths = sheet.look.widths.iter().filter_map(|(&column, &width)| Some((shift.place(column)?, width))).collect(); }
+            if shift.rows {
+                sheet.look.hidden = sheet.look.hidden.iter().filter_map(|&row| shift.place(row)).collect();
+                sheet.look.filtered = Rows::of(sheet.look.filtered.0.iter().flat_map(|&(first, last)| first..=last).filter_map(|row| shift.place(row)));
+            } else { sheet.look.widths = sheet.look.widths.iter().filter_map(|(&column, &width)| Some((shift.place(column)?, width))).collect(); }
             if shift.rows {
                 for column in &mut sheet.columns {
                     let mut after = column.split_off(&at);
@@ -419,12 +461,25 @@ impl Book {
             }
         }
         self.give(formulas);
+        let mut again = false;
+        if let Some(sheet) = self.sheet_mut(shift.sheet) {
+            sheet.look.filter = sheet.look.filter.take().and_then(|filter| {
+                // Without the row of names there is no table.
+                let (rows, columns) = if shift.rows { shift.place(filter.rows.0)?; (shift.span(filter.rows)?, filter.columns) } else { (filter.rows, shift.span(filter.columns)?) };
+                let tests: BTreeMap<u32, Test> = filter.tests.iter().filter_map(|(&column, test)| Some((if shift.rows { column } else { shift.place(column)? }, test.clone()))).collect();
+                again = tests.len() < filter.tests.len();
+                Some(Filter { columns, rows, tests })
+            });
+            if sheet.look.filter.is_none() { sheet.look.filtered = Rows::NONE; }
+        }
         for (_, area) in &mut self.names {
             let Ok(old) = area else { continue };
             if old.sheet != shift.sheet { continue; }
             let span = if shift.rows { &mut old.rows } else { &mut old.columns };
             match shift.span(*span) { Some(moved) => *span = moved, None => *area = Err(Error::Ref) }
         }
+        // A column that had a test is gone, and its test with it.
+        if again { self.sift(shift.sheet); }
         self.run_again();
         Ok(())
     }
@@ -448,6 +503,66 @@ impl Book {
             }
         }
         self.all_wait();
+    }
+
+    // --- Filters ---
+
+    // Which rows of a sheet's table, from the one after its names on, do not pass; `except` a column's test.
+    fn left_out(&self, filter: &Filter, sheet: u32, except: Option<u32>) -> Vec<bool> {
+        let first = filter.rows.0 + 1;
+        let mut out = vec![false; (filter.rows.1 + 1).saturating_sub(first) as usize];
+        let Some(cells) = self.sheet(sheet) else { return out };
+        let locale = self.locale.neutral();
+        for (&column, test) in filter.tests.iter().filter(|(&column, _)| Some(column) != except) {
+            let criteria: Vec<Criterion> = match test { Test::Where { tests, .. } => tests.iter().map(|test| Criterion::new(&Value::text(test), locale)).collect(), Test::Among(_) => Vec::new() };
+            let passes = |cell: Option<&Cell>| {
+                let value = cell.map_or(&Value::Empty, |cell| &cell.value);
+                match test {
+                    Test::Among(texts) => match value { Value::Empty => texts.contains(""), Value::Text(text) if cell.is_some_and(|cell| cell.style == 0) => texts.contains(&**text), _ => texts.contains(&self.shown_as(cell, locale)) },
+                    Test::Where { any: true, .. } => criteria.iter().any(|one| one.passes(value)),
+                    Test::Where { .. } => criteria.iter().all(|one| one.passes(value)),
+                }
+            };
+            let empty = passes(None);
+            let mut held = cells.columns.get(column as usize).map(|held| held.range(first..=filter.rows.1.max(first)).peekable());
+            for (row, out) in (first..).zip(&mut out) {
+                let cell = held.as_mut().and_then(|held| held.next_if(|(&at, _)| at == row)).map(|(_, cell)| cell);
+                *out |= !if cell.is_some() { passes(cell) } else { empty };
+            }
+        }
+        out
+    }
+    pub(crate) fn shown_as(&self, cell: Option<&Cell>, locale: Locale) -> String { cell.map_or(String::new(), |cell| self.styles.get(cell.style as usize).unwrap_or(&self.styles[0]).parsed.show(&cell.value, locale).0) }
+
+    /// Applies a sheet's filter to the cells as they are now.
+    pub fn sift(&mut self, sheet: u32) {
+        let Some(filter) = self.sheet(sheet).and_then(|sheet| sheet.look.filter.as_ref()) else { return };
+        let filtered = Rows::of((filter.rows.0 + 1..).zip(self.left_out(filter, sheet, None)).filter(|(_, out)| *out).map(|(row, _)| row));
+        if let Some(sheet) = self.sheet_mut(sheet) { sheet.look.filtered = filtered; }
+    }
+    /// What the cells of a filtered column show, in the rows its other columns let pass, each text once and in their
+    /// order; none if there are more than `most`.
+    pub fn texts_of(&self, sheet: u32, column: u32, most: usize) -> Option<Vec<Seen>> {
+        let (cells, locale) = (self.sheet(sheet)?, self.locale.neutral());
+        let filter = cells.look.filter.as_ref()?;
+        let mut found: BTreeMap<String, (Option<&Cell>, usize)> = BTreeMap::new();
+        for (row, out) in (filter.rows.0 + 1..).zip(self.left_out(filter, sheet, Some(column))) {
+            if out { continue; }
+            let cell = cells.cell(column, row);
+            found.entry(self.shown_as(cell, locale)).or_insert((cell, 0)).1 += 1;
+            if found.len() > most { return None; }
+        }
+        let mut all: Vec<_> = found.into_iter().collect();
+        let value = |cell: Option<&Cell>| cell.map_or(Value::Empty, |cell| cell.value.clone());
+        all.sort_by(|(_, (a, _)), (_, (b, _))| value(*a).order(&value(*b)));
+        Some(all.into_iter().map(|(text, (cell, count))| Seen { shown: if self.locale == locale { text.clone() } else { self.shown_as(cell, self.locale) }, text, count }).collect())
+    }
+    /// Which rows of a sheet are shown has changed: what counts only those is computed again.
+    pub(crate) fn rows_changed(&mut self) {
+        let seeing: Vec<At> = self.formulas().filter(|(_, formula)| formula.sees_rows).map(|(at, _)| at).collect();
+        if seeing.is_empty() { return; }
+        for at in seeing { self.wait(at); }
+        self.compute();
     }
 
     // --- Computing ---

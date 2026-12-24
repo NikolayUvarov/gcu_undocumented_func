@@ -11137,6 +11137,41 @@ def calc_files_check(vm):
     print("PASS: calc's files (259-APP-0291): a new .ods saved on a FAT disk and read again with its formulas and its cursor, one sheet's values copied as CSV, LibreOffice's file opened from the list with what of it is not shown, a changed CSV saved on the way out")
 
 
+def calc_table_check(vm):
+    """259-APP-0292: `calc`'s sorting and filters: a table sorted by a column with its totals left in place, the rows of one
+    value shown and summed, both kept by the file, and all rows shown again."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f4, f5, f10, right, down = b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[C", b"\x1b[B"
+    data_menu = b"\x1b[20~" + right * 5
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/table.ods\n")
+    status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    keys(b"Name\tPrice\rTea\t2.5\rMilk\t1\rBread\t3\rTea\t2\rTotal\t=SUBTOTAL(9,B2:B5)\r", "AT=A7 SELECTED=A7 SHOWN= TYPED= UNDO=12/0")
+    keys(f5 + b"b3\r", "AT=B3 SELECTED=B3 SHOWN=1 ")
+    keys(data_menu + b"\r", "DIALOG=FORM")
+    keys(b"\r", "AT=B3 SELECTED=B3 SHOWN=2 TYPED=2 UNDO=13/0 CHANGED FILE=data/table.ods SAID=4 rows of A1:B5 are in order by B")
+    # Alt+Down puts the filter on; what is typed is looked for among the names, and Enter takes what is seen.
+    keys(f5 + b"a3\r", "AT=A3 SELECTED=A3 SHOWN=Tea ")
+    keys(b"\x1b[1;3B", "ROWS=4/4 FILE=data/table.ods DIALOG=FILTER")
+    keys(b"tea\r", "ROWS=2/4 FILE=data/table.ods SAID=2 of 4 rows are shown")
+    keys(f5 + b"b6\r", "AT=B6 SELECTED=B6 SHOWN=4.5 ")
+    keys(f4, "ROWS=2/4 FILE=data/table.ods SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/table.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=B6 SELECTED=B6 SHOWN=4.5 " in line and "UNDO=0/0 ROWS=2/4 FILE=data/table.ods" in line and "SAID" not in line, line
+    keys(data_menu + down * 5 + b"\r", "SHOWN=8.5 TYPED==SUBTOTAL(9,B2:B5) UNDO=1/0 CHANGED ROWS=4/4")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    leave()
+    print("PASS: calc's tables (259-APP-0292): rows sorted by a column with the line of totals left where it was, the rows of one name shown and summed, the filter kept by the .ods file and read again, all rows shown", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -11160,6 +11195,7 @@ def edit_suite(args):
             edit_across_check(vm)
             calc_check(vm)
             calc_files_check(vm)
+            calc_table_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -11168,7 +11204,7 @@ def edit_suite(args):
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "crlf.txt", "edit.txt", "lists", "one.txt", "pairs.txt", "their.ods"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "crlf.txt", "edit.txt", "lists", "one.txt", "pairs.txt", "table.ods", "their.ods"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
         # calc's files as other programs see them.
@@ -11177,6 +11213,8 @@ def edit_suite(args):
             first, content = book.infolist()[0], book.read("content.xml").decode()
             assert book.testzip() is None and (first.filename, first.compress_type) == ("mimetype", zipfile.ZIP_STORED) and book.read(first) == b"application/vnd.oasis.opendocument.spreadsheet"
         assert 'table:formula="of:=SUM([.D1:.D2])"' in content and 'office:value="24.5"' in content, content[-1500:]
+        with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/table.ods"))) as book: content = book.read("content.xml").decode()
+        assert content.count('table:visibility="filter"') == 2 and '<table:filter-condition table:field-number="0" table:value="Tea" table:operator="="/>' in content, content[-1500:]
         assert mtools("mtype", "-i", part, "::/data/their.ods") == (ROOT / "tests/data/calc/libreoffice.ods").read_bytes()
     print("PASS: edit image: fsck.fat clean; mtools reads the saved files byte for byte; no temporary files left", flush=True)
 
