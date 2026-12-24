@@ -36,6 +36,6 @@ The thirteenth step of [259](../issues/259-spreadsheet.md), after [charts](259-A
 - **Random ones through LibreOffice:** 360 charts of ours come back the same but for names with quotation marks in them (71), which LibreOffice loses, and lists of names asked for with one series (60), which `calc` does not show.
 - Nine of ours looked at in a PDF LibreOffice made of them.
 - Both architectures build without warnings: `calc` has 3 042 808 bytes on x86-64 and 2 766 088 on AArch64, 3 % more than before.
-- **QEMU** (x86-64, TCG, 4 CPUs): `calc_charts_check` by itself, which now saves a chart in a workbook, prints it without a screen from both files alike, opens it again and reads its document on the host. The whole suites: see [259](../issues/259-spreadsheet.md).
+- **QEMU** (x86-64, TCG, 4 CPUs): `calc_charts_check` by itself, which now saves a chart in a workbook, prints it without a screen from both files alike, opens it again and reads its document on the host. The whole suites `edit` and `wm` pass (2026-12-24, 34 minutes).
 
 **Not checked:** Excel itself; a real machine; AArch64 in QEMU.

@@ -24,7 +24,7 @@ use mind::tui::{Rect, Terminal, DARK};
 use mind::window::{Grant, Kind, Surface, LAYOUT, STATE_CLOSE, TITLE};
 use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
 use wm::damage::{Damage, Px};
-use wm::desk::{Action, Content, Mode, WholeNews, Win, Wm, BACKGROUND};
+use wm::desk::{is_unset, Action, Content, Mode, WholeNews, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
 use wm::cellpaint::Pixels;
 use wm::phases::{Drawn, Phase, Phases, Spans};
@@ -74,7 +74,7 @@ const FRESH_MS: usize = 120_000;
 // A window wm shows: its lease of the surface, the program's wake endpoint, what was last drawn; the count of its
 // asks for a whole screen and the version of the screens its header has, as wm last saw them (window.wit 2.1).
 // `handed`: the count of changes whose frame was last handed on whole (window.wit 2.1): a frame is counted once.
-struct Live { id: u32, _lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8, asks: u32, screens: u32, handed: u32 }
+struct Live { id: u32, lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8, asks: u32, screens: u32, handed: u32 }
 
 impl Live {
     fn wake(&self) { if let Some(waker) = self.waker { let _ = Endpoint(waker).send_timeout(&Message::new(0, 0), 2); } }
@@ -114,7 +114,7 @@ fn adopt(id: u32) -> Option<Live> {
     let _ = ipc::drop_cap(RECEIVE); // the mapping keeps the memory
     let lease = lease?;
     let surface = unsafe { Surface::new(lease.as_ptr::<u8>(), lease.len()) };
-    Some(Live { id, _lease: lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0, asks: 0, screens: 0, handed: 0 })
+    Some(Live { id, lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0, asks: 0, screens: 0, handed: 0 })
 }
 
 fn waker(id: u32) -> Option<usize> {
@@ -309,8 +309,8 @@ fn recording_ms(command: &str) -> usize {
 
 // `recordings`: windows lent to a recorder — window, the recorder's process, until when (uptime ms). `screens`: the
 // screens a program may name, the desk's generation and their version, written into each window's header (window.wit
-// 2.1, 100005-KRN-0413).
-struct Manager { wm: Wm, lives: Vec<Live>, generation: u64, saved: Vec<(u32, Rect, usize)>, recordings: Vec<(u32, u64, usize)>, screens: (Vec<mind::window::Screen>, u32, u32) }
+// 2.1, 100005-KRN-0413). `unset`: new windows whose programs have not said their size yet, and since when.
+struct Manager { wm: Wm, lives: Vec<Live>, generation: u64, saved: Vec<(u32, Rect, usize)>, recordings: Vec<(u32, u64, usize)>, screens: (Vec<mind::window::Screen>, u32, u32), unset: Vec<(u32, usize)> }
 
 impl Manager {
     fn live(&self, id: u32) -> Option<&Live> { self.lives.iter().find(|l| l.id == id) }
@@ -369,16 +369,30 @@ impl Manager {
                 continue;
             }
             let content = if info.kind == api::Kind::Pixels { Content::Pixels } else { Content::Text };
-            let size = live.surface.check().map_or((info.width as usize, info.height as usize), |(_, w, h)| (w, h));
-            let mut win = Win::new(info.id, info.owner, content, size, info.title.as_str());
-            let p = info.place;
+            // The title is read first, so that the size read with one is the program's.
+            let (name, p) = (title(&live.surface), info.place);
+            let shape = live.surface.check();
+            let size = shape.map_or((info.width as usize, info.height as usize), |(_, w, h)| (w, h));
+            if p.columns == 0 {
+                let now = mind::time::uptime_ms();
+                let since = self.unset.iter().find(|u| u.0 == info.id).map_or(now, |u| u.1);
+                let fills = shape.is_some_and(|(kind, w, h)| mind::window::bytes(kind, w, h).next_multiple_of(mind::abi::HEAP_PAGE_SIZE) == live.lease.len());
+                if is_unset(&name, fills, now - since) {
+                    if since == now { self.unset.push((info.id, now)); }
+                    if let Some(waker) = live.waker { let _ = ipc::drop_cap(waker); }
+                    self.generation = u64::MAX;
+                    continue;
+                }
+            }
+            let mut win = Win::new(info.id, info.owner, content, size, &name);
             if p.columns > 0 && p.rows > 0 { win.rect = Rect::new(p.x as usize, p.y as usize, p.columns as usize, p.rows as usize); }
             self.wm.adopt(win);
             let r = self.wm.desk.get(info.id).map_or(Rect::default(), |w| w.rect);
             mind::println!("[WM] WINDOW {} PID {} {} {}X{} \"{}\" AT {},{} {}X{}", info.id, info.owner, if content == Content::Pixels { "PIXELS" } else { "TEXT" },
-                           size.0, size.1, info.title.as_str(), r.x, r.y, r.w, r.h);
+                           size.0, size.1, name, r.x, r.y, r.w, r.h);
             self.lives.push(live);
         }
+        self.unset.retain(|u| infos.iter().any(|i| i.id == u.0) && !self.lives.iter().any(|l| l.id == u.0));
         true
     }
 
@@ -1183,7 +1197,7 @@ fn main(info: &'static BootInfo) {
     // The aquarium's seed when wm.conf says `random`: a new reef at each start, logged (000-APP-0171).
     backdrop.seed = mind::random::u64().unwrap_or_else(|| mind::time::uptime_ms() as u64) as u32;
     let problem = place_reef(&mut backdrop, &term, cell).or(problem);
-    let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new(), screens: (Vec::new(), 0, 0) };
+    let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new(), screens: (Vec::new(), 0, 0), unset: Vec::new() };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
     // The safe area from data/wm.conf (100005-APP-0198); the board's comes with display.wit 1.8's `safe-area`, not read yet.
