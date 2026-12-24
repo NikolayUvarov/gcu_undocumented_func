@@ -356,13 +356,13 @@ fn navigation_open_run_and_view() {
     for (name, is) in [("Книга.FB2", true), ("a.fb2.zip", true), ("a.fbz", true), ("a.zip", false), ("fb2.zip", false), (".txt", false)] {
         assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_text(), is, "{}", name);
     }
-    // A picture is gallery's (267-APP-0281).
+    // A picture or a video is gallery's (267-APP-0281, 267-APP-0283).
     disk.add_file("IMG 1.JPG", b"");
     fm.key(ctrl('r'), &mut disk);
     fm.panels[0].arrange(Some("IMG 1.JPG"));
     fm.key(code(KEY_ENTER), &mut disk);
     assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("gallery"), Some("IMG 1.JPG")));
-    for (name, is) in [("a.jpeg", true), ("a.png", true), ("a.BMP", true), ("a.gif", false), (".png", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_picture(), is, "{}", name); }
+    for (name, is) in [("a.jpeg", true), ("a.png", true), ("a.BMP", true), ("a.avi", true), ("a.gif", false), (".png", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_picture(), is, "{}", name); }
     let text = disk.files.iter().find(|f| f.0 == "readme.txt").unwrap().1.borrow().clone();
     disk.add_file("readme.md", &text);
     fm.key(ctrl('r'), &mut disk);

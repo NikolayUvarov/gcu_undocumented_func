@@ -1,0 +1,44 @@
+# 267-APP-0283 — `gallery` shows and plays the videos of `camera` and `record` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-12.1, MC-12.3
+
+The third step of [267](../issues/267-camera-and-gallery.md): the player for the AVIs that `camera` and `record` write.
+
+## Problem
+
+`camera` writes videos with sound (267-APP-0282) and `record` records the screen (093), and nothing here plays either of them. `camera -p` and `mind::avi` read only the files of their own writer, whose header is always the same; those of a camera or a phone have other lists in it.
+
+## Plan
+
+- **A reader of Motion JPEG in AVI** in `libmind`, whoever wrote the file: by its lists and its index, or chunk by chunk when the index is missing.
+- **`gallery` lists videos** among the pictures: a thumbnail of the first picture with the length.
+- **The player** in its viewer: pause, a frame on and back, five seconds, a press on a line, the end; the picture kept in step with the sound.
+- **`fm`** opens them with Enter.
+
+## Acceptance criteria
+
+- Host tests: files another program wrote against what a second program reads of them, `mind::avi`'s own files whole and cut anywhere, damaged files refused or read in part without a crash.
+- In QEMU: a video recorded by `camera` played to its end, its pictures counted; a video with sound whose picture at a pause, a step and a seek is the frame named, and whose sound is as long as its pictures.
+- Documentation in both languages.
+
+## Resolution
+
+- **`mind::movie`** (`libmind/src/movie.rs`) reads the header's lists, the index and, without one, the chunks. It holds the place and the length of every frame and of every piece of sound, and none of their bytes.
+- **`gallery`:**
+  - `film.rs` is one video: the frame that is due, pause, steps and places;
+  - `clock.rs` is where it is: the machine's clock, kept within the buffer that the sound's device says it is in;
+  - `sound.rs` reads the sound, changes it to the gateway's rate (`mind::resample`) and keeps 400 ms of it queued (`play`'s `output.rs`).
+- **The thumbnails kept** have a video's length: their files are of a second version, and those of the first are made again.
+- **What it does, its keys and its limits:** [docs/tools](../docs/tools/README.md), section 4.21.
+- **Tests:**
+  - host: `movie` 5 (six files made by ffmpeg 6.1.1, 24 000 damaged ones), `gallery` 13 (two of them new: the area a video fills, its clock), `fm` 23 passed;
+  - QEMU x86-64: `gallery_check`, `gallery_film_check` and `camera_app_check` of the `edit` suite, and the `vfs` suite with the test disk of 000-KRN-0432. The rest of the `edit` suite was not run;
+  - `gallery_film_check`: the sound heard was longer than the pictures' stretch by 0, 100 and -80 ms in one run and by 0, 20 and -80 ms in another, no break in it; about a third of the frames were passed over at 10 frames a second (QEMU without KVM, where a whole screen takes 0.1 s to write);
+  - `gallery`, `camera`, `record`, `play`, `rec` and `fm` build for x86-64 and AArch64.
+
+**Not done, and named so** (left in 267):
+- the parts of an OpenDML file after its first gigabyte; `camera` writes no such files;
+- other codecs (H.264 and the rest wait for a decision, [knowledge/28](../knowledge/28-video-and-sound-codecs-for-the-recorder.md));
+- a faster or slower speed, and the volume, which the gateway keeps for all.
+
+Not run: a real machine, videos of real cameras, a finger, AArch64 in QEMU.
