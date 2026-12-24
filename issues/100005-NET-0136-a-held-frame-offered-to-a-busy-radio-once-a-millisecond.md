@@ -1,0 +1,33 @@
+# 100005-NET-0136 — A held frame is offered to a busy FullMAC radio at most once a millisecond
+
+**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P2 · **Status:** open (2026-12-24) · **Blocked by:** 100005-NET-0135, which changes the same functions · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
+
+**Asked by:** MOB, `NET/2026-12-24T0508Z-MOB-a128-counts-on-air.md` on `internal-dev-messages`
+
+## Problem
+
+- MOB's A128 on the POCO (driver 5fcc7be55, pair ec4628905): in the first five minutes the radio took 483 frames and answered `busy` 11,003 times.
+- `wlan` offers the oldest held frame at every turn of its loop, and again before each frame the stack sends. The loop turns every millisecond while frames wait, and at every message besides.
+- Each offer is a call to the driver, which answers it instead of looking at the completion of the frame it has in the air.
+
+**Not known yet:** how many of the 11,003 came within one millisecond of the answer before. 23 a frame is also what one offer a millisecond gives when a frame takes 23 ms to complete, and then this change saves little.
+
+## Plan
+
+1. `Station` keeps the millisecond of the last `busy`. `flush` does not call the radio again within that millisecond.
+2. What stays as it is:
+   - a frame past `HOLD_MS`, or held for a link that went down, is dropped in that turn too;
+   - a frame the stack sends meanwhile goes behind the held ones, in order;
+   - the second try at once of a frame sent with nothing held.
+3. The mark goes with the radio: `leave`, `gone` and `radio_lost` clear it.
+
+The rest is the interface's: a radio that says when it has room again needs no such offers. That is item 6 of [100005-NET-0130](100005-NET-0130-the-radios-own-limits-in-wlanfm.md).
+
+## Acceptance criteria
+
+- [ ] `tests/wlan_fullmac_host.rs`: two turns within one millisecond make one call after a `busy`; the next millisecond makes another; frames keep their order; one past its time and those of a lost link are dropped without a call; a new link does not wait for the old one's mark.
+- [ ] On the POCO, two runs of the same length and traffic, with and without the change: the `busy` answers, the time from a frame's post to its completion, and the replies the stack lost. The issue says what changed and what did not (MC-12.1).
+
+## Related
+
+[801-NET-0095](801-NET-0095-a-busy-radio-loses-no-frame.md) (the hold queue), [801-NET-0094](801-NET-0094-wlan-picks-up-the-radios-frames-without-its-idle-wait.md) (the loop's wait), [100005-NET-0135](100005-NET-0135-a-frame-a-fullmac-radio-did-not-take-is-said.md).

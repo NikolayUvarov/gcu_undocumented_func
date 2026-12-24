@@ -30,6 +30,8 @@
    - `wlansim`.
 
    A radio that does not know its power answers 0 there.
+5. **`send` says what its answer means** (2026-12-24, from [100005-NET-0135](100005-NET-0135-a-frame-a-fullmac-radio-did-not-take-is-said.md)): `Ok` once the radio has taken the frame, without waiting for the air, and `busy` while it takes none. A frame the other side did not acknowledge is the driver's to count. The wire does not change. On the POCO a `send` that waited up to 500 ms for its completion outlasted the stack's turn of 250 ms, and 15 replies of 389 were lost in four minutes (MOB's B127).
+6. **A radio says when it has room again** (2026-12-24, from [100005-NET-0136](100005-NET-0136-a-held-frame-offered-to-a-busy-radio-once-a-millisecond.md)): an event after a `send` it answered `busy`. `wlan` then offers its held frames at that event, with its own timer behind it for a radio that never says so.
 
 ## Acceptance criteria
 
