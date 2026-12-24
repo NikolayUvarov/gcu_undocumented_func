@@ -1,6 +1,6 @@
 # 000-KRN-0433 — The programs' request words in the loader's list
 
-**Type:** `loader`, `idl` · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-23) · **Blocked by:** 264-KRN-0358 (`loader.wit` 1.14 and the loader's note reader) · **Roadmap:** H / 205 · **Constitution:** MC-3.11, MC-6.3, MC-12.4
+**Type:** `loader`, `idl` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** 264-KRN-0358 (`loader.wit` 1.14 and the loader's note reader), in round 257 · **Roadmap:** H / 205 · **Constitution:** MC-3.11, MC-6.3, MC-12.4
 
 **Asked by:** APP, `KRN/2026-12-23T1257Z-APP-request-the-programs-request-words.md` on `internal-dev-messages`, for [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md)
 
@@ -69,7 +69,12 @@ Since then:
 - `idl_fuzz_host` lists `note`; `idl_host` has the longest answers, 128 programs and a page of 64, with each `note` and word;
 - the isolation probe speaks 2.0 and checks that a 1.x call is refused by its version.
 
-**Left:** the whole host part and the groups again at 2.0, the landing, and APP's part: `wm` takes the words from `list-after`.
+**Passed at 2.0** (c54054b40, 2026-12-24, this session's container: 4 CPUs, QEMU 8.2.2, TCG):
+- **"host tests":** the 7,554 Rust tests, the crates among them, and every Python and shell test but `gate_test.py`, which had not ended when this was written. It checks `scripts/host_tests.sh` itself, which this change does not touch. The group was run in three parts. Two faults of the container had stopped it: a `cryptography` package without `_cffi_backend`, and a `TMPDIR` that was a symbolic link;
+- x86-64 "scheduling, isolation, heap" (236 s) and "one CPU" (274 s);
+- x86-64 "keys, shell, tools" up to `cameras`, which fails in this container with and without the change.
+
+**Left:** the landing, where the gate runs aarch64 at 2.0, and APP's part: `wm` takes the words from `list-after`.
 
 ## Related
 
