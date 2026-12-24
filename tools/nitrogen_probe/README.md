@@ -1095,3 +1095,23 @@ A separate run points the first distributor wait at a constant RWP bit
 in unused virtual machine RAM. The test checks the tick counter, the
 selected delay and the masked PSCI call. Neither edit touches the package.
 Neither run tests the phone's actual registers or INTID 19.
+
+### Timer IRQs before scheduling (100005-KRN-0421)
+
+Use the same build function with `build_ram_kernel vector --features milestone-vector`.
+Wrap the vector ELF as above. Run
+`python3 -B "$probe/test_ram_handset.py" "$out/vector.elf" --vector --package "$out/vector.img" --guard --initrd-guard`.
+The test routes only the emulated interrupt controller and virtual timer
+to virt. It observes the original board values first. All controls use
+the same input bytes. The debugger disables the timer PPI before IRQ
+unmasking or after the first EOI. It can also inject an undefined
+instruction before unmasking or hold the first RWP high.
+
+Only IRQ is unmasked for up to one second. The scheduler does not exist
+yet. A timer delivery counts once even if multiple intervals elapsed.
+The interrupted loop must resume ten times to select the 15 s reset.
+One to nine returns select 21 s, zero select 24 s, all measured from
+the beginning of the observation window. A synchronous exception,
+FIQ or SError takes a separate 66 s return on the exception stack.
+The earlier 30 to 60 s controller waits retain their meanings.
+The test does not start secondary CPUs, user processes or storage.

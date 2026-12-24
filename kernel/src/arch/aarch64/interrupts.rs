@@ -153,7 +153,7 @@ pub unsafe fn init() {
 }
 
 // Test kernel only: poll the CPU interface with IRQs masked. Only the timer PPI advances TICKS, never an SGI.
-#[cfg(feature = "milestone-gic")]
+#[cfg(all(feature = "milestone-gic", not(feature = "milestone-vector")))]
 pub unsafe fn milestone_gic() -> ! {
     init();
     let limit = super::clock::tsc_hz().div_ceil(10);
@@ -168,6 +168,38 @@ pub unsafe fn milestone_gic() -> ! {
     }
     crate::serial_print("MIND CORE KERNEL: MILESTONE: NO TIMER TICK IN 100 MS\n");
     super::cpu::milestone_reset(24)
+}
+
+// One delivery per timer IRQ, even when rearm catches up several elapsed ticks (100005-KRN-0421).
+#[cfg(feature = "milestone-vector")]
+static MILESTONE_VECTOR_TICKS: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "milestone-vector")]
+#[inline(never)]
+pub unsafe fn milestone_interrupt(sp: usize) -> usize {
+    let before = TICKS.load(Ordering::Relaxed);
+    super::context::event(sp);
+    if TICKS.load(Ordering::Relaxed) != before { MILESTONE_VECTOR_TICKS.fetch_add(1, Ordering::Relaxed); }
+    sp
+}
+
+// Only the interrupted loop can credit a return through eret. Leave debug, SError and FIQ masked throughout.
+#[cfg(feature = "milestone-vector")]
+#[inline(never)]
+pub unsafe fn milestone_vector() -> ! {
+    let start = super::clock::count();
+    let limit = super::clock::tsc_hz();
+    let (mut seen, mut returned) = (0, 0);
+    asm!("msr daifset, #0xf", "msr daifclr, #2", "isb", options(nostack));
+    while returned < 10 {
+        let ticks = MILESTONE_VECTOR_TICKS.load(Ordering::Relaxed);
+        if super::clock::count().wrapping_sub(start) >= limit { break; }
+        if ticks != seen { seen = ticks; returned += 1; }
+        core::hint::spin_loop();
+    }
+    asm!("msr daifset, #2", "isb", options(nostack));
+    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: MILESTONE: TIMER PPI VECTOR RETURNS {}\n", returned));
+    super::cpu::milestone_reset_from(start, match returned { 10 => 15, 0 => 24, _ => 21 })
 }
 
 /// This CPU's redistributor: the one whose GICR_TYPER names the CPU's affinity (issue 203).

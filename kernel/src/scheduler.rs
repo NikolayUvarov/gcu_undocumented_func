@@ -2217,6 +2217,9 @@ pub fn spawn_init() -> Result<u64, &'static str> {
 }
 
 pub extern "C" fn interrupt(sp: usize) -> usize {
+    #[cfg(all(target_arch = "aarch64", feature = "milestone-vector"))]
+    unsafe { interrupts::milestone_interrupt(sp) }
+    #[cfg(not(all(target_arch = "aarch64", feature = "milestone-vector")))]
     unsafe {
         let cpu = cpu::id();
         let event = context::event(sp);

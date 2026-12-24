@@ -1,5 +1,5 @@
 {
-  "budget": 9252,
+  "budget": 9305,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -155,6 +155,11 @@
       "date": "2026-12-23",
       "to": 9252,
       "why": "100005-KRN-0420 review (5 more aarch64 lines, 25 in all). The privileged identity map, cache invalidation for the first table walk and switching translation on before the first kernel lock belong at CPU entry. No task exists yet (MC-1.2). 9252 lines after recount, no spare room added."
+    },
+    {
+      "date": "2026-12-24",
+      "to": 9305,
+      "why": "100005-KRN-0421 (50 aarch64 and 3 common lines). Only EL1 can handle the first IRQ before scheduling, restore its frame and distinguish returns from missing PPIs or an exception. The milestone-vector probe is absent from ordinary kernels. 9305 lines after recount, no spare room added (MC-1.2)."
     }
   ]
 }
