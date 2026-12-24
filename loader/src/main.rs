@@ -7,7 +7,7 @@ mod page;
 use page::Page;
 #[path = "../../common/words.rs"]
 mod words;
-use words::{Word, Words};
+use words::{Window, Word, Words};
 use core::fmt::Write;
 use mind::abi::*;
 use mind::fs::{self, File};
@@ -708,10 +708,18 @@ impl Launcher {
 // The raw request words of program `name`: REQUEST_* and the second word (mind::process::more, 1.13).
 fn request_words(name: &str) -> Result<(u32, u32), loader::Error> {
     let (file, _, _) = open(name.as_bytes()).map_err(|error| match error { Error::NotFound => loader::Error::NotFound, Error::Other(ERR_IO) => loader::Error::Unreadable, _ => loader::Error::Invalid })?;
-    let allow_small = file.size() <= IMAGE_SECTION_FALLBACK_MAX;
-    let note = request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or(0), allow_small);
+    let (note, answered) = note_of(&file);
+    if !answered { return Err(loader::Error::Unreadable); }
     let (flags, _, more) = note.map_err(|why| { refused(name, why); loader::Error::Invalid })?;
     Ok((flags, more))
+}
+
+// The request note of an open program file, and whether its drive answered every read.
+fn note_of(file: &File) -> (Result<(u32, u32, u32), &'static str>, bool) {
+    let (mut window, mut answered) = (Window::new(), true);
+    let mut read = |at: usize, out: &mut [u8]| window.read(at, out, |at, bytes| file.read_at(at, bytes).unwrap_or_else(|_| { answered = false; 0 }));
+    let note = request_flags(&mut read, file.size() <= IMAGE_SECTION_FALLBACK_MAX);
+    (note, answered)
 }
 
 fn requests(name: &str) -> Result<u32, loader::Error> { request_words(name).map(|words| words.0) }
@@ -748,12 +756,10 @@ fn each_program(kept: &mut Kept, mut visit: impl FnMut(loader::Program)) {
 fn word_of(name: &[u8], size: u64) -> Word {
     let file = match open(name) { Ok((file, _, _)) => file, Err(Error::NotFound) => return Word::None, Err(_) => return Word::Unread };
     if file.size() as u64 != size { return Word::Unread; }
-    let mut answered = true;
-    let note = request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or_else(|_| { answered = false; 0 }), file.size() <= IMAGE_SECTION_FALLBACK_MAX);
-    match note {
-        _ if !answered => Word::Unread,
-        Ok((flags, _, _)) => Word::Read(flags),
-        Err(why) => { refused(core::str::from_utf8(name).unwrap_or("?"), why); Word::None }
+    match note_of(&file) {
+        (_, false) => Word::Unread,
+        (Ok((flags, _, _)), _) => Word::Read(flags),
+        (Err(why), _) => { refused(core::str::from_utf8(name).unwrap_or("?"), why); Word::None }
     }
 }
 
@@ -764,8 +770,9 @@ fn unread(kept: &Kept) -> bool { !kept.listed() || kept.next().is_some() }
 
 // That turn: the first one reads the directory, each other one program's note. The words are for the lists alone: a
 // launch and `inspect*` read the file (MC-3.11). `first`: when the reading began and its longest turn, which is what a
-// request may wait for it, for one line of the log.
-fn read_next(kept: &mut Kept, first: &mut Option<(usize, usize)>) {
+// request may wait for it, for one line of the log. Returns how long to rest: as long as the turn took, so that the
+// loader has at most half of a slow disk's time.
+fn read_next(kept: &mut Kept, first: &mut Option<(usize, usize)>) -> u32 {
     let began = mind::time::uptime_ms();
     match kept.next() {
         None => each_program(kept, |_| {}),
@@ -773,9 +780,11 @@ fn read_next(kept: &mut Kept, first: &mut Option<(usize, usize)>) {
     }
     let now = mind::time::uptime_ms();
     if let Some((_, longest)) = first { *longest = (*longest).max(now - began); }
-    if unread(kept) { return; }
+    let rest = (now - began).clamp(1, 1000) as u32;
+    if unread(kept) { return rest; }
     let (read, none) = kept.counts();
     if let Some((since, longest)) = first.take() { mind::println!("[LOADER] REQUEST WORDS OF {} PROGRAMS READ IN {} MS, {} WITHOUT ONE; THE LONGEST TURN {} MS", read, now - since, none, longest); }
+    rest
 }
 
 // `list`: the first 128 the directory gives; a cut list is logged once, as `list-after` gives every one (000-KRN-0339).
@@ -848,8 +857,8 @@ fn main(info: &'static BootInfo) {
         // a request the next is waited for longer, so a launch, which is several, waits for one turn at most.
         let reading = unread(kept);
         let request = match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if reading { quiet } else { 0 }) {
-            Ok(request) => { quiet = QUIET_MS; request }
-            Err(_) => { quiet = 1; if reading { read_next(kept, &mut first); } continue }
+            Ok(request) => { quiet = quiet.max(QUIET_MS); request }
+            Err(_) => { if reading { quiet = read_next(kept, &mut first); } continue }
         };
         let owner = request.sender;
         // A helpers-only client (the updater's, 109-KRN-0117) may list, inspect and start helpers, and start no program.

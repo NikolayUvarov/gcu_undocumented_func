@@ -1,6 +1,23 @@
 // The request words of the boot disk's programs, kept by name and size with no heap (000-KRN-0433): the loader reads one
 // program's note a turn and gives the words with its lists. Free of the loader, for tests/words_host.rs.
 
+/// A file read through a window of 512 bytes, which hold an ELF header and eight program headers: a note is found in two
+/// reads of the file instead of one for each field.
+pub struct Window { bytes: [u8; 512], at: usize, len: usize }
+
+impl Window {
+    pub const fn new() -> Self { Self { bytes: [0; 512], at: 0, len: 0 } }
+    /// Fills `out` from offset `at`, asking `file` (offset, buffer -> bytes read) only for what the window lacks.
+    pub fn read(&mut self, at: usize, out: &mut [u8], mut file: impl FnMut(usize, &mut [u8]) -> usize) -> usize {
+        if out.len() > self.bytes.len() { return file(at, out); }
+        if at < self.at || at.saturating_add(out.len()) > self.at.saturating_add(self.len) { (self.at, self.len) = (at, 0); self.len = file(at, &mut self.bytes); }
+        let from = at - self.at;
+        let got = out.len().min(self.len.saturating_sub(from));
+        out[..got].copy_from_slice(&self.bytes[from..from + got]);
+        got
+    }
+}
+
 /// What is known of a program's request word. `None`: it has none to give (its note is refused, or its name starts nothing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Word { Unread, Read(u32), None }

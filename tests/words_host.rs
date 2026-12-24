@@ -1,7 +1,7 @@
 //! common/words.rs: the loader keeps each program's request word by name and size, reads one a turn, and forgets a
 //! program that changed size or went (000-KRN-0433).
 #[path = "../common/words.rs"] mod words;
-use words::{Word, Words};
+use words::{Window, Word, Words};
 
 /// One pass over a directory: what the list gives for each program.
 fn pass<const N: usize>(words: &mut Words<N>, disk: &[(&str, u64)], whole: bool) -> Vec<Word> {
@@ -93,4 +93,38 @@ fn a_name_of_sixteen_and_one_longer() {
     let mut words: Words<4> = Words::new();
     assert_eq!(pass(&mut words, &[("fixture-kernel-l", 1), ("fixture-kernel-lo", 1)], true), [Word::Unread; 2]);
     assert_eq!(turns(&mut words, |_| Word::Read(0)), ["fixture-kernel-l"]);
+}
+
+#[test]
+fn a_window_reads_the_file_once_for_what_it_holds() {
+    let file: Vec<u8> = (0..2000u32).map(|i| (i % 251) as u8).collect();
+    let (mut window, mut reads) = (Window::new(), Vec::new());
+    let mut get = |at: usize, len: usize| {
+        let mut out = vec![0xEE; len];
+        let got = window.read(at, &mut out, |at, bytes| {
+            reads.push((at, bytes.len()));
+            let n = bytes.len().min(file.len().saturating_sub(at));
+            if n > 0 { bytes[..n].copy_from_slice(&file[at..at + n]); }
+            n
+        });
+        assert_eq!(out[..got], file[at.min(2000)..(at + got).min(2000)]);
+        got
+    };
+    // A header, eight program headers, then a note far off in three reads of its fields.
+    assert_eq!(get(0, 64), 64);
+    for i in 0..8 { assert_eq!(get(64 + 56 * i, 56), 56); }
+    assert_eq!((get(1200, 12), get(1212, 5), get(1220, 24)), (12, 5, 24));
+    // Back before the window, past its end by one byte, at the end of the file and past it, and more than it holds.
+    assert_eq!((get(1199, 4), get(1199 + 510, 3), get(1990, 24), get(3000, 8), get(100, 600)), (4, 3, 10, 0, 600));
+    assert_eq!(get(usize::MAX - 3, 12), 0, "an offset an ELF makes up");
+    assert_eq!(reads, [(0, 512), (1200, 512), (1199, 512), (1709, 512), (1990, 512), (3000, 512), (100, 600), (usize::MAX - 3, 512)]);
+}
+
+#[test]
+fn a_window_keeps_nothing_of_a_read_that_failed() {
+    let mut window = Window::new();
+    let mut out = [0u8; 4];
+    assert_eq!(window.read(0, &mut out, |_, _| 0), 0);
+    assert_eq!(window.read(0, &mut out, |_, bytes| { bytes[..4].copy_from_slice(b"\x7fELF"); 4 }), 4);
+    assert_eq!(&out, b"\x7fELF");
 }

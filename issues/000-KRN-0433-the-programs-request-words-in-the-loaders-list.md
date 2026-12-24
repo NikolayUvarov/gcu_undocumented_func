@@ -34,11 +34,12 @@ APP's part after it: `wm` takes the words from `list-after` and drops its reads 
 Made on `claude/000-KRN-0433-words-in-the-list`:
 
 - **`loader.wit` 1.15:** `program` has `note` (`unread`, `read`, `none`) and `requests`. `list` and `list-after` both give them. `none` is a service, a refused note, or a name the list cuts at 16 characters, by which nothing starts.
-- **`common/words.rs`** keeps the words of up to 512 programs by name and size, without a heap. A program past them stays `unread`, and a client reads its note as before. `tests/words_host.rs`: 7 tests.
-- **The loader** reads one program's note a turn, at once after its start. After a request it waits 50 ms without another before it reads on.
+- **`common/words.rs`** keeps the words of up to 512 programs by name and size, without a heap. A program past them stays `unread`, and a client reads its note as before. `tests/words_host.rs`: 9 tests with the window below.
+- **The loader** reads one program's note a turn, at once after its start. After a request it waits 50 ms without another before it reads on, and after a turn it rests as long as the turn took, so it has at most half of a slow disk's time.
+- **A note is found in two reads of the file** instead of eight or nine, through a window of 512 bytes. `inspect` and `inspect-requests` use it too, and answer `unreadable` when the drive fails while the note is read, no longer `invalid`.
 - **`check`** has the row "request words": every listed word against `inspect-requests`.
 
-Measured on x86-64 (QEMU 8.2.2, TCG, 2 GiB, the test disk of 77 programs and 70 services, this session's 4-CPU container):
+Measured on x86-64 before the rest and the window were added (QEMU 8.2.2, TCG, 2 GiB, the test disk of 77 programs and 70 services, this session's 4-CPU container):
 
 | | 1 CPU | 4 CPUs |
 |---|---|---|
@@ -49,7 +50,13 @@ Measured on x86-64 (QEMU 8.2.2, TCG, 2 GiB, the test disk of 77 programs and 70 
 
 **What the 50 ms are for.** A launch from the shell is several requests. With a turn between any two of them, eight launches right after the prompt took 267 to 596 ms on 1 CPU, against 215 to 351 ms without the reading. With the wait they took 195 to 257 ms while the loader read and 195 to 226 ms after it.
 
-**On aarch64** (QEMU, TCG, 4 CPUs, the `tools` suite's disk on acc2): the words of 90 programs read in 1.6 s, the longest turn 107 ms.
+**With the rest and the window**, the same way: every word after 5.3 to 6.4 s on 1 CPU and 7.9 to 8.3 s on 4, with eight launches among them; the longest turn 99 ms. Eight launches right after the prompt took 205 to 349 ms on 1 CPU and 297 to 421 ms on 4, those after the reading 205 to 360 ms and 266 to 390 ms.
+
+**Why they were added:** "aarch64: tools" ran out of time on acc2 beside another track's build (load 23 to 25 on 8 cores): `svc` waited more than 30 s for `vfs_server`, behind `virtio_blk` answering about 4 requests a second, and the loader's reads stood in the same queue. That the reads made the difference is not shown.
+
+**On a loaded host** (4 busy loops beside the 4 virtual CPUs in this session's container), 32 launches took 1.10 s in the mean with the reading under way, against 1.31 s on a tree without it (`main` b9727747c with three NET branches). So we see no slowdown there.
+
+**On aarch64, before the rest and the window** (QEMU, TCG, 4 CPUs, the `tools` suite's disk on acc2): the words of 90 programs read in 1.6 s, the longest turn 107 ms.
 
 **Passed at 7bd0a3689:** x86-64 "the window manager" (acc1), aarch64 "programs, shell and four CPUs" (acc2), and on this session's container the x86-64 suites `keys` to `iso` of "keys, shell, tools", `check`'s new row among them. The last suite there, `cameras`, fails in that container with and without this change (`camera_sound_check`, told to APP).
 
