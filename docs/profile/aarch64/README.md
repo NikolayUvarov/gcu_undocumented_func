@@ -48,6 +48,15 @@ Subsequent A733 trials have separate evidence for each build.
   Ubuntu returned. No long-term connectivity, persistent update or
   NPU guarantee follows.
 
+The A733 NPU (178-KRN-0341 part B, 178-DRV-0154) is lent only with link.conf's
+`npu-job`, which is off by default. init powers it by a checked list, lends
+`a733_npu` its page, its line SPI 65 (205-KRN-0398) and a 64 KiB pool below
+4 GiB, and stops it before a restart. A stop that does not take quarantines
+the NPU and keeps the pool. The NPU's own MMU stays off, so its command
+stream carries physical addresses: with `npu-job`, `a733_npu` and the NPU as
+a bus master are in the TCB for memory, and no isolation of the NPU is
+claimed (KRN's review, variant (b)).
+
 Variants tested as stand-ins for boards (issue 205): `highmem=on` with 6 GiB (RAM, ACPI tables, the ECAM and 64-bit PCI windows above 4 GiB), `gic-version=2` (a GICv2 with GICv2m, the Raspberry Pi 4's kind of GIC), and the boot disk on NVMe.
 
 The experimental A733 SD path (205-MOB-0025, 205-KRN-0344) binds only the

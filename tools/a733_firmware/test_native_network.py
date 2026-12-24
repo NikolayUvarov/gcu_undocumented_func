@@ -3,10 +3,18 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from package_native import bench_peer, network_files, trial_modes
+from package_native import bench_peer, link_conf, network_files, trial_modes
 
 
 class LiveNetwork(unittest.TestCase):
+    def test_link_words_are_opt_in_bring_up_steps(self):
+        self.assertEqual(link_conf([]), b'baud=460800 dev\n')
+        self.assertEqual(link_conf(['npu-identity']), b'baud=460800 dev npu-identity\n')
+        self.assertEqual(link_conf(['npu-job']), b'baud=460800 dev npu-job\n')
+        for bad in (['mmc-write'], ['npu-identity', 'npu-identity'], ['uart']):
+            with self.assertRaises(ValueError):
+                link_conf(bad)
+
     source = ('# owner comment\neffector-config 1\nserver https://example.test:9443/effector/\n'
               'pin leaf:' + '15' * 32 + '\npin spki:' + 'a7' * 32 + '\naddress 192.0.2.21\n'
               'hostname source-machine\ntoken none\nrestart-after 123\n')

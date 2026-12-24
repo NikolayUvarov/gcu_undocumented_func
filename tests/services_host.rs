@@ -218,10 +218,10 @@ fn the_proxy_starts_last_before_the_shell_after_its_broker_and_can_be_turned_off
 
 #[test]
 fn msgd_starts_last_before_the_shell_after_netpolicy_tls_and_parse_and_can_be_turned_off() {
-    // 950-KRN-0425: msgd after unred, the shell right after it; after netpolicy, tls and parse, all three of which it needs.
+    // 950-KRN-0425: msgd after unred, before a733_npu and the shell; after netpolicy, tls and parse, all three of which it needs.
     let units = units();
     assert_eq!(at(&units, "msgd"), at(&units, "unred") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "msgd") + 1);
+    assert!(at(&units, "shell") > at(&units, "msgd"));
     assert!(at(&units, "msgd") > at(&units, "netpolicy") && at(&units, "msgd") > at(&units, "tls") && at(&units, "msgd") > at(&units, "parse"));
     assert!(configurable("msgd"));
     for need in ["netpolicy", "tls", "parse"] {
@@ -229,6 +229,16 @@ fn msgd_starts_last_before_the_shell_after_netpolicy_tls_and_parse_and_can_be_tu
         let (plan, _) = parsed(&format!("disable {need}\n"));
         assert_eq!(plan.needs[at(&units, "msgd")], Some(at(&units, need)), "{need}");
     }
+}
+
+#[test]
+fn the_a733s_npu_starts_last_before_the_shell_and_can_be_turned_off() {
+    // 178-KRN-0341 part B: a733_npu after msgd, the shell right after it; configurable, and it needs no other service.
+    let units = units();
+    assert_eq!(at(&units, "a733_npu"), at(&units, "msgd") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "a733_npu") + 1);
+    assert!(configurable("a733_npu"));
+    assert!(!NEEDS.iter().any(|(name, _)| *name == "a733_npu"));
 }
 
 #[test]

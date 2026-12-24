@@ -25,6 +25,17 @@ def bench_peer(value):
     return str(ip), int(port)
 
 
+# link.conf words a bench image may carry: bring-up steps that init reads, each opt-in, never a write policy
+# (205-MOB-0023; `npu-job` lends the NPU to a733_npu, 178-KRN-0341 part B).
+LINK_WORDS = ('npu-identity', 'npu-job')
+
+
+def link_conf(words):
+    if len(set(words)) != len(words) or any(word not in LINK_WORDS for word in words):
+        raise ValueError(f'link.conf words: only {", ".join(LINK_WORDS)}, each once')
+    return ' '.join(('baud=460800 dev',) + tuple(words)).encode('ascii') + b'\n'
+
+
 def agent_files(path):
     with path.open('rb') as source:
         data = source.read(2049)
@@ -67,6 +78,8 @@ def main():
     parser.add_argument('--memory-config', type=Path)
     parser.add_argument('--effector-config', type=Path, help='pinned token-none endpoint for a Live heartbeat trial')
     parser.add_argument('--bench-peer', type=bench_peer, metavar='IPv4:PORT', help='one TCP/UDP netbench peer')
+    parser.add_argument('--link-word', action='append', default=[], metavar='WORD',
+                        help='a bring-up word for link.conf that init reads: ' + ', '.join(LINK_WORDS))
     parser.add_argument('--link-only', action='store_true', help='cable console without maintenance or remote updates')
     args = parser.parse_args()
     branch = subprocess.check_output(['git', 'branch', '--show-current'], cwd=ROOT, text=True).strip()
@@ -77,6 +90,7 @@ def main():
     try:
         modes = trial_modes(args.link_only, args.effector_config)
         network = network_files(args.effector_config, args.bench_peer)
+        link = link_conf(args.link_word)
     except ValueError as error:
         parser.error(str(error))
     payloads = make_usb_image.slots(make_usb_image.read_payloads(args.source, 'aarch64'), 'aarch64')
@@ -90,7 +104,7 @@ def main():
         value.decode('utf-8')
     # read_payloads selects executables and release data, not the owner's configuration.
     configs.update(network)
-    configs.update({'MINDTARGET': b'MIND-A733-VOLUME 1\n', 'link.conf': b'baud=460800 dev\n',
+    configs.update({'MINDTARGET': b'MIND-A733-VOLUME 1\n', 'link.conf': link,
                     'data/mode.conf': modes})
     payloads.update(configs)
     args.output.mkdir(parents=True)
