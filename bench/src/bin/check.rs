@@ -386,7 +386,7 @@ fn files(run: &mut Run) {
     own(run);
 }
 
-// The request words the loader's list gives (loader.wit 1.15, 000-KRN-0433) are the ones the files hold. The loader reads
+// The request words the loader's list gives (loader.wit 2.0, 000-KRN-0433) are the ones the files hold. The loader reads
 // one program's between two requests, so the first list may give few of them.
 fn request_words(run: &mut Run) {
     let until = mind::time::uptime_ms() + 60_000;

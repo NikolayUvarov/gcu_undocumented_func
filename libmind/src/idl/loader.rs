@@ -7,8 +7,8 @@
 //! at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416). A
 //! running installed package may start the helper programs its signed manifest names, with only the capabilities it lends
 //! and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). The lists give
-//! each program's request word, which the loader reads between its requests (1.15, 000-KRN-0433): `program` has two more
-//! fields, and its older layout is gone, so a program built before 1.15 that asks for a list is built again (MC-12.4).
+//! each program's request word, which the loader reads between its requests (2.0, 000-KRN-0433): `program` has two more
+//! fields, so its layout and the size of a list's reply changed, and a client of 1.x is refused by its version (MC-12.4).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -18,8 +18,8 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:loader";
-pub const VERSION: (u8, u8, u8) = (1, 15, 0);
-const MAJOR: usize = 1;
+pub const VERSION: (u8, u8, u8) = (2, 0, 0);
+const MAJOR: usize = 2;
 
 /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,7 +35,7 @@ impl Wire for Error {
     fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
 }
 
-/// What the loader knows of a listed program's request note (1.15): `unread`, not read yet, or not readable now: ask
+/// What the loader knows of a listed program's request note (2.0): `unread`, not read yet, or not readable now: ask
 /// again later, or `inspect-requests`; `read`, `requests` is its first word; `none`, it has no word to give: a service,
 /// a refused note (the loader's log names the reason once), or a name the list cuts at 16 characters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,7 +51,7 @@ impl Wire for Note {
     fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
 }
 
-/// A program file in the root of the boot disk. `requests` (1.15, 0 unless `note` is `read`) is for a menu: it is kept
+/// A program file in the root of the boot disk. `requests` (2.0, 0 unless `note` is `read`) is for a menu: it is kept
 /// by name and size, so a file replaced by one of the same size may have another. A launcher asks `inspect-requests`,
 /// which reads the file each time (MC-3.11).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

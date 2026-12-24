@@ -739,7 +739,7 @@ fn inspect(name: &str) -> Result<loader::Needs, loader::Error> {
     Ok(loader::Needs { console: flags & REQUEST_CONSOLE != 0, sysinfo: flags & REQUEST_SYSINFO != 0, file: flags & REQUEST_FILE != 0, lifecycle: flags & REQUEST_LIFECYCLE != 0, log: flags & REQUEST_LOG != 0, files: flags & REQUEST_FILES != 0 })
 }
 
-// The programs' request words as the lists give them (1.15, 000-KRN-0433).
+// The programs' request words as the lists give them (2.0, 000-KRN-0433).
 type Kept = Words<512>;
 
 // Each *.elf program where applications are (the disk root, or the booted slot), except the kernel; services are marked,
