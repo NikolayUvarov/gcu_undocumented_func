@@ -382,7 +382,29 @@ fn files(run: &mut Run) {
         Err(e) => fail(format!("the loader did not answer: {:?}", e)),
     };
     run.report("programs on the disk", verdict);
+    request_words(run);
     own(run);
+}
+
+// The request words the loader's list gives (loader.wit 1.15, 000-KRN-0433) are the ones the files hold. The loader reads
+// one program's between two requests, so the first list may give few of them.
+fn request_words(run: &mut Run) {
+    let until = mind::time::uptime_ms() + 60_000;
+    let list = loop {
+        let mut all = Vec::new();
+        if let Err(e) = mind::process::each_program(Endpoint::LOADER, |p| all.push(*p)) { return run.report("request words", fail(format!("the loader did not answer: {:?}", e))); }
+        let unread = all.iter().filter(|p| p.note == loader::Note::Unread).count();
+        if unread == 0 { break all; }
+        if mind::time::uptime_ms() > until { return run.report("request words", fail(format!("{} of {} still not read", unread, all.len()))); }
+        mind::time::sleep(100);
+    };
+    let other: Vec<String> = list.iter().filter_map(|p| {
+        let file = loader::inspect_requests(Endpoint::LOADER, p.name.as_str()).ok()?;
+        let given = (p.note == loader::Note::Read).then_some(p.requests);
+        (file.ok() != given).then(|| format!("{}: listed {:?}, in the file {:?}", p.name.as_str(), given, file))
+    }).collect();
+    let read = list.iter().filter(|p| p.note == loader::Note::Read).count();
+    run.report("request words", if other.is_empty() && read > 0 { pass(format!("{} programs listed with their word, {} without one", read, list.len() - read)) } else { fail(other.join("; ")) });
 }
 
 // Its own directory, system/own/check/ (000-KRN-0170): each run counts itself there, and lists what is there, so a
