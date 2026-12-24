@@ -635,6 +635,11 @@ impl Scheduler {
         let created = (FIRST_ENDPOINT..self.endpoints.len()).filter(|&e| self.endpoints[e] && self.endpoint_owner[e] == Some((slot, pid))).count();
         created + self.tasks.iter().flatten().filter(|t| t.state != State::Exited && t.parent == Some((slot, pid))).map(|t| t.quota_endpoints).sum::<usize>()
     }
+    // Whether `more` endpoints pass the quota of the task in `slot`, once those that nothing names any more are swept (000-KRN-0428).
+    fn endpoints_over(&mut self, slot: usize, more: usize) -> bool {
+        let over = |s: &Self| s.used_endpoints(slot) + more > s.tasks[slot].as_ref().unwrap().quota_endpoints;
+        over(self) && { self.sweep_endpoints(); over(self) }
+    }
     fn live(&self, slot: usize) -> bool { slot != 0 && self.tasks[slot].as_ref().is_some_and(|t| t.state != State::Exited) }
     // How child `pid` of the task in `slot` (`parent`) ended: from its entry until it is reclaimed, then from the last ones.
     fn ended_child(&self, slot: usize, parent: u64, pid: u64) -> Option<usize> {
@@ -1023,7 +1028,12 @@ impl Scheduler {
         // Tree entries nothing holds or derives from any more are forgotten, a few each pass (000-KRN-0104).
         self.sweep_tree();
         if self.orphans.is_empty() && self.orphans.capacity() != 0 { self.orphans = Vec::new(); } // an empty list holds no heap memory
-        let mut used = alloc::vec![false; self.endpoints.len()]; used[..FIRST_ENDPOINT].fill(true);
+        self.sweep_endpoints();
+    }
+
+    // Frees the endpoints that no capability and no line names any more: at each pass of the reaper, and before a refusal at the quota.
+    fn sweep_endpoints(&mut self) {
+        let used = &mut self.endpoints; used.fill(false); used[..FIRST_ENDPOINT].fill(true);
         for task in self.tasks.iter().flatten() { for cap in task.cspace.iter().flatten().chain(task.pending_cap.as_ref().map(|p| &p.cap)) { if let Capability::Endpoint(id, _, _) = cap { used[*id] = true; } } }
         for b in self.irq_bind.iter().flatten().flatten() { used[b.ep] = true; }
         for (ep, owner) in self.endpoint_owner.iter_mut().enumerate() { if !used[ep] { *owner = None; } }
@@ -1035,7 +1045,6 @@ impl Scheduler {
             used.truncate(keep); used.shrink_to_fit();
             self.endpoint_owner.truncate(keep); self.endpoint_owner.shrink_to_fit(); self.accounting.endpoint.truncate(keep); self.accounting.endpoint.shrink_to_fit();
         }
-        self.endpoints = used;
     }
 
     // FIRMWARE_VARIABLE (351-KRN-0027): the request is copied in, the firmware sees only kernel memory, the answer is
@@ -1795,12 +1804,13 @@ impl Scheduler {
             let payer = self.find(pid).filter(|&s| self.live(s) && self.descends_from(s, slot)).ok_or(ERR_NOT_FOUND)?;
             Some((payer, pid))
         } else { None };
+        if self.endpoints_over(slot, (request.msg[3] >> 32) & 0xFFFF) { return Err(ERR_LIMIT); }
         let spawner = self.tasks[slot].as_ref().unwrap();
         // The child's memory quota is at most its payer's and the spawner's: the subtree's memory is charged to all (MC-3.13, 264-KRN-0358).
         let max_memory = charged.map_or(spawner.memory_quota, |(s, _)| self.tasks[s].as_ref().unwrap().memory_quota.min(spawner.memory_quota));
         let memory = match request.msg[3] >> 48 { 0 => HEAP_MAX_BYTES.min(max_memory), SPAWN_MEMORY_ALL => max_memory, mib => mib << 20 };
         let quotas = ((request.msg[3] >> 16) & 0xFFFF, (request.msg[3] >> 32) & 0xFFFF, memory);
-        if self.used_tasks(slot) + 1 + quotas.0 > spawner.quota_tasks || self.used_endpoints(slot) + quotas.1 > spawner.quota_endpoints || memory > max_memory { return Err(ERR_LIMIT); }
+        if self.used_tasks(slot) + 1 + quotas.0 > spawner.quota_tasks || memory > max_memory { return Err(ERR_LIMIT); }
         let parent = Some((slot, spawner.pid));
         let task = self.tasks[slot].as_ref().unwrap();
         if length == 0 || length > NAME_MAX + 1 + ARGS_MAX || count > SPAWN_GRANTS_MAX || !task.space.validate_read(request.arg1, length) { return Err(ERR_INVALID); }
@@ -2345,8 +2355,8 @@ impl Scheduler {
                 self.next_wake = self.next_wake.min(deadline); return self.select(sp, cpu);
             }
             SYSCALL_EXIT => { self.terminate(leader, true, EXIT_NORMAL | (request.arg1 & 0xFF_FFFF) << 8); return self.select(sp, cpu); }
+            SYSCALL_ENDPOINT_CREATE if self.endpoints_over(leader, 1) => Err(ERR_LIMIT),
             SYSCALL_ENDPOINT_CREATE => match (self.new_endpoint(), Self::room(task)) {
-                _ if self.used_endpoints(leader) >= task.quota_endpoints => Err(ERR_LIMIT),
                 (Some(ep), Some(_)) => { self.endpoints[ep] = true; self.endpoint_owner[ep] = Some((leader, task.pid)); let node = self.root(); Ok(Self::insert(task, Capability::Endpoint(ep, ENDPOINT_ALL, 0), node).unwrap()) }
                 _ => Err(ERR_NO_SLOT),
             },

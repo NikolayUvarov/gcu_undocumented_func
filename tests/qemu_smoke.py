@@ -3735,6 +3735,14 @@ def busy_suite(vm):
     fixture = vm.command("logs 1")
     require(fixture, "BUSY FIXTURE")
     avx_expected(vm, fixture)
+    # A dropped endpoint's quota is back for the next create though no CPU is ever idle: app2 on each never waits (000-KRN-0428).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    vm.send("memtest recreate 1000\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest recreate 1000\n")
+    require(out, "[MEMTEST] RECREATED 1000 TIMES, QUOTA=4 REFUSED=0 ")
+    print(re.search(r"\[MEMTEST\] RECREATED.*", out)[0].strip())
+    for spinner in spinners:
+        require(vm.command(f"kill {spinner}"), f"KILLED PID={spinner}")
     # Scheduling budget (C7): 20 ms per 100 ms keeps the busy loop near 20 % of its CPU (enforced at the 10 ms tick).
     require(vm.command("budget 1 20 100"), "BUDGET PID=1 20 MS PER 100 MS")
     def run_ms():

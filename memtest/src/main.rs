@@ -104,6 +104,22 @@ fn endpoints() {
     loop { mind::time::sleep(1000); }
 }
 
+// Fills its endpoint quota, then drops one endpoint and creates another `n` times: the quota is back at once, whatever the
+// CPUs do (000-KRN-0428).
+fn recreate(n: usize) {
+    let mut held = alloc::vec::Vec::new();
+    while let Ok(endpoint) = Endpoint::create() { held.push(endpoint); }
+    let (quota, mut refused, mut longest, mut total) = (held.len(), 0, 0, 0);
+    for _ in 0..n {
+        if let Some(endpoint) = held.pop() { let _ = ipc::drop_cap(endpoint.0); }
+        let start = mind::time::monotonic_ns();
+        match Endpoint::create() { Ok(endpoint) => held.push(endpoint), Err(_) => refused += 1 }
+        let took = mind::time::monotonic_ns() - start;
+        longest = longest.max(took); total += took;
+    }
+    mind::println!("[MEMTEST] RECREATED {} TIMES, QUOTA={} REFUSED={} AVERAGE {} NS LONGEST {} US", n, quota, refused, total / n.max(1) as u64, longest / 1000);
+}
+
 // Whether the contents are the pattern, and their sum, from one word in every 512 bytes (emulation is slow).
 fn check(memory: &[u8]) -> (bool, u64) {
     (0..memory.len() / 512).fold((true, 0u64), |(ok, s), n| {
@@ -780,7 +796,7 @@ fn pkg_hub(hold: bool) {
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     if let Some((index, argument)) = mind::process::worker() { return work(index, argument); }
-    mind::about!("memtest — test program of task memory beyond the kernel arena: large heaps and shared read-only objects.\nUsage: memtest alloc <MiB> | memtest hold <MiB> | memtest share <MiB> | memtest fill | memtest endpoints | memtest workers <n> [hold|fault] | memtest big <MiB> [hold] | memtest load <path> [workers] | memtest naps <ms>");
+    mind::about!("memtest — test program of task memory beyond the kernel arena: large heaps and shared read-only objects.\nUsage: memtest alloc <MiB> | memtest hold <MiB> | memtest share <MiB> | memtest fill | memtest endpoints | memtest recreate <n> | memtest workers <n> [hold|fault] | memtest big <MiB> [hold] | memtest load <path> [workers] | memtest naps <ms>");
     let mut words = mind::process::args_str().split_whitespace();
     let (command, mib) = (words.next().unwrap_or(""), words.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(16));
     match command {
@@ -790,6 +806,7 @@ fn main(_info: &'static BootInfo) {
         "share" => share(mib),
         "fill" => fill_all(),
         "endpoints" => endpoints(),
+        "recreate" => recreate(mib),
         "child" => child(),
         "workers" => workers(mib.min(7), words.next().unwrap_or("")),
         "naps" => naps(mib as u64),
@@ -805,6 +822,6 @@ fn main(_info: &'static BootInfo) {
         "pkg-worker" => pkg_worker(mib, words.next().and_then(|s| s.parse().ok()).unwrap_or(0)),
         "pkg-hub" => pkg_hub(mind::process::args_str().split_whitespace().nth(1) == Some("hold")),
         "load" => { let path = mind::process::args_str().split_whitespace().nth(1).unwrap_or(""); load(path, words.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(7)) }
-        _ => mind::println!("USAGE: MEMTEST ALLOC <MiB> | MEMTEST HOLD <MiB> | MEMTEST SHARE <MiB> | MEMTEST FILL | MEMTEST ENDPOINTS | MEMTEST WORKERS <n> [HOLD|FAULT] | MEMTEST BIG <MiB> | MEMTEST LOAD <PATH> [WORKERS] | MEMTEST NAPS <MS>"),
+        _ => mind::println!("USAGE: MEMTEST ALLOC <MiB> | MEMTEST HOLD <MiB> | MEMTEST SHARE <MiB> | MEMTEST FILL | MEMTEST ENDPOINTS | MEMTEST RECREATE <n> | MEMTEST WORKERS <n> [HOLD|FAULT] | MEMTEST BIG <MiB> | MEMTEST LOAD <PATH> [WORKERS] | MEMTEST NAPS <MS>"),
     }
 }
