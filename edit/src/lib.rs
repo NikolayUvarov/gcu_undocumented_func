@@ -4,7 +4,7 @@
 #![no_std]
 extern crate alloc;
 
-pub use mind::{abi, fs as volumes, keys, pattern, regex, tui};
+pub use mind::{abi, chooser, keys, pattern, regex, tui};
 
 pub mod across;
 pub mod buffer;

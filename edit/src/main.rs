@@ -12,12 +12,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 use edit::across::Files;
 use edit::buffer::{Buffer, LIMIT};
-use edit::document::parent;
-use edit::editor::{Editor, Entry, Outcome};
+use edit::chooser::{parent, Entry};
+use edit::editor::{Editor, Outcome};
 use mind::abi::*;
-use mind::fs::{self, Dir, Error, File};
+use mind::fs::{self, Error, File};
 use mind::input::KeyOrPointer;
 use mind::ipc::Endpoint;
+use mind::staged::{self, describe};
 use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
 
@@ -27,16 +28,6 @@ mind::entry!(main);
 
 /// Bytes written to the disk at once.
 const PART: usize = 1 << 20;
-
-fn describe(error: Error) -> String {
-    match error {
-        Error::Denied | Error::ReadOnly => String::from("denied: the editor may change only its file's directory, where you may"),
-        Error::NoSpace => String::from("the disk is full"),
-        Error::NotFound => String::from("no such directory"),
-        Error::Name | Error::Invalid => String::from("invalid name"),
-        other => format!("{:?}", other),
-    }
-}
 
 // The file's text and whether it may be changed in place; a missing file is a new, empty one.
 fn load(path: &str) -> Result<(Vec<u8>, bool), String> {
@@ -72,34 +63,13 @@ impl Files for Disk {
     fn open(&mut self, path: &str) -> Result<Box<dyn Source>, String> { File::open(path).map(|file| Box::new(Reading(file)) as Box<dyn Source>).map_err(describe) }
 }
 
-// Writes a staging file of its own, flushes it, then puts it in place of `path` (FAT has no atomic replace: if the rename
-// fails after the old file is gone, the text is in the staging file).
 fn save(path: &str, text: &Buffer) -> Result<usize, String> {
-    // A staging file of its own: name.tmp, else name.tmp1, …, never one that exists (175-APP-0035).
-    let mut staged = None;
-    for n in 0..100 {
-        let name = if n == 0 { format!("{}.tmp", path) } else { format!("{}.tmp{}", path, n) };
-        match File::open_mode(&name, fs::MODE_WRITE | fs::MODE_CREATE | fs::MODE_NEW) {
-            Ok(file) => { staged = Some((file, name)); break; }
-            Err(Error::Exists) => continue,
-            Err(error) => return Err(describe(error)),
-        }
-    }
-    let Some((mut file, temporary)) = staged else { return Err(format!("{}.tmp to {}.tmp99 all exist", path, path)) };
-    let written = (|| -> Result<(), Error> {
+    staged::write(path, |file| {
         // A part at a time: no second copy of a large text is held.
         let mut part = vec![0u8; PART.min(text.len())];
         for at in (0..text.len()).step_by(PART) { let got = text.read(at, &mut part); file.write_at(at, &part[..got])?; }
-        file.flush()
-    })();
-    drop(file);
-    if let Err(error) = written { let _ = fs::remove(&temporary); return Err(describe(error)); }
-    match fs::remove(path) {
-        Ok(()) | Err(Error::NotFound) => {}
-        Err(error) => { let _ = fs::remove(&temporary); return Err(describe(error)); }
-    }
-    fs::rename(&temporary, path).map_err(|error| format!("{} (the text is in {})", describe(error), temporary))?;
-    Dir::root(fs::split(path).0).and_then(|root| root.flush()).map_err(describe)?;
+        Ok(())
+    })?;
     Ok(text.len())
 }
 

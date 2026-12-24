@@ -4,7 +4,6 @@ use crate::buffer::{decode, Buffer, Refused};
 use crate::regex::{Regex, Replacement, Search};
 use crate::tui::syntax::{self, Kind, Language, State};
 use crate::tui::{Grid, Rect, Theme};
-use crate::volumes::on_vfs;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -32,18 +31,6 @@ pub struct Document {
 
 fn is_word(c: char) -> bool { c.is_alphanumeric() || c == '_' }
 fn after_tab(column: usize, tab: usize) -> usize { (column / tab + 1) * tab }
-
-/// The directory a path lies in, as the path names it: `ram:` of `ram:a`, `data` of `data/a`, nothing of `a`.
-pub fn parent(path: &str) -> &str { path.rfind('/').map_or_else(|| path.find(':').map_or("", |colon| &path[..=colon]), |slash| &path[..slash]) }
-/// The path of `name` in the directory `dir`.
-pub fn join(dir: &str, name: &str) -> String { let mut path = String::from(dir); if !dir.is_empty() && !dir.ends_with(':') { path.push('/'); } path.push_str(name); path }
-/// Whether two paths name one file: the FAT volumes do not tell letters' cases apart, the store's do.
-pub fn same(a: &str, b: &str) -> bool {
-    let volume = |path: &str| path.find(':').map_or(0, |colon| colon + 1);
-    let ((first, a), (second, b)) = (a.split_at(volume(a)), b.split_at(volume(b)));
-    let (a, b) = (a.trim_start_matches('/'), b.trim_start_matches('/'));
-    first.eq_ignore_ascii_case(second) && (a == b || on_vfs(first.trim_end_matches(':')) && a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase)))
-}
 
 impl Document {
     pub fn new(text: Vec<u8>, path: &str, read_only: bool) -> Self {

@@ -17,7 +17,9 @@ mod mask;
 #[path = "../libmind/src/pattern.rs"]
 mod pattern;
 #[path = "../libmind/src/fs/volumes.rs"]
-mod volumes;
+mod fs;
+#[path = "../libmind/src/chooser.rs"]
+mod chooser;
 #[path = "../edit/src/buffer.rs"]
 mod buffer;
 #[path = "../edit/src/document.rs"]
@@ -373,6 +375,13 @@ fn navigation_open_run_and_view() {
     fm.key(code(KEY_ENTER), &mut disk);
     assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("gallery"), Some("IMG 1.JPG")));
     for (name, is) in [("a.jpeg", true), ("a.png", true), ("a.BMP", true), ("a.avi", true), ("a.gif", false), (".png", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_picture(), is, "{}", name); }
+    // A table is calc's (259-APP-0291).
+    disk.add_file("Costs.ODS", b"");
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("Costs.ODS"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("calc"), Some("Costs.ODS")));
+    for (name, is) in [("a.csv", true), ("a.tsv", true), ("a.xlsx", false), (".ods", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_table(), is, "{}", name); }
     let text = disk.files.iter().find(|f| f.0 == "readme.txt").unwrap().1.borrow().clone();
     disk.add_file("readme.md", &text);
     fm.key(ctrl('r'), &mut disk);

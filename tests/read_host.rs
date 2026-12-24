@@ -44,7 +44,7 @@ mod html;
 mod archive;
 #[path = "../read/src/book.rs"]
 mod book;
-#[path = "../read/src/charset.rs"]
+#[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../read/src/css.rs"]
 mod css;
