@@ -408,6 +408,7 @@ pub fn features() -> u64 {
 }
 /// Code was written to memory a task will execute: x86 keeps instruction fetches coherent.
 pub fn code_written() {}
+pub unsafe fn code_copied(_start: usize, _len: usize) {}
 /// Whether `pointer` is a canonical user-half address for IA32_FS_BASE (650-KRN-0354).
 pub fn valid_tls(pointer: u64) -> bool { pointer >> 47 == 0 }
 pub unsafe fn read_tls() -> u64 { rdmsr(0xc000_0100) }
