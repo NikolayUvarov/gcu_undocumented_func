@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-24, A128 deferred completion, 185 of 1603 without ACK, rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-24, B129 timing baseline, 153 of 333 without ACK, rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -624,3 +624,7 @@ sets of counters on the paired handset and verify wired recovery.
 ### A128, 2026-12-24 UTC
 
 [A128 on the handset](../docs/boards/poco-c40-wifi.md#a128-deferred-data-completion-2026-12-24-utc). A128 held one data descriptor until completion. Twelve initial frames lacked an ACK, then DHCP succeeded after 114.904 s. Completion timing and radio recovery remain open.
+
+### B129, 2026-12-24 UTC
+
+[B129 on the handset](../docs/boards/poco-c40-wifi.md#b129-paired-timing-baseline-2026-12-24-utc). Two authentication attempts exhausted the management retry budget. Data loss persisted after DHCP. The first twenty data completions were measured without changing radio parameters.

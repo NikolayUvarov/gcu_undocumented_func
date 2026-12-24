@@ -1605,3 +1605,51 @@ SHA-256 of the signed release and private evidence, in order
 - 128 cycle2-wifi2.log `10e70b8c6c80528beb65c44794ac5016f34b04438d636868132afddcf9f8b334`
 - 128 cycle2-wifi3.log `725a1b2b021fc598fa938f14ac10ff894852436a3fe12a9e77b5b8d88a8203da`
 - 128 cycle2-restored.log `8006b32966acd7e59c78bd457bea4d48bb0d27d383fa03bb74e8e2276b731de2`
+
+### B129 paired timing baseline (2026-12-24 UTC)
+
+On the same SD56 handset, Effector installed 42b0ed653 via USB,
+confirmed BOOT1 sequence 362 at 12.041 s, A128 retained. The station
+matches 4341e94a9. Its additional diagnostics measure wall time from
+a successful post observed by the service to its observation of the
+completion. That includes scheduling. The data descriptor always
+uses CE4 and TID 0. The firmware chooses the rate. No per-frame rate
+is decoded. The service refuses scans while linked. No handover of
+the station to another AP was reported.
+
+Three scans missed the saved network. At 48.773 and 60.065 s the
+48-byte authentication transmission ended with management status 3
+(no ACK), two retries, no early reply. Both keys were confirmed at
+71.342 s. The first three data frames had no ACK. DHCP succeeded
+at 107.862 s. Of the first twenty data completions, the twelve with
+ACK had a median of 25.075 ms (0.581–222.375), the eight without
+one 197.876 ms (160.446–246.947). This is a diagnostic sample,
+not a measurement of airtime.
+
+With USB still physically attached, pausing its host relay moved
+the default to card 2 at 160.908 s. One fresh Effector log arrived,
+then no fresh idle heartbeat within 45 s. Default card 0 returned
+at 243.011 s. A second pause lasted 95 s, one log request queued at
+32.81 s expired. Card 2 was default from 347.448 to 446.594 s.
+The relay recovered automatically and a fresh USB log was checked
+after each pause. Both wireless trials missed their acceptance
+criterion on this boot.
+
+The first eight full minute intervals had 336 taken at both ends
+of the stack to WLAN call, no unanswered, refused or lost replies,
+three held drops, 333 posts and 333 completions (180 ACK, 153 no
+ACK). 141 of 12,152 busy responses landed in the same monotonic
+millisecond as the previous busy response for the same pending
+post. Those include the immediate retry with an empty queue.
+In the complete wireless interval [360, 420) s the radio reported
+3,212 busy (28 in the same millisecond), 83 posts, 82 completions
+(32 ACK, 50 no ACK), mean 160.293 ms, maximum 347.041 ms.
+A post can complete in the next interval.
+
+Private evidence SHA-256
+
+- B129 signed release `0e39939eff96fbaeb07dbc8dc5bd3c5ebde8d9057ad05192d95da161dd261ba0`
+- Confirmation log `4ec600602657f38567aa30e5cadd9ba2e451d13a5d3dd32689c0e69f67b22af3`
+- First wireless log `ce5d585e63b9ef05ef6e721478253ef73143e7838f03140ceb3efac3f33c4a1a`
+- 95 s host trial `2a109ab27527272bc682fe340c80816f2ec32322df7a8980efd90462974b16f5`
+- Full 500.142 s log before the next update `3fb7d07fa5fa5df1bfcd11009125bf00e2b9af11199ef1845d34c0c2898ade23`
