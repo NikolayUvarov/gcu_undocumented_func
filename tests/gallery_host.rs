@@ -1,5 +1,5 @@
 //! Host tests of `gallery` (267-APP-0281): the order and the grid of the pictures, the thumbnails kept, how a picture lies
-//! and which part of it is shown, what EXIF says, the names and the trash.
+//! and which part of it is shown, what EXIF says, the names and the trash, and the clock of a video (267-APP-0283).
 #![allow(dead_code)]
 extern crate alloc;
 #[path = "../libmind/src/bmp.rs"]
@@ -19,6 +19,8 @@ mod png;
 mod album;
 #[path = "../gallery/src/cache.rs"]
 mod cache;
+#[path = "../gallery/src/clock.rs"]
+mod clock;
 #[path = "../gallery/src/exif.rs"]
 mod exif;
 #[path = "../gallery/src/look.rs"]
@@ -40,9 +42,10 @@ fn stamp(year: u32, month: u32, day: u32, hour: u32) -> u32 { ((year - 1980) << 
 fn listed(path: &str, modified: u32) -> File { File { path: path.into(), size: 1, modified } }
 
 #[test]
-fn names_tell_pictures() {
-    for (name, parts) in [("a.jpg", Some(("a", ".jpg"))), ("IMG_1.JPG", Some(("IMG_1", ".JPG"))), ("вид.из окна.png", Some(("вид.из окна", ".png"))), ("x.Jpeg", Some(("x", ".Jpeg"))), ("s.bmp", Some(("s", ".bmp"))),
+fn names_tell_pictures_and_videos() {
+    for (name, parts) in [("a.jpg", Some(("a", ".jpg"))), ("IMG_1.JPG", Some(("IMG_1", ".JPG"))), ("вид.из окна.png", Some(("вид.из окна", ".png"))), ("x.Jpeg", Some(("x", ".Jpeg"))), ("s.bmp", Some(("s", ".bmp"))), ("v.1.AVI", Some(("v.1", ".AVI"))),
         (".jpg", None), ("a.gif", None), ("jpg", None), ("", None), ("a.jpg.txt", None)] { assert_eq!(names::split(name), parts, "{name}"); }
+    for (path, is) in [("data/videos/a.avi", true), ("A.Avi", true), ("a.avi.jpg", false), ("data.avi/a", false), ("avi", false), ("", false)] { assert_eq!(names::is_video(path), is, "{path}"); }
     for (path, dir, name) in [("data/photos/a.jpg", "data/photos", "a.jpg"), ("ram:a.jpg", "ram:", "a.jpg"), ("ram:b/a.jpg", "ram:b", "a.jpg"), ("a.jpg", "", "a.jpg")] {
         assert_eq!(names::part(path), (dir, name));
         assert_eq!(names::join(dir, name), path);
@@ -96,8 +99,9 @@ fn the_grid_finds_its_tiles() {
 #[test]
 fn thumbnails_are_kept_and_made_again_after_a_change() {
     let source = cache::Source { path: "data/photos/Вид 1.jpg", size: 1234, modified: stamp(2026, 12, 24, 9) };
-    let kept = cache::write(source, (4000, 3000), b"JPEG");
-    assert_eq!(cache::read(&kept, source), Some(((4000, 3000), &b"JPEG"[..])));
+    let shown = cache::Shown { size: (4000, 3000), ms: 61_500 };
+    let kept = cache::write(source, shown, b"JPEG");
+    assert_eq!(cache::read(&kept, source), Some((shown, &b"JPEG"[..])));
     // Of a file written again, of another size, of another file under the same name: made anew.
     for other in [cache::Source { size: 1235, ..source }, cache::Source { modified: source.modified + 1, ..source }, cache::Source { path: "data/photos/Вид 2.jpg", ..source }] { assert_eq!(cache::read(&kept, other), None); }
     for cut in 0..kept.len() - 4 { assert_eq!(cache::read(&kept[..cut], source), None, "{cut}"); }
@@ -214,6 +218,63 @@ fn a_picture_is_fitted_and_never_enlarged() {
 }
 
 #[test]
+fn a_video_fills_the_area() {
+    let look = |size, area| Look::new(size, area).filling();
+    assert_eq!((look((64, 48), (1280, 700)).total(), look((64, 48), (1280, 700)).part()), ((933, 700), (173, 0, 933, 700)));
+    assert_eq!((look((640, 480), (320, 600)).total(), look((640, 480), (320, 600)).percent()), ((320, 240), 50));
+    assert_eq!(look((9000, 1), (300, 200)).total(), (300, 1));
+    // At its full size, then larger and smaller, it is as any picture; fitted again, turned or in another area it fills.
+    let mut film = look((64, 48), (1280, 700));
+    film.set(Some(100), None);
+    assert_eq!(film.total(), (64, 48));
+    film.set(None, None);
+    film.turned((48, 64));
+    assert_eq!(film.total(), (525, 700));
+    film.resize((480, 700));
+    assert_eq!((film.total(), film.part()), ((480, 640), (0, 30, 480, 640)));
+    // It fills at 1000 %, more than there is a step for; from a step below, smaller is the next one, not that.
+    film.larger(None);
+    assert_eq!((film.fitted(), film.percent()), (true, 1000));
+    film.set(Some(100), None);
+    film.smaller(None);
+    assert_eq!((film.fitted(), film.percent()), (false, 50));
+    let mut film = look((640, 480), (320, 600));
+    film.larger(None);
+    film.smaller(None);
+    assert_eq!((film.fitted(), film.percent()), (true, 50));
+}
+
+#[test]
+fn the_clock_goes_with_the_sound() {
+    use clock::Clock;
+    let second = 1_000_000_000;
+    let mut clock = Clock::stand(2_000_000);
+    assert_eq!((clock.place(5 * second), clock.goes()), (2_000_000, false));
+    clock.go(5 * second);
+    assert_eq!((clock.place(5 * second), clock.place(6 * second + 500_000_000), clock.goes()), (2_000_000, 3_500_000, true));
+    // Within the buffer the device is in, the machine's clock says where; before and after it, the device does.
+    let mut kept = clock;
+    kept.keep(6 * second, 2_990_000, 21_333);
+    assert_eq!(kept, clock);
+    kept.keep(6 * second, 2_900_000, 21_333);
+    assert_eq!((kept.place(6 * second), kept.place(7 * second)), (2_921_333, 3_921_333));
+    kept.keep(7 * second, 4_100_000, 21_333);
+    assert_eq!(kept.place(7 * second), 4_100_000);
+    kept.stop(8 * second);
+    kept.keep(9 * second, 0, 21_333);
+    assert_eq!((kept, kept.place(99 * second)), (Clock::stand(5_100_000), 5_100_000));
+    // A machine's clock a part in a thousand off the device's stays within a buffer of it, and never goes back.
+    let (mut clock, mut last) = (Clock::stand(0), 0);
+    clock.go(0);
+    for ms in 1..60_000u64 {
+        let (now, heard) = (ms * 1_001_000, ms * 1000 / 21_333 * 21_333);
+        clock.keep(now, heard, 21_333);
+        assert!(clock.place(now) >= last && clock.place(now).abs_diff(ms * 1000) <= 21_334, "{ms}: {}", clock.place(now));
+        last = clock.place(now);
+    }
+}
+
+#[test]
 fn zooming_keeps_what_is_under_the_pointer() {
     let mut look = Look::new((4000, 3000), (800, 600));
     assert!(!look.moves() && look.fitted());
@@ -296,7 +357,7 @@ fn a_thumbnail_is_the_picture_shrunk_and_upright() {
     // Kept as a JPEG and read back it is nearly the same.
     let mut jpeg = Vec::new();
     jpeg::Encoder::new(85).encode(&dots, size.0, size.1, size.0, &mut jpeg);
-    let kept = cache::write(cache::Source { path: "a.jpg", size: 9, modified: 9 }, (24, 40), &jpeg);
+    let kept = cache::write(cache::Source { path: "a.jpg", size: 9, modified: 9 }, cache::Shown { size: (24, 40), ms: 0 }, &jpeg);
     let (_, jpeg) = cache::read(&kept, cache::Source { path: "a.jpg", size: 9, modified: 9 }).unwrap();
     let back = Picture::decode(jpeg, 0, cache::SIZE, &mut || {}).unwrap();
     assert_eq!((back.width, back.height), size);

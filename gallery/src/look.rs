@@ -14,15 +14,17 @@ const SAMPLES: usize = 4;
 /// A picture of `size` pixels, as it lies, in an area of the screen. At no size of its own it is fitted into the area, and
 /// never enlarged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Look { size: (usize, usize), area: (usize, usize), percent: Option<u32>, centre: (u64, u64) }
+pub struct Look { size: (usize, usize), area: (usize, usize), percent: Option<u32>, centre: (u64, u64), /** Fitted, it fills the area even when it is smaller. */ fills: bool }
 
 impl Look {
-    pub fn new(size: (usize, usize), area: (usize, usize)) -> Self { Self { size: (size.0.max(1), size.1.max(1)), area: (area.0.max(1), area.1.max(1)), percent: None, centre: (1 << (WHOLE - 1), 1 << (WHOLE - 1)) } }
+    pub fn new(size: (usize, usize), area: (usize, usize)) -> Self { Self { size: (size.0.max(1), size.1.max(1)), area: (area.0.max(1), area.1.max(1)), percent: None, centre: (1 << (WHOLE - 1), 1 << (WHOLE - 1)), fills: false } }
+    /// One that fills the area: a video.
+    pub fn filling(self) -> Self { Self { fills: true, ..self } }
 
     pub fn fitted(&self) -> bool { self.percent.is_none() }
     pub fn area(&self) -> (usize, usize) { self.area }
     /// The size it is shown at, whole.
-    pub fn total(&self) -> (usize, usize) { match self.percent { None => shrunk(self.size, self.area), Some(percent) => { let part = |side: usize| (side * percent as usize / 100).max(1); (part(self.size.0), part(self.size.1)) } } }
+    pub fn total(&self) -> (usize, usize) { match self.percent { None if self.fills => filled(self.size, self.area), None => shrunk(self.size, self.area), Some(percent) => { let part = |side: usize| (side * percent as usize / 100).max(1); (part(self.size.0), part(self.size.1)) } } }
     /// As a part of its own, in percent.
     pub fn percent(&self) -> u32 { self.percent.unwrap_or_else(|| ((self.total().0 * 100 + self.size.0 / 2) / self.size.0) as u32) }
     /// Whether it is larger than the area.
@@ -58,7 +60,7 @@ impl Look {
     /// The area has another size.
     pub fn resize(&mut self, area: (usize, usize)) { self.area = (area.0.max(1), area.1.max(1)); self.shift(0, 0); }
     /// The picture lies another way.
-    pub fn turned(&mut self, size: (usize, usize)) { *self = Self { percent: self.percent, ..Self::new(size, self.area) }; }
+    pub fn turned(&mut self, size: (usize, usize)) { *self = Self { percent: self.percent, fills: self.fills, ..Self::new(size, self.area) }; }
 
     /// At `percent` of its size, or fitted; what is under `at`, a pixel of the area, stays there, or else the middle.
     pub fn set(&mut self, percent: Option<u32>, at: Option<(usize, usize)>) {
@@ -75,13 +77,19 @@ impl Look {
 
     /// The next step up.
     pub fn larger(&mut self, at: Option<(usize, usize)>) { if let Some(&step) = STEPS.iter().find(|&&step| step > self.percent()) { self.set(Some(step), at); } }
-    /// The next step down; fitted when that is no smaller.
+    /// The next step down; fitted when that is no smaller. A small video fills the area at more than it may be now.
     pub fn smaller(&mut self, at: Option<(usize, usize)>) {
         if self.percent.is_none() { return; }
-        let fitted = Self::new(self.size, self.area).percent();
-        let step = STEPS.iter().rev().copied().find(|&step| step < self.percent()).filter(|&step| step > fitted);
-        self.set(step, at);
+        let fitted = Self { percent: None, ..*self }.percent();
+        let step = STEPS.iter().rev().copied().find(|&step| step < self.percent());
+        if fitted > self.percent() { if step.is_some() { self.set(step, at); } return; }
+        self.set(step.filter(|&step| step > fitted), at);
     }
+}
+
+/// The size a picture is shown at to fill as much of the area as it can.
+fn filled((w, h): (usize, usize), (across, down): (usize, usize)) -> (usize, usize) {
+    if w * down >= h * across { (across, (h * across / w).max(1)) } else { ((w * down / h).max(1), down) }
 }
 
 fn mean(sum: [u32; 3], count: u32) -> u32 { sum.iter().fold(0, |p, &c| p << 8 | (c + count / 2) / count) }
@@ -103,8 +111,12 @@ pub fn paint(dots: &[u32], held: (usize, usize), turn: Turn, total: (usize, usiz
     };
     let columns: Vec<(isize, isize, isize)> = (0..size.0).map(|x| span(from.0 + x, total.0, shown.0)).collect();
     let single = columns.iter().all(|column| column.1 == 1);
-    for (y, line) in out.chunks_mut(stride).take(size.1).enumerate() {
+    let mut before = None;
+    for y in 0..size.1.min(out.len().div_ceil(stride)) {
         let row = span(from.1 + y, total.1, shown.1);
+        let (above, line) = out.split_at_mut(y * stride);
+        // Enlarged, many a line is the one above it again: a video's frame is painted in the time it lasts.
+        if before.replace(row) == Some(row) { let across = size.0.min(line.len()); line[..across].copy_from_slice(&above[(y - 1) * stride..][..across]); continue; }
         let first = way.first + row.0 * way.down;
         if single && row.1 == 1 { for (p, column) in line.iter_mut().zip(&columns) { *p = dots[(first + column.0 * way.across) as usize]; } continue; }
         for (p, column) in line.iter_mut().zip(&columns) {

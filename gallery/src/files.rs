@@ -1,4 +1,4 @@
-//! The files gallery reads and changes (267-APP-0281): the pictures there are, their bytes, the trash beside them, and the
+//! The files gallery reads and changes (267-APP-0281): the pictures and videos there are, their bytes, the trash beside them, and the
 //! one directory it may write in.
 use crate::album::File;
 use crate::{names, shelf};
@@ -9,9 +9,9 @@ use mind::abi::{CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_STOREFS, SLOT_VFS};
 use mind::fs::{self, Dir};
 use mind::ipc::Endpoint;
 
-/// Where the pictures are when no directory is named: photos, and what `screenshot` writes.
-pub const PLACES: [&str; 2] = ["data/photos", "data/media"];
-/// The directory both are in.
+/// Where they are when no directory is named: what `camera` takes, and what `screenshot` and `record` write.
+pub const PLACES: [&str; 3] = ["data/photos", "data/videos", "data/media"];
+/// The directory all are in.
 const PARENT: &str = "data";
 /// The most pictures listed, and how deep directories are looked into.
 const MOST: usize = 20_000;

@@ -11262,7 +11262,7 @@ def gallery_check(args):
             since = len(vm.log)
             vm.send("gallery\n")
             vm.logged("[GALLERY] data/photos/trash/2020-01-01 old.jpg: 30 DAYS IN THE TRASH, REMOVED", since)
-            vm.logged("[GALLERY] 5 PICTURES IN data/photos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] 5 PICTURES AND 0 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
             vm.logged("[GALLERY] data/photos/broken.jpg: ", since)
             vm.logged("[GALLERY] THUMBNAILS: 4 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ", since)
             time.sleep(.3)
@@ -11344,7 +11344,7 @@ def gallery_check(args):
             assert "SCREENSHOT data/photos/2026-12/sea.bmp: 1280x800, 3072054 BYTES" in taken, taken
             since = len(vm.log)
             vm.send("gallery\n")
-            vm.logged("[GALLERY] 4 PICTURES IN data/photos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] 4 PICTURES AND 0 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
             vm.logged("[GALLERY] THUMBNAILS: 1 MADE, 3 KEPT FROM BEFORE, 0 NOT TO BE READ", since)
             # By directory the phone's picture is the first of the second one's.
             asked(b"o", "")
@@ -11372,10 +11372,180 @@ def gallery_check(args):
 
 
 
+def flat_jpeg(greys, across):
+    """A baseline JPEG of one component whose 8 by 8 blocks are each of one grey: `greys` row by row, `across` in a row."""
+    out, bits, before = bytearray(), "", 0
+    # The standard's codes for a DC difference's length (K.3); of the AC ones only the end of a block, the bit 0.
+    codes, code, kind = {}, 0, 0
+    for length, count in enumerate((0, 1, 5, 1, 1, 1, 1, 1, 1), 1):
+        for _ in range(count):
+            codes[kind] = f"{code:0{length}b}"
+            code, kind = code + 1, kind + 1
+        code <<= 1
+    for grey in greys:
+        step, before = grey - 128 - before, grey - 128
+        size = abs(step).bit_length()
+        bits += codes[size] + (f"{step if step > 0 else step + (1 << size) - 1:0{size}b}" if size else "") + "0"
+    bits += "1" * (-len(bits) % 8)
+    for at in range(0, len(bits), 8):
+        byte = int(bits[at:at + 8], 2)
+        out += b"\xff\0" if byte == 255 else bytes([byte])
+    segment = lambda mark, body: bytes([255, mark]) + struct.pack(">H", len(body) + 2) + body
+    return (b"\xff\xd8" + segment(0xDB, b"\0" + b"\x08" * 64) + segment(0xC0, struct.pack(">BHHB", 8, len(greys) // across * 8, across * 8, 1) + b"\x01\x11\0")
+            + segment(0xC4, b"\0" + bytes((0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0)) + bytes(range(12))) + segment(0xC4, b"\x10" + bytes([1] + [0] * 15) + b"\0")
+            + segment(0xDA, b"\x01\x01\0\0\x3f\0") + bytes(out) + b"\xff\xd9")
+
+
+def tones_avi(seconds, fps=10, rate=22050):
+    """A video of 64 by 48 whose upper eight blocks are the frame's number, a white one a 1, with a sound of 500 + 50 k Hz
+    in its second k; every fourth frame has no bytes, as those `camera` repeats, and shows the one before it."""
+    def chunk(name, body):
+        return name + struct.pack("<I", len(body)) + body + b"\0" * (len(body) & 1)
+    movi, index, phase, count = bytearray(b"movi"), bytearray(), 0.0, seconds * fps
+    for n in range(count):
+        frame = b"" if n % 4 == 3 else flat_jpeg([255 if n >> 7 - cell & 1 else 0 for cell in range(8)] + [64 + n % 128] * 40, 8)
+        sound = bytearray()
+        for i in range(rate // fps):
+            phase += 2 * math.pi * (500 + 50 * (n // fps)) / rate
+            sound += struct.pack("<h", int(round(0.4 * 32767 * math.sin(phase))))
+        for name, body in ((b"00dc", frame), (b"01wb", bytes(sound))):
+            index += name + struct.pack("<III", 16, len(movi), len(body))
+            movi += chunk(name, body)
+    video = chunk(b"strh", b"vidsMJPG" + struct.pack("<IIIIIIIIIHHHH", 0, 0, 0, 1, fps, 0, count, 4096, 0xFFFFFFFF, 0, 0, 64, 48)) + chunk(b"strf", struct.pack("<IiiHH4sIiiII", 40, 64, 48, 1, 24, b"MJPG", 64 * 48 * 3, 0, 0, 0, 0))
+    sound = chunk(b"strh", b"auds" + struct.pack("<IIIIIIIIIIHHHH", 0, 0, 0, 0, 2, rate * 2, 0, count * (rate // fps), 4410, 0xFFFFFFFF, 2, 0, 0, 0)) + chunk(b"strf", struct.pack("<HHIIHH", 1, 1, rate, rate * 2, 2, 16))
+    head = b"hdrl" + chunk(b"avih", struct.pack("<14I", 1_000_000 // fps, 0, 0, 0x10, count, 0, 2, 4096, 64, 48, 0, 0, 0, 0)) + chunk(b"LIST", b"strl" + video) + chunk(b"LIST", b"strl" + sound)
+    body = b"AVI " + chunk(b"LIST", head) + chunk(b"LIST", bytes(movi)) + chunk(b"idx1", bytes(index))
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def gallery_film_check(args):
+    """267-APP-0283: gallery plays a video of 20 s with its sound: the picture where it is paused is the frame it names, a
+    frame on and back, 5 s on, a press on the line of its place, to its end and from the start again; the sound heard up to
+    a pause is as long as the pictures, and goes on at the place's own tone. In the grid each video has its length; one
+    whose sound cannot be played is shown without it, one of another codec is named; a slide show plays them."""
+    if not raw_tools():
+        print("SKIP: gallery's videos need mkfs.fat and mtools", flush=True)
+        return
+    import wave
+    data = ROOT / "tests/data/video"
+    files = {"tones.avi": (tones_avi(20), "2026-12-24 12:00"), "silent.avi": ((data / "silent.avi").read_bytes(), "2026-12-24 11:00"),
+             "mp3.avi": ((data / "mp3.avi").read_bytes(), "2026-12-24 10:00"), "other.avi": ((data / "mpeg4.avi").read_bytes(), "2026-12-24 09:00")}
+    title, foot = 8, 800 - 32 - 20 + 2
+    # The capture and the log are kept beside the suites' own, for a look after a failure.
+    capture = Path(tempfile.gettempdir()) / "mind-core-gallery-film.wav"
+    with tempfile.TemporaryDirectory(prefix="smoke-film-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        for name, (content, when) in files.items():
+            path = Path(temp) / "data/videos" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            seconds = calendar.timegm(time.strptime(when, "%Y-%m-%d %H:%M"))
+            os.utime(path, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", str(Path(temp) / "data/videos"), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+        try:
+            screen, place = Painted(vm), []
+            asked, words = screen.asked, screen.words
+
+            def number(text, line):
+                # The frame said, which is the one shown: its own number, or that of the one before it when it has no bytes.
+                at = int(re.findall(re.escape(line) + r" FRAME (\d+)", text)[-1])
+                x, y, across, down = place
+                strip = screen.rows(x, y + down // 12, across, 1)[0]
+                cells = [strip[(2 * cell + 1) * across // 16 * 3] for cell in range(8)]
+                assert all(grey < 8 or grey > 247 for grey in cells), cells
+                shown = sum(1 << 7 - cell for cell, grey in enumerate(cells) if grey > 127)
+                assert shown == (at - 1 if at % 4 == 3 else at), (at, shown, text)
+                return at
+
+            since = len(vm.log)
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] 0 PICTURES AND 4 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] data/videos/other.avi: A VIDEO THAT IS NOT MOTION JPEG", since)
+            vm.logged("[GALLERY] THUMBNAILS: 3 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ", since)
+            time.sleep(.3)
+            vm.keep("gallery-videos", vm.screenshot())
+            assert (words(title), words(foot)) == (canon("4 videos, by date"), canon(f"tones.avi   64×48   0:20   {-(-len(files['tones.avi'][0]) // 1024)} KB   24 December 2026 12:00")), (words(title), words(foot))
+            text = asked(b"\r", "[GALLERY] PLAYS FROM FRAME 0")
+            require(text, "[GALLERY] VIDEO data/videos/tones.avi: 64x48, 200 FRAMES AT 10/S, 0:20.000, SOUND 22050 HZ, 1 CHANNELS, 16 BITS")
+            across, down, x, y = map(int, re.search(r"SHOWN data/videos/tones\.avi: 1 OF 4, (\d+)x(\d+) AT (\d+),(\d+)", text).groups())
+            place[:] = x, y, across, down
+            assert y == 0 and down > 600 and abs(across - down * 4 // 3) <= 1, text
+            time.sleep(3)
+            vm.keep("gallery-video", vm.screenshot())
+            first = number(asked(b" ", "[GALLERY] PAUSED AT FRAME "), "PAUSED AT")
+            assert 25 <= first <= 80, first
+            assert number(asked(b".", "[GALLERY] AT FRAME "), "] AT") == first + 1
+            assert number(asked(b",", "[GALLERY] AT FRAME "), "] AT") == first
+            assert number(asked(b",", "[GALLERY] AT FRAME "), "] AT") == first - 1
+            second = number(asked(b"\x1b[C", "[GALLERY] AT FRAME "), "] AT")
+            assert second == first + 49, (first, second)
+            vm.send_bytes(b" ")
+            time.sleep(2)
+            third = number(asked(b" ", "[GALLERY] PAUSED AT FRAME "), "PAUSED AT")
+            assert second + 15 <= third <= second + 60, (second, third)
+            # Of its line, 1264 pixels from the eighth, the place nine tenths along; then on to the end.
+            since = len(vm.log)
+            line = down + 8
+            screen.click(8 + 1264 * 9 // 10, line)
+            vm.logged("[GALLERY] AT FRAME ", since)
+            time.sleep(.5)
+            vm.collect()
+            fourth = number(to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", "")), "] AT")
+            assert 178 <= fourth <= 180, fourth
+            text = asked(b" ", "[GALLERY] ENDED: ", timeout=30)
+            shown, passed, breaks = map(int, re.search(r"ENDED: 200 FRAMES, (\d+) PICTURES SHOWN, (\d+) PASSED OVER, 0 NOT TO BE READ, (\d+) BREAKS IN THE SOUND", text).groups())
+            assert shown + passed == sum(1 for n in range(fourth, 200) if n % 4 != 3) + (fourth % 4 == 3) and shown >= 5, (fourth, text)
+            # Over, it says where it is, and Space begins it again.
+            state = words(down + 16 + 2)
+            assert state.startswith(canon("1/4   tones.avi   0:20 / 0:20   64×48   10/s")), state
+            asked(b" ", "[GALLERY] PLAYS FROM FRAME 0")
+            time.sleep(1)
+            number(asked(b" ", "[GALLERY] PAUSED AT FRAME "), "PAUSED AT")
+            # The slide show plays each to its end, and shows what is not to be read for a while.
+            asked(b"g", "")
+            vm.send_bytes(b"\x1b[C")
+            since = len(vm.log)
+            asked(b"s", "[GALLERY] SHOWN data/videos/silent.avi: 2 OF 4, ")
+            vm.logged("[GALLERY] ENDED: 6 FRAMES, ", since)
+            vm.logged("48x32, 4 FRAMES AT 10/S, 0:00.400, ITS SOUND IS NOT PCM", since)
+            vm.logged("[GALLERY] ENDED: 4 FRAMES, 3 PICTURES SHOWN, ", since)
+            vm.logged("[GALLERY] data/videos/other.avi: A VIDEO THAT IS NOT MOTION JPEG", since)
+            vm.logged("[GALLERY] VIDEO data/videos/tones.avi: ", since, timeout=20)
+            vm.logged("[GALLERY] PLAYS FROM FRAME 0", since)
+            time.sleep(.5)
+            vm.send_bytes(b" ")
+            asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-film.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    # The capture stands while nothing plays: a stretch heard at once is one of tones that follow each other. The first is
+    # up to the first pause, the second up to the next, the third to the end.
+    tones, parts = [500 + 50 * k for k in range(20)], []
+    for tone, begin, end in (run for run in tone_runs(left, rate, 0, len(left), tones) if run[0]):
+        if not parts or tone != parts[-1][0][-1] + 50:
+            parts.append(([], begin))
+        parts[-1][0].append(tone)
+        parts[-1] = (*parts[-1][:2], end + int(rate * 0.04))
+    heard = []
+    for (runs, begin, end), (at, to) in zip(parts, ((0, first), (second, third), (fourth, 200)), strict=False):
+        # A place pressed may lie at its frame's end, a hundredth of a second before the next tone.
+        assert runs[0] in (tones[at // 10], tones[(at + 1) // 10]) and abs(runs[-1] - tones[min(to, 199) // 10]) <= 50, (at, to, parts)
+        heard.append((end - begin) / rate - (to - at) / 10)
+        assert -0.15 < heard[-1] < 0.25, ("the sound and the pictures are apart", at, to, heard)
+    print(f"PASS: gallery plays videos (267-APP-0283): 20 s with its sound paused at frame {first}, the picture its own frame, stepped, 5 s on, pressed at its line, to its end ({shown} pictures, {passed} passed over, {breaks} breaks in the sound) "
+          f"and again; the sound longer than the pictures by {', '.join(f'{by * 1000:.0f}' for by in heard)} ms; without a sound that is not PCM, another codec named, a slide show", flush=True)
+
+
 def camera_app_check(args):
     """267-APP-0282: camera as an application on the synthetic source: photos by Space held down, by the self-timer, by
     Enter as a BMP and by a click, each the pattern's own frame as gallery shows it, with a file beside it that goes into the
-    trash and back with it; a video ended by Esc; one killed as it is recorded, made whole at the next start."""
+    trash and back with it; a video ended by Esc; one killed as it is recorded, made whole at the next start; gallery plays
+    both to their end (267-APP-0283)."""
     if not raw_tools():
         print("SKIP: camera's check needs mkfs.fat and mtools", flush=True)
         return
@@ -11460,15 +11630,24 @@ def camera_app_check(args):
             assert mended and int(mended[2]) >= 1 and "REPAIRED data/videos/" + video not in text, text
             asked(b"q", "[CAMERA] SHOWN ")
             time.sleep(.5)
-            # gallery finds the four; each is the pattern's frame of that number.
+            # gallery finds the four and the two videos, which came last and so are first, and plays these to their end: every
+            # picture recorded is shown or passed over, and the last one is a frame of the recording (267-APP-0283).
             since = len(vm.log)
             vm.send("gallery\n")
-            vm.logged("[GALLERY] 4 PICTURES IN data/photos, data/media, 0 IN THE TRASH", since)
-            vm.logged("[GALLERY] THUMBNAILS: 4 MADE", since, timeout=60)
+            vm.logged("[GALLERY] 4 PICTURES AND 2 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] THUMBNAILS: 6 MADE", since, timeout=60)
+            for keys, name, frames, pictures in ((b"\r", cut, mended[1], mended[2]), (b"\x1b[6~ ", video, made[1], made[2])):
+                text = asked(keys, "[GALLERY] ENDED: ", timeout=60)
+                played = re.search(rf"ENDED: {frames} FRAMES, (\d+) PICTURES SHOWN, (\d+) PASSED OVER, 0 NOT TO BE READ", text)
+                assert played and int(played[1]) + int(played[2]) == int(pictures), (pictures, text)
+                across, down, x, y = map(int, re.search(rf"SHOWN data/videos/{name}\.avi: \d OF 6, (\d+)x(\d+) AT (\d+),(\d+)", text).groups())
+                strip = screen.rows(x, y + down * 59 // 60, across, 1)[0]
+                number = sum(1 << (31 - cell) for cell in range(32) if strip[(2 * cell + 1) * across // 64 * 3] > 127)
+                assert name == cut or int(made[3]) <= number <= int(made[4]), (number, made[0])
             left = {name: frame for name, frame, _ in photos}
-            for key in (b"\r", b" ", b" ", b" "):
-                text = asked(key, " OF 4, 640x480 AT ", timeout=60)
-                shown = re.search(r"SHOWN data/photos/(\S+): \d OF 4, 640x480 AT (\d+),(\d+)", text)
+            for _ in range(4):
+                text = asked(b"\x1b[6~", " OF 6, 640x480 AT ", timeout=60)
+                shown = re.search(r"SHOWN data/photos/(\S+): \d OF 6, 640x480 AT (\d+),(\d+)", text)
                 assert shown and shown[1] in left, (left, text)
                 name, x, y = shown.groups()
                 got, frame = screen.rows(int(x), int(y), 640, 480), left.pop(name)
@@ -11513,7 +11692,7 @@ def camera_app_check(args):
             assert chunks[0] and all(c[:2] == b"\xff\xd8" and c[-2:] == b"\xff\xd9" for c in chunks if c), name
     print(f"PASS: camera as an application: four photos of the test pattern (Space held down, the timer, Enter as a BMP, a click), each its own frame in gallery "
           f"(the BMP pixel for pixel), the file beside a photo into the trash and back with it; a video of {made[1]} frames ({made[2]} pictures), and one of {mended[1]} "
-          f"frames whose program was killed, made whole at the next start", flush=True)
+          f"frames whose program was killed, made whole at the next start, both played to their end", flush=True)
 
 
 def fat16_chain_link(image, start, name):
@@ -31810,6 +31989,7 @@ def main():
             read_docx_check(args)
             read_doc_check(args)
             gallery_check(args)
+            gallery_film_check(args)
             camera_app_check(args)
             continue
         if suite == "disk":

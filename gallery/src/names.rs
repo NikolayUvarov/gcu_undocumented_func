@@ -1,11 +1,15 @@
-//! The files that are pictures, by their names (267-APP-0281). No system calls: tested on the host by tests/gallery_host.rs.
+//! The files that are pictures or videos, by their names (267-APP-0281, 267-APP-0283). No system calls: tested on the host by tests/gallery_host.rs.
 use alloc::format;
 use alloc::string::String;
 
-/// What the names of the pictures end with (`fm/src/panel.rs` has the same).
-pub const KINDS: [&str; 4] = [".jpg", ".jpeg", ".png", ".bmp"];
+/// What the names of the pictures and the videos end with (`fm/src/panel.rs` has the same).
+pub const KINDS: [&str; 5] = [".jpg", ".jpeg", ".png", ".bmp", VIDEO];
+const VIDEO: &str = ".avi";
 
-/// A picture's name before its ending, and the ending as it is written there; None: no picture.
+/// Whether a file or a path is a video's.
+pub fn is_video(path: &str) -> bool { path.rfind('.').is_some_and(|at| path[at..].eq_ignore_ascii_case(VIDEO)) }
+
+/// A picture's or a video's name before its ending, and the ending as it is written there; None: it is neither.
 pub fn split(file: &str) -> Option<(&str, &str)> {
     let (stem, kind) = file.split_at_checked(file.rfind('.')?)?;
     (!stem.is_empty() && KINDS.iter().any(|one| one.eq_ignore_ascii_case(kind))).then_some((stem, kind))
