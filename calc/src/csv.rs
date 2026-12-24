@@ -149,19 +149,25 @@ pub fn write(book: &Book, sheet: u32, manner: Manner) -> Vec<u8> {
         let mut written = 0;
         for (column, cells) in &mut columns {
             let Some((_, cell)) = cells.next_if(|(&at, _)| at == row) else { continue };
-            let text = match &cell.value {
-                Value::Empty => continue,
-                Value::Number(number) => if book.style(At { sheet, column: *column, row }).is_date() { iso(*number) } else { exact(*number, locale) },
-                Value::Text(text) => (&**text).into(),
-                Value::Logical(value) => (if *value { "TRUE" } else { "FALSE" }).into(),
-                Value::Error(error) => error.name().into(),
-            };
+            if cell.value == Value::Empty { continue; }
+            let text = plain(&cell.value, book.style(At { sheet, column: *column, row }).is_date(), locale);
             while written < *column { out.push(manner.separator); written += 1; }
             if text.contains([manner.separator, '"', '\n', '\r']) || text.starts_with(' ') || text.ends_with(' ') { out.push('"'); out += &text.replace('"', "\"\""); out.push('"'); } else { out += &text; }
         }
         out += if manner.returns { "\r\n" } else { "\n" };
     }
     out.into_bytes()
+}
+
+/// A value for another program: all of a number's digits, whatever its format shows, and a date as `2026-12-24`.
+pub fn plain(value: &Value, is_date: bool, locale: Locale) -> String {
+    match value {
+        Value::Empty => String::new(),
+        Value::Number(number) => if is_date { iso(*number) } else { exact(*number, locale) },
+        Value::Text(text) => String::from(&**text),
+        Value::Logical(value) => String::from(if *value { "TRUE" } else { "FALSE" }),
+        Value::Error(error) => String::from(error.name()),
+    }
 }
 
 // A date, a time or both, the same for every reader.

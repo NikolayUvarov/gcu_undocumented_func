@@ -738,10 +738,14 @@ impl Book {
     }
 
     /// The value of a formula that is in no cell, as if it were in `at`; `text` may have the `=`.
-    pub fn evaluate(&mut self, text: &str, at: At) -> Result<Value, Wrong> {
+    pub fn evaluate(&mut self, text: &str, at: At) -> Result<Value, Wrong> { self.answer(text, at).map(|(value, _)| value) }
+    /// The same, and whether a cell would show it as a date or a time.
+    pub fn answer(&mut self, text: &str, at: At) -> Result<(Value, bool), Wrong> {
         self.compute();
         let formula = Formula::new(text.strip_prefix('=').unwrap_or(text), at, self, self.locale)?;
-        Ok(match (Eval { book: self, at }).whole(&formula.expression) { Ok(value) => value, Err(Stop::Error(error)) => Value::Error(error), Err(Stop::Need(_)) => Value::Error(Error::Circ) })
+        let value = match (Eval { book: self, at }).whole(&formula.expression) { Ok(value) => value, Err(Stop::Error(error)) => Value::Error(error), Err(Stop::Need(_)) => Value::Error(Error::Circ) };
+        let is_date = self.format_of(&formula.expression, at).is_some_and(|format| Format::new(&format).is_ok_and(|format| format.is_date()));
+        Ok((value, is_date))
     }
 }
 

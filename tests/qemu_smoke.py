@@ -10,6 +10,7 @@ import base64
 import calendar
 import cmath
 import codecs
+import datetime
 import hashlib
 import io
 import json
@@ -438,12 +439,15 @@ class VM:
             self.collect()
             self.output = ""
 
-    def logged(self, text, since, timeout=30):
-        # `text` in the log after position `since`, whatever expect() or serial() dropped meanwhile.
+    def logged(self, text, since, timeout=30, line=False):
+        # `text` in the log after position `since`, whatever expect() or serial() dropped meanwhile; with `line`, once
+        # its line is whole.
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.collect()
-            if text in to_ordinal(ANSI.sub("", self.log[since:]).replace("\r", "")):
+            log = to_ordinal(ANSI.sub("", self.log[since:]).replace("\r", ""))
+            at = log.find(text)
+            if at >= 0 and (not line or "\n" in log[at + len(text):]):
                 self.output = ""
                 return
             time.sleep(.02)
@@ -11052,6 +11056,30 @@ def calc_xlsx_check(vm):
     print("PASS: calc's Excel workbooks (259-APP-0297): LibreOffice's .xlsx opened with what of it is not shown, a new one saved with its formulas, an .ods book with formats by conditions saved as .xlsx and read again with them", flush=True)
 
 
+def calc_script_check(vm):
+    """259-APP-0298: `calc` without a screen: values, a sheet as text and a book as another kind of file, asked of the files
+    that the checks before left; what `capture` gives a script is what the program printed."""
+    def told(command, timeout=30):
+        lines = vm.command(command, timeout=timeout).replace("\r", "").split("\n")
+        assert not any("[CALC] READY" in line for line in lines), lines
+        return [line for line in lines[1:-1] if not line.startswith("STARTED PID=")]
+    out = told("calc data/costs.xlsx --line D3 A1:D2 \"=IF(D3>20;\"\"much\"\";0)\" =TODAY()")
+    assert out[:4] == ["24.5", "Tea\t2.5\t4\t10", "Coffee\t7.25\t2\t14.5", "much"], out
+    assert abs((datetime.date.fromisoformat(out[4]) - datetime.date.today()).days) <= 1, out  # the clock's day, whatever the time zones
+    assert told("calc data/their.ods --line --sheets") == ["Main", "Other", "Second sheet"]
+    require(vm.command("calc data/costs.xlsx --line --to tsv > data/said.tsv"), "40 BYTES WRITTEN TO /data/said.tsv")
+    out = told("calc data/their.xlsx --line --to theirs.csv")
+    assert re.fullmatch(r"data/theirs\.csv: \d+ bytes", out[0]) and any(line.startswith("not in it: merged cells") for line in out) and any(line.startswith("not in it: 2 other sheets") for line in out), out
+    assert re.fullmatch(r"data/costs2\.ods: \d+ bytes", told("calc data/costs.xlsx --line --to costs2.ods")[0])
+    assert told("calc data/costs2.ods --line D3 =D3*2") == ["24.5", "49"], "read again"
+    # A script gets the program's lines and nothing of the shell's; an error in a cell ends it.
+    out = vm.command("msh ask.msh", timeout=30).replace("\r", "")
+    assert "\n<24.5>\n" in out and "\n24.5\n#DIV/0!\n" in out and "\nended: calc exited with 1\n" in out, out
+    require(vm.command("calc data/none.ods --line A1"), "ERROR: data/none.ods: ")
+    require(vm.command("calc data/costs2.ods --line --to costs2.ods"), "ERROR: --to takes another file than the one that is read (usage: calc FILE --line ")
+    print("PASS: calc without a screen (259-APP-0298): cells, ranges and formulas printed, a sheet sent to a file as text, a workbook written as .ods and read again, a script given a cell's value alone, an error in a cell said by the exit code", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -11068,6 +11096,9 @@ def edit_suite(args):
         mtools("mcopy", "-i", part, str(crlf), "::/data/crlf.txt")
         mtools("mcopy", "-i", part, str(ROOT / "tests/data/calc/libreoffice.ods"), "::/data/their.ods")
         mtools("mcopy", "-i", part, str(ROOT / "tests/data/calc/libreoffice.xlsx"), "::/data/their.xlsx")
+        ask = Path(temp) / "ask.msh"
+        ask.write_text('#!msh\nrequires: file\nlet total = capture("calc data/costs2.ods --line D3")?\nprint("<{trim(total)}>")\ncalc data/costs2.ods --line D3 =1/0 or { print("ended: {error}") }\n')
+        mtools("mcopy", "-i", part, str(ask), "::/ask.msh")
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         try:
             edit_check(vm)
@@ -11080,6 +11111,7 @@ def edit_suite(args):
             calc_looks_check(vm)
             calc_rules_check(vm)
             calc_xlsx_check(vm)
+            calc_script_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -11088,13 +11120,14 @@ def edit_suite(args):
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "costs.xlsx", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "table.ods", "their.ods", "their.xlsx"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "costs.xlsx", "costs2.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "said.tsv", "table.ods", "their.ods", "their.xlsx", "theirs.csv"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
         # calc's files as other programs see them.
         assert mtools("mtype", "-i", part, "::/data/costs.csv") == b"Tea,3,4,10\r\nCoffee,7.25,2,14.5\r\n,,,24.5\r\n"
         with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/costs.ods"))) as book:
             first, content = book.infolist()[0], book.read("content.xml").decode()
+            assert abs((datetime.date(*first.date_time[:3]) - datetime.date.today()).days) <= 1, first.date_time
             assert book.testzip() is None and (first.filename, first.compress_type) == ("mimetype", zipfile.ZIP_STORED) and book.read(first) == b"application/vnd.oasis.opendocument.spreadsheet"
         assert 'table:formula="of:=SUM([.D1:.D2])"' in content and 'office:value="24.5"' in content, content[-1500:]
         with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/table.ods"))) as book: content = book.read("content.xml").decode()
@@ -11103,6 +11136,7 @@ def edit_suite(args):
             assert book.testzip() is None and book.namelist()[0] == "[Content_Types].xml", book.namelist()
             sheet, texts = book.read("xl/worksheets/sheet1.xml").decode(), book.read("xl/sharedStrings.xml").decode()
         assert '<c r="D3"><f>SUM(D1:D2)</f><v>24.5</v></c>' in sheet and "<t>Coffee</t>" in texts, sheet[-1500:]
+        assert mtools("mtype", "-i", part, "::/data/said.tsv") == b"Tea\t2.5\t4\t10\nCoffee\t7.25\t2\t14.5\n\t\t\t24.5\n"
         for kind in ("ods", "xlsx"): assert mtools("mtype", "-i", part, f"::/data/their.{kind}") == (ROOT / f"tests/data/calc/libreoffice.{kind}").read_bytes()
     print("PASS: edit image: fsck.fat clean; mtools reads the saved files byte for byte; no temporary files left", flush=True)
 
@@ -20046,7 +20080,7 @@ def telnet_console(vm, switch, port):
     events, since = switch.events, len(vm.log)
     mark = events.mark()
     vm.send(f"telnet --dump ram:switch.txt 10.0.2.2 {port}\n")
-    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED ", since, timeout=60)
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED ", since, timeout=60, line=True)
     cols, rows = telnet_size(vm, since, port, "CONNECTED")
     # The size the screen gives (its last row is telnet's status line), and XTERM first.
     assert events.wait("naws", since=mark) == (cols, rows), (events.of("naws"), cols, rows)
@@ -20304,7 +20338,7 @@ def sshc_first(vm, server, fingerprint):
     vm.send(f"ssh -p {server.port} --dump ram:first.txt {server.user}@10.0.2.2\n")
     telnet_screen(vm, f"[10.0.2.2]:{server.port} is not known", f"ED25519 {fingerprint}", "Trust it? O once, A always", tries=120)
     vm.send_bytes(b"a")
-    vm.logged(f"[SSHC] {peer} CONNECTED ", since, timeout=60)
+    vm.logged(f"[SSHC] {peer} CONNECTED ", since, timeout=60, line=True)
     found = re.findall(rf"\[SSHC\] {re.escape(peer)} CONNECTED (\d+)x(\d+)", ANSI.sub("", vm.log[since:]))
     cols, rows = map(int, found[-1])
     time.sleep(2)  # the remote shell's prompt
