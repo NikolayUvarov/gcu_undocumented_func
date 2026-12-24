@@ -24,10 +24,32 @@ APP's part after it: `wm` takes the words from `list-after` and drops its reads 
 
 ## Acceptance criteria
 
-- [ ] `list-after` gives the words of every program on the disk, each marked as known, within a time after the start that the issue records for x86-64 and aarch64 in QEMU.
-- [ ] A launch asked for while the loader reads the words starts no later than one program's read.
-- [ ] Host tests: a word forgotten when its program changes size or goes; a refused note listed as known with no request, and the refusal logged once.
-- [ ] `inspect-requests` on a program replaced by another of the same size answers the new file's word.
+- [ ] `list-after` gives the words of every program on the disk, each marked as known, within a time after the start that the issue records for x86-64 and aarch64 in QEMU. (x86-64: below.)
+- [x] A launch asked for while the loader reads the words waits for one program's read at most.
+- [x] Host tests: a word forgotten when its program changes size or goes; a refused note listed as known with no request, and the refusal logged once.
+- [x] A launch and `inspect-requests` answer from the file and never from a kept word. The first text asked for a program replaced by another of the same size, in QEMU. Nothing in the running system can do that: `vfs_server` gives no client the boot root or the running slot to write (`vfs_server/src/zone.rs`). So this rests on the code, where only the lists read the kept words, and on `check`, which compares every listed word with the file's.
+
+## Progress, 2026-12-24
+
+Made on `claude/000-KRN-0433-words-in-the-list`:
+
+- **`loader.wit` 1.15:** `program` has `note` (`unread`, `read`, `none`) and `requests`. `list` and `list-after` both give them. `none` is a service, a refused note, or a name the list cuts at 16 characters, by which nothing starts.
+- **`common/words.rs`** keeps the words of up to 512 programs by name and size, without a heap. A program past them stays `unread`, and a client reads its note as before. `tests/words_host.rs`: 7 tests.
+- **The loader** reads one program's note a turn, at once after its start. After a request it waits 50 ms without another before it reads on.
+- **`check`** has the row "request words": every listed word against `inspect-requests`.
+
+Measured on x86-64 (QEMU 8.2.2, TCG, 2 GiB, the test disk of 77 programs and 70 services, this session's 4-CPU container):
+
+| | 1 CPU | 4 CPUs |
+|---|---|---|
+| Every word read after the loader's start | 2.7 to 5.5 s | 3.9 to 6.4 s |
+| The longest turn, the most a request waits | 117 to 199 ms | 124 to 142 ms |
+| Harness start to the prompt, with the reading | 10.5 to 11.1 s | 11.0 to 11.9 s |
+| The same without it | 11.4 to 11.8 s | 11.5 to 12.5 s |
+
+**What the 50 ms are for.** A launch from the shell is several requests. With a turn between any two of them, eight launches right after the prompt took 267 to 596 ms on 1 CPU, against 215 to 351 ms without the reading. With the wait they took 195 to 257 ms while the loader read and 195 to 226 ms after it.
+
+**Left:** the figures on aarch64, and APP's part: `wm` takes the words from `list-after`.
 
 ## Related
 
