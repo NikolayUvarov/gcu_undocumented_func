@@ -1,11 +1,13 @@
 //! Host tests of `find` and `grep` (search/src) and of the shared patterns (libmind/src/pattern.rs): masks, simple
-//! regular expressions with case folding, the walk over a tree in memory, line scanning.
+//! regular expressions with case folding, the walk over a tree in memory, the lines that match an expression.
 #![allow(dead_code)]
 extern crate alloc;
 #[path = "../libmind/src/mask.rs"]
 mod mask;
 #[path = "../libmind/src/pattern.rs"]
 mod pattern;
+#[path = "../libmind/src/regex.rs"]
+mod regex;
 #[path = "../search/src/find.rs"]
 mod find;
 #[path = "../search/src/grep.rs"]
@@ -102,34 +104,91 @@ fn find_walks_in_order_with_filters() {
     assert_eq!(find::join("", "a"), "a");
 }
 
-fn stream(data: &[u8]) -> impl FnMut(&mut [u8]) -> Result<usize, String> + '_ {
-    let mut at = 0;
-    move |buffer: &mut [u8]| { let n = buffer.len().min(data.len() - at).min(7); buffer[..n].copy_from_slice(&data[at..at + n]); at += n; Ok(n) }
+// What grep prints of `data` with `args`, read `part` bytes at a time.
+fn grepped(args: &str, data: &[u8], part: usize) -> (Vec<String>, grep::Scan) {
+    let options = grep::parse(args).unwrap();
+    let (mut at, mut hits) = (0, Vec::new());
+    let mut read = |buffer: &mut [u8]| { let n = buffer.len().min(data.len() - at).min(part); buffer[..n].copy_from_slice(&data[at..at + n]); at += n; Ok(n) };
+    let scan = grep::scan(&mut read, &options.regex, &mut |n, line| hits.push(grep::line(&options, false, "ram:t.txt", n, line))).unwrap();
+    (hits, scan)
 }
 
 #[test]
 fn grep_scans_lines() {
-    let text = "first line\r\nПривет, мир\nsecond line\nno newline at the end: line";
-    let options = grep::parse("-in LINE ram:t.txt").unwrap();
-    let mut hits = Vec::new();
-    let scan = grep::scan(&mut stream(text.as_bytes()), &options.pattern, &mut |n, line| hits.push(grep::line(&options, false, "ram:t.txt", n, line))).unwrap();
-    assert_eq!(hits, ["1:first line", "3:second line", "4:no newline at the end: line"], "chunks of 7 bytes split lines and characters");
-    assert_eq!(scan, grep::Scan { lines: 4, matched: 3, binary: false });
-    let options = grep::parse("привет ram:t.txt").unwrap();
-    let mut hits = Vec::new();
-    grep::scan(&mut stream(text.as_bytes()), &options.pattern, &mut |n, line| hits.push(grep::line(&options, true, "ram:t.txt", n, line))).unwrap();
-    assert!(hits.is_empty(), "without -i the case must match");
-    let options = grep::parse("-i привет ram:t.txt").unwrap();
-    grep::scan(&mut stream(text.as_bytes()), &options.pattern, &mut |n, line| hits.push(grep::line(&options, true, "ram:t.txt", n, line))).unwrap();
-    assert_eq!(hits, ["ram:t.txt:Привет, мир"]);
+    let text = "first line\r\nПривет, мир\nsecond line\nno newline at the end: line".as_bytes();
+    for part in [1, 7, 4096] {
+        let (hits, scan) = grepped("-in LINE", text, part);
+        assert_eq!(hits, ["1:first line", "3:second line", "4:no newline at the end: line"], "{} bytes at a time split lines and characters", part);
+        assert_eq!(scan, grep::Scan { lines: 4, matched: 3, binary: false });
+    }
+    assert!(grepped("привет", text, 7).0.is_empty(), "without -i the case must match");
+    assert_eq!(grepped("-i привет", text, 7).0, ["Привет, мир"]);
+    let options = grep::parse("x").unwrap();
+    assert_eq!(grep::line(&options, true, "ram:t.txt", 3, "text"), "ram:t.txt:text");
     // Binary: counted, not printed.
-    let mut printed = 0;
-    let scan = grep::scan(&mut stream(b"ELF\0 line one\nline two"), &re("line", false), &mut |_, _| printed += 1).unwrap();
-    assert_eq!((scan.binary, scan.matched, printed), (true, 2, 0));
-    // A line longer than MAX_LINE is matched in pieces.
-    let long = "x".repeat(grep::MAX_LINE + 10) + "needle\n";
-    let scan = grep::scan(&mut stream(long.as_bytes()), &re("needle", false), &mut |_, _| {}).unwrap();
-    assert_eq!((scan.lines, scan.matched), (2, 1));
+    let (hits, scan) = grepped("line", b"ELF\0 line one\nline two", 7);
+    assert_eq!((scan.binary, scan.matched, hits.len()), (true, 2, 0));
+    // Every line, the empty ones as well, but not what is after the last line's end.
+    assert_eq!(grepped("-n ^", b"a\n\r\n\nb\n", 3).0, ["1:a", "2:", "3:", "4:b"]);
+    assert_eq!(grepped("-n ^$", b"a\n\r\n\nb\n", 3).0, ["2:", "3:"]);
+    assert_eq!(grepped("-c $", b"", 3).1, grep::Scan::default());
+    // An end of a line in the expression matches in no line.
+    assert_eq!(grepped(r"a\nb", b"a\nb\n", 9).0.len(), 0);
+    assert_eq!(grepped(r"-n b\n?", b"a\nb\nb", 9).0, ["2:b", "3:b"]);
+    assert_eq!(grepped(r"-n [^a]$", b"a\r\nab\r\n", 9).0, ["2:ab"], "CR LF is an end, not a character");
+}
+
+#[test]
+fn grep_cuts_lines_longer_than_a_block() {
+    // One line: numbered and counted once, though it is searched in pieces cut between characters.
+    let long = format!("one\n{}needle{}needle\nneedle\n", "ж".repeat(grep::BLOCK), "x".repeat(grep::BLOCK));
+    for part in [777, usize::MAX] {
+        let (hits, scan) = grepped("-n needle", long.as_bytes(), part);
+        assert_eq!((scan.lines, scan.matched, hits.len()), (3, 2, 2));
+        assert!(hits[0].starts_with("2:ж") && hits[1] == "3:needle" && !hits[0].contains('\u{FFFD}'));
+        let (_, scan) = grepped("-c [^жxnedl]", long.as_bytes(), part);
+        assert_eq!((scan.lines, scan.matched), (3, 1), "no broken character is found in it");
+        assert_eq!(grepped("-c needle", long.trim_end().trim_end_matches("\nneedle").as_bytes(), part).1, grep::Scan { lines: 2, matched: 1, binary: false }, "and at the end of the file");
+    }
+}
+
+#[test]
+fn grep_against_lines_one_by_one() {
+    let mut seed = 257_0287u64;
+    let mut random = move |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 20) as usize % n };
+    let how = |ignore_case, whole_words| regex::Options { ignore_case, whole_words };
+    for _ in 0..4000 {
+        let text: String = (0..random(40)).map(|_| ["a", "b", "B", "ж", "\n", "\r\n", " ", "_"][random(8)]).collect();
+        let pattern: String = (0..1 + random(3)).map(|_| ["a", "b*", "[^a]", "^", "$", r"\w+", r"\s", "ж|b", r"\n", ".", r"\b"][random(11)]).collect();
+        let (fold, words) = (random(2) == 0, random(2) == 0);
+        let (hits, scan) = grepped(&format!("-n{}{} {}", if fold { "i" } else { "" }, if words { "w" } else { "" }, pattern), text.as_bytes(), 1 + random(9));
+        let regex = regex::Regex::new(&pattern, how(fold, words)).unwrap();
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        if lines.last() == Some(&"") { lines.pop(); }
+        let expected: Vec<String> = lines.iter().map(|line| line.strip_suffix('\r').unwrap_or(line)).enumerate()
+            .filter(|(_, line)| regex::Search::new(&regex).find(line.as_bytes(), 0, &mut || false).unwrap().is_some()).map(|(n, line)| format!("{}:{}", n + 1, line)).collect();
+        assert_eq!(hits, expected, "{:?} in {:?}", pattern, text);
+        assert_eq!((scan.lines, scan.matched), (lines.len(), expected.len()));
+    }
+}
+
+#[test]
+fn grep_patterns_and_quotes() {
+    let text = "let x = f(1);\nlet y = g(2) + 1;\nletter\nfound \"it\"\n".as_bytes();
+    let found = |args: &str| grepped(args, text, 9).0;
+    assert_eq!(found(r"-n (x|y)$|r(\s|$) a.txt"), ["3:letter"]);
+    assert_eq!(found(r"-n (x|y)\s=\s\w\(\d\)"), ["1:let x = f(1);", "2:let y = g(2) + 1;"]);
+    assert_eq!(found(r"-n t{2}"), ["3:letter"]);
+    assert_eq!(found("-nw let"), ["1:let x = f(1);", "2:let y = g(2) + 1;"]);
+    assert_eq!(found("-nF f(1)"), ["1:let x = f(1);"]);
+    assert_eq!(found("-nF \") + 1;\""), ["2:let y = g(2) + 1;"]);
+    assert_eq!(found("\"let y\" a.txt"), ["let y = g(2) + 1;"]);
+    assert_eq!(found("\"\"\"it\"\"\""), ["found \"it\""], "a quote doubled within them");
+    assert_eq!(found(r#"\"it"#), ["found \"it\""], "or after a sign of its own");
+    assert_eq!(grep::parse("\"-n\" \"ram:my notes.txt\" b").unwrap().paths, ["ram:my notes.txt", "b"], "in quotes it is no option");
+    assert_eq!(grep::parse("\"a b").unwrap_err(), "GREP: A \" WITHOUT ITS SECOND ONE");
+    assert_eq!(grep::parse("x(a").unwrap_err(), "GREP: BAD PATTERN AT CHARACTER 2: a ( without its )");
+    assert!(grep::parse("-F x(a").is_ok());
 }
 
 #[test]

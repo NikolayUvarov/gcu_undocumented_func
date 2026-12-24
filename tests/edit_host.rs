@@ -18,6 +18,12 @@ mod buffer;
 mod document;
 #[path = "../edit/src/editor.rs"]
 mod editor;
+#[path = "../edit/src/across.rs"]
+mod across;
+#[path = "../libmind/src/mask.rs"]
+mod mask;
+#[path = "../libmind/src/pattern.rs"]
+mod pattern;
 #[path = "../edit/src/find.rs"]
 mod find;
 #[path = "../libmind/src/regex.rs"]
@@ -1244,4 +1250,233 @@ fn a_long_search_is_stopped_and_memory_is_bounded() {
     assert!(told >= 2, "{told}");
     e.key(ctrl('u'));
     assert_eq!(e.file().buffer.bytes(0, 1), b"x", "the last one is still undone");
+}
+
+// ---- a search across files (257-APP-0287) ----
+
+/// Files by their paths; a directory is the start of a path. `huge` files have a size and no text.
+#[derive(Default)]
+struct Tree { files: Vec<(String, Vec<u8>)>, huge: Vec<String>, closed: Vec<String>, cut: Vec<String>, opened: Vec<String> }
+struct Piece(Vec<u8>, u64);
+impl tui::viewer::Source for Piece {
+    fn size(&self) -> u64 { self.1 }
+    fn read(&mut self, offset: u64, out: &mut [u8]) -> usize {
+        assert!(out.len() <= 256 << 10, "a step reads a part only");
+        let from = (offset as usize).min(self.0.len());
+        let n = out.len().min(self.0.len() - from);
+        out[..n].copy_from_slice(&self.0[from..from + n]);
+        n
+    }
+}
+impl across::Files for Tree {
+    fn list(&mut self, dir: &str) -> Result<Vec<Entry>, String> {
+        if self.closed.iter().any(|closed| closed == dir) { return Err(format!("{}: denied", dir)); }
+        let head = document::join(dir, "");
+        let mut entries: Vec<Entry> = Vec::new();
+        for path in self.files.iter().map(|(path, _)| path).chain(&self.huge).chain(&self.closed) {
+            let Some(rest) = path.strip_prefix(&head) else { continue };
+            let (name, dir) = match rest.split_once('/') { Some((name, _)) => (name, true), None => (rest, self.closed.contains(path)) };
+            if !entries.iter().any(|entry| entry.name == name) { entries.push(Entry { name: name.into(), dir }); }
+        }
+        if entries.is_empty() { return Err("no such directory".into()); }
+        entries.push(Entry { name: "..".into(), dir: true });
+        Ok(entries)
+    }
+    fn open(&mut self, path: &str) -> Result<Box<dyn tui::viewer::Source>, String> {
+        self.opened.push(path.into());
+        if self.huge.iter().any(|huge| huge == path) { return Ok(Box::new(Piece(Vec::new(), buffer::LIMIT as u64 + 1))); }
+        let text = self.files.iter().find(|(name, _)| name == path).map(|(_, text)| text.clone()).ok_or("cannot be opened")?;
+        let size = text.len() as u64 + self.cut.iter().any(|cut| cut == path) as u64;
+        Ok(Box::new(Piece(text, size)))
+    }
+}
+fn tree(files: &[(&str, &str)]) -> Tree { Tree { files: files.iter().map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())).collect(), ..Tree::default() } }
+fn query(text: &str, regular: bool) -> find::Query { find::Query { text: text.into(), regular, ..find::Query::default() } }
+fn searched(disk: &mut Tree, query: find::Query, masks: &str, root: &str) -> across::Across {
+    let mut across = across::Across::new(query, masks, root).unwrap();
+    for _ in 0..100_000 { if across.state != across::State::Running { return across; } across.step(disk, &[], &mut || false); }
+    panic!("the search does not end")
+}
+fn places(across: &across::Across) -> Vec<String> {
+    across.places.iter().map(|place| { let found: String = place.text.chars().skip(place.found.0).take(place.found.1 - place.found.0).collect(); format!("{}:{}: {} <{}>", across.paths[place.file], place.line + 1, place.text, found) }).collect()
+}
+
+#[test]
+fn files_searched_in_the_order_of_their_names() {
+    let mut disk = tree(&[("data/b.txt", "one\n  two Жук\nthree\r\nжуки, жук"), ("data/A.md", "жук"), ("data/sub/deep/c.txt", "\nЖУК\n"), ("data/sub/a.rs", "жук"), ("other/x.txt", "жук"), ("data/z.bin", "жук\0жук"), ("data/empty.txt", "")]);
+    disk.huge.push("data/huge.txt".into());
+    disk.closed.push("data/closed".into());
+    let found = searched(&mut disk, query("жук", false), "", "data");
+    assert_eq!(places(&found), ["data/A.md:1: жук <жук>", "data/b.txt:2: two Жук <Жук>", "data/b.txt:4: жуки, жук <жук>", "data/sub/a.rs:1: жук <жук>", "data/sub/deep/c.txt:2: ЖУК <ЖУК>"]);
+    assert_eq!(found.told(), "5 lines in 4 of 5 files; 1 too large; 1 not text; 1 not read (data/closed: denied)");
+    // Names, the letters' case ignored; a directory's own names do not matter.
+    let found = searched(&mut disk, query("жук", false), "*.TXT, *.rs", "data/sub");
+    assert_eq!(places(&found), ["data/sub/a.rs:1: жук <жук>", "data/sub/deep/c.txt:2: ЖУК <ЖУК>"]);
+    // The whole disk, a directory that is not there, a file shorter than it says.
+    assert_eq!(searched(&mut disk, query("жук", false), "x.*", "").paths, ["other/x.txt"]);
+    assert_eq!(searched(&mut disk, query("жук", false), "", "none").told(), "0 lines in 0 of 0 files; 1 not read (none: no such directory)");
+    disk.cut.push("data/A.md".into());
+    let found = searched(&mut disk, query("жук", false), "*.md", "data");
+    assert_eq!((found.places.len(), found.unread, found.why.as_deref()), (1, 2, Some("data/A.md: not read to its end")));
+}
+
+#[test]
+fn expressions_across_files() {
+    let mut disk = tree(&[("d/a", "one\r\n\r\ntwo\r\nthree\r\n"), ("d/b", "fn go() {\n}\nfn stay() {\n    x\n}"), ("d/c", "")]);
+    let mut lines = |text: &str| places(&searched(&mut disk, query(text, true), "", "d"));
+    assert_eq!(lines("^$"), ["d/a:2:  <>"], "after the last line's end there is no line, and none in an empty file");
+    assert_eq!(lines("e$"), ["d/a:1: one <e>", "d/a:4: three <e>"]);
+    // A match over a line's end is shown in the line it begins in; the lines in it are not found again.
+    assert_eq!(lines(r"\{\n\}"), ["d/b:1: fn go() { <{>"]);
+    assert_eq!(lines(r"(\w+)\(\)"), ["d/b:1: fn go() { <go()>", "d/b:3: fn stay() { <stay()>"]);
+    // A long line is shown from shortly before the place; signs of control as spaces.
+    let mut disk = Tree { files: vec![("d/long".into(), format!("\t{}\tneedle{}", "ж".repeat(5000), "z".repeat(5000)).into_bytes())], ..Tree::default() };
+    let found = searched(&mut disk, query("needle", false), "", "d");
+    let place = &found.places[0];
+    assert_eq!((place.text.chars().count(), place.found), (200 + 1, (41, 47)));
+    assert!(place.text.starts_with("…жжж") && place.text.contains("ж needlezzz"), "{}", place.text);
+}
+
+#[test]
+fn random_files_against_their_lines() {
+    let mut seed = 257_287u64;
+    let mut random = move |n: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % n };
+    for _ in 0..400 {
+        let mut disk = Tree::default();
+        for n in 0..1 + random(6) {
+            let dir = ["r", "r/a", "r/a/b", "r/c"][random(4) as usize];
+            let text: String = (0..random(60)).map(|_| ["a", "b", "B", "Ж", "ж", "\n", "\r\n", " "][random(8) as usize]).collect();
+            disk.files.push((format!("{}/f{}", dir, n), text.into_bytes()));
+        }
+        let wanted: String = (0..1 + random(3)).map(|_| ["a", "b", "ж"][random(3) as usize]).collect();
+        let found = searched(&mut disk, query(&wanted, false), "", "r");
+        let mut got: Vec<(String, usize)> = found.places.iter().map(|place| (found.paths[place.file].clone(), place.line)).collect();
+        got.sort();
+        let mut expected = Vec::new();
+        for (path, text) in &disk.files { for (line, text) in std::str::from_utf8(text).unwrap().split('\n').enumerate() { if text.to_lowercase().contains(&wanted) { expected.push((path.clone(), line)); } } }
+        expected.sort();
+        assert_eq!(got, expected, "{:?} in {:?}", wanted, disk.files);
+        assert_eq!(found.searched, disk.files.len());
+    }
+}
+
+#[test]
+fn a_search_across_files_ends_at_its_bounds() {
+    let mut disk = tree(&[("d/a", &"x\n".repeat(across::PLACES + 10)), ("d/b", "x")]);
+    let found = searched(&mut disk, query("x", false), "", "d");
+    assert_eq!((found.places.len(), found.state, found.paths.len()), (across::PLACES, across::State::Full, 1));
+    let mut disk = tree(&[("d/a", &"x\n".repeat(across::PLACES))]);
+    assert_eq!(searched(&mut disk, query("x", false), "", "d").state, across::State::Done, "as many as are kept");
+    // Directories in one another without an end.
+    struct Endless(usize);
+    impl across::Files for Endless {
+        fn list(&mut self, _: &str) -> Result<Vec<Entry>, String> { self.0 += 1; Ok(vec![Entry { name: "d".into(), dir: true }]) }
+        fn open(&mut self, _: &str) -> Result<Box<dyn tui::viewer::Source>, String> { Err("no".into()) }
+    }
+    let (mut disk, mut across) = (Endless(0), across::Across::new(query("x", false), "", "").unwrap());
+    while across.state == across::State::Running { across.step(&mut disk, &[], &mut || false); }
+    assert_eq!((disk.0, across.unread), (33, 1));
+    assert!(across.why.unwrap().ends_with(": too deep"));
+    // Told to stop within a long text: what was found stays.
+    let mut disk = tree(&[("d/a", "needle"), ("d/b", &"z".repeat(3 << 20))]);
+    let mut across = across::Across::new(query("[a-z]+needle|needle", true), "", "d").unwrap();
+    while across.state == across::State::Running { across.step(&mut disk, &[], &mut || true); }
+    assert_eq!((across.state, across.places.len()), (across::State::Stopped, 1));
+}
+
+#[test]
+fn lines_found_are_shown_and_gone_to() {
+    let mut disk = tree(&[("data/a.txt", "one\ntwo needle\n"), ("data/b.txt", "x\nx\n  the Needle, needle\nneedle"), ("data/s/c.rs", "needle();")]);
+    let mut e = Editor::new(b"needle on the disk\nand here".to_vec(), "data/a.txt", false);
+    e.root = "data".into();
+    let full = |e: &mut Editor, disk: &mut Tree| { let mut steps = 0; while e.busy() { e.work(disk); steps += 1; } steps };
+    // Alt+F3 with nothing found yet asks as Shift+F3 does, for the file's own directory.
+    e.key(fmod(3, MOD_ALT));
+    assert!(e.status().contains("DIALOG=ACROSS"), "{}", e.status());
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, "Find in files") && screen_has(&screen, " data "), "{:#?}", screen);
+    typed(&mut e, "needle");
+    e.key(code(KEY_TAB));
+    typed(&mut e, "*.txt");
+    assert_eq!(e.key(enter()), Outcome::Redraw);
+    assert!(e.busy() && e.status().contains("DIALOG=FOUND") && e.status().contains("STATE=RUNNING"), "{}", e.status());
+    assert!(screen_has(&draw(&mut e, 80, 25).0, "Searching data"), "where it is");
+    assert!(full(&mut e, &mut disk) >= 3, "a step at a time");
+    assert!(e.status().contains("PLACE=1/3 SEARCHED=2 STATE=DONE"), "{}", e.status());
+    // The file open here is searched as it is here, not as it is on the disk.
+    assert_eq!(disk.opened, ["data/b.txt"]);
+    let (screen, cells, _) = draw(&mut e, 80, 25);
+    let row = screen.iter().position(|line| line.contains(" b.txt:3: the Needle, needle")).expect("the line, from the directory searched");
+    assert!(screen_has(&screen, " a.txt:1: needle on the disk") && screen_has(&screen, "3 lines in 2 of 2 files"), "{:#?}", screen);
+    let column = screen[row].chars().collect::<Vec<_>>().windows(6).position(|w| w.iter().collect::<String>() == "Needle").unwrap();
+    assert_ne!(cells[row * 80 + column].style, cells[row * 80 + column - 1].style, "what was found stands out");
+    assert_eq!(cells[row * 80 + column + 6].style, cells[row * 80 + column - 1].style);
+    // Enter: the file is asked for, and the first match of the line is selected.
+    e.key(code(KEY_DOWN));
+    assert_eq!(e.key(enter()), Outcome::Open("data/b.txt".into()));
+    e.open(disk.files[1].1.clone(), "data/b.txt", false);
+    assert_eq!((e.file().name(), e.file().selection()), ("b.txt", Some((10, 16))));
+    // The next one in the file by Shift+F7.
+    e.key(fmod(7, MOD_SHIFT));
+    assert_eq!(e.file().selection(), Some((18, 24)));
+    // The list as it was left; a line of a file that is open is gone to at once, by a press too.
+    e.key(fmod(3, MOD_ALT));
+    assert!(e.status().contains("PLACE=2/3"), "{}", e.status());
+    let screen = draw(&mut e, 80, 25).0;
+    let row = screen.iter().position(|line| line.contains(" a.txt:1: ")).unwrap();
+    assert_eq!(e.pointer(20, row, POINTER_LEFT, 0), Outcome::Redraw);
+    e.pointer(20, row, 0, 0);
+    assert_eq!((e.file().name(), e.file().selection()), ("a.txt", Some((0, 6))));
+    // A file changed since: the line, without what is no longer there.
+    e.key(code(KEY_DELETE));
+    e.key(fmod(3, MOD_ALT));
+    e.key(code(KEY_HOME));
+    e.key(enter());
+    assert_eq!((e.file().cursor, e.file().selection()), (0, None));
+    // A file that cannot be read: nothing is gone to later.
+    e.key(fmod(3, MOD_ALT));
+    e.key(code(KEY_HOME));
+    e.key(code(KEY_ESC));
+    assert!(e.status().contains("DIALOG=NONE"));
+    // Asked again: the last search, names and directory; a wrong expression stays in the dialog.
+    e.key(fmod(3, MOD_SHIFT));
+    let screen = draw(&mut e, 80, 25).0;
+    assert!(screen_has(&screen, " needle ") && screen_has(&screen, " *.txt ") && screen_has(&screen, " data "), "{:#?}", screen);
+    typed(&mut e, "(");
+    for _ in 0..5 { e.key(code(KEY_TAB)); }
+    typed(&mut e, " ");
+    e.key(enter());
+    assert!(e.status().contains("DIALOG=ACROSS"), "{}", e.status());
+    assert!(screen_has(&draw(&mut e, 80, 25).0, "a ( without its )"));
+    // On screens of any size.
+    e.key(code(KEY_ESC));
+    e.key(fmod(3, MOD_ALT));
+    for (cols, rows) in [(1, 1), (8, 3), (20, 6), (40, 10), (200, 60)] { draw(&mut e, cols, rows); }
+}
+
+#[test]
+fn a_search_across_files_waits_while_its_list_is_away() {
+    let files: Vec<(String, String)> = (0..20).map(|n| (format!("ram:f{:02}", n), String::from("x"))).collect();
+    let mut disk = tree(&files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>());
+    let mut e = Editor::new(Vec::new(), "", false);
+    e.root = "ram:".into();
+    e.key(fmod(3, MOD_SHIFT));
+    typed(&mut e, "x");
+    e.key(enter());
+    for _ in 0..7 { e.work(&mut disk); }
+    assert!(e.status().contains("PLACE=1/3 SEARCHED=3 STATE=RUNNING"), "{}", e.status());
+    e.key(fmod(3, MOD_ALT));
+    assert!(!e.busy() && e.status().contains("DIALOG=NONE"), "{}", e.status());
+    e.work(&mut disk);
+    typed(&mut e, "y");
+    e.key(fmod(3, MOD_ALT));
+    assert!(e.busy() && e.status().contains("SEARCHED=3"), "{}", e.status());
+    e.work(&mut disk);
+    e.work(&mut disk);
+    // Esc ends it, and again closes the list.
+    e.key(code(KEY_ESC));
+    assert!(!e.busy() && e.status().contains("DIALOG=FOUND") && e.status().contains("SEARCHED=4 STATE=STOPPED"), "{}", e.status());
+    assert!(screen_has(&draw(&mut e, 80, 25).0, "4 lines in 4 of 4 files; stopped"));
+    e.key(code(KEY_ESC));
+    assert!(e.status().contains("DIALOG=NONE"));
 }

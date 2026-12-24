@@ -1,0 +1,46 @@
+# 259-APP-0288 — The core of `calc`: values, formulas, functions and what is computed again — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+The first step of [259](../issues/259-spreadsheet.md): what a spreadsheet computes, without a screen or a disk.
+
+## Problem
+
+No program on MIND Core keeps a table of numbers and formulas. The part that decides whether its answers are right (numbers, dates, formulas, functions, the order of computing) can be written and tested on the host before there is a screen to see it on.
+
+## Plan
+
+- A crate `calc` that needs only `alloc`: a book of sheets, a cell typed as a person types it, the text a cell shows.
+- Each function by its definition in OpenFormula (ODF 1.3, part 4).
+- After a change only what depends on it is computed again, without recursion from cell to cell.
+
+## Acceptance criteria
+
+- Host tests: every function; the order of operators; references after a copy, and after rows and columns are put in and taken out; what is computed again; circles; formats; numbers and dates as they are typed.
+- The time and the memory of 100 000 rows, and the stack of the deepest formula, measured.
+- Both architectures build.
+
+## Resolution
+
+- **Values and numbers** (`calc/src/value.rs`): doubles shown with at most 15 digits, as other spreadsheets show them; `ROUND` goes by a number's decimal digits, so 2.675 gives 2.68; a decimal comma or a point; percent and thousands as typed.
+- **Dates** (`dates.rs`): days since 30 December 1899, so 1900 is no leap year; years 1 to 9999.
+- **Formats** (`format.rs`): `0 # ? , . % E`, texts, colours, conditions, up to four parts, dates and lengths of time; the names of months and days in English and Russian.
+- **Formulas** (`formula.rs`): references `A1`, `$A$1`, `A:B`, `2:3`, other sheets, names; kept as a tree with references relative to the cell, so that a formula copied down a column is one tree for all its rows. It is written back as typed, with its parentheses. A wrong formula is refused with the place and the reason. Bounds: 8192 characters, 64 levels.
+- **Functions** (`functions.rs`): 137, with 9 more names for some of them. All those listed in 259's plan are among them.
+- **The book** (`book.rs`): cells held by column and row, nothing for an empty one; formulas that depend on a cell are found through stretches of one shared formula, not cell by cell; rows and columns are put in and taken out with all references, names and other sheets following.
+- **Circles** are found as strongly connected parts of the graph, with a list and not on the stack: every cell of a circle is `#CIRC!`, whichever was computed first. A function asks for all cells it is given before it looks at them; without that, whether there was a circle depended on what had been computed before.
+- **Tests,** `tests/calc_host.rs`: 19 passed on 2026-12-24, with optimisation and without:
+  - each of the 137 functions, about 330 formulas in all. OpenFormula gives definitions and a few examples, not a set of tests: the expected values were worked out from the definitions, or are examples other spreadsheets give in their help;
+  - every day of 400 years; 100 000 formulas each on the one before, and each on the one after;
+  - 4000 random changes, copies, rows and columns put in and out, on two sheets, against a new book with the same cells typed in: its first failure (`#REF!` in one, `#CIRC!` in the other) led to both rules about circles above;
+  - 200 000 random texts as formulas and formats: refused, or written back the same.
+  - The test file takes the functions of real numbers from the host. The same 19 tests also passed once with `libm` 0.2.16 in their place, as in the program.
+- **Measured** on an Intel Core i3-12100 under Linux, one core, 2026-12-24 ([knowledge/49](../knowledge/49-spreadsheets.md) has the table): 100 000 rows of three numbers and three formulas take 133 ms to compute and 50 MiB; a change at their top 65 ms, at their bottom 17 ms.
+- **The stack:** formulas of 64 levels need more than 128 KiB and pass with 192 KiB on x86-64. The program will ask for 1 MiB.
+- The library builds for x86-64 and AArch64 without warnings. No image has it yet, and no build of the gate reads it before the program does (the next step); the gate runs its host tests.
+
+**Not done, and named so:**
+
+- the screen, editing and undo; files; sorting, filters and styles; charts: the next steps of 259;
+- array formulas, references joined by `~` or `!`, and the rest of OpenFormula's functions;
+- a formula entered one at a time looks through all stretches of formulas: 20 000 different ones typed one after another took 7 s in all. Loading a file does not go that way.

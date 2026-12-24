@@ -3666,6 +3666,11 @@ def search_check(vm):
     assert lines(utf8("grep -l o ram:a.txt ram:docs/заметки.txt ram:docs/b.md")) == ["ram:a.txt"]
     assert lines(vm.command("grep -c ^# ram:docs/b.md")) == ["1"]
     assert lines(vm.command("grep ELF kernel.elf")) == ["BINARY FILE kernel.elf MATCHES"]
+    # 257-APP-0287: the editor's regular expressions, whole words, a text as it is, and quotes around spaces.
+    assert lines(vm.command(r"grep -n (l+)o\s\w{5}$ ram:a.txt")) == ["1:hello world"]
+    assert lines(vm.command("grep -c -w worl ram:a.txt")) == ["0"] and lines(vm.command("grep -c -w wor.. ram:a.txt")) == ["1"]
+    assert lines(vm.command('grep "o wor" ram:a.txt')) == ["hello world"] and lines(vm.command("grep -F o.w ram:a.txt")) == []
+    require(vm.command("grep a(b ram:a.txt"), "GREP: BAD PATTERN AT CHARACTER 2: a ( without its )")
     require(vm.command("grep x ram:docs"), "GREP: ram:docs: IS A DIRECTORY (USE -R)")
     require(vm.command("find -bogus"), "FIND: UNKNOWN OPTION -bogus")
     # `|` (000-APP-0074): what a shell command prints is grep's text input (the maintainer: `ps | grep wm`). The line's
@@ -3673,6 +3678,7 @@ def search_check(vm):
     def piped(line):
         return [row for row in lines(vm.command(line, timeout=30)) if row != line]
     assert piped("cat ram:a.txt | grep hello") == ["hello world"]
+    assert piped('cat ram:a.txt | grep "x|hell"') == ["hello world"], "| within quotes is the expression's (257-APP-0287)"
     found = piped("ps | grep shell")
     assert found and all("shell" in row for row in found), found
     assert piped("ls ram:docs | grep -c md") == ["1"]
@@ -10960,6 +10966,39 @@ def edit_search_check(vm):
     print("PASS: edit's search (257-APP-0286): a regular expression with groups replaced in all places and undone in one step, then place by place; a wrong one explained in the dialog", flush=True)
 
 
+def edit_across_check(vm):
+    """257-APP-0287: `edit` finds a line in the files of a directory and goes to it, in a file that is open and in one
+    that is not; and the lines found stay for another look."""
+    def keys(data, text):
+        vm.send_bytes(data)
+        return status_line(vm, text)
+    def leave(data, text):
+        vm.send_bytes(data)
+        require(vm.expect("EXITED. SHELL RESUMED."), text)
+        time.sleep(.1); vm.collect(); vm.output = ""
+    shift_f3, alt_f3, f10, f12 = b"\x1b[13;2~", b"\x1b[13;3~", b"\x1b[21~", b"\x1b[24~"
+    # The files the checks before this one left in data/: one.txt and lists/two.txt have "second".
+    vm.send_bytes(b"edit data/one.txt\n")
+    status_line(vm, "[EDIT] READY")
+    keys(shift_f3, "DIALOG=ACROSS")
+    keys(b"SECOND\t*.txt", "DIALOG=ACROSS")
+    vm.send_bytes(b"\r")
+    line = status_line(vm, "STATE=DONE", timeout=60, whole=True)
+    assert "DIALOG=FOUND" in line and "PLACE=1/2 " in line, line
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    for row in (" lists/two.txt:1: second file", " one.txt:2: second file", "2 lines in 2 of "): assert any(canon(row) in line for line in screen), (row, screen)
+    keys(b"\r", "LINE=2 COL=7 BYTES=23 LINES=3 MODIFIED=0 DIALOG=NONE")
+    # The second line found is in a file not open yet: it is opened beside this one, what was found selected.
+    keys(alt_f3, "PLACE=1/2 ")
+    keys(b"\x1b[B", "PLACE=2/2 ")
+    keys(b"\r", "[EDIT] OPENED")
+    keys(f12, "LINE=1 COL=7 BYTES=13 LINES=2 MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2")
+    leave(f10, "[EDIT] DONE")
+    print("PASS: edit's search across files (257-APP-0287): two lines found in the files of a directory and one in it, each gone to, a file not open yet opened", flush=True)
+
+
 def edit_large_check(args):
     """257-APP-0285: a text of nearly 8 MiB, one of four million empty lines beside it, and a save of the first: it
     is written a part at a time, where the editor used to run out of memory. 257-APP-0286: all its lines changed by an
@@ -11027,6 +11066,7 @@ def edit_suite(args):
             edit_check(vm)
             edit_files_check(vm)
             edit_search_check(vm)
+            edit_across_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)

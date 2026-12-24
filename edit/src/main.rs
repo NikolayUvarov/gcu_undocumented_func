@@ -5,10 +5,12 @@
 // editor keeps using full paths (`mind::fs::use_scope`), and other files are opened from there too (257-APP-0285).
 // Without it the editor has the read-only client every application gets, and a file opens read-only.
 extern crate alloc;
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use edit::across::Files;
 use edit::buffer::{Buffer, LIMIT};
 use edit::document::parent;
 use edit::editor::{Editor, Entry, Outcome};
@@ -16,6 +18,7 @@ use mind::abi::*;
 use mind::fs::{self, Dir, Error, File};
 use mind::input::KeyOrPointer;
 use mind::ipc::Endpoint;
+use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
 
 // The open files with what can be undone in them (64 MiB, `Editor::spare`), a copy of one to search in, one more while it is read.
@@ -57,6 +60,18 @@ fn list(dir: &str) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
+// What a search across files reads (257-APP-0287).
+struct Disk;
+struct Reading(File);
+impl Source for Reading {
+    fn size(&self) -> u64 { self.0.size() as u64 }
+    fn read(&mut self, offset: u64, out: &mut [u8]) -> usize { self.0.read_at(offset as usize, out).unwrap_or(0) }
+}
+impl Files for Disk {
+    fn list(&mut self, dir: &str) -> Result<Vec<Entry>, String> { list(dir) }
+    fn open(&mut self, path: &str) -> Result<Box<dyn Source>, String> { File::open(path).map(|file| Box::new(Reading(file)) as Box<dyn Source>).map_err(describe) }
+}
+
 // Writes a staging file of its own, flushes it, then puts it in place of `path` (FAT has no atomic replace: if the rename
 // fails after the old file is gone, the text is in the staging file).
 fn save(path: &str, text: &Buffer) -> Result<usize, String> {
@@ -89,7 +104,7 @@ fn save(path: &str, text: &Buffer) -> Result<usize, String> {
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 8 MiB, several at once.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Alt+F8 go to line, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
+    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 8 MiB, several at once.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
@@ -115,8 +130,17 @@ fn main(info: &'static mind::BootInfo) {
         let cursor = { let mut grid = term.grid(); editor.draw(&mut grid, &CLASSIC) };
         term.set_cursor(cursor);
         term.present();
-        // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-        let Some(input) = mind::input::wait_key_pointer_or_modifiers(editor.modifiers) else { continue };
+        let input = if editor.busy() {
+            // While files are searched keys are only looked at between its parts, and the screen is drawn every 100 ms.
+            let since = mind::time::uptime_ms();
+            while editor.busy() && mind::time::uptime_ms() - since < 100 { editor.work(&mut Disk); }
+            if !editor.busy() { mind::println!("[EDIT] {}", editor.status()); }
+            mind::input::read_key().map(KeyOrPointer::Key)
+        } else {
+            // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
+            mind::input::wait_key_pointer_or_modifiers(editor.modifiers)
+        };
+        let Some(input) = input else { continue };
         let outcome = match input {
             KeyOrPointer::Key(key) => editor.key(key),
             KeyOrPointer::Pointer(p) => match editor.pointer(p.x, p.y, p.buttons, p.wheel) {
