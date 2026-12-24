@@ -7891,19 +7891,19 @@ def block_pattern(kind, sector):
 MTOOLS_ENV = dict(os.environ, MTOOLS_SKIP_CHECK="1")
 
 
-def raw_fat_image(temp, replace=None, extra=None):
+def raw_fat_image(temp, replace=None, extra=None, megabytes=BLOCK_FS_MB):
     """A raw disk image: an MBR with one EFI system partition (what OVMF boots from a fixed disk) holding a FAT16 file
-    system of BLOCK_FS_MB with the built OS; `replace` maps file names to other files, `extra` paths to the bytes of
+    system of `megabytes` with the built OS; `replace` maps file names to other files, `extra` paths to the bytes of
     more files. Returns (image, start, sectors)."""
     image = temp / "disk.img"
-    start, fs_sectors = 2048, (BLOCK_FS_MB << 20) // 512
+    start, fs_sectors = 2048, (megabytes << 20) // 512
     with image.open("wb") as f:
-        f.truncate(BLOCK_IMAGE_MB << 20)
+        f.truncate(BLOCK_IMAGE_MB - BLOCK_FS_MB + megabytes << 20)
         mbr = bytearray(512)
         mbr[446:462] = struct.pack("<B3sB3sII", 0x80, b"\xfe\xff\xff", 0xEF, b"\xfe\xff\xff", start, fs_sectors)
         mbr[510:512] = b"\x55\xaa"
         f.write(mbr)
-    subprocess.run(["mkfs.fat", "-F", "16", "-n", "MINDTEST", "--offset", str(start), "-h", str(start), str(image), str(BLOCK_FS_MB << 10)], check=True, capture_output=True)
+    subprocess.run(["mkfs.fat", "-F", "16", "-n", "MINDTEST", "--offset", str(start), "-h", str(start), str(image), str(megabytes << 10)], check=True, capture_output=True)
     files = temp / "files"
     (files / "EFI/BOOT").mkdir(parents=True)
     for name in [*(p.name for p in (ROOT / IMAGE).glob("*.elf")), BOOT_EFI]:
@@ -15099,6 +15099,161 @@ def beep_demo_tones(left, rate, first):
 
 # The quarters of a cover: the upper left and right, the lower left and right.
 PLAY_COVER = ("d02020", "20b040", "2040d0", "e0c020")
+
+
+def rec_source():
+    """Seventy seconds of sound no two parts of which are alike, one channel at 48 kHz, as a WAV file: what `rec --wav`
+    records in the microphone's place. Returns the file and its samples as bytes."""
+    import random
+    draw, level, samples = random.Random(270), 0, bytearray()
+    for _ in range(70 * 48000):  # 6.4 MB: `rec --wav` reads at most 8 MiB
+        level = max(-20000, min(20000, level + draw.randrange(-900, 901)))
+        samples += struct.pack("<h", level)
+    head = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(samples), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(samples))
+    return head + samples, bytes(samples)
+
+
+def rec_check(args):
+    """269-APP-0270: rec, the voice recorder, on a raw disk of its own. A WAV file of known sound stands in for the
+    microphone: 4 s of it recorded and got back byte for byte as one channel; 5 s split every 2 s into three files with
+    nothing lost between. The microphone of QEMU's HD Audio (a test tone where the host can give one, else silence)
+    recorded for 30 s with a pause and a mark by a key and a press; another begun and stopped by presses. A recording whose program is killed is completed at the next
+    start; one QEMU is stopped in the middle of, as by a power cut, has all but its last second on the disk."""
+    if not raw_tools():
+        print("SKIP: rec's recordings need mkfs.fat and mtools", flush=True)
+        return
+    source, sound = rec_source()
+    with tempfile.TemporaryDirectory(prefix="smoke-rec-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={"known.wav": source}, megabytes=124)
+        tone = tone_microphone(args, Path(temp))
+        before = os.environ.get("ALSA_CONFIG_PATH")
+        try:
+            if tone:
+                os.environ["ALSA_CONFIG_PATH"] = tone[1]
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, **({"extra": tone[0]} if tone else {"audio": "none", "audio_card": "HDA"}))
+        finally:
+            if before is None:
+                os.environ.pop("ALSA_CONFIG_PATH", None)
+            else:
+                os.environ["ALSA_CONFIG_PATH"] = before
+
+        def ran(command, timeout=90):
+            vm.send(command + "\n")
+            return ANSI.sub("", vm.expect("MIND> ", timeout=timeout, after="[REC] DONE")).replace("\r", "")
+
+        def press(line, word, text):
+            # A press on `word` of the bottom line `line`, whose first word is at cell 1.
+            since = len(vm.log)
+            vm.tablet_at((1 + line.index(word)) * 8 + 4, 49 * 16 + 8)
+            time.sleep(.1)
+            vm.tablet_click()
+            vm.logged(text, since, timeout=30)
+            return since
+
+        recording, resting = "Space pause  M mark  S stop  Q stop and close", "Space go on  M mark  S stop  Q stop and close"
+        try:
+            require(vm.command("rec --help"), "rec — a voice recorder: the microphone into WAV files in data/recordings/.")
+            require(vm.command("rec 5x"), "USAGE: REC [TIME] [--mono|--stereo] [--split TIME] [--wav FILE]")
+            require(vm.command("rec --wav nosuch.wav 3"), "[REC] CANNOT READ NOSUCH.WAV: ")
+            log = ran("rec --wav known.wav 4")
+            require(log, "[REC] 0 RECORDINGS IN data/recordings")
+            known = re.search(r"\[REC\] STOPPED: (\d{4}-\d\d-\d\d_\d{4}_\d\d\.wav), 4000 MS, MONO, 1 FILE, 384000 BYTES OF SOUND, PEAK -\d+ DBFS, 0 MARKS, SOUND LOST 0 TIMES\n", log)
+            assert known, log
+            log = ran("rec --wav known.wav --split 2 5")
+            require(log, "[REC] 1 RECORDINGS IN data/recordings")
+            parts = re.findall(r"\[REC\] INTO data/recordings/(\S+)\n", log)
+            assert len(parts) == 3 and parts[1:] == [parts[0][:-4] + "-2.wav", parts[0][:-4] + "-3.wav"], log
+            require(log, f"[REC] STOPPED: {parts[2]} THE LAST, 5000 MS, MONO, 3 FILES, 480000 BYTES OF SOUND")
+            # The microphone, for 30 s of sound: paused by a key after some of it, marked, gone on with.
+            since = len(vm.log)
+            vm.send("rec 30\n")
+            vm.logged("[REC] INTO data/recordings/", since, timeout=30)
+            time.sleep(6)
+            shown = "\n".join(screen_text(vm))
+            assert re.search(rf"{canon('recording')}  0:\d\d  {canon('stereo')} ", shown) and canon(recording) in shown, shown
+            vm.keep("rec", vm.screenshot())
+            vm.send_bytes(b" ")
+            vm.logged("[REC] PAUSED AT ", since)
+            time.sleep(2)
+            press(resting, "Space go on", "[REC] GOES ON AT ")
+            time.sleep(1)
+            vm.send_bytes(b"m")
+            vm.logged("[REC] MARK 1 AT ", since)
+            vm.logged("[REC] DONE", since, timeout=90)
+            log = ANSI.sub("", vm.log[since:]).replace("\r", "")
+            heard = re.search(r"\[REC\] STOPPED: (\S+), 30000 MS, STEREO, 1 FILE, 5760000 BYTES OF SOUND, PEAK (-\d+) DBFS, 1 MARKS, SOUND LOST (\d+) TIMES\n", log)
+            paused, on, mark = (int(re.search(rf"\[REC\] {what} (\d+) MS\n", log)[1]) for what in ("PAUSED AT", "GOES ON AT", "MARK 1 AT"))
+            assert heard and paused == on and 1000 < paused < mark < 30000, log
+            # The gateway keeps 341 ms on HD Audio: a second written at once lost some of every second (29 times here).
+            assert int(heard[3]) < 10, log
+            microphone = vm.service_logs("audio_gw", "CAPTURE STOPPED")
+            assert len(re.findall(r"\[AUDIO\] CAPTURE STARTED FOR PID \d+", microphone)) == 2, microphone  # let go while paused
+            vm.logged("MIND> ", since, timeout=10)
+            # Without a time: nothing is recorded until it is asked for, here by presses; the list has it then.
+            since = len(vm.log)
+            vm.send("rec\n")
+            vm.logged("[REC] 5 RECORDINGS IN data/recordings", since, timeout=30)
+            time.sleep(1)
+            assert "[REC] RECORDING" not in vm.log[since:], vm.log[since:]
+            press("R record  Q close", "R record", "[REC] INTO data/recordings/")
+            time.sleep(1)
+            asked = press(recording, "S stop", "[REC] STOPPED: ")
+            by_hand = re.search(r"\[REC\] STOPPED: (\S+), \d+ MS, STEREO, 1 FILE, (\d+) BYTES OF SOUND", ANSI.sub("", vm.log[asked:]))
+            assert by_hand, vm.log[asked:]
+            time.sleep(.5)
+            shown = "\n".join(screen_text(vm))
+            assert canon("Recordings: 6, ") in shown and canon(by_hand[1]) in shown and canon("1 mark") in shown, shown
+            press("R record  Q close", "Q close", "[REC] DONE")
+            vm.logged("MIND> ", since, timeout=10)
+            # Killed while it records: the next start completes the file.
+            since = len(vm.log)
+            started = re.search(r"PID=(\d+) NAME=rec BACKGROUND", vm.command("run rec --wav known.wav 60 &"))
+            assert started, vm.log[-1500:]
+            into = re.search(r"\[REC\] INTO data/recordings/(\S+)", vm.program_logs(started[1], "[REC] INTO data/recordings/", tries=120))
+            time.sleep(5)
+            require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+            log = ran("rec --wav known.wav 1")
+            cut = re.search(rf"\[REC\] {re.escape(into[1])}: ITS STOP NEVER CAME, COMPLETED WITH (\d+) MS\n", log)
+            assert cut and int(cut[1]) >= 2000, log
+            require(log, "[REC] 7 RECORDINGS IN data/recordings")
+            require(vm.command("sync"), "OK")
+            # QEMU stopped in the middle of another, as by a power cut: nothing is written after that.
+            started = re.search(r"PID=(\d+) NAME=rec BACKGROUND", vm.command("run rec --wav known.wav 60 &"))
+            lost = re.search(r"\[REC\] INTO data/recordings/(\S+)", vm.program_logs(started[1], "[REC] INTO data/recordings/", tries=120))
+            began = time.monotonic()
+            time.sleep(7)
+            vm.process.kill()
+            seconds = time.monotonic() - began
+        finally:
+            vm.close()
+        from_disk = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/recordings/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+
+        def recorded(name, channels):
+            wav = from_disk(name)
+            assert wav[:44] == struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", len(wav) - 8, b"WAVE", b"fmt ", 16, 1, channels, 48000, 96000 * channels, 2 * channels, 16, b"data", len(wav) - 44), (name, len(wav), wav[:44])
+            return wav[44:]
+
+        assert recorded(known[1], 1) == sound[:4 * 96000], "the 4 s are not the source's"
+        split = [recorded(name, 1) for name in parts]
+        assert [len(part) for part in split] == [192000, 192000, 96000] and b"".join(split) == sound[:5 * 96000], [len(part) for part in split]
+        assert len(recorded(by_hand[1], 2)) == int(by_hand[2])
+        torn = recorded(into[1], 1)
+        assert torn == sound[:len(torn)] and len(torn) // 96 == int(cut[1]), (len(torn), cut[1])
+        pcm = recorded(heard[1], 2)
+        assert len(pcm) == 30 * 192000, len(pcm)
+        assert json.loads(from_disk(heard[1][:-4] + ".json")) == {"recording": heard[1], "marks_ms": [mark], "lost_ms": []} or int(heard[3]) > 0, from_disk(heard[1][:-4] + ".json")
+        if tone:
+            silent, over, hz = tone_heard(pcm, 48000)
+            assert over > 25 and all(abs(got - want) <= want * 0.03 for got, want in zip(hz, TONE_HZ)), (silent, over, hz)
+        else:
+            assert not any(pcm), "QEMU's microphone is not silent"
+        # The power cut's: the header not completed, the source's sound, all but the last second of it.
+        torn = from_disk(lost[1])
+        whole = (len(torn) - 44) / 96000
+        assert torn[40:44] == b"\xff" * 4 and torn[44:] == sound[:len(torn) - 44] and seconds - 2.5 <= whole <= seconds + 1.5, (whole, seconds, torn[:44])
+    print(f"PASS: rec: 4 s of a known sound in the microphone's place recorded byte for byte, one channel; 5 s split every 2 s with nothing lost between; "
+          f"{'QEMU' + chr(39) + 's test tone' if tone else 'a silent microphone'} recorded for 30 s of sound, paused at {paused} ms with the microphone let go, marked at {mark} ms, "
+          f"sound lost {heard[3]} times; killed while it recorded, the file completed at the next start with {cut[1]} ms; QEMU stopped {seconds:.1f} s into another, {whole:.1f} s of it on the disk (269-APP-0270)")
 
 
 def play_files(disk):
@@ -26240,10 +26395,12 @@ def wm_suite(vm):
                     screen_has("Choose the picture (BMP, PNG, JPEG): data")
                     keys("esc", text="SETTINGS=Picture:Image file")
                     keys("f3", text="BROWSE=data:..")
-                    # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089).
+                    # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089),
+                    # data/recordings/ once rec was opened (269-APP-0270).
                     keys("down", text="BROWSE=data:")
-                    if last_state().endswith("BROWSE=data:media"):
-                        keys("down", text="BROWSE=data:sky.bmp")
+                    for made in ("media", "recordings"):
+                        if last_state().endswith(f"BROWSE=data:{made}"):
+                            keys("down", text="BROWSE=data:")
                     assert last_state().endswith("BROWSE=data:sky.bmp"), last_state()
                     keys("down", text="BROWSE=data:sky.jpg")
                     keys("ret", text="[WM] SETTINGS background = image data/sky.jpg;")
@@ -30575,6 +30732,7 @@ def main():
             if suite == "audio":  # the levels across a reboot, on machines of their own first (000-APP-0076, 000-APP-0077)
                 sound_kept_check(args, disk)
                 play_check(args, disk)  # 268-APP-0255, on AC'97 and HD Audio
+                rec_check(args)  # 269-APP-0270, on a raw disk of its own
             if suite == "ttsneural":  # 252-APP-0128: with a model disk of its own; named only, in no gate group
                 tts_neural_suite(args, disk)
                 continue

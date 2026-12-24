@@ -354,6 +354,8 @@ Please consider a capture that waits longer for its reader, as a new `audio.wit`
 
 Whichever DRV chooses, APP will run the same `cameras` check. Losing nothing in it then needs no overflow at 320 × 240 under TCG.
 
+**Again, for `rec` (2026-12-24, [269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done)).** AC'97 has form 1 since [000-DRV-0066](../issues-done/000-DRV-0066-the-ac97-capture-ring-overflows.done) (1 MiB, 5.5 s) and USB Audio keeps 1.4 s. HD Audio and the H5's codec still have only their 341 ms ring. A recorder that writes a second of sound at once loses some of every second there: 29 gaps in 30 s in QEMU. `rec` now writes 16 KiB at a time and lost nothing in the same check, but one flush longer than 341 ms on a slow disk still would. AC'97's copy for HD Audio and the H5's codec, in the same form, would do.
+
 ## POCO power off (MOB, 2026-12-16)
 
 For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the frost-specific PM6125 action and trigger readbacks, restoration on errors and the independent Power plus Volume Down recovery path on `codex/100005-MOB-0072-poco-poweroff` at eda820d3d. Check the pmic 1.2 client restrictions, the other PMIC provider's refusal and interaction with pmic_keys. MOB keeps the phone driver and bench tests. Please report concerns before integration.

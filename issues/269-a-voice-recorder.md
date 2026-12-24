@@ -1,6 +1,6 @@
 # 269 — A voice recorder: recordings made, kept, listened to and managed
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (planned, 2026-12-13) · **Blocked by:** — in QEMU; real microphones as [551](551-sound-on-pcs.md) (`DRV`) brings them; compressed recordings after [268](268-an-audio-player.md)'s FLAC and Opus decoders, whose encoders are written with them · **Roadmap:** track G (user services: audio) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — in QEMU; real microphones as [551](551-sound-on-pcs.md) (`DRV`) brings them; compressed recordings after [268](268-an-audio-player.md)'s FLAC and Opus decoders, whose encoders are written with them · **Roadmap:** track G (user services: audio) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: a voice recorder.
 
@@ -67,6 +67,15 @@ The list is a view over the recordings as objects, not a directory tree of its o
   - deleted and restored from the trash.
 - **On a real machine** (MC-12.1), as 551 brings its microphone: a 10-minute recording on the MacBook Pro or with the Ryzen's USB speakerphone, its overruns counted.
 - **Docs:** a section in `docs/tools/README.md` and `README_RU.md`, and in `docs/voice/README.md` beside `listen`.
+
+## Progress
+
+- **[269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done)** (2026-12-24): the program `rec`. It records, pauses, marks and stops; the files, their split and their completion after a cut; the host tests and `rec_check` in the `audio` suite.
+- **Next:**
+  1. the list of recordings in `rec`: play, seek, 0.5 to 2 times the speed at the same pitch, jump to a mark, rename, the trash for 30 days, copy;
+  2. a FLAC encoder;
+  3. an Opus encoder.
+- **Waits on others:** who may have the microphone and the mark while it is open ([205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md)); a real microphone ([551](551-sound-on-pcs.md)).
 
 ## Related
 

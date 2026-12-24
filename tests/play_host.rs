@@ -49,6 +49,8 @@ mod jpegdec;
 #[path = "../libmind/src/png.rs"]
 mod png;
 
+#[path = "../play/src/buttons.rs"]
+mod buttons;
 #[path = "../play/src/cover.rs"]
 mod cover;
 #[path = "../play/src/layout.rs"]
@@ -63,7 +65,8 @@ mod source;
 mod stream;
 
 use cover::{block, Cover};
-use layout::{lines, place, Act, Layout, Press, CLOSE, LISTS, NAMING, NOTHING, PLAYING};
+use buttons::{lines, place, Press};
+use layout::{Act, Layout, CLOSE, LISTS, NAMING, NOTHING, PLAYING};
 use level::{Level, Levels};
 use queue::{is_playlist, is_sound, kept_as, place_read, place_text, playlist, Kept, Queue, Repeat, PLAYLIST_FILES};
 use source::{clock, float24, stereo, Refusal, Source, LIMIT};

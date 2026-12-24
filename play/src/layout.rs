@@ -1,5 +1,6 @@
 //! Where things are on `play`'s screen, for drawing it and for the mouse (268-APP-0259). No system calls: tested on the
 //! host by tests/play_host.rs.
+use crate::buttons::{self, lines, GAP};
 
 /// What a key or a press on the screen asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,8 +12,8 @@ pub enum Act {
     Keep, Load, Remove,
 }
 
-/// Words at the foot of the screen, each a button: with a finger or a mouse alone everything is reached.
-pub type Buttons = &'static [(&'static str, Act)];
+/// The buttons of each state of the screen.
+pub type Buttons = buttons::Buttons<Act>;
 pub const PLAYING: Buttons = &[("Space pause", Act::Pause), ("← 10 s", Act::Back), ("→ 10 s", Act::On), ("P previous", Act::Previous), ("N next", Act::Next),
     ("Q stop", Act::Quit), ("R repeat", Act::Repeat), ("S shuffle", Act::Shuffle), ("K keep the list", Act::Name), ("L lists", Act::Lists), ("G levels", Act::Levels)];
 pub const NAMING: Buttons = &[("Enter keep the list", Act::Keep), ("Esc back", Act::Leave)];
@@ -20,32 +21,6 @@ pub const LISTS: Buttons = &[("Enter play", Act::Load), ("Del remove", Act::Remo
 /// With nothing to play (268-APP-0269): a kept list may be picked; without an audio device there is only the way out.
 pub const NOTHING: Buttons = &[("L lists", Act::Lists), ("Q close", Act::Quit)];
 pub const CLOSE: Buttons = &[("Q close", Act::Quit)];
-/// Cells between two buttons, and before the first.
-const GAP: usize = 2;
-
-/// Where each button is in `cols` cells, over as many lines as they need: the column, the line and the button. One
-/// wider than the screen has a line of its own.
-pub fn place(buttons: Buttons, cols: usize) -> impl Iterator<Item = (usize, usize, &'static str, Act)> {
-    buttons.iter().scan((1, 0), move |(x, line), &(text, act)| {
-        let width = text.chars().count();
-        if *x > 1 && *x + width > cols { (*x, *line) = (1, *line + 1); }
-        let at = (*x, *line, text, act);
-        *x += width + GAP;
-        Some(at)
-    })
-}
-
-/// The lines the buttons take.
-pub fn lines(buttons: Buttons, cols: usize) -> usize { place(buttons, cols).last().map_or(0, |(_, line, _, _)| line + 1) }
-
-/// The button as last seen, so that one press asks once however long it is held.
-#[derive(Default)]
-pub struct Press { held: bool }
-
-impl Press {
-    /// Whether the button just went down.
-    pub fn down(&mut self, down: bool) -> bool { let was = core::mem::replace(&mut self.held, down); down && !was }
-}
 
 /// The cells beside a cover that the list keeps, and the rows under one.
 const BESIDE: usize = 40;
@@ -98,7 +73,7 @@ impl Layout {
     pub fn at(&self, x: usize, y: usize) -> Option<Act> {
         if y >= self.rows { return None; }
         if y >= self.frame {
-            return place(self.buttons, self.cols).find(|(at, line, text, _)| self.frame + line == y && (*at..at + text.chars().count()).contains(&x)).map(|(_, _, _, act)| act);
+            return buttons::at(self.buttons, self.cols, x, y - self.frame);
         }
         if !(self.x..self.x + self.width).contains(&x) { return None; }
         if self.has_line() && y == self.line {

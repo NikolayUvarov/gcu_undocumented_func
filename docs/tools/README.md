@@ -741,6 +741,20 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
     - on AC'97 the keys too, on a file whose tone says its second: → 10 s on, Space's silence and the same second after it, ← 10 s back, N, Q;
     - on HD Audio a playlist with a stream and a missing file, a name with spaces, presses on the bar, the time, the list and the bottom line on `play`'s own screen, a list that repeats, and Enter on a FLAC in `fm`; then a list kept, replaced, picked, played by name and removed, and `play` alone going on where it stopped, in the same boot; then a FLAC and an MP3 with gains of −6 and −12 dB, heard at those levels; and before them a FLAC with a JPEG cover and an MP3 with a PNG one of 1500 by 1500 pixels, each seen in its place on the screen in its colours, with no underrun.
 
+### 4.19 `rec` — a voice recorder (269-APP-0270)
+
+- **What it does.** `rec` records the microphone into WAV files in `data/recordings/`, on a screen of its own or in a `wm` window ("Sound and voice" in the menu). `rec TIME` (`30`, `90s`, `5m`, `2h`) records at once, for that long, and ends. `listen` ([docs/voice](../voice/README.md)) stays the microphone's test: it keeps nothing.
+- **Keys:** R records, Space pauses and goes on, M marks the place, S stops, Q or Esc stops and closes. A press on a word of the bottom line does the same. Paused, `rec` lets the microphone go, so nothing is heard and another program may take it; if one has it when the recording is to go on, the screen says so.
+- **The files.** 16-bit at 48 kHz, named by the local date and time the recording began: `2026-12-13_1423_07.wav`; without a clock, `recording-001.wav`.
+  - **Channels:** one where both of the microphone's carry the same sound, else two. If one channel turns out to be two later on, the recording goes on in a second file of two. `--mono` and `--stereo` say it beforehand.
+  - **Length:** after an hour, or `--split TIME` (up to 6 hours), it goes on in `…-2.wav`, `…-3.wav`, with nothing lost between.
+  - **Marks**, and the places where sound was lost because the disk or the program was late, are kept beside the file (`.json`), in milliseconds from its start.
+- **What a power cut costs:** the last second, and what a disk slower than the sound has not taken yet. The sound is written in pieces of 16 KiB, so that the microphone is not left waiting, and flushed every second. The header's lengths are completed at the stop; a file whose stop never came is completed from its size when `rec` next starts, and the log says so.
+- **The disk.** The screen shows the time left. A recording ends by itself, with its file whole, when only the reserve is left: a twentieth of the disk, at most 256 MB. The reserve is `rec`'s own rule: `vfs_server` keeps no quota for it.
+- **What it reaches** (MC-3.1). The launcher lends it the user's files (`REQUEST_FILES`); before it records anything, `rec` trades every file client it has for one of `data/recordings/` alone. The microphone is the gateway's client every program has until [205-KRN-0429](../../issues/205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md) lends it like the camera; the mark on the screen comes with that task too.
+- **Not done yet:** playing the recordings, renaming and removing them in `rec` itself (269's next task); FLAC and Opus. Until then `fm` and `play` do it, `play` with files up to 160 MB: 14 minutes in two channels, 29 in one.
+- **Tests:** `tests/rec_host.rs` (a cut at any time, torn writes, the split, one channel or two, a full disk, marks, names) and `rec_check` in the audio suite: a known sound recorded and got back byte for byte, 30 s of QEMU's microphone with a pause, the keys and presses, a killed `rec` and a stopped QEMU. A real microphone: not yet.
+
 ## 5. Phases
 
 ```mermaid

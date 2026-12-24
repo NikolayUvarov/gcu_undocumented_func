@@ -3,8 +3,9 @@
 //! a file does what its key does (268-APP-0259). In the list's place the kept lists show, or the name to keep this one
 //! under is typed (268-APP-0260); the file plays on meanwhile. The cover in the file's tags shows beside them (268-APP-0264).
 
+use crate::buttons::{place, Press};
 use crate::cover::Cover;
-use crate::layout::{place, Act, Buttons, Layout, Press, LISTS, NAMING, PLAYING};
+use crate::layout::{Act, Buttons, Layout, LISTS, NAMING, PLAYING};
 use crate::level::Levels;
 use crate::queue::{Kept, Queue, Repeat};
 use crate::source::clock;
