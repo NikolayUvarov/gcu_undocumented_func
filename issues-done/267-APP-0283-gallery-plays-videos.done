@@ -34,6 +34,7 @@ The third step of [267](../issues/267-camera-and-gallery.md): the player for the
   - host: `movie` 5 (six files made by ffmpeg 6.1.1, 24 000 damaged ones), `gallery` 13 (two of them new: the area a video fills, its clock), `fm` 23 passed;
   - QEMU x86-64: `gallery_check`, `gallery_film_check` and `camera_app_check` of the `edit` suite, and the `vfs` suite with the test disk of 000-KRN-0432. The rest of the `edit` suite was not run;
   - `gallery_film_check`: the sound heard was longer than the pictures' stretch by 0, 100 and -80 ms in one run and by 0, 20 and -80 ms in another, no break in it; about a third of the frames were passed over at 10 frames a second (QEMU without KVM, where a whole screen takes 0.1 s to write);
+  - the same check on a busy machine (2026-12-24, acc-1 under a load of 25 on 8 threads) stopped at a break in the sound, which `gallery` had counted ("1 BREAKS IN THE SOUND"). The check took the tone after it for a new stretch. It now joins a tone that goes on after a silence, and fails where it hears more breaks than the program counted: tried on that run's own recording, with its count and with none;
   - `gallery`, `camera`, `record`, `play`, `rec` and `fm` build for x86-64 and AArch64.
 
 **Not done, and named so** (left in 267):

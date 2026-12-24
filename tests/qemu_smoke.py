@@ -11898,13 +11898,18 @@ def gallery_film_check(args):
         frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
     left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
     # The capture stands while nothing plays: a stretch heard at once is one of tones that follow each other. The first is
-    # up to the first pause, the second up to the next, the third to the end.
-    tones, parts = [500 + 50 * k for k in range(20)], []
+    # up to the first pause, the second up to the next, the third to the end. The same tone after a silence is a break in
+    # the sound, which a busy host may make: the program has to have counted it.
+    tones, parts, broken = [500 + 50 * k for k in range(20)], [], 0
     for tone, begin, end in (run for run in tone_runs(left, rate, 0, len(left), tones) if run[0]):
-        if not parts or tone != parts[-1][0][-1] + 50:
-            parts.append(([], begin))
-        parts[-1][0].append(tone)
+        if parts and tone == parts[-1][0][-1]:
+            broken += len(parts) <= 3
+        elif not parts or tone != parts[-1][0][-1] + 50:
+            parts.append(([tone], begin))
+        else:
+            parts[-1][0].append(tone)
         parts[-1] = (*parts[-1][:2], end + int(rate * 0.04))
+    assert broken <= breaks, ("breaks in the sound the program did not see", broken, breaks, parts)
     heard = []
     for (runs, begin, end), (at, to) in zip(parts, ((0, first), (second, third), (fourth, 200)), strict=False):
         # A place pressed may lie at its frame's end, a hundredth of a second before the next tone.
