@@ -445,7 +445,8 @@ impl Fabric {
                 if matches!(self.fault, "late-map" | "late-map-rekey") { self.queue(1, htc_packet(2, &[4, 0, 255, 7])); }
             }
             0x5006 => {
-                if self.fault.starts_with("w8b-join-flow") && self.fault != "w8b-join-flow-no-stop" {
+                let late = active && self.fault.starts_with("w8b-join-flow-late");
+                if self.fault.starts_with("w8b-join-flow") && self.fault != "w8b-join-flow-no-stop" && !late {
                     let mut packet = [0; 16];
                     packet[0] = 0x19;
                     packet[12] = if self.fault == "w8b-join-flow-id" { 22 } else if active { 21 } else { 17 };
@@ -457,10 +458,12 @@ impl Fabric {
                 if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
                 if matches!(self.fault, "w8b-step-late" | "w8b-vstep-last" | "w8b-vstep-late") { self.report(0x1d004, 70, &[0; 56], None); }
                 if !matches!(self.fault, "deleted-no-stop" | "w8b-no-stop" | "w8b-step-stop" | "w8b-air-stop" | "w8b-join-stop") { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
-                if active && self.fault == "w8b-join-flow-data" {
+                if late || active && self.fault == "w8b-join-flow-data" {
                     let mut deleted = [0; 12];
                     deleted[4..10].copy_from_slice(&AP);
-                    self.report(0x6007, 451, &deleted, None);
+                    if self.fault == "w8b-join-flow-late-peer" { deleted[4] ^= 2; }
+                    let id = if self.fault == "w8b-join-flow-late-other" { 0x6008 } else { 0x6007 };
+                    self.report(id, 451, &deleted, None);
                 }
             }
             0x5005 | 0x5007 => {}
@@ -482,6 +485,15 @@ impl CeBus for Fabric {
         match pipe {
             1 | 2 => {
                 let msg = self.incoming[pipe - 1].pop_front().unwrap();
+                if pipe == 2 && msg[8..12] == 0x6007u32.to_le_bytes() {
+                    if self.fault == "w8b-join-flow-late-copy" { return; }
+                    if self.fault == "w8b-join-flow-late-release" {
+                        let mut release = [0; 16];
+                        release[0] = 0x19;
+                        release[12] = 21;
+                        self.queue(1, htc_packet(2, &release));
+                    }
+                }
                 for (i, word) in msg.chunks_exact(4).enumerate() {
                     self.ram.store(addr + i * 4, u32::from_le_bytes(word.try_into().unwrap()));
                 }
@@ -523,6 +535,9 @@ impl CeBus for Fabric {
                         "tx-drop" => 1,
                         "tx-noack" => 2,
                         "tx-late" => { for _ in 0..400 { now(); } 2 }
+                        "tx-304" => { for _ in 0..304 { now(); } 2 }
+                        "tx-190" if id == 0 => { for _ in 0..190 { now(); } 2 }
+                        "tx-second-slow" => { for _ in 0..if id == 0 { 90 } else { 220 } { now(); } 2 }
                         "tx-lost-retry" if id == 0 => 2,
                         "tx-recover" if id < 2 => 2,
                         "tx-postpone" => 3,
@@ -1365,7 +1380,9 @@ fn measured_probe_returns_its_pool_before_the_active_start() {
 
 #[test]
 fn active_flow_after_stop_distinguishes_idle_data_and_wrong_release_without_reuse() {
-    for fault in ["w8b-join-flow-no-stop", "w8b-join-flow-data", "w8b-join-flow-id", "w8b-join-flow-copy", "w8b-join-flow"] {
+    for fault in ["w8b-join-flow-no-stop", "w8b-join-flow-data", "w8b-join-flow-id", "w8b-join-flow-copy", "w8b-join-flow",
+                  "w8b-join-flow-late-release", "w8b-join-flow-late-only", "w8b-join-flow-late-peer",
+                  "w8b-join-flow-late-copy", "w8b-join-flow-late-other"] {
         let (mut io, mut dma) = Fabric::new();
         io.fault = "w8b-join-flow";
         let mut htc = endpoint();
@@ -1386,7 +1403,8 @@ fn active_flow_after_stop_distinguishes_idle_data_and_wrong_release_without_reus
         let posted = dev.dma.load(wmi::POOL_SIZE);
         let cleared = dev.clear(Some(&mut radio));
         assert!(dev.check().stopped && dev.peers.empty());
-        if fault == "w8b-join-flow" {
+        if matches!(fault, "w8b-join-flow" | "w8b-join-flow-late-release") {
+            if fault == "w8b-join-flow-late-release" { assert!(dev.delete_reply.is_none()); }
             assert!(cleared && !dev.failed && dev.flow_pool.is_none() && dev.flow_failure().is_none());
             continue;
         }
@@ -1397,10 +1415,21 @@ fn active_flow_after_stop_distinguishes_idle_data_and_wrong_release_without_reus
         let map = dev.map_check();
         let flow = dev.flow_failure().unwrap();
         let data = fault == "w8b-join-flow-data";
-        assert!(flow.delete_pending && map.flow);
+        let deleted = data || fault == "w8b-join-flow-late-only";
+        let malformed = matches!(fault, "w8b-join-flow-late-peer" | "w8b-join-flow-late-other");
+        assert_eq!(flow.delete_pending, !deleted);
+        assert!(map.flow);
         assert_eq!(map.deferred, usize::from(data));
-        assert_eq!(dev.io.incoming[1].len(), usize::from(data));
-        if fault == "w8b-join-flow-id" {
+        assert!(dev.io.incoming[1].is_empty());
+        assert_eq!(flow.ce2_copies, usize::from(deleted || malformed));
+        let id = if fault == "w8b-join-flow-late-other" { 0x6008 } else { 0x6007 };
+        assert_eq!(flow.last_wmi, (deleted || malformed).then_some(id));
+        if malformed {
+            assert_eq!((map.step, map.pipe, flow.ce2_pending), ("WMI", 2, None));
+        } else if fault == "w8b-join-flow-late-copy" {
+            assert_eq!((map.step, map.pipe, map.detail), ("DMA", 2, "TIMEOUT"));
+            assert!(flow.elapsed_ms <= WAIT + 1 && flow.ce2_pending.is_none());
+        } else if fault == "w8b-join-flow-id" {
             assert_eq!((map.step, map.detail), ("HTT", "FLOW ID"));
             assert_eq!((flow.ce1_copies, flow.last_htt, flow.ce2_pending), (1, Some(0x19), None));
         } else if fault == "w8b-join-flow-copy" {
@@ -1411,7 +1440,7 @@ fn active_flow_after_stop_distinguishes_idle_data_and_wrong_release_without_reus
             assert_eq!((map.step, map.pipe, map.detail), ("RING", 1, "TIMEOUT"));
             assert!((WAIT..=WAIT + 1).contains(&flow.elapsed_ms));
             assert_eq!((flow.ce1_copies, flow.last_htt), (usize::from(data), data.then_some(0x12)));
-            assert_eq!(flow.ce2_pending, Some(data));
+            assert_eq!(flow.ce2_pending, Some(false));
         }
         let commands = dev.io.sent.len();
         assert!(!dev.prepare(AP, 8));
@@ -1533,6 +1562,9 @@ fn retry_only_confirmed_eapol_no_ack_with_new_ids_under_one_deadline() {
         ("tx-noack", true, 3, Some(2), "DONE", false),
         ("tx-noack", false, 1, Some(2), "DONE", false),
         ("tx-late", true, 1, Some(2), "DONE", false),
+        ("tx-304", true, 1, Some(2), "DONE", false),
+        ("tx-190", true, 2, Some(0), "DONE", true),
+        ("tx-second-slow", true, 2, Some(2), "DONE", false),
         ("tx-lost-retry", true, 2, None, "TIMEOUT", false),
         ("tx-drop", true, 1, Some(1), "DONE", false),
         ("tx-postpone", true, 1, Some(3), "DONE", false),
