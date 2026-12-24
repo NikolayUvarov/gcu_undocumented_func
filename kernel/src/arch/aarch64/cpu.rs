@@ -172,6 +172,10 @@ to_el1:
     lsr x0, x0, #2
     cmp x0, #2
     b.eq 1f
+    // Keep the caller's stack even when the loader used SP_EL0. IRQ entry uses SP_EL1.
+    mov x9, sp
+    msr spsel, #1
+    mov sp, x9
     mrs x9, sctlr_el1
     tbnz x9, #0, 4f
     b 2f

@@ -237,12 +237,16 @@ pub unsafe fn load() {
     }
     wait_gic(waker, SLEEP | ASLEEP, 0, "GICR_WAKER WAKE", 54);
     let sgi = gicr + 0x1_0000;
+    let enables: u32 = 1 << timer_ppi() | 1 << SGI_STOP | 1 << SGI_TICK | 1 << SGI_WAKE;
+    // Mask other private interrupts before assigning them to group 1.
+    write32(sgi + 0x180, !enables);
+    wait_gic(gicr, 1 << 3, 0, "GICR_CTLR DISABLE RWP", 60);
     write32(sgi + 0x80, u32::MAX); // IGROUPR0: SGIs and PPIs in group 1
-    let enables = 1 << timer_ppi() | 1 << SGI_STOP | 1 << SGI_TICK | 1 << SGI_WAKE;
     write32(sgi + 0x100, enables);
     wait_gic(sgi + 0x100, enables, enables, "GICR_ISENABLER0 PPI AND SGIS", 60);
     asm!("dsb sy");
     asm!("msr icc_sre_el1, {}", "isb", in(reg) 7u64);
+    asm!("msr icc_ctlr_el1, xzr"); // EOIR1 must deactivate the interrupt as well as drop its priority.
     asm!("msr icc_pmr_el1, {}", in(reg) 0xFFu64);
     asm!("msr icc_igrpen1_el1, {}", "isb", in(reg) 1u64);
 }
