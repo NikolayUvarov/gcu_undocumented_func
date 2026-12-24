@@ -725,7 +725,7 @@ if let Some(mut buffer) = mind::mem::Pages::new(8192) {
 | 55 | REBOOT | 0, or `REBOOT_POWER_OFF` to turn the machine off → does not return when it works — process control, or the restart privilege (`init`) |
 | 56 | INPUT_POINTER | 1 to receive pointer events, 0 to stop → 0 |
 | 57 | INPUT_LISTEN | key \| modifiers << 16, 1 to listen or 0 to stop: presses of that key go to the caller's input queue, not the focused task's → 0 — process control |
-| 58 | EXIT_STATUS | PID of one of the last 16 tasks that ended → how it ended: `EXIT_NORMAL \| code << 8`, `EXIT_KILLED`, `EXIT_FAULT \| vector << 8` — process control (issue 166) |
+| 58 | EXIT_STATUS | PID of one of the last 16 tasks that ended → how it ended: `EXIT_NORMAL \| code << 8`, `EXIT_KILLED`, `EXIT_FAULT \| vector << 8`, `EXIT_MEMORY` — process control (issue 166) |
 | 59 | MEMORY_RESERVE | bytes of the frame pool kept for the system band → 0 — platform privilege (issue 169) |
 | 60 | BOOT_CONFIRM | → 1 if the boot was on trial, 0 if not: the trial ends — platform privilege |
 | 61 | FIRMWARE_VARIABLE | firmware privilege handle, `FIRMWARE_GET`/`FIRMWARE_SET`; msg[0] = buffer, msg[1] = its length → the data's length |

@@ -2701,6 +2701,7 @@ impl Init {
         match exit.reason & 0xFF {
             EXIT_NORMAL => mind::println!("[INIT] {} PID={} EXITED", name, exit.pid),
             EXIT_KILLED => mind::println!("[INIT] {} PID={} KILLED", name, exit.pid),
+            EXIT_MEMORY => mind::println!("[INIT] {} PID={} PAST ITS MEMORY QUOTA", name, exit.pid),
             _ => mind::println!("[INIT] {} PID={} FAULT VECTOR {}", name, exit.pid, exit.reason >> 8),
         }
         let now = mind::time::uptime_ms() as u64;
