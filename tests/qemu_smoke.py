@@ -654,11 +654,17 @@ def settle(vm):
     if getattr(vm, "settled", False):
         return
     vm.settled = True
+    loader, seen = vm.services().get("loader"), None
     for _ in range(60):
-        log = vm.command("dmesg -s loader", raw=True)
-        if "[LOADER] REQUEST WORDS OF" in log or "[LOADER] READY" not in log:
+        if loader is None:
             break
-        time.sleep(1)
+        # It rests a second at most between two programs, so a wait with no system call in 1.2 s is the end of the
+        # reading. `dmesg` would tell too, but it is a program, and the suites count theirs from the first.
+        now = re.search(r"STATE=(\w+) .*?SYSCALLS=(\d+)", vm.command(f"stat {loader}", raw=True), re.S)
+        if now and now[1] == "RECV" and now.groups() == seen:
+            break
+        seen = now and now.groups()
+        time.sleep(1.2)
     for _ in range(40):
         if re.search(r"OBJECTS=0/", vm.command("free")):
             break
