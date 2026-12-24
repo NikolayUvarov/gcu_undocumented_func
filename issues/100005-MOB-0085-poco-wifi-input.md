@@ -1,6 +1,6 @@
 # 100005-MOB-0085 — Touch selection and credential recovery on POCO Wi-Fi
 
-**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, B129 saved join, touch and corrected join pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
+**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, A130 saved join twice, touch and corrected join pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -144,3 +144,7 @@ B125 includes the updated notice and joined with the saved profile. It did not e
 ### B129, 2026-12-24 UTC
 
 [B129 on the handset](../docs/boards/poco-c40-wifi.md#b129-paired-timing-baseline-2026-12-24-utc). A saved join succeeded after three missed scans and two authentication failures. Manual credential replacement was not exercised.
+
+### A130, 2026-12-24 UTC
+
+[A130 journals](../docs/boards/poco-c40-wifi.md#a130-usb-recovery-and-late-completions-2026-12-24-utc). Two boots completed a saved join. Neither tested touch selection or replacement of a bad passphrase.

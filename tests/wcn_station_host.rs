@@ -358,6 +358,20 @@ fn paired_radio_counts_each_interval_once_even_with_an_idle_gap() {
 }
 
 #[test]
+fn failed_radio_preserves_the_incomplete_interval_once() {
+    use station_events::{Minutes, Sends};
+    let mut m = Minutes::default();
+    assert_eq!(m.roll(120_000), None);
+    m.sends.posted = 26;
+    m.sends.ok = 25;
+    assert_eq!(m.take(), Some((2, Sends { posted: 26, ok: 25, ..Default::default() })));
+    assert_eq!(m.take(), None);
+    assert_eq!(m.roll(180_000), None);
+    m.sends.busy = 2;
+    assert_eq!(m.roll(240_000), Some((3, Sends { busy: 2, ..Default::default() })));
+}
+
+#[test]
 fn busy_repeats_and_latency_follow_the_descriptor_across_minutes() {
     use station_events::{Sample, Timing};
     let mut t = Timing::default();

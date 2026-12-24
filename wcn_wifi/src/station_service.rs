@@ -178,6 +178,13 @@ impl Service<'_> {
                 mind::println!("[WCN_WIFI] W8: SESSION STOPPED DURING {} {:?}", stage, e);
                 if option_env!("MIND_POCO_B54_UNIT").is_some() {
                     mind::println!("[WCN_WIFI] W8: {:?}", session.join_check());
+                    if let Some((minute, s)) = self.minutes.take() {
+                        let sample = core::mem::take(&mut self.timing.sample);
+                        mind::println!("[WCN_WIFI] W8: PARTIAL TIMING {} BUSY SAME MS {} DONE {} SUM US {} MAX US {}",
+                                       minute, sample.repeated, sample.completed, sample.sum_us, sample.max_us);
+                        mind::println!("[WCN_WIFI] W8: PARTIAL COUNTS {} TX OK {} NO ACK {} BUSY {} OTHER {} LOST REPLIES {} POSTED {} DROP {} POSTPONE {}",
+                                       minute, s.ok, s.no_ack, s.busy, s.failed, s.reply_lost, s.posted, s.discarded, s.postponed);
+                    }
                 }
                 return true;
             }
