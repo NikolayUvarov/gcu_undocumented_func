@@ -6,6 +6,8 @@ extern crate alloc;
 mod abi;
 #[path = "../calc/src/book.rs"]
 mod book;
+#[path = "../calc/src/column.rs"]
+mod column;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../libmind/src/chooser.rs"]

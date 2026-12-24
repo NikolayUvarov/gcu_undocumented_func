@@ -196,11 +196,11 @@ impl Screen {
         }
         // Over empty cells by what there is, not cell by cell.
         let Some(sheet) = self.work.book.sheet(from.sheet) else { return from };
-        let there = |held: &crate::book::Column, row: u32| held.get(&row).is_some_and(|cell| cell.value != Value::Empty || cell.formula.is_some());
+        let there = |held: &crate::column::Column, row: u32| held.get(row).is_some_and(|cell| cell.value != Value::Empty || cell.formula.is_some());
         let found = if row != 0 {
             sheet.columns_in((from.column, from.column)).next().and_then(|(_, held)| {
                 let full = |(&row, cell): (&u32, &crate::book::Cell)| (cell.value != Value::Empty || cell.formula.is_some()).then_some(row);
-                if row > 0 { held.range(first.row..).find_map(full) } else { held.range(..=first.row).rev().find_map(full) }
+                if row > 0 { held.range(first.row..=ROWS - 1).find_map(full) } else { held.range(0..=first.row).rev().find_map(full) }
             }).map(|row| At { row, ..from })
         } else if column > 0 { sheet.columns_in((first.column, COLUMNS - 1)).find(|(_, held)| there(held, from.row)).map(|(column, _)| At { column, ..from }) }
         else { sheet.columns_in((0, first.column)).filter(|(_, held)| there(held, from.row)).last().map(|(column, _)| At { column, ..from }) };

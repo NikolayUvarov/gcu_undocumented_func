@@ -11080,6 +11080,67 @@ def calc_script_check(vm):
     print("PASS: calc without a screen (259-APP-0298): cells, ranges and formulas printed, a sheet sent to a file as text, a workbook written as .ods and read again, a script given a cell's value alone, an error in a cell said by the exit code", flush=True)
 
 
+def calc_large_check(args):
+    """259: a sheet of 100 000 rows and 200 000 formulas, each second one after the row above it, opened, asked without a
+    screen and computed again after its first cell changed; the time and the memory that takes."""
+    rows = 100_000
+    row = lambda n: (f'<row r="{n}"><c r="A{n}"><v>{n % 97}</v></c><c r="B{n}"><v>{n % 13 + .25}</v></c><c r="C{n}"><f>A{n}*B{n}</f><v>0</v></c>'
+                     f'<c r="D{n}"><f>{f"D{n - 1}+" if n > 1 else ""}C{n}</f><v>0</v></c></row>')
+    total = sum(n % 97 * (n % 13 + .25) for n in range(1, rows + 1))
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    relations = "http://schemas.openxmlformats.org/package/2006/relationships"
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as book:
+        for name, text in {
+            "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>',
+            "_rels/.rels": f'<Relationships xmlns="{relations}"><Relationship Id="r1" Type="{office}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+            "xl/workbook.xml": f'<workbook xmlns="{main}" xmlns:r="{office}"><sheets><sheet name="Long" sheetId="1" r:id="r1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{relations}"><Relationship Id="r1" Type="{office}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{main}"><sheetData>' + "".join(map(row, range(1, rows + 1))) + "</sheetData></worksheet>",
+        }.items(): book.writestr(name, text)
+    with tempfile.TemporaryDirectory(prefix="smoke-calc-large-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/long.xlsx": packed.getvalue()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            out = vm.command(f"calc data/long.xlsx --line D{rows} \"=SUM(C:C)\" =COUNT(A:D)", timeout=300).replace("\r", "").split("\n")
+            assert [float(line) for line in out[-4:-1] if line[:1].isdigit()] == [total, total, 4 * rows], out[-6:]
+            began = time.monotonic()
+            vm.send_bytes(b"calc data/long.xlsx\n")
+            status_line(vm, "[CALC] READY", timeout=300)
+            opened = time.monotonic() - began
+            pid = int(re.findall(r"STARTED PID=(\d+) NAME=calc", vm.log)[-1])
+            vm.send_bytes(b"\x1b[15~" + f"d{rows}\r".encode())
+            status_line(vm, f"AT=D{rows} SELECTED=D{rows} SHOWN={total} ", timeout=30)
+            vm.send_bytes(b"\x1b[15~a1\r")
+            status_line(vm, "AT=A1 SELECTED=A1 SHOWN=1 ", timeout=30)
+            began = time.monotonic()
+            vm.send_bytes(b"1001\r")
+            status_line(vm, "AT=A2 ", timeout=60)
+            changed = time.monotonic() - began
+            vm.send_bytes(b"\x1b[15~" + f"d{rows}\r".encode())
+            status_line(vm, f"AT=D{rows} SELECTED=D{rows} SHOWN={total + 1000 * 1.25} ", timeout=30)
+            began = time.monotonic()
+            vm.send_bytes(b"\x1bOS")
+            status_line(vm, "[CALC] SAVED ", timeout=300)
+            saved = time.monotonic() - began
+            vm.send_bytes(b"\x1a")  # Ctrl+Z: the shell, which knows the program's memory
+            require(vm.expect("MIND> "), "MIND> ")
+            held = int(re.search(r"MEMORY=(\d+)/\d+", vm.command(f"stat {pid}", raw=True))[1]) >> 20
+            assert held < 48, f"{held} MiB"
+            vm.send(f"fg {pid}\n", raw=True)
+            status_line(vm, "FOREGROUND PID=")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        written = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/long.xlsx"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        with zipfile.ZipFile(io.BytesIO(written)) as book: sheet = book.read("xl/worksheets/sheet1.xml").decode()
+        assert sheet.count("<row ") == rows and f"<v>{total + 1000 * 1.25}</v>" in sheet[-600:], sheet[-600:]
+    print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -32587,6 +32648,7 @@ def main():
         if suite == "edit":
             edit_suite(args)
             edit_large_check(args)
+            calc_large_check(args)
             read_check(args)
             read_book_check(args)
             read_epub_check(args)

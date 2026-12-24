@@ -702,7 +702,7 @@ impl Work {
         let mut best: Option<(u64, At)> = None;
         let sheet = self.book.sheet(from.sheet)?;
         for (column, held) in sheet.columns_in(all.columns) {
-            for (&row, cell) in held {
+            for (&row, cell) in held.iter() {
                 let at = At { sheet: from.sheet, column, row };
                 if cell.value == Value::Empty && cell.formula.is_none() || best.is_some_and(|(best, _)| far(at) >= best) || !self.has(at, find) { continue; }
                 best = Some((far(at), at));
