@@ -1,6 +1,7 @@
 //! Widgets over a `Grid`: scrollable list state, input line with history, menu bar, F-key bar, dialogs, progress.
 //! They hold state and draw; the program owns the event loop and passes keys in.
 use super::{Grid, Line, Rect, Style, Theme};
+use crate::abi::{KEY_ENTER, KEY_ESC};
 use crate::keys::{Code, Key};
 
 /// Selection and scroll position of a list of `len` items shown in `height` rows.
@@ -295,21 +296,64 @@ pub fn dialog(grid: &mut Grid, title: &str, w: usize, h: usize, theme: &Theme) -
     area.inner()
 }
 
-/// A message box: lines of text and a row of buttons, the `selected` one highlighted.
-pub fn message(grid: &mut Grid, title: &str, lines: &[&str], buttons: &[&str], selected: usize, theme: &Theme) {
+/// The key press a button stands for.
+const fn pressed(code: u16, mods: u8) -> Key { Key(crate::keys::event(code, 0, mods)) }
+
+/// Where the buttons of a row were drawn last: a press of the mouse or a finger finds its one here (000-APP-0304).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Buttons { y: usize, places: [(usize, usize); Self::MOST], count: usize }
+
+impl Buttons {
+    const MOST: usize = 6;
+    fn wide(names: &[&str]) -> usize { names.iter().map(|name| name.chars().count() + 4).sum::<usize>() + names.len().saturating_sub(1) }
+    /// `[ Name ]` after `[ Name ]` from the cell (x, y) on; the `selected` one highlighted.
+    pub fn draw(grid: &mut Grid, x: usize, y: usize, names: &[&str], selected: Option<usize>, style: Style, highlight: Style) -> Self {
+        let mut buttons = Self { y, ..Self::default() };
+        let mut from = x;
+        for (index, name) in names.iter().enumerate().take(Self::MOST) {
+            let style = if selected == Some(index) { highlight } else { style };
+            let mut to = from + grid.text(from, y, "[ ", style);
+            to += grid.text(to, y, name, style);
+            to += grid.text(to, y, " ]", style);
+            (buttons.places[index], buttons.count) = ((from, to), index + 1);
+            from = to + 1;
+        }
+        buttons
+    }
+    /// A row of them in the middle of a dialog's last line, for the keys that work wherever the cursor is.
+    pub fn foot(grid: &mut Grid, inner: Rect, names: &[&str], theme: &Theme) -> Self {
+        let y = inner.bottom().saturating_sub(1);
+        Self::draw(grid, inner.x + inner.w.saturating_sub(Self::wide(names)) / 2, y, names, None, theme.dialog, theme.selected)
+    }
+    /// What the keys do, in words that can be pressed as well: `Enter: go to   Esc: close`.
+    pub fn words(grid: &mut Grid, x: usize, y: usize, width: usize, words: &[&str], style: Style) -> Self {
+        let mut buttons = Self { y, ..Self::default() };
+        let mut from = x;
+        for (index, word) in words.iter().enumerate().take(Self::MOST) {
+            let to = from + grid.text_max(from, y, word, (x + width).saturating_sub(from), style);
+            (buttons.places[index], buttons.count) = ((from, to), index + 1);
+            from = to + 3;
+        }
+        buttons
+    }
+    /// The button at a cell.
+    pub fn at(&self, x: usize, y: usize) -> Option<usize> { self.places[..self.count].iter().position(|&(from, to)| y == self.y && (from..to).contains(&x)) }
+    /// A press at a cell chooses the button there; the key that takes it.
+    pub fn choose(&self, x: usize, y: usize, selected: &mut usize) -> Option<Key> { self.at(x, y).map(|index| { *selected = index; pressed(KEY_ENTER, 0) }) }
+    /// The key the button at a cell stands for: Enter for the first, Esc for the others.
+    pub fn answer(&self, x: usize, y: usize) -> Option<Key> { self.keyed(x, y, &[(KEY_ENTER, 0)]) }
+    /// The same with the keys and modifiers of each, Esc for those after them.
+    pub fn keyed(&self, x: usize, y: usize, keys: &[(u16, u8)]) -> Option<Key> { self.at(x, y).map(|index| keys.get(index).map_or(pressed(KEY_ESC, 0), |&(code, mods)| pressed(code, mods))) }
+}
+
+/// A message box: lines of text and a row of buttons, the `selected` one highlighted; returns where the buttons are.
+pub fn message(grid: &mut Grid, title: &str, lines: &[&str], buttons: &[&str], selected: usize, theme: &Theme) -> Buttons {
     let text_w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-    let buttons_w: usize = buttons.iter().map(|b| b.chars().count() + 4).sum::<usize>() + buttons.len().saturating_sub(1);
-    let w = text_w.max(buttons_w).max(title.chars().count() + 4) + 6;
+    let w = text_w.max(Buttons::wide(buttons)).max(title.chars().count() + 4) + 6;
     let inner = dialog(grid, title, w, lines.len() + 4, theme);
     for (row, line) in lines.iter().enumerate() { grid.text_centered(inner, inner.y + row, line, theme.dialog); }
-    let mut x = inner.x + inner.w.saturating_sub(buttons_w) / 2;
-    for (index, button) in buttons.iter().enumerate() {
-        let style = if index == selected { theme.selected } else { theme.dialog };
-        grid.text(x, inner.bottom() - 1, "[ ", style);
-        let len = grid.text(x + 2, inner.bottom() - 1, button, style);
-        grid.text(x + 2 + len, inner.bottom() - 1, " ]", style);
-        x += len + 5;
-    }
+    let x = inner.x + inner.w.saturating_sub(Buttons::wide(buttons)) / 2;
+    Buttons::draw(grid, x, inner.bottom().saturating_sub(1), buttons, Some(selected), theme.dialog, theme.selected)
 }
 
 /// Left/Right/Tab move between `count` buttons; Enter picks, Esc cancels.
@@ -323,12 +367,13 @@ pub fn buttons_key(key: Key, selected: &mut usize, count: usize) -> Option<Optio
     }
 }
 
-/// A dialog with a prompt and an input line; returns the cursor position for the terminal.
-pub fn input_dialog(grid: &mut Grid, title: &str, prompt: &str, line: &mut InputLine, width: usize, theme: &Theme) -> (usize, usize) {
+/// A dialog with a prompt, an input line and the buttons OK and Cancel (`Buttons::answer`); returns the cursor's place
+/// for the terminal and the buttons'.
+pub fn input_dialog(grid: &mut Grid, title: &str, prompt: &str, line: &mut InputLine, width: usize, theme: &Theme) -> ((usize, usize), Buttons) {
     let inner = dialog(grid, title, width, 5, theme);
     grid.text(inner.x + 1, inner.y, prompt, theme.dialog);
     let column = line.draw(grid, inner.x + 1, inner.y + 1, inner.w - 2, theme.input);
-    (column, inner.y + 1)
+    ((column, inner.y + 1), Buttons::foot(grid, inner, &["OK", "Cancel"], theme))
 }
 
 /// Progress bar with a percentage at its right.

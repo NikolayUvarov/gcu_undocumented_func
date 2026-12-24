@@ -1,6 +1,6 @@
 //! `calc`'s screen (259-APP-0289): the sheet, the line above it, keys, the mouse and dialogs. It does no I/O: the
 //! clipboard and the files (259-APP-0291) are asked of the program with an [`Outcome`].
-use crate::abi::{KEY_F1, POINTER_LEFT};
+use crate::abi::{KEY_DELETE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_PAGE_DOWN, KEY_UP, MOD_ALT, POINTER_LEFT};
 use crate::book::{Book, Look, GENERAL, WIDTH};
 use crate::cell_styles;
 use crate::charset::Charset;
@@ -15,7 +15,7 @@ use crate::form::{Form, Told};
 use crate::format::{Colour, Format};
 use crate::formula::{column_name, read_range, sheet_prefix, Area, At, COLUMNS, ROWS};
 use crate::keys::{self, Code, Key};
-use crate::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, message, KeyBars, ListState, MenuAction, MenuBar};
+use crate::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, message, Buttons, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Rect, Style, Theme};
 use crate::value::{general, Value};
 use crate::rules::{Dress, Dresser, Known, Paint, Rule, AREAS};
@@ -134,7 +134,9 @@ pub struct Screen {
     widened: Option<(u32, Look)>,
     size: (usize, usize),
     laid: Laid,
+    // The open dialog's list, and its buttons.
     list: Rect,
+    foot: Buttons,
     totals: Option<(Area, u64, Totals)>,
     // What the sheet's rules make of the cells.
     dresses: RefCell<Known>,
@@ -151,7 +153,7 @@ const SELECTED: Style = Style::new(0xFFFFFF, 0x0060B0);
 impl Screen {
     pub fn new(work: Work) -> Self {
         let file = File::new("", work.book.locale);
-        Self { work, views: BTreeMap::new(), top: (0, 0), follow: true, entry: None, over: None, began: None, dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, clip: None, clip_text: None, system: false, find: Find::default(), with: String::new(), formulas: false, file, root: String::new(), then: Then::Stay, saving: None, modifiers: 0, buttons: 0, drag: Drag::No, widened: None, size: (80, 25), laid: Laid::default(), list: Rect::default(), totals: None, dresses: RefCell::default(), ask_time: true }
+        Self { work, views: BTreeMap::new(), top: (0, 0), follow: true, entry: None, over: None, began: None, dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, clip: None, clip_text: None, system: false, find: Find::default(), with: String::new(), formulas: false, file, root: String::new(), then: Then::Stay, saving: None, modifiers: 0, buttons: 0, drag: Drag::No, widened: None, size: (80, 25), laid: Laid::default(), list: Rect::default(), foot: Buttons::default(), totals: None, dresses: RefCell::default(), ask_time: true }
     }
 
     // --- What is shown and selected ---
@@ -1035,7 +1037,21 @@ impl Screen {
         Outcome::Redraw
     }
 
+    // The key a button of the dialog stands for, or the words at its foot (000-APP-0304).
+    fn foot_key(&mut self, x: usize, y: usize) -> Option<Key> {
+        let foot = self.foot;
+        match self.dialog.as_mut()? {
+            Dialog::Unsaved(selected) | Dialog::Over(_, selected) | Dialog::Loses(.., selected) | Dialog::Remove(selected) => foot.choose(x, y, selected),
+            Dialog::Rules(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_DELETE, 0), (KEY_UP, MOD_ALT), (KEY_DOWN, MOD_ALT)]),
+            Dialog::Charts(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 1, 0), (KEY_DELETE, 0)]),
+            Dialog::Chart(_) => foot.keyed(x, y, &[(KEY_F1 + 1, 0), (KEY_ESC, 0), (KEY_PAGE_DOWN, 0)]),
+            Dialog::Names(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_DELETE, 0)]),
+            _ => foot.answer(x, y),
+        }
+    }
+
     fn dialog_pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32) -> Outcome {
+        if let Some(key) = if pressed { self.foot_key(x, y) } else { None } { return self.dialog_key(key); }
         let (rows, names, rules, charts) = (self.list, self.work.book.names().count(), self.work.look().rules.len(), self.work.look().charts.len());
         let (list, len) = match &mut self.dialog {
             Some(Dialog::Form(_, form)) => return if pressed && form.press(x, y) { Outcome::Redraw } else { Outcome::Ignored },
@@ -1059,7 +1075,10 @@ impl Screen {
         if wheel != 0 { let to = (list.selected as i64 + wheel as i64).clamp(0, len as i64 - 1) as usize; list.select(to, len, rows.h); return Outcome::Redraw; }
         let row = list.top + y.saturating_sub(rows.y);
         if !pressed || !rows.contains(x, y) || row >= len { return Outcome::Ignored; }
+        // Where more can be done with a row than to take it, the first press goes to it.
+        let taken = list.selected == row;
         list.selected = row;
+        if !taken && matches!(self.dialog, Some(Dialog::Rules(_) | Dialog::Charts(_) | Dialog::Names(_))) { return Outcome::Redraw; }
         match self.dialog.take() {
             Some(Dialog::Formats(list, _)) => { let done = self.work.format(FORMATS[list.selected]); self.told(done); }
             other => { self.dialog = other; return self.dialog_key(Key(keys::event(crate::abi::KEY_ENTER, '\n' as u32, 0))); }
@@ -1331,6 +1350,7 @@ impl Screen {
             let sample = ruling::shows(*which).then(|| { let paint = ruling::painted(*which, form, was.as_deref(), &self.work.book, |field, was| picked_colour(form, field, was)); let face = paint.over(&Face::default()); (String::from("  Text and 123.45  "), face_style(&face, theme)) });
             if let Some(Dialog::Form(_, form)) = &mut self.dialog { form.sample = sample; }
         }
+        self.foot = Buttons::default();
         match self.dialog.as_mut()? {
             Dialog::Rules(list) => {
                 let (book, rules) = (&self.work.book, &self.work.look().rules);
@@ -1347,7 +1367,7 @@ impl Screen {
                     grid.text(inner.right().saturating_sub(8), y, if ruling::shows(Which::of(&rule.kind)) { " Text " } else { "      " }, face_style(&ruling::sample(rule), theme));
                 }
                 grid.text_max(inner.x + 1, inner.y + rows + 1, "The first condition that is met gives a cell its look.", inner.w.saturating_sub(2), theme.dialog);
-                grid.text_max(inner.x + 1, inner.y + rows + 2, "Enter: change it. Del: take it away. Alt+Up, Alt+Down: move it.", inner.w.saturating_sub(2), theme.dialog);
+                self.foot = Buttons::words(grid, inner.x + 1, inner.y + rows + 2, inner.w.saturating_sub(2), &["Enter: change", "Del: remove", "Alt+Up: up", "Alt+Down: down", "Esc: close"], theme.dialog);
                 None
             }
             Dialog::Charts(list) => {
@@ -1364,7 +1384,7 @@ impl Screen {
                     grid.text_max(inner.x + 32, y, charting::kind(chart), 16, style);
                     grid.text_max(inner.x + 49, y, &charting::cells(chart, sheet, book), inner.w.saturating_sub(50), style);
                 }
-                grid.text_max(inner.x + 1, inner.y + rows + 1, "Enter: show it. F2: change it. Del: take it away.", inner.w.saturating_sub(2), theme.dialog);
+                self.foot = Buttons::words(grid, inner.x + 1, inner.y + rows + 1, inner.w.saturating_sub(2), &["Enter: show it", "F2: change it", "Del: take it away", "Esc: close"], theme.dialog);
                 None
             }
             Dialog::Chart(shown) => {
@@ -1376,12 +1396,14 @@ impl Screen {
                 let inner = dialog(grid, &single(&shown.title), width + 4, rows + 4, theme);
                 self.list = Rect::new(inner.x, inner.y, inner.w, rows);
                 for (y, line) in (inner.y..).zip(shown.lines(chart, &self.work, width, rows)) { grid.text_max(inner.x + 1, y, line, inner.w.saturating_sub(2), theme.dialog); }
-                grid.text_max(inner.x + 1, inner.y + rows + 1, if shown.is_long(rows) { "Up, Down: the rest of it. F2: change it. Esc: close." } else { "F2: change it. Esc: close." }, inner.w.saturating_sub(2), theme.dialog);
+                let words = ["F2: change it", "Esc: close", "Up, Down: the rest of it"];
+                self.foot = Buttons::words(grid, inner.x + 1, inner.y + rows + 1, inner.w.saturating_sub(2), &words[..2 + shown.is_long(rows) as usize], theme.dialog);
                 None
             }
             Dialog::Conditions(list) => {
-                let rows = room(ruling::ALL.len(), 8).min(16);
-                let inner = dialog(grid, "The cells look so if", 50, rows + 2, theme);
+                let rows = room(ruling::ALL.len(), 10).min(16);
+                let inner = dialog(grid, "The cells look so if", 50, rows + 4, theme);
+                self.foot = Buttons::words(grid, inner.x + 1, inner.y + rows + 1, inner.w.saturating_sub(2), &["Enter: take it", "Esc: back"], theme.dialog);
                 list.scroll(ruling::ALL.len(), rows);
                 self.list = Rect::new(inner.x, inner.y, inner.w, rows);
                 for (row, (words, _)) in ruling::ALL.iter().enumerate().skip(list.top).take(rows) {
@@ -1396,10 +1418,11 @@ impl Screen {
                 for (y, line) in (inner.y..inner.bottom()).zip(HELP) { grid.text_max(inner.x, y, line, inner.w, theme.dialog); }
                 None
             }
-            Dialog::Form(_, form) => form.draw(grid, theme),
+            Dialog::Form(_, form) => { let (cursor, foot) = form.draw(grid, theme); self.foot = foot; cursor }
             Dialog::Formats(list, form) => {
-                let (locale, rows) = (self.work.book.locale, room(FORMATS.len(), 10));
-                let inner = dialog(grid, "Numbers and dates", 58, rows + 6, theme);
+                let (locale, rows) = (self.work.book.locale, room(FORMATS.len(), 11));
+                let inner = dialog(grid, "Numbers and dates", 58, rows + 7, theme);
+                self.foot = Buttons::foot(grid, inner, &["OK", "Cancel"], theme);
                 list.scroll(FORMATS.len(), rows);
                 self.list = Rect::new(inner.x, inner.y, inner.w, rows);
                 // Each with what it makes of the cell, or of a number and a day where it is no number.
@@ -1414,8 +1437,9 @@ impl Screen {
             }
             Dialog::Names(list) => {
                 let names: Vec<_> = self.work.book.names().collect();
-                let rows = room(names.len(), 8);
-                let inner = dialog(grid, "Names: Enter goes there, Del takes one away", 58, rows + 2, theme);
+                let rows = room(names.len(), 10);
+                let inner = dialog(grid, "Names", 58, rows + 4, theme);
+                self.foot = Buttons::words(grid, inner.x + 1, inner.y + rows + 1, inner.w.saturating_sub(2), &["Enter: go there", "Del: take it away", "Esc: close"], theme.dialog);
                 list.scroll(names.len(), rows);
                 self.list = Rect::new(inner.x, inner.y, inner.w, rows);
                 for (row, (name, area)) in names.iter().enumerate().skip(list.top).take(rows) {
@@ -1427,14 +1451,14 @@ impl Screen {
                 }
                 None
             }
-            Dialog::Sieve(sieve) => sieve.draw(grid, theme),
-            Dialog::Text(form) => form.draw(grid, theme),
+            Dialog::Sieve(sieve) => { let (cursor, foot) = sieve.draw(grid, theme); self.foot = foot; cursor }
+            Dialog::Text(form) => { let (cursor, foot) = form.draw(grid, theme); self.foot = foot; cursor }
             Dialog::Choose(chooser) => Some(chooser.draw(grid, room(16, 9), "No files here", theme)),
-            Dialog::Unsaved(selected) => { message(grid, "calc", &[&format!("{} has changed.", title)], &["Save", "Do not save", "Cancel"], *selected, theme); None }
-            Dialog::Over(path, selected) => { message(grid, "calc", &[&format!("There is a file {} already.", files::name_of(path))], &["Write over it", "Another name", "Cancel"], *selected, theme); None }
+            Dialog::Unsaved(selected) => { self.foot = message(grid, "calc", &[&format!("{} has changed.", title)], &["Save", "Do not save", "Cancel"], *selected, theme); None }
+            Dialog::Over(path, selected) => { self.foot = message(grid, "calc", &[&format!("There is a file {} already.", files::name_of(path))], &["Write over it", "Another name", "Cancel"], *selected, theme); None }
             Dialog::Loses(path, lost, selected) => {
                 let lines = few(&format!("{} will not have:", files::name_of(path)), lost, room(lost.len(), 8));
-                message(grid, "Save", &lines.iter().map(String::as_str).collect::<Vec<_>>(), &["Save", "Another name", "Cancel"], *selected, theme);
+                self.foot = message(grid, "Save", &lines.iter().map(String::as_str).collect::<Vec<_>>(), &["Save", "Another name", "Cancel"], *selected, theme);
                 None
             }
             Dialog::Left => {
@@ -1448,7 +1472,7 @@ impl Screen {
                 message(grid, "calc", &lines.iter().map(String::as_str).collect::<Vec<_>>(), &["Close"], 0, theme);
                 None
             }
-            Dialog::Remove(selected) => { message(grid, "calc", &[&format!("Remove the sheet {}?", name), "What refers to it becomes #REF!. Ctrl+U brings it back."], &["Remove", "Keep"], *selected, theme); None }
+            Dialog::Remove(selected) => { self.foot = message(grid, "calc", &[&format!("Remove the sheet {}?", name), "What refers to it becomes #REF!. Ctrl+U brings it back."], &["Remove", "Keep"], *selected, theme); None }
         }
     }
 }

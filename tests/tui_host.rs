@@ -9,8 +9,8 @@ mod util;
 #[path = "../libmind/src/tui/mod.rs"]
 mod tui;
 use abi::*;
-use keys::{event, Key};
-use tui::widgets::{fkey_at, fkey_bar, message, Edit, History, InputLine, ListState, MenuAction, MenuBar};
+use keys::{event, Code, Key};
+use tui::widgets::{fkey_at, fkey_bar, input_dialog, message, Buttons, Edit, History, InputLine, ListState, MenuAction, MenuBar};
 use tui::{Cell, Grid, Line, Rect, Style, CLASSIC};
 
 fn text(grid: &Grid, y: usize) -> String { (0..grid.cols).map(|x| grid.get(x, y).ch).collect::<String>() }
@@ -246,4 +246,48 @@ fn an_ended_program_leaves_its_last_lines_and_status() {
     draw(&mut grid, &out[..len], 2, &theme);
     assert_eq!(text(&grid, 0).trim_end(), "x");
     assert_eq!(text(&grid, 1).trim_end(), "end");
+}
+
+#[test]
+fn the_buttons_of_dialogs_are_found_where_they_are_drawn() {
+    // 000-APP-0304: every cell of a button is it, the cells around it are none.
+    let mut cells = vec![Cell::BLANK; 60 * 12];
+    let mut grid = Grid::new(&mut cells, 60, 12);
+    let find = |grid: &Grid, words: &str| (0..grid.rows).find_map(|y| { let line = text(grid, y); line.find(words).map(|at| (line[..at].chars().count(), y)) }).unwrap_or_else(|| panic!("no {words}"));
+    let names = ["Сохранить", "No", "Cancel"];
+    let buttons = message(&mut grid, "edit", &["Сохранить?"], &names, 1, &CLASSIC);
+    for (index, name) in names.iter().enumerate() {
+        let (x, y) = find(&grid, &format!("[ {name} ]"));
+        let wide = name.chars().count() + 4;
+        assert!((x..x + wide).all(|x| buttons.at(x, y) == Some(index)), "{name}");
+        assert_eq!([buttons.at(x - 1, y), buttons.at(x + wide, y), buttons.at(x, y - 1), buttons.at(x, y + 1)], [None; 4], "around {name}");
+        assert_eq!(grid.get(x, y).style, if index == 1 { CLASSIC.selected } else { CLASSIC.dialog });
+        let mut selected = 9;
+        assert_eq!((buttons.choose(x, y, &mut selected).map(Key::code), selected), (Some(Code::Enter), index));
+        assert_eq!(buttons.answer(x, y).map(Key::code), Some(if index == 0 { Code::Enter } else { Code::Esc }));
+    }
+    let mut selected = 9;
+    assert_eq!((buttons.choose(0, 0, &mut selected), selected), (None, 9), "a press beside them chooses nothing");
+    // Under a line that is asked for; the dialog is as high as it was.
+    let mut line = InputLine::new();
+    line.set("a.txt");
+    let ((column, row), buttons) = input_dialog(&mut grid, "Save as", "File:", &mut line, 40, &CLASSIC);
+    let (x, y) = find(&grid, "[ OK ] [ Cancel ]");
+    assert_eq!((find(&grid, "a.txt").0 + 5, row + 1), (column, y));
+    assert_eq!([buttons.answer(x, y), buttons.answer(x + 7, y), buttons.answer(column, row)].map(|key| key.map(Key::code)), [Some(Code::Enter), Some(Code::Esc), None]);
+    // Words that stand for keys of their own; those past the edge are no buttons.
+    grid.clear(CLASSIC.panel);
+    let words = Buttons::words(&mut grid, 2, 5, 30, &["Enter: go to", "Shift+F3: again", "Esc: close"], CLASSIC.dialog);
+    assert_eq!(text(&grid, 5).trim_end(), "  Enter: go to   Shift+F3: again");
+    let keys = [(KEY_ENTER, 0), (KEY_F1 + 2, MOD_SHIFT)];
+    assert_eq!(words.keyed(2, 5, &keys).map(Key::code), Some(Code::Enter));
+    assert!(words.keyed(17, 5, &keys).is_some_and(|key| key.code() == Code::F(3) && key.shift()));
+    assert_eq!([14, 16, 32, 33, 40].map(|x| words.keyed(x, 5, &keys)), [None; 5]);
+    // A grid too small for any of it.
+    for (cols, rows) in [(1, 1), (3, 2), (10, 3), (12, 5)] {
+        let mut cells = vec![Cell::BLANK; cols * rows];
+        let mut grid = Grid::new(&mut cells, cols, rows);
+        message(&mut grid, "title", &["one", "two"], &names, 0, &CLASSIC);
+        Buttons::words(&mut grid, 2, 1, 5, &["Enter", "Esc"], CLASSIC.dialog);
+    }
 }
