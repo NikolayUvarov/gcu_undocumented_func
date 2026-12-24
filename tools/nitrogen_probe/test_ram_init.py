@@ -56,7 +56,7 @@ class Control:
         panicking = base + sym["kernel::PANICKING"]
         sync = base + sym["exception_vectors"] + 0x400  # synchronous exception from AArch64 EL0
         lines = require(f"*(unsigned long long*){deadline:#x} == 57000", "trial deadline")
-        lines.append("python import time; start = time.monotonic()")
+        lines += ['echo TRIAL 57 S\\n', "python import time; start = time.monotonic()"]
         if case == "panic":
             # The handset harness has just forced the first GICD_CTLR wait to time out.
             lines.append(f"hbreak *{self.user['_start']:#x}")
@@ -64,7 +64,8 @@ class Control:
             lines += stop(self.user["_start"], "init entry", "($cpsr & 15) == 0")
             lines += ["set $mail = $x1", "python start = time.monotonic()", 'echo INIT AT EL0\\n']
             if case == "udf":
-                lines += ["set {unsigned int}$pc = 0", *stop(sync, "undefined instruction from init")]
+                lines += ["set {unsigned int}$pc = 0", *require("*(unsigned int*)$pc == 0", "UDF at EL0"),
+                          *stop(sync, "undefined instruction from init")]
             else:
                 lines += self.exercise(base, sync)
         if self.hang:
@@ -86,8 +87,11 @@ class Control:
         lines += stop(user["ram_memory"], "16 MiB arena and frame pool",
                       "($cpsr & 15) == 0 && *(unsigned long long*)$x0 == 0x1000000"
                       " && *(unsigned long long*)($x0 + 144) == 0x1000000")
+        lines.append('echo STAT ARENA AND FRAMES 16 MIB\\n')
+        if case in ("stat", "no-tick"):
+            lines.append(f"hbreak *{user['ram_wait']:#x}")
         if case == "stat":
-            lines.append("set {unsigned long long}$x0 = 0")
+            lines += ["set {unsigned long long}$x0 = 0", *require("*(unsigned long long*)$x0 == 0", "changed arena")]
         else:
             lines += stop(user["ram_tick_probe"], "tick probe", task)
             if case == "no-tick":
@@ -100,14 +104,20 @@ class Control:
                     lines.append("set $x1 = 1")
                 if self.hang:
                     return lines + self.stop_after_wait(base, sync)
+                ms = 1 if case == "early" else 100
+                lines += stop(sync, "first WAIT syscall", "*(unsigned long long*)$mail == 5"
+                              f" && *(unsigned long long*)($mail + 8) == {ms}")
+                lines.append(f'echo FIRST WAIT {ms} MS\\n')
         expected = 39 if case == "refused" else self.delay
         lines += stop(user["ram_restart"], "init outcome", task + f" && $x1 == {expected}")
         lines += ['printf "INIT DELAY %llu\\n", (unsigned long long)$x1']
         # ram_restart logs the outcome, then asks to reboot through its mailbox.
         lines += stop(sync, "LOG before REBOOT", "*(unsigned long long*)$mail == 3")
         lines += stop(sync, "REBOOT", "*(unsigned long long*)$mail == 55 && *(unsigned long long*)($mail + 8) == 0")
+        lines.append('echo INIT REBOOT SYSCALL\\n')
         if case == "refused":
-            lines += stop(user["ram_refused"], "REBOOT refused", task + " && *(unsigned long long*)($mail + 24) == 0xfffffffffffffffd")
+            lines += stop(user["ram_refused"], "REBOOT refused",
+                          task + " && *(unsigned long long*)($mail + 24) == 0xfffffffffffffffd")
             lines.append('echo REBOOT REFUSED WITH ERR_RIGHTS\\n')
         else:
             lines.append(f"hbreak *{user['ram_refused']:#x}")
@@ -154,7 +164,6 @@ class Control:
             finally:
                 if gdb.poll() is None:
                     gdb.kill()
-                gdb.communicate()
 
 
 def main():
