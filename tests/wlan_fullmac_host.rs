@@ -608,6 +608,23 @@ fn frames_go_both_ways_and_busy_ones_are_held_in_order() {
 }
 
 #[test]
+fn fullmac_reply_loss_keeps_the_original_send_outcome() {
+    let mut m = fullmac::SendMinutes::default();
+    assert_eq!(m.advance(59_999), None);
+    m.replies.record(true, true);
+    m.replies.record(true, false);
+    m.replies.record(false, false);
+    m.replies.record(false, false);
+    assert_eq!(m.advance(60_000), Some((0, fullmac::SendReplies {
+        taken: 1, refused: 0, lost_taken: 1, lost_refused: 2,
+    })));
+    m.replies.record(false, true);
+    assert_eq!(m.advance(60_001), None);
+    assert_eq!(m.advance(120_004), Some((1, fullmac::SendReplies { refused: 1, ..Default::default() })));
+    assert_eq!(m.advance(240_000), None);
+}
+
+#[test]
 fn a_new_station_sends_on_1_to_11_alone_until_a_country() {
     let mut radio = Fake::default();
     let mut s = Station::new(OWN, &[1, 6, 12, 36]);
