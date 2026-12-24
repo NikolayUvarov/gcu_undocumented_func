@@ -2156,14 +2156,15 @@ def lend_check(vm):
     # The owner killed while its pages are lent: the borrower outlives it and says what it has left.
     require(vm.command(f"kill {owner}"), f"KILLED PID={owner}")
     after = drained(borrower, "ENDING IN 60 S", timeout=20)
-    ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE); THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
+    ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE), (\d+) MS LATER; THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
     assert ended, after
-    # A dead owner's leases are revoked (205-KRN-0396): nothing of its pages is left to the borrower.
-    assert (ended[3], ended[4]) == ("EMPTY", "ZEROS"), after
+    # A dead owner's leases are revoked (205-KRN-0396) as the kernel clears the task away: nothing of its pages is left to
+    # the borrower, who waits 1 s for it at most.
+    assert (ended[3], ended[5]) == ("EMPTY", "ZEROS"), after
     require(vm.command(f"kill {borrower}"), f"KILLED PID={borrower}")
     print(f"PASS: lend (205-APP-0195): pages lent read-only to a program the owner started, its write seen in the same "
           f"pages, the lease taken back (slot empty, the range zeros), lent again; the owner killed: the borrower saw it "
-          f"end ({ended[1]}) after {ended[2]} ms, its lease revoked: slot 21 empty, the range reading zeros", flush=True)
+          f"end ({ended[1]}) after {ended[2]} ms, its lease revoked {ended[4]} ms later: slot 21 empty, the range reading zeros", flush=True)
 
 
 def faces_check(vm):
