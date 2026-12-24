@@ -17,9 +17,18 @@
 
 ## Acceptance criteria
 
-- [ ] Host tests: a link that fell and came back between two looks is told down once and then up; one that did not fall is told up each time; an answer that did not reach the stack is given again.
-- [ ] QEMU: `slow_radio_check`'s `wifi leave` and join are always seen by the stack as `LINK DOWN` and `LINK UP`, ten runs in a row.
+- [x] Host tests: a link that fell and came back between two looks is told down once and then up; one that did not fall is told up each time; an answer that did not reach the stack is given again.
+- [x] QEMU: `slow_radio_check`'s `wifi leave` and join are always seen by the stack as `LINK DOWN` and `LINK UP`, ten runs in a row.
 - [ ] The `net` suite passes on both architectures.
+
+## Progress, 2026-12-24
+
+- **Made:** `wlan/src/seen.rs`, asked by `wlan` each turn and at each look of the stack.
+- **Host:** `tests/wlan_seen_host.rs`, 4 tests passed.
+- **QEMU, x86-64** (this session's container, QEMU 8.2.2 under TCG, 2 GiB, three or four machines at once on 4 CPUs), `slow_radio_check` with 100005-NET-0132 and 000-NET-0133 on the same tree: ten runs of ten passed.
+  - Four of them joined at once after `wifi leave`, without waiting for the stack's `LINK DOWN`. That is how the gate's failed run went.
+  - Six ran the check as it stands on 100005-NET-0132's branch, which waits for the line.
+- **Not run:** the rest of the `net` suite with this change, and aarch64.
 
 ## Related
 
