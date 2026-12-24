@@ -105,6 +105,8 @@ pub struct MapCheck {
 pub struct FlowCheck {
     pub elapsed_ms: usize,
     pub ce1_copies: usize,
+    pub ce2_copies: usize,
+    pub last_wmi: Option<u32>,
     pub last_htt: Option<u8>,
     pub delete_pending: bool,
     pub ce2_pending: Option<bool>,
@@ -229,7 +231,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         Ok(())
     }
 
-    fn post(&mut self, pipe: usize, ring: usize, size: usize, slot: usize, buf: usize, n: usize) -> Result<usize, Error> {
+    fn post(&mut self, pipe: usize, ring: usize, size: usize, slot: usize, buf: usize, n: usize, since: Option<usize>) -> Result<usize, Error> {
         self.ready(pipe, ring, size, slot)?;
         let ce = ce_base(pipe);
         let (wr, rd) = if pipe == 3 { (REG_SR_WR_INDEX, REG_CURRENT_SRRI) } else { (REG_DR_WR_INDEX, REG_CURRENT_DRRI) };
@@ -241,8 +243,9 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         self.dma.store(desc + 12, 0);
         self.dma.barrier();
         let next = (slot + 1) % size;
+        if let Some(start) = since { self.wait(start)?; }
         self.io.write32(ce + wr, next as u32);
-        let start = (self.now)();
+        let start = since.unwrap_or_else(|| (self.now)());
         loop {
             let done = self.io.read32(ce + rd) as usize;
             if self.io.read32(ce + wr) as usize != next { return Err(Error::Transport); }
@@ -265,6 +268,10 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     }
 
     fn read(&mut self, htt: bool, out: &mut [u8; BUF]) -> Result<Incoming, Error> {
+        self.read_since(htt, out, None)
+    }
+
+    fn read_since(&mut self, htt: bool, out: &mut [u8; BUF], since: Option<usize>) -> Result<Incoming, Error> {
         let (pipe, ring, size, slot, buf) = if htt { (1, 1024, 32, self.htt % 32, 49152) }
             else { (2, 0, 64, self.rx % 64, 8192 + (self.rx % 12) * BUF) };
         let mapping = self.stage.starts_with("CLEAR ") || matches!(self.stage, "MAP" | "PROBE FLOW" | "MGMT" | "ASSOC" | "UP" | "KEY" | "SURVEY" | "HTT TX");
@@ -277,7 +284,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         self.ready(pipe, ring, size, slot)?;
         if !self.pending(pipe, size, slot)? { return Ok(Incoming::Idle); }
         if mapping { self.mapping.step = "DMA"; }
-        let n = self.post(pipe, ring, size, slot, buf, 0)?;
+        let n = self.post(pipe, ring, size, slot, buf, 0, since)?;
         if mapping { self.mapping.step = "HEADER"; self.mapping.bytes = n as u16; }
         if htt { self.htt = self.htt.wrapping_add(1); } else { self.rx = self.rx.wrapping_add(1); }
         for (i, block) in out[..n].chunks_mut(4).enumerate() {
@@ -444,8 +451,12 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     }
 
     fn defer(&mut self, htt: bool) -> Result<(), Error> {
+        self.defer_since(htt, None)
+    }
+
+    fn defer_since(&mut self, htt: bool, since: Option<usize>) -> Result<(), Error> {
         let mut scratch = Zeroizing::new([0; BUF]);
-        let kind = self.read(htt, &mut scratch)?;
+        let kind = self.read_since(htt, &mut scratch, since)?;
         match kind {
             Incoming::Idle => Ok(()),
             Incoming::Wmi(n) | Incoming::Htt(n) => {
@@ -473,7 +484,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         for (i, word) in packet[..n].chunks_exact(4).enumerate() {
             self.dma.store(buf + i * 4, u32::from_le_bytes(word.try_into().unwrap()));
         }
-        self.post(3, 5120, 32, slot, buf, n)?;
+        self.post(3, 5120, 32, slot, buf, n, None)?;
         // Retire the WMI copy only once CE3 releases the descriptor, independently of the firmware reply.
         for i in (0..n).step_by(4) { self.dma.store(buf + i, 0); }
         self.dma.barrier();
@@ -596,11 +607,27 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     fn clear_flow(&mut self) -> Result<(), Error> {
         let start = (self.now)();
         let first = self.htt;
+        let first_rx = self.rx;
         let mut last_htt = None;
+        let mut last_wmi = None;
         while self.flow_pool.is_some() {
             let before = self.htt;
-            let read = self.defer(true);
+            let mut read = self.defer_since(true, Some(start));
             if self.htt != before && self.mapping.step == "HTT" { last_htt = Some(self.mapping.kind); }
+            // A late peer-delete reply can wait behind STOP on CE2. Only CE1 can release the pool.
+            if read.is_ok() && self.htt == before && self.delete_reply.is_some() {
+                let rx = self.rx;
+                read = self.pending(2, 64, rx % 64).and_then(|pending| {
+                    if !pending { return Ok(()); }
+                    let mut out = Zeroizing::new([0; BUF]);
+                    if self.read_since(false, &mut out, Some(start))? != Incoming::Idle {
+                        self.mapping.detail = "LATE WMI";
+                        return Err(Error::Transport);
+                    }
+                    Ok(())
+                });
+                if self.rx != rx && self.mapping.step == "WMI" { last_wmi = Some(self.mapping.event); }
+            }
             if let Err(e) = read.and_then(|_| self.wait(start)) {
                 let elapsed_ms = (self.now)().wrapping_sub(start);
                 // Only sample CE2 indices on the outer deadline. Never post a descriptor or poll after a CE error.
@@ -609,7 +636,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                     self.ready(2, 0, 64, slot).and_then(|_| self.pending(2, 64, slot)).ok()
                 } else { None };
                 self.flow_failure = Some(FlowCheck { elapsed_ms, ce1_copies: self.htt.wrapping_sub(first),
-                    last_htt, delete_pending: self.delete_reply.is_some(), ce2_pending });
+                    ce2_copies: self.rx.wrapping_sub(first_rx), last_wmi, last_htt, delete_pending: self.delete_reply.is_some(), ce2_pending });
                 return Err(e);
             }
         }
@@ -658,8 +685,11 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let eapol = eth.get(12..14) == Some(&[0x88, 0x8e]);
         for attempts in 1..=3 {
             let submitted_ms = if attempts == 1 { 0 } else { (self.now)().wrapping_sub(start) };
-            // Reserve a quarter of the shared deadline for a retry to retire both DMA references.
-            if submitted_ms > WAIT - WAIT / 4 { return Ok(false); }
+            // Allow at least as much time as the last completed attempt used, with a quarter-window floor.
+            if attempts > 1 {
+                let prior = submitted_ms.saturating_sub(self.tx_check.submitted_ms);
+                if WAIT.saturating_sub(submitted_ms) < prior.max(WAIT / 4) { return Ok(false); }
+            }
             self.tx_check = TxCheck { step: "SUBMIT", attempts, submitted_ms, ..TxCheck::default() };
             self.tx.submit(self.io, self.dma, eth, no_encrypt).map_err(|_| Error::Transport)?;
             loop {
