@@ -1,6 +1,6 @@
 # Spreadsheets: what OpenFormula settles, what it leaves open, and how a book is computed
 
-What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done) with filters, and [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done) with Excel's workbooks. Figures were measured on 2026-12-24 with the code of those tasks.
+What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done) with filters, [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done) with Excel's workbooks, and [259-APP-0300](../issues-done/259-APP-0300-charts.done) with charts. Figures were measured on 2026-12-24 with the code of those tasks.
 
 ## The standard
 
@@ -164,6 +164,32 @@ From files LibreOffice 24.2.7 wrote (one from a workbook with every kind Excel h
 **Bars:** with an axis at 0 (the usual) `min-length` and `max-length` do nothing: 0 stands at `-low / (high - low)` of the cell, and each side is measured by its own end. In the middle 0 stands at a half, both sides measured by the larger end. Without an axis a bar is `min + (max - min) · share` long, from the left.
 
 **Of 302 400 cells** 199 were different in the first 30 books, 129 in the next 20 and 51 in the last 40, which had fewer of the known cases in them. For this run empty cells were counted as LibreOffice does. Those looked at, the most frequent in each run, are all in the table above. Of the scales and bars 75 cells were different: 74 in one book where the values, their least and their greatest were all 0, and one bar shorter than a point of the picture. Not compared: formats of numbers from a condition; other programs; Excel itself.
+
+## Charts in an `.ods`
+
+From nine charts LibreOffice 24.2.7 made over UNO ([tests/data/calc/charts.ods](../tests/data/calc/charts.ods)), from [OpenDocument 1.3, part 3](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html), and from 360 random charts of ours in 60 books, which LibreOffice opened and wrote again without a screen ([259-APP-0300](../issues-done/259-APP-0300-charts.done)).
+
+**Where a chart stands:**
+
+- A `draw:frame` with a `draw:object`, in the cell it is tied to or in the table's `table:shapes`. The object is a document of its own in the same archive, `Object 1/content.xml`, with `Object 1/styles.xml` or without.
+- The manifest names the directory `Object 1/` with the type `application/vnd.oasis.opendocument.chart`, and its files.
+- LibreOffice needs no picture of the chart beside it (`draw:image`), nor the numbers in the chart's own table: it draws a chart from its cells.
+
+**What a chart says:** `chart:chart` has the kind (`chart:bar`, `line`, `area`, `circle`, `scatter`, …), each `chart:series` may have another. The names of places are the `chart:categories` of the axis x; the x of points are a `chart:domain`, in LibreOffice's files in the first series only, for all of them. Nearly all else is in styles of the family `chart`.
+
+**What is easy to get wrong:**
+
+| What | How it is |
+|---|---|
+| `chart:include-hidden-cells` missing | The hidden cells are in the chart (20.26, and LibreOffice). LibreOffice writes only `false`. Read the other way round, a chart lost its hidden rows and nothing told of it; the round trip through our own reader and writer passed, since both had the same mistake |
+| Lying bars | `chart:vertical="true"` of the plot's style. The first place is lowest then, unless the axis has `chart:reverse-direction="true"` |
+| A series named by a text, not by a cell | `loext:label-string`, no attribute of ODF, and the text stands in quotes as in a formula: `"&quot;North&quot;"`. Without the quotes LibreOffice drops the name |
+| A wall and a legend without a style | LibreOffice draws the wall grey and the legend with a frame. A style with `draw:fill="none"` and `draw:stroke="none"` is needed for a plain one |
+| A frame over the sheet without a graphic style | It has a border |
+
+**Of the 360 charts** all came back with the same kinds, cells, names, titles, scales, colours, places and sizes. The random ones had found the first and the third line of the table: 117 and 71 charts were different before.
+
+**Not tried:** other programs; how a chart looks in LibreOffice beyond nine of ours looked at in a PDF; charts with several areas in one series, which `calc` does not show.
 
 ## Excel's `.xlsx`
 

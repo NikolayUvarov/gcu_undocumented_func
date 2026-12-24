@@ -7,6 +7,8 @@ extern crate alloc;
 mod book;
 #[path = "../calc/src/column.rs"]
 mod column;
+#[path = "../calc/src/chart.rs"]
+mod chart;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../calc/src/csv.rs"]
@@ -43,6 +45,8 @@ mod inflate;
 mod number_styles;
 #[path = "../calc/src/ods.rs"]
 mod ods;
+#[path = "../calc/src/ods_charts.rs"]
+mod ods_charts;
 #[path = "../calc/src/package.rs"]
 mod package;
 #[path = "../calc/src/xlsx.rs"]
@@ -183,8 +187,10 @@ fn a_file_of_libreoffice() {
     let look = &book.sheet(0).unwrap().look;
     assert_eq!((look.width(0), look.width(2), look.hidden.iter().copied().collect::<Vec<_>>()), (22, 0, vec![6]));
     assert_eq!(book.named("total"), Ok(Area { sheet: 0, columns: (3, 3), rows: (1, 2) }));
+    let charts = &book.sheet(0).unwrap().look.charts;
+    assert_eq!(charts.iter().map(|chart| (chart.kind, chart.table().map(|table| table.cells))).collect::<Vec<_>>(), [(chart::Kind::Columns, Some(Area { sheet: 0, columns: (1, 1), rows: (0, 2) }))]);
     // Said, not passed over.
-    for what in ["notes", "merged cells", "charts, pictures and shapes", "formulas calc cannot read, kept as their values", "values of formulas with functions calc has not"] { assert!(left.iter().any(|(other, _)| *other == what), "{what}: {left:?}"); }
+    for what in ["notes", "merged cells", "formulas calc cannot read, kept as their values", "values of formulas with functions calc has not"] { assert!(left.iter().any(|(other, _)| *other == what), "{what}: {left:?}"); }
     book.compute();
 }
 
@@ -849,7 +855,10 @@ fn workbooks_of_libreoffice() {
     }
     assert_eq!(others, []);
     let told = |opened: ods::Opened| opened.left.into_iter().collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(told(ours), told(theirs));
+    // A workbook's charts are not read yet.
+    let mut others = told(theirs);
+    assert_eq!(others.remove("charts, pictures and shapes"), Some(1));
+    assert_eq!(told(ours), others);
     let (ours, theirs) = both("rules");
     let of = |book: &Book| book.sheet(0).unwrap().look.rules.iter().map(|rule| format!("{:?}", rule.areas)).collect::<Vec<_>>();
     assert_eq!(of(&ours.book), of(&theirs.book));

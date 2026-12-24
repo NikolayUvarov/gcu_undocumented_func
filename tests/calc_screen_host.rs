@@ -8,6 +8,10 @@ mod abi;
 mod book;
 #[path = "../calc/src/column.rs"]
 mod column;
+#[path = "../calc/src/chart.rs"]
+mod chart;
+#[path = "../calc/src/charting.rs"]
+mod charting;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../libmind/src/chooser.rs"]
@@ -58,6 +62,8 @@ mod keys;
 mod number_styles;
 #[path = "../calc/src/ods.rs"]
 mod ods;
+#[path = "../calc/src/ods_charts.rs"]
+mod ods_charts;
 #[path = "../calc/src/package.rs"]
 mod package;
 #[path = "../calc/src/xlsx.rs"]
@@ -363,7 +369,7 @@ fn sheets_names_and_looks() {
     goto(&mut s, "A1:A2");
     press(&mut s, f(9));
     for _ in 0..2 { press(&mut s, KEY_RIGHT); }
-    press(&mut s, KEY_UP);
+    for _ in 0..2 { press(&mut s, KEY_UP); }
     typed(&mut s, "\ncosts\n");
     goto(&mut s, "C1");
     typed(&mut s, "=SUM(costs)*2\n");
@@ -847,7 +853,7 @@ fn colours_that_can_be_read() {
 fn undo_against_what_was() {
     let mut state = 11u64;
     let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
-    let mut did = [0; 18];
+    let mut did = [0; 19];
     for _ in 0..90 {
         let mut work = Work::new(Book::new("Sheet1", Locale::default()));
         let mut before = vec![everything(&work.book)];
@@ -859,7 +865,7 @@ fn undo_against_what_was() {
             let steps = work.steps().0;
             // Whole rows are not filled: 16 384 cells at each step would make this long.
             let part = work.place.whole == Whole::No;
-            let which = dice(18) as usize;
+            let which = dice(19) as usize;
             match which {
                 0 | 1 => { let text = ["7", "2026-12-24", "Item 1", "", "12%"][dice(5) as usize]; let _ = work.enter(text, part && dice(3) == 0); }
                 2 | 3 => { let text = format!("={}{}{}:{}{})+{}", ["SUM(", "SUBTOTAL(9,", "SUBTOTAL(103,"][dice(3) as usize], column_name(dice(5) as u32), dice(8) + 1, column_name(dice(5) as u32), dice(8) + 1, dice(9)); let _ = work.enter(&text, part && dice(3) == 0); }
@@ -882,6 +888,14 @@ fn undo_against_what_was() {
                     }
                 }
                 16 => { let colour = [None, Some(0xFFFF00), Some(0x123456)][dice(3) as usize]; let _ = match dice(4) { 0 => work.as_usual(), 1 => work.face(|face| face.bold = !face.bold), 2 => work.face(|face| face.ground = colour), _ => work.face(|face| face.side = Side::Middle) }; }
+                17 => {
+                    let cells = Area { sheet, columns: (from.column, from.column + dice(4) as u32), rows: (from.row, from.row + dice(6) as u32) };
+                    if work.look().charts.len() > 3 { work.relook("no chart", |look| { look.charts.remove(1); }); } else {
+                        let mut new = charting::new(&work);
+                        new.show(chart::Table::guess(cells, &work.book)).unwrap();
+                        work.relook("a chart", |look| look.charts.push(std::rc::Rc::new(new)));
+                    }
+                }
                 _ => work.relook("test", |look| { look.widths.insert(dice(5) as u32, dice(20) as u16); look.hidden.insert(dice(9) as u32); }),
             }
             if work.steps().0 > steps { did[which] += 1; before.push(everything(&work.book)); }
@@ -1408,6 +1422,7 @@ fn any_keys_on_any_screen() {
         let mut s = Screen::new(Work::new(Book::new("Sheet1", Locale::default())));
         s.system = round % 2 == 0;
         // Every kind of format by a condition to go about in.
+        if round % 4 == 2 { s.opened(files::open(&std::fs::read("tests/data/calc/charts.ods").unwrap(), "charts.ods", false, Locale::default()).unwrap()); }
         if round % 4 == 1 { s.opened(files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "rules.ods", false, Locale::default()).unwrap()); }
         let (mut cols, mut rows) = (80, 25);
         for _ in 0..1500 {
@@ -1416,15 +1431,16 @@ fn any_keys_on_any_screen() {
             s.modifiers = mods;
             let outcome = match dice(10) {
                 0..=2 => { let code = codes[dice(codes.len() as u64) as usize]; s.key(Key(event(code, 0, mods))) }
-                3 => s.key(key(f(1 + dice(10) as u16), mods)),
+                3 => s.key(key(f(1 + dice(11) as u16), mods)),
                 4 | 5 => { let c = ['1', '=', 'A', '2', '+', '(', ')', ':', 'S', 'U', 'c', 'v', 'x', 'd', 'r', 'u', 'y', 'a', ' ', '"', '\'', '.', 'ж', 'l', 'b'][dice(25) as usize]; s.key(letter(c, mods)) }
                 6 => { typed(&mut s, ["=SUM(A1:B9)*2\n", "12\n", "=B2\t", "text\n", "=Sheet1!C:C\n"][dice(5) as usize]); Outcome::Redraw }
-                7 if dice(8) == 0 => { press(&mut s, KEY_ESC); menu(&mut s, 4, 4) }
+                7 if dice(8) == 0 => { press(&mut s, KEY_ESC); if dice(2) == 0 { menu(&mut s, 4, 4) } else { menu(&mut s, 2, 9) } }
                 7 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, POINTER_LEFT, 0, 0),
                 8 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, if dice(2) == 0 { POINTER_LEFT } else { 0 }, 0, 0),
                 _ => s.pointer(1, 1, 0, dice(7) as i32 - 3, dice(5) as i32 - 2),
             };
             match &outcome {
+                Outcome::Chart(id) => s.show_chart(*id),
                 Outcome::List(dir) => s.listed(dir, vec![chooser::Entry { name: "a.csv".into(), dir: false }, chooser::Entry { name: "d".into(), dir: true }]),
                 Outcome::Open(path) => s.opened(files::open(b"1;2\n3;4\n", path, dice(2) == 0, Locale::default()).unwrap()),
                 Outcome::Save { path, sure } => if !sure && dice(2) == 0 { s.exists(path.clone()); } else { let bytes = s.bytes(None).len(); s.saved(if dice(3) == 0 { Err("no".into()) } else { Ok(bytes) }); },
@@ -1437,6 +1453,117 @@ fn any_keys_on_any_screen() {
             s.status();
         }
     }
+}
+
+/// Charts by keys and a press: a new one, its form, the list, one as text, and what files do not have (259-APP-0300).
+#[test]
+fn charts_are_made_and_shown() {
+    let mut s = new();
+    typed(&mut s, "Month\tNorth\tSouth\nJan\t120\t80\nFeb\t150\t95\nMar\t90\t-30\n");
+    goto(&mut s, "B3");
+    // Of the table around the cursor; what is not said is seen from the cells.
+    press(&mut s, f(11));
+    assert!(s.status().contains("DIALOG=FORM"), "{}", s.status());
+    let (lines, ..) = draw(&mut s, 80, 25);
+    for text in ["A new chart", "◄", "Columns", "A1:C4", "[x] The first row has names", "[x] The first column has names", "[ ] Each row is a series", "Title:", "Under it:", "At its side:", "The scale:"] { assert!(text == "◄" || lines.iter().any(|line| line.contains(text)), "{text}: {lines:#?}"); }
+    // Bars, with a title.
+    press(&mut s, KEY_RIGHT);
+    for _ in 0..6 { press(&mut s, KEY_DOWN); }
+    typed(&mut s, "Sales");
+    let Outcome::Chart(id) = enter(&mut s) else { panic!("{}", s.status()) };
+    let of = |s: &Screen, id: u32| { let (_, chart) = s.work.book.chart(id).unwrap(); (chart.name.clone(), chart.title.clone(), chart.kind, chart.table().map(|table| area_name(table.cells)), chart.place.cell) };
+    assert_eq!(of(&s, id), ("Chart 1".into(), "Sales".into(), chart::Kind::Bars, Some("A1:C4".into()), Some((4, 0))));
+    assert_eq!((s.work.steps(), s.status().contains("DIALOG")), ((13, 0), false));
+    // Where it can have no window it is lines of text, as long as there are any.
+    s.show_chart(id);
+    let (lines, ..) = draw(&mut s, 80, 25);
+    assert!(lines.iter().any(|line| line.contains("Sales")) && lines.iter().any(|line| line.contains("Jan") && line.contains("███▍ 120")) && lines.iter().any(|line| line.contains("South") && line.contains("█ -30")), "{lines:#?}");
+    let (lines, ..) = draw(&mut s, 80, 14);
+    assert!(lines.iter().any(|line| line.contains("Up, Down: the rest")) && !lines.iter().any(|line| line.contains("Mar ")), "{lines:#?}");
+    press(&mut s, KEY_END);
+    assert!(draw(&mut s, 80, 14).0.iter().any(|line| line.contains("Mar ")));
+    s.pointer(40, 6, 0, -3, 0);
+    assert!(draw(&mut s, 80, 14).0.iter().any(|line| line.contains("Feb ")));
+    press(&mut s, KEY_ESC);
+    // The list, once there is one: the chart is chosen; the line above it makes another one, under it on the sheet.
+    draw(&mut s, 80, 25);
+    s.key(key(f(5), MOD_SHIFT));
+    assert!(s.status().contains("DIALOG=CHARTS") && seen(&mut s, "Bars") && seen(&mut s, "A new one"));
+    assert_eq!(enter(&mut s), Outcome::Chart(id));
+    press(&mut s, f(11));
+    press(&mut s, KEY_UP);
+    enter(&mut s);
+    assert!(seen(&mut s, "A new chart"));
+    for _ in 0..3 { press(&mut s, KEY_RIGHT); }
+    let Outcome::Chart(second) = enter(&mut s) else { panic!() };
+    assert_eq!(of(&s, second), ("Chart 2".into(), "".into(), chart::Kind::Pie, Some("A1:C4".into()), Some((4, 20))));
+    // Changed by F2 in the list: other cells, and what is wrong stays in the form.
+    press(&mut s, f(11));
+    press(&mut s, KEY_DOWN);
+    press(&mut s, f(2));
+    assert!(seen(&mut s, " Chart 2 "), "{:#?}", draw(&mut s, 80, 25).0);
+    for _ in 0..2 { press(&mut s, KEY_DOWN); }
+    for _ in 0..5 { press(&mut s, KEY_BACKSPACE); }
+    assert_eq!(enter(&mut s), Outcome::Redraw);
+    assert!(seen(&mut s, "which cells it shows is needed"));
+    typed(&mut s, "nowhere\n");
+    assert!(seen(&mut s, "neither cells nor a name"));
+    for _ in 0..7 { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, "a1:b4");
+    for _ in 0..7 { press(&mut s, KEY_DOWN); }
+    typed(&mut s, "10; 5");
+    enter(&mut s);
+    assert!(seen(&mut s, "ends before it begins"));
+    for _ in 0..5 { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, "-5; ; 2.5");
+    assert_eq!(enter(&mut s), Outcome::Chart(second));
+    let bounds = |s: &Screen| s.work.book.chart(second).unwrap().1.bounds;
+    assert_eq!((of(&s, second).3.as_deref(), bounds(&s)), (Some("A1:B4"), chart::Bounds { from: Some(-5.0), to: None, step: Some(2.5) }));
+    // Nothing changed: no step; and a press on the list shows it.
+    let steps = s.work.steps();
+    press(&mut s, f(11));
+    press(&mut s, KEY_DOWN);
+    press(&mut s, f(2));
+    assert!(seen(&mut s, "-5; ; 2.5"));
+    assert_eq!((enter(&mut s), s.work.steps()), (Outcome::Chart(second), steps));
+    press(&mut s, f(11));
+    let (lines, ..) = draw(&mut s, 80, 25);
+    let row = lines.iter().position(|line| line.contains("Chart 2")).unwrap();
+    s.pointer(20, row, 0, 0, 0);
+    assert_eq!(s.pointer(20, row, POINTER_LEFT, 0, 0), Outcome::Chart(second));
+    s.pointer(20, row, 0, 0, 0);
+    // Taken away, back, and what the files have.
+    press(&mut s, f(11));
+    press(&mut s, KEY_DELETE);
+    press(&mut s, KEY_DELETE);
+    assert!(s.work.look().charts.is_empty() && seen(&mut s, "Ctrl+U brings it back"));
+    ctrl(&mut s, 'u');
+    ctrl(&mut s, 'u');
+    assert_eq!(s.work.look().charts.len(), 2);
+    assert_eq!(files::lost(&s.work.book, 0, files::Kind::Ods), Vec::<String>::new());
+    for path in ["a.csv", "a.xlsx"] { assert!(files::lost(&s.work.book, 0, files::kind_of(path, Locale::default()).unwrap()).contains(&"2 charts".into()), "{path}"); }
+    let opened = files::open(&s.bytes(None), "a.ods", false, Locale::default()).unwrap();
+    assert_eq!(opened.said, "With 2 charts: F11 on their sheet");
+    s.opened(opened);
+    assert_eq!(s.work.look().charts.iter().map(|chart| chart.called()).collect::<Vec<_>>(), ["Sales", "Chart 2"]);
+    // Points have x before them without being told so.
+    let mut s = new();
+    typed(&mut s, "0\t5\n1\t6\n2\t8\n");
+    goto(&mut s, "A1:B3");
+    press(&mut s, f(11));
+    press(&mut s, KEY_END);
+    let Outcome::Chart(id) = enter(&mut s) else { panic!() };
+    let (_, chart) = s.work.book.chart(id).unwrap();
+    assert_eq!((chart.kind, chart.names, chart.series.len()), (chart::Kind::Points, Some(area("A1:A3")), 1));
+    // A chart whose sheet is taken out cannot be written: it is told.
+    s.key(key(f(6), 0));
+    let sheet = s.work.book.add_sheet("Two").unwrap();
+    s.work.place = Place::at(At { sheet, column: 0, row: 0 });
+    let far = (**s.work.book.chart(id).unwrap().1).clone();
+    s.work.relook("a chart", |look| look.charts.push(std::rc::Rc::new(far)));
+    s.work.place = Place::at(At { sheet: 0, column: 0, row: 0 });
+    s.work.remove_sheet().unwrap();
+    assert_eq!(files::lost(&s.work.book, sheet, files::Kind::Ods), ["a chart whose cells are gone"]);
 }
 
 #[test]
@@ -1453,6 +1580,8 @@ fn what_a_script_asks_for() {
     assert_eq!(job("a.ods --line \"=IF(A1>2; \"\"yes\"\"; 0)\" B1"), of("a.ods", None, values(&["=IF(A1>2; \"yes\"; 0)", "B1"])), "one in quotes to where they close");
     assert_eq!(job("a.ods --line --sheet \"My sheet\" B1"), of("a.ods", Some("My sheet"), values(&["B1"])));
     assert_eq!(job("a.ods --line --sheets"), of("a.ods", None, What::Sheets));
+    assert_eq!(job("a.ods --line --charts"), of("a.ods", None, What::Charts));
+    assert_eq!(job("a.ods --line --sheet Main --chart \"Sales by month\""), of("a.ods", Some("Main"), What::Chart("Sales by month".into())));
     let manner = csv::Manner { separator: ',', comma: false, mark: false, returns: false };
     assert_eq!(job("a.ods --line --to CSV --sheet Main"), of("a.ods", Some("Main"), What::Print(manner)));
     assert_eq!(job("a.ods --line --to tsv"), of("a.ods", None, What::Print(csv::Manner { separator: '\t', ..manner })));
@@ -1467,7 +1596,7 @@ fn what_a_script_asks_for() {
     for (wrong, why) in [
         ("--line B3", "the file comes before"), ("data/ --line B3", "the file comes before"), ("a.ods --line", "nothing is asked"), ("a.ods --line --sheet X", "nothing is asked"), ("a.ods --line --sheet", "one name"),
         ("a.ods --line --to", "--to takes"), ("a.ods --line --to b.pdf", "ends with"), ("a.ods --line --to a.ods", "another file"), ("data/a.ods --line --to DATA/A.ODS", "another file"), ("a.ods --line --to csv B3", "values go without"),
-        ("a.ods --line --sheets --to csv", "--to is not known, or not with"), ("a.ods --line --eval B3", "--eval is not known"), ("a.ods --line \"B3", "not closed"), ("a.ods --line 'B3", "not closed"),
+        ("a.ods --line --chart", "--chart takes"), ("a.ods --line --sheets --to csv", "--to is not known, or not with"), ("a.ods --line --eval B3", "--eval is not known"), ("a.ods --line \"B3", "not closed"), ("a.ods --line 'B3", "not closed"),
     ] { let said = job(wrong).expect_err(wrong); assert!(said.contains(why) && said.contains("usage: calc FILE --line"), "{wrong}: {said}"); }
 
     let mut book = Book::new("Main", Locale::default());
@@ -1496,6 +1625,13 @@ fn what_a_script_asks_for() {
     assert!(told(main, &["Sheet9!A1"]).unwrap_err().contains("is no cell"));
     assert!(told(main, &["=SUM(1"]).unwrap_err().starts_with("=SUM(1: "));
     assert_eq!(script::sheets(&book), "Main\nMy sheet\n");
+    let mut pie = chart::Chart { name: "Chart 1".into(), kind: chart::Kind::Pie, title: "All of it".into(), ..Default::default() };
+    pie.show(chart::Table { cells: Area { sheet: main, columns: (0, 1), rows: (0, 1) }, titled: false, named: true, by_rows: false }).unwrap();
+    book.sheet_mut(main).unwrap().look.charts.push(std::rc::Rc::new(pie));
+    assert_eq!((script::charts(&book, None).as_str(), script::charts(&book, Some(other)).as_str()), ("Main\tChart 1\tPie\tAll of it\n", ""));
+    let bars = script::chart(&book, None, "all OF it").unwrap();
+    assert!(bars.starts_with("All of it\nTea ") && bars.contains("  88.2 %\n") && script::chart(&book, None, "chart 1").as_ref() == Ok(&bars), "{bars}");
+    assert_eq!(script::chart(&book, Some(other), "Chart 1"), Err("there is no chart Chart 1".into()));
     assert_eq!((script::sheet_of(&book, None), script::sheet_of(&book, Some("MY sheet"))), (Ok(main), Ok(other)));
     assert_eq!(script::sheet_of(&book, Some("Third")), Err("there is no sheet Third".into()));
     assert_eq!(String::from_utf8(csv::write(&book, main, manner)).unwrap(), "Tea,2.5,2026-12-24\n\"two\twords\nhere\",0.3333333333333333,2026-12-25,#DIV/0!\n\n,0.12\n");

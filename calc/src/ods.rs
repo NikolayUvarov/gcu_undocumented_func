@@ -4,6 +4,7 @@
 //! file that has more than the book. Formulas are read in ODF's own grammar and computed again.
 use crate::book::{Book, Content, Look, CELLS, GENERAL, SHEETS, WIDTH};
 use crate::cell_styles::{self, Fonts, Says};
+use crate::chart::{Place, CHARTS};
 use crate::conditions;
 use crate::face::{Face, Kept};
 use crate::filters::{self, Found};
@@ -11,6 +12,7 @@ use crate::dates;
 use crate::format::{Format, Piece};
 use crate::formula::{file_prefix, read_address, Area, At, Expression, Formula, Names, Way, COLUMNS, ROWS};
 use crate::number_styles::{self, escape, Styles};
+use crate::ods_charts::{self, Framed};
 use crate::package::{note, owned, said, Files, Left};
 use crate::rules::{self, Kind as Ruled, Paint, Rule, AREAS};
 use crate::value::{Error, Locale, Value};
@@ -135,10 +137,20 @@ pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
     let kept = sheets.of(USUAL).0.kept(None);
     book.set_usual(Face { kept: Kept::new(), ..sheets.of(USUAL).0.face(&kept) }, kept);
     book.loading = true;
-    let mut read = Read { book, sheets, left, known: BTreeMap::new(), cells: 0, hidden: 0, names: Vec::new(), areas: Vec::new(), begun: 0, table: None };
+    let mut read = Read { book, sheets, left, known: BTreeMap::new(), cells: 0, hidden: 0, names: Vec::new(), areas: Vec::new(), begun: 0, table: None, frames: Vec::new(), cell: None };
     files.parts("content.xml", b"table-row", &mut |part| read.content(part))?;
     read.finish();
-    let Read { mut book, left, .. } = read;
+    let Read { mut book, mut left, frames, .. } = read;
+    for frame in frames {
+        let part = |name: &str| files.read(&format!("{}/{}", frame.object, name));
+        let chart = match part("content.xml")? { Some(document) => ods_charts::read(&document, part("styles.xml")?, &frame, &book), None => None };
+        match (chart, book.sheet_mut(frame.sheet)) {
+            (Some(Ok(chart)), Some(sheet)) if sheet.look.charts.len() < CHARTS => sheet.look.charts.push(Rc::new(chart)),
+            (Some(Ok(_)), _) => note(&mut left, "charts: there are too many"),
+            (Some(Err(why)), _) => note(&mut left, why),
+            (None, _) => note(&mut left, SHAPES),
+        }
+    }
     let at = match files.read("settings.xml")? { Some(settings) => settings_of(&settings, &mut book), None => At { sheet: 0, column: 0, row: 0 } };
     book.compute();
     Ok(Opened { book, left, at })
@@ -165,6 +177,7 @@ fn skip(reader: &mut Reader, name: &[u8]) {
     }
 }
 const CONDITIONS: &str = "formats by conditions";
+const SHAPES: &str = "pictures and shapes";
 /// What is passed over whole: its tables and cells are not the book's.
 fn is_other(name: &[u8]) -> bool { matches!(name, b"tracked-changes" | b"dde-links" | b"shapes" | b"frame" | b"annotation" | b"data-pilot-tables" | b"database-ranges" | b"content-validations" | b"forms" | b"consolidation" | b"scenario" | b"conditional-formats" | b"sparkline-groups" | b"detective" | b"scripts" | b"label-ranges" | b"table-source") }
 
@@ -194,7 +207,7 @@ impl SheetNames {
 struct Table { sheet: u32, /** But for its columns' and rows' styles, which the book has at once. */ look: Look, column: u32, row: u32,
     /** Cells whose styles have conditions, by the style. */ mapped: BTreeMap<Rc<str>, Vec<Area>>, /** Columns whose usual style does. */ by_column: Vec<((u32, u32), Rc<str>)>, /** The sheet has LibreOffice's rules, which say the same. */ ruled: bool }
 
-struct Read { book: Book, sheets: Sheets, left: Left, known: BTreeMap<String, Known>, cells: usize, hidden: usize, names: Vec<(String, String)>, areas: Vec<Found>, /** Sheets that have begun. */ begun: usize, table: Option<Table> }
+struct Read { book: Book, sheets: Sheets, left: Left, known: BTreeMap<String, Known>, cells: usize, hidden: usize, names: Vec<(String, String)>, areas: Vec<Found>, /** Sheets that have begun. */ begun: usize, table: Option<Table>, /** Objects over the sheets, and the cell a frame that begins now is in. */ frames: Vec<Framed>, cell: Option<(u32, u32)> }
 
 /// A cell's text as its paragraphs give it.
 #[derive(Default)]
@@ -276,10 +289,11 @@ impl Read {
         let name = local(tag.name);
         let drawn = tag.name.starts_with(b"draw:");
         if !drawn && !is_other(name) { return false; }
+        if tag.name == b"draw:frame" && !tag.empty { self.frame(reader, tag); return true; }
         if tag.empty && !drawn { return true; }
         let what = match name {
             b"annotation" => "notes", b"tracked-changes" => "changes kept", b"data-pilot-tables" => "pivot tables", b"database-ranges" => "areas of data", b"content-validations" => "checks of what is typed",
-            b"shapes" => "", b"forms" | b"scripts" | b"detective" | b"label-ranges" => "", b"scenario" => "scenarios", _ if drawn => "charts, pictures and shapes", _ => "data from other files",
+            b"shapes" => "", b"forms" | b"scripts" | b"detective" | b"label-ranges" => "", b"scenario" => "scenarios", _ if drawn => SHAPES, _ => "data from other files",
         };
         if !what.is_empty() { note(&mut self.left, what); }
         if tag.empty { return true; }
@@ -291,13 +305,32 @@ impl Read {
         while let Some(event) = reader.next() {
             match event {
                 Event::End(other) if other == name => return,
+                Event::Start(tag) if tag.name == b"draw:frame" && !tag.empty => self.frame(reader, &tag),
                 Event::Start(tag) => {
-                    note(&mut self.left, if tag.name.starts_with(b"draw:") { "charts, pictures and shapes" } else if local(name) == b"scripts" { "macros" } else { "forms" });
+                    note(&mut self.left, if tag.name.starts_with(b"draw:") { SHAPES } else if local(name) == b"scripts" { "macros" } else { "forms" });
                     if !tag.empty { skip(reader, tag.name); }
                 }
                 _ => {}
             }
         }
+    }
+
+    // A frame that has begun: an object may be a chart, which is seen when all sheets are read; a picture is told.
+    fn frame(&mut self, reader: &mut Reader, tag: &Tag) {
+        let length = |name: &str| said(tag, name).and_then(inches).unwrap_or(0.0);
+        let place = Place { cell: self.cell, offset: (length("x"), length("y")), size: (length("width"), length("height")) };
+        let mut object = None;
+        while let Some(event) = reader.next() {
+            match event {
+                Event::End(name) if name == tag.name => break,
+                Event::Start(within) if local(within.name) == b"object" && object.is_none() => object = Some(owned(&within, "href")),
+                _ => {}
+            }
+        }
+        let object = object.map(|object| String::from(object.trim_start_matches("./").trim_end_matches('/'))).filter(|object| !object.is_empty());
+        let (Some(object), Some(sheet)) = (object, self.begun.checked_sub(1).and_then(|at| self.book.sheets().get(at)).copied()) else { note(&mut self.left, SHAPES); return };
+        let name = match owned(tag, "name") { name if name.is_empty() => object.clone(), name => name };
+        self.frames.push(Framed { sheet, object, name, place });
     }
 
     fn known(&mut self, name: &str) -> Known {
@@ -395,7 +428,7 @@ impl Read {
             // A cell that names no style has its row's or its column's.
             let own = Some(owned(&tag, "style-name")).filter(|name| !name.is_empty()).map(|name| self.known(&name));
             let mut text = Text::default();
-            if !tag.empty { self.text(reader, tag.name, &mut text); }
+            if !tag.empty { self.cell = Some((at.column, at.row)); self.text(reader, tag.name, &mut text); self.cell = None; }
             let (content, kind) = self.cell(&tag, text, at);
             if repeated == 0 || rows == 0 { continue; }
             let cells = Area { sheet: at.sheet, columns: (at.column, at.column + repeated - 1), rows: (at.row, at.row + rows - 1) };
@@ -586,7 +619,7 @@ fn settings_of(bytes: &[u8], book: &mut Book) -> At {
 
 // --- Writing ---
 
-const SPACES: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:config=\"urn:oasis:names:tc:opendocument:xmlns:config:1.0\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" xmlns:ooo=\"http://openoffice.org/2004/office\" office:version=\"1.3\"";
+const SPACES: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:config=\"urn:oasis:names:tc:opendocument:xmlns:config:1.0\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" xmlns:ooo=\"http://openoffice.org/2004/office\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" office:version=\"1.3\"";
 const FIRST: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
 
 type Out = crate::deflate::Archive;
@@ -598,8 +631,13 @@ pub fn write(book: &Book, at: At, when: Option<((u32, u32, u32), u32)>) -> Vec<u
     out.file("mimetype", false);
     out.write(KIND.as_bytes());
     out.file("META-INF/manifest.xml", true);
+    let charts = Charts::of(book);
     let _ = write!(out, "{}<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"{}\"/>", FIRST, KIND);
     for name in ["content.xml", "styles.xml", "settings.xml", "meta.xml"] { let _ = write!(out, "<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"text/xml\"/>", name); }
+    for (object, _, parts) in &charts.0 {
+        let _ = write!(out, "<manifest:file-entry manifest:full-path=\"{}/\" manifest:version=\"1.3\" manifest:media-type=\"{}\"/>", object, ods_charts::KIND);
+        for (name, _) in parts { let _ = write!(out, "<manifest:file-entry manifest:full-path=\"{}/{}\" manifest:media-type=\"text/xml\"/>", object, name); }
+    }
     out.write(b"</manifest:manifest>");
     out.file("meta.xml", true);
     let _ = write!(out, "{}<office:document-meta {}><office:meta><meta:generator>MIND Core calc</meta:generator></office:meta></office:document-meta>", FIRST, SPACES);
@@ -612,8 +650,30 @@ pub fn write(book: &Book, at: At, when: Option<((u32, u32, u32), u32)>) -> Vec<u
     out.file("settings.xml", true);
     settings(book, at, &mut out);
     out.file("content.xml", true);
-    content(book, &looks, &mut out);
+    content(book, &looks, &charts, &mut out);
+    for (object, _, parts) in &charts.0 { for (name, bytes) in parts { out.file(&format!("{}/{}", object, name), true); out.write(bytes); } }
     out.finish()
+}
+
+/// The charts' objects: the directory of each, the chart by its number, and its parts.
+struct Charts(Vec<(String, u32, Vec<(&'static str, Vec<u8>)>)>);
+impl Charts {
+    fn of(book: &Book) -> Self {
+        let charts = book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).flat_map(|sheet| &sheet.look.charts);
+        Self(charts.filter_map(|chart| Some((chart.id, ods_charts::write(chart, book)?))).zip(1..).map(|((id, parts), number)| (format!("Object {}", number), id, parts)).collect())
+    }
+    // The frames over a sheet: those in a cell with its row and column, by rows, and those in none.
+    fn frames(&self, sheet: &crate::book::Sheet) -> (Vec<((u32, u32), String)>, String) {
+        let (mut within, mut over) = (Vec::new(), String::new());
+        for chart in &sheet.look.charts {
+            let Some((object, ..)) = self.0.iter().find(|(_, id, _)| *id == chart.id) else { continue };
+            let Place { cell, offset, size } = chart.place;
+            let frame = format!("<draw:frame draw:style-name=\"chart\" draw:name=\"{}\" svg:x=\"{:.4}in\" svg:y=\"{:.4}in\" svg:width=\"{:.4}in\" svg:height=\"{:.4}in\"><draw:object xlink:href=\"./{}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>", escape(&chart.name), offset.0, offset.1, size.0, size.1, object);
+            match cell { Some((column, row)) => within.push(((row, column), frame)), None => over += &frame }
+        }
+        within.sort_by_key(|(at, _)| *at);
+        (within, over)
+    }
 }
 
 fn settings(book: &Book, at: At, out: &mut Out) {
@@ -639,7 +699,7 @@ fn settings(book: &Book, at: At, out: &mut Out) {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Number, Share, Date, Time }
 
-fn content(book: &Book, looks: &conditions::Names, out: &mut Out) {
+fn content(book: &Book, looks: &conditions::Names, charts: &Charts, out: &mut Out) {
     let _ = write!(out, "{}<office:document-content {}><office:automatic-styles>", FIRST, SPACES);
     // The widths columns have, each a style.
     let mut widths: Vec<u16> = book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).flat_map(|sheet| sheet.look.widths.values().copied()).filter(|&width| width != 0).chain([WIDTH]).collect();
@@ -660,8 +720,9 @@ fn content(book: &Book, looks: &conditions::Names, out: &mut Out) {
         cell_styles::write(&style.face, &style.face.kept, book.face(0), &mut text);
         let _ = write!(out, "{}</style:style>", text);
     }
+    if !charts.0.is_empty() { out.write(b"<style:style style:name=\"chart\" style:family=\"graphic\"><style:graphic-properties draw:stroke=\"none\" draw:fill=\"none\"/></style:style>"); }
     out.write(b"</office:automatic-styles><office:body><office:spreadsheet><table:calculation-settings table:case-sensitive=\"false\" table:automatic-find-labels=\"false\" table:use-regular-expressions=\"false\" table:use-wildcards=\"true\"/>");
-    for &sheet in book.sheets() { table(book, sheet, &kinds, looks, out); }
+    for &sheet in book.sheets() { table(book, sheet, &kinds, looks, charts, out); }
     let mut names = book.names().peekable();
     if names.peek().is_some() {
         out.write(b"<table:named-expressions>");
@@ -701,9 +762,11 @@ fn address(book: &Book, area: Area) -> Option<String> {
 
 fn repeated(what: &str, times: u32) -> String { if times > 1 { format!(" table:number-{}-repeated=\"{}\"", what, times) } else { String::new() } }
 
-fn table(book: &Book, number: u32, kinds: &[Kind], looks: &conditions::Names, out: &mut Out) {
+fn table(book: &Book, number: u32, kinds: &[Kind], looks: &conditions::Names, charts: &Charts, out: &mut Out) {
     let Some(sheet) = book.sheet(number) else { return };
     let _ = write!(out, "<table:table table:name=\"{}\">", escape(&sheet.name));
+    let (frames, over) = charts.frames(sheet);
+    if !over.is_empty() { let _ = write!(out, "<table:shapes>{}</table:shapes>", over); }
     let (columns, rows) = sheet.used();
     let columns = columns.max(sheet.look.widths.last_key_value().map_or(0, |(&last, _)| last + 1)).max(1);
     // With a look all columns are said: LibreOffice has those after the last look as it does.
@@ -718,7 +781,9 @@ fn table(book: &Book, number: u32, kinds: &[Kind], looks: &conditions::Names, ou
     // Each column's cells from the row being written on.
     let mut held: Vec<_> = sheet.columns_in((0, COLUMNS - 1)).map(|(column, cells)| (column, cells.iter().peekable())).collect();
     let look = &sheet.look;
-    let rows = rows.max(look.hidden.last().map_or(0, |last| last + 1)).max(look.filtered.runs().last().map_or(0, |run| run.1 + 1)).max(look.rows.used()).max(1);
+    let rows = rows.max(look.hidden.last().map_or(0, |last| last + 1)).max(look.filtered.runs().last().map_or(0, |run| run.1 + 1)).max(look.rows.used()).max(frames.last().map_or(0, |((row, _), _)| row + 1)).max(1);
+    let mut frames = frames.into_iter().peekable();
+    let mut here: Vec<(u32, Option<&crate::book::Cell>, String)> = Vec::new();
     let hidden = |row: u32| if look.filtered.has(row) { " table:visibility=\"filter\"" } else if look.hidden.contains(&row) { " table:visibility=\"collapse\"" } else { "" };
     // Of a row with a look of its own all cells say it, to the last: LibreOffice has it so, and reads no other way.
     let plain = |own: Option<u16>, times: u32| format!("<table:table-cell{}{}/>", own.map_or(String::new(), |style| format!(" table:style-name=\"{}\"", name_of(style))), repeated("columns", times));
@@ -727,7 +792,7 @@ fn table(book: &Book, number: u32, kinds: &[Kind], looks: &conditions::Names, ou
         let how = hidden(row);
         let own = look.rows.at(row);
         let _ = write!(out, "<table:table-row{}", how);
-        let next = held.iter_mut().filter_map(|(_, cells)| cells.peek().map(|(&at, _)| at)).min().unwrap_or(rows);
+        let next = held.iter_mut().filter_map(|(_, cells)| cells.peek().map(|(&at, _)| at)).chain(frames.peek().map(|((row, _), _)| *row)).min().unwrap_or(rows);
         if next > row {
             // Rows with nothing in them, all hidden or all not.
             let times = look.alike(row).min(next) - row;
@@ -737,12 +802,17 @@ fn table(book: &Book, number: u32, kinds: &[Kind], looks: &conditions::Names, ou
         }
         out.write(b">");
         let mut written = 0;
-        for (column, cells) in &mut held {
-            let Some((_, cell)) = cells.next_if(|(&at, _)| at == row) else { continue };
-            if *column > written { out.write(plain(own, *column - written).as_bytes()); }
-            written = *column + 1;
-            let named = cell.style != 0 || own.is_some() || look.columns.at(*column).is_some();
-            write_cell(book, At { sheet: number, column: *column, row }, cell, named, kinds.get(cell.style as usize).copied().unwrap_or(Kind::Number), out);
+        here.extend(held.iter_mut().filter_map(|(column, cells)| Some((*column, Some(cells.next_if(|(&at, _)| at == row)?.1), String::new()))));
+        // A chart may be over a cell with nothing in it.
+        while let Some(((_, column), frame)) = frames.next_if(|((at, _), _)| *at == row) {
+            match here.binary_search_by_key(&column, |(column, ..)| *column) { Ok(at) => here[at].2 += &frame, Err(at) => here.insert(at, (column, None, frame)) }
+        }
+        for (column, cell, frames) in here.drain(..) {
+            if column > written { out.write(plain(own, column - written).as_bytes()); }
+            written = column + 1;
+            let Some(cell) = cell else { let _ = write!(out, "{}>{}</table:table-cell>", plain(own, 1).trim_end_matches("/>"), frames); continue };
+            let named = cell.style != 0 || own.is_some() || look.columns.at(column).is_some();
+            write_cell(book, At { sheet: number, column, row }, cell, named, kinds.get(cell.style as usize).copied().unwrap_or(Kind::Number), &frames, out);
         }
         if look.is_lined() && written < COLUMNS { out.write(plain(own, COLUMNS - written).as_bytes()); }
         out.write(b"</table:table-row>");
@@ -757,12 +827,12 @@ fn table(book: &Book, number: u32, kinds: &[Kind], looks: &conditions::Names, ou
 // A style's name in our files.
 fn name_of(style: u16) -> String { if style == 0 { String::from("Default") } else { format!("ce{}", style) } }
 
-fn write_cell(book: &Book, at: At, cell: &crate::book::Cell, named: bool, kind: Kind, out: &mut Out) {
+fn write_cell(book: &Book, at: At, cell: &crate::book::Cell, named: bool, kind: Kind, frames: &str, out: &mut Out) {
     out.write(b"<table:table-cell");
     if named { let _ = write!(out, " table:style-name=\"{}\"", name_of(cell.style)); }
     if let Some(formula) = &cell.formula { let _ = write!(out, " table:formula=\"of:={}\"", escape(&formula.written(at, book, Way::File))); }
     match &cell.value {
-        Value::Empty => { out.write(b"/>"); return; }
+        Value::Empty => { if frames.is_empty() { out.write(b"/>"); } else { let _ = write!(out, ">{}</table:table-cell>", frames); } return; }
         Value::Number(number) => {
             let date = match kind { Kind::Date => date_text(*number).map(|text| ("date", "date-value", text)), Kind::Time => time_text(*number).map(|text| ("time", "time-value", text)), _ => None };
             let (kind, name, value) = date.unwrap_or_else(|| (if kind == Kind::Share { "percentage" } else { "float" }, "value", format!("{}", number)));
@@ -775,6 +845,7 @@ fn write_cell(book: &Book, at: At, cell: &crate::book::Cell, named: bool, kind: 
             out.write(b" office:value-type=\"string\" office:string-value=\"\" calcext:value-type=\"error\">");
         }
     }
+    out.write(frames.as_bytes());
     let shown;
     let text: &str = match &cell.value { Value::Text(text) => text, Value::Error(error) => error.name(), _ => { shown = book.shown(at).0; &shown } };
     for line in text.split('\n') { out.write(b"<text:p>"); paragraph(line, out); out.write(b"</text:p>"); }

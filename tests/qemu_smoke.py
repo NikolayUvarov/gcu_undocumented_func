@@ -11338,6 +11338,56 @@ def calc_script_check(vm):
     print("PASS: calc without a screen (259-APP-0298): cells, ranges and formulas printed, a sheet sent to a file as text, a workbook written as .ods and read again, a script given a cell's value alone, an error in a cell said by the exit code", flush=True)
 
 
+def calc_charts_check(vm):
+    """259-APP-0300: `calc`'s charts in the console: one made of the cells around the cursor and shown as lines of text, kept
+    by the file, changed in the list, taken away and back, told when a file cannot have it, and printed for a script."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def told(command):
+        return [line for line in vm.command(command, timeout=30).replace("\r", "").split("\n")[1:-1] if not line.startswith("STARTED PID=")]
+    f2, f4, f10, f11, up, down, right = b"\x1bOQ", b"\x1bOS", b"\x1b[21~", b"\x1b[23~", b"\x1b[A", b"\x1b[B", b"\x1b[C"
+    save_as = b"\x1b[14;2~"
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/charts.ods\n")
+    status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    keys(b"Month\tNorth\tSouth\rJan\t120\t80\rFeb\t150\t95\rMar\t90\t-30\r", "AT=A5 SELECTED=A5 SHOWN= TYPED= UNDO=12/0 CHANGED FILE=data/charts.ods")
+    keys(up + f11, "DIALOG=FORM")
+    keys(right + down * 6 + b"Sales\r", "UNDO=13/0 CHANGED FILE=data/charts.ods DIALOG=CHART")
+    screen = screen_text(vm)  # a full block reads as a space there: one colour
+    vm.serial(enter=False)
+    for name, value in (("Jan North ", " 120 "), ("Feb North ", " 150 "), ("    South ", " -30 ")): assert any(canon(name) in line and canon(value) in line for line in screen), (name, value, screen)
+    keys(b"\x1b", "AT=A4 SELECTED=A4 SHOWN=Mar TYPED=Mar UNDO=13/0 CHANGED FILE=data/charts.ods")
+    keys(f4, "SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    assert told("calc data/charts.ods --line --charts") == ["Sheet1\tChart 1\tBars\tSales"]
+    out = told("calc data/charts.ods --line --chart sales")
+    assert out[0] == "Sales" and len(out) == 9 and out[1].startswith("Jan North") and out[1].endswith(" 120") and out[8].endswith("█ -30"), out
+    assert abs(out[1].count("█") / out[2].count("█") - 120 / 80) < .05, out
+    require(vm.command("calc data/charts.ods --line --chart Costs"), "ERROR: there is no chart Costs")
+    vm.send_bytes(b"calc data/charts.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "SAID=With a chart: F11 on its sheet" in line, line
+    keys(f11, "DIALOG=CHARTS")
+    keys(f2, "DIALOG=FORM")
+    keys(right + b"\r", "UNDO=1/0 CHANGED FILE=data/charts.ods DIALOG=CHART")
+    keys(b"\x1b", "UNDO=1/0 CHANGED FILE=data/charts.ods")
+    keys(f11, "DIALOG=CHARTS")
+    keys(b"\x1b[3~", "UNDO=2/0 CHANGED FILE=data/charts.ods")
+    keys(b"\x15", "UNDO=1/1 CHANGED FILE=data/charts.ods SAID=Undone")
+    keys(save_as, "DIALOG=SAVEAS")
+    keys(b"\x7f" * len("ods") + b"xlsx\r", "DIALOG=LOSES")
+    keys(b"\x1b", "UNDO=1/1 CHANGED FILE=data/charts.ods")
+    keys(f4, "SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    assert told("calc data/charts.ods --line --charts") == ["Sheet1\tChart 1\tLines\tSales"]
+    print("PASS: calc's charts in the console (259-APP-0300): bars of the table around the cursor as lines of text, kept by the .ods file, listed and printed without a screen, changed to lines in the list, taken away and back, and told of before a workbook that cannot have it", flush=True)
+
+
 def calc_large_check(args):
     """259: a sheet of 100 000 rows and 200 000 formulas, each second one after the row above it, opened, asked without a
     screen and computed again after its first cell changed; the time and the memory that takes."""
@@ -11431,15 +11481,20 @@ def edit_suite(args):
             calc_rules_check(vm)
             calc_xlsx_check(vm)
             calc_script_check(vm)
+            calc_charts_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
         fsck_volume(image, start, fs_sectors)
+        with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/charts.ods"))) as book:
+            assert {"Object 1/content.xml", "content.xml"} <= set(book.namelist()), book.namelist()
+            chart = book.read("Object 1/content.xml").decode()
+            assert 'chart:class="chart:line"' in chart and chart.count("<chart:series ") == 2 and 'Sheet1.C2:Sheet1.C4' in chart, chart
         assert mtools("mtype", "-i", part, "::/data/edit.txt") == "Line one\nВторая строка\n".encode()
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "costs.xlsx", "costs2.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "said.tsv", "table.ods", "their.ods", "their.xlsx", "theirs.csv"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "charts.ods", "costs.csv", "costs.ods", "costs.xlsx", "costs2.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "said.tsv", "table.ods", "their.ods", "their.xlsx", "theirs.csv"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
         # calc's files as other programs see them.
@@ -29277,6 +29332,73 @@ def wm_suite(vm):
               "ended it", flush=True)
 
     pixwin_window()
+
+    def chart_window():
+        # 259-APP-0300: a chart of calc's cells in a pixel window of its own beside the sheet's: drawn again as a cell
+        # and as the window's size change, gone with Esc while calc goes on, and opened again from the list.
+        blue = bytes.fromhex("257de0")
+
+        def drawn(window, than=None):
+            # Its bars' points, once there are other than `than` of them and two looks in a row agree.
+            last = None
+            for _ in range(30):
+                time.sleep(.3)
+                now = colours(window, [blue])[blue]
+                if now > 100 and now == last and now != than:
+                    return now
+                last = now
+            raise AssertionError((window, than, last))
+
+        def opened(pid, known):
+            while not set(windows_of(pid)) - known:
+                wait("[WM] WINDOW", lines=0)
+            window = (set(windows_of(pid)) - known).pop()
+            while state()[1] != window:
+                wait()
+            return window
+
+        run_line("calc", "STARTED calc")
+        pid = re.findall(r"\[WM\] STARTED calc PID (\d+)", "".join(seen))[-1]
+        sheet = opened(pid, set())
+        text = b"a\t3\rb\t1\rc\t2\r"
+        vm.send_bytes(text)
+        wait(lines=len(text))
+        keys("up", "f11", "ret")
+        chart = opened(pid, {sheet})
+        first = drawn(chart)
+        keys("alt-left")
+        until(f"[WM] PIXELS {chart} 624X736")
+        larger = drawn(chart, first)
+        assert larger > first, (first, larger)
+        # The second number from 1 to 3, as high as the first: more of its bars; Ctrl+U takes it back.
+        front(sheet)
+        keys("up", "right", "3", "ret")
+        front(chart)
+        higher = drawn(chart, larger)
+        assert abs(higher / larger - 8 / 6) < .02, (larger, higher)
+        front(sheet)
+        keys("ctrl-u")
+        front(chart)
+        assert drawn(chart, higher) == larger
+        keys("esc")
+        until(f"GONE {chart}")
+        while chart in state()[2]:
+            wait()
+        assert state()[1] == sheet, state()
+        keys("f11", "ret")
+        again = opened(pid, {sheet, chart})
+        assert drawn(again) == first
+        # The sheet's window closed, its charts go with it.
+        front(sheet)
+        keys("alt-w", text=f"CLOSE {sheet}")
+        until(f"GONE {again}")
+        while {sheet, again} & set(state()[2]):
+            wait()
+        print(f"PASS: wm: calc's chart in a window of its own (259-APP-0300): {first} points of its bars, {larger} on the left "
+              f"half of the screen, {higher} once a cell changed and {larger} again when that was undone; Esc closed it alone, "
+              "the list opened it again, and it went with calc", flush=True)
+
+    chart_window()
 
     def panelgrid_window():
         # 100005-APP-0213: panelgrid, one screen's whole raster for a camera (window.wit 2.1). Started from the run line, its

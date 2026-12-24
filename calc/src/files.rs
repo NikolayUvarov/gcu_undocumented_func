@@ -2,6 +2,7 @@
 //! book as that kind loses.
 use crate::book::Book;
 use crate::charset::{self, Charset};
+use crate::chart::Chart;
 use crate::csv::{self, Manner};
 use crate::formula::At;
 use crate::package::{self, Left};
@@ -9,6 +10,7 @@ use crate::rules::Then;
 use crate::value::Locale;
 use crate::{ods, xlsx};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -60,7 +62,8 @@ pub fn open(bytes: &[u8], path: &str, read_only: bool, locale: Locale) -> Result
         // Under a wrong name it is still what it is.
         let kind = if is_xlsx { kind_of(path, locale).filter(|kind| matches!(kind, Kind::Xlsx(_))).unwrap_or(Kind::Xlsx(xlsx::Sort::default())) } else { Kind::Ods };
         let file = file(kind, opened.left);
-        let said = if file.left.is_empty() { String::new() } else { format!("Not shown, and lost if it is saved here: {}", file.left_in_words().join(", ")) };
+        let charts = charts(&opened.book).count();
+        let said = if file.left.is_empty() { match charts { 0 => String::new(), 1 => String::from("With a chart: F11 on its sheet"), _ => format!("With {} charts: F11 on their sheet", charts) } } else { format!("Not shown, and lost if it is saved here: {}", file.left_in_words().join(", ")) };
         return Ok(Opened { book: opened.book, at: opened.at, file, said });
     }
     // A picture or a program has signs no text has.
@@ -80,16 +83,20 @@ pub fn open(bytes: &[u8], path: &str, read_only: bool, locale: Locale) -> Result
     Ok(Opened { book: opened.book, at, file: file(Kind::Text(opened.manner), left), said })
 }
 
+fn charts(book: &Book) -> impl Iterator<Item = &Rc<Chart>> { book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).flat_map(|sheet| &sheet.look.charts) }
+
 /// What a book has that a file of this kind does not hold.
 pub fn lost(book: &Book, sheet: u32, kind: Kind) -> Vec<String> {
     let mut lost = Vec::new();
+    let without = charts(book).filter(|chart| kind != Kind::Ods || chart.is_lost(book)).count();
+    if without > 0 { lost.push(match (without, kind) { (1, Kind::Ods) => String::from("a chart whose cells are gone"), (_, Kind::Ods) => format!("{} charts whose cells are gone", without), (1, _) => String::from("a chart"), _ => format!("{} charts", without) }); }
     if kind == Kind::Ods {
         if book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)?.look.filter.as_ref()).any(|filter| !crate::filters::fits(filter)) { lost.push(String::from("a filter with two conditions in more than ten columns: the rows it shows are written")); }
         if book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).any(|sheet| (0..sheet.look.rules.len()).any(|at| sheet.look.rules[at].differs(&sheet.look.rules[at + 1..], Then::default()))) { lost.push(String::from("formats by conditions that go for a cell together, or stop all after them: the first of them goes, and the scales, bars and signs")); }
         if book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).any(|sheet| sheet.look.rules.iter().any(|rule| matches!(rule.kind, crate::rules::Kind::Signs { reversed: true, .. }))) { lost.push(String::from("the other way round of signs before numbers: the largest get the last sign")); }
         return lost;
     }
-    if let Kind::Xlsx(_) = kind { return xlsx::lost(book); }
+    if let Kind::Xlsx(_) = kind { lost.append(&mut xlsx::lost(book)); return lost; }
     let others = book.sheets().len() - 1;
     if others > 0 { lost.push(format!("{} other sheet{}", others, if others == 1 { "" } else { "s" })); }
     let formulas = book.sheet(sheet).map_or(0, |sheet| sheet.columns_in((0, crate::formula::COLUMNS - 1)).flat_map(|(_, column)| column.values()).filter(|cell| cell.formula.is_some()).count());

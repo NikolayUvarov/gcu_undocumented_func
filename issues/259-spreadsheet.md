@@ -89,8 +89,9 @@
 - **2026-12-24, [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done):** `.xlsx` read and written, compared with LibreOffice on 142 workbooks, 140 of them of other people. Not opened in Excel itself yet.
 - **2026-12-24, [259-APP-0298](../issues-done/259-APP-0298-calc-for-scripts.done):** `calc FILE --line …` for scripts: values, a sheet as CSV, a book as another kind of file. `TODAY()` had been 30 years late since 0288 and is right now.
 - **2026-12-24, [259-APP-0299](../issues-done/259-APP-0299-large-sheets-in-the-system.done):** a sheet of 100 000 rows and 200 000 formulas had ended the program in the system, where small objects have 12 MiB in all. The cells of a column lie in large parts now: it opens in 6 to 8 s in QEMU and is computed again in under a second, and a million numbers open.
-- **Open:** 400 000 different texts still end the program, until [the heap](requests-KRN.md) gives small objects more (asked of KRN).
-- **Next:** charts; files read in a parser session.
+- **2026-12-24, [259-APP-0300](../issues-done/259-APP-0300-charts.done):** charts of columns, bars, lines, a pie and points, each in a window of its own in `wm`, as lines of text in the console, kept in the `.ods` file as LibreOffice has them. Not yet in `.xlsx`.
+- **Open:** 400 000 different texts still end the program, until the heap gives small objects more (000-KRN-0444, made on KRN's branch, after round 258).
+- **Next:** charts in `.xlsx`; files read in a parser session.
 
 ## Acceptance criteria
 
