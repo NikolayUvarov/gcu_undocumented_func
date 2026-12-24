@@ -1,0 +1,47 @@
+# 259-APP-0291 — `calc` opens and saves files: `.ods` and CSV — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.5, MC-12.1, MC-12.3
+
+The fourth step of [259](../issues/259-spreadsheet.md), after [the core](259-APP-0288-the-core-of-a-spreadsheet.done), [the screen](259-APP-0289-the-screen-of-a-spreadsheet.done) and [the DEFLATE writer](259-APP-0290-deflate-and-zip-written.done).
+
+## Problem
+
+A book was gone when `calc` ended, and nobody else's could be seen.
+
+## Plan
+
+- OpenDocument (`.ods`) as `calc`'s own format, so that LibreOffice opens its files as they are; CSV and TSV beside it.
+- What a file has and the book has not is told, never dropped in silence (MC-11.5).
+- Opening and saving as `edit` does it, with the code of both in one place.
+
+## Acceptance criteria
+
+- A book written as `.ods` and read again is the same book; LibreOffice opens it with the same values, formulas, formats and names.
+- A file of LibreOffice is read, and what of it is not shown is listed.
+- CSV in the encodings and with the separators people have.
+- Damaged and hostile files do no harm; a book of the largest size allowed is read again.
+- A changed book is not lost without a question.
+- A QEMU check on a real FAT disk.
+
+## Resolution
+
+- **`.ods`** (`calc/src/ods.rs`, `number_styles.rs`): values, formulas in OpenFormula's own grammar, formats, widths, what is hidden and what stays on the screen, names, the sheet shown and its cursor. The seven functions OpenFormula has not go under `COM.MICROSOFT.`, as LibreOffice writes them. A date is written as a date only if it gives the same number again to the last bit.
+  - Read a part at a time: held whole, the document of a book of a million cells was over the reader's limit, so `calc` saved a file it could not open. The limits of a book and of a file are now one constant.
+  - Told, not shown: notes, merged cells, charts and pictures, links, fonts and colours, macros, filters, pivot tables, protection, hidden sheets (shown) and more; a formula `calc` cannot read is kept as its value, and that is told.
+- **CSV and TSV** (`calc/src/csv.rs`): the separator, the decimal sign and the encoding are found out, Excel's `sep=` line included. Formulas are not read from it. Written in UTF-8 as the values of one sheet, with all digits.
+- **The file of a book** (`calc/src/files.rs`): its kind, and what saving the book as that kind loses. A CSV under another name is a copy when it cannot hold the whole book: the book keeps its own file and stays changed.
+- **Shared with `edit`:** `mind::chooser` (the dialog that lists a directory, from 257-APP-0285) and `mind::staged` (a file written beside the old one and put in its place) moved out of `edit`; `mind::charset` out of `read`. The words of one refusal changed from "the editor may change only its file's directory" to "only the file's directory may be changed".
+- **The program** asks for `REQUEST_FILE` as `edit` does, and for 320 MiB in place of 224: another book is read while the old one is still there.
+- **`fm`:** Enter on `.ods`, `.csv` and `.tsv` starts `calc`.
+- **Found on the way:** a comma was taken for the separator of `Чай;1,5`; a PNG was opened as a table in UTF-16. Both are tests now. What LibreOffice needs to see in a file is in [knowledge/49](../knowledge/49-spreadsheets.md).
+
+**Tests:**
+- `tests/calc_files_host.rs`, 7 tests, all pass: a file LibreOffice 24.2.7 made from a workbook of ours (`tests/data/calc/libreoffice.ods`), our own read again, 42 formats and the formulas there and back, a document of 9 MiB cut into parts, damaged files, CSV.
+- `tests/calc_screen_host.rs`: 14 pass, the new one opens, saves, copies, writes over, refuses and leaves; the random keys now meet files too.
+- `tests/edit_host.rs` (33), `tests/fm_host.rs` (24) and `tests/read_host.rs` (42) pass after the move.
+- LibreOffice 24.2.7 opened two of our files: values, formulas, formats, errors, texts, widths, hidden rows, names, the cursor and the rows that stay were as given.
+- Both architectures build without warnings (1 447 336 bytes on x86-64, 1 371 744 on aarch64).
+- The QEMU suite `edit` passes with `calc_files_check` in it (x86-64 on 4 CPUs without KVM, on acc-1 through Effector, 2026-12-24): a new `.ods` saved on a FAT disk and read again with its formulas and its cursor, a sheet copied as CSV, LibreOffice's file opened from the list, and a changed CSV saved on the way out; the host then reads the files with `mtools` and Python's `zipfile`, and `fsck.fat` finds nothing.
+
+**Not checked:** files of Excel and of Google Sheets; a real disk; a finger on a phone; AArch64 in QEMU.
+**Limits:** the file is read in `calc` itself, which holds a client of the file's directory and the clipboard, and not in a parser session of its own (MC-11.11), as 259's plan asks. An old encoding is read, but UTF-8 is written. If somebody else changed the file meanwhile, it is written over. The separator and the encoding found cannot be changed by hand yet.

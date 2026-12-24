@@ -3,7 +3,7 @@
 #![no_std]
 extern crate alloc;
 
-pub use mind::pattern;
+pub use mind::{pattern, regex};
 
 pub mod find;
 pub mod grep;

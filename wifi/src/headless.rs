@@ -97,8 +97,8 @@ pub fn passphrase(text: &[u8], ssid: &[u8]) -> Result<String, &'static str> {
 }
 
 /// Joins `ssid` and waits for the station's answer, `JOIN_MS` at most from the first ask: the exit status and the lines to
-/// log. `now` reads a clock in ms; `pause` waits that many ms. A station that does not remember networks is asked again
-/// without. One that has not heard `ssid` (a join at start, or a scan that missed it) scans and is asked again, up to
+/// log. `now` reads a clock in ms; `pause` waits that many ms. A station that cannot keep the key (keystore cannot list its
+/// networks or keeps 16 other names, `wifi.wit` 1.5) is asked again without. One that has not heard `ssid` (a join at start, or a scan that missed it) scans and is asked again, up to
 /// `SCANS` scans `SCAN_GAP_MS` apart (550-APP-0098, 550-APP-0251), before REFUSED.
 pub fn join(station: &mut dyn Station, ssid: &[u8], passphrase: &str, remember: bool, now: &mut dyn FnMut() -> u64, pause: &mut dyn FnMut(u64)) -> (u32, String) {
     let name = shown(ssid);
@@ -113,7 +113,7 @@ pub fn join(station: &mut dyn Station, ssid: &[u8], passphrase: &str, remember: 
     loop {
         match station.status() {
             Ok(Link::Joined { ssid: joined, bssid, channel, rate: units, .. }) if joined == ssid => {
-                let kept = if unkept { ", NOT REMEMBERED: THE STATION KEEPS NO NETWORKS" } else { "" };
+                let kept = if unkept { ", NOT REMEMBERED: KEYSTORE CANNOT LIST ITS NETWORKS OR KEEPS 16 OTHERS" } else { "" };
                 return with(&scanned, (JOINED, format!("[WIFI] JOINED {} {} CHANNEL {} {} MB/S{}", name, mac(bssid), channel, rate(units), kept)));
             }
             Ok(Link::Failed { ssid: failed, reason: Reason::NotFound }) if failed == ssid && scanned.len() < SCANS => {
@@ -138,7 +138,7 @@ fn again(station: &mut dyn Station, ssid: &[u8], scanned: &mut Vec<String>, paus
     scanned.push(scan(station, ssid, scanned.len() + 1));
 }
 
-// Asks the station to join, and again without `remember` when it keeps no networks (true then).
+// Asks the station to join, and again without `remember` when it cannot keep the key (true then).
 fn start(station: &mut dyn Station, ssid: &[u8], passphrase: &str, remember: bool) -> (Result<(), Refusal>, bool) {
     let answer = station.join(ssid, passphrase, remember);
     if remember && answer == Err(Refusal::Unsupported) { (station.join(ssid, passphrase, false), true) } else { (answer, false) }

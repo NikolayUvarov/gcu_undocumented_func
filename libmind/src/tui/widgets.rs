@@ -270,7 +270,7 @@ pub fn fkey_bar(grid: &mut Grid, y: usize, labels: &[&str], theme: &Theme) {
         let digits = if number >= 10 { 2 } else { 1 };
         if digits == 2 { grid.put(x, y, '1', theme.fkey_number); grid.put(x + 1, y, char::from_digit((number % 10) as u32, 10).unwrap_or('0'), theme.fkey_number); }
         else { grid.put(x, y, char::from_digit(number as u32, 10).unwrap_or('0'), theme.fkey_number); }
-        let w = if index + 1 == slots { grid.cols - x - digits } else { width - digits };
+        let w = if index + 1 == slots { grid.cols - x } else { width }.saturating_sub(digits); // nothing on a grid too narrow for the numbers
         grid.text_padded(x + digits, y, label, w, theme.fkey_label);
     }
 }

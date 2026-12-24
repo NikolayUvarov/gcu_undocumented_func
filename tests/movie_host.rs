@@ -1,0 +1,233 @@
+//! Host tests of the reader of videos (267-APP-0283, libmind/src/movie.rs): files ffmpeg wrote against what ffprobe reads of
+//! them, the files of `mind::avi`'s writer with and without their index, and damaged ones.
+#![allow(dead_code)]
+extern crate alloc;
+#[path = "../libmind/src/avi.rs"]
+mod avi;
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
+#[path = "../libmind/src/inflate.rs"]
+mod inflate;
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[path = "../libmind/src/movie.rs"]
+mod movie;
+#[path = "../libmind/src/picture.rs"]
+mod picture;
+#[path = "../libmind/src/png.rs"]
+mod png;
+
+use movie::{Movie, Piece};
+use picture::Picture;
+
+fn data(name: &str) -> Vec<u8> { std::fs::read(format!("tests/data/video/{name}")).unwrap() }
+
+// Opens a file held whole, and counts how often and how much it is read.
+fn open(file: &[u8]) -> (Result<Movie, &'static str>, usize, usize) {
+    let (mut reads, mut bytes) = (0, 0);
+    let movie = Movie::open(file.len(), &mut |at, buffer| {
+        let there = file.get(at..).unwrap_or(&[]);
+        let got = there.len().min(buffer.len());
+        buffer[..got].copy_from_slice(&there[..got]);
+        (reads, bytes) = (reads + 1, bytes + got);
+        got
+    });
+    (movie, reads, bytes)
+}
+
+/// What ffprobe says of a file: the line for it, and its packets' kind, place, bytes and time.
+type Told = (Vec<String>, Vec<(String, u32, u32, u64)>);
+fn told() -> Vec<Told> {
+    let mut files: Vec<Told> = Vec::new();
+    for line in String::from_utf8(data("packets.txt")).unwrap().lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        if words[0] == "file" { files.push((words[1..].iter().map(|word| word.to_string()).collect(), Vec::new())); continue; }
+        files.last_mut().unwrap().1.push((words[0].into(), words[1].parse().unwrap(), words[2].parse().unwrap(), words[3].parse().unwrap()));
+    }
+    files
+}
+
+#[test]
+fn files_of_ffmpeg_are_read_as_ffprobe_reads_them() {
+    let mut read = 0;
+    for (file, packets) in told() {
+        let bytes = data(&file[0]);
+        let (movie, reads, taken) = open(&bytes);
+        if file[1] != "mjpeg" { assert_eq!(movie, Err("a video that is not Motion JPEG"), "{file:?}"); continue; }
+        let movie = movie.unwrap();
+        assert!(movie.whole && taken < 24_000 && reads < 20, "{file:?}: {taken} bytes in {reads} reads");
+        let (rate, scale) = file[4].split_once('/').unwrap();
+        assert_eq!((movie.width.to_string(), movie.height.to_string()), (file[2].clone(), file[3].clone()));
+        assert_eq!(movie.rate as u64 * scale.parse::<u64>().unwrap(), movie.scale as u64 * rate.parse::<u64>().unwrap(), "{file:?}");
+        // ffprobe gives a packet by where its bytes begin.
+        let pieces = |kind: &str| packets.iter().filter(|packet| packet.0 == kind).map(|packet| Piece { at: packet.1, len: packet.2 }).collect::<Vec<_>>();
+        // A frame without bytes is no packet to ffprobe: ffmpeg writes one where the picture before it goes on.
+        let own: Vec<usize> = (0..movie.frames.len()).filter(|&n| movie.frames[n].len > 0).collect();
+        assert_eq!(own.iter().map(|&n| movie.frames[n]).collect::<Vec<_>>(), pieces("video"), "{file:?}");
+        for (&n, packet) in own.iter().zip(packets.iter().filter(|packet| packet.0 == "video")) {
+            assert!(movie.time(n).abs_diff(packet.3) <= 1, "{file:?}: frame {n} at {} and not {}", movie.time(n), packet.3);
+            let jpeg = &bytes[movie.frames[n].at as usize..][..movie.frames[n].len as usize];
+            let picture = Picture::decode(jpeg, 0, (1000, 1000), &mut || {}).unwrap();
+            assert_eq!((picture.width, picture.height), (movie.width, movie.height), "{file:?}: frame {n}");
+        }
+        match &file[5][..] {
+            "none" => assert!(movie.sound.is_none() && movie.mute.is_none()),
+            "mp3" => assert_eq!((&movie.sound, movie.mute), (&None, Some("its sound is not PCM"))),
+            _ if file[7] == "6" => assert_eq!((&movie.sound, movie.mute), (&None, Some("its sound has more than two channels"))),
+            _ => {
+                let sound = movie.sound.as_ref().unwrap();
+                assert_eq!((sound.rate.to_string(), sound.channels.to_string()), (file[6].clone(), file[7].clone()));
+                assert_eq!(sound.pieces, pieces("audio"));
+                let mut sample = 0;
+                for packet in packets.iter().filter(|packet| packet.0 == "audio") {
+                    assert!((sample * 1_000_000 / sound.rate as u64).abs_diff(packet.3) <= 1);
+                    assert_eq!(sound.from(sample), Some(Piece { at: packet.1, len: packet.2 }));
+                    sample += packet.2 as u64 / sound.block() as u64;
+                }
+                assert_eq!((sound.samples(), sound.from(sample)), (sample, None));
+            }
+        }
+        read += 1;
+    }
+    assert_eq!(read, 5);
+}
+
+#[test]
+fn the_sound_is_a_sine() {
+    // ffmpeg's `sine` is an eighth of full scale: 440 Hz at its rate; made stereo it is 3 dB lower in both channels.
+    for name in ["mono8.avi", "ntsc24.avi"] {
+        let (bytes, mut stereo) = (data(name), Vec::new());
+        let sound = open(&bytes).0.unwrap().sound.unwrap();
+        let level = (1 << 20) as f64 / (sound.channels as f64).sqrt();
+        for piece in &sound.pieces { sound.stereo(&bytes[piece.at as usize..][..piece.len as usize], &mut stereo); }
+        assert_eq!(stereo.len() as u64, sound.samples() * 2);
+        for (n, both) in stereo.chunks(2).enumerate() {
+            let sine = (n as f64 * 440.0 * std::f64::consts::TAU / sound.rate as f64).sin() * level;
+            // Of 8 bits a sample is a 256th of the scale, and ffmpeg rounds it down; a mono one goes to both sides.
+            let near = (1 << 10) as f64 + if sound.bits == 8 { 65_536.0 } else { 0.0 };
+            assert!(both[0] == both[1] && (both[0] as f64 - sine).abs() <= near, "{name}: sample {n} is {} and not {sine}", both[0]);
+        }
+    }
+}
+
+// A file as `camera` writes it: `frames` gives each frame's bytes, none where it is the one before it again.
+fn written(frames: &[Vec<u8>], sound: Option<avi::Sound>, index: bool) -> Vec<u8> {
+    let mut chunks = sound.map_or_else(avi::Index::default, avi::Index::with_sound);
+    let mut body = Vec::new();
+    let mut put = |(at, head): (usize, [u8; 8]), bytes: &[u8], start: usize| {
+        assert_eq!(at, start + body.len());
+        body.extend_from_slice(&head);
+        body.extend_from_slice(bytes);
+        if bytes.len() & 1 == 1 { body.push(0); }
+    };
+    for (n, frame) in frames.iter().enumerate() {
+        let start = chunks.start();
+        put(chunks.add(frame.len() as u32), frame, start);
+        if let Some(sound) = sound {
+            let block: Vec<u8> = (0..sound.rate / 10 * sound.channels as u32).flat_map(|i| ((n as u32 * 100 + i) as i16).to_le_bytes()).collect();
+            put(chunks.add_sound(block.len() as u32), &block, start);
+        }
+    }
+    // A header without an index is the first one written, when nothing was there yet.
+    let mut file = if index { avi::header(48, 32, 10, &chunks, true) } else { avi::header(48, 32, 10, &sound.map_or_else(avi::Index::default, avi::Index::with_sound), false) };
+    file.extend_from_slice(&body);
+    if index { file.extend_from_slice(&chunks.index()); }
+    file
+}
+
+fn frames(count: usize) -> Vec<Vec<u8>> {
+    (0..count).map(|n| {
+        if n % 5 == 0 || n % 5 == 2 {
+            let pixels: Vec<u32> = (0..48 * 32).map(|i| if i % 48 < n { 0xFF_FFFF } else { 0x20_40A0 }).collect();
+            let mut out = Vec::new();
+            jpeg::Encoder::new(80).encode(&pixels, 48, 32, 48, &mut out);
+            out
+        } else { Vec::new() }
+    }).collect()
+}
+
+#[test]
+fn what_camera_writes_is_read_whole_or_cut() {
+    let frames = frames(23);
+    for sound in [None, Some(avi::Sound { rate: 8000, channels: 2 }), Some(avi::Sound { rate: 48_000, channels: 1 })] {
+        let whole = written(&frames, sound, true);
+        let movie = open(&whole).0.unwrap();
+        assert!(movie.whole);
+        assert_eq!((movie.width, movie.height, movie.rate, movie.scale, movie.length()), (48, 32, 10, 1, 2_300_000));
+        for (frame, piece) in frames.iter().zip(&movie.frames) { assert_eq!(&whole[piece.at as usize..][..piece.len as usize], &frame[..]); }
+        assert_eq!(movie.frames.len(), 23);
+        // An empty frame shows the picture before it.
+        assert_eq!([0, 1, 2, 3, 4, 5, 22, 99].map(|n| movie.picture(n)), [0, 0, 2, 2, 2, 5, 22, 22]);
+        if let (Some(track), Some(sound)) = (&movie.sound, sound) {
+            assert_eq!((track.rate, track.channels, track.bits, track.samples()), (sound.rate, sound.channels as usize, 16, sound.rate as u64 / 10 * 23));
+            // From the middle of the fourth piece.
+            let piece = track.from(sound.rate as u64 / 10 * 3 + 7).unwrap();
+            let mut stereo = Vec::new();
+            track.stereo(&whole[piece.at as usize..][..piece.len as usize], &mut stereo);
+            let first = 300 + 7 * sound.channels as i32;
+            assert_eq!((stereo[0], stereo[1], stereo.len()), (first << 8, (first + sound.channels as i32 - 1) << 8, (sound.rate as usize / 10 - 7) * 2));
+        } else { assert!(movie.sound.is_none() && movie.mute.is_none()); }
+        // The same without its index, and cut anywhere: every whole chunk is there.
+        let cut = written(&frames, sound, false);
+        let read = open(&cut).0.unwrap();
+        assert!(!read.whole);
+        assert_eq!((&read.frames, &read.sound), (&movie.frames, &movie.sound));
+        for len in (0..cut.len()).step_by(97).chain([cut.len() - 1]) {
+            let there = movie.frames.iter().take_while(|piece| (piece.at + piece.len) as usize <= len).count();
+            match open(&cut[..len]).0 {
+                Ok(read) => assert!(there > 0 && read.frames == movie.frames[..there] && !read.whole, "{len}"),
+                Err(_) => assert_eq!(there, 0, "{len}"),
+            }
+            // A whole one that lost its end: its index is not there, or is not that of what is left.
+            if let Ok(read) = open(&whole[..len]).0 { assert!(!read.whole && read.frames[..] == movie.frames[..there], "{len}"); }
+        }
+    }
+}
+
+#[test]
+fn a_time_finds_its_frame() {
+    let mut movie = open(&written(&frames(23), None, true)).0.unwrap();
+    for (rate, scale) in [(10, 1), (30, 1), (30_000, 1001), (24_000, 1001), (15, 2), (1_000_000, 33_367), (1, 10)] {
+        (movie.rate, movie.scale) = (rate, scale);
+        for n in 0..23 {
+            let time = movie.time(n);
+            assert_eq!(movie.at(time), n, "{rate}/{scale}");
+            assert_eq!(movie.at(movie.time(n + 1) - 1), n, "{rate}/{scale}");
+        }
+        assert_eq!((movie.at(movie.length()), movie.at(u64::MAX / 2)), (22, 22));
+    }
+}
+
+#[test]
+fn damaged_files_are_refused_or_read_in_part() {
+    let mut seed = 0x1234_5678_9ABC_DEF1u64;
+    let mut random = |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below };
+    let mut files: Vec<Vec<u8>> = told().iter().map(|(file, _)| data(&file[0])).collect();
+    for index in [true, false] { files.push(written(&frames(9), Some(avi::Sound { rate: 8000, channels: 2 }), index)); }
+    let (mut read, mut refused) = (0, 0);
+    for file in &files {
+        // The header and the index are what is read: that is where the damage goes.
+        let index = file.windows(4).rposition(|word| word == b"idx1").unwrap_or(file.len() - 100);
+        for _ in 0..3000 {
+            let mut bad = file.clone();
+            for _ in 0..1 + random(4) {
+                let at = if random(2) == 0 { random(400) } else { index + random(file.len() - index) };
+                if random(3) == 0 { let word = [0, 1, 0x7FFF_FFFF, u32::MAX, 0x8000_0000, file.len() as u32][random(6)]; if at + 4 <= bad.len() { bad[at..at + 4].copy_from_slice(&word.to_le_bytes()); } } else { bad[at] = random(256) as u8; }
+            }
+            if random(4) == 0 { bad.truncate(random(file.len())); }
+            let Ok(movie) = open(&bad).0 else { refused += 1; continue };
+            read += 1;
+            let inside = |piece: &Piece| piece.at as usize + piece.len as usize <= bad.len();
+            assert!(!movie.frames.is_empty() && movie.frames.iter().all(inside) && movie.width > 0 && movie.height > 0);
+            assert!(movie.frames[movie.picture(movie.at(movie.length() / 2))].len > 0);
+            if let Some(track) = &movie.sound {
+                assert!(track.pieces.iter().all(inside));
+                for _ in 0..8 { if let Some(piece) = track.from(random(track.samples() as usize + 2) as u64) { assert!(inside(&piece) && piece.len as usize >= track.block()); } }
+            }
+        }
+    }
+    assert!(read > 5000 && refused > 1000, "{read} read, {refused} refused");
+    for (file, why) in [(&b""[..], "not an AVI file"), (b"RIFF\x04\0\0\0WAVE", "not an AVI file"), (b"RIFF\x04\0\0\0AVI ", "an AVI file with no video in it")] { assert_eq!(open(file).0, Err(why)); }
+}

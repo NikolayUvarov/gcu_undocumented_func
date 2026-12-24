@@ -1,0 +1,48 @@
+# 269-APP-0271 — `rec`: the recordings played, renamed and kept in a trash from its list — done
+
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** G / [269](../issues/269-a-voice-recorder.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+`rec` ([269-APP-0270](269-APP-0270-rec-records-the-microphone-into-files.done)) makes recordings and only lists them. To hear one takes `play`, which reads files up to 160 MB and knows nothing of the marks; to rename or delete one takes `fm`, which leaves the marks behind.
+
+## Plan
+
+The second part of [269](../issues/269-a-voice-recorder.md), in `rec` itself:
+
+- **Playing:** from the list, read as it plays, with a pause, 10 seconds back and on, any place by a press, the marks one by one, and 0.5 to 2 times the speed at the voice's own pitch.
+- **Managing:** a new name, with the marks; a trash that keeps a recording for 30 days, gives it back, or removes it for good when asked twice.
+
+FLAC and Opus come after it.
+
+## Acceptance criteria
+
+- **Host tests:** a tone's pitch within 0.3 % and its length within 80 ms at every speed; at its own speed, sample for sample; the place told while the device has sound queued; the marks; the trash's days; the names a recording may have.
+- **QEMU:** a recording whose tone says its second is heard, in what the sound device was given, from its start, from a mark, from a press on the bar and at twice the speed; renamed with its marks; into the trash and back byte for byte; one of the trash removed for good, and one whose 30 days are over.
+
+## Resolution
+
+Done on 2026-12-24 on `claude/wizardly-franklin-kec1a9`. `docs/tools/README.md`, section 4.19, says how the list is used.
+
+- `libmind/src/stretch.rs` (`mind::stretch`): the sound faster or slower at its own pitch. [knowledge/41](../knowledge/41-speech-faster-and-slower-at-its-pitch.md) says how it works and what was measured.
+- `rec/src/deck.rs`: a recording under way to the device, from any place and at any speed, and the marks.
+- `rec/src/shelf.rs`: the trash's names and days, and the names a user may give.
+- `rec/src/view.rs`: the cursor, the bar with its marks, the trash, the question for a name.
+- `rec/src/main.rs`: the file read a piece at a time, the list's keys, a recording carried to another name with its marks.
+- `play/src/output.rs`: the sound device's queue, taken out of `play/src/main.rs` for both.
+
+**A recording changes its name in three steps**, so that a power cut leaves it whole under one of the two names with its marks: the marks are written beside the new name, the recording is renamed, the old marks go. No power cut was tried between them.
+
+**The checks** (this track's container, x86-64 in QEMU under TCG):
+- `tests/stretch_host.rs` and `tests/rec_host.rs` pass, `tests/play_host.rs` too.
+- `rec_list_check`, new in the `audio` suite, passes: the tones of the seconds asked for are in the sound device's capture, 0.50 to 0.54 s each at twice the speed, with no underrun.
+- `rec` and `play` build for x86-64 and for AArch64 with no warnings.
+- The whole suites `audio`, `shell`, `tablet` and `wm` run after this commit, 269-APP-0270's with them. Their result is recorded in [269](../issues/269-a-voice-recorder.md).
+
+**Not checked:** AArch64 in QEMU, a real sound device, and how real speech sounds at another speed: nobody has listened to it.
+
+**Where it differs from 269's plan:** copying to another disk stays with `fm`. `rec` reaches only `data/recordings/` (MC-3.1), and a client of every disk for one key would undo that.
+
+## Related
+
+[269-APP-0270](269-APP-0270-rec-records-the-microphone-into-files.done) (the recording itself), [268](../issues/268-an-audio-player.md) (`play`).

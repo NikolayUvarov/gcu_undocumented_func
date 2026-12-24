@@ -1,0 +1,38 @@
+# 268-APP-0262 — `play` evens out loudness by ReplayGain and R128 tags — done
+
+**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-11.4, MC-12.1
+
+## Problem
+
+Files of different loudness play as they are: a loud one after a quiet one makes the listener reach for the volume. Many files carry the gain that would even them out. [268](../issues/268-an-audio-player.md) asks for ReplayGain from the tags, off by default.
+
+## Plan
+
+- **G**, or its button, turns through off, by track and by album. By album keeps an album's quiet pieces quiet. The choice is `play`'s, not a list's: it is kept in `system/own/play/levels.txt` and holds for whatever plays next.
+- **The tags** ([knowledge/37](../knowledge/37-loudness-tags.md)): ReplayGain's gains and peaks from FLAC's and Ogg Vorbis's comments and from ID3v2's user text frames, and Ogg Opus's R128 gains, brought to ReplayGain's level by 5 dB.
+- **Never into clipping:** a gain is lowered until the file's peak fits under full scale. A file that states no peak is not made louder.
+- **The screen** shows the gain applied beside the format, and in the title which gains are used.
+- **One reader of comments** for both Ogg decoders, `mind::ogg::Comments`, in place of two copies.
+
+## Acceptance criteria
+
+- `tests/play_host.rs`: which gain is taken, values that are no numbers, the peak's limit, the samples' level, and the gains read from each format; `tests/mp3_host.rs`: user text in each of ID3v2's encodings, cut short at every byte.
+- `play_check` of the `audio` suite on x86-64: a FLAC and an MP3 with gains are heard at the levels they ask for, after `play` was started again.
+- `play` builds for x86-64 and AArch64 with no warnings.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, in `play/src/level.rs`, `stream.rs`, `main.rs`, `view.rs` and `layout.rs`, and in `libmind`'s `ogg.rs`, `vorbis.rs`, `opus_ogg.rs` and `mp3.rs`.
+
+**The checks** (x86-64, this track's container, 2026-12-23):
+- `tests/play_host.rs` 25, `tests/vorbis_host.rs` 9, `tests/opus_host.rs` 9 and `tests/mp3_host.rs` pass. `play` builds for both architectures with no warnings.
+- **`play_check`** passes on AC'97 and HD Audio (4 CPUs, local QEMU). With gains of −6.02 and −12.04 dB the FLAC was heard at 0.500 of its own level and the MP3 at 0.238, where 0.25 of LAME's 0.950 is 0.2375. The choice made in one run of `play` held in the next.
+- Tags that FFmpeg 6.1.1 wrote into FLAC, Ogg Vorbis, MP3 (ID3v2.3 and 2.4) and Ogg Opus were read as written, by hand on the host.
+
+**Known limits:**
+- What is queued, at most 0.4 s, plays on at the level it was made with after G.
+- The gains in LAME's own tag and in APEv2 tags are not read. WAV files have none that `play` reads.
+
+**Not checked:** by album in QEMU (the host test covers the choice), AArch64 in QEMU, a real machine.
+
+**Left in [268](../issues/268-an-audio-player.md):** MP3's covers, chained Ogg streams, AAC and ALAC.
