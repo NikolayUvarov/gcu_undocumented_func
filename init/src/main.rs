@@ -49,6 +49,7 @@ mod a733_cpu_clock;
 #[allow(dead_code)]
 mod proxy_mode;
 mod hardware;
+mod reports;
 mod legacy;
 mod safe;
 mod services;
