@@ -129,7 +129,7 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 
 **MIND Core's firmware variables** (vendor `RUN_MARK_GUID`, {444E494D-4F43-4552-8076-52554E4D4152}, `common/abi.rs`):
 
-- `MindCoreRun`, the run's mark: `init` sets it at boot and clears it a minute after READY; the kernel clears it at a restart or power-off a task asked for (000-KRN-0076, 000-KRN-0217).
+- `MindCoreRun`, the run's mark (version 3, 6 bytes: the version, the slot, then two little-endian masks of 16 bits over the safe start's list, what was starting and what was suspected; a mark of another version names no service, 205-KRN-0400): `init` sets it at boot and clears it a minute after READY; the kernel clears it at a restart or power-off a task asked for (000-KRN-0076, 000-KRN-0217).
 - `MindCoreLoaderSaid`, volatile: the loader's lines, at most `LOADER_LINES_MAX` (2048) bytes, which the kernel copies into its log (213-KRN-0262).
 - `MindCoreFault` (`FAULT_RECORD_NAME`), non-volatile: the kernel's record of a run it stopped on a fault of its own (801-KRN-0261) or of a trial it restarted at its deadline (801-KRN-0265). Its bytes: `FAULT_RECORD_VERSION` (1), the run's slot (`BOOT_SLOT_*`), the kind (`FAULT_PANIC` 1, `FAULT_EXCEPTION` 2, `FAULT_INIT_EXITED` 3, `FAULT_UNEXPECTED` 4, `FAULT_DEADLINE` 5), then the report's first line in UTF-8, at most `FAULT_RECORD_TEXT` (160) bytes. The next boot's kernel names it on COM1 and the screen and leaves it; `init` reads it, deletes it and answers it as `init.wit` 1.14's `last-fault` ([docs/idl](../idl/README.md)). The kernel writes it only while the firmware is not in use.
 
@@ -220,6 +220,15 @@ SSID and BSSID with both keys installed (or FullMAC link-up) triggers storage. A
 cancelled attempt leaves the previous key intact. A late refusal is logged, and the current
 link can continue until it ends. Use `status` to follow the link and station logs to check storage.
 
+## A733 calendar access on i2c.wit 1.0 (205-DRV-0143)
+
+The v101 backend accepts only R_TWI2 at `0x07085000`, without a scan.
+Badge 2 identifies the RTC client. Its one request to address `0x51` writes
+selector `00` then reads nine bytes with a repeated START. Other selectors,
+addresses and lengths are denied before hardware access. The controller
+uses a 24 MHz input and polls at a bus speed of 400 kHz. Enabling this
+backend on a board requires the separate init binding 205-KRN-0360.
+
 ## Private state on a Live boot (205-KRN-0353)
 
 On every boot, the `ram:` root reserves `system/`. The same badge table as on the boot volume controls access there. A listing of `ram:system/` shows only the caller's own directory, including through scoped handles. A user can format `ram:` only before the reserved directory exists. Other user files and `ram:link/` keep their existing access rules.
@@ -266,6 +275,10 @@ Handoff 52 adds `unred`, the proxy of the proxy-only mode, after `nvt_ts` and la
 Handoff 53 adds `sunxi_ths`, the Allwinner boards' thermal sensor driver, after `spi_nor` (100004-KRN-0371; first written as handoff 51, renumbered above 0361's and 0359's): 68 images, `BootInfo` 1640 bytes.
 
 Handoff 54 adds `msgd`, MIND Core's `mmp/2` micro-messenger server, after `unred` and last before the shell (950-KRN-0425, for 950-COM-0017): 69 images, `BootInfo` 1656 bytes (`tests/boot_abi_host.rs`). The syscall ABI remains 49.
+
+Handoff 55 adds `a733_npu`, the A733's NPU service, after `msgd` and last before the shell (178-KRN-0341 part B, for 178-DRV-0154; first written as handoff 53, renumbered above 0371's and 0425's): 70 images, `BootInfo` 1672 bytes. It starts only with link.conf's `npu-job`, off by default. The syscall ABI remains 49.
+
+Handoff 56 adds `aic8800`, the A733's AIC8800D80 Wi-Fi on SDC1, after `a733_npu` and last before the shell (205-DRV-0141, 205-KRN-0400; first written as handoff 52 on the A733 bench branch, renumbered above those `main` took and 0341's): 71 images, `BootInfo` 1688 bytes. init starts it with `sunxi_i2c#1` right after `vfs_server`'s followers and before `wlan`, which takes it as a FullMAC radio over `idl/wlanfm.wit` 1.1. The syscall ABI remains 49.
 
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.
