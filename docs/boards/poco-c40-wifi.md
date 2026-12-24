@@ -1724,3 +1724,128 @@ at 42,573,335 bytes (SHA-256
 Nine modified bundles with recomputed ZIP CRC were refused. AAVMF
 booted B once, returned to A on unconfirmed B and on a changed
 wcn_wifi.elf, then passed the filesystem check.
+
+### B131 and A132 wireless handovers (2026-12-24 UTC)
+
+POCO C40, SD56, paired UZ channel 8. The cable supplied power.
+Both signed updates ran over the paired USB network. Each handover
+paused only the host relay, checked the default route in a new
+Effector ring against that boot, then restarted the relay. A log
+transfer and the subsequent readiness check are distinct.
+
+B131 confirmed sequence 368 on BOOT1 at 11.921 s with
+fallback A130. Both keys were ready at 16.695 s, DHCP at 17.501 s.
+Card 2 was default from 169.927 to 269.160 s. The log requested at
++26.71 s and a fresh heartbeat arrived by +47.9 s. In [180,240) s
+207 posts completed with 162 ACK and 45 no ACK. Mean completion
+69.795 ms, maximum 282.227 ms. By 300 s there were 315 accepted
+frames, 314 posts, one held drop and no unanswered stack calls.
+On the second handover card 2 became default at 331.418 s, but
+the station stopped at 357.266 s, 25.848 s later. The copy had
+returned, four messages were deferred and the 500 ms HTT completion
+was missing. The first log request timed out. Card 0 recovered
+at 478.819 s on the same boot. Of 369 taken, 367 completed (77
+without ACK), one was outstanding and one was lost while held.
+
+Private SHA-256 for the B131 logs
+
+- Confirmation `6da07985f8ba4a8844d13eb5be818fce60b3bbc1f4b731cd21e10d18ffa86a33`
+- Wireless `76f426c903a94e70a1cff127cde46e8727f508826f1e4b527e356720fe4a12ab`
+- Before the second handover `549fc8f4a8166fa91984aac6cb2c881fcf559ce5ee92c68d1fe392003c27698d`
+- USB recovery `9758f0df756be8a338da83e38141c2da67ab12d419f221a20d39c19aed152500`
+
+A132 (a8c5dc364 and 78402c09c, paired f48212d64 and 7de72e0a5)
+services pending CE2 control when CE1 is quiet during a TX wait.
+Deferred control does not complete a frame. The original deadline
+still applies. Both builds passed 84 driver tests. On SD56 six
+further host suites passed 82 cases. The signed package was
+42,577,663 bytes. Nine changed payloads with corrected ZIP CRC were
+refused. AAVMF exercised a trial and both unconfirmed and altered
+fallback cases. The filesystem check passed.
+
+A132 confirmed sequence 371 on BOOT0 at 11.758 s, fallback B131.
+Both keys were ready at 18.291 s and card 2 got DHCP at 38.675 s.
+Card 2 was default during [111.628,208.990) and [267.142,357.378) s.
+The first log and readiness check took 42.3 s from the pause.
+The second pause returned three logs with readiness by +30.8,
++60.9 and +89.2 s, each an extension of the previous ring.
+During [120,180) s, 212 posts completed, 205 ACK and 7 no ACK,
+mean 23.893 ms, maximum 220.681 ms. During [300,360) s, which
+includes the return to USB, 286 posts completed, 259 ACK and 27
+no ACK. No unanswered card 2 calls in either interval. Stack and
+driver minute boundaries differ by up to a second in these logs.
+These windows do not isolate the effect of CE2 handling.
+
+Private SHA-256 for A132
+
+- Release `f80a71f4ee7cbf61c3b810eb124c1a0e782f59d6873fbc0d81fb136d9d990a22`
+- Confirmation `f68fb362ee6346a0d334b8d36645709315a3670b9166ca928c2323f88991c7bc`
+- First wireless `afc5f8762b3c78da89c8007fae7edc86ef4d9800941bd69f4e8dc63eeb31c505`
+- First return `90c5f67727a7758dbf6063b4b1e4a0980229d140dc4862ebc330347ca898baee`
+- Repeated wireless 1 `6be8ce2b3911c71a2dd6ec39eed36a961c5ec9a8b348084a523fab834ec9b4b0`
+- Repeated wireless 2 `0b3150a590f8bbafa647de39d7fd0f065ffef8682460fbae320b0937a43e783d`
+- Repeated wireless 3 `0ecef8b1dfd46b2b64ee46f15a5387a1b6d57ac83f9fce775de95d6de1ee0f3a`
+- Second return `e63d35be0693f235a69feacea51f4bfa2180d6b7acf3bb1e0365e889d64a289a`
+
+A third pause held card 2 as default from 470.781 to 912.702 s.
+The first four logs with readiness completed by +34.5, +89.9,
++141.5 and +240.5 s, including 32 s between requests. The fifth
+collect_logs operation timed out. During [780,840) s 33 out of
+73 completions lacked an ACK and the mean completion time was
+112.54 ms. In [840,900) s it was 29 of 110 and 83.80 ms.
+TCP socket 1 recorded several waits of 7–10 s. These observations
+do not identify which part of the log transfer timed out.
+
+Through 15 reported minute boundaries, totals at the stack, WLAN
+and WCN agreed at 2,052 taken, replied taken and posted. There were
+1,822 acknowledged and 230 unacknowledged completions with a maximum
+of 417.666 ms. No lost IPC replies or station stop appeared. USB
+priority returned on this boot. A working control link for short
+requests does not establish sustained wireless transfer reliability.
+
+Private SHA-256 for the third pause
+
+- Wireless 1 `1c1b0188d9ae9a55427ee09758c53208dae7b337305931407cf1dedacbcb56ad`
+- Wireless 2 `b334fb166880c23a8c30f9bccf276e2c97f58c53105b19a458131e51a989c1ad`
+- Wireless 3 `5057bd21cf2d7daf71fb8df5baee69067975976db05e2b31505b6f4ec5753296`
+- Wireless 4 `58078753e6839d0a84bf4eb7f2589d770dde08c99950a6556f9b32531ff819e1`
+- Recovery `ca09ac74428e02f45626364b57a69a9a6a07574f7327c5b6a1baabf7a3edb9c5`
+
+### Paired B133 latency probes (2026-12-24 UTC)
+
+Station 38d283502, SD56 a559233ca. The measured build reports two
+20 ms histograms per nonempty interval, by ACK and other completion.
+Bins 0–24 are lower-inclusive, bin 25 covers at least 500 ms. The
+timer spans software post to observed completion. An outstanding
+post belongs to the interval in which it completes. An incomplete
+minute at station failure is marked separately.
+
+After a copied data descriptor misses its 500 ms status, only the
+paired path observes the rings for up to a further 500 ms from the
+original deadline. A matching late status records its age and result.
+A late status, malformed notice or silence all end the session with
+the descriptor still owned until reset. This window cannot turn a
+late ACK into a successful transmission. An absent copy, EAPOL and
+ordinary unpaired operation keep the previous deadline.
+
+The station start requests 100 TU and DTIM 1 in
+[wmi_htt.rs](../../wcn_wifi/src/wmi_htt.rs). No explicit station
+power-save mode command was found in the MIND WCN path at 38d283502.
+The actual firmware default, access point beacon schedule and radio
+sleep state are unknown. Linux v6.12 ath10k (ISC) provides a comparison
+for a later controlled test. Its
+[station setup](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/mac.c#L1943-L1976)
+selects a mode and the
+[TLV generator](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/wmi-tlv.c#L2770-L2775)
+writes the vdev ID and the mode as two little-endian 32-bit fields.
+The [mode enum](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/wmi.h#L5823-L5840)
+assigns zero to disabled. No change to that mode was sent in B133.
+
+86 driver and 15 station host tests passed on both trees, including
+late ACK, late no-ACK, invalid status, missing status, missing copy,
+no DMA reuse and histogram boundaries. SD56 passed 68 other host
+cases. Two packages matched at 42,578,215 bytes, SHA-256
+`bb9eeb4eeabc080fc911e967078012a088b4c399fad7da111c4bd40dd642004d`.
+All nine altered bundles with recomputed ZIP CRC were refused.
+AAVMF booted the trial and returned to A132 on unconfirmed B133 and
+on a changed driver. The filesystem check passed.
