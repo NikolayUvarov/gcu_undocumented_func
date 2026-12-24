@@ -2,7 +2,7 @@
 #![no_main]
 // read: a reader of texts (266-APP-0274). It shows a text a page at a time, its lines joined into paragraphs, in the
 // encoding it finds, and keeps the place and the marks of each text it was given. FB2 books show their titles, emphasis,
-// verse, notes and contents (266-APP-0275); other formats come after them (266).
+// verse, notes, contents (266-APP-0275) and pictures (266-APP-0276); other formats come after them (266).
 extern crate alloc;
 
 mod book;
@@ -16,6 +16,7 @@ mod hyphen;
 mod keep;
 mod layout;
 mod pages;
+mod pictures;
 mod text;
 mod view;
 
@@ -49,7 +50,7 @@ pub fn title(path: &str) -> &str { path.rsplit(['/', ':']).next().unwrap_or(path
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
-    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text or an FB2 book (.fb2, .fb2.zip) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes and links of the page (a press on one does too), B goes back to where such a jump was made from, S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
+    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text or an FB2 book (.fb2, .fb2.zip) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from, S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
     let path = mind::process::args_str().trim();
     let windowed = mind::windowed::requested();
     let mut opened = None;
@@ -145,6 +146,7 @@ fn first(reading: &mut Reading, name: &str) {
 fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
     view.title(&format!("read {}", reading.title));
     view.said = match reading.book.damaged() { 0 => String::new(), count => format!("{} places of the file are damaged: something may be missing", count) };
+    view.begin();
     let (mut words, mut came, mut shown, mut unkept) = (String::new(), Vec::new(), None, false);
     view.draw(&mut reading);
     first(&mut reading, &name);
@@ -288,7 +290,7 @@ fn follow(view: &mut View, text: &dyn Book, pager: &mut Pager, link: usize) -> S
         Target::Note(blocks, place) => { mind::println!("[READ] A NOTE AT {}:{}", place.chapter, place.at); view.note(blocks, place); String::new() }
         Target::Place(place) => { pager.go(text, place); String::new() }
         Target::Outside(address) => format!("leads outside the book: {}", address),
-        Target::Picture => String::from("pictures are not shown yet"),
+        Target::Picture => match text.picture(link).as_deref().and_then(mind::picture::size) { Some((_, size)) if size.0 > 0 && size.1 > 0 => { view.look(link, size); String::new() } _ => String::from("the picture is neither a JPEG nor a PNG") },
         Target::Nowhere => String::from("leads nowhere in this book"),
     }
 }
@@ -334,6 +336,7 @@ fn first_words(text: &dyn Book, pager: &mut Pager) -> String {
         words.extend(pager.chapter(text, spot.chapter).shown(&line).map(|(_, ch)| ch));
         if words.chars().count() >= WORDS { break; }
     }
+    if words.trim().is_empty() { words = String::from("a picture"); }
     words.chars().take(WORDS).collect()
 }
 

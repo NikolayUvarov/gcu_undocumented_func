@@ -1,6 +1,6 @@
 # Covers in sound files, and a progressive JPEG in small
 
-What [268-APP-0264](../issues-done/268-APP-0264-the-cover-on-plays-screen.done) and [268-APP-0265](../issues-done/268-APP-0265-progressive-jpeg-covers.done) learned about the pictures in files' tags, about drawing them in character cells, and about the small picture a progressive JPEG begins with. The code is `play/src/cover.rs`, `libmind/src/jpegdec.rs` (`preview`), and `flac.rs`, `mp3.rs` and `ogg.rs` of libmind.
+What [268-APP-0264](../issues-done/268-APP-0264-the-cover-on-plays-screen.done) and [268-APP-0265](../issues-done/268-APP-0265-progressive-jpeg-covers.done) learned about the pictures in files' tags, about drawing them in character cells, and about the small picture a progressive JPEG begins with. The code is `libmind/src/picture.rs` (`play/src/cover.rs` until 266-APP-0276), `libmind/src/jpegdec.rs` (`preview`), and `flac.rs`, `mp3.rs` and `ogg.rs` of libmind.
 
 ## Sources
 

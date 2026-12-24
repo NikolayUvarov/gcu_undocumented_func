@@ -10724,17 +10724,19 @@ def read_check(args):
 def read_book_check(args):
     """266-APP-0275: read on an FB2 book in Windows-1251, and in a ZIP archive under a name in CP866. Its page of the
     description, a chapter gone to by the contents, a note opened by a key and by a press on its number and gone to, a
-    link back, the book named by its title on the shelf, and Enter on the archive in fm."""
+    link back, the book named by its title on the shelf, and Enter on the archive in fm. 266-APP-0276: its cover and a
+    picture between its words in their own pixels, and the picture alone on the screen by a press on it."""
     if not raw_tools():
         print("SKIP: read's check of books needs mkfs.fat and mtools", flush=True)
         return
     said = "Смотритель поднялся на маяк и зажёг лампу, потому что с моря шёл туман и корабли искали берег."
     chapters = "".join(f"<section id='c{i}'><title><p>Глава {i}</p></title><p>Начало главы {i}.</p>"
                        + ("<p>О лестнице сказано<a l:href='#n1' type='note'>[1]</a> не всё, <emphasis>см.</emphasis> <a l:href='#c2'>раньше</a>.</p><poem><stanza><v>Гори, огонь, гори,</v><v>Плыви, корабль, домой.</v></stanza></poem>" if i == 7 else "")
-                       + f"<p>{said}</p>" * 40 + "</section>" for i in range(1, 13))
+                       + ("<image l:href='#map' title='Карта берега'/>" if i == 2 else "") + f"<p>{said}</p>" * 40 + "</section>" for i in range(1, 13))
+    pictures = "".join(f"<binary id='{name}' content-type='image/png'>{base64.encodebytes((ROOT / 'tests/data/images' / file).read_bytes()).decode()}</binary>" for name, file in (("cover", "halves.png"), ("map", "big.png")))
     book = ("<?xml version='1.0' encoding='windows-1251'?><FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0' xmlns:l='http://www.w3.org/1999/xlink'>"
-            "<description><title-info><author><first-name>Анна</first-name><last-name>Маякова</last-name></author><book-title>Огонь &amp; туман</book-title><annotation><p>О маяке и море.</p></annotation></title-info></description>"
-            f"<body><title><p>Огонь и туман</p></title>{chapters}</body><body name='notes'><title><p>Примечания</p></title><section id='n1'><title><p>1</p></title><p>Ступеней было двести сорок.</p></section></body></FictionBook>").encode("cp1251")
+            "<description><title-info><author><first-name>Анна</first-name><last-name>Маякова</last-name></author><book-title>Огонь &amp; туман</book-title><coverpage><image l:href='#cover'/></coverpage><annotation><p>О маяке и море.</p></annotation></title-info></description>"
+            f"<body><title><p>Огонь и туман</p></title>{chapters}</body><body name='notes'><title><p>Примечания</p></title><section id='n1'><title><p>1</p></title><p>Ступеней было двести сорок.</p></section></body>{pictures}</FictionBook>").encode("cp1251")
     path = "data/books/light.fb2"
     with tempfile.TemporaryDirectory(prefix="smoke-read-", dir=ROOT / IMAGE) as temp:
         packed = io.BytesIO()
@@ -10756,13 +10758,23 @@ def read_book_check(args):
                 vm.logged(line, since)
                 return since
 
+            def pixels():
+                picture = vm.screenshot()
+                start = len(picture) - 1280 * 800 * 3
+                return lambda x, y: tuple(picture[start + (y * 1280 + x) * 3:][:3])
+
             since = len(vm.log)
             vm.send(f"read {path}\n")
             # The description's page, the body's title with the first chapter's, eleven chapters and the notes.
             opened = f": {len(book)} BYTES, Windows-1251, FB2, 14 CHAPTERS, 15 IN THE CONTENTS, "
             vm.logged(f"[READ] OPEN {path}{opened}0 MARKS", since)
+            vm.logged("[READ] A PNG OF 64x40 PIXELS SHOWN AS 64x40, READ IN ", since)
             vm.logged("[READ] AT 0:0, 0.0 %", since)
             screen = shown()
+            # The cover: 8 cells by 3 in the middle of a column of 74 from the fourth cell on, its 40 lines in the middle of 48.
+            at = pixels()
+            cover = [at(*spot) for spot in ((288, 36), (288, 75), (319, 60), (320, 60), (351, 36), (351, 75), (300, 35), (300, 76))]
+            assert cover == [(0xC0, 0x80, 0x40)] * 3 + [(0x40, 0x80, 0xC0)] * 3 + [at(280, 60)] * 2, cover
             assert all(canon(text) in screen for text in ("Огонь & туман — Анна Маякова", "Windows-1251", "О маяке и море.")), screen
             # The first chapter begins the other column, and the second a page of its own.
             assert canon("Глава 1") in screen and canon("Глава 2") not in screen, screen
@@ -10798,7 +10810,32 @@ def read_book_check(args):
             # The second link of the page leads to a chapter.
             vm.send_bytes(b"o")
             time.sleep(.3)
-            asked(b"\x1b[B\r", "[READ] AT 2:0, ")
+            since = asked(b"\x1b[B\r", "[READ] AT 2:0, ")
+            # The picture under the chapter's first words: 20 cells by 6, each of its pixels.
+            require(vm.log[since:], "[READ] A PNG OF 160x96 PIXELS SHOWN AS 160x96, READ IN ")
+            screen = shown()
+            assert canon("Карта берега") in screen, screen
+
+            def big(x, y):
+                n = (x * 7919 + y * 104729 + x * y * 31) % 251
+                return (x * 3 + n // 8) & 255, (y * 5 + n // 4) & 255, n & 255
+
+            def is_at(left, top):
+                at = pixels()
+                wrong = [(x, y, at(left + x, top + y), big(x, y)) for y in range(96) for x in range(160) if at(left + x, top + y) != big(x, y)]
+                assert not wrong, (len(wrong), wrong[:4])
+            is_at(240, 96)
+            # Pressed, it is alone on the screen; a key closes it, and the page has it again.
+            vm.tablet_at(300, 140)
+            time.sleep(.2)
+            vm.tablet_click()
+            assert canon("PNG, 160 × 96 pixels; any key closes it") in shown() and canon("Глава 2") not in shown()
+            vm.tablet_at(4, 45 * 16)
+            time.sleep(.2)
+            is_at(560, 336)
+            vm.send_bytes(b"x")
+            assert canon("Карта берега") in shown()
+            is_at(240, 96)
             asked(b"s", "[READ] 1 TEXTS READ BEFORE")
             screen = shown()
             assert re.search(canon("Огонь & туман — Анна Маякова") + r" +\d+\.\d %", screen), screen
@@ -10817,7 +10854,7 @@ def read_book_check(args):
             vm.close()
             (Path(tempfile.gettempdir()) / "mind-core-read-book.log").write_text(vm.log)
         fsck_volume(image, start, sectors)
-    print("PASS: read on an FB2 book (266-APP-0275): the description's page, a chapter by the contents, a note by a key and by a press, a link, the title on the shelf, and the same book in a ZIP archive from fm", flush=True)
+    print("PASS: read on an FB2 book (266-APP-0275): the description's page, a chapter by the contents, a note by a key and by a press, a link, the title on the shelf, and the same book in a ZIP archive from fm; its cover and a picture in their own pixels, and the picture alone (266-APP-0276)", flush=True)
 
 
 def fat16_chain_link(image, start, name):

@@ -4,7 +4,6 @@
 //! under is typed (268-APP-0260); the file plays on meanwhile. The cover in the file's tags shows beside them (268-APP-0264).
 
 use crate::buttons::{place, Press};
-use crate::cover::Cover;
 use crate::layout::{Act, Buttons, Layout, LISTS, NAMING, PLAYING};
 use crate::level::Levels;
 use crate::queue::{Kept, Queue, Repeat};
@@ -15,8 +14,12 @@ use core::fmt::Write;
 use mind::abi::BootInfo;
 use mind::input::Pointer;
 use mind::keys::{Code, Key};
+use mind::picture::Picture;
 use mind::tui::widgets::{Edit, InputLine, ListState};
 use mind::tui::{Line, Rect, Style, Terminal, DARK};
+
+/// The most dots of a cover kept across and down: twice what the largest on the screen has.
+pub const COVER: (usize, usize) = (128, 128);
 
 /// What is playing, as the screen shows it.
 #[derive(Default)]
@@ -26,7 +29,7 @@ pub struct Now { pub index: usize, pub format: String, pub level: String, pub ta
 enum Pane { Files, Name(InputLine), Lists(Vec<String>, ListState) }
 
 pub struct View {
-    term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pub levels: Levels, pane: Pane, cover: Option<Cover>,
+    term: Option<Terminal>, pub files: Vec<String>, pub notes: Vec<String>, pub now: Now, pub queue: Queue, pub levels: Levels, pane: Pane, cover: Option<Picture>,
     /// With no file to play: why, and what the window then offers (268-APP-0269).
     pub nothing: (String, Buttons),
     // A line under the tags until the next key or press: what became of a list.
@@ -67,7 +70,7 @@ impl View {
     pub fn shows(&self) -> bool { self.term.is_some() }
 
     /// The cover of the file playing, or that it has none.
-    pub fn set_cover(&mut self, cover: Option<Cover>) {
+    pub fn set_cover(&mut self, cover: Option<Picture>) {
         if cover.is_none() && self.cover.is_none() { return; }
         self.cover = cover;
         self.draw();

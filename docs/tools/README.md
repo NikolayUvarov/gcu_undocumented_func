@@ -767,14 +767,14 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
 - **Not done yet:** `play` takes files up to 160 MB: 14 minutes of WAV in two channels, 29 in one, more of FLAC, and hours of Opus.
 - **Tests:** `tests/rec_host.rs` (a cut at any time, torn writes, the split, one channel or two, a full disk, marks, names, playing at every speed, the trash; the same in FLAC and in Opus, and their files read from any place and past damage), `tests/stretch_host.rs` (the pitch and the length at each speed), `tests/flacenc_host.rs` and `tests/opusenc_host.rs` (the encoders), and in the audio suite `rec_list_check` (the list, by what QEMU's sound device was given), `rec_flac_check` (FLAC files decoded by the test's own decoder, played, and completed after a kill), `rec_opus_check` (Opus files whose pages the test reads itself, played by the list and by `play`) and `rec_check`: a known sound recorded and got back byte for byte, 30 s of QEMU's microphone with a pause, the keys and presses, a killed `rec` and a stopped QEMU. A real microphone: not yet.
 
-### 4.20 `read` — a reader of texts and books (266-APP-0274, 266-APP-0275)
+### 4.20 `read` — a reader of texts and books (266-APP-0274, 266-APP-0275, 266-APP-0276)
 
 - **What it does.** `read FILE` shows a plain text or an FB2 book a page at a time, on a screen of its own or in a `wm` window ("Files" in the menu). The format is told by the file's bytes. Enter on a `.txt`, `.fb2`, `.fb2.zip` or `.fbz` in `fm` starts it; F3 still views the file. EPUB, DOCX and DOC are the next stages of [266](../../issues/266-a-reader-for-texts-and-books.md).
 - **Keys:** Space, PgDn or → turns the page, PgUp or ← turns it back; ↑ and ↓ move by a line; Home and End go to the start and the end. Letters work in either layout.
   - `/` or Ctrl+F finds words: in any case, е for ё, any kind of dash and quote, over the ends of the file's lines. N finds the next, P the ones before; past the end the search goes on from the beginning and says so.
   - G goes to a percentage. B goes back to where a jump was made from.
   - C shows a book's contents, with how far each part is; Enter goes there.
-  - O opens the note or the link of the page, or lists them when there are several. A note is shown over the page: Enter goes to its place, ↑ and ↓ move in a long one, any other key closes it.
+  - O opens the note, the link or the picture of the page, or lists them when there are several. A note is shown over the page: Enter goes to its place, ↑ and ↓ move in a long one, any other key closes it.
   - M marks the page, or takes its marks away. L lists the marks: Enter goes to one, D removes it.
   - E chooses the encoding, W shows the lines as the file has them, S lists the texts read, Q or Esc closes.
 - **The pointer or a finger:** a press on the right third of the page turns it, on the left third turns it back, in the middle, or on Menu, shows the letters above as buttons; a press on a note's number or a link opens it, and one beside an open note closes it; a press on the bar at the bottom goes to that place. The wheel moves by three lines.
@@ -783,7 +783,10 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
   - The first page is the description's: the authors, the title, the series, the translators, the date and the annotation. The line at the top shows the title and the author, and so does the list of the texts read.
   - A title begins a page, unless it stands right under another one. Titles are in the middle; epigraphs at the right; verse and citations set in; a line of verse too long for the page goes on further to the right.
   - A screen of cells has no bold or slanted letters, so tones are colours: titles blue, bold words white, slanted words sand, typed ones cyan, struck ones grey, links green.
-  - A table's row is a line with `│` between its cells. A picture is named in its place, `[picture: …]`, and is not shown yet.
+  - A table's row is a line with `│` between its cells.
+  - The cover stands on the first page, and a picture between paragraphs in its place, never enlarged, with its words under it. A page does not part a picture: one that does not fit begins the next column. On a screen of `read`'s own a picture has its real pixels; in a `wm` window, which holds characters, four dots in a cell.
+  - A press on a picture, or O, shows it alone, as large as the screen allows; any key or a press closes it.
+  - JPEG and PNG up to 4096 pixels a side are read. A progressive JPEG is shown coarsely, by an eighth of its size. A picture among the words of a line, and one that is not in the file or is of another kind, is named: `[picture: …]`.
   - A link outside the book is only named: nothing is opened (MC-11.5).
   - An archive (`.fb2.zip`) gives its first `.fb2`; names in an old code page do not matter. An encrypted archive, or one without a book, is refused with the reason.
   - A document that is not well formed is read as far as it goes, and the bottom line says how many places are damaged.
@@ -793,7 +796,7 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
   - `read` alone lists these texts, the last read first, with how far each was read. D forgets one.
 - **What it reaches** (MC-3.1): the user's files to read only, and its own directory.
 - **Limits:** a file of up to 32 MB, unpacked too (a book in UTF-16: 16 MB), held whole; `view` shows larger texts. At most 20 000 chapters and lines of contents, and 100 000 places that links lead to.
-- **Tests:** `tests/read_host.rs` (the encodings, the lines joined, the words broken, pages on and back, a place kept at any width, words found, the records, any bytes as a text; a book's description, titles, tones, notes, contents, encodings and archives, and 6000 books with random damage), `tests/xml_host.rs` (the XML reader), and in the `edit` suite `read_book_check` (a book by its contents, notes, links, and an archive from `fm`) and `read_check`: a Windows-1251 text of 184 KB read in two columns, words found, a page marked, the bar pressed, the machine cut off, and the text opened at the same page with its mark after the next boot.
+- **Tests:** `tests/read_host.rs` (the encodings, the lines joined, the words broken, pages on and back, a place kept at any width, words found, the records, any bytes as a text; a book's description, titles, tones, notes, contents, encodings and archives, the pictures laid out and found, and 6000 books with random damage), `tests/xml_host.rs` (the XML reader), and in the `edit` suite `read_book_check` (a book by its contents, notes, links, pictures compared pixel by pixel, and an archive from `fm`) and `read_check`: a Windows-1251 text of 184 KB read in two columns, words found, a page marked, the bar pressed, the machine cut off, and the text opened at the same page with its mark after the next boot.
 
 ## 5. Phases
 

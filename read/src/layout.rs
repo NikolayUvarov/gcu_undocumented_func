@@ -1,9 +1,10 @@
 //! A chapter's blocks as lines of a width (266-APP-0274): broken at spaces and hyphens, and within a word where much of
 //! the line would be left empty; titles in the middle, verse and citations set in, an epigraph at the right
-//! (266-APP-0275). No system calls: tested on the host by tests/read_host.rs.
-use crate::book::{Block, Look, Tone};
+//! (266-APP-0275); a picture has lines of its own, with its words under it (266-APP-0276). No system calls: tested on the host by tests/read_host.rs.
+use crate::book::{Block, Look, Tone, PICTURE, PICTURE_END};
 use crate::hyphen::Hyphens;
 use alloc::vec::Vec;
+use mind::picture;
 
 /// A place a word may be broken at that the text itself gives; it is shown only there.
 const SOFT: char = '\u{AD}';
@@ -17,22 +18,39 @@ const ASIDE: usize = 36;
 const LAST: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Text, /** An empty line. */ Blank }
+pub enum Kind { Text, /** An empty line. */ Blank, /** A strip of a picture. */ Picture }
 
-/// A line of the screen: characters `from..to` of a block, the first of them the chapter's character `at`.
+/// A line of the screen: characters `from..to` of a block, the first of them the chapter's character `at`; or line `from`
+/// of a picture's `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Line { pub kind: Kind, pub block: usize, pub from: usize, pub to: usize, pub at: usize, pub indent: usize, pub hyphen: bool }
 
 /// A block's characters, and how they are shown.
-pub struct Shown { pub text: Vec<char>, pub look: Look, spans: Vec<crate::book::Span> }
+pub struct Shown { pub text: Vec<char>, pub look: Look, /** The cells of the picture it is. */ pub picture: Option<(usize, usize)>, spans: Vec<crate::book::Span> }
 
 impl Shown {
+    /// Whether a picture has words of its own, which stand under it.
+    pub fn worded(&self) -> bool { self.text.iter().copied().take(PICTURE.len()).eq(PICTURE.chars()) }
+    /// The link a character is in.
+    pub fn link(&self, i: usize) -> Option<usize> { self.tones(i).find_map(|tone| match tone { Tone::Link(link) => Some(link), _ => None }) }
     /// The tones of a character, from the outermost in.
     pub fn tones(&self, i: usize) -> impl Iterator<Item = Tone> + '_ { self.spans.iter().rev().filter(move |span| (span.from..span.to).contains(&i)).map(|span| span.tone) }
 }
 
 /// A chapter laid out.
 pub struct Laid { pub blocks: Vec<Shown>, pub lines: Vec<Line>, pub length: usize, pub width: usize }
+
+/// The pixels of a cell a picture is laid out for.
+const CELL: (usize, usize) = (8, 16);
+
+/// The cells a picture of so many pixels takes in at most `cols` by `rows`: never more than it has pixels for, `cell` of
+/// them in each.
+pub fn cells(size: (usize, usize), cell: (usize, usize), cols: usize, rows: usize) -> (usize, usize) {
+    let own = (size.0.div_ceil(cell.0).max(1), size.1.div_ceil(cell.1).max(1));
+    if own.0 <= cols && own.1 <= rows { return own; }
+    let (cols, rows) = (cols.min(own.0).max(1), rows.min(own.1).max(1));
+    match picture::fit(size, cols, rows) { (_, 0) => (cols, 1), fitted => fitted }
+}
 
 // The cells left of a block's lines, and the room they have.
 fn set(block: &Block, width: usize) -> (usize, usize) {
@@ -43,12 +61,13 @@ fn set(block: &Block, width: usize) -> (usize, usize) {
 }
 
 impl Laid {
-    pub fn new(blocks: &[Block], length: usize, width: usize, hyphens: &Hyphens) -> Self {
+    /// `rows`: the most lines a picture has with its words; with none it is only named.
+    pub fn new(blocks: &[Block], length: usize, width: usize, rows: usize, hyphens: &Hyphens) -> Self {
         let width = width.max(1);
         let (mut texts, mut lines) = (Vec::with_capacity(blocks.len()), Vec::new());
         for (index, block) in blocks.iter().enumerate() {
             if block.gap { lines.push(Line { kind: Kind::Blank, block: index, from: 0, to: 0, at: block.at, indent: 0, hyphen: false }); }
-            let text: Vec<char> = block.text.chars().collect();
+            let mut text: Vec<char> = block.text.chars().collect();
             let (left, room) = set(block, width);
             // A paragraph's first line is set in, and all but the first of a line of verse that is too long for the page.
             let step = if room > INDENT * 4 { INDENT } else { 0 };
@@ -56,7 +75,16 @@ impl Laid {
             let most = blocks.get(index + 1).map_or(usize::MAX, |next| next.at);
             let words = Some(hyphens).filter(|_| matches!(block.look, Look::Text));
             let mut pos = 0;
-            loop {
+            let picture = block.picture.filter(|_| rows > 0).map(|size| {
+                let worded = block.text.starts_with(PICTURE);
+                let cells = cells(size, CELL, room, rows - (worded && rows > 1) as usize);
+                lines.extend((0..cells.1).map(|row| Line { kind: Kind::Picture, block: index, from: row, to: cells.1, at: block.at, indent: left + (room - cells.0) / 2, hyphen: false }));
+                // Its words stand under it, without the marks around them.
+                if worded && text.last() == Some(&PICTURE_END) { text.pop(); }
+                pos = if worded { PICTURE.len() } else { text.len() };
+                cells
+            });
+            while picture.is_none() || pos < text.len() {
                 let stepped = if block.look == Look::Verse { pos > 0 } else { block.indent && pos == 0 };
                 let more = if stepped { step } else { 0 };
                 let (to, hyphen) = if block.fixed { fixed(&text, pos, room) } else { fill(&text, pos, room - more, words) };
@@ -67,15 +95,16 @@ impl Laid {
                 while pos < text.len() && (text[pos] == ' ' || text[pos] == SOFT) { pos += 1; }
                 if pos >= text.len() { break; }
             }
-            texts.push(Shown { text, look: block.look, spans: block.spans.clone() });
+            texts.push(Shown { text, look: block.look, picture, spans: block.spans.clone() });
         }
         Self { blocks: texts, lines, length, width }
     }
 
     /// The line `at` is on: the last that begins at it or before, the first of text if `at` is before them all.
     pub fn line_of(&self, at: usize) -> usize {
-        let after = self.lines.partition_point(|line| line.at <= at);
-        after.saturating_sub(1)
+        let line = self.lines.partition_point(|line| line.at <= at).saturating_sub(1);
+        // A picture's lines are all at one place: its first.
+        match self.lines.get(line) { Some(found) if found.kind == Kind::Picture => line - found.from, _ => line }
     }
 
     /// The characters a line shows, each with its place in the block.

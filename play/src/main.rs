@@ -12,7 +12,6 @@
 extern crate alloc;
 
 mod buttons;
-mod cover;
 mod layout;
 mod level;
 mod output;
@@ -24,13 +23,13 @@ mod view;
 use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
-use cover::Cover;
 use layout::{Act, Buttons, CLOSE, NOTHING};
 use mind::abi::BootInfo;
 use mind::input::Input;
 use mind::fs::own;
 use mind::keys::Key;
 use mind::mem::Pages;
+use mind::picture::Picture;
 use queue::{Kept, Repeat, LAST};
 use level::{Level, Levels};
 use output::{Output, BUFFER, FRAMES_PER_BUFFER, PRIME};
@@ -412,7 +411,7 @@ fn say_level(view: &mut View, track: &Track, link: usize) {
 
 // The cover in a file's tags on the screen, or none in its place; `between` is called while a large one is decoded.
 fn show_cover(view: &mut View, path: &str, picture: Option<Cow<[u8]>>, started: u64, between: &mut dyn FnMut()) {
-    let cover = picture.map(|picture| Cover::decode(&picture, between));
+    let cover = picture.map(|picture| Picture::decode(&picture, 0, view::COVER, between));
     match &cover {
         Some(Ok(cover)) => mind::println!("[PLAY] {}: A {} COVER OF {}x{} PIXELS, READ IN {} MS", path, cover.kind, cover.stored.0, cover.stored.1, (mind::time::monotonic_ns() - started) / 1_000_000),
         Some(Err(why)) => mind::println!("[PLAY] {}: ITS COVER IS NOT SHOWN: {}", path, why.to_ascii_uppercase()),

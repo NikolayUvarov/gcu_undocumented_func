@@ -158,6 +158,8 @@ pub mod alac; // Apple Lossless decoded from an MP4 file in memory for the audio
 #[cfg(feature = "alloc")]
 pub mod xml; // a bounded reader of XML for the books `read` shows (266-APP-0275)
 #[cfg(feature = "alloc")]
+pub mod picture; // a JPEG or PNG shrunk and drawn in cells, for play's covers and read's books (268-APP-0264, 266-APP-0276)
+#[cfg(feature = "alloc")]
 pub mod html; // safe HTML-to-text reducer and link extractor for mail and www (261-COM-0004)
 #[cfg(feature = "alloc")]
 pub mod mime; // RFC 5322, MIME, RFC 2047/2231 and format=flowed (261-COM-0004)

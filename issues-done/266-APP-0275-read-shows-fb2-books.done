@@ -43,5 +43,5 @@ The second stage of [266](../issues/266-a-reader-for-texts-and-books.md), withou
 - **Measured:** 29 books in the public domain, all of their text there as Python's XML reader counts it; the largest, 2.5 MB of XML, opens in 42 ms on the host ([knowledge/43](../knowledge/43-fictionbook-files.md)).
 
 **Not done, and named so:**
-- Pictures are named in their places and not shown: the next task of 266.
+- Pictures are named in their places and not shown: [266-APP-0276](266-APP-0276-the-pictures-of-fb2-books-in-read.done).
 - Not run: AArch64 in QEMU, a real machine, a finger on a phone. Books of other makers than one library's converter were not at hand; what they use was tested on documents of our own.

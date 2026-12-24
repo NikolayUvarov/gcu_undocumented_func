@@ -19,6 +19,10 @@ pub enum Tone { Strong, Emphasis, Code, Struck, /** What `Book::follow` is asked
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span { pub from: usize, pub to: usize, pub tone: Tone }
 
+/// What a picture's own words follow in the text that stands in its place, and what ends them.
+pub const PICTURE: &str = "[picture: ";
+pub const PICTURE_END: char = ']';
+
 /// A paragraph, or a line kept as it is in the file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Block {
@@ -37,6 +41,8 @@ pub struct Block {
     /// It stands at the right of the page, as an epigraph does.
     pub aside: bool,
     pub spans: Vec<Span>,
+    /// The size of the picture that is all of it, in pixels: the one its first span is followed to.
+    pub picture: Option<(usize, usize)>,
 }
 
 /// A line of the contents.
@@ -67,6 +73,8 @@ pub trait Book {
     fn name(&self) -> String { String::new() }
     fn contents(&self) -> &[Entry] { &[] }
     fn follow(&self, _link: usize) -> Target { Target::Nowhere }
+    /// The file of the picture a link leads to, as it is in the book.
+    fn picture(&self, _link: usize) -> Option<Vec<u8>> { None }
     /// What the format is called, and what of the file could not be read as it.
     fn format(&self) -> &'static str { "TEXT" }
     fn damaged(&self) -> usize { 0 }

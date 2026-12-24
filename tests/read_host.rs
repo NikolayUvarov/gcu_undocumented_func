@@ -1,6 +1,7 @@
 //! Host tests of `read`, the reader of texts (266-APP-0274): the encodings guessed and decoded, a text's lines joined
 //! into paragraphs, words broken at a line's end, pages, words found, and what is kept of a text; and of FB2 books
-//! (266-APP-0275): the description, titles, tones, verse, notes, contents, archives, and damaged documents.
+//! (266-APP-0275): the description, titles, tones, verse, notes, contents, archives, and damaged documents; and their
+//! pictures (266-APP-0276).
 //! Run: rustc --edition=2021 -O -C debug-assertions=on --test tests/read_host.rs -o <out> && <out>
 extern crate alloc;
 extern crate self as mind;
@@ -20,6 +21,18 @@ mod inflate;
 #[allow(dead_code)]
 #[path = "../libmind/src/zip.rs"]
 mod zip;
+#[allow(dead_code)]
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[allow(dead_code)]
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[allow(dead_code)]
+#[path = "../libmind/src/png.rs"]
+mod png;
+#[allow(dead_code)]
+#[path = "../libmind/src/picture.rs"]
+mod picture;
 #[path = "../read/src/book.rs"]
 mod book;
 #[path = "../read/src/charset.rs"]
@@ -41,14 +54,17 @@ mod layout;
 #[allow(dead_code)]
 #[path = "../read/src/pages.rs"]
 mod pages;
+#[path = "../read/src/pictures.rs"]
+mod pictures;
 #[path = "../read/src/text.rs"]
 mod text;
 
 use book::{Block, Book, Lines, Look, Place, Span, Target, Tone};
 use charset::Charset;
 use hyphen::Hyphens;
-use layout::{Kind, Laid};
+use layout::{cells, Kind, Laid};
 use pages::{Pager, Setting, Spot};
+use pictures::Pictures;
 use text::Text;
 
 // Our own words, of no one's book.
@@ -216,7 +232,7 @@ fn words_are_parted_by_the_rules() {
 }
 
 fn lines(block: Block, width: usize) -> Vec<String> {
-    let laid = Laid::new(&[block], 0, width, &Hyphens::new());
+    let laid = Laid::new(&[block], 0, width, 0, &Hyphens::new());
     laid.lines.iter().map(|line| " ".repeat(line.indent) + &laid.shown(line).map(|c| c.1).collect::<String>() + if line.hyphen { "-" } else { "" }).collect()
 }
 
@@ -227,7 +243,7 @@ fn lines_fit_and_nothing_is_lost() {
             for indent in [false, true] {
                 let got = lines(Block { text: paragraph.into(), indent, ..Block::default() }, width);
                 assert!(got.iter().all(|l| l.chars().count() <= width), "{} {:?}", width, got);
-                let laid = Laid::new(&[Block { text: paragraph.into(), indent, ..Block::default() }], 0, width, &Hyphens::new());
+                let laid = Laid::new(&[Block { text: paragraph.into(), indent, ..Block::default() }], 0, width, 0, &Hyphens::new());
                 let back: String = laid.lines.iter().flat_map(|l| laid.shown(l).map(|c| c.1).collect::<Vec<_>>()).filter(|c| *c != ' ').collect();
                 assert_eq!(back, paragraph.replace(' ', ""), "width {}", width);
                 assert!(laid.lines.windows(2).all(|p| p[0].at < p[1].at));
@@ -484,7 +500,7 @@ fn tones_and_links_of_a_book() {
     assert_eq!(book.follow(links(picture)[0]), Target::Picture);
     assert_eq!(book.follow(usize::MAX / 2), Target::Nowhere);
     // What is emphasised is found in the lines too, the innermost tone last.
-    let laid = Laid::new(&blocks, 0, 60, &Hyphens::new());
+    let laid = Laid::new(&blocks, 0, 60, 0, &Hyphens::new());
     let at = blocks[2].text.chars().position(|ch| ch == 'ч').expect("the word");
     assert_eq!(laid.blocks[2].tones(at).collect::<Vec<_>>(), [Tone::Emphasis, Tone::Strong]);
 }
@@ -492,7 +508,7 @@ fn tones_and_links_of_a_book() {
 #[test]
 fn titles_verse_and_epigraphs_are_set() {
     let hyphens = Hyphens::new();
-    let set = |block: Block, width| { let laid = Laid::new(&[block], 0, width, &hyphens); laid.lines.iter().map(|line| format!("{}{}", " ".repeat(line.indent), laid.shown(line).map(|ch| ch.1).chain(line.hyphen.then_some('-')).collect::<String>())).collect::<Vec<_>>() };
+    let set = |block: Block, width| { let laid = Laid::new(&[block], 0, width, 0, &hyphens); laid.lines.iter().map(|line| format!("{}{}", " ".repeat(line.indent), laid.shown(line).map(|ch| ch.1).chain(line.hyphen.then_some('-')).collect::<String>())).collect::<Vec<_>>() };
     let block = |look, text: &str| Block { look, text: String::from(text), ..Block::default() };
     assert_eq!(set(block(Look::Title, "Глава"), 25), ["          Глава"]);
     assert_eq!(set(block(Look::Title, "О необыкновенном путешествии"), 24), ["    О необыкновенном", "      путешествии"]);
@@ -574,6 +590,7 @@ fn is_whole(book: &dyn Book) -> usize {
             characters += count;
             for span in &block.spans { if let Tone::Link(link) = span.tone { if let Target::Place(place) | Target::Note(_, place) = book.follow(link) { assert!(place.chapter < book.chapters()); } } }
         }
+        for block in blocks.iter().filter(|block| block.picture.is_some()) { assert!(block.look == Look::Picture && matches!(block.spans[0].tone, Tone::Link(link) if book.follow(link) == Target::Picture && book.picture(link).is_some())); }
         assert!(length >= at);
         lengths.push(length);
     }
@@ -630,15 +647,152 @@ fn a_book_that_is_not_well_formed_is_read_as_far_as_it_goes() {
     assert_eq!(pager.page(&*book).columns[0].len(), 1);
 }
 
+fn image(name: &str) -> Vec<u8> { std::fs::read(format!("tests/data/images/{name}")).unwrap() }
+// As a file has it: in lines of 76 letters.
+fn base64(bytes: &[u8]) -> String {
+    let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for (i, three) in bytes.chunks(3).enumerate() {
+        if i > 0 && i % 19 == 0 { out.push_str("\r\n"); }
+        let bits = three.iter().fold(0usize, |bits, &b| bits << 8 | b as usize) << (8 * (3 - three.len()));
+        for letter in 0..4 { out.push(if letter > three.len() { '=' } else { letters[bits >> (18 - 6 * letter) & 63] as char }); }
+    }
+    out
+}
+fn binary(id: &str, bytes: &[u8]) -> String { format!("<binary content-type='image/x' id='{id}'>\n{}\n</binary>", base64(bytes)) }
+// The beginning of a PNG file of a size.
+fn png_of(width: u32, height: u32) -> Vec<u8> { [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &width.to_be_bytes(), &height.to_be_bytes()].concat() }
+fn pictures_of(book: &dyn Book) -> Vec<usize> { (0..book.chapters()).flat_map(|chapter| book.chapter(chapter).0).filter(|block| block.picture.is_some()).map(|block| match block.spans[0].tone { Tone::Link(link) => link, _ => unreachable!() }).collect() }
+
+// A book of our own with a cover and pictures between its words, in a paragraph alone and among its words.
+fn pictured() -> String {
+    format!("<FictionBook xmlns:l='x'><description><title-info><book-title>Маяк</book-title><coverpage><image l:href='#cover'/></coverpage></title-info></description><body><section><title><p><image l:href='#mark'/></p><p>Глава</p></title><p>До карты.</p><image l:href='#map' title='Карта берега'/><p> <image l:href='#mark'/> </p><p>Слово <image l:href='#mark'/> внутри.</p><image l:href='#gone'/><image l:href='#film'/><image/><image l:href='https://example.org/a.png'/><p>После.</p></section></body>{}{}{}{}</FictionBook>",
+        binary("map", &image("big.png")), binary("cover", &image("big.jpg")), binary("mark", &image("halves.png")), binary("film", b"GIF89a\x10\0\x10\0"))
+}
+
+#[test]
+fn a_books_pictures_are_found_and_read() {
+    let book = opened(pictured().as_bytes());
+    assert_eq!(lines_of(&*book, 0), ["Picture: [picture]", "| Title: Маяк"]);
+    assert_eq!(lines_of(&*book, 1), ["| Picture: [picture]", "Title: Глава", "| > Text: До карты.", "| Picture: [picture: Карта берега]", "| > Picture: [picture]", "> Text: Слово [picture] внутри.", "| Picture: [picture]", "| Picture: [picture]", "| Picture: [picture]", "| Picture: [picture]", "| > Text: После."]);
+    let sizes: Vec<_> = (0..2).flat_map(|chapter| book.chapter(chapter).0).filter(|block| block.look == Look::Picture).map(|block| block.picture).collect();
+    assert_eq!(sizes, [Some((160, 96)), Some((64, 40)), Some((160, 96)), Some((64, 40)), None, None, None, None]);
+    let links = pictures_of(&*book);
+    for (&link, name) in links.iter().zip(["big.jpg", "halves.png", "big.png", "halves.png"]) { assert!(book.picture(link) == Some(image(name)), "{name}"); }
+    // One among words, and those that are not there or are of another kind.
+    let follow = |block: &Block| match block.spans[0].tone { Tone::Link(link) => (book.follow(link), book.picture(link).map(|file| file.len())), _ => unreachable!() };
+    let blocks = book.chapter(1).0;
+    assert_eq!((follow(&blocks[5]), follow(&blocks[6]), follow(&blocks[7])), ((Target::Picture, Some(image("halves.png").len())), (Target::Nowhere, None), (Target::Picture, Some(10))));
+    assert_eq!((follow(&blocks[8]), follow(&blocks[9])), ((Target::Nowhere, None), (Target::Nowhere, None)));
+    // The characters of a chapter are as many whether it is read or gone through: its contents are in their places.
+    assert_eq!(book.contents().iter().map(|entry| (entry.title.as_str(), entry.place)).collect::<Vec<_>>(), [("Маяк", Place { chapter: 0, at: 0 }), ("Глава", Place { chapter: 1, at: 0 })]);
+    // Each is read once for a size, and the oldest is let go.
+    let mut pictures = Pictures::default();
+    let (cover, mark) = (links[0], links[1]);
+    let read = pictures.read(&*book, cover, (80, 80), 0).as_ref().unwrap();
+    assert_eq!((read.kind, read.stored, (read.width, read.height), read.dots.len()), ("JPEG", (160, 96), (80, 48), 80 * 48));
+    assert!(pictures.get(cover, (80, 80)).is_some() && pictures.get(cover, (80, 81)).is_none() && pictures.get(mark, (80, 80)).is_none());
+    assert_eq!(pictures.read(&*book, 0, (8, 8), 0).as_ref().err(), Some(&"it is not in the book"));
+    pictures.read(&*book, mark, (2048, 1024), 0).as_ref().unwrap();
+    assert!(pictures.get(cover, (80, 80)).is_none() && pictures.get(mark, (2048, 1024)).is_some());
+    pictures.read(&*book, cover, (80, 80), 0).as_ref().unwrap();
+    assert!(pictures.get(mark, (2048, 1024)).is_some(), "what it has of dots counts, not what it might");
+}
+
+#[test]
+fn pictures_are_laid_out_with_their_words() {
+    // Never larger than its pixels, in the shape it has, a cell at least.
+    for (size, cols, rows, wanted) in [((600, 800), 76, 46, (69, 46)), ((600, 800), 40, 46, (39, 26)), ((160, 96), 76, 46, (20, 6)), ((120, 40), 76, 46, (15, 3)), ((600, 8), 76, 46, (75, 1)), ((3, 2), 76, 46, (1, 1)), ((8, 4000), 76, 46, (1, 46)), ((4096, 1), 10, 1, (10, 1)), ((16, 16), 76, 46, (2, 1))] {
+        assert_eq!(cells(size, (8, 16), cols, rows), wanted, "{size:?} {cols} {rows}");
+    }
+    // In cells of two dots across and down, whose picture's pixels are as many.
+    assert_eq!((cells((900, 500), (2, 4), 80, 24), cells((60, 40), (2, 4), 80, 24)), ((79, 22), (30, 10)));
+    let hyphens = Hyphens::new();
+    let block = |text: &str| Block { text: text.into(), at: 100, gap: true, look: Look::Picture, picture: Some((160, 96)), ..Block::default() };
+    let laid = Laid::new(&[block("[picture: Карта берега]"), Block { text: "После.".into(), at: 130, ..Block::default() }], 136, 40, 20, &hyphens);
+    let shape: Vec<_> = laid.lines.iter().map(|line| (line.kind, line.from, line.to, line.at, line.indent)).collect();
+    assert_eq!(shape[..3], [(Kind::Blank, 0, 0, 100, 0), (Kind::Picture, 0, 6, 100, 10), (Kind::Picture, 1, 6, 100, 10)]);
+    assert_eq!(shape[7..], [(Kind::Text, 10, 22, 110, 14), (Kind::Text, 0, 6, 130, 0)]);
+    assert_eq!((laid.shown(&laid.lines[7]).map(|c| c.1).collect::<String>(), laid.blocks[0].picture), ("Карта берега".into(), Some((20, 6))));
+    assert_eq!([100, 105, 110, 115, 130].map(|at| laid.line_of(at)), [1, 1, 7, 7, 8]);
+    // Without words it has no line of text; where pictures are not shown, or its size is not known, it is named.
+    assert!(Laid::new(&[block("[picture]")], 109, 40, 20, &hyphens).lines[1..].iter().all(|line| line.kind == Kind::Picture));
+    for (block, rows) in [(block("[picture]"), 0), (Block { picture: None, ..block("[picture]") }, 20)] {
+        let laid = Laid::new(&[block], 109, 40, rows, &hyphens);
+        assert_eq!((laid.lines.len(), laid.shown(&laid.lines[1]).map(|c| c.1).collect::<String>()), (2, "[picture]".into()));
+    }
+    // It and its words fit on a page, however low.
+    for rows in 1..30 { assert!(Laid::new(&[Block { gap: false, picture: Some((600, 2000)), ..block("[picture: Башня]") }], 116, 40, rows, &hyphens).lines.len() <= rows.max(2), "{rows}"); }
+}
+
+#[test]
+fn a_picture_is_not_parted_and_nothing_is_passed_over() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = move |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below.max(1) };
+    let mut parted = 0;
+    for _ in 0..60 {
+        let sizes: Vec<(u32, u32)> = (0..6).map(|_| (1 + random(900) as u32, 1 + random(900) as u32)).collect();
+        let body: String = (0..40).map(|i| match random(4) {
+            0 => format!("<image l:href='#p{}'{}/>", random(6), if random(2) == 0 { " alt='Рисунок к главе'" } else { "" }),
+            1 if i % 9 == 0 => format!("</section><section><title><p>Глава {i}</p></title>"),
+            n => format!("<p>{}</p>", "Свет виден с моря далеко. ".repeat(n * 3)),
+        }).collect();
+        let binaries: String = sizes.iter().enumerate().map(|(i, &(w, h))| binary(&format!("p{i}"), &png_of(w, h))).collect();
+        let book = opened(format!("<FictionBook><body><section>{body}</section></body>{binaries}</FictionBook>").as_bytes());
+        let setting = Setting { width: 10 + random(80), rows: 1 + random(50), columns: 1 + random(2) };
+        let mut pager = Pager::new();
+        pager.set(&*book, setting);
+        let (mut read, mut tops) = (Vec::new(), vec![pager.place()]);
+        loop {
+            let page = pager.page(&*book);
+            for column in &page.columns {
+                let lines: Vec<_> = column.iter().map(|&spot| (spot, pager.line(&*book, spot).unwrap())).collect();
+                assert!(lines.len() <= setting.rows);
+                // A picture that begins or ends in a column is whole in it.
+                for (i, (_, line)) in lines.iter().enumerate().filter(|(_, (_, line))| line.kind == Kind::Picture) {
+                    assert!(i >= line.from && i - line.from + line.to <= lines.len(), "{setting:?} {i} {line:?} of {}", lines.len());
+                }
+                read.extend(column.iter().copied());
+            }
+            parted += page.columns.iter().rev().skip(1).any(|column| column.len() < setting.rows) as usize;
+            if !pager.next(&*book) { break; }
+            tops.push(pager.place());
+        }
+        let all: Vec<Spot> = (0..book.chapters()).flat_map(|chapter| { let laid = pager.chapter(&*book, chapter); laid.lines.iter().enumerate().filter(|(_, line)| line.kind != Kind::Blank).map(|(line, _)| Spot { chapter, line }).collect::<Vec<_>>() }).collect();
+        read.retain(|&spot| pager.line(&*book, spot).unwrap().kind != Kind::Blank);
+        assert_eq!(read, all, "each line once, in order");
+        // From the end back with no pages remembered: each page goes on to the one it was left from.
+        pager.end(&*book);
+        assert!(pager.page(&*book).next.is_none());
+        loop {
+            let was = pager.page(&*book).columns[0][0];
+            if !pager.previous(&*book) { break; }
+            let page = pager.page(&*book);
+            let first = page.columns[0][0];
+            let blank = |from: Spot| from.chapter == was.chapter && (from.line..was.line).all(|line| pager.line(&*book, Spot { line, ..was }).unwrap().kind == Kind::Blank);
+            assert!(first < was && page.next.is_none_or(blank), "{setting:?}: {first:?} {:?} {was:?}", page.next);
+        }
+        assert_eq!(pager.place(), Place::default());
+        // Shown when it is asked for, wherever it is.
+        for &spot in all.iter().step_by(7) {
+            let place = Place { chapter: spot.chapter, at: pager.line(&*book, spot).unwrap().at };
+            pager.show(&*book, place);
+            assert!(pager.shows(&*book, place), "{setting:?} {place:?}");
+        }
+    }
+    assert!(parted > 40, "{parted}");
+}
+
 #[test]
 fn mutated_books_are_read_without_a_crash() {
     let mut seed = 0x9E37_79B9_7F4A_7C15u64;
     let mut random = move |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below.max(1) };
     let long = LIGHTHOUSE.replace("<p>После карты.</p>", &"<p>После карты <emphasis>долго</emphasis>.</p>".repeat(1500));
     let archive = stored(&[(b"book.fb2", LIGHTHOUSE.as_bytes())]);
+    let pictured = pictured();
     let mut fb2 = 0;
     for round in 0..6000 {
-        let from: &[u8] = match round % 30 { 0 => long.as_bytes(), 1..=5 => &archive, _ => LIGHTHOUSE.as_bytes() };
+        let from: &[u8] = match round % 30 { 0 => long.as_bytes(), 1..=5 => &archive, 6..=11 => pictured.as_bytes(), _ => LIGHTHOUSE.as_bytes() };
         let mut bytes = from.to_vec();
         for _ in 0..random(8) + 1 {
             let at = random(bytes.len());
@@ -658,6 +812,7 @@ fn mutated_books_are_read_without_a_crash() {
         if round % 10 == 0 {
             let mut pager = Pager::new();
             pager.set(&*book, Setting { width: 30 + random(50), rows: 5 + random(30), columns: 1 + random(2) });
+            for link in pictures_of(&*book) { let _ = Pictures::default().read(&*book, link, (1 + random(200), 1 + random(200)), 0); }
             let mut pages = 1;
             while pager.next(&*book) { pages += 1; assert!(pages < 20_000); }
             pager.go_thousandths(&*book, random(1001));
