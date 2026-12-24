@@ -680,6 +680,11 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         self.tx_check.polls += 1;
         self.tx_check.step = "COPY";
         self.tx_check.copied = self.tx.reap(self.io, self.dma).map_err(|_| Error::Transport)?;
+        self.tx_notices(start)?;
+        self.tx.finish(self.dma).map_err(|_| Error::Transport)
+    }
+
+    fn tx_notices(&mut self, start: usize) -> Result<(), Error> {
         self.tx_check.step = "STATUS";
         let before = self.htt;
         self.defer_since(true, Some(start))?;
@@ -695,7 +700,28 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             }
             result?;
         }
-        self.tx.finish(self.dma).map_err(|_| Error::Transport)
+        Ok(())
+    }
+
+    // Only the paired bench observes one more window. Never finish or reuse an expired descriptor.
+    fn expired_data(&mut self, start: usize) -> Result<Option<DataStatus>, Error> {
+        let mut step = "TIMEOUT";
+        if self.measured.is_some() && self.tx_check.copied && self.tx_check.status.is_none()
+            && self.tx_check.elapsed < WAIT * 2 {
+            self.tx_check.polls += 1;
+            let notices = self.tx_notices(start.wrapping_add(WAIT));
+            self.tx_check.deferred = self.queue.count;
+            self.tx_check.elapsed = (self.now)().wrapping_sub(start);
+            match notices {
+                Err(_) => step = "LATE INVALID",
+                Ok(()) if self.tx_check.status.is_some() => step = "LATE STATUS",
+                Ok(()) if self.tx_check.elapsed < WAIT * 2 => return Ok(None),
+                Ok(()) => {}
+            }
+        }
+        self.tx_check.step = step;
+        self.poison();
+        Err(Error::Transport)
     }
 
     fn transmit(&mut self, eth: &[u8], no_encrypt: bool) -> Result<bool, Error> {
@@ -802,11 +828,7 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
         if self.failed { return Err(Error::Transport); }
         let Some(start) = self.data_since else { return Ok(None); };
         self.tx_check.elapsed = (self.now)().wrapping_sub(start);
-        if self.tx_check.elapsed >= WAIT {
-            self.tx_check.step = "TIMEOUT";
-            self.poison();
-            return Err(Error::Transport);
-        }
+        if self.tx_check.elapsed >= WAIT { return self.expired_data(start); }
         let result = self.tx_progress(start);
         self.tx_check.deferred = self.queue.count;
         let status = match (result, self.tx_check.status) {

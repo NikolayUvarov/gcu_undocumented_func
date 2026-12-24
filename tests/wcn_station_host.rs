@@ -380,12 +380,35 @@ fn busy_repeats_and_latency_follow_the_descriptor_across_minutes() {
     for us in [59_999_000, 59_999_999, 60_000_000] { t.busy(us); }
     assert_eq!(std::mem::take(&mut t.sample), Sample { repeated: 1, ..Sample::default() });
     t.busy(60_000_001);
-    assert_eq!(t.completed(60_001_000), Some((1, 3, 2_100)));
-    assert_eq!(t.completed(60_001_010), None);
+    assert_eq!(t.completed(60_001_000, true), Some((1, 3, 2_100)));
+    assert_eq!(t.completed(60_001_010, false), None);
     t.posted(60_001_100);
     t.busy(60_001_101);
-    assert_eq!(t.completed(60_001_200), Some((2, 3, 100)));
-    assert_eq!(t.sample, Sample { repeated: 1, completed: 2, sum_us: 2_200, max_us: 2_100 });
+    assert_eq!(t.completed(60_001_200, false), Some((2, 3, 100)));
+    let mut bins = [0; 26];
+    bins[0] = 1;
+    assert_eq!(t.sample, Sample { repeated: 1, completed: 2, sum_us: 2_200, max_us: 2_100, ack: bins, other: bins });
+}
+
+#[test]
+fn latency_bins_split_status_at_exact_boundaries_and_count_after_twenty() {
+    let mut t = station_events::Timing::default();
+    t.joined(1);
+    for i in 0..25 {
+        t.posted(1);
+        t.completed(1 + i * 20_000, true);
+        t.posted(1);
+        t.completed((i + 1) * 20_000, false);
+    }
+    for age in [500_000, 900_000] {
+        t.posted(1);
+        assert_eq!(t.completed(1 + age, false), None);
+    }
+    let s = std::mem::take(&mut t.sample);
+    assert_eq!(&s.ack[..25], &[1; 25]);
+    assert_eq!(&s.other[..25], &[1; 25]);
+    assert_eq!((s.ack[25], s.other[25], s.completed), (0, 2, 52));
+    assert_eq!(t.sample, station_events::Sample::default());
 }
 
 #[test]
@@ -394,15 +417,15 @@ fn first_twenty_timings_restart_at_link_up_without_carrying_a_stale_post() {
     t.joined(1_000);
     for n in 1..=22 {
         t.posted(1_000 + n * 100);
-        let r = t.completed(1_020 + n * 100);
+        let r = t.completed(1_020 + n * 100, true);
         assert_eq!(r.is_some(), n <= 20);
     }
     t.posted(3_500);
     t.busy(3_600);
     t.joined(3_650);
     t.busy(3_700);
-    assert_eq!(t.completed(3_800), None);
+    assert_eq!(t.completed(3_800, false), None);
     t.posted(4_000);
-    assert_eq!(t.completed(5_000), Some((1, 1, 1_000)));
+    assert_eq!(t.completed(5_000, true), Some((1, 1, 1_000)));
     assert_eq!((t.sample.completed, t.sample.repeated), (23, 0));
 }
