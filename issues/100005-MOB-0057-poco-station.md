@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-24, B125 lost 128 of 309 data ACKs, CLEAR FLOW recovery open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-24, B127 lost 77 of 1,105 data ACKs, completion and rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -604,3 +604,7 @@ a second paired slot before attributing a cause.
 ### B125, 2026-12-24 UTC
 
 The A124 radio also stopped on standby with USB still selected. On B125 the first completed run of nine consecutive missing ACKs spanned 89820 ms to recovery. The later sample reached 128 missing ACKs in 309 ordinary completions. No WCN stop during this relay pause. [Handset run](../docs/boards/poco-c40-wifi.md#a124-on-standby-and-b125-over-usb-2026-12-24-utc).
+
+### A126 and B127, 2026-12-24 UTC
+
+[A126 and B127 on the handset](../docs/boards/poco-c40-wifi.md#a126-and-b127-usb-and-wi-fi-2026-12-24-utc). Both paired versions confirmed via USB. Both returned three new logs per Wi-Fi interval twice and restored USB priority. B127 isolated 60 lost replies between WLAN and the stack in ten minutes. Saved association only.
