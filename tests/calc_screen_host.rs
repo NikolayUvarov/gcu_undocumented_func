@@ -84,6 +84,8 @@ mod screen;
 mod script;
 #[path = "../calc/src/sieve.rs"]
 mod sieve;
+#[path = "../calc/src/text_form.rs"]
+mod text_form;
 #[path = "../libmind/src/tui/mod.rs"]
 mod tui;
 #[path = "../libmind/src/util.rs"]
@@ -591,7 +593,8 @@ fn disk(screen: &mut Screen, disk: &mut BTreeMap<String, Vec<u8>>, mut outcome: 
         outcome = screen.saved(Ok(len));
     }
     match outcome {
-        Outcome::Open(path) => match disk.get(&path).map(|bytes| files::open(bytes, &path, false, Locale::default())) { Some(Ok(opened)) => screen.opened(opened), Some(Err(why)) => screen.refused(why.into()), None => screen.refused("none".into()) },
+        Outcome::Open(path) => match disk.get(&path).map(|bytes| files::open(bytes, &path, false, Locale::default(), Default::default())) { Some(Ok(opened)) => screen.opened(opened), Some(Err(why)) => screen.refused(why.into()), None => screen.refused("none".into()) },
+        Outcome::Read(path) => match disk.get(&path) { Some(bytes) => screen.text(bytes.clone()), None => screen.refused("none".into()) },
         Outcome::List(dir) => screen.listed(&dir, disk.keys().filter_map(|path| path.strip_prefix(&dir)).map(|name| chooser::Entry { name: name.trim_start_matches('/').into(), dir: false }).collect()),
         other => return other,
     }
@@ -721,10 +724,10 @@ fn files_are_opened_and_saved() {
     assert!(matches!(outcome, Outcome::Save { sure: true, .. }), "{}", s.status());
     disk(&mut s, &mut files, outcome);
     assert!(s.status().contains("SAID=Saved") && xlsx::is(&files["ram:theirs.xlsm"]));
-    let opened = files::open(&files["ram:theirs.xlsm"], "ram:theirs.xlsm", false, Locale::default()).unwrap();
+    let opened = files::open(&files["ram:theirs.xlsm"], "ram:theirs.xlsm", false, Locale::default(), Default::default()).unwrap();
     assert_eq!((opened.book.shown(at("B2")).0, opened.book.shown(at("A1")).0, opened.file.kind), ("77".into(), was, files::Kind::Xlsx(xlsx::Sort { macros: true, template: false })));
     // Under a name of another kind it is what its bytes say.
-    assert_eq!(files::open(&files["ram:theirs.xlsm"], "ram:theirs.ods", false, Locale::default()).unwrap().file.kind, files::Kind::Xlsx(xlsx::Sort::default()));
+    assert_eq!(files::open(&files["ram:theirs.xlsm"], "ram:theirs.ods", false, Locale::default(), Default::default()).unwrap().file.kind, files::Kind::Xlsx(xlsx::Sort::default()));
     disk(&mut s, &mut files, Outcome::Open("ram:theirs.ods".into()));
     // What is no table.
     let locked: Vec<u8> = b"\xD0\xCF\x11\xE0 and more ".iter().copied().chain("EncryptedPackage".bytes().flat_map(|b| [b, 0])).chain([0; 9]).collect();
@@ -745,6 +748,77 @@ fn files_are_opened_and_saved() {
     let outcome = enter(&mut s);
     disk(&mut s, &mut files, outcome);
     assert_eq!(String::from_utf8(files["ram:win.csv"].clone()).unwrap(), "Чай;1,5\r\nКофе;2,25\r\nСахар;3,5\r\n");
+}
+
+#[test]
+fn a_text_is_read_another_way() {
+    let (mut s, mut files) = (new(), BTreeMap::new());
+    s.root = "ram:".into();
+    let another = |s: &mut Screen, files: &mut BTreeMap<String, Vec<u8>>| { press(s, f(9)); for _ in 0..5 { press(s, KEY_DOWN); } let outcome = enter(s); disk(s, files, outcome) };
+    // Only a text has another way.
+    another(&mut s, &mut files);
+    assert!(s.status().contains("WRONG=only a text, such as a .csv file"), "{}", s.status());
+    // KOI8-R that was taken for Windows-1251, bars for semicolons, and the other order of dates.
+    files.insert("ram:odd.csv".into(), b"\xEB\xCF\xC6\xC5~1,5~3/4/2026\n\xFE\xC1\xCA~2,25~24/12/2026\n".to_vec());
+    disk(&mut s, &mut files, Outcome::Open("ram:odd.csv".into()));
+    assert!(s.status().contains("Another way: File, How the text is read"), "{}", s.status());
+    another(&mut s, &mut files);
+    assert!(s.status().ends_with("DIALOG=TEXT") && seen(&mut s, "How the text is read") && seen(&mut s, "◄ KOI8-R"), "{}", s.status());
+    // Down to the sign, which is the one once it is typed; the rows under it follow.
+    press(&mut s, KEY_DOWN);
+    typed(&mut s, "~");
+    assert!(seen(&mut s, "◄ the sign below") && seen(&mut s, "Кофе│1,5 │2026-03-04"), "{:#?}", draw(&mut s, 80, 25).0);
+    for _ in 0..2 { press(&mut s, KEY_DOWN); }
+    press(&mut s, KEY_RIGHT);
+    assert!(seen(&mut s, "Кофе│ 1.5│2026-03-04") && seen(&mut s, "Чай │2.25│24/12/2026"), "{:#?}", draw(&mut s, 80, 25).0);
+    press(&mut s, KEY_DOWN);
+    press(&mut s, KEY_RIGHT);
+    assert!(seen(&mut s, "Кофе│ 1.5│2026-04-03") && seen(&mut s, "Чай │2.25│2026-12-24"), "{:#?}", draw(&mut s, 80, 25).0);
+    enter(&mut s);
+    assert!(s.status().contains("SHOWN=Кофе") && s.status().contains("SAID=Text parted by the sign ~, in KOI8-R"), "{}", s.status());
+    assert_eq!((*s.work.book.value(at("B2"))).clone(), Value::Number(2.25));
+    // It is written with the same signs, in UTF-8; the dialog knows how it was read, and how it is written since.
+    goto(&mut s, "B1");
+    typed(&mut s, "7.5\n");
+    press(&mut s, f(4));
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
+    assert_eq!(String::from_utf8(files["ram:odd.csv"].clone()).unwrap(), "Кофе~7,5~2026-04-03\nЧай~2,25~2026-12-24\n");
+    another(&mut s, &mut files);
+    for words in ["◄ the sign below", "◄ UTF-8", "◄ 1,5", "◄ 24/12/2026", "Кофе│ 7.5│2026-04-03"].map(|words| words.replace("◄ UTF-8", "  UTF-8")) { assert!(seen(&mut s, &words), "{words}: {:#?}", draw(&mut s, 80, 25).0); }
+    // The mouse: the right half of a line is the next choice; the sheet stays till Enter.
+    let (lines, ..) = draw(&mut s, 80, 25);
+    let y = lines.iter().position(|line| line.contains("Encoding")).unwrap();
+    s.pointer(50, y, POINTER_LEFT, 0, 0);
+    s.pointer(50, y, 0, 0, 0);
+    assert!(seen(&mut s, "UTF-16 LE"));
+    // What cannot be read so stays in the dialog and says why.
+    press(&mut s, KEY_UP);
+    press(&mut s, KEY_BACKSPACE);
+    assert!(seen(&mut s, "type the sign between the cells"), "{:#?}", draw(&mut s, 80, 25).0);
+    enter(&mut s);
+    assert!(s.status().contains("DIALOG=TEXT"), "{}", s.status());
+    typed(&mut s, "\"");
+    assert!(seen(&mut s, "quotes are around a cell"));
+    press(&mut s, KEY_ESC);
+    assert!(s.status().contains("AT=B2 SELECTED=B2 SHOWN=2.25") && !s.status().contains("DIALOG="), "{}", s.status());
+    // A changed book is asked about first.
+    typed(&mut s, "9\n");
+    another(&mut s, &mut files);
+    assert!(s.status().contains("DIALOG=UNSAVED"), "{}", s.status());
+    press(&mut s, KEY_RIGHT);
+    let outcome = enter(&mut s);
+    assert_eq!(outcome, Outcome::Read("ram:odd.csv".into()));
+    disk(&mut s, &mut files, outcome);
+    assert!(s.status().contains("DIALOG=TEXT") && s.work.modified());
+    enter(&mut s);
+    assert!(!s.work.modified() && !s.status().contains("DIALOG="), "{}", s.status());
+    // A workbook has no such things to say.
+    let refused = files::open(&std::fs::read("tests/data/calc/libreoffice.ods").unwrap(), "a.csv", false, Locale::default(), csv::Reading { comma: Some(true), ..Default::default() });
+    assert!(refused.err().unwrap().contains("a workbook and no text"));
+    // It is drawn wherever there is little room.
+    another(&mut s, &mut files);
+    for (cols, rows) in [(80, 25), (40, 12), (45, 60), (20, 6), (1, 1), (200, 60)] { draw(&mut s, cols, rows); }
 }
 
 /// All there is in a book, for comparing.
@@ -1242,7 +1316,7 @@ fn colours_bars_and_signs_are_drawn() {
     // Another book has nothing of what was worked out for this one.
     let mut other = new();
     for plain in [false, true] {
-        let mut opened = files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "x.ods", false, Locale::default()).unwrap();
+        let mut opened = files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "x.ods", false, Locale::default(), Default::default()).unwrap();
         // One rule left, that goes for no cell.
         if plain { let mut look = opened.book.sheet(0).unwrap().look.clone(); look.rules.drain(..40); opened.book.set_look(0, look); }
         other.opened(opened);
@@ -1424,8 +1498,8 @@ fn any_keys_on_any_screen() {
         let mut s = Screen::new(Work::new(Book::new("Sheet1", Locale::default())));
         s.system = round % 2 == 0;
         // Every kind of format by a condition to go about in.
-        if round % 4 == 2 { s.opened(files::open(&std::fs::read("tests/data/calc/charts.ods").unwrap(), "charts.ods", false, Locale::default()).unwrap()); }
-        if round % 4 == 1 { s.opened(files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "rules.ods", false, Locale::default()).unwrap()); }
+        if round % 4 == 2 { s.opened(files::open(&std::fs::read("tests/data/calc/charts.ods").unwrap(), "charts.ods", false, Locale::default(), Default::default()).unwrap()); }
+        if round % 4 == 1 { s.opened(files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "rules.ods", false, Locale::default(), Default::default()).unwrap()); }
         let (mut cols, mut rows) = (80, 25);
         for _ in 0..1500 {
             if dice(50) == 0 { (cols, rows) = [(80, 25), (160, 50), (1, 1), (20, 6), (12, 9), (300, 4), (45, 80)][dice(7) as usize]; }
@@ -1444,7 +1518,7 @@ fn any_keys_on_any_screen() {
             match &outcome {
                 Outcome::Chart(id) => s.show_chart(*id),
                 Outcome::List(dir) => s.listed(dir, vec![chooser::Entry { name: "a.csv".into(), dir: false }, chooser::Entry { name: "d".into(), dir: true }]),
-                Outcome::Open(path) => s.opened(files::open(b"1;2\n3;4\n", path, dice(2) == 0, Locale::default()).unwrap()),
+                Outcome::Open(path) => s.opened(files::open(b"1;2\n3;4\n", path, dice(2) == 0, Locale::default(), Default::default()).unwrap()),
                 Outcome::Save { path, sure } => if !sure && dice(2) == 0 { s.exists(path.clone()); } else { let bytes = s.bytes(None).len(); s.saved(if dice(3) == 0 { Err("no".into()) } else { Ok(bytes) }); },
                 _ => {}
             }
@@ -1548,7 +1622,7 @@ fn charts_are_made_and_shown() {
     assert_eq!(files::lost(&s.work.book, 0, kind("a.xlsx")), Vec::<String>::new());
     for path in ["a.xlsx", "a.ods"] {
         s.file.kind = kind(path);
-        let opened = files::open(&s.bytes(None), path, false, Locale::default()).unwrap();
+        let opened = files::open(&s.bytes(None), path, false, Locale::default(), Default::default()).unwrap();
         assert_eq!(opened.said, "With 2 charts: F11 on their sheet");
         s.opened(opened);
         assert_eq!(s.work.look().charts.len(), 2);
@@ -1580,7 +1654,7 @@ fn what_a_script_asks_for() {
     let job = |arguments: &str| script::read(arguments).expect(arguments);
     for none in ["", "data/costs.ods", "data/", "data/--line.ods", "data/a--line b"] { assert_eq!(script::read(none), None, "{none}: with a screen"); }
     let values = |words: &[&str]| What::Values(words.iter().map(|&word| word.into()).collect());
-    let of = |file: &str, sheet: Option<&str>, what: What| Ok(Job { file: file.into(), sheet: sheet.map(Into::into), what });
+    let of = |file: &str, sheet: Option<&str>, what: What| Ok(Job { file: file.into(), sheet: sheet.map(Into::into), what, reading: Default::default() });
     assert_eq!(job("data/costs.ods --line B3"), of("data/costs.ods", None, values(&["B3"])));
     assert_eq!(job("data/my costs.ods  --line  B3 Sheet2!A1:C4   Total "), of("data/my costs.ods", None, values(&["B3", "Sheet2!A1:C4", "Total"])));
     assert_eq!(job("a.ods --line 'My sheet'!A1 'It''s, that'!B2 C3"), of("a.ods", None, values(&["'My sheet'!A1", "'It''s, that'!B2", "C3"])));
@@ -1601,7 +1675,12 @@ fn what_a_script_asks_for() {
     assert_eq!(saved("ram:a.csv --line --to b.ods").0, "ram:b.ods");
     assert_eq!(saved("ram:a.csv --line --to ram:x/b.ods").0, "ram:x/b.ods");
     assert_eq!(saved("a.csv --line --to b.ods").0, "b.ods");
+    let reading = |arguments: &str| job(arguments).unwrap().reading;
+    assert_eq!(reading("a.csv --line --separator semicolon --encoding cp866 --decimal comma --dates day B3"), csv::Reading { separator: Some(';'), charset: Some(charset::Charset::Cp866), comma: Some(true), day_first: Some(true) });
+    assert_eq!(reading("a.csv --line --to b.ods --separator ~ --decimal point"), csv::Reading { separator: Some('~'), comma: Some(false), ..Default::default() });
+    assert_eq!(["tab", "bar", "space", ",", "\" \""].map(|word| reading(&format!("a.csv --line --separator {word} B3")).separator.unwrap()), ['\t', '|', ' ', ',', ' ']);
     for (wrong, why) in [
+        ("a.csv --line --separator", "--separator takes"), ("a.csv --line --separator ab B1", "--separator takes"), ("a.csv --line --separator \"\"\"\" B1", "--separator takes"), ("a.csv --line --encoding latin1 B1", "takes one of UTF-8, UTF-16 LE"), ("a.csv --line --decimal dot B1", "point or comma"), ("a.csv --line --dates year B1", "month or day"),
         ("--line B3", "the file comes before"), ("data/ --line B3", "the file comes before"), ("a.ods --line", "nothing is asked"), ("a.ods --line --sheet X", "nothing is asked"), ("a.ods --line --sheet", "one name"),
         ("a.ods --line --to", "--to takes"), ("a.ods --line --to b.pdf", "ends with"), ("a.ods --line --to a.ods", "another file"), ("data/a.ods --line --to DATA/A.ODS", "another file"), ("a.ods --line --to csv B3", "values go without"),
         ("a.ods --line --chart", "--chart takes"), ("a.ods --line --sheets --to csv", "--to is not known, or not with"), ("a.ods --line --eval B3", "--eval is not known"), ("a.ods --line \"B3", "not closed"), ("a.ods --line 'B3", "not closed"),

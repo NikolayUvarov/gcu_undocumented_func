@@ -1,0 +1,35 @@
+# 259-APP-0303 — How a text table is read, said by hand — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.5, MC-12.1, MC-12.3
+
+The fourteenth step of [259](../issues/259-spreadsheet.md), after [`calc`'s files](259-APP-0291-calc-opens-and-saves-files.done) and [`calc` for scripts](259-APP-0298-calc-for-scripts.done).
+
+## Problem
+
+A CSV file does not say what parts its cells, which encoding it is in, or whether `1,5` is a number. `calc` finds that out (259-APP-0291), and what it finds is right for most files. Where it is wrong there was nothing to be done: the cells were parted by the wrong sign, or their letters were not those of the text. `3/4/2026` was the 4th of March for everybody, without a word.
+
+## Plan
+
+1. What is said by hand goes before what is found out; what is not said is found out as before.
+2. A dialog that shows the first rows as they come out, so that nobody has to guess what a choice does.
+3. The same for scripts, as options.
+
+## Acceptance criteria
+
+- A file with a separator, an encoding, a decimal sign and an order of dates other than those found is read right after a choice in the dialog, and saved with the same signs.
+- A script reads it so by its options.
+- What cannot be said (a quote as a separator, an encoding of a workbook) is refused with the reason.
+
+## Resolution
+
+- `calc/src/csv.rs`: `Reading` holds the separator, the encoding, the decimal sign and which number of `3/4/2026` is the day, each of them said or not. `first` reads the first rows alone, from at most 64 KiB, by the same code as the whole.
+- `calc/src/text_form.rs`: the dialog "How the text is read" in the File menu. It parts cells by tabs, semicolons, bars, commas or any sign that is typed. Under the choices are the first ten rows as the sheet will have them, numbers and dates at the right. Enter reads the file again; a changed book is asked about first.
+- `calc/src/files.rs`: a file knows how it was read, so the dialog begins with that. The line shown when a text is opened names the menu's item.
+- `calc/src/script.rs`: `--separator`, `--encoding`, `--decimal`, `--dates`.
+- [docs/tools](../docs/tools/README.md) (4.22) in both languages, [knowledge/49](../knowledge/49-spreadsheets.md).
+- **Tested here (2026-12-24, x86-64):**
+  - Host tests: `a_text_read_as_it_is_said` in `tests/calc_files_host.rs` (separators, a sign of one's own, numbers in quotes, one set of bytes in three encodings, a mark where another encoding is said, both orders of dates, the first rows against the whole of 90 000) and `a_text_is_read_another_way` in `tests/calc_screen_host.rs` (the dialog by keys and by the mouse, saved and opened in it again, refusals, small screens). All four of `calc`'s host files pass.
+  - `calc_text_check` in the `edit` suite, in QEMU without KVM, and all other checks of `calc`: a table in KOI8-R parted by `~`, read by a script and through the dialog, and saved. The whole suite `edit`: running when this was committed.
+  - `calc` builds for both architectures without warnings.
+- **Not done:** the choice is for reading. A new `.csv` file is written with commas, or with semicolons where the decimal sign is a comma. Texts are always written in UTF-8.
+- **Not run:** aarch64 in QEMU; the dialog by a finger on a phone.

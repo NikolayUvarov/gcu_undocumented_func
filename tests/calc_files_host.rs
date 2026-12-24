@@ -1003,7 +1003,7 @@ fn files_that_are_none() {
 
 #[test]
 fn tables_in_plain_text() {
-    let read = |text: &str, locale| csv::read(text.as_bytes(), "t", locale).unwrap();
+    let read = |text: &str, locale| csv::read(text.as_bytes(), "t", locale, Default::default()).unwrap();
     let row = |book: &Book, row: u32| (0..6).map(|column| book.typed_text(At { sheet: 0, column, row })).collect::<Vec<_>>();
     let opened = read("Name,Price,Code\r\n\"Tea, green\",2.5,007\r\n\"two \"\"quotes\"\"\nand a line\",-1e3,+79990001122\r\n=1+1,12%,2026-12-24\r\n", PLAIN);
     assert_eq!(opened.manner, csv::Manner { separator: ',', comma: false, mark: false, returns: true });
@@ -1014,11 +1014,11 @@ fn tables_in_plain_text() {
     // Written again it has the same, but for how a number is written.
     let again = csv::write(&opened.book, 0, opened.manner);
     assert_eq!(String::from_utf8(again.clone()).unwrap(), "Name,Price,Code\r\n\"Tea, green\",2.5,007\r\n\"two \"\"quotes\"\"\nand a line\",-1000,+79990001122\r\n=1+1,0.12,2026-12-24\r\n");
-    same_books_but_formats(&opened.book, &csv::read(&again, "t", PLAIN).unwrap().book);
+    same_books_but_formats(&opened.book, &csv::read(&again, "t", PLAIN, Default::default()).unwrap().book);
 
     // Excel in Russian: Windows-1251, semicolons, commas in numbers.
     let bytes: Vec<u8> = "Имя;Цена;Когда\r\nЧай;2,5;24.12.2026\r\nКофе;1 250,75;01.02.2027 10:30\r\n".chars().map(|c| match c { 'А'..='я' => (c as u32 - 0x410 + 0xC0) as u8, c => c as u8 }).collect();
-    let opened = csv::read(&bytes, "t", COMMA).unwrap();
+    let opened = csv::read(&bytes, "t", COMMA, Default::default()).unwrap();
     assert_eq!((opened.manner.separator, opened.manner.comma, opened.charset), (';', true, charset::Charset::Windows1251));
     assert_eq!(row(&opened.book, 1)[..3], ["Чай", "2,5", "24.12.2026"]);
     assert_eq!(*opened.book.value(at("B3")), Value::Number(1250.75));
@@ -1038,12 +1038,51 @@ fn tables_in_plain_text() {
     let named = read("sep=;\r\na,b;c\r\n", PLAIN);
     assert_eq!((named.manner.separator, row(&named.book, 0)[..2].to_vec()), (';', vec!["a,b".to_string(), "c".to_string()]));
     let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("Чай;1\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
-    assert_eq!(csv::read(&utf16, "t", PLAIN).unwrap().book.typed_text(at("A1")), "Чай");
+    assert_eq!(csv::read(&utf16, "t", PLAIN, Default::default()).unwrap().book.typed_text(at("A1")), "Чай");
     for odd in ["", "\n", "\"", "\"a", "\"a\"b\n", ",", "\r", "a,\"b\"\"", "sep="] { let _ = read(odd, PLAIN); }
     assert_eq!(row(&read("\"a\"b,c", PLAIN).book, 0)[..2], ["ab", "c"]);
     // An error, a truth, a long number, a time.
     let kinds = read("#N/A,true,12345678901234567890,18:30:05,1.5e3,-,- 5\n", PLAIN);
     assert_eq!((0..6).map(|column| kinds.book.value(At { sheet: 0, column, row: 0 }).clone()).collect::<Vec<_>>(), [Value::Error(Error::NA), Value::Logical(true), Value::text("12345678901234567890"), Value::Number((18.0 * 3600.0 + 30.0 * 60.0 + 5.0) / 86400.0), Value::Number(1500.0), Value::text("-")]);
+}
+
+#[test]
+fn a_text_read_as_it_is_said() {
+    use csv::Reading;
+    let row = |book: &Book, row: u32| (0..4).map(|column| book.typed_text(At { sheet: 0, column, row })).collect::<Vec<_>>();
+    let read = |bytes: &[u8], reading| csv::read(bytes, "t", PLAIN, reading).unwrap();
+    // Semicolons that part more rows alike than the commas do.
+    let text = "a;b,c;d\n1;2,3;4\n";
+    assert_eq!(row(&read(text.as_bytes(), Reading::default()).book, 1), ["1", "2.3", "4", ""]);
+    let commas = read(text.as_bytes(), Reading { separator: Some(','), ..Reading::default() });
+    assert_eq!((row(&commas.book, 0)[..2].to_vec(), commas.manner.separator), (vec!["a;b".to_string(), "c;d".to_string()], ','));
+    // Any sign may be one, and what is written has it.
+    let signs = read("a~1,5\nb~2\n".as_bytes(), Reading { separator: Some('~'), comma: Some(true), ..Reading::default() });
+    assert_eq!((row(&signs.book, 0)[1].as_str(), csv::parted_by(signs.manner.separator).as_str()), ("1.5", "the sign ~"));
+    assert_eq!(String::from_utf8(csv::write(&signs.book, 0, signs.manner)).unwrap(), "a~1,5\nb~2\n");
+    // Commas in numbers and between cells: the numbers are in quotes, and are written so.
+    let both = read(b"a,b\n\"1,5\",\"2,25\"\n", Reading { comma: Some(true), ..Reading::default() });
+    assert_eq!(*both.book.value(at("B2")), Value::Number(2.25));
+    assert_eq!(csv::write(&both.book, 0, both.manner), b"a,b\n\"1,5\",\"2,25\"\n");
+    assert_eq!(*read(b"a,b\n\"1,5\",\"2,25\"\n", Reading::default()).book.value(at("B2")), Value::text("2,25"));
+    // Excel's own line is no row, whatever is said.
+    let named = read(b"sep=;\r\na,b;c\r\n", Reading { separator: Some(','), ..Reading::default() });
+    assert_eq!(row(&named.book, 0)[..2], ["a", "b;c"]);
+    // The same bytes in three encodings, and a mark that is no mark where another one is said.
+    let bytes = [0xCA, 0xEE, 0xF4, 0xE5, b';', b'1', b'\n'];
+    for (charset, says) in [(charset::Charset::Windows1251, "Кофе"), (charset::Charset::Koi8R, "йНТЕ"), (charset::Charset::Cp866, "╩юЇх")] { let opened = read(&bytes, Reading { charset: Some(charset), ..Reading::default() }); assert_eq!((opened.book.typed_text(at("A1")).as_str(), opened.charset), (says, charset)); }
+    let marked = read("\u{FEFF}Чай;1\n".as_bytes(), Reading { charset: Some(charset::Charset::Utf8), ..Reading::default() });
+    assert_eq!((marked.book.typed_text(at("A1")).as_str(), marked.manner.mark), ("Чай", true));
+    let other = read("\u{FEFF}a;1\n".as_bytes(), Reading { charset: Some(charset::Charset::Windows1251), ..Reading::default() });
+    assert_eq!((other.book.typed_text(at("A1")).as_str(), other.manner.mark), ("п»їa", false));
+    // Which of a date's numbers is the month.
+    let dates = |day_first| { let opened = read(b"3/4/2026,24/12/2026\n", Reading { day_first, ..Reading::default() }); row(&opened.book, 0)[..2].to_vec() };
+    assert_eq!((dates(None), dates(Some(false)), dates(Some(true))), (vec!["2026-03-04".to_string(), "24/12/2026".into()], vec!["2026-03-04".to_string(), "24/12/2026".into()], vec!["2026-04-03".to_string(), "2026-12-24".into()]));
+    // The first rows alone, as the whole has them.
+    let long: String = (0..90_000).map(|row| format!("Кофе {row};{row},5\n")).collect();
+    let (first, whole) = (csv::first(long.as_bytes(), PLAIN, Reading::default(), 10).unwrap(), read(long.as_bytes(), Reading::default()));
+    assert_eq!((first.manner, first.charset, first.book.cells(), whole.book.cells()), (whole.manner, whole.charset, 20, 180_000));
+    assert_eq!((row(&first.book, 9), row(&first.book, 10)[0].as_str()), (row(&whole.book, 9), ""));
 }
 fn same_books_but_formats(a: &Book, b: &Book) { for (cell, held) in a.held(book::all_of(0)) { assert_eq!(&held.value, b.value(cell), "{cell:?}"); } }
 
@@ -1067,6 +1106,6 @@ fn how_fast() {
     let text = csv::write(&book, 0, csv::Manner::of(PLAIN));
     println!("csv written: {} bytes in {:?}", text.len(), clock.elapsed());
     let clock = std::time::Instant::now();
-    let opened = csv::read(&text, "t", PLAIN).unwrap();
+    let opened = csv::read(&text, "t", PLAIN, Default::default()).unwrap();
     println!("csv read: {} cells in {:?}", opened.book.cells(), clock.elapsed());
 }
