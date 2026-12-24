@@ -11,6 +11,7 @@
 // a file's tags shows beside the list (268-APP-0264).
 extern crate alloc;
 
+mod buttons;
 mod cover;
 mod layout;
 mod level;
