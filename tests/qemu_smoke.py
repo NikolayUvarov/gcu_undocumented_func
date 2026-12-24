@@ -970,8 +970,8 @@ def linux_programs(disk):
 
 
 def linux_missing_check(args, disk):
-    """000-LNK-0064: a machine whose disk has no linuxrt refuses every `linux` start with one error line, and twenty such
-    starts leave the loader's capabilities, its shared memory and the frame pool as the first one left them."""
+    """000-LNK-0064: a machine whose disk has no linuxrt refuses every `linux` start with one line that names linuxrt, a
+    mistyped program still being an unknown one, and twenty such starts leave the loader's capabilities, its shared memory and the frame pool as the first one left them."""
     runtime, aside = disk / "linuxrt.elf", disk.parent / f"{disk.name}-linuxrt.elf"
     runtime.rename(aside)
     try:
@@ -979,13 +979,15 @@ def linux_missing_check(args, disk):
         try:
             def refused():
                 output = vm.command("linux data/linux/lxprobe code", timeout=60)
-                assert output.count("ERROR: ") == 1 and "ERROR: UNKNOWN PROGRAM" in output and "CODE 42" not in output, output[-1500:]
+                assert output.count("ERROR: ") == 1 and "ERROR: LINUXRT IS NOT ON THIS DISK. LINUX PROGRAMS NEED IT." in output and "CODE 42" not in output, output[-1500:]
             def held():
                 row = re.search(rf"^{loader} PARENT=\d+ loader .* SHARED=(\d+) CAPS=(\d+)", vm.command("stat tasks", raw=True), re.M)
                 return int(row[2]), int(row[1]), frames_free(vm)
             loader = vm.services()["loader"]
             settle(vm)
             refused()
+            output = vm.command("linux data/linux/nosuch", timeout=60)
+            assert output.count("ERROR: ") == 1 and "ERROR: UNKNOWN PROGRAM" in output, output[-1500:]
             before = held()
             for _ in range(20):
                 refused()
@@ -1026,6 +1028,8 @@ def linux_suite(vm):
     assert lines(output) == lines(expected) and "NOT TRANSLATED" not in output, (output[-2500:], expected)
     output, ended = status("linux data/linux/lxprobe code")
     assert host(probe, ["code"], b"")[1] == 42 and "CODE 42" in output and ended and ended[1] == "exited with 42", output[-1500:]
+    output = vm.command("linux data/linux/nosuch", timeout=60)
+    assert output.count("ERROR: ") == 1 and "ERROR: UNKNOWN PROGRAM" in output, output[-1500:]
     output, ended = status("linux data/linux/lxprobe ud")
     assert host(probe, ["ud"], b"")[1] == -4 and ended and ended[1] == "ended with a fault (vector 6)", output[-1500:]  # SIGILL on Linux
     require_all(output, "UD next", "LINUXRT: INVALID OPCODE AT", ": 0f 0b ", "NO LINUX CALL: THE PROGRAM ENDS")

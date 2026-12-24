@@ -59,6 +59,8 @@ On `claude/000-LNK-0064-linuxrt`, stacked on 000-KRN-0430 and 000-KRN-0431 and m
   - a misaligned futex word returned `-EFAULT`; it returns `-EINVAL`;
   - a futex word the kernel cannot read any more returned `-EINVAL`; it returns `-EFAULT`. lxprobe covers the address outside the program only, not a page unmapped by another thread during the call.
 - **The loader reads `linuxrt` before it shares the program's image:** where the disk had no `linuxrt`, each refused start left a capability held in the loader. Found by reading. `linux_missing_check` boots a disk without it, refuses 21 starts and compares the loader's capabilities, shared bytes and the free frames.
+- **A disk without `linuxrt` is named (2026-12-24):** the loader looks for `linuxrt` in the `linux` call and answers `not-found`, and the shell, once `abort` shows the session was there, says "LINUXRT IS NOT ON THIS DISK. LINUX PROGRAMS NEED IT.". Before, it said the program was unknown. A mistyped program is still "UNKNOWN PROGRAM"; both lines are tested.
+- **Made after KRN's and APP's reviews, for them to read:** the errno answers, the loader's order of reading and its look for `linuxrt`, and the shell's new line.
 - **APP's review of the shell's `linux` (2026-12-22), its three points met:**
   - A loader without the runtime is an error of its own, `NO_LINUXRT` in `shell/src/main.rs`, with its line in `error_text`. The launch itself prints nothing, so the refusal appears once.
   - Only the loader's `invalid` means that. Its other errors go through `loader_error`, as `begin`'s do.

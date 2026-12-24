@@ -230,8 +230,10 @@ fn pid_arg(args: &[u8]) -> Option<u64> {
     (pid != 0).then_some(pid)
 }
 
-// The loader has no runtime for a `linux` program (000-LNK-0064): the shell's own code, as nnclients::NO_BADGE is.
+// A `linux` program cannot start (000-LNK-0064): the kernel has no runtimes, or the disk has no linuxrt. The shell's own
+// codes, as nnclients::NO_BADGE is.
 const NO_LINUXRT: usize = usize::MAX - 0x1200;
+const LINUXRT_MISSING: usize = usize::MAX - 0x1201;
 
 // Text for a failed start of a program or service.
 fn error_text(error: Error, service: bool) -> &'static str {
@@ -242,6 +244,7 @@ fn error_text(error: Error, service: bool) -> &'static str {
         Error::Other(ERR_IO) => "CANNOT READ THE PROGRAM: ITS DISK DOES NOT ANSWER (UNPLUGGED?)",
         Error::Other(ERR_FOCUS) => "A WINDOW MANAGER STARTS FROM A CONSOLE (CTRL+ALT+F1…F4), NOT FROM THE SHELL'S WINDOW",
         Error::Other(NO_LINUXRT) => "LINUX PROGRAMS RUN ON X86-64 ONLY, UNDER LINUXRT",
+        Error::Other(LINUXRT_MISSING) => "LINUXRT IS NOT ON THIS DISK. LINUX PROGRAMS NEED IT.",
         Error::Other(nnclients::NO_BADGE) => "EVERY CLIENT OF THE MODEL SERVICE IS IN USE OR NOT RETIRED YET (32): TRY WHEN ONE HAS ENDED",
         Error::NotFound if service => "SERVICE NOT AVAILABLE ON THIS MACHINE",
         Error::NotFound => "UNKNOWN PROGRAM. TYPE LIST TO SEE PROGRAMS.",
@@ -1069,11 +1072,16 @@ impl Shell {
         let under = if linux == 0 { Ok(()) } else {
             match loader::linux(Endpoint::LOADER, session, linux == 2) {
                 Ok(Err(loader::Error::Invalid)) => Err(Error::Other(NO_LINUXRT)),
+                Ok(Err(loader::Error::NotFound)) => Err(Error::Other(LINUXRT_MISSING)),
                 Ok(answer) => answer.map_err(failed),
                 Err(error) => Err(error.into()),
             }
         };
-        if let Err(error) = under { let _ = loader::abort(Endpoint::LOADER, session); return Err(error); }
+        if let Err(error) = under {
+            // `not-found` with the session still there is the runtime's; without it, the session's.
+            let live = matches!(loader::abort(Endpoint::LOADER, session), Ok(Ok(())));
+            return Err(if error == Error::Other(LINUXRT_MISSING) && !live { failed(loader::Error::NotFound) } else { error });
+        }
         if let Some(Err(error)) = lent_dir.map(|dir| dir.scope(true, SCOPE_RECEIVE)) {
             let _ = loader::abort(Endpoint::LOADER, session);
             return Err(Error::from(error));

@@ -470,12 +470,15 @@ fn owners_memory(task: &[u8]) -> Option<u16> {
 }
 
 // linuxrt, beside the applications (the booted slot, or the disk root), read as a program is (000-LNK-0064).
-fn runtime_image() -> Result<((Pages, usize), usize), Error> {
-    if !cfg!(target_arch = "x86_64") { return Err(Error::Invalid); }
+fn runtime_file() -> Result<File, Error> {
     let mut path = FixedBuf::<64>::new();
     let _ = write!(path, "{}", apps_dir());
     path_for(b"linuxrt", &mut path)?;
-    let (image, size) = read_image(&File::open(path.as_str()).map_err(file_error)?)?;
+    File::open(path.as_str()).map_err(file_error)
+}
+fn runtime_image() -> Result<((Pages, usize), usize), Error> {
+    if !cfg!(target_arch = "x86_64") { return Err(Error::Invalid); }
+    let (image, size) = read_image(&runtime_file()?)?;
     let cap = image.share()?;
     Ok(((image, cap), size))
 }
@@ -737,6 +740,8 @@ impl Launcher {
         let index = self.find(id, owner).ok_or(loader::Error::NotFound)?;
         let session = self.sessions[index].as_mut().unwrap();
         if !cfg!(target_arch = "x86_64") || session.helper.is_some() { return Err(loader::Error::Invalid); }
+        // Asked for before the launch goes on: a missing runtime is not a missing program.
+        runtime_file().map_err(|error| if error == Error::NotFound { loader::Error::NotFound } else { loader::Error::Unreadable })?;
         session.linux = 1 + list as u8;
         Ok(())
     }

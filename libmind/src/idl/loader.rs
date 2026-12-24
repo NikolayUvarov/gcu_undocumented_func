@@ -350,7 +350,8 @@ pub fn program_of(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<T
 
 /// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
 /// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
-/// where the kernel has no runtimes (aarch64) and on a helper's session (2.1, 000-LNK-0064).
+/// where the kernel has no runtimes (aarch64) and on a helper's session; `not-found` for an unknown session, and where the
+/// disk has no `linuxrt`: the session stays, so `abort` tells the two apart (2.1, 000-LNK-0064).
 pub fn linux(endpoint: Endpoint, session: u32, list_capabilities: bool) -> Result<core::result::Result<(), Error>> {
     let words = [21 | MAJOR << 8 | ((session) as usize) << 16 | ((list_capabilities) as usize) << 48, 0];
     let reply = wire::call(endpoint, words, None)?;
