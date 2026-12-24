@@ -267,6 +267,7 @@ fn limit(resource: usize, at: usize) -> isize {
 fn read(fd: usize, at: usize, len: usize) -> isize {
     if fd != 0 { return -EBADF; }
     let len = len.min(TEXT_QUEUE);
+    if len == 0 { return 0; } // the kernel refuses a read of no bytes
     if bytes(at, len, true).is_none() { return -EFAULT; }
     loop {
         match native(SYSCALL_TEXT_READ, at, len, [0; 4]) { Ok(n) => return n as isize, Err(ERR_BUSY) => continue, Err(ERR_NOT_FOUND) => return 0, Err(_) => return -EFAULT }
@@ -357,7 +358,8 @@ fn mremap(old: usize, old_len: usize, new_len: usize, flags: usize) -> isize {
 }
 
 fn futex(at: usize, op: usize, value: usize, timeout: usize) -> isize {
-    if at % 4 != 0 || !inside(at, 4, false) { return -EFAULT; }
+    if at % 4 != 0 { return -EINVAL; }
+    if !inside(at, 4, false) { return -EFAULT; }
     let _ = bytes(at, 4, false);
     match op & 0x7F {
         0 | 9 => {
@@ -368,9 +370,9 @@ fn futex(at: usize, op: usize, value: usize, timeout: usize) -> isize {
                 if op & 0x7F == 9 { ns = ns.saturating_sub(mind::time::monotonic_ns()); } // FUTEX_WAIT_BITSET's deadline is absolute
                 ns = ns.max(1);
             }
-            match native(SYSCALL_FUTEX_WAIT, at, value & 0xFFFF_FFFF, [ns as usize, 0, 0, 0]) { Ok(_) => 0, Err(ERR_BUSY) => -EAGAIN, Err(ERR_TIMEOUT) => -ETIMEDOUT, Err(_) => -EINVAL }
+            match native(SYSCALL_FUTEX_WAIT, at, value & 0xFFFF_FFFF, [ns as usize, 0, 0, 0]) { Ok(_) => 0, Err(ERR_BUSY) => -EAGAIN, Err(ERR_TIMEOUT) => -ETIMEDOUT, Err(ERR_NO_MEMORY) => -ENOMEM, Err(_) => -EFAULT }
         }
-        1 | 10 => match native(SYSCALL_FUTEX_WAKE, at, value, [0; 4]) { Ok(n) => n as isize, Err(_) => -EINVAL },
+        1 | 10 => match native(SYSCALL_FUTEX_WAKE, at, value, [0; 4]) { Ok(n) => n as isize, Err(ERR_NO_MEMORY) => -ENOMEM, Err(_) => -EFAULT },
         _ => untranslated(202),
     }
 }

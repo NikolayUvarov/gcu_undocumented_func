@@ -111,6 +111,14 @@ static void clock_check(void) {
     out("CLOCK"); yes("monotonic", ok); out("\n");
 }
 
+// What Linux answers to empty, misaligned, unreadable, changed and timed-out calls.
+static void errno_check(void) {
+    static int cell[2]; u64 ms[2] = {0, 1000000};
+    out("ERRNO"); yes("read0", sys(0, 0, cell, 0) == 0); yes("write0", sys(1, 1, cell, 0) == 0); yes("write_fault", sys(1, 1, 8, 4) == -14);
+    yes("futex_misaligned", sys6(202, (i64)cell + 1, 0, 0, 0, 0, 0) == -22); yes("futex_fault", sys6(202, 8, 0, 0, 0, 0, 0) == -14);
+    yes("futex_changed", sys6(202, (i64)cell, 0, 1, 0, 0, 0) == -11); yes("futex_timeout", sys6(202, (i64)cell, 0, 0, (i64)ms, 0, 0) == -110); out("\n");
+}
+
 __attribute__((used)) void start(u64 *sp) {
     extern char _start[];
     int argc = stack_check(sp, _start);
@@ -126,7 +134,7 @@ __attribute__((used)) void start(u64 *sp) {
         out("COST calls=100000 ns="); num(ns); out(" per_call="); num(ns / 100000); out("\n");
         sys(231, 0, 0, 0);
     }
-    read_check(); mem_check(); bss_check(); threads_check(); clock_check();
+    read_check(); mem_check(); bss_check(); threads_check(); clock_check(); errno_check();
     out("DONE\n");
     sys(231, 0, 0, 0);
 }

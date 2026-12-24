@@ -1006,7 +1006,7 @@ def linux_suite(vm):
     vm.send("kbench syscall --quick\n")
     native = [l.strip() for l in vm.expect("MIND> ", timeout=600, after="kbench syscall --quick\n").replace("\r", "").split("\n") if re.search(r"uptime|monotonic|alive", l)]
     print(f"LINUX CALL COST (QEMU {vm.cpus} CPUs, TCG, -cpu {vm.args.cpu_model or 'qemu64'}): {cost[2]} ns a call; kbench syscall --quick: {native}", flush=True)
-    print(f"PASS: lxprobe under linuxrt gave Linux's output (stack, read/write, mappings, a 64 MiB lazy .bss, four threads, the clock) "
+    print(f"PASS: lxprobe under linuxrt gave Linux's output (stack, read/write, mappings, a 64 MiB lazy .bss, four threads, the clock, seven answers to bad or empty calls) "
           f"and exit code 42; its ud2 was named and ended as a fault of vector 6; the task held its five grants alone ({held[1].strip()}) (000-LNK-0064)", flush=True)
     rattle = rattle_programs()
     if rattle is None:

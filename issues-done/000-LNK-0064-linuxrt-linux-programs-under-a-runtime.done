@@ -54,6 +54,11 @@ On `claude/000-LNK-0064-linuxrt`, stacked on 000-KRN-0430 and 000-KRN-0431 and m
   7. THIRD_PARTY.md and knowledge/29 are updated.
 - **Also passed at this head:** every x86 group (three QEMU lanes; groups that collided on the shared `usb_root` were run again alone and passed), the host groups, and all 20 aarch64 groups on acc-1, acc-2 and x32-128.
 - **Fixed on the way:** clone writes the tid words before the thread starts, as Linux does.
+- **Kernel errors as ends (2026-12-24, after 000-KRN-0443):** `linuxrt` makes no endpoint or interrupt wait; its waits are the text input, the log, a sleep and the futex, and none asks again after `ERR_INVALID`. Three answers were wrong and are Linux's now, held by lxprobe's `ERRNO` line, which Linux itself answers the same:
+  - `read` of no bytes returned `-EFAULT`; it returns 0;
+  - a misaligned futex word returned `-EFAULT`; it returns `-EINVAL`;
+  - a futex word the kernel cannot read any more returned `-EINVAL`; it returns `-EFAULT`. lxprobe covers the address outside the program only, not a page unmapped by another thread during the call.
+- **The loader reads `linuxrt` before it shares the program's image:** where the disk had no `linuxrt`, each refused start left a capability held in the loader. Found by reading; no suite runs on a disk without it.
 - **APP's review of the shell's `linux` (2026-12-22), its three points met:**
   - A loader without the runtime is an error of its own, `NO_LINUXRT` in `shell/src/main.rs`, with its line in `error_text`. The launch itself prints nothing, so the refusal appears once.
   - Only the loader's `invalid` means that. Its other errors go through `loader_error`, as `begin`'s do.

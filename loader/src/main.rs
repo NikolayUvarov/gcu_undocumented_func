@@ -276,6 +276,8 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
         Some(app) => check_installed(shown, app, &image.as_slice()[..size], flags, memory, more)?,
         None => (false, mind::sha256::digest(&image.as_slice()[..size])),
     };
+    // Read before anything is shared or made for the program: without linuxrt on the disk nothing is left held.
+    let runtime = if linux != 0 { Some(runtime_image()?) } else { None };
     // A program that asks for it (REQUEST_OWN), run by its name (the booted slot's or the root's) or installed in
     // data/apps/, owns system/own/<name>/; one run by any other path has no identity to own one by (000-KRN-0170).
     let asks = flags & mind::process::REQUEST_OWN != 0;
@@ -283,7 +285,10 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
     let own = if asks && named { own_dir(task.as_str()) } else { None };
     // So is a client of its own secrets in keystore (REQUEST_SECRETS, 000-KRN-0182).
     let secrets = if flags & mind::process::REQUEST_SECRETS != 0 && named { secrets_client(task.as_str()) } else { None };
-    let cap = image.share()?;
+    let cap = match image.share() {
+        Ok(cap) => cap,
+        Err(error) => { if let Some(((_, handle), _)) = &runtime { let _ = ipc::drop_cap(*handle); } return Err(error.into()); }
+    };
     let client = CAP_WRITE | CAP_GRANT;
     let mut grants = [Grant::default(); SPAWN_GRANTS_MAX];
     let standard = [grant(SLOT_RTC, OWN_RTC, client), grant(SLOT_VFS, OWN_VFS, client), grant(SLOT_AUDIO, OWN_AUDIO, client),
@@ -315,7 +320,6 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
     let named = owners_memory(task.as_bytes());
     let memory_mib = named.unwrap_or(memory.min(APP_MEMORY_MAX) as u16);
     let (tasks, workers) = if named.is_some() && linux == 0 { (WORKERS_QUOTA, SPAWN_WORKERS) } else { (0, 0) };
-    let runtime = if linux != 0 { Some(runtime_image()?) } else { None };
     let endpoints = if has_helpers { PKG_ENDPOINTS } else { APP_ENDPOINTS };
     let image = Image::Memory { cap, len: size, number: image_number(&digest) };
     let spawn = |memory_mib: u16| {
