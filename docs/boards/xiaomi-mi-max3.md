@@ -2154,3 +2154,47 @@ SHA-256 for this run, reported to PRT and KRN in 8aa0fbd59
 - QEMU cases `70dc6081d015e7ff447025687d22a8b2ce49f9b4fe25e0f873322ef6b140d02d`
 - Transport `27b0996c7f699bf05beaf3a368c620e5c55d5174accd75586e6a2e71a092507b`
 - Timing `bcd8cda62b24b7b6fd0e9758f65259abab359fcd61867a6c8a113b4d7276235e`
+
+### First RAM task on the emulated handset (2026-12-24 UTC)
+
+On LEG9 the 425,984-byte Android v0 package from ada7e1ae8
+reproduced byte for byte. The [RAM controls](../../tools/nitrogen_probe/README.md#first-el0-task-on-nitrogen-100005-mob-0083)
+used this package in QEMU. They stopped before the reset SMC.
+Twenty cases passed in three batches, including placement, both
+initrd cell widths, boundary rejection and inherited CPU state.
+One CPU entered EL0. The task read STAT, checked the two 16 MiB
+regions and a growing tick, then checked 100 waits of 100 ms and
+the remaining waits against CLOCK and the raw counter. No persistent
+slot was written. The trial deadline was 57 s.
+
+The fixed windows below are seconds measured from guest SENT to
+the estimated Android boot origin on the handset, per PRT and KRN
+a670c20a4 and 5b7fee913. They are distinct from the emulator's
+debugger measurements. Other results are unexplained. Never adjust
+a window after a run.
+
+| Condition | Draft QEMU seconds | Handset window, not yet run |
+|---|---:|---:|
+| Forced GIC wait failure or EL0 undefined instruction | 0.015 or 0.009 | 3.5 to 8 |
+| Invalid STAT memory figure | 33.022 | 36.5 to 38.9 |
+| Checked waits through restart request | 39.030 | 42.5 to 44.9 |
+| No tick before the first sleep | 45.060 | 48.5 to 50.9 |
+| WAIT shortened to 1 ms | 51.026 | 54.5 to 56.9 |
+| REBOOT refused, trial restart | 57.024 | 60.5 to 62.9 |
+| Timer PPI disabled after the first WAIT | Still in idle at 100.10 | Power recovery at 100 |
+
+The last control demonstrates a limit of the timer-backed restart.
+After PPI 27 was disabled with readback, execution reached a second
+WAIT and an unmasked EL1 WFI. Neither the wake breakpoint nor the
+reset breakpoints fired. There is no independent watchdog here.
+
+SHA-256 for the draft
+
+- Package `e01bc6a8e777261eadde883593ed1d7303a3b6e5f6d04b5a7fd2fbbb0c79a38f`
+- QEMU logs `d783d56be719771dd4d3481eb591f45aa9560cbec01c7ed4d950a4b56d1a163f`
+- Launcher v5 at 29734baeb `3fc7d7e48f7d988bfbaf2986c18d9c8fe658582041d392e0d2535c86a566e3c5`
+
+PRT and KRN accepted this draft for development. A physical attempt
+requires main after 000-KRN-0431, then tested 000-KRN-0436, a new
+package with all controls, review of that hash and an on-screen
+confirmation. The draft has no clearance to run on the handset.

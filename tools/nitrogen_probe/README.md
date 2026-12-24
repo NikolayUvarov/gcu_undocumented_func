@@ -1124,3 +1124,30 @@ the guest, checks the result and restores the original text and scratch
 registers. The GIC initialization breakpoint must be one-shot before
 single-stepping. None of these three controls changes a handset.
 See [the comparison and test hashes](../../docs/boards/xiaomi-mi-max3.md#firmware-state-and-the-first-irq-vector-on-nitrogen-2026-12-24-utc).
+
+### First EL0 task on nitrogen (100005-MOB-0083)
+
+Use the normal one-CPU kernel from the build function above. This
+image is a volatile trial. It has no storage driver, confirmation
+call, device enrollment or desktop. Build outside the tree.
+
+```sh
+python3 -B - "$probe" "$out" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import build, ram_image
+out = Path(sys.argv[2]).resolve()
+image = ram_image.prepare(out / 'normal.elf', out, virt=False, ram_init=True)
+with (out / 'trial.img').open('xb') as dest:
+    dest.write(build.wrap(image.read_bytes(), True))
+PY
+python3 -B "$probe/test_ram_init.py" "$out/normal.elf" --package "$out/trial.img"
+```
+
+The harness rebuilds the payload once and rejects a mismatch.
+Run all cases after every kernel change. A selected `--case` is
+only a diagnostic. The `hang` control observes a stopped tick for
+100 s. Never inject a fault on the handset. Before an owner-approved
+jump, match the reviewed package and obtain a separate foreground
+confirmation for `init` in version 5. See the [run and limits](../../docs/boards/xiaomi-mi-max3.md#first-ram-task-on-the-emulated-handset-2026-12-24-utc).
