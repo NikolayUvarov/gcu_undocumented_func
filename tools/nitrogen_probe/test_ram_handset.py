@@ -56,9 +56,14 @@ def vector_setup(base, sym, prefix, case):
                       f"if $pc != $return_pc || *(unsigned int*){ticks:#x} != 1 || ($cpsr & 0x80) == 0",
                       "disconnect", "quit 1", "end"])
     if case in ("none", "one"):
-        # virt GICR_SGI: clear INTID 27, then verify the enable is gone.
-        lines.extend(["set {unsigned int}0x080b0180 = 0x08000000",
-                      "if (*(unsigned int*)0x080b0100 & 0x08000000) != 0", "disconnect", "quit 1", "end"])
+        # QEMU's debug register writes need not reach the timer. Run MSR, ISB, MRS on the stopped, masked CPU.
+        lines.extend(["set $at = $pc", "set $saved = $x0", "set $op = *(unsigned int*)$at",
+                      "if ($cpsr & 0x80) == 0", "disconnect", "quit 1", "end"])
+        for opcode in ("0xd51be33f", "0xd5033fdf", "0xd53be320"):
+            lines.extend([f"set {{unsigned int}}$at = {opcode}", "stepi", "if $pc != $at + 4",
+                          "disconnect", "quit 1", "end", "set $pc = $at"])
+        lines.extend(["set {unsigned int}$at = $op", "if ($x0 & 1) != 0 || *(unsigned int*)$at != $op",
+                      "disconnect", "quit 1", "end", "set $x0 = $saved"])
     return lines
 
 
