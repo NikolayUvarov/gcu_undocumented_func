@@ -1,6 +1,6 @@
 # 205-KRN-0375 — The A733's PCIe as the firmware left it: configuration reads checked, and the one NVMe on the kernel's PCI path
 
-**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-23: on `main` again in `claude/205-KRN-0375-retained-pcie-on-main`, KRN's conditions met, a landing request of its own; 2026-12-16: the board granted the idle SSD and took the firmware's memory back; the SSD-removed check is open) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-24: `main` 13f6ae31f merged into `claude/205-KRN-0375-retained-pcie-on-main`, KRN's conditions met, a landing request of its own; 2026-12-16: the board granted the idle SSD and took the firmware's memory back; the SSD-removed check is open) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -51,7 +51,7 @@ The issue's first conditions allowed reads only. The branch adds one write: a 32
 2. **The board tuple: met.** `board()` takes the Orange Pi 4 Pro's root alone, both strings exactly. When the CCU shows the host unclocked or in reset, or its link is down, nothing can master: the probe says so and the firmware's boot-services memory is taken. Host test: `a733_pcie_board_is_the_orange_pi_4_pros_root_alone_and_a_quiet_host_gives_memory_back`.
 3. **The refusal line: met.** It names the read that faulted with its kind and ESR, apart from the last read that answered. A check that fails names the register and the value refused. A controller that is not idle after the park is named by its own line, after the CC and CSTS line.
 4. **`idle()`: met.** It requires CC.EN and CC.SHN clear, CSTS.RDY and CFS clear, and SHST none or complete. NSSRO and PP are masked. Host cases accept CSTS 0x8, 0x10, 0x18 and 0x20 and refuse 0x2, 0x4, 0xC and 0x14.
-5. **The budget's why: met.** It is one entry, 9002 → 9122 (120 lines), in a commit of its own, with a reason for each part: the containment, the tree binding, the NVMe status model. It was 8828 → 8948 on the first branch, and is counted again on top of `main`'s 9002.
+5. **The budget's why: met.** It is one entry, 9868 → 9988 (120 lines), in a commit of its own, with a reason for each part: the containment, the tree binding, the NVMe status model. It was 8828 → 8948 on the first branch and 9002 → 9122 on the second, and is counted again on top of `main` 13f6ae31f.
 6. **`docs/profile/bootstrap.md`: met.** It says that trials 12 and 13 read natively, and that the idle grant ran once, on 2026-12-16, on an earlier build.
 7. **Merge main: met** at fc372e3b4. The text conflicts in 0350, 0375 and `issues/README.md` were resolved keeping both sides.
 
@@ -62,6 +62,15 @@ The issue's first conditions allowed reads only. The branch adds one write: a 32
 - The kernel's part is the reviewed text, unchanged. What moved is `init`'s: the block store's and the volumes' lists are `services::STORE_DRIVERS` and `services::VFS_DRIVERS` now, and both ask `may_lend`.
 - **Which check keeps the boot-services memory** (asked again in that review): `board()`, the exact pair of the Orange Pi 4 Pro's root strings, selects this path. On it, the memory is taken when the park and the queues' check pass, or when `quiet()` shows a host that cannot master. Otherwise it is kept.
 - **The log line of condition 1**, from the run below: `A733 PCIE: THE FIRMWARE'S ADMIN QUEUES 0x13C337000 AND 0x13C338000 LIE IN ITS BOOT-SERVICES MEMORY`.
+
+**On `main` after 264-KRN-0358, 2026-12-24.** The request of 2026-12-23 was withdrawn so that 0358 could land first; both change the kernel's size budget. `main` 13f6ae31f is merged into the branch: ABI 55, handoff 56, with 0341's part B, 205-KRN-0400 and 000-KRN-0431. This change alters neither number.
+
+- **Read for conflicts git does not show; none found.**
+  - `NODE_UPDATE` refuses CCU +0x1380 to +0x138F on this board. The CCU registers `init` writes for the NPU, SDC1, the SD slot, the Ethernet and the thermal sensor are others.
+  - `bind` refuses a tree in which another node's registers share a page with the PCIe ranges, so no node `init` lends is newly refused on it.
+  - A fault of a contained access resumes before 000-KRN-0431's page-fault path, which handles programs' faults and not the kernel's.
+  - The loader's kernel pages are `LOADER_CODE` now (205-PRT-0022). The identity-map check counts that type as RAM, as it did `LOADER_DATA`.
+- **The board has not run this merge** (MC-12.1). Open there: the native NVMe read on this build, and a boot with the SSD removed.
 
 The firmware's stop of the SSD before the handover, KRN's preferred answer to the CC.EN question, is 205-PRT-0023's: the loader on `claude/205-PRT-0023-a733-nvme-stop`. The follow-up KRN named, the NVMe's restart that loses the SSD until a reboot, gets its own number when this lands.
 
