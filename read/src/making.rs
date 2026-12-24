@@ -18,6 +18,11 @@ const TITLE: usize = 300;
 /// What a field says it is, at most.
 const FIELD: usize = 4096;
 const FIELD_LINES: usize = 16;
+/// A cell with a longer text, or more paragraphs, is shown as paragraphs.
+pub const CELL: usize = 600;
+pub const CELL_LINES: usize = 6;
+/// Tables within one another whose rows are looked through for that.
+pub const TABLES: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Font { #[default] Text, Mono, Symbol, Dingbats, Dingbats2, Webdings, /** Wingdings 3: arrows of all kinds. */ Arrows }
@@ -37,6 +42,18 @@ pub struct Run { pub bold: bool, pub slanted: bool, pub struck: bool, pub hidden
 /// What a paragraph is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind { #[default] Text, /** From 0. */ Title(u8), Subtitle, Quote, /** A line of the contents printed in the document, and its level. */ Contents(u8), /** The large letter a chapter begins with. */ Letter }
+
+impl Kind {
+    /// What the paragraphs of a style are, by its name: these are the same in every language of the program.
+    pub fn named(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        let level = |rest: &str| rest.trim().parse::<u8>().ok().filter(|level| (1..=9).contains(level)).map(|level| level - 1);
+        match name.as_str() {
+            "title" => Some(Self::Title(0)), "subtitle" | "toc heading" => Some(Self::Subtitle), "quote" | "intense quote" | "block text" => Some(Self::Quote),
+            name => name.strip_prefix("heading ").and_then(level).map(Self::Title).or_else(|| name.strip_prefix("toc ").and_then(level).map(Self::Contents)),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Shape { pub kind: Kind, pub align: Align, pub mark: Option<(Mark, usize)>, /** A page begins with it. */ pub page: bool }
@@ -95,6 +112,18 @@ pub struct Making {
 
 pub fn escaped(out: &mut String, text: &str) {
     for ch in text.chars() { match ch { '&' => out.push_str("&amp;"), '<' => out.push_str("&lt;"), '>' => out.push_str("&gt;"), '\'' => out.push_str("&#39;"), _ => out.push(ch) } }
+}
+
+/// Why a document is refused that makes more than `MOST`.
+pub fn full() -> String { format!("the document has more than {} MB of text", MOST >> 20) }
+
+/// The text of a document with its notes after it, each by its number among those referred to.
+pub fn whole(mut made: String, mut notes: Vec<(usize, String)>) -> Result<Vec<u8>, String> {
+    notes.sort_by_key(|note| note.0);
+    if made.len() + notes.iter().map(|note| note.1.len() + 64).sum::<usize>() > MOST { return Err(full()); }
+    if !notes.is_empty() { made.push_str("<h1 class='page'>Notes</h1>"); }
+    for (at, text) in notes { made.push_str(&format!("<div id='f{}' epub:type='footnote'>{}</div>", at, text)); }
+    Ok(made.into_bytes())
 }
 
 /// The name of a place, of characters that stand for themselves in a link.
@@ -282,6 +311,7 @@ impl Making {
         let Some(name) = words.first() else { return };
         let is = |other: &str| name.eq_ignore_ascii_case(other);
         if is("DDE") || is("DDEAUTO") { self.left.linked += 1; }
+        if is("CONTROL") { self.left.controls += 1; }
         let page = is("PAGEREF");
         // A switch's value follows it; `of`: those that have one.
         let first = |of: &str| { let mut after = false; words[1..].iter().find(|word| { let value = core::mem::take(&mut after); if let Some(switch) = word.strip_prefix('\\') { after = switch.len() == 1 && of.contains(switch); return false; } !value }).map_or("", |word| word.as_str()) };

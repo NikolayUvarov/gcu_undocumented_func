@@ -16,6 +16,7 @@ What [266-APP-0279](../issues-done/266-APP-0279-read-shows-docx-documents.done) 
 - **Styles are based on one another.** Bold, slanted, struck, hidden and capital letters are *switches* (17.7.3): where the paragraph's style and the characters' style both turn one on, it is off.
 - **What a style is** is told by its name: `heading 1`, `Title`, `toc 2`, `Quote` are the same in the files of every language, and only the program shows them translated. The style's own `styleId` is not (`1`, `berschrift1`). An outline level (`w:outlineLvl`) makes a title of any style.
 - **A mark at a paragraph's end has properties too.** One that says `w:del` means that the paragraph's end was deleted: it and the next one are one paragraph.
+- **How a section begins is said of the section that begins** (`w:sectPr/w:type`, 17.6.22), at its end: whether a page ends after a section is told by the next one's.
 - **A part may be there in two ways** (`mc:AlternateContent`): for later programs and for older ones. A reader that takes both shows a text in a frame twice.
 
 ### The numbers of lists
@@ -45,8 +46,8 @@ A character of Symbol, Wingdings or Webdings is stored as `w:sym`, or as a lette
 
 ## What the files gave
 
-- **Of 1986 files 1976 are read**, none with a crash. The ten refused: four encrypted ones, two that are ODT under another name, two of LibreOffice's own list of files that have to fail, one whose archive holds the document under two names, and one with a forged directory, whose document is not a text. One more of the list that has to fail is no archive, and is shown as a plain text.
-- **The words are LibreOffice's.** Of 186 136 words in its texts 3901 are not in `read`'s, in 91 of 1961 files (compared by letters only, for each file as a set with counts). 2883 of them are in the file that is no archive. The rest that were looked at are differences by design:
+- **Of 1986 files 1976 are read**, none with a crash. The ten refused: four encrypted ones, two that are ODT under another name, two of LibreOffice's own list of files that have to fail, one whose archive holds the document under two names, and one with a forged directory, whose document is not a text. One more of the list that has to fail (`EDB-36788-1.docx`) is kept scrambled by LibreOffice's project, as [47](47-doc-files.md) says of others, and is shown as a plain text; unscrambled for a check on the same day, it is read as well. (Corrected 2026-12-24: it was called no archive here.)
+- **The words are LibreOffice's.** Of 186 136 words in its texts 3901 are not in `read`'s, in 91 of 1961 files (compared by letters only, for each file as a set with counts). 2883 of them are in the scrambled file. The rest that were looked at are differences by design:
   - LibreOffice's text has what was deleted; `read` leaves it out and says how many places there are;
   - it has the numbers of pages, and numbers spelled out or in the manner of East Asia, Hebrew and Arabic; `read` writes decimals for these;
   - some fields it works out anew; `read` shows what the file has.
@@ -61,7 +62,7 @@ A character of Symbol, Wingdings or Webdings is stored as `w:sym`, or as a lette
 - **A field without `separate` or `end`** takes everything after it for what it says it is. `read` gives up after the ends of 16 paragraphs.
 - **A picture or a diagram beside the text** is written within the word where it is fastened. Shown there, it parts the word. `read` puts it after its paragraph.
 - **A table may be the page's frame:** one row of a cell that holds the whole document. So a row is shown on one line only when it has several cells, none longer than 600 bytes nor of more than six paragraphs, and no table within. Otherwise its cells follow one another as paragraphs.
-- **An encrypted DOCX is no ZIP.** It is an OLE2 compound file (`D0 CF 11 E0`) with a stream `EncryptedPackage`, as DOC files are compound files too.
+- **An encrypted DOCX is no ZIP.** It is an OLE2 compound file (`D0 CF 11 E0`) with a stream `EncryptedPackage`, as DOC files ([47](47-doc-files.md)) are compound files too.
 - **`docProps/core.xml` often names the author of the program's template, not of the text.** `read` takes the author only when there is a title too.
 
 ## Not measured

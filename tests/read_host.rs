@@ -2,7 +2,8 @@
 //! into paragraphs, words broken at a line's end, pages, words found, and what is kept of a text; and of FB2 books
 //! (266-APP-0275): the description, titles, tones, verse, notes, contents, archives, and damaged documents; and their
 //! pictures (266-APP-0276); and of EPUB books (266-APP-0278): what they are put together from, their contents, links and
-//! notes, lists, tables and tones, style sheets, protection, and damaged archives and documents.
+//! notes, lists, tables and tones, style sheets, protection, and damaged archives and documents; and of DOCX documents
+//! (266-APP-0279) and those of Word 97 to 2003 (266-APP-0280): styles, numbers, tables, notes, fields, drawings, and damage.
 //! Run: rustc --edition=2021 -O -C debug-assertions=on --test tests/read_host.rs -o <out> && <out>
 extern crate alloc;
 extern crate self as mind;
@@ -47,6 +48,10 @@ mod charset;
 mod css;
 #[path = "../read/src/documents.rs"]
 mod documents;
+#[path = "../read/src/compound.rs"]
+mod compound;
+#[path = "../read/src/doc.rs"]
+mod doc;
 #[path = "../read/src/docx.rs"]
 mod docx;
 #[path = "../read/src/epub.rs"]
@@ -1249,7 +1254,7 @@ fn paragraphs_whose_end_was_deleted_are_one() {
         ended(&run("", "последний")),
     ].concat();
     let book = docx_of(&body);
-    assert_eq!((0..book.chapters()).flat_map(|chapter| lines_of(&*book, chapter)).collect::<Vec<_>>(), ["| Verse: 1. раз", "Verse: 2. два", "| Title: три продолжение", "| Verse: 3. три", "Verse: 4. четыре", "Verse: 5. пять.", "| > Text: последний"]);
+    assert_eq!((0..book.chapters()).flat_map(|chapter| lines_of(&*book, chapter)).collect::<Vec<_>>(), ["| Verse: 1. раз", "Verse: 2. два", "| Title: три продолжение", "| Verse: 3. три", "Verse: 4. четыре", "| Verse: 5. пять.", "| > Text: последний"]);
     assert_eq!((book.remark(), book.damaged()), ("not shown: 2 deletions", 0));
 }
 
@@ -1261,7 +1266,7 @@ fn a_document_that_is_no_text_is_refused() {
     assert_eq!(refused(of("ppt/presentation.xml", "ppt/presentation.xml", "<p:presentation xmlns:p='x'/>")), "a presentation, not a text");
     assert_eq!(refused(of("word/document.xml", "word/other.xml", "")), "an office file without its document");
     assert_eq!(refused(of("word/document.xml", "word/document.xml", "<html/>")), "an office file that is not a text");
-    assert_eq!(refused(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 and more".to_vec()), "a file of an old office program, or an encrypted one: neither is read yet");
+    assert_eq!(refused(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 and more".to_vec()), "the file is damaged: it has no directory");
     assert!(refused(docx_with(&para("", &run("", &"слово ".repeat(700_000))), &[])).contains("larger than 4 MB"));
     // One paragraph may not repeat what is written once without end: what is made has its bound.
     let much = docx_with(&"<w:p><w:bookmarkStart w:name='b'/><w:r><w:t>&lt;</w:t></w:r></w:p>".repeat(400_000), &[]);
@@ -1319,6 +1324,308 @@ fn mutated_documents_are_read_without_a_crash() {
         }
     }
     assert!(read > 4000 && whole > 1800, "{} {}", read, whole);
+}
+
+// ---- DOC (266-APP-0280) ----
+
+#[path = "word97.rs"]
+mod word97;
+use word97::{blip, form, half, inline, level, listed, lists, plex, record, set, shape, shaped, word, Doc};
+
+fn center() -> Vec<u8> { set(0x2403, &[1]) }
+fn special() -> Vec<u8> { set(0x0855, &[1]) }
+fn in_table(says: &[Vec<u8>]) -> Vec<Vec<u8>> { [&[set(0x2416, &[1])], says].concat() }
+
+// A document with styles and lists, as `STYLES` and `NUMBERING` have them.
+fn old() -> Doc {
+    let mut out = Doc::default();
+    let own = |name: &'static str, base: usize, set: Vec<u8>, says: Vec<u8>| (4094, 1, base, name, set, says);
+    let level_one = |text: &str| level(1, 0, 0, text);
+    out.part(1, word97::styles(&[
+        (0, 1, 0xFFF, "Обычный", vec![], vec![]), (1, 1, 0, "заголовок 1", set(0x2407, &[1]), set(0x0835, &[1])),
+        own("Мой раздел", 0, [set(0x460B, &half(3)), set(0x2640, &[1])].concat(), vec![]), own("Quote", 0, vec![], vec![]), own("Мой отрывок", 3, vec![], vec![]),
+        (19, 1, 0, "оглавление 1", vec![], vec![]), (20, 1, 0, "оглавление 2", vec![], vec![]), own("Listing", 0, vec![], set(0x4A4F, &half(3))),
+        (87, 2, 0xFFF, "Строгий", vec![], set(0x0835, &[1])), (4094, 2, 8, "Both", vec![], set(0x0836, &[1])),
+    ]));
+    out.part(15, word97::fonts(&["Times New Roman", "Symbol", "Wingdings", "Courier New"]));
+    out.part(73, lists(&[
+        (100, (0..9).map(|at| match at { 0 => level_one("\0."), 1 => level(1, 4, 0, "\0.\u{1})"), _ => level_one("") }).collect()),
+        (200, vec![level(1, 23, 0, "\u{F0B7}")]), (300, vec![level(4, 1, 0, "§ \0")]),
+    ]));
+    out.part(74, listed(&[(100, vec![]), (200, vec![]), (300, vec![]), (100, vec![[&word(1)[..], &[0x10, 0, 0, 0]].concat()])]));
+    out.files.push(("\u{5}SummaryInformation", 0, Some(word97::about("Отчёт & план".replace('ё', "е").as_str(), "А. Маякова"))));
+    out
+}
+
+// A document with some of each: tests/data/read/pilot.doc.
+fn pilot() -> Vec<u8> {
+    let mut doc = old();
+    let in_list = |list: usize, level: u8| vec![set(0x460B, &half(list)), set(0x260A, &[level])];
+    doc.para(1, "Первая глава");
+    doc.run("Обычный ", &[]).run("жирный", &[set(0x4A30, &half(8))]).run(" только курсив", &[set(0x4A30, &half(9)), set(0x0835, &[0x81])]).run(" лишнее", &[set(0x0837, &[1])]).run(" крупно", &[set(0x083B, &[1])]).run(" скрыто", &[set(0x083C, &[1])]).run(" и m", &[]).run("2", &[set(0x2A48, &[1])]).run(".", &[]).end(0, &[]);
+    doc.run("Посередине", &[]).end(0, &[center()]).run("Справа", &[]).end(0, &[set(0x2461, &[2])]);
+    doc.para(2, "Раздел").para(3, "Цитата.").para(4, "Ее продолжение.");
+    for (list, level, text) in [(1, 0, "раз"), (1, 1, "а"), (1, 1, "б"), (1, 0, "два"), (1, 1, "снова а"), (0, 0, "Между списками."), (1, 0, "три"), (4, 0, "сначала"), (4, 0, "и дальше"), (2, 0, "точка")] { doc.run(text, &[]).end(0, &in_list(list, level)); }
+    doc.para(2, "Другой раздел").para(7, "let a = 1;").para(7, "  a + 1").run("Строка\t\u{B} вторая\u{A0}строка \u{1E}1", &[]).end(0, &[]);
+    for (cells, head) in [(["День", "Ветер"], true), (["1", "северный"], false), (["", "южный"], false)] {
+        for text in cells { doc.run(text, &[]).ended(7, 0, &in_table(&[]), &[]); }
+        doc.ended(7, 0, &in_table(&[set(0x2417, &[1]), set(0x3404, &[head as u8])]), &[]);
+    }
+    let map = doc.data(&inline(&shaped(&[(0x4104, 1, ""), (0x0381, 0, "Карта берега")]), &image("plain.jpg")));
+    let noted = doc.at() + 5;
+    doc.run("Слово", &[]).run("\u{2}", &[special()]).run(" и дело.", &[]).end(0, &[]).run("\u{1}", &[special(), set(0x6A03, &word(map))]).end(0, &[center()]).close(0);
+    let ends = doc.at();
+    doc.run("\u{2}", &[special()]).run(" О слове.", &[]).end(0, &[]).close(1);
+    let length = doc.at() - ends;
+    doc.part(2, plex(&[noted, ends + 1], &[half(1).to_vec()])).part(3, plex(&[0, length, length + 1], &[]));
+    doc.bytes()
+}
+
+// A file of tests/data/read, which QEMU's checks take: what is made here. To write it again after a change: MIND_WRITE=1.
+fn kept(name: &str, bytes: &[u8]) {
+    let path = format!("tests/data/read/{name}");
+    if std::env::var_os("MIND_WRITE").is_some() { std::fs::write(&path, bytes).unwrap(); }
+    assert!(std::fs::read(&path).unwrap() == bytes, "{path} is another file");
+}
+
+#[test]
+fn an_old_document_is_a_book() {
+    let bytes = pilot();
+    kept("pilot.doc", &bytes);
+    let book = opened(&bytes);
+    assert_eq!((book.format(), book.name().as_str(), book.damaged(), book.remark(), book.chapters()), ("DOC", "Отчет & план — А. Маякова", 0, "", 2));
+    assert_eq!(lines_of(&*book, 0), [
+        "| Title: Первая глава", "| > Text: Обычный жирный только курсив лишнее КРУПНО и m^2.", "Text: Посередине", "Text: Справа",
+        "| Title: § IV Раздел", "| > Text 1: Цитата.", "> Text 1: Ее продолжение.",
+        "| Verse: 1. раз", "Verse 1: 1.a) а", "Verse 1: 1.b) б", "Verse: 2. два", "Verse 1: 2.a) снова а", "| > Text: Между списками.", "| Verse: 3. три", "Verse: 1. сначала", "Verse: 2. и дальше", "Verse: •  точка",
+        "| Title: § V Другой раздел", "| Text: let a = 1;", "Text:   a + 1", "| Verse: Строка", "Verse: вторая\u{A0}строка -1",
+        "| Text: День │ Ветер", "Text: 1 │ северный", "Text: \u{A0} │ южный", "| > Text: Слово[1] и дело.", "| Picture: [picture: Карта берега]",
+    ]);
+    assert_eq!(lines_of(&*book, 1), ["| Title: Notes", "| > Text: [1] О слове."]);
+    let blocks = book.chapter(0).0;
+    assert_eq!((toned(&blocks[1], |tone| tone == Tone::Strong), toned(&blocks[1], |tone| tone == Tone::Emphasis), toned(&blocks[1], |tone| tone == Tone::Struck)), (vec![String::from("жирный")], vec![String::from(" только курсив")], vec![String::from(" лишнее")]));
+    assert_eq!((blocks[2].align, blocks[3].align, blocks[18].fixed), (book::Align::Middle, book::Align::Right, true));
+    assert_eq!(book.contents().iter().map(|entry| (entry.depth, entry.title.as_str())).collect::<Vec<_>>(), [(0, "Первая глава"), (1, "§ IV Раздел"), (1, "§ V Другой раздел"), (0, "Notes")]);
+    assert_eq!(pictures_of(&*book).into_iter().map(|link| book.picture(link) == Some(image("plain.jpg"))).collect::<Vec<_>>(), [true]);
+    assert_eq!(note_of(&*book, links(&blocks[25])[0]), "[1] О слове.");
+}
+
+// The marks of a field, with what it says of itself and what it gives.
+fn field(doc: &mut Doc, says: &str, gives: &str) { doc.run("\u{13}", &[special()]).run(says, &[]).run("\u{14}", &[special()]).run(gives, &[]).run("\u{15}", &[special()]); }
+
+#[test]
+fn fields_notes_and_drawings_of_an_old_document() {
+    let mut doc = old();
+    let map = image("plain.jpg");
+    let end = |doc: &mut Doc| { doc.end(0, &[]); };
+    doc.run("\u{13}", &[special()]).run(" TOC \\o ", &[]).run("\u{14}", &[special()]);
+    field(&mut doc, " HYPERLINK \\l \"_T1\" ", "Глава");
+    doc.end(5, &[]).run("Раздел", &[]).run("\u{15}", &[special()]).end(6, &[]);
+    let chapter = doc.at();
+    doc.para(1, "Глава");
+    doc.run("Адрес: ", &[]);
+    field(&mut doc, " HYPERLINK \"https://example.org/\" \\l \"a b\" ", "сюда");
+    field(&mut doc, " DATE \\@ \"d\" ", ", день 5");
+    end(&mut doc);
+    // Fields of a form: one that is set, one that is as it was at first, and one of a list.
+    for (says, bytes) in [(" FORMCHECKBOX ", form(1, 1, 0, &[])), (" FORMCHECKBOX ", form(1, 25, 1, &[])), (" FORMCHECKBOX ", form(1, 0, 1, &[])), (" FORMDROPDOWN ", form(2, 1, 0, &["север", "юг"]))] {
+        let at = doc.data(&bytes);
+        doc.run("\u{13}", &[special()]).run(says, &[]).run("\u{1}", &[special(), set(0x6A03, &word(at)), set(0x0806, &[1])]).run("\u{15}", &[special()]);
+    }
+    doc.run("((", &[]).run("(", &[special(), set(0x6A09, &[half(2), half(0xF0FC)].concat())]).run("(", &[special(), set(0x6A09, &[half(1), half(0xF061)].concat())]);
+    end(&mut doc);
+    // What is beside the text: a group of a picture and a text, a line, and one that is not shown.
+    let drawn = doc.at() + 3;
+    doc.run("Сло", &[]).run("\u{8}", &[special()]).run("во", &[]);
+    end(&mut doc);
+    let kept = doc.data(&inline(&shaped(&[(0x4104, 1, "")]), &map));
+    doc.run("Знак ", &[]).run("\u{1}", &[special(), set(0x6A03, &word(kept))]).run(" в строке", &[]);
+    end(&mut doc);
+    let gone = set(0x0800, &[1]);
+    doc.run("Текст ", &[]).run("старый", &[gone.clone()]).run("новый", &[]).run("\u{5}", &[special()]).ended(13, 0, &[], &[gone]).run(" в той же строке", &[]);
+    end(&mut doc);
+    let away = doc.data(&inline(&shaped(&[(0x4104, 1, ""), (0x0106, 8, ""), (0x0381, 0, "Далёкий вид")]), &[]));
+    let rule = doc.data(&inline(&shaped(&[(0x03BF, 0x0800_0800, "")]), &[]));
+    let art = doc.data(&inline(&shaped(&[(0x00C0, 0, "Вывеска")]), &[]));
+    for at in [away, rule, art] { doc.run("\u{1}", &[special(), set(0x6A03, &word(at))]).end(0, &[]); }
+    // Marks of notes: of one that is numbered, of one with a mark of its own, and of one at the end of the text.
+    let noted = doc.at();
+    doc.run("А", &[]).run("\u{2}", &[special()]).run(" и Б", &[]).run("** дальше", &[]).run("\u{2}", &[special()]);
+    end(&mut doc);
+    doc.close(0);
+    let from = doc.at();
+    doc.run("\u{2} Первая.", &[]).end(0, &[]).run("** Вторая.", &[]).end(0, &[]).para(0, "Её продолжение.").close(4);
+    let (second, last) = (10, doc.at() - from);
+    doc.run("\u{2} В конце.", &[]).end(0, &[]).close(5);
+    let boxed = doc.at() - from - last;
+    let text = doc.at();
+    doc.para(0, "В рамке.").close(6);
+    let words = doc.at() - text;
+    doc.part(2, plex(&[noted + 1, noted + 6, from + 1], &[half(1).to_vec(), half(0).to_vec()])).part(3, plex(&[0, second, last, last + 1], &[]));
+    doc.part(46, plex(&[noted + 15, from + 1], &[half(1).to_vec()])).part(47, plex(&[0, boxed, boxed + 1], &[]));
+    doc.part(21, word97::strings(&["_T1"])).part(22, plex(&[chapter, from + 1], &[vec![0; 4]]));
+
+    let at = doc.beside(&blip(&map));
+    let known = record(2, 0xF007, &[&[0; 28][..], &word(at), &[0; 4]].concat());
+    let group = record(15, 0xF003, &[shape(2, &[]), shape(3, &shaped(&[(0x4104, 1, ""), (0x0381, 0, "Карта берега")])), shape(4, &[])].concat());
+    let hidden = shape(5, &shaped(&[(0x4104, 1, ""), (0x03BF, 0x2_0002, "")]));
+    doc.part(50, [record(15, 0xF000, &record(31, 0xF001, &known)), vec![0], record(15, 0xF002, &record(15, 0xF003, &[shape(1, &[]), group, hidden].concat()))].concat());
+    doc.part(40, plex(&[drawn, from + 1], &[[&word(2)[..], &[0; 22]].concat()]));
+    let owner = |id: usize| [&[0; 14][..], &word(id), &[0; 4]].concat();
+    doc.part(56, plex(&[0, words, words + 1], &[owner(4), owner(0)]));
+    let root = 3 + doc.files.len() + 2;
+    doc.files.extend([("Macros", 0, None), ("ObjectPool", 0, None), ("_1", root, None), ("_2", root, None)]);
+
+    let book = opened(&doc.bytes());
+    assert_eq!(book.remark(), "never run: macros, 2 objects; not shown: 1 comment, 1 deletion; not fetched: 1 thing outside the file");
+    assert_eq!((0..book.chapters()).flat_map(|chapter| lines_of(&*book, chapter)).collect::<Vec<_>>(), [
+        "| Verse: Глава", "Verse 1: Раздел", "| Title: Глава", "| > Text: Адрес: сюда, день 5", "> Text: [x][x][ ]юг((✓α", "> Text: Слово", "| Picture: [picture: Карта берега]", "| > Text: В рамке.",
+        "| > Text: Знак [picture] в строке", "> Text: Текст новый в той же строке", "| Picture: [picture: Далёкий вид]", "| Text: * * *", "| > Text: Вывеска", "> Text: А[1] и Б[**] дальше[i]",
+        "| Title: Notes", "| > Text: [1] Первая.", "> Text: ** Вторая.", "> Text: Её продолжение.", "> Text: [i] В конце.",
+    ]);
+    let all: Vec<Block> = (0..book.chapters()).flat_map(|chapter| book.chapter(chapter).0).collect();
+    let of = |at: usize| match book.follow(links(&all[at])[0]) { Target::Place(place) => book.chapter(place.chapter).0.into_iter().find(|block| block.at == place.at).unwrap().text, Target::Outside(address) => address, other => format!("{:?}", other) };
+    assert_eq!((of(0), of(3)), (String::from("Глава"), String::from("https://example.org/#a b")));
+    let marks = links(&all[13]);
+    assert_eq!(marks.iter().map(|&link| note_of(&*book, link)).collect::<Vec<_>>(), ["[1] Первая.", "** Вторая./Её продолжение.", "[i] В конце."]);
+    assert_eq!(pictures_of(&*book).into_iter().map(|link| book.picture(link) == Some(map.clone())).collect::<Vec<_>>(), [true]);
+}
+
+#[test]
+fn tables_sections_and_pieces_of_an_old_document() {
+    let mut doc = old();
+    let row = |doc: &mut Doc, cells: &[&str]| { for text in cells { doc.run(text, &[]).ended(7, 0, &in_table(&[]), &[]); } doc.ended(7, 0, &in_table(&[set(0x2417, &[1])]), &[]); };
+    let inner = |says: &[Vec<u8>]| in_table(&[&[set(0x6649, &word(2))], says].concat());
+    // A cell with a table in it is not shown on one line with the others.
+    doc.run("До таблицы.", &[]).end(0, &in_table(&[]));
+    for text in ["а", "б"] { doc.run(text, &[]).end(0, &inner(&[set(0x244B, &[1])])); }
+    doc.end(0, &inner(&[set(0x244C, &[1])])).run("После неё.", &[]).ended(7, 0, &in_table(&[]), &[]).run("Рядом", &[]).ended(7, 0, &in_table(&[]), &[]).ended(7, 0, &in_table(&[set(0x2417, &[1])]), &[]);
+    row(&mut doc, &["один", "два"]);
+    // What is too long for the page that says it is in the stream of data.
+    let says = [set(0x2416, &[1]), set(0x2403, &[1])].concat();
+    let far = doc.data(&[&half(says.len())[..], &says].concat());
+    doc.run("далеко", &[]).ended(7, 0, &[set(0x6646, &word(far))], &[]).run("близко", &[]).ended(7, 0, &in_table(&[]), &[]).ended(7, 0, &in_table(&[set(0x2417, &[1])]), &[]);
+    // A page that begins within a paragraph, and one that ends with its section; the next section goes on.
+    doc.run("Конец страницы\u{C}и начало", &[]).end(0, &[]).run("Раздел первый.", &[]).ended(12, 0, &[], &[]);
+    let first = doc.at();
+    doc.run("Раздел второй.", &[]).ended(12, 0, &[], &[]);
+    let second = doc.at();
+    doc.para(0, "Раздел третий.");
+    let (own, other) = (doc.beside(&[&half(3)[..], &set(0x3009, &[2])].concat()), doc.beside(&[&half(3)[..], &set(0x3009, &[0])].concat()));
+    // What is said of pieces: that they are of the middle and slanted, that they are bold, and that they were deleted.
+    let mut from = doc.at();
+    doc.longer = vec![[center(), set(0x0836, &[1])].concat()];
+    for (says, text) in [(1, "косо"), (0x55 << 1 | 1 << 8, "жирно"), (0x41 << 1 | 1 << 8, "удалено")] {
+        doc.run(text, &[]);
+        if says != 1 { let to = doc.at(); doc.says.push((from, to, says)); }
+        doc.end(0, &[]);
+        if says == 1 { let to = doc.at(); doc.says.push((from, to, says)); }
+        from = doc.at();
+    }
+    let all = doc.at();
+    doc.part(6, plex(&[0, first, second, all], &[usize::MAX, own, other].map(|at| [&[0; 2][..], &word(at), &[0; 6]].concat())));
+    let book = opened(&doc.bytes());
+    assert_eq!((0..book.chapters()).flat_map(|chapter| lines_of(&*book, chapter)).collect::<Vec<_>>(), [
+        "> Text: До таблицы.", "| Text: а │ б", "| > Text: После неё.", "> Text: Рядом", "| Text: один │ два", "Text: далеко │ близко", "| Verse: Конец страницы", "Verse: и начало",
+        "| > Text: Раздел первый.", "| > Text: Раздел второй.", "> Text: Раздел третий.", "Text: косо", "> Text: жирно",
+    ]);
+    let last = book.chapter(book.chapters() - 1).0;
+    let [slanted, bold] = &last[last.len() - 2..] else { unreachable!() };
+    assert_eq!((slanted.align, toned(slanted, |tone| tone == Tone::Emphasis), toned(bold, |tone| tone == Tone::Strong)), (book::Align::Middle, vec![String::from("косо")], vec![String::from("жирно")]));
+    assert_eq!(book.remark(), "not shown: 1 deletion");
+}
+
+#[test]
+fn an_old_file_that_is_no_text_is_refused() {
+    let refused = |bytes: &[u8]| formats::book(bytes.to_vec(), None, false, 4 << 20).err().expect("a refusal");
+    let holds = |name: &'static str| refused(&word97::compound(&[(name, 0, Some(vec![7; 5000])), ("x", 0, Some(vec![1]))]));
+    assert_eq!(["Workbook", "Book", "PowerPoint Document", "EncryptedPackage", "Contents"].map(holds), ["a spreadsheet, not a text", "a spreadsheet, not a text", "a presentation, not a text", "an encrypted document", "a file of an old office program that is not a text"]);
+    let locked = word97::compound(&[("EncryptionInfo", 0, Some(vec![4; 900])), ("EncryptedPackage", 0, Some(vec![7; 5000])), ("WordDocument", 0, Some(vec![0; 4096]))]);
+    kept("locked.docx", &locked);
+    assert_eq!(refused(&locked), "an encrypted document");
+    let of = |kind: usize, version: usize, flags: usize| { let mut main = vec![0; 4096]; for (at, value) in [(0, kind), (2, version), (10, flags)] { main[at..at + 2].copy_from_slice(&half(value)); } refused(&word97::compound(&[("WordDocument", 0, Some(main)), ("0Table", 0, Some(vec![0; 9]))])) };
+    assert_eq!(of(0xA5EC, 0xC1, 0x100), "an encrypted document");
+    assert_eq!(of(0xA5DC, 0x68, 0), "a document of Word 6 or 95: of the old ones, those of Word 97 to 2003 are read");
+    assert_eq!((of(7, 0xC1, 0), of(0xA5EC, 0xC1, 0)), (String::from("the document is damaged: it does not begin as one"), String::from("the document is damaged: it does not say where its text is")));
+    for mark in [b"\x9B\xA5", b"\xDB\xA5", b"\xDC\xA5"] { assert_eq!(refused(&[&mark[..], b"\x2D\0 and more"].concat()), "a document of an early Word: of the old ones, those of Word 97 to 2003 are read"); }
+    // A file whose table of sectors has no room in its header; and one of which more is made than may be held.
+    let of = |count: usize| { let mut long = old(); long.para(0, &"слово ".repeat(count)); formats::book(long.bytes(), None, false, 32 << 20) };
+    let book = of(700_000).ok().expect("a document");
+    assert_eq!(of(1_600_000).err().expect("a refusal"), making::full());
+    assert_eq!((book.damaged(), (0..book.chapters()).map(|chapter| book.chapter(chapter).0.iter().map(|block| block.text.matches("слово").count()).sum::<usize>()).sum::<usize>()), (0, 700_000));
+}
+
+#[test]
+fn long_old_documents_are_whole() {
+    let line = vec![set(0x460B, &half(1)), set(0x260A, &[0])];
+    for (kind, expected) in [(0, "словоидело".repeat(20_000)), (1, "словоидело".repeat(20_000)), (2, (1..=9000).map(|n| format!("{n}.словоидело")).collect::<String>()), (3, "слово│слово".repeat(8000)), (4, "словоидело".repeat(20_000))] {
+        let mut doc = old();
+        doc.para(1, "Начало");
+        match kind {
+            0 => for _ in 0..20_000 { doc.para(0, "слово и дело "); },
+            1 => { doc.run(&"слово и дело ".repeat(20_000), &[set(0x0835, &[1])]).end(0, &[]); }
+            2 => for _ in 0..9000 { doc.run("слово и дело", &[]).end(0, &line); },
+            3 => for _ in 0..8000 { for _ in 0..2 { doc.run("слово", &[]).ended(7, 0, &in_table(&[]), &[]); } doc.ended(7, 0, &in_table(&[set(0x2417, &[1])]), &[]); },
+            _ => for _ in 0..20_000 { doc.para(7, "слово и дело"); },
+        }
+        doc.para(1, "Конец");
+        let book = opened(&doc.bytes());
+        assert_eq!((book.damaged(), book.contents().len()), (0, 2));
+        is_whole(&*book);
+        let text: String = words_of(&*book).concat().chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(text == format!("Начало{expected}Конец"), "{}", &expected[..40]);
+        assert!(book.chapters() > 3 && (0..book.chapters()).all(|chapter| book.weight(chapter) < 80 * 1024));
+    }
+}
+
+#[test]
+fn mutated_old_documents_are_read_without_a_crash() {
+    let mut seed = 0x3C6E_F372_FE94_F82Bu64;
+    let mut random = move |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below.max(1) };
+    let map = image("plain.jpg");
+    let (mut read, mut whole) = (0, 0);
+    for round in 0..5000 {
+        let mut doc = old();
+        let data: Vec<usize> = [inline(&shaped(&[(0x4104, 1, ""), (0x0381, 0, "Карта")]), &map), inline(&shaped(&[(0x00C0, 0, "Вывеска")]), &[]), form(1, 1, 0, &[]), form(2, 1, 0, &["а", "б"])].iter().map(|one| doc.data(one)).collect();
+        let (mut notes, mut shapes) = (Vec::new(), Vec::new());
+        for _ in 0..if round % 50 == 0 { 3000 } else { random(70) } {
+            match random(12) {
+                0..=4 => { doc.run(["маяк", " берег ", "слово и дело", "Far away", " PAGEREF a \\h ", "a\u{B}b", "\u{C}"][random(7)], &match random(8) { 0 => vec![set(0x0835, &[[1, 0, 0x80, 0x81][random(4)]])], 1 => vec![set(0x083C, &[1])], 2 => vec![set(0x0800, &[1])], 3 => vec![set(0x4A4F, &half(random(5)))], 4 => vec![set(0x4A30, &half(random(12)))], _ => vec![] }); }
+                5 => { doc.run(["\u{13}", "\u{14}", "\u{15}", "\u{13} FORMCHECKBOX ", "\u{13} HYPERLINK \\l a \u{14}", "\u{5}"][random(6)], &[special()]); }
+                6 => { doc.run("\u{1}", &[special(), set(0x6A03, &word(data[random(4)] + random(9) / 8)), set(0x0806, &[random(2) as u8])]); }
+                7 => { notes.push(doc.at()); doc.run("\u{2}", &[special()]); }
+                8 => { shapes.push(doc.at()); doc.run("\u{8}", &[special()]); }
+                9 | 10 => { doc.end(random(11), &match random(5) { 0 => vec![set(0x460B, &half(random(6))), set(0x260A, &[random(10) as u8])], 1 => in_table(&[set(0x6649, &word(random(4))), set(0x244B, &[random(2) as u8]), set(0x244C, &[random(2) as u8])]), 2 => vec![set(0x2640, &[random(11) as u8])], _ => vec![] }); }
+                _ => { doc.ended([7, 12][random(2)], 0, &in_table(&[set(0x2417, &[random(2) as u8])]), &[]); }
+            }
+        }
+        let end = doc.end(0, &[]).close(0).at();
+        doc.run("О слове.", &[]).end(0, &[]).run("О деле. \u{2}", &[special()]).end(0, &[]).close(5);
+        let text = doc.at();
+        doc.para(0, "В рамке.").run("\u{8}", &[special()]).end(0, &[]).close(6);
+        let count = notes.len();
+        doc.part(2, plex(&[notes, vec![end + 1]].concat(), &vec![half(random(2)).to_vec(); count])).part(3, plex(&[vec![0, 9], vec![text - end; count]].concat(), &[]));
+        let count = shapes.len();
+        doc.part(40, plex(&[shapes, vec![end + 1]].concat(), &vec![[&word(2)[..], &[0; 22]].concat(); count]));
+        let at = doc.beside(&blip(&map));
+        let known = record(2, 0xF007, &[&[0; 28][..], &word(at), &[0; 4]].concat());
+        doc.part(50, [record(15, 0xF000, &record(31, 0xF001, &known)), vec![0], record(15, 0xF002, &record(15, 0xF003, &[shape(1, &[]), shape(2, &shaped(&[(0x4104, 1, "")]))].concat()))].concat());
+        doc.part(56, plex(&[0, 9, 10], &[[&[0; 14][..], &word(2), &[0; 4]].concat(), vec![0; 22]]));
+        let mut bytes = doc.bytes();
+        // Of the damaged ones, some are damaged where the sizes and the places are.
+        if round % 2 == 1 { for _ in 0..random(6) + 1 { let at = if random(2) == 0 { random(bytes.len()) } else { 512 + random(1536).min(bytes.len() - 513) }; bytes[at] = [random(256) as u8, 0, 1, 0xFF, bytes[at] ^ 1 << random(8)][random(5)]; } }
+        let Ok(book) = formats::book(bytes, None, false, 4 << 20) else { continue };
+        read += 1;
+        whole += (is_whole(&*book) > 0) as usize;
+        for link in pictures_of(&*book) { let _ = book.picture(link); }
+        if round % 10 == 0 {
+            let mut pager = Pager::new();
+            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2) });
+            let mut pages = 1;
+            while pager.next(&*book) { pages += 1; assert!(pages < 40_000); }
+        }
+    }
+    assert!(read > 4000 && whole > 4000, "{} {}", read, whole);
 }
 
 // The sums of an archive's files set to what the files are.

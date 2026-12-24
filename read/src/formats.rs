@@ -1,8 +1,10 @@
 //! Which format a file is in, told by its bytes (266-APP-0275), and the book it gives: EPUB (266-APP-0278), DOCX
-//! (266-APP-0279), FB2, FB2 in a ZIP archive, or else a plain text. No system calls: tested on the host by tests/read_host.rs.
+//! (266-APP-0279), DOC (266-APP-0280), FB2, FB2 in a ZIP archive, or else a plain text. No system calls: tested on the host by tests/read_host.rs.
 use crate::archive::Files;
 use crate::book::Book;
 use crate::charset::{self, Charset};
+use crate::compound::MARK;
+use crate::doc;
 use crate::docx;
 use crate::epub;
 use crate::fb2::{self, Fb2};
@@ -13,8 +15,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use mind::zip::Error;
 
-/// What a file of an old office program begins with, and one of a new program that is encrypted.
-const COMPOUND: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+/// What the files of Word for Windows 1, 2 and 6 begin with, and those of Word for DOS: none of them is a plain text.
+const OLD: [&[u8]; 4] = [b"\x9B\xA5", b"\xDB\xA5", b"\xDC\xA5", b"\x31\xBE\x00\x00"];
 /// What an EPUB file begins with: its first entry, stored as it is.
 const EPUB: &[u8] = b"mimetypeapplication/epub+zip";
 /// More files than this are not one book in its archive.
@@ -23,7 +25,8 @@ const FILES: usize = 64;
 /// The bytes of `bytes` as a book, `most` of them unpacked at most, or why it is none.
 pub fn book(bytes: Vec<u8>, charset: Option<Charset>, as_is: bool, most: usize) -> Result<Box<dyn Book>, String> {
     let bytes = if bytes.starts_with(b"PK\x03\x04") { match unpacked(bytes, most)? { Unpacked::Fb2(bytes) => bytes, Unpacked::Epub(bytes) => return Ok(Box::new(epub::book(bytes, most)?)), Unpacked::Docx(bytes) => return Ok(Box::new(docx::book(bytes, most)?)) } } else { bytes };
-    if bytes.starts_with(COMPOUND) { return Err(String::from("a file of an old office program, or an encrypted one: neither is read yet")); }
+    if bytes.starts_with(MARK) { return Ok(Box::new(doc::book(bytes, most)?)); }
+    if OLD.iter().any(|old| bytes.starts_with(old)) { return Err(String::from("a document of an early Word: of the old ones, those of Word 97 to 2003 are read")); }
     if fb2::is(&bytes) {
         // One in UTF-16 is held in UTF-8 beside it for a while.
         if bytes.len() > most / 2 && charset::guess(&bytes).unit() == 2 { return Err(format!("a book in UTF-16 larger than {} MB", most >> 21)); }

@@ -2,8 +2,8 @@
 #![no_main]
 // read: a reader of texts (266-APP-0274). It shows a text a page at a time, its lines joined into paragraphs, in the
 // encoding it finds, and keeps the place and the marks of each text it was given. FB2 books show their titles, emphasis,
-// verse, notes, contents (266-APP-0275) and pictures (266-APP-0276), and so do EPUB books (266-APP-0278) and DOCX
-// documents (266-APP-0279); other formats come after them (266).
+// verse, notes, contents (266-APP-0275) and pictures (266-APP-0276), and so do EPUB books (266-APP-0278), DOCX
+// documents (266-APP-0279) and those of Word 97 to 2003 (266-APP-0280).
 extern crate alloc;
 
 mod archive;
@@ -11,7 +11,9 @@ mod book;
 #[path = "../../play/src/buttons.rs"]
 mod buttons;
 mod charset;
+mod compound;
 mod css;
+mod doc;
 mod documents;
 mod docx;
 mod epub;
@@ -60,7 +62,7 @@ pub fn title(path: &str) -> &str { path.rsplit(['/', ':']).next().unwrap_or(path
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
-    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip), an EPUB book without protection (.epub) or a DOCX document (.docx, .docm, .dotx) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from, S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
+    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip), an EPUB book without protection (.epub), a DOCX document (.docx, .docm, .dotx) or one of Word 97 to 2003 (.doc, .dot) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from, S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
     let path = mind::process::args_str().trim();
     let windowed = mind::windowed::requested();
     let mut opened = None;

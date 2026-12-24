@@ -1,6 +1,6 @@
 # 266 — A reader for texts and books: plain text, FB2, EPUB, PDF, DOC and DOCX
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stages 1 to 3 and DOCX of stage 4 done, 2026-12-24) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stages 1 to 4 done, 2026-12-24; 5 and 6 wait for scalable fonts) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: a text reader, and a reader of books in FB2, EPUB, PDF, DOC and DOCX.
 
@@ -75,7 +75,9 @@ MIND Core can show a file, but it cannot read a book.
   - What a page of text needs beside a parser is now in modules of `read` that the next adapters use: `flow.rs` (blocks from pieces of text, the page of a book's description, pictures) and `archive.rs` (the files of a ZIP archive).
   - The font has no letters of the old Russian spelling and none of Latin beyond Latin-1, so such books show boxes in their place: a request to KRN (`issues/requests-KRN.md`).
 - **Stage 4, DOCX:** done on 2026-12-24, [266-APP-0279](../issues-done/266-APP-0279-read-shows-docx-documents.done): styles, numbered lists, tables, notes, fields, frames, formulas and pictures; macros, objects and what was deleted named, never run. All 1986 DOCX files of LibreOffice 24.2.7.2's tests gone through and compared with its own text.
-  - A document is made into one of XHTML by `making.rs` and `numbers.rs`, which DOC's adapter uses next, and shown by EPUB's code (`documents.rs`).
+  - A document is made into one of XHTML by `making.rs` and `numbers.rs`, which DOC's adapter uses too, and shown by EPUB's code (`documents.rs`).
+- **Stage 4, DOC:** done on 2026-12-24, [266-APP-0280](../issues-done/266-APP-0280-read-shows-doc-documents.done): Word 97 to 2003, with what DOCX has; Word 6, 95 and earlier refused by name. All 338 DOC files of the same tests gone through and compared.
+- **Next:** stages 5 and 6, the page view and PDF, wait for scalable fonts and shaping, the stage shared with 256 and 258.
 
 ## Acceptance criteria
 
