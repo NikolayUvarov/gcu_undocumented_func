@@ -74,6 +74,8 @@ Since then:
 - x86-64 "scheduling, isolation, heap" (236 s) and "one CPU" (274 s);
 - x86-64 "keys, shell, tools" up to `cameras`, which fails in this container with and without the change.
 
+**The suites' memory baseline waits for the reading (2026-12-24).** On 000-KRN-0434, which stands on this branch, `ladybird_kernel` failed once in this session's container: `FRAMES_FREE` 336,088,392 at the end against a baseline of 336,063,272. The baseline was taken 2.4 s after the start, while the loader still read the words. The kernel's counts then held one shared buffer of 20 KiB and a page table more than before and after, so nothing leaked. The same could have failed any suite here. Now a suite's first reading of the heap or of the frame pool waits for the loader's line `REQUEST WORDS OF … PROGRAMS READ` in the log (`settle` in `tests/qemu_smoke.py`).
+
 **Left:** the landing, where the gate runs aarch64 at 2.0, and APP's part: `wm` takes the words from `list-after`.
 
 ## Related
