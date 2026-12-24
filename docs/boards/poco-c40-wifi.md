@@ -1555,3 +1555,53 @@ Private log SHA-256 values (no addresses or credentials)
 - 127 cycle2-wifi2.log `d3d7b806089de28fc84145edd55849e7011e5efabb68067c91af6c3980c8482b`
 - 127 cycle2-wifi3.log `805e36f2763d20612fc12dd688e95897148d1c47a708855c8071f3a505f34df8`
 - 127 cycle2-restored.log `f4864efe369d9cb75dc54a77eb120f0d1f71bce25942b055d977c35d6ee46312`
+
+### A128 deferred data completion (2026-12-24 UTC)
+
+The same paired SD56 handset, saved profile and UZ channel 8 limit ran
+ec4628905 (station changes from 5fcc7be55). AAVMF chose A128, fell
+back to B127 for an exhausted trial and a modified WCN payload, and
+passed the file system check. Effector installed the signed release
+through USB. A128 confirmed with B127 retained. The separate reboot
+permission persisted.
+
+Times in seconds from boot, same boot ID throughout. Both keys were
+confirmed at 14.478. The first 12 data completions lacked an ACK.
+The first positive one came at 114.886, DHCP at 114.904. Pausing the
+host relay twice with the cable attached switched the default card
+0 → 2 → 0 → 2 → 0 at 4.448, 171.039, 330.347, 388.484 and 463.711.
+Fresh log arrivals in seconds from each wireless check were
+100.3, 123.9, 156.2 and 21.5, 46.9, 73.2.
+
+The first ten complete minute intervals of the private device log
+agree in aggregate. The stack took 1,604, refused none and reported
+no unanswered calls. WLAN returned 1,604 taken and lost no replies.
+One queued frame was dropped (reported at 206.463, precise cause
+unresolved). WCN posted 1,603 frames, with 1,418 positive completions,
+185 without ACK, no discard, postponement, lost reply or other error.
+The stack had 60 unanswered calls on B127 over ten minutes. Wireless
+traffic and handover times differed. No individual packet correlation
+or improvement in radio delivery follows from this comparison.
+
+20,050 busy replies still cost service calls. A128 did not measure
+the interval between them or individual completion times. Track
+100005-NET-0136 separately. A wireless log is not a wireless install.
+Physical cable removal, recovery after association loss and manual
+password correction remain open.
+
+SHA-256 of the signed release and private evidence, in order
+
+- 128 package `da79af42f54c58a491114e5e4e5db7038d51b09450682b1339c0025620ba2054`
+- 128 trial.log `45b388418d842cc0585842f056c2bec3e65832ec367742ab907287f5784ead66`
+- 128 offline.log `5949eaf8c18d9fcb88583b4ad6f49ad5cdb8aee32dd7567c7bed085f476d33bb`
+- 128 host.log `86db5f72552db5069c7b1cb5f233696111c41b048b8491e04d8f153285a39fa2`
+- 128 after.log `944062805d0f6a078a954e39cab481412e2423c0c52c122f4af2191c7e68d638`
+- 128 ring-101217.log `84aab66acce4c165f3490bfb9ad43b464749bad710b0c2a4b42a9c2723ba5d9c`
+- 128 cycle1-wifi1.log `138e8e064b81baf45b57b1a4b8bde6433a551ca8b5ca5551e7d0f5429dc01446`
+- 128 cycle1-wifi2.log `60d904e9d6721649e6ee348ba5e3031c0c6ffb79ac8e70979b18e3f1771283bc`
+- 128 cycle1-wifi3.log `79d91a931192f93b86054cfc4496c957ae8ad8f25d3546b3449830d124ffa25e`
+- 128 cycle1-restored.log `0cb94dfc3b0aa911381cdad4b9791723cfd60bb45dea2098de19b70131356a94`
+- 128 cycle2-wifi1.log `81c13b2237a65d283a7990d4143723a15bc3d746c3a6ae076daeaefa8e1f92aa`
+- 128 cycle2-wifi2.log `10e70b8c6c80528beb65c44794ac5016f34b04438d636868132afddcf9f8b334`
+- 128 cycle2-wifi3.log `725a1b2b021fc598fa938f14ac10ff894852436a3fe12a9e77b5b8d88a8203da`
+- 128 cycle2-restored.log `8006b32966acd7e59c78bd457bea4d48bb0d27d383fa03bb74e8e2276b731de2`

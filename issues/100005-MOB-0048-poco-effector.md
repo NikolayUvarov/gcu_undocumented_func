@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, B127 confirmed, six Wi-Fi logs and USB recovery, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, A128 confirmed, six Wi-Fi logs, catalog and wireless update open) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -162,3 +162,7 @@ Effector confirmed B125 with A124 as fallback. The separate reboot permission pe
 ### A126 and B127, 2026-12-24 UTC
 
 [A126 and B127 on the handset](../docs/boards/poco-c40-wifi.md#a126-and-b127-usb-and-wi-fi-2026-12-24-utc). Both paired versions confirmed via USB. Both returned three new logs per Wi-Fi interval twice and restored USB priority. B127 isolated 60 lost replies between WLAN and the stack in ten minutes. Saved association only.
+
+### A128, 2026-12-24 UTC
+
+[A128 on the handset](../docs/boards/poco-c40-wifi.md#a128-deferred-data-completion-2026-12-24-utc). The signed upgrade used USB. Both wireless trials delivered three fresh logs and returned to USB with the same boot ID.
