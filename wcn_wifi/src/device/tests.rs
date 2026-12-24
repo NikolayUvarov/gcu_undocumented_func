@@ -409,6 +409,14 @@ impl Fabric {
                 if self.fault == "denial" { reply[20] = 1; }
                 self.queue(2, htc_packet(1, &reply));
             }
+            0x9001 => {
+                assert!(active);
+                assert!(self.sent.ends_with(&[0x5008, 0x5008, 0x16001, 0x9001]));
+                assert_eq!(self.ram.load(addr) >> 16, 16);
+                assert_eq!(self.ram.load(addr + 12), (108 << 16) | 8);
+                assert_eq!(self.ram.load(addr + 16), 0);
+                assert_eq!(self.ram.load(addr + 20), 0);
+            }
             0x6001 => {
                 if self.fault == "flow-first" { self.queue(1, htc_packet(2, &flow_map())); }
                 for id in [9, 7] {
@@ -513,7 +521,10 @@ impl CeBus for Fabric {
                 self.ram.store(desc + 8, msg.len() as u32);
                 self.registers.insert(base + REG_CURRENT_DRRI, next);
             }
-            3 => self.command(addr),
+            3 => {
+                self.command(addr);
+                if self.fault == "w8b-join-ps-copy" && self.sent.last() == Some(&0x9001) { return; }
+            }
             4 => match self.ram.load(addr + 8) as u8 {
                 6 => {}
                 1 => {
@@ -1230,7 +1241,7 @@ fn b54_identity_is_exact_and_station_ordered() {
 #[test]
 fn b54_station_rechecks_both_starts_before_creating_a_peer() {
     for fault in ["w8b-join", "w8b-join-low", "w8b-join-start", "w8b-join-high",
-                  "w8b-join-stop", "w8b-join-short", "w8b-join-channel"] {
+                  "w8b-join-stop", "w8b-join-short", "w8b-join-channel", "w8b-join-ps-copy"] {
         let (mut io, mut dma) = Fabric::new();
         io.fault = fault;
         let mut htc = endpoint();
@@ -1256,13 +1267,20 @@ fn b54_station_rechecks_both_starts_before_creating_a_peer() {
         let ok = dev.prepare(AP, 8);
         assert_eq!(ok, fault == "w8b-join", "{fault}");
         assert_eq!(dev.io.sent.contains(&0x6001), ok, "{fault}");
+        assert_eq!(dev.io.sent.contains(&0x9001), ok || fault == "w8b-join-ps-copy", "{fault}");
         assert!(!dev.io.sent.contains(&wmi::WMI_MGMT_TX_SEND_CMDID));
         if ok {
             assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x5008, 0x5008, 0x16001,
-                0x400c, 0x5006, 0x5003, 0x5008, 0x5008, 0x16001, 0x6001]);
+                0x400c, 0x5006, 0x5003, 0x5008, 0x5008, 0x16001, 0x9001, 0x6001]);
             assert_eq!(dev.check().tpc, Tpc::ZeroTail);
             assert_eq!(dev.check().stats, PowerStats::HalfDbm(10));
             assert!(dev.clear(None));
+        } else if fault == "w8b-join-ps-copy" {
+            assert!(dev.failed && dev.allowed().is_empty());
+            assert_eq!(dev.io.sent.last(), Some(&0x9001));
+            assert_eq!(dev.stage(), "MEASURED PS OFF");
+            assert!(!dev.clear(None));
+            assert!(dev.io.frames.is_empty());
         } else {
             assert!(dev.failed);
             assert_eq!(dev.io.sent.last(), Some(&0x5006));
