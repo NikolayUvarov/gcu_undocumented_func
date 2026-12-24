@@ -126,6 +126,8 @@ pub mod script;
 #[cfg(feature = "alloc")]
 pub mod pattern;
 #[cfg(feature = "alloc")]
+pub mod regex; // expressions with groups, in time by the text's length (257-APP-0286)
+#[cfg(feature = "alloc")]
 pub mod path;
 #[cfg(feature = "alloc")]
 pub mod voice;

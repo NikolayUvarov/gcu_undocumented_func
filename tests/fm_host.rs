@@ -24,6 +24,10 @@ mod buffer;
 mod document;
 #[path = "../edit/src/editor.rs"]
 mod editor;
+#[path = "../edit/src/find.rs"]
+mod find;
+#[path = "../libmind/src/regex.rs"]
+mod regex;
 #[path = "../fm/src/panel.rs"]
 mod panel;
 #[path = "../fm/src/fm.rs"]

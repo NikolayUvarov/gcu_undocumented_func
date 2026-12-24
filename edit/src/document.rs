@@ -1,19 +1,15 @@
 //! An open file of the editor (257-APP-0285): its text, its name and what that says of it, and the place of the pane that
 //! shows it, with the movement and the changes made there, and its lines drawn into a part of the screen.
-use crate::buffer::{decode, Buffer};
+use crate::buffer::{decode, Buffer, Refused};
+use crate::regex::{Regex, Replacement, Search};
 use crate::tui::syntax::{self, Kind, Language, State};
 use crate::tui::{Grid, Rect, Theme};
 use crate::volumes::on_vfs;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// What a read-only file says when it opens and when a key would change its text.
-pub const READ_ONLY: &str = "READ-ONLY: this file cannot be changed here (Shift+F2 saves a copy where you may write)";
-/// What a change says that would make the text too large.
-pub const TOO_LARGE: &str = "The text would be larger than 8 MiB";
-
 /// Whether a change was made, or why not.
-pub type Changed = Result<(), &'static str>;
+pub type Changed = Result<(), Refused>;
 
 pub struct Document {
     pub buffer: Buffer,
@@ -164,22 +160,23 @@ impl Document {
         if self.buffer.byte(previous) == Some(b'\n') && previous > 0 && self.buffer.byte(previous - 1) == Some(b'\r') { previous - 1 } else { previous }
     }
 
-    pub fn writable(&self) -> Changed { if self.read_only { Err(READ_ONLY) } else { Ok(()) } }
+    pub fn writable(&self) -> Changed { if self.read_only { Err(Refused::ReadOnly) } else { Ok(()) } }
 
-    pub fn delete_selection(&mut self) -> bool {
-        match self.selection() {
-            Some((start, end)) => { self.buffer.close_group(); self.buffer.delete(start, end, false); self.cursor = start; self.anchor = None; true }
-            None => { self.anchor = None; false }
-        }
+    /// Deletes the selection; whether there was one.
+    pub fn delete_selection(&mut self) -> Result<bool, Refused> {
+        self.writable()?;
+        let selection = self.selection();
+        if let Some((start, end)) = selection { self.buffer.close_group(); self.buffer.delete(start, end, false)?; self.cursor = start; }
+        self.anchor = None;
+        Ok(selection.is_some())
     }
 
     // Puts `text` at the cursor, in place of the selection if there is one (one step for undo), and moves past it;
     // nothing happens if the text would grow over the limit.
     fn put(&mut self, text: &[u8], typing: bool) -> Changed {
-        let before = self.buffer.len();
         match self.selection() {
-            Some((start, end)) => { self.buffer.replace(start, end, text); if self.buffer.len() + (end - start) != before + text.len() { return Err(TOO_LARGE); } self.cursor = start + text.len(); }
-            None => { self.buffer.insert(self.cursor, text, typing); if self.buffer.len() == before { return Err(TOO_LARGE); } self.cursor += text.len(); }
+            Some((start, end)) => { self.buffer.replace(start, end, text)?; self.cursor = start + text.len(); }
+            None => { self.buffer.insert(self.cursor, text, typing)?; self.cursor += text.len(); }
         }
         (self.anchor, self.goal) = (None, None);
         Ok(())
@@ -190,7 +187,7 @@ impl Document {
         self.writable()?;
         if overwrite && self.selection().is_none() && self.cursor < self.buffer.line_end(self.line()) {
             let next = self.buffer.next(self.cursor);
-            self.buffer.delete(self.cursor, next, true);
+            self.buffer.delete(self.cursor, next, true)?;
         }
         self.put(text.as_bytes(), true)
     }
@@ -203,13 +200,16 @@ impl Document {
         self.put(text, false)
     }
 
+    /// The line ending the file uses.
+    pub fn line_ending(&self) -> &'static str { if self.buffer.crlf() { "\r\n" } else { "\n" } }
+
     pub fn newline(&mut self) -> Changed {
         self.writable()?;
         // The line ending of the file, and the indentation of the current line.
         let at = self.selection().map_or(self.cursor, |(start, _)| start);
         let start = self.buffer.line_start(self.buffer.line_of(at));
         let indent = self.buffer.bytes(start, at).into_iter().take_while(|&b| b == b' ' || b == b'\t');
-        let mut text = Vec::from(if self.buffer.crlf() { &b"\r\n"[..] } else { &b"\n"[..] });
+        let mut text = Vec::from(self.line_ending());
         text.extend(indent);
         self.buffer.close_group();
         self.put(&text, false)
@@ -217,34 +217,62 @@ impl Document {
 
     pub fn backspace(&mut self) -> Changed {
         self.writable()?;
-        if self.delete_selection() || self.cursor == 0 { return Ok(()); }
+        if self.delete_selection()? || self.cursor == 0 { return Ok(()); }
         let start = self.left(self.cursor);
-        self.buffer.delete(start, self.cursor, true);
+        self.buffer.delete(start, self.cursor, true)?;
         (self.cursor, self.goal) = (start, None);
         Ok(())
     }
 
     pub fn delete(&mut self) -> Changed {
         self.writable()?;
-        if self.delete_selection() || self.cursor >= self.buffer.len() { return Ok(()); }
+        if self.delete_selection()? || self.cursor >= self.buffer.len() { return Ok(()); }
         let end = self.right(self.cursor);
-        self.buffer.delete(self.cursor, end, true);
+        self.buffer.delete(self.cursor, end, true)?;
         self.goal = None;
         Ok(())
     }
 
     /// Undoes the last change, or makes the last undone one again.
-    pub fn undo(&mut self, forward: bool) {
-        let at = if forward { self.buffer.redo() } else { self.buffer.undo() };
-        if let Some(at) = at { self.move_to(at, false); }
+    pub fn undo(&mut self, forward: bool) -> Changed {
+        if !self.buffer.undoable(forward) { return Ok(()); }
+        let at = if forward { self.buffer.redo() } else { self.buffer.undo() }.ok_or(Refused::NoMemory)?;
+        self.move_to(at, false);
+        Ok(())
     }
 
-    /// The next place of `text` after the cursor or the selection; whether there is one.
-    pub fn find_next(&mut self, text: &str) -> bool {
-        let from = self.selection().map_or(self.cursor, |(_, end)| end);
-        let found = self.buffer.find(text, from);
-        if let Some((start, end)) = found { self.select(start, end); }
-        found.is_some()
+    /// Puts `with` in place of every match of `regex` between `from` and the last `rest` bytes, as one step for undo; returns
+    /// how many. The cursor stays where it is in the text.
+    pub fn replace_all(&mut self, regex: &Regex, with: &Replacement, from: usize, rest: usize, stop: &mut dyn FnMut() -> bool) -> Result<usize, Refused> {
+        self.writable()?;
+        let text = self.buffer.copied().ok_or(Refused::NoMemory)?;
+        let limit = text.len() - rest;
+        let (mut search, mut end) = (Search::new(regex), None);
+        self.buffer.marks.push(self.cursor);
+        let replaced = self.buffer.replace_all(&text, &mut |out| {
+            let found = match end { None => search.find(&text, from, stop), Some(end) => search.after(&text, end, stop) }.map_err(|_| Refused::Stopped)?;
+            // The start of the line after the last one selected is not in the selection.
+            let past = limit > from && limit < text.len() && text[limit - 1] == b'\n';
+            let Some(found) = found.filter(|found| found.1 <= limit && !(past && found.0 == limit)) else { return Ok(None) };
+            end = Some(found.1);
+            if with.write(&search, &text, out, crate::buffer::LIMIT) { Ok(Some(found)) } else { Err(Refused::TooLarge) }
+        });
+        self.cursor = self.buffer.marks.pop().unwrap_or(0);
+        if replaced.is_ok() { (self.anchor, self.goal) = (None, None); }
+        replaced
+    }
+
+    /// Puts `with` in place of the match that is selected and selects nothing; returns where the search goes on.
+    pub fn replace_one(&mut self, regex: &Regex, with: &Replacement, stop: &mut dyn FnMut() -> bool) -> Result<usize, Refused> {
+        self.writable()?;
+        let text = self.buffer.copied().ok_or(Refused::NoMemory)?;
+        let at = self.anchor.map_or(self.cursor, |anchor| anchor.min(self.cursor));
+        let (mut search, mut new) = (Search::new(regex), Vec::new());
+        let Some((start, end)) = search.find(&text, at, stop).map_err(|_| Refused::Stopped)? else { return Ok(text.len()) };
+        if !with.write(&search, &text, &mut new, crate::buffer::LIMIT) { return Err(Refused::TooLarge); }
+        self.buffer.replace(start, end, &new)?;
+        (self.cursor, self.anchor, self.goal) = (start + new.len(), None, None);
+        Ok(self.cursor)
     }
 
     // The highlighter's state at the start of `line`, from the lines before it (each line's state is kept until the

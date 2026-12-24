@@ -1,0 +1,196 @@
+//! What the editor searches for, and the dialogs that ask it (257-APP-0286).
+use crate::keys::{event, Code, Key};
+use crate::regex::{Error, Options, Regex, Replacement, Search};
+use crate::tui::widgets::{dialog, Edit, InputLine};
+use crate::tui::{Grid, Rect, Theme};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// A text or an expression to find, and how.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Query { pub text: String, pub case: bool, pub words: bool, pub regular: bool }
+
+impl Query {
+    pub fn compile(&self) -> Result<Regex, Error> {
+        let options = Options { ignore_case: !self.case, whole_words: self.words };
+        if self.regular { Regex::new(&self.text, options) } else { Regex::literal(&self.text, options) }
+    }
+}
+
+/// A replacement under way that asks at each place.
+pub struct Asking { pub regex: Regex, pub with: Replacement, /** Bytes from where it ends to the text's end. */ pub rest: usize, pub count: usize, pub button: usize }
+
+pub const ANSWERS: [&str; 4] = ["Yes", "No", "All", "Stop"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field { Find, With, Case, Words, Regular, Selection, Ask }
+
+/// The dialog that asks what to find, and what to put there.
+pub struct Finder {
+    pub replace: bool,
+    find: InputLine,
+    with: InputLine,
+    query: Query,
+    /// Only in the selection; none where nothing is selected.
+    pub selection: Option<bool>,
+    pub ask: bool,
+    at: Field,
+    // What is wrong with the expression, or with the replacement.
+    wrong: Option<(Field, Error)>,
+    // How many searches back the text is from (0: a new one, kept while the others are looked at), and where its fields
+    // are on the screen.
+    back: usize,
+    new: Query,
+    places: Vec<(usize, Field)>,
+}
+
+/// What a key did in the dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told { Nothing, Cancel, Go }
+
+fn line(text: &str) -> InputLine { let mut line = InputLine::new(); line.set(text); line }
+
+impl Finder {
+    /// Asks with the last search's text and options.
+    pub fn new(replace: bool, last: Option<&Query>, with: &str, selection: Option<bool>) -> Self {
+        let query = last.cloned().unwrap_or_default();
+        let new = Query { text: String::new(), ..query.clone() };
+        Self { replace, find: line(&query.text), with: line(with), query, selection, ask: false, at: Field::Find, wrong: None, back: last.is_some() as usize, new, places: Vec::new() }
+    }
+
+    pub fn query(&self) -> Query { Query { text: String::from(self.find.as_str()), ..self.query.clone() } }
+    pub fn with(&self) -> &str { self.with.as_str() }
+    /// The replacement as it is written: in an expression's `$1` and `\n` mean something.
+    pub fn replacement(&self, regex: &Regex, newline: &str) -> Result<Replacement, Error> { if self.query.regular { Replacement::new(self.with(), regex, newline) } else { Ok(Replacement::literal(self.with())) } }
+
+    /// What cannot be understood is said, with the cursor on it.
+    pub fn wrong_in(&mut self, with: bool, error: Error) {
+        self.at = if with { Field::With } else { Field::Find };
+        self.wrong = Some((self.at, error));
+        let line = if with { &mut self.with } else { &mut self.find };
+        line.key(Key(event(crate::abi::KEY_HOME, 0, 0)));
+        for _ in 0..error.at { line.key(Key(event(crate::abi::KEY_RIGHT, 0, 0))); }
+    }
+
+    fn fields(&self) -> Vec<Field> {
+        let mut fields = alloc::vec![Field::Find];
+        if self.replace { fields.push(Field::With); }
+        fields.extend([Field::Case, Field::Words, Field::Regular]);
+        if self.replace { if self.selection.is_some() { fields.push(Field::Selection); } fields.push(Field::Ask); }
+        fields
+    }
+    fn set(&self, field: Field) -> bool {
+        match field { Field::Case => self.query.case, Field::Words => self.query.words, Field::Regular => self.query.regular, Field::Selection => self.selection == Some(true), Field::Ask => self.ask, _ => false }
+    }
+    fn toggle(&mut self, field: Field) {
+        let option = match field {
+            Field::Case => &mut self.query.case, Field::Words => &mut self.query.words, Field::Regular => &mut self.query.regular, Field::Ask => &mut self.ask,
+            Field::Selection => match &mut self.selection { Some(only) => only, None => return },
+            _ => return,
+        };
+        *option = !*option;
+        self.wrong = None;
+    }
+    fn step(&mut self, by: isize) { let fields = self.fields(); let at = fields.iter().position(|&f| f == self.at).unwrap_or(0) as isize; self.at = fields[(at + by).rem_euclid(fields.len() as isize) as usize]; }
+
+    /// `earlier` are the searches made, the last one last.
+    pub fn key(&mut self, key: Key, earlier: &[Query]) -> Told {
+        let written = matches!(self.at, Field::Find | Field::With);
+        match key.code() {
+            Code::Esc | Code::F(10) => return Told::Cancel,
+            // From what to find on to what to put there; from anywhere else it begins.
+            Code::Enter if self.replace && self.at == Field::Find => self.at = Field::With,
+            Code::Enter => return Told::Go,
+            Code::Tab => self.step(if key.shift() { -1 } else { 1 }),
+            Code::Up | Code::Down if self.at == Field::Find => {
+                let back = if key.code() == Code::Up { (self.back + 1).min(earlier.len()) } else { self.back.saturating_sub(1) };
+                if back != self.back {
+                    if self.back == 0 { self.new = self.query(); }
+                    let query = if back == 0 { self.new.clone() } else { earlier[earlier.len() - back].clone() };
+                    (self.find, self.query, self.wrong, self.back) = (line(&query.text), query, None, back);
+                }
+            }
+            Code::Up => self.step(-1),
+            Code::Down => self.step(1),
+            _ if written => {
+                let line = if self.at == Field::Find { &mut self.find } else { &mut self.with };
+                if line.key(key) == Edit::Changed { self.wrong = None; }
+            }
+            _ => if key.text() == Some(' ') { self.toggle(self.at); },
+        }
+        Told::Nothing
+    }
+
+    /// A press at a cell: the field there takes the keys, an option is turned on or off.
+    pub fn press(&mut self, y: usize) -> bool {
+        let Some(&(_, field)) = self.places.iter().find(|place| place.0 == y) else { return false };
+        self.at = field;
+        self.toggle(field);
+        true
+    }
+
+    /// Draws the dialog; returns where the cursor is.
+    pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> Option<(usize, usize)> {
+        let fields = self.fields();
+        let lines = 1 + self.replace as usize;
+        let inner: Rect = dialog(grid, if self.replace { "Replace" } else { "Find" }, 64, fields.len() + lines + 4, theme);
+        self.places.clear();
+        let (mut y, mut cursor) = (inner.y, None);
+        let width = inner.w.saturating_sub(2);
+        for field in fields {
+            let here = field == self.at;
+            if y >= inner.bottom() { break; }
+            if let Field::Find | Field::With = field {
+                let (title, line) = match (field, self.query.regular) { (Field::Find, false) => ("Text:", &mut self.find), (Field::Find, true) => ("Expression:", &mut self.find), _ => ("Replace with:", &mut self.with) };
+                grid.text_max(inner.x + 1, y, title, width, theme.dialog);
+                y += 1;
+                if y >= inner.bottom() { break; }
+                let column = line.draw(grid, inner.x + 1, y, width, theme.input);
+                if here { cursor = Some((column, y)); }
+            } else {
+                let name = match field { Field::Case => "Capital and small letters differ", Field::Words => "Whole words only", Field::Regular => "Regular expression", Field::Selection => "Only in the selection", _ => "Ask at each place" };
+                grid.text_padded(inner.x + 1, y, &format!("[{}] {}", if self.set(field) { 'x' } else { ' ' }, name), width, if here { theme.selected } else { theme.dialog });
+            }
+            self.places.push((y, field));
+            y += 1;
+        }
+        // The last lines: what is wrong, or what may be written here.
+        let last = inner.bottom().saturating_sub(2).max(y);
+        if last < inner.bottom() {
+            match self.wrong {
+                Some((_, error)) => { grid.text_padded(inner.x + 1, last, error.why, width, theme.error); }
+                None => {
+                    let regular = self.query.regular;
+                    let hints = match self.at {
+                        Field::Find if regular => [". [a-z] \\d \\w \\s ^ $ \\b ( ) | * + ? {2,5} \\n", "Up, Down: earlier searches; Tab: the options"],
+                        Field::With if regular => ["$1 to $9: the ( ) of the expression; $0: all found", "\\n: a new line; \\t: a tab; \\$ and \\\\: the signs"],
+                        Field::Find => ["Up, Down: earlier searches; Tab: the options", ""],
+                        Field::With => ["Tab: the options", ""],
+                        _ => ["Space: on or off; Enter: begin", ""],
+                    };
+                    for (row, hint) in hints.iter().enumerate().filter(|&(row, _)| last + row < inner.bottom()) { grid.text_max(inner.x + 1, last + row, hint, width, theme.dialog); }
+                }
+            }
+        }
+        cursor
+    }
+}
+
+/// The match after `from`, or with `back` the last one before it; whether the search went round the text's end.
+pub fn find(regex: &Regex, text: &[u8], from: (usize, usize), back: bool, stop: &mut dyn FnMut() -> bool) -> Result<Option<((usize, usize), bool)>, crate::regex::Stopped> {
+    let mut search = Search::new(regex);
+    if !back {
+        if let Some(found) = search.after(text, from.1, stop)? { return Ok(Some((found, false))); }
+        return Ok(search.find(text, 0, stop)?.map(|found| (found, true)));
+    }
+    let (mut before, mut last, mut next) = (None, None, search.find(text, 0, stop)?);
+    while let Some(found) = next {
+        if found.1 <= from.0 && found != from { before = Some(found); }
+        // Those after the place matter only when none is before it.
+        if before.is_some() && found.0 >= from.0 { break; }
+        last = Some(found);
+        next = search.after(text, found.1, stop)?;
+    }
+    Ok(before.map(|found| (found, false)).or(last.map(|found| (found, true))))
+}
