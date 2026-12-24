@@ -1,6 +1,6 @@
-# Opus decoding in integers
+# Opus: decoding in integers, and speech encoded
 
-What [268-APP-0258](../issues-done/268-APP-0258-an-opus-decoder.done) learned while writing `mind::opus` (`libmind/src/opus*.rs`), its Ogg reader `mind::opus::ogg` and their tests, and while adding Ogg Opus to `play`.
+What [268-APP-0258](../issues-done/268-APP-0258-an-opus-decoder.done) learned while writing `mind::opus` (`libmind/src/opus*.rs`), its Ogg reader `mind::opus::ogg` and their tests, and while adding Ogg Opus to `play`; and [269-APP-0273](../issues-done/269-APP-0273-rec-records-speech-in-opus.done), whose speech encoder `mind::opus::enc` is the last section's.
 
 ## Sources
 
@@ -98,3 +98,32 @@ Neither changed any output: seven of the vectors (01, 05, 06, 07, 09, 10, 12) de
 - **FFmpeg's bit rate is a target.** Asked for 96 kbit/s, libopus wrote play's 1.5 s test tone at 152 kbit/s, which is what `play` shows. The shown rate is the audio pages' bytes over the length.
 - **A pure tone keeps its level:** 550 Hz at half scale decodes at 1.0003 of it.
 - **The size:** `play.elf` for x86-64 grew from 400 568 to 593 544 bytes with the codec and its tables.
+
+## Encoding speech (269-APP-0273)
+
+`mind::opus::enc` writes speech for `rec`: SILK alone, wide band (16 kHz inside), packets of 60 ms made of three 20 ms frames, one channel or two. CELT is not used, so what is above 8 kHz is lost and music suffers.
+
+**What must be exact, and what is free.** RFC 6716 specifies the decoder only. An encoder may choose any indices and pulses, but it has to know to the bit what the decoder makes of them, because each frame is predicted from the decoded past. So the entropy coding, the gains' and the spectrum's quantisation and the loop that chooses the pulses (`NSQ_del_dec.c`, here with four paths) are ported, and run on the decoder's own arithmetic. The analysis (voiced or not, the period, both predictions, the noise's shape) is our own in `f64`, after the reference's plan and constants. The tests compare the decoder's 16 kHz sound and its final range with the encoder's after every packet.
+
+**Facts met on the way:**
+- **Spare bytes are not harmless.** A decoder takes 17 or more unused bits at the end of a SILK-only packet for a redundant CELT frame. The packet must end with the fewest bytes the range coder needs.
+- **The delay** from sound to decoded sound is 397 samples at 48 kHz: 360 of ours (the filter to 16 kHz and the 5 ms looked ahead) and 37 of the decoder, measured with FFmpeg 6.1.1's libopus and with `mind::opus` alike. It is the header's pre-skip.
+- **How much the period's prediction is scaled at a packet's start** (`LTP_scale`) decides how soon a decoder that begins in the middle is right. With the index held at 0 that prediction keeps 95 % of its strength, and what is wrong before the packet comes through. Chosen as the reference does, by the gain of the period's prediction times the frames in a packet, it cost no measurable rate, and a tone read from the middle was within −40 dB after 0.2 s instead of 0.4 to 0.5 s.
+- **The short-term prediction rings too.** Bounding its gain in each packet's first frame to 1000 instead of 10 000 (energy) cost 0.4 % of the rate; the worst of 160 places in one speech file went from 4 dB to 26 dB between playing through and playing from there.
+- **Limiting the period's taps did nothing** here: their sum was at most 0.97 in the cases that misbehaved. The limit was taken out again.
+- **Left as it is:** in a loud pure tone or a sweep, with no pause, sound read from the middle can differ for half a second and more, for a sweep all along. That is the format's prediction, as the section on seeking says of libopus' files too.
+
+**Measured** on the final code (2026-12-24, x86-64 host). The three samples are the reference output of test vectors 05, 08 and 09, about 27 s each, mixed to one channel: sound that has been through Opus once already, for want of clean recordings with a licence. libopus is FFmpeg 6.1.1's, `-application voip -frame_duration 60 -cutoff 8000 -b:a 28k`, which came nearest in real rate:
+
+| Sample | Ours: kbit/s | Segmental SNR | Log-spectral distance | libopus: kbit/s | Segmental SNR | Log-spectral distance |
+|---|---|---|---|---|---|---|
+| 05 | 22.6 | 13.3 dB | 2.13 dB | 23.1 | 8.5 dB | 2.32 dB |
+| 08 | 23.4 | 12.6 dB | 2.73 dB | 24.0 | 7.9 dB | 2.87 dB |
+| 09 | 22.6 | 12.8 dB | 2.35 dB | 23.0 | 7.9 dB | 2.50 dB |
+
+These numbers do not say ours sounds better. libopus shapes its noise further from the waveform on purpose, which costs it SNR; nobody has listened to the two side by side.
+
+- **Other sounds:** two channels of speech 29.8 kbit/s; the same voice louder on one side 23.9; digital silence 2.8; a faint hiss 12.2; full-scale noise in two channels 49.4, where packets reach the bound of 400 bytes and are written again with coarser steps.
+- **Read by others:** FFmpeg's libopus decoded 16 of our files (speech, silence, noise, clicks, tones, music) to exactly the samples `mind::opus` gives, and to exactly as many as went in.
+- **A fuzz run** of 40 000 packets of odd signals (steps, spikes, saw teeth, offsets, noise at every level, one channel and two): the decoder had the encoder's sound and range after every packet, and none was longer than the bound. A test run, not a proof (MC-12.2).
+- **The cost:** 80 to 100 times real time in one channel on the host with hardware floating point. In a program built soft-float, in QEMU under TCG, 42 % of one processor for one channel and 61 % for two.

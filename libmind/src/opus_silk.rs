@@ -8,6 +8,9 @@
 use super::range::Range;
 use super::tables as t;
 
+#[path = "opus_silk_enc.rs"]
+pub mod enc;
+
 const MAX_LPC_ORDER: usize = 16;
 const MAX_FRAME_LENGTH: usize = 320;
 const MAX_SUB_FRAME_LENGTH: usize = 80;
@@ -1269,6 +1272,9 @@ impl Silk {
         self.s_side = [0; 2];
         self.prev_decode_only_middle = false;
     }
+
+    #[cfg(test)]
+    pub fn heard(&self, part: usize) -> &[i16] { &self.ch[part].out_buf[..self.ch[part].ltp_mem_length] }
 
     fn ms_to_lr(&mut self, x1: &mut [i16], x2: &mut [i16], pred_q13: &[i32; 2], fs_khz: i32, frame_length: usize) {
         x1[..2].copy_from_slice(&self.s_mid);

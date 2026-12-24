@@ -17,6 +17,7 @@ const SHIFT: u32 = 30;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { Rate, TooLarge }
 
+#[derive(Clone)]
 pub struct Resampler {
     channels: usize,
     up: u64,

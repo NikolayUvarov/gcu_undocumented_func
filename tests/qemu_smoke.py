@@ -15530,6 +15530,134 @@ def rec_flac_check(args):
           f"heard at the tones of its seconds, {ended[1]} underruns; FLAC chosen in the list and remembered; killed while it recorded, completed at the next start with {cut[1]} ms", flush=True)
 
 
+def opus_pages(data):
+    """The pages of an Ogg Opus file by RFC 3533 and RFC 7845, every CRC, number and packet of them checked: the channels,
+    the frames that are skipped, and of each page of sound its flags, its granule position and its packets' sizes."""
+    table = []
+    for n in range(256):
+        crc = n << 24
+        for _ in range(8):
+            crc = crc << 1 ^ (0x104C11DB7 if crc >> 31 else 0)
+        table.append(crc)
+    at, pages, serial = 0, [], data[14:18]
+    while at < len(data):
+        assert data[at:at + 5] == b"OggS\0" and data[at + 14:at + 18] == serial, at
+        count = data[at + 26]
+        sizes, size = [], 0
+        for n in data[at + 27:at + 27 + count]:
+            size += n
+            if n < 255:
+                sizes.append(size)
+                size = 0
+        body = at + 27 + count
+        end = body + sum(sizes)
+        crc = 0
+        for byte in data[at:at + 22] + bytes(4) + data[at + 26:end]:
+            crc = crc << 8 & 0xFFFFFFFF ^ table[crc >> 24 ^ byte]
+        assert size == 0 and end <= len(data) and struct.unpack("<II", data[at + 18:at + 26]) == (len(pages), crc), (at, len(pages))
+        pages.append((data[at + 5], struct.unpack("<q", data[at + 6:at + 14])[0], sizes, data[body:end]))
+        at = end
+    head, tags = pages[0], pages[1]
+    assert (head[0], tags[0], head[3][:9], tags[3][:8]) == (2, 0, b"OpusHead\x01", b"OpusTags"), pages[:2]
+    channels, skip, rate = struct.unpack("<BHI", head[3][9:16])
+    # Speech alone, wide band, three frames of 20 ms in each packet.
+    for _, _, sizes, body in pages[2:]:
+        assert all(body[sum(sizes[:n])] == 0x58 | (channels - 1) << 2 for n in range(len(sizes))), sizes
+    assert rate == 48000
+    return channels, skip, [(flags, granule, sizes) for flags, granule, sizes, _ in pages[2:]]
+
+
+def rec_opus_check(args):
+    """269-APP-0273: rec's recordings in Opus, on a raw disk of its own, as rec_flac_check. The files are read by the
+    test's own reader of Ogg; what their packets sound like is heard as the list plays the first from its start and from a
+    press on the bar, at the tones of its seconds, and as `play` plays the second, which begins at the first one's end."""
+    if not raw_tools():
+        print("SKIP: rec's Opus recordings need mkfs.fat and mtools", flush=True)
+        return
+    sound = b"".join(struct.pack("<h", round(12000 * math.sin(2 * math.pi * (1000 + 50 * (i // 48000)) * i / 48000))) for i in range(40 * 48000))
+    source = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(sound), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(sound)) + sound
+    with tempfile.TemporaryDirectory(prefix="smoke-rec-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={"tone.wav": source}, megabytes=124)
+        capture = Path(tempfile.gettempdir()) / "mind-core-rec-opus.wav"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+
+        def ran(command, timeout=90, done="[REC] DONE"):
+            vm.send(command + "\n")
+            return ANSI.sub("", vm.expect("MIND> ", timeout=timeout, after=done)).replace("\r", "")
+
+        try:
+            began = time.monotonic()
+            log = ran("rec --wav tone.wav --format opus --split 8 12")
+            took = time.monotonic() - began
+            parts = re.findall(r"\[REC\] INTO data/recordings/(\S+)\n", log)
+            assert len(parts) == 2 and re.fullmatch(r"\d{4}-\d\d-\d\d_\d{4}_\d\d\.opus", parts[0]) and parts[1] == parts[0][:-5] + "-2.opus", log
+            size = re.search(rf"\[REC\] STOPPED: {re.escape(parts[1])} THE LAST, 12000 MS, MONO, 2 FILES, (\d+) BYTES OF SOUND, PEAK -\d+ DBFS, 0 MARKS, SOUND LOST 0 TIMES\n", log)
+            assert size and int(size[1]) < 12 * 6000, log
+            since = len(vm.log)
+            vm.send("rec\n")
+            vm.logged("[REC] 2 RECORDINGS IN data/recordings", since, timeout=30)
+            time.sleep(1)
+            shown = "\n".join(screen_text(vm))
+            assert all(canon(text) in shown for text in ("records WAV", "F format", parts[0], "0:08  mono", parts[1], "0:04  mono")), shown
+            vm.send_bytes(b"\r")
+            vm.logged(f"[REC] PLAYING {parts[0]}, 8000 MS, 0 MARKS", since, timeout=10)
+            time.sleep(1.5)
+            # The bar is 156 cells wide from cell 2 on: its cell 98 is 5025 ms.
+            vm.tablet_at((2 + 98) * 8 + 4, 3 * 16 + 8)
+            time.sleep(.1)
+            vm.tablet_click()
+            vm.logged(" TO 5025 MS", since, timeout=10)
+            vm.logged(" UNDERRUNS", since, timeout=30)
+            ended = re.search(rf"\[REC\] PLAYED {re.escape(parts[0])} TO 8000 MS, (\d+) UNDERRUNS", ANSI.sub("", vm.log[since:]))
+            assert ended, vm.log[since:]
+            # From WAV by FLAC to Opus.
+            for kind in ("FLAC", "OPUS"):
+                vm.send_bytes(b"f")
+                vm.logged(f"[REC] RECORDS {kind} FROM NOW ON", since, timeout=10)
+            time.sleep(.5)
+            shown = "\n".join(screen_text(vm))
+            assert canon("records OPUS") in shown, shown
+            vm.keep("rec-opus", vm.screenshot())
+            vm.send_bytes(b"q")
+            vm.logged("[REC] DONE", since, timeout=10)
+            vm.logged("MIND> ", since, timeout=10)
+            log = ran(f"play data/recordings/{parts[1]}", done="[PLAY] DONE")
+            require(log, f"[PLAY] data/recordings/{parts[1]} ENDED AT 0:04, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED")
+            # Remembered: in Opus without being told. Killed while it records, it leaves whole pages, which are a whole file.
+            started = re.search(r"PID=(\d+) NAME=rec BACKGROUND", vm.command("run rec --wav tone.wav 30 &"))
+            assert started, vm.log[-1500:]
+            into = re.search(r"\[REC\] INTO data/recordings/(\S+)", vm.program_logs(started[1], "[REC] INTO data/recordings/", tries=120))
+            assert into and into[1].endswith(".opus"), into
+            time.sleep(5)
+            require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+            log = ran("rec --wav tone.wav --format wav 1")
+            assert "ITS STOP NEVER CAME" not in log and "[REC] 3 RECORDINGS IN data/recordings" in log, log
+            log = ran("rec --wav tone.wav 1")
+            assert "ITS STOP NEVER CAME" not in log and re.search(r"\[REC\] STOPPED: \S+\.opus, 1000 MS", log), log
+            require(log, "[REC] 4 RECORDINGS IN data/recordings")
+            require(vm.command("sync"), "OK")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-rec-opus.log").write_text(vm.log)
+        from_disk = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/recordings/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        for name, seconds in zip(parts, (8, 4)):
+            channels, skip, pages = opus_pages(from_disk(name))
+            assert (channels, pages[-1][1] - skip) == (1, seconds * 48000) and [flags for flags, _, _ in pages] == [0] * (len(pages) - 1) + [4], (skip, pages)
+            assert all(granule == 46080 * (n + 1) for n, (_, granule, _) in enumerate(pages[:-1])), pages
+        channels, skip, torn = opus_pages(from_disk(into[1]))
+        kept = (torn[-1][1] - skip) // 48
+        assert channels == 1 and kept >= 2000 and all(flags == 0 for flags, _, _ in torn), (kept, torn)
+        assert from_disk("rec.conf") == b"format=opus\n", from_disk("rec.conf")
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    begins = next(i for i, sample in enumerate(left) if abs(sample) > 1000)
+    seconds = [(hz - 1000) // 50 for hz, _, _ in tone_runs(left, rate, begins, len(left), [1000 + 50 * k for k in range(40)]) if hz]
+    assert seconds[0] == 0 and seconds[-7:] == [5, 6, 7, 8, 9, 10, 11] and seconds[:-7] == list(range(len(seconds) - 7)), seconds
+    print(f"PASS: rec in Opus (269-APP-0273): 12 s of a known sound in two files, {int(size[1]) * 8 / 12000:.1f} kbit/s, recorded in {took:.1f} s; every page as RFC 3533 and RFC 7845 have it, as many frames as were given; played by the list from the "
+          f"start and from a press on the bar at 5 s, {ended[1]} underruns, and by play, heard at the tones of their seconds; Opus chosen in the list and remembered; killed while it recorded, {kept} ms of it are whole", flush=True)
+
+
 def play_files(disk):
     """268-APP-0255: what play's check plays. music/: a.flac, 1.5 s at 44.1 kHz with tags, 440 Hz on the left at half
     scale and 660 Hz on the right at a quarter (tests/data/flac/play_tone.flac); b.wav, 0.8 s of 24-bit 96 kHz in six
@@ -31013,6 +31141,7 @@ def main():
                 rec_check(args)  # 269-APP-0270, on a raw disk of its own
                 rec_list_check(args)  # 269-APP-0271, on another
                 rec_flac_check(args)  # 269-APP-0272, on a third
+                rec_opus_check(args)  # 269-APP-0273, on a fourth
             if suite == "ttsneural":  # 252-APP-0128: with a model disk of its own; named only, in no gate group
                 tts_neural_suite(args, disk)
                 continue

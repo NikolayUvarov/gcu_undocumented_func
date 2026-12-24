@@ -11,6 +11,8 @@ use alloc::vec::Vec;
 
 #[path = "opus_celt.rs"]
 mod celt;
+#[path = "opus_enc.rs"]
+pub mod enc;
 #[path = "opus_fixed.rs"]
 mod fixed;
 #[path = "opus_ogg.rs"]
@@ -232,6 +234,10 @@ impl Decoder {
         let frame_size = frame_size.min(pcm.len() / self.channels);
         self.decode_native(packet, pcm, frame_size, false).map(|r| r.0)
     }
+
+    /// The speech layer's last frame of the middle or the difference, at its own rate: what an encoder has too.
+    #[cfg(test)]
+    pub fn speech(&self, part: usize) -> &[i16] { self.silk.heard(part) }
 
     /// opus_decode_native: the samples a channel and the bytes the packet took.
     fn decode_native(&mut self, packet: Option<&[u8]>, pcm: &mut [i16], frame_size: usize, self_delimited: bool) -> Result<(usize, usize), Error> {

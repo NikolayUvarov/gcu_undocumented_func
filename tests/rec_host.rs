@@ -1,7 +1,7 @@
 //! rec's parts (269-APP-0270) on the host: the WAV it writes, and the same sound got back when the recording is cut
 //! after any second; one channel or two as the sound shows; the split into files with nothing lost between; the marks
 //! kept beside each file; a full disk; the names, times and the level meter; a recording played back, its marks, the trash
-//! and new names (269-APP-0271); the same in FLAC, read from its file a window at a time (269-APP-0272).
+//! and new names (269-APP-0271); the same in FLAC, read from its file a window at a time (269-APP-0272), and in Opus (269-APP-0273).
 extern crate alloc;
 extern crate self as mind;
 
@@ -25,8 +25,19 @@ mod names;
 #[path = "../rec/src/notes.rs"]
 mod notes;
 #[allow(dead_code)]
+#[path = "../libmind/src/ogg.rs"]
+mod ogg;
+#[allow(dead_code)]
+#[path = "../libmind/src/opus.rs"]
+mod opus;
+#[allow(dead_code)]
+#[path = "../libmind/src/resample.rs"]
+mod resample;
+#[allow(dead_code)]
 #[path = "../rec/src/shelf.rs"]
 mod shelf;
+#[path = "../rec/src/speech.rs"]
+mod speech;
 #[path = "../rec/src/stream.rs"]
 mod stream;
 #[path = "../libmind/src/stretch.rs"]
@@ -37,8 +48,9 @@ mod tape;
 mod wav;
 
 use deck::Sound;
-use names::{FLAC, WAV};
+use names::{FLAC, OPUS, WAV};
 use notes::Notes;
+use opus::enc::{self as voice, BLOCK, SKIP};
 use std::collections::BTreeMap;
 use tape::{Disk, Tape, PIECE};
 use wav::{header, state, Format, State, HEADER, OPEN};
@@ -64,14 +76,14 @@ impl Disk for Memory {
             if *room < sound.len() { file.extend_from_slice(&sound[..*room]); *room = 0; return Err("full"); }
             *room -= sound.len();
         }
-        assert!(file.starts_with(b"fLaC") || sound.len() <= PIECE && (file.len() + sound.len()) / PIECE <= file.len() / PIECE + 1, "a piece crosses no multiple of itself");
+        assert!(!file.starts_with(b"RIFF") || sound.len() <= PIECE && (file.len() + sound.len()) / PIECE <= file.len() / PIECE + 1, "a piece crosses no multiple of itself");
         file.extend_from_slice(sound);
         Ok(())
     }
     fn flush(&mut self) -> Result<(), Self::Error> { self.after.push(self.files.clone()); Ok(()) }
-    fn end(&mut self, header: &[u8], size: u64) -> Result<(), Self::Error> {
+    fn end(&mut self, at: u64, part: &[u8], size: u64) -> Result<(), Self::Error> {
         let file = self.files.get_mut(&self.open.take().unwrap()).unwrap();
-        file[..header.len()].copy_from_slice(header);
+        file[at as usize..][..part.len()].copy_from_slice(part);
         file.truncate(size as usize);
         self.flush()
     }
@@ -426,7 +438,8 @@ fn a_new_name_is_one_a_file_can_have() {
     let free = |name: &str| shelf::free(name, |name| taken.contains(&name));
     assert_eq!((free("b.wav"), free("a.wav")), ("b.wav".into(), "a (3).wav".into()));
     assert_eq!((shelf::title("a.wav", FLAC).unwrap(), shelf::title("a.flac", FLAC).unwrap(), shelf::free("a.flac", |name| name == "a.flac")), ("a.wav.flac".into(), "a.flac".into(), "a (2).flac".into()));
-    assert_eq!((names::kind("FLAC"), names::kind("wav"), names::kind("mp3"), names::called(FLAC)), (Some(FLAC), Some(WAV), None, "FLAC".into()));
+    assert_eq!((names::kind("FLAC"), names::kind("wav"), names::kind("opus"), names::kind("mp3"), names::called(FLAC)), (Some(FLAC), Some(WAV), Some(OPUS), None, "FLAC".into()));
+    assert_eq!([WAV, FLAC, OPUS].map(names::next), [FLAC, OPUS, WAV]);
     assert_eq!([50, 75, 100, 125, 200].map(names::times), ["0.5", "0.75", "1", "1.25", "2"]);
 }
 
@@ -459,7 +472,7 @@ fn unpacked(file: &[u8]) -> Vec<i16> {
 }
 
 /// All a reader gives from `from` on, `step` frames asked for at a time.
-fn read(reader: &mut stream::Reader<&[u8]>, from: usize, step: usize) -> Vec<i16> {
+fn read(reader: &mut impl Sound, from: usize, step: usize) -> Vec<i16> {
     let (mut out, mut chunk) = (Vec::new(), vec![0; step * 2]);
     loop { let got = reader.read((from + out.len() / 2) as u64, &mut chunk); if got == 0 { return out; } out.extend_from_slice(&chunk[..got * 2]); }
 }
@@ -577,4 +590,172 @@ fn a_full_disk_leaves_a_whole_flac_file() {
         assert!(got == samples[..got.len()] && disk.files["a.flac"].len() <= flacenc::HEADER + room, "room {room}");
         assert!(flac::Info::read(&disk.files["a.flac"]).unwrap().md5 != [0; 16]);
     }
+}
+
+/// The sound of a whole Opus file as left and right, by the player's decoder; its frames are those its last page says.
+fn heard(file: &[u8]) -> Vec<i16> {
+    let mut decoder = opus::ogg::Decoder::new(file, 1 << 20).unwrap();
+    let (info, mut out) = (*decoder.info(), Vec::new());
+    while let Some(block) = decoder.next_block() { for i in 0..block.samples { out.extend([0, info.channels as usize - 1].map(|c| (decoder.sample(i, c) >> 8) as i16)); } }
+    assert_eq!((decoder.lost(), decoder.junk(), info.skip as usize), (0, 0, SKIP));
+    out.drain(..SKIP * 2);
+    out.truncate(info.total as usize * 2);
+    out
+}
+
+/// What the program does with an Opus file at its start.
+fn mend(file: &mut Vec<u8>) -> State {
+    let was = speech::state(&&file[..], file.len() as u64);
+    if let State::Cut(..) = was { let end = speech::last(&&file[..], file.len() as u64).map_or(0, |(end, _, _)| end); file.truncate(end as usize); }
+    was
+}
+
+/// How far what is unlike in `b` is below `a`, in dB.
+fn like(a: &[i16], b: &[i16]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let (mut own, mut apart) = (1.0, 1.0);
+    for (&a, &b) in a.iter().zip(b) { let (a, b) = (a as f64, b as f64); own += a * a; apart += (a - b) * (a - b); }
+    10.0 * (own / apart).log10()
+}
+
+#[test]
+fn in_opus_the_sound_is_as_long_and_takes_a_thirtieth() {
+    for (stereo, step) in [(false, 37), (true, 480), (true, 100_000)] {
+        let format = Format { rate: RATE, channels: 1 + stereo as u16 };
+        // A mark at 3 s, a split in the middle of a packet, a mark in the second file, and a pause.
+        let samples = tone(777 * U, stereo);
+        let (mut tape, mut disk) = (Tape::new("a".into(), OPUS, RATE, None, 500 * U as u64), Memory::default());
+        record(&mut tape, &mut disk, &samples[..300 * U * 2], step);
+        assert!(tape.mark());
+        record(&mut tape, &mut disk, &samples[300 * U * 2..650 * U * 2], step);
+        assert!(tape.mark());
+        tape.rest(&mut disk).unwrap();
+        // What is left of a packet waits, as only the stream's last holds less.
+        let (paused, packets) = (&disk.files["a-2.opus"], 150 * U / BLOCK);
+        assert_eq!((tape.behind(), speech::state(&&paused[..], paused.len() as u64)), (0, State::Cut(format, (packets * BLOCK - SKIP) as u64)));
+        record(&mut tape, &mut disk, &samples[650 * U * 2..], step);
+        assert_eq!((tape.finish(&mut disk), tape.files(), tape.ms(), tape.last().as_str()), (Ok(true), 2, 7770, "a-2.opus"));
+        let (one, two) = (&disk.files["a.opus"], &disk.files["a-2.opus"]);
+        let got = [heard(one), heard(two)].concat();
+        assert!(like(&samples, &got) > 14.0, "{} dB", like(&samples, &got));
+        let marks = |name: &str| Notes::read(&disk.files[name], 5000).unwrap().marks;
+        assert_eq!((marks("a.json"), marks("a-2.json")), (vec![3000], vec![1500]));
+        assert_eq!(tape.bytes() as usize, one.len() + two.len() - 2 * voice::HEADER);
+        assert!((tape.bytes() as usize) < 777 * U * 2 * format.channels as usize / 20 && tape.second() == tape.bytes() * 100 / 777, "{}", tape.bytes());
+        for (file, frames) in [(one, 500 * U), (two, 277 * U)] { assert_eq!(speech::state(&&file[..], file.len() as u64), State::Whole(format, frames as u64)); }
+    }
+    // A second microphone that begins to differ: a file of two channels goes on after whole packets.
+    let mut samples = tone(5 * RATE as usize, false);
+    for f in samples[RATE as usize * 7..].chunks_exact_mut(2) { f[1] /= 2; }
+    let (mut tape, mut disk) = (Tape::new("a".into(), OPUS, RATE, None, 10 * RATE as u64), Memory::default());
+    record(&mut tape, &mut disk, &samples, 480);
+    assert_eq!((tape.finish(&mut disk), tape.files()), (Ok(true), 2));
+    let got = [heard(&disk.files["a.opus"]), heard(&disk.files["a-2.opus"])].concat();
+    assert!(like(&samples, &got) > 14.0, "{} dB", like(&samples, &got));
+    // Hardly any sound: as long as it was, in a file by itself.
+    for frames in [1, 2879, 2880 - SKIP, 2881] {
+        let (mut tape, mut disk) = (Tape::new("a".into(), OPUS, RATE, Some(1), 10 * RATE as u64), Memory::default());
+        record(&mut tape, &mut disk, &samples[..frames * 2], 480);
+        assert_eq!((tape.finish(&mut disk), heard(&disk.files["a.opus"]).len()), (Ok(true), frames * 2));
+    }
+}
+
+#[test]
+fn an_opus_recording_cut_at_any_time_loses_a_second_at_most() {
+    for stereo in [false, true] {
+        let samples = tone(6 * RATE as usize, stereo);
+        let (mut tape, mut disk, mut then) = (Tape::new("a".into(), OPUS, RATE, None, 3600 * RATE as u64), Memory::default(), Vec::new());
+        for (i, piece) in samples.chunks(9600).enumerate() { record(&mut tape, &mut disk, piece, 480); then.push(((i + 1) * 4800, disk.after.len())); }
+        assert_eq!(tape.finish(&mut disk), Ok(true));
+        let whole = &disk.files["a.opus"];
+        let all = heard(whole);
+        for (now, flushes) in then {
+            if flushes == 0 { assert!(now <= RATE as usize + 4800); continue; }
+            let flushed = disk.after[flushes - 1]["a.opus"].len();
+            // What came after the flush was written in part, or was never written where the file says it is.
+            for (torn, zeros) in [(0, 0), (1, 0), (300, 0), (0, 9000), (300, 40_000)] {
+                let mut file = whole[..(flushed + torn).min(whole.len())].to_vec();
+                file.extend(std::iter::repeat_n(0, zeros));
+                let State::Cut(format, frames) = mend(&mut file) else { panic!("{now}") };
+                let frames = frames as usize;
+                assert!(file.len() == flushed && heard(&file) == all[..frames * 2] && frames + RATE as usize + 480 >= now, "{frames} kept of {now}");
+                // Completed, it is told as such, and is found to be so again.
+                assert_eq!((mend(&mut file), file.len()), (State::Cut(format, frames as u64), flushed));
+            }
+        }
+    }
+    // Cut before the first page: no sound in it.
+    let head = voice::head(1, 7);
+    assert_eq!((speech::state(&&head[..], head.len() as u64), speech::state(&&[head.clone(), vec![0; 900]].concat()[..], head.len() as u64 + 900)), (State::Empty, State::Cut(Format { rate: RATE, channels: 1 }, 0)));
+}
+
+#[test]
+fn an_opus_file_is_read_from_any_place_and_past_what_is_damaged() {
+    for stereo in [false, true] {
+        // As speech has them, pauses: 0.1 s in each 0.6 s.
+        let frames = 40 * RATE as usize - 777;
+        let mut samples = tone(frames, stereo);
+        for words in samples.chunks_mut(57_600) { words.iter_mut().skip(48_000).for_each(|s| *s /= 100); }
+        let (mut tape, mut disk) = (Tape::new("a".into(), OPUS, RATE, None, 3600 * RATE as u64), Memory::default());
+        record(&mut tape, &mut disk, &samples, 4800);
+        assert_eq!(tape.finish(&mut disk), Ok(true));
+        let mut file = disk.files.remove("a.opus").unwrap();
+        let (size, all) = (file.len() as u64, heard(&file));
+        let mut reader = speech::Reader::open(&file[..], size).unwrap();
+        assert!(all.len() == frames * 2 && read(&mut reader, 0, 2048) == all);
+        // Each packet is told by the sound before it, so from another place it is near to it at first, and then all but it.
+        let near = |a: &[i16], b: &[i16]| if a.len() > 96_000 { like(&a[48_000..], &b[48_000..]) } else { 99.0 };
+        for from in [1, 2879, 2880, 46_080 - SKIP, 200_000, 1_431_999, 377_777, 0, 1_300_000, frames - 5000] {
+            let got = read(&mut reader, from, 3001);
+            assert_eq!(got.len(), all.len() - from * 2);
+            assert!(near(&all[from * 2..], &got) > 30.0, "from {from}: {} dB", near(&all[from * 2..], &got));
+        }
+        assert_eq!((reader.read(frames as u64, &mut [0; 8]), reader.read(1 << 40, &mut [0; 8]), reader.read(frames as u64 - 3, &mut [0; 8])), (0, 0, 3));
+        // As it is played.
+        let mut deck = deck::Deck::new(RATE, frames as u64);
+        let mut out = Vec::new();
+        deck.seek(0);
+        while !deck.done() { deck.make(&mut reader, 2048); let ready = deck.ready().0; let n = ready.len(); out.extend_from_slice(ready); deck.taken(n); }
+        assert!(out == all);
+        // A page damaged: silence as long as it was, and all else in its place.
+        let starts: Vec<usize> = (0..file.len()).filter(|&at| file[at..].starts_with(b"OggS")).collect();
+        file[starts[2 + 5] + 900] ^= 0x10;
+        let mut reader = speech::Reader::open(&file[..], size).unwrap();
+        let (got, page) = (read(&mut reader, 0, 2048), BLOCK * voice::PACKETS);
+        let (from, to) = ((page * 5 - SKIP) * 2, (page * 6 - SKIP) * 2);
+        assert!(got.len() == all.len() && got[..from] == all[..from] && got[from..to].iter().all(|&s| s == 0));
+        assert!(near(&all[to..], &got[to..]) > 30.0, "{} dB", near(&all[to..], &got[to..]));
+        // From within it: the same silence, and the same after it, as the decoder begins anew there.
+        for from in [from / 2 + 5, to / 2 - 1] { assert!(read(&mut reader, from, 2048) == got[from * 2..], "from {from}"); }
+    }
+    // Another program's stream, and no stream.
+    let file = std::fs::read("tests/data/opus/silk16m_60ms.opus").unwrap();
+    assert_eq!(speech::state(&&file[..], file.len() as u64), State::Other);
+    assert_eq!((speech::state(&&b"OggS"[..], 4), speech::state(&&b""[..], 0)), (State::Other, State::Empty));
+    assert!(speech::Reader::open(&file[..], file.len() as u64).is_none());
+}
+
+#[test]
+fn a_full_disk_leaves_a_whole_opus_file() {
+    let samples = tone(900 * U, true);
+    let first = { let (mut tape, mut disk) = (Tape::new("a".into(), OPUS, RATE, None, 3600 * RATE as u64), Memory::default()); record(&mut tape, &mut disk, &samples, 1000); tape.finish(&mut disk).unwrap(); heard(&disk.files["a.opus"]) };
+    for room in [0, 5, 6000, 20_001] {
+        let (mut tape, mut disk) = (Tape::new("a".into(), OPUS, RATE, None, 3600 * RATE as u64), Memory { room: Some(room), ..Memory::default() });
+        let failed = samples.chunks(1000).find_map(|piece| { tape.take(piece); loop { match tape.work(&mut disk) { Ok(true) => {} Ok(false) => return None, Err(error) => return Some(error) } } });
+        assert_eq!((failed, tape.finish(&mut disk), tape.give_up(&mut disk)), (Some("full"), Err("full"), Ok(true)));
+        let file = &disk.files["a.opus"];
+        if file.len() == voice::HEADER { assert!(room < 6000 && tape.ms() == 0); continue; }
+        let got = heard(file);
+        assert!(got == first[..got.len()] && file.len() <= voice::HEADER + room && tape.ms() == got.len() as u64 / 96, "room {room}");
+        assert!(matches!(speech::state(&&file[..], file.len() as u64), State::Whole(_, frames) if frames as usize == got.len() / 2));
+    }
+    // A disk that takes no page once and has room again: the same file as if nothing had been.
+    let (mut tape, mut disk) = (Tape::new("a".into(), OPUS, RATE, None, 3600 * RATE as u64), Memory::default());
+    for (n, piece) in samples.chunks(9600).enumerate() {
+        tape.take(piece);
+        disk.room = (n % 7 == 3).then_some(0);
+        while let Ok(true) = tape.work(&mut disk) {}
+    }
+    disk.room = None;
+    assert!(tape.finish(&mut disk) == Ok(true) && heard(&disk.files["a.opus"]) == first);
 }
