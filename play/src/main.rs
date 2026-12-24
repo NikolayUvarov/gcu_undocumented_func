@@ -23,7 +23,7 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 use cover::Cover;
-use layout::Act;
+use layout::{Act, Buttons, CLOSE, NOTHING};
 use mind::abi::BootInfo;
 use mind::input::Input;
 use mind::fs::own;
@@ -33,7 +33,7 @@ use queue::{Kept, Repeat, LAST};
 use level::{Level, Levels};
 use source::{clock, Source};
 use stream::Stream;
-use view::View;
+use view::{Now, View};
 
 // A screen of its own (no REQUEST_CONSOLE), for the keys; its own directory for the lists; memory for a whole file.
 mind::request!(REQUEST_OWN, memory: 192);
@@ -61,21 +61,33 @@ const KEEP_S: u64 = 60;
 enum After { Ended, Refused, Next, Previous, File(usize), List(Kept), Quit }
 
 mind::entry!(main);
-fn main(info: &'static BootInfo) {
+fn main(boot: &'static BootInfo) {
     mind::about!("play — WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus and Apple Lossless (MP4) files through the audio gateway.\nUsage: play [FILE|DIRECTORY|PLAYLIST|@NAME ...]\nAlone it goes on with the last list where it stopped. A directory plays its .wav, .flac, .mp3, .ogg, .oga, .opus and .m4a files in name order; a playlist (.m3u8 or .m3u, UTF-8) the files its lines name, from its own directory on; @NAME a list kept under that name. A name with spaces is given alone. Space pauses, ← and → go 10 s back and on, N or Enter plays the next file, P the one before (or this one again after 3 s), R repeats all, one or none, S shuffles, K keeps the list under a name, L shows the kept lists to play or remove, G makes files of different loudness sound alike by their ReplayGain or R128 tags, by track, by album or not at all, Esc or Q stops. The mouse: a press on the bar goes there, on a file plays it, on a word of the bottom lines does what it says; the wheel moves the list.\nWAV: PCM of 8 to 32 bits or 32-bit floating point; FLAC: 4 to 32 bits; 1 to 8 channels, mixed down to stereo; MP3: MPEG-1, 2 and 2.5 Layer III, mono or stereo, without its encoder's delay and padding; Ogg Vorbis: Vorbis I of 1 to 8 channels, trimmed as its granule positions say; Ogg Opus: channel mappings 0 and 1 (1 to 8 channels), its pre-skip and output gain applied; any rate, changed to the output's.");
     let args = mind::process::args_str().trim();
     let (kept, index, second) = if args.is_empty() { last().unwrap_or_default() } else { (Kept { files: list(args), ..Kept::default() }, 0, 0) };
-    if kept.files.is_empty() { mind::println!("PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)"); return; }
+    // Started in a window, `play` says there what is missing rather than ending unseen (268-APP-0269).
+    let windowed = mind::windowed::requested();
+    if kept.files.is_empty() { mind::println!("PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)"); if !windowed { return; } }
     let device = match mind::audio::info() {
         Ok(info) if info.present => info.rate as u32,
-        Ok(_) => { mind::println!("[PLAY] NO AUDIO DEVICE"); return; }
-        Err(error) => { mind::println!("[PLAY] GATEWAY ERROR: {:?}", error); return; }
+        info => {
+            let why = match info { Ok(_) => String::from("NO AUDIO DEVICE"), Err(error) => alloc::format!("GATEWAY ERROR: {:?}", error) };
+            mind::println!("[PLAY] {}", why);
+            if windowed { wait(&mut View::open(boot, Kept::default(), 0), why.to_lowercase(), CLOSE); }
+            return;
+        }
     };
     // The ring's free buffers while nothing plays; more seen later (another program was playing) are taken instead.
     let mut output = Output { max_free: mind::audio::wait_space(1).unwrap_or(1).max(1), written: 0, underruns: 0 };
     let (mut stream, mut ahead) = (Stream::new(device, QUOTA), Ahead::Nothing);
-    let mut view = View::open(info, kept, index);
+    let mut view = View::open(boot, kept, index);
     view.levels = Levels::read(&own_text(LEVELS).unwrap_or_default());
+    if view.files.is_empty() {
+        let why = if args.is_empty() { String::from("Nothing to play yet") } else { alloc::format!("No sound files in {}", args) };
+        let Some(kept) = wait(&mut view, why, NOTHING) else { mind::println!("[PLAY] DONE"); return };
+        view.now = Now::default();
+        view.take(kept, 0);
+    }
     keep_last(&view);
     let (mut next, mut from) = (view.queue.current(), second);
     while let Some(index) = next {
@@ -104,6 +116,21 @@ fn main(info: &'static BootInfo) {
     }
     mind::input::pointer(false);
     mind::println!("[PLAY] DONE");
+}
+
+// The window with nothing playing, `why` in it, until it is closed or a kept list is picked.
+fn wait(view: &mut View, why: String, buttons: Buttons) -> Option<Kept> {
+    view.nothing = (why, buttons);
+    if buttons == NOTHING { (view.now.format, view.now.tags) = (String::from("In fm, Enter on a sound plays it"), String::from("or start it with a name: play music")); }
+    view.draw();
+    loop {
+        match asked(view) {
+            Some(Act::Quit) => return None,
+            Some(act @ (Act::Lists | Act::Leave | Act::Load | Act::Remove)) if buttons == NOTHING => if let Some(kept) = lists(view, act) { return Some(kept); },
+            Some(_) => {}
+            None => { mind::time::sleep(50); }
+        }
+    }
 }
 
 // The text of `name` in the program's own directory.

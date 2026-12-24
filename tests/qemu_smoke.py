@@ -26190,6 +26190,9 @@ def wm_suite(vm):
                 # launcher ended), so the walk lets them finish rather than run the rest of the suite beside them.
                 # console's own lines stay off the serial line: its note in the window says when the program ended.
                 tool = name.split(">")[-1]
+                if tool == "play" and ids:  # with nothing to play it says why in its window (268-APP-0269)
+                    rows = inside(ids[-1])
+                    assert any(canon(text) in row for row in rows for text in ("no audio device", "Nothing to play yet")), rows
                 if tool in RUN_TO_END and ids:
                     deadline = time.monotonic() + 900
                     while not any(f"({tool} ended" in row for row in inside(ids[-1])):
@@ -27515,6 +27518,35 @@ def tablet_suite(vm, wav):
     assert not held and dropped[:2] != (x, y), (dropped, held)
     time.sleep(.3)
     assert accent_on_left_edge(dropped) == 0, "no mark after the release"
+    # play from the menu with nothing to play (268-APP-0269): its window says how to begin and offers the kept lists.
+    start = len(vm.log)
+    assert "MODE=MENU" in click(100, 16, "MODE=MENU", button="right")  # above beep's window, where it was dragged
+    vm.tablet_at(103 * 8 + 4, 21 * 16 + 8)
+    time.sleep(.2)
+    pid = re.search(r"\[WM\] STARTED play PID (\d+)", click(127, 25, "[WM] STARTED play PID"))[1]
+    window = re.search(fr"\[WM\] WINDOW (\d+) PID {pid} ", logged(vm, start, f"PID {pid} TEXT"))[1]
+
+    def shown(text):
+        for _ in range(30):
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for y, row in enumerate(screen):
+                if canon(text) in row:
+                    return row.index(canon(text)), y
+            time.sleep(.2)
+        raise AssertionError((text, screen))
+    shown("Nothing to play yet")
+    shown("In fm, Enter on a sound plays it")
+    x, y = shown("L lists")
+    vm.tablet_at(x * 8 + 4, y * 16 + 8)
+    time.sleep(.05)
+    vm.tablet_click()
+    shown("No list is kept: K keeps the one that plays.")
+    start = len(vm.log)
+    vm.hmp("sendkey q"); vm.serial(enter=False)
+    shown("Nothing to play yet")
+    vm.hmp("sendkey q"); vm.serial(enter=False)
+    logged(vm, start, f"[WM] GONE {window}", timeout=12)
     start = len(vm.log)
     vm.hmp("sendkey alt-x"); vm.serial(enter=False)
     require(logged(vm, start, "RESUMED.", timeout=12).replace("\n", ""), "CLOSE ALL: 4 WINDOWS")
@@ -27532,7 +27564,7 @@ def tablet_suite(vm, wav):
     beep_demo_tones(left, rate, loud[0])
     print("PASS: tablet: the VirtIO tablet's positions; fm clicked through it, 10 Quit in the bottom right corner; edit's File > Quit and view's 10 Quit clicked; wm's [▲] and [×] at the screen's right edge; "
           "the desktop menu opened by a right click, a program started from its Clocks submenu; the top bar clicked (help, run); uptime in a console window; "
-          "beep from the menu: its lines in its console window, its tones in the WAV; a window dragged by its title marked until the release", flush=True)
+          "beep from the menu: its lines in its console window, its tones in the WAV; play from the menu with nothing to play says so in its window (268-APP-0269); a window dragged by its title marked until the release", flush=True)
 
 
 def windows_suite(vm):
