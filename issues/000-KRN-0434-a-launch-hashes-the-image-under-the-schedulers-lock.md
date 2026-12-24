@@ -69,13 +69,25 @@ Made on `claude/000-KRN-0434-the-image-named-by-its-spawner`, on 000-KRN-0431 an
 |---|---|
 | x32-128 | "host tests" whole (2,639 s), "host tests, crates", "NRL checks" |
 | acc-1, aarch64 | "programs, shell and four CPUs" (679 s), "boot and fault containment" (178 s), "tools" (376 s); `ladybird_kernel` on 1 CPU, run by itself |
-| this session's container, x86-64 | "scheduling, isolation, heap" (286 s), "one CPU" (313 s), "services, storage, audio" (1,660 s) |
+| this session's container, x86-64 | "scheduling, isolation, heap" (286 s), "one CPU" (313 s), "services, storage, audio" (1,660 s), "the window manager" (1,335 s) |
 
 **Merged with 000-KRN-0430:** a runtime (`SPAWN_RUNTIME`) is the task's own pages, so the image number names the program's image alone.
 
-**Left:**
-- the lock's hold on aarch64 in QEMU, before and after;
-- the same on a slow board (MOB: the H5).
+**The lock's hold on aarch64** (acc-1, QEMU 8.2.2 under TCG, 4 CPUs, 2026-12-24; both kernels with the same marks added; `main` 13f6ae31f and 81fda2cf0 started in turn, three boots each, 33 launches a boot). The step that holds the digest, median over a boot, the same to 1 % in all three:
+
+| File | `main` | 0434 |
+|---|---|---|
+| 102 KB, no screen | 1.55 ms | 0.01 ms |
+| 160 KB, with a screen | 2.4 ms | 0.01 ms |
+| 1 MB (the first file with zeros after it) | 15.0 ms | 0.01 ms |
+| 5 MB | 74.9 ms | 0.01 ms |
+
+- **The other steps are the same in both:** the copies, the relocation and the cache maintenance take 0.4 to 1.0 ms together.
+- **A whole launch** of the 102 KB program held the lock for 0.7 ms after a program of other contents, against 2.3 ms on `main`. The 5 MB file took 0.7 ms, against 75 ms.
+- **What ran before costs time in both kernels.** After its own like the 102 KB program took 5.7 ms on `main`, and 3.0 ms on 0434 in two boots and 9.4 ms in the third. After `view`, which has a screen, it took 12 ms and 10 to 11 ms. The time goes after the marks: the address space, the stack, the screen. It is not explained, and is not this change's.
+- **A first, single boot of each** had shown the 102 KB program slower on 0434, 36 ms against 12. Three boots each did not show it again.
+
+**Left:** the lock's hold on a slow board (MOB: the H5).
 
 ## Related
 
