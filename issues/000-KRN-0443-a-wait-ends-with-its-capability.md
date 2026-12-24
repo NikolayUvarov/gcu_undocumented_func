@@ -17,9 +17,15 @@ MC-3.5 asks that the fate of operations in progress be defined when authority go
 
 ## Acceptance criteria
 
-- [ ] `ladybird_kernel` on x86-64 and aarch64, 4 CPUs, and on x86-64 with 1 CPU: a wait to receive ends when its capability is revoked, and when it is dropped; a wait to send ends when the endpoint's last capability is dropped.
-- [ ] The `isolation` suite passes as it was, case `b` included.
+- [x] `ladybird_kernel` on x86-64 and aarch64, 4 CPUs, and on x86-64 with 1 CPU: a wait to receive ends when its capability is revoked, and when it is dropped; a wait to send ends when the endpoint's last capability is dropped.
+- [x] The `isolation` suite passes as it was, case `b` included (x86-64, 4 and 1 CPUs, and under x2APIC).
 - [ ] The landing gate passes.
+
+## Tested
+
+QEMU under TCG, on `claude/000-KRN-0434-the-image-named-by-its-spawner` 8b660d53f, which holds this change, 000-KRN-0428 and 000-KRN-0440, on x32-128: `x86: scheduling, isolation, heap` (260 s), `x86: one CPU` (287 s), `x86: x2APIC` (278 s), `x86: services, storage, audio` (1,392 s), `aarch64: programs, shell and four CPUs` (622 s).
+
+The first version ended a send as well when its capability went, and case `b` failed there. The rule for sends above comes from that.
 
 ## Not shown
 
