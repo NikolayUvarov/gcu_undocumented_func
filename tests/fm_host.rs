@@ -353,6 +353,9 @@ fn navigation_open_run_and_view() {
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(!fm.viewing());
     assert_eq!((disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (Some("read"), Some("readme.txt")));
+    for (name, is) in [("Книга.FB2", true), ("a.fb2.zip", true), ("a.fbz", true), ("a.zip", false), ("fb2.zip", false), (".txt", false)] {
+        assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_text(), is, "{}", name);
+    }
     let text = disk.files.iter().find(|f| f.0 == "readme.txt").unwrap().1.borrow().clone();
     disk.add_file("readme.md", &text);
     fm.key(ctrl('r'), &mut disk);

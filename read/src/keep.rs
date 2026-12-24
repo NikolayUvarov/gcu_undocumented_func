@@ -23,6 +23,8 @@ pub struct Mark { pub place: Place, /** The first words there. */ pub words: Str
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub path: String,
+    /// Its title and author, of a book that says them.
+    pub name: String,
     /// The encoding when it was chosen by hand.
     pub charset: Option<Charset>,
     /// Lines as they are in the file.
@@ -63,6 +65,7 @@ impl Kept {
     pub fn text(&self) -> String {
         let mut out = String::from("{\"path\":");
         quoted(&mut out, &self.path);
+        if !self.name.is_empty() { out.push_str(",\"name\":"); quoted(&mut out, &self.name); }
         let _ = write!(out, ",\"chapter\":{},\"at\":{},\"thousandths\":{},\"seen\":{},\"as_is\":{}", self.place.chapter, self.place.at, self.thousandths, self.seen, self.as_is as u8);
         if let Some(charset) = self.charset { out.push_str(",\"charset\":"); quoted(&mut out, charset.name()); }
         out.push_str(",\"marks\":[");
@@ -84,6 +87,7 @@ impl Kept {
         while let Some(member) = reader.key(&mut key)? {
             match member {
                 b"path" => kept.path = owned(reader.string(&mut string)?),
+                b"name" => kept.name = owned(reader.string(&mut string)?),
                 b"chapter" => kept.place.chapter = reader.integer()? as usize,
                 b"at" => kept.place.at = reader.integer()? as usize,
                 b"thousandths" => kept.thousandths = (reader.integer()? as usize).min(1000),

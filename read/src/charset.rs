@@ -32,6 +32,15 @@ impl Charset {
         }
     }
     pub fn named(name: &str) -> Option<Self> { ALL.into_iter().find(|charset| charset.name() == name) }
+    /// The encoding a document names itself by, in the names in use.
+    pub fn declared(name: &str) -> Option<Self> {
+        let name: String = name.chars().filter(|ch| ch.is_ascii_alphanumeric()).map(|ch| ch.to_ascii_lowercase()).collect();
+        Some(match name.as_str() {
+            "utf8" => Charset::Utf8, "utf16" | "utf16le" => Charset::Utf16Le, "utf16be" => Charset::Utf16Be,
+            "windows1251" | "win1251" | "cp1251" | "1251" => Charset::Windows1251, "koi8r" | "koi8" => Charset::Koi8R, "cp866" | "ibm866" | "dos866" | "866" => Charset::Cp866,
+            _ => return None,
+        })
+    }
 
     /// The bytes a line's end is looked for in at a time.
     pub fn unit(self) -> usize { if matches!(self, Charset::Utf16Le | Charset::Utf16Be) { 2 } else { 1 } }

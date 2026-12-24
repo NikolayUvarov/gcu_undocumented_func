@@ -76,7 +76,7 @@ The list is a view over the recordings as objects, not a directory tree of its o
 - **[269-APP-0272](../issues-done/269-APP-0272-rec-records-in-flac.done)** (2026-12-24): a FLAC encoder, `mind::flacenc`, and `rec`'s recordings in FLAC when the user chooses it; `rec_flac_check` in the `audio` suite.
   - The suites `tablet`, `wm` and `audio` run on it (a1e4ffaaa, 2026-12-24, x86-64 in QEMU under TCG, 4 CPUs): all three passed.
 - **[269-APP-0273](../issues-done/269-APP-0273-rec-records-speech-in-opus.done)** (2026-12-24): an encoder of speech in Opus, `mind::opus::enc`, and `rec`'s recordings in Ogg Opus at about 23 kbit/s; `rec_opus_check` in the `audio` suite.
-  - The suites `audio`, `tablet` and `wm` run on it.
+  - The suites `audio`, `tablet` and `wm` passed on it (QEMU x86-64, TCG, 4 CPUs, a full image of fa7811560, 2026-12-24). The first run stopped at `rec_check`, which still expected the help and usage texts from before Opus; the check was brought up to date.
 - **The criteria met in QEMU and on the host:** all of them but one. The QEMU checks are in the `audio` suite (`rec_check`, `rec_list_check`, `rec_flac_check`, `rec_opus_check`), not in one of their own.
 - **Left of this task:** a 10-minute recording on a real machine, its overruns counted.
 - **Waits on others:** who may have the microphone and the mark while it is open ([205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md)); a real microphone ([551](551-sound-on-pcs.md)).

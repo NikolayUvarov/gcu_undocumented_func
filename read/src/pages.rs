@@ -80,7 +80,10 @@ impl Pager {
 
     /// The page from the line `place` is on.
     pub fn go(&mut self, book: &dyn Book, place: Place) {
-        let chapter = place.chapter.min(book.chapters().saturating_sub(1));
+        let last = book.chapters().saturating_sub(1);
+        let mut chapter = place.chapter.min(last);
+        // A chapter with nothing in it has no page: the first after it that has something, or before it.
+        if self.chapter(book, chapter).lines.is_empty() { chapter = (chapter + 1..=last).chain((0..chapter).rev()).find(|&other| !self.chapter(book, other).lines.is_empty()).unwrap_or(chapter); }
         let laid = self.chapter(book, chapter);
         let (line, at) = (laid.line_of(place.at), place.at.min(laid.length));
         (self.top, self.place) = (Spot { chapter, line }, Place { chapter, at });

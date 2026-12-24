@@ -1,15 +1,18 @@
 //! A chapter's blocks as lines of a width (266-APP-0274): broken at spaces and hyphens, and within a word where much of
-//! the line would be left empty. No system calls: tested on the host by tests/read_host.rs.
-use crate::book::Block;
+//! the line would be left empty; titles in the middle, verse and citations set in, an epigraph at the right
+//! (266-APP-0275). No system calls: tested on the host by tests/read_host.rs.
+use crate::book::{Block, Look, Tone};
 use crate::hyphen::Hyphens;
 use alloc::vec::Vec;
 
 /// A place a word may be broken at that the text itself gives; it is shown only there.
 const SOFT: char = '\u{AD}';
-/// How far a paragraph's first line is set in.
+/// How far a paragraph's first line is set in, and a step of what is set in as a whole.
 const INDENT: usize = 3;
 /// A word is broken when more than this part of the line would be left empty.
 const EMPTY: usize = 8;
+/// The narrowest page with a third of it left empty beside an epigraph.
+const ASIDE: usize = 36;
 /// A break in a paragraph's last word leaves so many characters for its last line, at least.
 const LAST: usize = 4;
 
@@ -20,8 +23,24 @@ pub enum Kind { Text, /** An empty line. */ Blank }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Line { pub kind: Kind, pub block: usize, pub from: usize, pub to: usize, pub at: usize, pub indent: usize, pub hyphen: bool }
 
+/// A block's characters, and how they are shown.
+pub struct Shown { pub text: Vec<char>, pub look: Look, spans: Vec<crate::book::Span> }
+
+impl Shown {
+    /// The tones of a character, from the outermost in.
+    pub fn tones(&self, i: usize) -> impl Iterator<Item = Tone> + '_ { self.spans.iter().rev().filter(move |span| (span.from..span.to).contains(&i)).map(|span| span.tone) }
+}
+
 /// A chapter laid out.
-pub struct Laid { pub blocks: Vec<Vec<char>>, pub lines: Vec<Line>, pub length: usize }
+pub struct Laid { pub blocks: Vec<Shown>, pub lines: Vec<Line>, pub length: usize, pub width: usize }
+
+// The cells left of a block's lines, and the room they have.
+fn set(block: &Block, width: usize) -> (usize, usize) {
+    if width <= INDENT * 4 { return (0, width); }
+    let aside = if block.aside && width >= ASIDE { width / 3 } else { 0 };
+    let left = aside + (block.inset * INDENT).min(width / 4);
+    match block.look { Look::Title | Look::Subtitle => (left + INDENT, width - left - 2 * INDENT), _ => (left, width - left) }
+}
 
 impl Laid {
     pub fn new(blocks: &[Block], length: usize, width: usize, hyphens: &Hyphens) -> Self {
@@ -30,19 +49,27 @@ impl Laid {
         for (index, block) in blocks.iter().enumerate() {
             if block.gap { lines.push(Line { kind: Kind::Blank, block: index, from: 0, to: 0, at: block.at, indent: 0, hyphen: false }); }
             let text: Vec<char> = block.text.chars().collect();
-            let first = if block.indent && width > INDENT * 4 { INDENT } else { 0 };
+            let (left, room) = set(block, width);
+            // A paragraph's first line is set in, and all but the first of a line of verse that is too long for the page.
+            let step = if room > INDENT * 4 { INDENT } else { 0 };
+            // A line begins no further than the next block does, though a tab took more cells than one.
+            let most = blocks.get(index + 1).map_or(usize::MAX, |next| next.at);
+            let words = Some(hyphens).filter(|_| matches!(block.look, Look::Text));
             let mut pos = 0;
             loop {
-                let indent = if pos == 0 { first } else { 0 };
-                let (to, hyphen) = if block.fixed { fixed(&text, pos, width) } else { fill(&text, pos, width - indent, hyphens) };
-                lines.push(Line { kind: Kind::Text, block: index, from: pos, to, at: block.at + pos, indent, hyphen });
+                let stepped = if block.look == Look::Verse { pos > 0 } else { block.indent && pos == 0 };
+                let more = if stepped { step } else { 0 };
+                let (to, hyphen) = if block.fixed { fixed(&text, pos, room) } else { fill(&text, pos, room - more, words) };
+                let used = || text[pos..to].iter().filter(|&&ch| ch != SOFT).count() + hyphen as usize;
+                let indent = left + match block.look { Look::Title | Look::Subtitle | Look::Picture => (room - used().min(room)) / 2, Look::Author => room - used().min(room), _ => more };
+                lines.push(Line { kind: Kind::Text, block: index, from: pos, to, at: (block.at + pos).min(most), indent, hyphen });
                 pos = to;
                 while pos < text.len() && (text[pos] == ' ' || text[pos] == SOFT) { pos += 1; }
                 if pos >= text.len() { break; }
             }
-            texts.push(text);
+            texts.push(Shown { text, look: block.look, spans: block.spans.clone() });
         }
-        Self { blocks: texts, lines, length }
+        Self { blocks: texts, lines, length, width }
     }
 
     /// The line `at` is on: the last that begins at it or before, the first of text if `at` is before them all.
@@ -54,7 +81,7 @@ impl Laid {
     /// The characters a line shows, each with its place in the block.
     pub fn shown(&self, line: &Line) -> impl Iterator<Item = (usize, char)> + '_ {
         let (from, to) = (line.from, line.to);
-        let text: &[char] = if line.kind == Kind::Text { &self.blocks[line.block][from..to] } else { &[] };
+        let text: &[char] = if line.kind == Kind::Text { &self.blocks[line.block].text[from..to] } else { &[] };
         text.iter().enumerate().filter(|(_, &ch)| ch != SOFT).map(move |(i, &ch)| (from + i, ch))
     }
 }
@@ -69,8 +96,9 @@ fn fixed(text: &[char], pos: usize, width: usize) -> (usize, bool) {
     ((pos..=end).rev().find(word).unwrap_or(end), false)
 }
 
-// Where a line of `text` from `pos` on ends in `room` cells, and whether a hyphen is shown there.
-fn fill(text: &[char], pos: usize, room: usize, hyphens: &Hyphens) -> (usize, bool) {
+// Where a line of `text` from `pos` on ends in `room` cells, and whether a hyphen is shown there; without `hyphens` no word
+// is broken but at a place of its own.
+fn fill(text: &[char], pos: usize, room: usize, hyphens: Option<&Hyphens>) -> (usize, bool) {
     // The cells the line has at its last place to end, and that place.
     let (mut used, mut best, mut i) = (0usize, None::<(usize, usize, bool)>, pos);
     while i < text.len() {
@@ -96,7 +124,7 @@ fn fill(text: &[char], pos: usize, room: usize, hyphens: &Hyphens) -> (usize, bo
     }
     if i >= text.len() { return (text.len(), false); }
     let left = room - best.map_or(0, |b| b.0).min(room);
-    if left * EMPTY > room {
+    if let Some(hyphens) = hyphens.filter(|_| left * EMPTY > room) {
         if let Some(at) = part(text, pos, i, room, best.is_none(), hyphens).filter(|&at| best.is_none_or(|b| at > b.1)) { return (at, true); }
     }
     match best { Some((_, at, hyphen)) => (at, hyphen), None => ((pos + 1..=i).rev().find(|&at| text[at - 1] != ' ').unwrap_or(pos + 1), false) }

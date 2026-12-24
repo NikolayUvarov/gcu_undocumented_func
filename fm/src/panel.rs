@@ -36,8 +36,11 @@ impl Entry {
     pub fn is_sound(&self) -> bool {
         !self.dir && ["wav", "flac", "mp3", "ogg", "oga", "opus", "m4a", "m3u8", "m3u"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind))
     }
-    /// A text `read` shows (266-APP-0274).
-    pub fn is_text(&self) -> bool { !self.dir && self.extension().eq_ignore_ascii_case("txt") }
+    /// A text or a book `read` shows (266-APP-0274, 266-APP-0275).
+    pub fn is_text(&self) -> bool {
+        let ends = |with: &str| self.name.len() > with.len() && self.name.as_bytes()[self.name.len() - with.len()..].eq_ignore_ascii_case(with.as_bytes());
+        !self.dir && [".txt", ".fb2", ".fb2.zip", ".fbz"].into_iter().any(ends)
+    }
 }
 
 /// A FAT date and time as (year, month, day, hour, minute, second).

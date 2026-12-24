@@ -1,11 +1,23 @@
 //! What a book is to the reader, whatever its format (266): chapters, each of blocks of text, and places in them. A
 //! format's adapter gets the file's bytes and gives these. No system calls: tested on the host by tests/read_host.rs.
+use crate::charset::Charset;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// A place: a chapter and a character of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place { pub chapter: usize, pub at: usize }
+
+/// What a block is, which says how it is set on the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look { #[default] Text, Title, Subtitle, Verse, /** Whose the words above are. */ Author, /** What stands in a picture's place. */ Picture }
+
+/// How some of a block's characters are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone { Strong, Emphasis, Code, Struck, /** What `Book::follow` is asked for. */ Link(usize) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span { pub from: usize, pub to: usize, pub tone: Tone }
 
 /// A paragraph, or a line kept as it is in the file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,7 +31,25 @@ pub struct Block {
     pub indent: bool,
     /// Its spaces stay as they are, as in a table or a program.
     pub fixed: bool,
+    pub look: Look,
+    /// Steps it is set in by, as a citation in a citation is.
+    pub inset: usize,
+    /// It stands at the right of the page, as an epigraph does.
+    pub aside: bool,
+    pub spans: Vec<Span>,
 }
+
+/// A line of the contents.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry { pub title: String, pub depth: usize, pub place: Place }
+
+/// What a link leads to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target { Place(Place), /** A note short enough to be shown over the page, and its place. */ Note(Vec<Block>, Place), /** Outside the book: nothing is opened there. */ Outside(String), Picture, Nowhere }
+
+/// What the lines of a file are to the reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lines { /** A paragraph each. */ Paragraphs, /** Joined into paragraphs. */ Joined, /** Shown as they are. */ AsIs, /** Nothing: the format has paragraphs of its own. */ Nothing }
 
 pub trait Book {
     fn chapters(&self) -> usize;
@@ -29,6 +59,17 @@ pub trait Book {
     fn joined(&self, chapter: usize) -> bool;
     /// A chapter's blocks and its length in characters.
     fn chapter(&self, chapter: usize) -> (Vec<Block>, usize);
+    fn charset(&self) -> Charset;
+    fn lines(&self) -> Lines { Lines::Nothing }
+    /// The same book in another encoding, or its lines another way; places in it may move.
+    fn again(&mut self, charset: Option<Charset>, as_is: bool);
+    /// Its title and author, if it says them.
+    fn name(&self) -> String { String::new() }
+    fn contents(&self) -> &[Entry] { &[] }
+    fn follow(&self, _link: usize) -> Target { Target::Nowhere }
+    /// What the format is called, and what of the file could not be read as it.
+    fn format(&self) -> &'static str { "TEXT" }
+    fn damaged(&self) -> usize { 0 }
 }
 
 /// How far a place is in the book, in thousandths; `length`: of its chapter.
