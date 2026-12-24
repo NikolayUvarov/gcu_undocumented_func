@@ -5,6 +5,7 @@
 //! one another in a circle are found there and are `#CIRC!`.
 use crate::dates::{self, Kind};
 use crate::eval::{Criterion, Eval, Stop, TEXT};
+use crate::face::{Face, Kept};
 use crate::format::{Colour, Format};
 use crate::formula::{exact, read_range, Area, At, Expression, Formula, Names, Operator, Range, Shift, Wrong, COLUMNS, ROWS};
 use crate::functions::{self, Shown};
@@ -105,7 +106,7 @@ impl Sheet {
 
 /// How a cell is shown.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Style { pub format: Rc<str>, parsed: Format }
+pub struct Style { pub format: Rc<str>, parsed: Rc<Format>, pub face: Face }
 impl Style {
     pub fn is_date(&self) -> bool { self.parsed.is_date() }
     pub(crate) fn parsed(&self) -> &Format { &self.parsed }
@@ -123,6 +124,10 @@ pub struct Book {
     pub(crate) order: Vec<u32>,
     pub(crate) names: Vec<(Rc<str>, Result<Area, Error>)>,
     styles: Vec<Style>,
+    // The style with this format and face.
+    by_look: BTreeMap<(Rc<str>, Face), u16>,
+    /// What the file says of its usual cell that is not shown: its font above all.
+    pub usual: Kept,
     pub locale: Locale,
     now: f64,
     random: core::cell::Cell<u64>,
@@ -143,9 +148,9 @@ fn alike(a: &str, b: &str) -> bool { a.chars().flat_map(char::to_lowercase).eq(b
 impl Book {
     /// A book with one sheet, `name`.
     pub fn new(name: &str, locale: Locale) -> Self {
-        let general = Style { format: GENERAL.into(), parsed: Format::plain() };
+        let general = Style { format: GENERAL.into(), parsed: Rc::new(Format::plain()), face: Face::default() };
         let sheet = Sheet::new(name);
-        Self { sheets: vec![Some(sheet)], order: vec![0], names: Vec::new(), styles: vec![general], locale, now: 0.0, random: core::cell::Cell::new(1), waiting: Vec::new(), loading: false, computed: 0 }
+        Self { sheets: vec![Some(sheet)], order: vec![0], names: Vec::new(), by_look: BTreeMap::from([((general.format.clone(), Face::default()), 0)]), usual: Kept::new(), styles: vec![general], locale, now: 0.0, random: core::cell::Cell::new(1), waiting: Vec::new(), loading: false, computed: 0 }
     }
 
     // --- Sheets and names ---
@@ -300,17 +305,30 @@ impl Book {
         }
     }
     pub fn set_format(&mut self, at: At, format: &str) -> Result<(), Error> {
-        let style = self.style_of(format)?;
+        let style = self.with_format(self.cell(at).map_or(0, |cell| cell.style), format)?;
         self.set_style(at, style);
         Ok(())
     }
-    /// The number of the style with this format; a new one if there was none.
-    pub fn style_of(&mut self, format: &str) -> Result<u16, Error> {
-        if let Some(style) = self.styles.iter().position(|style| &*style.format == format) { return Ok(style as u16); }
-        let parsed = Format::new(format)?;
-        if self.styles.len() > u16::MAX as usize { return Err(Error::Num); }
-        self.styles.push(Style { format: format.into(), parsed });
-        Ok(self.styles.len() as u16 - 1)
+    /// The number of the style with this format and face; a new one if there was none.
+    pub fn style_of(&mut self, format: &str, face: Face) -> Result<u16, Error> {
+        let key = (Rc::from(format), face);
+        if let Some(style) = self.by_look.get(&key) { return Ok(*style); }
+        // Many looks have the same few formats.
+        let parsed = match self.styles.iter().find(|style| *style.format == *format) { Some(style) => style.parsed.clone(), None => Rc::new(Format::new(format)?) };
+        let number = u16::try_from(self.styles.len()).map_err(|_| Error::Num)?;
+        self.styles.push(Style { format: key.0.clone(), parsed, face: key.1.clone() });
+        self.by_look.insert(key, number);
+        Ok(number)
+    }
+    /// The style like that one but for its format, or its face.
+    pub fn with_format(&mut self, style: u16, format: &str) -> Result<u16, Error> { let face = self.face(style).clone(); self.style_of(format, face) }
+    pub fn with_face(&mut self, style: u16, face: Face) -> Result<u16, Error> { let format = self.styles.get(style as usize).unwrap_or(&self.styles[0]).format.clone(); self.style_of(&format, face) }
+    pub fn face(&self, style: u16) -> &Face { &self.styles.get(style as usize).unwrap_or(&self.styles[0]).face }
+    /// How cells look that have no style of their own, before there are others.
+    pub(crate) fn set_usual(&mut self, face: Face, kept: Kept) {
+        self.by_look = BTreeMap::from([((GENERAL.into(), face.clone()), 0)]);
+        self.styles[0].face = face;
+        self.usual = kept;
     }
     /// The cell as it is shown, and the colour its format asks for.
     pub fn shown(&self, at: At) -> (String, Option<Colour>) { self.style(at).parsed.show(self.value(at), self.locale) }

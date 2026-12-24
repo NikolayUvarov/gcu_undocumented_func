@@ -82,7 +82,8 @@
 - **2026-12-24, [259-APP-0290](../issues-done/259-APP-0290-deflate-and-zip-written.done):** DEFLATE and a ZIP archive written (`mind::deflate`), which `.ods` needs.
 - **2026-12-24, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done):** `.ods` and CSV read and written, F3, F4 and Shift+F4, a file on the command line and from `fm`; what a file has and the book has not is told, and asked about before it is lost. Files are read in `calc` itself, not yet in a parser session (MC-11.11).
 - **2026-12-24, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done):** rows sorted by up to three columns, and filtered by ticked values or two conditions a column, kept in the `.ods` file as LibreOffice reads it; `SUBTOTAL` of the rows shown.
-- **Next:** styles; `.xlsx`; charts; `--eval` and `--to csv` for scripts; files read in a parser session.
+- **2026-12-24, [259-APP-0293](../issues-done/259-APP-0293-how-cells-look.done):** bold, italic, places and colours of cells; fonts, borders and more of a file kept, though not shown. Borders at a cell's left and right are drawn; those above and below have no place between rows that touch.
+- **Next:** looks of whole rows and columns; formats by conditions; `.xlsx`; charts; `--eval` and `--to csv` for scripts; files read in a parser session.
 
 ## Acceptance criteria
 

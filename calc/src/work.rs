@@ -3,6 +3,7 @@
 //! A step holds what was there before; taking it back gives the step that does it again, so both ways are the same code.
 use crate::book::{Book, Cell, Content, Filter, Look, Rows, Sheet, Test, CELLS, GENERAL, SHEETS};
 use crate::dates;
+use crate::face::Face;
 use crate::formula::{column_name, Area, At, Formula, Shift, Wrong, COLUMNS, ROWS};
 use crate::value::{Error, Value};
 use alloc::boxed::Box;
@@ -322,18 +323,30 @@ impl Work {
         Ok(())
     }
 
-    /// How the selected cells are shown. Of whole columns and rows, those up to the last that has something.
-    pub fn format(&mut self, format: &str) -> Done {
+    /// The format of the selected cells' numbers.
+    pub fn format(&mut self, format: &str) -> Done { self.restyle("a format", |book, style| book.with_format(style, format).map_err(|_| "this is no number format")) }
+    /// How the selected cells look: each as before but for what `change` does to it.
+    pub fn face(&mut self, change: impl Fn(&mut Face)) -> Done {
+        self.restyle("a look", |book, style| { let mut face = book.face(style).clone(); change(&mut face); book.with_face(style, face).map_err(|_| "the cells look in too many ways") })
+    }
+    /// No format and no look of their own.
+    pub fn as_usual(&mut self) -> Done { self.restyle("a format", |_, _| Ok(0)) }
+    // Another style for each one of the selected cells. Of whole columns and rows, those up to the last that has something.
+    fn restyle(&mut self, what: &'static str, to: impl Fn(&mut Book, u16) -> Done<u16>) -> Done {
         let mut area = self.place.area();
         let used = self.book.sheet(area.sheet).map_or((0, 0), |sheet| sheet.used());
         if matches!(self.place.whole, Whole::Columns | Whole::All) { area.rows.1 = used.1.max(self.place.cursor.row + 1) - 1; }
         if matches!(self.place.whole, Whole::Rows | Whole::All) { area.columns.1 = used.0.max(self.place.cursor.column + 1) - 1; }
         self.room(size(area))?;
-        let style = self.book.style_of(format).map_err(|_| "this is no number format")?;
+        let style = to(&mut self.book, 0)?;
+        let mut styles = BTreeMap::from([(0, style)]);
         let areas = self.shown(area);
-        let mut cells: BTreeMap<At, Cell> = areas.iter().flat_map(|area| self.book.held(*area)).map(|(at, cell)| (at, Cell { style, ..cell })).collect();
+        let mut cells: BTreeMap<At, Cell> = areas.iter().flat_map(|area| self.book.held(*area)).collect();
+        for cell in cells.values_mut() {
+            cell.style = match styles.get(&cell.style) { Some(style) => *style, None => { let style = to(&mut self.book, cell.style)?; styles.insert(cell.style, style); style } };
+        }
         if style != 0 { for area in &areas { for column in area.columns.0..=area.columns.1 { for row in area.rows.0..=area.rows.1 { cells.entry(At { sheet: area.sheet, column, row }).or_insert(Cell { value: Value::Empty, formula: None, style, state: crate::book::State::Done }); } } } }
-        self.change("a format", areas, cells.into_iter().collect());
+        self.change(what, areas, cells.into_iter().collect());
         Ok(())
     }
 

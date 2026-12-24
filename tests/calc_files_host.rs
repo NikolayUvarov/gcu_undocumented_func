@@ -9,6 +9,10 @@ mod book;
 mod charset;
 #[path = "../calc/src/csv.rs"]
 mod csv;
+#[path = "../calc/src/cell_styles.rs"]
+mod cell_styles;
+#[path = "../calc/src/face.rs"]
+mod face;
 #[path = "../calc/src/dates.rs"]
 mod dates;
 #[path = "../libmind/src/deflate.rs"]
@@ -44,6 +48,7 @@ mod maths {
 }
 
 use book::{Book, Filter, Test};
+use face::{Face, Side};
 use format::Format;
 use formula::{Area, At, Formula, Way};
 use value::{Error, Locale, Value};
@@ -157,7 +162,7 @@ fn a_file_of_libreoffice() {
     assert_eq!((look.width(0), look.width(2), look.hidden.iter().copied().collect::<Vec<_>>()), (22, 0, vec![6]));
     assert_eq!(book.named("total"), Ok(Area { sheet: 0, columns: (3, 3), rows: (1, 2) }));
     // Said, not passed over.
-    for what in ["notes", "merged cells", "charts, pictures and shapes", "cells with fonts, colours, borders or places of their own", "formulas calc cannot read, kept as their values", "values of formulas with functions calc has not"] { assert!(left.iter().any(|(other, _)| *other == what), "{what}: {left:?}"); }
+    for what in ["notes", "merged cells", "charts, pictures and shapes", "formulas calc cannot read, kept as their values", "values of formulas with functions calc has not"] { assert!(left.iter().any(|(other, _)| *other == what), "{what}: {left:?}"); }
     book.compute();
 }
 
@@ -171,6 +176,7 @@ fn sample(locale: Locale) -> Book {
     book.enter(on(1, "B2"), "21").unwrap();
     book.set_format(at("B1"), "#,##0.00;[Red]-#,##0.00").unwrap();
     book.set_format(at("F2"), "0.000").unwrap(); // nothing in it
+    for (cell, face) in [("A1", Face { bold: true, side: Side::Middle, ..Face::default() }), ("B1", Face { ink: Some(0xC00000), ground: Some(0xFFF2CC), ..Face::default() }), ("B2", Face { slanted: true, side: Side::Left, ..Face::default() }), ("F3", Face { ground: Some(0), side: Side::Right, ..Face::default() })] { look(&mut book, at(cell), face); }
     book.name("area", Some(Area { sheet: 0, columns: (1, 1), rows: (0, 2) })).unwrap();
     let look = book::Look { widths: [(0, 22), (1, 0), (5, 7), (6, 7)].into(), hidden: [2, 11, 12, 13, 30].into(), frozen: (1, 2), ..Default::default() };
     book.set_look(0, look);
@@ -179,13 +185,21 @@ fn sample(locale: Locale) -> Book {
     book
 }
 
+fn look(book: &mut Book, at: At, face: Face) {
+    let style = book.cell(at).map_or(0, |cell| cell.style);
+    let style = book.with_face(style, face).unwrap();
+    let cell = book.cell(at).cloned().unwrap_or(book::Cell { value: Value::Empty, formula: None, style, state: book::State::Done });
+    book.put(&[Area::cell(at)], vec![(at, book::Cell { style, ..cell })]);
+}
+
 fn same_books(a: &Book, b: &Book) {
     let sheets = |book: &Book| book.sheets().iter().map(|&sheet| (book.sheet(sheet).unwrap().name.clone(), book.sheet(sheet).unwrap().look.clone(), book.sheet(sheet).unwrap().used())).collect::<Vec<_>>();
     assert_eq!(sheets(a), sheets(b));
+    assert_eq!((a.face(0), &a.usual), (b.face(0), &b.usual));
     for (&one, &other) in a.sheets().iter().zip(b.sheets()) {
         for (cell, held) in a.held(book::all_of(one)) {
             let place = At { sheet: other, ..cell };
-            assert_eq!((a.typed_text(cell), &held.value, &*a.style(cell).format), (b.typed_text(place), b.value(place), &*b.style(place).format), "{cell:?}");
+            assert_eq!((a.typed_text(cell), &held.value, &*a.style(cell).format, &a.style(cell).face), (b.typed_text(place), b.value(place), &*b.style(place).format, &b.style(place).face), "{cell:?}");
         }
         assert_eq!(a.held(book::all_of(one)).len(), b.held(book::all_of(other)).len());
     }
@@ -212,6 +226,68 @@ fn our_file_is_read_as_the_same_book() {
     }
     let empty = Book::new("One", PLAIN);
     same_books(&empty, &ods::read(&ods::write(&empty, at("A1"), None), PLAIN).unwrap().book);
+}
+
+/// Cells that look in many ways (259-APP-0293), made in LibreOffice: what is shown of them, what is kept, what is told.
+#[test]
+fn looks_of_libreoffice() {
+    let ods::Opened { book, left, at: cursor } = ods::read(&std::fs::read("tests/data/calc/looks.ods").unwrap(), PLAIN).unwrap();
+    for (cell, look) in [
+        ("A1", "bold"), ("A2", "italic"), ("A3", "right"), ("A4", "in the middle"), ("A5", "left"), ("B1", "red"), ("B2", "on light yellow"), ("B3", "white on blue"), ("B4", ""), ("C1", ""), ("D1", "bold, black"), ("D2", "bold"), ("D4", "on green"), ("D5", ""),
+        ("F2", "on light blue"), ("A8", "on light green"),
+    ] { assert_eq!(book.style(at(cell)).face.in_words(), look, "{cell}"); }
+    assert_eq!((book.shown(at("D2")).0.as_str(), book.face(0)), ("1234.50", &Face::default()));
+    let lines = |cell: &str| cell_styles::borders(&book.style(at(cell)).face, &book.usual);
+    assert_eq!([lines("B3"), lines("B4"), lines("B5")], [(false, false), (true, true), (true, false)]);
+    assert_eq!(cell_styles::kept_in_words(book.styles().iter().map(|style| &style.face)), ["fonts and sizes of letters", "lines above, below and across cells", "lines under, over and through texts", "texts over several lines of a cell", "turned texts", "texts high or in the middle of a row"]);
+    assert_eq!(left.iter().map(|(what, _)| *what).collect::<Vec<_>>(), ["looks of empty rows and columns", "formats by conditions"], "{left:?}");
+    // Written, it has all of it still.
+    let bytes = ods::write(&book, cursor, None);
+    if let Ok(directory) = std::env::var("MIND_WRITE") { std::fs::write(format!("{directory}/looks.ods"), &bytes).unwrap(); }
+    let again = ods::read(&bytes, PLAIN).unwrap();
+    assert!(again.left.is_empty(), "{:?}", again.left);
+    same_books(&book, &again.book);
+
+    // Usual cells that are bold, blue and of another font: others are what they are by their difference from these.
+    let ods::Opened { mut book, left, .. } = ods::read(&std::fs::read("tests/data/calc/usual.ods").unwrap(), PLAIN).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    for (cell, look) in [("A1", "bold, blue"), ("A2", "blue"), ("A3", "bold, bright red"), ("A4", "bold"), ("C9", "bold, blue")] { assert_eq!(book.style(at(cell)).face.in_words(), look, "{cell}"); }
+    assert!(book.usual.iter().any(|(_, value)| value.contains("DejaVu Serif")) && book.style(at("A2")).face.kept.is_empty() && book.style(at("A3")).face.kept.len() == 1);
+    look(&mut book, at("B1"), Face { ground: Some(0xFFFF00), ink: None, bold: false, ..Face::default() });
+    book.enter(at("B1"), "3").unwrap();
+    let bytes = ods::write(&book, cursor, None);
+    if let Ok(directory) = std::env::var("MIND_WRITE") { std::fs::write(format!("{directory}/usual.ods"), &bytes).unwrap(); }
+    same_books(&book, &ods::read(&bytes, PLAIN).unwrap().book);
+}
+
+/// What a style says, from the style itself or those it is made from.
+#[test]
+fn looks_by_their_attributes() {
+    let read = |styles: &str| {
+        let content = format!("<office:automatic-styles><style:font-face style:name=\"F1\" svg:font-family=\"&apos;Some Serif&apos;\" style:font-pitch=\"variable\"/>{styles}</office:automatic-styles><table:table table:name=\"a\"><table:table-row><table:table-cell table:style-name=\"x\" office:value-type=\"float\" office:value=\"1\"/></table:table-row></table:table>");
+        let opened = ods::read(&archive(&content), PLAIN).unwrap();
+        (opened.book.style(at("A1")).face.clone(), opened.left)
+    };
+    let style = |name: &str, parent: &str, inside: &str| format!("<style:style style:name=\"{name}\" style:family=\"table-cell\" style:parent-style-name=\"{parent}\">{inside}</style:style>");
+    let one = |inside: &str| read(&style("x", "", inside)).0;
+    for (inside, words) in [
+        ("<style:text-properties fo:font-weight=\"600\" fo:font-style=\"oblique\"/>", "bold, italic"), ("<style:text-properties fo:font-weight=\"500\" fo:font-style=\"normal\"/>", ""), ("<style:text-properties fo:color=\"#C00000\" fo:background-color=\"#ffff00\"/>", "red"),
+        ("<style:table-cell-properties fo:background-color=\"#12zz00\"/>", ""), ("<style:table-cell-properties fo:background-color=\"transparent\"/>", ""), ("<style:table-cell-properties fo:background-color=\"#123456\"/>", "on #123456"), ("<style:text-properties fo:color=\"#ф0000\"/>", ""),
+        ("<style:paragraph-properties fo:text-align=\"right\"/>", "right"), ("<style:table-cell-properties style:text-align-source=\"value-type\"/><style:paragraph-properties fo:text-align=\"right\"/>", ""), ("<style:paragraph-properties fo:text-align=\"justify\"/>", ""),
+        ("<style:text-properties fo:color=\"#c00000\" style:use-window-font-color=\"true\"/>", ""),
+    ] { assert_eq!(one(inside).in_words(), words, "{inside}"); }
+    // From the style it is made from, unless it says another thing, also by a word for all sides at once.
+    let parent = style("p", "Default", "<style:table-cell-properties fo:border-left=\"1pt solid #000000\" fo:background-color=\"#ffff00\" fo:wrap-option=\"wrap\"/><style:text-properties style:font-name=\"F1\" fo:color=\"#ff0000\" fo:font-weight=\"bold\"/>");
+    let of = |inside: &str| read(&(parent.clone() + &style("x", "p", inside))).0;
+    let kept = |face: &Face| face.kept.iter().map(|(_, value)| value.to_string()).collect::<Vec<_>>();
+    assert_eq!((of("").in_words().as_str(), kept(&of(""))), ("bold, bright red on yellow", vec!["1pt solid #000000".into(), "wrap".into(), "'Some Serif'".into(), "variable".into()]));
+    let other = of("<style:table-cell-properties fo:border=\"none\" fo:wrap-option=\"no-wrap\"/><style:text-properties style:use-window-font-color=\"true\" fo:font-weight=\"normal\"/>");
+    assert_eq!((other.in_words().as_str(), kept(&other)), ("on yellow", vec!["'Some Serif'".into(), "variable".into()]));
+    // Styles made from one another in a circle, or from none there is; a value too long for what it is.
+    assert_eq!(read(&(style("x", "y", "<style:text-properties fo:font-weight=\"bold\"/>") + &style("y", "x", ""))).0.in_words(), "bold");
+    assert_eq!(read(&style("x", "nowhere", "")).0, Face::default());
+    assert_eq!(one(&format!("<style:table-cell-properties fo:border=\"{}\"/>", "1".repeat(300))), Face::default());
+    assert_eq!(read(&style("x", "", "<style:map style:condition=\"cell-content()&gt;5\" style:apply-style-name=\"y\"/>")).1, [("formats by conditions", 1)]);
 }
 
 /// Filters (259-APP-0292) in a file: ours come back as they were, and LibreOffice's are read where `calc` can say the same.
@@ -387,10 +463,12 @@ fn a_long_document_is_read_in_parts() {
 
 #[test]
 fn damaged_files_do_no_harm() {
-    let whole = std::fs::read("tests/data/calc/libreoffice.ods").unwrap();
+    for name in ["libreoffice", "looks"] { damaged(&std::fs::read(format!("tests/data/calc/{name}.ods")).unwrap()); }
+}
+fn damaged(whole: &[u8]) {
     for cut in (0..whole.len()).step_by(997) { assert!(ods::read(&whole[..cut], PLAIN).is_err()); }
     // The document itself damaged, in a whole archive.
-    let archive_in = zip::Archive::open(&whole, zip::Limits::PACKAGE).unwrap();
+    let archive_in = zip::Archive::open(whole, zip::Limits::PACKAGE).unwrap();
     let mut content = Vec::new();
     archive_in.read(&archive_in.find("content.xml").unwrap(), &mut |piece| { content.extend_from_slice(piece); true }).unwrap();
     let content = String::from_utf8(content).unwrap();
@@ -405,6 +483,10 @@ fn damaged_files_do_no_harm() {
         bytes.drain(from..to);
         let _ = ods::read(&archive(&String::from_utf8(bytes).unwrap()), PLAIN);
     }
+}
+
+#[test]
+fn files_that_are_none() {
     for (content, why) in [
         ("", "the file has no sheets"),
         ("<table:table table:name=\"a\"><table:table-row table:number-rows-repeated=\"1048576\"><table:table-cell table:number-columns-repeated=\"16384\" office:value-type=\"float\" office:value=\"1\"/></table:table-row></table:table>", "the file has more cells than calc takes"),
