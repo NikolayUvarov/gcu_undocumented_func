@@ -223,7 +223,7 @@ pub enum Note {
 struct Joining { bss: Bss, secret: Option<Secret>, until: u64 }
 
 // Frames held back while the radio is busy, oldest first: each one's length and when it was held.
-struct Held { frames: Vec<u8>, slots: [(usize, u64); HELD_FRAMES], head: usize, count: usize, dropped: u64 }
+struct Held { frames: Vec<u8>, slots: [(usize, u64); HELD_FRAMES], head: usize, count: usize, dropped: u64, busy_ms: Option<u64> }
 
 impl Held {
     fn push(&mut self, frame: &[u8], now: u64) -> Result<(), Error> {
@@ -265,7 +265,7 @@ impl Station {
         let mut list = [(0, Allowed::Nothing); 64];
         let count = channels.len().min(64);
         for (to, &channel) in list.iter_mut().zip(&channels[..count]) { *to = (channel, if (1..=11).contains(&channel) { Allowed::Send } else { Allowed::Listen }); }
-        let held = Held { frames: alloc::vec![0; HELD_FRAMES * ETHERNET_MAX], slots: [(0, 0); HELD_FRAMES], head: 0, count: 0, dropped: 0 };
+        let held = Held { frames: alloc::vec![0; HELD_FRAMES * ETHERNET_MAX], slots: [(0, 0); HELD_FRAMES], head: 0, count: 0, dropped: 0, busy_ms: None };
         Station { own, paired_send: None, channels: list, count, state: State::Off, reason: Reason::None, list: List::default(), scanning: None, join: None, rejoin: None, this_link_only: false, held }
     }
 
@@ -305,6 +305,7 @@ impl Station {
 
     // A dead radio cannot receive a leave. Drop an in-flight or link-only PMK locally.
     pub fn radio_lost(&mut self) {
+        self.held.busy_ms = None;
         if self.state == State::Joining || self.this_link_only { self.fail(Reason::NoAnswer); }
     }
 
@@ -404,6 +405,7 @@ impl Station {
 
     /// Leaves the network (the radio told only when a link or a join is under way) and drops the frames held for it.
     pub fn leave(&mut self, radio: &mut dyn Radio) {
+        self.held.busy_ms = None;
         if matches!(self.state, State::Joined | State::Joining) { let _ = radio.leave(); }
         self.fail(Reason::None);
         self.join = None;
@@ -416,6 +418,7 @@ impl Station {
     /// went down, so the station withdraws the link, a join or a scan itself and drops the frames held for it. The state
     /// it withdrew, if any; the radio is not called.
     pub fn gone(&mut self) -> Option<State> {
+        self.held.busy_ms = None;
         let was = self.state;
         let reason = match was { State::Joined | State::Joining => Reason::Lost, State::Scanning => Reason::NoAnswer, State::Off | State::Failed => return None };
         // The failure first, then the join: the shared failure path may retire what the join holds.
@@ -428,6 +431,7 @@ impl Station {
 
     // The network went away: joined again after REJOIN_MS, as over a SoftMAC radio.
     fn lost(&mut self, now: u64) {
+        self.held.busy_ms = None;
         if self.this_link_only { return self.fail(Reason::Lost); }
         self.state = State::Joining;
         self.reason = Reason::Lost;
@@ -510,7 +514,10 @@ impl Station {
         };
         match result {
             Ok(()) => Ok(()),
-            Err(Fault::Busy) => self.held.push(frame, now),
+            Err(Fault::Busy) => {
+                self.held.busy_ms = Some(now);
+                self.held.push(frame, now)
+            }
             Err(Fault::Gone | Fault::NoDevice) => Err(Error::NoDevice),
             Err(_) => Err(Error::Invalid),
         }
@@ -523,9 +530,11 @@ impl Station {
         while self.held.count > 0 {
             let (len, since) = self.held.slots[self.held.head];
             if self.state != State::Joined || now.saturating_sub(since) > HOLD_MS { self.held.pop(); self.held.dropped += 1; continue; }
+            // After both immediate tries, offer the held head at most once per millisecond.
+            if self.held.busy_ms == Some(now) { break; }
             let at = self.held.head * ETHERNET_MAX;
             let result = radio.send(&self.held.frames[at..at + len]);
-            if result == Err(Fault::Busy) { break; }
+            if result == Err(Fault::Busy) { self.held.busy_ms = Some(now); break; }
             self.held.pop();
             if result.is_err() { self.held.dropped += 1; }
             if result == Err(Fault::Gone) { return true; }
