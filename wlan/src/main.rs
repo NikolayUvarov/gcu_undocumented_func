@@ -29,6 +29,7 @@ mod auto;
 mod fullmac;
 mod service_turn;
 mod remember;
+mod seen;
 use remember::Held;
 
 extern crate alloc;
@@ -312,6 +313,8 @@ struct Wlan {
     tuned_to: u8,
     again: Option<Again>,
     had_radio: bool,
+    // What the stack was told of the link (000-NET-0134).
+    seen: seen::Seen,
     try_began: u64,
     nothing_kept: bool,
     keystore_failed: bool,
@@ -917,7 +920,9 @@ impl Wlan {
         let info = net::Info { mac: mac64(&self.own), mtu: 1500, link: joined };
         let _ = match request {
             // Until joined the card is absent, so the stack starts DHCP once the link is up.
-            net::Request::Info => net::reply_info(call, if joined { Ok(&info) } else { Err(net::Error::NoDevice) }),
+            net::Request::Info if reader => net::reply_info(call, if joined { Ok(&info) } else { Err(net::Error::NoDevice) }),
+            // A link that fell since the stack last looked is told down once, though it is up again (000-NET-0134).
+            net::Request::Info => self.seen.look(joined, |up| net::reply_info(call, if up { Ok(&info) } else { Err(net::Error::NoDevice) })),
             net::Request::Counters => net::reply_counters(call, &self.counters),
             net::Request::Offloads => net::reply_offloads(call, 0),
             _ if reader => match request {
@@ -1380,7 +1385,7 @@ fn main(_info: &'static BootInfo) {
                           waiters: [const { None }; WAITERS], scans: [const { None }; WAITERS], auto: auto::Auto::new(), trying: None, previous: ([0; 32], 0), joining: None, set_aside: auto::SetAside::new(), held_join: None, held_forget: None,
                           channels: ([0; catalogue::CHANNELS], 0), chosen: None, kept: false, running: None, confirmed: false, refused: false, first: false,
                           reader: mind::ipc::mint_badged(Endpoint::SERVICE.0, mind::abi::CAP_WRITE | mind::abi::CAP_GRANT, BADGE_WIFI).ok(), tuned: false, checked: 0, restarted: None,
-                          tuned_to: 0, again: None, had_radio: false, try_began: 0, nothing_kept: false, keystore_failed: false,
+                          tuned_to: 0, again: None, had_radio: false, seen: seen::Seen::default(), try_began: 0, nothing_kept: false, keystore_failed: false,
                           held: None, offered: None, full: fullmac.then(|| Box::new(fullmac::Station::new([0; 6], &[]))), full_said: (0, 0), room: service_turn::Room::default(), minute: (0, 0, 0, 0) };
     if wlan.reader.is_none() { mind::println!("[WLAN] NO READING CLIENT: THE STATION'S ENDPOINT HAS NO RIGHT TO BADGE (wifi.wit's reader answers unsupported)"); }
     let mut scratch = [0u8; net::REQUEST_MAX];
@@ -1393,6 +1398,7 @@ fn main(_info: &'static BootInfo) {
         // A deferred forget has never been sent. Give it the next turn before another client or radio call.
         if let Some((call, ssid)) = wlan.held_forget.take() { let _ = wlan.forget(call, ssid, false); }
         if wlan.watch(now) { (asked, waited) = (0, false); }
+        let joined = wlan.state() == State::Joined; wlan.seen.turn(joined);
         if !wlan.radio && (asked == 0 || now - asked >= RADIO_MS as u64) {
             asked = now.max(1);
             // The radio's `info` over the interface it serves: whether it answered one.
