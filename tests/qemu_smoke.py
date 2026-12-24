@@ -10,6 +10,7 @@ import base64
 import cmath
 import codecs
 import hashlib
+import io
 import json
 import http.server
 import math
@@ -31,6 +32,7 @@ import textwrap
 import threading
 import time
 import wave
+import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10627,7 +10629,7 @@ def read_check(args):
 
         vm = VM(args, disk, raw=True, snapshot=False, tablet=True)
         try:
-            require(vm.command("read --help"), "read — a reader of texts.")
+            require(vm.command("read --help"), "read — a reader of texts and books.")
             require(vm.command("read data/nosuch.txt"), "[READ] data/nosuch.txt: NO SUCH FILE")
             since = len(vm.log)
             vm.send("read data/note.txt\n")
@@ -10717,6 +10719,105 @@ def read_check(args):
         fsck_volume(image, start, sectors)
     print(f"PASS: read (266-APP-0274): {len(book)} bytes of Windows-1251 broken at 70 characters read in two columns, words found, a page marked, the bar pressed; "
           f"after the machine was cut off the text opened at {left[1]} %, where it was left, with its mark; another encoding, the file's own lines, Enter in fm", flush=True)
+
+
+def read_book_check(args):
+    """266-APP-0275: read on an FB2 book in Windows-1251, and in a ZIP archive under a name in CP866. Its page of the
+    description, a chapter gone to by the contents, a note opened by a key and by a press on its number and gone to, a
+    link back, the book named by its title on the shelf, and Enter on the archive in fm."""
+    if not raw_tools():
+        print("SKIP: read's check of books needs mkfs.fat and mtools", flush=True)
+        return
+    said = "Смотритель поднялся на маяк и зажёг лампу, потому что с моря шёл туман и корабли искали берег."
+    chapters = "".join(f"<section id='c{i}'><title><p>Глава {i}</p></title><p>Начало главы {i}.</p>"
+                       + ("<p>О лестнице сказано<a l:href='#n1' type='note'>[1]</a> не всё, <emphasis>см.</emphasis> <a l:href='#c2'>раньше</a>.</p><poem><stanza><v>Гори, огонь, гори,</v><v>Плыви, корабль, домой.</v></stanza></poem>" if i == 7 else "")
+                       + f"<p>{said}</p>" * 40 + "</section>" for i in range(1, 13))
+    book = ("<?xml version='1.0' encoding='windows-1251'?><FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0' xmlns:l='http://www.w3.org/1999/xlink'>"
+            "<description><title-info><author><first-name>Анна</first-name><last-name>Маякова</last-name></author><book-title>Огонь &amp; туман</book-title><annotation><p>О маяке и море.</p></annotation></title-info></description>"
+            f"<body><title><p>Огонь и туман</p></title>{chapters}</body><body name='notes'><title><p>Примечания</p></title><section id='n1'><title><p>1</p></title><p>Ступеней было двести сорок.</p></section></body></FictionBook>").encode("cp1251")
+    path = "data/books/light.fb2"
+    with tempfile.TemporaryDirectory(prefix="smoke-read-", dir=ROOT / IMAGE) as temp:
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("Ogon.fb2", book)
+        # The name as an old archiver leaves it: in CP866, with no mark of UTF-8.
+        packed = packed.getvalue().replace(b"Ogon.fb2", "Огон.fb2".encode("cp866"))
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/zipped/light.fb2.zip": packed})
+        disk = image.relative_to(ROOT).as_posix()
+        vm = VM(args, disk, raw=True, snapshot=False, tablet=True)
+        try:
+            def shown():
+                time.sleep(.4)
+                return "\n".join(screen_text(vm))
+
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                return since
+
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            # The description's page, the body's title with the first chapter's, eleven chapters and the notes.
+            opened = f": {len(book)} BYTES, Windows-1251, FB2, 14 CHAPTERS, 15 IN THE CONTENTS, "
+            vm.logged(f"[READ] OPEN {path}{opened}0 MARKS", since)
+            vm.logged("[READ] AT 0:0, 0.0 %", since)
+            screen = shown()
+            assert all(canon(text) in screen for text in ("Огонь & туман — Анна Маякова", "Windows-1251", "О маяке и море.")), screen
+            # The first chapter begins the other column, and the second a page of its own.
+            assert canon("Глава 1") in screen and canon("Глава 2") not in screen, screen
+            vm.send_bytes(b"c")
+            screen = shown()
+            assert canon("Contents") in screen and re.search(r"\d+\.\d % +" + canon("Глава 7"), screen), screen
+            # From the first row, over the body's title and six chapters, to the seventh.
+            asked(b"\x1b[B" * 8 + b"\r", "[READ] AT 7:0, ")
+            screen = shown()
+            vm.keep("read-book", vm.screenshot())
+            assert all(canon(text) in screen for text in ("Глава 7", "сказано[1] не всё, см. раньше.", "Гори, огонь, гори,")), screen
+            vm.send_bytes(b"o")
+            screen = shown()
+            assert canon("Notes and links") in screen and canon("[1]  1 Ступеней было двести сорок.") in screen, screen
+            since = asked(b"\r", "[READ] A NOTE AT 13:")
+            screen = shown()
+            assert canon("Ступеней было двести сорок.") in screen and "Enter goes there" in screen and canon("Глава 7") in screen, screen
+            asked(b"\r", "[READ] AT 13:")
+            assert canon("Примечания") in shown() or canon("Ступеней") in shown()
+            asked(b"b", "[READ] AT 7:0, ")
+            # The number pressed, and a press beside the note, which closes it.
+            row, line = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("сказано[1]") in line)
+            vm.tablet_at((line.index("[1]") + 1) * 8 + 4, row * 16 + 8)
+            time.sleep(.1)
+            since = len(vm.log)
+            vm.tablet_click()
+            vm.logged("[READ] A NOTE AT 13:", since)
+            assert canon("Ступеней было двести сорок.") in shown()
+            vm.tablet_at(4, 45 * 16)
+            time.sleep(.1)
+            vm.tablet_click()
+            assert canon("Ступеней было двести сорок.") not in shown()
+            # The second link of the page leads to a chapter.
+            vm.send_bytes(b"o")
+            time.sleep(.3)
+            asked(b"\x1b[B\r", "[READ] AT 2:0, ")
+            asked(b"s", "[READ] 1 TEXTS READ BEFORE")
+            screen = shown()
+            assert re.search(canon("Огонь & туман — Анна Маякова") + r" +\d+\.\d %", screen), screen
+            asked(b"q", "[READ] DONE")
+            since = len(vm.log)
+            vm.send("fm data/zipped\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            asked(b"\x1b[B\r", f"[READ] OPEN data/zipped/light.fb2.zip: {len(packed)} BYTES, Windows-1251, FB2, 14 CHAPTERS, 15 IN THE CONTENTS, 0 MARKS")
+            assert canon("О маяке и море.") in shown()
+            asked(b"q", "[READ] DONE")
+            time.sleep(.5)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-book.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: read on an FB2 book (266-APP-0275): the description's page, a chapter by the contents, a note by a key and by a press, a link, the title on the shelf, and the same book in a ZIP archive from fm", flush=True)
 
 
 def fat16_chain_link(image, start, name):
@@ -31007,6 +31108,7 @@ def main():
         if suite == "edit":
             edit_suite(args)
             read_check(args)
+            read_book_check(args)
             continue
         if suite == "disk":
             disk_suite(args)

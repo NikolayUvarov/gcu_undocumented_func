@@ -1,5 +1,6 @@
 //! Host tests of `read`, the reader of texts (266-APP-0274): the encodings guessed and decoded, a text's lines joined
-//! into paragraphs, words broken at a line's end, pages, words found, and what is kept of a text.
+//! into paragraphs, words broken at a line's end, pages, words found, and what is kept of a text; and of FB2 books
+//! (266-APP-0275): the description, titles, tones, verse, notes, contents, archives, and damaged documents.
 //! Run: rustc --edition=2021 -O -C debug-assertions=on --test tests/read_host.rs -o <out> && <out>
 extern crate alloc;
 extern crate self as mind;
@@ -10,24 +11,40 @@ mod json;
 #[allow(dead_code)]
 #[path = "../libmind/src/sha256.rs"]
 mod sha256;
+#[allow(dead_code)]
+#[path = "../libmind/src/xml.rs"]
+mod xml;
+#[allow(dead_code)]
+#[path = "../libmind/src/inflate.rs"]
+mod inflate;
+#[allow(dead_code)]
+#[path = "../libmind/src/zip.rs"]
+mod zip;
 #[path = "../read/src/book.rs"]
 mod book;
 #[path = "../read/src/charset.rs"]
 mod charset;
+#[path = "../read/src/fb2.rs"]
+mod fb2;
 #[path = "../read/src/find.rs"]
 mod find;
+#[path = "../read/src/formats.rs"]
+mod formats;
 #[path = "../read/src/hyphen.rs"]
 mod hyphen;
+#[allow(dead_code)]
 #[path = "../read/src/keep.rs"]
 mod keep;
+#[allow(dead_code)]
 #[path = "../read/src/layout.rs"]
 mod layout;
+#[allow(dead_code)]
 #[path = "../read/src/pages.rs"]
 mod pages;
 #[path = "../read/src/text.rs"]
 mod text;
 
-use book::{Block, Book, Place};
+use book::{Block, Book, Lines, Look, Place, Span, Target, Tone};
 use charset::Charset;
 use hyphen::Hyphens;
 use layout::{Kind, Laid};
@@ -105,7 +122,7 @@ fn lines_broken_at_a_column_become_paragraphs() {
         let file = broken(STORY, column);
         for end in ["\n", "\r\n", "\r"] {
             let text = Text::new(file.replace('\n', end).into_bytes(), None, false);
-            assert!(text.joins(), "column {}", column);
+            assert!(text.lines() == Lines::Joined, "column {}", column);
             assert_eq!(paragraphs(&text), whole, "column {}, {:?}", column, end);
         }
         // As it is in the file.
@@ -119,7 +136,7 @@ fn lines_broken_at_a_column_become_paragraphs() {
     }
     // A paragraph a line: nothing is joined, and each is set in when no empty line parts them.
     let text = Text::new(STORY.replace("\n\n", "\n").into_bytes(), None, false);
-    assert!(!text.joins());
+    assert_eq!(text.lines(), Lines::Paragraphs);
     assert_eq!(paragraphs(&text), whole);
     assert!(text.chapter(0).0.iter().all(|b| b.indent));
     // A list among broken lines stays in lines.
@@ -142,7 +159,7 @@ fn lines_broken_at_a_column_become_paragraphs() {
 fn a_word_parted_at_a_lines_end_is_whole_again() {
     let file = "Старый смотритель маяка каждый вечер не спеша подни-\nмался на башню, и ступени под ним негромко скрипели.\nВ этот раз он вышел с фонарём в руке не сразу из-\nза угла, а потом постоял ещё, пока ему вслед кто-\nто не крикнул вдогонку, и он обернулся посмотреть,\nкто там стоит у самой воды и чего ему в этот час\nна пустой пристани нужно.\n";
     let text = Text::new(file.as_bytes().to_vec(), None, false);
-    assert!(text.joins());
+    assert_eq!(text.lines(), Lines::Joined);
     let all = paragraphs(&text).join(" ");
     for word in ["поднимался", "из-за", "кто-то"] { assert!(all.contains(word), "{}: {}", word, all); }
 }
@@ -350,7 +367,7 @@ fn words_are_found_both_ways_and_round_the_end() {
 fn what_is_kept_reads_back() {
     let mark = |at, words: &str| keep::Mark { place: Place { chapter: 2, at }, words: words.into() };
     let kept = keep::Kept {
-        path: "data/книги/a \"b\"\\c.txt".into(), charset: Some(Charset::Koi8R), as_is: true, place: Place { chapter: 3, at: 1234 }, thousandths: 374, seen: 1_798_000_000,
+        name: String::from("Книга «А» — Автор"), path: "data/книги/a \"b\"\\c.txt".into(), charset: Some(Charset::Koi8R), as_is: true, place: Place { chapter: 3, at: 1234 }, thousandths: 374, seen: 1_798_000_000,
         marks: vec![mark(5, "первые слова\u{1}"), mark(90, "")],
     };
     assert_eq!(keep::Kept::read(kept.text().as_bytes()), Ok(kept.clone()));
@@ -386,4 +403,266 @@ fn any_bytes_are_a_text() {
         }
     }
     let _ = Kind::Blank;
+}
+
+// A book of our own words with all an FB2 file has.
+const LIGHTHOUSE: &str = r##"<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+<stylesheet type="text/css">p { color: red }</stylesheet>
+<description><title-info><genre>prose</genre>
+<author><first-name>Анна</first-name><middle-name>П.</middle-name><last-name>Маякова</last-name></author><author><nickname>Кит</nickname></author>
+<book-title>Огонь &amp; туман</book-title><annotation><p>О смотрителе <strong>маяка</strong>.</p><p>И о корабле.</p></annotation>
+<date value="2026-12-24">2026</date><translator><last-name>Проба</last-name></translator><sequence name="Берег" number="2"/></title-info>
+<document-info><author><nickname>Чужой</nickname></author><id>1</id></document-info></description>
+<body><title><p>Огонь и туман</p></title>
+<epigraph><p>Свет виден дальше, чем слышен колокол.</p><text-author>Из журнала</text-author></epigraph>
+<section id="one"><title><p>Глава первая</p><p>Вечер</p></title>
+<p>Смотритель
+   поднимался <emphasis>медленно, <strong>очень</strong> медленно</emphasis>.<a l:href="#n1" type="note">[1]</a> Дальше<a l:href="#n2" type="note"><sup>2</sup></a>.</p>
+<p>См. <a l:href="#two">вторую главу</a> и <a l:href="https://example.org/a?b=1&amp;c=2">адрес</a>, <a l:href="#lost">пропажу</a>.</p>
+<subtitle>* * *</subtitle>
+<cite><p>Запись в журнале.</p><text-author>Смотритель</text-author></cite>
+<poem><title><p>Песня</p></title><stanza><v>Гори, гори, огонь,</v><v>Над тёмною водой.</v></stanza><stanza><v>Плыви, корабль, домой.</v></stanza><text-author>Матросы</text-author><date>1901</date></poem>
+<image l:href="#map.png" alt="карта берега"/>
+<empty-line/>
+<p>После карты.</p>
+<table><tr><th>День</th><th>Ветер</th></tr><tr><td>1</td><td>северный</td></tr></table>
+</section>
+<section id="two"><title><p>Часть вторая.</p></title><section><title><p>Утро</p></title><p>Туман ушёл.</p></section><section><p>Без заглавия.</p></section><section><title><p>День</p></title><p id="here">Корабль пришёл.</p></section></section>
+</body>
+<body name="notes"><title><p>Примечания</p></title>
+<section id="n1"><title><p>1</p></title><p>О лестнице маяка.</p><p>Она крутая.</p></section>
+<section id="n2"><title><p>2</p></title><p>О дороге.</p></section></body>
+<binary id="map.png" content-type="image/png">iVBORw0KGgo=</binary>
+</FictionBook>"##;
+
+fn opened(bytes: &[u8]) -> Box<dyn Book> { formats::book(bytes.to_vec(), None, false, 32 << 20).unwrap_or_else(|why| panic!("{}", why)) }
+fn lines_of(book: &dyn Book, chapter: usize) -> Vec<String> { book.chapter(chapter).0.into_iter().map(|block| format!("{}{}{:?}{}{}: {}", if block.gap { "| " } else { "" }, if block.indent { "> " } else { "" }, block.look, if block.inset > 0 { format!(" {}", block.inset) } else { String::new() }, if block.aside { " aside" } else { "" }, block.text)).collect() }
+// The words of a block with a tone.
+fn toned(block: &Block, tone: impl Fn(Tone) -> bool) -> Vec<String> { block.spans.iter().filter(|span| tone(span.tone)).map(|span| block.text.chars().skip(span.from).take(span.to - span.from).collect()).collect() }
+
+#[test]
+fn a_fictionbook_is_a_book() {
+    let book = opened(LIGHTHOUSE.as_bytes());
+    assert_eq!((book.format(), book.charset(), book.lines(), book.damaged()), ("FB2", Charset::Utf8, Lines::Nothing, 0));
+    assert_eq!(book.name(), "Огонь & туман — Анна П. Маякова, Кит");
+    assert_eq!(lines_of(&*book, 0), ["Subtitle: Анна П. Маякова, Кит", "| Title: Огонь & туман", "| Subtitle: Берег, 2", "| Subtitle: Translated by Проба", "| Subtitle: 2026", "| > Text: О смотрителе маяка.", "> Text: И о корабле."]);
+    assert_eq!(lines_of(&*book, 1), ["| Title: Огонь и туман", "| Text aside: Свет виден дальше, чем слышен колокол.", "Author aside: Из журнала"]);
+    assert_eq!(lines_of(&*book, 2), [
+        "| Title: Глава первая", "Title: Вечер", "| > Text: Смотритель поднимался медленно, очень медленно.[1] Дальше[2].", "> Text: См. вторую главу и адрес, пропажу.", "| Subtitle: * * *",
+        "| > Text 1: Запись в журнале.", "Author 1: Смотритель", "| Subtitle 2: Песня", "| Verse 2: Гори, гори, огонь,", "Verse 2: Над тёмною водой.", "| Verse 2: Плыви, корабль, домой.", "| Author 2: Матросы", "Author 2: 1901",
+        "| Picture: [picture: карта берега]", "| > Text: После карты.", "| Text: День │ Ветер", "Text: 1 │ северный",
+    ]);
+    // A title right under another begins no page of its own, and a section without one goes on after an empty line.
+    assert_eq!(lines_of(&*book, 3), ["| Title: Часть вторая.", "| Title: Утро", "| > Text: Туман ушёл.", "| > Text: Без заглавия."]);
+    assert_eq!(lines_of(&*book, 4), ["| Title: День", "| > Text: Корабль пришёл."]);
+    assert_eq!(lines_of(&*book, 5), ["| Title: Примечания", "| Text: 1", "| > Text: О лестнице маяка.", "> Text: Она крутая.", "| Text: 2", "| > Text: О дороге."]);
+    assert_eq!((book.chapters(), (0..6).any(|chapter| book.joined(chapter))), (6, false));
+    let contents: Vec<(usize, &str, usize)> = book.contents().iter().map(|entry| (entry.depth, entry.title.as_str(), entry.place.chapter)).collect();
+    assert_eq!(contents, [(0, "Огонь & туман", 0), (0, "Огонь и туман", 1), (0, "Глава первая. Вечер", 2), (0, "Часть вторая.", 3), (1, "Утро", 3), (1, "День", 4), (0, "Примечания", 5)]);
+    let (blocks, length) = book.chapter(3);
+    assert_eq!((blocks[1].at, book.contents()[4].place), ("Часть вторая.".chars().count() + 1, Place { chapter: 3, at: blocks[1].at }));
+    assert_eq!(length, blocks.iter().map(|block| block.text.chars().count() + 1).sum::<usize>());
+}
+
+#[test]
+fn tones_and_links_of_a_book() {
+    let book = opened(LIGHTHOUSE.as_bytes());
+    let (blocks, _) = book.chapter(2);
+    assert_eq!(toned(&blocks[2], |tone| tone == Tone::Emphasis), ["медленно, очень медленно"]);
+    assert_eq!(toned(&blocks[2], |tone| tone == Tone::Strong), ["очень"]);
+    let links = |block: &Block| -> Vec<usize> { block.spans.iter().filter_map(|span| match span.tone { Tone::Link(link) => Some(link), _ => None }).collect() };
+    assert_eq!(toned(&blocks[2], |tone| matches!(tone, Tone::Link(_))), ["[1]", "[2]"]);
+    let note = |link| match book.follow(link) { Target::Note(blocks, place) => (blocks.iter().map(|block| block.text.clone()).collect::<Vec<_>>().join("/"), place.chapter), other => panic!("{:?}", other) };
+    assert_eq!(note(links(&blocks[2])[0]), (String::from("1/О лестнице маяка./Она крутая."), 5));
+    assert_eq!(note(links(&blocks[2])[1]), (String::from("2/О дороге."), 5));
+    let to = links(&blocks[3]);
+    assert_eq!(book.follow(to[0]), Target::Place(Place { chapter: 3, at: 0 }));
+    assert_eq!(book.follow(to[1]), Target::Outside(String::from("https://example.org/a?b=1&c=2")));
+    assert_eq!(book.follow(to[2]), Target::Nowhere);
+    let picture = blocks.iter().find(|block| block.look == Look::Picture).expect("a picture");
+    assert_eq!(book.follow(links(picture)[0]), Target::Picture);
+    assert_eq!(book.follow(usize::MAX / 2), Target::Nowhere);
+    // What is emphasised is found in the lines too, the innermost tone last.
+    let laid = Laid::new(&blocks, 0, 60, &Hyphens::new());
+    let at = blocks[2].text.chars().position(|ch| ch == 'ч').expect("the word");
+    assert_eq!(laid.blocks[2].tones(at).collect::<Vec<_>>(), [Tone::Emphasis, Tone::Strong]);
+}
+
+#[test]
+fn titles_verse_and_epigraphs_are_set() {
+    let hyphens = Hyphens::new();
+    let set = |block: Block, width| { let laid = Laid::new(&[block], 0, width, &hyphens); laid.lines.iter().map(|line| format!("{}{}", " ".repeat(line.indent), laid.shown(line).map(|ch| ch.1).chain(line.hyphen.then_some('-')).collect::<String>())).collect::<Vec<_>>() };
+    let block = |look, text: &str| Block { look, text: String::from(text), ..Block::default() };
+    assert_eq!(set(block(Look::Title, "Глава"), 25), ["          Глава"]);
+    assert_eq!(set(block(Look::Title, "О необыкновенном путешествии"), 24), ["    О необыкновенном", "      путешествии"]);
+    assert_eq!(set(Block { inset: 2, ..block(Look::Verse, "Над тёмною водой огни горели долго") }, 28), ["      Над тёмною водой огни", "         горели долго"]);
+    assert_eq!(set(Block { aside: true, ..block(Look::Author, "Из журнала") }, 40), ["                              Из журнала"]);
+    assert_eq!(set(Block { aside: true, ..block(Look::Text, "Свет виден дальше, чем слышен колокол.") }, 42), ["              Свет виден дальше, чем слы-", "              шен колокол."]);
+    // On a page as narrow as a word nothing is set in, and all is there.
+    for width in 1..14 {
+        for look in [Look::Text, Look::Title, Look::Subtitle, Look::Verse, Look::Author, Look::Picture] {
+            let lines = set(Block { inset: 9, aside: true, indent: true, ..block(look, "Свет виден далеко") }, width);
+            assert_eq!(lines.concat().replace([' ', '-'], ""), "Светвидендалеко", "{:?} {}", look, width);
+            assert!(lines.iter().all(|line| line.chars().count() <= width));
+        }
+    }
+}
+
+#[test]
+fn a_book_in_other_encodings_and_archives() {
+    let blocks = opened(LIGHTHOUSE.as_bytes()).chapter(4);
+    for (charset, name) in [(Charset::Windows1251, "windows-1251"), (Charset::Koi8R, "koi8-r"), (Charset::Cp866, "cp866"), (Charset::Windows1251, "utf-8"), (Charset::Utf16Le, "utf-16"), (Charset::Utf16Be, "UTF-16")] {
+        let text = LIGHTHOUSE.replace("encoding=\"utf-8\"", &format!("encoding=\"{}\"", name));
+        let mut book = opened(&encoded(&text, charset));
+        assert_eq!((book.format(), book.charset()), ("FB2", charset), "{}", name);
+        assert_eq!(book.chapter(4), blocks, "{}", name);
+        // Another encoding chosen by hand, and the first again.
+        book.again(Some(Charset::Koi8R), false);
+        assert_eq!(book.chapter(4) == blocks, charset == Charset::Koi8R || charset.unit() == 2);
+        book.again(None, false);
+        assert_eq!((book.charset(), book.chapter(4) == blocks), (charset, true));
+    }
+    // One that says another encoding than it is in is told by its bytes.
+    assert_eq!(opened(LIGHTHOUSE.replace("encoding=\"utf-8\"", "encoding=\"windows-1251\"").as_bytes()).charset(), Charset::Utf8);
+    let bytes = LIGHTHOUSE.as_bytes();
+    for name in [&b"book.fb2"[..], b"dir/Book.FB2", b"\xAE\xA3\xAE\xAD\xEC.fb2", b"a:b\\c.fb2"] {
+        let archive = stored(&[(b"readme.txt", b"no"), (name, bytes)]);
+        assert_eq!(opened(&archive).chapter(4), blocks, "{:?}", name);
+    }
+    let refused = |bytes: &[u8]| formats::book(bytes.to_vec(), None, false, 1 << 20).err().expect("refused");
+    assert_eq!(refused(&stored(&[(b"readme.txt", b"no")])), "an archive without a book that can be read");
+    assert_eq!(refused(&stored(&[(b"a.fb2", b"no")])), "the archive's book is not FB2");
+    assert_eq!(refused(b"PK\x03\x04 and nothing else"), "the archive cannot be read: Malformed");
+    assert_eq!(refused(&stored(&[(b"a.fb2", &vec![b' '; 2 << 20])])), "the archive holds more than 1 MB, or more than one book");
+}
+
+// A ZIP archive of files as they are.
+fn stored(files: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let (mut out, mut directory) = (Vec::new(), Vec::new());
+    for (name, bytes) in files {
+        let at = out.len() as u32;
+        let mut same = vec![20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        same.extend(zip::crc32_update(0, bytes).to_le_bytes());
+        for size in [bytes.len(), bytes.len()] { same.extend((size as u32).to_le_bytes()); }
+        same.extend((name.len() as u16).to_le_bytes());
+        same.extend([0, 0]);
+        out.extend(b"PK\x03\x04"); out.extend(&same); out.extend(*name); out.extend(*bytes);
+        directory.extend(b"PK\x01\x02\x14\x00"); directory.extend(&same); directory.extend([0; 10]); directory.extend(at.to_le_bytes()); directory.extend(*name);
+    }
+    let at = out.len() as u32;
+    out.extend(&directory);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    for _ in 0..2 { out.extend((files.len() as u16).to_le_bytes()); }
+    out.extend((directory.len() as u32).to_le_bytes()); out.extend(at.to_le_bytes()); out.extend([0, 0]);
+    out
+}
+
+// What must hold of any book, however damaged: places in order, links and contents within it, tones within the text.
+fn is_whole(book: &dyn Book) -> usize {
+    assert!(book.chapters() > 0);
+    let mut characters = 0;
+    let mut lengths = Vec::new();
+    for chapter in 0..book.chapters() {
+        let (blocks, length) = book.chapter(chapter);
+        let mut at = 0;
+        for block in &blocks {
+            let count = block.text.chars().count();
+            assert!(block.at >= at && count > 0 && !block.text.contains(['\n', '\0', '\u{202E}']), "{} {:?} {:?}", at, block, blocks.iter().take_while(|one| *one != block).last());
+            assert!(block.spans.iter().all(|span: &Span| span.from < span.to && span.to <= count), "{:?}", block);
+            at = block.at + count;
+            characters += count;
+            for span in &block.spans { if let Tone::Link(link) = span.tone { if let Target::Place(place) | Target::Note(_, place) = book.follow(link) { assert!(place.chapter < book.chapters()); } } }
+        }
+        assert!(length >= at);
+        lengths.push(length);
+    }
+    for entry in book.contents() { assert!(entry.place.at <= lengths[entry.place.chapter] && !entry.title.is_empty(), "{:?}", entry); }
+    characters
+}
+
+#[test]
+fn a_long_chapter_goes_on_as_others() {
+    let paragraph = format!("<p>{}</p>", "слово и дело ".repeat(20));
+    let long = |inner: &str| format!("<FictionBook><body><section><title><p>Всё</p></title><p id='a'>Начало</p>{}<p id='z'>Конец</p></section></body></FictionBook>", inner);
+    let text = |book: &dyn Book| -> String { (0..book.chapters()).flat_map(|chapter| book.chapter(chapter).0).map(|block| block.text.replace(' ', "")).collect() };
+    // By paragraphs; in one paragraph with a tone all through; in a section of data; in verse.
+    let whole = "словоидело".repeat(20);
+    for (inner, most) in [
+        (paragraph.repeat(1000), 1000), (format!("<p><emphasis>{}</emphasis></p>", "слово и дело ".repeat(20_000)), 1000), (format!("<p><![CDATA[{}]]></p>", "слово и дело ".repeat(20_000)), 1000),
+        (format!("<poem><stanza>{}</stanza></poem>", paragraph.replace("p>", "v>").repeat(1000)), 1000),
+    ] {
+        let book = opened(long(&inner).as_bytes());
+        assert_eq!(book.damaged(), 0);
+        is_whole(&*book);
+        assert_eq!(text(&*book), format!("ВсёНачало{}Конец", whole.repeat(most)));
+        assert!(book.chapters() > 5 && (1..book.chapters()).all(|chapter| book.joined(chapter)) && (0..book.chapters()).all(|chapter| book.weight(chapter) < 80 * 1024), "{}", book.chapters());
+        // A tone, and how the text is set, go on where the paragraph was cut.
+        let (first, second) = (book.chapter(1).0, book.chapter(2).0);
+        let (last, next) = (first.last().expect("text"), &second[0]);
+        assert_eq!((last.look, last.inset), (next.look, next.inset));
+        if inner.contains("emphasis") { assert_eq!((next.spans[0].from, next.spans[0].tone, next.indent, next.gap), (0, Tone::Emphasis, false, false)); }
+    }
+}
+
+#[test]
+fn a_book_that_is_not_well_formed_is_read_as_far_as_it_goes() {
+    let text = |document: &str| -> Vec<String> { let book = opened(document.as_bytes()); is_whole(&*book); (0..book.chapters()).flat_map(|chapter| lines_of(&*book, chapter)).collect() };
+    // Paragraphs without an end, text in none, unknown elements, a tone that ends after its paragraph, an end too many.
+    assert_eq!(text("<FictionBook><body><section><p>Один<p>Два</section>три<foo>четыре</foo><p><strong>пять</p> шесть</strong><p>семь"), ["| > Text: Один", "> Text: Два", "| > Text: тричетыре", "> Text: пять", "> Text: шесть", "> Text: семь"]);
+    // A description never ended is not the book's end.
+    assert_eq!(text("<FictionBook><description><title-info><book-title>Имя<body><p>Текст</p></body>"), ["| Title: Имя", "> Text: Текст"]);
+    assert_eq!(text("<FictionBook>"), [""; 0]);
+    assert_eq!(text("<FictionBook><body><section/><section><title/><p/><p> </p></section></body></FictionBook>"), [""; 0]);
+    assert_eq!(text("<x:FictionBook><x:body><x:p>С приставкой&#x202E;&#0;</x:p></x:body></x:FictionBook>"), ["> Text: С приставкой"]);
+    // Elements within one another past any book's depth.
+    let deep = format!("<FictionBook><body>{}<p>Глубоко</p>{}<p>Мелко</p></body></FictionBook>", "<section>".repeat(5000), "</section>".repeat(5000));
+    assert_eq!(text(&deep), ["| > Text: Глубоко", "| > Text: Мелко"]);
+    // An empty book has a page, and nothing on it moves.
+    let (book, mut pager) = (opened(b"<FictionBook>"), Pager::new());
+    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1 });
+    assert!(!pager.next(&*book) && !pager.previous(&*book) && !pager.scroll(&*book, 5) && pager.thousandths(&*book) == 1000);
+    pager.end(&*book);
+    // The first chapter with nothing in it is passed over.
+    let book = opened(b"<FictionBook><body><title/></body><body><p>Text</p></body></FictionBook>");
+    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1 });
+    pager.go(&*book, Place::default());
+    assert_eq!(pager.page(&*book).columns[0].len(), 1);
+}
+
+#[test]
+fn mutated_books_are_read_without_a_crash() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = move |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below.max(1) };
+    let long = LIGHTHOUSE.replace("<p>После карты.</p>", &"<p>После карты <emphasis>долго</emphasis>.</p>".repeat(1500));
+    let archive = stored(&[(b"book.fb2", LIGHTHOUSE.as_bytes())]);
+    let mut fb2 = 0;
+    for round in 0..6000 {
+        let from: &[u8] = match round % 30 { 0 => long.as_bytes(), 1..=5 => &archive, _ => LIGHTHOUSE.as_bytes() };
+        let mut bytes = from.to_vec();
+        for _ in 0..random(8) + 1 {
+            let at = random(bytes.len());
+            match random(6) {
+                0 => bytes[at] = random(256) as u8,
+                1 => bytes[at] = b"<>&;'\"/![]="[random(11)],
+                2 => bytes.truncate(at.max(20)),
+                3 => { let end = (at + random(60)).min(bytes.len()); bytes.drain(at..end); if bytes.is_empty() { bytes.push(b'<'); } }
+                // A tag put where it does not belong.
+                4 => { let tag: &[u8] = [&b"<section>"[..], b"</section>", b"<title>", b"</title>", b"</p>", b"<p>", b"<body>", b"</body>", b"<poem>", b"<a href='#n1'>", b"<image/>", b"<![CDATA["][random(12)]; bytes.splice(at..at, tag.iter().copied()); }
+                _ => { let end = (at + random(200)).min(bytes.len()); let part = bytes[at..end].to_vec(); let to = random(bytes.len()); bytes.splice(to..to, part); }
+            }
+        }
+        let Ok(book) = formats::book(bytes, None, false, 1 << 20) else { continue };
+        is_whole(&*book);
+        fb2 += (book.format() == "FB2") as usize;
+        if round % 10 == 0 {
+            let mut pager = Pager::new();
+            pager.set(&*book, Setting { width: 30 + random(50), rows: 5 + random(30), columns: 1 + random(2) });
+            let mut pages = 1;
+            while pager.next(&*book) { pages += 1; assert!(pages < 20_000); }
+            pager.go_thousandths(&*book, random(1001));
+            let _ = find::find(&*book, "маяка", pager.place(), random(2) == 0);
+        }
+    }
+    assert!(fb2 > 4000, "{}", fb2);
 }

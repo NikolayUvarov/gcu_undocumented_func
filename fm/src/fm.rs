@@ -1150,7 +1150,7 @@ impl<'b> Fm<'b> {
             if entry.is_program() { lines.push((String::from("  a program: Enter starts it"), false)); }
             if entry.is_script() { lines.push((String::from("  a script: Enter runs it in the shell's window, asked there"), false)); }
             if entry.is_sound() { lines.push((String::from("  a sound: Enter plays it"), false)); }
-            if entry.is_text() { lines.push((String::from("  a text: Enter opens it in read"), false)); }
+            if entry.is_text() { lines.push((String::from("  a text or a book: Enter opens it in read"), false)); }
         }
         for (i, (text, head)) in lines.iter().enumerate().take(inner.h) {
             grid.text_max(inner.x + 1, inner.y + i, text, inner.w.saturating_sub(2), if *head { theme.header } else { theme.panel });

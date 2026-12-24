@@ -1,6 +1,6 @@
 //! A plain text as a book (266-APP-0274): cut into pieces at the ends of paragraphs, its lines joined into paragraphs
 //! where the file broke them at a column, or left as they are. No system calls: tested on the host by tests/read_host.rs.
-use crate::book::{Block, Book};
+use crate::book::{Block, Book, Lines};
 use crate::charset::{self, Charset};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -27,12 +27,6 @@ impl Text {
         (text.column, text.long) = text.broken_at();
         text
     }
-
-    /// The same text read another way.
-    pub fn again(self, charset: Option<Charset>, as_is: bool) -> Self { Self::new(self.bytes, charset, as_is) }
-
-    /// Whether the file broke its lines at a column, so that they can be joined.
-    pub fn joins(&self) -> bool { self.column.is_some() }
 
     fn piece(&self, piece: usize) -> String { self.pieces.get(piece).map_or(String::new(), |&(from, to)| self.charset.decode(&self.bytes[from..to])) }
 
@@ -124,12 +118,12 @@ fn keeps_hyphen(before: &str, after: &str) -> bool {
     ["кое", "кой", "из", "по", "во", "в"].contains(&last.as_str()) || ["то", "либо", "нибудь", "таки", "ка"].contains(&first(after).as_str())
 }
 
-// A line's text for the screen: no characters that are not shown, tabs as spaces to the next stop.
-fn shown(line: &str) -> String {
+// A line's text for the screen: no characters that are not shown, tabs as spaces to the next stop, or as one in a paragraph.
+fn shown(line: &str, as_is: bool) -> String {
     let mut out = String::with_capacity(line.len());
     let mut column = 0;
     for ch in line.trim_end().chars() {
-        let count = match ch { '\t' => TAB - column % TAB, '\u{FEFF}' | '\u{200B}' => 0, _ => 1 };
+        let count = match ch { '\t' if as_is => TAB - column % TAB, '\u{FEFF}' | '\u{200B}' => 0, _ => 1 };
         for _ in 0..count { out.push(if ch.is_control() { ' ' } else { ch }); }
         column += count;
     }
@@ -140,6 +134,9 @@ impl Book for Text {
     fn chapters(&self) -> usize { self.pieces.len() }
     fn weight(&self, piece: usize) -> usize { self.pieces.get(piece).map_or(0, |&(from, to)| to - from) }
     fn joined(&self, _: usize) -> bool { true }
+    fn charset(&self) -> Charset { self.charset }
+    fn lines(&self) -> Lines { if self.as_is { Lines::AsIs } else if self.column.is_some() { Lines::Joined } else { Lines::Paragraphs } }
+    fn again(&mut self, charset: Option<Charset>, as_is: bool) { *self = Self::new(core::mem::take(&mut self.bytes), charset, as_is); }
 
     fn chapter(&self, piece: usize) -> (Vec<Block>, usize) {
         let text = self.piece(piece);
@@ -156,7 +153,7 @@ impl Book for Text {
             let length = line.trim_end().chars().count();
             if let (Some(column), Some(before), false) = (column, open, indent) {
                 if let Some(block) = blocks.last_mut().filter(|_| is_full(before, word(line), column)) {
-                    let more = shown(line);
+                    let more = shown(line, false);
                     let more = more.trim_start();
                     let hyphen = block.text.ends_with('-') && block.text.trim_end_matches('-').ends_with(char::is_alphabetic) && more.starts_with(char::is_lowercase);
                     if !hyphen { block.text.push(' '); } else if !keeps_hyphen(block.text.trim_end_matches('-'), more) { block.text.pop(); }
@@ -165,8 +162,8 @@ impl Book for Text {
                     continue;
                 }
             }
-            let whole = shown(line);
-            let block = if self.as_is { Block { text: whole, at, gap, indent: false, fixed: true } } else { Block { text: String::from(whole.trim_start()), at: at + set_in(line), gap, indent: indent || self.long && !gap, fixed: false } };
+            let whole = shown(line, self.as_is);
+            let block = if self.as_is { Block { text: whole, at, gap, fixed: true, ..Block::default() } } else { Block { text: String::from(whole.trim_start()), at: at + set_in(line), gap, indent: indent || self.long && !gap, ..Block::default() } };
             blocks.push(block);
             (gap, open) = (false, Some(length));
         }
