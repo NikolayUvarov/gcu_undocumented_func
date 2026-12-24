@@ -934,6 +934,17 @@ def pool_covers_free_ram(vm):
     return ranges
 
 
+def runtime_refusals_check(vm):
+    """000-KRN-0430: UD_ENTRY is refused to a task without a runtime (on aarch64 to every task), and a native program's own
+    invalid opcode still ends it as EXIT_FAULT; on aarch64 SPAWN_RUNTIME is refused as invalid before any right."""
+    output = vm.command("udprobe", timeout=60)
+    require_all(output, "[UDPROBE] UD_ENTRY REFUSED=true", "[UDPROBE] SPAWN_RUNTIME INVALID" if vm.arch == "aarch64" else "[UDPROBE] SPAWN_RUNTIME REFUSED")
+    vector = "6" if vm.arch == "x86_64" else None
+    faults = re.findall(r"^FAULT PID=\d+ CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
+    assert faults and (vector is None or faults[-1] == vector), faults
+    print(f"PASS: UD_ENTRY refused without a runtime{', SPAWN_RUNTIME refused as invalid' if vm.arch == 'aarch64' else ''}; a native invalid opcode faulted (vector {faults[-1]}) (000-KRN-0430)", flush=True)
+
+
 def ram_above_4g(vm):
     """Issue 171 (171-KRN-0001): the frame pool takes the free RAM above 4 GiB too, the highest range first; a
     program's heap from it is written and read back whole."""
@@ -3845,6 +3856,7 @@ def smp_suite(vm):
     assert heap_used(vm) == baseline
     workers_check(vm)
     lazy_pages_check(vm)  # here, as this suite runs on both architectures and on one CPU (000-KRN-0431)
+    runtime_refusals_check(vm)
     nnd_check(vm)
     kept, idle = ("register", "WFI") if vm.arch == "aarch64" else ("SIMD", "HLT")
     if vm.arch == "aarch64":

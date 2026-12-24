@@ -43,7 +43,7 @@ The copy of the segments stays under the lock, as before 262-KRN-0356. Step 1 me
 
 Made on `claude/000-KRN-0434-the-image-named-by-its-spawner`, on 000-KRN-0431 and 000-KRN-0433:
 
-- **ABI 56:** `SPAWN`'s `arg2` is the name's length with the image number above it. The kernel keeps shared segments by (spawner's PID, number), boot images by (0, index), and an image with the number 0 by its own PID.
+- **ABI 57** (56 is 000-KRN-0430's)**:** `SPAWN`'s `arg2` is the name's length with the image number above it. The kernel keeps shared segments by (spawner's PID, number), boot images by (0, index), and an image with the number 0 by its own PID.
 - **The layout is compared** before segments are shared: an image whose read-only segments lie elsewhere than those kept under its number is refused with `ERR_INVALID`.
 - **A worker** shares by the key of its program, without a look at the kept file.
 - **`common/images.rs`** in the loader: the last 64 contents it started, each with a number that is never given twice. `tests/images_host.rs` has 4 tests. The digest of an installed package's file is its manifest's, which the file was just checked against.

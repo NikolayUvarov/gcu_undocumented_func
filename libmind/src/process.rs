@@ -179,6 +179,18 @@ pub fn spawn_charged_fed(name: &[u8], image: Image, grants: &[Grant], flags: usi
     check(raw.result).map(|pid| (pid as u64, raw.arg2))
 }
 
+/// `spawn_raw`, with a text input if `flags` has SPAWN_TEXT, under a runtime (SPAWN_RUNTIME, 000-KRN-0430): the kernel
+/// loads the runtime's ELF, `runtime_len` bytes of the memory capability `runtime`, beside the program and starts the task
+/// there. Returns the PID and the input writer's handle (0 without one). x86_64 only: `Error::Invalid` elsewhere.
+pub fn spawn_with_runtime(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: Quota, runtime: usize, runtime_len: usize) -> Result<(u64, usize)> {
+    if grants.len() > SPAWN_GRANTS_MAX { return Err(crate::sys::Error::Invalid); }
+    let mut all = [Grant::default(); SPAWN_GRANTS_MAX + 1];
+    all[..grants.len()].copy_from_slice(grants);
+    unsafe { (all.as_mut_ptr().add(grants.len()) as *mut [u64; 2]).write([runtime as u64, runtime_len as u64]); }
+    let raw = spawn_call(name, image, &all[..grants.len()], flags | SPAWN_RUNTIME, quota, 0);
+    check(raw.result).map(|pid| (pid as u64, raw.arg2))
+}
+
 fn spawn_packed(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: Quota, front: u64) -> Result<u64> {
     check(spawn_call(name, image, grants, flags, quota, front).result).map(|pid| pid as u64)
 }

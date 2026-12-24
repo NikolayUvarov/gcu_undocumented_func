@@ -141,6 +141,7 @@ USER_CRATES=(
     "memtest:memtest:memtest.elf"
     "memtest:memstack:memstack.elf"
     "memtest:memlazy:memlazy.elf"
+    "memtest:udprobe:udprobe.elf"
     "bench:bench:bench.elf"
     "bench:check:check.elf"
     "bench:kbench:kbench.elf"
