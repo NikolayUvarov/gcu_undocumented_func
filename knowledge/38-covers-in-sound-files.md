@@ -34,7 +34,7 @@ All were fetched on 2026-12-23.
 
 ## The small picture in a progressive JPEG
 
-- **A progressive JPEG gives each component's DC coefficients before its other ones** (T.81 G.1.1.1.1). A block's DC coefficient is eight times its mean. The mean of each 8 by 8 block is the picture at an eighth of its size, and it needs neither an inverse DCT nor memory for the coefficients. A whole progressive decode keeps every coefficient until the last scan: 12 MB for 4:4:4 at 1400 by 1400, in 16 bits each.
+- **A progressive JPEG gives each component's DC coefficients before its other ones** (T.81 G.1.1.1.1). A block's DC coefficient is eight times its mean. The mean of each 8 by 8 block is the picture at an eighth of its size, and it needs neither an inverse DCT nor memory for the coefficients. A decoder that reads the scans one after another keeps every coefficient until the last: 12 MB for 4:4:4 at 1400 by 1400, in 16 bits each. [44](44-progressive-jpeg.md) says how to do without.
 - **An eighth is enough for a cover** on a text screen: 1200 pixels give 150, more than the 128 dots kept.
 - **The first scans leave bits out.** libjpeg-turbo 3.2.0 (through Pillow 13.0.0) writes all components' DC in one interleaved scan with the lowest bit left for later (Al = 1). Taking the missing bits as zero makes the picture darker by half their size on average, so `preview` takes them at their middle.
 - **A scan for one component alone** holds only the blocks its own samples take, not those padded to a whole MCU (A.2.2). `tests/data/images/eighthsplit.jpg` has such scans for 4:2:0 at an odd size.

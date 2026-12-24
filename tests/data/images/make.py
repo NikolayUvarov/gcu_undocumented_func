@@ -90,12 +90,17 @@ slopes = picture(203, 90, lambda x, y: (x * 255 // 202, y * 255 // 89, 255 - (x 
 save_progressive(progressive(slopes, subsampling=2), "eighth420.jpg")
 save_progressive(progressive(slopes, subsampling=0, restart_marker_blocks=5), "eighth444.jpg")
 save_progressive(progressive(slopes.convert("L")), "eighthgrey.jpg")
+# The same pictures as baseline files, which hold the same coefficients (266-APP-0277).
+slopes.save(HERE / "whole420.jpg", quality=75, subsampling=2)
+slopes.save(HERE / "whole444.jpg", quality=75, subsampling=0)
+slopes.convert("L").save(HERE / "wholegrey.jpg", quality=75)
 (HERE / "eighthsplit.jpg").write_bytes(means_alone(203, 90, ((2, 2), (1, 1), (1, 1)), lambda i, x, y: [(x * 5 - y * 9) % 50 - 25, x * 3 - 20, 25 - y * 7][i]))
 Image.open(HERE / "eighthsplit.jpg").load()  # libjpeg reads it
 # Two flat halves on block edges: the wm suite's PNG and JPEG backgrounds, decoded exactly.
 halves = picture(64, 40, lambda x, y: (0xC0, 0x80, 0x40) if x < 32 else (0x40, 0x80, 0xC0))
 halves.save(HERE / "halves.png")
 halves.save(HERE / "halves.jpg", quality=95, subsampling=0)
+halves.save(HERE / "halvesprog.jpg", quality=95, subsampling=0, progressive=True)  # the cover of read_book_check
 # Fixed Huffman codes only.
 packer = zlib.compressobj(9, zlib.DEFLATED, 15, 9, zlib.Z_FIXED)
 (HERE / "fixed.zlib").write_bytes(packer.compress(b"MIND Core " * 50 + bytes(range(256))) + packer.flush())

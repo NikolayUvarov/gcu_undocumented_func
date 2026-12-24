@@ -70,7 +70,7 @@ MIND Core can show a file, but it cannot read a book.
 
 - **Stage 1, plain text:** done on 2026-12-24, [266-APP-0274](../issues-done/266-APP-0274-read-shows-plain-texts-by-pages.done). `read` shows texts in the five encodings by pages, with the place and the marks of each text kept in `system/own/read/`, words found and broken. The formats to come give the same `Book` (`read/src/book.rs`): chapters of paragraphs, a place as a chapter and a character. Left of it: AArch64 in QEMU, a real machine.
 - **Stage 2, FB2:** the book without its pictures done on 2026-12-24, [266-APP-0275](../issues-done/266-APP-0275-read-shows-fb2-books.done): the description, titles, tones, verse, epigraphs, notes, links and contents, from a file or a ZIP archive, through `mind::xml`, a bounded XML reader. The model of `read/src/book.rs` has what EPUB and DOCX need of these.
-  - The pictures and the cover done on 2026-12-24, [266-APP-0276](../issues-done/266-APP-0276-the-pictures-of-fb2-books-in-read.done): in their own pixels on a screen of `read`'s own, in cells in a `wm` window. Progressive JPEGs show coarsely.
+  - The pictures and the cover done on 2026-12-24, [266-APP-0276](../issues-done/266-APP-0276-the-pictures-of-fb2-books-in-read.done): in their own pixels on a screen of `read`'s own, in cells in a `wm` window. Progressive JPEGs are read whole since [266-APP-0277](../issues-done/266-APP-0277-progressive-jpeg-read-whole.done).
 
 ## Acceptance criteria
 

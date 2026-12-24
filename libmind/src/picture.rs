@@ -6,14 +6,14 @@ use alloc::vec::Vec;
 
 /// The widest or tallest picture read.
 const LIMIT: usize = 4096;
-/// The kind of a picture that is an eighth of what is stored.
-const EIGHTH: &str = "PROGRESSIVE JPEG";
 /// Pixels decoded between two calls of `between`.
 const PART: usize = 1 << 16;
 
 pub struct Picture {
-    /// "JPEG" or "PNG", and the size it is stored at.
+    /// "JPEG", "PROGRESSIVE JPEG" or "PNG", and the size it is stored at.
     pub kind: &'static str, pub stored: (usize, usize),
+    /// An eighth of its size where more was wanted: what a damaged progressive JPEG may still give.
+    pub coarse: bool,
     /// The dots kept, 0xRRGGBB, row by row.
     pub width: usize, pub height: usize, pub dots: Vec<u32>,
 }
@@ -56,7 +56,7 @@ impl<'b> Shrink<'b> {
 
     fn picture(self, kind: &'static str, stored: (usize, usize)) -> Result<Picture, &'static str> {
         if self.dots.len() != self.width * self.height { return Err("a picture of fewer rows than it says"); }
-        Ok(Picture { kind, stored, width: self.width, height: self.height, dots: self.dots })
+        Ok(Picture { kind, stored, coarse: false, width: self.width, height: self.height, dots: self.dots })
     }
 }
 
@@ -65,8 +65,8 @@ pub fn size(data: &[u8]) -> Option<(&'static str, (usize, usize))> { png::size(d
 
 impl Picture {
     /// Shrunk to fit in `most` dots across and down; what is clear in it is `under`. `between` is called every `PART`
-    /// pixels: a large picture takes longer than the sound that is queued. A progressive JPEG gives an eighth of its size,
-    /// which is enough for the dots of most covers (268-APP-0265).
+    /// pixels: a large picture takes longer than the sound that is queued. Of a progressive JPEG an eighth of its size is
+    /// read where it is enough (268-APP-0265).
     pub fn decode(data: &[u8], under: u32, most: (usize, usize), between: &mut dyn FnMut()) -> Result<Self, &'static str> {
         let (kind, stored) = size(data).ok_or("neither a JPEG nor a PNG")?;
         let (w, h) = stored;
@@ -74,13 +74,13 @@ impl Picture {
         let mut whole = Shrink::new(stored, most, between);
         let decoded = if kind == "PNG" { png::decode(data, under, LIMIT, &mut |y, row| whole.row(y, row)) } else { jpegdec::decode(data, LIMIT, &mut |y, row| whole.row(y, row)) };
         if decoded != Err(jpegdec::PROGRESSIVE) { return decoded.and_then(|_| whole.picture(kind, stored)); }
-        let mut small = Shrink::new((w.div_ceil(8), h.div_ceil(8)), most, whole.between);
+        let (kind, eighth) = ("PROGRESSIVE JPEG", (w.div_ceil(8), h.div_ceil(8)));
+        let coarse = whole.width > eighth.0 || whole.height > eighth.1;
+        if coarse && jpegdec::progressive(data, LIMIT, &mut |y, row| whole.row(y, row)).is_ok() { return whole.picture(kind, stored); }
+        let mut small = Shrink::new(eighth, most, whole.between);
         jpegdec::preview(data, LIMIT, &mut |y, row| small.row(y, row))?;
-        small.picture(EIGHTH, stored)
+        Ok(Picture { coarse, ..small.picture(kind, stored)? })
     }
-
-    /// Whether it was shrunk from all of its pixels, and not from an eighth of them.
-    pub fn whole(&self) -> bool { self.kind != EIGHTH }
 
     /// The cells it takes in at most `cols` by `rows`, its shape kept: a cell is twice as tall as wide.
     pub fn fit(&self, cols: usize, rows: usize) -> (usize, usize) { fit(self.stored, cols, rows) }

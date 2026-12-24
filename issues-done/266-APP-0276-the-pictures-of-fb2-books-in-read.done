@@ -36,6 +36,6 @@ The rest of the second stage of [266](../issues/266-a-reader-for-texts-and-books
   - `play_check` of the `audio` suite with its covers, in the same QEMU.
 
 **Not done, and named so:**
-- A progressive JPEG shows by an eighth of its size, as in `play`: `mind::jpegdec` does not decode its finer scans.
+- A progressive JPEG shows by an eighth of its size, as in `play`: `mind::jpegdec` does not decode its finer scans. Done since in [266-APP-0277](266-APP-0277-progressive-jpeg-read-whole.done).
 - A picture among the words of a line is named there and opens by itself.
 - Not run: AArch64 in QEMU, a real machine, a finger on a phone. Real books with pictures were not at hand.

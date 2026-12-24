@@ -1,10 +1,10 @@
-//! Baseline JPEG pictures (000-APP-0050's backgrounds, a camera's Motion JPEG frames, 158-DRV-0084) decoded a row of
-//! blocks at a time: 8-bit greyscale or YCbCr, any sampling factors, Huffman coding with restart markers. Rows go to a
-//! sink as `0x00RRGGBB` pixels as each row of blocks is done, so a large photo is never held whole. Of a progressive one
-//! `preview` gives an eighth of its size (268-APP-0265); 12-bit pictures are refused. A picture without Huffman tables
-//! takes the standard ones (JPEG Annex K.3), as a UVC camera's frames may (USB Video Class, Motion-JPEG payload). The
-//! input may be a device's: every length and value is bounded, and a picture whose coded data runs out is refused
-//! (`CUT_SHORT`), never padded out. No system calls: host-tested and fuzzed in tests/image_host.rs. The inverse DCT is
+//! JPEG pictures (000-APP-0050's backgrounds, a camera's Motion JPEG frames, 158-DRV-0084) decoded a row of blocks at a
+//! time: 8-bit greyscale or YCbCr, any sampling factors, Huffman coding with restart markers. Rows go to a sink as
+//! `0x00RRGGBB` pixels as each row of blocks is done, so a large photo is never held whole. `decode` reads baseline ones,
+//! `progressive` progressive ones (266-APP-0277) and `preview` an eighth of their size (268-APP-0265); 12-bit pictures are
+//! refused. A baseline picture without Huffman tables takes the standard ones (JPEG Annex K.3), as a UVC camera's frames
+//! may (USB Video Class, Motion-JPEG payload). The input may be a device's: every length and value is bounded, and a
+//! picture whose coded data runs out is refused (`CUT_SHORT`), never padded out. No system calls: host-tested and fuzzed in tests/image_host.rs. The inverse DCT is
 //! rewritten after the Independent JPEG Group's libjpeg 6b (`jidctint.c`): this software is based in part on the work of
 //! the Independent JPEG Group (THIRD_PARTY.md, LICENSES/IJG.txt).
 use crate::jpeg::{AC_CHROMA, AC_LUMA, DC_CHROMA, DC_LUMA, ZIGZAG};
@@ -15,8 +15,13 @@ pub type Error = &'static str;
 
 /// A picture whose coded data ran out before its last block: a frame cut short.
 pub const CUT_SHORT: Error = "a JPEG cut short";
-/// A progressive picture, of which `preview` gives a small one.
+/// A progressive picture, which `progressive` reads.
 pub const PROGRESSIVE: Error = "a progressive JPEG";
+const NO_SCAN: Error = "a JPEG without a scan";
+/// The most scans of a progressive picture; encoders write about ten.
+const SCANS: usize = 100;
+/// A coefficient no scan has given yet, in `Component::missing`.
+const NOT_GIVEN: u8 = 255;
 
 // The inverse DCT of IJG libjpeg 6b's jidctint.c (jpeg_idct_islow) rewritten: Loeffler, Ligtenberg and Moschytz's 8-point
 // transform, the inverse of jpeg.rs's; columns, then rows, in 64-bit integers so that no bounded coefficient overflows.
@@ -96,7 +101,8 @@ impl Table {
 // it, and zero bytes stand for what follows (`padded` of them), so a take past the data is seen.
 struct Bits<'a> { data: &'a [u8], at: usize, bit: u32, held: u32, marker: bool, padded: u32 }
 
-impl Bits<'_> {
+impl<'a> Bits<'a> {
+    fn new(data: &'a [u8]) -> Self { Self { data, at: 0, bit: 0, held: 0, marker: false, padded: 0 } }
     fn fill(&mut self) {
         while self.held <= 24 {
             let mut byte = None;
@@ -143,7 +149,9 @@ impl Bits<'_> {
     }
 }
 
-struct Component { id: u8, h: usize, v: usize, quant: usize, dc: usize, ac: usize, pred: i32 }
+// `steps`: the quantization table a progressive picture's component had at its first scan; `missing`: the low bits its scans
+// have not given yet of each coefficient, in zigzag order.
+struct Component { id: u8, h: usize, v: usize, quant: usize, dc: usize, ac: usize, steps: Option<[i32; 64]>, missing: [u8; 64] }
 
 /// The picture's width and height, from its frame header.
 pub fn size(data: &[u8]) -> Option<(usize, usize)> {
@@ -205,7 +213,9 @@ impl Headers {
                     let c = body.get(6 + i * 3..9 + i * 3).ok_or("a short frame header")?;
                     let (h, v) = ((c[1] >> 4) as usize, (c[1] & 15) as usize);
                     if !(1..=4).contains(&h) || !(1..=4).contains(&v) { return Err("bad sampling factors"); }
-                    self.components.push(Component { id: c[0], h, v, quant: (c[2] & 3) as usize, dc: 0, ac: 0, pred: 0 });
+                    // One component alone is coded in blocks of its own, not in MCUs of the factors.
+                    let (h, v) = if count == 1 { (1, 1) } else { (h, v) };
+                    self.components.push(Component { id: c[0], h, v, quant: (c[2] & 3) as usize, dc: 0, ac: 0, steps: None, missing: [NOT_GIVEN; 64] });
                 }
             }
             0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return Err("a JPEG that is neither baseline nor progressive"),
@@ -228,14 +238,18 @@ impl Headers {
             Ok(at)
         }).collect()
     }
+
+    fn largest(&self) -> (usize, usize) { (self.components.iter().map(|c| c.h).max().unwrap_or(1), self.components.iter().map(|c| c.v).max().unwrap_or(1)) }
+    // The MCUs of all components across and down.
+    fn mcus(&self) -> (usize, usize) { let (h, v) = self.largest(); (self.width.div_ceil(h * 8), self.height.div_ceil(v * 8)) }
 }
 
 // The segment at `at`: its marker, its body and where the next one is; fill bytes between markers are allowed.
 fn segment(data: &[u8], mut at: usize) -> Result<(u8, &[u8], usize), Error> {
     while at < data.len() && data[at] == 0xFF && data.get(at + 1) == Some(&0xFF) { at += 1; }
+    if data.get(at..at + 2) == Some(&[0xFF, 0xD9]) { return Err(NO_SCAN); }
     if at + 4 > data.len() || data[at] != 0xFF { return Err(CUT_SHORT); }
     let end = at + 2 + u16::from_be_bytes([data[at + 2], data[at + 3]]) as usize;
-    if data[at + 1] == 0xD9 { return Err("a JPEG without a scan"); }
     Ok((data[at + 1], data.get(at + 4..end).ok_or("a JPEG segment cut short")?, end))
 }
 
@@ -249,92 +263,187 @@ pub fn decode(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> 
         at = next;
         if marker != 0xDA { headers.read(marker, body)?; if headers.progressive { return Err(PROGRESSIVE); } continue; }
         if headers.scan(body, limit)?.len() != headers.components.len() { return Err("a JPEG of several scans"); }
-        let Headers { quant, mut dc, mut ac, mut components, width, height, interval, .. } = headers;
         // A frame without tables takes the standard ones: 0 for luma, 1 for chroma (Annex K.3).
         for (n, (d, a)) in [(DC_LUMA, AC_LUMA), (DC_CHROMA, AC_CHROMA)].into_iter().enumerate() {
-            dc[n].get_or_insert_with(|| Table::new(&d.0, d.1));
-            ac[n].get_or_insert_with(|| Table::new(&a.0, a.1));
+            headers.dc[n].get_or_insert_with(|| Table::new(&d.0, d.1));
+            headers.ac[n].get_or_insert_with(|| Table::new(&a.0, a.1));
         }
-        return scan(&data[at..], &mut components, &quant, &dc, &ac, (width, height), interval, row).map(|()| (width, height));
+        return baseline(&data[at..], &headers, row).map(|()| (headers.width, headers.height));
     }
 }
 
+/// Decodes a progressive JPEG as `decode` does a baseline one. Its scans are read side by side, a row of blocks of each at
+/// a time, so that the coefficients of one row are all that is held (266-APP-0277).
+pub fn progressive(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> { side_by_side(data, limit, 8, row) }
+
 /// An eighth of a progressive JPEG on each side (rounded up), a pixel the mean of each block of 8 by 8: its first scans
-/// give those, and nothing after them is read, so that a cover shows without holding every coefficient (268-APP-0265).
-/// Rows are handed on as `decode` does. Returns the size handed on.
-pub fn preview(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> {
+/// give those, and nothing after them is read (268-APP-0265). Rows are handed on as `decode` does. Returns the size
+/// handed on.
+pub fn preview(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> { side_by_side(data, limit, 1, row) }
+
+// A progressive picture with `side` pixels of a block's side: 8, or 1 for the means alone.
+fn side_by_side(data: &[u8], limit: usize, side: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> {
+    let (headers, mut scans) = scans(data, limit, side == 1)?;
+    let ((across, down), mut rows) = (headers.mcus(), Rows::new(&headers, side));
+    let mut blocks: Vec<Vec<[i32; 64]>> = headers.components.iter().map(|c| vec![[0; 64]; across * c.h * c.v]).collect();
+    let mut samples = [0u8; 64];
+    for my in 0..down {
+        for blocks in &mut blocks { blocks.fill([0; 64]); }
+        for scan in &mut scans { scan.row(&headers, my, &mut blocks)?; }
+        for (ci, (c, blocks)) in headers.components.iter().zip(&mut blocks).enumerate() {
+            let steps = c.steps.as_ref().unwrap_or(&headers.quant[c.quant]);
+            for (n, block) in blocks.iter_mut().enumerate() {
+                if side == 1 {
+                    // The bits left out are taken at the middle of what they may be.
+                    let twice = block[0] as i64 * 2 + (1 << c.missing[0]) - 1;
+                    samples[0] = (((twice * steps[0] as i64 + 8) >> 4) + 128).clamp(0, 255) as u8;
+                } else {
+                    let flat = block[1..].iter().all(|&c| c == 0);
+                    for (c, &step) in block.iter_mut().zip(steps) { *c = (*c as i64 * step as i64).clamp(-32768, 32767) as i32; }
+                    idct(block, flat, &mut samples);
+                }
+                rows.put(ci, n % (across * c.h), n / (across * c.h), &samples);
+            }
+        }
+        rows.hand(my, row);
+    }
+    Ok((rows.width, rows.height))
+}
+
+// A scan of a progressive picture (T.81 annex G), read a row at a time: it changes only the blocks the scans before it have
+// read in the same row. `tables`: one for each component of a first scan of the means, one for a scan of other
+// coefficients, none for a further bit of the means. `ended`: how many more blocks have nothing new in them.
+struct Scan<'a> { bits: Bits<'a>, named: Vec<usize>, tables: Vec<Table>, first: usize, last: usize, low: u32, again: bool, interval: usize, done: usize, ended: u32, pred: Vec<i32> }
+
+// The scans of a progressive picture, or only those that give the means for the first time, and its headers.
+fn scans(data: &[u8], limit: usize, means: bool) -> Result<(Headers, Vec<Scan<'_>>), Error> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 { return Err("not a JPEG"); }
-    let (mut headers, mut at) = (Headers::new(), 2);
-    let mut planes: Vec<Vec<u8>> = Vec::new();
+    let (mut headers, mut at, mut scans) = (Headers::new(), 2, Vec::new());
+    let all = |headers: &Headers, most: u8, coefficients: usize| headers.components.iter().all(|c| c.missing[..coefficients].iter().all(|&bits| bits <= most));
     loop {
-        let (marker, body, next) = segment(data, at)?;
+        let (marker, body, next) = match segment(data, at) {
+            // The picture's end, or a file that lacks nothing but the mark of it.
+            Err(NO_SCAN) if !scans.is_empty() && all(&headers, 13, 1) => break,
+            Err(CUT_SHORT) if !scans.is_empty() && all(&headers, 0, 64) => break,
+            segment => segment?,
+        };
         at = next;
         if marker != 0xDA { headers.read(marker, body)?; continue; }
         if !headers.components.is_empty() && !headers.progressive { return Err("a JPEG that is not progressive"); }
         let named = headers.scan(body, limit)?;
-        planes.resize(headers.components.len(), Vec::new());
-        // The means come first: a scan of coefficient 0 alone, its first bits. Any other scan is passed.
         let Some(&[first, last, bits]) = body.get(1 + 2 * named.len()..).and_then(|rest| rest.first_chunk::<3>()) else { return Err("a short scan header") };
-        if (first, last, bits >> 4) == (0, 0, 0) && bits & 15 <= 13 { means(&data[at..], &mut headers, &named, bits & 15, &mut planes)?; }
-        if planes.iter().all(|plane| !plane.is_empty()) { break; }
+        let (first, last, high, low) = (first as usize, last as usize, bits >> 4, bits & 15);
+        // The means come alone, and may be of several components; the other coefficients are of one.
+        if named.is_empty() || first > last || last > 63 || low > 13 || (if first == 0 { last > 0 } else { named.len() > 1 }) { return Err("a bad scan header"); }
+        if scans.len() == SCANS { return Err("a JPEG of too many scans"); }
+        // A coefficient comes without its low bits first, and then a bit at a time.
+        for &i in &named {
+            let quant = headers.quant[headers.components[i].quant];
+            headers.components[i].steps.get_or_insert(quant);
+            for missing in &mut headers.components[i].missing[first..=last] {
+                if *missing != (if high == 0 { NOT_GIVEN } else { high }) || (high > 0 && low + 1 != high) { return Err("a JPEG of scans out of order"); }
+                *missing = low;
+            }
+        }
+        let table = |&i: &usize| { let c = &headers.components[i]; if first == 0 { headers.dc[c.dc].clone().ok_or("a missing DC table") } else { headers.ac[c.ac].clone().ok_or("a missing AC table") } };
+        let tables = if first == 0 && high > 0 { Vec::new() } else { named.iter().map(table).collect::<Result<_, _>>()? };
+        if !means || (first == 0 && high == 0) {
+            scans.push(Scan { bits: Bits::new(&data[at..]), pred: vec![0; named.len()], named, tables, first, last, low: low as u32, again: high > 0, interval: headers.interval, done: 0, ended: 0 });
+        }
+        if means && all(&headers, 13, 1) { break; }
         // The scan's data ends at the next marker that is no restart and no 0xFF byte's.
         while at + 1 < data.len() && !(data[at] == 0xFF && !matches!(data[at + 1], 0x00 | 0xD0..=0xD7 | 0xFF)) { at += 1; }
     }
-    let (hmax, vmax) = headers.largest();
-    let (width, height) = (headers.width.div_ceil(8), headers.height.div_ceil(8));
-    let mut pixels = vec![0u32; width];
-    for y in 0..height {
-        for (x, p) in pixels.iter_mut().enumerate() {
-            let sample = |i: usize| { let c = &headers.components[i]; planes[i][y * c.v / vmax * headers.across(c.h) + x * c.h / hmax] };
-            *p = if planes.len() == 1 { sample(0) as u32 * 0x010101 } else { colour(sample(0), sample(1), sample(2)) };
-        }
-        row(y, &pixels);
-    }
-    Ok((width, height))
+    Ok((headers, scans))
 }
 
-impl Headers {
-    fn largest(&self) -> (usize, usize) { (self.components.iter().map(|c| c.h).max().unwrap_or(1), self.components.iter().map(|c| c.v).max().unwrap_or(1)) }
-    // Blocks in a row of a component whose horizontal factor is `h`, whole MCUs of them.
-    fn across(&self, h: usize) -> usize { self.width.div_ceil(self.largest().0 * 8) * h }
-}
-
-// The first scan of the coefficients 0 of the components `named`, as 8-bit means, one a block; `low`: the bits left out.
-fn means(data: &[u8], headers: &mut Headers, named: &[usize], low: u8, planes: &mut [Vec<u8>]) -> Result<(), Error> {
-    let (hmax, vmax) = headers.largest();
-    let (width, height, interval) = (headers.width, headers.height, headers.interval);
-    // One component alone is coded in the blocks its own samples take, not in MCUs of the factors.
-    let alone = named.len() == 1;
-    let (mcus_x, mcus_y) = if alone {
-        let c = &headers.components[named[0]];
-        ((width * c.h).div_ceil(hmax * 8), (height * c.v).div_ceil(vmax * 8))
-    } else { (width.div_ceil(hmax * 8), height.div_ceil(vmax * 8)) };
-    for &i in named { let c = &headers.components[i]; planes[i] = vec![128; headers.across(c.h) * height.div_ceil(vmax * 8) * c.v]; }
-    let mut bits = Bits { data, at: 0, bit: 0, held: 0, marker: false, padded: 0 };
-    for mcu in 0..mcus_x * mcus_y {
-        if mcu % if interval > 0 { interval } else { usize::MAX } == 0 {
-            if bits.overrun() { return Err(CUT_SHORT); }
-            if mcu > 0 { bits.restart(); }
-            for c in headers.components.iter_mut() { c.pred = 0; }
+impl Scan<'_> {
+    // The scan's part of the row `my` of MCUs, into the blocks of each component there.
+    fn row(&mut self, headers: &Headers, my: usize, blocks: &mut [Vec<[i32; 64]>]) -> Result<(), Error> {
+        let ((hmax, vmax), (across, _)) = (headers.largest(), headers.mcus());
+        if let [i] = self.named[..] {
+            // One component alone is coded in the blocks its own samples take, not in MCUs of the factors.
+            let c = &headers.components[i];
+            let (wide, high) = ((headers.width * c.h).div_ceil(hmax * 8), (headers.height * c.v).div_ceil(vmax * 8));
+            for y in 0..c.v.min(high.saturating_sub(my * c.v)) {
+                for block in &mut blocks[i][y * across * c.h..][..wide] { self.next()?; self.block(0, block)?; }
+            }
+        } else {
+            for mx in 0..across {
+                self.next()?;
+                for n in 0..self.named.len() {
+                    let i = self.named[n];
+                    let c = &headers.components[i];
+                    for by in 0..c.v { for bx in 0..c.h { self.block(n, &mut blocks[i][(by * across + mx) * c.h + bx])?; } }
+                }
+            }
         }
-        let (mx, my) = (mcu % mcus_x, mcu / mcus_x);
-        for &i in named {
-            let across = headers.across(headers.components[i].h);
-            let c = &mut headers.components[i];
-            let (h, v) = if alone { (1, 1) } else { (c.h, c.v) };
-            let table = headers.dc[c.dc].as_ref().ok_or("a missing DC table")?;
-            for by in 0..v { for bx in 0..h {
-                let s = bits.symbol(table)? as u32;
-                if s > 11 { return Err("a DC difference of more than 11 bits"); }
-                c.pred = c.pred.saturating_add(bits.value(s));
-                // The bits left out are taken at the middle of what they may be.
-                let twice = ((c.pred as i64) << (low + 1)) + (1 << low) - 1;
-                let mean = ((twice * headers.quant[c.quant][0] as i64 + 8) >> 4) + 128;
-                planes[i][(my * v + by) * across + mx * h + bx] = mean.clamp(0, 255) as u8;
-            } }
-        }
+        if self.bits.overrun() { Err(CUT_SHORT) } else { Ok(()) }
     }
-    if bits.overrun() { Err(CUT_SHORT) } else { Ok(()) }
+
+    // Before an MCU: a restart, where one is due.
+    fn next(&mut self) -> Result<(), Error> {
+        if self.interval > 0 && self.done > 0 && self.done % self.interval == 0 {
+            if self.bits.overrun() { return Err(CUT_SHORT); }
+            self.bits.restart();
+            self.pred.fill(0);
+            self.ended = 0;
+        }
+        self.done += 1;
+        Ok(())
+    }
+
+    // The block of the scan's component `n`.
+    fn block(&mut self, n: usize, block: &mut [i32; 64]) -> Result<(), Error> {
+        let bit = 1i32 << self.low;
+        if self.first == 0 {
+            if self.again { block[0] |= bit * self.bits.take(1) as i32; return Ok(()); }
+            let s = self.bits.symbol(&self.tables[n])? as u32;
+            if s > 11 { return Err("a DC difference of more than 11 bits"); }
+            self.pred[n] = self.pred[n].saturating_add(self.bits.value(s));
+            block[0] = self.pred[n] << self.low;
+            return Ok(());
+        }
+        let mut k = self.first;
+        while self.ended == 0 && k <= self.last {
+            let rs = self.bits.symbol(&self.tables[0])?;
+            let (run, size) = ((rs >> 4) as usize, (rs & 15) as u32);
+            // This block and so many after it have no further new coefficient.
+            if size == 0 && run < 15 { self.ended = (1 << run) + self.bits.take(run as u32); break; }
+            if !self.again {
+                if size > 10 { return Err("an AC value of more than 10 bits"); }
+                k += run;
+                if size > 0 {
+                    if k > self.last { return Err("a block of too many coefficients"); }
+                    block[ZIGZAG[k]] = self.bits.value(size) << self.low;
+                }
+                k += 1;
+                continue;
+            }
+            // A bit more of those known is among the coefficients passed; the run counts only those still zero.
+            if size > 1 { return Err("a new coefficient of more than a bit"); }
+            let new = if size == 0 { 0 } else if self.bits.take(1) == 1 { bit } else { -bit };
+            k = self.refine(k, run, block);
+            if k <= self.last { block[ZIGZAG[k]] = new; } else if size > 0 { return Err("a block of too many coefficients"); }
+            k += 1;
+        }
+        if self.ended > 0 {
+            self.ended -= 1;
+            if self.again { self.refine(k, usize::MAX, block); }
+        }
+        Ok(())
+    }
+
+    // Reads a bit for each coefficient from `k` on that is not zero, until `run` zeros were passed; where the next zero is,
+    // or past the scan's last.
+    fn refine(&mut self, mut k: usize, mut run: usize, block: &mut [i32; 64]) -> usize {
+        while k <= self.last {
+            let c = &mut block[ZIGZAG[k]];
+            if *c != 0 { *c += (self.bits.take(1) as i32 * c.signum()) << self.low; } else if run == 0 { break; } else { run -= 1; }
+            k += 1;
+        }
+        k
+    }
 }
 
 // YCbCr as JFIF has it, in 16 bits of fraction.
@@ -347,44 +456,70 @@ fn colour(y: u8, cb: u8, cr: u8) -> u32 {
     (r.clamp(0, 255) as u32) << 16 | (g.clamp(0, 255) as u32) << 8 | b.clamp(0, 255) as u32
 }
 
-// The scan: rows of blocks decoded, turned to pixels and handed on.
-#[allow(clippy::too_many_arguments)]
-fn scan(data: &[u8], components: &mut [Component], quant: &[[i32; 64]; 4], dc: &[Option<Table>], ac: &[Option<Table>], (width, height): (usize, usize), interval: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(), Error> {
-    let (hmax, vmax) = (components.iter().map(|c| c.h).max().unwrap_or(1), components.iter().map(|c| c.v).max().unwrap_or(1));
-    let single = components.len() == 1;
-    // One component alone is coded in blocks of its own, not in MCUs of the factors.
-    let (mcu_w, mcu_h) = if single { (8, 8) } else { (hmax * 8, vmax * 8) };
-    let (mcus_x, mcus_y) = (width.div_ceil(mcu_w), height.div_ceil(mcu_h));
-    let blocks = |c: &Component| if single { (1, 1) } else { (c.h, c.v) };
-    let mut planes: Vec<Vec<u8>> = components.iter().map(|c| { let (h, v) = blocks(c); vec![0u8; mcus_x * h * 8 * v * 8] }).collect();
-    // Each component's sample for a pixel's column, and its plane's width: computed once, not a division a pixel.
-    let columns: Vec<Vec<usize>> = components.iter().map(|c| { let h = blocks(c).0; (0..width).map(|x| if single { x } else { x * h / hmax }).collect() }).collect();
-    let widths: Vec<usize> = components.iter().map(|c| mcus_x * blocks(c).0 * 8).collect();
-    let mut bits = Bits { data, at: 0, bit: 0, held: 0, marker: false, padded: 0 };
+// A row of MCUs as samples, `side` of them on a block's side: each component's plane, its width, and the sample in it for
+// each pixel's column (computed once, not a division a pixel).
+struct Rows { side: usize, width: usize, height: usize, tall: usize, factors: Vec<usize>, planes: Vec<Vec<u8>>, widths: Vec<usize>, columns: Vec<Vec<usize>>, pixels: Vec<u32> }
+
+impl Rows {
+    fn new(headers: &Headers, side: usize) -> Self {
+        let ((hmax, vmax), (across, _), components) = (headers.largest(), headers.mcus(), &headers.components);
+        let (width, height) = ((headers.width * side).div_ceil(8), (headers.height * side).div_ceil(8));
+        let widths: Vec<usize> = components.iter().map(|c| across * c.h * side).collect();
+        Self {
+            side, width, height, tall: vmax * side, factors: components.iter().map(|c| c.v).collect(),
+            planes: components.iter().zip(&widths).map(|(c, wide)| vec![0; wide * c.v * side]).collect(), widths,
+            columns: components.iter().map(|c| (0..width).map(|x| x * c.h / hmax).collect()).collect(), pixels: vec![0; width],
+        }
+    }
+
+    // The samples of the block `bx` across and `by` down of the component `ci`, eight to a line.
+    fn put(&mut self, ci: usize, bx: usize, by: usize, samples: &[u8; 64]) {
+        let (side, wide) = (self.side, self.widths[ci]);
+        for (y, line) in samples.chunks_exact(8).take(side).enumerate() { self.planes[ci][(by * side + y) * wide + bx * side..][..side].copy_from_slice(&line[..side]); }
+    }
+
+    // The row `my` handed on as pixels, each component sampled at its own resolution.
+    fn hand(&mut self, my: usize, row: &mut dyn FnMut(usize, &[u32])) {
+        for y in 0..self.tall.min(self.height - my * self.tall) {
+            let line = |ci: usize| (&self.planes[ci][y * self.factors[ci] * self.side / self.tall * self.widths[ci]..], &self.columns[ci]);
+            if self.planes.len() == 1 {
+                for (p, &l) in self.pixels.iter_mut().zip(line(0).0) { *p = l as u32 * 0x010101; }
+            } else {
+                let ((ly, cy), (lb, cb), (lr, cr)) = (line(0), line(1), line(2));
+                for (x, p) in self.pixels.iter_mut().enumerate() { *p = colour(ly[cy[x]], lb[cb[x]], lr[cr[x]]); }
+            }
+            row(my * self.tall + y, &self.pixels);
+        }
+    }
+}
+
+// The one scan of a baseline picture: rows of blocks decoded, turned to pixels and handed on.
+fn baseline(data: &[u8], headers: &Headers, row: &mut dyn FnMut(usize, &[u32])) -> Result<(), Error> {
+    let ((mcus_x, mcus_y), interval) = (headers.mcus(), headers.interval);
+    let mut rows = Rows::new(headers, 8);
+    let mut bits = Bits::new(data);
+    let mut pred = vec![0i32; headers.components.len()];
     let mut samples = [0u8; 64];
-    let mut pixels = vec![0u32; width];
     let mut done = 0usize;
     for my in 0..mcus_y {
         for mx in 0..mcus_x {
             if interval > 0 && done > 0 && done % interval == 0 {
                 if bits.overrun() { return Err(CUT_SHORT); }
                 bits.restart();
-                for c in components.iter_mut() { c.pred = 0; }
+                pred.fill(0);
             }
             done += 1;
-            for (ci, c) in components.iter_mut().enumerate() {
-                let (h, v) = blocks(c);
-                let (dct, act) = (dc[c.dc].as_ref().ok_or("a missing DC table")?, ac[c.ac].as_ref().ok_or("a missing AC table")?);
-                let q = &quant[c.quant];
-                let plane_w = widths[ci];
-                for by in 0..v {
-                    for bx in 0..h {
+            for (ci, c) in headers.components.iter().enumerate() {
+                let (dct, act) = (headers.dc[c.dc].as_ref().ok_or("a missing DC table")?, headers.ac[c.ac].as_ref().ok_or("a missing AC table")?);
+                let q = &headers.quant[c.quant];
+                for by in 0..c.v {
+                    for bx in 0..c.h {
                         let mut coefficients = [0i32; 64];
                         // Baseline 8-bit sizes: 11 bits a DC difference, 10 an AC value; values as libjpeg keeps them, 16 bits.
                         let s = bits.symbol(dct)? as u32;
                         if s > 11 { return Err("a DC difference of more than 11 bits"); }
-                        c.pred = c.pred.saturating_add(bits.value(s));
-                        coefficients[0] = c.pred.saturating_mul(q[0]).clamp(-32768, 32767);
+                        pred[ci] = pred[ci].saturating_add(bits.value(s));
+                        coefficients[0] = pred[ci].saturating_mul(q[0]).clamp(-32768, 32767);
                         let (mut k, mut flat) = (1, true);
                         while k < 64 {
                             let rs = bits.symbol(act)?;
@@ -398,28 +533,14 @@ fn scan(data: &[u8], components: &mut [Component], quant: &[[i32; 64]; 4], dc: &
                             k += 1;
                         }
                         idct(&coefficients, flat, &mut samples);
-                        let (x0, y0) = ((mx * h + bx) * 8, by * 8);
-                        for y in 0..8 { planes[ci][(y0 + y) * plane_w + x0..(y0 + y) * plane_w + x0 + 8].copy_from_slice(&samples[y * 8..y * 8 + 8]); }
+                        rows.put(ci, mx * c.h + bx, by, &samples);
                     }
                 }
             }
         }
         // A row of blocks that took bits past the data: the picture was cut short, and is not shown half made.
         if bits.overrun() { return Err(CUT_SHORT); }
-        // The row of blocks as pixels: each component sampled at its own resolution.
-        for y in 0..mcu_h {
-            let py = my * mcu_h + y;
-            if py >= height { break; }
-            let line = |ci: usize| { let v = blocks(&components[ci]).1; &planes[ci][(if single { y } else { y * v / vmax }) * widths[ci]..] };
-            if single {
-                let (l, cols) = (line(0), &columns[0]);
-                for (x, p) in pixels.iter_mut().enumerate() { let g = l[cols[x]] as u32; *p = g << 16 | g << 8 | g; }
-            } else {
-                let (ly, lb, lr) = (line(0), line(1), line(2));
-                for (x, p) in pixels.iter_mut().enumerate() { *p = colour(ly[columns[0][x]], lb[columns[1][x]], lr[columns[2][x]]); }
-            }
-            row(py, &pixels);
-        }
+        rows.hand(my, row);
     }
     Ok(())
 }

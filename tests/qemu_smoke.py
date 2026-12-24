@@ -10733,7 +10733,7 @@ def read_book_check(args):
     chapters = "".join(f"<section id='c{i}'><title><p>Глава {i}</p></title><p>Начало главы {i}.</p>"
                        + ("<p>О лестнице сказано<a l:href='#n1' type='note'>[1]</a> не всё, <emphasis>см.</emphasis> <a l:href='#c2'>раньше</a>.</p><poem><stanza><v>Гори, огонь, гори,</v><v>Плыви, корабль, домой.</v></stanza></poem>" if i == 7 else "")
                        + ("<image l:href='#map' title='Карта берега'/>" if i == 2 else "") + f"<p>{said}</p>" * 40 + "</section>" for i in range(1, 13))
-    pictures = "".join(f"<binary id='{name}' content-type='image/png'>{base64.encodebytes((ROOT / 'tests/data/images' / file).read_bytes()).decode()}</binary>" for name, file in (("cover", "halves.png"), ("map", "big.png")))
+    pictures = "".join(f"<binary id='{name[0]}' content-type='image/{name[1]}'>{base64.encodebytes((ROOT / 'tests/data/images' / file).read_bytes()).decode()}</binary>" for name, file in ((("cover", "jpeg"), "halvesprog.jpg"), (("map", "png"), "big.png")))
     book = ("<?xml version='1.0' encoding='windows-1251'?><FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0' xmlns:l='http://www.w3.org/1999/xlink'>"
             "<description><title-info><author><first-name>Анна</first-name><last-name>Маякова</last-name></author><book-title>Огонь &amp; туман</book-title><coverpage><image l:href='#cover'/></coverpage><annotation><p>О маяке и море.</p></annotation></title-info></description>"
             f"<body><title><p>Огонь и туман</p></title>{chapters}</body><body name='notes'><title><p>Примечания</p></title><section id='n1'><title><p>1</p></title><p>Ступеней было двести сорок.</p></section></body>{pictures}</FictionBook>").encode("cp1251")
@@ -10768,10 +10768,10 @@ def read_book_check(args):
             # The description's page, the body's title with the first chapter's, eleven chapters and the notes.
             opened = f": {len(book)} BYTES, Windows-1251, FB2, 14 CHAPTERS, 15 IN THE CONTENTS, "
             vm.logged(f"[READ] OPEN {path}{opened}0 MARKS", since)
-            vm.logged("[READ] A PNG OF 64x40 PIXELS SHOWN AS 64x40, READ IN ", since)
+            vm.logged("[READ] A PROGRESSIVE JPEG OF 64x40 PIXELS SHOWN AS 64x40, READ IN ", since)
             vm.logged("[READ] AT 0:0, 0.0 %", since)
             screen = shown()
-            # The cover: 8 cells by 3 in the middle of a column of 74 from the fourth cell on, its 40 lines in the middle of 48.
+            # The cover (progressive, 266-APP-0277): 8 cells by 3 in the middle of a column of 74 from the fourth cell on, its 40 lines in the middle of 48.
             at = pixels()
             cover = [at(*spot) for spot in ((288, 36), (288, 75), (319, 60), (320, 60), (351, 36), (351, 75), (300, 35), (300, 76))]
             assert cover == [(0xC0, 0x80, 0x40)] * 3 + [(0x40, 0x80, 0xC0)] * 3 + [at(280, 60)] * 2, cover
