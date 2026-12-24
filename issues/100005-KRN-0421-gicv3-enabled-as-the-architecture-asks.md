@@ -65,3 +65,13 @@ returned to Android. The 22.394 s median fits the polling interval for
 PPI 19. Vector delivery remains untested. All original card file hashes
 matched. Two new empty Android-directory files failed strict inventory
 equality. No flash or second timer attempt was made.
+
+## Vector trial, 2026-12-24 UTC
+
+PRT and KRN accepted the polled result in `35adac753`. Their next
+question is whether timer IRQs return through the EL1 vector on one
+CPU before scheduling. The test-only `milestone-vector` counts timer
+deliveries in the ordinary IRQ path. Only the interrupted loop credits
+returns. Require the exact wrapped image in QEMU with ten, one and
+zero returns, a forced synchronous exception, stalled RWP and both
+memory guards. Submit the code for review before a physical run.

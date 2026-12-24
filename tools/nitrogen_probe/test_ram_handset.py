@@ -40,10 +40,35 @@ def patch_initrd(tree, end, case):
     return f"{width}-bit initrd at Image end {shift:+d}" + (" without end" if partial else "")
 
 
-def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=False):
+def vector_setup(base, sym, prefix, case):
+    # Stop after the original GIC setup. Inject only in the VM, after checking the package.
+    entry = base + sym[prefix + "interrupts::milestone_vector"]
+    ticks = base + sym[prefix + "interrupts::MILESTONE_VECTOR_TICKS"]
+    lines = [f"thbreak *{entry:#x}", "continue", f"if $pc != {entry:#x} || ($cpsr & 0x3c0) != 0x3c0",
+             "disconnect", "quit 1", "end", "python import time; milestone_time = time.monotonic()"]
+    if case == "fault":
+        # UDF #0 must reach the synchronous vector before the first unmask.
+        lines.append(f"set {{unsigned int}}{entry:#x} = 0")
+    if case == "one":
+        handler = base + sym[prefix + "interrupts::milestone_interrupt"]
+        lines.extend([f"thbreak *{handler:#x}", "continue", f"if $pc != {handler:#x}", "disconnect",
+                      "quit 1", "end", "set $return_pc = $x30", "thbreak *$return_pc", "continue",
+                      f"if $pc != $return_pc || *(unsigned int*){ticks:#x} != 1 || ($cpsr & 0x80) == 0",
+                      "disconnect", "quit 1", "end"])
+    if case in ("none", "one"):
+        # virt GICR_SGI: clear INTID 27, then verify the enable is gone.
+        lines.extend(["set {unsigned int}0x080b0180 = 0x08000000",
+                      "if (*(unsigned int*)0x080b0100 & 0x08000000) != 0", "disconnect", "quit 1", "end"])
+    return lines
+
+
+def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=False, vector=None):
+    timer = timer or vector is not None
     if stuck and not timer:
         raise ValueError("RWP injection requires the timer trial")
-    delay = 30 if stuck else 18 if timer else 12
+    delay = 30 if stuck else {"ok": 15, "one": 21, "none": 24, "fault": 66}.get(vector, 18 if timer else 12)
+    observe = vector is not None and not stuck
+    timed_loop = observe and vector != "fault"
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         raw = ram_image.prepare(kernel, out, virt=False)
@@ -81,6 +106,8 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
         if not calls:
             raise RuntimeError("kernel without SMC")
         milestone = base + sym[prefix + "cpu::milestone_reset"]
+        if timed_loop:
+            milestone = base + sym[prefix + "cpu::milestone_reset_from"]
         values = {"board::ENTRY_EL": 1, "board::GIC_VERSION": 3, "board::TIMER_PPI": 19,
                   "board::GICD": 0x17a00000, "board::GICR": 0x17b00000,
                   "board::UART": 0, "board::RTC": 0, "acpi::SMC": 1, "acpi::PSCI": 1,
@@ -124,13 +151,19 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
                                   f"if $pc != {wait:#x} || $x0 != 0x08000000 || ($x1 & 0xffffffff) != 0x80000003 || ($x2 & 0xffffffff) != 0",
                                   "disconnect", "quit 1", "end", "set {unsigned int}0x47ffe000 = 0x80000000",
                                   "set $x0 = 0x47ffe000"])
+                if observe:
+                    lines.extend(vector_setup(base, sym, prefix, vector))
                 lines.append("continue")
                 ticks = base + sym[prefix + "interrupts::TICKS"]
                 lines.append(f'printf "TICK %d\\n", *(unsigned long long*){ticks:#x} != 0')
-                # Only the multi-outcome timer build takes seconds in x0.
-                lines.append(f'printf "DELAY %llu\\n", (unsigned long long)$x0')
+                if vector:
+                    count = base + sym[prefix + "interrupts::MILESTONE_VECTOR_TICKS"]
+                    cond = ">= 10" if timed_loop and vector == "ok" else "== 1" if vector == "one" else "== 0"
+                    lines.append(f'printf "COUNT %d\\n", *(unsigned int*){count:#x} {cond}')
+                arg = "$x1" if timed_loop else "$x0"
+                lines.append(f'printf "DELAY %llu\\n", (unsigned long long){arg}')
             lines.extend([f'printf "MILESTONE %d\\n", $pc == {milestone:#x}',
-                          "python import time; milestone_time = time.monotonic()",
+                          *([] if observe else ["python import time; milestone_time = time.monotonic()"]),
                           f"if $pc == {milestone:#x}", "continue", "end",
                           'python print("WAIT", time.monotonic() - milestone_time)',
                           'printf "SMC %d\\n", ($pc == ' + " || $pc == ".join(map(hex, calls)) + ") && $x0 == 0x84000009",
@@ -158,7 +191,10 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
                         raise RuntimeError(f"{reason} reached the kernel or did not reset")
                     print(f"PASS loader reset before kernel entry, Image at {phys:#x}, {reason}")
                     return
-                extra = [f"DELAY {delay}", f"TICK {int(not stuck)}"] if timer else []
+                tick = not stuck and vector not in ("none", "fault")
+                extra = [f"DELAY {delay}", f"TICK {int(tick)}"] if timer else []
+                if vector:
+                    extra.append("COUNT 1")
                 for line in ["ENTRY 1", "MILESTONE 1", *extra, "POOL 1", *(f"{k} {v}" for k, v in values.items()), "SMC 1", "MASKED 1"]:
                     if line not in log.stdout.splitlines():
                         raise RuntimeError(f"missing {line}")
@@ -177,22 +213,29 @@ if __name__ == "__main__":
     parser.add_argument("--package", type=Path, help="test the Image and tree in this local Android v0 package")
     parser.add_argument("--guard", action="store_true", help="also check both sides of the first WLAN reservation")
     parser.add_argument("--initrd-guard", action="store_true", help="simulate firmware ramdisk bounds in /chosen")
-    parser.add_argument("--timer", action="store_true", help="run the packaged timer kernel with virt MMIO and a stuck RWP control")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--vector", action="store_true", help="test IRQ returns, absent or single PPI, exception and stuck RWP")
+    mode.add_argument("--timer", action="store_true", help="run the packaged timer kernel with virt MMIO and a stuck RWP control")
     args = parser.parse_args()
-    if args.timer and not args.package:
-        parser.error("--timer requires the exact Android package")
+    if (args.timer or args.vector) and not args.package:
+        parser.error("--timer and --vector require the exact Android package")
+    mode = dict(timer=args.timer, vector="ok" if args.vector else None)
     data = args.package.read_bytes() if args.package is not None else None
     if data is not None:
         print(f"Android v0 package SHA-256 {hashlib.sha256(data).hexdigest()}")
     for address in (0x40080000, 0x80080000, 0x80201000):
-        run(args.kernel, address, data, timer=args.timer)
-    if args.timer:
-        run(args.kernel, 0x40080000, data, timer=True, stuck=True)
+        run(args.kernel, address, data, **mode)
+    if args.timer or args.vector:
+        run(args.kernel, 0x40080000, data, stuck=True, **mode)
+    if args.vector:
+        for case in ("none", "one", "fault"):
+            print(f"Vector control: {case}", flush=True)
+            run(args.kernel, 0x40080000, data, vector=case)
     if args.guard:
         for offset in (0, 4096):
-            run(args.kernel, None, data, edge=offset, timer=args.timer)
+            run(args.kernel, None, data, edge=offset, **mode)
     if args.initrd_guard:
         for width in (32, 64):
             for offset in (0, -1):
-                run(args.kernel, 0x80201000, data, initrd=(offset, width, False), timer=args.timer)
-        run(args.kernel, 0x80201000, data, initrd=(0, 64, True), timer=args.timer)
+                run(args.kernel, 0x80201000, data, initrd=(offset, width, False), **mode)
+        run(args.kernel, 0x80201000, data, initrd=(0, 64, True), **mode)

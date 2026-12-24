@@ -14,6 +14,11 @@ pub const NODE_LINES: usize = 16;
 // Vector kinds (the pushed KIND word).
 const SYNC_KERNEL: u64 = 0; const IRQ_KERNEL: u64 = 1; const SYNC_TASK: u64 = 2; const IRQ_TASK: u64 = 3;
 
+// The vector test has no scheduler. Sync, FIQ and SError use the spare exception stack even if saving a frame failed.
+#[cfg(feature = "milestone-vector")]
+#[no_mangle]
+unsafe extern "C" fn milestone_exception() -> ! { super::cpu::milestone_reset(66) }
+
 global_asm!(r#"
     .arch_extension fp
     .arch_extension simd
@@ -46,42 +51,52 @@ global_asm!(r#"
         str x0, [sp, #288]
         b context_common
     .endm
+    .macro fault kind
+    .if {milestone}
+        msr daifset, #0xf
+        mrs x0, tpidr_el1
+        mov sp, x0
+        b milestone_exception
+    .else
+        save \kind
+    .endif
+    .endm
     .section .text.vectors, "ax"
     .balign 2048
     .global exception_vectors
 exception_vectors:
     .balign 128
-    save 4
+    fault 4
     .balign 128
     save 4
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 0
+    fault 0
     .balign 128
     save 1
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 2
+    fault 2
     .balign 128
     save 3
     .balign 128
-    save 4
+    fault 4
+    .balign 128
+    fault 4
+    .balign 128
+    fault 4
     .balign 128
     save 4
     .balign 128
-    save 4
+    fault 4
     .balign 128
-    save 4
-    .balign 128
-    save 4
-    .balign 128
-    save 4
+    fault 4
 context_common:
     add x0, sp, #304
     stp q0, q1, [x0, #0]
@@ -158,7 +173,7 @@ context_common:
     ldp x0, x1, [x0]
     eret
     .previous
-"#, handler = sym crate::scheduler::interrupt);
+"#, handler = sym crate::scheduler::interrupt, milestone = const cfg!(feature = "milestone-vector") as usize);
 
 unsafe extern "C" {
     pub static exception_vectors: u8;

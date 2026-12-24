@@ -44,7 +44,9 @@ pub unsafe fn prepare(info: &BootInfo) -> Result<(), &'static str> {
     load()?;
     crate::serial_print(if pan() { "MIND CORE KERNEL: PROTECTION: PXN PAN\n" } else { "MIND CORE KERNEL: PROTECTION: PXN\n" });
     ONLINE[0].store(true, Ordering::Release);
-    #[cfg(feature = "milestone-gic")] super::interrupts::milestone_gic();
+    #[cfg(feature = "milestone-vector")]
+    { super::interrupts::init(); super::interrupts::milestone_vector(); }
+    #[cfg(all(feature = "milestone-gic", not(feature = "milestone-vector")))] super::interrupts::milestone_gic();
     #[cfg(all(feature = "milestone-reset", not(feature = "milestone-gic")))] milestone_reset(12);
     #[cfg(not(feature = "milestone-reset"))] { Ok(()) }
 }
@@ -54,6 +56,16 @@ pub unsafe fn prepare(info: &BootInfo) -> Result<(), &'static str> {
 pub unsafe fn milestone_reset(seconds: u64) -> ! {
     let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: MILESTONE: MAP, FRAMES AND VECTORS READY, RESET IN {} S\n", seconds));
     super::clock::spin_us(seconds * 1_000_000);
+    super::acpi::reset();
+    halt_here()
+}
+
+// Include the observation window in the return delay so a missing interrupt cannot shift the timing code.
+#[cfg(feature = "milestone-vector")]
+#[inline(never)]
+pub unsafe fn milestone_reset_from(start: u64, seconds: u64) -> ! {
+    let duration = super::clock::tsc_hz() * seconds;
+    while super::clock::count().wrapping_sub(start) < duration { core::hint::spin_loop(); }
     super::acpi::reset();
     halt_here()
 }
