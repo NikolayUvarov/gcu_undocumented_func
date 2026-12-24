@@ -105,6 +105,7 @@ The kernel contains no list of services and no per-service capability table. It 
 | `nvt_ts` | the POCO C40's ssi1 page and GPIO block page; `data/firmware/novatek/` read-only; the input privilege | the POCO C40's touch panel, a Novatek NT36525B on SPI (100005-DRV-0145, started by `init` in 100005-KRN-0361): its firmware written into the chip from `data/firmware/novatek/` (the maintainer's own file, never in the repository), the first finger as an absolute pointer, a tap a click; polled every 10 ms; absent unless U-Boot opened ssi1's clocks and named the panel |
 | `unred` | the flow the policy gives program `unred` (its own lines and a `proxy-only` line's listening grant on loopback); `tls`'s client without a badge when `tls` runs; a read-only scope of `data/unred/` | the proxy of the proxy-only mode (104000-KRN-0359, PRX's `unred`): started only once `data/unred/config.json` is there and a line of the policy names it; in the mode `timed` is not started |
 | `msgd` | the flow the policy gives program `msgd` (its listening grant); `tls`'s client without a badge; `parse`; a read-only scope of `data/msgd/`; its private state directory in `SLOT_OWN` | MIND Core's `mmp/2` micro-messenger server (950-COM-0017, started by `init` in 950-KRN-0425): started only once `data/msgd/config.json` exists and the policy grants `msgd` a listening port; serves E2EE envelopes and `<= 256 KiB` ciphertext blobs over TLS 1.3 (`keystore` signs handshakes) |
+| `a733_npu` | with link.conf's `npu-job` only, off by default: the A733 NPU's register page after `init` powered, reset and clocked it; its line (SPI 65); a 64 KiB DMA pool below 4 GiB; a service endpoint | the A733's NPU service for `idl/npu.wit` (178-DRV-0154, granted by `init` in 178-KRN-0341); with the word it is in the TCB for memory, as the NPU's MMU is off |
 | `ramdisk` | service endpoint | an 8 MiB block device in its own memory: the RAM disk `ram:` |
 | `ramdisk#1` | service endpoint | a second instance: the block store's own 8 MiB disk (300-KRN-0001) |
 | `vfs_server` | service endpoint, write-badged clients of the running block drivers and of `ramdisk`, an `rtc` client | mounts the boot disk and `ram:` (FAT12/16/32) and serves files and directories through handles (`idl/vfs.wit`), writing included |
@@ -183,7 +184,7 @@ Add `libmind = { path = "../libmind" }` to the crate's `Cargo.toml`. Modules:
 | `uvc` | USB video class (issue 158, with `alloc`): a camera's descriptors (formats, frame sizes, intervals, the streaming interface's alternate settings), the probe and commit controls, the choice of a YUY2 or Motion JPEG frame size by the picture and rate asked for (158-DRV-0084), rate and setting, a camera's modes and the bytes a second its settings carry (158-DRV-0083), and frames assembled from isochronous or bulk payloads |
 | `block` | block device client (`Device`) and the driver loop (`serve`, `Driver`) |
 | `gfx` | `Screen`: pixels, rectangles, 8×8 font text, UTF-8 text in the 8×16 font (`text16`, `glyph16`) |
-| `font16` | MIND Mono 16, the 8×16 text font: a subset of Terminus Font under the SIL OFL 1.1 with Cyrillic, box drawing, block elements and braille ([fonts/](fonts/README.md)) |
+| `font16` | MIND Mono 16, the 8×16 text font: a subset of Terminus Font under the SIL OFL 1.1 with the Latin letters of Europe, Greek, Cyrillic, box drawing, block elements and braille ([fonts/](fonts/README.md)) |
 | `stat` | kernel observation (`STAT`): records of tasks, CPUs, memory, physical map, address spaces, capabilities, endpoints, IRQs, devices, and their names |
 | `rtc`, `fs`, `audio`, `tts` | clients of the RTC, VFS, audio and speech services (`fs::File`, `fs::Dir`, `fs::list`/`mkdir`/`remove`/`rename`/`metadata`/`volume`, `fs::use_endpoint` for a lent VFS client, `fs::check`, `audio::Stream`, `audio::wait_space`, `tts::say`) |
 | `util` | `Decimal`, `FixedBuf` (`core::fmt::Write` into a fixed buffer) |
@@ -729,7 +730,7 @@ if let Some(mut buffer) = mind::mem::Pages::new(8192) {
 | 55 | REBOOT | 0, or `REBOOT_POWER_OFF` to turn the machine off → does not return when it works — process control, or the restart privilege (`init`) |
 | 56 | INPUT_POINTER | 1 to receive pointer events, 0 to stop → 0 |
 | 57 | INPUT_LISTEN | key \| modifiers << 16, 1 to listen or 0 to stop: presses of that key go to the caller's input queue, not the focused task's → 0 — process control |
-| 58 | EXIT_STATUS | PID of one of the last 16 tasks that ended → how it ended: `EXIT_NORMAL \| code << 8`, `EXIT_KILLED`, `EXIT_FAULT \| vector << 8` — process control (issue 166) |
+| 58 | EXIT_STATUS | PID of one of the last 16 tasks that ended → how it ended: `EXIT_NORMAL \| code << 8`, `EXIT_KILLED`, `EXIT_FAULT \| vector << 8`, `EXIT_MEMORY` — process control (issue 166) |
 | 59 | MEMORY_RESERVE | bytes of the frame pool kept for the system band → 0 — platform privilege (issue 169) |
 | 60 | BOOT_CONFIRM | → 1 if the boot was on trial, 0 if not: the trial ends — platform privilege |
 | 61 | FIRMWARE_VARIABLE | firmware privilege handle, `FIRMWARE_GET`/`FIRMWARE_SET`; msg[0] = buffer, msg[1] = its length → the data's length |
@@ -797,7 +798,7 @@ python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 \
 python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --cpus 1 \
   --busy-elf /tmp/mind-core-busy_app.elf \
   --isolation-elf /tmp/mind-core-isolation_app.elf --heap-elf /tmp/mind-core-heap_app.elf \
-  --suites smp,isolation,heap,services
+  --suites smp,isolation,heap,services,ladybird_kernel
 ```
 
 The suites number applications from 1; the harness counts the boot services in `ps` at startup, adds that number when it sends `fg`/`kill`/`logs` and subtracts it from `PID=` in the output.

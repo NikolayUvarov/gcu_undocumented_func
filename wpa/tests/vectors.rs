@@ -318,6 +318,33 @@ fn keys_from_a_key_service() {
     assert!(refused.ptk().is_none() && service.asked == 1);
 }
 
+/// 000-NET-0133: a network is forgotten only once the file without it is written. A write that fails leaves it kept, in
+/// its place and with its key, and the next try forgets it.
+#[test]
+fn a_forget_that_was_not_saved_leaves_the_network_kept() {
+    let kek = [9u8; 32];
+    let mut networks = Kept::default();
+    for (name, byte) in [(&b"home"[..], 1u8), (b"work", 2), (b"cafe", 3)] { networks.put(name, &[byte; 32]).unwrap(); }
+    let mut asked = 0;
+    let refused = networks.forget(b"work", |left| {
+        asked += 1;
+        assert_eq!(left.names().collect::<Vec<_>>(), [&b"home"[..], b"cafe"], "the file written is the one without the network");
+        Err("volume full")
+    });
+    assert_eq!((refused, asked), (Err("volume full"), 1));
+    assert_eq!(networks.names().collect::<Vec<_>>(), [&b"home"[..], b"work", b"cafe"]);
+    assert_eq!(networks.get(b"work"), Some(&[2u8; 32]));
+    // Asked again once the volume takes writes: gone, from memory and from the file.
+    let mut file = [0u8; kept::FILE_MAX];
+    let mut len = 0;
+    assert_eq!(networks.forget(b"work", |left| { len = left.encode(&kek, &mut file); Ok::<(), ()>(()) }), Ok(true));
+    assert_eq!(networks.get(b"work"), None);
+    let read = Kept::decode(&file[..len], &kek).unwrap();
+    assert_eq!(read.names().collect::<Vec<_>>(), [&b"home"[..], b"cafe"]);
+    // One not kept: nothing is written.
+    assert_eq!(networks.forget(b"work", |_| -> Result<(), ()> { panic!("nothing to write") }), Ok(false));
+}
+
 #[test]
 fn kept_networks() {
     let kek = [0x4b; 32];
@@ -354,7 +381,7 @@ fn kept_networks() {
 
     // Forgetting, and the bound.
     let mut networks = read;
-    assert!(networks.remove(b"home") && !networks.remove(b"home"));
+    assert_eq!([(); 2].map(|()| networks.forget(b"home", |_| Ok::<(), ()>(()))), [Ok(true), Ok(false)]);
     let len = networks.encode(&kek, &mut file);
     assert_eq!(Kept::decode(&file[..len], &kek).unwrap().names().collect::<Vec<_>>(), [&b"work"[..]]);
     for i in 1..kept::NETWORKS { networks.put(format!("net {}", i).as_bytes(), &[i as u8; 32]).unwrap(); }

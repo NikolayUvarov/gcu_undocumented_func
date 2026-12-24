@@ -53,4 +53,4 @@ Implemented on `agy/264-UPD-0058-large-app-packages` under cross-track notices t
 ## Related
 
 - [750-UPD-0019](750-UPD-0019-signed-application-packages.md), 750-EFF-0008.
-- [264-KRN-0358](264-KRN-0358-a-packages-own-helper-programs.md).
+- [264-KRN-0358](../issues-done/264-KRN-0358-a-packages-own-helper-programs.done).

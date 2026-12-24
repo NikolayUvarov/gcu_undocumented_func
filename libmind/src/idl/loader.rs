@@ -4,7 +4,9 @@
 //! them, see `inspect`), then commits. A client badged `BADGE_HELPERS_ONLY` (`mind::process`, 1.10) may only list,
 //! inspect and start helpers: every call that starts a program or opens a session is refused with `rights`. A caller
 //! may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
-//! at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416).
+//! at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416). A
+//! running installed package may start the helper programs its signed manifest names, with only the capabilities it lends
+//! and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -14,7 +16,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:loader";
-pub const VERSION: (u8, u8, u8) = (1, 13, 0);
+pub const VERSION: (u8, u8, u8) = (1, 14, 0);
 const MAJOR: usize = 1;
 
 /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
@@ -109,7 +111,8 @@ pub fn begin(endpoint: Endpoint, name: &str, args: &str) -> Result<core::result:
 }
 
 /// Gives the new program a copy of `cap` in its fixed slot `slot` (SLOT_FILE, SLOT_INIT for a ping/pong pair,
-/// SLOT_SYSINFO, SLOT_LIFECYCLE, SLOT_LOG) (1.1).
+/// SLOT_SYSINFO, SLOT_LIFECYCLE, SLOT_LOG; on a `begin-helper` session, any fixed slot 1..SLOT_DYNAMIC except
+/// SLOT_FIRMWARE) (1.1, 1.14).
 pub fn grant(endpoint: Endpoint, session: u32, slot: u8, cap: usize) -> Result<core::result::Result<(), Error>> {
     let words = [4 | MAJOR << 8 | ((session) as usize) << 16 | ((slot) as usize) << 48, 0];
     let reply = wire::call(endpoint, words, Some((cap, false)))?;
@@ -166,8 +169,9 @@ pub fn inspect_requests(endpoint: Endpoint, name: &str) -> Result<core::result::
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <u32 as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
-/// Gives the new program a copy of read-only memory `cap` in its fixed slot `slot`: only SLOT_DISPLAY, where a
-/// window manager lends the surface of the window to record (issue u014); a writable one is refused (1.3).
+/// Gives the new program a copy of memory `cap` in its fixed slot `slot`: on a `begin` session, read-only memory in
+/// SLOT_DISPLAY alone (issue u014, 1.3); on a `begin-helper` session, any memory lease the caller holds in any fixed
+/// slot 1..SLOT_DYNAMIC except SLOT_FIRMWARE (1.14).
 pub fn grant_memory(endpoint: Endpoint, session: u32, slot: u8, cap: usize) -> Result<core::result::Result<(), Error>> {
     let words = [9 | MAJOR << 8 | ((session) as usize) << 16 | ((slot) as usize) << 48, 0];
     let reply = wire::call(endpoint, words, Some((cap, false)))?;
@@ -178,7 +182,7 @@ pub fn grant_memory(endpoint: Endpoint, session: u32, slot: u8, cap: usize) -> R
 
 /// `commit` in front: the caller must have the focus now; the program takes it and gives it back when it ends.
 /// `rights` when the caller is not in front: nothing starts and the session stays open for `commit`. A console
-/// program starts as with `commit` (issue 160, 1.5).
+/// program starts as with `commit` (issue 160, 1.5). Refused with `rights` on a `begin-helper` session (1.14).
 pub fn commit_in_front(endpoint: Endpoint, session: u32) -> Result<core::result::Result<u64, Error>> {
     let words = [10 | MAJOR << 8 | ((session) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
@@ -199,7 +203,7 @@ pub fn grant_firmware(endpoint: Endpoint, session: u32, cap: usize) -> Result<co
 
 /// Starts helper `which` for the caller (1.8, 109-KRN-0096). It gets nothing but a copy of `served`, an endpoint
 /// that must carry the right to receive, in its SLOT_INIT: no standard clients, no screen, no log, no tasks or
-/// endpoints of its own, 2 MiB of memory. It serves that endpoint alone and ends when told or left idle; a caller
+/// endpoints of its own, 5 MiB of memory. It serves that endpoint alone and ends when told or left idle; a caller
 /// may have 4 at once (`limit`). Returns its PID.
 pub fn helper(endpoint: Endpoint, which: HelperKind, served: usize) -> Result<core::result::Result<u64, Error>> {
     let words = [12 | MAJOR << 8 | ((which) as usize) << 16, 0];
@@ -275,6 +279,53 @@ pub fn inspect_more_requests(endpoint: Endpoint, name: &str) -> Result<core::res
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <u32 as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// Starts a launch session for helper `helper` inside the caller's own verified installed package, listed as a
+/// `helper` line in its signed MANIFEST (1.14, 264-KRN-0358, MC-3.11); any other caller or unlisted file gets `rights`.
+/// The helper gets no standard clients or screen — only what the caller lends on this session (MC-3.4) — and its
+/// memory (at most `memory-mib` MiB; 0: the helper ELF's request, 0xFFFF: the caller's quota) and CPU use are charged
+/// to the caller's quotas (MC-3.13), ending with the caller.
+pub fn begin_helper(endpoint: Endpoint, helper: &str, args: &str, memory_mib: u16) -> Result<core::result::Result<u32, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<128>(helper, &mut w).ok_or(SysError::Invalid)?;
+        codec::encode_str::<1024>(args, &mut w).ok_or(SysError::Invalid)?;
+        memory_mib.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 18 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <u32 as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Caps the CPU time of the helper `session` starts to `budget-us` microseconds per `period-us` (>= 10 000, or 0 for
+/// no extra cap beyond the caller's own budget; `invalid` on a `begin` session or out-of-range period) (1.14, 264-KRN-0358).
+pub fn limit_cpu(endpoint: Endpoint, session: u32, budget_us: u32, period_us: u32) -> Result<core::result::Result<(), Error>> {
+    let words = [19 | MAJOR << 8 | ((session) as usize) << 16, ((budget_us) as usize) << 0 | ((period_us) as usize) << 32];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
+/// The verified identity of live task `pid` started by the loader: `<package>/<helper>` lowercased for an installed
+/// package's program or helper, `<name>` lowercased for a boot-disk program, or `not-found` (1.14, 264-KRN-0358).
+pub fn program_of(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<Text<64>, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        pid.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 20 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 66, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Text<64> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// A request to the `loader` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -295,6 +346,9 @@ pub enum Request {
     Stop { pid: u64 },
     ListAfter { name: Text<16>, size: u64 },
     InspectMoreRequests { name: Text<64> },
+    BeginHelper { helper: Text<128>, args: Text<1024>, memory_mib: u16 },
+    LimitCpu { session: u32, budget_us: u32, period_us: u32 },
+    ProgramOf { pid: u64 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -403,6 +457,28 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::InspectMoreRequests { name }, call))
         }
+        18 => {
+            let mut copy = [0u8; 1158];
+            let (call, length) = wire::take_buffer(request, cap, 4, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            let helper = <Text<128> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let args = <Text<1024> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let memory_mib = <u16 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::BeginHelper { helper, args, memory_mib }, call))
+        }
+        19 => {
+            wire::body(request, cap, [0xffffffff0000, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
+            Ok((Request::LimitCpu { session: wire::field(&words, 0, 16, 32) as u32, budget_us: wire::field(&words, 1, 0, 32) as u32, period_us: wire::field(&words, 1, 32, 32) as u32 }, Call::words(request, cap)))
+        }
+        20 => {
+            let mut copy = [0u8; 8];
+            let (call, length) = wire::take_buffer(request, cap, 66, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            let pid = <u64 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::ProgramOf { pid }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -473,4 +549,16 @@ pub fn reply_list_after(call: Call, value: &[Program]) -> Result<()> {
 pub fn reply_inspect_more_requests(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_begin_helper(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_limit_cpu(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_program_of(call: Call, value: core::result::Result<&str, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_str::<64>(value, w))
 }

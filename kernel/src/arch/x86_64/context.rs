@@ -163,11 +163,14 @@ pub unsafe fn save(sp: usize, destination: usize) {
 }
 // A zero XSAVE header starts every component in its initial state; FCW and MXCSR are set in the legacy area.
 pub unsafe fn initial(saved: usize, entry: usize, stack_top: usize) {
+    initial_thread(saved, entry, stack_top, crate::paging::USER_INFO, crate::paging::USER_MAILBOX);
+}
+pub unsafe fn initial_thread(saved: usize, entry: usize, stack_top: usize, arg0: usize, arg1: usize) {
     let area = area();
     let words = core::slice::from_raw_parts_mut((saved + 64 + area) as *mut u64, 22);
     words.fill(0);
-    words[8] = crate::paging::USER_INFO as u64;
-    words[9] = crate::paging::USER_MAILBOX as u64;
+    words[8] = arg0 as u64;
+    words[9] = arg1 as u64;
     words[17] = entry as u64;
     words[18] = 0x23;
     words[19] = 0x202;

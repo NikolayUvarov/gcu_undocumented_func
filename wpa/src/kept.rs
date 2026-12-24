@@ -41,12 +41,17 @@ impl Kept {
         Ok(())
     }
 
-    /// Forgets network `ssid`; false when none was kept.
-    pub fn remove(&mut self, ssid: &[u8]) -> bool {
-        let Some(at) = self.networks.iter().position(|n| n.is_some_and(|n| n.name() == ssid)) else { return false };
-        if let Some(network) = self.networks[at].as_mut() { network.pmk.fill(0); }
+    /// Forgets network `ssid` once `save` has written the rest: Ok(false) when none was kept, with nothing written. A
+    /// `save` that fails leaves the network kept as it was, so that the caller may ask again (000-NET-0133).
+    pub fn forget<E>(&mut self, ssid: &[u8], save: impl FnOnce(&Self) -> Result<(), E>) -> Result<bool, E> {
+        let Some(at) = self.networks.iter().position(|n| n.is_some_and(|n| n.name() == ssid)) else { return Ok(false) };
+        let Some(mut network) = self.networks[at] else { return Ok(false) };
+        if let Some(there) = self.networks[at].as_mut() { there.pmk.fill(0); } // the bytes themselves: None leaves them
         self.networks[at] = None;
-        true
+        let saved = save(self);
+        if saved.is_err() { self.networks[at] = Some(network); }
+        network.pmk.fill(0);
+        saved.map(|()| true)
     }
 
     /// The names kept.

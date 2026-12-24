@@ -1,5 +1,5 @@
 {
-  "budget": 9002,
+  "budget": 9868,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -125,6 +125,41 @@
       "date": "2026-12-16",
       "to": 9002,
       "why": "205-KRN-0398 (32 lines: aarch64 29, in interrupts.rs, platform.rs and context.rs; common, wasm and x86_64 one each, the scheduler's line count and the platforms' node_line): a platform node's SPI above 15 bound to a line of the kernel's own, so that PLATFORM_NODE_IRQ lends the A733's NPU its SPI 65. Which interrupt a task may hold is the kernel's grant (MC-3.1, MC-3.3), and the GIC's distributor is driven by the kernel alone: the table from an SPI to a line, its bounds against the distributor's lines and GICv2m's frame, and the mask and acknowledgement of such a line cannot live in user space (MC-1.2). 9002 lines after it, on top of 205-KRN-0396's, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9284,
+      "why": "650-KRN-0355 (303 lines on top of 650-KRN-0354's 8981: common 277 in scheduler.rs, scheduler/stat.rs, scheduler/tree.rs, user_heap.rs, memory.rs, paging.rs and task_state.rs; aarch64 11, wasm 11 and x86_64 4 in arch/*/context.rs's initial_thread): preemptive threads sharing one task's address space, capability table and memory quota (THREAD_START, THREAD_EXIT, up to THREADS_MAX = 64), per-thread mailbox pages, cross-CPU TLB shootdowns across sibling CPUs on unmap and revocation, task-wide termination on any unhandled fault (MC-6.1), and 32-bit word waits and wakes with nanosecond deadlines (FUTEX_WAIT, FUTEX_WAKE). Preemptive CPU scheduling across cores, page-table activation and TLB invalidation IPIs, atomic check-and-sleep against concurrent wakeups under the scheduler lock, and whole-task fault containment are kernel execution and protection mechanisms that cannot live in user space (MC-1.2). 9284 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9568,
+      "why": "264-KRN-0357 (284 lines, common: paging.rs's set_page and protect_none with 2 MiB/1 GiB block splitting and unit test, 85; user_heap.rs's frame-pool Vec<Block, Frames> up to HEAP_MAX_BLOCKS = 4096, MEM_MAP_PRIVATE copy-on-write page copying and revocation, MEM_PROTECT under W^X and unit test, 159; scheduler.rs's MEM_MAP_PRIVATE, MEM_PROTECT with I-cache coherency and cross-CPU TLB shootdown, CoW write-fault handler and quota accounting of heap.table_bytes(), 40): per-task mapping tables charged to the task's quota (MC-3.13), copy-on-write page fault handling on MEM_MAP_PRIVATE mappings, and hardware page-table permission transitions (PROT_NONE, PROT_READ, PROT_WRITE, PROT_EXEC) enforcing W^X (MC-3.3) with large-page splitting and TLB/I-cache invalidation operate directly on supervisor page tables and page-fault traps, so they cannot live in user space (MC-1.2). 9568 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9689,
+      "why": "262-KRN-0356 (121 lines, common: elf.rs's page_segments, copy_segment, relocate, W^X and disjoint-page checks, 23; main.rs's sha256 module, 3; scheduler.rs's non-contiguous piece allocation down to 4 KiB pages, SHA-256 content-hashed read-only segment cache SharedImage, quota transfer on holder exit and reap cleanup, 94; scheduler/stat.rs's StatMemory.images and StatTask.image_bytes, 1): allocating physical frame runs for spawned ELF segments, mapping read-only physical frames across tasks' page tables under W^X (MC-3.3), accounting their frame-pool memory across spawners' quotas (MC-3.13) and reclaiming them only after every CPU has switched away from exited tasks' page tables are kernel spawn, MMU and frame-pool mechanisms that cannot live in user space (MC-1.2). 9689 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9697,
+      "why": "262-KRN-0356 (8 lines in kernel/src/scheduler.rs's spawn_internal relocation callback): applying static-PIE RELATIVE relocations to non-executable read-only (.rodata / .data.rel.ro) segments once when SharedImage frames are initialized in kernel mode before any task maps them read-only, while verifying matching relocated bytes without writing on cached instances and still refusing relocations into executable segments (MC-3.3). Supervisor initialization of read-only physical frames before read-only page-table mapping cannot live in user space (MC-1.2). 9697 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9720,
+      "why": "264-KRN-0358 (23 lines, common: scheduler.rs's SPAWN_CHARGED payer validation and quota bound, payer-chain CPU budget charging and period refill in select, ready and wake_idle, and termination of charged children when their payer ends, 23; scheduler/stat.rs's payer-chain throttled flag, 0 net): charging a package helper's image, stack, kernel structures, private memory allocations and CPU budget consumption directly to the live descendant task on whose behalf loader spawned it (MC-3.13), and terminating charged helpers when that task ends (MC-6.1), require the kernel's task payer tree, page-fault/allocation quota accounts and scheduler lock, so they cannot live in user space (MC-1.2). 9720 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-21",
+      "to": 9861,
+      "why": "000-KRN-0431 (142 lines over 264-KRN-0358's 9719, all common, 37 of them user_heap.rs's own unit test, which this count takes in: user_heap.rs 84 with it, the chunked list of a block's frames that replaces the flat copy-on-write table, the lazy range's reservation, first-touch fill and discard; scheduler.rs 56, the first touch by the program's page fault and by the kernel for a call's buffers, the end of a task past its quota with EXIT_MEMORY, MEM_DISCARD and ALLOC_LAZY, and a lazy range's pages on 264-KRN-0358's list of memory kept until every CPU has flushed; elf.rs 2, the split of a segment's pages into eager and lazy ones): mapping a zeroed frame at a page fault, charging it to the task's payers as it is mapped (MC-3.13) and returning frames to the pool only after every CPU's translations are flushed (MC-3.6) need the page tables, the fault handler and the frame pool, so they cannot live in user space (MC-1.2). 9861 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-24",
+      "to": 9868,
+      "why": "000-KRN-0436 (7 lines: aarch64 7, x86_64 and wasm 1 each, common 2 fewer): the kernel copies a program's code, so only it can clean the data cache over the copy before the first instruction is fetched, and before the pages it copied are mapped (MC-1.2). Without it the architecture does not promise that the copied code runs. 9868 lines after it, no spare room added."
     }
   ]
 }

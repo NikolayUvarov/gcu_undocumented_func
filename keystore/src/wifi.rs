@@ -21,6 +21,20 @@ const MINUTE_MS: usize = 60_000;
 const LABEL: &[u8] = b"MIND keystore: remembered Wi-Fi networks\0";
 const TRIAL_LABEL: &[u8] = b"MIND keystore: Wi-Fi networks remembered on trial\0";
 
+// Writes `kept` where `writes` says, then flushes the volume.
+fn write(kept: &Kept, writes: Writes, kek: &[u8; 32], trial_kek: &[u8; 32]) -> Result<(), Error> {
+    let (path, kek) = match writes {
+        Writes::Kept => (FILE, kek),
+        Writes::Trial => (TRIAL, trial_kek),
+        Writes::None => { mind::println!("[KEYSTORE] REMEMBERED WI-FI NETWORKS NOT WRITTEN: A DEVICE KEY FOR THIS BOOT ONLY, OR A FILE NOT SET ASIDE (THIS BOOT ONLY)"); return Err(Error::NoKey); }
+    };
+    let mut data = [0u8; kept::FILE_MAX];
+    let len = kept.encode(kek, &mut data);
+    let result = fs::mkdir(stored::DIR).and_then(|_| File::create(path)).and_then(|mut file| { file.write_at(0, &data[..len])?; file.flush() });
+    wipe(&mut data);
+    result.map_err(|error| { mind::println!("[KEYSTORE] REMEMBERED WI-FI NETWORKS NOT WRITTEN: {:?}", error); Error::NoKey })
+}
+
 /// Where a change of the networks is written: `wifi.kept`; `wifi.trial`, on a boot on trial; nowhere, under a key for
 /// this boot only.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,20 +116,9 @@ impl Wifi {
         wifi
     }
 
-    // Writes the networks kept where `writes` says, then flushes the volume.
-    fn save(&self) -> Result<(), Error> {
-        let (path, kek) = match self.writes {
-            Writes::Kept => (FILE, &self.kek),
-            Writes::Trial => (TRIAL, &self.trial_kek),
-            Writes::None => { mind::println!("[KEYSTORE] REMEMBERED WI-FI NETWORKS NOT WRITTEN: A DEVICE KEY FOR THIS BOOT ONLY, OR A FILE NOT SET ASIDE (THIS BOOT ONLY)"); return Err(Error::NoKey); }
-        };
-        let mut data = [0u8; kept::FILE_MAX];
-        let len = self.kept.encode(kek, &mut data);
-        let result = fs::mkdir(stored::DIR).and_then(|_| File::create(path)).and_then(|mut file| { file.write_at(0, &data[..len])?; file.flush() });
-        wipe(&mut data);
-        // The change holds in memory until the restart; the caller learns it was not kept (no-key).
-        result.map_err(|error| { mind::println!("[KEYSTORE] REMEMBERED WI-FI NETWORKS NOT WRITTEN: {:?} (THIS BOOT ONLY)", error); Error::NoKey })
-    }
+    // The networks kept, to their file. A network newly kept holds in memory until the restart even when this fails; the
+    // caller learns it was not kept (no-key).
+    fn save(&self) -> Result<(), Error> { write(&self.kept, self.writes, &self.kek, &self.trial_kek) }
 
     // Where a change went, for the log: nothing said for wifi.kept.
     fn place(&self) -> &'static str { if self.writes == Writes::Trial { " IN system/keystore/wifi.trial: THE BOOT IS ON TRIAL" } else { "" } }
@@ -176,8 +179,14 @@ impl Wifi {
     }
 
     pub fn forget(&mut self, pid: u64, ssid: &[u8]) -> Result<bool, Error> {
-        if !self.kept.remove(ssid) { return Ok(false); }
-        self.save()?;
+        // Forgotten only once the file without it is written: after a write that failed the caller may ask again
+        // (000-NET-0133). With nowhere to write, no file has what this boot's memory holds: out of memory is all of it.
+        let forgotten = self.kept.forget(ssid, |left| if self.writes == Writes::None { Ok(()) } else { write(left, self.writes, &self.kek, &self.trial_kek) });
+        match forgotten {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(error) => { mind::println!("[KEYSTORE] WI-FI NETWORK {} STILL KEPT: ITS REMOVAL WAS NOT WRITTEN", Shown(ssid)); return Err(error); }
+        }
         mind::println!("[KEYSTORE] WI-FI NETWORK {} FORGOTTEN FOR PID {}{}", Shown(ssid), pid, self.place());
         Ok(true)
     }
