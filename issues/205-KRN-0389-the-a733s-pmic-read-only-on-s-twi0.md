@@ -1,6 +1,6 @@
 # 205-KRN-0389 — The A733's AXP8191 read only on S_TWI0: a second `sunxi_i2c` instance, for the Wi-Fi rails
 
-**Type:** init (aarch64), review · **Owner:** `KRN`; MOB makes it on its branch, KRN reviews and lands it · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-3.4, MC-12.1
+**Type:** init (aarch64), review · **Owner:** `KRN`; MOB makes it on its branch, KRN reviews and lands it · **Priority:** P2 · **Status:** in review (2026-12-23: made, on 205-KRN-0400's branch; its criteria met on the bench builds, KRN closes it) · **Blocked by:** — · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-3.4, MC-12.1
 
 ## Problem
 
@@ -17,6 +17,16 @@
 
 - Host tests: the tuple, the badge's refusals (another address, a write, another register).
 - On the board: the three values read through the client and the driver's decision, recorded with the build.
+
+## Progress, 2026-12-23
+
+Made by MOB (3fbf38d82, 4f932e565), carried by 205-KRN-0400's branch: `sunxi_i2c#1` on S_TWI0, and `aic8800`'s client badged
+for three registers of the AXP8191.
+
+- **Host tests:** `a733_i2c_host` and `a733_twi_host`: the tuple, and the badge's refusals.
+- **On the board**, 2026-12-16 (205-DRV-0141): `RAILS READ: AXP8191 0x21 0xbc, BLDO5 1800000 UV, CLDO1 1800000 UV`, and the
+  driver went on. For that build only (MC-12.1).
+- **The limit of the badge:** `aic8800` also holds R_PIO's page, whose PL0 and PL1 are this bus (`hwdocs/aic8800.md`).
 
 ## Related
 

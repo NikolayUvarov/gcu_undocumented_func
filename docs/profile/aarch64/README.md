@@ -57,6 +57,19 @@ stream carries physical addresses: with `npu-job`, `a733_npu` and the NPU as
 a bus master are in the TCB for memory, and no isolation of the NPU is
 claimed (KRN's review, variant (b)).
 
+The A733's Wi-Fi (205-KRN-0400, 205-DRV-0141): `init` starts `aic8800` only on the
+Orange Pi 4 Pro's exact SDC1 tuple and with the radio's two rails read on at
+1.8 V. It gets SDC1's page, a client of `sunxi_i2c#1` that reads three PMIC
+registers, a read-only scope of its firmware, `wlan`'s endpoint and, for its
+WLAN_REG_ON pulse on PM1 at each start, R_PIO's whole page; no DMA and no
+line. That page also reaches PL0 and PL1, the bus of the PMIC that feeds the
+board's rails, PL3, the NVMe slot's power, PL10 and PL11, the clock's bus,
+and the Bluetooth pins ([hwdocs/aic8800.md](../../../hwdocs/aic8800.md)).
+So `aic8800` is trusted for all of R_PIO's pins, and no isolation of them is
+claimed ([tcb.md](tcb.md)). Narrowing the grant to PM1's bit is a kernel task
+to come (KRN's review of 2026-12-20). The host tests and the board runs
+named in 205-DRV-0141 are its evidence, each for its own build.
+
 Variants tested as stand-ins for boards (issue 205): `highmem=on` with 6 GiB (RAM, ACPI tables, the ECAM and 64-bit PCI windows above 4 GiB), `gic-version=2` (a GICv2 with GICv2m, the Raspberry Pi 4's kind of GIC), and the boot disk on NVMe.
 
 The experimental A733 SD path (205-MOB-0025, 205-KRN-0344) binds only the
