@@ -72,9 +72,9 @@ The list is a view over the recordings as objects, not a directory tree of its o
 
 - **[269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done)** (2026-12-24): the program `rec`. It records, pauses, marks and stops; the files, their split and their completion after a cut; the host tests and `rec_check` in the `audio` suite.
 - **[269-APP-0271](../issues-done/269-APP-0271-rec-plays-renames-and-keeps-its-recordings.done)** (2026-12-24): the list in `rec`. It plays a recording from any place or mark at 0.5 to 2 times the speed with the pitch kept, renames it with its marks, and keeps the deleted ones for 30 days; `rec_list_check` in the `audio` suite. Copying to another disk stays with `fm`, since `rec` reaches only its own directory.
-- **Next:**
-  1. a FLAC encoder;
-  2. an Opus encoder.
+  - The suites run on 0270 and 0271 together (2026-12-24, x86-64 in QEMU under TCG): `audio` and `shell` passed. `tablet` failed: its check pressed a fixed row of `wm`'s menu for `play`, and `rec` had moved it down by one. `wm` was not reached. 0272 mends the check and runs both again.
+- **[269-APP-0272](../issues-done/269-APP-0272-rec-records-in-flac.done)** (2026-12-24): a FLAC encoder, `mind::flacenc`, and `rec`'s recordings in FLAC when the user chooses it; `rec_flac_check` in the `audio` suite.
+- **Next:** an Opus encoder.
 - **Waits on others:** who may have the microphone and the mark while it is open ([205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md)); a real microphone ([551](551-sound-on-pcs.md)).
 
 ## Related

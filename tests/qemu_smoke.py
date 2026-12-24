@@ -15151,10 +15151,10 @@ def rec_check(args):
             return since
 
         recording, resting = "Space pause  M mark  S stop  Q stop and close", "Space go on  M mark  S stop  Q stop and close"
-        ready = "R record  Enter play  N rename  D delete  T trash  Q close"
+        ready = "R record  Enter play  N rename  D delete  T trash  F format  Q close"
         try:
-            require(vm.command("rec --help"), "rec — a voice recorder: the microphone into WAV files in data/recordings/.")
-            require(vm.command("rec 5x"), "USAGE: REC [TIME] [--mono|--stereo] [--split TIME] [--wav FILE]")
+            require(vm.command("rec --help"), "rec — a voice recorder: the microphone into WAV or FLAC files in data/recordings/.")
+            require(vm.command("rec 5x"), "USAGE: REC [TIME] [--mono|--stereo] [--format wav|flac] [--split TIME] [--wav FILE]")
             require(vm.command("rec --wav nosuch.wav 3"), "[REC] CANNOT READ NOSUCH.WAV: ")
             log = ran("rec --wav known.wav 4")
             require(log, "[REC] 0 RECORDINGS IN data/recordings")
@@ -15305,7 +15305,7 @@ def rec_list_check(args):
             vm.send("rec\n")
             vm.logged("[REC] 2 RECORDINGS IN data/recordings", since, timeout=30)
             require(ANSI.sub("", vm.log[since:]), "[REC] Old.wav: 30 DAYS IN THE TRASH, REMOVED")
-            shown(name, "0:30  mono · 2 marks", "R record  Enter play  N rename  D delete  T trash  Q close")
+            shown(name, "0:30  mono · 2 marks", "R record  Enter play  N rename  D delete  T trash  F format  Q close")
             key(b"\r", f"[REC] PLAYING {name}, 30000 MS, 2 MARKS", 1.5)
             to_mark = re.search(r"\[REC\] FROM (\d+) MS TO 12000 MS", key(b"n", " TO 12000 MS", 1.5))
             assert to_mark and 500 < int(to_mark[1]) < 4000, vm.log[-2000:]
@@ -15370,6 +15370,164 @@ def rec_list_check(args):
     assert len(fast) >= 2 and all(0.4 < length < 0.6 for length in fast), runs
     print(f"PASS: rec's list (269-APP-0271): a recording played from its start, from its mark at 12 s and from a press on the bar at 20 s, each heard at that second's tone; at twice the speed seconds of {', '.join(f'{length:.2f}' for length in fast)} s "
           f"at their own pitch, {stopped[2]} underruns; renamed with its marks, into the trash and back byte for byte; one of the trash removed for good, one whose 30 days were over at the start", flush=True)
+
+
+def flac_samples(data):
+    """The 16-bit samples of one channel in a FLAC stream as `rec` writes it (RFC 9639): a decoder that shares nothing with
+    `mind::flac`. Each block's CRC-16, the stream's length, the sizes of its blocks and its MD5 are checked when it has them."""
+    assert data[:8] == b"fLaC\x80\0\0\x22", data[:8]
+    packed = int.from_bytes(data[18:26], "big")
+    rate, channels, bits, total = packed >> 44, (packed >> 41 & 7) + 1, (packed >> 36 & 31) + 1, packed & (1 << 36) - 1
+    assert (rate, channels, bits) == (48000, 1, 16) and data[8:12] == struct.pack(">HH", 4096, 4096), (rate, channels, bits, data[8:12])
+    table = [0] * 256
+    for i in range(256):
+        crc = i << 8
+        for _ in range(8):
+            crc = (crc << 1 ^ (0x8005 if crc & 0x8000 else 0)) & 0xFFFF
+        table[i] = crc
+    out, at, number, sizes = [], 42, 0, []
+    while at < len(data):
+        text = bin(int.from_bytes(b"\1" + data[at:at + 4096 * 2 + 64], "big"))[3:]
+        place = 0
+
+        def take(count, signed=False):
+            nonlocal place
+            value = int(text[place:place + count], 2) if count else 0
+            place += count
+            return value - (1 << count) if signed and count and value >> count - 1 else value
+
+        assert take(16) == 0xFFF8, (number, at)
+        size, head = take(4), take(4) * 256 + take(8)
+        assert head == 0xA08 and size in (12, 7), (size, head)
+        first = take(8)
+        more = 0 if first < 0x80 else 8 - (first ^ 0xFF).bit_length() - 1
+        coded = first if not more else first & (1 << 6 - more) - 1
+        for _ in range(more):
+            coded = coded << 6 | take(8) & 0x3F
+        assert coded == number, (coded, number)
+        count = 4096 if size == 12 else take(16) + 1
+        take(8)
+        kind = take(8) >> 1
+        if kind == 0:
+            sound = [take(16, True)] * count
+        elif kind == 1:
+            sound = [take(16, True) for _ in range(count)]
+        else:
+            order, by, shift = kind - 8 if kind < 32 else kind - 31, None, 0
+            sound = [take(16, True) for _ in range(order)]
+            if kind < 32:
+                by = ([], [1], [2, -1], [3, -3, 1], [4, -6, 4, -1])[order]
+            else:
+                precision, shift = take(4) + 1, take(5)
+                by = [take(precision, True) for _ in range(order)]
+            assert take(2) == 0
+            parts = 1 << take(4)
+            for part in range(parts):
+                rice = take(4)
+                for _ in range(count // parts - (order if part == 0 else 0)):
+                    ones = text.index("1", place) - place
+                    place += ones + 1
+                    folded = ones << rice | take(rice)
+                    sound.append((folded >> 1 ^ -(folded & 1)) + (sum(c * sound[-1 - i] for i, c in enumerate(by)) >> shift))
+        end = at + (place + 7) // 8
+        crc = 0
+        for byte in data[at:end]:
+            crc = crc << 8 & 0xFFFF ^ table[crc >> 8 ^ byte]
+        assert crc == int.from_bytes(data[end:end + 2], "big"), (number, "CRC-16")
+        sizes.append(end + 2 - at)
+        assert size == 12 or end + 2 == len(data), (number, count, "a short block that is not the last")
+        out += sound
+        at, number = end + 2, number + 1
+    pcm = struct.pack(f"<{len(out)}h", *out)
+    if total:
+        assert total == len(out), (total, len(out))
+    if any(data[26:42]):
+        assert data[26:42] == hashlib.md5(pcm).digest() and (min(sizes), max(sizes)) == (int.from_bytes(data[12:15], "big"), int.from_bytes(data[15:18], "big")), (sizes, data[12:42])
+    return pcm
+
+
+def rec_flac_check(args):
+    """269-APP-0272: rec's recordings in FLAC, on a raw disk of its own. A tone of 1000 + 50 k Hz in its second k stands in
+    for the microphone: 12 s of it recorded in two files, which a decoder of the test's own gives back byte for byte. In
+    the list the first is played from its start and from a press on the bar, heard at the tones of its seconds; FLAC is
+    chosen there by a key, which the next start of rec remembers. A recording whose program is killed is completed then."""
+    if not raw_tools():
+        print("SKIP: rec's FLAC recordings need mkfs.fat and mtools", flush=True)
+        return
+    sound = b"".join(struct.pack("<h", round(12000 * math.sin(2 * math.pi * (1000 + 50 * (i // 48000)) * i / 48000))) for i in range(40 * 48000))
+    source = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(sound), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(sound)) + sound
+    with tempfile.TemporaryDirectory(prefix="smoke-rec-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={"tone.wav": source}, megabytes=124)
+        capture = Path(tempfile.gettempdir()) / "mind-core-rec-flac.wav"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+
+        def ran(command, timeout=90):
+            vm.send(command + "\n")
+            return ANSI.sub("", vm.expect("MIND> ", timeout=timeout, after="[REC] DONE")).replace("\r", "")
+
+        try:
+            log = ran("rec --wav tone.wav --format flac --split 8 12")
+            parts = re.findall(r"\[REC\] INTO data/recordings/(\S+)\n", log)
+            assert len(parts) == 2 and re.fullmatch(r"\d{4}-\d\d-\d\d_\d{4}_\d\d\.flac", parts[0]) and parts[1] == parts[0][:-5] + "-2.flac", log
+            size = re.search(rf"\[REC\] STOPPED: {re.escape(parts[1])} THE LAST, 12000 MS, MONO, 2 FILES, (\d+) BYTES OF SOUND, PEAK -\d+ DBFS, 0 MARKS, SOUND LOST 0 TIMES\n", log)
+            assert size and int(size[1]) < 12 * 96000 * 7 // 10, log
+            since = len(vm.log)
+            vm.send("rec\n")
+            vm.logged("[REC] 2 RECORDINGS IN data/recordings", since, timeout=30)
+            time.sleep(1)
+            shown = "\n".join(screen_text(vm))
+            assert all(canon(text) in shown for text in ("records WAV", "F format", parts[0], "0:08  mono", parts[1], "0:04  mono")), shown
+            vm.send_bytes(b"\r")
+            vm.logged(f"[REC] PLAYING {parts[0]}, 8000 MS, 0 MARKS", since, timeout=10)
+            time.sleep(1.5)
+            # The bar is 156 cells wide from cell 2 on: its cell 98 is 5025 ms.
+            vm.tablet_at((2 + 98) * 8 + 4, 3 * 16 + 8)
+            time.sleep(.1)
+            vm.tablet_click()
+            vm.logged(" TO 5025 MS", since, timeout=10)
+            vm.logged(" UNDERRUNS", since, timeout=30)
+            ended = re.search(rf"\[REC\] PLAYED {re.escape(parts[0])} TO 8000 MS, (\d+) UNDERRUNS", ANSI.sub("", vm.log[since:]))
+            assert ended, vm.log[since:]
+            vm.send_bytes(b"f")
+            vm.logged("[REC] RECORDS FLAC FROM NOW ON", since, timeout=10)
+            time.sleep(.5)
+            shown = "\n".join(screen_text(vm))
+            assert canon("records FLAC") in shown, shown
+            vm.keep("rec-flac", vm.screenshot())
+            vm.send_bytes(b"q")
+            vm.logged("[REC] DONE", since, timeout=10)
+            vm.logged("MIND> ", since, timeout=10)
+            # Remembered: in FLAC without being told. Killed while it records: the next start completes the file.
+            started = re.search(r"PID=(\d+) NAME=rec BACKGROUND", vm.command("run rec --wav tone.wav 30 &"))
+            assert started, vm.log[-1500:]
+            into = re.search(r"\[REC\] INTO data/recordings/(\S+)", vm.program_logs(started[1], "[REC] INTO data/recordings/", tries=120))
+            assert into and into[1].endswith(".flac"), into
+            time.sleep(5)
+            require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+            log = ran("rec --wav tone.wav --format wav 1")
+            cut = re.search(rf"\[REC\] {re.escape(into[1])}: ITS STOP NEVER CAME, COMPLETED WITH (\d+) MS\n", log)
+            assert cut and int(cut[1]) >= 2000 and re.search(r"\[REC\] STOPPED: \S+\.wav, 1000 MS", log), log
+            log = ran("rec --wav tone.wav 1")
+            assert "ITS STOP NEVER CAME" not in log and re.search(r"\[REC\] STOPPED: \S+\.flac, 1000 MS", log), log
+            require(log, "[REC] 4 RECORDINGS IN data/recordings")
+            require(vm.command("sync"), "OK")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-rec-flac.log").write_text(vm.log)
+        from_disk = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/recordings/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        split = [from_disk(name) for name in parts]
+        assert all(any(part[26:42]) for part in split) and [flac_samples(part) for part in split] == [sound[:8 * 96000], sound[8 * 96000:12 * 96000]], "the 12 s are not the source's"
+        torn = flac_samples(from_disk(into[1]))
+        assert torn == sound[:len(torn)] and len(torn) // 96 == int(cut[1]), (len(torn), cut[1])
+        assert from_disk("rec.conf") == b"format=flac\n", from_disk("rec.conf")
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    begins = next(i for i, sample in enumerate(left) if abs(sample) > 1000)
+    seconds = [(hz - 1000) // 50 for hz, _, _ in tone_runs(left, rate, begins, len(left), [1000 + 50 * k for k in range(40)]) if hz]
+    assert seconds[0] == 0 and seconds[-3:] == [5, 6, 7] and seconds[:-3] == list(range(len(seconds) - 3)), seconds
+    print(f"PASS: rec in FLAC (269-APP-0272): 12 s of a known sound in two files decoded byte for byte by the test's own decoder, {int(size[1]) * 100 / (12 * 96000):.0f} % of the sound's bytes; played from the start and from a press on the bar at 5 s, "
+          f"heard at the tones of its seconds, {ended[1]} underruns; FLAC chosen in the list and remembered; killed while it recorded, completed at the next start with {cut[1]} ms", flush=True)
 
 
 def play_files(disk):
@@ -27795,8 +27953,12 @@ def tablet_suite(vm, wav):
     start = len(vm.log)
     assert "MODE=MENU" in click(100, 16, "MODE=MENU", button="right")  # above beep's window, where it was dragged
     vm.tablet_at(103 * 8 + 4, 21 * 16 + 8)
-    time.sleep(.2)
-    pid = re.search(r"\[WM\] STARTED play PID (\d+)", click(127, 25, "[WM] STARTED play PID"))[1]
+    time.sleep(.3)
+    # Its row in the list beside the menu, which grows with the programs there are.
+    rows = [y for y, row in enumerate(screen_text(vm)) if re.search(rf"\b{canon('play')}\b", row[120:140])]
+    vm.serial(enter=False)
+    assert len(rows) == 1 and 21 < rows[0] < 30, rows
+    pid = re.search(r"\[WM\] STARTED play PID (\d+)", click(127, rows[0], "[WM] STARTED play PID"))[1]
     window = re.search(fr"\[WM\] WINDOW (\d+) PID {pid} ", logged(vm, start, f"PID {pid} TEXT"))[1]
 
     def shown(text):
@@ -30850,6 +31012,7 @@ def main():
                 play_check(args, disk)  # 268-APP-0255, on AC'97 and HD Audio
                 rec_check(args)  # 269-APP-0270, on a raw disk of its own
                 rec_list_check(args)  # 269-APP-0271, on another
+                rec_flac_check(args)  # 269-APP-0272, on a third
             if suite == "ttsneural":  # 252-APP-0128: with a model disk of its own; named only, in no gate group
                 tts_neural_suite(args, disk)
                 continue

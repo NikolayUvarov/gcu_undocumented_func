@@ -22,6 +22,8 @@ pub enum Act {
     Back, On, Slower, Faster, MarkBefore, MarkAfter,
     /// A new name is asked for, taken, or not.
     Rename, Named, Leave,
+    /// The other kind of files for the next recordings.
+    Format,
     /// The trash instead of the recordings, and back; the one under the cursor into it, out of it, or gone for good.
     Trash, Delete, Restore,
 }
@@ -36,8 +38,8 @@ impl Doing {
     // `any`: there is something in the list.
     fn buttons(self, any: bool) -> Buttons<Act> {
         match self {
-            Doing::Nothing if any => &[("R record", Act::Record), ("Enter play", Act::Play), ("N rename", Act::Rename), ("D delete", Act::Delete), ("T trash", Act::Trash), ("Q close", Act::Quit)],
-            Doing::Nothing => &[("R record", Act::Record), ("T trash", Act::Trash), ("Q close", Act::Quit)],
+            Doing::Nothing if any => &[("R record", Act::Record), ("Enter play", Act::Play), ("N rename", Act::Rename), ("D delete", Act::Delete), ("T trash", Act::Trash), ("F format", Act::Format), ("Q close", Act::Quit)],
+            Doing::Nothing => &[("R record", Act::Record), ("T trash", Act::Trash), ("F format", Act::Format), ("Q close", Act::Quit)],
             Doing::Recording => &[("Space pause", Act::Pause), ("M mark", Act::Mark), ("S stop", Act::Stop), ("Q stop and close", Act::Quit)],
             Doing::Paused => &[("Space go on", Act::Pause), ("M mark", Act::Mark), ("S stop", Act::Stop), ("Q stop and close", Act::Quit)],
             Doing::Playing => &[("Space pause", Act::Pause), ("← 10 s", Act::Back), ("→ 10 s", Act::On), ("- slower", Act::Slower), ("+ faster", Act::Faster), ("B mark before", Act::MarkBefore), ("N next mark", Act::MarkAfter), ("S stop", Act::Stop), ("Q close", Act::Quit)],
@@ -67,6 +69,8 @@ pub struct View {
     term: Option<Terminal>, pub now: Now, pub kept: Vec<Kept>,
     /// What became of the last thing asked, until the next.
     pub said: String,
+    /// The kind of files the next recordings are.
+    pub records: String,
     /// The new name being typed.
     pub naming: Option<InputLine>,
     list: ListState, frame: usize, cols: usize, room: usize, button: Press, moved: bool,
@@ -76,7 +80,7 @@ impl View {
     pub fn open(info: &BootInfo) -> Self {
         let mut term = Terminal::open(info, "rec");
         if let Some(term) = term.as_mut() { mind::input::pointer(true); term.show_pointer(true); }
-        Self { term, now: Now::default(), kept: Vec::new(), said: String::new(), naming: None, list: ListState::default(), frame: 0, cols: 0, room: 0, button: Press::default(), moved: false }
+        Self { term, now: Now::default(), kept: Vec::new(), said: String::new(), records: String::new(), naming: None, list: ListState::default(), frame: 0, cols: 0, room: 0, button: Press::default(), moved: false }
     }
 
     /// Whether there is a screen, and so keys to be told by.
@@ -180,7 +184,8 @@ impl View {
         if 2 < bottom {
             let time = match now.doing { Doing::Nothing | Doing::Trash => String::from(sign), _ => format!("{}  {}", sign, names::clock(now.ms)) };
             let end = x + grid.text_max(x, 2, &time, width, style);
-            grid.text_max(end + 2, 2, &now.detail, (x + width).saturating_sub(end + 2), theme.dim);
+            let detail = if now.doing == Doing::Nothing && !self.records.is_empty() { format!("records {}", self.records) } else { now.detail.clone() };
+            grid.text_max(end + 2, 2, &detail, (x + width).saturating_sub(end + 2), theme.dim);
         }
         if now.doing.plays() {
             let (length, marks) = &now.bar;

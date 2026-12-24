@@ -137,6 +137,9 @@ pub mod vt; // a VT100 and xterm terminal emulator for telnet and ssh (265-APP-0
 #[cfg(feature = "alloc")]
 pub mod flac; // FLAC decoded from memory for the audio player (268-APP-0253)
 #[cfg(feature = "alloc")]
+pub mod flacenc; // sound into FLAC for the recorder (269-APP-0272)
+pub mod md5;
+#[cfg(feature = "alloc")]
 pub mod resample; // music to 48 kHz for the audio player (268-APP-0254)
 #[cfg(feature = "alloc")]
 pub mod stretch; // sound faster or slower at its own pitch (269-APP-0271)
