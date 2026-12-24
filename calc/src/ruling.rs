@@ -198,12 +198,12 @@ pub fn made(which: Which, form: &Form, was: Option<&Rule>, area: Area, book: &Bo
         (Which::Error(error), _) => when(Test::Error(error)),
         (Which::Day(span), _) => when(Test::Day(span)),
         (Which::Bars(_), Some(Kind::Bar(bar))) => Kind::Bar(Bar { alone, ..bar.clone() }),
-        (Which::Signs(_), Some(Kind::Signs { set, marks, .. })) => Kind::Signs { set: set.clone(), marks: marks.clone(), alone },
+        (Which::Signs(_), Some(Kind::Signs { set, marks, reversed, .. })) => Kind::Signs { set: set.clone(), marks: marks.clone(), alone, reversed: *reversed },
         (_, Some(kind)) => kind.clone(),
         (Which::Colours([low, middle, high]), None) => Kind::Scale(Vec::from([(Mark::Least, *low), (Mark::Percentile(50.0), *middle), (Mark::Most, *high)])),
         (Which::Colours(colours), None) => Kind::Scale([Mark::Least, Mark::Most].into_iter().zip(colours.iter().copied()).collect()),
         (Which::Bars(ink), None) => Kind::Bar(Bar { from: Mark::LeastOr0, to: Mark::MostOr0, ink, below: 0xE04040, shortest: 0.0, longest: 1.0, axis: Axis::Zero, alone, kept: Vec::new() }),
-        (Which::Signs(set), None) => Kind::Signs { set: set.into(), marks: Vec::from([Mark::Percent(0.0), Mark::Percent(33.0), Mark::Percent(67.0)]), alone },
+        (Which::Signs(set), None) => Kind::Signs { set: set.into(), marks: Vec::from([Mark::Percent(0.0), Mark::Percent(33.0), Mark::Percent(67.0)]), alone, reversed: false },
     };
     Ok(Some(Rule { kind, ..rule }))
 }

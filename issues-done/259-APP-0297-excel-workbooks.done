@@ -1,0 +1,47 @@
+# 259-APP-0297 — Excel workbooks in `calc` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.3, MC-11.5, MC-12.1, MC-12.3
+
+The ninth step of [259](../issues/259-spreadsheet.md), after [formats by conditions](259-APP-0296-formats-by-conditions.done).
+
+## Problem
+
+Most tables people send are Excel's `.xlsx`. `calc` refused them, and a table made in it could be given to somebody with Excel only as `.ods` or CSV.
+
+## Plan
+
+- Read and write `.xlsx` with all that `calc` keeps in an `.ods` file: values, formulas, formats, looks, conditions, filters, names, widths, frozen lines.
+- Say what of a file is not kept, on reading as well as before saving, as with `.ods`.
+
+## Acceptance criteria
+
+- Workbooks of Excel and of other programs are read as LibreOffice reads them; what is otherwise is explained.
+- What `calc` writes is right by the standard's schema, and LibreOffice reads it as the same book.
+- A damaged file is refused or read in part, and never stops the program.
+- `.xlsb`, `.xls` and files with a password are refused by what they are.
+
+## Resolution
+
+- **Reading** (`xlsx.rs`, `xlsx_styles.rs`, `xlsx_tables.rs`): documents are found by the package's relations, not by usual names. Shared formulas, days from 1904, inline and shared texts, colours of themes with tints, styles of rows and columns, hidden rows and frozen lines are understood. A formula `calc` cannot read stays as its value, and that is told.
+- **Writing:** the same book. A name Excel knows only with `_xlfn.` gets it, a function that counts otherwise there (`CEILING`, `FLOOR`) is written as the one that counts as ours, and arguments Excel must have are put in.
+- **Formulas** (`formula.rs`): Excel's own way of writing them beside ours and OpenFormula's; one tree for all three.
+- **Conditions** (`xlsx_rules.rs`): all kinds of Excel 2007 and bars, scales and signs, with the later extension. In Excel the conditions a cell meets add up, in LibreOffice the first one gives its look: a rule now says which is meant, and each file is written so that its program shows the same.
+- **Filters** (`xlsx_filters.rs`): a sheet's own filter and those of its tables.
+- **Shared with `.ods`** (`package.rs`): opening an archive with its limits, and what an opened book is.
+- **Fractions** (`# ?/?`, `# ??/??`, `# ?/8`) are a format now; workbooks have them.
+- **In the program:** the file stays of the kind it is; "Save as" goes by the name. `fm` opens `.xlsx`, `.xlsm`, `.xltx` and `.xltm` in `calc`.
+- **Found on the way:** `CEILING(-5;2)` was an error, as OpenFormula has it, while Excel and LibreOffice give -4. A cell at `A0` in a damaged file overflowed a subtraction.
+
+What an `.xlsx` has to have for LibreOffice, what readers meet in other people's files, and each difference found are in [knowledge/49](../knowledge/49-spreadsheets.md).
+
+**Tests:**
+- `tests/calc_files_host.rs`: 22 pass and 1 is run by hand, six new: ours read as the same book, 400 random books with conditions there and back, a workbook made by hand with cells in every way, LibreOffice's `.ods` and `.xlsx` of one book against each other, formulas in Excel's writing there and back, damaged workbooks. The last was also run by hand with 3000 damages for each document of three workbooks, more than 100 000 in all: no panic.
+- `tests/calc_host.rs`: 24 pass, `tests/calc_screen_host.rs`: 22, `tests/fm_host.rs`: 24, with fractions, an `.xlsm` opened, changed and saved, a wrong name and a password among them.
+- 142 workbooks, 140 of them other people's, against LibreOffice 24.2.7: 288 334 cells. Values differ where LibreOffice drops empty texts, computes pivot tables again, or has no other file to look in, and in 5 cells more; formulas only in the capitals of a name. What `calc` wrote of them has no error by ECMA-376's schema (813 parts), nor have 160 random books with conditions (800 parts); LibreOffice and openpyxl open them.
+- 500 000 cells are written in 0.57 s and read in 0.52 s on the host.
+- Both architectures build without warnings (2 598 768 bytes on x86-64, 2 353 640 on AArch64).
+- `calc_xlsx_check` of the QEMU suite `edit`: LibreOffice's workbook opened with what of it is not shown, a new one saved and its formula found in the file on the host, an `.ods` book with conditions saved as `.xlsx` and read again. The whole suite ran here on 2026-12-24 (x86-64, 4 CPUs, no KVM), with this `calc` and `fm` in the image of 3b8c6d65a: exit 0.
+
+**Not checked:** Excel itself, which was not at hand: that it opens our files is concluded from the schema, from LibreOffice and from openpyxl. A real machine; AArch64 in QEMU.
+
+**Left for later:** charts, notes, links and merged cells of a workbook are told and not kept, as with `.ods`; so are macros. Files are still read in the program itself, not in a parser session (MC-11.11).

@@ -7,7 +7,7 @@ use crate::book::Book;
 use crate::dates;
 use crate::eval::Eval;
 use crate::face::{Face, Kept, Side};
-use crate::formula::{Area, At, Formula, Operator, Shift};
+use crate::formula::{Area, At, Expression, Formula, Operator, Shift};
 use crate::maths;
 use crate::value::{general, same, Locale, Value};
 use alloc::collections::BTreeMap;
@@ -24,13 +24,13 @@ pub struct Rule { /** The cells it is for, none of them twice. */ pub areas: Vec
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
-    /// Cells that pass the test look so; the first such rule goes for a cell.
+    /// Cells that pass the test look so; the first such rule goes for a cell, and what others do with it is as [`Then`] says.
     When(Test, Rc<Paint>),
     /// The colour behind a number, from the least value's to the greatest's.
     Scale(Vec<(Mark, u32)>),
     Bar(Bar),
     /// A sign before a number by the greatest mark it reaches; `alone`: the number is not shown.
-    Signs { set: Rc<str>, marks: Vec<Mark>, alone: bool },
+    Signs { set: Rc<str>, marks: Vec<Mark>, alone: bool, /** The largest get the set's first sign: only Excel's files say so. */ reversed: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,9 +65,28 @@ pub enum Axis { /** Bars of numbers below 0 go to the left. */ #[default] Zero, 
 
 /// What a condition changes of a cell's look: what it says nothing of stays as it is.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Paint { /** The file's name for it. */ pub name: Rc<str>, pub bold: Option<bool>, pub slanted: Option<bool>, pub side: Option<Side>, pub ink: Option<Option<u32>>, pub ground: Option<Option<u32>>, /** Of numbers. */ pub format: Option<Rc<str>>, pub kept: Kept }
+pub struct Paint { /** The file's name for it. */ pub name: Rc<str>, pub bold: Option<bool>, pub slanted: Option<bool>, pub side: Option<Side>, pub ink: Option<Option<u32>>, pub ground: Option<Option<u32>>, /** Of numbers. */ pub format: Option<Rc<str>>, pub kept: Kept,
+    pub then: Then }
+
+/// Which of the rules after this one go for a cell that has passed its test.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Then { /** Scales, bars and signs, as in LibreOffice. */ #[default] Marks, /** All, as in Excel: a look by a condition has what those before say nothing of. */ All, /** None: Excel's "stop if true". */ Nothing }
+impl Then { fn takes(self, rule: &Rule) -> bool { match self { Self::Marks => !matches!(rule.kind, Kind::When(..)), Self::All => true, Self::Nothing => false } } }
+
+impl Rule {
+    /// Whether some cell would look otherwise if other rules of `later`, those after this one, went for it.
+    pub fn differs(&self, later: &[Rc<Rule>], then: Then) -> bool {
+        let Kind::When(_, paint) = &self.kind else { return false };
+        later.iter().any(|rule| paint.then.takes(rule) != then.takes(rule) && rule.areas.iter().any(|area| self.areas.iter().any(|own| meet(*own, *area).is_some())))
+    }
+}
 
 impl Paint {
+    // Both on one cell, this one first.
+    fn with(&self, next: &Self) -> Self {
+        let kept = self.kept.iter().chain(next.kept.iter().filter(|(at, _)| self.kept.iter().all(|(own, _)| own != at))).cloned().collect();
+        Self { name: self.name.clone(), bold: self.bold.or(next.bold), slanted: self.slanted.or(next.slanted), side: self.side.or(next.side), ink: self.ink.or(next.ink), ground: self.ground.or(next.ground), format: self.format.clone().or_else(|| next.format.clone()), kept, then: next.then }
+    }
     pub fn over(&self, face: &Face) -> Face {
         let mut face = face.clone();
         if let Some(bold) = self.bold { face.bold = bold; }
@@ -215,7 +234,7 @@ impl Kind {
             }, paint.clone()),
             Kind::Scale(marks) => Kind::Scale(marks.iter().map(|(its, colour)| (mark(its), *colour)).collect()),
             Kind::Bar(bar) => Kind::Bar(Bar { from: mark(&bar.from), to: mark(&bar.to), ..bar.clone() }),
-            Kind::Signs { set, marks, alone } => Kind::Signs { set: set.clone(), marks: marks.iter().map(mark).collect(), alone: *alone },
+            Kind::Signs { set, marks, alone, reversed } => Kind::Signs { set: set.clone(), marks: marks.iter().map(mark).collect(), alone: *alone, reversed: *reversed },
         })
     }
 }
@@ -285,7 +304,8 @@ impl Facts {
 }
 
 fn number(value: &Value) -> Option<f64> { match value { Value::Number(number) => Some(*number), Value::Logical(logical) => Some(*logical as u8 as f64), _ => None } }
-fn text(value: &Value) -> Option<String> { match value { Value::Text(text) => Some(String::from(&**text)), Value::Empty => Some(String::new()), value => number(value).map(|number| general(number, 15, Locale::default())) } }
+// A cell's text for tests of texts: that which is seen, where LibreOffice has 1 for TRUE.
+pub(crate) fn text(value: &Value) -> Option<String> { match value { Value::Text(text) => Some(String::from(&**text)), Value::Empty => Some(String::new()), Value::Logical(logical) => Some(String::from(if *logical { "TRUE" } else { "FALSE" })), value => number(value).map(|number| general(number, 15, Locale::default())) } }
 
 /// What was found out of a sheet's rules, for as long as nothing changes: `version` and the sheet say of what.
 #[derive(Debug, Default)]
@@ -319,12 +339,17 @@ impl<'a> Dresser<'a> {
             if !rule.has(at) { continue; }
             let its = number(self.book.value(at));
             match &rule.kind {
-                Kind::When(test, paint) => if dress.paint.is_none() && self.passes(index, rule, test, at) { dress.paint = Some(paint.clone()); },
+                Kind::When(test, paint) => if dress.paint.as_ref().is_none_or(|before| before.then == Then::All) && self.passes(index, rule, test, at) {
+                    let paint = match dress.paint.take() { None => paint.clone(), Some(before) => Rc::new(before.with(paint)) };
+                    let ends = paint.then == Then::Nothing;
+                    dress.paint = Some(paint);
+                    if ends { break; }
+                },
                 Kind::Scale(marks) => if let Some(number) = its.filter(|_| dress.ground.is_none()) { dress.ground = self.colour(index, rule, marks, number, at); },
                 Kind::Bar(bar) => if let Some(number) = its.filter(|_| dress.bar.is_none()) { dress.bar = self.bar(index, rule, bar, number, at); dress.alone |= bar.alone; },
-                Kind::Signs { set, marks, alone } => if let Some(number) = its.filter(|_| dress.sign.is_none()) {
+                Kind::Signs { set, marks, alone, reversed } => if let Some(number) = its.filter(|_| dress.sign.is_none()) {
                     let reached = marks.iter().skip(1).take_while(|mark| self.mark(index, rule, mark, at).is_some_and(|mark| number >= mark)).count();
-                    dress.sign = Some(sign(set, reached, marks.len()));
+                    dress.sign = Some(sign(set, if *reversed { marks.len().max(1) - 1 - reached } else { reached }, marks.len()));
                     dress.alone |= alone;
                 },
             }
@@ -354,7 +379,10 @@ impl<'a> Dresser<'a> {
                 (if turned.is_gt() { to.is_ge() && from.is_le() } else { from.is_ge() && to.is_le() }) == *inside
             }
             Test::Text(has, formula) => {
-                let (Some(cell), Some(what)) = (text(cell), self.value(formula, at).and_then(|value| text(&value))) else { return false };
+                // A place where the text to look for is still to be typed has no 0 in it: as in Excel, it is in every text.
+                let nothing = matches!(&formula.expression, Expression::Range(range) if range.area(at).and_then(|area| area.single()).is_some_and(|place| *self.book.value(place) == Value::Empty));
+                let what = if nothing { Some(String::new()) } else { self.value(formula, at).and_then(|value| text(&value)) };
+                let (Some(cell), Some(what)) = (text(cell), what) else { return false };
                 let (cell, what) = (cell.to_lowercase(), what.to_lowercase());
                 match has { Has::Within => cell.contains(&what), Has::Not => !cell.contains(&what), Has::Begins => cell.starts_with(&what), Has::Ends => cell.ends_with(&what) }
             }
