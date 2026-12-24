@@ -1,0 +1,36 @@
+# 000-APP-0302 — `wm` places a new window at its program's size, not at its room — done
+
+**Type:** tools (`wm/`, `tests/latewin_stub/`, `tests/qemu_smoke.py`, `scripts/x86_fixtures.sh`, `scripts/build_aarch64.sh`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Asked by:** `KRN` (2026-12-24, after round 258's trial) · **Roadmap:** application environments · **Constitution:** MC-12.2
+
+## Problem
+
+- `mind::windowed::open` asks the broker for a window with its whole room (the screen's size since `window.wit` 2.1), and writes the title and the size into the surface a moment later.
+- A `wm` that looks in between took the window at its room and without a title. In round 258's trial `clock` came as `PIXELS 1280X800 ""` and got a whole quarter of the screen, 80 × 24 cells, which it kept, where 320 × 176 pixels need 42 × 13.
+- For the user, a small window sometimes opened as large as a quarter of the screen. Alt+0 ("fit to content") gave it the frame of its room as well, since `wm` keeps the size it first saw.
+
+## Plan
+
+1. A new window without a title whose size fills all of its surface's memory is not taken yet. `wm` looks again every 250 ms, as it does with a surface the broker cannot lend yet.
+2. A second after `wm` first saw it, the window is taken as it is.
+3. A window with a saved place is taken at once: another `wm` showed it before.
+
+## Acceptance criteria
+
+- A program that says its title and size late gets the frame of that size.
+- A program that never says them gets its window all the same.
+
+## Resolution
+
+- `wm/src/desk.rs`: `is_unset`, the rule by itself, and `UNSET_MS`. `wm/src/main.rs`, `sync`: the title is read before the size, and the lease and the wake endpoint of a window that waits are given back until the next look.
+- `tests/latewin_stub`: a test program that asks for a window with room for 800 × 480 and says its title and its size, 160 × 96, 400 ms later, or never. `scripts/x86_fixtures.sh` and `scripts/build_aarch64.sh --fixtures` build it.
+- Host test in `tests/wm_host.rs`; `late_window` in the `wm` suite.
+- **Tested here (2026-12-24, x86-64, QEMU without KVM):**
+  - `late_window` with `wm` as it was: `800X480 ""` in 80 × 24 cells, so the check fails. With this change: 160 × 96, said 411 ms after the program's start, in 22 × 8 cells; the program that never says its size came at 800 × 480.
+  - `wm_host`: 96 tests. Both architectures build without warnings.
+  - The whole suites `wm` and `tablet`: running when this was committed.
+- **Not done:** the title is still written before the size in `libmind`, so a `wm` that looks between those two writes sees a title and the room. The order is asked of `KRN` in [requests-KRN.md](../issues/requests-KRN.md).
+- **Not run:** aarch64 in QEMU.
+
+## Related
+
+[000-APP-0073](000-APP-0073-two-races-in-the-wm-suite.done) (a title written after `wm` took the window), [268-APP-0269](268-APP-0269-play-from-the-menu-shows-a-window.done), [100005-KRN-0413](../issues/100005-KRN-0413-one-screens-whole-raster-for-a-pixel-window.md).

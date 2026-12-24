@@ -90,9 +90,10 @@
 - **2026-12-24, [259-APP-0298](../issues-done/259-APP-0298-calc-for-scripts.done):** `calc FILE --line …` for scripts: values, a sheet as CSV, a book as another kind of file. `TODAY()` had been 30 years late since 0288 and is right now.
 - **2026-12-24, [259-APP-0299](../issues-done/259-APP-0299-large-sheets-in-the-system.done):** a sheet of 100 000 rows and 200 000 formulas had ended the program in the system, where small objects have 12 MiB in all. The cells of a column lie in large parts now: it opens in 6 to 8 s in QEMU and is computed again in under a second, and a million numbers open.
 - **2026-12-24, [259-APP-0300](../issues-done/259-APP-0300-charts.done):** charts of columns, bars, lines, a pie and points, each in a window of its own in `wm`, as lines of text in the console, kept in the `.ods` file as LibreOffice has them.
-- **2026-12-24, [259-APP-0301](../issues-done/259-APP-0301-charts-in-workbooks.done):** charts read from and written into `.xlsx`, tried on 433 charts out of Excel's own files. Not opened in Excel itself.
+- **2026-12-24, [259-APP-0301](../issues-done/259-APP-0301-charts-in-workbooks.done):** charts read from and written into `.xlsx`, tried on 433 charts out of Excel's own files. Not opened in Excel itself. The whole suites `edit` and `wm` pass with it.
 - **Open:** 400 000 different texts still end the program, until the heap gives small objects more (000-KRN-0444, made on KRN's branch, after round 258).
-- **Next:** files read in a parser session.
+- **Next:** a CSV's separator and encoding chosen by hand, the dialogs' buttons by touch, borders set by hand.
+- **Waits:** files read in a worker that holds only their bytes (MC-11.11): asked of `KRN` in [requests-KRN.md](requests-KRN.md).
 
 ## Acceptance criteria
 

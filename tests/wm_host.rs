@@ -68,7 +68,7 @@ mod bands;
 mod cellpaint;
 
 use abi::*;
-use desk::{Action, Content, Desk, Hit, Mode, Win, Wm};
+use desk::{is_unset, Action, Content, Desk, Hit, Mode, Win, Wm, UNSET_MS};
 use menu::{catalogue, Item, Kind};
 use keys::{event, Key};
 use tui::{Cell, Grid, Rect, DARK};
@@ -113,6 +113,16 @@ fn new_windows_take_the_quarters_then_cascade() {
     let mut small = Desk::new(80, 25);
     small.add(pixels(1, "dzen-clock", 400, 320));
     assert_eq!(rect(&small, 1), (0, 1, 40, 11));
+}
+
+// 000-APP-0302: a window just made, as large as its memory and without a title, is not placed before its program says both.
+#[test]
+fn a_new_window_waits_for_its_programs_title_and_size() {
+    assert!(is_unset("", true, 0));
+    assert!(is_unset("", true, UNSET_MS - 1));
+    assert!(!is_unset("", true, UNSET_MS), "a program that says neither gets its window all the same");
+    assert!(!is_unset("clock", true, 0), "a window with a title may be as large as its memory");
+    assert!(!is_unset("", false, 0), "a window of its own size may have no title");
 }
 
 #[test]
