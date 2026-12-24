@@ -58,6 +58,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [41-speech-faster-and-slower-at-its-pitch.md](41-speech-faster-and-slower-at-its-pitch.md) | How `rec` plays speech at 0.5 to 2 times its speed with its pitch kept (WSOLA): the lengths chosen and why, the pitch and the length measured, and what nobody has listened to yet |
 | [42-reading-plain-texts.md](42-reading-plain-texts.md) | How `read` tells an old Russian encoding from the bytes and how short a text may be for it; telling prose broken at a column from verse, measured on eight books; where a word may be broken in Russian and English, and the licences of TeX's patterns |
 | [43-fictionbook-files.md](43-fictionbook-files.md) | FictionBook 2: its schema in short, what 29 books of one library use of it and how one of them is broken; reading XML that is not well formed, pictures on a screen of cells, and what an FB2 book costs to open |
+| [44-progressive-jpeg.md](44-progressive-jpeg.md) | Progressive JPEG read with its scans side by side, so that one row of coefficients is held; what a file may do to such a decoder; how it was checked against libjpeg, and its times |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

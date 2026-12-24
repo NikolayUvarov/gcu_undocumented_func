@@ -233,8 +233,8 @@ impl View {
         let (Some((screen, x0, y0)), Some(cell)) = (self.term.screen(), self.term.cell()) else { return };
         let grid = self.term.grid();
         for drawn in &self.drawn {
-            // An eighth of a progressive one has no more dots than the cells show.
-            let Some(Ok(picture)) = self.pictures.get(drawn.link, drawn.most).filter(|read| read.as_ref().is_ok_and(|picture| picture.whole())) else { continue };
+            // A coarse one has no more dots than the cells show.
+            let Some(Ok(picture)) = self.pictures.get(drawn.link, drawn.most).filter(|read| read.as_ref().is_ok_and(|picture| !picture.coarse)) else { continue };
             let left = ((drawn.cols * cell.0).saturating_sub(picture.width) / 2, (drawn.rows * cell.1).saturating_sub(picture.height) / 2);
             for row in drawn.lines.clone() {
                 for column in 0..drawn.cols {

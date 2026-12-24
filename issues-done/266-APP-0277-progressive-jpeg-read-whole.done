@@ -1,0 +1,35 @@
+# 266-APP-0277 — Progressive JPEGs read whole — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.3, MC-11.4, MC-11.5, MC-12.2
+
+Named as not done by [266-APP-0276](266-APP-0276-the-pictures-of-fb2-books-in-read.done), and by [268-APP-0265](268-APP-0265-progressive-jpeg-covers.done) and [000-APP-0050](000-APP-0050-wm-background-pictures-and-pattern-settings.done) before it.
+
+## Problem
+
+`mind::jpegdec` reads baseline JPEGs, and of a progressive one only an eighth of its size. Pictures from the web are often progressive: in a book they show coarsely, small covers have fewer dots than there is room for, and `wm` refuses them as a background.
+
+## Plan
+
+- **The scans side by side,** a row of blocks of each at a time, so that no more than one row's coefficients are held (MC-11.4). The usual way holds the whole picture's.
+- **`decode` keeps refusing them,** as a camera's frames go through it: a file of many scans costs a pass over the picture for each.
+- `read`, `play` and `wm` read them.
+
+## Acceptance criteria
+
+- Progressive files decode to the very pixels of baseline files with the same coefficients: libjpeg's, and files of random scans.
+- Damaged files are refused without a panic; the number of scans is bounded.
+- In QEMU: a progressive cover compared pixel by pixel.
+
+## Resolution
+
+- **`libmind/src/jpegdec.rs`:** `progressive`. `preview` now goes the same way with the first scans alone, and gives what it gave. The baseline and the progressive decoder share the step from samples to pixels; `decode` gives the same pixels as before in the same time (57 ms and 55 ms for 3000 by 2000 on the host).
+- **`libmind/src/picture.rs`** takes the eighth only where it is enough for the dots wanted, or where a damaged file gives no more (`coarse`).
+- **`wm/src/background.rs`:** a progressive JPEG covers the desktop.
+- **Tests** (host, x86-64):
+  - `tests/progressive_host.rs` (new): 600 random pictures with random scans, up to 40 and more in a file, against their baseline twins; Pillow's files against theirs; refusals by name; damaged files. 400 000 damaged files with another seed passed once.
+  - `image_host` 11, `play_host` 31, `wm_host` 95, `read_host` 21, `video_host` 8.
+  - Not in the repository: libjpeg-turbo 3.2.0 read 300 of our pairs, with equal pixels in each.
+  - QEMU x86-64 (TCG): the cover of `read_book_check`'s book is progressive now, and has its pixels on the screen. Looked at by eye: a progressive picture among a book's words, and one of 2400 by 1500 as `wm`'s background.
+- **What was learned** is in [knowledge/44](../knowledge/44-progressive-jpeg.md).
+
+**Not run:** the `wm` suite; AArch64 in QEMU; a real machine. `read`, `play` and `wm` build for AArch64.

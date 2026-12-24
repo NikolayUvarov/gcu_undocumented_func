@@ -708,7 +708,7 @@ fn bmp(data: &[u8], rows: &mut dyn FnMut(usize, &[u32])) -> Result<(), &'static 
     Ok(())
 }
 
-/// The picture in `data` (a BMP, a PNG or a baseline JPEG, told by its first bytes) scaled to cover `frame` of
+/// The picture in `data` (a BMP, a PNG or a JPEG, told by its first bytes) scaled to cover `frame` of
 /// `width` × `height` pixels, transparency over DARK; why not when it cannot be read.
 pub fn cover(data: &[u8], frame: &mut [u32], width: usize, height: usize) -> Result<(), &'static str> {
     if width == 0 || height == 0 || frame.len() < width * height { return Err("no frame to cover"); }
@@ -721,7 +721,10 @@ pub fn cover(data: &[u8], frame: &mut [u32], width: usize, height: usize) -> Res
     match data[0] {
         b'B' => bmp(data, &mut take)?,
         0x89 => { png::decode(data, DARK, LIMIT, &mut take)?; }
-        _ => { jpegdec::decode(data, LIMIT, &mut take)?; }
+        _ => match jpegdec::decode(data, LIMIT, &mut take) {
+            Err(jpegdec::PROGRESSIVE) => { jpegdec::progressive(data, LIMIT, &mut take)?; }
+            decoded => { decoded?; }
+        },
     }
     cover.flush();
     Ok(())
