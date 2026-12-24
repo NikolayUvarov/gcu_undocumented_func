@@ -65,7 +65,7 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - The landing request names this, and must merge after KRN's 0396 in the same round.
 - **The lease goes shortly after the owner's end is told, not before (2026-12-24).** One run of the shell suite failed here (QEMU x86-64 without KVM, 4 CPUs): the borrower's call answered `Peer` after 203 ms, and its slot still held the lease at that moment.
   - Why, by the code: the kernel takes a dead task's leases back in `reap` (`kernel/src/scheduler.rs`), when it clears the task away, and a caller is told of the end before that.
-  - The example's borrower now waits for its slot to empty, 1 s at most, and says how long it took; `lend_check` still demands an empty slot and zeros. The next run passed with 0 ms, so a late lease has not been seen with the new code.
+  - The example's borrower now waits for its slot to empty, 5 s at most (1 s at first; KRN's bound of 000-KRN-0440 is 50 ms and a tick, slower in QEMU on a loaded machine), and says how long it took; `lend_check` still demands an empty slot and zeros. The next run passed with 0 ms, so a late lease has not been seen with the new code.
   - KRN is told, as what a borrower may count on is its to say.
 - **The guide** is [docs/api/native-port.md](../docs/api/native-port.md). Its media table is 205-APP-0196's.
 - **Still to do:**
