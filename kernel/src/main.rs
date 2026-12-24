@@ -55,9 +55,6 @@ mod firmware;
 mod frames;
 #[path = "../../bootloader/src/elf_reloc.rs"]
 mod elf_reloc;
-#[path = "../../libmind/src/sha256.rs"]
-#[allow(dead_code)]
-mod sha256;
 mod input;
 mod klog;
 mod report;

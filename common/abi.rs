@@ -118,11 +118,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 56: SPAWN_RUNTIME (64) loads a second image, a runtime, at USER_RUNTIME and starts the task there with the program's
 // place in RuntimeInfo at RUNTIME_OFFSET; SYSCALL_UD_ENTRY (75) sends the task's own #UD to an entry in that runtime,
 // x86_64 only (000-KRN-0430).
+// ABI 57: SPAWN's arg2 carries an image number, by which the spawner's children share read-only segments; the kernel
+// hashes no program (000-KRN-0434).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 56;
+pub const ABI_VERSION: u32 = 57;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -650,13 +652,16 @@ pub const SHARED_MAX_BYTES: usize = 256 * 1024 * 1024;
 // Program loader: idl/loader.wit (list, run with arguments). Legacy adapter until loader v1: CALL on SLOT_LOADER with
 // the program name packed into msg[2..4] and an optional endpoint for the child's INIT slot; reply msg[2] = PID or error.
 
-// SPAWN (requires the spawn privilege): arg1/arg2 = name, msg[0] = image memory capability or SPAWN_BOOT | boot image
+// SPAWN (requires the spawn privilege): arg1 = name, arg2 = its length | image number << 32, msg[0] = image memory capability or SPAWN_BOOT | boot image
 // index (boot images need the platform privilege), msg[1] = ELF length | PID << 32 (SPAWN_FOREGROUND), msg[2] = address of a Grant array,
 // msg[3] = grant count | SPAWN_* flags << 8 | child task quota << 16 | child endpoint quota << 32 | child memory quota in
 // MiB << 48 (0: HEAP_MAX_BYTES, SPAWN_MEMORY_ALL: the spawner's). The quotas are taken
 // from the spawner's (MC-3.13): a spawner's live children each reserve 1 + their task quota of its task quota, and their
 // endpoint quotas plus the endpoints it created count against its endpoint quota. Each grant copies the spawner's capability into a child slot;
 // endpoint rights are narrowed by the mask, reply capabilities are not transferable.
+// The image number (ABI 57, 000-KRN-0434): children one task started from memory with the same number share their
+// read-only segments while one of them runs, so the spawner gives one number to one content alone; 0 shares nothing. An
+// image whose read-only segments lie elsewhere than those kept under its number is refused with ERR_INVALID.
 pub const SPAWN_BOOT: usize = 1 << 63;
 // Memory quota (issue 150): private memory (heap blocks, memory objects) of a task and its live descendants is charged
 // to it and to every spawner above; a child's quota is at most its spawner's. init's quota is the frame pool.

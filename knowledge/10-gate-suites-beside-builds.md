@@ -39,7 +39,7 @@ r243f (candidate 70e9be57ac32, gated with that script) shows the order:
 - No suite on either lane failed while the other built.
 - "x86: services, storage, audio" passed on x32 at 13:57 (1280 s). The boot group passed on acc1 at 13:44.
 
-One gate is a sample, not a bound. Criterion 3 of 000-KRN-0397, boot passing in later gates, is still open.
+The gates of rounds 244 to 257 (2026-12-16 to 2026-12-24) ran the boot group 15 times, 8 of them on x32's lanes, and it passed each time in 1,641 to 1,776 s. No image was built beside it on its machine in 14 of them. In r250, started again under the same tag, x32 built its three images beside x32-2's boot group, which passed too. These are samples, not a bound.
 
 ## 4. What to do with a failure of this shape
 
