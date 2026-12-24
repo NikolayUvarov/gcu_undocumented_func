@@ -76,6 +76,7 @@
 ## Progress
 
 - **2026-12-24, [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done):** the core, a library with host tests: values, dates, formats, formulas, 137 functions, what is computed again, circles, copies, rows and columns put in and taken out.
+- **2026-12-24, [259-APP-0290](../issues-done/259-APP-0290-deflate-and-zip-written.done):** DEFLATE and a ZIP archive written (`mind::deflate`), which `.ods` needs.
 - **Next:** the screen, editing and undo; then `.ods` and CSV; sorting, filters and styles; `.xlsx`; charts; `--eval` and `--to csv` for scripts.
 
 ## Acceptance criteria

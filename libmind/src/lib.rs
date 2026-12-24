@@ -118,6 +118,8 @@ pub mod sse;
 #[cfg(feature = "alloc")]
 pub mod zip;
 #[cfg(feature = "alloc")]
+pub mod deflate; // DEFLATE and a ZIP archive written, for the documents `calc` saves (259-APP-0290)
+#[cfg(feature = "alloc")]
 pub mod png;
 pub mod uac;
 #[cfg(feature = "alloc")]

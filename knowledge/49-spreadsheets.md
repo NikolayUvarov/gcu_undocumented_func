@@ -44,3 +44,14 @@ Intel Core i3-12100, Linux, one core, `rustc` nightly-2026-10-02 with optimisati
 - **Memory:** 50 MiB for the 600 000 cells. A formula copied down a column is one tree, because its references are kept relative to its cell.
 - **Stack:** a formula of 64 nested functions needed between 128 and 192 KiB on x86-64. AArch64 was not measured.
 - Not measured on MIND Core itself yet.
+
+## A DEFLATE writer
+
+`mind::deflate` ([259-APP-0290](../issues-done/259-APP-0290-deflate-and-zip-written.done)) against zlib 1.2.11 at its level 6, bytes:
+
+| Input | `mind::deflate` | zlib |
+|---|---|---|
+| 300 000 times one byte | 363 | 307 |
+| 200 000 letters, seven kinds by chance | 81 624 | 80 628 |
+| 12 000 cells of a table in XML | 64 783 | 64 993 |
+| bytes as often as Fibonacci's numbers | 29 774 | 29 384 |
