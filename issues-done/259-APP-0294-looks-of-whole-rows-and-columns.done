@@ -37,6 +37,6 @@ A look belonged to a cell, so a coloured column was coloured as far as the last 
 - LibreOffice 24.2.7 over UNO: 18 properties, the format and the text of 108 places, column 101, column 16 384, row 1001 and row 1 048 576 among them, are the same in its own file and in ours after `calc` read and wrote it.
 - Both architectures build without warnings (1 936 632 bytes on x86-64, 1 770 344 on AArch64). 500 000 cells are written and read as fast as before.
 - A sheet with coloured rows and columns was looked at as a picture.
-- `calc_looks_check` of the QEMU suite `edit` goes on with a bold column and a yellow row, typed into at row 900, undone, done again and read again from the file. Its keys were tried on the screen's code on the host; the suite waits for acc-1 (x86-64) as this is written.
+- `calc_looks_check` of the QEMU suite `edit` goes on with a bold column and a yellow row, typed into at row 900, undone, done again and read again from the file. Its keys were tried on the screen's code on the host; the suite was run on acc-1 (x86-64, 4 CPUs, no KVM) on 2026-12-24 with 0295 in it: exit 0.
 
 **Not checked:** other programs than LibreOffice; a finger on a phone; a real machine; AArch64 in QEMU.

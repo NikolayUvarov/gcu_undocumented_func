@@ -21,6 +21,8 @@ mod lines;
 mod functions;
 #[path = "../calc/src/readers.rs"]
 mod readers;
+#[path = "../calc/src/rules.rs"]
+mod rules;
 #[path = "../calc/src/value.rs"]
 mod value;
 mod maths {
@@ -629,4 +631,120 @@ fn any_text_is_read_or_refused() {
         for format in [&text[..]] { if let Ok(format) = Format::new(format) { for number in [0.0, -1.5, 46380.6, 1e300, 1e-300] { format.show(&Value::Number(number), PLAIN); } } }
     }
     assert!(good > 5000, "{good}");
+}
+
+// --- Formats by conditions (259-APP-0296) ---
+
+use rules::{Axis, Bar, Dresser, Has, Kind, Known, Mark, Paint, Rule, Span, Test};
+use std::rc::Rc;
+
+fn dressed<T>(book: &Book, cells: &str, get: impl Fn(rules::Dress) -> T) -> Vec<T> {
+    let (cells, mut known) = (area(cells), Known::default());
+    let mut dresser = Dresser::new(book, cells, 1, &mut known);
+    (cells.rows.0..=cells.rows.1).map(|row| get(dresser.at(At { sheet: 0, column: cells.columns.0, row }))).collect()
+}
+fn formula(text: &str, first: &str, book: &Book) -> Rc<formula::Formula> { Rc::new(formula::Formula::new(text, at(first), book, PLAIN).unwrap()) }
+fn ruled(book: &mut Book, rules: Vec<(&str, Kind)>) {
+    let rules = rules.into_iter().map(|(cells, kind)| Rc::new(Rule { areas: cells.split(' ').map(area).collect(), kind })).collect();
+    book.set_look(0, book::Look { rules, ..Default::default() });
+}
+fn when(test: Test) -> Kind { Kind::When(test, Rc::new(Paint { bold: Some(true), ..Paint::default() })) }
+
+/// Which cells each condition goes for, as in LibreOffice 24.2.7 but where the documents say otherwise.
+#[test]
+fn conditions_tell_cells_apart() {
+    use formula::Operator as O;
+    let mut book = book(&[("A1", "5"), ("A2", "-2"), ("A3", "2.5"), ("A4", "Alpha"), ("A5", "alphabet"), ("A7", "5"), ("A8", "=1/0"), ("A9", "TRUE"), ("A10", "10"), ("B1", "5"), ("B2", "al"), ("B3", "=1/0")]);
+    // A text and a number are in no order; an empty cell is 0 or no text, and a truth value 1 or 0.
+    let mut check = |test: Test, goes: &str| {
+        ruled(&mut book, vec![("A1:A10", when(test.clone()))]);
+        let rows: Vec<String> = dressed(&book, "A1:A10", |dress| dress.paint.is_some()).iter().enumerate().filter(|(_, goes)| **goes).map(|(row, _)| (row + 1).to_string()).collect();
+        assert_eq!(rows.join(" "), goes, "{test:?}");
+    };
+    let plain = Book::new("Sheet1", PLAIN);
+    let f = |text: &str| formula(text, "A1", &plain);
+    for (operator, value, goes) in [
+        (O::Same, "5", "1 7"), (O::Same, "$B$1", "1 7"), (O::Same, "\"ALPHA\"", "4"), (O::Other, "5", "2 3 4 5 6 9 10"), (O::More, "2.5", "1 7 10"), (O::MoreOrSame, "2.5", "1 3 7 10"), (O::Less, "2.5", "2 6 9"), (O::LessOrSame, "B1", "1 6"), (O::More, "\"alpha\"", "5"),
+        (O::Same, "$B$3", ""),
+    ] { check(Test::Compare(operator, f(value)), goes); }
+    check(Test::Between(true, f("-2"), f("5")), "1 2 3 6 7 9");
+    check(Test::Between(true, f("5"), f("-2")), "1 2 3 6 7 9");
+    check(Test::Between(false, f("-2"), f("5")), "10");
+    for (value, goes) in [("A1>2", "1 3 4 5 7 9 10"), ("$A1=$A$1", "1 7"), ("ISTEXT(A1)", "4 5"), ("A1", "1 2 3 7 9 10"), ("A2=5", "6"), ("ROW()=3", "3")] { check(Test::Formula(f(value)), goes); }
+    for (has, value, goes) in [(Has::Within, "\"PH\"", "4 5"), (Has::Not, "$B$2", "1 2 3 6 7 9 10"), (Has::Begins, "$B$2", "4 5"), (Has::Ends, "\"bet\"", "5"), (Has::Within, "\"5\"", "1 3 7"), (Has::Within, "$B$3", "")] { check(Test::Text(has, f(value)), goes); }
+    check(Test::Repeated(true), "1 7");
+    check(Test::Repeated(false), "2 3 4 5 9 10");
+    for (largest, share, count, goes) in [(true, false, "1", "10"), (true, false, "2", "1 7 10"), (false, false, "2", "2 9"), (true, true, "40", "1 7 10"), (false, true, "17", "2"), (false, true, "16", ""), (true, false, "0", ""), (false, false, "99", "1 2 3 7 9 10"), (true, false, "\"x\"", "")] { check(Test::Among { largest, share, count: f(count) }, goes); }
+    for (above, same, goes) in [(true, false, "1 7 10"), (false, false, "2 3 9"), (true, true, "1 7 10"), (false, true, "2 3 9")] { check(Test::Average { above, same }, goes); }
+    check(Test::Error(true), "8");
+    check(Test::Error(false), "1 2 3 4 5 6 7 9 10");
+
+    // Days: 2026-12-24 is a Thursday, and weeks begin on Sundays.
+    let mut book = Book::new("Sheet1", PLAIN);
+    let days = ["2025-12-24", "2026-11-30", "2026-12-13", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20", "2026-12-23", "2026-12-24 18:30", "2026-12-25", "2026-12-26", "2026-12-27", "2027-01-02", "2027-01-03", "2027-01-31", "2027-02-01", "text"];
+    for (row, day) in days.iter().enumerate() { book.enter(at(&format!("A{}", row + 1)), day).unwrap(); }
+    book.refresh(46380.75);
+    book.compute();
+    for (span, goes) in [
+        (Span::Yesterday, "8"), (Span::Today, "9"), (Span::Tomorrow, "10"), (Span::Last7, "5 6 7 8 9"), (Span::LastWeek, "3 4 5 6"), (Span::ThisWeek, "7 8 9 10 11"), (Span::NextWeek, "12 13"), (Span::LastMonth, "2"), (Span::ThisMonth, "3 4 5 6 7 8 9 10 11 12"), (Span::NextMonth, "13 14 15"),
+        (Span::LastYear, "1"), (Span::ThisYear, "2 3 4 5 6 7 8 9 10 11 12"), (Span::NextYear, "13 14 15 16"),
+    ] {
+        ruled(&mut book, vec![("A1:A18", when(Test::Day(span)))]);
+        let rows: Vec<String> = dressed(&book, "A1:A18", |dress| dress.paint.is_some()).iter().enumerate().filter(|(_, goes)| **goes).map(|(row, _)| (row + 1).to_string()).collect();
+        assert_eq!(rows.join(" "), goes, "{span:?}");
+    }
+}
+
+/// Of the rules for a cell the first that goes gives its look, one of the others a colour, a bar and a sign.
+#[test]
+fn colours_bars_and_signs() {
+    let mut book = book(&[("A1", "-10"), ("A2", "0"), ("A3", "10"), ("A4", "30"), ("A5", "text"), ("B1", "20")]);
+    let paint = |name: &str| Rc::new(Paint { name: name.into(), ..Paint::default() });
+    let f = |text: &str| formula(text, "A1", &Book::new("Sheet1", PLAIN));
+    let more = |value: &str, name: &str| Kind::When(Test::Compare(formula::Operator::More, f(value)), paint(name));
+    ruled(&mut book, vec![("A2:A9", more("5", "first")), ("A1:A9", more("-20", "second")), ("A1:A9", Kind::Scale(vec![(Mark::Least, 0), (Mark::Most, 0x28282F)])), ("A1:A9", Kind::Signs { set: "3Arrows".into(), marks: vec![Mark::Percent(0.0), Mark::Number(5.0), Mark::Formula(f("$B$1"))], alone: false })]);
+    assert_eq!(dressed(&book, "A1:A6", |dress| dress.paint.map_or(String::new(), |paint| paint.name.to_string())), ["second", "second", "first", "first", "", "second"]);
+    assert_eq!(dressed(&book, "A1:A6", |dress| dress.ground), [Some(0), Some(0x0A0A0B), Some(0x141417), Some(0x28282F), None, None]);
+    assert_eq!(dressed(&book, "A1:A6", |dress| dress.sign.map(|(sign, _)| sign)), [Some('▼'), Some('▼'), Some('►'), Some('▲'), None, None]);
+    // Three colours, and marks that are formulas and shares of 100.
+    let grey = |ground: Option<u32>| ground.map(|ground| ground & 0xFF);
+    for (marks, colours) in [
+        (vec![(Mark::Least, 0), (Mark::Percentile(50.0), 100), (Mark::Most, 200)], [Some(0), Some(66), Some(120), Some(200)]),
+        (vec![(Mark::Number(0.0), 10), (Mark::Formula(f("$B$1")), 210)], [Some(10), Some(10), Some(110), Some(210)]),
+        (vec![(Mark::Percent(50.0), 0), (Mark::Percent(100.0), 200)], [Some(0), Some(0), Some(0), Some(200)]),
+        // One that goes down is of no colour.
+        (vec![(Mark::Most, 0), (Mark::Least, 200)], [None; 4]),
+    ] {
+        ruled(&mut book, vec![("A1:A5", Kind::Scale(marks.clone()))]);
+        assert_eq!(dressed(&book, "A1:A4", |dress| grey(dress.ground)), colours, "{marks:?}");
+    }
+    // Bars from 0 to both sides, from the middle, and from the left.
+    let bar = |axis: Axis| Bar { from: Mark::Least, to: Mark::Most, ink: 1, below: 2, shortest: 0.0, longest: 1.0, axis, alone: true, kept: Vec::new() };
+    for (kind, bars) in [
+        (bar(Axis::Zero), [Some((0.0, 0.25, 2)), None, Some((0.25, 0.5, 1)), Some((0.25, 1.0, 1))]),
+        (bar(Axis::Middle), [Some((0.5 - 1.0 / 6.0, 0.5, 2)), None, Some((0.5, 0.5 + 1.0 / 6.0, 1)), Some((0.5, 1.0, 1))]),
+        (Bar { shortest: 0.1, longest: 0.9, ..bar(Axis::None) }, [Some((0.0, 0.1, 2)), Some((0.0, 0.3, 1)), Some((0.0, 0.5, 1)), Some((0.0, 0.9, 1))]),
+        (Bar { from: Mark::Number(0.0), to: Mark::Number(20.0), ..bar(Axis::Zero) }, [None, None, Some((0.0, 0.5, 1)), Some((0.0, 1.0, 1))]),
+    ] {
+        ruled(&mut book, vec![("A1:A5", Kind::Bar(kind.clone()))]);
+        let round = |(from, to, ink): (f64, f64, u32)| ((from * 1e9).round(), (to * 1e9).round(), ink);
+        assert_eq!(dressed(&book, "A1:A4", |dress| dress.bar.filter(|(from, to, _)| from < to).map(round)), bars.map(|bar| bar.map(round)), "{kind:?}");
+        assert_eq!(dressed(&book, "A3:A5", |dress| dress.alone), [true, true, false]);
+    }
+}
+
+/// Areas put apart and joined have the places they had, each once.
+#[test]
+fn areas_are_put_apart() {
+    let mut state = 11u64;
+    let mut dice = |sides: u32| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state >> 9) as u32 % sides };
+    for _ in 0..3000 {
+        let areas: Vec<Area> = (0..1 + dice(7)).map(|_| { let (column, row) = (dice(9), dice(9)); Area { sheet: 0, columns: (column, column + dice(5)), rows: (row, row + dice(5)) } }).collect();
+        let parts = rules::apart(areas.clone());
+        for column in 0..14 { for row in 0..14 {
+            let at = At { sheet: 0, column, row };
+            assert_eq!(parts.iter().filter(|area| area.has(at)).count(), areas.iter().any(|area| area.has(at)) as usize, "{areas:?} {parts:?}");
+        } }
+        assert!(rules::apart(parts.clone()).len() <= parts.len());
+    }
 }

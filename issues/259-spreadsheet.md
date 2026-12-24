@@ -85,7 +85,8 @@
 - **2026-12-24, [259-APP-0293](../issues-done/259-APP-0293-how-cells-look.done):** bold, italic, places and colours of cells; fonts, borders and more of a file kept, though not shown. Borders at a cell's left and right are drawn; those above and below have no place between rows that touch.
 - **2026-12-24, [259-APP-0294](../issues-done/259-APP-0294-looks-of-whole-rows-and-columns.done):** looks and formats of whole rows and columns, to the sheet's end, kept in the `.ods` file.
 - **2026-12-24, [259-APP-0295](../issues-done/259-APP-0295-circles-and-wide-tables.done):** some circles had `calc` compute for ever; mended, and compared with every path from each cell to each. A change in a wide table of different formulas is computed again up to 300 times faster.
-- **Next:** formats by conditions; `.xlsx`; charts; `--eval` and `--to csv` for scripts; files read in a parser session.
+- **2026-12-24, [259-APP-0296](../issues-done/259-APP-0296-formats-by-conditions.done):** formats by conditions: looks by a value, a text, a day or a formula, colours, bars and signs by a number, kept in the `.ods` file as LibreOffice has them.
+- **Next:** `.xlsx`; charts; `--eval` and `--to csv` for scripts; files read in a parser session.
 
 ## Acceptance criteria
 

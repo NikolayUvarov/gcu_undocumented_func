@@ -39,7 +39,7 @@ A cell had a format for its number and nothing else. A table from another progra
 - LibreOffice 24.2.7 over UNO: 18 properties, the format and the text of 70 cells in each of two files, its own and ours after `calc` read and wrote them. All are the same but for the empty cells of a coloured row and a coloured column.
 - Both architectures build without warnings (1 930 648 bytes on x86-64, 1 770 760 on aarch64).
 - The dialogs and the sheet were looked at as pictures, 80 × 25 and 45 × 30.
-- The QEMU suite `edit` has a new check, `calc_looks_check`: bold by a key, a place and colours from the dialog, undone and done again, read again from the `.ods` on a FAT disk. Its keys were tried on the screen's code on the host; the suite itself waits for acc-1 (x86-64) as this is written.
+- The QEMU suite `edit` has a new check, `calc_looks_check`: bold by a key, a place and colours from the dialog, undone and done again, read again from the `.ods` on a FAT disk. Its keys were tried on the screen's code on the host; the suite was run on acc-1 (x86-64, 4 CPUs, no KVM) on 2026-12-24 with 0294 and 0295 in it: exit 0. A run before that ended with exit 1: all checks of `calc` had passed, and `gallery_film_check` failed on one break in the sound on a busy machine, which is mended in f9f9d1f77.
 
 **Not checked:** other programs than LibreOffice; a finger on a phone; a real machine; AArch64 in QEMU.
 **Limits:** 65 535 styles in a book. Borders are kept but cannot be set. Lines under and through a text are kept and not shown.

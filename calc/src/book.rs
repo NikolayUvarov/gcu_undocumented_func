@@ -11,6 +11,7 @@ use crate::formula::{exact, read_range, Area, At, Expression, Formula, Names, Op
 use crate::functions::{self, Shown};
 use crate::lines::Lines;
 use crate::readers::{look, Readers, LOOKS};
+use crate::rules::{Rule, Rules};
 use crate::value::{general, general_within, read, Error, Locale, Value};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
@@ -33,7 +34,8 @@ struct Run { last: u32, formula: Rc<Formula> }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Look { /** Columns that are not [`WIDTH`] wide; 0: hidden. */ pub widths: BTreeMap<u32, u16>, /** Rows the user hid. */ pub hidden: BTreeSet<u32>, /** How many of the first columns and rows stay on the screen. */ pub frozen: (u32, u32),
     pub filter: Option<Filter>, /** Rows the filter left out when it was last applied. */ pub filtered: Rows,
-    /** How whole columns look, and whole rows, which go before them. */ pub columns: Lines, pub rows: Lines }
+    /** How whole columns look, and whole rows, which go before them. */ pub columns: Lines, pub rows: Lines,
+    /** Formats by conditions. */ pub rules: Rules }
 
 /// Which rows of a table are shown (259-APP-0292).
 #[derive(Clone, Debug, PartialEq)]
@@ -74,7 +76,7 @@ pub const WIDTH: u16 = 10;
 pub const CELLS: usize = 1_000_000;
 pub const SHEETS: usize = 1000;
 impl Look {
-    pub const NONE: Self = Self { widths: BTreeMap::new(), hidden: BTreeSet::new(), frozen: (0, 0), filter: None, filtered: Rows::NONE, columns: Lines::NONE, rows: Lines::NONE };
+    pub const NONE: Self = Self { widths: BTreeMap::new(), hidden: BTreeSet::new(), frozen: (0, 0), filter: None, filtered: Rows::NONE, columns: Lines::NONE, rows: Lines::NONE, rules: Rules::new() };
     pub fn width(&self, column: u32) -> u16 { self.widths.get(&column).copied().unwrap_or(WIDTH) }
     /// Whether a row is not shown, by the user or the filter.
     pub fn hides(&self, row: u32) -> bool { self.hidden.contains(&row) || self.filtered.has(row) }
@@ -349,11 +351,13 @@ impl Book {
     pub fn shown(&self, at: At) -> (String, Option<Colour>) { self.style(at).parsed.show(self.value(at), self.locale) }
     /// The same in a column `width` characters wide: a number without a format loses digits, not its size, and one that
     /// still has no room is `###`. A text may be longer.
-    pub fn shown_in(&self, at: At, width: usize) -> (String, Option<Colour>) {
-        let (text, colour) = self.shown(at);
+    pub fn shown_in(&self, at: At, width: usize) -> (String, Option<Colour>) { let style = self.style(at); self.shown_by(at, width, &style.parsed, &*style.format == GENERAL) }
+    /// The same with a format that is not the cell's own; `plain`: it is the usual one.
+    pub fn shown_by(&self, at: At, width: usize, format: &Format, plain: bool) -> (String, Option<Colour>) {
+        let (text, colour) = format.show(self.value(at), self.locale);
         let Value::Number(number) = *self.value(at) else { return (text, colour) };
         if text.chars().count() <= width { return (text, colour); }
-        let shorter = if &*self.style(at).format == GENERAL { general_within(number, width, self.locale) } else { None };
+        let shorter = if plain { general_within(number, width, self.locale) } else { None };
         (shorter.unwrap_or_else(|| "#".repeat(width)), colour)
     }
 
@@ -389,6 +393,8 @@ impl Book {
         Ok(())
     }
 
+    /// The value a cell gets when this is typed into it.
+    pub fn read_typed(&self, text: &str) -> Value { self.typed(text).0 }
     fn typed(&self, text: &str) -> (Value, Option<&'static str>) {
         let trimmed = text.trim();
         if text.is_empty() { return (Value::Empty, None); }
@@ -407,7 +413,11 @@ impl Book {
     pub fn typed_text(&self, at: At) -> String {
         let Some(cell) = self.cell(at) else { return String::new() };
         if let Some(formula) = &cell.formula { return alloc::format!("={}", formula.text(at, self, self.locale)); }
-        match &cell.value {
+        self.typed_value(&cell.value, at)
+    }
+    /// What gives the value where it is typed for the cell: a day in a cell with days is one.
+    pub fn typed_value(&self, value: &Value, at: At) -> String {
+        match value {
             Value::Empty => String::new(),
             Value::Number(number) => {
                 let style = self.style(at);
@@ -415,14 +425,14 @@ impl Book {
                     let (day, .., seconds) = dates::clock(*number);
                     let time = if seconds != 0 { "hh:mm:ss" } else { "hh:mm" };
                     let format = if *number < 1.0 { String::from(time) } else if *number == day as f64 { String::from(self.date_format()) } else { alloc::format!("{} {}", self.date_format(), time) };
-                    Format::new(&format).ok().map(|format| format.show(&cell.value, self.locale).0)
+                    Format::new(&format).ok().map(|format| format.show(value, self.locale).0)
                 } else if style.format.ends_with('%') { Some(alloc::format!("{}%", general(number * 100.0, 15, self.locale))) } else { None };
                 // Only if nothing of the number is lost so.
-                like.filter(|text| self.typed(text).0 == cell.value).unwrap_or_else(|| exact(*number, self.locale))
+                like.filter(|text| self.typed(text).0 == *value).unwrap_or_else(|| exact(*number, self.locale))
             }
             Value::Logical(logical) => String::from(if *logical { "TRUE" } else { "FALSE" }),
             Value::Error(error) => String::from(error.name()),
-            Value::Text(text) => if &*self.style(at).format == "@" || !text.starts_with(['=', '\'']) && self.typed(text).0 == cell.value { String::from(&**text) } else { alloc::format!("'{}", text) },
+            Value::Text(text) => if &*self.style(at).format == "@" || !text.starts_with(['=', '\'']) && self.typed(text).0 == *value { String::from(&**text) } else { alloc::format!("'{}", text) },
         }
     }
 
@@ -511,6 +521,10 @@ impl Book {
             if old.sheet != shift.sheet { continue; }
             let span = if shift.rows { &mut old.rows } else { &mut old.columns };
             match shift.span(*span) { Some(moved) => *span = moved, None => *area = Err(Error::Ref) }
+        }
+        // The rules of all sheets may ask for its cells.
+        for sheet in self.sheets.iter_mut().flatten() {
+            if !sheet.look.rules.is_empty() { sheet.look.rules = sheet.look.rules.iter().filter_map(|rule| Rule::shifted(rule, shift).map(Rc::new)).collect(); }
         }
         // A column that had a test is gone, and its test with it.
         if again { self.sift(shift.sheet); }
