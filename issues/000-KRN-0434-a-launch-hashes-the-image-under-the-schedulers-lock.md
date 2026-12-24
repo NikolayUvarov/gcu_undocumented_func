@@ -19,6 +19,20 @@
    - the kernel hashes before it takes the lock, over the segments it has already copied to frames of its own, and looks for a match after. A launch that finds one gives its copy back.
 3. The key of a shared image stays bound to the bytes that are mapped, in either way.
 
+## The way chosen, 2026-12-24 (a plan, nothing is made yet)
+
+Read at candidate afef9f622 of round 256. **The spawner names the image, and the kernel does not hash at all.**
+
+- **Why not the kernel's own hash after the lock is let go.** Between the hash and the copy another CPU could revoke or write the memory, so the kernel would have to hold it or hash its own copy. Each launch would then make a copy of the read-only segments first, also when a running one is found.
+- **`SPAWN` gets an image number:** 0 shares nothing. The kernel shares read-only segments between two children only if the same task spawned both with the same number and the segments have the same layout. A relocation that would change a shared byte is refused, as now.
+- **What this trusts.** Only a holder of the spawn privilege can spawn, and it chooses the bytes its child runs already. A wrong number could give a child the read-only pages of another child of the same spawner and nothing more. So no one gains authority (MC-3.11), and SHA-256 leaves the kernel (MC-1.2).
+- **The loader** gives out the numbers. It keeps the SHA-256 digests of the images it started that still run, each with its number, and compares whole digests. It hashes on its own time with `libmind`'s `sha256`, which uses the processor's instructions where it has them. For an installed package the check against the signed manifest has computed the digest already.
+- **A worker** takes the number of the program it copies. Today each worker's start hashes the kept file again, since `worker_start` goes through the same `spawn_internal`.
+- **`init`'s replaced services** pass 0. Boot images stay keyed by their index.
+- **The ABI** gets a new version (MC-12.4). 000-KRN-0431 changes the same functions, so this starts after it is in `main`.
+
+The copy of the segments stays under the lock, as before 262-KRN-0356. Step 1 measures it apart from the hash.
+
 ## Acceptance criteria
 
 - [ ] The figures of step 1, recorded with their configurations.
