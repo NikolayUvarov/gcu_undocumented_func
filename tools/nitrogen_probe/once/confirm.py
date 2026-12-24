@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-MODES = ("preview", "pads", "milestone", "timer", "vector")
+MODES = ("preview", "pads", "milestone", "timer", "vector", "init")
 PACKAGE = "os.mindcore.nitrogen.once"
 URI = "content://" + PACKAGE
 
