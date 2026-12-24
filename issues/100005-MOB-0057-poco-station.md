@@ -608,3 +608,15 @@ The A124 radio also stopped on standby with USB still selected. On B125 the firs
 ### A126 and B127, 2026-12-24 UTC
 
 [A126 and B127 on the handset](../docs/boards/poco-c40-wifi.md#a126-and-b127-usb-and-wi-fi-2026-12-24-utc). Both paired versions confirmed via USB. Both returned three new logs per Wi-Fi interval twice and restored USB priority. B127 isolated 60 lost replies between WLAN and the stack in ten minutes. Saved association only.
+
+### Separate data submission from the radio result (2026-12-24 UTC)
+
+B127 exposed a mismatch between the stack's 250 ms turn and the
+driver's 500 ms completion limit (6d78e9697, 100005-NET-0130).
+Return after posting one descriptor. Until CE4 and the matching CE1
+status both arrive, refuse a second frame with Busy and keep both
+DMA references. Poll in the existing service loop, including idle
+turns. Retire a no-ACK, discard or postponement without replaying it.
+A stale ID or expired deadline takes the transport down. Synchronous
+EAPOL and its bounded no-ACK retry stay separate. Compare the three
+sets of counters on the paired handset and verify wired recovery.

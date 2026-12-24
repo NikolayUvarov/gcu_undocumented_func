@@ -1,5 +1,5 @@
 //! HTT in-order RX for the selected WCN3990 BSS. No raw DMA address leaves this path.
-use super::{Error, Incoming, Phase, Station};
+use super::{DataStatus, Error, Incoming, Phase, Station};
 use crate::wmi_htt::{rx_ring::{self, Record, PAYLOAD}, Pool, BUF, MAX_ETH_FRAME, MIN_ETH_FRAME, POOL_SIZE};
 use dot11::frame;
 use zeroize::Zeroizing;
@@ -21,6 +21,20 @@ impl Station<'_> {
     /// Consume at most one transport message per call, returning to the modem loop between calls.
     pub fn pump(&mut self, random: &[u8; 32], now: u64) -> Result<bool, Error> {
         self.tick(now)?;
+        match self.io.poll_data() {
+            Ok(Some(status)) => {
+                self.completed_data = self.completed_data.saturating_add(1);
+                if status == DataStatus::NoAck { self.lost_data = self.lost_data.saturating_add(1); }
+                self.last_data = Some(status);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                self.note("DATA COMPLETION", 0, None);
+                let _ = self.disconnect(0);
+                self.radio.transport_failed();
+                return Err(Error::Transport);
+            }
+        }
         let mut payload = Zeroizing::new([0; BUF]);
         match self.io.next(&mut *payload) {
             Ok(Incoming::Idle) => { self.idle(now)?; return Ok(false); }
@@ -52,11 +66,7 @@ impl Station<'_> {
             return Err(Error::Refused);
         }
         match self.io.data(eth) {
-            result @ (Ok(()) | Err(Error::NoAck)) => {
-                self.completed_data = self.completed_data.saturating_add(1);
-                if result.is_err() { self.lost_data = self.lost_data.saturating_add(1); }
-                result
-            }
+            Ok(()) => Ok(()),
             Err(Error::Busy) => Err(Error::Busy),
             Err(_) => self.end(Error::Transport, 0),
         }

@@ -77,30 +77,19 @@ impl Service<'_> {
                 fm::reply_leave(call, result)
             }
             Request::Send { frame } => {
-                let mut no_ack = false;
                 let result = active.as_mut().ok_or(Error::Invalid).and_then(|session| {
                     let result = session.send(frame);
-                    no_ack = result == Err(station::Error::NoAck);
                     if result == Err(station::Error::Transport) { keep = false; }
                     if result == Err(station::Error::Busy) && !self.burst && option_env!("MIND_POCO_B54_UNIT").is_some() {
                         self.burst = true;
                         mind::println!("[WCN_WIFI] W8: DATA BACKPRESSURE");
-                    }
-                    if option_env!("MIND_POCO_B54_UNIT").is_some() && matches!(result, Ok(()) | Err(station::Error::NoAck)) {
-                        let (total, missing) = session.data_counts();
-                        if let Some((run, ms)) = self.data_gap.completed(result.is_ok(), uptime_ms) {
-                            mind::println!("[WCN_WIFI] W8: DATA OK AFTER {} NO ACK, {} MS SINCE FIRST", run, ms);
-                        } else if total.is_power_of_two() || (result.is_err() && missing.is_power_of_two()) {
-                            mind::println!("[WCN_WIFI] W8: DATA NO ACK {} OF {}", missing, total);
-                        }
                     }
                     result.map_err(fault)
                 });
                 let reply = fm::reply_send(call, result);
                 if option_env!("MIND_POCO_B54_UNIT").is_some() {
                     let counts = &mut self.minutes.sends;
-                    if result.is_ok() { counts.ok += 1; }
-                    else if no_ack { counts.no_ack += 1; }
+                    if result.is_ok() { counts.posted += 1; }
                     else if result == Err(Error::Busy) { counts.busy += 1; }
                     else { counts.failed += 1; }
                     if reply.is_err() { counts.reply_lost += 1; }
@@ -206,9 +195,27 @@ impl Service<'_> {
                 }
             }
             if option_env!("MIND_POCO_B54_UNIT").is_some() {
+                if let Some(status) = session.take_completion() {
+                    use station::DataStatus::*;
+                    let counts = &mut self.minutes.sends;
+                    match status {
+                        Ack => counts.ok += 1,
+                        NoAck => counts.no_ack += 1,
+                        Discard => counts.discarded += 1,
+                        Postpone => counts.postponed += 1,
+                    }
+                    if matches!(status, Ack | NoAck) {
+                        let (total, missing) = session.data_counts();
+                        if let Some((run, ms)) = self.data_gap.completed(status == Ack, uptime_ms) {
+                            mind::println!("[WCN_WIFI] W8: DATA OK AFTER {} NO ACK, {} MS SINCE FIRST", run, ms);
+                        } else if total.is_power_of_two() || (status == NoAck && missing.is_power_of_two()) {
+                            mind::println!("[WCN_WIFI] W8: DATA NO ACK {} OF {}", missing, total);
+                        }
+                    }
+                }
                 if let Some((minute, s)) = self.minutes.roll(mind::time::monotonic_ns() / 1_000_000) {
-                    mind::println!("[WCN_WIFI] W8: MINUTE {} TX OK {} NO ACK {} BUSY {} OTHER {} LOST REPLIES {}",
-                                   minute, s.ok, s.no_ack, s.busy, s.failed, s.reply_lost);
+                    mind::println!("[WCN_WIFI] W8: MINUTE {} TX OK {} NO ACK {} BUSY {} OTHER {} LOST REPLIES {} POSTED {} DROP {} POSTPONE {}",
+                                   minute, s.ok, s.no_ack, s.busy, s.failed, s.reply_lost, s.posted, s.discarded, s.postponed);
                 }
             }
             let frames = session.waiting() as u32;

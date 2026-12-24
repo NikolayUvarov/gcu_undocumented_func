@@ -45,7 +45,10 @@ impl DataGap {
 // Same monotonic minute boundaries as netstack, sampled at the radio end of wlanfm.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Sends {
+    pub posted: u64,
     pub ok: u64,
+    pub discarded: u64,
+    pub postponed: u64,
     pub no_ack: u64,
     pub busy: u64,
     pub failed: u64,
