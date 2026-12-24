@@ -67,8 +67,9 @@ pub fn open(kind: Kind, capacity: (usize, usize), size: (usize, usize), title: &
     let (base, len) = (mapping.as_ptr::<u8>(), mapping.len());
     let surface = unsafe { Surface::new(base, len) };
     core::mem::forget(mapping); // mapped for the rest of the program
-    surface.set_title(title);
+    // The title last (000-KRN-0446): a manager that reads the title and then the size has the program's size with it.
     surface.set_size(size.0.min(capacity.0).max(1), size.1.min(capacity.1).max(1));
+    surface.set_title(title);
     if let Ok(waker) = Endpoint::create() {
         if matches!(api::wake(BROKER, id, waker.0), Ok(Ok(()))) { WAKER.store(waker.0, Ordering::Release); }
     }
@@ -263,8 +264,8 @@ impl Window {
         let _ = crate::ipc::drop_cap(receive); // the mapping keeps the memory
         let Some(mapping) = mapping else { let _ = api::remove(broker, id); return None };
         let surface = unsafe { Surface::new(mapping.as_ptr::<u8>(), mapping.len()) };
-        surface.set_title(title);
         surface.set_size(size.0.min(capacity.0).max(1), size.1.min(capacity.1).max(1));
+        surface.set_title(title); // last, as in `open` (000-KRN-0446)
         Some(Self { broker, id, surface, mapping: Some(mapping) })
     }
     pub fn surface(&self) -> Surface { self.surface }

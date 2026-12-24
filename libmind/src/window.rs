@@ -3,7 +3,7 @@
 //! content to the screen, asks for another size and queues input events. Each side writes only its own fields, and
 //! each checks what it reads: the other side may be broken or hostile. No file here depends on the kernel: host tests
 //! build it.
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 use crate::abi::{pointer_absolute_fields, pointer_absolute_scroll};
 
 /// A pointer event of a window (issue u001): the window manager queues an absolute pointer event (`common/abi.rs`,
@@ -147,10 +147,12 @@ impl Surface {
         self.u32(O_LAYOUT).store(LAYOUT, Ordering::Relaxed);
         self.u32(O_MAGIC).store(MAGIC, Ordering::Release);
     }
+    /// Seen after what the program wrote before it (000-KRN-0446): written last when a window opens.
     pub fn set_title(&self, title: &str) {
         let mut end = title.len().min(TITLE);
         while !title.is_char_boundary(end) { end -= 1; }
         let mut bytes = [0u8; TITLE]; bytes[..end].copy_from_slice(&title.as_bytes()[..end]);
+        fence(Ordering::Release);
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.base.add(O_TITLE), TITLE); }
     }
     /// After a resize the program draws at its new size (it must fit the surface's memory).
@@ -246,9 +248,11 @@ impl Surface {
     fn kind(&self) -> Option<Kind> {
         match self.u32(O_KIND).load(Ordering::Acquire) { 1 => Some(Kind::Text), 2 => Some(Kind::Pixels), _ => None }
     }
-    /// The program's title (invalid UTF-8 is cut at the first bad byte).
+    /// The program's title (invalid UTF-8 is cut at the first bad byte). What is read after it is at least as new: with a
+    /// title comes the size the program opened with (000-KRN-0446).
     pub fn title(&self, out: &mut [u8; TITLE]) -> usize {
         unsafe { core::ptr::copy_nonoverlapping(self.base.add(O_TITLE), out.as_mut_ptr(), TITLE); }
+        fence(Ordering::Acquire);
         let len = out.iter().position(|&b| b == 0).unwrap_or(TITLE);
         match core::str::from_utf8(&out[..len]) { Ok(_) => len, Err(e) => e.valid_up_to() }
     }
