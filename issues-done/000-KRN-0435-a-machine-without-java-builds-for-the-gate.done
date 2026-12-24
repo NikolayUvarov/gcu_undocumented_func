@@ -1,6 +1,5 @@
-# 000-KRN-0435 — A machine without Java builds and tests for the gate
-
-**Type:** tooling · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-23) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-12.1
+# 000-KRN-0435 — A machine without Java builds and tests for the gate — done
+**Type:** tooling · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -16,8 +15,14 @@
 
 - [x] With no Java in `PATH`, `--only host --group "=build (x86)"` passes the check of the tools, while `"=models (TLC)"`, and a run of the whole part, still say `Missing: java`. Tried on 2026-12-23 with a `PATH` of everything but Java.
 - [x] "build (x86)" passes on PCU. At 05370ce13 on 2026-12-24, with no `java` in its `PATH`: the tree built from nothing in 3,893 s (`--only x86`), then the same group through the host part, as the gate asks for it, on the built tree (`--only host`, 3 s).
-- [ ] In a landing round PCU's lane builds and takes groups, and no build of its runs again.
+- [x] In a landing round PCU's lane builds and takes groups, and no build of its runs again. (Round 257, below.)
+
+## Resolution
+
+Landed in round 257 (`main` 13f6ae31f665, 2026-12-24). In the gate `r257c`, PCU's lane built x86 (3,729 s, before the test programs' 872 s) and took four groups in 186 minutes: the release that loses the server, the watchdog, the communication clients and the agents, and the update from the previous release. No build of its ran again.
+
+**What it showed:** "x86: an update from the previous release" took 4,197 s there. On x32-128 it takes 240 to 310 s, and it took 1,324 s on acc-2 in round 255. That group builds the previous release too, from nothing once `main` has moved, and PCU's builds take an hour. The gate ended 21 minutes after every other lane had. [000-KRN-0439](../issues/000-KRN-0439-dev-ubuntu26-in-the-landing-gate.md) keeps that group off PCU.
 
 ## Related
 
-[000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done) (PCU without aarch64 builds, the stop at a confirmed failure), 000-KRN-0418.
+[000-KRN-0419](000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done) (PCU without aarch64 builds, the stop at a confirmed failure), 000-KRN-0418.
