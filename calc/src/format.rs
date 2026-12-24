@@ -2,6 +2,7 @@
 //!
 //! - `0 # ? . ,` a number's digits: always shown, shown if there is one, a space if there is none; the decimal sign; groups
 //!   of three, or after the last digit thousands left out; `%` hundredths; `E+00` a power of ten;
+//! - `# ?/?` a fraction, its lower number of so many digits at most, or the one given, `# ?/8`;
 //! - `yyyy yy mmmm mmm mm m dddd ddd dd d hh h mm ss ss.00 AM/PM` dates and times, `[h] [m] [s]` a length of time;
 //! - `"text"`, `\x` and the signs `$ - + / ( ) :` and a space as they are, `_x` a space as wide as x, `*x` nothing;
 //! - `@` the text; `General` the number as it is without a format;
@@ -29,6 +30,8 @@ pub(crate) enum Piece {
     Percent,
     /// `E+` or `E-`, and the digits its power has at least.
     Power(bool, usize),
+    /// Digits above and below the line, and the lower number if it is given.
+    Over(usize, usize, Option<u32>),
     General,
     Whole, // @
     Year(usize), Month(usize), Day(usize), Hour(usize), Minute(usize), Second(usize),
@@ -86,6 +89,15 @@ impl Format {
                 '.' => part.pieces.push(Piece::Point),
                 ',' => if part.pieces.iter().any(|piece| matches!(piece, Piece::Digit(_))) { commas += 1; } else { said(&mut part, c) },
                 '%' => part.pieces.push(Piece::Percent),
+                // Between digits, `# ?/?` or `# ?/8`, the line of a fraction.
+                '/' if matches!(part.pieces.last(), Some(Piece::Digit(_))) && matches!(text.get(*at + 1), Some('0'..='9' | '#' | '?')) && !part.is_date() && !part.pieces.iter().any(|piece| matches!(piece, Piece::Over(..) | Piece::Point)) => {
+                    let below: String = text[*at + 1..].iter().take_while(|c| matches!(c, '0'..='9' | '#' | '?')).collect();
+                    let given = below.starts_with(|c: char| matches!(c, '1'..='9')).then(|| below.trim_end_matches(['#', '?']).parse::<u32>().ok().filter(|&given| given < 100_000)).flatten();
+                    let above = part.pieces.iter().rev().take_while(|piece| matches!(piece, Piece::Digit(_))).count();
+                    part.pieces.truncate(part.pieces.len() - above);
+                    part.pieces.push(Piece::Over(above.min(5), below.len().min(5), given));
+                    took = 1 + below.len();
+                }
                 'e' if matches!(text.get(*at + 1), Some('+' | '-')) => {
                     let digits = text[*at + 2..].iter().take_while(|c| matches!(c, '0' | '#' | '?')).count();
                     if digits == 0 { return Err(Error::Value); }
@@ -100,7 +112,7 @@ impl Format {
                 'm' => {
                     took = run;
                     // After hours m is minutes; before seconds as well, which is seen when they come.
-                    let clock = part.pieces.iter().rev().find(|piece| !matches!(piece, Piece::Text(_)));
+                    let clock = part.pieces.iter().rev().find(|piece| !matches!(piece, Piece::Text(_) | Piece::Point));
                     part.pieces.push(if run <= 2 && matches!(clock, Some(Piece::Hour(_) | Piece::Length('h', _))) { Piece::Minute(run) } else { Piece::Month(run) });
                 }
                 'd' => { took = run; part.pieces.push(Piece::Day(run)); }
@@ -115,7 +127,7 @@ impl Format {
                         Some(unit @ ('h' | 'm' | 's')) if letters.clone().all(|c| c == unit) => { if unit == 's' { Self::minutes(&mut part.pieces); } part.pieces.push(Piece::Length(unit, inside.len())); }
                         Some('<' | '>' | '=') => part.condition = Some(Condition::new(&inside).ok_or(Error::Value)?),
                         // A currency and a language: [$€-407].
-                        Some('$') => for c in letters.take_while(|&c| c != '-') { said(&mut part, c); },
+                        Some('$') => for &c in text[*at + 2..*at + end].iter().take_while(|&&c| c != '-') { said(&mut part, c); },
                         _ => part.colour = Some(COLOURS.iter().find(|(name, _)| *name == inside).ok_or(Error::Value)?.1),
                     }
                 }
@@ -137,7 +149,7 @@ impl Format {
     }
 
     // The m right before seconds is minutes.
-    fn minutes(pieces: &mut [Piece]) { if let Some(piece) = pieces.iter_mut().rev().find(|piece| !matches!(piece, Piece::Text(_))) { if let Piece::Month(run @ 1..=2) = *piece { *piece = Piece::Minute(run); } } }
+    fn minutes(pieces: &mut [Piece]) { if let Some(piece) = pieces.iter_mut().rev().find(|piece| !matches!(piece, Piece::Text(_) | Piece::Point)) { if let Piece::Month(run @ 1..=2) = *piece { *piece = Piece::Minute(run); } } }
 
     /// Whether it shows dates or times.
     pub fn is_date(&self) -> bool { self.parts.iter().any(Part::is_date) }
@@ -184,6 +196,7 @@ impl Part {
 
     fn number(&self, number: f64, locale: Locale) -> String {
         if self.is_date() { return self.date(number, locale); }
+        if let Some((above, below, given)) = self.pieces.iter().find_map(|piece| match piece { Piece::Over(above, below, given) => Some((*above, *below, *given)), _ => None }) { return self.fraction(number, (above, below, given), locale); }
         if !self.pieces.iter().any(|piece| matches!(piece, Piece::Digit(_))) {
             let mut out = String::new();
             for piece in &self.pieces { match piece { Piece::Text(text) => out += text, Piece::General | Piece::Whole => out += &general(number, 10, locale), Piece::Percent => out.push('%'), Piece::Point => out.push(locale.point()), _ => {} } }
@@ -252,6 +265,42 @@ impl Part {
         out
     }
 
+    // `1 3/4`: the nearest there is, the room of its digits kept, so that the lines of a column stand under one another.
+    fn fraction(&self, number: f64, (above, below, given): (usize, usize, Option<u32>), locale: Locale) -> String {
+        let size = number.abs() * if self.pieces.contains(&Piece::Percent) { 100.0 } else { 1.0 };
+        if size >= 1e15 { return general(number, 10, locale); }
+        let places = self.pieces.iter().filter(|piece| matches!(piece, Piece::Digit(_))).count();
+        let mut whole = if places > 0 { maths::floor(size) } else { 0.0 };
+        let part = size - whole;
+        let (mut upper, lower) = match given { Some(lower) => (maths::round(part * lower as f64), lower as f64), None => nearest(part, maths::pow(10.0, below as f64) - 1.0) };
+        if places > 0 && upper == lower { whole += 1.0; upper = 0.0; }
+        let mut out = String::new();
+        if number < 0.0 && (whole > 0.0 || upper > 0.0) { out.push('-'); }
+        let digits = Decimal::new(whole);
+        let count = if whole > 0.0 { digits.whole() } else { 0 };
+        let mut place = places; // still to come
+        for piece in &self.pieces {
+            match piece {
+                Piece::Text(text) => out += text,
+                Piece::Percent => out.push('%'),
+                Piece::Digit(sign) => {
+                    // The first place takes the digits there is no other place for.
+                    let first = if place == places { count.max(place) } else { place };
+                    for left in (place..=first).rev() {
+                        if left <= count { out.push((digits.digit(-(left as i32)) + b'0') as char); if self.groups && left > 1 && (left - 1) % 3 == 0 { out.push(locale.group()); } }
+                        else if *sign == '0' || left == 1 && upper == 0.0 { out.push('0'); } else if *sign == '?' { out.push(' '); }
+                    }
+                    place -= 1;
+                }
+                // A whole number has the room only.
+                Piece::Over(..) if upper == 0.0 && places > 0 => { let room = given.map_or(below, |lower| Decimal::new(lower as f64).whole()); for _ in 0..above + 1 + room { out.push(' '); } }
+                Piece::Over(..) => { use core::fmt::Write; let _ = write!(out, "{:>above$}/{:<below$}", upper as u64, lower as u64); }
+                _ => {}
+            }
+        }
+        out
+    }
+
     fn date(&self, number: f64, locale: Locale) -> String {
         use core::fmt::Write;
         let parts = self.pieces.iter().map(|piece| if let Piece::Part(digits) = piece { *digits } else { 0 }).max().unwrap_or(0).min(9);
@@ -301,9 +350,30 @@ impl Part {
                 Piece::Digit(digit) => { out.push(*digit); Ok(()) }
                 Piece::Percent => { out.push('%'); Ok(()) }
                 Piece::General | Piece::Whole => { out += &general(number, DIGITS, locale); Ok(()) }
-                Piece::Power(..) => Ok(()),
+                Piece::Power(..) | Piece::Over(..) => Ok(()),
             };
         }
         out
     }
+}
+
+/// The fraction nearest to a number from 0 on whose lower number is `most` at most: by continued fractions.
+fn nearest(number: f64, most: f64) -> (f64, f64) {
+    let (mut before, mut last) = ((0.0, 1.0), (1.0, 0.0));
+    let mut rest = number;
+    for _ in 0..40 {
+        let step = maths::floor(rest);
+        let next = (step * last.0 + before.0, step * last.1 + before.1);
+        if next.1 > most {
+            // As many steps as there is room for may still be nearer than the last one.
+            let fits = maths::floor((most - before.1) / last.1);
+            let between = (fits * last.0 + before.0, fits * last.1 + before.1);
+            return if (between.0 / between.1 - number).abs() < (last.0 / last.1 - number).abs() { between } else { last };
+        }
+        (before, last) = (last, next);
+        let left = rest - step;
+        if left < 1e-9 || (last.0 / last.1 - number).abs() < 1e-12 { break; }
+        rest = 1.0 / left;
+    }
+    last
 }

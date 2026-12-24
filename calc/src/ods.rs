@@ -11,10 +11,11 @@ use crate::dates;
 use crate::format::{Format, Piece};
 use crate::formula::{file_prefix, read_address, Area, At, Expression, Formula, Names, Way, COLUMNS, ROWS};
 use crate::number_styles::{self, escape, Styles};
+use crate::package::{note, owned, said, Files, Left};
 use crate::rules::{self, Kind as Ruled, Paint, Rule, AREAS};
 use crate::value::{Error, Locale, Value};
 use crate::xml::{local, unescape, Event, Reader, Tag};
-use crate::{maths, zip};
+use crate::maths;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
@@ -23,30 +24,15 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 pub const KIND: &str = "application/vnd.oasis.opendocument.spreadsheet";
-/// The longest document inside a file that is read, in bytes.
-const LARGEST: usize = 128 << 20;
-// The largest document read a part at a time, and how much of it is held before a part is read.
-const WHOLE: u64 = 1 << 30;
-const PART: usize = 1 << 20;
 /// Empty cells one element gives a look to at most, but for whole rows and columns: more are told as left out.
 const EMPTY: u64 = 10_000;
 /// An inch of a column has so many characters: LibreOffice's usual column, 0.889 in, is `WIDTH` wide.
 const PER_INCH: f64 = 1.0 / 0.0889;
 
-/// What a file has that the book has not: what, and how many.
-pub type Left = Vec<(&'static str, usize)>;
-
-pub struct Opened { pub book: Book, pub left: Left, /** The cell the cursor was at, in the sheet shown. */ pub at: At }
-
-fn note(left: &mut Left, what: &'static str) { match left.iter_mut().find(|(other, _)| *other == what) { Some((_, count)) => *count += 1, None => left.push((what, 1)) } }
-
-/// Whether these are the first bytes of a ZIP archive.
-pub fn is(bytes: &[u8]) -> bool { bytes.starts_with(b"PK\x03\x04") }
+pub use crate::package::Opened;
 
 // --- Reading ---
 
-pub(crate) fn said<'a>(tag: &Tag<'a>, name: &str) -> Option<&'a str> { core::str::from_utf8(tag.attribute(name)?).ok() }
-pub(crate) fn owned(tag: &Tag, name: &str) -> String { let mut out = String::new(); unescape(said(tag, name).unwrap_or(""), &mut out); out }
 fn count(tag: &Tag, name: &str) -> u32 { said(tag, name).and_then(|count| count.parse().ok()).unwrap_or(1).max(1) }
 
 /// A length such as `0.889in` in inches.
@@ -129,72 +115,10 @@ struct Known { style: u16, lost: bool, /** The style whose conditions it has. */
 /// The style cells have that name no other.
 pub(crate) const USUAL: &str = "Default";
 
-struct Files<'a> { archive: zip::Archive<'a> }
-impl Files<'_> {
-    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, &'static str> {
-        let Some(entry) = self.archive.find(name) else { return Ok(None) };
-        if entry.size as usize > LARGEST { return Err("the file is too large"); }
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(entry.size as usize).map_err(|_| "there is no memory for the file")?;
-        self.archive.read(&entry, &mut |piece| { bytes.extend_from_slice(piece); true }).map_err(|_| "the file is damaged")?;
-        Ok(Some(bytes))
-    }
-    // Gives `f` the document a part at a time, each up to the end of a row: a million cells are 150 MiB of it.
-    fn parts(&self, name: &str, f: &mut dyn FnMut(&[u8]) -> Result<(), &'static str>) -> Result<(), &'static str> {
-        let entry = self.archive.find(name).ok_or("this is no .ods file")?;
-        let (mut cutter, mut result) = (Cutter::default(), Ok(()));
-        let read = self.archive.read(&entry, &mut |piece| { result = cutter.add(piece, f); result.is_ok() });
-        result?;
-        read.map_err(|_| "the file is damaged")?;
-        f(&cutter.held)
-    }
-}
-
-/// Cuts a document after rows that are in no table in a cell or a shape.
-#[derive(Default)]
-struct Cutter { held: Vec<u8>, /** Up to here it was looked through. */ seen: usize, /** Tables begun and not ended. */ depth: usize, /** The last place to cut. */ cut: usize }
-impl Cutter {
-    fn add(&mut self, piece: &[u8], f: &mut dyn FnMut(&[u8]) -> Result<(), &'static str>) -> Result<(), &'static str> {
-        if self.held.len() + piece.len() > LARGEST { return Err("the file is too large"); }
-        self.held.try_reserve(piece.len()).map_err(|_| "there is no memory for the file")?;
-        self.held.extend_from_slice(piece);
-        if self.held.len() < PART { return Ok(()); }
-        self.look();
-        if self.cut < PART / 2 { return Ok(()); }
-        f(&self.held[..self.cut])?;
-        self.held.drain(..self.cut);
-        (self.seen, self.cut) = (self.seen - self.cut, 0);
-        Ok(())
-    }
-    // Looks at the tags that are there whole.
-    fn look(&mut self) {
-        const ROW: &[u8] = b"</table:table-row>";
-        while let Some(at) = self.held[self.seen..].iter().position(|&b| b == b'<').map(|at| self.seen + at) {
-            let tag = &self.held[at..];
-            self.seen = at;
-            if tag.len() < ROW.len() { return; }
-            let passed = |end: &[u8]| tag.windows(end.len()).position(|part| part == end).map(|found| found + end.len());
-            let length = if tag.starts_with(b"<!--") { passed(b"-->") } else if tag.starts_with(b"<![CDATA[") { passed(b"]]>") } else if tag.starts_with(ROW) {
-                if self.depth == 1 { self.cut = at + ROW.len(); }
-                Some(ROW.len())
-            } else if tag.starts_with(b"</table:table>") { self.depth = self.depth.saturating_sub(1); Some(1) } else if tag.starts_with(b"<table:table") && matches!(tag[12], b' ' | b'>' | b'/' | b'\t' | b'\n' | b'\r') {
-                let mut quote = None;
-                let end = tag.iter().position(|&b| match quote { Some(open) => { if b == open { quote = None; } false } None => { if matches!(b, b'"' | b'\'') { quote = Some(b); } b == b'>' } });
-                if end.is_some_and(|end| tag[end - 1] != b'/') { self.depth += 1; }
-                end
-            } else { Some(1) };
-            let Some(length) = length else { return };
-            self.seen = at + length;
-        }
-        self.seen = self.held.len();
-    }
-}
-
 /// The book in the file's bytes.
 pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
-    let limits = zip::Limits { entry: WHOLE, total: 2 * WHOLE, ratio: 2000, ..zip::Limits::PACKAGE };
-    let files = Files { archive: zip::Archive::open(bytes, limits).map_err(|error| if matches!(error, zip::Error::Limit) { "the file is too large" } else { "this is no whole .ods file" })? };
-    if files.archive.find("content.xml").is_none() { return Err("this is no .ods file"); }
+    let files = Files::open(bytes, "this is no whole .ods file")?;
+    if !files.has("content.xml") { return Err("this is no .ods file"); }
     if files.read("META-INF/manifest.xml")?.is_some_and(|manifest| manifest.windows(15).any(|part| part == b"encryption-data")) { return Err("the file is locked with a password"); }
     let mut left = Left::new();
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { note(&mut left, "macros"); }
@@ -202,7 +126,7 @@ pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
     if let Some(styles) = files.read("styles.xml")? { styles_of(&styles, &mut sheets); }
     // Twice: a formula may name a sheet that comes after it.
     let mut names = SheetNames::default();
-    files.parts("content.xml", &mut |part| { names.look(part); Ok(()) })?;
+    files.parts("content.xml", b"table-row", &mut |part| { names.look(part); Ok(()) })?;
     let names = names.names;
     if names.len() > SHEETS { return Err("the file has more sheets than calc takes"); }
     let mut names = names.into_iter();
@@ -212,7 +136,7 @@ pub fn read(bytes: &[u8], locale: Locale) -> Result<Opened, &'static str> {
     book.set_usual(Face { kept: Kept::new(), ..sheets.of(USUAL).0.face(&kept) }, kept);
     book.loading = true;
     let mut read = Read { book, sheets, left, known: BTreeMap::new(), cells: 0, hidden: 0, names: Vec::new(), areas: Vec::new(), begun: 0, table: None };
-    files.parts("content.xml", &mut |part| read.content(part))?;
+    files.parts("content.xml", b"table-row", &mut |part| read.content(part))?;
     read.finish();
     let Read { mut book, left, .. } = read;
     let at = match files.read("settings.xml")? { Some(settings) => settings_of(&settings, &mut book), None => At { sheet: 0, column: 0, row: 0 } };
@@ -339,6 +263,8 @@ impl Read {
 
     fn named(&mut self, tag: &Tag) {
         match local(tag.name) {
+            // LibreOffice keeps what Excel's own names were for (`_xlnm.Print_Area` and others) beside.
+            b"named-range" if owned(tag, "name").starts_with("_xlnm") => {}
             b"named-range" => self.names.push((owned(tag, "name"), owned(tag, "cell-range-address"))),
             b"named-expression" => note(&mut self.left, "names of what is no area of cells"),
             _ => {}
@@ -601,7 +527,7 @@ fn map(all: &mut BTreeMap<Rc<str>, Vec<Area>>, name: &Rc<str>, area: Area) {
 }
 
 /// `2026-12-24`, `2026-12-24T18:30:00.5` as a number.
-fn read_date(text: &str) -> Option<f64> {
+pub(crate) fn read_date(text: &str) -> Option<f64> {
     let (date, time) = match text.trim().trim_end_matches('Z').split_once('T') { Some((date, time)) => (date, Some(time)), None => (text.trim(), None) };
     let mut parts = date.splitn(3, '-').map(|part| part.parse::<i64>().ok());
     let day = dates::day(parts.next()??, parts.next()??, parts.next()??)?;

@@ -10827,7 +10827,7 @@ def edit_check(vm):
     keys(b"\r", "[EDIT] NOT SAVED denied")
     leave(f10, "[EDIT] DONE")
     require(vm.command("ls ram:"), "1 ENTRIES, 1 FILES")
-    require(vm.command("ls data"), f"3 ENTRIES, 3 FILES, {59 + (ROOT / 'tests/data/calc/libreoffice.ods').stat().st_size} BYTES")  # that one for calc
+    require(vm.command("ls data"), f"4 ENTRIES, 4 FILES, {59 + sum((ROOT / f'tests/data/calc/libreoffice.{kind}').stat().st_size for kind in ('ods', 'xlsx'))} BYTES")  # those for calc
     # T4: a Rust file in its language's colours on the classic blue, pixel for pixel: keyword, plain text, comment.
     require(vm.command("write ram:colour.rs fn main() // note"), "WROTE 18 BYTES")  # no braces: msh would read them
     start("ram:colour.rs")
@@ -11271,6 +11271,45 @@ def calc_rules_check(vm):
     print("PASS: calc's formats by conditions (259-APP-0296): cells above a number in a look of their own and bars of the numbers from the dialogs, gone when another number is typed, undone and done again, kept by the .ods file and read again, one taken away in the list", flush=True)
 
 
+def calc_xlsx_check(vm):
+    """259-APP-0297: Excel workbooks in `calc`: LibreOffice's opened with what of it is not shown, a new one saved under
+    that kind of name, and an .ods book with its rules saved as one and read again."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f4, f5, f10, save_as = b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[14;2~"
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/their.xlsx\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "SHEET=Main AT=A1 " in line and "FILE=data/their.xlsx SAID=Not shown, and lost if it is saved here: " in line and "merged cells" in line, line
+    keys(f5 + b"d3\r", "SHOWN=14.5 TYPED==B3*C3 UNDO=0/0 FILE=data/their.xlsx")
+    vm.send_bytes(f10)
+    leave()
+    # A new book is what its name says.
+    vm.send_bytes(b"calc data/costs.xlsx\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "UNDO=0/0 FILE=data/costs.xlsx SAID=A new file" in line, line
+    keys(b"Tea\t2.5\t4\t=B1*C1\rCoffee\t7.25\t2\t=B2*C2\r\t\t\t=SUM(D1:D2)\r", "AT=A4 SELECTED=A4 SHOWN= TYPED= UNDO=9/0 CHANGED FILE=data/costs.xlsx")
+    keys(f4, "UNDO=9/0 FILE=data/costs.xlsx SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    # The rules' book under another name: the file that is open is then that one.
+    vm.send_bytes(b"calc data/rules.ods\n")
+    status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    keys(save_as, "DIALOG=SAVEAS")
+    keys(b"\x7f" * len("ods") + b"xlsx\r", "FILE=data/rules.xlsx SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/rules.xlsx\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=A3 SELECTED=A3 SHOWN=20 TYPED=20 UNDO=0/0 WORN=red on light red BAR=0-100% " in line and "SAID" not in line, line
+    vm.send_bytes(f10)
+    leave()
+    print("PASS: calc's Excel workbooks (259-APP-0297): LibreOffice's .xlsx opened with what of it is not shown, a new one saved with its formulas, an .ods book with formats by conditions saved as .xlsx and read again with them", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -11286,6 +11325,7 @@ def edit_suite(args):
         mtools("mmd", "-i", part, "::/data")
         mtools("mcopy", "-i", part, str(crlf), "::/data/crlf.txt")
         mtools("mcopy", "-i", part, str(ROOT / "tests/data/calc/libreoffice.ods"), "::/data/their.ods")
+        mtools("mcopy", "-i", part, str(ROOT / "tests/data/calc/libreoffice.xlsx"), "::/data/their.xlsx")
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         try:
             edit_check(vm)
@@ -11297,6 +11337,7 @@ def edit_suite(args):
             calc_table_check(vm)
             calc_looks_check(vm)
             calc_rules_check(vm)
+            calc_xlsx_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -11305,7 +11346,7 @@ def edit_suite(args):
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "table.ods", "their.ods"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "costs.xlsx", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "table.ods", "their.ods", "their.xlsx"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
         # calc's files as other programs see them.
@@ -11316,7 +11357,11 @@ def edit_suite(args):
         assert 'table:formula="of:=SUM([.D1:.D2])"' in content and 'office:value="24.5"' in content, content[-1500:]
         with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/table.ods"))) as book: content = book.read("content.xml").decode()
         assert content.count('table:visibility="filter"') == 2 and '<table:filter-condition table:field-number="0" table:value="Tea" table:operator="="/>' in content, content[-1500:]
-        assert mtools("mtype", "-i", part, "::/data/their.ods") == (ROOT / "tests/data/calc/libreoffice.ods").read_bytes()
+        with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/costs.xlsx"))) as book:
+            assert book.testzip() is None and book.namelist()[0] == "[Content_Types].xml", book.namelist()
+            sheet, texts = book.read("xl/worksheets/sheet1.xml").decode(), book.read("xl/sharedStrings.xml").decode()
+        assert '<c r="D3"><f>SUM(D1:D2)</f><v>24.5</v></c>' in sheet and "<t>Coffee</t>" in texts, sheet[-1500:]
+        for kind in ("ods", "xlsx"): assert mtools("mtype", "-i", part, f"::/data/their.{kind}") == (ROOT / f"tests/data/calc/libreoffice.{kind}").read_bytes()
     print("PASS: edit image: fsck.fat clean; mtools reads the saved files byte for byte; no temporary files left", flush=True)
 
 

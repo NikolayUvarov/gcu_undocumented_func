@@ -71,14 +71,14 @@ fn date(part: &Part, out: &mut String) {
                 *out += &format!("<number:seconds{}{}/>", long(*letters > 1), digits);
             }
             Piece::Half => *out += "<number:am-pm/>",
-            Piece::Part(_) | Piece::General | Piece::Whole | Piece::Power(..) => {}
+            Piece::Part(_) | Piece::General | Piece::Whole | Piece::Power(..) | Piece::Over(..) => {}
         }
     }
 }
 
 fn number(part: &Part, out: &mut String) {
     let pieces = &part.pieces;
-    let is_digit = |piece: &Piece| matches!(piece, Piece::Digit(_) | Piece::Point | Piece::Power(..));
+    let is_digit = |piece: &Piece| matches!(piece, Piece::Digit(_) | Piece::Point | Piece::Power(..) | Piece::Over(..));
     let (first, last) = (pieces.iter().position(is_digit), pieces.iter().rposition(is_digit));
     let mut at = 0;
     while at < pieces.len() {
@@ -96,6 +96,14 @@ fn number(part: &Part, out: &mut String) {
 
 // The digits and what stands between them, one element.
 fn digits(part: &Part, pieces: &[Piece], out: &mut String) {
+    if let Some(Piece::Over(above, below, given)) = pieces.iter().find(|piece| matches!(piece, Piece::Over(..))) {
+        let count = |which: &[char]| pieces.iter().filter(|piece| matches!(piece, Piece::Digit(digit) if which.contains(digit))).count();
+        *out += "<number:fraction";
+        if count(&['0', '#', '?']) > 0 { *out += &format!(" number:min-integer-digits=\"{}\"", count(&['0', '?'])); }
+        *out += &format!(" number:min-numerator-digits=\"{0}\" loext:max-numerator-digits=\"{0}\"", above);
+        *out += &match given { Some(given) => format!(" number:denominator-value=\"{}\"/>", given), None => format!(" number:min-denominator-digits=\"{}\" number:max-denominator-value=\"{}\"/>", below, "9".repeat(*below)) };
+        return;
+    }
     let end = pieces.iter().position(|piece| matches!(piece, Piece::Power(..))).unwrap_or(pieces.len());
     let point = pieces.iter().position(|piece| *piece == Piece::Point).unwrap_or(end);
     let of = |pieces: &[Piece], which: &[char]| pieces.iter().filter(|piece| matches!(piece, Piece::Digit(digit) if which.contains(digit))).count();
@@ -185,7 +193,15 @@ impl Styles {
                 };
                 if tag.empty { digits.write(&mut one.code); } else { one.digits = Some(digits); }
             }
-            "fraction" | "era" | "quarter" | "week-of-year" => one.beyond = true,
+            "fraction" => {
+                if let Some(whole) = number("min-integer-digits") { one.code += &if whole == 0 { String::from("# ") } else { format!("{} ", "0".repeat(whole.min(30))) }; }
+                let above = number("max-numerator-digits").or(number("min-numerator-digits")).unwrap_or(1).clamp(1, 5);
+                let below = number("max-denominator-value").map_or(number("min-denominator-digits").unwrap_or(1), |most| format!("{}", most).len()).clamp(1, 5);
+                one.code += &"?".repeat(above);
+                one.code.push('/');
+                one.code += &number("denominator-value").filter(|&given| given > 0).map_or("?".repeat(below), |given| format!("{}", given));
+            }
+            "era" | "quarter" | "week-of-year" => one.beyond = true,
             _ => {}
         }
         true
@@ -228,7 +244,10 @@ impl Styles {
 
 // A text among a format's signs: as it is where it cannot be taken for one, in quotes otherwise.
 fn put(one: &mut One, text: &str) {
-    let plain = |c: char| matches!(c, ' ' | '$' | '-' | '+' | '/' | '(' | ')' | ':' | '€' | '£' | '₽') || one.date && matches!(c, '.' | ',') || one.percent && c == '%';
+    // The sign of percents is one, whatever stands beside it.
+    if let Some((before, after)) = text.split_once('%').filter(|_| one.percent) { put(one, before); one.code.push('%'); return put(one, after); }
+    if text.is_empty() { return; }
+    let plain = |c: char| matches!(c, ' ' | '$' | '-' | '+' | '/' | '(' | ')' | ':' | '€' | '£' | '₽') || one.date && matches!(c, '.' | ',');
     if text.chars().all(plain) { one.code += text; } else if text.contains('"') { for c in text.chars() { one.code.push('\\'); one.code.push(c); } } else { one.code += &format!("\"{}\"", text); }
 }
 

@@ -112,16 +112,21 @@ pub enum Expression {
 }
 
 /// How a formula is written: as the user types it, or as an OpenDocument file has it (ODF 1.3 part 4), where a reference is
-/// in brackets, `[$'My sheet'.A1:.B2]`, a function's arguments are parted by `;`, and the decimal sign is a point.
+/// in brackets, `[$'My sheet'.A1:.B2]`, a function's arguments are parted by `;`, and the decimal sign is a point; or as an
+/// Office Open XML file has it (ECMA-376 part 1, 18.17): as an American types it, newer functions after `_xlfn.`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Way { Typed(Locale), File }
+pub enum Way { Typed(Locale), File, Office }
 impl Way {
-    fn locale(self) -> Locale { match self { Self::Typed(locale) => locale, Self::File => Locale::default() } }
-    fn comma_parts(self) -> bool { matches!(self, Self::Typed(locale) if !locale.comma) }
+    fn locale(self) -> Locale { match self { Self::Typed(locale) => locale, Self::File | Self::Office => Locale::default() } }
+    fn comma_parts(self) -> bool { match self { Self::Typed(locale) => !locale.comma, Self::File => false, Self::Office => true } }
 }
 /// Functions OpenFormula has not: a file names them as Excel's, as LibreOffice writes them.
 const FOREIGN: [&str; 7] = ["CONCAT", "IFS", "MAXIFS", "MINIFS", "SWITCH", "TEXTJOIN", "XLOOKUP"];
 const PREFIXES: [&str; 4] = ["COM.MICROSOFT.", "_XLFN.", "ORG.LIBREOFFICE.", "ORG.OPENOFFICE."];
+/// Functions Excel has since 2010 and marks as such in its files.
+const NEWER: [&str; 13] = ["CONCAT", "DAYS", "IFNA", "IFS", "ISOWEEKNUM", "MAXIFS", "MINIFS", "SWITCH", "TEXTJOIN", "UNICHAR", "UNICODE", "XLOOKUP", "XOR"];
+/// Arguments Excel does not let one leave out: how many there are at least, and the one it is given.
+const PADDED: [(&str, usize, &str); 5] = [("IF", 2, "TRUE"), ("INDEX", 2, "0"), ("ROUND", 2, "0"), ("ROUNDDOWN", 2, "0"), ("ROUNDUP", 2, "0")];
 
 /// The names a formula uses for sheets.
 pub trait Names {
@@ -189,6 +194,19 @@ impl Formula {
     pub fn moved(&self, area: Area, new: At, from: At, to: At) -> Option<Self> {
         if self.ranges.iter().all(|range| range.moved(area, new, from, to) == *range) { return None; }
         Some(Self::of(self.expression.mapped(&|range| Some(range.moved(area, new, from, to)))))
+    }
+
+    /// For the rule of the cells from the first of `cells` to its last: a sheet of Excel goes on at its other edge, so that
+    /// the cell above the first row is there one of the last. `out`: as Excel has it, else as it is here.
+    pub fn over_edges(&self, cells: Area, out: bool) -> Self {
+        let over = |axis: Axis, (first, last): (u32, u32), size: u32| {
+            let (first, last, size) = (first as i32 + axis.at, last as i32 + axis.at, size as i32);
+            // The nearer way of the two.
+            let by = if axis.fixed { 0 } else if out && first < 0 && last >= 0 && axis.at > -size / 2 { size } else if !out && last >= size && axis.at > size / 2 { -size } else { 0 };
+            Axis { at: axis.at + by, ..axis }
+        };
+        let corner = |corner: Corner, shape: Shape| Corner { column: if shape == Shape::Rows { corner.column } else { over(corner.column, cells.columns, COLUMNS) }, row: if shape == Shape::Columns { corner.row } else { over(corner.row, cells.rows, ROWS) } };
+        Self::of(self.expression.mapped(&|range| Some(Range { from: corner(range.from, range.shape), to: corner(range.to, range.shape), ..*range })))
     }
 }
 
@@ -289,9 +307,10 @@ impl Expression {
             Self::Number(number) => *out += &exact(*number, way.locale()),
             Self::Text(text) => { out.push('"'); *out += &text.replace('"', "\"\""); out.push('"'); }
             Self::Logical(logical) => { *out += if *logical { "TRUE" } else { "FALSE" }; if way == Way::File { *out += "()"; } }
-            Self::Error(error) => *out += error.name(),
+            // Excel has no circles among its errors.
+            Self::Error(error) => *out += if way == Way::Office && *error == Error::Circ { Error::Ref.name() } else { error.name() },
             Self::Range(range) => range.write(out, at, names, way),
-            Self::Name(name) => *out += name,
+            Self::Name(name) => *out += &if way == Way::Office { office_name_of(name) } else { String::from(&**name) },
             Self::Missing => {}
             Self::Group(inner) => { out.push('('); inner.write(out, at, names, way); out.push(')'); }
             Self::Minus(inner) => { out.push('-'); inner.write(out, at, names, way); }
@@ -303,16 +322,45 @@ impl Expression {
             }
             Self::Call(..) | Self::Unknown(..) => {
                 let (name, arguments) = match self { Self::Call(function, arguments) => (functions::ALL[*function as usize].name, arguments), Self::Unknown(name, arguments) => (&**name, arguments), _ => return };
-                if way == Way::File && FOREIGN.contains(&name) { *out += PREFIXES[0]; }
-                *out += name;
+                match way {
+                    Way::File if FOREIGN.contains(&name) => { *out += PREFIXES[0]; *out += name; }
+                    Way::Office => office_name(name, arguments, out),
+                    _ => *out += name,
+                }
                 out.push('(');
                 for (n, argument) in arguments.iter().enumerate() {
                     if n > 0 { out.push(if way.comma_parts() { ',' } else { ';' }); }
                     argument.write(out, at, names, way);
                 }
+                if let Some((.., last)) = PADDED.iter().find(|(other, least, _)| way == Way::Office && *other == name && arguments.len() < *least) { *out += ","; *out += last; }
                 out.push(')');
             }
         }
+    }
+}
+
+// Excel's CEILING and FLOOR round numbers below 0 by the sign of the step, OpenFormula's by a third argument; those that end
+// in .MATH, .PRECISE and the like take no notice of the sign.
+fn office_rounding(name: &str, arguments: &[Expression]) -> Option<Expression> {
+    let (own, by_sign) = match name { "CEILING" | "FLOOR" => (name, true), "CEILING.MATH" | "CEILING.PRECISE" | "ISO.CEILING" => ("CEILING", false), "FLOOR.MATH" | "FLOOR.PRECISE" => ("FLOOR", false), _ => return None };
+    let number = functions::find(own)? as u16;
+    match arguments {
+        [value, step] if by_sign && !is_above_0(step) => Some(Expression::Call(number, [value.clone(), step.clone(), Expression::Chain(Box::new(step.clone()), [(Operator::Less, Expression::Number(0.0))].into())].into())),
+        [_, _] | [_] | [_, _, _] if !by_sign || arguments.len() == 2 => Some(Expression::Call(number, arguments.to_vec())),
+        _ => None,
+    }
+}
+fn is_above_0(step: &Expression) -> bool { matches!(step, Expression::Number(step) if *step > 0.0) }
+
+// A function's name in an Office Open XML file.
+fn office_name(name: &str, arguments: &[Expression], out: &mut String) {
+    match name {
+        "CEILING" | "FLOOR" if !matches!(arguments, [_, step] if is_above_0(step)) => { *out += "_xlfn."; *out += name; *out += ".MATH"; }
+        name if NEWER.contains(&name) => { *out += "_xlfn."; *out += name; }
+        name => match name.strip_prefix(PREFIXES[0]) {
+            Some(own) => { *out += if matches!(own, "FILTER" | "SORT") { "_xlfn._xlws." } else { "_xlfn." }; *out += own; }
+            None => { if name.starts_with("ORG.") { *out += "_xlfn."; } *out += name; }
+        },
     }
 }
 
@@ -344,6 +392,16 @@ fn plain(name: &str) -> bool {
 /// `Sheet2!`, or `'My sheet'!`: what comes before a reference to another sheet.
 pub fn sheet_prefix(name: &str) -> String { if plain(name) { alloc::format!("{}!", name) } else { alloc::format!("'{}'!", name.replace('\'', "''")) } }
 
+/// The same in an Office Open XML file, where R and C may begin another way to name a cell, `R1C1`.
+pub fn office_prefix(name: &str) -> String { if plain(name) && name.is_ascii() && !name.starts_with(['R', 'r', 'C', 'c']) { alloc::format!("{}!", name) } else { alloc::format!("'{}'!", name.replace('\'', "''")) } }
+
+/// A name as Excel takes it: R, C and R1C1 are cells there.
+pub fn office_name_of(name: &str) -> String {
+    let rest = name.strip_prefix(['R', 'r']).map_or(name, |rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()));
+    let rest = rest.strip_prefix(['C', 'c']).map_or(rest, |rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()));
+    if rest.is_empty() { alloc::format!("{}_", name) } else { String::from(name) }
+}
+
 /// `$Sheet2`, or `$'My sheet'`: the same in a file, before a point.
 pub fn file_prefix(name: &str) -> String { if plain(name) { alloc::format!("${}", name) } else { alloc::format!("$'{}'", name.replace('\'', "''")) } }
 
@@ -353,7 +411,7 @@ impl Range {
         if self.area(at).is_none() || name == Some(None) { *out += Error::Ref.name(); return; }
         let file = way == Way::File;
         if file { out.push('['); }
-        match name.flatten() { Some(name) if file => *out += &file_prefix(name), Some(name) => *out += &sheet_prefix(name), None => {} }
+        match name.flatten() { Some(name) if file => *out += &file_prefix(name), Some(name) if way == Way::Office => *out += &office_prefix(name), Some(name) => *out += &sheet_prefix(name), None => {} }
         if file { out.push('.'); }
         let column = |out: &mut String, axis: Axis| { if axis.fixed { out.push('$'); } *out += &column_name(axis.place(at.column, COLUMNS).unwrap_or(0)); };
         let row = |out: &mut String, axis: Axis| { if axis.fixed { out.push('$'); } *out += &alloc::format!("{}", axis.place(at.row, ROWS).unwrap_or(0) + 1); };
@@ -515,9 +573,15 @@ impl Parser<'_> {
         let arguments = self.deeper(|parser| parser.arguments(open))?;
         let name = word.to_uppercase();
         // A file may say whose function it is; one there is none of keeps all of its name.
-        let own = if self.way == Way::File { PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(&name) } else { &name };
-        let Some(number) = functions::find(own) else { return Ok(Expression::Unknown(name.as_str().into(), arguments)) };
-        if self.way == Way::File && arguments.is_empty() { if let "TRUE" | "FALSE" = own { return Ok(Expression::Logical(own == "TRUE")); } }
+        let in_file = !matches!(self.way, Way::Typed(_));
+        let own = if in_file { PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(&name) } else { &name };
+        if self.way == Way::Office { if let Some(rounded) = office_rounding(own, &arguments) { return Ok(rounded); } }
+        let Some(number) = functions::find(own) else {
+            // Excel's own have the name OpenDocument files give them.
+            let foreign = name.strip_prefix(PREFIXES[1]).map(|own| { let own = own.strip_prefix("_XLWS.").unwrap_or(own); if own.starts_with("ORG.") { String::from(own) } else { alloc::format!("{}{}", PREFIXES[0], own) } });
+            return Ok(Expression::Unknown(foreign.filter(|_| self.way == Way::Office).unwrap_or(name).as_str().into(), arguments));
+        };
+        if in_file && arguments.is_empty() { if let "TRUE" | "FALSE" = own { return Ok(Expression::Logical(own == "TRUE")); } }
         let function = &functions::ALL[number];
         if arguments.len() < function.least as usize { return Err(Wrong { at: self.at - 1, why: "the function needs more arguments" }); }
         if arguments.len() > function.most as usize { return Err(Wrong { at: self.at - 1, why: "the function takes fewer arguments" }); }
@@ -618,7 +682,7 @@ impl Parser<'_> {
     fn sheet(&mut self) -> Result<Option<u32>, Wrong> {
         let start = self.at;
         let name = if self.next_is("'") { self.quoted('\'')? } else {
-            let end = self.text[start..].iter().position(|&c| !(c.is_alphanumeric() || c == '_')).map_or(self.text.len(), |n| start + n);
+            let end = self.text[start..].iter().position(|&c| !(c.is_alphanumeric() || matches!(c, '_' | '.'))).map_or(self.text.len(), |n| start + n);
             if self.text.get(end) != Some(&'!') { return Ok(None); }
             self.at = end;
             self.text[start..end].iter().collect()

@@ -67,8 +67,8 @@ const HELP: [&str; 19] = [
     "F6: the next sheet. F9: menu. Shift+F9: today's date and random numbers again",
     "The mouse: cells, columns, rows by a press or a drag; one more press on a cell",
     "edits it; the line after a column's name is dragged for the column's width",
-    "F3: open. F4: save, with Shift under another name. .ods keeps the whole book,",
-    ".csv and .tsv the values of one sheet",
+    "F3: open. F4: save, with Shift under another name. .ods and .xlsx keep",
+    "the whole book, .csv and .tsv the values of one sheet",
     "Esc closes this.",
 ];
 /// The formats offered.
@@ -369,7 +369,7 @@ impl Screen {
         let place = self.work.place;
         let sheet = self.work.book.sheet(place.cursor.sheet).map_or("", |sheet| &sheet.name);
         let form = match asked {
-            Asked::SaveAs => Form::new("Save as").text("The file: .ods for the whole book, .csv or .tsv for a sheet:", &if self.file.path.is_empty() { join(&self.root, "book.ods") } else { self.file.path.clone() }),
+            Asked::SaveAs => Form::new("Save as").text("The file: .ods or .xlsx for the whole book, .csv or .tsv for a sheet:", &if self.file.path.is_empty() { join(&self.root, "book.ods") } else { self.file.path.clone() }),
             Asked::Sort(table, cells) => {
                 let names = self.work.has_names(table);
                 let columns: Vec<String> = (table.columns.0..=table.columns.1).map(|column| { let first = single(&self.work.book.shown(At { sheet: table.sheet, column, row: table.rows.0 }).0); if first.is_empty() { column_name(column) } else { format!("{}  {}", column_name(column), first) } }).collect();
@@ -707,7 +707,7 @@ impl Screen {
         if !name.is_empty() && !name.contains('.') { path.push_str(".ods"); }
         match if same(&path, &self.file.path) { Some(self.file.kind) } else { files::kind_of(&path, self.work.book.locale) } {
             Some(kind) => self.save_to(path, kind),
-            None => { form.wrong = Some(String::from("the name ends with .ods, .csv or .tsv")); self.dialog = Some(Dialog::Form(Asked::SaveAs, form)); Outcome::Redraw }
+            None => { form.wrong = Some(String::from("the name ends with .ods, .xlsx, .csv or .tsv")); self.dialog = Some(Dialog::Form(Asked::SaveAs, form)); Outcome::Redraw }
         }
     }
 
@@ -1329,7 +1329,7 @@ impl Screen {
                 let mut lines = if left.is_empty() { Vec::new() } else { few("The file has, and calc does not show:", &left, room(left.len(), 8 + if kept.is_empty() { 0 } else { kept.len() + 2 })) };
                 if !kept.is_empty() {
                     if !lines.is_empty() { lines.push(String::new()); }
-                    lines.push(String::from("Not shown, but kept in an .ods file:"));
+                    lines.push(String::from("Not shown, but kept in an .ods or .xlsx file:"));
                     lines.extend(kept.iter().map(|what| String::from(*what)));
                 }
                 message(grid, "calc", &lines.iter().map(String::as_str).collect::<Vec<_>>(), &["Close"], 0, theme);

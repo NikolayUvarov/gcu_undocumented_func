@@ -56,6 +56,18 @@ mod keys;
 mod number_styles;
 #[path = "../calc/src/ods.rs"]
 mod ods;
+#[path = "../calc/src/package.rs"]
+mod package;
+#[path = "../calc/src/xlsx.rs"]
+mod xlsx;
+#[path = "../calc/src/xlsx_filters.rs"]
+mod xlsx_filters;
+#[path = "../calc/src/xlsx_rules.rs"]
+mod xlsx_rules;
+#[path = "../calc/src/xlsx_styles.rs"]
+mod xlsx_styles;
+#[path = "../calc/src/xlsx_tables.rs"]
+mod xlsx_tables;
 #[path = "../calc/src/screen.rs"]
 mod screen;
 #[path = "../calc/src/sieve.rs"]
@@ -614,7 +626,7 @@ fn files_are_opened_and_saved() {
     s.key(key(f(4), MOD_SHIFT));
     typed(&mut s, "x");
     assert_eq!(enter(&mut s), Outcome::Redraw);
-    assert!(seen(&mut s, "the name ends with .ods, .csv or .tsv"));
+    assert!(seen(&mut s, "the name ends with .ods, .xlsx, .csv or .tsv"));
     press(&mut s, KEY_ESC);
     files.insert("ram:other.ods".into(), b"old".to_vec());
     s.key(key(f(4), MOD_SHIFT));
@@ -627,7 +639,7 @@ fn files_are_opened_and_saved() {
     let outcome = enter(&mut s);
     assert_eq!(outcome, Outcome::Save { path: "ram:other.ods".into(), sure: true });
     disk(&mut s, &mut files, outcome);
-    assert!(s.status().contains("FILE=ram:other.ods SAID=Saved") && ods::is(&files["ram:other.ods"]), "{}", s.status());
+    assert!(s.status().contains("FILE=ram:other.ods SAID=Saved") && package::is(&files["ram:other.ods"]), "{}", s.status());
     // Another file is opened: a changed book is saved first, or not.
     typed(&mut s, "9\n");
     let outcome = press(&mut s, f(3));
@@ -685,7 +697,28 @@ fn files_are_opened_and_saved() {
     let outcome = enter(&mut s);
     disk(&mut s, &mut files, outcome);
     assert!(s.file.left.is_empty() && matches!(press(&mut s, f(4)), Outcome::Save { sure: true, .. }));
+    // An Excel workbook is saved as one, under whichever name of its kin.
+    files.insert("ram:theirs.xlsm".into(), xlsx::write(&s.work.book, at("B2"), xlsx::Sort { macros: true, template: false }, None));
+    disk(&mut s, &mut files, Outcome::Open("ram:theirs.xlsm".into()));
+    assert!(s.status().contains(" AT=B2 ") && s.status().contains("FILE=ram:theirs.xlsm"), "{}", s.status());
+    let was = shown(&s, "A1");
+    typed(&mut s, "77\n");
+    press(&mut s, f(4));
+    assert!(seen(&mut s, "values of formulas with functions calc has not (2)"), "{}", s.status());
+    let outcome = enter(&mut s);
+    assert!(matches!(outcome, Outcome::Save { sure: true, .. }), "{}", s.status());
+    disk(&mut s, &mut files, outcome);
+    assert!(s.status().contains("SAID=Saved") && xlsx::is(&files["ram:theirs.xlsm"]));
+    let opened = files::open(&files["ram:theirs.xlsm"], "ram:theirs.xlsm", false, Locale::default()).unwrap();
+    assert_eq!((opened.book.shown(at("B2")).0, opened.book.shown(at("A1")).0, opened.file.kind), ("77".into(), was, files::Kind::Xlsx(xlsx::Sort { macros: true, template: false })));
+    // Under a name of another kind it is what its bytes say.
+    assert_eq!(files::open(&files["ram:theirs.xlsm"], "ram:theirs.ods", false, Locale::default()).unwrap().file.kind, files::Kind::Xlsx(xlsx::Sort::default()));
+    disk(&mut s, &mut files, Outcome::Open("ram:theirs.ods".into()));
     // What is no table.
+    let locked: Vec<u8> = b"\xD0\xCF\x11\xE0 and more ".iter().copied().chain("EncryptedPackage".bytes().flat_map(|b| [b, 0])).chain([0; 9]).collect();
+    files.insert("ram:bad".into(), locked);
+    disk(&mut s, &mut files, Outcome::Open("ram:bad".into()));
+    assert!(s.status().contains("WRONG=") && s.status().contains("locked with a password"), "{}", s.status());
     for (bytes, why) in [(&b"\xD0\xCF\x11\xE0abc"[..], "old Excel"), (b"PK\x03\x04", "no whole .ods"), (b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR", "neither a spreadsheet")] {
         files.insert("ram:bad".into(), bytes.to_vec());
         disk(&mut s, &mut files, Outcome::Open("ram:bad".into()));

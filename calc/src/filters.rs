@@ -5,7 +5,7 @@ use crate::eval::number_in;
 use crate::format::Format;
 use crate::formula::{exact, Area, At};
 use crate::number_styles::escape;
-use crate::ods::{owned, said as attribute};
+use crate::package::{owned, said as attribute};
 use crate::value::{Locale, Value};
 use crate::xml::{local, Event, Reader, Tag};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 /// More conditions than a column's dialog has are not read.
-const CONDITIONS: usize = 2;
+pub(crate) const CONDITIONS: usize = 2;
 /// Elements within one another in a filter.
 const DEEP: usize = 16;
 /// Ways of which any is enough: ten columns with two conditions each.
@@ -139,7 +139,7 @@ impl Part {
 }
 
 // Two tests of one column as one.
-fn both(before: Test, test: Test, any: bool) -> Option<Test> {
+pub(crate) fn both(before: Test, test: Test, any: bool) -> Option<Test> {
     match (before, test) {
         (Test::Among(mut texts), Test::Among(more)) if any => { texts.extend(more); Some(Test::Among(texts)) }
         (before, test) => {
@@ -157,19 +157,19 @@ fn both(before: Test, test: Test, any: bool) -> Option<Test> {
 }
 
 // A text in which nothing stands for others.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() { if matches!(c, '*' | '?' | '~') { out.push('~'); } out.push(c); }
     out
 }
 // A number as the cells of its column have it: a day in a column of days.
-fn written(number: f64, column: u32, area: Area, book: &Book) -> String {
+pub(crate) fn written(number: f64, column: u32, area: Area, book: &Book) -> String {
     let day = book.style(At { sheet: area.sheet, column, row: area.rows.0 + 1 }).parsed().is_date();
     let format = if crate::maths::floor(number) == number { "yyyy-mm-dd" } else { "yyyy-mm-dd hh:mm:ss" };
     match Format::new(format) { Ok(format) if day => format.show(&Value::Number(number), Locale::default()).0, _ => exact(number, Locale::default()) }
 }
 // The texts of cells as a file has them, which are what its user saw, by those with a point in numbers, or the other way.
-fn as_seen(texts: &BTreeSet<String>, column: u32, area: Area, book: &Book, reading: bool) -> BTreeMap<String, String> {
+pub(crate) fn as_seen(texts: &BTreeSet<String>, column: u32, area: Area, book: &Book, reading: bool) -> BTreeMap<String, String> {
     let point = book.locale.neutral();
     let ways = [point, Locale { comma: true, ..point }];
     let mut seen = BTreeMap::new();
@@ -270,7 +270,7 @@ fn said(test: &str, field: u32, locale: Locale, masks: bool) -> Said<'static> {
     Said { field, operator, value, number, texts: Vec::new() }
 }
 // A text without the `~` before what stands for itself; none if there is something that stands for others.
-fn text_of(mask: &str) -> Option<String> {
+pub(crate) fn text_of(mask: &str) -> Option<String> {
     let (mut out, mut letters) = (String::new(), mask.chars().peekable());
     while let Some(c) = letters.next() {
         match c { '*' | '?' => return None, '~' => out.push(letters.next_if(|c| matches!(c, '*' | '?' | '~')).unwrap_or('~')), c => out.push(c) }

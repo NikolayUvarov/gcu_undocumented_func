@@ -437,7 +437,9 @@ fn to_multiple(e: &Eval, a: Arguments, up: bool) -> Answer<Operand> {
     let number = e.number(&a[0])?;
     let step = e.number_or(a, 1, if number < 0.0 { -1.0 } else { 1.0 })?;
     if number == 0.0 || step == 0.0 { return Ok(0.0.into()); }
-    if (number < 0.0) != (step < 0.0) { return Err(Error::Num.into()); }
+    if number > 0.0 && step < 0.0 { return Err(Error::Num.into()); }
+    // A step above 0 does for all numbers, as in Excel; OpenFormula wants one below 0 for those below 0.
+    let step = if number < 0.0 { -maths::fabs(step) } else { step };
     let from_zero = e.number_or(a, 2, 0.0)? != 0.0;
     // How many steps, always above 0: the larger number of them is the smaller of two negative numbers.
     let steps = number / step;

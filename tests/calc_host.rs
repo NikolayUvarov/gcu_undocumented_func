@@ -143,6 +143,8 @@ fn formats_show_numbers() {
         ("???.??", 1.5, "  1.5 "), ("$#,##0.00", 1234.5, "$1,234.50"), ("0 \"kg\"", 5.0, "5 kg"), ("0\\x", 5.0, "5x"), ("(0)", 5.0, "(5)"), ("[$€-407]0.00", 5.0, "€5.00"), ("0_)", 5.0, "5 "),
         ("000-00-0000", 123456789.0, "123-45-6789"), ("0;(0);\"none\"", 5.0, "5"), ("0;(0);\"none\"", -5.0, "(5)"), ("0;(0);\"none\"", 0.0, "none"), ("0;-0", -5.0, "-5"),
         ("[>=100]\"many\";[<0]\"less\";0", 100.0, "many"), ("[>=100]\"many\";[<0]\"less\";0", -1.0, "less"), ("[>=100]\"many\";[<0]\"less\";0", 7.0, "7"), ("General", 0.1, "0.1"), ("General\" m\"", 2.5, "2.5 m"), ("@", 5.0, "5"), ("\"yes\"", 1.0, "yes"),
+        ("0\\ %", 0.25, "25 %"), ("[$EUR]\\ 0", 5.0, "EUR 5"), ("[$-409]0", 5.0, "5"),
+        ("# ?/?", 1.75, "1 3/4"), ("# ?/?", 0.5, " 1/2"), ("# ?/?", -2.5, "-2 1/2"), ("# ?/?", 3.0, "3    "), ("# ?/?", 0.999, "1    "), ("# ?/?", 0.0, "0    "), ("# ??/??", 3.14159265, "3 14/99"), ("?/?", 1.5, "3/2"), ("# ?/8", 0.3, " 2/8"), ("# ??/100", 2.07, "2  7/100"), ("# ???/???", 0.142, "  71/500"), ("0 0/0", 0.25, "0 1/4"),
     ] { assert_eq!(show(format, number), text, "{format} of {number}"); }
     assert_eq!(Format::new("#,##0.00").unwrap().show(&Value::Number(1234567.891), RUSSIAN).0, "1\u{A0}234\u{A0}567,89");
     assert_eq!(Format::new("0;[Red]-0").unwrap().show(&Value::Number(-3.0), PLAIN), ("-3".into(), Some(Colour::Red)));
@@ -157,7 +159,7 @@ fn formats_show_dates() {
     let show = |format: &str, number: f64, locale: Locale| Format::new(format).unwrap_or_else(|_| panic!("{format}")).show(&Value::Number(number), locale).0;
     for (format, text) in [
         ("yyyy-mm-dd", "2026-12-24"), ("d.m.yy", "24.12.26"), ("dddd, d mmmm yyyy", "Thursday, 24 December 2026"), ("ddd mmm", "Thu Dec"), ("mmmmm", "D"), ("hh:mm", "14:05"), ("h:mm:ss", "14:05:09"), ("h:mm AM/PM", "2:05 PM"),
-        ("mm:ss", "05:09"), ("mm:ss.00", "05:09.25"), ("yyyy-mm-dd hh:mm", "2026-12-24 14:05"), ("[h]:mm", "1113134:05"), ("mm", "12"), ("h \"h\" m \"min\"", "14 h 5 min"),
+        ("mm:ss", "05:09"), ("mm:ss.00", "05:09.25"), ("yyyy-mm-dd hh:mm", "2026-12-24 14:05"), ("[h]:mm", "1113134:05"), ("mm", "12"), ("h \"h\" m \"min\"", "14 h 5 min"), ("hh.mm", "14.05"), ("dd.mm.yy hh.mm.ss", "24.12.26 14.05.09"),
     ] { assert_eq!(show(format, moment, PLAIN), text, "{format}"); }
     assert_eq!(show("d mmmm yyyy", moment, RUSSIAN), "24 декабря 2026");
     assert_eq!(show("mmmm yyyy, dddd", moment, RUSSIAN), "декабрь 2026, четверг");
@@ -230,7 +232,7 @@ fn every_function() {
         // Numbers.
         ("=ABS(-4)", "4"), ("=SIGN(-3)", "-1"), ("=SIGN(0)", "0"), ("=INT(-3.5)", "-4"), ("=INT(3.9)", "3"), ("=INT(0.3*10)", "3"), ("=TRUNC(-3.7)", "-3"), ("=TRUNC(3.14159,2)", "3.14"), ("=MOD(10,3)", "1"), ("=MOD(2,-3)", "-1"), ("=MOD(-10,3)", "2"), ("=MOD(0.3,0.1)", "0"), ("=MOD(0.9,0.3)", "0"), ("=MOD(5.5,2)", "1.5"), ("=MOD(5,0)", "#DIV/0!"), ("=MOD(1000000000000001,10)", "1"),
         ("=ROUND(2.675,2)", "2.68"), ("=ROUND(-1.5)", "-2"), ("=ROUND(1234,-2)", "1200"), ("=ROUNDUP(3.2)", "4"), ("=ROUNDUP(-3.14159,1)", "-3.2"), ("=ROUNDDOWN(76.9)", "76"), ("=ROUNDDOWN(-3.14159,3)", "-3.141"),
-        ("=CEILING(2.4)", "3"), ("=CEILING(-2.4)", "-2"), ("=CEILING(-2.4,-2,1)", "-4"), ("=CEILING(1.3,0.5)", "1.5"), ("=CEILING(0.3,0.1)", "0.3"), ("=CEILING(5,-2)", "#NUM!"), ("=FLOOR(2.6)", "2"), ("=FLOOR(-2.4)", "-3"), ("=FLOOR(-2.4,-2,1)", "-2"), ("=FLOOR(1.7,0.5)", "1.5"),
+        ("=CEILING(2.4)", "3"), ("=CEILING(-2.4)", "-2"), ("=CEILING(-2.4,-2,1)", "-4"), ("=CEILING(1.3,0.5)", "1.5"), ("=CEILING(0.3,0.1)", "0.3"), ("=CEILING(5,-2)", "#NUM!"), ("=CEILING(-5,2)", "-4"), ("=FLOOR(-5,2)", "-6"), ("=FLOOR(5,-2)", "#NUM!"), ("=FLOOR(2.6)", "2"), ("=FLOOR(-2.4)", "-3"), ("=FLOOR(-2.4,-2,1)", "-2"), ("=FLOOR(1.7,0.5)", "1.5"),
         ("=SQRT(9)", "3"), ("=SQRT(-1)", "#NUM!"), ("=POWER(2,10)", "1024"), ("=EXP(0)", "1"), ("=LN(EXP(2))", "2"), ("=LN(0)", "#NUM!"), ("=LOG(1000)", "3"), ("=LOG(8,2)", "3"), ("=LOG(5,1)", "#DIV/0!"), ("=LOG10(0.01)", "-2"), ("=PI()", "3.14159265359"), ("=SIN(PI()/6)", "0.5"), ("=COS(0)", "1"), ("=TAN(PI()/4)", "1"), ("=ASIN(1)*2=PI()", "TRUE"), ("=ACOS(2)", "#NUM!"), ("=ATAN(1)*4=PI()", "TRUE"), ("=DEGREES(ATAN2(1,1))", "45"), ("=ATAN2(0,0)", "#DIV/0!"), ("=RADIANS(180)=PI()", "TRUE"),
         ("=FACT(5)", "120"), ("=FACT(0)", "1"), ("=FACT(171)", "#NUM!"), ("=COMBIN(5,3)", "10"), ("=COMBIN(49,6)", "13983816"), ("=COMBIN(3,4)", "#NUM!"), ("=AND(RAND()>=0,RAND()<1)", "TRUE"), ("=AND(RANDBETWEEN(3,5)>=3,RANDBETWEEN(3,5)<=5)", "TRUE"),
         // Many of them.
@@ -702,7 +704,7 @@ fn colours_bars_and_signs() {
     let paint = |name: &str| Rc::new(Paint { name: name.into(), ..Paint::default() });
     let f = |text: &str| formula(text, "A1", &Book::new("Sheet1", PLAIN));
     let more = |value: &str, name: &str| Kind::When(Test::Compare(formula::Operator::More, f(value)), paint(name));
-    ruled(&mut book, vec![("A2:A9", more("5", "first")), ("A1:A9", more("-20", "second")), ("A1:A9", Kind::Scale(vec![(Mark::Least, 0), (Mark::Most, 0x28282F)])), ("A1:A9", Kind::Signs { set: "3Arrows".into(), marks: vec![Mark::Percent(0.0), Mark::Number(5.0), Mark::Formula(f("$B$1"))], alone: false })]);
+    ruled(&mut book, vec![("A2:A9", more("5", "first")), ("A1:A9", more("-20", "second")), ("A1:A9", Kind::Scale(vec![(Mark::Least, 0), (Mark::Most, 0x28282F)])), ("A1:A9", Kind::Signs { set: "3Arrows".into(), marks: vec![Mark::Percent(0.0), Mark::Number(5.0), Mark::Formula(f("$B$1"))], alone: false, reversed: false })]);
     assert_eq!(dressed(&book, "A1:A6", |dress| dress.paint.map_or(String::new(), |paint| paint.name.to_string())), ["second", "second", "first", "first", "", "second"]);
     assert_eq!(dressed(&book, "A1:A6", |dress| dress.ground), [Some(0), Some(0x0A0A0B), Some(0x141417), Some(0x28282F), None, None]);
     assert_eq!(dressed(&book, "A1:A6", |dress| dress.sign.map(|(sign, _)| sign)), [Some('▼'), Some('▼'), Some('►'), Some('▲'), None, None]);
