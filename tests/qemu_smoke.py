@@ -29097,6 +29097,43 @@ def wm_suite(vm):
 
     pixwin_window()
 
+    def late_window():
+        # 000-APP-0302: a window whose program says its title and size 400 ms after it asked for one is placed at that
+        # size, not as large as its room; one whose program never says them comes all the same.
+        if not vm.args.latewin_elf:
+            print("SKIP: wm: a window whose program says its size late (000-APP-0302): no tests/latewin_stub build (scripts/x86_fixtures.sh)", flush=True)
+            return
+
+        def opened(command):
+            run_line(command, "STARTED latewin")
+            pid = re.findall(r"\[WM\] STARTED latewin PID (\d+)", "".join(seen))[-1]
+            while not windows_of(pid):
+                wait("[WM] WINDOW", lines=0)
+            window = windows_of(pid)[-1]
+            while state()[1] != window:
+                wait()
+            said = re.search(rf'\[WM\] WINDOW {window} PID {pid} PIXELS (\S+) "([^"]*)"', "".join(seen))
+            frame = state()[2][window][2:]
+            keys("alt-w", text=f"CLOSE {window}")
+            until(f"GONE {window}")
+            while window in state()[2]:
+                wait()
+            return said[1], said[2], tuple(frame)
+
+        for _ in range(3):
+            mark = len(seen)
+            late = opened("latewin")
+            took = int(re.search(r'"latewin (\d+)"', "".join(seen[mark:]))[1])  # in the window's line, or as a title that came later
+            if took < 900:
+                break  # a slower one may have come after wm's second
+        assert took >= 900 or late == ("160X96", f"latewin {took}", (22, 8)), (took, late)
+        never = opened("latewin never")
+        assert never[:2] == ("800X480", ""), never
+        print(f"PASS: wm: a window whose program said its title and size {took} ms after its start was placed at that size, 160 × 96 in "
+              f"{late[2][0]}x{late[2][1]} cells, and one whose program never said them came as large as its room (000-APP-0302)", flush=True)
+
+    late_window()
+
     def chart_window():
         # 259-APP-0300: a chart of calc's cells in a pixel window of its own beside the sheet's: drawn again as a cell
         # and as the window's size change, gone with Esc while calc goes on, and opened again from the list.
@@ -32593,6 +32630,7 @@ def main():
     parser.add_argument("--audio-elf", help="test-only ELF built from tests/audio_stub (capture and playback together in the usbaudio suite, 000-DRV-0093); found where the fixture scripts put it")
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
     parser.add_argument("--levels-elf", help="test-only ELF built from tests/levels_stub (the audio levels through a plain client in the audio suite, 000-DRV-0057); found where the fixture scripts put it")
+    parser.add_argument("--latewin-elf", help="test-only ELF built from tests/latewin_stub (a window whose program says its size late in the wm suite, 000-APP-0302); found where the fixture scripts put it")
     parser.add_argument("--updread-elf", help="test-only ELF built from tests/updread_stub (the updater's reading client lent to a program in the hubupdate suite, 100003-APP-0151); found where the fixture scripts put it")
     parser.add_argument("--secret-elf", help="test-only ELF built from tests/secret_stub (a console program's secret line in the shell suite, 000-APP-0126); found where the fixture scripts put it")
     parser.add_argument("--gateway-elf", help="test-only ELF built from tests/gateway_stub (stands in for effector_gw in the modes suite, 750-KRN-0120, 0121); found where the fixture scripts put it")
@@ -32639,7 +32677,7 @@ def main():
         Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-gateway-target/x86_64-unknown-none/release/gateway_stub"
     args.gateway_elf = args.gateway_elf or (str(gateway) if gateway.exists() else None)
     # The shell suite's console programs (000-APP-0126, 311-APP-0121): aarch64 beside the image, x86 in MIND_TEST_OUT.
-    for name in ("secret", "storewrite", "clip", "updread"):
+    for name in ("secret", "storewrite", "clip", "updread", "latewin"):
         built = ROOT / IMAGE / f"fixture-{name}.elf" if args.arch == "aarch64" else \
             Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / f"mind-{name}-target/x86_64-unknown-none/release/{name}_stub"
         setattr(args, f"{name}_elf", getattr(args, f"{name}_elf") or (str(built) if built.exists() else None))
@@ -32863,6 +32901,8 @@ def main():
                     shutil.copy(ROOT / f"tests/data/images/halves.{kind}", disk / f"data/sky.{kind}")
                 (disk / "video").mkdir()
                 (disk / "video/synthetic").write_text("the video gateway's test pattern stands in for a camera\n")
+                if args.latewin_elf:
+                    shutil.copyfile(args.latewin_elf, disk / "latewin.elf")
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())

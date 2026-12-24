@@ -56,6 +56,12 @@ impl Win {
     }
 }
 
+/// How long a new window may stay without its program's title and size.
+pub const UNSET_MS: usize = 1000;
+/// Whether a new window, seen first `since` ms ago, waits for its program (000-APP-0302): the broker makes it as large as
+/// its memory (`fills`) and without a title, and the program writes its title and then its size a moment later.
+pub fn is_unset(title: &str, fills: bool, since: usize) -> bool { title.is_empty() && fills && since < UNSET_MS }
+
 /// What is under a cell of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit { Desktop, Title(u32), Close(u32), Zoom(u32), Corner(u32), Border(u32), Content(u32) }
