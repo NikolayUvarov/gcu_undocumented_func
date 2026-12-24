@@ -7,8 +7,9 @@ use crate::dates::{self, Kind};
 use crate::eval::{Criterion, Eval, Stop, TEXT};
 use crate::face::{Face, Kept};
 use crate::format::{Colour, Format};
-use crate::formula::{exact, read_range, Area, At, Expression, Formula, Names, Operator, Range, Shift, Wrong, COLUMNS, ROWS};
+use crate::formula::{exact, read_range, Area, At, Expression, Formula, Names, Operator, Shift, Wrong, COLUMNS, ROWS};
 use crate::functions::{self, Shown};
+use crate::readers::{look, Readers, LOOKS};
 use crate::value::{general, general_within, read, Error, Locale, Value};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
@@ -207,7 +208,7 @@ impl Book {
         self.names.retain(|(other, _)| !alike(other, name));
         if let Some(area) = area { self.names.push((name.into(), Ok(area))); }
         let using: Vec<At> = self.formulas().filter(|(_, formula)| formula.names.iter().any(|other| alike(other, name))).map(|(at, _)| at).collect();
-        for at in using { self.wait(at); }
+        self.wait(using);
         Ok(())
     }
     pub fn names(&self) -> impl Iterator<Item = (&str, Result<Area, Error>)> { self.names.iter().map(|(name, area)| (&**name, *area)) }
@@ -217,13 +218,15 @@ impl Book {
 
     pub fn cell(&self, at: At) -> Option<&Cell> { self.sheet(at.sheet)?.cell(at.column, at.row) }
     pub fn value(&self, at: At) -> &Value { self.cell(at).map_or(&Value::Empty, |cell| &cell.value) }
+    /// Formulas one under another that are the same: their sheet, column and rows.
+    pub(crate) fn runs(&self) -> impl Iterator<Item = (u32, u32, (u32, u32), &Rc<Formula>)> { self.order.iter().filter_map(|&sheet| Some((sheet, self.sheet(sheet)?))).flat_map(|(sheet, cells)| cells.runs.iter().map(move |(&(column, first), run)| (sheet, column, (first, run.last), &run.formula))) }
     pub(crate) fn formulas(&self) -> impl Iterator<Item = (At, &Rc<Formula>)> { self.order.iter().filter_map(|&sheet| self.sheet(sheet).map(|cells| (sheet, cells))).flat_map(|(sheet, cells)| cells.runs.iter().flat_map(move |(&(column, first), run)| (first..=run.last).map(move |row| (At { sheet, column, row }, &run.formula)))) }
 
     /// Gives a cell its content; how it is shown stays. Its value and those of what depends on it come with
     /// [`Book::compute`].
     pub fn set(&mut self, at: At, content: Content) {
         self.lay(at, content);
-        if !self.loading { self.changed(Area::cell(at)); }
+        if !self.loading { self.changed(vec![Area::cell(at)]); }
     }
     // The same without a word to what depends on it.
     fn lay(&mut self, at: At, content: Content) {
@@ -260,7 +263,7 @@ impl Book {
             self.set_style(at, cell.style);
         }
         // Many places changed at once: looking up what depends on each would take longer than computing all.
-        if areas.len() > 64 { self.all_wait(); } else { for area in areas { self.changed(*area); } }
+        if areas.len() > 64 { self.all_wait(); } else { self.changed(areas.to_vec()); }
     }
     /// The cells from `from` to `to`'s place and right and down of it, formulas with their references going along.
     pub fn copy(&mut self, from: Area, to: At) {
@@ -579,7 +582,7 @@ impl Book {
     pub(crate) fn rows_changed(&mut self) {
         let seeing: Vec<At> = self.formulas().filter(|(_, formula)| formula.sees_rows).map(|(at, _)| at).collect();
         if seeing.is_empty() { return; }
-        for at in seeing { self.wait(at); }
+        self.wait(seeing);
         self.compute();
     }
 
@@ -589,25 +592,19 @@ impl Book {
         self.waiting = self.formulas().map(|(at, _)| at).collect();
         for sheet in self.sheets.iter_mut().flatten() { for column in &mut sheet.columns { for cell in column.values_mut() { if cell.formula.is_some() { cell.state = State::Waiting; } } } }
     }
-    fn wait(&mut self, at: At) {
-        if let Some(cell) = self.sheet_mut(at.sheet).and_then(|sheet| sheet.cell_mut(at.column, at.row)).filter(|cell| cell.state == State::Done && cell.formula.is_some()) { cell.state = State::Waiting; self.waiting.push(at); }
-        self.changed(Area::cell(at));
+    // These formulas are to be computed again, and what depends on them.
+    fn wait(&mut self, all: Vec<At>) {
+        for &at in &all { if let Some(cell) = self.sheet_mut(at.sheet).and_then(|sheet| sheet.cell_mut(at.column, at.row)).filter(|cell| cell.state == State::Done && cell.formula.is_some()) { cell.state = State::Waiting; self.waiting.push(at); } }
+        self.changed(all.into_iter().map(Area::cell).collect());
     }
 
-    // Marks every formula that depends on `area`, and what depends on those.
-    pub(crate) fn changed(&mut self, area: Area) {
-        let mut areas = vec![area];
+    // Marks every formula that depends on `areas`, and what depends on those.
+    pub(crate) fn changed(&mut self, mut areas: Vec<Area>) {
+        let (mut looks, mut readers) = (0, None);
         while let Some(area) = areas.pop() {
             let mut found = Vec::new();
-            for &sheet in &self.order {
-                let Some(cells) = self.sheet(sheet) else { continue };
-                for (&(column, first), run) in &cells.runs {
-                    let rows = (first, run.last);
-                    let by_name = run.formula.names.iter().any(|name| self.named(name).is_ok_and(|named| meet(named.columns, area.columns) && meet(named.rows, area.rows) && named.sheet == area.sheet));
-                    if by_name { found.push(Area { sheet, columns: (column, column), rows }); continue; }
-                    for range in &run.formula.ranges { if let Some(rows) = reached(range, sheet, column, rows, area) { found.push(Area { sheet, columns: (column, column), rows }); } }
-                }
-            }
+            looks += 1;
+            if looks > LOOKS { readers.get_or_insert_with(|| Readers::new(self)).of(self, area, &mut found); } else { for (sheet, column, rows, formula) in self.runs() { look(self, sheet, column, rows, formula, area, &mut found); } }
             for area in found {
                 let (sheet, column) = (area.sheet, area.columns.0);
                 let Some(cells) = self.sheets[sheet as usize].as_mut().and_then(|sheet| sheet.columns.get_mut(column as usize)) else { continue };
@@ -626,7 +623,7 @@ impl Book {
         self.now = now;
         self.random.set(self.random.get() ^ (now * 86_400_000.0) as u64 | 1);
         let volatile: Vec<At> = self.formulas().filter(|(_, formula)| formula.volatile).map(|(at, _)| at).collect();
-        for at in volatile { self.wait(at); }
+        self.wait(volatile);
         self.compute();
     }
     pub fn now(&self) -> f64 { self.now }
@@ -652,29 +649,40 @@ impl Book {
     // comes to each: whichever cell is begun with, the same ones are in a circle.
     fn compute_one(&mut self, at: At) {
         let mut open = vec![Open::new(at, 0)]; // each needs the next one
-        let mut circle: Vec<At> = Vec::new(); // done with, and in a circle with one that is open still
+        let mut circle: Vec<(At, usize)> = Vec::new(); // done with, and in a circle with one that is open still: the first they come back to
         while let Some(top) = open.len().checked_sub(1) {
-            let Open { at, need, low, before } = open[top];
+            let Open { at, need, low, before, others } = open[top];
             if let Some((area, column, row)) = need {
                 match self.next_undone(area, column, row) {
                     Some((other, State::Waiting)) => { open[top].need = Some((area, other.column, other.row)); open.push(Open::new(other, circle.len())); continue; }
                     Some((other, _)) => {
                         // Open, or in a circle with an open one: this one comes back there.
-                        let back = if let Value::Number(place) = self.value(other) { *place as usize } else { top };
+                        let back = match self.value(other) {
+                            Value::Number(place) if *place >= 0.0 => *place as usize,
+                            Value::Number(place) => {
+                                // The one it came back to may itself be in the circle by now: the last that was open then
+                                // and still is, is in it too.
+                                let place = -*place as usize - 1;
+                                circle[place].1.min(open.partition_point(|open| open.before <= place) - 1)
+                            }
+                            _ => top,
+                        };
                         open[top] = Open { need: Some((area, other.column, other.row + 1)), low: low.min(back), ..open[top] };
                         continue;
                     }
+                    // In a circle, what else it refers to may be in it too: so it does not matter which cell is begun with.
+                    None if low <= top && let Some((area, next)) = self.reference(at, others) => { open[top] = Open { need: Some((area, area.columns.0, area.rows.0)), others: next, ..open[top] }; continue; }
                     None if low == top => {
-                        for at in circle.drain(before..) { self.finish(at, Value::Error(Error::Circ)); }
+                        for (at, _) in circle.drain(before..) { self.finish(at, Value::Error(Error::Circ)); }
                         self.finish(at, Value::Error(Error::Circ));
                         open.pop();
                         continue;
                     }
-                    None if low < top => { self.busy(at, low); circle.push(at); open.pop(); continue; }
+                    None if low < top => { self.busy(at, -(circle.len() as f64) - 1.0); circle.push((at, low)); open.pop(); continue; }
                     None => open[top].need = None,
                 }
             }
-            self.busy(at, top);
+            self.busy(at, top as f64);
             let Some(formula) = self.cell(at).and_then(|cell| cell.formula.clone()) else { self.finish(at, Value::Empty); open.pop(); continue };
             let value = match (Eval { book: self, at }).whole(&formula.expression) {
                 Ok(value) => value,
@@ -686,8 +694,14 @@ impl Book {
             open.pop();
         }
     }
-    // While a cell is computed its value is its place among the open ones, or that of the first it comes back to.
-    fn busy(&mut self, at: At, place: usize) { if let Some(cell) = self.sheet_mut(at.sheet).and_then(|sheet| sheet.cell_mut(at.column, at.row)) { cell.value = Value::Number(place as f64); cell.state = State::Busy; } }
+    // The next area that the formula of a cell refers to, from the reference `from` on, and which is next after it.
+    fn reference(&self, at: At, from: usize) -> Option<(Area, usize)> {
+        let formula = self.cell(at)?.formula.as_ref()?;
+        let areas = formula.ranges.iter().map(|range| range.area(at)).chain(formula.names.iter().map(|name| self.named(name).ok()));
+        areas.enumerate().skip(from).find_map(|(n, area)| Some((area?, n + 1)))
+    }
+    // While a cell is computed its value is its place among the open ones, or below 0 that among those in circles.
+    fn busy(&mut self, at: At, place: f64) { if let Some(cell) = self.sheet_mut(at.sheet).and_then(|sheet| sheet.cell_mut(at.column, at.row)) { cell.value = Value::Number(place); cell.state = State::Busy; } }
     fn finish(&mut self, at: At, value: Value) { if let Some(cell) = self.sheet_mut(at.sheet).and_then(|sheet| sheet.cell_mut(at.column, at.row)) { cell.value = value; cell.state = State::Done; } }
     // The first cell of `area` from a place on that is not computed.
     fn next_undone(&self, area: Area, column: u32, row: u32) -> Option<(At, State)> {
@@ -706,29 +720,8 @@ impl Book {
 
 /// A cell that is being computed.
 #[derive(Clone, Copy)]
-struct Open { at: At, /** The cells it looks through, and from which column and row on. */ need: Option<(Area, u32, u32)>, /** The first open one it comes back to. */ low: usize, /** How many were in circles before it. */ before: usize }
-impl Open { fn new(at: At, before: usize) -> Self { Self { at, need: None, low: usize::MAX, before } } }
-
-fn meet(a: (u32, u32), b: (u32, u32)) -> bool { a.0 <= b.1 && b.0 <= a.1 }
-
-// Which rows of the formulas in `column`, all with the reference `range`, have a cell of `changed` in it.
-fn reached(range: &Range, sheet: u32, column: u32, rows: (u32, u32), changed: Area) -> Option<(u32, u32)> {
-    if range.sheet.unwrap_or(sheet) != changed.sheet { return None; }
-    let (a, b) = (range.from.column.place(column, COLUMNS)?, range.to.column.place(column, COLUMNS)?);
-    if !meet((a.min(b), a.max(b)), changed.columns) { return None; }
-    let (from, to, first, last) = (range.from.row, range.to.row, changed.rows.0 as i64, changed.rows.1 as i64);
-    let (mut least, mut most) = (rows.0 as i64, rows.1 as i64);
-    match (from.fixed, to.fixed) {
-        (true, true) => { let (a, b) = (from.at.min(to.at) as i64, from.at.max(to.at) as i64); if a > last || b < first { return None; } }
-        (false, false) => { let (a, b) = (from.at.min(to.at) as i64, from.at.max(to.at) as i64); (least, most) = (least.max(first - b), most.min(last - a)); }
-        _ => {
-            // One end stays, the other goes along with the formula's row.
-            let (stays, goes) = if from.fixed { (from.at as i64, to.at as i64) } else { (to.at as i64, from.at as i64) };
-            if first > stays { least = least.max(first - goes); } else if last < stays { most = most.min(last - goes); }
-        }
-    }
-    (least <= most).then_some((least as u32, most as u32))
-}
+struct Open { at: At, /** The cells it looks through, and from which column and row on. */ need: Option<(Area, u32, u32)>, /** The first open one it comes back to. */ low: usize, /** How many were in circles before it. */ before: usize, /** In a circle: which of its references are looked through. */ others: usize }
+impl Open { fn new(at: At, before: usize) -> Self { Self { at, need: None, low: usize::MAX, before, others: 0 } } }
 
 /// A whole sheet as an area.
 pub fn all_of(sheet: u32) -> Area { Area { sheet, columns: (0, COLUMNS - 1), rows: (0, ROWS - 1) } }

@@ -36,6 +36,8 @@ mod format;
 mod formula;
 #[path = "../calc/src/functions.rs"]
 mod functions;
+#[path = "../calc/src/readers.rs"]
+mod readers;
 #[path = "../libmind/src/fs/volumes.rs"]
 mod fs;
 #[path = "../libmind/src/inflate.rs"]

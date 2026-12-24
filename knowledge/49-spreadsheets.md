@@ -24,6 +24,8 @@ Where a reader may expect something else:
 
 - **Rounding by powers of ten.** 2.675 is held as 2.67499999999999982236431605997495353221893310546875, so multiplying, rounding and dividing may give 2.67. People expect 2.68. `calc` rounds the 15 decimal digits a person sees.
 - **Circles.** To mark a circle when a cell being computed is met again is not enough: which cells get `#CIRC!` then depends on where the computing began. The circle is the strongly connected part of the graph (Tarjan's algorithm, with a list of its own in place of recursion).
+  - **With no list of its own for the cells in a circle** it is easy to get wrong. A cell that is done with keeps the number of the open cell it comes back to; that one may be closed into the circle later, and its number then means another cell or none. `calc` computed some books for ever by that (259-APP-0295). The tests written by hand and 4000 random changes had not shown it: circles need to be compared with every path from each cell to each.
+  - **A cell in a circle has to follow all its references,** not only up to the first that leads back, or the circle depends on where the search begins.
 - **Functions that stop early.** `SUM` may end at the first error, `AND` at the first `FALSE`. If the rest of the area is not asked for, a circle through the rest is found or not by chance. A function therefore needs its whole area first; `IF` and `IFERROR` need only the arguments they come to.
 
 A test of 4000 random changes, compared every tenth change with a new book holding the same cells, failed on the last of these, and the second was seen while mending it; the tests written by hand had passed.
@@ -43,6 +45,7 @@ Intel Core i3-12100, Linux, one core, `rustc` nightly-2026-10-02 with optimisati
 
 - **Memory:** 50 MiB for the 600 000 cells. A formula copied down a column is one tree, because its references are kept relative to its cell.
 - **Stack:** a formula of 64 nested functions needed between 128 and 192 KiB on x86-64. AArch64 was not measured.
+- **Formulas beside each other:** those one under another can be looked up as one, as a column is filled down. A row filled to the right, or a table with a formula of its own in each cell, has as many as cells, and comparing each changed cell with each formula takes the square of them: 1.9 s for 12 000 (259-APP-0295). In order by the part of the sheet they refer to (one column, 64 rows) it is 44 ms.
 - Not measured on MIND Core itself yet.
 
 ## Files

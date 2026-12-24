@@ -373,7 +373,7 @@ impl Work {
             }
         }
         self.book.loading = false;
-        self.book.changed(area);
+        self.book.changed(vec![area]);
         self.did("pasting", vec![Part::Cells(vec![area], before)]);
         self.select(area);
         Ok(())

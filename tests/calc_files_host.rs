@@ -27,6 +27,8 @@ mod format;
 mod formula;
 #[path = "../calc/src/functions.rs"]
 mod functions;
+#[path = "../calc/src/readers.rs"]
+mod readers;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../calc/src/number_styles.rs"]

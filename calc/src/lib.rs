@@ -24,6 +24,7 @@ pub mod functions;
 pub mod maths;
 pub mod number_styles;
 pub mod ods;
+pub mod readers;
 pub mod screen;
 pub mod sieve;
 pub mod value;
