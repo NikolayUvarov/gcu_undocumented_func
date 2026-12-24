@@ -1,7 +1,8 @@
 //! Host tests of `read`, the reader of texts (266-APP-0274): the encodings guessed and decoded, a text's lines joined
 //! into paragraphs, words broken at a line's end, pages, words found, and what is kept of a text; and of FB2 books
 //! (266-APP-0275): the description, titles, tones, verse, notes, contents, archives, and damaged documents; and their
-//! pictures (266-APP-0276).
+//! pictures (266-APP-0276); and of EPUB books (266-APP-0278): what they are put together from, their contents, links and
+//! notes, lists, tables and tones, style sheets, protection, and damaged archives and documents.
 //! Run: rustc --edition=2021 -O -C debug-assertions=on --test tests/read_host.rs -o <out> && <out>
 extern crate alloc;
 extern crate self as mind;
@@ -33,14 +34,25 @@ mod png;
 #[allow(dead_code)]
 #[path = "../libmind/src/picture.rs"]
 mod picture;
+#[allow(dead_code)]
+#[path = "../libmind/src/html.rs"]
+mod html;
+#[path = "../read/src/archive.rs"]
+mod archive;
 #[path = "../read/src/book.rs"]
 mod book;
 #[path = "../read/src/charset.rs"]
 mod charset;
+#[path = "../read/src/css.rs"]
+mod css;
+#[path = "../read/src/epub.rs"]
+mod epub;
 #[path = "../read/src/fb2.rs"]
 mod fb2;
 #[path = "../read/src/find.rs"]
 mod find;
+#[path = "../read/src/flow.rs"]
+mod flow;
 #[path = "../read/src/formats.rs"]
 mod formats;
 #[path = "../read/src/hyphen.rs"]
@@ -58,6 +70,8 @@ mod pages;
 mod pictures;
 #[path = "../read/src/text.rs"]
 mod text;
+#[path = "../read/src/xhtml.rs"]
+mod xhtml;
 
 use book::{Block, Book, Lines, Look, Place, Span, Target, Tone};
 use charset::Charset;
@@ -550,7 +564,7 @@ fn a_book_in_other_encodings_and_archives() {
     assert_eq!(refused(&stored(&[(b"readme.txt", b"no")])), "an archive without a book that can be read");
     assert_eq!(refused(&stored(&[(b"a.fb2", b"no")])), "the archive's book is not FB2");
     assert_eq!(refused(b"PK\x03\x04 and nothing else"), "the archive cannot be read: Malformed");
-    assert_eq!(refused(&stored(&[(b"a.fb2", &vec![b' '; 2 << 20])])), "the archive holds more than 1 MB, or more than one book");
+    assert_eq!(refused(&stored(&[(b"a.fb2", &vec![b' '; 2 << 20])])), "the archive holds a file larger than 1 MB, or too many files");
 }
 
 // A ZIP archive of files as they are.
@@ -820,4 +834,262 @@ fn mutated_books_are_read_without_a_crash() {
         }
     }
     assert!(fb2 > 4000, "{}", fb2);
+}
+
+const CONTAINER: &str = r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+
+// An EPUB file: `metadata` and `spine` of its package, whose list has every file given, by its name for an id.
+fn epub(metadata: &str, spine: &[&str], files: &[(&str, &[u8])]) -> Vec<u8> {
+    let kind = |name: &str| match name.rsplit('.').next().unwrap() { "xhtml" => "application/xhtml+xml", "css" => "text/css", "ncx" => "application/x-dtbncx+xml", "png" => "image/png", "jpg" => "image/jpeg", _ => "application/octet-stream" };
+    let items: String = files.iter().filter(|file| !file.0.starts_with("META-INF")).map(|(name, _)| format!("<item id='{name}' href='{}' media-type='{}'{}/>", name.replace(' ', "%20"), kind(name), if *name == "nav.xhtml" { " properties='nav'" } else { "" })).collect();
+    let spine: String = spine.iter().map(|name| format!("<itemref idref='{name}'/>")).collect();
+    let package = format!("<?xml version='1.0' encoding='utf-8'?><package xmlns='http://www.idpf.org/2007/opf' version='3.0'><metadata xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:opf='http://www.idpf.org/2007/opf'>{metadata}</metadata><manifest>{items}</manifest><spine>{spine}</spine></package>");
+    let names: Vec<String> = files.iter().map(|(name, _)| if name.starts_with("META-INF") { name.to_string() } else { format!("OEBPS/{name}") }).collect();
+    let mut all: Vec<(&[u8], &[u8])> = vec![(b"mimetype", b"application/epub+zip"), (b"META-INF/container.xml", CONTAINER.as_bytes()), (b"OEBPS/package.opf", package.as_bytes())];
+    all.extend(names.iter().zip(files).map(|(name, file)| (name.as_bytes(), file.1)));
+    stored(&all)
+}
+fn xhtml(head: &str, body: &str) -> String { format!("<?xml version='1.0' encoding='utf-8'?><!DOCTYPE html><html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops'><head><title>Не видно</title>{head}</head><body>{body}</body></html>") }
+// A book of one document without a page of its own, and the lines of that document.
+fn document(head: &str, body: &str) -> Box<dyn Book> { opened(&epub("", &["a.xhtml"], &[("a.xhtml", xhtml(head, body).as_bytes())])) }
+fn body(body: &str) -> Vec<String> { let book = document("", body); is_whole(&*book); assert_eq!(book.damaged(), 0, "{}", body); lines_of(&*book, 0) }
+fn links(block: &Block) -> Vec<usize> { block.spans.iter().filter_map(|span| match span.tone { Tone::Link(link) => Some(link), _ => None }).collect() }
+fn note_of(book: &dyn Book, link: usize) -> String { match book.follow(link) { Target::Note(blocks, _) => blocks.iter().map(|block| block.text.clone()).collect::<Vec<_>>().join("/"), other => panic!("{:?}", other) } }
+
+const METADATA: &str = "<dc:title id='t'>Огонь &amp; туман</dc:title><dc:creator id='c1'>Анна Маякова</dc:creator><dc:creator id='c2'>Редактор</dc:creator><dc:creator opf:role='aut'>Кит</dc:creator><dc:contributor id='c3'>Проба</dc:contributor><meta property='role' refines='#c1'>aut</meta><meta refines='#c2' property='role'>edt</meta><meta refines='#c3' property='role'>trl</meta><dc:date>2026-12-24T00:00:00Z</dc:date><dc:description>&lt;p&gt;О &lt;b&gt;маяке&lt;/b&gt;.&lt;/p&gt;&lt;p&gt;И о &lt;a href='x'&gt;корабле&lt;/a&gt;.&lt;/p&gt;</dc:description><meta property='belongs-to-collection' id='s'>Берег</meta><meta refines='#s' property='group-position'>2</meta><meta name='cover' content='images/cover.png'/>";
+
+// The book of these tests: a cover, two documents, notes, a contents of two depths.
+fn lighthouse(contents: (&str, &str)) -> Vec<u8> {
+    let cover = xhtml("", "<div><svg:svg xmlns:svg='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><svg:title>Обложка</svg:title><svg:image width='9' height='9' xlink:href='images/cover.png'/></svg:svg></div>");
+    let one = xhtml("<link rel='stylesheet' href='style/a.css'/>", "<a id='top'></a><h1 id='one'>Глава первая<br/>Вечер</h1><p>Смотритель поднимался.<a epub:type='noteref' href='text/notes%20of.xhtml#n1'>1</a> Дальше<sup><a id='r2' href='text/notes%20of.xhtml#n2'>2</a></sup>.</p><h2 id='sub'>Утро</h2><p id='here'>Туман ушёл, см. <a href='text/two.xhtml#mid'>дальше</a>, <a href='#top'>начало</a>, <a href='https://example.org/?a=1&amp;b=2'>адрес</a>, <a href='lost.xhtml'>пропажу</a>, <a href='images/map.png'>карту</a>.</p>");
+    let two = xhtml("<link rel='stylesheet' href='../style/a.css'/>", "<h1 id='two'>Глава вторая</h1><p class='first'>Корабль <span id='mid'/>пришёл.</p><figure><img src='../images/map.png' alt='карта берега'/><figcaption>Берег</figcaption></figure><p>Конец.</p>");
+    let notes = xhtml("", "<h2>Примечания</h2><aside epub:type='footnote' id='n1'><p>О лестнице маяка.</p><p>Она крутая.</p></aside><p><a id='n2'/><a href='../one.xhtml#r2'>[2]</a> О <i>дороге</i>.</p><p>Другое.</p>");
+    epub(METADATA, &["cover.xhtml", "one.xhtml", "text/two.xhtml", "text/notes of.xhtml"], &[
+        ("cover.xhtml", cover.as_bytes()), ("one.xhtml", one.as_bytes()), ("text/two.xhtml", two.as_bytes()), ("text/notes of.xhtml", notes.as_bytes()), (contents.0, contents.1.as_bytes()),
+        ("style/a.css", b".first { font-style: italic }"), ("images/cover.png", &png_of(600, 900)), ("images/map.png", &png_of(320, 200)),
+    ])
+}
+const NAV: &str = "<html xmlns:epub='x'><body><nav epub:type='landmarks'><ol><li><a href='one.xhtml'>Начало</a></li></ol></nav><nav epub:type='toc'><h1>Содержание</h1><ol><li><span>Часть <b>первая</b></span><ol><li><a href='one.xhtml'>Глава первая</a></li><li><a href='one.xhtml#sub'>Утро</a></li></ol></li><li><a href='text/two.xhtml#two'>Глава&#160;вторая</a></li><li><a href='text/two.xhtml#mid'>  </a></li><li><a href='http://example.org'>Чужое</a></li><li><a href='text/notes%20of.xhtml'>Примечания</a></li></ol></nav></body></html>";
+
+#[test]
+fn an_epub_is_a_book() {
+    let bytes = lighthouse(("nav.xhtml", NAV));
+    let mut book = opened(&bytes);
+    is_whole(&*book);
+    assert_eq!((book.format(), book.charset(), book.lines(), book.damaged()), ("EPUB", Charset::Utf8, Lines::Nothing, 0));
+    assert_eq!(book.name(), "Огонь & туман — Анна Маякова, Кит");
+    // The page of the cover alone is that of the book itself.
+    assert_eq!(lines_of(&*book, 0), ["Picture: [picture]", "| Subtitle: Анна Маякова, Кит", "| Title: Огонь & туман", "| Subtitle: Берег, 2", "| Subtitle: Translated by Проба", "| > Text: О маяке.", "> Text: И о корабле."]);
+    assert_eq!(book.chapter(0).0[0].picture, Some((600, 900)));
+    assert_eq!(lines_of(&*book, 1), ["| Title: Глава первая", "Title: Вечер", "| > Text: Смотритель поднимался.[1] Дальше[2]."]);
+    assert_eq!(lines_of(&*book, 2), ["| Title: Утро", "| > Text: Туман ушёл, см. дальше, начало, адрес, пропажу, карту."]);
+    assert_eq!(lines_of(&*book, 3), ["| Title: Глава вторая", "| > Text: Корабль пришёл.", "| Picture: [picture: карта берега]", "| Text: Берег", "| > Text: Конец."]);
+    assert_eq!(lines_of(&*book, 4), ["| Title: Примечания", "| > Text: О лестнице маяка.", "> Text: Она крутая.", "| > Text: [2] О дороге.", "> Text: Другое."]);
+    assert_eq!((book.chapters(), (0..5).any(|chapter| book.joined(chapter))), (5, false));
+    let entries = |book: &dyn Book| -> Vec<(usize, String, usize, usize)> { book.contents().iter().map(|entry| (entry.depth, entry.title.clone(), entry.place.chapter, entry.place.at)).collect() };
+    let line = |depth, title: &str, chapter| (depth, String::from(title), chapter, 0);
+    let expected = [line(0, "Огонь & туман", 0), line(0, "Часть первая", 1), line(1, "Глава первая", 1), line(1, "Утро", 2), line(0, "Глава\u{A0}вторая", 3), line(0, "Примечания", 4)];
+    assert_eq!(entries(&*book), expected);
+    // The contents of version 2, for a book without the other.
+    let ncx = "<ncx><head/><docTitle><text>Имя</text></docTitle><navMap><navPoint><navLabel><text>Часть <!-- --> первая</text></navLabel><navPoint><navLabel><text>Глава первая</text></navLabel><content src='one.xhtml'/></navPoint><navPoint><navLabel><text>Утро</text></navLabel><content src='one.xhtml#sub'/></navPoint></navPoint><navPoint><navLabel><text>Глава&#160;вторая</text></navLabel><content src='text/two.xhtml#two'/></navPoint><navPoint><navLabel><text>Примечания</text></navLabel><content src='text/notes%20of.xhtml'/></navPoint></navMap><pageList><pageTarget><navLabel><text>7</text></navLabel><content src='one.xhtml'/></pageTarget></pageList></ncx>";
+    assert_eq!(entries(&*opened(&lighthouse(("toc.ncx", ncx)))), expected);
+    // Neither: the titles in the text.
+    let titles = entries(&*opened(&lighthouse(("nothing.bin", ""))));
+    assert_eq!(titles, [line(0, "Огонь & туман", 0), line(0, "Глава первая. Вечер", 1), line(1, "Утро", 2), line(0, "Глава вторая", 3), line(1, "Примечания", 4)]);
+    // The encoding is not chosen by hand.
+    let before = book.chapter(1);
+    book.again(Some(Charset::Koi8R), true);
+    assert_eq!(book.chapter(1), before);
+}
+
+#[test]
+fn links_and_notes_lead_from_file_to_file() {
+    let book = opened(&lighthouse(("nav.xhtml", NAV)));
+    let (one, sub, notes) = (book.chapter(1).0, book.chapter(2).0, book.chapter(4).0);
+    assert_eq!(toned(&one[2], |tone| matches!(tone, Tone::Link(_))), ["[1]", "[2]"]);
+    assert_eq!(links(&one[2]).into_iter().map(|link| note_of(&*book, link)).collect::<Vec<_>>(), ["О лестнице маяка./Она крутая.", "[2] О дороге."]);
+    let to = links(&sub[1]);
+    assert_eq!(book.follow(to[0]), Target::Place(Place { chapter: 3, at: "Глава вторая Корабль ".chars().count() }));
+    // A name before the first title of a file is that title's place.
+    assert_eq!(book.follow(to[1]), Target::Place(Place { chapter: 1, at: 0 }));
+    assert_eq!(book.follow(to[2]), Target::Outside(String::from("https://example.org/?a=1&b=2")));
+    assert_eq!((book.follow(to[3]), book.follow(to[4])), (Target::Nowhere, Target::Picture));
+    assert_eq!((book.picture(to[4]), book.picture(to[0])), (Some(png_of(320, 200)), None));
+    // Back from a note: into the middle of a paragraph, so no note of its own.
+    assert_eq!(book.follow(links(&notes[3])[0]), Target::Place(Place { chapter: 1, at: "Глава первая Вечер Смотритель поднимался.[1] Дальше[".chars().count() - 1 }));
+    // What the description links to is outside the book, and a link that is in none is none.
+    assert!(book.chapter(0).0.iter().skip(1).all(|block| links(block).is_empty()));
+    assert_eq!((book.follow(usize::MAX - 1), book.follow(1 << 40)), (Target::Nowhere, Target::Nowhere));
+    // The number of a note may be a title or a paragraph of its own; a chapter's number leads to the chapter; a page's to its place.
+    let book = document("<style>.up { vertical-align: super }</style>", "<p>Слово<a class='up' href='#n'><span class='up'>1</span></a>, <a href='#n'>(1)</a>, <a href='#n'>1</a>, <sup><a href='#ch'>2</a></sup>, <a href='#s'>*</a>, <a class='up' href='#n'>3</a></p><div id='n'><h3>1</h3><p>О слове.</p></div><p id='s'>* О знаке.</p><h1 id='ch'>Глава</h1><p>Текст</p>");
+    let to = links(&book.chapter(0).0[0]);
+    assert_eq!(book.chapter(0).0[0].text, "Слово[1], (1), 1, [2], *, [3]");
+    assert_eq!([0, 1, 4, 5].map(|link| note_of(&*book, to[link])), ["1/О слове.", "1/О слове.", "* О знаке.", "1/О слове."]);
+    assert!(matches!((book.follow(to[2]), book.follow(to[3])), (Target::Place(Place { chapter: 0, .. }), Target::Place(Place { chapter: 1, at: 0 }))));
+    // A note as long as a chapter is shown in part.
+    let long = document("", &format!("<p><sup><a href='#n'>1</a></sup></p><div id='n'>{}</div>", "<p>Слово и дело.</p>".repeat(1000)));
+    assert!(matches!(long.follow(links(&long.chapter(0).0[0])[0]), Target::Note(blocks, _) if blocks.len() < 500 && blocks[blocks.len() - 1].text.ends_with(" …")));
+}
+
+#[test]
+fn elements_are_set_as_they_stand_in_print() {
+    assert_eq!(body("<p>Один</p><p>\n Два  <span>и</span>\n три </p>Просто<div>текст</div>"), ["> Text: Один", "> Text: Два и три", "> Text: Просто", "> Text: текст"]);
+    assert_eq!(body("<blockquote><p>Запись.</p></blockquote><p>Да</p><hr/><p>Нет</p><p>&#160;</p><p>Конец</p>"), ["| > Text 1: Запись.", "| > Text: Да", "| Text: * * *", "| > Text: Нет", "| > Text: Конец"]);
+    // Lists within lists, their numbers, and those that have marks of their own.
+    assert_eq!(body("<ul><li>Раз</li><li><p>Два</p><p>ещё</p><ol start='3'><li>три<li value='7'>семь</li><li>восемь</li></ol></li><li>• Сам</li></ul>"), ["| Verse: •  Раз", "Verse: •  Два", "Text 1: ещё", "| Verse 1: 3. три", "Verse 1: 7. семь", "Verse 1: 8. восемь", "| Verse: • Сам"]);
+    assert_eq!(body("<nav><ol><li><a href='#x'>Глава</a></li></ol></nav><dl><dt>Слово</dt><dd>что это</dd></dl>"), ["| Text 1: Глава", "| > Text: Слово", "Text 1: что это"]);
+    // Verse: lines ended one by one, an empty one between stanzas; long ones are paragraphs.
+    assert_eq!(body("<p>Гори, гори, огонь,<br/>Над тёмною водой.<br/><br/>Плыви домой.</p><p>Проза.</p>"), ["Verse: Гори, гори, огонь,", "Verse: Над тёмною водой.", "| Verse: Плыви домой.", "> Text: Проза."]);
+    let long = "слово и дело ".repeat(20);
+    assert_eq!(body(&format!("<p>{long}<br/>{long}</p>")), [format!("> Text: {}", long.trim()), format!("> Text: {}", long.trim())]);
+    // Tables by rows; what a cell holds is on one line.
+    assert_eq!(body("<table><caption>Погода</caption><tr><th>День</th><th>Ветер</th></tr><tr><td><p>1</p><p>2</p></td><td>северный<br/>сильный</td></tr></table><p>Да</p>"), ["| Text: Погода", "Text: День │ Ветер", "Text: 1 2 │ северный сильный", "| > Text: Да"]);
+    // A program as it is.
+    let book = document("", "<pre>\nfn main() {\n\tlet a = 1;\n\n}</pre><p>Да</p>");
+    assert_eq!(book.chapter(0).0.iter().map(|block| (block.text.as_str(), block.fixed, block.gap)).collect::<Vec<_>>(), [("fn main() {", true, true), ("        let a = 1;", true, false), ("}", true, true), ("Да", false, true)]);
+    // Powers, marks under the line, a formula in words, readings over characters.
+    assert_eq!(body("<p>10<sup>6</sup> м<sup>2</sup>, H<sub>2</sub>O, 1<sup>st</sup>, <math alttext='E = mc^2'><mi>E</mi></math>, <ruby>漢<rp>(</rp><rt>кан</rt><rp>)</rp></ruby></p>"), ["> Text: 10^6 м^2, H2O, 1st, E = mc^2, 漢(кан)"]);
+    // Scripts, forms, what is hidden, and the numbers of pages in print are not shown.
+    assert_eq!(body("<p>Да<script>if (a) { b }</script><span epub:type='pagebreak'>12</span><span hidden=''>x</span><span style='display:none'>y</span><button>z</button></p><svg><text>w</text></svg>"), ["> Text: Да"]);
+    // The picture of a letter is that letter; characters by their names of HTML.
+    assert_eq!(body("<p><img src='o.png' alt='О'/>днажды &eacute;&nbsp;&hellip; &amp;lt; <![CDATA[<b>&amp;]]></p>"), ["> Text: Однажды é\u{A0}… &lt; <b>&amp;"]);
+    // A page of titles is one page, and a title under a picture stays with it.
+    let book = document("", "<h1>Том</h1><h2>Глава</h2><p>Да</p><h2>Другая</h2><p>Да</p><h3>Часть</h3><p>Да</p>");
+    assert_eq!((0..book.chapters()).map(|chapter| lines_of(&*book, chapter).len()).collect::<Vec<_>>(), [3, 4]);
+    // Where a paragraph, an item or a cell was not ended, the next one ends it, as in HTML.
+    assert_eq!(lines_of(&*document("", "<p>Один<p>Два<div>Три</div><ul><li>а<li>б</ul><table><tr><td>1<td>2<tr><td>3</table></i>Четыре<br>пять"), 0), ["> Text: Один", "> Text: Два", "> Text: Три", "| Verse: •  а", "Verse: •  б", "| Text: 1 │ 2", "Text: 3", "| Verse: Четыре", "Verse: пять"]);
+}
+
+#[test]
+fn style_sheets_say_what_a_page_of_cells_can_show() {
+    let css = "/* { */ @charset \"utf-8\"; @media print { p { font-weight: bold } } @font-face { font-family: X; src: url(a;b) }
+        .slanted, em.no { font-style: italic } em.no{font-style:normal!important} p.mid{text-align:center} div.right P { text-align : right }
+        #strong { font: bold 1em/1.2 serif } .struck { text-decoration: line-through } .gone { display: none } .up { vertical-align: 0.4em }
+        blockquote > p.in, a:hover, p + p { font-weight: 700 } .a.b { font-weight: bold } .a { font-weight: normal; font-style: oblique } ul.plain { list-style: none } .x { content: \"}\"; font-style: italic }";
+    let book = document(&format!("<style type='text/css'>{css}</style>"), "<p class='slanted'>Всё <em class='no'>кроме</em> этого</p><p class='mid'>Посередине</p><div class='right'><div><p>Справа</p></div></div><p id='strong'>Жирно</p><p><span class='struck'>Нет</span> да<span class='gone'>x</span></p><blockquote><p class='in'>В записи</p></blockquote><p class='in'>Вне</p><p class='b a'>Оба</p><p class='a'>Один</p><ul class='plain'><li>Без точки</li></ul><p style='text-align:right; font-style: italic'>Сам</p><p class='x'>Дальше</p><p align='center'>По-старому</p>");
+    let (blocks, _) = book.chapter(0);
+    let said: Vec<(String, book::Align, Vec<String>, Vec<String>)> = blocks.iter().map(|block| (block.text.clone(), block.align, toned(block, |tone| tone == Tone::Emphasis), toned(block, |tone| tone == Tone::Strong))).collect();
+    let is = |text: &str, align, slanted: &[&str], strong: &[&str]| (String::from(text), align, slanted.iter().map(|one| one.to_string()).collect::<Vec<_>>(), strong.iter().map(|one| one.to_string()).collect::<Vec<_>>());
+    use book::Align::{Middle, Own, Right};
+    assert_eq!(said, [
+        is("Всё кроме этого", Own, &["Всё ", " этого"], &[]), is("Посередине", Middle, &[], &[]), is("Справа", Right, &[], &[]), is("Жирно", Own, &[], &["Жирно"]), is("Нет да", Own, &[], &[]),
+        is("В записи", Own, &[], &["В записи"]), is("Вне", Own, &[], &[]), is("Оба", Own, &["Оба"], &["Оба"]), is("Один", Own, &["Один"], &[]), is("Без точки", Own, &[], &[]),
+        is("Сам", Right, &["Сам"], &[]), is("Дальше", Own, &["Дальше"], &[]), is("По-старому", Middle, &[], &[]),
+    ]);
+    assert_eq!(toned(&blocks[4], |tone| tone == Tone::Struck), ["Нет"]);
+    // A sheet is of the documents that name it, and the one named last says more.
+    let page = |links: &str| xhtml(links, "<p class='c'>Слово</p>");
+    let link = |name: &str| format!("<link href='{name}' rel='stylesheet' type='text/css'/>");
+    let book = opened(&epub("", &["a.xhtml", "b.xhtml", "c.xhtml"], &[("a.xhtml", page(&(link("1.css") + &link("2.css"))).as_bytes()), ("b.xhtml", page(&(link("2.css") + &link("1.css"))).as_bytes()), ("c.xhtml", page("").as_bytes()), ("1.css", b".c{font-style:italic}"), ("2.css", b".c{font-style:normal;font-weight:bold}")]));
+    assert_eq!((0..3).map(|chapter| book.chapter(chapter).0[0].spans.iter().map(|span| span.tone).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec![Tone::Strong], vec![Tone::Strong, Tone::Emphasis], vec![]]);
+    // On the page: in the middle and at the right, with no word parted.
+    let laid = Laid::new(&[Block { text: String::from("Подъезжающий"), align: Middle, ..Block::default() }, Block { text: String::from("Анна"), align: Right, indent: true, ..Block::default() }], 0, 20, 0, &Hyphens::new());
+    assert_eq!(laid.lines.iter().map(|line| (line.indent, line.hyphen)).collect::<Vec<_>>(), [(4, false), (16, false)]);
+}
+
+#[test]
+fn an_epub_is_put_together_from_its_files() {
+    // In other encodings, with names of other letters and another case, and places written another way.
+    let wide = xhtml("", "<p>Широко</p>").replace("utf-8", "utf-16");
+    let old = xhtml("", "<p>По-старому</p>").replace("utf-8", "windows-1251");
+    let mut wide_bytes = vec![0xFF, 0xFE];
+    wide_bytes.extend(encoded(&wide, Charset::Utf16Le));
+    let see = xhtml("", "<p><a href='./x/../%D0%B3%D0%BB%D0%B0%D0%B2%D0%B0.xhtml#%D0%B3'>туда</a> <a href='/OEBPS/OLD.xhtml'>сюда</a> <a href='mailto:a@b'>туда</a></p>");
+    let book = opened(&epub("", &["wide.xhtml", "old.xhtml", "lost.xhtml", "глава.xhtml", "see.xhtml", "empty.xhtml"], &[("wide.xhtml", &wide_bytes), ("OLD.xhtml", b"<p>no</p>"), ("old.xhtml", &encoded(&old, Charset::Windows1251)), ("глава.xhtml", xhtml("", "<p>Начало</p><p id='г'>Глава</p>").as_bytes()), ("see.xhtml", see.as_bytes()), ("empty.xhtml", xhtml("", "<div id='e'/>").as_bytes())]));
+    is_whole(&*book);
+    assert_eq!((0..book.chapters()).flat_map(|chapter| lines_of(&*book, chapter)).collect::<Vec<_>>(), ["> Text: Широко", "> Text: По-старому", "> Text: Начало", "> Text: Глава", "> Text: туда сюда туда"]);
+    // One document of the order is not in the list.
+    assert_eq!(book.damaged(), 1);
+    let to = links(&book.chapter(3).0[0]);
+    assert_eq!(book.follow(to[0]), Target::Place(Place { chapter: 2, at: 7 }));
+    assert_eq!((book.follow(to[1]), book.follow(to[2])), (Target::Nowhere, Target::Outside(String::from("mailto:a@b"))));
+    // Without a container the package is found by its name; without the first file, which says what it is, by the container.
+    let bytes = epub("<dc:title>Имя</dc:title>", &["a.xhtml"], &[("a.xhtml", xhtml("", "<p>Да</p>").as_bytes())]);
+    let renamed = |from: &[u8], to: &[u8]| { let mut bytes = bytes.clone(); while let Some(at) = bytes.windows(from.len()).position(|part| part == from) { bytes[at..at + to.len()].copy_from_slice(to); } bytes };
+    for bytes in [bytes.clone(), renamed(b"META-INF/container.xml", b"META-INF/containe_.xml"), renamed(b"mimetype", b"mimetyp_"), renamed(b"full-path=\"OEBPS/package", b"full-path=\"OEBPS/packagX")] { assert_eq!(opened(&bytes).name(), "Имя"); }
+    let refused = |bytes: &[u8]| formats::book(bytes.to_vec(), None, false, 1 << 20).err().expect("refused");
+    assert_eq!(refused(&stored(&[(b"mimetype", b"application/epub+zip")])), "an EPUB file without its package");
+    assert_eq!(refused(&epub("", &["b.xhtml"], &[])), "an EPUB file without a document that can be read");
+    assert_eq!(refused(&epub("", &["a.xhtml"], &[("a.xhtml", &vec![b' '; 2 << 20])])), "the archive holds a file larger than 1 MB, or too many files");
+    // Protection is named; fonts turned about are not it, and neither is a word of rights alone.
+    let method = |name: &str| format!("<encryption xmlns:enc='x'><enc:EncryptedData><enc:EncryptionMethod Algorithm='{name}'/><KeyInfo><EncryptionMethod Algorithm='rsa'/></KeyInfo><enc:CipherData><enc:CipherReference URI='OEBPS/a.xhtml'/></enc:CipherData></enc:EncryptedData></encryption>");
+    let text = xhtml("", "<p>Да</p>");
+    let with = |algorithm: &str, name: &str, bytes: &[u8]| epub("", &["a.xhtml"], &[("a.xhtml", text.as_bytes()), ("META-INF/encryption.xml", method(algorithm).as_bytes()), (name, bytes)]);
+    for font in ["http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"] { assert_eq!(opened(&with(font, "META-INF/rights.xml", b"<x xmlns='http://ns.adobe.com/adept'/>")).chapter(0).0.len(), 1); }
+    let aes = "http://www.w3.org/2001/04/xmlenc#aes128-cbc";
+    for (name, bytes, scheme) in [("META-INF/rights.xml", &b"<adept:rights xmlns:adept='http://ns.adobe.com/adept'/>"[..], "Adobe ADEPT"), ("META-INF/sinf.xml", b"", "Apple FairPlay"), ("META-INF/license.lcpl", b"{}", "Readium LCP"), ("META-INF/rights.xml", b"<kdrm/>", "Kobo"), ("META-INF/x", b"", "encryption of an unknown kind")] {
+        assert_eq!(refused(&with(aes, name, bytes)), format!("the book is protected ({scheme}): only books without protection are read"));
+    }
+}
+
+#[test]
+fn a_long_document_goes_on_as_chapters() {
+    let paragraph = format!("<p>{}</p>", "слово и дело ".repeat(20));
+    let text = |book: &dyn Book| -> String { (0..book.chapters()).flat_map(|chapter| book.chapter(chapter).0).map(|block| block.text.replace(' ', "")).collect() };
+    let whole = "словоидело".repeat(20);
+    let rows = "<tr><td>слово</td><td>и дело</td></tr>".repeat(8000);
+    for (inner, expected) in [
+        (paragraph.repeat(1000), whole.repeat(1000)), (format!("<div class='s'><p>{}</p></div>", "слово и дело ".repeat(20_000)), whole.repeat(1000)), (format!("<p class='s'><![CDATA[{}]]></p>", "слово и дело ".repeat(20_000)), whole.repeat(1000)),
+        (format!("<ol>{}</ol>", "<li>слово и дело</li>".repeat(9000)), (1..=9000).map(|n| format!("{n}.словоидело")).collect()), (format!("<pre class='s'>{}</pre>", "слово и дело\n".repeat(20_000)), whole.repeat(1000)), (format!("<table>{rows}</table>"), "слово│идело".repeat(8000)),
+    ] {
+        let book = document("<style>.s { font-style: italic }</style>", &format!("<h1>Всё</h1><p id='a'>Начало</p>{inner}<p id='z'>Конец</p><p><a href='#z'>з</a><a href='#a'>а</a></p>"));
+        assert_eq!(book.damaged(), 0);
+        is_whole(&*book);
+        assert!(text(&*book) == format!("ВсёНачало{expected}Конецза"), "{}", &inner[..60]);
+        assert!(book.chapters() > 5 && (1..book.chapters()).all(|chapter| book.joined(chapter)) && (0..book.chapters()).all(|chapter| book.weight(chapter) < 80 * 1024), "{} {} {}", &inner[..60], book.chapters(), (1..book.chapters()).all(|chapter| book.joined(chapter)));
+        let (first, second) = (book.chapter(1).0, book.chapter(2).0);
+        let (last, next) = (first.last().expect("text"), &second[0]);
+        assert_eq!((last.look, last.inset, last.fixed), (next.look, next.inset, next.fixed));
+        if inner.contains("class='s'") { assert_eq!((next.spans[0].from, next.spans[0].tone, next.indent, next.gap), (0, Tone::Emphasis, false, false)); }
+        // The places named lie where their words do, however many chapters on.
+        let end = book.chapter(book.chapters() - 1).0;
+        let to: Vec<Place> = links(&end[end.len() - 1]).into_iter().map(|link| match book.follow(link) { Target::Place(place) => place, other => panic!("{:?}", other) }).collect();
+        assert_eq!(to, [Place { chapter: book.chapters() - 1, at: end[end.len() - 2].at }, Place { chapter: 0, at: 4 }]);
+    }
+}
+
+#[test]
+fn mutated_epubs_are_read_without_a_crash() {
+    let mut seed = 0xC2B2_AE3D_27D4_EB4Fu64;
+    let mut random = move |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below.max(1) };
+    const TAGS: [&str; 34] = ["<div>", "</div>", "<p>", "</p>", "<h1>", "</h1>", "<h2 id='n'>", "<ul>", "</ul>", "<ol>", "<li>", "</li>", "<table>", "</table>", "<tr>", "<td>", "</td>", "<pre>", "</pre>", "<a href='#n'>", "</a>", "<sup>", "</sup>", "<br/>", "<hr/>", "<img src='images/map.png' alt='x y'/>", "<svg>", "</svg>", "<b>", "</b>", "<i class='c'>", "</i>", "<![CDATA[", "<p id='n'>"];
+    const CSS: [&str; 14] = ["{", "}", ";", ":", "/*", "*/", "\"", ".c", "#n", "p ", "font-style:italic", "text-align:right", "display:none", "@media x"];
+    let (mut opened, mut whole) = (0, 0);
+    for round in 0..5000 {
+        // A document of tags as they come, with words between them, and a sheet of the same kind.
+        let mut soup: String = (0..random(60)).map(|_| format!("{}{}", TAGS[random(TAGS.len())], ["", " ", "слово и дело ", "1", "\n", "&nbsp;", "&#x41;"][random(7)])).collect();
+        if round % 50 == 0 { soup = soup.repeat(400); }
+        let sheet: String = (0..random(40)).map(|_| CSS[random(CSS.len())]).collect();
+        let mut files = lighthouse(("nav.xhtml", NAV));
+        if round % 2 == 0 { files = epub(METADATA, &["one.xhtml", "a.xhtml"], &[("one.xhtml", xhtml("", &soup).as_bytes()), ("a.xhtml", xhtml(&format!("<style>{sheet}</style>"), &soup).as_bytes()), ("nav.xhtml", soup.as_bytes()), ("images/map.png", &png_of(9, 9))]); }
+        else {
+            // The bytes of an archive changed, their sums made right again so that the damage is read.
+            for _ in 0..random(6) + 1 { let at = random(files.len()); files[at] = [random(256) as u8, b'<', b'>', b'/', b'"', b'#', b'&'][random(7)]; }
+            if random(20) > 0 { mended(&mut files); }
+        }
+        let Ok(book) = formats::book(files, None, false, 4 << 20) else { continue };
+        opened += 1;
+        whole += (is_whole(&*book) > 0) as usize;
+        if round % 10 == 0 {
+            let mut pager = Pager::new();
+            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2) });
+            let mut pages = 1;
+            while pager.next(&*book) { pages += 1; assert!(pages < 40_000); }
+            let _ = find::find(&*book, "дело", pager.place(), random(2) == 0);
+        }
+    }
+    assert!(opened > 4000 && whole > 3500, "{} {}", opened, whole);
+}
+
+// The sums of an archive's files set to what the files are.
+fn mended(bytes: &mut [u8]) {
+    let word = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map_or(usize::MAX, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let Some(end) = bytes.windows(4).rposition(|part| part == b"PK\x05\x06") else { return };
+    let mut at = word(bytes, end + 16);
+    while bytes.get(at..at.saturating_add(46)).is_some_and(|entry| entry.starts_with(b"PK\x01\x02")) {
+        let (size, name, file) = (word(bytes, at + 20), word(bytes, at + 28) & 0xFFFF, word(bytes, at + 42));
+        let from = file.saturating_add(30 + name);
+        if let Some(sum) = bytes.get(from..from.saturating_add(size)).map(|bytes| zip::crc32_update(0, bytes)) { bytes[at + 16..at + 20].copy_from_slice(&sum.to_le_bytes()); }
+        at += 46 + name;
+    }
 }

@@ -2,6 +2,7 @@
 //! where the file broke them at a column, or left as they are. No system calls: tested on the host by tests/read_host.rs.
 use crate::book::{Block, Book, Lines};
 use crate::charset::{self, Charset};
+use crate::flow::hidden;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -123,7 +124,7 @@ fn shown(line: &str, as_is: bool) -> String {
     let mut out = String::with_capacity(line.len());
     let mut column = 0;
     for ch in line.trim_end().chars() {
-        let count = match ch { '\t' if as_is => TAB - column % TAB, '\u{FEFF}' | '\u{200B}' => 0, _ => 1 };
+        let count = match ch { '\t' if as_is => TAB - column % TAB, _ if !ch.is_control() && hidden(ch) => 0, _ => 1 };
         for _ in 0..count { out.push(if ch.is_control() { ' ' } else { ch }); }
         column += count;
     }
@@ -148,7 +149,7 @@ impl Book for Text {
         let (mut gap, mut open) = (false, None::<usize>);
         for (at, line) in split(&text) {
             // A form feed ends a page of the file: an empty line here.
-            if line.trim().is_empty() { gap = !blocks.is_empty() || piece > 0; open = None; continue; }
+            if line.chars().all(|ch| ch.is_whitespace() || ch.is_control() || hidden(ch)) { gap = !blocks.is_empty() || piece > 0; open = None; continue; }
             let indent = set_in(line) > margin;
             let length = line.trim_end().chars().count();
             if let (Some(column), Some(before), false) = (column, open, indent) {

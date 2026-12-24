@@ -1,0 +1,43 @@
+# 266-APP-0278 — `read` shows EPUB books — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-11.3, MC-11.4, MC-11.5, MC-12.1, MC-12.3
+
+The third stage of [266](../issues/266-a-reader-for-texts-and-books.md).
+
+## Problem
+
+Most books in the public domain are offered as EPUB, and `read` knows only plain texts and FB2.
+
+## Plan
+
+- **An adapter for EPUB 2 and 3** that gives the same `Book` as FB2's: the container, the package, the spine, and the contents of either version.
+- **XHTML by a structural reducer**, with style sheets for emphasis and alignment only, and pictures.
+- **No scripts and no remote resources** (MC-11.5). A protected book is refused by name.
+
+## Acceptance criteria
+
+- Host tests: books of both versions, their contents, links and notes from file to file, what each element becomes, style sheets, encodings, protection, random damage.
+- Real books of both versions read, and their text compared with another parser's.
+- In QEMU: a book opened from `fm`, a chapter by the contents, a note, a link and a picture in other files, a protected book refused.
+
+## Resolution
+
+- **`read/src/epub.rs`** goes through the archive once: the package, each document of the spine, its chapters, titles and named places. A document is unpacked again when it is shown, and the last two are kept. A chapter ends at a document's end, at a title of the first two levels, and after 32 KB.
+- **`read/src/xhtml.rs`** makes blocks of the document's events and can go on from any chapter's beginning. Paragraphs, items, rows and cells that were not ended end as in HTML.
+- **`read/src/css.rs`** reads the few properties that a page of cells can show, and rules by names, classes, ids and descendants.
+- **`read/src/flow.rs`, `archive.rs`:** what FB2's adapter had and the next ones need too, moved out of it: blocks from pieces of text, the page of the description, pictures' sizes, the files of an archive with their limits.
+- **`read/src/layout.rs`:** lines in the middle and at the right, with no word parted.
+- **Protection** is told by `META-INF/encryption.xml`. Fonts altered by the two known methods are not protection.
+- **Mended in passing:** Q closes a list, as Esc does. The list of a page's notes does not repeat a number the note itself begins with. A plain text with a line of nothing but marks without a width has an empty line there.
+- **What was learned** is in [knowledge/45](../knowledge/45-epub-files.md).
+- **Tests:**
+  - `tests/read_host.rs`: 28, of them 7 new; 5000 books damaged or made at random in each run, and 200 000 of another seed once.
+  - Six files of Project Gutenberg and Wikisource (named in knowledge/45): every letter and digit is there as many times as Python's parser gives; the pages of four of them looked at in QEMU.
+  - `read_epub_check` in the `edit` suite, with `read_check` and `read_book_check` (QEMU x86-64, TCG).
+  - `read` and `fm` build for AArch64.
+
+**Not done, and named so:**
+- The font has no letters of the old Russian spelling (ѣ, ѳ, ѵ) and no Latin beyond Latin-1: they show as boxes. A request to KRN is in `issues/requests-KRN.md`.
+- SVG drawings, sound, film and formulas without words are not shown. A book of fixed pages is read as its text.
+- The names of protections were tested on files of our own, not on a shop's books.
+- Not run: AArch64 in QEMU, a real machine, a finger on a phone, the rest of the `edit` suite and the `wm`, `tablet` and `normal` suites on this image.
