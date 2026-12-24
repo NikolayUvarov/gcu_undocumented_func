@@ -41,7 +41,7 @@ On an AMD FCH that `fch::arm` accepts (SMBus `1022:790B`, revision 0x51 or later
   - it says the line;
   - it writes the value back once when a bit is set;
   - it sets `BOOT_LAST_END_HARDWARE` (ABI 45) when a fault bit is set.
-- **`init`** takes the flag as the same evidence as the other two. It says "THE CHIPSET RECORDED A FAULT'S OR A WATCHDOG'S END".
+- **`init`** takes the flag as the same evidence as the other two. It says "THE CHIPSET SAW A FAULT OR WATCHDOG" (shorter since 205-KRN-0400, so that the line fits a log record with the whole list).
 - **Built:** the kernel for x86 and aarch64, and `init`.
 - **The kernel grows by 19 lines.** Its budget rises to 8780 in a commit of its own (d65b1cf37), after round 204 brought 100004-KRN-0327's.
 - **No warning.** 0539ebbec removes the dead code every kernel warned of (x86: `frames.rs`'s boot-services take, used on aarch64 alone; aarch64: `RAM_END` and `PORTS`). The x86, aarch64 and wasm kernels, and the x86 and aarch64 test kernels, build with none.

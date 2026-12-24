@@ -7,6 +7,7 @@ repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
 
 # WPA2-PSK for the 802.11 station (550-NET-0016): no libmind, no allocation, so `cargo test` runs it on the host.
 [dependencies]
+zeroize = { version = "1", default-features = false }
 sha1 = { version = "0.10", default-features = false, features = ["force-soft"] } # no SHA-NI: the target has no SSE in its ABI
 hmac = { version = "0.12", default-features = false }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }

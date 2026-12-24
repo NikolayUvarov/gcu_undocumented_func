@@ -28,6 +28,15 @@ const USB: Endpoint = Endpoint(SLOT_DEV1); // usb_host's client for video class 
 const MARK_MS: usize = 500; // the mark's heartbeat while a stream is open (the compositor keeps it 1.5 s)
 const PUMP_MS: u32 = 5; // a camera's packets are taken this often while its stream is open (a tick, in practice)
 const USB_BUFFER: usize = 512 * 1024;
+/// The phases of the gateway's loop timed for a stream's log (205-DRV-0157): the compositor's mark, the pumps, the
+/// waiting reads, the receive's wait, a request's handling.
+const PHASES: usize = 5;
+const PHASE_NAMES: [&str; PHASES] = ["MARK", "PUMPS", "READS", "WAIT", "REQUEST"];
+const MARK: usize = 0;
+const PUMPS: usize = 1;
+const READS: usize = 2;
+const WAIT: usize = 3;
+const REQUEST: usize = 4;
 const LOOK_MS: usize = 2000; // a missing camera is looked for again at most this often
 const WIDEST: u16 = 640; // the size a camera is offered at: its largest YUY2 frame up to this width
 const FIRST_MS: u64 = 5000; // the wait for a camera's first good frame, and later for the next one
@@ -55,6 +64,9 @@ struct Live {
     // A bulk camera's endpoint kept polled by usb_host (usb.wit 1.6), its transfers taken without waiting; else read
     // by waiting transfers (EHCI). Its pumps, and the longest time between two, for the log (158-DRV-0082).
     streamed: bool, pumps: u64, pumped_ns: u64, longest_gap_ns: u64,
+    // Where the gateway's loop spent its longest turns while the stream was open, by phase (Phase), and the most bytes
+    // one pump took from usb_host's queue (USB_BUFFER at most): where a gap between pumps comes from (205-DRV-0157).
+    phases: [u64; PHASES], most_taken: usize,
     // The frame being converted for its reader: a copy, since a pump meanwhile may end the next one (158-DRV-0083).
     copy: Vec<u8>,
     // The time its probe and commit took, which a camera reset a moment before answers late (158-DRV-0082).
@@ -148,6 +160,7 @@ fn pump(host: &mut Host, live: &mut Live) -> mind::Result<usize> {
         if live.good_ns == 0 { mind::println!("[VIDEO] FIRST FRAME AFTER {} MS: {} PACKETS, {} BYTES", (mind::time::monotonic_ns() - live.opened_ns) / 1_000_000, live.packets, live.bytes); }
         live.good_ns = mind::time::monotonic_ns();
     }
+    live.most_taken = live.most_taken.max(written);
     Ok(written)
 }
 
@@ -444,7 +457,7 @@ fn start(host: &mut Host, camera: &Camera, width: u16, height: u16, rate: u8) ->
         return Err(idl::Error::NoMemory);
     };
     Ok(Live { camera: camera.streaming, assembler, bulk, size, endpoint, setting, interval_ns: answer.interval().max(1) as u64 * 100,
-        packets: 0, bytes: 0, damaged: 0, header: [0; 12], header_len: 0, given: 0, good_ns: 0, opened_ns: now, gone: false, streamed, pumps: 0, pumped_ns: 0, longest_gap_ns: 0, copy: Vec::new(), probe_ms,
+        packets: 0, bytes: 0, damaged: 0, header: [0; 12], header_len: 0, given: 0, good_ns: 0, opened_ns: now, gone: false, streamed, pumps: 0, pumped_ns: 0, longest_gap_ns: 0, phases: [0; PHASES], most_taken: 0, copy: Vec::new(), probe_ms,
         mjpeg, decoded: 0, dropped: 0, decode_ns: 0, longest_decode_ns: 0, decoded_ns: 0, why: "", torn: false, interface: number, codes: [0; 10], asked_at: 0 })
 }
 
@@ -459,7 +472,21 @@ fn stop(usb: &mut Usb, live: &Live) -> String {
         } else if let Err(e) = host.select(live.camera, 0) { usb.lost(if host_gone(e) { None } else { Some(live.camera) }); }
     }
     mind::println!("{}", timing(live));
+    mind::println!("{}", phases(live));
     report(live)
+}
+
+// The loop's longest turn in each phase while the stream was open, and the most one pump took (205-DRV-0157).
+fn phases(live: &Live) -> String {
+    let mut text = String::from("[VIDEO]   THE LOOP'S LONGEST:");
+    for (k, name) in PHASE_NAMES.iter().enumerate() { text.push_str(&format!(" {} {} MS,", name, live.phases[k] / 1_000_000)); }
+    text.push_str(&format!(" THE MOST ONE PUMP TOOK {} KIB OF {}", live.most_taken / 1024, USB_BUFFER / 1024));
+    text
+}
+
+// A turn of `phase` that took `ns`, kept as each open camera stream's longest.
+fn note(streams: &mut [Stream], phase: usize, ns: u64) {
+    for s in streams.iter_mut() { if let Source::Camera(live) = &mut s.source { live.phases[phase] = live.phases[phase].max(ns); } }
 }
 
 // Every camera stream's packets are taken, but `except`'s and those whose camera went: between requests, so
@@ -761,7 +788,9 @@ fn main(_info: &'static BootInfo) {
             mind::println!("[VIDEO] PID {} ENDED: STREAM CLOSED AFTER {} FRAMES{} {}", s.owner, s.sequence, answered(&s), got);
         }
         if !streams.is_empty() && mind::time::uptime_ms().wrapping_sub(marked) >= MARK_MS {
+            let at = mind::time::monotonic_ns();
             let _ = display::camera(DISPLAY);
+            note(&mut streams, MARK, mind::time::monotonic_ns() - at);
             marked = mind::time::uptime_ms();
         }
         // A closed bulk camera's next stop step, after its program's answer (158-DRV-0082).
@@ -777,7 +806,10 @@ fn main(_info: &'static BootInfo) {
             if result.is_ok() { marked = mind::time::uptime_ms(); }
             let _ = idl::reply_open(w.call, result);
         }
+        let at = mind::time::monotonic_ns();
         let live = pump_all(&mut streams, None, &mut usb);
+        note(&mut streams, PUMPS, mind::time::monotonic_ns() - at);
+        let at = mind::time::monotonic_ns();
         // Reads that waited for their frame, answered once it is there, the camera gone, or FIRST_MS without one.
         let mut j = 0;
         while j < readings.len() {
@@ -795,12 +827,17 @@ fn main(_info: &'static BootInfo) {
                 }
             }
         }
+        note(&mut streams, READS, mind::time::monotonic_ns() - at);
         let wait = if stopping || !waiting.is_empty() || !readings.is_empty() { 1 } else if live { PUMP_MS } else if !streams.is_empty() { MARK_MS as u32 } else { 0 };
-        let request = match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, wait) {
+        let at = mind::time::monotonic_ns();
+        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, wait);
+        note(&mut streams, WAIT, mind::time::monotonic_ns() - at);
+        let request = match received {
             Ok(request) => request,
             Err(mind::Error::Other(ERR_TIMEOUT)) => continue,
             Err(_) => continue,
         };
+        let handled = mind::time::monotonic_ns();
         let sender = request.sender;
         let (request, mut call) = match idl::decode(&request, RECEIVED_CAP) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
         let mine = streams.iter().position(|s| s.owner == sender);
@@ -899,5 +936,6 @@ fn main(_info: &'static BootInfo) {
                 idl::reply_close(call, result)
             }
         };
+        note(&mut streams, REQUEST, mind::time::monotonic_ns() - handled);
     }
 }

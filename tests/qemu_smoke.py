@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1535,10 +1535,14 @@ def normal_suite(vm):
     # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
     # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371:
-    # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts"):
+    # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1; 178-KRN-0341
+    # part B: nor the A733's NPU (and no `npu-job`).
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "a733_npu"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
+    # 205-DRV-0141, 205-KRN-0400: aic8800 says why in its own words; wlan takes wlansim, the first radio that runs.
+    assert "aic8800" not in services, services
+    require(log, "[INIT] aic8800 NOT STARTED: NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)")
     # 104000-KRN-0359, 950-KRN-0425: the proxy and msgd wait for their files, which the image does not have.
     assert "unred" not in services and "msgd" not in services, services
     require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
@@ -7968,7 +7972,7 @@ def services_suite(vm):
     matching = int(re.search(r"PROGRAMS ON DISK MATCHING a\* \((\d+)\):", output)[1])
     names = [name for row in output.splitlines() if row.startswith("  ") for name in row.split()]
     assert len(names) == matching and {"app", "app2"} <= set(names) and all(n.startswith("a") for n in names), output
-    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw a733_gmac axp_pmic\n")
+    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw a733_gmac axp_pmic a733_npu aic8800\n")
     output = vm.command("list -l f*")
     assert re.search(r"^  fm +\d+ KB  file manager", output, re.M) and not re.search(r"^  [^f]", output, re.M), output
     assert "SERVICES" not in output, output
@@ -8257,7 +8261,9 @@ def dmesg_check(vm):
     require(vm.command(f"kill {follower}"), "KILLED")
 
 
-BLOCK_IMAGE_MB, BLOCK_FS_MB = 64, 60
+# The raw test disk and its FAT16 volume: the built OS and what the suites record there, 4 MiB left for `block_suite`'s
+# second partition (000-KRN-0432; 64 and 60 until 2026-12-23).
+BLOCK_IMAGE_MB, BLOCK_FS_MB = 96, 92
 
 
 def block_pattern(kind, sector):
@@ -9210,7 +9216,7 @@ MODES_EFFECTOR_FILES = {"netpolicy.txt": b"effector 10.0.2.2 tcp 9 600 1000\n",
                         "data/effector/token": b"mind-effector-test-token\n", "data/effector/policy": GATEWAY_POLICY}
 
 
-SAFE_LIST = ("bcm_wifi", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display")
+SAFE_LIST = ("bcm_wifi", "bcm_fmac", "rtw89_wifi", "rtw88_wifi", "aic8800", "video_gw", "audio_gw", "tts", "bt_hci", "display")
 SETTLED = "[INIT] EVERY START OF THE SAFE START'S LIST SETTLED: A RUN CUT NOW LEAVES NOTHING OUT"
 
 
@@ -9224,7 +9230,7 @@ def cut_twice(vm, via):
         vm.expect("MIND> ", timeout=120)
         if cut == 0:
             log = vm.command("dmesg -s init", raw=True)
-            require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: ")
+            require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH LEAVES OUT: ")
             assert "[INIT] SAFE START:" not in log, log[-2000:]
 
 
@@ -11182,7 +11188,7 @@ def models_check(args, boot, temp):
 
 
 def block_suite(args, block_elf):
-    """Block write through each driver: a raw FAT image (the file system in its first 60 MiB, then a blank FAT32
+    """Block write through each driver: a raw FAT image (the file system in its first BLOCK_FS_MB, then a blank FAT32
     partition to the disk's end) boots with the test stand-in for vfs_server. init gives it the two partitions as windows
     2 and 3 of the driver, write-badged, and no client of the whole disk (307-KRN-0229). It writes 8 sectors near the end
     of the blank one, flushes and reads them back, leaves the file system's alone, and is refused a sector past each
@@ -21020,7 +21026,8 @@ def slow_radio_check(args):
     (ARP) for 10.0.4.99. While the radio is silent the wired card's network works at once: each ping answered within 2 s,
     and a page fetched over TCP; the station joins once the radio answers; when the station's radio goes silent after the
     join, the wired card keeps working the same way, wlan withdraws the link and the stack takes the wireless card down
-    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works."""
+    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works. Last, the network's
+    server gives 20 s leases and answers no renewal: the stack says the lease ended and takes a new one (100005-NET-0132)."""
     if not args.slow_radio_elf or not raw_tools():
         print("SKIP: the slow radio needs wlansim built with `slow` (scripts/x86_fixtures.sh) and mtools", flush=True)
         return
@@ -21047,7 +21054,7 @@ def slow_radio_check(args):
             time.sleep(.5)
         return log
 
-    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.1 icmp\n"
+    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.97 icmp\nconsole 10.0.4.1 icmp\n"
     with tempfile.TemporaryDirectory(prefix="smoke-slow-radio-", dir=ROOT / IMAGE) as temp:
         image, _, _ = raw_fat_image(Path(temp), {"wlansim.elf": args.slow_radio_elf},
                                     extra={"netpolicy.txt": policy, "data/wifijoin.txt": b"MIND-TEST\nmind test passphrase\n"})
@@ -21100,10 +21107,23 @@ def slow_radio_check(args):
             back = until("netstack", rf"CARD {down[1]} BACK ON ITS NETWORK AFTER \d+ MS|\[NETSTACK\] DHCP 10\.0\.4\.15/24 GATEWAY 10\.0\.4\.1", 60)
             how = "its address kept" if "BACK ON ITS NETWORK" in back else "a new lease"
             require(vm.command("ping 10.0.4.1"), "PING: 3 SENT, 3 RECEIVED")
+            # 100005-NET-0132 (MOB's A122): a lease that no server renews, the link up all along: the stack says the lease
+            # ended and what became of the card's sends, then asks again. The server gives 20 s leases once asked to.
+            vm.command("ping 10.0.4.97")
+            until("wlansim", r"\[WLANSIM\] DHCP LEASES OF 20 S FROM NOW ON, NO RENEWAL ANSWERED", 20)
+            require(vm.command("wifi leave"), "[WIFI]")
+            require(front_command(vm, join, 90), "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
+            lost = until("netstack", r"LEASE OF 10\.0\.4\.15 ENDED AFTER .*\n(.*\n)*.*DHCP 10\.0\.4\.15/24", 90)
+            ended = re.search(rf"\[NETSTACK\] CARD {down[1]} LEASE OF 10\.0\.4\.15 ENDED AFTER (\d+) S, ITS LINK UP: NOT RENEWED, OR TAKEN BACK; "
+                              r"SINCE IT BEGAN (\d+) FRAMES TAKEN, \d+ REFUSED, \d+ UNANSWERED, \d+ WITH THE LINK DOWN", lost)
+            assert ended and 15 <= int(ended[1]) <= 60 and int(ended[2]) > 0, lost
+            require(vm.command(f"logs {vm.services()['wlansim']}", raw=True), "[WLANSIM] DHCP RENEWAL NOT ANSWERED")
             assert "FAULT PID=" not in vm.command("faults")
         finally:
             vm.close()
             web.shutdown()
+    print(f"PASS: a lease no server renewed (100005-NET-0132): the stack said after {ended[1]} s that the station's lease had ended with its link up, "
+          f"{ended[2]} frames taken since it began, and took a new one", flush=True)
     print(f"PASS: a radio that answers late: the wired card's pings answered within {silent} ms and a page fetched while it was "
           f"silent, the station joined once it answered and its first scan had found the country; with the joined station's radio silent, within {stalled} ms and a page fetched", flush=True)
     print(f"PASS: the joined station's silent radio (100005-NET-0131): wlan withdrew the {withdrawn[1].lower()} with no event of the radio's, "
@@ -24791,9 +24811,9 @@ def request_words(data):
         s = section(i)
         at = int.from_bytes(s[:4], "little")
         if names[at:at + 14] == b".mind_request\0":
-            note = data[int.from_bytes(s[0x18:0x20], "little"):][:20]
-            if note[:8] == b"MINDREQ2":
-                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (8, 12, 16))
+            note = data[int.from_bytes(s[0x18:0x20], "little"):][:40]  # Elf64_Nhdr, "MIND", then the descriptor (262-KRN-0356)
+            if note[:20] == struct.pack("<III8s", 5, 20, 1, b"MIND") and note[20:28] == b"MINDREQ2":
+                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (28, 32, 36))
     return None
 
 
@@ -29550,7 +29570,7 @@ def trial_check(args, disk):
                 log = vm.command("dmesg -s init", raw=True)
                 require(log, "[INIT] TRIAL BOOT: EVERY BOOT SERVICE STARTED, THE BOOT VOLUME MOUNTED; CONFIRMED ONCE THE EFFECTOR SERVER ACCEPTS")
                 if cut == 1:
-                    require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: ")
+                    require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH LEAVES OUT: ")
                 assert SETTLED not in log, log[-2000:]
                 vm.hmp("system_reset")
             out = vm.expect("BOOT: SLOT A LOADED", timeout=120)
@@ -30242,6 +30262,9 @@ def main():
                 continue
             if suite == "net":
                 net_suite(args, disk)
+                continue
+            if suite == "slowradio":  # the net suite's check of a silent radio and a lost lease alone (100005-NET-0132)
+                slow_radio_check(args)
                 continue
             if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
                 proxy_check(args, disk)
