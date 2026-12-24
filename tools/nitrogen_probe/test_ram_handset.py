@@ -90,26 +90,48 @@ def vector_setup(base, sym, prefix, case):
     return lines
 
 
-def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=False, vector=None, firmware=None):
-    if firmware and (not package or vector != "ok" or stuck or edge is not None or initrd is not None):
-        raise ValueError("use the packaged vector trial for inherited state")
-    timer = timer or vector is not None
+def board_checks(values):
+    return ["ENTRY 1", "POOL 1", *(f"{k} {v}" for k, v in values.items())]
+
+
+class Handset:
+    """Reproduce the package once and reuse its immutable Image, tree and symbol tables."""
+
+    def __init__(self, kernel, out, package, *, ram_init=False):
+        self.raw = ram_image.prepare(kernel, out, virt=False, ram_init=ram_init)
+        tree = out / "board.dtb"
+        sp.run(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
+                "-o", tree, build.HERE / "nitrogen-board.dts"], check=True)
+        self.board = tree.read_bytes()
+        if package is not None:
+            image, self.board = unpack_trial(package, self.raw.read_bytes(), self.board)
+            self.raw.write_bytes(image)
+        self.loader = symbols(out / "ram-loader.elf")
+        self.sym = symbols(kernel)
+        self.disasm = sp.check_output(["aarch64-linux-gnu-objdump", "-d", kernel], text=True)
+
+    def sites(self, base, opcode):
+        return [base + int(x, 16) for x in re.findall(rf"^\s*([a-f0-9]+):\s+{opcode}\s", self.disasm, re.M)]
+
+
+def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=False, vector=None, firmware=None, init=None):
+    if firmware and ((init is None and (not package or vector != "ok")) or stuck or edge is not None or initrd is not None):
+        raise ValueError("use the packaged vector or init trial for inherited state")
+    timer = timer or vector is not None or init is not None
     if stuck and not timer:
         raise ValueError("RWP injection requires the timer trial")
     delay = 30 if stuck else {"ok": 27, "one": 21, "none": 24, "fault": 66}.get(vector, 18 if timer else 12)
+    if init is not None:
+        delay = init.delay
     observe = vector is not None and not stuck
     timed_loop = observe and vector != "fault"
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
-        raw = ram_image.prepare(kernel, out, virt=False)
+        trial = init.trial if init is not None else Handset(kernel, out, package)
+        raw = trial.raw
         tree = out / "handset.dtb"
-        sp.run(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
-                "-o", tree, build.HERE / "nitrogen-board.dts"], check=True)
-        if package is not None:
-            image, dtb = unpack_trial(package, raw.read_bytes(), tree.read_bytes())
-            raw.write_bytes(image)
-            tree.write_bytes(dtb)
-        loader = symbols(out / "ram-loader.elf")
+        tree.write_bytes(trial.board)
+        loader = trial.loader
         original = 0x40080000
         if edge is not None:
             # The first fixed WLAN reservation begins at 0x85600000 in nitrogen-board.dts.
@@ -129,15 +151,13 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
             dtb = 0x80000000
         base = phys + loader["android::KERNEL"]
         prefix = "kernel::arch::aarch64::"
-        sym = symbols(kernel)
+        sym = trial.sym
         # LLVM can inline acpi::reset and specialize the delay. Check the actual instruction and elapsed time.
-        disasm = sp.check_output(["aarch64-linux-gnu-objdump", "-d", kernel], text=True)
-        calls = [base + int(x, 16) for x in re.findall(r"^\s*([a-f0-9]+):\s+d4000003\s+smc", disasm, re.M)]
+        calls = trial.sites(base, "d4000003")  # SMC #0
         if not calls:
             raise RuntimeError("kernel without SMC")
-        milestone = base + sym[prefix + "cpu::milestone_reset"]
-        if timed_loop:
-            milestone = base + sym[prefix + "cpu::milestone_reset_from"]
+        target = "cpu::milestone_reset_from" if timed_loop else "cpu::milestone_reset"
+        milestone = None if init is not None else base + sym[prefix + target]
         values = {"board::ENTRY_EL": 1, "board::GIC_VERSION": 3, "board::TIMER_PPI": 19,
                   "board::GICD": 0x17a00000, "board::GICR": 0x17b00000,
                   "board::UART": 0, "board::RTC": 0, "acpi::SMC": 1, "acpi::PSCI": 1,
@@ -163,8 +183,9 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
         else:
             controller = base + sym[prefix + "interrupts::init"]
             stop = controller if timer else milestone
-            lines.extend([f"hbreak *{milestone:#x}",
-                          *(f"hbreak *{call:#x}" for call in calls), f"thbreak *{base + sym[prefix + 'interrupts::init']:#x}",
+            if milestone is not None:
+                lines.append(f"hbreak *{milestone:#x}")
+            lines.extend([*(f"hbreak *{call:#x}" for call in calls), f"thbreak *{controller:#x}",
                           "continue", f'printf "ENTRY %d\\n", $pc == {stop:#x}',
                           f'printf "POOL %d\\n", *(unsigned char*){base + sym["kernel::frames::READY"]:#x}'])
             for name in values:
@@ -187,6 +208,9 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
                                   "set $x0 = 0x47ffe000"])
                 if observe:
                     lines.extend(vector_setup(base, sym, prefix, vector))
+            if init is not None:
+                lines.extend(init.commands(base))
+            elif timer:
                 lines.append("continue")
                 ticks = base + sym[prefix + "interrupts::TICKS"]
                 lines.append(f'printf "TICK %d\\n", *(unsigned long long*){ticks:#x} != 0')
@@ -196,11 +220,12 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
                     lines.append(f'printf "COUNT %d\\n", *(unsigned int*){count:#x} {cond}')
                 arg = "$x1" if timed_loop else "$x0"
                 lines.append(f'printf "DELAY %llu\\n", (unsigned long long){arg}')
-            lines.extend([f'printf "MILESTONE %d\\n", $pc == {milestone:#x}',
-                          *([] if observe else ["python import time; milestone_time = time.monotonic()"]),
-                          f"if $pc == {milestone:#x}", "continue", "end",
-                          'python print("WAIT", time.monotonic() - milestone_time)',
-                          'printf "SMC %d\\n", ($pc == ' + " || $pc == ".join(map(hex, calls)) + ") && $x0 == 0x84000009",
+            if init is None:
+                lines.extend([f'printf "MILESTONE %d\\n", $pc == {milestone:#x}',
+                              *([] if observe else ["python import time; milestone_time = time.monotonic()"]),
+                              f"if $pc == {milestone:#x}", "continue", "end",
+                              'python print("WAIT", time.monotonic() - milestone_time)'])
+            lines.extend(['printf "SMC %d\\n", ($pc == ' + " || $pc == ".join(map(hex, calls)) + ") && $x0 == 0x84000009",
                           'printf "MASKED %d\\n", ($cpsr & 0x3c0) == 0x3c0', "disconnect"])
         commands.write_text("\n".join(lines) + "\n")
         cmd = qemu(1, 3) + ["-S", "-kernel", raw, "-dtb", tree, "-serial", "null",
@@ -215,8 +240,10 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
                         raise RuntimeError("guest unavailable")
                     time.sleep(.02)
                 start = time.monotonic()
-                log = sp.run(["gdb-multiarch", "-nx", "-batch", "-x", commands],
-                             stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=delay + 23)
+                debugger = ["gdb-multiarch", "-nx", "-batch", "-x", commands]
+                if init is not None and init.hang and not reject:
+                    return init.observe_idle(debugger, guest, values)
+                log = sp.run(debugger, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=delay + 23)
                 elapsed = time.monotonic() - start
                 print(log.stdout)
                 log.check_returncode()
@@ -226,13 +253,17 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
                     print(f"PASS loader reset before kernel entry, Image at {phys:#x}, {reason}")
                     return
                 tick = not stuck and vector not in ("none", "fault")
-                extra = [f"DELAY {delay}", f"TICK {int(tick)}"] if timer else []
+                extra = [] if init is not None else ["MILESTONE 1"]
+                if timer and init is None:
+                    extra.extend([f"DELAY {delay}", f"TICK {int(tick)}"])
                 if vector:
                     extra.append("COUNT 1")
-                for line in ["ENTRY 1", "MILESTONE 1", *extra, "POOL 1", *(f"{k} {v}" for k, v in values.items()), "SMC 1", "MASKED 1"]:
+                for line in [*board_checks(values), *extra, "SMC 1", "MASKED 1"]:
                     if line not in log.stdout.splitlines():
                         raise RuntimeError(f"missing {line}")
                 wait = float(next(line[5:] for line in log.stdout.splitlines() if line.startswith("WAIT ")))
+                if init is not None and wait > delay + 2.5:
+                    raise RuntimeError(f"late restart: {wait:.3f} s, expected {delay} s")
                 if wait < delay - .5 or elapsed < delay - .5:
                     raise RuntimeError("short milestone")
                 print(f"PASS handset tree, Image at {phys:#x}, one of eight CPUs, stopped before SMC in {elapsed:.2f} s")
