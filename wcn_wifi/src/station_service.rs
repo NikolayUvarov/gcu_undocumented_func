@@ -43,6 +43,7 @@ struct Service<'a> {
     country: Option<(Request<'static>, Call)>,
     cause: Cause,
     burst: bool,
+    data_gap: station_events::DataGap,
 }
 
 impl Service<'_> {
@@ -84,7 +85,9 @@ impl Service<'_> {
                     }
                     if option_env!("MIND_POCO_B54_UNIT").is_some() && matches!(result, Ok(()) | Err(station::Error::NoAck)) {
                         let (total, missing) = session.data_counts();
-                        if total.is_power_of_two() || (result.is_err() && missing.is_power_of_two()) {
+                        if let Some((run, ms)) = self.data_gap.completed(result.is_ok(), uptime_ms) {
+                            mind::println!("[WCN_WIFI] W8: DATA OK AFTER {} NO ACK, {} MS SINCE FIRST", run, ms);
+                        } else if total.is_power_of_two() || (result.is_err() && missing.is_power_of_two()) {
                             mind::println!("[WCN_WIFI] W8: DATA NO ACK {} OF {}", missing, total);
                         }
                     }
@@ -144,6 +147,7 @@ impl Service<'_> {
     fn connected(&mut self, session: &mut Station, modem: &mut impl FnMut() -> bool) -> bool {
         self.cause = Cause::Lost;
         self.burst = false;
+        self.data_gap = station_events::DataGap::default();
         let mut stage = session.stage();
         let mut dropped = 0;
         mind::println!("[WCN_WIFI] W8: {}", stage);
@@ -217,7 +221,8 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
     }
     let info = fm::Info { mac: radio.mac, bands: 1, supported: List::from_slice(JR510_SURVEY).unwrap(),
         channels: List::from_slice(dev.listening()).unwrap_or_default(), channel: 0 };
-    let mut service = Service { info, store, waiters: [const { None }; WAITERS], pending: None, country: None, cause: Cause::Lost, burst: false };
+    let mut service = Service { info, store, waiters: [const { None }; WAITERS], pending: None, country: None,
+        cause: Cause::Lost, burst: false, data_gap: station_events::DataGap::default() };
     mind::println!("[WCN_WIFI] W8: WLANFM 1.1 READY, WAITING FOR STATION POLICY");
     loop {
         let mut buf = Zeroizing::new([0u8; fm::REQUEST_MAX]);
@@ -303,13 +308,19 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
                     match session {
                         Err(e) => { failure = Some(e); let _ = fm::reply_join(call, Err(fault(e))); true }
                         Ok(mut session) => {
-                            if fm::reply_join(call, Ok(())).is_err() { let _ = session.leave(); true }
-                            else { service.connected(&mut session, &mut modem) }
+                            let returning = if fm::reply_join(call, Ok(())).is_err() { let _ = session.leave(); true }
+                                else { service.connected(&mut session, &mut modem) };
+                            if option_env!("MIND_POCO_B54_UNIT").is_some() {
+                                let (total, missing) = session.data_counts();
+                                if total != 0 { mind::println!("[WCN_WIFI] W8: FINAL DATA NO ACK {} OF {}", missing, total); }
+                            }
+                            returning
                         }
                     }
                 };
                 if option_env!("MIND_POCO_B54_UNIT").is_some() {
                     let check = dev.check();
+                    if let Some(flow) = dev.flow_failure() { mind::println!("[WCN_WIFI] W8: {:?}", flow); }
                     if dev.tx_check().attempts != 0 { mind::println!("[WCN_WIFI] W8: {:?}", dev.tx_check()); }
                     mind::println!("[WCN_WIFI] W8: B54 JOIN TPC {:?} START {:?} VDEV {:?} STATS {:?}/{} STOP {}",
                         check.tpc, check.start_max_dbm, check.vdev_limit_raw, check.stats, check.stats_len, check.stopped);

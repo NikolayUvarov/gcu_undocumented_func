@@ -100,6 +100,16 @@ pub struct MapCheck {
     pub flow: bool,
 }
 
+// An idle CE1 read replaces MapCheck. Keep the whole failed wait for the active flow separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowCheck {
+    pub elapsed_ms: usize,
+    pub ce1_copies: usize,
+    pub last_htt: Option<u8>,
+    pub delete_pending: bool,
+    pub ce2_pending: Option<bool>,
+}
+
 // HTT RX uses 11-bit identifiers. The same AP can gain new IDs during key installation.
 const PEER_IDS: usize = 1 << 11;
 
@@ -165,6 +175,7 @@ pub struct Device<'a, I, D> {
     stage: &'static str,
     mapping: MapCheck,
     flow_pool: Option<u16>,
+    flow_failure: Option<FlowCheck>,
     policy: Policy,
     channel: u8,
     narrow_list: bool,
@@ -182,7 +193,8 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
             tx: Transmitter::new(), tx_check: TxCheck::default(), bank: false, started: false, up: false, ap: None, peers: PeerIds::default(),
-            removing: false, delete_reply: None, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), flow_pool: None, policy: Policy::world(), channel: 0, narrow_list: false, scan: ScanCheck::default(), check: Check::default(), measured: None };
+            removing: false, delete_reply: None, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(),
+            flow_pool: None, flow_failure: None, policy: Policy::world(), channel: 0, narrow_list: false, scan: ScanCheck::default(), check: Check::default(), measured: None };
         device.ready(1, 1024, 32, 1)?;
         device.ready(2, 0, 64, rx % 64)?;
         device.ready(3, 5120, 32, sent)?;
@@ -191,6 +203,8 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     }
 
     pub fn tx_check(&self) -> TxCheck { self.tx_check }
+
+    pub fn flow_failure(&self) -> Option<FlowCheck> { self.flow_failure }
 
     pub fn map_check(&self) -> MapCheck {
         MapCheck { flow: self.flow_pool.is_some(), deferred: self.queue.count,
@@ -242,10 +256,16 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         Ok(len)
     }
 
+    fn pending(&self, pipe: usize, size: usize, slot: usize) -> Result<bool, Error> {
+        let ce = ce_base(pipe);
+        let producer = self.io.read32(ce + REG_SR_WR_INDEX) as usize;
+        if producer >= size || self.io.read32(ce + REG_CURRENT_SRRI) as usize != slot { return Err(Error::Transport); }
+        Ok(producer != slot)
+    }
+
     fn read(&mut self, htt: bool, out: &mut [u8; BUF]) -> Result<Incoming, Error> {
         let (pipe, ring, size, slot, buf) = if htt { (1, 1024, 32, self.htt % 32, 49152) }
             else { (2, 0, 64, self.rx % 64, 8192 + (self.rx % 12) * BUF) };
-        let ce = ce_base(pipe);
         let mapping = self.stage.starts_with("CLEAR ") || matches!(self.stage, "MAP" | "PROBE FLOW" | "MGMT" | "ASSOC" | "UP" | "KEY" | "SURVEY" | "HTT TX");
         if mapping {
             self.mapping = MapCheck { phase: if self.stage == "MAP" || self.stage == "PROBE FLOW" { self.mapping.phase } else { self.stage },
@@ -254,9 +274,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                 step: "RING", ..MapCheck::default() };
         }
         self.ready(pipe, ring, size, slot)?;
-        let producer = self.io.read32(ce + REG_SR_WR_INDEX) as usize;
-        if producer >= size || self.io.read32(ce + REG_CURRENT_SRRI) as usize != slot { return Err(Error::Transport); }
-        if producer == slot { return Ok(Incoming::Idle); }
+        if !self.pending(pipe, size, slot)? { return Ok(Incoming::Idle); }
         if mapping { self.mapping.step = "DMA"; }
         let n = self.post(pipe, ring, size, slot, buf, 0)?;
         if mapping { self.mapping.step = "HEADER"; self.mapping.bytes = n as u16; }
@@ -560,8 +578,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         // The next measured probe must not inherit the live pool or its delayed release.
         if self.measured.is_some() && self.flow_pool.is_some() {
             self.stage = "CLEAR FLOW";
-            let start = (self.now)();
-            while self.flow_pool.is_some() { self.defer(true)?; self.wait(start)?; }
+            self.clear_flow()?;
         }
         self.channel = 0;
         self.stage = "CLEAR RX";
@@ -570,6 +587,29 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             Error::Transport
         })?;
         self.stage = "CLEARED";
+        Ok(())
+    }
+
+    fn clear_flow(&mut self) -> Result<(), Error> {
+        let start = (self.now)();
+        let first = self.htt;
+        let mut last_htt = None;
+        while self.flow_pool.is_some() {
+            let before = self.htt;
+            let read = self.defer(true);
+            if self.htt != before && self.mapping.step == "HTT" { last_htt = Some(self.mapping.kind); }
+            if let Err(e) = read.and_then(|_| self.wait(start)) {
+                let elapsed_ms = (self.now)().wrapping_sub(start);
+                // Only sample CE2 indices on the outer deadline. Never post a descriptor or poll after a CE error.
+                let slot = self.rx % 64;
+                let ce2_pending = if read.is_ok() {
+                    self.ready(2, 0, 64, slot).and_then(|_| self.pending(2, 64, slot)).ok()
+                } else { None };
+                self.flow_failure = Some(FlowCheck { elapsed_ms, ce1_copies: self.htt.wrapping_sub(first),
+                    last_htt, delete_pending: self.delete_reply.is_some(), ce2_pending });
+                return Err(e);
+            }
+        }
         Ok(())
     }
 
