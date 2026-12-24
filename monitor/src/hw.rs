@@ -4,6 +4,7 @@ use crate::abi::*;
 use crate::keys::{Code, Key};
 use crate::model::*;
 use crate::text;
+use crate::touch::{Does, Places, Word};
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::format;
 use alloc::string::String;
@@ -67,6 +68,9 @@ impl Local {
     }
 }
 
+const WORDS: [Word; 6] = [("↑↓ scroll", Does::Nothing), ("PgUp", Does::Key(KEY_PAGE_UP)), ("PgDn", Does::Key(KEY_PAGE_DOWN)), ("Tab next section", Does::Key(KEY_TAB)), ("r refresh", Does::Types('r')),
+    ("q quit", Does::Types('q'))];
+
 /// A line of the report: text and how to show it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Heading, Text, Dim }
@@ -82,11 +86,12 @@ pub struct Hw {
     pub uptime_ms: u64,
     pub top: usize,
     height: usize,
+    places: Places,
 }
 
 impl Hw {
     pub fn new(local: Local) -> Self {
-        Self { local, cpus: Vec::new(), devices: Vec::new(), irqs: Vec::new(), ranges: Vec::new(), tasks: Vec::new(), memory: Memory::default(), uptime_ms: 0, top: 0, height: 10 }
+        Self { local, cpus: Vec::new(), devices: Vec::new(), irqs: Vec::new(), ranges: Vec::new(), tasks: Vec::new(), memory: Memory::default(), uptime_ms: 0, top: 0, height: 10, places: Places::default() }
     }
 
     fn holder(&self, pid: u64) -> String {
@@ -176,7 +181,10 @@ impl Tool for Hw {
         grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
         grid.text(1, 0, "hw   hardware and its holders", theme.status);
         let lines = self.lines();
-        self.height = h.saturating_sub(2);
+        let bottom = h - Places::foot_lines(grid, &WORDS);
+        self.places.begin();
+        self.height = bottom.saturating_sub(1);
+        self.places.list(Rect::new(0, 1, w, self.height), self.top);
         self.top = self.top.min(lines.len().saturating_sub(self.height));
         for (i, (text, kind)) in lines.iter().enumerate().skip(self.top).take(self.height) {
             let style = match kind { Kind::Heading => theme.header, Kind::Text => theme.panel, Kind::Dim => theme.dim };
@@ -185,8 +193,7 @@ impl Tool for Hw {
         if lines.len() > self.height {
             grid.text_right(w, 1, &format!("{}/{}", (self.top + self.height).min(lines.len()), lines.len()), Style::new(theme.dim.fg, theme.panel.bg));
         }
-        grid.fill(Rect::new(0, h - 1, w, 1), ' ', theme.status);
-        grid.text(1, h - 1, "↑↓ PgUp PgDn scroll  Tab next section  r refresh  q quit", theme.status);
+        self.places.foot(grid, &WORDS, None, theme);
     }
 
     fn key(&mut self, key: Key, _source: &mut dyn Source) -> Flow {
@@ -205,6 +212,8 @@ impl Tool for Hw {
     }
 
     fn interval_ms(&self) -> u64 { 5000 }
+
+    fn places(&mut self) -> &mut Places { &mut self.places }
 
     fn status(&self) -> String { format!("TOP={} LINES={}", self.top, self.lines().len()) }
 }
