@@ -203,7 +203,7 @@ pub fn grant_firmware(endpoint: Endpoint, session: u32, cap: usize) -> Result<co
 
 /// Starts helper `which` for the caller (1.8, 109-KRN-0096). It gets nothing but a copy of `served`, an endpoint
 /// that must carry the right to receive, in its SLOT_INIT: no standard clients, no screen, no log, no tasks or
-/// endpoints of its own, 2 MiB of memory. It serves that endpoint alone and ends when told or left idle; a caller
+/// endpoints of its own, 5 MiB of memory. It serves that endpoint alone and ends when told or left idle; a caller
 /// may have 4 at once (`limit`). Returns its PID.
 pub fn helper(endpoint: Endpoint, which: HelperKind, served: usize) -> Result<core::result::Result<u64, Error>> {
     let words = [12 | MAJOR << 8 | ((which) as usize) << 16, 0];

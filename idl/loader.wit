@@ -53,7 +53,7 @@ interface loader {
     enum helper-kind { parse }
     /// Starts helper `which` for the caller (1.8, 109-KRN-0096). It gets nothing but a copy of `served`, an endpoint
     /// that must carry the right to receive, in its SLOT_INIT: no standard clients, no screen, no log, no tasks or
-    /// endpoints of its own, 2 MiB of memory. It serves that endpoint alone and ends when told or left idle; a caller
+    /// endpoints of its own, 5 MiB of memory. It serves that endpoint alone and ends when told or left idle; a caller
     /// may have 4 at once (`limit`). Returns its PID.
     helper: func(which: helper-kind, served: borrow<endpoint>) -> result<u64, error>;
     /// `commit`, or with `front` `commit-in-front`, the program started with a text input (1.9, 000-KRN-0094): returns

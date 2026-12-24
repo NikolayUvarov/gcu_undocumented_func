@@ -17,11 +17,11 @@ fn end(code: u32) -> ! {
 
 /// How a program ended (a watch's reason, `control::exit_status`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Exit { Code(u32), Killed, Fault(u8) }
+pub enum Exit { Code(u32), Killed, Fault(u8), Memory }
 
 impl Exit {
     pub fn from_reason(reason: usize) -> Self {
-        match reason & 0xFF { EXIT_KILLED => Exit::Killed, EXIT_FAULT => Exit::Fault((reason >> 8) as u8), _ => Exit::Code((reason >> 8) as u32 & 0xFF_FFFF) }
+        match reason & 0xFF { EXIT_KILLED => Exit::Killed, EXIT_FAULT => Exit::Fault((reason >> 8) as u8), EXIT_MEMORY => Exit::Memory, _ => Exit::Code((reason >> 8) as u32 & 0xFF_FFFF) }
     }
     pub fn success(self) -> bool { self == Exit::Code(0) }
 }

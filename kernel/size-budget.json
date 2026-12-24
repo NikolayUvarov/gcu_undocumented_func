@@ -1,5 +1,5 @@
 {
-  "budget": 9726,
+  "budget": 9868,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -152,9 +152,14 @@
       "why": "264-KRN-0358 (23 lines, common: scheduler.rs's SPAWN_CHARGED payer validation and quota bound, payer-chain CPU budget charging and period refill in select, ready and wake_idle, and termination of charged children when their payer ends, 23; scheduler/stat.rs's payer-chain throttled flag, 0 net): charging a package helper's image, stack, kernel structures, private memory allocations and CPU budget consumption directly to the live descendant task on whose behalf loader spawned it (MC-3.13), and terminating charged helpers when that task ends (MC-6.1), require the kernel's task payer tree, page-fault/allocation quota accounts and scheduler lock, so they cannot live in user space (MC-1.2). 9720 lines after it, no spare room added."
     },
     {
+      "date": "2026-12-21",
+      "to": 9861,
+      "why": "000-KRN-0431 (142 lines over 264-KRN-0358's 9719, all common, 37 of them user_heap.rs's own unit test, which this count takes in: user_heap.rs 84 with it, the chunked list of a block's frames that replaces the flat copy-on-write table, the lazy range's reservation, first-touch fill and discard; scheduler.rs 56, the first touch by the program's page fault and by the kernel for a call's buffers, the end of a task past its quota with EXIT_MEMORY, MEM_DISCARD and ALLOC_LAZY, and a lazy range's pages on 264-KRN-0358's list of memory kept until every CPU has flushed; elf.rs 2, the split of a segment's pages into eager and lazy ones): mapping a zeroed frame at a page fault, charging it to the task's payers as it is mapped (MC-3.13) and returning frames to the pool only after every CPU's translations are flushed (MC-3.6) need the page tables, the fault handler and the frame pool, so they cannot live in user space (MC-1.2). 9861 lines after it, no spare room added."
+    },
+    {
       "date": "2026-12-24",
-      "to": 9726,
-      "why": "000-KRN-0436 (6 lines: aarch64 7, x86_64 and wasm 1 each, common 3 fewer): the kernel copies a program's code, so only it can clean the data cache over the copy before the first instruction is fetched, and before the pages it copied are mapped (MC-1.2). Without it the architecture does not promise that the copied code runs. 9726 lines after it, no spare room added."
+      "to": 9868,
+      "why": "000-KRN-0436 (7 lines: aarch64 7, x86_64 and wasm 1 each, common 2 fewer): the kernel copies a program's code, so only it can clean the data cache over the copy before the first instruction is fetched, and before the pages it copied are mapped (MC-1.2). Without it the architecture does not promise that the copied code runs. 9868 lines after it, no spare room added."
     }
   ]
 }
