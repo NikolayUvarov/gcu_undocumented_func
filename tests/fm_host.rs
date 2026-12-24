@@ -16,8 +16,12 @@ mod tui;
 mod mask;
 #[path = "../libmind/src/pattern.rs"]
 mod pattern;
+#[path = "../libmind/src/fs/volumes.rs"]
+mod volumes;
 #[path = "../edit/src/buffer.rs"]
 mod buffer;
+#[path = "../edit/src/document.rs"]
+mod document;
 #[path = "../edit/src/editor.rs"]
 mod editor;
 #[path = "../fm/src/panel.rs"]
@@ -619,11 +623,11 @@ fn command_line_and_hidden_panels() {
     typed(&mut fm, &mut disk, "edit ram:new.txt");
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(fm.status().starts_with("EDITOR "), "{}", fm.status());
-    assert!(!fm.editor.as_ref().unwrap().read_only);
+    assert!(!fm.editor.as_ref().unwrap().file().read_only);
     fm.key(f(10), &mut disk);
     typed(&mut fm, &mut disk, "edit readme.txt");
     fm.key(code(KEY_ENTER), &mut disk);
-    assert!(fm.editor.as_ref().unwrap().read_only, "an existing file keeps its protection");
+    assert!(fm.editor.as_ref().unwrap().file().read_only, "an existing file keeps its protection");
     fm.key(f(10), &mut disk);
     typed(&mut fm, &mut disk, "edit docs");
     fm.key(code(KEY_ENTER), &mut disk);
@@ -1021,6 +1025,28 @@ fn built_in_editor() {
     assert!(fm.editor.is_none());
     assert_eq!(disk.file("ram:notes/new.txt").unwrap(), b"Hello");
     assert_eq!(fm.panels[0].current().unwrap().name, "new.txt");
+    // Another file beside the one shown, and one of another volume; saving them all on the way out (257-APP-0285).
+    fm.key(f(4), &mut disk);
+    typed(&mut fm, &mut disk, ">");
+    fm.key(f(3), &mut disk);
+    let screen = draw(&mut fm, 100, 30);
+    assert!(screen.iter().any(|l| l.contains("Open: ram:notes")) && screen.iter().any(|l| l.contains(" ../")) && screen.iter().any(|l| l.contains(" todo.txt")), "{screen:#?}");
+    typed(&mut fm, &mut disk, "todo");
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().contains("BYTES=37") && fm.status().ends_with("FILE=2/2"), "{}", fm.status());
+    typed(&mut fm, &mut disk, ">");
+    fm.key(f(3), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!draw(&mut fm, 100, 30).iter().any(|l| l.contains(" ../")), "a volume's top");
+    typed(&mut fm, &mut disk, "log:x.txt");
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().ends_with("FILE=3/3"), "{}", fm.status());
+    fm.key(f(10), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.editor.is_some(), "the other changed file is asked about");
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.editor.is_none());
+    assert_eq!((disk.file("ram:notes/new.txt").unwrap(), disk.file("ram:notes/todo.txt").unwrap()), (b">Hello".to_vec(), ">купить хлеб\nи молоко".as_bytes().to_vec()));
     // A boot file opens read-only.
     fm.load(0, "", Some("readme.txt"), &mut disk);
     fm.key(f(4), &mut disk);
@@ -1469,13 +1495,13 @@ fn the_system_clipboard_in_fms_editor_and_command_line() {
     typed(&mut fm, &mut disk, "hello");
     fm.key(ctrl('a'), &mut disk);
     fm.key(ctrl('c'), &mut disk);
-    let text = fm.editor.as_ref().unwrap().buffer.text();
+    let text = fm.editor.as_ref().unwrap().file().buffer.text();
     assert_eq!(disk.clip.as_deref(), Some(&text[..]), "copied to the clipboard");
     disk.clip = Some("Жук".as_bytes().to_vec());
     fm.key(ctrl('x'), &mut disk);
     assert_eq!(disk.clip.as_deref(), Some(&text[..]), "cut: the text to the clipboard");
     fm.key(ctrl('v'), &mut disk);
-    assert_eq!(fm.editor.as_ref().unwrap().buffer.text(), text, "pasted back from it");
+    assert_eq!(fm.editor.as_ref().unwrap().file().buffer.text(), text, "pasted back from it");
     // Without a clipboard: the editor's own copy, and nothing on the command line.
     let mut plain = Mem::sample();
     let mut window = vec![0u8; 4096];

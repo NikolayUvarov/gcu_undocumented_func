@@ -10,14 +10,18 @@ mod keys;
 mod util;
 #[path = "../libmind/src/tui/mod.rs"]
 mod tui;
+#[path = "../libmind/src/fs/volumes.rs"]
+mod volumes;
 #[path = "../edit/src/buffer.rs"]
 mod buffer;
+#[path = "../edit/src/document.rs"]
+mod document;
 #[path = "../edit/src/editor.rs"]
 mod editor;
 
 use abi::*;
 use buffer::Buffer;
-use editor::{Editor, Outcome};
+use editor::{Editor, Entry, Outcome, Split};
 use keys::{event, Key};
 use tui::{Cell, Grid, CLASSIC};
 
@@ -31,7 +35,7 @@ fn ctrl(ch: char) -> Key { Key(event(0, ch as u32, MOD_CTRL)) }
 fn enter() -> Key { Key(event(KEY_ENTER, '\n' as u32, 0)) }
 
 fn typed(editor: &mut Editor, text: &str) { for c in text.chars() { if c == '\n' { editor.key(enter()); } else { editor.key(chr(c)); } } }
-fn text(editor: &Editor) -> String { String::from_utf8_lossy(&editor.buffer.text()).into_owned() }
+fn text(editor: &Editor) -> String { String::from_utf8_lossy(&editor.file().buffer.text()).into_owned() }
 
 fn draw(editor: &mut Editor, cols: usize, rows: usize) -> (Vec<String>, Vec<Cell>, Option<(usize, usize)>) {
     let mut cells = vec![Cell::BLANK; cols * rows];
@@ -125,14 +129,14 @@ fn random_edits_match_a_byte_vector() {
 fn undo_groups_and_the_save_point() {
     let mut e = Editor::new(Vec::new(), "ram:a.txt", false);
     typed(&mut e, "hello world");
-    assert!(e.buffer.modified());
+    assert!(e.file().buffer.modified());
     // Typing is one group: one undo removes it all.
     e.key(ctrl('u'));
     assert_eq!(text(&e), "");
-    assert!(!e.buffer.modified());
+    assert!(!e.file().buffer.modified());
     e.key(ctrl('y'));
     assert_eq!(text(&e), "hello world");
-    assert_eq!(e.cursor, 11);
+    assert_eq!(e.file().cursor, 11);
     // A newline ends the group; moving the cursor too.
     typed(&mut e, "\nsecond");
     e.key(code(KEY_LEFT));
@@ -146,17 +150,17 @@ fn undo_groups_and_the_save_point() {
     assert_eq!(text(&e), "hello world");
     // The save point: saved, changed, undone back to it.
     e.saved("ram:a.txt", Ok(11));
-    assert!(!e.buffer.modified());
+    assert!(!e.file().buffer.modified());
     typed(&mut e, "X");
-    assert!(e.buffer.modified());
+    assert!(e.file().buffer.modified());
     e.key(ctrl('u'));
-    assert!(!e.buffer.modified());
+    assert!(!e.file().buffer.modified());
     // Undo past the save point, then a new change: the saved text cannot come back by redo.
     e.key(ctrl('u'));
-    assert!(e.buffer.modified());
+    assert!(e.file().buffer.modified());
     typed(&mut e, "Z");
     e.key(ctrl('u'));
-    assert!(e.buffer.modified());
+    assert!(e.file().buffer.modified());
     assert!(e.status().contains("MODIFIED=1"));
 }
 
@@ -192,13 +196,13 @@ fn editing_keys() {
     let mut e = Editor::new(b"    indented line\nsecond\n".to_vec(), "data/t.txt", false);
     // Home goes to the indentation, then to the line start.
     e.key(code(KEY_END));
-    assert_eq!(e.cursor, 17);
+    assert_eq!(e.file().cursor, 17);
     e.key(code(KEY_HOME));
-    assert_eq!(e.cursor, 4);
+    assert_eq!(e.file().cursor, 4);
     e.key(code(KEY_HOME));
-    assert_eq!(e.cursor, 0);
+    assert_eq!(e.file().cursor, 0);
     e.key(code(KEY_HOME));
-    assert_eq!(e.cursor, 4);
+    assert_eq!(e.file().cursor, 4);
     // Enter keeps the indentation.
     e.key(code(KEY_END));
     typed(&mut e, "\nnext");
@@ -206,14 +210,14 @@ fn editing_keys() {
     // Words.
     e.key(ctrl_code(KEY_HOME));
     e.key(ctrl_code(KEY_RIGHT));
-    assert_eq!(e.cursor, 4); // the next word's start
+    assert_eq!(e.file().cursor, 4); // the next word's start
     e.key(ctrl_code(KEY_RIGHT));
-    assert_eq!(e.cursor, 13);
+    assert_eq!(e.file().cursor, 13);
     e.key(ctrl_code(KEY_LEFT));
-    assert_eq!(e.cursor, 4);
+    assert_eq!(e.file().cursor, 4);
     // Shift selects; Ctrl+C / Ctrl+V; typing replaces the selection.
     for _ in 0..8 { e.key(shift(KEY_RIGHT)); }
-    assert_eq!(e.selection(), Some((4, 12)));
+    assert_eq!(e.file().selection(), Some((4, 12)));
     e.key(ctrl('c'));
     e.key(ctrl_code(KEY_END));
     e.key(ctrl('v'));
@@ -231,34 +235,34 @@ fn editing_keys() {
     // Up/Down keep the column; Cyrillic counts as one column.
     let mut e = Editor::new("абвгд\nx\nабвгд".as_bytes().to_vec(), "", false);
     e.key(code(KEY_RIGHT)); e.key(code(KEY_RIGHT)); e.key(code(KEY_RIGHT));
-    assert_eq!(e.cursor, 6);
+    assert_eq!(e.file().cursor, 6);
     e.key(code(KEY_DOWN));
-    assert_eq!(e.buffer.line_of(e.cursor), 1);
+    assert_eq!(e.file().buffer.line_of(e.file().cursor), 1);
     e.key(code(KEY_DOWN));
-    assert_eq!(e.cursor, "абвгд\nx\nабв".len());
+    assert_eq!(e.file().cursor, "абвгд\nx\nабв".len());
     assert!(e.status().starts_with("LINE=3 COL=4"));
     // Backspace and Delete take a CRLF as one; a new line in a CRLF file is CRLF.
     let mut e = Editor::new(b"a\r\nb\r\n".to_vec(), "", false);
     e.key(code(KEY_DOWN));
     e.key(code(KEY_BACKSPACE));
-    assert_eq!(e.buffer.text(), b"ab\r\n");
+    assert_eq!(e.file().buffer.text(), b"ab\r\n");
     e.key(code(KEY_LEFT));
     e.key(code(KEY_END));
     e.key(code(KEY_DELETE));
-    assert_eq!(e.buffer.text(), b"ab");
+    assert_eq!(e.file().buffer.text(), b"ab");
     e.key(enter());
-    assert_eq!(e.buffer.text(), b"ab\n"); // no line ending left to follow: LF
+    assert_eq!(e.file().buffer.text(), b"ab\n"); // no line ending left to follow: LF
     let mut e = Editor::new(b"a\r\nb".to_vec(), "", false);
     e.key(code(KEY_END));
     e.key(enter());
-    assert_eq!(e.buffer.text(), b"a\r\n\r\nb");
+    assert_eq!(e.file().buffer.text(), b"a\r\n\r\nb");
     // Left and Right step over a CR LF at once.
     e.key(ctrl_code(KEY_HOME));
     e.key(code(KEY_END));
     e.key(code(KEY_RIGHT));
-    assert_eq!(e.cursor, 3);
+    assert_eq!(e.file().cursor, 3);
     e.key(code(KEY_LEFT));
-    assert_eq!(e.cursor, 1);
+    assert_eq!(e.file().cursor, 1);
     // Overwrite replaces characters but not the line end.
     let mut e = Editor::new("abc\nd".as_bytes().to_vec(), "", false);
     e.key(code(KEY_INSERT));
@@ -269,9 +273,9 @@ fn editing_keys() {
     let mut e = Editor::new(long.into_bytes(), "", false);
     draw(&mut e, 80, 25);
     e.key(code(KEY_PAGE_DOWN));
-    assert_eq!(e.line(), 22);
+    assert_eq!(e.file().line(), 22);
     e.key(ctrl_code(KEY_END));
-    assert_eq!(e.line(), 100);
+    assert_eq!(e.file().line(), 100);
     e.key(code(KEY_TAB));
     assert!(text(&e).ends_with("line 100\n\t"));
 }
@@ -309,8 +313,8 @@ fn read_only_refuses_changes() {
     typed(&mut e, "ram:copy.elf");
     assert_eq!(e.key(enter()), Outcome::Save(String::from("ram:copy.elf")));
     e.saved("ram:copy.elf", Ok(9));
-    assert!(!e.read_only);
-    assert_eq!(e.path, "ram:copy.elf");
+    assert!(!e.file().read_only);
+    assert_eq!(e.file().path, "ram:copy.elf");
     typed(&mut e, "!");
     assert_eq!(text(&e), "!boot file");
 }
@@ -346,7 +350,7 @@ fn saving_quitting_and_dialogs() {
     typed(&mut e, "ram:new.txt");
     assert_eq!(e.key(enter()), Outcome::Save(String::from("ram:new.txt")));
     e.saved("ram:new.txt", Err(String::from("the disk is full")));
-    assert!(e.buffer.modified());
+    assert!(e.file().buffer.modified());
     assert!(e.notice.as_deref().unwrap().contains("Not saved"));
     // F10 with changes: Save / Don't save / Cancel; Save without a name asks for one first.
     assert_eq!(e.key(f(10)), Outcome::Redraw);
@@ -354,13 +358,14 @@ fn saving_quitting_and_dialogs() {
     assert_eq!(e.key(enter()), Outcome::Redraw);
     assert!(e.status().contains("DIALOG=SAVEAS"));
     typed(&mut e, "ram:new.txt");
-    assert_eq!(e.key(enter()), Outcome::SaveAndQuit(String::from("ram:new.txt")));
-    e.saved("ram:new.txt", Err(String::from("denied"))); // the program stays when the save fails
+    assert_eq!(e.key(enter()), Outcome::Save(String::from("ram:new.txt")));
+    assert_eq!(e.saved("ram:new.txt", Err(String::from("denied"))), Outcome::Redraw, "the program stays when the save fails");
     assert!(e.status().contains("DIALOG=NONE"));
     e.key(f(10));
     e.key(code(KEY_RIGHT));
     assert_eq!(e.key(enter()), Outcome::Quit);
-    e.dialog = None;
+    let mut e = Editor::new(Vec::new(), "", false);
+    typed(&mut e, "Привет");
     e.key(f(10));
     e.key(code(KEY_RIGHT)); e.key(code(KEY_RIGHT));
     assert_eq!(e.key(enter()), Outcome::Redraw);
@@ -369,12 +374,18 @@ fn saving_quitting_and_dialogs() {
     assert!(e.status().contains("DIALOG=UNSAVED"));
     e.key(code(KEY_ESC));
     assert!(e.status().contains("DIALOG=NONE"));
+    // Saved from that dialog, the editor ends.
+    let mut leaving = Editor::new(b"a".to_vec(), "ram:a.txt", false);
+    typed(&mut leaving, "b");
+    leaving.key(f(10));
+    assert_eq!(leaving.key(enter()), Outcome::Save(String::from("ram:a.txt")));
+    assert_eq!(leaving.saved("ram:a.txt", Ok(2)), Outcome::Quit);
     // Once saved under a name, F2 saves directly.
     e.key(f(2));
     typed(&mut e, "ram:new.txt");
     assert_eq!(e.key(enter()), Outcome::Save(String::from("ram:new.txt")));
     e.saved("ram:new.txt", Ok(12));
-    assert!(!e.buffer.modified());
+    assert!(!e.file().buffer.modified());
     typed(&mut e, "!");
     assert_eq!(e.key(f(2)), Outcome::Save(String::from("ram:new.txt")));
     e.saved("ram:new.txt", Ok(13));
@@ -387,12 +398,12 @@ fn find_replace_goto_and_menu() {
     e.key(f(7));
     typed(&mut e, "BETA");
     e.key(enter());
-    assert_eq!(e.selection(), Some((6, 10)));
+    assert_eq!(e.file().selection(), Some((6, 10)));
     e.key(fmod(7, MOD_SHIFT));
     let at = "alpha beta\nГамма ".len();
-    assert_eq!(e.selection(), Some((at, at + 4)));
+    assert_eq!(e.file().selection(), Some((at, at + 4)));
     e.key(fmod(7, MOD_SHIFT));
-    assert_eq!(e.selection(), Some((6, 10))); // wrapped
+    assert_eq!(e.file().selection(), Some((6, 10))); // wrapped
     e.key(f(7));
     for _ in 0..10 { e.key(code(KEY_BACKSPACE)); }
     typed(&mut e, "нет");
@@ -413,7 +424,7 @@ fn find_replace_goto_and_menu() {
     e.key(fmod(8, MOD_ALT));
     typed(&mut e, "3");
     e.key(enter());
-    assert_eq!(e.line(), 2);
+    assert_eq!(e.file().line(), 2);
     e.key(fmod(8, MOD_ALT));
     typed(&mut e, "x");
     e.key(enter());
@@ -424,7 +435,7 @@ fn find_replace_goto_and_menu() {
     e.key(code(KEY_RIGHT));
     for _ in 0..5 { e.key(code(KEY_DOWN)); }
     e.key(enter());
-    assert_eq!(e.selection(), Some((0, e.buffer.len())));
+    assert_eq!(e.file().selection(), Some((0, e.file().buffer.len())));
     e.key(f(9));
     e.key(code(KEY_LEFT));
     e.key(code(KEY_DOWN));
@@ -504,7 +515,7 @@ fn quit_from_the_menu_and_the_key_bar() {
     let fresh = || { let mut e = Editor::new(b"one\ntwo\n\tthree\n".to_vec(), "ram:a.txt", false); draw(&mut e, 80, 25); e };
     let mut editor = fresh();
     editor.key(f(9));
-    editor.key(code(KEY_DOWN)); editor.key(code(KEY_DOWN));
+    editor.key(code(KEY_UP));
     assert_eq!(editor.key(enter()), Outcome::Quit, "File > Quit with Enter");
     let mut editor = fresh();
     editor.key(f(9));
@@ -515,7 +526,7 @@ fn quit_from_the_menu_and_the_key_bar() {
     let row = screen.iter().position(|l| l.contains("Quit  F10")).expect("the File menu is drawn");
     let column = screen[row].find("Quit").map(|byte| screen[row][..byte].chars().count()).unwrap();
     assert_eq!(editor.pointer(column, row, 0, 0), Outcome::Redraw, "the mouse over Quit highlights it");
-    assert_eq!(editor.menu.item, 2);
+    assert_eq!(editor.menu.item, 5);
     assert_eq!(editor.pointer(column + 1, row, 0, 0), Outcome::Ignored, "moving over the same item changes nothing");
     assert_eq!(editor.pointer(column, row, POINTER_LEFT as u8, 0), Outcome::Quit, "File > Quit clicked");
     let mut editor = fresh();
@@ -537,13 +548,13 @@ fn quit_from_the_menu_and_the_key_bar() {
     assert!(!editor.menu.open, "closed by a click outside it");
     editor.pointer(60, 20, 0, 0);
     editor.pointer(6, 3, POINTER_LEFT as u8, 0);
-    assert_eq!(editor.cursor, b"one\ntwo\n\tth".len(), "row 3 is the third line; column 6 is inside \"three\" after the tab");
+    assert_eq!(editor.file().cursor, b"one\ntwo\n\tth".len(), "row 3 is the third line; column 6 is inside \"three\" after the tab");
     editor.pointer(6, 3, 0, 0);
     editor.pointer(0, 1, POINTER_LEFT as u8, 0);
-    assert_eq!(editor.cursor, 0);
+    assert_eq!(editor.file().cursor, 0);
     editor.pointer(0, 1, 0, 0);
     assert_eq!(editor.pointer(0, 1, 0, 1), Outcome::Redraw);
-    assert_eq!(editor.line(), 3, "one wheel step: three lines down (the last, empty line after the final newline)");
+    assert_eq!(editor.file().line(), 3, "one wheel step: three lines down (the last, empty line after the final newline)");
 }
 
 #[test]
@@ -587,7 +598,7 @@ fn syntax_colours() {
     // Saved as a text file: no language.
     e.saved("ram:x.txt", Ok(10));
     let (screen, cells, _) = draw(&mut e, 80, 25);
-    assert!(e.syntax.is_none() && !screen[0].contains("Rust"));
+    assert!(e.file().syntax.is_none() && !screen[0].contains("Rust"));
     assert_eq!(cells[80].style, CLASSIC.panel);
 }
 
@@ -600,25 +611,352 @@ fn copy_and_paste_go_through_the_system_clipboard_when_the_program_holds_it() {
     assert_eq!(own.key(ctrl('c')), Outcome::Redraw);
     own.key(code(KEY_END));
     assert_eq!(own.key(ctrl('v')), Outcome::Redraw);
-    assert_eq!(own.buffer.text(), b"alpha betaalpha beta");
+    assert_eq!(own.file().buffer.text(), b"alpha betaalpha beta");
     let mut e = Editor::new(b"alpha beta".to_vec(), "ram:a.txt", false);
     e.system = true;
     e.key(ctrl('a'));
     assert_eq!(e.key(ctrl('c')), Outcome::Copy(b"alpha beta".to_vec()));
     assert_eq!(e.key(ctrl('x')), Outcome::Copy(b"alpha beta".to_vec()));
-    assert_eq!(e.buffer.text(), b"", "cut");
+    assert_eq!(e.file().buffer.text(), b"", "cut");
     assert_eq!(e.key(ctrl('v')), Outcome::Paste);
     e.paste_text("Жук".as_bytes());
-    assert_eq!(e.buffer.text(), "Жук".as_bytes());
+    assert_eq!(e.file().buffer.text(), "Жук".as_bytes());
     // The clipboard did not answer: the editor's own copy, which the last copy and paste kept.
     assert_eq!(e.key(ctrl('v')), Outcome::Paste);
     e.paste();
-    assert_eq!(e.buffer.text(), "ЖукЖук".as_bytes());
+    assert_eq!(e.file().buffer.text(), "ЖукЖук".as_bytes());
     // Nothing selected: no copy is asked; a read-only file pastes nothing.
     assert_eq!(e.key(ctrl('c')), Outcome::Redraw);
     let mut ro = Editor::new(b"x".to_vec(), "a.txt", true);
     ro.system = true;
     assert_eq!(ro.key(ctrl('v')), Outcome::Redraw);
     ro.paste_text(b"y");
-    assert_eq!(ro.buffer.text(), b"x");
+    assert_eq!(ro.file().buffer.text(), b"x");
+}
+
+// 257-APP-0285: several files at once, in one pane or two.
+
+fn names(names: &[(&str, bool)]) -> Vec<Entry> { names.iter().map(|&(name, dir)| Entry { name: String::from(name), dir }).collect() }
+fn three() -> Editor {
+    let mut e = Editor::new(b"alpha\n".to_vec(), "data/a.txt", false);
+    e.open(b"beta\n".to_vec(), "data/b.rs", false);
+    e.open(b"gamma\n".to_vec(), "data/sub/c.txt", true);
+    e
+}
+
+#[test]
+fn several_files_are_open_at_once() {
+    let mut e = three();
+    assert_eq!((e.files().len(), e.file().path.as_str()), (3, "data/sub/c.txt"));
+    assert!(e.status().ends_with("FILE=3/3"), "{}", e.status());
+    assert!(e.notice.as_deref().unwrap().contains("READ-ONLY"));
+    // Each keeps its text, its place, its undo and whether it was changed.
+    e.key(ctrl_code(KEY_PAGE_DOWN));
+    assert_eq!(e.file().path, "data/a.txt", "the first after the last");
+    typed(&mut e, "1");
+    e.key(ctrl_code(KEY_PAGE_DOWN));
+    e.key(code(KEY_END));
+    typed(&mut e, "2");
+    e.key(ctrl_code(KEY_PAGE_UP));
+    assert_eq!((text(&e).as_str(), e.file().cursor), ("1alpha\n", 1));
+    e.key(ctrl('u'));
+    assert_eq!((text(&e).as_str(), e.file().buffer.modified()), ("alpha\n", false));
+    e.key(ctrl_code(KEY_PAGE_DOWN));
+    assert_eq!((text(&e).as_str(), e.file().cursor, e.file().buffer.modified()), ("beta2\n", 5, true));
+    // The tabs: names, the changed one marked, the active one in the colour of a selection, each taken with the mouse.
+    let (screen, cells, cursor) = draw(&mut e, 80, 25);
+    assert!(screen[1].starts_with(" a.txt   b.rs*   c.txt "), "{}", screen[1]);
+    assert!(screen[0].contains("data/b.rs") && screen[0].contains("Rust") && screen[2].starts_with("beta2"));
+    assert_eq!((cells[80 + 9].style == CLASSIC.selected, cells[80 + 1].style == CLASSIC.selected, cursor), (true, false, Some((5, 2))));
+    assert_eq!(e.pointer(18, 1, POINTER_LEFT as u8, 0), Outcome::Redraw);
+    assert_eq!(e.file().path, "data/sub/c.txt");
+    e.pointer(18, 1, 0, 0);
+    // One copied is pasted into another.
+    e.key(ctrl('a')); e.key(ctrl('c'));
+    e.key(ctrl_code(KEY_PAGE_DOWN));
+    e.key(ctrl('v'));
+    assert_eq!(text(&e), "gamma\nalpha\n");
+    // More tabs than there is room for: the active one is among them.
+    for n in 0..20 { e.open(b"x".to_vec(), &format!("data/file{n:02}.txt"), false); }
+    for shown in [22, 11, 0] {
+        while !e.status().contains(&format!("FILE={}/", shown + 1)) { e.key(ctrl_code(KEY_PAGE_UP)); }
+        let own = e.file().name().to_string();
+        let (screen, _, _) = draw(&mut e, 60, 12);
+        assert!(screen[1].contains(&own), "{own} in {}", screen[1]);
+    }
+}
+
+#[test]
+fn a_file_is_open_once_and_an_untouched_text_makes_way() {
+    let mut e = Editor::new(Vec::new(), "", false);
+    e.open(b"one".to_vec(), "ram:one.txt", false);
+    assert_eq!((e.files().len(), e.file().path.as_str()), (1, "ram:one.txt"), "in place of the empty text");
+    e.open(b"two".to_vec(), "ram:two.txt", false);
+    typed(&mut e, "!");
+    // Opened again under a name of other letters' cases: shown as it is here, not read anew.
+    e.key(ctrl_code(KEY_PAGE_UP));
+    e.open(b"two".to_vec(), "ram:TWO.txt", false);
+    assert_eq!((e.files().len(), text(&e).as_str()), (2, "!two"));
+    // Not saved over a file that is open too.
+    e.key(fmod(2, MOD_SHIFT));
+    for _ in 0..20 { e.key(code(KEY_BACKSPACE)); }
+    typed(&mut e, "ram:One.txt");
+    assert_eq!(e.key(enter()), Outcome::Redraw);
+    assert!(e.notice.as_deref().unwrap().contains("is open here too"));
+    assert!(e.file().buffer.modified() && e.file().path == "ram:two.txt");
+    // The store's volumes tell the cases apart: two files there.
+    let mut store = Editor::new(b"a".to_vec(), "notes:docs/a.txt", false);
+    store.open(b"A".to_vec(), "NOTES:/docs/A.txt", false);
+    assert_eq!(store.files().len(), 2);
+    store.open(b"?".to_vec(), "Notes:docs/a.txt", false);
+    assert_eq!((store.files().len(), store.file().path.as_str()), (2, "notes:docs/a.txt"));
+    store.listed("notes:docs", names(&[("A.TXT", false), ("a.txt", false)]));
+    typed(&mut store, "a.txt");
+    store.key(enter());
+    assert_eq!((store.files().len(), store.file().path.as_str()), (2, "notes:docs/a.txt"));
+    // The files together are kept within a bound: lines count four bytes each.
+    let newlines = vec![b'\n'; 6 << 20];
+    e.open(newlines.clone(), "ram:lines.txt", false);
+    assert_eq!((e.files().len(), e.file().buffer.line_count()), (3, (6 << 20) + 1));
+    e.open(newlines, "ram:more.txt", false);
+    assert_eq!(e.files().len(), 3);
+    assert!(e.notice.as_deref().unwrap().contains("more than 32 MiB together"), "{:?}", e.notice);
+}
+
+#[test]
+fn files_are_closed_and_left_one_by_one() {
+    let mut e = three();
+    // An unchanged one closes at once, and the one before it is shown.
+    assert_eq!(e.key(f(8)), Outcome::Redraw);
+    assert_eq!((e.files().len(), e.file().path.as_str()), (2, "data/b.rs"));
+    typed(&mut e, "x");
+    assert_eq!(e.key(f(8)), Outcome::Redraw);
+    assert!(e.status().contains("DIALOG=UNSAVED"));
+    e.key(code(KEY_ESC));
+    assert_eq!(e.files().len(), 2);
+    e.key(f(8));
+    assert_eq!(e.key(enter()), Outcome::Save(String::from("data/b.rs")));
+    assert_eq!(e.saved("data/b.rs", Ok(6)), Outcome::Redraw);
+    assert_eq!((e.files().len(), e.file().path.as_str()), (1, "data/a.txt"));
+    // The last one closes the editor; its changes may be given up.
+    typed(&mut e, "x");
+    e.key(f(8));
+    e.key(code(KEY_RIGHT));
+    assert_eq!(e.key(enter()), Outcome::Quit);
+    // Quitting asks for each changed file, whichever is shown.
+    let changed = || { let mut e = three(); for _ in 0..2 { e.key(ctrl_code(KEY_PAGE_UP)); typed(&mut e, "x"); } e.key(ctrl_code(KEY_PAGE_UP)); e };
+    let mut e = changed();
+    assert_eq!(e.file().path, "data/sub/c.txt");
+    assert_eq!(e.key(f(10)), Outcome::Redraw);
+    assert_eq!((e.file().path.as_str(), e.status().contains("DIALOG=UNSAVED")), ("data/a.txt", true));
+    assert_eq!(e.key(enter()), Outcome::Save(String::from("data/a.txt")));
+    assert_eq!(e.saved("data/a.txt", Ok(7)), Outcome::Redraw);
+    assert_eq!((e.file().path.as_str(), e.status().contains("DIALOG=UNSAVED")), ("data/b.rs", true));
+    e.key(code(KEY_RIGHT));
+    assert_eq!(e.key(enter()), Outcome::Quit);
+    // Cancelled at the second: what was given up at the first is asked again.
+    let mut e = changed();
+    e.key(f(10)); e.key(code(KEY_RIGHT)); e.key(enter());
+    assert_eq!(e.file().path, "data/b.rs");
+    e.key(code(KEY_ESC));
+    assert_eq!((e.files().len(), e.files().iter().filter(|file| file.buffer.modified()).count()), (3, 2));
+    e.key(f(10));
+    assert!(e.status().contains("DIALOG=UNSAVED"));
+    e.key(code(KEY_RIGHT)); e.key(enter());
+    assert!(e.status().contains("DIALOG=UNSAVED") && e.file().path == "data/a.txt");
+    // A save that failed stops it as well.
+    let mut e = changed();
+    e.key(f(10)); e.key(enter());
+    assert_eq!(e.saved("data/a.txt", Err(String::from("the disk is full"))), Outcome::Redraw);
+    assert!(e.status().contains("DIALOG=NONE") && e.notice.as_deref().unwrap().contains("the disk is full"));
+}
+
+#[test]
+fn a_file_is_chosen_from_its_directory() {
+    let mut e = Editor::new(b"a".to_vec(), "data/notes/a.txt", false);
+    assert_eq!(e.root, "data/notes");
+    e.root = String::from("data");
+    assert_eq!(e.key(f(3)), Outcome::List(String::from("data/notes")));
+    let inside = [("Beta.txt", false), ("alphabet.txt", false), ("old", true), ("be.txt", false), ("Ёлка.txt", false)];
+    e.listed("data/notes", names(&inside));
+    let (screen, _, cursor) = draw(&mut e, 80, 25);
+    let row = |screen: &[String], text: &str| screen.iter().rposition(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} in {screen:#?}"));
+    let top = row(&screen, " ../");
+    assert_eq!([" old/", " alphabet.txt", " be.txt", " Beta.txt", " Ёлка.txt"].map(|name| row(&screen, name) - top), [1, 2, 3, 4, 5]);
+    assert!(screen_has(&screen, "Open: data/notes") && cursor.is_some());
+    // The parent, and there the way up ends where the program may go.
+    assert_eq!(e.key(enter()), Outcome::List(String::from("data")));
+    e.listed("data", names(&[("notes", true)]));
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    assert!(!screen_has(&screen, "../") && screen_has(&screen, " notes/"));
+    assert_eq!(e.key(enter()), Outcome::List(String::from("data/notes")));
+    // What is typed narrows the list: names that begin with it first, then those that hold it, then a new file's name.
+    e.listed("data/notes", names(&inside));
+    typed(&mut e, "bE");
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    let top = row(&screen, " be.txt");
+    assert_eq!([" Beta.txt", " alphabet.txt", " bE   (as typed)"].map(|name| row(&screen, name) - top), [1, 2, 3]);
+    e.key(code(KEY_DOWN));
+    assert_eq!(e.key(enter()), Outcome::Open(String::from("data/notes/Beta.txt")));
+    // Its very name comes first, and is no new one.
+    e.listed("data/notes", names(&[("a.txt.old", false), ("b.txt", false), ("a.txt", false), ("aa.txt", false)]));
+    typed(&mut e, "b.TXT");
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    assert!(!screen_has(&screen, "(as typed)"));
+    assert_eq!(e.key(enter()), Outcome::Open(String::from("data/notes/b.txt")));
+    // A new name, a path below, a path from the root, a directory typed, the parent typed.
+    for (typing, outcome) in [("new.txt", Outcome::Open("data/notes/new.txt".into())), ("old/x.txt", Outcome::Open("data/notes/old/x.txt".into())), ("Data/x.txt", Outcome::Open("Data/x.txt".into())),
+                              ("ram:x.txt", Outcome::Open("ram:x.txt".into())), ("old/", Outcome::List("data/notes/old".into())), ("..", Outcome::List("data".into()))] {
+        e.listed("data/notes", names(&[]));
+        typed(&mut e, typing);
+        assert_eq!(e.key(enter()), outcome, "{typing}");
+    }
+    // One that is open is shown; the mouse takes a row, the wheel moves along the list.
+    e.open(b"b".to_vec(), "data/notes/b.txt", false);
+    let many: Vec<String> = (0..60).map(|n| format!("n{n:02}.txt")).collect();
+    e.listed("data/notes", many.iter().map(|name| Entry { name: name.clone(), dir: false }).chain(names(&[("a.txt", false)])).collect());
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    let at = row(&screen, " a.txt");
+    assert_eq!(e.pointer(20, at, POINTER_LEFT as u8, 0), Outcome::Redraw);
+    assert_eq!((e.file().path.as_str(), e.files().len(), e.dialog.is_none()), ("data/notes/a.txt", 2, true));
+    e.pointer(20, at, 0, 0);
+    e.listed("data/notes", many.iter().map(|name| Entry { name: name.clone(), dir: false }).collect());
+    draw(&mut e, 80, 25);
+    for _ in 0..30 { e.pointer(20, at, 0, 1); }
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, " n59.txt"));
+    assert_eq!(e.key(enter()), Outcome::Open(String::from("data/notes/n59.txt")));
+    // A directory that could not be listed.
+    e.refused(String::from("data/x: denied"));
+    assert!(e.notice.as_deref().unwrap().contains("denied") && !e.done);
+}
+
+#[test]
+fn the_open_files_are_chosen_from_a_list() {
+    let mut e = three();
+    e.key(f(4));
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    let row = screen.iter().position(|l| l.contains("data/a.txt")).unwrap();
+    assert!(screen[row + 1].contains("data/b.rs") && screen[row + 2].contains("data/sub/c.txt"));
+    e.key(code(KEY_UP));
+    e.key(enter());
+    assert_eq!(e.file().path, "data/b.rs");
+    e.key(f(4));
+    draw(&mut e, 80, 25);
+    assert_eq!(e.pointer(30, row, POINTER_LEFT as u8, 0), Outcome::Redraw);
+    assert_eq!((e.file().path.as_str(), e.dialog.is_none()), ("data/a.txt", true));
+}
+
+#[test]
+fn two_panes_show_one_file_or_two() {
+    let long: String = (1..=100).map(|n| format!("line {n}\n")).collect();
+    let mut e = Editor::new(long.into_bytes(), "data/long.txt", false);
+    draw(&mut e, 81, 25);
+    e.key(f(5));
+    assert_eq!(e.split, Split::Beside);
+    e.key(ctrl_code(KEY_END));
+    let (screen, _, cursor) = draw(&mut e, 81, 25);
+    // The left pane at the end, the right one at the start of the same file; a line above each says where.
+    assert!(screen[1].contains(" 101:1 long.txt ") && screen[1].chars().skip(41).collect::<String>().contains(" 1:1 long.txt "), "{}", screen[1]);
+    let column = |screen: &[String], y: usize, from: usize| screen[y].chars().skip(from).take(40).collect::<String>().trim_end().to_string();
+    assert_eq!((column(&screen, 2, 0).as_str(), column(&screen, 2, 41).as_str(), cursor), ("line 80", "line 1", Some((0, 23))));
+    assert!(screen[2..24].iter().all(|l| l.chars().nth(40) == Some('│')));
+    // What is typed in one pane shows in the other, whose place stays with its text.
+    e.key(f(6));
+    assert_eq!(e.file().cursor, 0);
+    for _ in 0..4 { e.key(code(KEY_DOWN)); }
+    e.key(f(6));
+    e.key(ctrl_code(KEY_HOME));
+    draw(&mut e, 81, 25);
+    typed(&mut e, "new\nlines\n");
+    let (screen, _, _) = draw(&mut e, 81, 25);
+    assert_eq!((column(&screen, 2, 0).as_str(), column(&screen, 4, 0).as_str()), ("new", "line 1"));
+    assert!(screen[1].contains(" 7:1 long.txt* "), "{}", screen[1]);
+    e.key(f(6));
+    assert_eq!((e.file().line(), e.file().buffer.byte(e.file().cursor)), (6, Some(b'l')));
+    typed(&mut e, ">");
+    assert!(text(&e).contains("\n>line 5\n"));
+    // Below: the same two places, one under the other.
+    e.key(f(5));
+    assert_eq!(e.split, Split::Below);
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    assert!(screen[1].contains(" 3:1 long.txt* ─") && screen[13].contains(" 7:2 long.txt* ─"), "{screen:#?}");
+    // The mouse: a press gives a pane the keys, the wheel moves the pane under it and leaves the keys where they are.
+    e.pointer(2, 3, POINTER_LEFT as u8, 0);
+    assert!(e.status().contains("LINE=2 COL=3") && e.status().ends_with("PANE=1 BELOW"), "{}", e.status());
+    e.pointer(2, 3, 0, 0);
+    e.pointer(2, 15, 0, 1);
+    assert!(e.status().contains("LINE=2 COL=3") && e.status().ends_with("PANE=1 BELOW"), "{}", e.status());
+    e.key(f(6));
+    assert!(e.status().contains("LINE=10 "), "{}", e.status());
+    // Another file in this pane; the first pane goes on with its own place, and each has its undo.
+    e.open(b"other\n".to_vec(), "data/other.txt", false);
+    typed(&mut e, "an");
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    assert!(screen[1].starts_with(" long.txt*   other.txt* ") && screen[2].contains(" 2:3 long.txt* ") && screen[14].starts_with("another") | screen[15].starts_with("another"), "{screen:#?}");
+    e.key(f(6));
+    assert!(e.status().contains("LINE=2 COL=3") && e.status().contains("FILE=1/2"));
+    // The same file in both again, from the place the other pane has.
+    e.key(ctrl_code(KEY_PAGE_DOWN));
+    assert_eq!((e.file().path.as_str(), e.file().cursor), ("data/other.txt", 2));
+    e.key(ctrl_code(KEY_HOME));
+    e.key(f(6));
+    assert_eq!(e.file().cursor, 2);
+    // Closed there: the whole screen for the file that is left.
+    e.key(ctrl('u'));
+    e.key(f(8));
+    assert_eq!((e.split, e.files().len(), e.file().path.as_str()), (Split::None, 1, "data/long.txt"));
+    assert!(e.status().contains("LINE=2 COL=3"), "{}", e.status());
+    // F5 a third time: one pane, where the keys were.
+    e.key(f(5)); e.key(f(6)); e.key(ctrl_code(KEY_END)); e.key(f(5)); e.key(f(5));
+    assert_eq!((e.split, e.file().cursor), (Split::None, e.file().buffer.len()));
+}
+
+// Random keys in random panes and files against a plain model of each text; nothing panics, the places stay in the text.
+#[test]
+fn random_keys_in_two_panes_keep_every_place_in_its_text() {
+    let mut seed = 0x2570_2850u64;
+    let mut random = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 20) as usize % n };
+    for round in 0..40 {
+        let mut e = Editor::new("Привет\r\nмир\r\n\r\nend".as_bytes().to_vec(), "ram:0.rs", false);
+        for step in 0..400 {
+            let mods = [0, 0, 0, MOD_SHIFT, MOD_CTRL][random(5)];
+            match random(12) {
+                0..=3 => { e.key(chr(['a', 'Ж', ' ', '\t'][random(4)])); }
+                4 => { e.key(enter()); }
+                5 => { e.key(code([KEY_BACKSPACE, KEY_DELETE][random(2)])); }
+                6 | 7 => { e.key(Key(event([KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN][random(8)], 0, mods))); }
+                8 => { e.key(f([5, 6][random(2)])); }
+                9 => { e.key(ctrl(['u', 'y', 'x', 'v', 'c', 'a'][random(6)])); }
+                10 => if random(6) == 0 && e.files().len() < 4 { e.open(b"one\ntwo\n".to_vec(), &format!("ram:{step}.txt"), random(4) == 0); },
+                _ => { let (x, y) = (random(50), random(14)); e.pointer(x, y, random(2) as u8 * POINTER_LEFT as u8, random(3) as i32 - 1); }
+            }
+            // No dialog stays: what it would ask is given up.
+            if e.dialog.is_some() { e.key(code(KEY_ESC)); e.dialog = None; }
+            e.menu.open = false;
+            draw(&mut e, 20 + random(60), 4 + random(20));
+            for file in e.files() {
+                let text = file.buffer.text();
+                let boundary = |at: usize| at <= text.len() && (at == text.len() || text[at] & 0xC0 != 0x80);
+                assert!(boundary(file.cursor) && file.anchor.is_none_or(boundary) && file.buffer.marks.iter().all(|&at| boundary(at)), "round {round} step {step}");
+                assert_eq!(file.buffer.line_count(), 1 + text.iter().filter(|&&b| b == b'\n').count());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_drag_selects() {
+    let mut e = Editor::new(b"one two\nthree\n".to_vec(), "ram:a.txt", false);
+    draw(&mut e, 80, 25);
+    e.pointer(4, 1, POINTER_LEFT as u8, 0);
+    assert_eq!(e.pointer(4, 1, POINTER_LEFT as u8, 0), Outcome::Ignored);
+    assert_eq!(e.pointer(3, 2, POINTER_LEFT as u8, 0), Outcome::Redraw);
+    assert_eq!(e.file().selection(), Some((4, 11)));
+    // Past the text's edges it goes as far as the pane does.
+    e.pointer(0, 0, POINTER_LEFT as u8, 0);
+    assert_eq!(e.file().selection(), Some((0, 4)));
+    e.pointer(0, 0, 0, 0);
+    assert_eq!(e.pointer(5, 2, 0, 0), Outcome::Ignored, "the button is up");
+    assert_eq!(e.file().selection(), Some((0, 4)));
 }

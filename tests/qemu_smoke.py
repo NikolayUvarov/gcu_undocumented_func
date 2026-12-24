@@ -10513,10 +10513,10 @@ def edit_check(vm):
     time.sleep(.3)
     screen = screen_text(vm)
     vm.serial()
-    keys(b"\x1b[15~", "DIALOG=NONE")  # F5 is bound to nothing: a fresh state line (serial() may drop the last one)
+    keys(b"\x1b[24~", "DIALOG=NONE")  # F12 is bound to nothing: a fresh state line (serial() may drop the last one)
     assert canon("ram:hello.txt") in screen[0] and canon("Ln 2 Col 9") in screen[0] and canon("INS") in screen[0], screen[0]
     assert screen[1].startswith(canon("Hello, мир")) and screen[2].startswith(canon("строка 2")), screen[1:3]
-    assert canon("2Save") in screen[-1] and canon("10Quit") in screen[-1], screen[-1]
+    assert canon("2Save") in screen[-1] and canon("3Open") in screen[-1] and canon("10Quit") in screen[-1], screen[-1]
     assert any(canon("Ctrl+U or Alt+Backspace: undo") in row for row in screen), screen
     keys(f2, "[EDIT] SAVED 28 BYTES TO ram:hello.txt")
     leave(f10, "[EDIT] DONE")
@@ -10594,6 +10594,102 @@ def edit_check(vm):
     print("PASS: edit: Latin and Cyrillic text saved on ram: and in data/ (F2, the unsaved-changes dialog), read back; CRLF kept; a boot file opens read-only; the editor's client is confined to its file's directory; a Rust file in its colours; a save leaves an existing name.tmp alone", flush=True)
 
 
+def edit_files_check(vm):
+    """257-APP-0285: several files in `edit`: one opened from the list of the first one's directory and one from a
+    directory in it, two panes beside each other with text copied from one to the other, a file closed, and changes in
+    two files saved on the way out."""
+    def keys(data, text):
+        vm.send_bytes(data)
+        return status_line(vm, text)
+    def leave(data, text):
+        vm.send_bytes(data)
+        require(vm.expect("EXITED. SHELL RESUMED."), text)
+        time.sleep(.1); vm.collect(); vm.output = ""
+    f3, f5, f6, f8, f10, f12 = b"\x1bOR", b"\x1b[15~", b"\x1b[17~", b"\x1b[19~", b"\x1b[21~", b"\x1b[24~"  # F12 does nothing: a fresh state line
+    require(vm.command("mkdir data/lists"), "MIND> ")
+    require(vm.command("write data/one.txt first file"), "WROTE")
+    require(vm.command("write data/lists/two.txt second file"), "WROTE")
+    # A directory instead of a file: its names are listed, those that hold what is typed.
+    vm.send_bytes(b"edit data/\n")
+    status_line(vm, "[EDIT] READY")
+    keys(f12, "DIALOG=OPEN")
+    keys(b"one", "DIALOG=OPEN")
+    keys(b"\r", "[EDIT] OPENED")
+    keys(f12, "BYTES=11 LINES=2 MODIFIED=0 DIALOG=NONE")
+    # Another from the directory in it, beside the first.
+    keys(f5, "PANE=1 BESIDE")
+    keys(f6, "PANE=2 BESIDE")
+    keys(f3, "DIALOG=OPEN")
+    keys(b"\r", "NAMES IN data/lists")
+    keys(f12, "DIALOG=OPEN")
+    keys(b"two\r", "[EDIT] OPENED")
+    keys(f12, "FILE=2/2 PANE=2 BESIDE")
+    keys(b"\x1b[1;6F", "LINE=2 COL=1 ")  # Ctrl+Shift+End: all of it, copied and put at the end of the first file
+    keys(b"\x03", "[EDIT] COPIED 12 BYTES")
+    keys(f6, "FILE=1/2 PANE=1 BESIDE")
+    keys(b"\x1b[1;5F", "LINE=2 COL=1")
+    keys(b"\x16", "[EDIT] PASTED 12 BYTES")
+    keys(f12, "LINE=3 COL=1 BYTES=23 LINES=3 MODIFIED=1")
+    keys(f6, "FILE=2/2 PANE=2 BESIDE")
+    keys(b"\x1b[1;5F", "LINE=2 COL=1")
+    keys(b"!", "BYTES=13 LINES=2 MODIFIED=1")
+    time.sleep(.3)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    half = len(screen[0]) // 2 + 1  # where the second pane starts, past the line between them
+    assert screen[1].startswith(canon(" one.txt*   two.txt* ")), screen[1]
+    assert canon("3:1 one.txt*") in screen[2][:half] and canon("2:2 two.txt*") in screen[2][half:], screen[2]
+    assert screen[3].startswith(canon("first file")) and screen[4].startswith(canon("second file")) and canon("second file") in screen[3][half - 1:] and canon("!") in screen[4][half - 1:], screen[3:5]
+    # A place outside the directory is refused, and the editor goes on.
+    keys(f3, "DIALOG=OPEN")
+    keys(b"ram:x.txt\r", "[EDIT] CANNOT OPEN")
+    keys(f12, "DIALOG=NONE MENU=0 FILE=2/2 PANE=2 BESIDE")
+    keys(f10, "DIALOG=UNSAVED")
+    keys(b"\r", "[EDIT] SAVED 13 BYTES TO data/lists/two.txt")
+    keys(f12, "FILE=1/2 PANE=2 BESIDE")
+    leave(b"\r", "[EDIT] SAVED 23 BYTES TO data/one.txt")
+    require(vm.command("cat data/one.txt"), "second file")
+    require(vm.command("cat data/lists/two.txt"), "!")
+    # A file alone in the editor: closed, it ends the editor.
+    vm.send_bytes(b"edit data/one.txt\n")
+    status_line(vm, "[EDIT] READY")
+    leave(f8, "[EDIT] DONE")
+    print("PASS: edit's files (257-APP-0285): a directory listed and a file chosen by typing, another from a directory in it, two panes, text copied from one file to the other, both saved on the way out; a file outside the directory refused", flush=True)
+
+
+def edit_large_check(args):
+    """257-APP-0285: a text of nearly 8 MiB, one of four million empty lines beside it, and a save of the first: it
+    is written a part at a time, where the editor used to run out of memory."""
+    with tempfile.TemporaryDirectory(prefix="smoke-edit-large-", dir=ROOT / IMAGE) as temp:
+        text = b"".join(b"line %06d of a large file, as wide as a page\n" % n for n in range(165_000))
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/large.txt": text, "data/lines.txt": b"\n" * (4 << 20)}, megabytes=120)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            vm.send_bytes(b"edit data/large.txt\n")
+            line = status_line(vm, "[EDIT] READY", timeout=60)
+            assert f"BYTES={len(text)} LINES=165001 " in line, line
+            vm.send_bytes(b"\x1bOR")
+            status_line(vm, "DIALOG=OPEN")
+            vm.send_bytes(b"lines.txt\r")
+            status_line(vm, f"[EDIT] OPENED {4 << 20} BYTES", timeout=60)
+            vm.send_bytes(b"\x1b[24~")  # F12 does nothing: a fresh state line
+            status_line(vm, f"LINES={(4 << 20) + 1} MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2")
+            vm.send_bytes(b"\x1bOS\x1b[A\r")  # the list of open files: the one before
+            status_line(vm, "FILE=1/2")
+            vm.send_bytes(b">")
+            status_line(vm, f"BYTES={len(text) + 1} ")
+            vm.send_bytes(b"\x1bOQ")
+            status_line(vm, f"[EDIT] SAVED {len(text) + 1} BYTES", timeout=120)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        saved = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/large.txt"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert saved == b">" + text, len(saved)
+    print("PASS: edit's large files (257-APP-0285): 7.4 MiB and four million lines open together, the first changed and saved byte for byte", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -10611,6 +10707,7 @@ def edit_suite(args):
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         try:
             edit_check(vm)
+            edit_files_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -10619,7 +10716,9 @@ def edit_suite(args):
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rsplit("/", 1)[-1] for n in names) == ["crlf.txt", "edit.txt"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["crlf.txt", "edit.txt", "lists", "one.txt"], names
+        assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
+        assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
     print("PASS: edit image: fsck.fat clean; mtools reads the saved files byte for byte; no temporary files left", flush=True)
 
 
@@ -29141,15 +29240,15 @@ def tablet_suite(vm, wav):
     require(click(10, 2, "CURRENT=EFI "), "[FM] POINTER 10,2 BUTTONS=1 WHEEL=0")  # the first entry
     require(click(159, 49, "[FM] DONE"), "[FM] POINTER 159,49 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
-    # Quit in a program's menu and key bar (issue u013): edit's File > Quit clicked (F9 opens the menu: File's third
-    # item is on row 4); view's 10 Quit clicked.
+    # Quit in a program's menu and key bar (issue u013): edit's File > Quit clicked (F9 opens the menu: File's sixth
+    # item is on row 7); view's 10 Quit clicked.
     vm.send("edit ram:quit.txt\n")
     vm.expect("[EDIT] READY")
     time.sleep(.3)
     vm.hmp("sendkey f9")
     vm.serial(enter=False)
     time.sleep(.3)
-    require(click(5, 4, "[EDIT] DONE"), "[EDIT] POINTER 5,4 BUTTONS=1 WHEEL=0")
+    require(click(5, 7, "[EDIT] DONE"), "[EDIT] POINTER 5,7 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
     vm.send("view kernel.elf\n")
     vm.expect("[VIEW] OPEN")
@@ -32063,6 +32162,7 @@ def main():
             continue
         if suite == "edit":
             edit_suite(args)
+            edit_large_check(args)
             read_check(args)
             read_book_check(args)
             read_epub_check(args)

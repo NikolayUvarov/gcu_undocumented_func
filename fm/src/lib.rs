@@ -4,7 +4,7 @@
 #![no_std]
 extern crate alloc;
 
-pub use edit::{buffer, editor};
+pub use edit::{buffer, document, editor};
 pub use mind::{abi, cid, dag, keys, pattern, tui};
 
 pub mod panel;

@@ -2,7 +2,8 @@
 //! information, find, copy/move/mkdir/delete with progress, the menu and the key bar (docs/tools §4.1). The disk is
 //! reached through `Disk` (vfs_server in the system, memory in tests).
 use crate::panel::{VFS_ENTRY_ARCHIVE, VFS_ENTRY_HIDDEN, VFS_ENTRY_READ_ONLY, VFS_ENTRY_SYSTEM};
-use crate::editor::{Editor, Outcome as EditOutcome};
+use crate::buffer::Buffer;
+use crate::editor::{Editor, Entry as EditEntry, Outcome as EditOutcome};
 use crate::abi::{KEY_DOWN, KEY_F1, KEY_UP, POINTER_LEFT, POINTER_RIGHT};
 use crate::keys::{self, Code, Key};
 use crate::panel::{self, display, inside, is_root, join, matches, parent, resolve, same_volume, Entry, Mode, Panel, Sort};
@@ -450,24 +451,31 @@ impl<'b> Fm<'b> {
         self.viewer = Some(Viewer::new(Boxed(source), window, &display(path)));
     }
 
-    /// Opens `path` in the editor (a missing file when `new`).
-    pub fn edit(&mut self, path: &str, new: bool, disk: &mut dyn Disk) {
+    // The text of `path` for the editor (none of a missing file when `new`), and whether it may not be changed.
+    fn text(path: &str, new: bool, disk: &mut dyn Disk) -> Result<(Vec<u8>, bool), String> {
         let text = match disk.open(path) {
             Some(mut source) => {
                 let size = source.size();
-                if size > crate::buffer::LIMIT as u64 { self.notice = Some(format!("{} is larger than 8 MiB", display(path))); return; }
+                if size > crate::buffer::LIMIT as u64 { return Err(format!("{} is larger than 8 MiB", display(path))); }
                 let mut text = vec![0u8; size as usize];
                 let mut at = 0;
                 while at < text.len() { let n = source.read(at as u64, &mut text[at..]); if n == 0 { break; } at += n; }
                 text.truncate(at);
                 text
             }
-            None if new => Vec::new(),
-            None => { self.notice = Some(format!("Cannot open {}", display(path))); return; }
+            None if new => return Ok((Vec::new(), false)),
+            None => return Err(format!("Cannot open {}", display(path))),
         };
-        let read_only = !new && !disk.writable(path);
+        Ok((text, !new && !disk.writable(path)))
+    }
+
+    /// Opens `path` in the editor (a missing file when `new`).
+    pub fn edit(&mut self, path: &str, new: bool, disk: &mut dyn Disk) {
+        let (text, read_only) = match Self::text(path, new, disk) { Ok(read) => read, Err(why) => { self.notice = Some(why); return; } };
         let mut editor = Editor::new(text, path, read_only);
         editor.system = disk.clipboard();
+        // fm lends its editor every volume: another file may be opened anywhere (257-APP-0285).
+        editor.root = String::from(&path[..path.find(':').map_or(0, |at| at + 1)]);
         // Where the user may write: ram:, log: and data/ on the boot disk.
         if read_only { editor.notice = Some(String::from("READ-ONLY: on the boot disk only data/ may be changed, and ram: and log: (Shift+F2 saves a copy)")); }
         self.editor = Some(editor);
@@ -476,7 +484,7 @@ impl<'b> Fm<'b> {
     // Saves the editor's text through a staging file of its own (`name.tmp`, else `name.tmp1`, … never one that exists,
     // 175-APP-0035), flushed to its medium before the old file goes (175-APP-0036); then it replaces the file (best effort
     // on FAT).
-    fn save(path: &str, text: &[u8], disk: &mut dyn Disk) -> Result<usize, String> {
+    fn save(path: &str, text: &Buffer, disk: &mut dyn Disk) -> Result<usize, String> {
         let mut staged = None;
         for n in 0..100 {
             let name = if n == 0 { format!("{}.tmp", path) } else { format!("{}.tmp{}", path, n) };
@@ -488,7 +496,8 @@ impl<'b> Fm<'b> {
         }
         let Some((mut sink, temporary)) = staged else { return Err(format!("{}.tmp to {}.tmp99 all exist", display(path), display(path))) };
         let written = (|| -> Result<(), Failure> {
-            for chunk in text.chunks(SLICE) { sink.write(chunk)?; }
+            let mut part = vec![0u8; SLICE.min(text.len())];
+            for at in (0..text.len()).step_by(SLICE) { let got = text.read(at, &mut part); sink.write(&part[..got])?; }
             sink.finish()
         })();
         drop(sink);
@@ -505,7 +514,7 @@ impl<'b> Fm<'b> {
 
     fn close_editor(&mut self, disk: &mut dyn Disk) {
         let Some(editor) = self.editor.take() else { return };
-        let (dir, name) = parent(&editor.path);
+        let (dir, name) = parent(&editor.file().path);
         for side in 0..2 {
             let focus = (self.panels[side].path.eq_ignore_ascii_case(&dir) && side == self.active).then_some(name.as_str());
             let path = self.panels[side].path.clone();
@@ -518,29 +527,29 @@ impl<'b> Fm<'b> {
         match editor.key(key) { EditOutcome::Ignored => Outcome::Redraw, outcome => self.editor_outcome(outcome, disk) }
     }
 
-    // What the editor asked for with a key or the mouse: it is saved, or closed.
+    // What the editor asked for with a key or the mouse: a file saved or read, a directory listed, or its end.
     fn editor_outcome(&mut self, outcome: EditOutcome, disk: &mut dyn Disk) -> Outcome {
         let Some(editor) = self.editor.as_mut() else { return Outcome::Ignored };
-        let (path, quit) = match outcome {
-            EditOutcome::Quit => { self.close_editor(disk); return Outcome::Redraw; }
-            EditOutcome::Save(path) => (path, false),
-            EditOutcome::SaveAndQuit(path) => (path, true),
-            EditOutcome::Redraw => return Outcome::Redraw,
+        match outcome {
+            EditOutcome::Quit => self.close_editor(disk),
+            EditOutcome::Save(path) => {
+                let result = Self::save(&path, &editor.file().buffer, disk);
+                if editor.saved(&path, result) == EditOutcome::Quit { self.close_editor(disk); }
+            }
+            EditOutcome::Open(path) => {
+                let new = disk.open(&path).is_none();
+                match Self::text(&path, new, disk) { Ok((text, read_only)) => editor.open(text, &path, read_only), Err(why) => editor.refused(why) }
+            }
+            EditOutcome::List(dir) => match disk.list(&dir) {
+                Ok(entries) => editor.listed(&dir, entries.into_iter().filter(|entry| entry.name != "..").map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()),
+                Err(why) => editor.refused(format!("{}: {}", display(&dir), why)),
+            },
+            EditOutcome::Redraw => {}
             EditOutcome::Ignored => return Outcome::Ignored,
             // Through the system clipboard (000-APP-0032); the editor's own copy where it does not answer.
-            EditOutcome::Copy(text) => {
-                if let Err(why) = disk.copy(&text) { editor.notice = Some(format!("Copied here only: {}", why)); }
-                return Outcome::Redraw;
-            }
-            EditOutcome::Paste => {
-                match disk.paste() { Ok(text) => editor.paste_text(&text), Err(_) => editor.paste() }
-                return Outcome::Redraw;
-            }
-        };
-        let result = Self::save(&path, &editor.buffer.text(), disk);
-        let saved = result.is_ok();
-        editor.saved(&path, result);
-        if quit && saved { self.close_editor(disk); }
+            EditOutcome::Copy(text) => if let Err(why) = disk.copy(&text) { editor.refused(format!("Copied here only: {}", why)); },
+            EditOutcome::Paste => match disk.paste() { Ok(text) => editor.paste_text(&text), Err(_) => editor.paste() },
+        }
         Outcome::Redraw
     }
 
