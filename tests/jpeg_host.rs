@@ -302,9 +302,10 @@ fn avi_with_a_sound_stream() {
     let idx1 = index.index();
     let entries: Vec<(&[u8], u32, u32, u32)> = idx1[8..].chunks(16).map(|e| (&e[..4], u32::from_le_bytes(e[4..8].try_into().unwrap()), u32::from_le_bytes(e[8..12].try_into().unwrap()), u32::from_le_bytes(e[12..].try_into().unwrap()))).collect();
     assert_eq!(entries, [(&b"00dc"[..], 0x10, 4, 1001), (b"01wb", 0x10, 1014, 7680), (b"00dc", 0, 8702, 0), (b"01wb", 0x10, 8710, 7680), (b"00dc", 0x10, 16398, 500)], "in the file's order");
-    assert_eq!(avi::shape(&file), Some(avi::Shape { width: 320, height: 240, fps: 25, sound: Some(sound) }));
+    assert_eq!(avi::shape(&file), Some(avi::Shape { width: 320, height: 240, fps: 25, sound: Some(sound), indexed: true }));
     let (plain, _) = avi_file(None, &[Some(10)], 0);
-    assert_eq!(avi::shape(&plain), Some(avi::Shape { width: 320, height: 240, fps: 25, sound: None }));
+    assert_eq!(avi::shape(&plain), Some(avi::Shape { width: 320, height: 240, fps: 25, sound: None, indexed: true }));
+    assert_eq!(avi::shape(&avi::header(320, 240, 25, &index, false)).map(|shape| shape.indexed), Some(false), "a file still being written, or cut");
     assert_eq!(avi::shape(&plain[..100]), None, "a header cut short");
     let mut other = file.clone();
     other[at + 98] = 8;

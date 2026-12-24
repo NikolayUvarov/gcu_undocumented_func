@@ -140,6 +140,8 @@ def main():
     require(output, "MIND CORE KERNEL: CONTAINED READ TEST AT 0x9000FE0: 0x00000011")
     found = re.search(r"MIND CORE KERNEL: CONTAINED READ TEST AT 0x9001000: SYNCHRONOUS ABORT \(ESR (0x[0-9A-F]+)\)", output)
     assert found and int(found[1], 16) >> 26 == 0x25, output[-3000:]
+    store = re.search(r"MIND CORE KERNEL: CONTAINED STORE TEST AT 0x9001000: 1 ESR (0x[0-9A-F]+)", output)
+    assert store and int(store[1], 16) >> 26 == 0x25 and int(store[1], 16) & 0x40, output[-3000:]
     assert "KERNEL PANIC" not in output and "KERNEL EXCEPTION" not in output, output[-3000:]
     # 205-KRN-0398: SPIs above 15 lent as lines past the MSI lines, the same SPI to the same line, one past the GIC's
     # lines refused; SPI 40 set pending at the distributor comes back as its line, masked until a driver acknowledges it.

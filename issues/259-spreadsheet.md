@@ -73,6 +73,24 @@
 
 **6. For scripts.** `calc --eval <file> <cell>` prints a cell's value; `calc --to csv <file>` converts; `msh` scripts can read a sheet.
 
+## Progress
+
+- **2026-12-24, [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done):** the core, a library with host tests: values, dates, formats, formulas, 137 functions, what is computed again, circles, copies, rows and columns put in and taken out.
+- **2026-12-24, [259-APP-0289](../issues-done/259-APP-0289-the-screen-of-a-spreadsheet.done):** the screen, in the console and in a `wm` window: typing and pointing at cells, selecting, copies, cuts, fills and series, rows and columns, sheets, names, formats, find and replace, undo and redo. Two things differ from the plan above:
+  - `TODAY` and `NOW` are computed again by Shift+F9, as F9 is the menu in every program here;
+  - rows have no height of their own: on a screen of characters each is one line.
+- **2026-12-24, [259-APP-0290](../issues-done/259-APP-0290-deflate-and-zip-written.done):** DEFLATE and a ZIP archive written (`mind::deflate`), which `.ods` needs.
+- **2026-12-24, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done):** `.ods` and CSV read and written, F3, F4 and Shift+F4, a file on the command line and from `fm`; what a file has and the book has not is told, and asked about before it is lost. Files are read in `calc` itself, not yet in a parser session (MC-11.11).
+- **2026-12-24, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done):** rows sorted by up to three columns, and filtered by ticked values or two conditions a column, kept in the `.ods` file as LibreOffice reads it; `SUBTOTAL` of the rows shown.
+- **2026-12-24, [259-APP-0293](../issues-done/259-APP-0293-how-cells-look.done):** bold, italic, places and colours of cells; fonts, borders and more of a file kept, though not shown. Borders at a cell's left and right are drawn; those above and below have no place between rows that touch.
+- **2026-12-24, [259-APP-0294](../issues-done/259-APP-0294-looks-of-whole-rows-and-columns.done):** looks and formats of whole rows and columns, to the sheet's end, kept in the `.ods` file.
+- **2026-12-24, [259-APP-0295](../issues-done/259-APP-0295-circles-and-wide-tables.done):** some circles had `calc` compute for ever; mended, and compared with every path from each cell to each. A change in a wide table of different formulas is computed again up to 300 times faster.
+- **2026-12-24, [259-APP-0296](../issues-done/259-APP-0296-formats-by-conditions.done):** formats by conditions: looks by a value, a text, a day or a formula, colours, bars and signs by a number, kept in the `.ods` file as LibreOffice has them.
+- **2026-12-24, [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done):** `.xlsx` read and written, compared with LibreOffice on 142 workbooks, 140 of them of other people. Not opened in Excel itself yet.
+- **2026-12-24, [259-APP-0298](../issues-done/259-APP-0298-calc-for-scripts.done):** `calc FILE --line …` for scripts: values, a sheet as CSV, a book as another kind of file. `TODAY()` had been 30 years late since 0288 and is right now.
+- **Open, found with 0298:** a sheet of 100 000 rows and 400 000 cells ends the program in the system: the heap has 12 MiB for small objects, and a book is made of them. On the host, where the earlier numbers were taken, it opens in 35 MiB. So the last acceptance criterion does not hold yet.
+- **Next:** cells kept so that a large sheet fits; charts; files read in a parser session.
+
 ## Acceptance criteria
 
 - **Host tests:**

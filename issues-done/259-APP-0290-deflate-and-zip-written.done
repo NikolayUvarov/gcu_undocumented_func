@@ -1,0 +1,26 @@
+# 259-APP-0290 — DEFLATE and a ZIP archive written — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1
+
+The third step of [259](../issues/259-spreadsheet.md): an `.ods` file is a ZIP archive, and `libmind` could only read one.
+
+## Problem
+
+`mind::inflate` and `mind::zip` read. Nothing in `libmind` wrote a DEFLATE stream or an archive, so no document could be saved in a format other programs open. Archives without compression would do, but a sheet of a million cells is 150 MiB of XML.
+
+## Acceptance criteria
+
+- Whatever is written is read back by `mind::inflate` and `mind::zip`, and by another program, in whatever pieces it came.
+- Its size is near zlib's.
+- The input is not held whole.
+
+## Resolution
+
+- **`libmind/src/deflate.rs`:** `Deflate` takes the input a piece at a time and holds 32 KiB behind the place and at most one block of 65 535 bytes before it. Each block goes out in the shortest of the three ways the format has: with codes of its own (length-limited to 15 bits), with the fixed ones, or as it is.
+- `Archive` writes files one after another, packed or as they are, with their checksums and the directory at the end, and takes text through `core::fmt::Write`. A file's name is in UTF-8; the time is the caller's, so that the same book gives the same bytes in a test.
+- `libmind/src/zip.rs`, which reads, is unchanged.
+
+**Tests:** `tests/deflate_host.rs`, 4 tests, all pass on x86-64 Linux: eight kinds of input whole and in pieces of 1 to 100 001 bytes, every length up to 400 and around the end of a block, 150 random mixes of repeats, an archive read by `mind::zip`. `unzip -t` found no errors in an archive of it.
+**Size:** within 1.4 % of zlib 1.2.11 at level 6 on three inputs of four, and 363 bytes against 307 on the fourth, one byte repeated 300 000 times ([knowledge/49](../knowledge/49-spreadsheets.md)).
+
+**Limits:** no archive over 4 GiB (ZIP64), no encryption, one level of effort.
