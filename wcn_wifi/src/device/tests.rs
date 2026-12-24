@@ -441,6 +441,11 @@ impl Fabric {
                 if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
                 if matches!(self.fault, "w8b-step-late" | "w8b-vstep-last" | "w8b-vstep-late") { self.report(0x1d004, 70, &[0; 56], None); }
                 if !matches!(self.fault, "deleted-no-stop" | "w8b-no-stop" | "w8b-step-stop" | "w8b-air-stop" | "w8b-join-stop") { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
+                if active && self.fault == "w8b-join-flow-data" {
+                    let mut deleted = [0; 12];
+                    deleted[4..10].copy_from_slice(&AP);
+                    self.report(0x6007, 451, &deleted, None);
+                }
             }
             0x5005 | 0x5007 => {}
             _ => panic!("unexpected command"),
@@ -457,7 +462,7 @@ impl CeBus for Fabric {
         let ring = self.read32(base + if pipe < 3 { REG_DR_BA_LO } else { REG_SR_BA_LO });
         let desc = (ring - BASE + 16 * slot) as usize;
         let addr = (self.ram.load(desc) - BASE) as usize;
-        if self.fault == "timeout" { return; }
+        if self.fault == "timeout" || self.fault == "w8b-join-flow-copy" && pipe == 1 && self.sent.last() == Some(&0x5006) { return; }
         match pipe {
             1 | 2 => {
                 let msg = self.incoming[pipe - 1].pop_front().unwrap();
@@ -1335,6 +1340,62 @@ fn measured_probe_returns_its_pool_before_the_active_start() {
             assert_eq!(dev.channel, 0);
             assert!(dev.peers.empty());
         }
+    }
+}
+
+#[test]
+fn active_flow_after_stop_distinguishes_idle_data_and_wrong_release_without_reuse() {
+    for fault in ["w8b-join-flow-no-stop", "w8b-join-flow-data", "w8b-join-flow-id", "w8b-join-flow-copy", "w8b-join-flow"] {
+        let (mut io, mut dma) = Fabric::new();
+        io.fault = "w8b-join-flow";
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut radio = enabled(dev.dma);
+        radio.station_services.management_wmi = true;
+        radio.station_services.peer_confirmation = true;
+        radio.htt_version = (3, 109);
+        radio.tpc_services = Some(0);
+        dev.bind_b54(&radio, settle).unwrap();
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        assert!(dev.prepare(AP, 8));
+        assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
+        assert_eq!(dev.flow_pool, Some(21));
+        // Only change the active STOP. The passive probe returned its own pool normally.
+        dev.io.fault = fault;
+        let posted = dev.dma.load(wmi::POOL_SIZE);
+        let cleared = dev.clear(Some(&mut radio));
+        assert!(dev.check().stopped && dev.peers.empty());
+        if fault == "w8b-join-flow" {
+            assert!(cleared && !dev.failed && dev.flow_pool.is_none() && dev.flow_failure().is_none());
+            continue;
+        }
+        assert!(!cleared && dev.failed && dev.allowed().is_empty());
+        assert_eq!(dev.stage(), "CLEAR FLOW");
+        assert_eq!(dev.flow_pool, Some(21));
+        assert_eq!(dev.dma.load(wmi::POOL_SIZE), posted);
+        let map = dev.map_check();
+        let flow = dev.flow_failure().unwrap();
+        let data = fault == "w8b-join-flow-data";
+        assert!(flow.delete_pending && map.flow);
+        assert_eq!(map.deferred, usize::from(data));
+        assert_eq!(dev.io.incoming[1].len(), usize::from(data));
+        if fault == "w8b-join-flow-id" {
+            assert_eq!((map.step, map.detail), ("HTT", "FLOW ID"));
+            assert_eq!((flow.ce1_copies, flow.last_htt, flow.ce2_pending), (1, Some(0x19), None));
+        } else if fault == "w8b-join-flow-copy" {
+            assert_eq!((map.step, map.pipe, map.detail), ("DMA", 1, "TIMEOUT"));
+            assert_eq!((flow.ce1_copies, flow.last_htt, flow.ce2_pending), (0, None, None));
+            assert_eq!(dev.io.incoming[0].len(), 1);
+        } else {
+            assert_eq!((map.step, map.pipe, map.detail), ("RING", 1, "TIMEOUT"));
+            assert!((WAIT..=WAIT + 1).contains(&flow.elapsed_ms));
+            assert_eq!((flow.ce1_copies, flow.last_htt), (usize::from(data), data.then_some(0x12)));
+            assert_eq!(flow.ce2_pending, Some(data));
+        }
+        let commands = dev.io.sent.len();
+        assert!(!dev.prepare(AP, 8));
+        assert_eq!(dev.io.sent.len(), commands);
     }
 }
 

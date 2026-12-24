@@ -591,3 +591,14 @@ All eight early radio data completions lacked an ACK. DHCP on card 2
 succeeded 100.152 s after card readiness, with USB still preferred.
 Recovery from the earlier WCN stop without a reboot remains open.
 [Standalone reboot and delayed lease](../docs/boards/poco-c40-wifi.md#a124-standalone-reboot-and-delayed-wireless-lease).
+
+### Distinguishing release failure and delivery gaps, 2026-12-24 UTC
+
+A124's last `RING` step alone cannot distinguish an empty CE1 from a
+poll after other completions. Preserve the elapsed time, number of CE1
+copies, last decoded HTT type, pending peer deletion and, on the outer
+deadline only, whether validated CE2 indices differ. The paired build
+also reports the first recovery after at least four consecutive radio
+NO ACKs and final totals per session. No DMA ownership, timeout, radio
+limits or packet contents change. Verify against the synthetic bus and
+a second paired slot before attributing a cause.

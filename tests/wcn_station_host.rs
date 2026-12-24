@@ -291,6 +291,22 @@ fn stale_join_failed_or_unconfirmed_refresh_has_no_fallback() {
 #[path = "../wcn_wifi/src/station_events.rs"] mod station_events;
 
 #[test]
+fn first_success_after_a_long_no_ack_run_is_reported_once_per_session() {
+    for (count, first, success, elapsed) in [(8, 12, 100_012, 100_000), (4, usize::MAX - 2, 5, 8)] {
+        let mut gap = station_events::DataGap::default();
+        for _ in 0..2 {
+            for _ in 0..3 { assert_eq!(gap.completed(false, || 1), None); }
+            assert_eq!(gap.completed(true, || 10), None);
+        }
+        for i in 0..count { assert_eq!(gap.completed(false, || first.wrapping_add(i as usize)), None); }
+        assert_eq!(gap.completed(true, || success), Some((count, elapsed)));
+        for success in [true, false, false, false, false, true] {
+            assert_eq!(gap.completed(success, || panic!("already reported")), None);
+        }
+    }
+}
+
+#[test]
 fn expired_call_keeps_the_event_for_the_next_receiver() {
     use wlanfm::{Cause, Event, Happened::*};
     for happened in [ScanDone, LinkUp, LinkDown] {
