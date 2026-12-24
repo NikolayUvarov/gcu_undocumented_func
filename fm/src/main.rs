@@ -18,8 +18,9 @@ use fm::panel::{self, Entry};
 use mind::abi::*;
 use mind::fs::{self, Error, File};
 use mind::idl::loader;
-use mind::input::KeyOrPointer;
+use mind::input::{Input, KeyOrPointer};
 use mind::ipc::Endpoint;
+use mind::keys::Key;
 use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
 
@@ -252,7 +253,12 @@ fn main(info: &'static mind::BootInfo) {
             let since = mind::time::uptime_ms();
             while fm.busy() && mind::time::uptime_ms() - since < 100 { fm.work(&mut disk); }
             if !fm.busy() { mind::println!("[FM] {}", fm.status()); } // finished, or waiting for an answer
-            match mind::input::read_key() { Some(key) => KeyOrPointer::Key(key), None => continue }
+            // A press stops the job as Esc does (000-APP-0304).
+            match mind::input::read_input() {
+                Some(Input::Key(event)) => match Key::from_event(event.to_word()) { Some(key) => KeyOrPointer::Key(key), None => continue },
+                Some(Input::Pointer(pointer)) => KeyOrPointer::Pointer(pointer),
+                None => continue,
+            }
         } else {
             // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
             match mind::input::wait_key_pointer_or_modifiers(fm.modifiers) { Some(input) => input, None => continue }

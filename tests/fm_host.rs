@@ -763,9 +763,9 @@ fn the_mouse_in_panels_viewer_and_key_bar() {
     assert_eq!(fm.pointer(3, 29, POINTER_LEFT, 0, 8000, &mut disk), Outcome::Redraw);
     assert!(fm.status().contains("DIALOG=HELP"), "{}", fm.status());
     fm.pointer(3, 29, 0, 0, 8010, &mut disk);
-    assert_eq!(fm.pointer(40, 10, POINTER_LEFT, 0, 8100, &mut disk), Outcome::Ignored, "a dialog is open");
+    assert_eq!(fm.pointer(40, 10, POINTER_LEFT, 0, 8100, &mut disk), Outcome::Redraw, "a press closes the help (000-APP-0304)");
     fm.pointer(40, 10, 0, 0, 8110, &mut disk);
-    fm.key(code(KEY_ESC), &mut disk);
+    assert_eq!((fm.dialog.is_none(), fm.active), (true, 1), "and does nothing to the panel under it");
     fm.modifiers = MOD_ALT;
     fm.pointer(3, 29, POINTER_LEFT, 0, 8200, &mut disk);
     fm.pointer(3, 29, 0, 0, 8210, &mut disk);
@@ -1569,4 +1569,110 @@ fn files_searched_from_the_editor() {
     run(&mut fm, &mut disk);
     let screen = draw(&mut fm, 100, 30);
     assert!(screen_has(&screen, " docs/old/notes.md:1: old") && screen_has(&screen, "1 line in 1 of "), "{:#?}", screen);
+}
+
+// A press on words of the screen, the lowest of them, and the button let go.
+fn on(fm: &mut Fm, disk: &mut dyn Disk, words: &str) -> Outcome {
+    let screen = draw(fm, 100, 30);
+    let (x, y) = screen.iter().enumerate().rev().find_map(|(y, line)| line.find(words).map(|at| (line[..at].chars().count() + 1, y))).unwrap_or_else(|| panic!("no {words}: {screen:#?}"));
+    let outcome = fm.pointer(x, y, POINTER_LEFT, 0, 0, disk);
+    fm.pointer(x, y, 0, 0, 0, disk);
+    outcome
+}
+
+#[test]
+fn dialogs_and_jobs_are_answered_by_the_mouse() {
+    // 000-APP-0304: fm without a key pressed once a dialog is open.
+    let mut disk = Mem::sample();
+    disk.dirs.push("data".into());
+    disk.add_file("data/big.bin", &vec![7u8; 200 * 1024]);
+    disk.add_file("data/half.bin", &vec![9u8; 100 * 1024]);
+    disk.add_file("data/note.txt", b"note");
+    disk.broken.push("data/half.bin".into());
+    disk.space.set(1 << 30);
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    // The volumes: a press takes one, the words at the foot close the list.
+    fm.key(alt_f2(), &mut disk);
+    on(&mut fm, &mut disk, "Esc: close");
+    assert!(fm.dialog.is_none() && fm.panels[1].path.is_empty());
+    fm.key(alt_f2(), &mut disk);
+    on(&mut fm, &mut disk, "RAM");
+    assert_eq!((fm.dialog.is_none(), fm.panels[1].path.as_str()), (true, "ram:"));
+    // Help and what fm says: a press anywhere.
+    fm.key(f(1), &mut disk);
+    draw(&mut fm, 100, 30);
+    assert_eq!((fm.pointer(3, 3, POINTER_LEFT, 0, 0, &mut disk), fm.dialog.is_none()), (Outcome::Redraw, true));
+    fm.pointer(3, 3, 0, 0, 0, &mut disk);
+    // A copy: where to, its stop asked and taken back, then stopped; the panels under it take no press.
+    fm.load(0, "data", Some("big.bin"), &mut disk);
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ Cancel ]");
+    assert!(fm.dialog.is_none() && fm.job.is_none());
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ OK ]");
+    fm.work(&mut disk);
+    draw(&mut fm, 100, 30);
+    assert_eq!((fm.pointer(2, 2, POINTER_LEFT, 0, 0, &mut disk), fm.busy()), (Outcome::Ignored, true));
+    fm.pointer(2, 2, 0, 0, 0, &mut disk);
+    on(&mut fm, &mut disk, "Esc: stop");
+    assert!(!fm.busy() && fm.status().contains(":ASKING"), "{}", fm.status());
+    on(&mut fm, &mut disk, "[ Continue ]");
+    assert!(fm.busy());
+    on(&mut fm, &mut disk, "Esc: stop");
+    on(&mut fm, &mut disk, "[ Stop ]");
+    assert!(fm.job.is_none() && fm.notice.as_deref().unwrap().starts_with("Stopped:"), "{:?}", fm.notice);
+    // What is there already: not written over, then written over.
+    let whole = || vec![7u8; 200 * 1024];
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ OK ]");
+    on(&mut fm, &mut disk, "[ Cancel ]");
+    assert!(fm.dialog.is_none() && fm.job.is_none());
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ OK ]");
+    on(&mut fm, &mut disk, "[ Overwrite ]");
+    run(&mut fm, &mut disk);
+    assert_eq!(disk.file("ram:big.bin").unwrap(), whole());
+    // A file that cannot be read: once more, then left out.
+    fm.panels[0].arrange(Some("half.bin"));
+    fm.key(f(5), &mut disk);
+    on(&mut fm, &mut disk, "[ OK ]");
+    run(&mut fm, &mut disk);
+    on(&mut fm, &mut disk, "[ Retry ]");
+    run(&mut fm, &mut disk);
+    assert!(fm.status().contains(":FAILED"), "{}", fm.status());
+    on(&mut fm, &mut disk, "[ Skip ]");
+    run(&mut fm, &mut disk);
+    assert!(fm.job.is_none() && disk.file("ram:half.bin").is_none());
+    // Files found: the wheel, a press on a word, one that goes to a file and one that takes it; the results stay under the file viewed from them.
+    fm.key(alt_f(7), &mut disk);
+    clear_line(&mut fm, &mut disk);
+    typed(&mut fm, &mut disk, "*.txt *.bin");
+    on(&mut fm, &mut disk, "[ OK ]");
+    assert!(fm.status().contains("DIALOG=RESULTS"), "{}", fm.status());
+    draw(&mut fm, 100, 30);
+    while !matches!(&fm.dialog, Some(fm::Dialog::Results { found, list, .. }) if found[list.selected].ends_with("note.txt")) { assert_eq!(fm.pointer(50, 12, 0, 1, 0, &mut disk), Outcome::Redraw); }
+    on(&mut fm, &mut disk, "F3: view");
+    assert!(fm.viewing() && screen_has(&draw(&mut fm, 100, 30), "note"));
+    assert_eq!(fm.pointer(5, 5, POINTER_LEFT, 0, 0, &mut disk), Outcome::Ignored);
+    fm.pointer(5, 5, 0, 0, 0, &mut disk);
+    fm.key(code(KEY_ESC), &mut disk);
+    assert!(fm.status().contains("DIALOG=RESULTS"));
+    on(&mut fm, &mut disk, "data/big.bin");
+    assert!(matches!(&fm.dialog, Some(fm::Dialog::Results { found, list, .. }) if found[list.selected].ends_with("big.bin")), "{}", fm.status());
+    on(&mut fm, &mut disk, "data/big.bin");
+    assert_eq!((fm.dialog.is_none(), fm.panels[0].current().unwrap().name.as_str()), (true, "big.bin"));
+    // A new directory, and what was made taken away.
+    fm.key(f(7), &mut disk);
+    typed(&mut fm, &mut disk, "made");
+    on(&mut fm, &mut disk, "[ OK ]");
+    assert!(disk.dirs.iter().any(|dir| dir == "data/made"), "{:?}", disk.dirs);
+    fm.panels[0].arrange(Some("made"));
+    fm.key(f(8), &mut disk);
+    on(&mut fm, &mut disk, "[ Cancel ]");
+    assert!(fm.dialog.is_none() && fm.job.is_none());
+    fm.key(f(8), &mut disk);
+    on(&mut fm, &mut disk, "[ Delete ]");
+    run(&mut fm, &mut disk);
+    assert!(!disk.dirs.iter().any(|dir| dir == "data/made"));
 }

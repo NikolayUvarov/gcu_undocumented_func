@@ -1,6 +1,6 @@
 //! The editor: its open files in one pane or two, keys (docs/tools §4.2), dialogs and drawing. It does no I/O: files and
 //! directories are asked of the program with an `Outcome`, which reports back with `saved`, `open`, `listed` or `refused`.
-use crate::abi::{KEY_DOWN, KEY_F1, KEY_UP, POINTER_LEFT};
+use crate::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, MOD_ALT, MOD_SHIFT, POINTER_LEFT};
 use crate::buffer::Refused;
 use crate::chooser::{parent, same, Chooser, Chosen, Entry};
 use crate::document::{Changed, Document};
@@ -8,7 +8,7 @@ use crate::across::{Across, Files, State};
 use crate::find::{self, Asking, Finder, Purpose, Query, Told, ANSWERS};
 use crate::keys::{self, Code, Key};
 use crate::regex::{Regex, Replacement};
-use crate::tui::widgets::{dialog, fkey_at, fkey_bar, input_dialog, message, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
+use crate::tui::widgets::{dialog, fkey_at, fkey_bar, input_dialog, message, Buttons, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::format;
 use alloc::string::String;
@@ -100,7 +100,7 @@ pub struct Editor {
     // The screen last drawn; where a dialog's list is on it; the tabs, each from a column to one before another.
     size: (usize, usize),
     rows: Rect,
-    buttons_at: [usize; ANSWERS.len() + 1], // the columns the answers begin at when a replacement asks
+    foot: Buttons, // the open dialog's, as they were drawn
     tabs: Vec<(usize, usize, usize)>,
     /// The modifiers held (MOD_*, `mind::input::modifiers`): the key bar shows what the keys do with them.
     pub modifiers: u8,
@@ -117,7 +117,7 @@ impl Editor {
     pub fn new(text: Vec<u8>, path: &str, read_only: bool) -> Self {
         Self { files: alloc::vec![Document::new(text, path, read_only)], panes: [0; 2], active: 0, split: Split::None, areas: [Rect::new(0, 1, 80, 20); 2], root: String::from(parent(path)), overwrite: false, tab: 4,
                clipboard: Vec::new(), system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, notice: read_only.then(|| String::from(Refused::ReadOnly.text())), done: false, earlier: Vec::new(), with: String::new(), across: None, names: String::new(), within: None, going: None, stop: || false,
-               size: (80, 22), rows: Rect::default(), buttons_at: [0; ANSWERS.len() + 1], tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, colours: true, then: Then::Stay }
+               size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, colours: true, then: Then::Stay }
     }
 
     /// The file the keys go to.
@@ -557,18 +557,27 @@ impl Editor {
         Outcome::Redraw
     }
 
-    // The mouse in a dialog with a list: a press takes a row, the wheel moves along it. The others take keys only.
+    // The key a button of the dialog stands for, or the words at its foot (000-APP-0304).
+    fn foot_key(&mut self, x: usize, y: usize) -> Option<Key> {
+        let foot = self.foot;
+        match self.dialog.as_mut()? {
+            Dialog::Ask(asking) => foot.choose(x, y, &mut asking.button),
+            Dialog::Unsaved(selected, _) => foot.choose(x, y, selected),
+            Dialog::Found if self.across.as_ref().is_some_and(|across| across.state == State::Running) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_ESC, 0), (KEY_F1 + 2, MOD_ALT)]),
+            Dialog::Found => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 2, MOD_SHIFT)]),
+            // Read, and closed by a press anywhere.
+            Dialog::Help => Some(Key(keys::event(KEY_ESC, 0, 0))),
+            _ => foot.answer(x, y),
+        }
+    }
+
+    // The mouse in a dialog: a press on a button does what its key does, in a list it takes a row, the wheel moves along it.
     fn dialog_pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32) -> Outcome {
+        if let Some(key) = if pressed { self.foot_key(x, y) } else { None } { return self.dialog_key(key); }
         let (files, rows) = (self.files.len(), self.rows);
         let (list, len) = match &mut self.dialog {
             Some(Dialog::Files(list)) => (list, files),
             Some(Dialog::Find(finder)) => return if pressed && finder.press(y) { Outcome::Redraw } else { Outcome::Ignored },
-            Some(Dialog::Ask(_)) => {
-                let answer = (0..ANSWERS.len()).find(|&i| x >= self.buttons_at[i] && x < self.buttons_at[i + 1]).filter(|_| pressed && y + 1 == self.size.1);
-                let Some(answer) = answer else { return Outcome::Ignored };
-                if let Some(Dialog::Ask(asking)) = self.dialog.take() { self.answer(asking, answer); }
-                return Outcome::Redraw;
-            }
             Some(Dialog::Found) => match &mut self.across { Some(across) => { let len = across.places.len(); (&mut across.list, len) } None => return Outcome::Ignored },
             Some(Dialog::Choose(chooser)) => {
                 let Some(chosen) = chooser.pointer(x, y, pressed, wheel) else { return Outcome::Ignored };
@@ -800,31 +809,29 @@ impl Editor {
     fn draw_dialog(&mut self, grid: &mut Grid, theme: &Theme) -> Option<Option<(usize, usize)>> {
         let path = self.file().path.clone();
         let rows = |of: usize| of.clamp(1, grid.rows.saturating_sub(8).max(1));
+        self.foot = Buttons::default();
         Some(match self.dialog.as_mut()? {
-            Dialog::Help => { message(grid, "edit — keys", &HELP, &["OK"], 0, theme); None }
-            Dialog::Find(finder) => finder.draw(grid, theme),
+            Dialog::Help => { self.foot = message(grid, "edit — keys", &HELP, &["OK"], 0, theme); None }
+            Dialog::Find(finder) => { let (cursor, foot) = finder.draw(grid, theme); self.foot = foot; cursor }
             Dialog::Ask(asking) => {
                 let y = grid.rows - 1;
                 grid.fill(Rect::new(0, y, grid.cols, 1), ' ', theme.status);
-                let mut x = 1 + grid.text(1, y, "Replace this?", theme.status) + 1;
-                for (index, name) in ANSWERS.iter().enumerate() {
-                    self.buttons_at[index] = x;
-                    x += grid.text(x, y, &format!("[ {} ]", name), if index == asking.button { theme.menu_selected } else { theme.status }) + 1;
-                }
-                self.buttons_at[ANSWERS.len()] = x;
+                let x = 1 + grid.text(1, y, "Replace this?", theme.status) + 1;
+                self.foot = Buttons::draw(grid, x, y, &ANSWERS, Some(asking.button), theme.status, theme.menu_selected);
                 None
             }
-            Dialog::Goto(line) => Some(input_dialog(grid, "Go to line", "Line number:", line, 40, theme)),
-            Dialog::SaveAs(line, _) => Some(input_dialog(grid, "Save as", "File (ram:..., data/...):", line, 60, theme)),
+            Dialog::Goto(line) => { let (cursor, foot) = input_dialog(grid, "Go to line", "Line number:", line, 40, theme); self.foot = foot; Some(cursor) }
+            Dialog::SaveAs(line, _) => { let (cursor, foot) = input_dialog(grid, "Save as", "File (ram:..., data/...):", line, 60, theme); self.foot = foot; Some(cursor) }
             Dialog::Unsaved(selected, _) => {
                 let question = format!("Save {}?", if path.is_empty() { "it" } else { &path });
-                message(grid, "edit", &["The text has changed.", &question], &["Save", "Don't save", "Cancel"], *selected, theme);
+                self.foot = message(grid, "edit", &["The text has changed.", &question], &["Save", "Don't save", "Cancel"], *selected, theme);
                 None
             }
             Dialog::Files(list) => {
                 let height = rows(self.files.len());
-                let inner = dialog(grid, "Open files", 64, height + 2, theme);
-                self.rows = Rect::new(inner.x, inner.y, inner.w, inner.h.min(height));
+                let inner = dialog(grid, "Open files", 64, height + 4, theme);
+                self.rows = Rect::new(inner.x, inner.y, inner.w, inner.h.saturating_sub(2).min(height));
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), inner.w.saturating_sub(2), &["Enter: show it", "Esc: close"], theme.dialog);
                 list.scroll(self.files.len(), self.rows.h);
                 for (row, (index, file)) in self.files.iter().enumerate().skip(list.top).take(self.rows.h).enumerate() {
                     let text = format!(" {} {}", if file.buffer.modified() { '*' } else { ' ' }, if file.path.is_empty() { "(new)" } else { &file.path });
@@ -853,8 +860,8 @@ impl Editor {
                         grid.put(inner.x + start + at, y, c, if !chosen && at >= place.found.0 && at < place.found.1 { theme.dialog_frame } else { style });
                     }
                 }
-                let hint = if across.state == State::Running { "Enter: go there; Esc: stop; Alt+F3: later" } else { "Enter: go there; Shift+F3: search again; Esc: close" };
-                grid.text_max(inner.x + 1, inner.bottom().saturating_sub(1), hint, width, theme.dialog);
+                let words = if across.state == State::Running { ["Enter: go there", "Esc: stop", "Alt+F3: later"] } else { ["Enter: go there", "Shift+F3: search again", "Esc: close"] };
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), width, &words, theme.dialog);
                 None
             }
             Dialog::Choose(chooser) => Some(chooser.draw(grid, rows(grid.rows), "No files here: a name makes one", theme)),

@@ -18,7 +18,7 @@ use mind::abi::{BootInfo, POINTER_LEFT};
 use mind::input::Pointer;
 use mind::keys::{Code, Key};
 use mind::picture::Picture;
-use mind::tui::widgets::{dialog, input_dialog, Edit, InputLine, ListState};
+use mind::tui::widgets::{dialog, input_dialog, Buttons as Foot, Edit, InputLine, ListState};
 use mind::tui::{Cell, Grid, Line, Rect, Style, Terminal, DARK};
 
 /// What a key or a press on the screen asks for.
@@ -61,14 +61,14 @@ struct Drawn { x: usize, y: usize, cols: usize, rows: usize, lines: core::ops::R
 /// The text being read.
 pub struct Reading { pub title: String, pub book: Box<dyn Book>, pub pager: Pager, pub kept: Kept, pub hit: Option<Hit> }
 
-pub struct View { term: Terminal, over: Over, /** What became of the last thing asked, until the next. */ pub said: String, shelf: ListState, button: Press, links: Vec<Linked>, hyphens: Hyphens, pictures: Pictures, drawn: Vec<Drawn>, /** The pointer's cell. */ at: Option<(usize, usize)> }
+pub struct View { term: Terminal, over: Over, /** What became of the last thing asked, until the next. */ pub said: String, shelf: ListState, button: Press, links: Vec<Linked>, hyphens: Hyphens, pictures: Pictures, drawn: Vec<Drawn>, /** The pointer's cell. */ at: Option<(usize, usize)>, /** The buttons under a line that is asked for. */ foot: Foot }
 
 impl View {
     pub fn open(info: &BootInfo) -> Option<Self> {
         let mut term = Terminal::open(info, "read")?;
         mind::input::pointer(true);
         term.show_pointer(true);
-        Some(Self { term, over: Over::Nothing, said: String::new(), shelf: ListState::default(), button: Press::default(), links: Vec::new(), hyphens: Hyphens::new(), pictures: Pictures::default(), drawn: Vec::new(), at: None })
+        Some(Self { term, over: Over::Nothing, said: String::new(), shelf: ListState::default(), button: Press::default(), links: Vec::new(), hyphens: Hyphens::new(), pictures: Pictures::default(), drawn: Vec::new(), at: None, foot: Foot::default() })
     }
 
     pub fn title(&mut self, title: &str) { self.term.set_title(title); }
@@ -166,6 +166,7 @@ impl View {
                 self.over = Over::Nothing;
                 return if (from..rows.saturating_sub(1)).contains(&p.y) { buttons::at(READING, cols, p.x, p.y - from) } else { None };
             }
+            Over::Asked(..) if self.foot.at(p.x, p.y).is_some() => return self.foot.answer(p.x, p.y).and_then(|key| self.key(key)),
             Over::Asked(..) => { if !area.centered(ASKED.0, ASKED.1).contains(p.x, p.y) { self.done(); } return None; }
             Over::List(_, rows, state) => {
                 let inner = list_area(area, rows).inner();
@@ -343,7 +344,8 @@ impl View {
             }
             Over::Asked(what, line) => {
                 let (title, prompt) = if *what == Act::Find { ("Find", "Words to find, in any case:") } else { ("Go to", "How far through the text, in %:") };
-                cursor = Some(input_dialog(&mut grid, title, prompt, line, ASKED.0, &theme));
+                let (at, foot) = input_dialog(&mut grid, title, prompt, line, ASKED.0, &theme);
+                (cursor, self.foot) = (Some(at), foot);
             }
             Over::List(what, rows, state) => {
                 let area = list_area(grid.area(), rows);

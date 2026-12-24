@@ -2731,6 +2731,21 @@ def status_line(vm, text, timeout=8, raw=False, whole=False):
     raise AssertionError(f"Timeout waiting for the line {text!r}: {vm.output[-3000:]}")
 
 
+def press_words(vm, words):
+    """The mouse pressed on words of the screen, the lowest of them, and let go: where the log was before it
+    (000-APP-0304: the buttons of dialogs)."""
+    found = [(row, line.find(canon(words))) for row, line in enumerate(screen_text(vm)) if canon(words) in line]
+    assert found, (words, screen_text(vm))
+    vm.serial(enter=False)
+    start = len(vm.log)
+    vm.tablet_at((found[-1][1] + len(words) // 2) * 8 + 4, found[-1][0] * 16 + 8)
+    time.sleep(.1)
+    vm.tablet_click()
+    time.sleep(.3)
+    vm.serial(enter=False)
+    return start
+
+
 def logged(vm, start, text, timeout=8):
     # The log from `start` once a whole line with `text` came: what a program printed while the harness was in the QEMU
     # monitor (where `expect` and `serial` drop the output) counts too.
@@ -12286,7 +12301,10 @@ def gallery_check(args):
             thrown = re.search(r"TO THE TRASH: (data/photos/trash/\d{4}-\d\d-\d\d phone\.jpg)", text)[1]
             asked(b"n", "")
             vm.send_bytes(b"\x7f" * 10)
-            asked("Берег\r".encode(), "[GALLERY] RENAMED: data/photos/Берег.PNG")
+            # The button under the name, by the mouse (000-APP-0304).
+            vm.send_bytes("Берег".encode())
+            time.sleep(.3)
+            vm.logged("[GALLERY] RENAMED: data/photos/Берег.PNG", press_words(vm, "[ OK ]"))
             asked(b"g", "")
             asked(b"t", "[GALLERY] THUMBNAILS: 5 MADE, ")
             assert (words(title), words(foot)) == (canon("The trash: 1 picture"), canon("phone.jpg   24×40   1 KB   23 December 2026 12:00   30 days left")), (words(title), words(foot))
@@ -17406,7 +17424,14 @@ def rec_list_check(args):
             shown("there is a recording of that name")
             vm.send_bytes(b"n")
             time.sleep(.3)
-            key(b"\x7f" * 18 + "Разговор 1".encode() + b"\r", f"[REC] {name} IS NOW Разговор 1.wav")
+            # Given up, then given, by the buttons under the name (000-APP-0304).
+            press_words(vm, "[ Cancel ]")
+            shown(name)
+            vm.send_bytes(b"n")
+            time.sleep(.3)
+            vm.send_bytes(b"\x7f" * 18 + "Разговор 1".encode())
+            time.sleep(.3)
+            vm.logged(f"[REC] {name} IS NOW Разговор 1.wav", press_words(vm, "[ OK ]"))
             shown("Разговор 1.wav", "0:30  mono · 2 marks", "Recordings: 2, ")
             key(b"d", "[REC] Разговор 1.wav INTO THE TRASH")
             shown("Recordings: 1, ")
@@ -30195,6 +30220,56 @@ def tablet_suite(vm, wav):
     time.sleep(.3)
     click(159, 49, "[VIEW] DONE")
     vm.expect("SHELL RESUMED.")
+    # The buttons of dialogs (000-APP-0304): a file saved under a name, a directory made, a
+    # line gone to and a book left unsaved, each answered by the mouse.
+    vm.send("edit ram:quit.txt\n")
+    vm.expect("[EDIT] READY")
+    time.sleep(.3)
+    vm.send_bytes(b"mouse\x1b[21~")
+    time.sleep(.5)
+    press_words(vm, "[ Cancel ]")
+    vm.send_bytes(b"\x1b[12;2~")
+    time.sleep(.5)
+    vm.send_bytes(b"\x7f" * 20 + b"ram:pressed.txt")
+    time.sleep(.3)
+    logged(vm, press_words(vm, "[ OK ]"), "[EDIT] SAVED 5 BYTES TO ram:pressed.txt")
+    vm.send_bytes(b"x\x1b[21~")
+    time.sleep(.5)
+    logged(vm, press_words(vm, "[ Don't save ]"), "[EDIT] DONE")
+    vm.expect("SHELL RESUMED.")
+    vm.send("fm ram:\n")
+    vm.expect("[FM] READY")
+    time.sleep(.3)
+    vm.send_bytes(b"\x1b[18~")
+    time.sleep(.3)
+    vm.send_bytes(b"made")
+    time.sleep(.3)
+    logged(vm, press_words(vm, "[ OK ]"), "CURRENT=made ")
+    vm.send_bytes(b"\x1b[21~")
+    logged(vm, 0, "[FM] DONE")
+    vm.expect("SHELL RESUMED.")
+    listing = vm.command("ls ram:")
+    assert "pressed.txt" in listing and "made" in listing, listing
+    require(vm.command("cat ram:pressed.txt"), "mouse")
+    vm.send("view kernel.elf\n")
+    vm.expect("[VIEW] OPEN")
+    time.sleep(.3)
+    vm.send_bytes(b"\x1bOS")
+    time.sleep(.3)
+    vm.send_bytes(b"\x1b[15~")
+    time.sleep(.3)
+    vm.send_bytes(b"1000")
+    time.sleep(.3)
+    logged(vm, press_words(vm, "[ OK ]"), "[VIEW] TOP 0x1000")
+    click(159, 49, "[VIEW] DONE")
+    vm.expect("SHELL RESUMED.")
+    vm.send("calc ram:left.ods\n")
+    vm.expect("[CALC] READY")
+    time.sleep(.3)
+    vm.send_bytes(b"12\r\x1b[21~")
+    time.sleep(.5)
+    logged(vm, press_words(vm, "[ Do not save ]"), "[CALC] DONE")
+    vm.expect("SHELL RESUMED.")
     # wm: top in the top right quarter; its [▲] maximizes it, [×] next to the screen's right edge closes it.
     start = len(vm.log)
     vm.send("wm fm, top\n")
@@ -30350,7 +30425,7 @@ def tablet_suite(vm, wav):
     loud = [i for i, sample in enumerate(left) if sample]
     assert loud, "beep from the menu: no sound"
     beep_demo_tones(left, rate, loud[0])
-    print("PASS: tablet: the VirtIO tablet's positions; fm clicked through it, 10 Quit in the bottom right corner; edit's File > Quit and view's 10 Quit clicked; wm's [▲] and [×] at the screen's right edge; "
+    print("PASS: tablet: the VirtIO tablet's positions; fm clicked through it, 10 Quit in the bottom right corner; edit's File > Quit and view's 10 Quit clicked; the buttons of dialogs pressed (000-APP-0304): a name to save under, a text and a book left unsaved, a directory made, a place gone to; wm's [▲] and [×] at the screen's right edge; "
           "the desktop menu opened by a right click, a program started from its Clocks submenu; the top bar clicked (help, run); uptime in a console window; "
           "beep from the menu: its lines in its console window, its tones in the WAV; play from the menu with nothing to play says so in its window (268-APP-0269); a window dragged by its title marked until the release", flush=True)
 

@@ -38,7 +38,7 @@ use mind::abi::{BootInfo, POINTER_LEFT, POINTER_RIGHT};
 use mind::input::{Input, Pointer};
 use mind::keys::{Code, Key};
 use mind::picture;
-use mind::tui::widgets::{input_dialog, Edit, InputLine};
+use mind::tui::widgets::{input_dialog, Buttons as Foot, Edit, InputLine};
 use mind::tui::DARK;
 use film::{clock, Film};
 use thumbs::{Thumb, Thumbs};
@@ -83,7 +83,7 @@ struct Gallery {
     /// What is shown of the list, in its order: a thumbnail for each file, how they lie, the one chosen, the first line.
     thumbs: Vec<Thumb>, layout: Layout, chosen: usize, top: usize, making: Thumbs, told: bool,
     view: Option<View>, bars: bool,
-    asked: Option<InputLine>, /** The file that goes for good when it is asked for once more. */ sure: Option<String>,
+    asked: Option<InputLine>, /** The buttons under it. */ foot: Foot, /** The file that goes for good when it is asked for once more. */ sure: Option<String>,
     said: String, held: Option<Held>, /** When the next picture of the slide show comes; a video plays to its end first. */ slide: Option<u64>,
     /// What the line under a video showed last: whether it plays, the second, and the pixel its place is at.
     at: (bool, u64, usize),
@@ -108,7 +108,7 @@ fn main(boot: &'static BootInfo) {
     let writes = files::confine(base);
     let Some(canvas) = Canvas::open(boot, ((boot.width * 3 / 4).clamp(320, 1100), (boot.height * 3 / 4).clamp(240, 760)), "gallery") else { mind::println!("[GALLERY] NO SCREEN"); return };
     let mut gallery = Gallery { canvas, dirs, flat: named.is_some(), single: named.is_some(), pictures: Vec::new(), trash: Vec::new(), in_trash: false, order: Order::Date, thumbs: Vec::new(), layout: Layout::default(), chosen: 0, top: 0, making: Thumbs::new(), told: false,
-        view: None, bars: true, asked: None, sure: None, said: String::new(), held: None, slide: None, at: Default::default() };
+        view: None, bars: true, asked: None, foot: Foot::default(), sure: None, said: String::new(), held: None, slide: None, at: Default::default() };
     if !writes { gallery.said = String::from("this place is only read"); }
     gallery.look();
     thumbs::cut();
@@ -498,7 +498,13 @@ impl Gallery {
     fn released(&mut self, held: Held, at: (usize, usize)) -> bool {
         self.said.clear();
         if self.stop() { return false; }
-        if self.asked.is_some() { if !held.moved { self.answered(None); self.draw(); } return false; }
+        // A button under the line asked for, or it is left.
+        if self.asked.is_some() {
+            if held.moved { return false; }
+            if let Some(key) = self.foot.answer(at.0 / 8, at.1 / 16) { self.key(key); } else { self.answered(None); }
+            self.draw();
+            return false;
+        }
         // Its line: where the button comes up is where the video goes on.
         let line = self.area().1;
         if self.view.is_some() && self.is_film() && self.bars && (line..line + PLACE).contains(&held.from.1) { self.seek(at.0); self.draw(); return false; }
@@ -522,7 +528,7 @@ impl Gallery {
 
     fn draw(&mut self) {
         match self.view.is_some() { true => self.draw_view(), false => self.draw_grid() }
-        if let Some(line) = &mut self.asked { self.canvas.dialog(|grid| { let width = grid.cols.min(56); input_dialog(grid, " A new name ", "Enter gives it, Esc leaves the old one", line, width, &DARK) }); }
+        if let Some(line) = &mut self.asked { self.foot = self.canvas.dialog(|grid| { let width = grid.cols.min(56); input_dialog(grid, " A new name ", "Enter gives it, Esc leaves the old one", line, width, &DARK) }).1; }
         self.canvas.show_all();
     }
 

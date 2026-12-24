@@ -1595,7 +1595,7 @@ fn charts_are_made_and_shown() {
     assert_eq!(enter(&mut s), Outcome::Chart(second));
     let bounds = |s: &Screen| s.work.book.chart(second).unwrap().1.bounds;
     assert_eq!((of(&s, second).3.as_deref(), bounds(&s)), (Some("A1:B4"), chart::Bounds { from: Some(-5.0), to: None, step: Some(2.5) }));
-    // Nothing changed: no step; and a press on the list shows it.
+    // Nothing changed: no step; and a press on the list goes to it, another one shows it (000-APP-0304).
     let steps = s.work.steps();
     press(&mut s, f(11));
     press(&mut s, KEY_DOWN);
@@ -1605,6 +1605,7 @@ fn charts_are_made_and_shown() {
     press(&mut s, f(11));
     let (lines, ..) = draw(&mut s, 80, 25);
     let row = lines.iter().position(|line| line.contains("Chart 2")).unwrap();
+    assert_eq!((s.pointer(20, row, POINTER_LEFT, 0, 0), s.status().contains("DIALOG=CHARTS")), (Outcome::Redraw, true));
     s.pointer(20, row, 0, 0, 0);
     assert_eq!(s.pointer(20, row, POINTER_LEFT, 0, 0), Outcome::Chart(second));
     s.pointer(20, row, 0, 0, 0);
@@ -1722,4 +1723,107 @@ fn what_a_script_asks_for() {
     assert_eq!((script::sheet_of(&book, None), script::sheet_of(&book, Some("MY sheet"))), (Ok(main), Ok(other)));
     assert_eq!(script::sheet_of(&book, Some("Third")), Err("there is no sheet Third".into()));
     assert_eq!(String::from_utf8(csv::write(&book, main, manner)).unwrap(), "Tea,2.5,2026-12-24\n\"two\twords\nhere\",0.3333333333333333,2026-12-25,#DIV/0!\n\n,0.12\n");
+}
+
+// A press on words of the screen, the lowest of them, and the button let go.
+fn on(s: &mut Screen, words: &str) -> Outcome {
+    let (screen, ..) = draw(s, 80, 25);
+    let (x, y) = screen.iter().enumerate().rev().find_map(|(y, line)| line.find(words).map(|at| (line[..at].chars().count() + 1, y))).unwrap_or_else(|| panic!("no {words}: {screen:#?}"));
+    let outcome = s.pointer(x, y, POINTER_LEFT, 0, 0);
+    s.pointer(x, y, 0, 0, 0);
+    outcome
+}
+
+#[test]
+fn dialogs_are_answered_by_the_mouse() {
+    // 000-APP-0304. A changed book: each answer, and a press beside them that is none.
+    let changed = || { let mut s = new(); typed(&mut s, "1\n"); press(&mut s, f(10)); s };
+    let mut s = changed();
+    on(&mut s, "[ Cancel ]");
+    assert!(!s.status().contains("DIALOG"));
+    assert_eq!(on(&mut changed(), "[ Do not save ]"), Outcome::Quit);
+    let mut s = changed();
+    on(&mut s, "[ Save ]");
+    assert!(s.status().contains("DIALOG=SAVEAS"), "a name is asked for: {}", s.status());
+    let mut s = changed();
+    draw(&mut s, 80, 25);
+    assert_eq!((s.pointer(2, 3, POINTER_LEFT, 0, 0), s.status().contains("DIALOG")), (Outcome::Ignored, true));
+    // A form: its fields and its buttons.
+    let mut s = new();
+    typed(&mut s, "5\n12\n-4\n");
+    press(&mut s, f(5));
+    typed(&mut s, "C7");
+    on(&mut s, "[ OK ]");
+    assert_eq!(selected(&s), "C7");
+    press(&mut s, f(5));
+    typed(&mut s, "D9");
+    on(&mut s, "[ Cancel ]");
+    assert_eq!((selected(&s).as_str(), s.status().contains("DIALOG")), ("C7", false));
+    // Formats: a press takes one, or the one that was typed is taken, or none.
+    goto(&mut s, "A1");
+    menu(&mut s, 4, 0);
+    assert!(s.status().contains("DIALOG=FORMATS"), "{}", s.status());
+    on(&mut s, "[ Cancel ]");
+    assert_eq!(shown(&s, "A1"), "5");
+    menu(&mut s, 4, 0);
+    typed(&mut s, "0.000");
+    on(&mut s, "[ OK ]");
+    assert_eq!(shown(&s, "A1"), "5.000");
+    // Conditions: the kinds, back and on; one that was made is gone to, then changed or taken away.
+    goto(&mut s, "A1:A3");
+    menu(&mut s, 4, 4);
+    on(&mut s, "A new one for A1:A3");
+    assert!(s.status().contains("DIALOG=CONDITIONS"), "the row the list begins at is taken at once: {}", s.status());
+    on(&mut s, "Esc: back");
+    on(&mut s, "Enter: change");
+    on(&mut s, "Enter: take it");
+    assert!(s.status().contains("DIALOG=FORM"), "{}", s.status());
+    typed(&mut s, "3");
+    on(&mut s, "[ OK ]");
+    menu(&mut s, 4, 4);
+    on(&mut s, "Esc: close");
+    assert!(!s.status().contains("DIALOG"));
+    menu(&mut s, 4, 4);
+    on(&mut s, "A new one for");
+    assert!(s.status().contains("DIALOG=RULES"), "gone to: {}", s.status());
+    on(&mut s, "more than 3");
+    assert!(s.status().contains("DIALOG=RULES"), "gone to: {}", s.status());
+    on(&mut s, "more than 3");
+    assert!(s.status().contains("DIALOG=FORM"), "and changed: {}", s.status());
+    on(&mut s, "[ Cancel ]");
+    menu(&mut s, 4, 4);
+    on(&mut s, "Del: remove");
+    assert!(!seen(&mut s, "more than 3"));
+    // The file to open: none.
+    s.listed("ram:", vec![chooser::Entry { name: "a.csv".into(), dir: false }]);
+    on(&mut s, "[ Cancel ]");
+    assert!(!s.status().contains("DIALOG"), "{}", s.status());
+    // How a text is read.
+    let mut files = BTreeMap::from([(String::from("ram:t.csv"), b"a~b\n1~2\n".to_vec())]);
+    disk(&mut s, &mut files, Outcome::Open("ram:t.csv".into()));
+    let ask = |s: &mut Screen, files: &mut BTreeMap<String, Vec<u8>>| { let outcome = menu(s, 0, 5); disk(s, files, outcome); assert!(s.status().contains("DIALOG=TEXT"), "{}", s.status()); };
+    ask(&mut s, &mut files);
+    on(&mut s, "[ Leave it as it is ]");
+    assert_eq!((shown(&s, "A1").as_str(), s.status().contains("DIALOG")), ("a~b", false));
+    ask(&mut s, &mut files);
+    on(&mut s, "Another sign:");
+    typed(&mut s, "~");
+    on(&mut s, "[ Read it so ]");
+    assert_eq!((shown(&s, "B2").as_str(), s.status().contains("DIALOG")), ("2", false));
+    // A filter's conditions and its ticks.
+    let mut s = new();
+    typed(&mut s, "Name\nTea\nMilk\nTea\n");
+    goto(&mut s, "A1");
+    menu(&mut s, 5, 3);
+    menu(&mut s, 5, 4);
+    assert!(s.status().contains("DIALOG=FILTER"), "{}", s.status());
+    on(&mut s, "] Milk");
+    on(&mut s, "[ OK ]");
+    draw(&mut s, 80, 25);
+    assert_eq!(s.laid_rows(3), [0, 1, 3]);
+    menu(&mut s, 5, 4);
+    on(&mut s, "] Tea");
+    on(&mut s, "[ Cancel ]");
+    draw(&mut s, 80, 25);
+    assert_eq!(s.laid_rows(3), [0, 1, 3]);
 }
