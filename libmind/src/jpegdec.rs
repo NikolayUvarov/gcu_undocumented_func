@@ -56,31 +56,36 @@ fn idct8(i: [i64; 8]) -> [i64; 8] {
 
 fn descale(x: i64, n: u32) -> i64 { (x + (1 << (n - 1))) >> n }
 
-// 8 × 8 coefficients (natural order, dequantized) into samples, 0..=255. `flat`: no AC coefficient.
-fn idct(block: &[i32; 64], flat: bool, out: &mut [u8; 64]) {
-    if flat {
+// 8 × 8 coefficients (natural order, dequantized) into samples, 0..=255. `below`: the columns, a bit each, that may have a
+// coefficient under the first row. What has none but the first is the same all along: most of a picture is such.
+fn idct(block: &[i32; 64], below: u8, out: &mut [u8; 64]) {
+    if below == 0 && block[1..8].iter().all(|&c| c == 0) {
         out.fill((((block[0] as i64 + 4) >> 3) + 128).clamp(0, 255) as u8);
         return;
     }
     let mut work = [0i64; 64];
     for x in 0..8 {
-        let column: [i64; 8] = core::array::from_fn(|y| block[y * 8 + x] as i64);
-        if column[1..].iter().all(|&c| c == 0) {
-            for y in 0..8 { work[y * 8 + x] = column[0] << PASS1_BITS; }
+        if below >> x & 1 == 0 {
+            if block[x] != 0 { for y in 0..8 { work[y * 8 + x] = (block[x] as i64) << PASS1_BITS; } }
             continue;
         }
-        let t = idct8(column);
+        let t = idct8(core::array::from_fn(|y| block[y * 8 + x] as i64));
         for y in 0..8 { work[y * 8 + x] = descale(t[y], CONST_BITS - PASS1_BITS); }
     }
-    for y in 0..8 {
-        let t = idct8(core::array::from_fn(|x| work[y * 8 + x]));
-        for x in 0..8 { out[y * 8 + x] = (descale(t[x], CONST_BITS + PASS1_BITS + 3) + 128).clamp(0, 255) as u8; }
+    for (line, out) in work.chunks_exact(8).zip(out.chunks_exact_mut(8)) {
+        if line[1..].iter().all(|&c| c == 0) { out.fill((descale(line[0], PASS1_BITS + 3) + 128).clamp(0, 255) as u8); continue; }
+        let t = idct8(core::array::from_fn(|x| line[x]));
+        for (out, t) in out.iter_mut().zip(t) { *out = (descale(t, CONST_BITS + PASS1_BITS + 3) + 128).clamp(0, 255) as u8; }
     }
 }
 
-// A Huffman table: the largest code of each length and where its symbols start.
+/// The bits of a code looked up at once; few codes are longer.
+const LOOK: u32 = 9;
+
+// A Huffman table: the largest code of each length and where its symbols start; for the next `LOOK` bits the length and the
+// symbol of the code they begin with, 0 where it is longer or bad.
 #[derive(Clone)]
-struct Table { max: [i32; 18], offset: [i32; 17], symbols: Vec<u8> }
+struct Table { max: [i32; 18], offset: [i32; 17], symbols: Vec<u8>, fast: [u16; 1 << LOOK] }
 
 impl Table {
     fn new(counts: &[u8], symbols: &[u8]) -> Self {
@@ -93,50 +98,84 @@ impl Table {
             code <<= 1;
         }
         max[17] = i32::MAX;
-        Self { max, offset, symbols: symbols.to_vec() }
+        let mut table = Self { max, offset, symbols: symbols.to_vec(), fast: [0; 1 << LOOK] };
+        for bits in 0..1 << LOOK {
+            if let Some(Some((len, symbol))) = (1..=LOOK).find_map(|len| table.code((bits >> (LOOK - len)) as i32, len)) { table.fast[bits] = (len << 8) as u16 | symbol as u16; }
+        }
+        table
+    }
+    // The code of `len` bits, if it is one of that length; and in it its symbol, if it has one.
+    fn code(&self, code: i32, len: u32) -> Option<Option<(u32, u8)>> {
+        (code <= self.max[len as usize]).then(|| self.symbols.get((code + self.offset[len as usize]) as usize).map(|&symbol| (len, symbol)))
     }
 }
 
 // The entropy-coded data: bits, most significant first, with 0xFF 0x00 a 0xFF byte; a marker or the data's end stops
 // it, and zero bytes stand for what follows (`padded` of them), so a take past the data is seen.
-struct Bits<'a> { data: &'a [u8], at: usize, bit: u32, held: u32, marker: bool, padded: u32 }
+struct Bits<'a> { data: &'a [u8], at: usize, bit: u64, held: u32, marker: bool, padded: u32 }
 
 impl<'a> Bits<'a> {
     fn new(data: &'a [u8]) -> Self { Self { data, at: 0, bit: 0, held: 0, marker: false, padded: 0 } }
+    // At least 33 bits are held after it: a code and the value after it.
+    #[inline]
     fn fill(&mut self) {
-        while self.held <= 24 {
+        if self.held > 32 { return; }
+        if let Some(&four) = self.data.get(self.at..).and_then(|rest| rest.first_chunk::<4>()).filter(|_| !self.marker) {
+            let four = u32::from_be_bytes(four);
+            // None of them is 0xFF.
+            if (!four).wrapping_sub(0x0101_0101) & four & 0x8080_8080 == 0 {
+                self.bit |= (four as u64) << (32 - self.held);
+                (self.held, self.at) = (self.held + 32, self.at + 4);
+                return;
+            }
+        }
+        self.fill_slowly();
+    }
+    fn fill_slowly(&mut self) {
+        while self.held <= 56 {
             let mut byte = None;
             if !self.marker && self.at < self.data.len() {
                 let b = self.data[self.at];
                 if b == 0xFF {
                     let next = self.data.get(self.at + 1).copied().unwrap_or(0xD9);
                     if next == 0x00 { self.at += 2; byte = Some(0xFF); } else { self.marker = true; }
-                } else { self.at += 1; byte = Some(b as u32); }
+                } else { self.at += 1; byte = Some(b as u64); }
             }
             let byte = byte.unwrap_or_else(|| { self.padded += 1; 0 });
-            self.bit |= byte << (24 - self.held);
+            self.bit |= byte << (56 - self.held);
             self.held += 8;
         }
     }
     fn take(&mut self, n: u32) -> u32 {
         if n == 0 { return 0; }
         self.fill();
-        let value = self.bit >> (32 - n);
-        self.bit <<= n; self.held -= n;
-        value
+        self.held_bits(n)
     }
+    // Takes bits that are held, one at least.
+    #[inline]
+    fn held_bits(&mut self, n: u32) -> u32 {
+        let value = self.bit >> (64 - n);
+        self.bit <<= n; self.held -= n;
+        value as u32
+    }
+    #[inline]
     fn symbol(&mut self, table: &Table) -> Result<u8, Error> {
-        let mut code = 0i32;
+        self.fill();
+        let found = table.fast[(self.bit >> (64 - LOOK)) as usize];
+        if found != 0 { self.held_bits(found as u32 >> 8); return Ok(found as u8); }
+        self.long_symbol(table)
+    }
+    fn long_symbol(&mut self, table: &Table) -> Result<u8, Error> {
         for len in 1..=16 {
-            code = code << 1 | self.take(1) as i32;
-            if code <= table.max[len] { return table.symbols.get((code + table.offset[len]) as usize).copied().ok_or("a bad Huffman code"); }
+            if let Some(found) = table.code((self.bit >> (64 - len)) as i32, len) { self.held_bits(len); return found.map(|(_, symbol)| symbol).ok_or("a bad Huffman code"); }
         }
         Err("a Huffman code longer than 16 bits")
     }
-    // A value of `n` bits (at most 16) as JPEG signs it.
+    // A value of `n` bits (at most 16) as JPEG signs it, right after its symbol: its bits are held.
+    #[inline]
     fn value(&mut self, n: u32) -> i32 {
         if n == 0 { return 0; }
-        let v = self.take(n) as i32;
+        let v = self.held_bits(n) as i32;
         if v < 1 << (n - 1) { v - (1 << n) + 1 } else { v }
     }
     // Whether bits past the data were taken: the padding the data's end or a marker left (they come last).
@@ -298,9 +337,9 @@ fn side_by_side(data: &[u8], limit: usize, side: usize, row: &mut dyn FnMut(usiz
                     let twice = block[0] as i64 * 2 + (1 << c.missing[0]) - 1;
                     samples[0] = (((twice * steps[0] as i64 + 8) >> 4) + 128).clamp(0, 255) as u8;
                 } else {
-                    let flat = block[1..].iter().all(|&c| c == 0);
+                    let below = block[8..].iter().enumerate().fold(0, |below, (at, &c)| below | ((c != 0) as u8) << (at & 7));
                     for (c, &step) in block.iter_mut().zip(steps) { *c = (*c as i64 * step as i64).clamp(-32768, 32767) as i32; }
-                    idct(block, flat, &mut samples);
+                    idct(block, below, &mut samples);
                 }
                 rows.put(ci, n % (across * c.h), n / (across * c.h), &samples);
             }
@@ -446,27 +485,41 @@ impl Scan<'_> {
     }
 }
 
-// YCbCr as JFIF has it, in 16 bits of fraction.
+// YCbCr as JFIF has it, in 16 bits of fraction: what the two chroma samples add to the luma of each channel, rounding with it.
 #[inline(always)]
-fn colour(y: u8, cb: u8, cr: u8) -> u32 {
-    let (l, cb, cr) = ((y as i32) << 16, cb as i32 - 128, cr as i32 - 128);
-    let r = (l + 91_881 * cr + 32_768) >> 16;
-    let g = (l - 22_554 * cb - 46_802 * cr + 32_768) >> 16;
-    let b = (l + 116_130 * cb + 32_768) >> 16;
+fn tint(cb: u8, cr: u8) -> [i32; 3] {
+    let (cb, cr) = (cb as i32 - 128, cr as i32 - 128);
+    [91_881 * cr + 32_768, 32_768 - 22_554 * cb - 46_802 * cr, 116_130 * cb + 32_768]
+}
+
+#[inline(always)]
+fn lit(y: u8, tint: [i32; 3]) -> u32 {
+    let [r, g, b] = tint.map(|tint| (((y as i32) << 16) + tint) >> 16);
+    if (r | g | b) as u32 <= 255 { return (r << 16 | g << 8 | b) as u32; }
     (r.clamp(0, 255) as u32) << 16 | (g.clamp(0, 255) as u32) << 8 | b.clamp(0, 255) as u32
 }
 
+// A row of pixels whose chroma samples are for `N` of them each.
+fn tinted<const N: usize>(pixels: &mut [u32], luma: &[u8], cb: &[u8], cr: &[u8]) {
+    for ((pixels, luma), (&cb, &cr)) in pixels.chunks_mut(N).zip(luma.chunks(N)).zip(cb.iter().zip(cr)) {
+        let tint = tint(cb, cr);
+        for (p, &y) in pixels.iter_mut().zip(luma) { *p = lit(y, tint); }
+    }
+}
+
 // A row of MCUs as samples, `side` of them on a block's side: each component's plane, its width, and the sample in it for
-// each pixel's column (computed once, not a division a pixel).
-struct Rows { side: usize, width: usize, height: usize, tall: usize, factors: Vec<usize>, planes: Vec<Vec<u8>>, widths: Vec<usize>, columns: Vec<Vec<usize>>, pixels: Vec<u32> }
+// each pixel's column (computed once, not a division a pixel). `each`: a luma sample for every pixel, and chroma ones for so
+// many; 0: any other way.
+struct Rows { side: usize, each: usize, width: usize, height: usize, tall: usize, factors: Vec<usize>, planes: Vec<Vec<u8>>, widths: Vec<usize>, columns: Vec<Vec<usize>>, pixels: Vec<u32> }
 
 impl Rows {
     fn new(headers: &Headers, side: usize) -> Self {
         let ((hmax, vmax), (across, _), components) = (headers.largest(), headers.mcus(), &headers.components);
         let (width, height) = ((headers.width * side).div_ceil(8), (headers.height * side).div_ceil(8));
         let widths: Vec<usize> = components.iter().map(|c| across * c.h * side).collect();
+        let each = match components[..] { [ref y, ref cb, ref cr] if y.h == hmax && cb.h == cr.h && hmax % cb.h == 0 => hmax / cb.h, _ => 0 };
         Self {
-            side, width, height, tall: vmax * side, factors: components.iter().map(|c| c.v).collect(),
+            side, each, width, height, tall: vmax * side, factors: components.iter().map(|c| c.v).collect(),
             planes: components.iter().zip(&widths).map(|(c, wide)| vec![0; wide * c.v * side]).collect(), widths,
             columns: components.iter().map(|c| (0..width).map(|x| x * c.h / hmax).collect()).collect(), pixels: vec![0; width],
         }
@@ -475,6 +528,11 @@ impl Rows {
     // The samples of the block `bx` across and `by` down of the component `ci`, eight to a line.
     fn put(&mut self, ci: usize, bx: usize, by: usize, samples: &[u8; 64]) {
         let (side, wide) = (self.side, self.widths[ci]);
+        if side == 8 {
+            let plane = &mut self.planes[ci][by * 8 * wide + bx * 8..];
+            for (y, line) in samples.chunks_exact(8).enumerate() { plane[y * wide..][..8].copy_from_slice(line); }
+            return;
+        }
         for (y, line) in samples.chunks_exact(8).take(side).enumerate() { self.planes[ci][(by * side + y) * wide + bx * side..][..side].copy_from_slice(&line[..side]); }
     }
 
@@ -486,7 +544,11 @@ impl Rows {
                 for (p, &l) in self.pixels.iter_mut().zip(line(0).0) { *p = l as u32 * 0x010101; }
             } else {
                 let ((ly, cy), (lb, cb), (lr, cr)) = (line(0), line(1), line(2));
-                for (x, p) in self.pixels.iter_mut().enumerate() { *p = colour(ly[cy[x]], lb[cb[x]], lr[cr[x]]); }
+                match self.each {
+                    1 => tinted::<1>(&mut self.pixels, ly, lb, lr),
+                    2 => tinted::<2>(&mut self.pixels, ly, lb, lr),
+                    _ => for (x, p) in self.pixels.iter_mut().enumerate() { *p = lit(ly[cy[x]], tint(lb[cb[x]], lr[cr[x]])); },
+                }
             }
             row(my * self.tall + y, &self.pixels);
         }
@@ -520,7 +582,7 @@ fn baseline(data: &[u8], headers: &Headers, row: &mut dyn FnMut(usize, &[u32])) 
                         if s > 11 { return Err("a DC difference of more than 11 bits"); }
                         pred[ci] = pred[ci].saturating_add(bits.value(s));
                         coefficients[0] = pred[ci].saturating_mul(q[0]).clamp(-32768, 32767);
-                        let (mut k, mut flat) = (1, true);
+                        let (mut k, mut below) = (1, 0u8);
                         while k < 64 {
                             let rs = bits.symbol(act)?;
                             let (run, size) = ((rs >> 4) as usize, (rs & 15) as u32);
@@ -528,11 +590,12 @@ fn baseline(data: &[u8], headers: &Headers, row: &mut dyn FnMut(usize, &[u32])) 
                             if size > 10 { return Err("an AC value of more than 10 bits"); }
                             k += run;
                             if k > 63 { return Err("a block of too many coefficients"); }
-                            coefficients[ZIGZAG[k]] = (bits.value(size) * q[ZIGZAG[k]]).clamp(-32768, 32767);
-                            flat = false;
+                            let at = ZIGZAG[k] & 63;
+                            coefficients[at] = (bits.value(size) * q[at]).clamp(-32768, 32767);
+                            below |= ((at > 7) as u8) << (at & 7);
                             k += 1;
                         }
-                        idct(&coefficients, flat, &mut samples);
+                        idct(&coefficients, below, &mut samples);
                         rows.put(ci, mx * c.h + bx, by, &samples);
                     }
                 }
