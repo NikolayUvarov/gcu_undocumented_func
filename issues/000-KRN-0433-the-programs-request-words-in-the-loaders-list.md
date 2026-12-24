@@ -70,7 +70,7 @@ Since then:
 - the isolation probe speaks 2.0 and checks that a 1.x call is refused by its version.
 
 **Passed at 2.0** (c54054b40, 2026-12-24, this session's container: 4 CPUs, QEMU 8.2.2, TCG):
-- **"host tests":** the 7,554 Rust tests, the crates among them, and every Python and shell test but `gate_test.py`, which had not ended when this was written. It checks `scripts/host_tests.sh` itself, which this change does not touch. The group was run in three parts. Two faults of the container had stopped it: a `cryptography` package without `_cffi_backend`, and a `TMPDIR` that was a symbolic link;
+- **"host tests":** the 7,554 Rust tests, the crates among them, and every Python and shell test, `gate_test.py` with its 715 calls failing in turn among them. The group was run in three parts. Two faults of the container had stopped it: a `cryptography` package without `_cffi_backend`, and a `TMPDIR` that was a symbolic link;
 - x86-64 "scheduling, isolation, heap" (236 s) and "one CPU" (274 s);
 - x86-64 "keys, shell, tools" up to `cameras`, which fails in this container with and without the change.
 
