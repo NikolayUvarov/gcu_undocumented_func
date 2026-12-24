@@ -6,8 +6,11 @@
 //! may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
 //! at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416). A
 //! running installed package may start the helper programs its signed manifest names, with only the capabilities it lends
-//! and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). `linux` runs a
-//! session's program, a static-pie Linux x86_64 ELF, under the runtime `linuxrt` in its own task (1.15, 000-LNK-0064).
+//! and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). The lists give
+//! each program's request word, which the loader reads between its requests (2.0, 000-KRN-0433): `program` has two more
+//! fields, so its layout and the size of a list's reply changed, and a client of 1.x is refused by its version (MC-12.4).
+//! `linux` runs a session's program, a static-pie Linux x86_64 ELF, under the runtime `linuxrt` in its own task (2.1,
+//! 000-LNK-0064).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -17,8 +20,8 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:loader";
-pub const VERSION: (u8, u8, u8) = (1, 15, 0);
-const MAJOR: usize = 1;
+pub const VERSION: (u8, u8, u8) = (2, 1, 0);
+const MAJOR: usize = 2;
 
 /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,13 +37,31 @@ impl Wire for Error {
     fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
 }
 
-/// A program file in the root of the boot disk.
+/// What the loader knows of a listed program's request note (2.0): `unread`, not read yet, or not readable now: ask
+/// again later, or `inspect-requests`; `read`, `requests` is its first word; `none`, it has no word to give: a service,
+/// a refused note (the loader's log names the reason once), or a name the list cuts at 16 characters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Program { pub name: Text<16>, pub size: u64, pub service: bool }
+#[repr(u8)]
+pub enum Note { #[default] Unread = 0, Read = 1, None = 2 }
+impl Note {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Unread), 1 => Some(Self::Read), 2 => Some(Self::None), _ => None } }
+}
+impl Wire for Note {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+/// A program file in the root of the boot disk. `requests` (2.0, 0 unless `note` is `read`) is for a menu: it is kept
+/// by name and size, so a file replaced by one of the same size may have another. A launcher asks `inspect-requests`,
+/// which reads the file each time (MC-3.11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Program { pub name: Text<16>, pub size: u64, pub service: bool, pub note: Note, pub requests: u32 }
 impl Wire for Program {
-    const MAX: usize = <Text<16> as Wire>::MAX + <u64 as Wire>::MAX + <bool as Wire>::MAX;
-    fn encode(&self, w: &mut Writer) -> Option<()> { self.name.encode(w)?; self.size.encode(w)?; self.service.encode(w)?; Some(()) }
-    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { name: Wire::decode(r)?, size: Wire::decode(r)?, service: Wire::decode(r)? }) }
+    const MAX: usize = <Text<16> as Wire>::MAX + <u64 as Wire>::MAX + <bool as Wire>::MAX + <Note as Wire>::MAX + <u32 as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.name.encode(w)?; self.size.encode(w)?; self.service.encode(w)?; self.note.encode(w)?; self.requests.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { name: Wire::decode(r)?, size: Wire::decode(r)?, service: Wire::decode(r)?, note: Wire::decode(r)?, requests: Wire::decode(r)? }) }
 }
 
 /// What a program asks its launcher for (`mind::request!`, read from its ELF). It grants nothing.
@@ -69,13 +90,13 @@ impl Wire for HelperKind {
 /// The `*.elf` programs in the root of the boot disk (at most 128, 1.4: 64 before); services are marked. A disk with
 /// more gets the first 128 the directory gives, and the loader logs it: `list-after` gives every one (1.12).
 pub fn list(endpoint: Endpoint) -> Result<List<Program, 128>> {
-    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
     };
     let reply = wire::call_buffer(endpoint, 1 | MAJOR << 8, &buffer, length)?;
-    let length = wire::buffer_reply(&reply, 3458, false, false)?;
+    let length = wire::buffer_reply(&reply, 4098, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Program, 128> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
 }
@@ -259,7 +280,7 @@ pub fn list_after(endpoint: Endpoint, name: &str, size: u64) -> Result<List<Prog
         w.len()
     };
     let reply = wire::call_buffer(endpoint, 16 | MAJOR << 8, &buffer, length)?;
-    let length = wire::buffer_reply(&reply, 1730, false, false)?;
+    let length = wire::buffer_reply(&reply, 2050, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Program, 64> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
 }
@@ -329,7 +350,7 @@ pub fn program_of(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<T
 
 /// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
 /// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
-/// where the kernel has no runtimes (aarch64) and on a helper's session (1.15, 000-LNK-0064).
+/// where the kernel has no runtimes (aarch64) and on a helper's session (2.1, 000-LNK-0064).
 pub fn linux(endpoint: Endpoint, session: u32, list_capabilities: bool) -> Result<core::result::Result<(), Error>> {
     let words = [21 | MAJOR << 8 | ((session) as usize) << 16 | ((list_capabilities) as usize) << 48, 0];
     let reply = wire::call(endpoint, words, None)?;
@@ -373,7 +394,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
     match words[0] & 0xFF {
         1 => {
             let mut copy = [0u8; 1];
-            let (call, length) = wire::take_buffer(request, cap, 3458, &mut copy)?;
+            let (call, length) = wire::take_buffer(request, cap, 4098, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::List, call))
@@ -455,7 +476,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
         }
         16 => {
             let mut copy = [0u8; 26];
-            let (call, length) = wire::take_buffer(request, cap, 1730, &mut copy)?;
+            let (call, length) = wire::take_buffer(request, cap, 2050, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             let name = <Text<16> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             let size = <u64 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;

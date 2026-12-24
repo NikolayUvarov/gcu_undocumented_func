@@ -1,0 +1,33 @@
+# 000-KRN-0440 — A dead task's memory is revoked and freed within a bound, though CPU 0 is never idle
+
+**Type:** kernel · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-24) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-3.5, MC-3.6, MC-3.13, MC-6.5
+
+**Found by:** APP's question of 2026-12-24 (`KRN/2026-12-24T1138Z-APP-a-lease-gone-shortly-after-peer.md` on `internal-dev-messages`), for 205-APP-0195's `lend_check`
+
+## Problem
+
+Read in the code of `main` 13f6ae31f, not measured yet:
+
+- **Two moments.** `terminate` marks a task `Exited` and answers its callers with `Peer` at once. What the task lent is revoked later, in `reap` (`revoke_lent`, 205-KRN-0396). Its frames, screen and image go there too.
+- **Who reaps.** On x86-64 and aarch64 only CPU 0's idle loop calls `reap` (`kernel/src/main.rs`). `select` takes the idle loop only when CPU 0 has no ready task.
+- **So there is no bound.** While a program keeps CPU 0 busy, a dead task's leases stay: a borrower goes on reading the dead owner's bytes, and the frames do not return to the pool. With one CPU, any program that never waits is enough. [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.md) met the same gap for an endpoint's quota.
+- **What was seen.** APP: one run of the `shell` suite (x86-64, QEMU without KVM, 4 CPUs) in which the borrower had its `Peer` and still held the lease; the next run had 0 ms between the two.
+
+`docs/api` promised the revocation and said nothing of its moment. It says now that it comes after the end is told, with no bound yet.
+
+## Plan
+
+1. **Measure first.** QEMU, 1 and 4 CPUs: a program that never waits on CPU 0, then a task with a lease killed. Does the lease go, and when? The same for `FRAMES_FREE`.
+2. **A bound.** When something waits to be reaped for longer than a set time, the CPU that notices it in its tick or `select` reaps, whether idle or not. The pass stays short, or goes in steps, as it holds the scheduler's lock (100004-KRN-0327, 000-KRN-0434).
+3. **Decide the order.** Either the caller learns of the end only after the revocation, or the documented rule stays "within the bound after". The first makes every kill wait for a pass over all tasks; the second needs no more than step 2.
+4. **`docs/api` and the profile** state the bound that was measured.
+
+## Acceptance criteria
+
+- [ ] QEMU on 1 and 4 CPUs, both architectures: with CPU 0 kept busy by a program, a killed owner's lease is gone from its borrower and its frames are back in the pool within the stated time.
+- [ ] The longest hold of the scheduler's lock by the pass is measured, and is no longer than today's.
+- [ ] `docs/api` names the bound and the order.
+
+## Related
+
+[205-KRN-0396](../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done) (the rule), [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.md), [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).

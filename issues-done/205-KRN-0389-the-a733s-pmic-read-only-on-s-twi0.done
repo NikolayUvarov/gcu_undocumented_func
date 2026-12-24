@@ -1,10 +1,9 @@
-# 205-KRN-0389 — The A733's AXP8191 read only on S_TWI0: a second `sunxi_i2c` instance, for the Wi-Fi rails
-
-**Type:** init (aarch64), review · **Owner:** `KRN`; MOB makes it on its branch, KRN reviews and lands it · **Priority:** P2 · **Status:** in review (2026-12-23: made, on 205-KRN-0400's branch; its criteria met on the bench builds, KRN closes it) · **Blocked by:** — · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-3.4, MC-12.1
+# 205-KRN-0389 — The A733's AXP8191 read only on S_TWI0: a second `sunxi_i2c` instance, for the Wi-Fi rails — done
+**Type:** init (aarch64), review · **Owner:** `KRN`; MOB makes it on its branch, KRN reviews and lands it · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** D, H / [205](../issues/205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-3.4, MC-12.1
 
 ## Problem
 
-[205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.md) needs the AIC8800D80's rails read before the driver's first command (MOB's request of 2026-12-13 asks for a validated 1.8 V supply). They are the AXP8191's BLDO5 and CLDO1. The AXP8191 is at 0x36 on S_TWI0 (0x07083000, `allwinner,sunxi-twi-v101`). Under Linux on 2026-12-16, register 0x21 read 0xBE (bits 2 and 3 set) and 0x2E = 0x2F = 0x0D (1.8 V).
+[205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done) needs the AIC8800D80's rails read before the driver's first command (MOB's request of 2026-12-13 asks for a validated 1.8 V supply). They are the AXP8191's BLDO5 and CLDO1. The AXP8191 is at 0x36 on S_TWI0 (0x07083000, `allwinner,sunxi-twi-v101`). Under Linux on 2026-12-16, register 0x21 read 0xBE (bits 2 and 3 set) and 0x2E = 0x2F = 0x0D (1.8 V).
 
 ## Plan
 
@@ -28,6 +27,10 @@ for three registers of the AXP8191.
   driver went on. For that build only (MC-12.1).
 - **The limit of the badge:** `aic8800` also holds R_PIO's page, whose PL0 and PL1 are this bus (`hwdocs/aic8800.md`).
 
+## Resolution
+
+Landed in round 257 (`main` 13f6ae31f665, 2026-12-24), made by MOB on 205-KRN-0400's branch and reviewed by KRN on 2026-12-20. The host tests of the tuple and of the badge's refusals pass. The three values were read on the board on 2026-12-16, for that build only (MC-12.1). The badge limits `aic8800`'s client, not what R_PIO's page lets it reach, as stated above.
+
 ## Related
 
-[205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.md), [205-KRN-0360](205-KRN-0360-a733s-r-twi2-in-init.md) (R_TWI2, another bus), 100004-KRN-0366 (the first `sunxi_i2c` instance).
+[205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.done), [205-KRN-0360](../issues/205-KRN-0360-a733s-r-twi2-in-init.md) (R_TWI2, another bus), 100004-KRN-0366 (the first `sunxi_i2c` instance).

@@ -13,7 +13,7 @@ Rattle (knowledge/29) builds proved programs only as static-pie Linux x86-64 exe
   - On the program's #UD: `0f 05` is a Linux call, translated with native calls and resumed in user mode with `rax`, `rcx` and `r11` as Linux sets them; anything else ends the task with a named line (and a note when the CPU lacks AVX2).
   - `clone` maps onto ABI 51's `THREAD_START` (one handler stack and start record per thread), `futex` onto `FUTEX_WAIT` and `FUTEX_WAKE`, `mmap`, `munmap`, `mremap`, `madvise` onto 0431's lazy ranges and `MEM_DISCARD`.
   - A call it does not know answers `-ENOSYS`, logged once.
-- `loader.wit` 1.15 `linux(session, list-capabilities)` and the shell's `linux [--caps] <path> [args]`: the loader reads `linuxrt` from the slot and spawns the program with it; refused by name on aarch64.
+- `loader.wit` 2.1 `linux(session, list-capabilities)` and the shell's `linux [--caps] <path> [args]`: the loader reads `linuxrt` from the slot and spawns the program with it; refused by name on aarch64.
 - Tests that every machine runs, the gate's included (the coordinator, 2026-12-22: the suite must not pass by a skip where there is no Rattle):
   - `tests/linux/lxprobe.c`, built by the suite with the host's `gcc -static-pie -nostdlib` (build-essential, which `scripts/setup_build_env.sh` already installs; a failed build fails the suite, never skips it). With no libc it makes exactly the calls it tests: the initial stack (argc, argv, envp, auxv), `read`, `write`, `exit_group`, `mmap`, `mremap`, `madvise`, `munmap`, a 64 MiB `.bss` (lazy pages), four `clone` threads joined by `CLONE_CHILD_CLEARTID`'s futex, `clock_gettime`, an exit code of 42, a `ud2` that must end as a named fault, and 100 000 timed calls.
   - Its output and exit status are compared with the same binary run on the host.
@@ -41,7 +41,7 @@ On `claude/000-LNK-0064-linuxrt`, stacked on 000-KRN-0430 and 000-KRN-0431 and m
 
 - **Code:**
   - `linuxrt/`;
-  - `loader.wit` 1.15 `linux`, in the loader and the shell, which are other tracks' directories, so their owners should look at them;
+  - `loader.wit` 2.1 `linux`, in the loader and the shell, which are other tracks' directories, so their owners should look at them;
   - `tests/linux/lxprobe.c`, `tests/rattle/`, `scripts/rattle_programs.sh`;
   - the `linux` suite and the ci_local group `x86: Linux programs under linuxrt`.
 - **Criteria** (QEMU under TCG on LEG9, 2026-12-22; tests, not proofs):

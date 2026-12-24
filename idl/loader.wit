@@ -5,18 +5,29 @@
 /// may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
 /// at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416). A
 /// running installed package may start the helper programs its signed manifest names, with only the capabilities it lends
-/// and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). `linux` runs a
-/// session's program, a static-pie Linux x86_64 ELF, under the runtime `linuxrt` in its own task (1.15, 000-LNK-0064).
-package mind:loader@1.15.0;
+/// and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). The lists give
+/// each program's request word, which the loader reads between its requests (2.0, 000-KRN-0433): `program` has two more
+/// fields, so its layout and the size of a list's reply changed, and a client of 1.x is refused by its version (MC-12.4).
+/// `linux` runs a session's program, a static-pie Linux x86_64 ELF, under the runtime `linuxrt` in its own task (2.1,
+/// 000-LNK-0064).
+package mind:loader@2.1.0;
 
 interface loader {
     /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
     enum error { not-found, invalid, no-memory, limit, busy, rights, sessions, unreadable }
-    /// A program file in the root of the boot disk.
+    /// What the loader knows of a listed program's request note (2.0): `unread`, not read yet, or not readable now: ask
+    /// again later, or `inspect-requests`; `read`, `requests` is its first word; `none`, it has no word to give: a service,
+    /// a refused note (the loader's log names the reason once), or a name the list cuts at 16 characters.
+    enum note { unread, read, none }
+    /// A program file in the root of the boot disk. `requests` (2.0, 0 unless `note` is `read`) is for a menu: it is kept
+    /// by name and size, so a file replaced by one of the same size may have another. A launcher asks `inspect-requests`,
+    /// which reads the file each time (MC-3.11).
     record program {
         name: string<16>,
         size: u64,
         service: bool,
+        note: note,
+        requests: u32,
     }
     /// What a program asks its launcher for (`mind::request!`, read from its ELF). It grants nothing.
     record needs { console: bool, sysinfo: bool, file: bool, lifecycle: bool, log: bool, files: bool }
@@ -89,6 +100,6 @@ interface loader {
     program-of: func(pid: u64) -> result<string<64>, error>;
     /// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
     /// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
-    /// where the kernel has no runtimes (aarch64) and on a helper's session (1.15, 000-LNK-0064).
+    /// where the kernel has no runtimes (aarch64) and on a helper's session (2.1, 000-LNK-0064).
     linux: func(session: u32, list-capabilities: bool) -> result<_, error>;
 }

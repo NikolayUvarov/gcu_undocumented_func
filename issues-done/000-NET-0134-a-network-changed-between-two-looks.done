@@ -1,8 +1,7 @@
-# 000-NET-0134 — A station that left and joined between two looks of the stack is seen to have gone down
+# 000-NET-0134 — A station that left and joined between two looks of the stack is seen to have gone down — done
+**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** D / 550 · **Constitution:** MC-6.3, MC-12.1
 
-**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — · **Roadmap:** D / 550 · **Constitution:** MC-6.3, MC-12.1
-
-**Found by:** NET, from a check of [100005-NET-0132](100005-NET-0132-a-lost-lease-said.md) that failed once in round 256's gate
+**Found by:** NET, from a check of [100005-NET-0132](../issues/100005-NET-0132-a-lost-lease-said.md) that failed once in round 256's gate
 
 ## Problem
 
@@ -19,7 +18,7 @@
 
 - [x] Host tests: a link that fell and came back between two looks is told down once and then up; one that did not fall is told up each time; an answer that did not reach the stack is given again.
 - [x] QEMU: `slow_radio_check`'s `wifi leave` and join are always seen by the stack as `LINK DOWN` and `LINK UP`, ten runs in a row.
-- [ ] The `net` suite passes on both architectures. x86-64 passed (below); aarch64 waits for the landing round's gate.
+- [x] The `net` suite passes on both architectures: x86-64 (below), and both in the landing round's gate.
 
 ## Progress, 2026-12-24
 
@@ -31,6 +30,10 @@
 - **The whole `net` suite,** x86-64, the same container and tree (48c4b4885), 4 CPUs and 512 MiB: passed in 1392 s, 54 checks.
 - **Not run:** aarch64, and a station that changes to another network. `wlansim` has one access point, so what was seen is the same network left and joined again.
 
+## Resolution
+
+Landed in round 257 (`main` 13f6ae31f665, 2026-12-24). "network, TLS and Effector" passed on x86-64 and aarch64 in the landing gate `r257c` of 13f6ae31f665, 57 groups passed with no second run. A station that changes to another network was not tried: `wlansim` has one access point.
+
 ## Related
 
-[801-NET-0089](801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md) (the hold), [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md), [100005-NET-0132](100005-NET-0132-a-lost-lease-said.md).
+[801-NET-0089](../issues/801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md) (the hold), [100005-NET-0131](../issues/100005-NET-0131-a-dead-radio-withdraws-the-link.md), [100005-NET-0132](../issues/100005-NET-0132-a-lost-lease-said.md).

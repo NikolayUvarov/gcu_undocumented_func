@@ -1,0 +1,46 @@
+# 000-KRN-0439 — `dev-ubuntu26` in the landing gate, and PCU without the update from the previous release
+
+**Type:** tooling · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — (its aarch64 and host parts wait for `scripts/setup_build_env.sh`, run as root by the maintainer) · **Roadmap:** A / 000 · **Constitution:** MC-12.1, MC-12.9
+
+**Asked by:** the maintainer, 2026-12-24: one more computer for the gates; check that it is fit and tell every track.
+
+## Problem
+
+1. **The machine** is the maintainer's desktop: Intel Core i7-7700K (4 cores, 8 threads), 30 GB RAM, Ubuntu 26.04.1, 1.7 TB free on `/work` (a hard disk). Its agent runs as `gater`, without `sudo`, with one queue. It differs from the other gate machines:
+   - QEMU 10.2.1 and OVMF 2025.11, where they have QEMU 8.2.2;
+   - `/tmp` is 16 GB of its memory, and a lane of the gate fills 14 GB there;
+   - a Russian locale, Python 3.14, gcc 15;
+   - someone works on it, with an editor and a browser open.
+2. **PCU held round 257 for 21 minutes.** Its last group, "x86: an update from the previous release", took 4,197 s. That group builds the previous release too. On x32-128 it takes 240 to 310 s, and it took 1,324 s on acc-2 in round 255.
+
+## Plan
+
+1. **Try it first** in the kernel track's own directory, with nothing installed as root: the x86 build and every x86 group, on the tree of round 257, to compare with the other machines.
+2. **The maintainer runs `scripts/setup_build_env.sh` as root** for aarch64's QEMU and firmware, `mtools`, Java and `python3-virt-firmware`. Then aarch64 and the host tests.
+3. **`scripts/land.py`:** the lane `dev26`, `TMPDIR` on `/work`, a plain locale, its parts by what passed. "x86: an update from the previous release" is kept off PCU.
+4. **`docs/effector.md`** and its Russian version: the machine, what is on it, what was measured. A message to every track.
+
+## Acceptance criteria
+
+- [ ] Every group the lane may take has passed there once, with its configuration named (MC-12.1). A group that fails there and passes elsewhere is kept off it, with the reason.
+- [ ] `tests/land_test.py` covers the lane's paths.
+- [ ] A landing round runs with the lane in the pool.
+- [ ] In that round PCU does not end the gate long after the others.
+
+## Progress, 2026-12-24
+
+**Passed there** at 13f6ae31f (round 257's tree), QEMU 10.2.1 (Ubuntu), OVMF 2025.11, TCG, with `mtools` and `python3-virt-firmware` unpacked beside the clone:
+
+| Group | dev-ubuntu26 | Others, rounds 254 to 257 |
+|---|---|---|
+| build (x86), from nothing | 1,729 s, below other work's priority | acc-1 908 to 942 s, acc-2 1,077 to 1,203 s |
+| build (x86 test programs) | 373 s | acc-1 244 to 295 s, acc-2 315 to 368 s |
+| x86: scheduling, isolation, heap | 239 s | x32-128 168 to 204 s, acc-2 237 s |
+| x86: one CPU | 284 s | x32-128 218 to 249 s, acc-1 275 s |
+| x86: no PIT | 143 s | acc-2 137 to 140 s |
+| x86: TSC measured again | 49 s | 50 to 51 s |
+| x86: Secure Boot with our keys | 25 s | 22 to 30 s |
+
+## Related
+
+[000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done) (the pool and PCU's part), [000-KRN-0435](../issues-done/000-KRN-0435-a-machine-without-java-builds-for-the-gate.done) (PCU in the pool again), [docs/effector.md](../docs/effector.md).
