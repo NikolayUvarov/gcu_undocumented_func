@@ -503,9 +503,10 @@ def font16():
 
 
 def glyph_lookup():
-    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point."""
+    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point, and to Latin
+    Extended-A or Greek (Π like П) only when no other letter is drawn so."""
     lookup = {}
-    for code, (_, rows) in sorted(font16().items(), reverse=True):
+    for code, (_, rows) in sorted(font16().items(), key=lambda glyph: (0x100 <= glyph[0] < 0x400, glyph[0]), reverse=True):
         lookup[tuple(rows)] = chr(code)
     return lookup
 

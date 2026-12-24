@@ -195,7 +195,7 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `cid`, `sha256` | content identifiers ([docs/storage](../storage/README.md)): `Cid` (CIDv1, `raw` or `dag-cbor` content, SHA-256) with `raw`, `matches`, binary (`to_bytes`, `from_bytes`, `read`) and text (`to_text`, `from_text`, `Display`) forms; unsupported versions, types, algorithms and non-canonical encodings are refused (`cid::Error`); SHA-256 (`digest`, `Sha256`) |
 | `control` | process control and statistics (`stat`, `records`, `sched_set`) |
 | `dev`, `platform` | ports, IRQ, MMIO, DMA, device state for drivers and init |
-| `util`, `font`, `font16` | fixed-capacity text buffers (`FixedBuf`), the 8×8 font, MIND Mono 16 (8×16 with Cyrillic and box drawing) |
+| `util`, `font`, `font16` | fixed-capacity text buffers (`FixedBuf`), the 8×8 font, MIND Mono 16 (8×16 with the Latin letters of Europe, Greek, Cyrillic and box drawing) |
 | `pattern` (feature `alloc`) | name masks (`matches`, `glob`) and simple regular expressions (`Pattern`: `.`, `*`, classes, anchors, case folding) |
 | `voice` (feature `alloc`) | voice front end: `Source` (`Microphone`, `Wav`), `Stream` (16 kHz mono), `Resampler`, `Detector` → `Utterance { start_ms, samples, level }`; recognition: `features` (integer log-mel), `model` (`voice/model.bin`, int8 phone scores), `grammar` (`voice/commands.txt`, Viterbi against a phone-loop filler), `recognizer::Recognizer` ([docs/voice](../voice/README.md)) |
 | `heap` (feature `alloc`) | the program heap behind `alloc` (`Vec`, `String`, `Box`): size classes in arenas taken with `ALLOC`, large blocks directly |
