@@ -164,7 +164,7 @@ def run(kernel, phys, package=None, edge=None, initrd=None, timer=False, stuck=F
             controller = base + sym[prefix + "interrupts::init"]
             stop = controller if timer else milestone
             lines.extend([f"hbreak *{milestone:#x}",
-                          *(f"hbreak *{call:#x}" for call in calls), f"hbreak *{base + sym[prefix + 'interrupts::init']:#x}",
+                          *(f"hbreak *{call:#x}" for call in calls), f"thbreak *{base + sym[prefix + 'interrupts::init']:#x}",
                           "continue", f'printf "ENTRY %d\\n", $pc == {stop:#x}',
                           f'printf "POOL %d\\n", *(unsigned char*){base + sym["kernel::frames::READY"]:#x}'])
             for name in values:
