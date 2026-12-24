@@ -55,6 +55,7 @@ On `claude/000-KRN-0430-second-image-and-own-ud`, stacked on 0431 (`claude/000-K
 - **Tests on this branch:** `udprobe` and `runtime_refusals_check` in the `smp` suite (criteria 2 and 4).
 - **Criteria 1, 3 and 5** need the runtime and the `linux` command. They are LNK's 000-LNK-0064 (`linuxrt`), on a branch stacked on this one. This issue closes there.
 - **Kernel lines:** +47 against 0431's budget of 9861, in a commit of its own. With 0431 (+141) that is +188, above the "well under 100" this issue expected. The maintainer accepted the +188 lines on 2026-12-22 («Если надо добавить 188 строк - добавляй»).
+- **On `main` 13f6ae31f665 (2026-12-24).** 264-KRN-0358 and 0431 landed there in round 257, and this branch is merged with it. The budget is 9915: 000-KRN-0436 had brought it to 9868, and this issue adds the same 47 lines.
 
 ## Related
 
