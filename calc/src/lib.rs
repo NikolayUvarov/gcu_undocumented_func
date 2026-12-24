@@ -9,10 +9,12 @@ pub use mind::{abi, charset, chooser, deflate, keys, tui, xml, zip};
 pub const CLIPBOARD: usize = mind::clipboard::MAX;
 
 pub mod book;
+pub mod cell_styles;
 pub mod csv;
 pub mod dates;
 pub mod entry;
 pub mod eval;
+pub mod face;
 pub mod files;
 pub mod filters;
 pub mod form;

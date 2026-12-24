@@ -10890,6 +10890,41 @@ def calc_table_check(vm):
     print("PASS: calc's tables (259-APP-0292): rows sorted by a column with the line of totals left where it was, the rows of one name shown and summed, the filter kept by the .ods file and read again, all rows shown", flush=True)
 
 
+def calc_looks_check(vm):
+    """259-APP-0293: how cells look in `calc`: bold by a key, a place and colours from the dialog for cells that look in two
+    ways, taken back and done again, kept by the file; a copy as CSV says that it has none of it."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f4, f5, f10, down, right, look, save_as = b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[B", b"\x1b[C", b"\x1b[19;2~", b"\x1b[14;2~"
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/looks.ods\n")
+    status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    keys(b"Name\tPrice\rTea\t2.5\r", "AT=A3 SELECTED=A3 SHOWN= TYPED= UNDO=4/0")
+    keys(f5 + b"a1:b1\r" + b"\x02", "AT=A1 SELECTED=A1:B1 SHOWN=Name TYPED=Name UNDO=5/0 CHANGED LOOK=bold FILE=data/looks.ods")
+    # Right, red, on light yellow; what is bold stays so.
+    keys(f5 + b"a1:b2\r" + look, "DIALOG=FORM")
+    keys(down * 2 + b"r" + down + b"r" + down + b"llll\r", "SELECTED=A1:B2 SHOWN=Name TYPED=Name UNDO=6/0 CHANGED LOOK=bold, right, red on light yellow FILE=data/looks.ods")
+    keys(b"\x15", "UNDO=5/1 CHANGED LOOK=bold FILE=data/looks.ods")
+    keys(b"\x19", "UNDO=6/0 CHANGED LOOK=bold, right, red on light yellow FILE=data/looks.ods")
+    keys(f5 + b"b2\r", "AT=B2 SELECTED=B2 SHOWN=2.5 TYPED=2.5 UNDO=6/0 CHANGED LOOK=right, red on light yellow FILE=data/looks.ods")
+    keys(f4, "LOOK=right, red on light yellow FILE=data/looks.ods SAID=Saved")
+    keys(save_as, "DIALOG=SAVEAS")
+    keys(b"\x7f" * len("ods") + b"csv\r", "DIALOG=LOSES")
+    keys(b"\x1b", "UNDO=6/0 LOOK=right, red on light yellow FILE=data/looks.ods")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/looks.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=B2 SELECTED=B2 SHOWN=2.5 TYPED=2.5 UNDO=0/0 LOOK=right, red on light yellow FILE=data/looks.ods" in line and "SAID" not in line, line
+    keys(f5 + b"a1\r", "SHOWN=Name TYPED=Name UNDO=0/0 LOOK=bold, right, red on light yellow FILE=data/looks.ods")
+    vm.send_bytes(f10)
+    leave()
+    print("PASS: calc's looks (259-APP-0293): bold by a key, a place and colours from the dialog with what was bold left so, undone and done again, kept by the .ods file and read again", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -10914,6 +10949,7 @@ def edit_suite(args):
             calc_check(vm)
             calc_files_check(vm)
             calc_table_check(vm)
+            calc_looks_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -10922,7 +10958,7 @@ def edit_suite(args):
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "crlf.txt", "edit.txt", "lists", "one.txt", "pairs.txt", "table.ods", "their.ods"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "table.ods", "their.ods"], names
         assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
         assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
         # calc's files as other programs see them.
