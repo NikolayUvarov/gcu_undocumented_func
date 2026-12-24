@@ -8,32 +8,31 @@ use mind::ipc::Endpoint;
 use mind::mem::Mapping;
 use mind::platform;
 use mind::util::FixedBuf;
+use crate::reports;
 
-const KEEP: u32 = 50; // as many reports as vfs_server keeps boot logs
-
-// The number in `prefix`NNNN`suffix`, any case.
-fn number(name: &[u8], prefix: &[u8], suffix: &[u8]) -> Option<u32> {
-    if name.len() != prefix.len() + 4 + suffix.len() || !name[..prefix.len()].eq_ignore_ascii_case(prefix) || !name[prefix.len() + 4..].eq_ignore_ascii_case(suffix) { return None; }
-    core::str::from_utf8(&name[prefix.len()..prefix.len() + 4]).ok()?.parse().ok()
+// The log volume's root, for reports.rs.
+struct Log { files: Endpoint, root: u32 }
+impl reports::Directory for Log {
+    fn list(&mut self, start: u32, each: &mut dyn FnMut(&[u8])) -> Option<usize> {
+        let Ok(Ok(list)) = vfs::list(self.files, self.root, start) else { return None };
+        for entry in list.as_slice() { each(entry.name.as_str().as_bytes()); }
+        Some(list.len())
+    }
+    fn remove(&mut self, number: u32) -> bool { matches!(vfs::remove(self.files, self.root, report_name(number).as_str()), Ok(Ok(_))) }
+}
+fn report_name(number: u32) -> FixedBuf<16> {
+    let mut name = FixedBuf::new();
+    let _ = core::fmt::Write::write_fmt(&mut name, format_args!("hw{:04}.txt", number));
+    name
 }
 
-// This boot's log number (the highest bootNNNN.log, which vfs_server made before it served anyone); reports older than
-// KEEP boots are removed.
+// This boot's log number; the reports of boots past the last KEEP leave the volume (000-KRN-0423).
 fn this_boot(files: Endpoint, root: u32) -> u32 {
-    let (mut this, mut start) = (0, 0);
-    let mut old = [0u32; 16]; let mut old_count = 0;
-    loop {
-        let Ok(Ok(list)) = vfs::list(files, root, start) else { break };
-        for entry in list.as_slice() {
-            let name = entry.name.as_str().as_bytes();
-            if let Some(n) = number(name, b"boot", b".log") { this = this.max(n); }
-            if let Some(n) = number(name, b"hw", b".txt") { if old_count < old.len() { old[old_count] = n; old_count += 1; } }
-        }
-        if list.len() < 16 { break; }
-        start += list.len() as u32;
-    }
-    for &n in &old[..old_count] {
-        if n + KEEP <= this { let mut name = FixedBuf::<16>::new(); let _ = core::fmt::Write::write_fmt(&mut name, format_args!("hw{:04}.txt", n)); let _ = vfs::remove(files, root, name.as_str()); }
+    let mut log = Log { files, root };
+    let (this, whole) = reports::this_boot(&mut log);
+    let swept = reports::sweep(&mut log, this);
+    if swept.removed + swept.stayed != 0 || !whole || !swept.whole {
+        mind::println!("[INIT] {} HARDWARE REPORTS PAST THE LAST {} BOOTS REMOVED, {} NOT{}", swept.removed, reports::KEEP, swept.stayed, if whole && swept.whole { "" } else { "; THE LOG VOLUME'S LIST BROKE OFF" });
     }
     this
 }
@@ -64,10 +63,9 @@ pub fn report(keeper: usize) {
     if let Some(text) = object(PLATFORM_REPORT, 0) {
         let bytes = text.1.as_slice();
         let bytes = &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())];
-        let mut name = FixedBuf::<16>::new();
         match vfs::root(files, "log") {
             Ok(Ok(root)) => {
-                let _ = core::fmt::Write::write_fmt(&mut name, format_args!("hw{:04}.txt", this_boot(files, root)));
+                let name = report_name(this_boot(files, root));
                 if write(files, root, name.as_str(), bytes) { mind::println!("[INIT] HARDWARE REPORT: log:{}, {} BYTES", name.as_str(), bytes.len()); }
                 else { mind::println!("[INIT] HARDWARE REPORT NOT WRITTEN ({} BYTES)", bytes.len()); }
                 tables(files, root);
@@ -85,7 +83,7 @@ pub fn boot_log(keeper: usize) -> u32 {
     let Ok(client) = mind::ipc::mint_badged(keeper, crate::CLIENT, mind::fs::BADGE_USER) else { return 0 };
     let files = Endpoint(client);
     let mut this = 0;
-    if let Ok(Ok(root)) = vfs::root(files, "log") { this = this_boot(files, root); let _ = vfs::close(files, root); }
+    if let Ok(Ok(root)) = vfs::root(files, "log") { this = reports::this_boot(&mut Log { files, root }).0; let _ = vfs::close(files, root); }
     let _ = mind::ipc::drop_cap(client);
     this
 }
@@ -235,12 +233,21 @@ pub struct Nodes {
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
+    pub a733_twi: Option<crate::a733_twi::Binding>,
+    /// The A733's S_TWI0, the AXP8191's bus, for sunxi_i2c#1 (205-KRN-0389).
+    pub a733_pmic_twi: Option<crate::a733_twi::Binding>,
+    /// The A733's display engine, read at boot for its layer and blender (205-DRV-0142).
+    pub a733_de: Option<usize>,
+    /// The A733's HDMI node and TCON TV 0, for sunxi_display's re-timing (205-DRV-0142).
+    pub a733_hdmi: Option<usize>,
+    pub a733_tcon_tv: Option<usize>,
     /// The board's SPI bus for sunxi_spi, bound on its exact tuple (100004-KRN-0368).
     pub spi: Option<crate::sunxi_spi_nodes::Binding>,
     /// The board's thermal sensor for sunxi_ths, bound on its exact tuple (100004-KRN-0371).
     pub ths: Option<crate::sunxi_ths_nodes::Binding>,
     /// The A733's CPU PLL block, read once at boot with mask 0 (205-DRV-0153, asked of KRN).
     pub a733_cpu_clock: Option<usize>,
+    pub a733_sdio: Option<crate::a733_sdio::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -343,10 +350,30 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             if let Some(b) = found.a733_npu { for node in crate::a733_npu::kept_by_init(&b) { keep_for_init(node); } }
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
+            found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
             found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] I2C BUS BINDING REFUSED: {}", reason); None }
+            };
+            found.a733_twi = match crate::a733_twi::find(&t, table.1.as_slice()) {
+                Ok(Some(binding)) if found.twi.is_none() && found.rtc.is_none() => Some(binding),
+                Ok(Some(_)) => {
+                    found.twi = None;
+                    mind::println!("[INIT] A733 R_TWI2 BINDING REFUSED, CONFLICTING BUS OR RTC");
+                    None
+                }
+                Ok(None) => None,
+                Err(reason) => { mind::println!("[INIT] A733 R_TWI2 BINDING REFUSED, {}", reason); None }
+            };
+            if t.at_path(b"/").is_some_and(|r| r.compatible(&["arm,sun60iw2p1"])) {
+                found.a733_de = crate::a733_mmc::node(&t, table.1.as_slice(), crate::a733_display::DE_COMPATIBLE, crate::a733_display::DE_BASE, crate::a733_display::DE_SIZE);
+                found.a733_hdmi = crate::a733_mmc::node(&t, table.1.as_slice(), crate::a733_display::HDMI_COMPATIBLE, crate::a733_display::HDMI_BASE, crate::a733_display::HDMI_SIZE);
+                found.a733_tcon_tv = crate::a733_mmc::node(&t, table.1.as_slice(), crate::a733_display::TCON_TV_COMPATIBLE, crate::a733_display::TCON_TV_BASE, crate::a733_display::TCON_TV_SIZE);
+            }
+            found.a733_pmic_twi = match crate::a733_twi::find_pmic(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 S_TWI0 BINDING REFUSED, {}", reason); None }
             };
             found.spi = match crate::sunxi_spi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,

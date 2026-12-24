@@ -194,7 +194,12 @@ pub struct Station {
     join: Option<Joining>,
     // When a lost network is joined again.
     rejoin: Option<u64>,
+    this_link_only: bool,
     held: Held,
+}
+
+impl Drop for Station {
+    fn drop(&mut self) { self.clear_pmk(); }
 }
 
 impl Station {
@@ -204,7 +209,7 @@ impl Station {
         let count = channels.len().min(64);
         for (to, &channel) in list.iter_mut().zip(&channels[..count]) { *to = (channel, if (1..=11).contains(&channel) { Allowed::Send } else { Allowed::Listen }); }
         let held = Held { frames: alloc::vec![0; HELD_FRAMES * ETHERNET_MAX], slots: [(0, 0); HELD_FRAMES], head: 0, count: 0, dropped: 0 };
-        Station { own, channels: list, count, state: State::Off, reason: Reason::None, list: List::default(), scanning: None, join: None, rejoin: None, held }
+        Station { own, channels: list, count, state: State::Off, reason: Reason::None, list: List::default(), scanning: None, join: None, rejoin: None, this_link_only: false, held }
     }
 
     pub fn state(&self) -> State { self.state }
@@ -233,7 +238,28 @@ impl Station {
     // Whether the station may join an access point on `channel`.
     fn may_join(&self, channel: u8) -> bool { self.channels[..self.count].iter().any(|&(c, a)| c == channel && a != Allowed::Nothing) }
 
+    // Retire the join's PMK when the key service takes it, or at the end of this link if it refuses.
+    pub fn remembered(&mut self, kept: bool) {
+        if kept { self.clear_pmk(); } else { self.this_link_only = true; }
+    }
+
+    // A dead radio cannot receive a leave. Drop an in-flight or link-only PMK locally.
+    pub fn radio_lost(&mut self) {
+        if self.state == State::Joining || self.this_link_only { self.fail(Reason::NoAnswer); }
+    }
+
+    fn clear_pmk(&mut self) {
+        self.this_link_only = false;
+        if let Some(join) = self.join.as_mut() {
+            if let Some(Secret::Pmk(pmk)) = &mut join.secret {
+                wipe(pmk);
+                join.secret = Some(Secret::Kept);
+            }
+        }
+    }
+
     fn fail(&mut self, reason: Reason) {
+        self.clear_pmk();
         self.state = State::Failed;
         self.reason = reason;
         self.scanning = None;
@@ -313,8 +339,8 @@ impl Station {
     /// Leaves the network (the radio told only when a link or a join is under way) and drops the frames held for it.
     pub fn leave(&mut self, radio: &mut dyn Radio) {
         if matches!(self.state, State::Joined | State::Joining) { let _ = radio.leave(); }
-        self.join = None;
         self.fail(Reason::None);
+        self.join = None;
         self.state = State::Off;
         self.held.dropped += self.held.count as u64;
         (self.held.head, self.held.count) = (0, 0);
@@ -336,6 +362,7 @@ impl Station {
 
     // The network went away: joined again after REJOIN_MS, as over a SoftMAC radio.
     fn lost(&mut self, now: u64) {
+        if self.this_link_only { return self.fail(Reason::Lost); }
         self.state = State::Joining;
         self.reason = Reason::Lost;
         self.rejoin = Some(now + REJOIN_MS);

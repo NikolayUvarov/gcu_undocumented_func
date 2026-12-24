@@ -28,6 +28,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 mod auto;
 mod fullmac;
 mod service_turn;
+mod remember;
+mod seen;
+use remember::Held;
 
 extern crate alloc;
 use alloc::boxed::Box;
@@ -112,9 +115,6 @@ enum Again { NoChannel, Moved(u8, u8), Ended, Fresh(u64, u64), Stalled }
 fn mac(value: u64) -> [u8; 6] { let b = value.to_be_bytes(); [b[2], b[3], b[4], b[5], b[6], b[7]] }
 fn mac64(m: &[u8; 6]) -> u64 { m.iter().fold(0, |v, &b| v << 8 | b as u64) }
 
-// Overwrites a copy of key material.
-fn wipe(bytes: &mut [u8]) { for byte in bytes.iter_mut() { unsafe { core::ptr::write_volatile(byte, 0) }; } }
-
 // A remembered network's keys, one handshake at a time, from `keystore` (its SSID).
 struct Kept([u8; 32], usize, Deadline);
 
@@ -126,27 +126,6 @@ impl wpa::handshake::Pairwise for Kept {
         unsafe { core::ptr::write_volatile(&mut keys, List::default()) };
         ptk
     }
-}
-
-// A network a client joined that `keystore` does not keep (801-NET-0084): its name and its PMK (none: an open one),
-// wiped when dropped.
-struct Held { ssid: [u8; 32], len: usize, pmk: Option<[u8; 32]> }
-
-impl Held {
-    // None for a kept network: keystore holds its key.
-    fn new(ssid: &[u8], secret: Option<Secret>) -> Option<Self> {
-        let pmk = match secret { Some(Secret::Kept) => return None, Some(Secret::Pmk(pmk)) => Some(pmk), None => None };
-        let len = ssid.len().min(32);
-        let mut held = Held { ssid: [0; 32], len, pmk };
-        held.ssid[..len].copy_from_slice(&ssid[..len]);
-        Some(held)
-    }
-    fn ssid(&self) -> &[u8] { &self.ssid[..self.len] }
-    fn secret(&self) -> Option<Secret> { self.pmk.map(Secret::Pmk) }
-}
-
-impl Drop for Held {
-    fn drop(&mut self) { if let Some(pmk) = self.pmk.as_mut() { wipe(pmk); } }
 }
 
 // A FullMAC radio's wlanfm client (100004-NET-0103) as the station's `fullmac::Radio`, each call under the deadline.
@@ -331,6 +310,8 @@ struct Wlan {
     tuned_to: u8,
     again: Option<Again>,
     had_radio: bool,
+    // What the stack was told of the link (000-NET-0134).
+    seen: seen::Seen,
     try_began: u64,
     nothing_kept: bool,
     keystore_failed: bool,
@@ -366,6 +347,7 @@ impl Wlan {
     }
 
     fn leave_station(&mut self) {
+        self.offered = None;
         if let Some(full) = self.full.as_mut() { return full.leave(&mut Fm(self.deadline)); }
         let mut out = Out::default();
         self.station.leave(&mut out);
@@ -381,6 +363,7 @@ impl Wlan {
     }
 
     fn restrict_station(&mut self, allowed: &[(u8, Allowed)]) {
+        self.offered = None;
         if let Some(full) = self.full.as_mut() { return full.restrict(allowed, &mut Fm(self.deadline)); }
         let mut out = Out::default();
         self.station.restrict(allowed, &mut out);
@@ -406,7 +389,9 @@ impl Wlan {
         let ofdm = info.bands & mind::network::BAND_2GHZ_OFDM != 0;
         mind::println!("[WLAN] RADIO {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}, {} CHANNELS OF ITS OWN, {} UNDER ITS LIMITS NOW, 2.4 GHZ {}", own[0], own[1], own[2], own[3], own[4], own[5],
                        channels.len(), info.channels.as_slice().len(), if ofdm { "802.11G" } else { "802.11B" });
+        self.offered = None;
         self.station = Station::new(own, channels, ofdm);
+        self.station.wipe_with(remember::wipe);
         self.took(own, channels);
     }
 
@@ -435,6 +420,7 @@ impl Wlan {
         let channels = info.supported.as_slice();
         mind::println!("[WLAN] FULLMAC RADIO {}, {} CHANNELS OF ITS OWN, {} UNDER ITS LIMITS NOW: ITS FIRMWARE SCANS, JOINS AND MAKES THE HANDSHAKE",
                        Bssid(own), channels.len(), info.channels.as_slice().len());
+        self.offered = None;
         self.full = Some(Box::new(fullmac::Station::new(own, channels)));
         self.full_said = (0, 0);
         self.took(own, channels);
@@ -529,8 +515,13 @@ impl Wlan {
             if self.again.is_none() { self.again = Some(Again::Fresh(fresh, RADIO_PID.load(Ordering::Relaxed))); }
         }
         let answered = ANSWERED.load(Ordering::Relaxed);
-        if now.saturating_sub(answered) >= RADIO_SILENT_MS {
+        let silent = now.saturating_sub(answered) >= RADIO_SILENT_MS;
+        if silent {
             self.withdraw(format_args!("THE RADIO HAS NOT ANSWERED FOR {} S", now.saturating_sub(answered) / 1000));
+        }
+        // Withdraw first so a lost driver cannot count as a nonresponsive access point.
+        if ended || fresh != 0 || silent { self.radio_lost(); }
+        if silent {
             mind::println!("[WLAN] THE RADIO HAS NOT ANSWERED FOR {} S: ASKED AGAIN AS A NEW RADIO, THE STATION STARTS ANEW", now.saturating_sub(answered) / 1000);
             self.radio = false;
             self.restarted = None;
@@ -792,6 +783,9 @@ impl Wlan {
         let now = mind::time::uptime_ms() as u64;
         let _ = self.station.receive(&frame[..frame_len], channel, weakness, now, &random, &mut kept, &mut out, &mut self.tx, &mut self.rx);
         self.apply(out);
+        if self.offered.is_some() && self.station.state() == State::Joined && self.station.both_keys() {
+            if let Some(bss) = self.station.network() { self.remember_link(bss.bssid); }
+        }
         true
     }
 
@@ -819,11 +813,17 @@ impl Wlan {
         let mut brought = false;
         if let Some(full) = self.full.as_mut() {
             if full.holding() > 0 { full.flush(now, &mut radio); self.busy_ms = now; }
-            for _ in 0..if due { EVENTS } else { 0 } {
-                let Ok(Ok(event)) = radio_call(self.deadline, || wlanfm::event(RADIO)) else { break };
-                brought = true;
-                say(full.event(&event_of(&event), now, &mut radio));
-            }
+        }
+        for _ in 0..if due { EVENTS } else { 0 } {
+            let Ok(Ok(event)) = radio_call(self.deadline, || wlanfm::event(RADIO)) else { break };
+            brought = true;
+            let Some(full) = self.full.as_mut() else { break };
+            let note = full.event(&event_of(&event), now, &mut radio);
+            let up = matches!(note, fullmac::Note::Up(_, _));
+            say(note);
+            if up { self.remember_link(mac(event.bssid)); }
+        }
+        if let Some(full) = self.full.as_mut() {
             let dropped = full.dropped();
             let (said, said_ms) = self.full_said;
             if dropped != said && (said_ms == 0 || now.saturating_sub(said_ms) >= 60_000) {
@@ -901,7 +901,9 @@ impl Wlan {
         let info = net::Info { mac: mac64(&self.own), mtu: 1500, link: joined };
         let _ = match request {
             // Until joined the card is absent, so the stack starts DHCP once the link is up.
-            net::Request::Info => net::reply_info(call, if joined { Ok(&info) } else { Err(net::Error::NoDevice) }),
+            net::Request::Info if reader => net::reply_info(call, if joined { Ok(&info) } else { Err(net::Error::NoDevice) }),
+            // A link that fell since the stack last looked is told down once, though it is up again (000-NET-0134).
+            net::Request::Info => self.seen.look(joined, |up| net::reply_info(call, if up { Ok(&info) } else { Err(net::Error::NoDevice) })),
             net::Request::Counters => net::reply_counters(call, &self.counters),
             net::Request::Offloads => net::reply_offloads(call, 0),
             _ if reader => match request {
@@ -1016,7 +1018,7 @@ impl Wlan {
                 self.auto.left();
                 self.trying = None;
                 self.held = None;
-                self.offered = None;
+                if let Some((waiting, ..)) = self.held_join.take() { let _ = wifi::reply_join(waiting, Err(wifi::Error::Busy)); }
                 mind::println!("[WLAN] LEFT THE NETWORK: NO AUTOMATIC JOIN UNTIL THE NEXT ONE");
                 wifi::reply_leave(call, Ok(()))
             }
@@ -1025,28 +1027,60 @@ impl Wlan {
                 // A network held since a client's join is forgotten too (801-NET-0084).
                 let dropped = self.held.as_ref().is_some_and(|h| h.ssid() == ssid.as_slice());
                 if dropped { self.held = None; }
-                let forgotten = forgotten.map(|found| found || dropped);
+                let pending = self.offered.as_ref().and_then(Option::as_ref).is_some_and(|h| h.ssid() == ssid.as_slice());
+                if pending { self.leave_station(); }
+                let waiting = self.held_join.as_ref().is_some_and(|(_, name, ..)| name.as_slice() == ssid.as_slice());
+                if waiting {
+                    if let Some((call, ..)) = self.held_join.take() { let _ = wifi::reply_join(call, Err(wifi::Error::Busy)); }
+                }
+                let forgotten = forgotten.map(|found| found || dropped || pending || waiting);
                 if forgotten == Ok(true) { mind::println!("[WLAN] FORGOT {}", Name(ssid.as_slice())); }
                 wifi::reply_forget(call, forgotten)
             }
         };
     }
 
-    // A WPA2 network's key: a remembered one stays in keystore; a passphrase to remember goes there, and its PMK is
-    // dropped here once kept; one not to remember stays here as a PMK for this join and its rejoins.
+    // Check room without replacing a working key. The candidate remains local through the handshake.
     fn secret(&self, ssid: &[u8], passphrase: &str, remember: bool) -> Result<Secret, wifi::Error> {
-        if passphrase.is_empty() {
-            return if !remember && self.kept(ssid) { Ok(Secret::Kept) } else { Err(wifi::Error::Invalid) };
+        if passphrase.is_empty() { return Err(wifi::Error::Invalid); }
+        if remember {
+            let names = remembered(self.deadline).map_err(|_| wifi::Error::Unsupported)?;
+            if !remember::room(ssid, names.as_slice().iter().map(|n| n.ssid.as_slice())) {
+                return Err(wifi::Error::Unsupported);
+            }
         }
         let bytes = passphrase.as_bytes();
-        let mut pmk = wpa::keys::psk_hex(bytes).or_else(|| wpa::keys::pmk(bytes, ssid)).ok_or(wifi::Error::Invalid)?;
-        if !remember { return Ok(Secret::Pmk(pmk)); }
-        let kept = self.deadline.call(|| keystore::wifi_remember(KEYSTORE, ssid, &pmk));
-        wipe(&mut pmk);
-        match kept {
-            Ok(Ok(())) => { mind::println!("[WLAN] {} REMEMBERED BY KEYSTORE", Name(ssid)); Ok(Secret::Kept) }
-            other => { mind::println!("[WLAN] {} NOT REMEMBERED: {:?}", Name(ssid), other.map_err(|_| ())); Err(wifi::Error::Unsupported) }
+        wpa::keys::psk_hex(bytes).or_else(|| wpa::keys::pmk(bytes, ssid)).map(Secret::Pmk).ok_or(wifi::Error::Invalid)
+    }
+
+    fn radio_lost(&mut self) {
+        self.offered = None;
+        if let Some((waiting, ..)) = self.held_join.take() { let _ = wifi::reply_join(waiting, Err(wifi::Error::NoDevice)); }
+        if let Some(full) = self.full.as_mut() { full.radio_lost(); } else { self.station.radio_lost(); }
+    }
+
+    // Consume a pending request exactly once, before another radio event can change the BSS.
+    fn remember_link(&mut self, bssid: [u8; 6]) {
+        let Some(Some(held)) = self.offered.as_ref() else { return };
+        if !held.pending() { return; }
+        if DRIVER_ENDED.load(Ordering::Relaxed) || FRESH.load(Ordering::Relaxed) != 0 || self.restarted.is_some() || self.again.is_some() {
+            if let Some(full) = self.full.as_mut() { full.remembered(false); } else { self.station.remembered(false); }
+            self.radio_lost();
+            return;
         }
+        let mut why = "DIFFERENT OR MISSING BSSID";
+        let kept = self.network().is_some_and(|bss| held.confirm(bss.ssid(), bssid, |ssid, pmk| {
+            match self.deadline.call(|| keystore::wifi_remember(KEYSTORE, ssid, pmk)) {
+                Ok(Ok(())) => true,
+                Ok(Err(_)) => { why = "KEYSTORE REFUSED"; false }
+                Err(_) => { why = "KEYSTORE DID NOT ANSWER"; false }
+            }
+        }));
+        if kept { mind::println!("[WLAN] {} REMEMBERED BY KEYSTORE AFTER ITS HANDSHAKE", Name(held.ssid())); }
+        else { mind::println!("[WLAN] {} NOT REMEMBERED: {}", Name(held.ssid()), why); }
+        self.offered = None;
+        self.held = None;
+        if let Some(full) = self.full.as_mut() { full.remembered(kept); } else { self.station.remembered(kept); }
     }
 
     fn join(&mut self, ssid: &[u8], passphrase: &str, remember: bool, now: u64) -> Result<(), wifi::Error> {
@@ -1057,9 +1091,16 @@ impl Wlan {
             if self.state() == State::Scanning { self.leave_station(); }
         }
         self.auto.idle(now);
-        let secret = self.join_kept(ssid, passphrase, remember, now)?;
+        let secret = match self.join_kept(ssid, passphrase, remember, now) {
+            Ok(secret) => secret,
+            Err(error) => {
+                if self.state() != State::Joining { self.offered = None; }
+                return Err(error);
+            }
+        };
         // One keystore does not keep is held once it joins (801-NET-0084).
-        self.offered = Some(Held::new(ssid, secret));
+        let target = if remember { Some(self.network().map_or([0; 6], |b| b.bssid)) } else { None };
+        self.offered = Some(Held::new(ssid, secret, target));
         Ok(())
     }
 
@@ -1135,7 +1176,9 @@ impl Wlan {
         let state = self.state();
         if state == State::Joined {
             // A client's join that joined: its network is held from now on, unless keystore keeps it (801-NET-0084).
-            if let Some(next) = self.offered.take() { self.held = next; }
+            if !self.offered.as_ref().and_then(Option::as_ref).is_some_and(Held::pending) {
+                if let Some(next) = self.offered.take() { self.held = next; }
+            }
             if let Some(Try::Joining(name, len, number)) = self.trying.take() {
                 mind::println!("[WLAN] AUTO-JOIN {}: JOINED (TRY {})", Name(&name[..len]), number);
             }
@@ -1296,7 +1339,7 @@ fn main(_info: &'static BootInfo) {
                           waiters: [const { None }; WAITERS], scans: [const { None }; WAITERS], auto: auto::Auto::new(), trying: None, previous: ([0; 32], 0), joining: None, set_aside: auto::SetAside::new(), held_join: None,
                           channels: ([0; catalogue::CHANNELS], 0), chosen: None, kept: false, running: None, confirmed: false, refused: false, first: false,
                           reader: mind::ipc::mint_badged(Endpoint::SERVICE.0, mind::abi::CAP_WRITE | mind::abi::CAP_GRANT, BADGE_WIFI).ok(), tuned: false, checked: 0, restarted: None,
-                          tuned_to: 0, again: None, had_radio: false, try_began: 0, nothing_kept: false, keystore_failed: false,
+                          tuned_to: 0, again: None, had_radio: false, seen: seen::Seen::default(), try_began: 0, nothing_kept: false, keystore_failed: false,
                           held: None, offered: None, full: fullmac.then(|| Box::new(fullmac::Station::new([0; 6], &[]))), full_said: (0, 0), room: service_turn::Room::default(), minute: (0, 0, 0, 0) };
     if wlan.reader.is_none() { mind::println!("[WLAN] NO READING CLIENT: THE STATION'S ENDPOINT HAS NO RIGHT TO BADGE (wifi.wit's reader answers unsupported)"); }
     let mut scratch = [0u8; net::REQUEST_MAX];
@@ -1307,6 +1350,7 @@ fn main(_info: &'static BootInfo) {
         // Pump and client dispatch share the remaining time, including radio and key-store calls.
         wlan.deadline = Deadline::after(mind::time::monotonic_ns() / 1_000_000, RADIO_MS);
         if wlan.watch(now) { (asked, waited) = (0, false); }
+        let joined = wlan.state() == State::Joined; wlan.seen.turn(joined);
         if !wlan.radio && (asked == 0 || now - asked >= RADIO_MS as u64) {
             asked = now.max(1);
             // The radio's `info` over the interface it serves: whether it answered one.

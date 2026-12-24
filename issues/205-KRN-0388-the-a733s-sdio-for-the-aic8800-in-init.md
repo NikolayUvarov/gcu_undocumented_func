@@ -1,6 +1,6 @@
 # 205-KRN-0388 — The A733's SDC1 in init for the AIC8800D80: its page, pins and WLAN_REG_ON, and a firmware scope
 
-**Type:** init (aarch64), review · **Owner:** `KRN`; MOB makes it on its branch, KRN reviews and lands it · **Priority:** P2 · **Status:** in review (2026-12-16) · **Blocked by:** — (the default start waits on [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.md), see the plan) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** init (aarch64), review · **Owner:** `KRN`; MOB makes it on its branch, KRN reviews and lands it · **Priority:** P2 · **Status:** in review (2026-12-23: made, on 205-KRN-0400's branch; its criteria met on the bench builds, KRN closes it) · **Blocked by:** — (the default start waits on [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.md), see the plan) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -41,6 +41,15 @@ KRN's review of 1c2014038 (2026-12-16). MOB makes it under this number on its br
 - **MSI-lite1** (CCU +0x59C, the tree's `mmc_msi_lite`): init opens it as Linux has it. That is one masked write of its gate and two of its resets, each read back.
   - It stays under this task, KRN's answer: it is SDC1's own path.
 - **Landing:** after the next board window shows the steps (MC-12.1), with the handoff and the instance renumbered above main's.
+
+**2026-12-23, for 205-KRN-0400's landing request:**
+
+- **Host tests:** `a733_mmc_host` has the tuple, its refusals and the write order. The opt-in word is gone, as the plan's
+  step 4 says, since 205-KRN-0389 reads the rails.
+- **On the board:** init's setup lines, the chip's answers and the firmware read through the scope are in 205-DRV-0141's
+  records of 2026-12-16 and 2026-12-19, each for its own build (MC-12.1).
+- **The profile** names the grants and the rails' state (`docs/profile/aarch64/README.md`, `docs/profile/bootstrap.md`).
+- R_PIO's whole page stays with the driver, as KRN's review of 2026-12-20 allows with the TCB stated.
 
 ## Related
 

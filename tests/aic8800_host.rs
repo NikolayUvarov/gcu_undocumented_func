@@ -7,7 +7,7 @@
 #[path = "../aic8800/src/discover.rs"] mod discover;
 
 use identify::{probe, Error, D80};
-use discover::{discover, Error as Start, Setup};
+use discover::{discover, Error as Start, Rails, Setup};
 struct Unopened;
 impl model::Function for Unopened {
     fn read(&mut self, _: u32) -> u8 { panic!("function accessed before identification") }
@@ -71,7 +71,7 @@ fn malformed_cis_stops_before_out_of_range_or_bulk_io() {
 }
 
 const SETUP: Setup = Setup {
-    base: 0x0402_1000, length: 4096, pg0_to_pg5_sdc1: true, bldo5_uv: 1_800_000, cldo1_uv: 1_800_000,
+    base: 0x0402_1000, length: 4096, pg0_to_pg5_sdc1: true, rails: Rails::Read { bldo5_uv: 1_800_000, cldo1_uv: 1_800_000 },
     wlan_ready: true, exclusive_reset: true, card_base_hz: 24_000_000,
 };
 
@@ -110,8 +110,8 @@ fn no_controller_access_before_radio_and_shared_reset_ownership() {
         (Setup { length: 8192, ..SETUP }, Start::Wiring),
         (Setup { pg0_to_pg5_sdc1: false, ..SETUP }, Start::Wiring),
         (Setup { wlan_ready: false, ..SETUP }, Start::Power),
-        (Setup { bldo5_uv: 3_300_000, ..SETUP }, Start::Power),
-        (Setup { cldo1_uv: 0, ..SETUP }, Start::Power),
+        (Setup { rails: Rails::Read { bldo5_uv: 3_300_000, cldo1_uv: 1_800_000 }, ..SETUP }, Start::Power),
+        (Setup { rails: Rails::Read { bldo5_uv: 1_800_000, cldo1_uv: 0 }, ..SETUP }, Start::Power),
         (Setup { exclusive_reset: false, ..SETUP }, Start::Shared),
     ] {
         assert_eq!(discover(&mut s, &mut t, setup), Err(error));
@@ -133,8 +133,8 @@ fn no_reset_or_command_when_the_host_is_busy_or_unrecognized() {
     ] {
         let (mut s, mut t) = port(Default::default());
         s.inject = Some(register);
-        let expected = if register.0 == host::VERSION { Start::Controller } else { Start::Active };
-        assert_eq!(discover(&mut s, &mut t, SETUP), Err(expected));
+        let found = discover(&mut s, &mut t, SETUP);
+        if register.0 == host::VERSION { assert_eq!(found, Err(Start::Controller(!0))); } else { assert!(matches!(found, Err(Start::Active(_))), "{found:?}"); }
         assert_eq!(s.writes, 0);
     }
 }
@@ -174,4 +174,19 @@ fn failed_selection_has_a_deadline_and_never_enables_data_traffic() {
         assert!(s.model.seen.iter().all(|c| matches!(c.index, 0 | 5 | 52)));
         assert_eq!(s.model.card.cccr[2], 0);
     }
+}
+
+// 2026-12-16, window d21bbb077: SDC1 reads revision 0x04050530 (Linux, read-only), not the SD slot's 0x02050530; the
+// first board run refused it. Both v5p3x revisions are taken; any other is refused with the value read.
+#[test]
+fn sdc1s_own_revision_is_taken_and_others_named() {
+    for version in [0x0205_0530u32, 0x0405_0530] {
+        let (mut s, mut t) = port(Default::default());
+        s.inject = Some((host::VERSION, version));
+        assert_ne!(discover(&mut s, &mut t, SETUP), Err(Start::Controller(version)));
+    }
+    let (mut s, mut t) = port(Default::default());
+    s.inject = Some((host::VERSION, 0x0305_0530));
+    assert_eq!(discover(&mut s, &mut t, SETUP), Err(Start::Controller(0x0305_0530)));
+    assert_eq!(s.writes, 0);
 }

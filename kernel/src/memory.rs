@@ -12,6 +12,10 @@ pub struct Region {
 }
 
 impl Region {
+    pub const fn empty() -> Self {
+        Self { ptr: NonNull::dangling(), layout: unsafe { Layout::from_size_align_unchecked(0, 1) }, frames: false }
+    }
+
     pub fn new(size: usize, alignment: usize) -> Result<Self, &'static str> {
         let layout = Layout::from_size_align(size.max(1), alignment)
             .map_err(|_| "INVALID ALLOCATION SIZE")?;
@@ -58,6 +62,7 @@ impl Region {
 
 impl Drop for Region {
     fn drop(&mut self) {
+        if self.layout.size() == 0 { return; }
         unsafe {
             if self.frames { crate::frames::free(self.ptr, self.layout) } else { dealloc(self.ptr(), self.layout) }
         }

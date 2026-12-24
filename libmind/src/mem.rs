@@ -13,6 +13,12 @@ impl Pages {
     pub fn new_small(bytes: usize) -> Option<Self> {
         match call(SYSCALL_ALLOC, bytes, ALLOC_SMALL_PAGES) { 0 => None, address => Some(Self { address, length: bytes }) }
     }
+    /// A range of lazy zero pages (ALLOC_LAZY, 000-KRN-0431), larger than the quota if need be: each page is mapped and
+    /// charged when it is first touched, and a touch past the quota ends the program (`Exit::Memory`). It cannot be shared
+    /// or detached; `discard` gives pages back and keeps the range.
+    pub fn new_lazy(bytes: usize) -> Option<Self> {
+        match call(SYSCALL_ALLOC, bytes, ALLOC_LAZY) { 0 => None, address => Some(Self { address, length: bytes }) }
+    }
     pub fn address(&self) -> usize { self.address }
     pub fn len(&self) -> usize { self.length }
     pub fn is_empty(&self) -> bool { self.length == 0 }
@@ -63,6 +69,12 @@ impl Mapping {
         let raw = syscall(SYSCALL_MEM_MAP, cap_slot, 0, [0; 4]);
         check(raw.result).map(|address| Self { address, length: raw.arg2 })
     }
+    /// Private copy-on-write mapping of a readable memory capability (`MEM_MAP_PRIVATE`, 264-KRN-0357):
+    /// pages stay shared read-only until written, when the kernel copies the touched 4 KiB page.
+    pub fn new_private(cap_slot: usize) -> Result<Self> {
+        let raw = syscall(SYSCALL_MEM_MAP, cap_slot, MEM_MAP_PRIVATE, [0; 4]);
+        check(raw.result).map(|address| Self { address, length: raw.arg2 })
+    }
     pub fn address(&self) -> usize { self.address }
     pub fn len(&self) -> usize { self.length }
     pub fn is_empty(&self) -> bool { self.length == 0 }
@@ -72,6 +84,14 @@ impl Mapping {
 }
 
 impl Drop for Mapping { fn drop(&mut self) { call(SYSCALL_FREE, self.address, 0); } }
+
+/// Changes page protections on `[address, address + bytes)` (`PROT_NONE`, `PROT_READ`, `PROT_WRITE`, `PROT_EXEC`) under W^X (264-KRN-0357).
+pub fn protect(address: usize, bytes: usize, prot: usize) -> Result<()> {
+    check(syscall(SYSCALL_MEM_PROTECT, address, bytes, [prot, 0, 0, 0]).result).map(drop)
+}
+
+/// Gives the frames of `[address, address + bytes)`, whole pages of one lazy range, back: it reads as zeroes again (MEM_DISCARD).
+pub fn discard(address: usize, bytes: usize) -> Result<()> { check(call(SYSCALL_MEM_DISCARD, address, bytes)).map(drop) }
 
 /// Physical address of a DMA region (only for DMA capabilities granted to a driver by the kernel).
 pub fn dma_physical(cap_slot: usize) -> Result<usize> {
