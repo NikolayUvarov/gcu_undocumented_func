@@ -1,6 +1,6 @@
 # 000-KRN-0439 — `dev-ubuntu26` in the landing gate, and PCU without the update from the previous release
 
-**Type:** tooling · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** the machine's data disk (its lane); the part on PCU waits for nothing · **Roadmap:** A / 000 · **Constitution:** MC-12.1, MC-12.9
+**Type:** tooling · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** the maintainer's check of the machine's data disk (its lane); the part on PCU waits for nothing · **Roadmap:** A / 000 · **Constitution:** MC-12.1, MC-12.9
 
 **Asked by:** the maintainer, 2026-12-24: one more computer for the gates; check that it is fit and tell every track.
 
@@ -50,7 +50,7 @@
 - **`TMPDIR=/var/tmp/mind-KRN`** follows: `/tmp` is too small, `/work` refused.
 - **An operation's `timeout_seconds`** is 3,600 at most; a reservation renewed carries it further.
 
-**Stopped at 12:26 UTC.** While the next build ran, the disk that holds `/work` left the SATA bus and came back under another name, and the file system turned read-only. It had recorded errors since 2026-11-23. The maintainer looks at the disk; nothing runs there until then. aarch64 and the host tests were never tried, as the packages are not installed.
+**Stopped at 12:26 UTC.** While the next build ran, the disk that holds `/work` left the SATA bus and came back under another name, and the file system turned read-only. It had recorded errors since 2026-11-23. **The maintainer's decision, 2026-12-24:** the machine stays out of the gate, and every track sends nothing there, until the maintainer has checked the disk and says so. aarch64 and the host tests were never tried, as the packages are not installed.
 
 **The part on PCU** is made on `claude/000-KRN-0439-a-gate-machine-on-ubuntu-26`: `KEPT_OFF` in `scripts/land.py`, with a line in `tests/land_test.py`. The lane `dev26` itself is not on the branch.
 
