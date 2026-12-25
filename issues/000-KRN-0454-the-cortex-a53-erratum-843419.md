@@ -36,4 +36,4 @@
 
 ## Related
 
-[knowledge/50](../knowledge/50-cortex-a53-erratum-843419.md) (what was learned), [205](205-aarch64-boards.md), 100005-MOB-0083, [000-KRN-0436](000-KRN-0436-copied-code-visible-to-instruction-fetch.md) (what QEMU does not model either).
+[knowledge/51](../knowledge/51-cortex-a53-erratum-843419.md) (what was learned), [205](205-aarch64-boards.md), 100005-MOB-0083, [000-KRN-0436](000-KRN-0436-copied-code-visible-to-instruction-fetch.md) (what QEMU does not model either).
