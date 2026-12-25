@@ -2347,3 +2347,37 @@ that the console has bytes, which boot they belong to, or the physical
 layout. Do not infer that RAM was cleared. A later check must handle
 a standalone member before looking for an inline section. No private
 report or console bytes are retained. No address is enabled for writing.
+
+### Boot display cross-check, 2026-12-25
+
+On the stock nitrogen tree at index 56 (SHA-256 `549885ab…` above),
+use `fdtget -tx selected.dtb NODE PROPERTY`. Paths starting with
+`MDP` below are relative to `/soc/qcom,mdss_mdp@c900000`.
+
+| Node | Property | Hex cells |
+|---|---|---|
+| `/soc/qcom,mdss_dsi@0/qcom,mdss_dsi_ctrl0@c994000` | `qcom,dsi-pref-prim-pan` | 281 |
+| `MDP/qcom,mdss_dsi_tianma_fhd_ili7807d_video` | `phandle` | 281 |
+| Same panel | `qcom,mdss-dsi-panel-width`, `-height`, `-framerate` and `qcom,mdss-dsi-bpp` | 438, 870, 3c, 18 |
+| `MDP/qcom,mdss_fb_primary/qcom,cont-splash-memory` | `linux,contiguous-region` | 266 |
+| `/reserved-memory/splash_region@9d400000` | `phandle`, `reg` | 266, 0 9d400000 0 23ff000 |
+| MDP | `reg` | c900000 90000 c9b0000 1040 |
+| MDP | `qcom,mdss-pipe-vig-off`, `qcom,mdss-pipe-dma-off` | 5000 7000, 25000 27000 29000 |
+
+`fdtget -l selected.dtb /chosen` returned no children. The only
+properties listed by `-p` were `stdout-path` and `bootargs`.
+The preferred mode matches the Android dimensions and refresh rate.
+The panel's 24 bits per pixel do not specify the boot buffer's
+storage format, pitch, active pipe, clock state or address translation.
+
+In the same Android boot after the 39 s trial, read-only shell tests
+saw the controller, splash and continuous-memory directories under
+`/proc/device-tree`. Reads of the twelve properties above were
+unavailable. Even `stat` returned permission denied for the preferred
+panel and splash range, and for `stride`, `bits_per_pixel` and
+`virtual_size` under `/sys/class/graphics/fb0`. The local aggregate
+comparison has SHA-256
+`aaf1ce7e008d3b2648988f539feace52d3fd80e29b1c38fb744c41704ffc7e57`.
+No MMIO, display memory write, reboot or new Android report was used.
+A future probe needs evidence from the live handoff before using a
+plane. Keep the clock and overlap checks in 100005-PRT-0025.

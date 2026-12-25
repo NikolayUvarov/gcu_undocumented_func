@@ -51,6 +51,10 @@ Android kernels can keep the last boot's console in a reserved piece of RAM, `ra
 
 The [board note](../docs/boards/xiaomi-mi-max3.md#previous-console-on-stock-android-2026-12-25) records the missing node, bound platform device, stock embedded command line and source-derived layout. The unprivileged shell could not read the previous console. A local owner-approved report from the same Android boot had no matching inline LAST KMSG header. One separate console entry was identified in the archive directory. Its contents were missed before cleanup. Both archive copies and the matching dumpstate log were removed. A repeat requires a new grant. Do not restart the phone, assume RAM was cleared or write to the source-derived address. No probe installed.
 
+The [boot display cross-check](../docs/boards/xiaomi-mi-max3.md#boot-display-cross-check-2026-12-25) traced the preferred panel
+and splash pool in the stock tree. Android denied the live properties
+and fb0 pitch. No inherited framebuffer has been identified.
+
 ## Related
 
 [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md).
