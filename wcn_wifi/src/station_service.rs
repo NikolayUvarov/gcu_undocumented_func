@@ -35,7 +35,17 @@ fn event(e: RadioEvent, cause: Cause) -> fm::Event {
     }
 }
 
-fn histogram(minute: u64, sample: &station_events::Sample) {
+fn histogram(minute: u64, sample: &station_events::Sample, open: station_events::Run) {
+    let stats = &sample.recoveries;
+    if stats.count != 0 {
+        let r = stats.longest;
+        mind::println!("[WCN_WIFI] W8: RECOVERIES {} COUNT {} LONGEST US {} TO {} PENDING {} NO ACK {}",
+                       minute, stats.count, r.start_us, r.end_us, r.pending_us, r.missing);
+    }
+    if open.missing != 0 {
+        mind::println!("[WCN_WIFI] W8: OPEN RUN {} US {} TO {} PENDING {} NO ACK {}",
+                       minute, open.start_us, open.end_us, open.pending_us, open.missing);
+    }
     if sample.completed != 0 {
         mind::println!("[WCN_WIFI] W8: BINS 20 MS {} ACK {:?}", minute, sample.ack);
         mind::println!("[WCN_WIFI] W8: BINS 20 MS {} OTHER {:?}", minute, sample.other);
@@ -188,7 +198,7 @@ impl Service<'_> {
                     mind::println!("[WCN_WIFI] W8: {:?}", session.join_check());
                     if let Some((minute, s)) = self.minutes.take() {
                         let sample = core::mem::take(&mut self.timing.sample);
-                        histogram(minute, &sample);
+                        histogram(minute, &sample, self.timing.open);
                         mind::println!("[WCN_WIFI] W8: PARTIAL TIMING {} BUSY SAME MS {} DONE {} SUM US {} MAX US {}",
                                        minute, sample.repeated, sample.completed, sample.sum_us, sample.max_us);
                         mind::println!("[WCN_WIFI] W8: PARTIAL COUNTS {} TX OK {} NO ACK {} BUSY {} OTHER {} LOST REPLIES {} POSTED {} DROP {} POSTPONE {}",
@@ -226,7 +236,8 @@ impl Service<'_> {
             if option_env!("MIND_POCO_B54_UNIT").is_some() {
                 if let Some(status) = session.take_completion() {
                     use station::DataStatus::*;
-                    if let Some((n, age, delay)) = self.timing.completed(mind::time::monotonic_ns() / 1_000, status == Ack) {
+                    let ack = match status { Ack => Some(true), NoAck => Some(false), Discard | Postpone => None };
+                    if let Some((n, age, delay)) = self.timing.completed(mind::time::monotonic_ns() / 1_000, ack) {
                         mind::println!("[WCN_WIFI] W8: LINK MS {} DATA {} CE4 TID 0 RATE FW {:?} US {}", age, n, status, delay);
                     }
                     let counts = &mut self.minutes.sends;
@@ -247,7 +258,7 @@ impl Service<'_> {
                 }
                 if let Some((minute, s)) = self.minutes.roll(mind::time::monotonic_ns() / 1_000_000) {
                     let sample = core::mem::take(&mut self.timing.sample);
-                    histogram(minute, &sample);
+                    histogram(minute, &sample, self.timing.open);
                     mind::println!("[WCN_WIFI] W8: TIMING {} BUSY SAME MS {} DONE {} SUM US {} MAX US {}",
                                    minute, sample.repeated, sample.completed, sample.sum_us, sample.max_us);
                     mind::println!("[WCN_WIFI] W8: MINUTE {} TX OK {} NO ACK {} BUSY {} OTHER {} LOST REPLIES {} POSTED {} DROP {} POSTPONE {}",
