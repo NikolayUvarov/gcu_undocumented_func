@@ -1,0 +1,42 @@
+# 266-APP-0333 — Scanned pages: fax, JBIG2 and JPEG 2000 — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The part of the sixth stage of [266](../issues/266-a-reader-for-texts-and-books.md) that scanned books need, committed together with [266-APP-0329](266-APP-0329-pdf-pages-drawn.done).
+
+## Problem
+
+Scanned pages in PDF files are packed as a fax (ITU-T T.4 and T.6), as JBIG2 (T.88) or as JPEG 2000 (T.800). No program of ours read any of them.
+
+## Plan
+
+- **Our own decoders** from the standards, with no code of others.
+- **Each compared** with the library that most programs use, on every way of packing that the standard has.
+
+## Acceptance criteria
+
+- [x] Fax against libtiff: all lengths of runs in both colours and all ways of packing.
+- [x] JBIG2: the sample of the standard, and pictures packed by a packer of our own.
+- [x] JPEG 2000 against OpenJPEG: all styles of blocks, both waves, tiles, orders of packets, 1 to 16 bits.
+- [x] Damaged data ends without a crash.
+
+## Resolution
+
+- **`read/src/pdf/fax.rs`:** groups 3 and 4, rows by themselves or by the row above, rows filled up to whole bytes, marks at the ends of rows present or not.
+- **`jbig2.rs`:** generic and refined regions, dictionaries of shapes, text, patterns and halftones, Huffman's codes with the standard's tables and a file's own, fax within it.
+- **`jpx.rs`:** files and bare streams, both waves, all orders, regions of interest, smaller readings: a large picture is read only as far as the size it is shown at.
+- **`mq.rs`:** the arithmetic decoder that the last two share.
+- **What was learned** is in [knowledge/53](../knowledge/53-pdf-files.md).
+
+**Tested here** (2026-12-25, on the host, x86-64):
+- Fax: 3024 pictures against libtiff, none differs.
+- JBIG2: the sample in the standard is right in full; 172 pictures of our own packer are right.
+- JPEG 2000: 600 pictures packed by OpenJPEG. Those without loss are the same, and the others differ by at most 1 from OpenJPEG's reading. Of the public sample files of glymur and pdfboss, all that both read are the same but one, which differs by at most 4 of 255 in 0.18 % of its dots; the cause was not found.
+- `pdf_page_host` reads a part of these from `tests/data/read/pdf/pictures.pdf`, and 4 800 damaged copies of them end without a crash.
+
+**Not run:** QEMU, a real machine.
+
+**Known limits:**
+- JBIG2's extension for colours is not read.
+- JPEG 2000 packed the quick way (HTJ2K) and streams with the heads of packets kept apart are refused by name.
+- Shapes refined or joined within Huffman's codes are tested by the standard's sample alone.

@@ -60,27 +60,86 @@ impl Raster {
 
     /// The shape, at most `width` × `height` pixels large; `None`: it would be larger. Nothing drawn is an empty mask.
     pub fn fill(&self, width: usize, height: usize, rule: Rule) -> Option<Mask> {
-        if self.edges.is_empty() { return Some(Mask::default()); }
-        let (left, top) = (self.box_[0].div_euclid(ONE), self.box_[1].div_euclid(ONE));
-        let (across, down) = (((self.box_[2] - 1).div_euclid(ONE) - left + 1) as usize, ((self.box_[3] - 1).div_euclid(ONE) - top + 1) as usize);
+        let [left, top, right, bottom] = self.bounds();
+        let (across, down) = ((right - left) as usize, (bottom - top) as usize);
         if across > width || down > height { return None; }
+        let mut cover = alloc::vec![0; across.checked_mul(down)?];
+        self.sweep([left, top, right, bottom], rule, &mut Sweep::default(), &mut |line, from, part| cover[(line - top) as usize * across + (from - left) as usize..][..part.len()].copy_from_slice(part));
+        Some(Mask { left, top, width: across, height: down, cover })
+    }
+
+    /// The pixels it touches: left, top, right, bottom; all zeros for nothing.
+    pub fn bounds(&self) -> [i32; 4] {
+        if self.edges.is_empty() { return [0; 4]; }
+        [self.box_[0].div_euclid(ONE), self.box_[1].div_euclid(ONE), (self.box_[2] - 1).div_euclid(ONE).max(self.box_[0].div_euclid(ONE)) + 1, (self.box_[3] - 1).div_euclid(ONE) + 1]
+    }
+
+    /// Fills what of the shape lies in `window` (left, top, right, bottom): `row` gets each line it is on, the first pixel
+    /// there and how much is covered of it and of those after it.
+    pub fn sweep(&self, window: [i32; 4], rule: Rule, memory: &mut Sweep, row: &mut dyn FnMut(i32, i32, &[u8])) {
+        let own = self.bounds();
+        let (left, top, right, bottom) = (own[0].max(window[0]), own[1].max(window[1]), own[2].min(window[2]), own[3].min(window[3]));
+        if self.edges.is_empty() || left >= right || top >= bottom { return; }
+        let (across, down) = ((right - left) as usize, (bottom - top) as usize);
         // Two more in each row: an edge may stand on the shape's right side, and counts for the pixel after its own too.
-        let row = across + 2;
-        let mut sums = alloc::vec![0i32; row.checked_mul(down)?];
-        for e in &self.edges { walk([e[0] - left * ONE, e[1] - top * ONE, e[2] - left * ONE, e[3] - top * ONE], &mut sums, row); }
-        let mut cover = Vec::with_capacity(across * down);
-        for line in sums.chunks_exact(row) {
+        let wide = across + 2;
+        // What is there is all zeros: each row is cleared once it is told.
+        if memory.sums.len() < wide * down { memory.sums.resize(wide * down, 0); }
+        memory.touched.clear();
+        memory.touched.resize(down, (u32::MAX, 0));
+        for &[x0, y0, x1, y1] in &self.edges {
+            let (x0, y0, x1, y1) = (x0 - left * ONE, y0 - top * ONE, x1 - left * ONE, y1 - top * ONE);
+            within([x0, y0, x1, y1], across as i32 * ONE, down as i32 * ONE, &mut |edge| walk(edge, &mut memory.sums, wide, &mut memory.touched));
+        }
+        for (line, &(first, last)) in memory.touched.iter().enumerate() {
+            if first > last { continue; }
+            let sums = &mut memory.sums[line * wide..][..wide];
+            let (first, last) = (first as usize, last as usize);
             let mut sum = 0i32;
-            cover.extend(line[..across].iter().map(|&n| {
-                sum = sum.wrapping_add(n);
+            let part = |sum: i32| {
                 let part = (sum.wrapping_abs() as u32) >> 9; // 256: the whole pixel
                 match rule {
                     Rule::NonZero => part.min(255) as u8,
                     Rule::EvenOdd => { let part = part % 512; (if part > 256 { 512 - part } else { part }).min(255) as u8 }
                 }
-            }));
+            };
+            memory.cover.clear();
+            memory.cover.extend(sums[first..(last + 1).min(across)].iter().map(|&n| { sum = sum.wrapping_add(n); part(sum) }));
+            // An edge right of the window is not counted: the shape goes on to the window's side.
+            if last + 1 < across && part(sum) != 0 { memory.cover.resize(across - first, part(sum)); }
+            sums[first..=last].fill(0);
+            if first < across { row(top + line as i32, left + first as i32, &memory.cover); }
         }
-        Some(Mask { left, top, width: across, height: down, cover })
+    }
+}
+
+/// Memory for filling shapes one after another.
+#[derive(Default)]
+pub struct Sweep { sums: Vec<i32>, touched: Vec<(u32, u32)>, cover: Vec<u8> }
+
+// The parts of an edge within so many rows and columns. Left of them it counts as on their left side; right of them it is
+// left out.
+fn within([mut x0, mut y0, mut x1, mut y1]: [i32; 4], across: i32, down: i32, part: &mut dyn FnMut([i32; 4])) {
+    let turned = y0 > y1;
+    if turned { core::mem::swap(&mut x0, &mut x1); core::mem::swap(&mut y0, &mut y1); }
+    let (dx, dy) = ((x1 - x0) as i64, (y1 - y0) as i64);
+    let (from, to) = (y0.max(0), y1.min(down));
+    if from >= to { return; }
+    let x_at = |y: i32| if y == y0 { x0 } else if y == y1 { x1 } else { x0 + (dx * (y - y0) as i64 / dy) as i32 };
+    let mut give = |x0: i32, y0: i32, x1: i32, y1: i32| if y0 < y1 { part(if turned { [x1, y1, x0, y0] } else { [x0, y0, x1, y1] }) };
+    let (a, b) = (x_at(from), x_at(to));
+    if a.min(b) >= 0 && a.max(b) <= across { return give(a, from, b, to); }
+    // Where it goes over the two sides, from its top on.
+    let y_at = |x: i32| (y0 + ((x - x0) as i64 * dy / dx) as i32).clamp(from, to);
+    let mut cuts = [from, to, to, to];
+    let mut count = 1;
+    for side in if a < b { [0, across] } else { [across, 0] } { if a.min(b) < side && side < a.max(b) { cuts[count] = y_at(side).max(cuts[count - 1]); count += 1; } }
+    cuts[count] = to;
+    for two in cuts[..=count].windows(2) {
+        let (from, to) = (two[0], two[1]);
+        let (a, b) = (x_at(from), x_at(to));
+        let middle = (a as i64 + b as i64) / 2;
+        if middle <= 0 { give(0, from, 0, to); } else if middle < across as i64 { give(a.clamp(0, across), from, b.clamp(0, across), to); }
     }
 }
 
@@ -119,7 +178,7 @@ fn pieces(bend: i32) -> i32 { (((bend as u32).div_ceil(32)).isqrt() as i32 + 1).
 
 /// Adds what lies right of an edge to the sums of the pixels it goes through: in each row the way it goes down, in the
 /// pixels it crosses only the part of them on its right.
-fn walk([mut x0, mut y0, mut x1, mut y1]: [i32; 4], sums: &mut [i32], row: usize) {
+fn walk([mut x0, mut y0, mut x1, mut y1]: [i32; 4], sums: &mut [i32], row: usize, touched: &mut [(u32, u32)]) {
     let way = if y0 < y1 { 1 } else { core::mem::swap(&mut x0, &mut x1); core::mem::swap(&mut y0, &mut y1); -1 };
     let (dx, dy) = ((x1 - x0) as i64, (y1 - y0) as i64);
     let mut from = x0;
@@ -130,6 +189,8 @@ fn walk([mut x0, mut y0, mut x1, mut y1]: [i32; 4], sums: &mut [i32], row: usize
         let sums = &mut sums[line as usize * row..][..row];
         let (left, right, down) = (from.min(to), from.max(to), bottom - top);
         let (first, last) = (left / ONE, right / ONE);
+        let seen = &mut touched[line as usize];
+        *seen = (seen.0.min(first as u32), seen.1.max(last as u32 + 1));
         if first == last {
             // Twice the part of the pixel left of the edge.
             let twice = left + right - 2 * first * ONE;

@@ -1,0 +1,41 @@
+# 266-APP-0328 — PDF files opened: objects, locks, pages, contents and links — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The first part of the sixth stage of [266](../issues/266-a-reader-for-texts-and-books.md). The pages are drawn by [266-APP-0329](266-APP-0329-pdf-pages-drawn.done); `read` shows them in 266-APP-0331.
+
+## Problem
+
+Nothing in MIND Core reads a PDF file. Such a file is a set of numbered objects found by a table at its end. The table is of one of two kinds, often repeated for each change of the file, and wrong in many files. The objects may be packed and locked.
+
+## Plan
+
+- **Objects** by the tables of both kinds and all their earlier versions, and by a search through the file where the tables are wrong.
+- **Packing:** Flate, LZW, ASCII85, ASCIIHex, run lengths, with predictors; what pictures are packed in is left to who draws them.
+- **Locks** with a password, an empty one tried first.
+- **Pages** with what they take over from the tree, the table of contents, links and places by name.
+- **Nothing in the file is run,** and whatever it says is bounded.
+
+## Acceptance criteria
+
+- [x] Host tests on files made in them: both kinds of tables, damaged tables, streams of objects, each kind of packing, each kind of lock.
+- [x] Damaged files are refused or read, with no crash and no endless loop.
+- [x] A corpus of others' files gives the same count of pages, sizes and titles as `pdfinfo`, and the differences are explained.
+
+## Resolution
+
+- **`read/src/pdf/`:** `value.rs` (values), `file.rs` (objects), `filter.rs` (packing), `crypt.rs` (RC4 of 40 to 128 bits, AES of 128 and 256 bits, revisions 2 to 6), `pages.rs` (pages, contents, links).
+- **A locked file** says that it needs a password. What a file asks its reader to forbid is not a lock.
+- **`mind::inflate`** hands over what was unpacked before a damaged place too.
+- **Bounds:** 2^20 objects, 1024 tables, 100 000 pages, 32 MB of unpacked objects held, values 64 deep.
+- **What was learned** is in [knowledge/53](../knowledge/53-pdf-files.md).
+
+**Tested here** (2026-12-25, on the host, x86-64):
+- `pdf_host`: 7 passed, 3 tools left out. The locked files in `tests/data/read/pdf` were made with pypdf and `cryptography`.
+- 386 files from the source packages of 7 open projects (PyMuPDF, img2pdf, ocrmypdf, pdfreader, pikepdf, pypdf, pypdfium2), against `pdfinfo` 24.02: 368 the same; 13 locked for both, each opened by its right password; 10 titles differ in dropped NULs, no-break spaces and letters written in two characters; 4 files `pdfinfo` cannot open (ours opens one of them); one page is larger here because `pdfinfo` leaves out `UserUnit`.
+- `image_host` 13, `deflate_host` 5, `zip_host` 10, `http_coding_host` 4 pass with the changed `inflate`.
+- `read` is built with the module for x86-64 and AArch64.
+
+**Not run:** QEMU and a real machine: no program opens a PDF file yet.
+
+**Known limits:** no locks by certificates; signatures are not checked.

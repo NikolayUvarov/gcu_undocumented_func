@@ -79,6 +79,8 @@ mod epub;
 mod fb2;
 #[path = "../read/src/find.rs"]
 mod find;
+#[path = "../read/src/letters.rs"]
+mod letters;
 #[allow(dead_code)]
 #[path = "../read/src/fonts.rs"]
 mod fonts;

@@ -91,6 +91,8 @@ mod fb2;
 #[allow(dead_code)]
 #[path = "../read/src/find.rs"]
 mod find;
+#[path = "../read/src/letters.rs"]
+mod letters;
 #[allow(dead_code)]
 #[path = "../read/src/fonts.rs"]
 mod fonts;

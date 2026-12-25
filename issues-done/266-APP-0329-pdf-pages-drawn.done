@@ -1,0 +1,47 @@
+# 266-APP-0329 — The pages of PDF files drawn: outlines, colours and fonts — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The second part of the sixth stage of [266](../issues/266-a-reader-for-texts-and-books.md), after [266-APP-0328](266-APP-0328-pdf-files-opened.done).
+
+## Problem
+
+A page of a PDF file is a list of steps: outlines filled and drawn, colours chosen, letters set one by one in fonts that the file brings, or only names. To show a page, all of this has to be painted on dots.
+
+## Plan
+
+- **Outlines:** lines and curves, filled by both rules, drawn with a pen of any width, ends, corners and dashes, and used to cut what comes after.
+- **Colours** of every space, with the functions they are told by.
+- **Fonts:** Type 1, TrueType, CFF, CID fonts and Type 3; the reader's own where the file brings none.
+- **Transparency:** parts of colours, groups, masks and the 16 ways of mixing.
+
+## Acceptance criteria
+
+- [x] Host tests on pages made in them for each of these, dot by dot.
+- [x] The first pages of the corpus compared with `pdftoppm`, the differences looked at and explained.
+- [x] Pages of words in any order, and files damaged at random, are drawn without a crash and end soon.
+
+## Resolution
+
+- **`read/src/pdf/`:** `draw.rs` (the steps), `shape.rs` (outlines and pens), `layer.rs` (mixing and cutting), `colour.rs`, `function.rs`, `face.rs`, `type1.rs`, `cmap.rs`, `names.rs`, `metrics.rs` (fonts).
+- **`mind::opentype`** and **`mind::cff`** find a glyph by its name or by a table of the font, as PDF files ask; **`mind::raster`** gives a shape row by row (`sweep`).
+- **Fonts a file does not bring:** a sans is drawn in Arimo, new in `third_party/fonts`; a serif in PT Serif and a font of even widths in PT Mono, which `read` had. Letters are squeezed to the widths the file tells.
+- **Only what is seen on a screen is shown:** parts of a page that the file turns off are left out, notes and stamps are drawn as the file draws them, and a link has a box where the file asks for one.
+- **Nothing is drawn within itself.** A page ends after 20 million steps, and what lies within something else counts as more.
+- **`read` asks for a stack of 512 KiB:** 24 levels within one another took about 5 KB each on the host.
+- **What was learned** is in [knowledge/53](../knowledge/53-pdf-files.md).
+
+**Tested here** (2026-12-25, on the host, x86-64):
+- `pdf_page_host`: 14 passed.
+- The corpus of 0328, the first two pages of each file, 467 pages, against `pdftoppm` 24.02 at 100 dots an inch: after a blur, 425 differ by less than 3 of 255 on average and 5 by 10 or more. All above 5 were looked at: colour profiles, form fields that bring no picture of themselves, scans made smaller in another way, and one page that poppler leaves half drawn.
+- 40 000 pages of words in any order, and 18 343 damaged copies of 221 files: no crash, and none took over 3 seconds. The first runs found five sums that overflowed and two kinds of pages that did not end. All are mended.
+- `opentype_host` 12, `read_host` 42, `read_page_host` 15 pass with the changed libmind.
+- `read` is built for x86-64 and AArch64. With its larger stack it passes `read_check` and `read_page_check` in QEMU (x86-64).
+
+**Not run:** a PDF page in QEMU and on a real machine: `read` does not open PDF files yet (266-APP-0331).
+
+**Known limits:**
+- Colour profiles are not followed: such a colour is taken as plain grey, RGB or CMYK.
+- A field of a form that brings no picture of itself is not drawn.
+- The reader's own fonts have no Chinese, Japanese and Korean letters. A file that uses them without bringing its font shows nothing there.
+- Overprinting is not shown. Halftones and transfer functions are for printing and are passed over.
