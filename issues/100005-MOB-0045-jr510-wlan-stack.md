@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8)
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-25, B119 wireless install, A136 USB return measured) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and physical cable removal · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-25, paired B119 wireless install and A142 handovers verified) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and physical cable removal and reconnection · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -452,6 +452,13 @@ trial and log check. [A136 handset evidence](../docs/boards/poco-c40-wifi.md#a13
 the country, keys, DHCP and six wireless requests. Both returns to
 USB were measured at the relay. The cable supplied power throughout.
 Physical unplug and reconnect remain open.
+
+### Paired SD56 station, 2026-12-25 UTC
+
+The [handset observations](../docs/boards/poco-c40-station.md) cover
+the B119 signed trial over Wi-Fi and three A142 relay pauses. The
+physical cable and AP loss checks remain open. This evidence applies
+only to the named development builds.
 
 ## Acceptance criteria
 
