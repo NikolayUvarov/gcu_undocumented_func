@@ -431,3 +431,10 @@ WAIT, refused restart, kernel panic and EL0 fault. Observe the
 expected hang after losing the timer in idle. Android remains the
 default. A handset run awaits KRN-0436, a package built from the
 reviewed tree, fresh controls, review and physical confirmation.
+
+### Emulator controls, 2026-12-24 UTC
+
+[All 20 draft cases](../docs/boards/xiaomi-mi-max3.md#first-ram-task-on-the-emulated-handset-2026-12-24-utc)
+passed, as did 13 launcher and 10 package and return-time tests.
+Review 5b7fee913 accepted the draft only. No ordinary kernel was
+booted on the handset.
