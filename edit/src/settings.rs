@@ -6,6 +6,7 @@ use crate::editor::{Editor, Outcome, Then};
 use crate::kept::{saved, Kept, Own};
 use crate::keys::{Code, Key};
 use crate::macros::{self, Named};
+use crate::spelling::small;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -29,6 +30,9 @@ pub struct Settings {
     pub dark: bool,
     /// Lines longer than the screen are shown in several rows (257-APP-0318).
     pub wrap: bool,
+    /// Words that are not in the dictionaries are marked, but for these (257-APP-0321).
+    pub spelling: bool,
+    pub words: Vec<String>,
     /// Done to a text when it is saved: blanks at the lines' ends dropped, the last line ended.
     pub trim: bool,
     pub end: bool,
@@ -41,14 +45,14 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    fn default() -> Self { Self { tab: 4, indent: Indent::Language, colours: true, dark: false, wrap: false, trim: false, end: false, texts: true, versions: true, places: true, keys: Keys::default(), macros: Vec::new() } }
+    fn default() -> Self { Self { tab: 4, indent: Indent::Language, colours: true, dark: false, wrap: false, spelling: false, words: Vec::new(), trim: false, end: false, texts: true, versions: true, places: true, keys: Keys::default(), macros: Vec::new() } }
 }
 
 const TABS: [usize; 4] = [2, 3, 4, 8];
 const INDENTS: [Indent; 7] = [Indent::Language, Indent::Tab, Indent::Spaces(2), Indent::Spaces(3), Indent::Spaces(4), Indent::Spaces(6), Indent::Spaces(8)];
 
 /// The dialog's rows: the name in the text, what the dialog says, and what the text says of it.
-pub const ROWS: [(&str, &str, &str); 10] = [
+pub const ROWS: [(&str, &str, &str); 11] = [
     ("tab", "Width of a tab", "2, 3, 4 or 8"),
     ("indent", "Indentation of a new text", "by-language, tab, or a number of spaces: 2, 3, 4, 6, 8"),
     ("colours", "Colours of the languages", "on or off"),
@@ -59,6 +63,7 @@ pub const ROWS: [(&str, &str, &str); 10] = [
     ("texts", "Texts not saved, for a crash", "kept or not-kept"),
     ("versions", "Earlier versions of files saved", "kept or not-kept"),
     ("places", "Files of last time and their places", "kept or not-kept"),
+    ("spelling", "Words that are not in the dictionaries", "marked or not-marked"),
 ];
 
 impl Settings {
@@ -75,7 +80,8 @@ impl Settings {
             6 => one(self.end, "ended", "kept"),
             7 => one(self.texts, "kept", "not-kept"),
             8 => one(self.versions, "kept", "not-kept"),
-            _ => one(self.places, "kept", "not-kept"),
+            9 => one(self.places, "kept", "not-kept"),
+            _ => one(self.spelling, "marked", "not-marked"),
         }
     }
     /// The same as the dialog says it.
@@ -98,7 +104,8 @@ impl Settings {
             6 => self.end = one("ended", "kept")?,
             7 => self.texts = one("kept", "not-kept")?,
             8 => self.versions = one("kept", "not-kept")?,
-            _ => self.places = one("kept", "not-kept")?,
+            9 => self.places = one("kept", "not-kept")?,
+            _ => self.spelling = one("marked", "not-marked")?,
         }
         Some(())
     }
@@ -115,7 +122,8 @@ impl Settings {
             6 => self.end = !self.end,
             7 => self.texts = !self.texts,
             8 => self.versions = !self.versions,
-            _ => self.places = !self.places,
+            9 => self.places = !self.places,
+            _ => self.spelling = !self.spelling,
         }
     }
 
@@ -137,6 +145,14 @@ impl Settings {
                 Does::Macro(name) => format!("key {} = macro {}\n", chord.text(), name),
             };
         }
+        text += "\n# Words that are right though no dictionary has them: `words = effector poco`.\n";
+        let mut column = usize::MAX;
+        for word in &self.words {
+            let count = word.chars().count() + 1;
+            if column.saturating_add(count) > 118 { text += if column == usize::MAX { "words =" } else { "\nwords =" }; column = 7; }
+            text += " "; text += word; column += count;
+        }
+        if !self.words.is_empty() { text += "\n"; }
         text += "\n# Macros: `macro semicolon = End \";\" Down`; `key Ctrl+G = macro semicolon` gives one a key.\n";
         for one in &self.macros { text += &format!("macro {} = {}\n", one.name, macros::written(&one.keys)); }
         text
@@ -176,6 +192,10 @@ impl Settings {
         }
         let line = line.split('#').next().unwrap_or("");
         let (name, value) = line.split_once('=').ok_or("a setting is given as `tab = 4`")?;
+        if name.trim() == "words" {
+            for word in value.split_whitespace().map(small) { if !self.words.contains(&word) { self.words.push(word); } }
+            return Ok(());
+        }
         let row = ROWS.iter().position(|row| row.0 == name.trim()).ok_or_else(|| format!("no setting is called {}", name.trim()))?;
         self.set(row, value.trim()).ok_or_else(|| format!("{} is {}", ROWS[row].0, ROWS[row].2))
     }
@@ -222,6 +242,7 @@ impl Editor {
     fn new_settings(&mut self) {
         let indent = self.settings.indent;
         for file in self.files_mut() { file.indent = indent; }
+        self.checker.own(&self.settings.words);
         self.setter.says.clear();
         for (menu, item) in commands::all() {
             let (label, own) = commands::parts(self.menu.items[menu][item]);

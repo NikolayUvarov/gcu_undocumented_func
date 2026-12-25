@@ -62,6 +62,10 @@ mod watch;
 mod sha256;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
+#[path = "../libmind/src/spell.rs"]
+mod spell;
+#[path = "../edit/src/spelling.rs"]
+mod spelling;
 
 use abi::*;
 use buffer::{Buffer, Refused};
@@ -4278,6 +4282,8 @@ fn settings_as_a_text() {
     for _ in 0..500 {
         let mut some = Settings::default();
         for _ in 0..random(12) { let (row, back) = (random(ROWS.len()), random(2) == 0); some.turn(row, back); }
+        for _ in 0..random(3) * 20 { let word = format!("слово{}", random(99999)); if !some.words.contains(&word) { some.words.push(word); } }
+        assert!(some.text().lines().all(|line| line.chars().count() <= 120));
         for _ in 0..random(6) {
             let key = Key(event(if random(2) == 0 { KEY_F1 + random(12) as u16 } else { KEY_CHAR }, (b'!' + random(94) as u8) as u32, [MOD_CTRL, MOD_ALT, MOD_CTRL | MOD_SHIFT][random(3)]));
             some.keys.put(Chord::of(key).unwrap(), match random(6) { 0 => Does::Nothing, 1 => Does::Macro(format!("mine-{}", random(4))), _ => Does::Command(all[random(all.len())]) });
@@ -5225,4 +5231,260 @@ fn a_line_and_a_character_to_go_to() {
         e.key(fmod(8, MOD_ALT)); typed(&mut e, typed_); e.key(enter());
         assert!(e.status().starts_with("LINE=1 COL=1 ") && screen_has(&draw(&mut e, 80, 25).0, "A line number, please"), "{typed_}");
     }
+}
+
+#[test]
+fn words_that_are_looked_up() {
+    let all = |text: &str| { let mut found = Vec::new(); spelling::words(text.as_bytes(), |at, word| { assert_eq!(&text[at..at + word.len()], word); found.push(String::from(word)); }); found.join(" ") };
+    assert_eq!(all("The first line, and (the second) \"one\": don't stop."), "The first line and the second one don't stop");
+    assert_eq!(all("Пишется слово — «ещё одно», кое-как, по-русски; и/или нет!"), "Пишется слово ещё одно кое как по русски и или нет");
+    // The marks of stress are of the word, the marks of Markdown are not.
+    assert_eq!(all("за\u{301}мок _слово_ **word** *одно*"), "за\u{301}мок слово word одно");
+    // Names of a program and what else is written for one.
+    assert_eq!(all("a camelCase and snake_case HTTPServer x86 utf8 mp3 10-го v2 call(it) obj.field a::b $HOME #tag --option -rf key=value .txt `code`"), "a and it");
+    assert_eq!(all("see https://example.org/a/b or mail me@example.org or www.example.org at docs/tools/README.md, C:\\dir"), "see or mail or at");
+    assert_eq!(all("[the text](docs/tools/README.md) and [another](https://example.org/a_(b)c) (or docs/x)"), "the text and another or");
+    assert_eq!(all("файл docs/tools открыт, Ctrl+S сохраняет, <b>жирно</b> и т. д. 5 руб. etc."), "файл открыт Ctrl сохраняет жирно и");
+    // What is not a text: bytes that are no characters, and more in a row than anyone reads.
+    assert_eq!(all(&"abc,".repeat(100)), "");
+    let mut found = 0;
+    spelling::words(b"one \xFF\xFEtwo three\r\n\r\nfour", |at, word| { found += 1; assert!(matches!((at, word), (0, "one") | (10, "three") | (19, "four")), "{} {}", at, word); });
+    assert_eq!(found, 3);
+}
+
+fn note(text: &str, path: &str) -> Editor { Editor::new(text.as_bytes().to_vec(), path, false) }
+fn speller() -> spell::Speller { spell::Speller::new(include_bytes!("../third_party/spell/ru.words"), include_bytes!("../third_party/spell/en.words")).unwrap() }
+
+#[test]
+fn unknown_words_of_a_part_are_those_of_the_whole() {
+    let speller = speller();
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = move |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n.max(1) as u64) as usize };
+    let words = ["слово", "слвоо", "word", "wrod", "опечатака", "teh", "a", "и", "\u{A0}", "—", "qwrtz,", "(малако)"];
+    for round in 0..60 {
+        let mut line = String::new();
+        for _ in 0..random(if round % 10 == 0 { 4000 } else { 60 }) { line += words[random(words.len())]; line += if random(9) == 0 { "" } else { " " }; if random(40) == 0 { line += &"xqz".repeat(random(120)); line.push(' '); } }
+        let file = document::Document::new(line.clone().into_bytes(), "a.txt", false);
+        let mut whole = Vec::new();
+        spelling::words(line.as_bytes(), |at, word| if !speller.knows(word) { whole.push((at, at + word.len())); });
+        for _ in 0..20 {
+            let from = random(line.len() + 1);
+            let to = from + random(line.len() - from + 1).min(300);
+            let part: Vec<_> = file.unknown(0, from, to, &speller).into_iter().filter(|word| word.0 >= from && word.0 < to).collect();
+            let expected: Vec<_> = whole.iter().copied().filter(|word| word.0 >= from && word.0 < to).collect();
+            assert_eq!(part, expected, "{}..{} of {:?}", from, to, line);
+        }
+    }
+}
+
+#[test]
+fn the_spelling_is_gone_through() {
+    let shift_f1 = || fmod(1, MOD_SHIFT);
+    let mut e = note("Првиет, мир!\nThis is teh text, and teh end.\nПоследняя строка с ашибкой\n", "ram:a.txt");
+    assert_eq!(e.key(shift_f1()), Outcome::Redraw);
+    assert!(e.status().contains("DIALOG=SPELLING") && e.status().contains(" WORD=Првиет PLACE=1/"), "{}", e.status());
+    assert_eq!(e.file().selection(), Some((0, 12)));
+    let (screen, cells, cursor) = draw(&mut e, 80, 25);
+    let row = screen.iter().position(|line| line.contains("Not in the dictionaries")).unwrap() + 1;
+    // The line it is in, the word marked in it, and what may be put in its place.
+    assert!(screen[row].contains("Првиет, мир!"), "{}", screen[row]);
+    let x = screen[row].chars().position(|c| c == 'П').unwrap();
+    assert_eq!((cells[row * 80 + x].style, cells[row * 80 + x + 6].style), (CLASSIC.error, CLASSIC.dialog));
+    assert!(screen[row + 2].contains("Привет") && screen[row + 4].contains("Привет"));
+    assert_eq!(cursor.unwrap().1, row + 2);
+    assert!(screen_has(&screen, "Enter: change it") && screen_has(&screen, "F2: my word"));
+    // Changed for the first one; the next one is asked about.
+    e.key(enter());
+    assert!(text(&e).starts_with("Привет, мир!\n") && e.status().contains(" WORD=teh PLACE=1/"), "{}", e.status());
+    // Written by hand.
+    e.key(ctrl('y'));
+    typed(&mut e, "a");
+    e.key(enter());
+    assert!(text(&e).contains("This is a text, and teh end."), "{}", text(&e));
+    // The other place of it: chosen with the arrows.
+    assert!(e.status().contains(" WORD=teh PLACE=1/"));
+    e.key(code(KEY_DOWN));
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    let row = screen.iter().position(|line| line.contains("Not in the dictionaries")).unwrap() + 3;
+    let second = screen[row + 3].trim_matches(|c: char| !c.is_alphabetic()).to_string();
+    assert!(screen[row].contains(&second), "{:?}", &screen[row..row + 4]);
+    e.key(code(KEY_UP));
+    e.key(enter());
+    assert!(text(&e).contains("This is a text, and the end."), "{}", text(&e));
+    assert!(e.status().contains(" WORD=ашибкой PLACE=1/"), "{}", e.status());
+    e.key(enter());
+    assert!(text(&e).ends_with("строка с ошибкой\n") && e.status().contains("DIALOG=NONE"));
+    assert_eq!((e.notice.as_deref(), e.done), (Some("All words are gone through, 4 changed"), true));
+    // Each change is undone by itself.
+    e.key(ctrl('u'));
+    assert!(text(&e).ends_with("строка с ашибкой\n") && text(&e).contains("the end"));
+    e.key(ctrl('u'));
+    assert!(text(&e).contains("teh end"));
+}
+
+#[test]
+fn words_passed_over_and_words_of_ones_own() {
+    let mut own = Kept::default();
+    let mut e = note("Qwrtz one. Кракозябер два.\nqwrtz and кракозябера, abvgd", "ram:a.txt");
+    kept_now(&mut e, 0, &mut own);
+    // From the cursor on, and round the text's end.
+    e.key(code(KEY_DOWN));
+    e.key(fmod(1, MOD_SHIFT));
+    assert!(e.status().contains("LINE=2 COL=6 ") && e.status().contains(" WORD=qwrtz "), "{}", e.status());
+    e.key(f(7));
+    assert!(e.status().contains(" WORD=кракозябера "), "{}", e.status());
+    e.key(fmod(1, MOD_SHIFT)); // the key that began it goes on as well
+    assert!(e.status().contains(" WORD=abvgd "));
+    e.key(f(7));
+    assert!(e.status().contains("LINE=1 COL=6 ") && e.status().contains(" WORD=Qwrtz "), "{}", e.status());
+    // None like it is asked about again; one of the user's is kept.
+    e.key(f(8));
+    assert!(e.status().contains(" WORD=Кракозябер "));
+    e.key(f(2));
+    assert_eq!((e.status().contains("DIALOG=NONE"), e.notice.as_deref()), (true, Some("All words are gone through")));
+    kept_now(&mut e, 0, &mut own);
+    assert!(settings_of(&own).contains("\nwords = кракозябер\n"), "{}", settings_of(&own));
+    // Left with Esc the word stays selected, and is the first one again.
+    e.key(fmod(1, MOD_SHIFT));
+    assert!(e.status().contains(" WORD=кракозябера "), "{}", e.status());
+    e.key(code(KEY_ESC));
+    let (start, end) = e.file().selection().unwrap();
+    assert_eq!((e.status().contains("DIALOG=NONE"), &text(&e)[start..end]), (true, "кракозябера"));
+    e.key(fmod(1, MOD_SHIFT));
+    assert!(e.status().contains(" WORD=кракозябера "));
+    e.key(code(KEY_ESC));
+    // The next editor knows the user's words, not those passed over.
+    let mut e = note("Qwrtz КРАКОЗЯБЕР", "ram:b.txt");
+    kept_now(&mut e, 0, &mut own);
+    e.key(fmod(1, MOD_SHIFT));
+    assert!(e.status().contains(" WORD=Qwrtz "));
+    e.key(f(7));
+    assert!(e.status().contains("DIALOG=NONE"));
+}
+
+#[test]
+fn the_spelling_round_a_text_with_changes_before_its_beginning() {
+    // Changes before the place where it began move that place: nothing is asked about twice, nothing left out.
+    let mut e = note("teh teh teh teh", "ram:a.txt");
+    e.key(ctrl_code(KEY_RIGHT)); e.key(ctrl_code(KEY_RIGHT));
+    let mut asked = 0;
+    e.key(fmod(1, MOD_SHIFT));
+    while e.status().contains("DIALOG=SPELLING") {
+        asked += 1;
+        assert!(asked < 9, "{}", text(&e));
+        e.key(ctrl('y'));
+        typed(&mut e, "qqzzqq");
+        e.key(enter());
+    }
+    assert_eq!((asked, text(&e).as_str()), (4, "qqzzqq qqzzqq qqzzqq qqzzqq"));
+    assert!(e.notice.as_deref().unwrap().contains("4 changed"));
+}
+
+#[test]
+fn the_spelling_of_programs_and_of_markdown() {
+    // Of a program its comments.
+    let mut e = note("fn maen() {} // a wrod\n/* secnod\n   thrid */ let teh = \"strnig\";\n", "ram:a.rs");
+    let mut asked = Vec::new();
+    e.key(fmod(1, MOD_SHIFT));
+    while e.status().contains("DIALOG=SPELLING") { let (start, end) = e.file().selection().unwrap(); asked.push(text(&e)[start..end].to_string()); e.key(f(7)); }
+    assert_eq!(asked, ["wrod", "secnod", "thrid"]);
+    // Of Markdown all but code and where links lead.
+    let mut e = note("# Zagolvok\n\nTeh `kod vnutri` [ssylko](put/kudato) tekst\n\n```\nkoda blok\n```\n> tsitatka\n", "ram:a.md");
+    let mut asked = Vec::new();
+    e.key(fmod(1, MOD_SHIFT));
+    while e.status().contains("DIALOG=SPELLING") { let (start, end) = e.file().selection().unwrap(); asked.push(text(&e)[start..end].to_string()); e.key(f(7)); }
+    assert_eq!(asked, ["Zagolvok", "Teh", "ssylko", "tekst", "tsitatka"]);
+}
+
+#[test]
+fn unknown_words_are_marked() {
+    let marked = |cells: &[Cell], x: usize, y: usize| cells[y * 60 + x].style == spelling::marked(&CLASSIC, cells[y * 60 + x].style) ;
+    let mut e = note("Првиет и мир teh\nfine\n", "ram:a.txt");
+    e.key(code(KEY_DOWN));
+    let (_, cells, _) = draw(&mut e, 60, 12);
+    assert!((0..60).all(|x| !marked(&cells, x, 1)));
+    // The menu View turns them on.
+    let last = commands::named("mark-words").unwrap();
+    e.command(last.0, last.1);
+    assert!(e.settings.spelling);
+    let (_, cells, _) = draw(&mut e, 60, 12);
+    let row: String = (0..18).map(|x| if marked(&cells, x, 1) { '#' } else { '.' }).collect();
+    assert_eq!(row, "######.......###..");
+    // The word that is being written is not judged until it is left.
+    typed(&mut e, "wrodd");
+    let (_, cells, _) = draw(&mut e, 60, 12);
+    assert!((0..60).all(|x| !marked(&cells, x, 2)));
+    e.key(code(KEY_LEFT));
+    let (_, cells, _) = draw(&mut e, 60, 12);
+    assert_eq!((0..60).filter(|&x| marked(&cells, x, 2)).count(), 9);
+    e.key(code(KEY_RIGHT));
+    typed(&mut e, " ");
+    let (_, cells, _) = draw(&mut e, 60, 12);
+    assert_eq!((0..60).filter(|&x| marked(&cells, x, 2)).count(), 5);
+    // A word cut by the row's end and one that is written over two rows are judged whole.
+    e.settings.wrap = true;
+    let mut e = note(&format!("{}опечатака\n", "сл ".repeat(18)), "ram:a.txt");
+    e.settings.spelling = true;
+    e.key(Key(event(KEY_END, 0, MOD_CTRL)));
+    let (screen, cells, _) = draw(&mut e, 60, 12);
+    assert!(screen[1].contains("опечат") && marked(&cells, 54, 1) && marked(&cells, 58, 1), "{}", screen[1]);
+    // In a program what is no comment stays as it is, and the colours of the language are kept, or left off.
+    let mut e = note("let wrod = 1; // teh\n\n", "ram:a.rs");
+    e.settings.spelling = true;
+    e.key(Key(event(KEY_END, 0, MOD_CTRL)));
+    let (_, cells, _) = draw(&mut e, 60, 12);
+    let row: String = (0..22).map(|x| if marked(&cells, x, 1) { '#' } else { '.' }).collect();
+    assert_eq!(row, ".................###..");
+    assert_eq!(cells[60].style.fg, 0xFFFFFF);
+    assert_eq!(cells[60 + 17].style.fg, 0xAAAAAA);
+    e.settings.colours = false;
+    let (_, cells, _) = draw(&mut e, 60, 12);
+    assert_eq!((cells[60].style, cells[60 + 17].style.fg, marked(&cells, 17, 1)), (CLASSIC.panel, CLASSIC.panel.fg, true));
+}
+
+#[test]
+fn the_spelling_dialog_by_the_mouse() {
+    let mut e = note("teh one, teh two, teh three", "ram:a.txt");
+    e.key(fmod(1, MOD_SHIFT));
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    let place = |screen: &[String], words: &str| { let y = screen.iter().position(|line| line.contains(words)).unwrap(); (screen[y][..screen[y].find(words).unwrap()].chars().count() + 1, y) };
+    let title = place(&screen, "Not in the dictionaries").1;
+    // A press on one of the list puts it there.
+    let (x, y) = (12, title + 5);
+    assert!(screen[y].contains("the"), "{}", screen[y]);
+    e.pointer(x, y, POINTER_LEFT, 0); e.pointer(x, y, 0, 0);
+    assert!(text(&e).starts_with("the one, teh two"), "{}", text(&e));
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    let (x, y) = place(&screen, "F7: skip");
+    e.pointer(x, y, POINTER_LEFT, 0); e.pointer(x, y, 0, 0);
+    assert_eq!(e.file().selection(), Some((18, 21)));
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    let (x, y) = place(&screen, "Esc: close");
+    e.pointer(x, y, POINTER_LEFT, 0); e.pointer(x, y, 0, 0);
+    assert!(e.status().contains("DIALOG=NONE") && text(&e) == "the one, teh two, teh three");
+}
+
+#[test]
+fn a_text_that_cannot_be_changed_and_one_without_mistakes() {
+    let mut e = Editor::new("teh text".as_bytes().to_vec(), "ram:a.txt", true);
+    e.key(fmod(1, MOD_SHIFT));
+    assert!(e.status().contains(" WORD=teh "));
+    e.key(enter());
+    assert_eq!((text(&e).as_str(), e.status().contains("DIALOG=NONE"), e.done), ("teh text", true, false));
+    let mut e = note("Всё хорошо.\r\nAll is fine.\r\n", "ram:a.txt");
+    e.key(fmod(1, MOD_SHIFT));
+    assert_eq!((e.notice.as_deref(), e.done), (Some("All words are gone through"), true));
+    let mut e = note("", "ram:a.txt");
+    e.key(fmod(1, MOD_SHIFT));
+    assert_eq!(e.notice.as_deref(), Some("All words are gone through"));
+    // Given up in the middle.
+    let mut e = note(&"Всё хорошо.\n".repeat(50), "ram:a.txt");
+    e.stop = || true;
+    e.key(fmod(1, MOD_SHIFT));
+    assert_eq!((e.notice.as_deref(), e.done), (Some("Stopped"), false));
+    // The bytes of a file are no words.
+    let mut e = note("teh", "ram:a.txt");
+    e.key(fmod(4, MOD_SHIFT));
+    e.key(fmod(1, MOD_SHIFT));
+    assert!(e.status().contains("DIALOG=NONE"));
 }

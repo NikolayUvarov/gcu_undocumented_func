@@ -11609,6 +11609,51 @@ def edit_named_check(vm):
     for name in ("ram:src/a.rs", "ram:src", "ram:found.txt"): require(vm.command(f"rm {name}"), "OK")
     print("PASS: edit's named files (257-APP-0320): the file and line that grep's output names opened in the other pane; edit FILE:LINE:COLUMN, also from the file's directory")
 
+def edit_spelling_check(vm):
+    """257-APP-0321: words that no dictionary has marked on the screen, gone through one after another and changed, and one
+    kept as the user's own at the next start."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def menu(lefts, item, text):
+        keys(b"\x1b[20~", "MENU=1")
+        for key in [b"\x1b[D"] * lefts + [b"\x1b[B"] * item: vm.send_bytes(key); time.sleep(.1)
+        return keys(b"\r", text)
+    def left():
+        vm.send_bytes(b"\x1b[21~")
+        require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    keys(b"edit ram:sp.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
+    keys("Это ашибка in teh word qwrtz".encode(), "LINE=1 COL=29 ")
+    keys(b"\x1b[1;5H", "LINE=1 COL=1 ")
+    # The menu View: marked on a ground of their own.
+    menu(3, 6, "DIALOG=NONE MENU=0")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    time.sleep(.3)
+    vm.collect()
+    for x, text, ground in ((1, "то ", 0x0000AA), (4, "ашибка", 0x80004A), (10, " in ", 0x0000AA), (14, "teh", 0x80004A), (17, " word ", 0x0000AA), (23, "qwrtz", 0x80004A)):
+        check_text16(vm, 8 * x, 16, text, 0x55FFFF, ground)
+    line = keys(b"\x1b[11;2~", "DIALOG=SPELLING")
+    assert " WORD=ашибка PLACE=1/" in line, line
+    keys(b"\r", " WORD=teh PLACE=1/")
+    keys(b"\r", " WORD=qwrtz PLACE=")
+    # A word of the user's own: it is kept with the settings.
+    keys(b"\x1bOQ", "DIALOG=NONE MENU=0")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    keys(b"\x1bOQ", "MODIFIED=0 ")
+    left()
+    require(vm.command("cat ram:sp.txt"), "Это ошибка in the word qwrtz")
+    keys(b"edit ram:sp.txt\n", "[EDIT] READY LINE=1 COL=1 ")
+    keys(b"\x1b[11;2~", "DIALOG=NONE MENU=0")
+    # The settings as they were at first.
+    menu(1, 5, "DIALOG=NONE MENU=0 FILE=2/2")
+    keys(b"\x01\x01", "FILE=2/2"); keys(b"\x7f", "BYTES=0 LINES=1 ")
+    keys(b"\x1bOQ", "BYTES=0 LINES=1 MODIFIED=0 ")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    left()
+    require(vm.command("rm ram:sp.txt"), "OK")
+    print("PASS: edit's spelling (257-APP-0321): Russian and English words that no dictionary has marked, changed one after another, and one kept as the user's own")
+
 def edit_rows_check(vm):
     """257-APP-0318: a long line in as many rows as it takes, movement by rows, a cursor in two of them; the same at the next
     start, and cut again."""
@@ -12306,6 +12351,7 @@ def edit_suite(args):
             edit_rows_check(vm)
             edit_outline_check(vm)
             edit_named_check(vm)
+            edit_spelling_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)
@@ -34044,6 +34090,8 @@ def main():
             if suite == "wm":
                 (disk / "docs").mkdir()
                 (disk / "docs/notes.txt").write_text(NOTES, encoding="utf-8")
+                if args.latewin_elf:
+                    shutil.copyfile(args.latewin_elf, disk / "latewin.elf")
                 # video/synthetic: the video gateway serves its test pattern, for camera in windows (158-APP-0043).
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/sky.bmp").write_bytes(test_bmp(64, 40, lambda x, y: 0xC08040 if x < 32 else 0x4080C0))
@@ -34051,8 +34099,6 @@ def main():
                     shutil.copy(ROOT / f"tests/data/images/halves.{kind}", disk / f"data/sky.{kind}")
                 (disk / "video").mkdir()
                 (disk / "video/synthetic").write_text("the video gateway's test pattern stands in for a camera\n")
-                if args.latewin_elf:
-                    shutil.copyfile(args.latewin_elf, disk / "latewin.elf")
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())

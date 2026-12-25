@@ -430,6 +430,8 @@ impl Buffer {
 
     /// Ends the current typing group: the next change is undone separately.
     pub fn close_group(&mut self) { self.open_group = false; }
+    /// Whether a key that types was the last one.
+    pub fn typing(&self) -> bool { self.open_group }
 
     /// Inserts `data` at `at`; `typing` groups consecutive keys for undo.
     pub fn insert(&mut self, at: usize, data: &[u8], typing: bool) -> Result<(), Refused> {
