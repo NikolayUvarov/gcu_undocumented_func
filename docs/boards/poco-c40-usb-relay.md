@@ -97,10 +97,35 @@ contained one boot identity at 8.821, 63.592, 115.609, 164.098 and
 324.455 s. The 164.098 s request reached the agent over Wi-Fi, but its
 result did not reach the operator in time. A marker is evidence of
 handling a request only. The original marker was still present.
-Repeat the USB receipt check after that marker rolls out.
+The later [B135 check](#poco-b135-after-ring-rollover-2026-12-25-utc) covers rollover on the same card.
 
-On this card a separate reboot is still governed by the local policy
+On B123 a separate reboot was governed by the local policy
 on the data volume. At 19:03 UTC the endpoint reported ready, with no
 pending trial and no standalone reboot permission. A confirmed update
 does not change that choice. See the [local command](../../tools/jr510_uboot/README.md)
 and the initial-card option `--allow-reboot`.
+
+### POCO B135 after ring rollover (2026-12-25 UTC)
+
+On the enrolled SD56 phone the B135 agent (75d60a9ea) used the same
+ring marker and validation as f740b7bca. Keep the server receipt for
+the confirmed trial. Compare its ring with a new USB collection using
+`tools/jr510_uboot/effector_update.py` at 9df70df04, function
+`check_usb_continuity`, source B, requested version 136.
+
+| B135 collection | First and last uptime (s) | ID records | SHA-256 |
+|---|---|---:|---|
+| Confirmed trial | 0.035 to 44.799 | 2 | `524d1e28507e52cd95dd6405fb1dfa8d395c313ca5c75b7a215c41c99673cd46` |
+| Live | 90661.656 to 112484.913 | 6 | `4f55c9ecb7ab9a53287f27eefe1d6057c82bfbc938751aeff4d6e17d9e2256ee` |
+| Before first A136 submission | 90801.607 to 112550.905 | 7 | `835bcf4d380c5b749dfa1a622a912a14bb9abdf2b3010bb24c3f22caa1a8635f` |
+
+Both live rings contained 2,048 entries. The first two ID records
+(8.364 and 44.798 s) and the trial record had rolled out. Both checks
+matched the same boot and a fresh USB link followed by card 0 as the
+default. With in-memory copies of the last pair the check refused a
+changed live ID, a pending trial, default card 2 and a subsequent
+card 0 link loss, each in isolation. All 20 operator tests passed
+(`python3 -B -m unittest test_effector_update` from the tool directory).
+The first installation subsequently failed with an I/O error. The
+receipt check establishes continuity only. A136 was installed after
+a separate B135 restart and fresh checks.
