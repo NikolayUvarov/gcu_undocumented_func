@@ -35,5 +35,6 @@ The first part of the third step of [257](../issues/257-full-text-editor.md); th
   - The same check once with a file of 65 MiB (1 400 000 lines) on the emulated AHCI disk: opened in 6 s, saved in 32 s, 1476 KiB of memory. That is the 64 MiB file of 257's acceptance criteria; the suite keeps the smaller one for its time.
   - The whole suites `edit` and `tools` in QEMU: passed, 15 minutes together.
   - `edit`, `fm`, `calc`, `grep` and `find` build for both architectures without warnings.
+- **Mended the same day:** a save opened the new file while the old one was still held. `vfs_server` had given both the same number, so letting the old one go closed the new one, and the text could not be read any more. `edit` lets go of a file before it replaces it and opens it again when something is read. A host test and `edit_window_check`, which had failed 3 of 3 times; the request to the kernel track is in `issues/requests-KRN.md`.
 - **Not run:** aarch64 in QEMU; a real machine; a file near 2 GiB: the largest tried is 65 MiB.
 - **Known limits:** a change by another program within the two seconds of a FAT time that leaves the size as it was is not seen; a log that is being written becomes unreadable for the editor, which is what `view` is for.

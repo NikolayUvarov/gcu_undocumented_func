@@ -3187,3 +3187,24 @@ fn a_large_file_by_its_bytes() {
     data.push(0xEF);
     assert!(bytes(&e) == data);
 }
+
+#[test]
+fn a_file_is_let_go_before_it_is_replaced() {
+    // Whether the file is held; it is again once something is read.
+    struct Held(Vec<u8>, std::rc::Rc<std::cell::Cell<bool>>);
+    impl origin::Origin for Held {
+        fn size(&self) -> u64 { self.0.len() as u64 }
+        fn read(&mut self, offset: u64, out: &mut [u8]) -> usize { self.1.set(true); out.copy_from_slice(&self.0[offset as usize..][..out.len()]); out.len() }
+        fn rest(&mut self) { self.1.set(false); }
+    }
+    let (bytes, held) = (b"line\n".repeat(200_000), std::rc::Rc::new(std::cell::Cell::new(false)));
+    let mut buffer = Buffer::window(Box::new(Held(bytes.clone(), held.clone())), &mut |_, _| true).unwrap();
+    assert!(held.get());
+    let mut out = Vec::new();
+    buffer.write(&mut |_, part| { out.extend_from_slice(part); Ok(()) }, &mut |_, _| true).unwrap();
+    assert!(out == bytes && !held.get());
+    let mut again = [0; 10];
+    assert_eq!((buffer.read(500_000, &mut again), &again, held.get()), (10, b"line\nline\n", true));
+    buffer.lose();
+    assert!(!held.get());
+}

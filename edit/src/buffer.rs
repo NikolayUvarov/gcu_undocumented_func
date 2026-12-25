@@ -584,7 +584,9 @@ impl Buffer {
         }
         if self.len > PART { told(self.len, self.len); }
         // What was read is worth something only if the file was the same all the time.
-        if self.original.gone() { Err(because(Refused::Lost)) } else { Ok(ends) }
+        if self.original.gone() { return Err(because(Refused::Lost)); }
+        self.original.rest();
+        Ok(ends)
     }
     /// Its file is gone, and what stayed in it.
     pub fn lose(&mut self) { self.original.lose(); }

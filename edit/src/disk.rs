@@ -13,25 +13,30 @@ const SHOWN: usize = 100;
 
 /// A file that is read while it is edited. The handle alone does not say that the file is gone: once another program replaced
 /// it, its place on the disk may hold anything, so the name is asked for its size and time.
-pub struct Lying { file: File, path: String, size: usize, modified: u32, looked: usize }
+pub struct Lying { file: Option<File>, path: String, size: usize, modified: u32, looked: usize }
 
 impl Lying {
     pub fn open(path: &str) -> fs::Result<Self> {
         let (file, now) = (File::open(path)?, fs::metadata(path)?);
-        Ok(Self { size: file.size(), file, path: String::from(path), modified: now.modified, looked: uptime_ms() })
+        Ok(Self { size: file.size(), file: Some(file), path: String::from(path), modified: now.modified, looked: uptime_ms() })
     }
 }
 impl Origin for Lying {
     fn size(&self) -> u64 { self.size as u64 }
     fn read(&mut self, offset: u64, out: &mut [u8]) -> usize {
-        if uptime_ms() - self.looked >= TRUSTED && !self.same() { return 0; }
-        self.file.read_at(offset as usize, out).unwrap_or(0)
+        if (self.file.is_none() || uptime_ms() - self.looked >= TRUSTED) && !self.same() { return 0; }
+        if self.file.is_none() { self.file = File::open(&self.path).ok(); }
+        self.file.as_ref().map_or(0, |file| file.read_at(offset as usize, out).unwrap_or(0))
     }
     fn same(&mut self) -> bool {
         self.looked = uptime_ms();
         fs::metadata(&self.path).is_ok_and(|now| now.size as usize == self.size && now.modified == self.modified)
     }
+    // The file service closes the handles of a file that is removed, and gives their numbers to files opened later: closed
+    // here too, such a handle would take one of those with it.
+    fn rest(&mut self) { if let Some(file) = self.file.take() { if !self.same() { core::mem::forget(file); } } }
 }
+impl Drop for Lying { fn drop(&mut self) { self.rest(); } }
 
 /// How far long work is, on the last row of the screen.
 #[derive(Default)]
