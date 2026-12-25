@@ -63,6 +63,7 @@ What a full editor has and `edit` has not:
 - **Step 4, changes by other programs:** done in [257-APP-0312](../issues-done/257-APP-0312-files-changed-by-another-program.done) (2026-12-25): noticed by the file's size and time; read again when there are no changes here, asked about at a save when there are.
 - **Step 4, files and places of the last time:** done in [257-APP-0313](../issues-done/257-APP-0313-files-and-places-of-last-time.done) (2026-12-25).
 - **Step 4, earlier versions:** done in [257-APP-0315](../issues-done/257-APP-0315-earlier-versions-of-a-file.done) (2026-12-25). The fourth step is done.
+- **Step 6, settings and own keys:** done in [257-APP-0316](../issues-done/257-APP-0316-settings-and-own-keys.done) (2026-12-25): a dialog for the settings, one that gives any command of the menus another key, and all of it as a text.
 
 ## Acceptance criteria
 

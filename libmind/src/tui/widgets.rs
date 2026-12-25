@@ -180,6 +180,9 @@ impl<const N: usize> History<N> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction { None, Closed, Chosen(usize, usize) }
 
+/// What an item of a menu says in place of its text, if it does: its keys may be the user's.
+pub type Says<'s, 't> = &'s dyn Fn(usize, usize) -> Option<&'t str>;
+
 /// A menu bar with drop-down menus (F9 opens it in the tools).
 pub struct MenuBar<'a> { pub titles: &'a [&'a str], pub items: &'a [&'a [&'a str]], pub open: bool, pub menu: usize, pub item: usize }
 
@@ -207,23 +210,25 @@ impl<'a> MenuBar<'a> {
     }
 
     // The frame of menu `index` when the bar is on row `y`.
-    fn frame(&self, index: usize, y: usize) -> Rect {
+    fn frame(&self, index: usize, y: usize, says: Says) -> Rect {
         let items = self.items.get(index).copied().unwrap_or(&[]);
         let x = self.places().nth(index).map_or(2, |(x, _)| x);
-        Rect::new(x, y + 1, items.iter().map(|i| i.chars().count()).max().unwrap_or(0) + 4, items.len() + 2)
+        Rect::new(x, y + 1, items.iter().enumerate().map(|(item, text)| says(index, item).unwrap_or(text).chars().count()).max().unwrap_or(0) + 4, items.len() + 2)
     }
 
     /// The mouse at cell (x, y), the bar on row `y`; `pressed`: a button went down, else it moved (issue u013). A title
     /// opens its menu (the open one again closes it); an item is chosen; a press elsewhere closes the menu; moving
     /// over an item highlights it. None: the menu is closed and the press was not on a title, so it is not the menu's.
-    pub fn pointer(&mut self, x: usize, y: usize, bar: usize, pressed: bool) -> Option<MenuAction> {
+    pub fn pointer(&mut self, x: usize, y: usize, bar: usize, pressed: bool) -> Option<MenuAction> { self.pointer_as(x, y, bar, pressed, &|_, _| None) }
+    /// The same with other texts.
+    pub fn pointer_as(&mut self, x: usize, y: usize, bar: usize, pressed: bool, says: Says) -> Option<MenuAction> {
         let title = if y == bar { self.places().position(|(at, w)| x >= at && x < at + w) } else { None };
         if !self.open {
             let index = title.filter(|_| pressed)?;
             (self.open, self.menu, self.item) = (true, index, 0);
             return Some(MenuAction::None);
         }
-        let frame = self.frame(self.menu, bar);
+        let frame = self.frame(self.menu, bar, says);
         let item = (frame.contains(x, y) && y > frame.y && y + 1 < frame.bottom()).then(|| y - frame.y - 1);
         match (title, item) {
             (Some(index), _) if pressed && index == self.menu => { self.open = false; Some(MenuAction::Closed) }
@@ -238,7 +243,9 @@ impl<'a> MenuBar<'a> {
     }
 
     /// Draws the bar on row `y` (always) and the open menu below it.
-    pub fn draw(&self, grid: &mut Grid, y: usize, theme: &Theme) {
+    pub fn draw(&self, grid: &mut Grid, y: usize, theme: &Theme) { self.draw_as(grid, y, theme, &|_, _| None); }
+    /// The same with other texts.
+    pub fn draw_as(&self, grid: &mut Grid, y: usize, theme: &Theme, says: Says) {
         grid.fill(Rect::new(0, y, grid.cols, 1), ' ', theme.menu);
         for (index, ((x, _), title)) in self.places().zip(self.titles.iter()).enumerate() {
             let style = if self.open && index == self.menu { theme.menu_selected } else { theme.menu };
@@ -246,12 +253,12 @@ impl<'a> MenuBar<'a> {
             grid.put(x, y, ' ', style); grid.text(x + 1, y, title, style); grid.put(x + 1 + len, y, ' ', style);
             if self.open && index == self.menu {
                 let items = self.items.get(index).copied().unwrap_or(&[]);
-                let area = self.frame(index, y);
+                let area = self.frame(index, y, says);
                 grid.frame(area, Line::Single, theme.menu);
                 for (row, item) in items.iter().enumerate() {
                     let style = if row == self.item { theme.menu_selected } else { theme.menu };
                     grid.text_padded(area.x + 1, area.y + 1 + row, "", area.w - 2, style);
-                    grid.text(area.x + 2, area.y + 1 + row, item, style);
+                    grid.text(area.x + 2, area.y + 1 + row, says(index, row).unwrap_or(item), style);
                 }
             }
         }

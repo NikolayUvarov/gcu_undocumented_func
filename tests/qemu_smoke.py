@@ -11055,6 +11055,69 @@ def edit_versions_check(vm):
     print("PASS: edit's earlier versions (257-APP-0315): the text a save wrote over put back as one change, and shown beside the new one", flush=True)
 
 
+def edit_settings_check(vm):
+    """257-APP-0316: settings changed in the dialog and as a text, and a key of the user's own, all there at the next start."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def option(item, dialog):
+        keys(b"\x1b[20~", "MENU=1")
+        vm.send_bytes(b"\x1b[D"); time.sleep(.1)
+        for _ in range(item): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
+        keys(b"\r", dialog)
+    require(vm.command("write data/set.txt one"), "WROTE 4 BYTES")
+    keys(b"edit data/set.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=4 ")
+    option(3, "DIALOG=SETTINGS")
+    # The width of a tab, then the colours of the screen.
+    vm.send_bytes(b"\x1b[C")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    for _ in range(3): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
+    vm.send_bytes(b"\x1b[C")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    keys(b"\x1b", "DIALOG=NONE")
+    # Ctrl+G for "Duplicate", the 26th command.
+    option(4, "DIALOG=KEYS")
+    for _ in range(25): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
+    keys(b"\r", "DIALOG=NEWKEY")
+    keys(b"\x07", "DIALOG=KEYS")
+    keys(b"\x1b", "DIALOG=NONE")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    # The next run has them: the key does what it was given to, and the screen is dark.
+    keys(b"edit data/set.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=4 ")
+    keys(b"\x07", "BYTES=8 LINES=3 MODIFIED=1 ")
+    time.sleep(.3)
+    screen = "\n".join(screen_text(vm))
+    assert canon("TAB 8") in screen, screen
+    vm.serial(enter=False)
+    keys(b"\x15", "BYTES=4 LINES=2 MODIFIED=0 ")
+    # The text of them: a mistake is told and nothing taken; an empty text is the settings as they were at first.
+    option(5, "MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2")
+    keys(b"\x01\x01", "FILE=2/2")
+    keys(b"tab = 7", "BYTES=7 ")
+    keys(b"\x1bOQ", "BYTES=7 LINES=1 MODIFIED=1 ")
+    # The cursor is at the start of the line with the mistake.
+    keys(b"\x1b[3~", "BYTES=6 ")
+    keys(b"\x01\x01", "BYTES=6 LINES=1 MODIFIED=1 ")
+    keys(b"\x7f", "BYTES=0 LINES=1 ")
+    start = len(vm.log)
+    keys(b"\x1bOQ", "BYTES=0 LINES=1 MODIFIED=0 ")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    keys(b"\x1b[19~", "BYTES=4 LINES=2 MODIFIED=0 DIALOG=NONE MENU=0")
+    vm.send_bytes(b"\x07")
+    time.sleep(.3)
+    screen = "\n".join(screen_text(vm))
+    assert canon("TAB 8") not in screen, screen
+    vm.serial(enter=False)
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    assert "BYTES=8" not in vm.log[start:], vm.log[start:]
+    time.sleep(.1); vm.collect(); vm.output = ""
+    require(vm.command("rm data/set.txt"), "OK")
+    print("PASS: edit's settings (257-APP-0316): the tab's width, the dark screen and Ctrl+G for a command there at the next start; the text of the settings with a mistake refused, an empty one taken", flush=True)
+
+
 def edit_power_check(args):
     """257-APP-0311: the machine goes off with two texts open and not saved: a small one, and one that stays in its file, of
     which only the changes are kept. The next start puts both together, and saves them."""
@@ -11692,6 +11755,7 @@ def edit_suite(args):
             edit_others_check(vm)
             edit_places_check(vm)
             edit_versions_check(vm)
+            edit_settings_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)

@@ -8,6 +8,7 @@ pub use mind::{abi, chooser, keys, pattern, regex, sha256, tui};
 
 pub mod across;
 pub mod buffer;
+pub mod commands;
 pub mod cursors;
 pub mod disk;
 pub mod document;
@@ -18,6 +19,7 @@ pub mod kept;
 pub mod lines;
 pub mod origin;
 pub mod places;
+pub mod settings;
 pub mod versions;
 pub mod watch;
 

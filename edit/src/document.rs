@@ -7,6 +7,7 @@ use crate::kept::Keeping;
 use crate::watch::{differs, Watched};
 use crate::lines::blanks;
 use crate::regex::{Regex, Replacement, Search};
+use crate::settings::Indent;
 use crate::tui::syntax::{self, Kind, Language, State};
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::string::String;
@@ -44,7 +45,10 @@ pub struct Document {
     pub(crate) placed: bool,
     /// The time in milliseconds of its last save that kept what it wrote over (257-APP-0315).
     pub(crate) versioned: Option<usize>,
-    called: String, // what a text without a path is called: a version of a file
+    called: String, // what a text without a path is called: a version of a file, the settings
+    /// Whether it is the settings' text (257-APP-0316), and what a new text is indented with.
+    pub(crate) settings: bool,
+    pub(crate) indent: Indent,
     // The other pane's place while both show this file: the buffer's marks are its cursor, the other end of its selection and
     // the start of its first line; whether it has a selection, its first column, and its bytes if it shows them.
     other: Option<(bool, usize, Option<Hex>)>,
@@ -64,7 +68,7 @@ impl Document {
         let buffer = text.into();
         // The colours of a line go by all those before it: not known of a text that stays in its file.
         let syntax = syntax::for_path(path).filter(|_| !buffer.windowed());
-        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), placed: false, versioned: None, called: String::new(), watched: Watched::default(), other: None, aside: Vec::new() };
+        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), placed: false, versioned: None, called: String::new(), settings: false, indent: Indent::Language, watched: Watched::default(), other: None, aside: Vec::new() };
         if file.binary() { file.show_bytes(true); }
         file
     }
@@ -114,7 +118,7 @@ impl Document {
 
     /// The name it is saved under now; another ending may name another language.
     pub fn renamed(&mut self, path: &str) {
-        self.path = String::from(path);
+        (self.path, self.settings) = (String::from(path), false);
         let syntax = syntax::for_path(path).filter(|_| !self.buffer.windowed());
         if syntax.map(|l| l.name) != self.syntax.map(|l| l.name) { self.syntax = syntax; self.states.truncate(1); }
     }

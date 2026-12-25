@@ -1,0 +1,42 @@
+# 257-APP-0316 — Settings and keys of the user's own in `edit` and `fm`'s editor — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-10.3, MC-12.3
+
+The first part of the sixth step of [257](../issues/257-full-text-editor.md): settings and own keys. Macros are the second part.
+
+## Problem
+
+- The width of a tab and the colours were chosen again at each start.
+- The editor keeps texts not saved, earlier versions and the names of files in its own directory, and nothing turned that off.
+- The keys are those of the F-key editors and of Ctrl+letters. Who has others in their fingers (Ctrl+S) could not have them.
+
+## Plan
+
+- One text file in the program's own directory holds the settings and the keys, so what a dialog does can be read, copied and mended by hand.
+- Each item of the menus is a command with a name. A key is given to a command, and the menus and the key bar show what is so.
+- What types, moves, closes or opens the menu cannot be taken away.
+
+## Acceptance criteria
+
+- Host tests: any settings through their text and back, each mistake told with its line, the dialogs, keys in both layouts, a full disk, what is turned off not written.
+- In QEMU: settings and a key there at the next start.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/commands.rs`** (new): the commands' names in the order of the menus, and `Chord`, a key with its modifiers, to a text and back. A letter is the one that the US layout has on that key.
+- **`edit/src/settings.rs`** (new): `Settings` to a text and back, the two dialogs' keys, and the settings opened as a text. What is not understood in the file is left out and told with its line; in the text opened nothing is taken then.
+- **`Own::put`** writes any whole file as `name.new` first; the list of the files' places goes through it too.
+- **`Document::tidy`** does what is asked for at a save.
+- **`mind::tui::widgets::MenuBar`** has `draw_as` and `pointer_as`, which take other texts for some items; without the heap, as programs without one use the widgets.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README.
+- **Tested here (2026-12-25, x86-64):**
+  - Host tests: `edit_host` 99 passed (7 of them new), `fm_host` 32 (1 new), `tui_host` 13, `viewer_host` 7, `calc_screen_host` 28, `calc_host` 26.
+  - QEMU (TCG, 4 CPUs), the image of round 258's `main` with these programs: the whole suite `edit` with the new `edit_settings_check`, and the whole suite `tablet`. In the first run of `tablet` `gallery_film_check` failed, as one of three pictures shown for 0.1 s each was passed over; it allows that now (267-APP-0283).
+  - Both dialogs looked at in screenshots, on the blue and on the dark screen.
+  - `edit`, `fm` and `calc` built for x86-64 and aarch64 without warnings.
+- **Not run:** aarch64 in QEMU; a real machine; a key of one's own pressed on a USB keyboard.
+- **Known limits:**
+  - `edit` and `fm` have settings of their own each. Of two editors open at once the last one to change something writes its settings.
+  - A terminal on the serial line has no codes for many keys with Ctrl and Shift; there they cannot be given.
+  - The panels of `fm` keep their colours and keys.

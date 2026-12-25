@@ -2,8 +2,8 @@
 //! and for the editor in `fm`.
 use crate::kept::{Kept as Keeps, Own};
 use crate::origin::Origin;
-use crate::places::{NAME, NEW};
 use crate::watch::Stamp;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::abi::SLOT_OWN;
@@ -127,13 +127,13 @@ impl Own for Kept {
         done
     }
     fn remove(&mut self, name: &str) { if let Ok(root) = self.root() { let _ = vfs::remove(OWN, root, name); } }
-    fn put(&mut self, places: &[u8]) {
-        let Ok(root) = self.root() else { return };
-        // One of the two is whole whenever the power goes.
-        if fs::own::write(NEW, places).is_err() { let _ = vfs::remove(OWN, root, NEW); return; }
-        let _ = vfs::remove(OWN, root, NAME);
-        let _ = vfs::rename(OWN, root, NEW, root, NAME);
+    fn put(&mut self, name: &str, text: &[u8]) -> Result<(), String> {
+        let (root, new) = (self.root()?, format!("{}.new", name));
+        if let Err(why) = fs::own::write(&new, text) { let _ = vfs::remove(OWN, root, &new); return Err(describe(why)); }
+        let _ = vfs::remove(OWN, root, name);
+        let _ = vfs::rename(OWN, root, &new, root, name);
         let _ = vfs::flush(OWN, root);
+        Ok(())
     }
     fn stamp(&mut self, path: &str) -> Option<Stamp> { stamp(path) }
     fn now(&mut self) -> u32 {

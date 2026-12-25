@@ -43,13 +43,17 @@ pub trait Own {
     /// All of it is on the disk after this.
     fn finish(&mut self) -> Result<(), String>;
     fn remove(&mut self, name: &str);
-    /// The list of the files' places (257-APP-0313) in place of the one before.
-    fn put(&mut self, places: &[u8]);
+    /// A whole file in place of the one before: the files' places (257-APP-0313), the settings (257-APP-0316). It is written
+    /// as `name.new` first, so one of the two is whole whenever the power goes.
+    fn put(&mut self, name: &str, text: &[u8]) -> Result<(), String>;
     /// How a file is on the disk, or none if that is not known.
     fn stamp(&mut self, path: &str) -> Option<Stamp>;
     /// The local time as a file's is told: a FAT date and time; 0 if it is not known.
     fn now(&mut self) -> u32;
 }
+
+/// Reads what `put` wrote; a power cut between the old one's going and the new one's getting its name leaves the new one.
+pub(crate) fn saved(own: &mut dyn Own, name: &str, out: &mut [u8]) -> usize { match own.read(name, 0, out) { 0 => own.read(&format!("{}.new", name), 0, out), got => got } }
 
 /// What a record says of its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -179,6 +183,7 @@ impl Editor {
         for (offer, answer) in core::mem::take(&mut self.keeper.answers) { kept.told.push(self.answered(offer, answer, own)); kept.shown = true; }
         if core::mem::take(&mut self.keeper.listing) { self.list_kept(own); kept.shown = true; }
         for file in self.files_mut() { if file.watched.known.is_none() && !file.path.is_empty() { file.watched.known = own.stamp(&file.path); } }
+        self.keep_settings(own, &mut kept);
         self.keep_places(now, own, &mut kept);
         let versions = self.keep_versions(now, own, &mut kept);
         if self.asks_kept() { kept.shown |= self.look(own); }
@@ -202,10 +207,11 @@ impl Editor {
 
     fn keep_one(&mut self, index: usize, now: usize, own: &mut dyn Own, kept: &mut Kept) -> Result<(), String> {
         let (writer, turn) = (self.keeper.writer, self.keeper.turn);
+        let texts = self.settings.texts;
         let file = &mut self.files_mut()[index];
         let (buffer, keeping) = (&file.buffer, &mut file.keeping);
-        if !buffer.modified() {
-            // Saved, or undone: there is nothing to keep.
+        if !buffer.modified() || !texts || file.settings {
+            // Saved, or undone, or not wanted: there is nothing to keep.
             if let Some(writing) = keeping.writing.take() { let _ = own.finish(); own.remove(&writing.name); }
             if let Some(name) = keeping.name.take() { own.remove(&name); kept.told.push(format!("NO LONGER KEPT: {}", name)); }
             (keeping.since, keeping.version) = (None, buffer.version());
@@ -261,6 +267,7 @@ impl Editor {
         for name in gone { own.remove(&name); }
         self.finish_versions(own);
         self.write_places(own);
+        self.keep_settings(own, &mut Kept::default());
     }
     /// A file is closed, its changes saved or given up.
     pub(crate) fn left(&mut self, mut file: Document) {
