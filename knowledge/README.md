@@ -64,6 +64,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [47-doc-files.md](47-doc-files.md) | DOC of Word 97 to 2003: the compound file, the pieces of the text, properties, styles, lists, tables and pictures, what damaged files do to a reader, and 338 test files of LibreOffice compared with its own text |
 | [48-regular-expressions.md](48-regular-expressions.md) | Regular expressions without backtracking (`mind::regex`): the method, two things easy to get wrong, where it differs from Python's `re` over 6000 random cases, and what replacing 165 000 matches costs |
 | [49-spreadsheets.md](49-spreadsheets.md) | Spreadsheets (`calc`): what OpenFormula settles and leaves open, three things easy to get wrong (rounding, circles, functions that stop early), and what computing 100 000 rows costs; what LibreOffice writes into an `.ods` and needs to see in one, what a million cells take, how a CSV is recognised; how LibreOffice keeps and applies filters and formats by conditions; Excel's `.xlsx`: what a reader has to expect, what LibreOffice and Excel need to see in one; a DEFLATE writer against zlib |
+| [50-leg9s-clock-under-wsl.md](50-leg9s-clock-under-wsl.md) | LEG9's clock under WSL2: `CLOCK_MONOTONIC` about 5 % slow, the wall clock stepped by 1.6 s every half minute, the kernel's `tick` changing all the time; what that does to timeouts, to QEMU guests' durations and to the RTC check, and which clock is right |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

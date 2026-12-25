@@ -68,6 +68,8 @@ Since 000-KRN-0430 (ABI 56) and [000-LNK-0064](../issues-done/000-LNK-0064-linux
 | `-cpu max`, 1 CPU | 4457 ns | 4856 ns | 1.92 µs |
 | `qemu64`, 4 CPUs | 3529 ns | — | 1.42 µs |
 
+  These were measured on LEG9, whose clock runs slow: the durations are too short by about 5 to 7 % ([50](50-leg9s-clock-under-wsl.md)); that day's own error was not measured. The ratios are hardly touched.
+
   That is about 2.5 times a native call under TCG. In 000-LNK-0063's prototype, with the table in the kernel, it was 1.7 times. The extra cost is the second trip: the #UD, the runtime's entry, the native call and the resume in user mode. TCG timings say little about hardware.
 - These results are from tests, not proofs. Rattle's proofs hold against its model of x86 and Linux, and linuxrt is not that Linux (MC-12.1, MC-12.2, MC-12.9).
 

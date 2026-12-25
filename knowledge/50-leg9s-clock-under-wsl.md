@@ -1,0 +1,35 @@
+# LEG9's clock: slow by about 5 %, and stepped every half minute
+
+Measured on 2026-12-25 on LEG9 (WSL2, Linux 6.6.87.2-microsoft-standard-WSL2, clocksource `tsc`), by LNK, for 000-LNK-0064. All commands only read. Nothing on the machine was changed.
+
+## What is known
+
+- **The wall clock steps forward by about 1.6 s every 32 to 34 s.** Sampling `CLOCK_REALTIME - CLOCK_MONOTONIC` every 50 ms for 108 s gave +1.592, +1.590, +1.599 and +1.598 s, 34 s apart.
+- **`CLOCK_MONOTONIC` is slow as well, not only the wall clock.** `CLOCK_MONOTONIC_RAW` is right.
+
+| Measured over | `REALTIME` | `MONOTONIC` | `MONOTONIC_RAW` | MONOTONIC against true time |
+|---|---|---|---|---|
+| five whole periods between steps | 169.149 s | 161.253 s | 169.144 s | 0.9533 |
+| 75 s, 04:09 UTC (the coordinating session) | — | 75.014 s | 78.797 s | 0.9520 |
+
+- **The processor's counter runs at 3072.0 MHz** by `CLOCK_MONOTONIC_RAW` over 34 s (`rdtsc`), and at 3227.9 MHz by `CLOCK_MONOTONIC`.
+- **The kernel's `tick` (`adjtimex` with `modes` 0) is not a fixed wrong value.** It changed 17 times in 95 s, between 9188 and 10241 (10000 is right), in a pattern that repeats about every 33 s. A single reading says little: 9538 and 9387 were read minutes apart.
+- **It is not new.** `journalctl | grep 'Clock change detected'` (systemd-resolved) counts 1640 on 2026-12-22, 2197 on the 23rd, 1779 on the 24th; the first is of 2026-08-11.
+- `systemd-timesyncd` is active in the distribution, and `/dev/ptp_hyperv` is there.
+
+## What is not known
+
+What writes the `tick`. A guess: two programs correct the same kernel clock, `systemd-timesyncd` here and another in WSL's own system distribution, each undoing the other. It was not looked into.
+
+## What it does to tests and figures
+
+- **Timeouts are longer than they say:** `time.monotonic()`, bash's `SECONDS` and `sleep` count `CLOCK_MONOTONIC`, so 60 s last about 63.
+- **A QEMU guest calibrates its counter against that clock.** The guests of that day's runs printed 3221 to 3309 MHz ("the monotonic clock" in `check`) where 3072 is right. A duration a guest prints is then 5 to 7 % too short. A ratio of two durations of the same guest is hardly touched.
+- **The guest's RTC follows the host's wall clock and takes its steps.** `check` waits 1.2 s and wants the RTC to move by 1 or 2 s, so a step in that wait fails it. With one step in about 33 s, that is about one run in 25.
+  - Seen once, on 2026-12-25: "the RTC advances: 3 s in 1.21 s", right after the guest printed the date 07:05:32. The host's journal has `07:05:35.966840 … Clock change detected`. That this step fell into the wait is inferred from the two times.
+
+## How to measure here
+
+- Use `CLOCK_MONOTONIC_RAW` (`time.clock_gettime(time.CLOCK_MONOTONIC_RAW)`) or the processor's counter at 3072.0 MHz.
+- When a check of time fails on LEG9, compare its moment with the journal's steps before looking for a cause in the code.
+- To see the steps: sample `CLOCK_REALTIME - CLOCK_MONOTONIC` and print each change above 20 ms.
