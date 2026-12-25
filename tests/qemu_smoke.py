@@ -12739,6 +12739,100 @@ def read_doc_check(args):
     print("PASS: read on a DOC document (266-APP-0280): its lists' numbers, its table, a note by a press, its contents, a picture of its own in its own pixels, and a spreadsheet refused by name", flush=True)
 
 
+def read_fonts_check(args):
+    """266-APP-0326: read on an EPUB book in three fonts of its own: one hidden EPUB's way, one Adobe's, one packed as WOFF,
+    each by the code here. The screen is compared dot by dot, by its SHA-256, with the pages the host painted of the same
+    text (tests/data/read/fonts); F sets it in the reader's fonts and back, which is kept over the next opening."""
+    if not raw_tools():
+        print("SKIP: read's check of a book's own fonts needs mkfs.fat and mtools", flush=True)
+        return
+    parts, fonts = ROOT / "tests/data/read/fonts", ROOT / "third_party/fonts"
+    sums = {words[0]: words[3] for words in map(str.split, (ROOT / "tests/data/read/pages.txt").read_text().splitlines())}
+
+    def turned(font, key, most):
+        return bytes(byte ^ key[i % len(key)] for i, byte in enumerate(font[:most])) + font[most:]
+
+    def woff(font):
+        count = struct.unpack(">H", font[4:6])[0]
+        listed, tables = b"", b""
+        for i in range(count):
+            tag, checked, at, size = struct.unpack(">4sIII", font[12 + 16 * i:][:16])
+            table = font[at:at + size]
+            kept = min(zlib.compress(table, 9), table, key=len)
+            listed += struct.pack(">4sIIII", tag, 44 + 20 * count + len(tables), len(kept), size, checked)
+            tables += kept + bytes(-len(kept) % 4)
+        return struct.pack(">4s4sIHHIHHIIIII", b"wOFF", font[:4], 44 + len(listed) + len(tables), count, 0, len(font), 1, 0, 0, 0, 0, 0, 0) + listed + tables
+    name = "urn:uuid:3f0c1a52-6b7d-4e8f-9a01-23456789abcd"
+    bold, slanted, mono = ((fonts / f"{one}.ttf").read_bytes() for one in ("PTSerif-Bold", "PTSerif-BoldItalic", "PTMono-Regular"))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip")
+        for one in ("container.xml", "encryption.xml"):
+            archive.write(parts / one, "META-INF/" + one)
+        for one in ("book.opf", "book.css", "page.xhtml"):
+            archive.write(parts / one, "OPS/" + one)
+        archive.writestr("OPS/fonts/bold.ttf", turned(bold, hashlib.sha1(name.encode()).digest(), 1040))
+        archive.writestr("OPS/fonts/slanted.woff", woff(slanted))
+        archive.writestr("OPS/fonts/mono.ttf", turned(mono, bytes.fromhex(name[9:].replace("-", "")), 1024))
+    book, path = out.getvalue(), "data/books/fonts.epub"
+    with tempfile.TemporaryDirectory(prefix="smoke-fonts-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            def shows(name):
+                until = time.monotonic() + 20
+                while True:
+                    time.sleep(.3)
+                    shot = vm.screenshot()
+                    found = hashlib.sha256(shot[len(shot) - 1280 * 800 * 3:]).hexdigest()
+                    if found == sums[name]:
+                        return
+                    if time.monotonic() > until:
+                        vm.keep(f"read-fonts-{name}", vm.screenshot())
+                        raise AssertionError(f"the screen is {next((one for one, value in sums.items() if value == found), 'no page known')}, not {name}")
+
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                # What was done is said in place of the bar until the next key: Tab shows the buttons, and hides them again.
+                for _ in range(2):
+                    vm.send_bytes(b"\t")
+                    time.sleep(.3)
+                return since
+
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged(f"[READ] OPEN {path}: {len(book)} BYTES, UTF-8, EPUB, ", since)
+            vm.logged("[READ] AT 0:0, 0.0 %", since)
+            shows("own")
+            vm.keep("read-fonts", vm.screenshot())
+            vm.collect()
+            said = sorted(re.findall(r"\[READ\] (FONT .*?)\s*\n", ANSI.sub("", vm.log[since:])))
+            sizes = [len(bold), len(slanted) + -len(slanted) % 4, len(mono)]
+            assert said == [f"FONT {n} OF 4 OF THE BOOK ({look}): {size} BYTES" for n, look, size in zip((1, 2, 3), ("400", "400, SLANTED", "400"), sizes)], (said, sizes)
+            asked(b"f", "[READ] IN THE READER'S FONTS")
+            shows("ours")
+            asked(b"q", "[READ] DONE")
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged("[READ] AT 0:0, 100.0 %", since)
+            shows("ours")
+            vm.collect()
+            assert "[READ] FONT" not in vm.log[since:], vm.log[since:]
+            since = asked(b"f", "[READ] IN THE BOOK'S OWN FONTS")
+            shows("own")
+            vm.collect()
+            assert vm.log[since:].count("[READ] FONT ") == 3, vm.log[since:]
+            asked(b"q", "[READ] DONE")
+            # Leave the owner's file time to reach the disk.
+            time.sleep(1)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-fonts.log").write_text(vm.log)
+    print("PASS: a book's own fonts in read: hidden EPUB's way and Adobe's, packed as WOFF, and F between them and the reader's", flush=True)
+
+
 def read_page_check(args):
     """266-APP-0325: read's pages set in fonts, on the book tests/read_page_host.rs makes (tests/data/read/page.fb2). The
     screen is compared dot by dot, by its SHA-256, with the pages the host painted with the same code: turned, in larger
@@ -34001,6 +34095,7 @@ def main():
             read_docx_check(args)
             read_doc_check(args)
             read_page_check(args)
+            read_fonts_check(args)
             gallery_check(args)
             gallery_film_check(args)
             camera_app_check(args)

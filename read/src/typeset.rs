@@ -2,7 +2,7 @@
 //! them together, by the squares of how far their spaces are from their own width (D. E. Knuth, M. F. Plass, "Breaking
 //! Paragraphs into Lines", 1981), so that a line is not left wide to make the next one good. Whole numbers only.
 //! No system calls: tested on the host by tests/read_page_host.rs.
-use crate::book::{Align, Block, Look, Tone, PICTURE, PICTURE_END};
+use crate::book::{Align, Block, Book, Look, Tone, PICTURE, PICTURE_END};
 use crate::fonts::{Face, Fonts, Set, Way, PIXEL};
 use crate::hyphen::Hyphens;
 use crate::layout::{dash, fixed, Kind, Laid, Line, Shown, LAST, SOFT};
@@ -53,12 +53,13 @@ pub fn foot(shown: &Shown, size: u16) -> usize {
 /// How a character of a block is set.
 pub fn way(shown: &Shown, i: usize, size: u16) -> Way {
     let (size, _) = sizes(shown.look, shown.fixed, size);
-    if shown.fixed { return Way { face: Face::Mono, size }; }
-    let own = match shown.look { Look::Title | Look::Subtitle => Face::Bold, Look::Author | Look::Picture => Face::Italic, _ => Face::Plain };
-    shown.tones(i).fold(Way { face: own, size }, |way, tone| match tone {
+    let own = match shown.look { _ if shown.fixed => Face::Mono, Look::Title | Look::Subtitle => Face::Bold, Look::Author | Look::Picture => Face::Italic, _ => Face::Plain };
+    shown.tones(i).fold(Way { face: own, size, title: own == Face::Bold, family: 0 }, |way, tone| match tone {
+        Tone::Family(family) => Way { family, ..way },
+        _ if shown.fixed => way,
         Tone::Strong => Way { face: way.face.bold(), ..way },
         Tone::Emphasis => Way { face: way.face.slanted(), ..way },
-        Tone::Code => Way { face: Face::Mono, size: size * 7 / 8 },
+        Tone::Code => Way { face: Face::Mono, size: size * 7 / 8, ..way },
         Tone::Struck | Tone::Link(_) => way,
     })
 }
@@ -232,7 +233,7 @@ pub fn lay(blocks: &[Block], length: usize, (width, rows): (usize, usize), size:
         let first = lines.len();
         let mut add = |from: usize, to: usize, indent: usize, hyphen: bool, wide: usize| lines.push(Line { kind: Kind::Text, block: index, from, to, at: (block.at + from).min(most), indent: left + indent, hyphen, high, wide });
         if picture.is_some() && pos >= text.len() {} else if block.fixed {
-            let cells = (room * PIXEL as usize / fonts.width('0', Way { face: Face::Mono, size: em }).max(1) as usize).max(1);
+            let cells = (room * PIXEL as usize / fonts.width('0', way(&shown, pos, size)).max(1) as usize).max(1);
             loop {
                 let to = fixed(text, pos, cells).0;
                 add(pos, to, 0, false, 0);
@@ -243,7 +244,7 @@ pub fn lay(blocks: &[Block], length: usize, (width, rows): (usize, usize), size:
         } else {
             let of = |i: usize| way(&shown, i, size);
             let body = &text[pos..];
-            let plain = Way { face: of(pos).face, size: em };
+            let plain = Way { size: em, ..of(pos) };
             let m = Measured::new(body, &fonts.set(body, &|i| of(pos + i)).0, fonts.width(' ', plain), fonts.width('-', plain));
             // A paragraph's first line is set in, and all but the first of a line of verse that is too long for the page.
             let titled = matches!(block.look, Look::Title | Look::Subtitle);
@@ -282,6 +283,14 @@ pub fn lay(blocks: &[Block], length: usize, (width, rows): (usize, usize), size:
         texts.push(shown);
     }
     Laid { blocks: texts, lines, length, width }
+}
+
+/// The same, with those of the book's own fonts read that its text asks for.
+pub fn set_in(book: &dyn Book, blocks: &[Block], length: usize, room: (usize, usize), size: u16, hyphens: &Hyphens, fonts: &mut Fonts) -> Laid {
+    loop {
+        let laid = lay(blocks, length, room, size, hyphens, fonts);
+        if !fonts.bring(&|nth| book.font(nth)) { return laid; }
+    }
 }
 
 /// The glyphs of a line in their places, its spaces as wide as they are to be.

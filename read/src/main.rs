@@ -19,6 +19,7 @@ mod css;
 mod doc;
 mod documents;
 mod docx;
+mod embedded;
 mod epub;
 mod fb2;
 mod find;
@@ -71,7 +72,7 @@ pub fn title(path: &str) -> &str { path.rsplit(['/', ':']).next().unwrap_or(path
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
-    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip), an EPUB book without protection (.epub), a DOCX document (.docx, .docm, .dotx) or one of Word 97 to 2003 (.doc, .dot) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from. + and - make the letters larger and smaller, T changes the paper (cream, white, night), V shows the text in the screen's cells and back. S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
+    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip), an EPUB book without protection (.epub), a DOCX document (.docx, .docm, .dotx) or one of Word 97 to 2003 (.doc, .dot) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from. + and - make the letters larger and smaller, T changes the paper (cream, white, night), V shows the text in the screen's cells and back. The fonts an EPUB book brings are used, also packed as WOFF and hidden by the book's name; F sets it in the reader's own and back. S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
     let path = mind::process::args_str().trim();
     let windowed = mind::windowed::requested();
     let mut opened = None;
@@ -181,6 +182,7 @@ fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
     view.draw(&mut reading);
     first(&mut reading, &name);
     loop {
+        for font in reading.pager.said() { mind::println!("[READ] {}", font); }
         let place = reading.pager.place();
         if shown != Some(place) {
             unkept |= shown.is_some();
@@ -197,7 +199,7 @@ fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
         view.said.clear();
         match act {
             Act::Quit | Act::Shelf => { keep(&mut reading, &name); view.title("read"); return act == Act::Quit; }
-            Act::Cells | Act::Larger | Act::Smaller | Act::Paper => { view.said = looked(view, act); view.begin(); }
+            Act::Cells | Act::Larger | Act::Smaller | Act::Paper | Act::Fonts => { view.said = looked(view, act, !reading.book.fonts().is_empty()); view.begin(); }
             _ => view.said = asked(view, &mut reading, act, &mut words, &mut came),
         }
         if matches!(act, Act::Typed | Act::Mark | Act::Remove(_) | Act::Take(_) | Act::Lines) { keep(&mut reading, &name); }
@@ -205,13 +207,15 @@ fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
     }
 }
 
-// The page is set another way, and the next text too; what is said of it.
-fn looked(view: &mut View, act: Act) -> String {
+// The page is set another way, and the next text too; what is said of it. `own`: the text brings fonts.
+fn looked(view: &mut View, act: Act, own: bool) -> String {
     let looks = &mut view.looks;
     // A size or a paper is of fonts: they are shown first.
     let said = match act {
         Act::Cells => { looks.page = !looks.page; String::from(if looks.page { "set in fonts" } else { "in the screen's cells" }) }
+        Act::Fonts if !own => return String::from("this text brings no fonts of its own"),
         _ if !looks.page => { looks.page = true; String::from("set in fonts") }
+        Act::Fonts => { looks.own = !looks.own; String::from(if looks.own { "in the book's own fonts" } else { "in the reader's fonts" }) }
         Act::Paper => { looks.paper = (looks.paper + 1) % page::PAPERS.len(); format!("paper: {}", looks.colours().name) }
         _ => if looks.step(act == Act::Larger) { format!("letters of {} pixels", looks.size) } else { String::from(if act == Act::Larger { "there are no larger letters" } else { "there are no smaller letters" }) },
     };
@@ -314,7 +318,7 @@ fn asked(view: &mut View, reading: &mut Reading, act: Act, words: &mut String, c
             said = String::from(match text.lines() { Lines::AsIs => "lines as the file has them", Lines::Joined => "lines joined into paragraphs", _ => "the file has a paragraph a line" });
         }
         Act::Back => match came.pop() { Some(place) => pager.go(text, place), None => said = String::from("no jump to go back from") },
-        Act::Quit | Act::Shelf | Act::Cells | Act::Larger | Act::Smaller | Act::Paper => {}
+        Act::Quit | Act::Shelf | Act::Cells | Act::Larger | Act::Smaller | Act::Paper | Act::Fonts => {}
     }
     // A jump can be gone back from.
     if pager.place() != from && matches!(act, Act::Home | Act::End | Act::Go(_) | Act::Typed | Act::Again | Act::Before | Act::Take(_) | Act::Links | Act::Follow(_) | Act::There) {

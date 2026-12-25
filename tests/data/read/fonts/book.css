@@ -1,0 +1,7 @@
+@font-face { font-family: "Маяк"; font-weight: normal; src: url(fonts/bold.ttf) format("truetype") }
+@font-face { font-family: "Маяк"; font-style: italic; src: url("fonts/slanted.woff") format("woff") }
+@font-face { font-family: 'Журнал'; src: url('fonts/mono.ttf') }
+@font-face { font-family: Никто; src: url(fonts/lost.ttf) }
+body { font-family: "Маяк", serif }
+.log { font-family: 'Журнал', monospace }
+.none { font-family: serif }

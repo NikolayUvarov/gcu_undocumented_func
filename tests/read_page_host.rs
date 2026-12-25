@@ -17,6 +17,9 @@ mod xml;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[allow(dead_code)]
+#[path = "../libmind/src/deflate.rs"]
+mod deflate;
+#[allow(dead_code)]
 #[path = "../libmind/src/zip.rs"]
 mod zip;
 #[allow(dead_code)]
@@ -76,6 +79,9 @@ mod doc;
 #[allow(dead_code)]
 #[path = "../read/src/docx.rs"]
 mod docx;
+#[allow(dead_code)]
+#[path = "../read/src/embedded.rs"]
+mod embedded;
 #[allow(dead_code)]
 #[path = "../read/src/epub.rs"]
 mod epub;
@@ -232,7 +238,7 @@ fn lines_reach_both_edges() {
 fn spaces_are_near_their_own_width_and_few_words_are_broken() {
     let (hyphens, mut fonts) = (Hyphens::new(), Fonts::new());
     let blocks: Vec<Block> = STORY.iter().map(|text| block(text)).collect();
-    let space = fonts.width(' ', Way { face: Face::Plain, size: 20 });
+    let space = fonts.width(' ', Way { size: 20, ..Way::default() });
     let (mut all, mut broken, mut again, mut widest) = (0, 0, 0, 0);
     for width in (440..680).step_by(8) {
         let laid = typeset::lay(&blocks, 0, (width, 600), 20, &hyphens, &mut fonts);
@@ -300,7 +306,7 @@ fn verse_code_and_sides_keep_their_shape() {
     sound(&laid, 20, &mut fonts);
     let of = |index: usize| lines_of(&laid, index);
     assert!(of(0).len() == 2 && of(0)[1].indent > of(0)[0].indent && of(0).iter().all(|line| line.wide == 0 && !line.hyphen), "{:?}", of(0));
-    let cell = fonts.width('0', Way { face: Face::Mono, size: 17 });
+    let cell = fonts.width('0', Way { face: Face::Mono, size: 17, ..Way::default() });
     let sets = typeset::set(&laid, &of(1)[0], 20, &mut fonts);
     assert!(sets.iter().enumerate().all(|(i, set)| set.at == i && set.x == i as i32 * cell));
     for (index, share) in [(2, 1), (3, 2)] {
@@ -415,7 +421,7 @@ fn what_was_found_is_marked_whole() {
 #[test]
 fn what_a_font_lacks_comes_from_another() {
     let mut fonts = Fonts::new();
-    let way = |_: usize| Way { face: Face::Plain, size: 32 };
+    let way = |_: usize| Way { size: 32, ..Way::default() };
     // PT Serif has no box drawing and no arrow; PT Mono has them; a square of the system's font neither.
     let text: Vec<char> = "а─→░²⁵\u{2009}б".chars().collect();
     let (sets, width) = fonts.set(&text, &way);
@@ -441,7 +447,7 @@ fn how_pages_look_is_kept() {
     assert!(looks.page && looks.size == 20 && looks.colours().name == "cream");
     assert!(looks.step(true) && looks.size == 22 && looks.step(false) && looks.step(false) && looks.size == 18);
     (looks.page, looks.paper) = (false, 2);
-    assert_eq!(looks.text(), "{\"page\":0,\"size\":18,\"paper\":\"night\"}\n");
+    assert_eq!(looks.text(), "{\"page\":0,\"own\":1,\"size\":18,\"paper\":\"night\"}\n");
     assert_eq!(Looks::read(looks.text().as_bytes()).unwrap(), looks);
     // What it does not know is passed over; what is broken is refused.
     assert_eq!(Looks::read(b"{\"size\":19,\"paper\":\"blue\",\"more\":[1,{\"a\":2}]}").unwrap(), Looks::default());
@@ -478,6 +484,145 @@ fn any_screen_and_any_size_will_do() {
     }
 }
 
+// An EPUB file of one chapter with a sheet, and files beside them.
+fn epub(sheet: &str, body: &str, identifiers: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = deflate::Archive::new(None);
+    let chapter = format!("<html xmlns='http://www.w3.org/1999/xhtml'><head><link rel='stylesheet' href='css/a.css'/></head><body>{body}</body></html>");
+    let package = format!("<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='own'><metadata xmlns:dc='http://purl.org/dc/elements/1.1/'>{identifiers}</metadata><manifest><item id='a' href='a.xhtml' media-type='application/xhtml+xml'/></manifest><spine><itemref idref='a'/></spine></package>");
+    let own: [(&str, &[u8]); 5] = [("mimetype", b"application/epub+zip"), ("META-INF/container.xml", b"<container><rootfiles><rootfile full-path='OPS/a.opf'/></rootfiles></container>"), ("OPS/a.opf", package.as_bytes()), ("OPS/a.xhtml", chapter.as_bytes()), ("OPS/css/a.css", sheet.as_bytes())];
+    for (name, bytes) in own.iter().chain(files) { out.file(name, *name != "mimetype"); out.write(bytes); }
+    out.finish()
+}
+fn ours(name: &str) -> Vec<u8> { std::fs::read(format!("third_party/fonts/{name}.ttf")).unwrap() }
+fn brought(family: &str, more: &str, src: &str) -> String { format!("@font-face {{ font-family: {family}; {more}; src: {src} }}\n") }
+// The first page of a book, what was said of its fonts, and the advances of the first line's glyphs.
+fn first(bytes: Vec<u8>, own: bool) -> (Vec<u32>, Vec<String>, Vec<i32>) {
+    let (book, mut pager) = (open(bytes), Pager::new());
+    pager.use_own(own);
+    pager.set(&*book, plan(900, 600, 20, false).setting);
+    let page = painted(&*book, &mut pager, (900, 600), 20, &PAPERS[1], &[], None).0;
+    let (said, fonts) = (pager.said(), pager.fonts());
+    let laid = pager.chapter(&*book, 0);
+    let line = laid.lines.iter().position(|line| line.kind == Kind::Text).unwrap();
+    let sets = typeset::set(laid, &laid.lines[line], 20, &mut fonts.borrow_mut());
+    (page, said, sets.iter().map(|set| set.advance).collect())
+}
+// The same in one of our own fonts.
+fn as_ours(text: &str, face: Face) -> Vec<i32> { Fonts::new().set(&text.chars().collect::<Vec<_>>(), &|_| Way { face, size: 20, ..Way::default() }).0.iter().map(|set| set.advance).collect() }
+
+#[test]
+fn a_book_is_set_in_the_fonts_it_brings() {
+    let (serif, italic, bold, mono) = (ours("PTSerif-Regular"), ours("PTSerif-Italic"), ours("PTSerif-Bold"), ours("PTMono-Regular"));
+    let files: [(&str, &[u8]); 4] = [("OPS/fonts/one.ttf", &bold), ("OPS/fonts/two.ttf", &italic), ("OPS/fonts/mono.ttf", &mono), ("OPS/fonts/three.ttf", &serif)];
+    let text = "Туман над маяком";
+    let made = |sheet: &str, body: &str| epub(sheet, body, "", &files);
+    let one = brought("\"Печать Маяка\"", "font-weight: normal", "url('../fonts/one.ttf') format('truetype')");
+    let body = |sheet: &str| format!("{one}{sheet}");
+    let plain = first(made("", &format!("<p>{text}</p>")), true);
+    assert!(plain.1.is_empty() && plain.2 == as_ours(text, Face::Plain));
+    // A family is known whatever the case of its name, and the ways a sheet names it.
+    for sheet in ["body { font-family: 'печать маяка', serif }".replace('п', "П").replace("маяка", "Маяка"), "p { font: italic bold 12px/1.5 \"Печать Маяка\", serif; font-style: normal; font-weight: 400 }".into(), "p { font-family: Nowhere, Печать Маяка }".into()] {
+        let (page, said, wide) = first(made(&body(&sheet), &format!("<p>{text}</p>")), true);
+        assert_eq!(wide, as_ours(text, Face::Bold), "{sheet}");
+        assert_eq!(said, [format!("FONT 1 OF 1 OF THE BOOK (400): {} BYTES", bold.len())]);
+        assert!(page != plain.0);
+    }
+    // Ours, when the reader wants them: not one file is read.
+    let refused = first(made(&body("body { font-family: 'Печать Маяка' }"), &format!("<p>{text}</p>")), false);
+    assert!(refused.0 == plain.0 && refused.1.is_empty());
+    // A name no font has, a generic one, and one taken back.
+    for sheet in ["p { font-family: Nowhere, serif }", "body { font-family: 'Печать Маяка' } p { font-family: serif }"] { assert!(first(made(&body(sheet), &format!("<p>{text}</p>")), true).0 == plain.0, "{sheet}"); }
+    assert_eq!(first(made(&body("body { font-family: 'Печать Маяка' } p { font-family: inherit }"), &format!("<p>{text}</p>")), true).2, as_ours(text, Face::Bold));
+    // Of its faces only those a text asks for are read, and the nearest is taken.
+    let two = brought("'Печать Маяка'", "font-style: italic; font-weight: 300", "local('x'), url(../fonts/lost.ttf), url(../fonts/two.ttf)");
+    let sheet = body(&format!("{two}body {{ font-family: 'Печать Маяка' }}"));
+    let (_, said, _) = first(made(&sheet, &format!("<p>{text}</p>")), true);
+    assert_eq!(said.len(), 1);
+    let (_, said, wide) = first(made(&sheet, &format!("<p><i>{text}</i></p>")), true);
+    assert_eq!((said, wide), (vec![format!("FONT 2 OF 2 OF THE BOOK (300, SLANTED): {} BYTES", italic.len())], as_ours(text, Face::Italic)));
+    // What its fonts do not have is made: letters as wide, but leant or bold.
+    let of = |body: &str| first(made(&format!("{one}body {{ font-family: 'Печать Маяка' }}"), body), true);
+    let pages = [of(&format!("<p>{text}</p>")), of(&format!("<p><i>{text}</i></p>")), of(&format!("<p><b>{text}</b></p>")), of(&format!("<p><b><i>{text}</i></b></p>"))];
+    for (i, page) in pages.iter().enumerate() { assert!(page.2 == pages[0].2 && page.1.len() == 1 && pages[..i].iter().all(|other| other.0 != page.0), "{i}"); }
+    let ink = |page: &[u32]| page.iter().map(|dot| 255 - (dot & 255) as u64).sum::<u64>();
+    assert!(ink(&pages[2].0) > ink(&pages[0].0) * 11 / 10 && ink(&pages[1].0).abs_diff(ink(&pages[0].0)) < ink(&pages[0].0) / 50);
+    // Two files of one face have different letters; what neither has is ours.
+    let split = brought("Two", "", "url(../fonts/half.ttf)") + &brought("Two", "", "url(../fonts/mono.ttf)") + "p { font-family: Two }";
+    let mut half = bold.clone();
+    let cmap = (0..u16::from_be_bytes([half[4], half[5]]) as usize).map(|i| 12 + 16 * i).find(|&at| &half[at..at + 4] == b"cmap").unwrap();
+    half[cmap] = b'x';
+    let mut halves = files.to_vec();
+    halves.push(("OPS/fonts/half.ttf", &half));
+    let (_, said, wide) = first(epub(&split, &format!("<p>{text}</p>"), "", &halves), true);
+    assert_eq!((said.len(), wide), (2, as_ours(text, Face::Mono)));
+    // A program keeps its columns: a font of its own is taken only if all its letters are of a width.
+    let code = |family: &str| first(made(&format!("{}{}pre {{ font-family: {family} }} body {{ font-family: Even }}", brought("Even", "", "url(../fonts/mono.ttf)"), brought("Odd", "", "url(../fonts/one.ttf)")), "<pre>if a { b }</pre>"), true);
+    assert!(code("Even").1.len() == 1 && code("monospace").1.is_empty() && code("Odd").0 == code("monospace").0);
+}
+
+#[test]
+fn hidden_and_packed_fonts_are_opened() {
+    let (text, bold) = ("Туман над маяком", ours("PTSerif-Bold"));
+    let sheet = brought("Own", "", "url(../fonts/one.ttf)") + "body { font-family: Own }";
+    let wide = as_ours(text, Face::Bold);
+    let book = |font: &[u8], algorithm: &str, names: &str| {
+        let hidden = format!("<encryption xmlns:enc='http://www.w3.org/2001/04/xmlenc#'><enc:EncryptedData><enc:EncryptionMethod Algorithm='{algorithm}'/><enc:CipherData><enc:CipherReference URI='OPS/fonts/one.ttf'/></enc:CipherData></enc:EncryptedData></encryption>");
+        let files: [(&str, &[u8]); 2] = [("OPS/fonts/one.ttf", font), ("META-INF/encryption.xml", hidden.as_bytes())];
+        first(epub(&sheet, &format!("<p>{text}</p>"), names, &files[..1 + !algorithm.is_empty() as usize]), true)
+    };
+    let turned = |key: &[u8], most: usize| -> Vec<u8> { bold.iter().enumerate().map(|(i, byte)| if i < most { byte ^ key[i % key.len()] } else { *byte }).collect() };
+    // The sum of "urn:uuid:01234567-89ab-cdef-0123-456789abcdef", as sha1sum tells it.
+    let sum: Vec<u8> = (0..20).map(|i| u8::from_str_radix(&"79e26e1c4f54200ad4e45a8134d99937af3c7eee"[2 * i..2 * i + 2], 16).unwrap()).collect();
+    let names = "<dc:identifier id='other'>978-5-00</dc:identifier><dc:identifier id='own'> urn:uuid:01234567-89ab-cdef-\n0123-456789abcdef </dc:identifier>";
+    let (epub_way, adobe_way) = ("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC");
+    let uuid: Vec<u8> = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF].repeat(2);
+    assert_eq!(book(&turned(&sum, 1040), epub_way, names).2, wide);
+    assert_eq!(book(&turned(&uuid, 1024), adobe_way, "<dc:identifier>urn:uuid:01234567-89AB-CDEF-0123-456789ABCDEF</dc:identifier>").2, wide);
+    // One that is said to be hidden and is not; one hidden by a name that is not there.
+    assert_eq!(book(&bold, epub_way, names).2, wide);
+    let (_, said, own) = book(&turned(&sum, 1040), epub_way, "<dc:identifier id='own'>another</dc:identifier>");
+    assert_eq!((said, own), (vec![String::from("FONT 1 OF 1 OF THE BOOK (400) IS HIDDEN, AND NOT BY A NAME OF THE BOOK")], as_ours(text, Face::Plain)));
+
+    let packed = packed(&bold);
+    assert!(packed.len() < bold.len() * 3 / 4 && opentype::unpacked(&packed, 1 << 20).unwrap().len() == bold.len().next_multiple_of(4));
+    assert_eq!(book(&packed, "", "").2, wide);
+    for (bytes, why) in [(&b"wOF2 and more"[..], "IS PACKED FOR THE WEB ANOTHER WAY (WOFF2)"), (&packed[..packed.len() / 2], "IS PACKED FOR THE WEB, AND IS DAMAGED"), (b"<html>", "IS NO TRUETYPE OR OPENTYPE FONT"), (&bold[..200], "IS DAMAGED, OR OF A KIND NOT READ HERE"), (&vec![0; (8 << 20) + 1], "IS LARGER THAN 8 MB")] {
+        let (_, said, own) = book(bytes, "", "");
+        assert_eq!((said, own), (vec![format!("FONT 1 OF 1 OF THE BOOK (400) {why}")], as_ours(text, Face::Plain)));
+    }
+    assert_eq!(first(epub(&sheet, "<p>a</p>", "", &[]), true).1, ["FONT 1 OF 1 OF THE BOOK (400) IS NOT IN THE BOOK"]);
+    // A list that promises more than there is, or more than is taken.
+    for (at, byte) in (0..packed.len().min(400)).flat_map(|at| [(at, 0xFF), (at, 0x7F), (at, 0)]) { let mut bad = packed.clone(); bad[at] = byte; if let Ok(font) = opentype::unpacked(&bad, 1 << 20) { assert!(font.len() <= (1 << 20) + 3); let _ = opentype::Font::new(font, 0); } }
+    for cut in (0..packed.len()).step_by(97) { assert!(opentype::unpacked(&packed[..cut], 1 << 20).is_err()); }
+}
+
+// A font as WOFF has it, each table packed if it is smaller so.
+fn packed(font: &[u8]) -> Vec<u8> {
+    let long = |at: usize| u32::from_be_bytes(font[at..at + 4].try_into().unwrap());
+    let count = u16::from_be_bytes([font[4], font[5]]) as usize;
+    let (mut list, mut tables) = (Vec::new(), Vec::new());
+    for at in (0..count).map(|i| 12 + 16 * i) {
+        let table = &font[long(at + 8) as usize..][..long(at + 12) as usize];
+        let mut small = vec![0x78, 0x9C];
+        let mut packing = deflate::Deflate::new();
+        packing.write(table, &mut small);
+        packing.finish(&mut small);
+        let (a, b) = table.iter().fold((1u32, 0u32), |(a, b), &byte| { let a = (a + byte as u32) % 65521; (a, (a + b) % 65521) });
+        small.extend((b << 16 | a).to_be_bytes());
+        let kept = if small.len() < table.len() { &small[..] } else { table };
+        list.extend_from_slice(&font[at..at + 4]);
+        for n in [44 + 20 * count + tables.len(), kept.len(), table.len(), long(at + 4) as usize] { list.extend((n as u32).to_be_bytes()); }
+        tables.extend_from_slice(kept);
+        tables.resize(tables.len().next_multiple_of(4), 0);
+    }
+    let mut out = b"wOFF".to_vec();
+    out.extend_from_slice(&font[..4]);
+    out.extend(((44 + list.len() + tables.len()) as u32).to_be_bytes());
+    out.extend((count as u16).to_be_bytes());
+    out.resize(44, 0);
+    [out, list, tables].concat()
+}
+
 /// The pages QEMU's check compares the screen with: tests/data/read/page.fb2 and the sums of their dots. To write them
 /// again after a change: MIND_WRITE=1; MIND_PICTURES=<directory> writes the pages themselves.
 #[test]
@@ -498,10 +643,31 @@ fn pages_are_painted_as_they_were() {
         for _ in 0..turned { assert!(pager.next(&*book)); }
         let (dots, _) = painted(&*book, &mut pager, screen, size, &PAPERS[paper], &[], None);
         picture(name, &dots, screen.0);
-        let rgb: Vec<u8> = dots.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect();
-        sums += &format!("{name} {} {} {}\n", screen.0, screen.1, sha256::digest(&rgb).iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+        sums += &format!("{name} {} {} {}\n", screen.0, screen.1, summed(&dots));
+    }
+    // The book of tests/data/read/fonts in the fonts it brings, and in ours. Here they are as they are; QEMU's check hides two
+    // of them and packs the third, by code of its own.
+    let part = |name: &str| std::fs::read(format!("tests/data/read/fonts/{name}")).unwrap();
+    let (bold, slanted, mono) = (ours("PTSerif-Bold"), ours("PTSerif-BoldItalic"), ours("PTMono-Regular"));
+    let mut out = deflate::Archive::new(None);
+    out.file("mimetype", false);
+    out.write(b"application/epub+zip");
+    for (name, bytes) in [("META-INF/container.xml", &part("container.xml")), ("OPS/book.opf", &part("book.opf")), ("OPS/book.css", &part("book.css")), ("OPS/page.xhtml", &part("page.xhtml")), ("OPS/fonts/bold.ttf", &bold), ("OPS/fonts/slanted.woff", &slanted), ("OPS/fonts/mono.ttf", &mono)] { out.file(name, true); out.write(bytes); }
+    let book = open(out.finish());
+    for (name, own) in [("own", true), ("ours", false)] {
+        let mut pager = Pager::new();
+        pager.use_own(own);
+        pager.set(&*book, plan(1280, 800, 20, false).setting);
+        let (dots, _) = painted(&*book, &mut pager, (1280, 800), 20, &PAPERS[0], &[], None);
+        assert_eq!(pager.said().len(), if own { 3 } else { 0 });
+        picture(name, &dots, 1280);
+        sums += &format!("{name} 1280 800 {}\n", summed(&dots));
     }
     kept("pages.txt", sums.as_bytes());
+}
+fn summed(dots: &[u32]) -> String {
+    let rgb: Vec<u8> = dots.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect();
+    sha256::digest(&rgb).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[test]

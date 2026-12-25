@@ -1,8 +1,10 @@
 //! An EPUB file as a book (266-APP-0278), of version 2 or 3: an archive with a package that says what the book is, which
 //! documents it has and in which order, and where its contents are. Nothing outside the archive is looked for and no
-//! script is run (MC-11.5); a protected book is refused by the name of its protection. No system calls: tested on the
+//! script is run (MC-11.5); a protected book is refused by the name of its protection, and one that hides its fonts alone
+//! is not (266-APP-0326). No system calls: tested on the
 //! host by tests/read_host.rs.
 use crate::archive::Files;
+use crate::embedded::{Hidden, Turned};
 use crate::documents::{inside, unquoted, whole, Documents, Line, CHAPTERS, DEPTH, DOCUMENT, DOCUMENTS};
 use crate::flow::{add, About, PEOPLE};
 use crate::xhtml::{has, string, typed};
@@ -20,33 +22,33 @@ struct Item { id: String, path: String, kind: String, properties: String }
 
 /// What the package says.
 #[derive(Default)]
-struct Package { about: About, description: String, items: Vec<Item>, spine: Vec<String>, ncx: Option<String>, cover: Option<String> }
+struct Package { about: About, description: String, items: Vec<Item>, spine: Vec<String>, ncx: Option<String>, cover: Option<String>, /** What the book is known by among its names, and they. */ known: String, names: Vec<(String, String)> }
 
 /// Whether an archive is an EPUB file.
 pub fn is(files: &Files) -> bool { files.find(CONTAINER).is_some() || files.find("mimetype").is_some_and(|entry| files.read(entry, 64).0.starts_with(b"application/epub")) }
 
 const CONTAINER: &str = "META-INF/container.xml";
 
-// The protection of a book, if what is not a font of it is encrypted.
-fn protection(files: &Files) -> Option<&'static str> {
-    // Fonts are turned about by these two so that they are of no use elsewhere; no text is.
-    const FONTS: [&[u8]; 2] = [b"http://www.idpf.org/2008/embedding", b"http://ns.adobe.com/pdf/enc#RC"];
-    let encrypted = whole(files, "META-INF/encryption.xml", DOCUMENT)?;
+// The files of a book that hold hidden fonts, or its protection, if what is not a font of it is encrypted.
+fn protection(files: &Files) -> Result<Vec<(String, Turned)>, &'static str> {
+    let mut hidden = Vec::new();
+    let Some(encrypted) = whole(files, "META-INF/encryption.xml", DOCUMENT) else { return Ok(hidden) };
     let mut reader = Reader::new(&encrypted);
-    let (mut depth, mut locked) = (0, false);
+    let (mut depth, mut locked, mut way) = (0, false, None);
     while let Some(event) = reader.next() {
         match event {
             // The key of the key is within, and is no part of the book.
             Event::Start(tag) if local(tag.name) == b"KeyInfo" && !tag.empty => depth += 1,
             Event::End(name) if local(name) == b"KeyInfo" => depth -= depth.min(1),
-            Event::Start(tag) if local(tag.name) == b"EncryptionMethod" && depth == 0 => locked |= !tag.attribute("Algorithm").is_some_and(|name| FONTS.contains(&name)),
+            Event::Start(tag) if local(tag.name) == b"EncryptionMethod" && depth == 0 => { way = tag.attribute("Algorithm").and_then(Turned::named); locked |= way.is_none(); }
+            Event::Start(tag) if local(tag.name) == b"CipherReference" && depth == 0 => if let (Some(way), Some(path)) = (way.take(), tag.attribute("URI").and_then(|link| inside("", link))) { hidden.push((path, way)); },
             _ => {}
         }
     }
-    if !locked { return None; }
+    if !locked { return Ok(hidden); }
     let rights = whole(files, "META-INF/rights.xml", DOCUMENT).unwrap_or_default();
     let says = |what: &[u8]| rights.windows(what.len()).any(|part| part == what);
-    Some(if files.find("META-INF/license.lcpl").is_some() { "Readium LCP" } else if files.find("META-INF/sinf.xml").is_some() { "Apple FairPlay" } else if says(b"ns.adobe.com/adept") { "Adobe ADEPT" } else if says(b"kobo") || says(b"kdrm") { "Kobo" } else { "encryption of an unknown kind" })
+    Err(if files.find("META-INF/license.lcpl").is_some() { "Readium LCP" } else if files.find("META-INF/sinf.xml").is_some() { "Apple FairPlay" } else if says(b"ns.adobe.com/adept") { "Adobe ADEPT" } else if says(b"kobo") || says(b"kdrm") { "Kobo" } else { "encryption of an unknown kind" })
 }
 
 impl Package {
@@ -62,7 +64,8 @@ impl Package {
                 Event::Start(tag) => {
                     let value = |name: &str| tag.attribute(name).map_or(String::new(), string);
                     match local(tag.name) {
-                        name @ (b"title" | b"creator" | b"contributor" | b"description") if !tag.empty => { open = Some((name, tag.attribute("id").map(string), tag.attribute("role").map(string))); text.clear(); }
+                        b"package" => package.known = value("unique-identifier"),
+                        name @ (b"title" | b"creator" | b"contributor" | b"description" | b"identifier") if !tag.empty => { open = Some((name, tag.attribute("id").map(string), tag.attribute("role").map(string))); text.clear(); }
                         b"meta" => {
                             match tag.attribute("name") { Some(b"cover") => covers.push(value("content")), Some(b"calibre:series") => series[0] = value("content"), Some(b"calibre:series_index") => series[1] = value("content"), _ => {} }
                             if let Some(property) = tag.attribute("property") { if !tag.empty { open = Some((property, Some(String::from(value("refines").trim_start_matches('#'))), None)); text.clear(); } }
@@ -86,6 +89,7 @@ impl Package {
                     let id = id.unwrap_or_default();
                     if line.is_empty() { continue; }
                     match begun {
+                        b"identifier" => if package.names.len() < PEOPLE { package.names.push((id, line)); },
                         b"title" => if package.about.title.is_empty() { package.about.title = line; },
                         b"creator" | b"contributor" => if people.len() < 4 * PEOPLE { let role = role.unwrap_or_else(|| String::from(if begun == b"creator" { "aut" } else { "" })); people.push((id, role, line)); },
                         b"description" => if package.description.is_empty() { package.description = core::mem::take(&mut text); },
@@ -165,7 +169,7 @@ fn nav(bytes: &[u8]) -> Vec<Line> {
 /// The book of an archive; `most`: the bytes of the largest file that is unpacked.
 pub fn book(bytes: Vec<u8>, most: usize) -> Result<Documents, String> {
     let files = Files::open(&bytes).map_err(|error| Files::said(error))?;
-    if let Some(name) = protection(&files) { return Err(format!("the book is protected ({}): only books without protection are read", name)); }
+    let hidden = protection(&files).map_err(|name| format!("the book is protected ({}): only books without protection are read", name))?;
     let path = whole(&files, CONTAINER, DOCUMENT).and_then(|container| {
         let mut reader = Reader::new(&container);
         core::iter::from_fn(|| reader.next()).find_map(|event| match event { Event::Start(tag) if local(tag.name) == b"rootfile" => tag.attribute("full-path").map(|path| String::from_utf8_lossy(&unquoted(&string(path))).into_owned()), _ => None })
@@ -174,6 +178,9 @@ pub fn book(bytes: Vec<u8>, most: usize) -> Result<Documents, String> {
     let Some((path, package)) = entry.and_then(|entry| Some((entry.name, whole(&files, entry.name, DOCUMENT)?))) else { return Err(String::from("an EPUB file without its package")) };
     let mut package = Package::read(&package, path);
     let mut book = Documents::of_archive(most, core::mem::take(&mut package.about), core::mem::take(&mut package.description), package.cover.take());
+    // The name the book is known by is tried before its others.
+    package.names.sort_by_key(|name| name.0 != package.known);
+    book.hidden = Hidden { files: hidden, names: core::mem::take(&mut package.names).into_iter().map(|name| name.1).collect() };
     let mut linked: Vec<(String, u16)> = Vec::new();
     for id in &package.spine {
         let Some(item) = package.item(id) else { book.damaged += 1; continue };

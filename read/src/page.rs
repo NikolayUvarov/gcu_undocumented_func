@@ -72,7 +72,7 @@ pub struct Painted { pub links: Vec<Linked>, pub drawn: Vec<Drawn>, pub bar: cor
 /// The word at the foot that shows the buttons.
 const MENU: &str = "Menu";
 
-fn small(size: u16) -> Way { Way { face: Face::Plain, size: (size * 3 / 4).max(11) } }
+fn small(size: u16) -> Way { Way { size: (size * 3 / 4).max(11), ..Way::default() } }
 
 /// Paints the page the reader is at; the pictures' places are left for them. `said`: words shown instead of the bar.
 pub fn paint(to: &mut Dots, reading: Reading, pager: &mut Pager, plan: &Plan, colours: &Colours, said: &str) -> Painted {
