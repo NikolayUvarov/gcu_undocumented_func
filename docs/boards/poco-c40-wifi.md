@@ -2226,3 +2226,67 @@ Source on LEG9 is the 564.852 s cumulative ring, SHA-256
 `9634261f84986560124563ced056807d6ea023c3dbd82b5b82adb6842d336088`.
 No physical unplug, AP disappearance, rejoin or remote update over
 Wi-Fi was exercised in these cycles. No retry or timeout changed.
+
+### B139 on SD56, the next result after a loss (2026-12-25 UTC)
+
+The signed pair d57987463 applies the station counters from fee7df250.
+Against A138 only init and wcn_wifi changed besides the signed manifest.
+Two 42,592,367-byte packages matched, SHA-256
+`b42cd342978cdf0bbd9287192cf94a1955e3c7c1b3fee23ce612c8d407c82e61`.
+On SD56 88 WCN library and 318 host cases passed, as did nine negative
+checks with new ZIP CRCs. AAVMF confirmed the first trial and picked
+A138 for the unconfirmed and corrupt trials. The device updated on USB
+and confirmed BOOT1 sequence 392, B with fallback A. Both keys were
+confirmed on UZ channel 8 at 27.449 s and DHCP on card 2 at 28.440 s.
+The [separate release store](poco-c40-retention.md) could not pin 139.
+
+Same method as A138. Keep power on USB, collect a baseline, pause only
+the host relay, collect three fresh rings with card 2 as default, then
+restart the relay and collect twice over USB. Repeat three times on the
+same boot. Every file extended the preceding bytes. Each Wi-Fi operation
+had one acceptance of its saved length, with a fresh ID for each operation.
+All timings below are host request durations including server polling.
+
+| Cycle | Wi-Fi 1, 2, 3 (s) | Restored USB 1, 2 (s) |
+|---|---|---|
+| 1 | 20.215, 24.600, 15.711 | 11.085, 15.769 |
+| 2 | 10.963, 15.560, 15.406 | 6.851, 6.607 |
+| 3 | 28.995, 15.625, 20.452 | 16.142, 6.480 |
+
+The last ring through 577.548 s is 80,088 bytes, SHA-256
+`17d7e36c5c8a915a03f272b895d88702f6e3b2577b1503c8c4d08e7c162ff3dd`.
+Sum W8 MINUTE, TIMING, RECOVERIES, AFTER LOSS and BINS 20 MS for
+minutes 0 to 8. Minute 6 was idle and absent both at the driver and
+card 2 (Minutes::take omits an empty interval). In aggregate 1,444
+frames were taken, posted and completed, 1,262 with ACK and 182
+without (12.60%). No discarded, postponed or unanswered frame was
+reported. Card 2 recorded 253 TCP repeats. There were six receive
+deadlines and one TLS send timeout. In cycle 3 the 69,722-byte
+snapshot failed on ACK POST at 444.878 s. TCP reported 8,192 bytes
+queued with 5,003 ms of silence and six repeats at the 445.788 s
+check. A pinned connection at 446.880 s preceded acceptance at
+454.549 s. The rings do not show that every request was error free.
+
+| Time between accepted posts | Next ACK | Next no ACK | Fraction without ACK |
+|---|---:|---:|---:|
+| Under 50 ms | 0 | 0 | Unobserved |
+| 50 to under 500 ms | 66 | 62 | 48.44% |
+| 500 through 1500 ms | 20 | 14 | 41.18% |
+| Over 1500 ms | 12 | 8 | 40.00% |
+
+The counts cover all 182 losses, 98 recovered runs and 84 losses
+followed by another loss. No run remained open. Intervals vary,
+including 34/45 further losses in minute 2 and 0/11 in minute 4 for
+the second bucket. Four posts at 339.421067, 340.422298, 342.424019
+and 346.426745 s lacked an ACK before recovery at 349.466126 s.
+
+All 182 no-ACK completions fell in 20 ms bins 4 through 14
+(80 to under 300 ms). Only one data descriptor can be outstanding.
+The time between posts includes that wait, so even an immediate post
+after completion cannot populate the first bucket here. Each successor
+is another accepted Ethernet frame. Neither its payload nor the
+delivery of a hypothetical repeat can be inferred. The driver waits
+for both the CE4 copy and the matching HTT report and clears the
+payload at retirement. Sending another Ethernet frame on status 2
+would lack evidence that the AP discarded the first copy. Keep power,
+radio retries and TCP settings unchanged for these measurements.
