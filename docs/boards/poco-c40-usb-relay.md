@@ -149,3 +149,29 @@ The last radio sample had 44 data completions without ACK out of
 256. TCP logged receive gaps of 8362 and 5001 ms. A short trial of
 relay withdrawal does not establish physical connector behavior or
 sustained Wi-Fi throughput.
+
+### Paired ACK diagnostics on A138 (2026-12-25 UTC)
+
+The test agent on the POCO C40 (SD56 34fc4ddac, agent 8b69b6e2c,
+paired equivalent of 422977b25) separates receive deadline and send
+TLS timeout. In three relay pauses on the same boot, nine new Wi-Fi
+log results each had one acceptance. The following two collections
+on USB in each cycle also succeeded. From the default changing to USB
+to the next pinned connection took 1.001, 1.182 and 0.505 s.
+Host relay read deltas during the six collections were 93,627 and
+81,164, 94,082 and 102,406, 129,168 and 120,643 bytes.
+
+One 37,630-byte collection completed locally at uptime 87.007 s.
+The agent logged Send TlsTimeout at 92.380 s before the ACK POST
+failed. The stack reported 8,192 bytes queued at 92.824 s after
+5,004 ms without acknowledgement. The next pinned connection at
+95.123 s led to acceptance at 103.489 s. Five Receive Deadline
+failures accompanied telemetry or heartbeat posts. In that agent
+the TLS service uses a 5,000 ms send limit. Changing only the
+agent's outer deadline would leave that limit in place.
+
+Source on LEG9 is the 564.852 s cumulative ring, SHA-256
+`9634261f84986560124563ced056807d6ea023c3dbd82b5b82adb6842d336088`.
+No physical unplug, AP disappearance, recovery from an actual
+power loss or update over Wi-Fi was tested. Earlier generic errors
+on B137 cannot be attributed to a specific transport phase.
