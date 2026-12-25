@@ -10,7 +10,7 @@ Read in the code of `main` 13f6ae31f, and measured in QEMU (below):
 
 - **Two moments.** `terminate` marks a task `Exited` and answers its callers with `Peer` at once. What the task lent is revoked later, in `reap` (`revoke_lent`, 205-KRN-0396). Its frames, screen and image go there too.
 - **Who reaps.** On x86-64 and aarch64 only CPU 0's idle loop calls `reap` (`kernel/src/main.rs`). `select` takes the idle loop only when CPU 0 has no ready task.
-- **So there is no bound.** While a program keeps CPU 0 busy, a dead task's leases stay: a borrower goes on reading the dead owner's bytes, and the frames do not return to the pool. With one CPU, any program that never waits is enough. [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.md) met the same gap for an endpoint's quota.
+- **So there is no bound.** While a program keeps CPU 0 busy, a dead task's leases stay: a borrower goes on reading the dead owner's bytes, and the frames do not return to the pool. With one CPU, any program that never waits is enough. [000-KRN-0428](../issues-done/000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done) met the same gap for an endpoint's quota.
 - **What was seen.** APP: one run of the `shell` suite (x86-64, QEMU without KVM, 4 CPUs) in which the borrower had its `Peer` and still held the lease; the next run had 0 ms between the two.
 
 `docs/api` promised the revocation and said nothing of its moment. It says now that it comes after the end is told, with no bound yet.
@@ -42,4 +42,4 @@ Read in the code of `main` 13f6ae31f, and measured in QEMU (below):
 
 ## Related
 
-[205-KRN-0396](../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done) (the rule), [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.md), [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).
+[205-KRN-0396](../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done) (the rule), [000-KRN-0428](../issues-done/000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done), [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).
