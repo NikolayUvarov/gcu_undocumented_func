@@ -62,8 +62,8 @@ impl Document {
     pub fn show_bytes(&mut self, bytes: bool) {
         if bytes == self.hex.is_some() { return; }
         self.alone();
-        if bytes { self.hex = Some(Hex { top: self.buffer.line_start(self.top), letters: false, half: None, row: Row::new(80, self.buffer.len()) }); return; }
-        if let Some(hex) = self.hex.take() { (self.top, self.left) = (self.buffer.line_of(hex.top), 0); }
+        if bytes { self.hex = Some(Hex { top: self.first(), letters: false, half: None, row: Row::new(80, self.buffer.len()) }); return; }
+        if let Some(hex) = self.hex.take() { self.show_from(hex.top.min(self.buffer.len())); self.left = 0; }
         self.settle();
     }
     /// The next digit is a byte's first one.
@@ -72,7 +72,7 @@ impl Document {
     pub fn half(&self) -> bool { self.hex.is_some_and(|hex| hex.half == Some(self.cursor)) && self.cursor < self.buffer.len() }
 
     // The start of the character, or of the CR LF, that `at` is inside of.
-    fn character(&self, at: usize) -> usize {
+    pub(crate) fn character(&self, at: usize) -> usize {
         for back in 1..=3.min(at) { if self.buffer.char_at(at - back).is_some_and(|(_, len)| len > back) { return at - back; } }
         if at > 0 && self.buffer.byte(at) == Some(b'\n') && self.buffer.byte(at - 1) == Some(b'\r') { at - 1 } else { at }
     }

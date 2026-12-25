@@ -101,7 +101,7 @@ impl Editor {
             let start = file.buffer.line_start(line);
             file.go((start + place.byte).min(file.buffer.line_end(line)));
             file.settle();
-            file.top = line.saturating_sub(height / 2);
+            (file.top, file.row) = (line.saturating_sub(height / 2), 0);
             if line > 0 && file.path == shown { moved = Some(line); }
         }
         let Some(line) = moved else { return false };

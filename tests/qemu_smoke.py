@@ -11213,6 +11213,56 @@ def edit_macros_check(vm):
     print("PASS: edit's macros (257-APP-0317): a line copied and pasted after itself in each line to the text's end and undone in one step, a save between the keys, one kept under a name played by its key at the next start", flush=True)
 
 
+
+def edit_rows_check(vm):
+    """257-APP-0318: a long line in as many rows as it takes, movement by rows, a cursor in two of them; the same at the next
+    start, and cut again."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def wrap(text):
+        keys(b"\x1b[20~", "MENU=1")
+        for key in [b"\x1b[C"] * 4 + [b"\x1b[B"] * 5: vm.send_bytes(key); time.sleep(.1)
+        start = len(vm.log)
+        keys(b"\r", text)
+        logged(vm, start, "[EDIT] SETTINGS WRITTEN")
+    def rows():
+        time.sleep(.3)
+        found = screen_text(vm)
+        vm.serial(enter=False)
+        return found
+    keys(b"edit data/rows.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
+    words = "".join(f"w{number:03} " for number in range(100))
+    for at in range(0, 500, 50): keys(words[at:at + 50].encode(), f"COL={at + 51} BYTES={at + 50} ")
+    keys(b"\rend", "LINE=2 COL=4 BYTES=504 ")
+    keys(b"\x1b[1;5H", "LINE=1 COL=1 ")
+    screen = rows()
+    assert canon("w031") in screen[1] and canon("w032") not in "\n".join(screen) and canon("end") in screen[2], screen[:6]
+    # 32 words of five cells in a row of 160: the last one's blank is where the mark is.
+    wrap("DIALOG=NONE MENU=0 WRAP=1")
+    screen = rows()
+    assert [row.rstrip() for row in screen[1:6]] == ["?" + canon(words[1:159] + "»"), canon(words[160:319] + "»"), canon(words[320:479] + "»"), canon(words[480:499]), canon("end")], screen[:7]
+    keys(b"\x1b[B", "LINE=1 COL=161 ")
+    keys(b"\x1b[C", "LINE=1 COL=162 ")
+    keys(b"\x1b[B", "LINE=1 COL=322 ")
+    keys(b"\x1b[B", "LINE=1 COL=482 ")
+    keys(b"\x1b[B", "LINE=2 COL=2 ")
+    keys(b"\x1b[A", "LINE=1 COL=482 ")
+    keys(b"\x1b[F", "LINE=1 COL=501 ")
+    keys(b"\x1bOQ", "BYTES=504 LINES=2 MODIFIED=0 ")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    keys(b"edit data/rows.txt\n", "LINE=1 COL=501 BYTES=504 LINES=2 MODIFIED=0 DIALOG=NONE MENU=0 WRAP=1")
+    screen = rows()
+    assert screen[4][:19] == canon(words[480:499]) and screen[5].rstrip() == canon("end"), screen[4:6]
+    wrap("DIALOG=NONE MENU=0")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    require(vm.command("rm data/rows.txt"), "OK")
+    print("PASS: edit's long lines (257-APP-0318): 500 cells in four rows of whole words, gone through by rows, so at the next start too, and cut again")
+
 def edit_power_check(args):
     """257-APP-0311: the machine goes off with two texts open and not saved: a small one, and one that stays in its file, of
     which only the changes are kept. The next start puts both together, and saves them."""
@@ -11858,6 +11908,7 @@ def edit_suite(args):
             edit_versions_check(vm)
             edit_settings_check(vm)
             edit_macros_check(vm)
+            edit_rows_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)

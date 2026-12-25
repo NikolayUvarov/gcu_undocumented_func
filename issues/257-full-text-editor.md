@@ -64,7 +64,8 @@ What a full editor has and `edit` has not:
 - **Step 4, files and places of the last time:** done in [257-APP-0313](../issues-done/257-APP-0313-files-and-places-of-last-time.done) (2026-12-25).
 - **Step 4, earlier versions:** done in [257-APP-0315](../issues-done/257-APP-0315-earlier-versions-of-a-file.done) (2026-12-25). The fourth step is done.
 - **Step 6, settings and own keys:** done in [257-APP-0316](../issues-done/257-APP-0316-settings-and-own-keys.done) (2026-12-25): a dialog for the settings, one that gives any command of the menus another key, and all of it as a text.
-- **Step 6, macros:** done in [257-APP-0317](../issues-done/257-APP-0317-macros.done) (2026-12-25): keys taken down and played once, many times or to the end of the text, kept under names and given keys. The sixth step is done.
+- **Step 6, macros:** done in [257-APP-0317](../issues-done/257-APP-0317-macros.done) (2026-12-25): keys taken down and played once, many times or to the end of the text, kept under names and given keys.
+- **Step 6, long lines wrapped:** done in [257-APP-0318](../issues-done/257-APP-0318-long-lines-in-rows.done) (2026-12-25): each in as many rows as it takes, by whole words. The sixth step is done.
 
 ## Acceptance criteria
 

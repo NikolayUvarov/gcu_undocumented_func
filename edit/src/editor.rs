@@ -66,7 +66,7 @@ const EDIT_ITEMS: [&str; 12] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "
 const LINE_ITEMS: [&str; 12] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
                                 "Join  Ctrl+J", "Sort", "Sort backwards", "Drop repeated ones", "Drop blanks at the ends"];
 const SEARCH_ITEMS: [&str; 8] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3", "The bracket's pair  Ctrl+]"];
-const VIEW_ITEMS: [&str; 5] = ["Two panes: beside, below, one  F5", "Other pane  F6", "Next file  Ctrl+PgDn", "Previous file  Ctrl+PgUp", "Bytes in hex / text  Shift+F4"];
+const VIEW_ITEMS: [&str; 6] = ["Two panes: beside, below, one  F5", "Other pane  F6", "Next file  Ctrl+PgDn", "Previous file  Ctrl+PgUp", "Bytes in hex / text  Shift+F4", "Long lines wrapped / cut"];
 const MACRO_ITEMS: [&str; 6] = ["Take keys down / end  Ctrl+R", "Play the last one  Ctrl+E", "Play it many times", "Play it to the end of the text", "Keep it under a name", "Macros kept"];
 const OPTION_ITEMS: [&str; 6] = ["Tab width 4 / 8", "Insert / overwrite  Ins", "Syntax colours on / off", "Settings", "Keys", "Settings as a text"];
 const ITEMS: [&[&str]; 7] = [&FILE_ITEMS, &EDIT_ITEMS, &LINE_ITEMS, &SEARCH_ITEMS, &VIEW_ITEMS, &MACRO_ITEMS, &OPTION_ITEMS];
@@ -413,7 +413,7 @@ impl Editor {
         let mut new = Document::new(text, &old.path, read_only);
         if old.hex.is_some() != new.hex.is_some() { new.show_bytes(old.hex.is_some()); }
         new.go(old.cursor.min(new.buffer.len()));
-        (new.top, new.left) = (old.top.min(new.buffer.line_count() - 1), old.left);
+        (new.top, new.left, new.cells, new.row) = (old.top.min(new.buffer.line_count() - 1), old.left, old.cells, old.row);
         if let (Some(hex), Some(old)) = (&mut new.hex, old.hex) { hex.top = old.top; }
         let before = core::mem::replace(&mut self.files[index], new);
         self.left(before);
@@ -653,7 +653,8 @@ impl Editor {
             (4, 1) => self.other_pane(),
             (4, 2) => self.step(1),
             (4, 3) => self.step(-1),
-            (4, _) => { let file = self.file_mut(); let bytes = file.hex.is_none(); file.show_bytes(bytes); }
+            (4, 4) => { let file = self.file_mut(); let bytes = file.hex.is_none(); file.show_bytes(bytes); }
+            (4, _) => { self.settings.wrap = !self.settings.wrap; self.set_changed(); }
             (5, 0) => self.record(),
             (5, 1) => self.play_last(Some(1)),
             (5, 2) => self.dialog = Some(Dialog::Times(InputLine::new())),
@@ -1031,7 +1032,7 @@ impl Editor {
             let file = self.file_mut();
             if let Some(from) = from {
                 // With Ctrl held when it went down: columns, those past the ends of the lines too.
-                let to = (file.top + y, file.left + x);
+                let to = file.place_at(x, y, tab);
                 if file.block().map_or(from, |block| block.to) == to { return Outcome::Ignored; }
                 if !file.select_block(from, to, tab) { self.most(); }
                 return Outcome::Redraw;
@@ -1059,7 +1060,7 @@ impl Editor {
         let file = self.file_mut();
         if file.hex.is_some() { file.press(x - area.x, y - area.y, false); (self.from, self.dragging) = (None, true); return Outcome::Redraw; }
         let at = file.shown_at(x - area.x, y - area.y, tab);
-        let place = ((file.top + y - area.y).min(file.buffer.line_count() - 1), file.left + x - area.x);
+        let place = file.place_at(x - area.x, y - area.y, tab);
         let room = if one_more { file.add(Spot::at(at)) } else { file.go(at); true };
         if !room { self.most(); }
         self.from = one_more.then_some(place);
@@ -1157,8 +1158,8 @@ impl Editor {
             Code::Down => file.each(&mut |file| file.vertical(1, shift, tab)),
             Code::PageUp if ctrl => return self.command(4, 3),
             Code::PageDown if ctrl => return self.command(4, 2),
-            Code::PageUp => { file.each(&mut |file| file.vertical(-page, shift, tab)); file.top = file.top.saturating_sub(page as usize); }
-            Code::PageDown => { file.each(&mut |file| file.vertical(page, shift, tab)); file.top += page as usize; }
+            Code::PageUp => { file.each(&mut |file| file.vertical(-page, shift, tab)); file.scroll(-page, tab); }
+            Code::PageDown => { file.each(&mut |file| file.vertical(page, shift, tab)); file.scroll(page, tab); }
             Code::Home if ctrl => file.each(&mut |file| file.move_to(0, shift)),
             Code::End if ctrl => file.each(&mut |file| { let len = file.buffer.len(); file.move_to(len, shift); }),
             Code::Home => file.each(&mut |file| { let at = file.home(); file.move_to(at, shift); }),
@@ -1284,7 +1285,7 @@ impl Editor {
                 area = Rect::new(area.x, area.y + 1, area.w, area.h.saturating_sub(1));
             }
             self.areas[pane] = area;
-            let at = file.draw(grid, area, self.settings.tab, self.settings.colours, active, theme);
+            let at = file.draw(grid, area, &self.settings, active, theme);
             if active { cursor = at; }
             if shared && !active { file.turn(); }
         }
@@ -1479,6 +1480,7 @@ impl Editor {
         let mut status = format!("{} BYTES={}{} MODIFIED={} DIALOG={} MENU={}", place, file.buffer.len(), lines, file.buffer.modified() as u8, dialog, self.menu.open as u8);
         if let (Some(Dialog::Found), Some(across)) = (&self.dialog, &self.across) { status += &format!(" PLACE={}/{} SEARCHED={} STATE={}", (across.list.selected + 1).min(across.places.len()), across.places.len(), across.searched, match across.state { State::Running => "RUNNING", State::Done => "DONE", State::Stopped => "STOPPED", State::Full => "FULL" }); }
         if self.recording() { status += " MACRO=RECORDING"; } else if self.playing() { status += " MACRO=PLAYING"; }
+        if self.settings.wrap && file.hex.is_none() { status += " WRAP=1"; }
         if file.several() { status += &format!(" CURSORS={}", file.more.len() + 1); }
         if file.buffer.windowed() { status += if file.buffer.lost() { " BY=WINDOW LOST=1" } else { " BY=WINDOW" }; }
         if let Some(told) = file.watched.told { status += if told.is_some() { " DISK=CHANGED" } else { " DISK=GONE" }; }

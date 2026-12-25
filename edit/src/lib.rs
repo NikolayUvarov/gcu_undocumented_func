@@ -20,6 +20,7 @@ pub mod macros;
 pub mod lines;
 pub mod origin;
 pub mod places;
+pub mod rows;
 pub mod settings;
 pub mod versions;
 pub mod watch;
