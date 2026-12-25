@@ -18,5 +18,6 @@
 
 ## Acceptance criteria
 
-- [ ] QEMU: the updater answers its clients while the store mounts from a slow disk, and keeps the release once it answers (the `updatestore` suite).
+- [x] QEMU, x86-64 (TCG, 7d0b81da57, 2026-12-25): the updater answers its clients while the store mounts from a slow disk, in 2.9 s (acc1) and 8.0 s (x32, with 310-UPD-0066 on top), and keeps the releases once the store answers (the `updatestore` suite).
+- [x] The check fails with the updater of before: it answered only once the store was up (x32).
 - [ ] The `updatestore` and `updater` suites pass.
