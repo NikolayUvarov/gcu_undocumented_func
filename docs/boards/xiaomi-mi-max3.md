@@ -2223,8 +2223,27 @@ launcher suites passed 4, 6 and 13 tests respectively.
 | Android v0 package | `6dac28f41a16ce6d47dcbc017b9c706a7c8e13fce70c39efef2f58903e510bcd` |
 | Emulator logs concatenated in CASES order | `3c493d3094d71b6e29399789bf323f821ff52609551af644e5e108b043cd97a3` |
 
-PRT and KRN received the hash and the request for one RAM trial
-in 18213faf2. Keep the physical timing windows above unchanged.
-The normal return window of 42.5 to 44.9 s measures guest SENT to
-the estimated Android boot origin. A run requires both reviews and
-a fresh tap on the phone. No physical result for this package yet.
+PRT and KRN authorized one attempt for exactly this package in
+34d5dccac and reproduced it byte for byte in 4f70ddf02. The absolute
+path compiled into the Image matters. The LEG9 build used
+`$HOME/mind-wt/mi-vector27/tools/nitrogen_probe/ram_init.rs`.
+A build in a different directory matched the kernel ELF and the
+package size but its package digest differed.
+
+Before the run (7a85f6a88), retain the original UTC timing windows.
+The primary observation uses the median of seven host UTC midpoints
+minus Android uptime minus the UTC guest SENT time. The normal return
+window is 42.5 to 44.9 s. Separately record CLOCK_MONOTONIC_RAW when
+the single SENT line appears and around the same seven queries. Keep
+the polling interval and both results. Reject a late or duplicated
+SENT marker, a host reboot or inconsistent samples. A disagreement
+across a window boundary is unexplained. Do not assign a result from
+the secondary clock. See LNK 964eec5f9 on clock steps on LEG9.
+
+The preflight matched all 2,008 original public card files by path
+and SHA-256. Relative to the preceding 2,010-file inventory, two
+empty Android temporary files were gone and 55 Android files had
+appeared before this trial. No changed hash among common names.
+The new 2,063-file inventory stays private. Recheck it on return.
+The owner still needs to tap the foreground prompt. No physical
+result for this package yet.
