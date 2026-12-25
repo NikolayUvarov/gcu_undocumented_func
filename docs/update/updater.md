@@ -109,6 +109,8 @@ MC-9.3 asks that the recovery images and the objects they need be kept from ordi
   - a staged one, once `fetch` or `install-commit` has written it and its files passed their checks.
 
   Each file is read from the slot (or, for an application a slot does not hold, from the root) and checked by size and SHA-256 as it is put. A blob a kept release already holds is taken from that tree, not put again. The log says what was put and taken: `[UPDATER] STORE: VERSION 6 KEPT AS PIN …, ROOT …: … FILES, … BYTES PUT FROM SLOT B, … TAKEN FROM A KEPT RELEASE, IN … MS`.
+
+  If the store refuses the pin as `Incomplete` after a file was taken from a kept release, the updater reads every listed file again from the slot alone. It checks each size and SHA-256, puts the files and the tree again, and tries the pin once more (100005-UPD-0064). The log records how many files it put again. A read or verification failure stops the attempt. A second refusal is final for that call. Recovery drops no pins and adds no block walk to the normal path.
 - **Which stay** (`plan::keeps`), after a confirmed boot and after a staging:
   - the running release;
   - the last known good: the newest below the running one and not below the minimum (the highest the updater has seen, or the records' floor), which a rollback may boot;

@@ -977,11 +977,12 @@ impl Updater {
     }
 
     /// File `f` of slot `slot` put into the store as an object, checked by size and SHA-256 as it is read: the slot's
-    /// copy, else the root's (an application a slot staged before 351-UPD-0023 does not hold).
-    fn put_file(&self, slot: &str, f: &release::File) -> Result<kept::Blob, String> {
+    /// copy, with the root fallback for pre-351-UPD-0023 applications allowed only on the first pass.
+    fn put_file(&self, slot: &str, f: &release::File, slot_only: bool) -> Result<kept::Blob, String> {
         let mut buffer = alloc::vec![0u8; mind::fs::CHUNK];
-        for path in [format!("MIND/{}/{}", slot, plan::in_slot(f.path.as_str())), String::from(f.path.as_str())] {
-            let Ok(file) = File::open(&path) else { continue };
+        let slot_path = format!("MIND/{}/{}", slot, plan::in_slot(f.path.as_str()));
+        for path in core::iter::once(slot_path.as_str()).chain((!slot_only).then_some(f.path.as_str())) {
+            let Ok(file) = File::open(path) else { continue };
             if file.size() as u64 != f.size { continue; }
             let builder = builder();
             builder.reset();
@@ -1010,29 +1011,53 @@ impl Updater {
         let (mut buffer, mut known) = (chunk(), BTreeMap::new());
         let mut left = BLOBS_MAX;
         for (_, root, _) in &releases {
-            if let Err(e) = kept::blobs(&mut Store, root, &mut buffer, &mut left, |b| { known.insert(b.digest, b); }) {
+            if let Err(e) = kept::blobs(&mut Store, root, &mut buffer, &mut left, |b| { known.insert(b.digest, (b, true)); }) {
                 mind::println!("[UPDATER] STORE: THE BLOBS OF {} NOT READ ({:?})", root, e);
             }
         }
         let (mut blobs, mut put, mut taken) = (Vec::with_capacity(files.len()), 0u64, 0);
+        let mut reused = false;
         for f in files {
-            if let Some(b) = known.get(&f.digest).filter(|b: &&kept::Blob| b.size == f.size) { blobs.push(*b); taken += 1; continue; }
-            match self.put_file(slot, f) {
-                Ok(b) => { put += b.size; known.insert(b.digest, b); blobs.push(b); }
+            if let Some(&(b, retained)) = known.get(&f.digest).filter(|(b, _)| b.size == f.size) {
+                reused |= retained;
+                blobs.push(b);
+                taken += 1;
+                continue;
+            }
+            match self.put_file(slot, f, false) {
+                Ok(b) => { put += b.size; known.insert(b.digest, (b, false)); blobs.push(b); }
                 Err(why) => { mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: {}", channel.version, why); return; }
             }
         }
         let release = kept::Release { keys_file, channel: channel.name.as_str(), channel_file, version: channel.version, arch: ARCH, manifest, signature };
-        let root = match kept::put(&mut Store, builder(), &release, &blobs, &mut buffer) {
-            Ok(root) => root,
-            Err(e) => { mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: ITS TREE REFUSED ({:?})", channel.version, e); return }
-        };
-        match store.pin(&root) {
-            Ok(id) => mind::println!("[UPDATER] STORE: VERSION {} KEPT AS PIN {}, ROOT {}: {} FILES, {} BYTES PUT FROM SLOT {}, {} TAKEN FROM A KEPT RELEASE, IN {} MS",
-                                     channel.version, id, root, files.len(), put, slot, taken, mind::time::uptime_ms() - started),
-            // A block put over a minute before may have gone in a collection meanwhile: the next try puts it again.
-            Err(Some(mind::idl::blockstore::Error::Quota)) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: STORE FULL, THE PIN REFUSED FOR THE UPDATER'S QUOTA", channel.version),
-            Err(e) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: THE PIN REFUSED ({:?})", channel.version, e),
+        use mind::idl::blockstore::Error as StoreError;
+        enum Failure { Pin(Option<StoreError>), Other(String) }
+        let mut rebuilt = None;
+        let result = kept::pin_with_retry(&mut Store, &mut blobs, reused, |blocks, blobs| {
+            let root = kept::put(blocks, builder(), &release, blobs, &mut buffer)
+                .map_err(|e| Failure::Other(format!("ITS TREE REFUSED ({:?})", e)))?;
+            store.pin(&root).map(|id| (id, root)).map_err(Failure::Pin)
+        }, |e| matches!(e, Failure::Pin(Some(StoreError::Incomplete))), |_, i| {
+            if i == 0 {
+                mind::println!("[UPDATER] STORE: VERSION {} PIN INCOMPLETE AFTER REUSE, PUTTING ALL FILES FROM SLOT {} ONCE", channel.version, slot);
+                put = 0;
+                taken = 0;
+            }
+            let count = rebuilt.get_or_insert(0);
+            let b = self.put_file(slot, &files[i], true).map_err(Failure::Other)?;
+            put += b.size;
+            *count += 1;
+            Ok(b)
+        });
+        if let Some(rebuilt) = rebuilt {
+            mind::println!("[UPDATER] STORE: VERSION {} PUT {} OF {} FILES AGAIN FROM SLOT {}", channel.version, rebuilt, files.len(), slot);
+        }
+        match result {
+            Ok((id, root)) => mind::println!("[UPDATER] STORE: VERSION {} KEPT AS PIN {}, ROOT {}: {} FILES, {} BYTES PUT FROM SLOT {}, {} TAKEN FROM A KEPT RELEASE, IN {} MS",
+                                             channel.version, id, root, files.len(), put, slot, taken, mind::time::uptime_ms() - started),
+            Err(Failure::Other(why)) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: {}", channel.version, why),
+            Err(Failure::Pin(Some(StoreError::Quota))) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: STORE FULL, THE PIN REFUSED FOR THE UPDATER'S QUOTA", channel.version),
+            Err(Failure::Pin(e)) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: THE PIN REFUSED ({:?})", channel.version, e),
         }
     }
 

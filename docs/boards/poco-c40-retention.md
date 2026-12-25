@@ -37,3 +37,21 @@ Private ring SHA-256, in order:
 - B129 `4ec600602657f38567aa30e5cadd9ba2e451d13a5d3dd32689c0e69f67b22af3`
 - A138 `b46aacd75015bdbd21ee6b9d1459ad23b6f1e4c63e14a1577dc463ae33577ae1`
 - B139 `8f654161492c73b55aa342cd4364c89b3e881b5903213e9b667b0a07245369da`
+
+## Host reproduction, 2026-12-25
+
+A separate fixture using the memory medium and test sealer from
+`tests/blockstore_host.rs` ran on `d57987463` and `8326f0fa9`. It pinned
+versions 127 and 128, then flipped byte 100 of the first payload record
+of 128 before remounting. Both a 100-byte file and a 49,275-byte file
+still appeared in the retained directory with their original digests.
+The store returned `Incomplete` when pinning 129 using that directory.
+The absence was detected before reading the missing block. Rebuilding
+from intact fixture bytes restored the old and new trees across a second
+mount. A control without the flip succeeded immediately.
+
+The two local test log SHA-256 values, in commit order, are
+`14f91fa1a466f847b88af0469c00ce0ff7099f6f353575d01f8af21404903720`
+and `65677cd8ca2981dc72cae0730e8b638aacb608af1fe8ec77b68c26d327945356`.
+This reproduces a possible mechanism. The failed records on the POCO
+have not been attributed to a particular file or cause.
