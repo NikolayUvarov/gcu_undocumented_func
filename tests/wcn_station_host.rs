@@ -387,7 +387,8 @@ fn busy_repeats_and_latency_follow_the_descriptor_across_minutes() {
     assert_eq!(t.completed(60_001_200, Some(false)), Some((2, 3, 100)));
     let mut bins = [0; 26];
     bins[0] = 1;
-    assert_eq!(t.sample, Sample { repeated: 1, completed: 2, sum_us: 2_200, max_us: 2_100, ack: bins, other: bins, recoveries: Default::default() });
+    assert_eq!(t.sample, Sample { repeated: 1, completed: 2, sum_us: 2_200, max_us: 2_100, ack: bins, other: bins, size_ack: [1, 0, 0, 0],
+                                 size_no_ack: [1, 0, 0, 0], recoveries: Default::default() });
 }
 
 #[test]
