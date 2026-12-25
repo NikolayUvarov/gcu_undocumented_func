@@ -32,6 +32,8 @@ mod editor;
 mod across;
 #[path = "../edit/src/commands.rs"]
 mod commands;
+#[path = "../edit/src/macros.rs"]
+mod macros;
 #[path = "../edit/src/settings.rs"]
 mod settings;
 #[path = "../edit/src/cursors.rs"]
@@ -1940,4 +1942,9 @@ fn the_editors_settings_hold_for_the_next_file() {
     typed(&mut fm, &mut disk, "x");
     fm.key(ctrl('s'), &mut disk);
     assert_eq!(disk.file("data/b.txt").unwrap(), b"xtwo\n");
+    // A macro (257-APP-0317): what its keys ask of the disk is done between them.
+    for key in [ctrl('r'), chr('y'), f(2), code(KEY_DOWN), ctrl('r'), ctrl('u'), ctrl('e')] { fm.key(key, &mut disk); }
+    assert!(fm.playing() && !fm.wants());
+    while fm.playing() { assert_eq!(fm.play(&mut disk), Outcome::Redraw); }
+    assert_eq!(disk.file("data/b.txt").unwrap(), b"xytwo\n");
 }

@@ -1,0 +1,43 @@
+# 257-APP-0317 — Macros in `edit` and `fm`'s editor — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-10.3, MC-12.3
+
+The second part of the sixth step of [257](../issues/257-full-text-editor.md). It builds on the commands' names and the settings' text of [257-APP-0316](257-APP-0316-settings-and-own-keys.done).
+
+## Problem
+
+What a regular expression cannot say, such as "in each line, copy the first word to its end", had to be done by hand in every line. Several cursors do it only as far as the places are on hand and alike, and 512 of them at most.
+
+## Plan
+
+- The user's keys are taken down as they are pressed, those of dialogs and menus too, and pressed again on request. What a key does then is what it always does; there is no second way to do things.
+- They are played a part at a time in the program's own loop, so that Esc is looked at, the screen is drawn, and what a key asks of the program (a save, the clipboard, a file) is done before the next key.
+- "To the end of the text" always ends: each time has to leave fewer bytes after the cursor.
+- One playing is one step for undo.
+- Names, keys and the text of a macro go into the settings' text, which has a way in and out already.
+
+## Acceptance criteria
+
+- Host tests: taking down by the keys and from the menu, once, many times and to the end, each reason to stop, undo and redo, any keys through their text and back, changes at random gathered into one against the text before and after.
+- In QEMU: a macro with a copy and a paste through the system's clipboard, one with a save, one kept with a key at the next start.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/macros.rs`** (new): what is taken down, `Editor::play`, the keys as a text and back, the names. `Editor::key` is the user's key now, `Editor::press` what a key does.
+- **`Buffer::together`** marks where a playing begins, by the text's pieces, and `gather` makes one change of all since: the pieces that differ, found from both ends. Past 256 changes that is done between two times, as each change takes memory of its own.
+- **`Chord`** names any key; `Chord::of` still refuses those that cannot be given away. What a key of the user's does is `Does`: nothing, a command, a macro.
+- **The main loops** of `edit` and `fm` call `play` in place of waiting for a key, and `keep` before it if a list was asked for.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's help.
+- **Time and memory** (this container, host build with debug assertions, one run each): `Home "static " End Backspace "0;" Down` to the end of 10 000 lines takes 0.14 s and 1.2 MiB, of 100 000 lines 1.5 s and 12.5 MiB.
+- **Tested here (2026-12-25, x86-64):**
+  - host tests on the committed tree: `edit_host` 105 passed and one that only measures ignored, `fm_host` 32 passed;
+  - `edit` and `fm` build for both architectures without warnings;
+  - QEMU (TCG, 4 CPUs), on the committed code merged into the branch: `edit`'s own checks with the new `edit_macros_check`;
+  - the whole suite `edit` (35 lines `PASS`, 15 minutes) before two last changes: the mouse's wheel is not taken down, and a round whose last step leads nowhere is counted;
+  - the dialogs looked at in screenshots of the console.
+- **Not run:** aarch64 in QEMU; a real machine.
+- **Known limits:**
+  - The mouse is not taken down. What it did between two keys is not done again.
+  - The question about unsaved changes, one about a file that another program changed and the offer of a text not saved end a macro, also where the answer was taken down.
+  - After a save of a file read by window, which lays the text out anew, one playing is undone in more than one step.

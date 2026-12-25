@@ -16,6 +16,7 @@ pub mod editor;
 pub mod find;
 pub mod hex;
 pub mod kept;
+pub mod macros;
 pub mod lines;
 pub mod origin;
 pub mod places;

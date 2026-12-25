@@ -66,6 +66,9 @@ struct Change { at: usize, old: Vec<Piece>, new: Vec<Piece> }
 #[derive(Clone, Debug, Default)]
 struct Group { changes: Vec<Change>, before: Vec<Spot>, after: Vec<Spot>, typing: bool }
 
+// How it was before changes that are to be one: the pieces, the cursors, the depth of undo and the least one since.
+struct Together { pieces: Vec<Piece>, before: Vec<Spot>, depth: usize, low: usize, stores: u32 }
+
 /// How a text is put together at one moment (257-APP-0311), to be written out while it goes on changing.
 pub struct Moment { pieces: Vec<Piece>, stores: u32, /** What `version` was. */ pub version: u64, /** The length of the text. */ pub len: usize, /** Bytes of it that do not lie in its file. */ pub beside: usize, whole: bool }
 
@@ -99,6 +102,7 @@ pub struct Buffer {
     redo: Vec<Group>,
     saved: usize, // undo depth at the last save (usize::MAX: never matches)
     open_group: bool,
+    together: Option<Together>,
     version: u64, // how many changes were made to the text, undone ones too
     stores: u32, // how many times what its pieces lie in was made anew
     changed: usize, // the first line changed since `take_changed` (usize::MAX: none)
@@ -181,7 +185,7 @@ impl Buffer {
     }
     fn of(original: Store) -> Self {
         let (len, ends) = (original.len(), original.total());
-        let mut buffer = Self { original, added: Store::memory(Vec::new()), pieces: Vec::new(), starts: Vec::new(), len, ends, undo: Vec::new(), redo: Vec::new(), saved: 0, open_group: false, version: 0, stores: 0, changed: usize::MAX, marks: Vec::new(), spare: usize::MAX, known: [Cell::new(UNKNOWN), Cell::new(UNKNOWN)] };
+        let mut buffer = Self { original, added: Store::memory(Vec::new()), pieces: Vec::new(), starts: Vec::new(), len, ends, undo: Vec::new(), redo: Vec::new(), saved: 0, open_group: false, together: None, version: 0, stores: 0, changed: usize::MAX, marks: Vec::new(), spare: usize::MAX, known: [Cell::new(UNKNOWN), Cell::new(UNKNOWN)] };
         buffer.begin();
         buffer
     }
@@ -533,6 +537,41 @@ impl Buffer {
         true
     }
 
+    /// The changes from here on, until it is called with false, are undone as one (257-APP-0317), if there is memory for that;
+    /// `spots` are the cursors now.
+    pub fn together(&mut self, on: bool, spots: Vec<Spot>) {
+        self.close_group();
+        if !on { self.gather(spots); self.together = None; return; }
+        let mut pieces = Vec::new();
+        self.together = pieces.try_reserve_exact(self.pieces.len()).is_ok().then(|| {
+            pieces.extend_from_slice(&self.pieces);
+            Together { pieces, before: spots, depth: self.undo.len(), low: self.undo.len(), stores: self.stores }
+        });
+    }
+    /// How many changes there are that `gather` makes one of.
+    pub fn apart(&self) -> usize { self.together.as_ref().map_or(0, |mark| self.undo.len().saturating_sub(mark.depth)) }
+    /// Makes one change of those since `together`: the memory of each is free then.
+    pub fn gather(&mut self, spots: Vec<Spot>) {
+        self.close_group();
+        let Some(mark) = &self.together else { return };
+        // Undone further back, or laid out anew: those before stay as they are.
+        if mark.low < mark.depth || mark.stores != self.stores { return self.together(true, spots); }
+        let depth = mark.depth;
+        if self.undo.len() <= depth + 1 { if self.undo.len() > depth { let before = mark.before.clone(); self.undone_at(before, spots); } return; }
+        let same = mark.pieces.iter().zip(&self.pieces).take_while(|(one, two)| one == two).count();
+        let tail = mark.pieces[same..].iter().rev().zip(self.pieces[same..].iter().rev()).take_while(|(one, two)| one == two).count();
+        let at = length(&self.pieces[..same]);
+        let (old, new) = (&mark.pieces[same..mark.pieces.len() - tail], &self.pieces[same..self.pieces.len() - tail]);
+        let mut change = Change { at, old: Vec::new(), new: Vec::new() };
+        if change.old.try_reserve_exact(old.len()).is_err() || change.new.try_reserve_exact(new.len()).is_err() { return; }
+        change.old.extend_from_slice(old);
+        change.new.extend_from_slice(new);
+        let before = mark.before.clone();
+        if self.saved > depth { self.saved = if self.saved == self.undo.len() { depth + 1 } else { usize::MAX }; }
+        self.undo.truncate(depth);
+        self.undo.push(Group { changes: vec![change], before, after: spots, typing: false });
+    }
+
     /// Whether there is a group to undo, or with `forward` to make again.
     pub fn undoable(&self, forward: bool) -> bool { !if forward { &self.redo } else { &self.undo }.is_empty() }
 
@@ -543,6 +582,7 @@ impl Buffer {
         if !self.apply(&group, false) { self.undo.push(group); return None; }
         let cursors = group.before.clone();
         self.redo.push(group);
+        if let Some(together) = &mut self.together { together.low = together.low.min(self.undo.len()); }
         Some(cursors)
     }
 
