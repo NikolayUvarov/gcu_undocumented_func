@@ -1,6 +1,6 @@
 # 100005-MOB-0090 — Distinguish stalled POCO artifact sends from response waits
 
-**Type:** diagnosis · **Owner:** MOB, temporary EFF blocker · **Priority:** P1 · **Status:** in progress (2026-12-25) · **Blocked by:** EFF review and a measured transfer · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-12.1, MC-12.3
+**Type:** diagnosis · **Owner:** MOB, temporary EFF blocker · **Priority:** P1 · **Status:** A138 measured (2026-12-25) · **Blocked by:** EFF review · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -32,3 +32,13 @@ rules alone. Review the measurement with EFF and NET before tuning.
 [100005-MOB-0057](100005-MOB-0057-poco-station.md),
 [100005-MOB-0088](100005-MOB-0088-poco-link-return.md),
 [EFF request](requests-EFF.md#poco-ack-transport-phase-2026-12-25).
+
+## Progress, 2026-12-25 UTC
+
+422977b25 built for paired and ordinary AArch64 and x86-64. Only
+the paired binary contained the labels. 185 host cases passed.
+The SD56 equivalent passed 182 agent host cases. Signed A138 was
+confirmed with B137 retained. The [handset record](../docs/boards/poco-c40-usb-relay.md#paired-ack-diagnostics-on-a138-2026-12-25-utc)
+distinguishes one failed TLS send from five expired receives. Nine
+wireless logs each had one acceptance, including the saved result
+after the failed send. EFF notified in cb0267826. No timeout change.
