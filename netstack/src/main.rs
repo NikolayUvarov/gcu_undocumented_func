@@ -329,7 +329,8 @@ enum Waiting {
     // never answers waits at the head of its own queue alone, not of the card's (000-NET-0039).
     // `with`: a `ping-with` call, answered with the reply's size and whether its data are `pattern` over `size` bytes.
     Ping { call: wire::Call, link: usize, handle: SocketHandle, ident: u16, sequence: u16, sent: u64, deadline: u64, with: bool, size: u16, pattern: Pattern },
-    Resolve { call: wire::Call, link: usize, handle: SocketHandle, id: u16, deadline: u64 },
+    // `query` goes to `server` again each second without an answer, last at `sent` (000-NET-0139).
+    Resolve { call: wire::Call, link: usize, handle: SocketHandle, id: u16, deadline: u64, query: Vec<u8>, server: IpEndpoint, sent: u64 },
     Connect { call: wire::Call, index: usize, deadline: u64 },
 }
 
@@ -724,7 +725,14 @@ impl Stack {
                 while let Ok((data, _)) = socket.recv() {
                     if let Some(answer) = dns::answer(data, id) { return Some(answer.map_err(|missing| if missing { Error::NotFound } else { Error::Invalid })); }
                 }
-                (now >= deadline).then_some(Err(Error::Timeout))
+                if now >= deadline { return Some(Err(Error::Timeout)); }
+                if let Waiting::Resolve { query, server, sent, .. } = &mut self.waiting[index] {
+                    if dns::again(*sent, now) {
+                        *sent = now;
+                        if let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, link) { let _ = sockets.get_mut::<udp::Socket>(handle).send_slice(query, *server); }
+                    }
+                }
+                None
             }
             Waiting::Connect { index: slot, deadline, .. } => {
                 let Some(s) = self.slots[slot] else { return Some(Err(Error::Closed)) };
@@ -1046,7 +1054,7 @@ impl Stack {
 
     fn configured_resolver(&self) -> (u32, u16) { self.resolver.unwrap_or((self.dns(), 53)) }
 
-    fn resolve(&mut self, name: &str, server: u32, port: u16, timeout: u32) -> Result<(usize, SocketHandle, u16, u64), Error> {
+    fn resolve(&mut self, name: &str, server: u32, port: u16, timeout: u32) -> Result<(usize, SocketHandle, u16, u64, Vec<u8>, IpEndpoint), Error> {
         let primary = self.route(0).ok_or(Error::NoNetwork)?;
         let (server, port) = if server != 0 {
             (server, if port == 0 { 53 } else { port })
@@ -1063,8 +1071,9 @@ impl Stack {
         let mut socket = Self::udp_socket();
         let local = self.port();
         socket.bind(local).map_err(|_| Error::Limit)?;
-        socket.send_slice(&query[..len], IpEndpoint::new(ip(server), port)).map_err(|_| Error::Again)?;
-        Ok((link, self.sockets(link).add(socket), id, now_ms() + timeout.clamp(100, 30_000) as u64))
+        let server = IpEndpoint::new(ip(server), port);
+        socket.send_slice(&query[..len], server).map_err(|_| Error::Again)?;
+        Ok((link, self.sockets(link).add(socket), id, now_ms() + timeout.clamp(100, 30_000) as u64, query[..len].to_vec(), server))
     }
 
     // The default interface's configuration (idl/socket.wit `config`).
@@ -1125,7 +1134,7 @@ impl Stack {
                 result.map(drop)
             }
             socket::Request::Resolve { name, server, port, timeout_ms } => match self.resolve(name.as_str(), server, port, timeout_ms) {
-                Ok((link, handle, id, deadline)) => self.wait(call, |call| Waiting::Resolve { call, link, handle, id, deadline }),
+                Ok((link, handle, id, deadline, query, server)) => self.wait(call, |call| Waiting::Resolve { call, link, handle, id, deadline, query, server, sent: now_ms() }),
                 Err(error) => socket::reply_resolve(call, Err(error)),
             },
             socket::Request::UdpOpen { port } => {

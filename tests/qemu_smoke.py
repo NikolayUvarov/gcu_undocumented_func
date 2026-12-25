@@ -19961,9 +19961,9 @@ class _Http(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def _dns_server():
+def _dns_server(quiet=lambda query: False):
     # A DNS responder on the host's loopback (QEMU user networking reaches it as 10.0.2.2): names under `mind.test`
-    # resolve to 10.0.2.2, everything else does not exist.
+    # resolve to 10.0.2.2, everything else does not exist. A query `quiet` holds of gets no answer.
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     server.bind(("127.0.0.1", 0))
 
@@ -19973,6 +19973,8 @@ def _dns_server():
                 data, peer = server.recvfrom(512)
             except OSError:
                 return
+            if quiet(data):
+                continue
             end = 12
             while end < len(data) and data[end] != 0:
                 end += data[end] + 1
@@ -22775,6 +22777,7 @@ def net_suite(args, disk):
     listen_check(args, disk)
     proxy_check(args, disk)
     timed_check(args, disk)
+    silent_resolver_check(args, disk)
     # QEMU's default e1000 (on x86; named on virt, whose default card is VirtIO) has the same PCI class: it is not taken
     # for a VirtIO card; the stack reports no network.
     # x86: RDRAND for the Wi-Fi join below, as wlan refuses WPA2 without it (issue 103); aarch64's -cpu max has RNDR.
@@ -22920,6 +22923,49 @@ def timed_check(args, disk):
     print(f"PASS: network time (111-NET-0057): timed set the clock from 2024 to the host's time ({gap:.1f} s apart) by the "
           f"two servers that agreed, the one an hour ahead left out; a sleep across the step lasted {guest} ms ({slept:.1f} s "
           "on the host); two servers agreeing on 2020 refused below the floor; not started without a time line", flush=True)
+
+
+def silent_resolver_check(args, disk):
+    """000-NET-0139: a name server that answers for one of timed's two servers and says nothing for the other, 4 s long,
+    as the grant is made. The grant starts with one rule; the policy asks again and adds the other, and timed, which needs
+    two answers, sets the clock with no restart. Then a query whose first copy is lost: the stack's next one is answered."""
+    policy = disk / "netpolicy.txt"
+    before = policy.read_text() if policy.exists() else None
+    first, copies = [], {}
+
+    def quiet(query):
+        if b"\x03two" in query:
+            first.append(time.monotonic())
+            return first[-1] - first[0] < 4
+        copies[query] = copies.get(query, 0) + 1
+        return b"\x04lost" in query and copies[query] == 1
+    servers, dns = [_Sntp(), _Sntp(0.2)], _dns_server(quiet)
+    dns_port = dns.getsockname()[1]
+    try:
+        for server in servers:
+            server.answering.set()
+        policy.write_text(f"resolver 10.0.2.2:{dns_port}\n" + "".join(f"timed {name}.mind.test udp {s.port} {2**32 - 1}\n" for name, s in zip(("one", "two"), servers)))
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="2024-01-01T00:00:00", extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+        try:
+            log = _timed_lines(vm, "[TIMED] SET ", timeout=90)
+            require_all(log, "(WAS 2024-01-01 ", "2 OF 2 SERVERS AGREED")
+            said = vm.command("dmesg -s netpolicy", raw=True)
+            require_all(said, "[NETPOLICY] timed: two.mind.test NOT RESOLVED (Timeout)", "[NETPOLICY] timed: two.mind.test IS 10.0.2.2", " RULES ADDED, ")
+            require(vm.command(f"nslookup lost.mind.test 10.0.2.2:{dns_port}"), "NAME lost.mind.test ADDRESS 10.0.2.2")
+            assert max(n for query, n in copies.items() if b"\x04lost" in query) == 2, copies
+            assert "FAULT PID=" not in vm.command("faults")
+        finally:
+            vm.close()
+    finally:
+        for server in servers:
+            server.close()
+        dns.close()
+        if before is None:
+            policy.unlink()
+        else:
+            policy.write_text(before)
+    print("PASS: a name server silent for one of timed's servers as its grant was made (000-NET-0139): the name asked for again and "
+          "its rule added, the clock set by both servers with no restart; a query's lost first copy sent again and answered", flush=True)
 
 
 def loopback_frames(capture):
@@ -26111,7 +26157,7 @@ def nts_check(args, disk, cpu, certificates):
             # The lines' term holds whether a name resolved at the grant or waited for the network (100004-NET-0105).
             assert re.search(r"\[NETPOLICY\] GRANT \d+ TO timed: [^\n]*, 4294967295 S, \d+ BYTES", policy_log), policy_log[-3000:]
             if "WAITS FOR THE NETWORK" in policy_log:
-                require(policy_log, "RULES ADDED, ITS HOST NAMES RESOLVED ONCE THE NETWORK CAME UP")
+                require(policy_log, "RULES ADDED, ITS HOST NAMES HAVE THEIR ADDRESSES")
             shown = re.search(r"DATE: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", vm.command("date"))[1]
             gap = abs(datetime.datetime.strptime(shown, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp() - (time.time() + 0.1))
             assert gap < 3, (shown, gap)
