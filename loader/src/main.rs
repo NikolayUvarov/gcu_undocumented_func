@@ -316,10 +316,12 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
     let screen = if console || windowed || linux != 0 { 0 } else { SPAWN_SCREEN };
     // Each application may create a few endpoints (taken from loader's quota) and cannot spawn by itself.
     // The memory a program asks for, up to APP_MEMORY_MAX MiB; its use is charged to loader's quota too (issue 150).
-    // A program the owner names in data/memory.conf gets its line's MiB instead, and may start workers (262-KRN-0163).
+    // A program the owner names in data/memory.conf gets its line's MiB instead, and may start workers (262-KRN-0163); one
+    // that asks for a worker gets the right to one, charged to its memory (more::WORKER, 000-KRN-0448).
     let named = owners_memory(task.as_bytes());
     let memory_mib = named.unwrap_or(memory.min(APP_MEMORY_MAX) as u16);
-    let (tasks, workers) = if named.is_some() && linux == 0 { (WORKERS_QUOTA, SPAWN_WORKERS) } else { (0, 0) };
+    let one = mind::process::more::WORKER.in_word(more) && linux == 0;
+    let (tasks, workers) = if named.is_some() && linux == 0 { (WORKERS_QUOTA, SPAWN_WORKERS) } else if one { (1, SPAWN_WORKERS) } else { (0, 0) };
     let endpoints = if has_helpers { PKG_ENDPOINTS } else { APP_ENDPOINTS };
     let image = Image::Memory { cap, len: size, number: image_number(&digest) };
     let spawn = |memory_mib: u16| {

@@ -38,6 +38,8 @@ Read in the code of `main` 13f6ae31f, and measured in QEMU (below):
 - **The order stays** (step 3): the end is told first, the revocation follows within the bound.
 - **A test:** `busy_suite` kills a program while `app2` spins on every CPU and expects its memory back within 5 s. It passes with the change on x86-64 (4 CPUs) and aarch64 (1 and 4 CPUs), and fails without it.
 
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). **Left:** the lease of a killed owner under a busy CPU 0 on aarch64, and the hold of the scheduler's lock by the pass.
+
 ## Related
 
 [205-KRN-0396](../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done) (the rule), [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.md), [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).

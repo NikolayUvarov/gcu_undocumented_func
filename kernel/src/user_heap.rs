@@ -152,11 +152,11 @@ impl Heap {
     pub fn frames_unzeroed(size: usize) -> Option<Region> { frames(size, false) }
     pub fn unreserve(&mut self, size: usize) { self.reserved_slots -= 1; self.bytes -= size; self.shrink_table(); }
     pub fn place(&mut self, space: &mut Space, memory: Region, small: bool) -> Option<usize> {
-        self.reserved_slots -= 1;
         if self.blocks.try_reserve(1).is_err() { return None; }
         let size = memory.len();
         let address = self.find_hole(size)?;
         Self::map_own(space, address, &memory, small)?;
+        self.reserved_slots -= 1; // until here the slot is the caller's to `unreserve`
         self.insert_block(Block { address, physical: memory.ptr() as usize, memory: Some(memory), held: Held::new(), prot: Vec::new_in(Frames), caching: Caching::Memory, size, node: 0, writable: true, private: false, device: false, lazy: false, sink: false });
         Some(address)
     }
@@ -435,6 +435,23 @@ mod tests {
             }
             assert_eq!(end, len);
         }
+    }
+
+    #[test]
+    fn a_large_block_that_finds_no_place_is_given_back_once() {
+        // 000-KRN-0445: `place` gave the slot back and `unreserve` gave it back again.
+        let (mut space, mut heap) = (Space::new().unwrap(), Heap::with_limit(1 << 40));
+        let mapped = heap.map_shared(&mut space, 0x40_0000_0000, USER_END - USER_HEAP - HUGE, crate::paging::Caching::Memory, false, 7).unwrap();
+        for _ in 0..2 {
+            let size = heap.reserve(HUGE).unwrap();
+            assert!(heap.place(&mut space, Heap::frames_unzeroed(size).unwrap(), false).is_none(), "no hole of 1 GiB is left");
+            heap.unreserve(size);
+            assert_eq!((heap.reserved_slots, heap.bytes()), (0, 0));
+        }
+        heap.free(&mut space, mapped).unwrap();
+        let size = heap.reserve(LARGE).unwrap();
+        assert!(heap.place(&mut space, Heap::frames_unzeroed(size).unwrap(), false).is_some());
+        assert_eq!((heap.reserved_slots, heap.bytes()), (0, LARGE));
     }
 
     #[test]

@@ -89,6 +89,8 @@ Made on `claude/000-KRN-0434-the-image-named-by-its-spawner`, on 000-KRN-0431 an
 
 **Left:** the lock's hold on a slow board (MOB: the H5).
 
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). The figure on a slow board is asked of MOB.
+
 ## Related
 
-262-KRN-0356 (shared images), [000-KRN-0349](../issues-done/000-KRN-0349-a-programs-start-beside-another-gate-lane.done) (slow launches), [000-KRN-0433](000-KRN-0433-the-programs-request-words-in-the-loaders-list.md).
+262-KRN-0356 (shared images), [000-KRN-0349](../issues-done/000-KRN-0349-a-programs-start-beside-another-gate-lane.done) (slow launches), [000-KRN-0433](../issues-done/000-KRN-0433-the-programs-request-words-in-the-loaders-list.done).

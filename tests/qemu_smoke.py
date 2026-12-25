@@ -283,10 +283,13 @@ class VM:
 
     def program_logs(self, pid, until, tries=80):
         """What program `pid` logged, until `until` is in it. `logs` drains the log, and a line printed in pieces may
-        be drained half at a time ("[MEMTEST] HELD " in one, "144 MiB INTACT=true" in the next), so bodies are joined."""
-        text = ""
+        be drained half at a time ("[MEMTEST] HELD " in one, "144 MiB INTACT=true" in the next), so bodies are joined.
+        `logs_took`: the seconds the longest of its `logs` took."""
+        text, self.logs_took = "", 0
         for _ in range(tries):
+            asked = time.monotonic()
             output = self.command(f"logs {pid}").replace("\r", "")
+            self.logs_took = max(self.logs_took, time.monotonic() - asked)
             body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", output, re.S)
             text += body[1] if body else output
             if until in text:
@@ -1210,14 +1213,18 @@ def big_memory_check(vm):
     log = vm.program_logs(holders[0], "BIG HELD", tries=2400)
     require(log, "[MEMTEST] BIG: OUT OF MEMORY AFTER ")
     most, rest = int(re.search(r"BIG HELD (\d+) MiB", log)[1]), 0
+    waited, filling = 0, 0
     for _ in range(8):
-        output = vm.command("run memtest fill &")
+        began = time.monotonic()
+        output = vm.command("run memtest fill &", timeout=60)
+        waited = max(waited, time.monotonic() - began)
         started = re.search(r"STARTED PID=(\d+)", output)
         if not started:
             require(output, "OUT OF MEMORY")  # not even an image and a stack fit above the reserve
             break
         holders.append(int(started[1]))
         filled = int(re.search(r"FILLED (\d+) KiB", vm.program_logs(holders[-1], "FILLED"))[1])
+        waited, filling = max(waited, vm.logs_took), max(filling, time.monotonic() - began)
         rest += filled
         # Below its 64 blocks of 16 MiB it ran out of memory, or of its 64 blocks with smaller ones among them (which
         # the pool's size decides: 100004-KRN-0301 made it larger); only the first ends the fill.
@@ -1253,7 +1260,7 @@ def big_memory_check(vm):
     require(vm.command("rm data/memory.conf"), "OK")
     slept = f", and a 10 ms sleep on CPU 1 in at most {nap} ms while CPU 0 zeroed (262-KRN-0165)" if nap is not None else ""
     print(f"PASS: 3 GiB for a program the owner names (262-KRN-0160), in GiB blocks zeroed and aligned, every page written and read back in {held:.0f} s; the shell answered in at most {max(answers):.1f} s meanwhile{slept}; none without the owner's line; the frames came back", flush=True)
-    print(f"PASS: the reserve held (262-KRN-0160): with a line of 16 GiB, memtest took {most} MiB in GiB blocks and {rest // 1024} MiB more in small ones, {left // 1024} KiB of the frame pool stayed (reserve {RECOVERY_RESERVE // 1024} KiB); `svc` could not start, and init restarted a killed rtc, which served", flush=True)
+    print(f"PASS: the reserve held (262-KRN-0160): with a line of 16 GiB, memtest took {most} MiB in GiB blocks and {rest // 1024} MiB more in small ones (up to {filling:.1f} s a fill, the shell waiting at most {waited:.2f} s, 000-KRN-0445), {left // 1024} KiB of the frame pool stayed (reserve {RECOVERY_RESERVE // 1024} KiB); `svc` could not start, and init restarted a killed rtc, which served", flush=True)
     print(f"PASS: large pages (262-KRN-0161): the 3 GiB took {kernel // 1024} KiB of kernel bytes with their page tables; kbench read a GiB at random in {rows['large pages'][0]:.0f} ns a read in large pages and {rows['4 KiB pages'][0]:.0f} ns in 4 KiB pages (QEMU, not a machine's figure)", flush=True)
 
 
@@ -2772,7 +2779,7 @@ CHECKS_PASS = ["clocks advance", "memory: write, read back", "memory: quota hold
                "a program starts", "IPC: call and reply", "IPC: a lent page", "a program ends", "text input: none",
                "text input: to its end", "text input: rights", "text input: writer gone", "launch: every slot",
                "launch: stop and notice", "a tool's console closes", "kernel memory unreadable",
-               "own code unwritable", "null pointer faults", "the boot was checked", "the RTC's date", "the RTC advances", "the monotonic clock", "sleeps last as asked", "ram: write, read",
+               "own code unwritable", "null pointer faults", "the boot was checked", "the RTC's date", "the RTC advances", "the monotonic clock", "sleeps last as asked", "ram: write, read", "a removed file's handle",
                "ram: consistent", "programs on the disk", "its own directory", "system/own/ hidden", "the boot", "the modes", "a mode change refused",
                "a replace refused", "vfs_server", "loader", "sysmon", "shell"]
 CHECK_ROW = re.compile(r"^│ ([✓✗○]) │ (.+?) +│ (.*?) *│$", re.M)  # PIDs are renumbered, so widths vary
@@ -4137,11 +4144,15 @@ def revocation_steps_check(vm):
 def workers_check(vm):
     """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU
     and two on one (801-KRN-0333), each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
-    its workers. Without the owner's line it starts none."""
+    its workers. Without the owner's line it starts none, or a single one if its request note asks for it (000-KRN-0448)."""
     def memtest(args):
         vm.send(f"memtest {args}\n")
         return vm.expect("MIND> ", timeout=120, after=f"memtest {args}\n")
     require(memtest("workers 1"), "[MEMTEST] WORKER 1 REFUSED Rights")
+    # 000-KRN-0448: memtest with more::WORKER in its note starts one without the owner's line, never two at once.
+    vm.send("oneworker workers 2\n")
+    output = vm.expect("MIND> ", timeout=120, after="oneworker workers 2\n")
+    require_all(output, "[MEMTEST] WORKER 2 REFUSED Other", "[MEMTEST] WORKERS 1 STARTED, 1 COUNTED 200000 EACH")
     vm.command("mkdir data")
     require(vm.command("write data/memory.conf memtest 160"), "WROTE 12 BYTES")
     cpus = vm.cpus
@@ -4163,7 +4174,7 @@ def workers_check(vm):
     require(output, "kbench: 2 measurements, 0 failed")
     require(vm.command("rm data/memory.conf"), "OK")
     held = f"held, the program and its {cpus - 1} workers ran on {cpus} CPUs, and killing it ended them" if cpus > 1 else "one CPU: no held check"
-    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line; {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
+    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line, one for a program whose note asks for it (000-KRN-0448); {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
 
 
 def nnd_check(vm):
@@ -29152,13 +29163,54 @@ def wm_suite(vm):
         console_has("KILLED PID=")
 
     def run_line(command, text):
-        names = [{" ": "spc", "-": "minus", ":": "shift-semicolon", ".": "dot"}.get(c, c) for c in command]
+        names = [{" ": "spc", "-": "minus", ":": "shift-semicolon", ".": "dot", "/": "slash"}.get(c, c) for c in command]
         return keys("alt-r", *names, "ret", text=text)
 
     _, fitted = camera_window(lambda: run_line("camera -z 320x240 -r 10", "STARTED camera"), fit=True)
     print(f"PASS: wm fit to content (211-APP-0046): camera's picture scaled to the left half ({fitted[0]} of the bars' points), "
           f"Alt+0 back to 320 × 240 where it stood, and the test pattern there pixel for pixel (frame {fitted[1]})", flush=True)
     assert re.findall(r"\[WM\] STARTED camera PID \d+ WITH ([^\n]*)", "".join(seen))[-1].split(",")[-1] == "camera", "wm lends the camera"
+
+    def asking_window():
+        # 000-KRN-0447: a program that takes the closes of its window itself stays after the first, its window open and
+        # its waits whole, and ends at the second.
+        run_line("data/asker.elf ask q", "[WM] STARTED data/asker")
+        pid = re.findall(r"\[WM\] STARTED data/asker\S* PID (\d+)", "".join(seen))[-1]
+        while not windows_of(pid):
+            wait("[WM] WINDOW", lines=0)
+        window = windows_of(pid)[-1]
+        while state()[1] != window:
+            wait()
+        said, waits = [], []
+
+        def logged(text):
+            # Its log, until it has the line `text`, while wm waits in the background.
+            for _ in range(24):
+                vm.background(wm_pid)
+                said.append(vm.command(f"logs {pid}").replace("\r", ""))
+                vm.send(f"fg {wm_pid}\n")
+                vm.expect(f"FOREGROUND PID={wm_pid}")
+                if f"{text}\n" in "".join(said):
+                    return
+                time.sleep(.5)
+            raise AssertionError((text, said))
+
+        for close, then in ((1, "STAYS"), (2, "ENDS")):
+            keys("alt-w", text=f"[WM] CLOSE {window}")
+            if close == 2:  # before `logged`: what wm says in the background does not reach the serial line
+                until(f"GONE {window}")
+                while window in state()[2]:
+                    wait()
+            logged(f"[WINTEST] q {then}")
+            told = re.search(rf"\[WINTEST\] q CLOSE {close} ASKED IN (\d+) WAITS, STATE ASKS=true", "".join(said))
+            assert told and int(told[1]) < 20, said  # of 100 ms in half a second, some ended by a key's release
+            waits.append(int(told[1]))
+            if close == 1:
+                time.sleep(1)  # a program that ends takes its window with it within half a second
+                assert any("STAYED" in row for row in inside(window)), inside(window)
+        print(f"PASS: wm: a program that takes its window's close itself (000-KRN-0447) asked for half a second in {waits[0]} waits and stayed, its window open; closed again, it asked in {waits[1]} and ended", flush=True)
+
+    asking_window()
     run_line("console", "STARTED console")
     console_pid = re.findall(r"\[WM\] STARTED console PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
     assert "camera" in console_pid[1], console_pid
@@ -33128,10 +33180,21 @@ def main():
                 # video/synthetic: the video gateway serves its test pattern, for camera in windows (158-APP-0043).
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/sky.bmp").write_bytes(test_bmp(64, 40, lambda x, y: 0xC08040 if x < 32 else 0x4080C0))
+                # asker: wintest without REQUEST_CONSOLE (1), so that wm starts it in a window of its own (000-KRN-0447);
+                # in data/, where wm's menu lists no program.
+                elf = bytearray((disk / "wintest.elf").read_bytes())
+                elf[elf.index(b"MINDREQ2") + 8] &= ~1
+                (disk / "data/asker.elf").write_bytes(elf)
                 for kind in ("png", "jpg"):  # the same halves (000-APP-0050)
                     shutil.copy(ROOT / f"tests/data/images/halves.{kind}", disk / f"data/sky.{kind}")
                 (disk / "video").mkdir()
                 (disk / "video/synthetic").write_text("the video gateway's test pattern stands in for a camera\n")
+            if suite in ("smp", "workers"):
+                # oneworker: memtest asking for one worker of its own (more::WORKER 4 in the second word, 000-KRN-0448).
+                elf = bytearray((disk / "memtest.elf").read_bytes())
+                note = elf.index(b"MINDREQ2") + 16
+                elf[note:note + 4] = (4).to_bytes(4, "little")
+                (disk / "oneworker.elf").write_bytes(elf)
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())

@@ -71,7 +71,7 @@ A recorder may split its work in two ways.
   - Any program may start one.
   - It passes only copies of capabilities it holds, into the 24 launch slots. Nothing else reaches the second program, whatever its request note asks.
 - **A worker** (`mind::process::start_worker`, the system call `WORKER_START`): a copy of the same program on another CPU, in an address space of its own. It holds exactly the capabilities passed to it.
-  - Only a program the owner names in `data/memory.conf` may start workers: the loader then starts it with `SPAWN_WORKERS`.
+  - A program the owner names in `data/memory.conf` may start workers: the loader then starts it with `SPAWN_WORKERS`. One that asks `more::WORKER` in its request note may start a single one (000-KRN-0448).
   - At most one live worker per online CPU, and two on a machine with one CPU.
   - A worker ends when its creator ends.
 
