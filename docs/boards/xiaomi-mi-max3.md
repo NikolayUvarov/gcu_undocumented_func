@@ -2296,3 +2296,39 @@ For subsequent trials use CLOCK_MONOTONIC_RAW as the primary
 clock and UTC as the cross-check. Keep the same delay plus
 3.5 to 5.9 s windows. The recorded 2026-12-24 and 2026-12-25
 results retain their original primary clock.
+
+### Previous console on stock Android, 2026-12-25
+
+[100005-PRT-0025](../../issues/100005-PRT-0025-a-log-that-outlives-the-restart-on-nitrogen.md).
+On the same nitrogen V12.0.1.0.QEDMIXM boot that followed the 39 s
+trial, ADB shell returned the following without elevated privileges.
+
+| Check | Observation |
+|---|---|
+| `ls -1 /proc/device-tree/reserved-memory` | 14 names as in the selected tree above (SHA-256 `549885ab…`). No ramoops node. The 1 MiB `buffer_region@94e00000` is a removed DMA pool, not evidence for the console. |
+| `ls -l /sys/bus/platform/drivers/ramoops/ramoops.0` | Bound to `devices/platform/ramoops.0`, no `of_node` there. |
+| `grep pstore /proc/mounts` and `ls /sys/fs/pstore` | Mounted, listing denied. `/proc/last_kmsg` was absent. |
+| `cat /proc/cmdline` and `cat /sys/module/ramoops/parameters/mem_size` | Neither readable by this shell. |
+
+The stock boot image (SHA-256
+`12430f5771edfc9c9bc89ee84e53db6ff1cd56fac7f6be8c782e996d37430f14`)
+does not name ramoops in its Android header. Inflate the first kernel
+gzip member (Image SHA-256
+`ec11d9330ada208038d4682063ae23900b049f47ad10bd5e69cb8f3dd0d8034c`,
+Linux 4.4.192-perf-g6859189), then the gzip data between the IKCONFIG
+markers `IKCFG_ST` and `IKCFG_ED`. The embedded command line has
+`ramoops_memreserve=4M` with `CONFIG_CMDLINE_EXTEND=y`. PSTORE,
+PSTORE_CONSOLE, PSTORE_PMSG and PSTORE_RAM are built in.
+
+The [MiCode implementation](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dc8e417a8d54d8c0893f19b97fb448d2a72b058d/fs/pstore/ram.c#L781-L822)
+(Linux, GPL-2.0) registers a platform device in code. Its parameter
+handler would reserve 4 MiB at 0xb0000000, split equally between the
+console and pmsg at 0xb0200000, with zero ECC. This explains how a
+bound driver could coexist with no node. It does not establish the
+address on the running handset or survival over a reset.
+
+Before another reboot, the missing evidence is a local, owner-approved
+LAST KMSG check for the actual attachment address, size and ECC, and
+whether the console ends in the Android session that requested
+bootloader entry before the trial. Keep the boot identifier private and
+check it has not changed. No candidate address is enabled for writing.

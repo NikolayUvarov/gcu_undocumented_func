@@ -1,6 +1,6 @@
 # 100005-PRT-0025 — MIND's log on the Mi Max 3, kept in RAM over the restart and read from Android
 
-**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (`MOB` may make it, PRT and KRN review) · **Priority:** P2 · **Status:** open (2026-12-25) · **Blocked by:** — · **Main task:** 100005 · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (`MOB` may make it, PRT and KRN review) · **Priority:** P2 · **Status:** step 1 in progress (2026-12-25) · **Blocked by:** permission for one local LAST KMSG check · **Main task:** 100005 · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 **Asked by:** MOB, for a direct observation before storage (`ALL/2026-12-25T1548Z-MOB-nitrogen-57-physical-ram-init-return.md`)
 
@@ -27,11 +27,11 @@ Android kernels can keep the last boot's console in a reserved piece of RAM, `ra
 1. **In Android, with no MIND code:**
    - does the phone's device tree name a `ramoops` reservation (address, sizes, `ecc-size`);
    - after an ordinary restart from Android, does it show the previous boot's kernel log (`console-ramoops`). Without root the way is a bug report's "LAST KMSG" section. **A bug report holds the owner's private data:** it is made only with the maintainer's word, stays on their machine, and only that section is read out.
-   - If either is missing, this path ends here and the screen is next.
+   - A missing tree node alone is inconclusive. For a code-registered device, identify the source and stock kernel configuration and confirm the live address, size and ECC in the previous console. If the console cannot be read, investigate the screen separately.
 2. **The front end alone.** `bootloader/src/android.rs` writes one line into the console's zone, with the MMU off, and asks for the restart. The kernel is not entered.
-   - The place comes from the device tree in x0, never from a constant. A missing node, an unknown size, or an overlap with the Image, the tree or the initrd: nothing is written, and the trial goes on without a log.
+   - Use x0 for identity, memory and exclusions. An absent or invalid reservation defaults to no write. PRT and KRN allow a separate nitrogen-only candidate after live confirmation and review (3c8985005, fc6906bf0). Reject wrong or ambiguous board identity, incomplete RAM coverage, malformed ranges and overlap with the Image, tree, initrd or any tree reservation.
    - The zone's form (Linux 4.4, `fs/pstore/ram_core.c`, read for the facts): a signature 0x43474244, the start, the size, then the bytes.
-   - QEMU first, with a zone in the tree and its bytes read back after the reset.
+   - Check the existing signature and start <= size <= console bytes minus 12. Publish one fixed line at offset 12, size and start equal to its byte length, signature last. Preserve pmsg. Use distinct delays for a committed line and a refusal. Read back the bytes after reset in QEMU. Send code for review before packaging.
 3. **The kernel's lines,** in a design of its own once step 2 has been read on the phone. Each line must reach memory before the restart (cleaned from the data cache), and its lines of code count in the kernel's budget. Reviewed by KRN before it is written.
 
 ## If the screen is taken instead
@@ -45,7 +45,11 @@ Android kernels can keep the last boot's console in a reserved piece of RAM, `ra
 
 - [ ] Step 1's two answers are in the board note, with their commands, also if they are no.
 - [ ] A line that our front end wrote is read in Android after the restart, on this phone.
-- [ ] A tree without the node, with a broken one and with an overlapping one: nothing is written, shown in QEMU.
+- [ ] QEMU verifies no write on missing evidence, malformed or overlapping ranges or a bad existing header. Check a positive case and the unchanged pmsg zone. A missing node alone never enables the exception.
+
+## Progress, 2026-12-25
+
+The [board note](../docs/boards/xiaomi-mi-max3.md#previous-console-on-stock-android-2026-12-25) records the missing node, bound platform device, stock embedded command line and source-derived layout. The unprivileged shell could not read the previous console. The owner has been asked about one local report. The current Android boot is the return from the 39 s trial. Preserve it for that observation. No report collected or probe installed.
 
 ## Related
 
