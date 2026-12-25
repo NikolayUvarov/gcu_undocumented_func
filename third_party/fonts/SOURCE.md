@@ -1,6 +1,6 @@
 # The scalable fonts (256-APP-0324)
 
-PT Serif in four looks and PT Mono, by ParaType: Latin, Cyrillic with the old letters and those of Russia's other languages, no Greek. `tests/opentype_host.rs` checks `mind::opentype`, `raster` and `shape` with them; the page view of `read` (266, stage 5) is to embed them. **The files are unchanged:** the names "PT Sans", "PT Serif", "PT Mono" and "ParaType" are reserved, so a changed font would need another name.
+PT Serif in four looks and PT Mono, by ParaType: Latin, Cyrillic with the old letters and those of Russia's other languages, no Greek. `tests/opentype_host.rs` checks `mind::opentype`, `raster` and `shape` with them; `read` embeds them for its pages (266-APP-0325). **The files are unchanged:** the names "PT Sans", "PT Serif", "PT Mono" and "ParaType" are reserved, so a changed font would need another name.
 
 - **Source:** the npm packages `@expo-google-fonts/pt-serif` 0.4.1 (SHA-256 of `pt-serif-0.4.1.tgz`: `e389c34deddccd1db2ee8fb320bd301155a7820301240bf6e195e46b374a85f2`) and `@expo-google-fonts/pt-mono` 0.4.1 (`02d13ea2a2997d14bf91a5e17fa4664ff49025f996e6eacb6b3ca748698666b4`), fetched from `registry.npmjs.org` on 2026-12-25. They carry the files of Google Fonts.
 - **Licence:** SIL Open Font License 1.1, Copyright (c) 2010, 2011, ParaType Ltd. ([text](../../LICENSES/OFL-1.1-pt-fonts.txt), as the package `pt-mono` has it). The fonts' own names say the same.

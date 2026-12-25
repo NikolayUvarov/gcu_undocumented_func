@@ -1,15 +1,20 @@
-//! read's screen (266-APP-0274) on mind::tui, on its own screen or in a wm window: a page of the text under its name, how
-//! far it is, and over them, when they are asked for, the buttons, a question, a list or a note; and the texts read before.
-//! A book's pictures are drawn in cells, and on a screen of its own in pixels over them (266-APP-0276).
+//! read's screen (266-APP-0274), on its own or in a wm window: a page of the text under its name, how far it is, and over
+//! them, when they are asked for, the buttons, a question, a list or a note; and the texts read before. The page is set in
+//! fonts (266-APP-0325) or in the screen's cells; pictures are drawn in their own pixels in both (266-APP-0276).
 use crate::buttons::{self, lines, place, Buttons, Press};
 use crate::book::{Block, Book, Lines, Look, Place, Tone};
+use crate::canvas::Canvas;
 use crate::charset;
 use crate::find::Hit;
+use crate::fonts::{mixed, Dots, Face, Way};
 use crate::keep::Kept;
 use crate::hyphen::Hyphens;
-use crate::layout::{cells, Kind, Laid, Shown};
-use crate::pages::{self, Pager, BETWEEN};
+use crate::layout::{Kind, Laid, Shown};
+use crate::looks::Looks;
+use crate::page::{self, Area, Colours, Drawn, Linked, Painted};
+use crate::pages::{self, Pager, Setting, BETWEEN};
 use crate::pictures::Pictures;
+use crate::typeset::{self, Measures};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -17,9 +22,8 @@ use alloc::vec::Vec;
 use mind::abi::{BootInfo, POINTER_LEFT};
 use mind::input::Pointer;
 use mind::keys::{Code, Key};
-use mind::picture::Picture;
 use mind::tui::widgets::{dialog, input_dialog, Buttons as Foot, Edit, InputLine, ListState};
-use mind::tui::{Cell, Grid, Line, Rect, Style, Terminal, DARK};
+use mind::tui::{Grid, Line, Rect, Style, Theme, DARK};
 
 /// What a key or a press on the screen asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +33,8 @@ pub enum Act {
     Find, Percent, Typed,
     Again, Before,
     Mark, Marks, Contents, Charsets, Lines, Back, Shelf, Quit,
+    /// In fonts or in cells; the letters' size; the paper.
+    Cells, Larger, Smaller, Paper,
     /// The notes and links of the page; one of them; the place of the note shown.
     Links, Follow(usize), There,
     /// A row of the list shown is taken, or removed.
@@ -38,7 +44,7 @@ pub enum Act {
 }
 
 const READING: Buttons<Act> = &[("/ find", Act::Find), ("N next found", Act::Again), ("P found before", Act::Before), ("G go to %", Act::Percent), ("B back", Act::Back), ("M mark here", Act::Mark), ("L marks", Act::Marks),
-    ("C contents", Act::Contents), ("O notes", Act::Links), ("E encoding", Act::Charsets), ("W lines of the file", Act::Lines), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
+    ("C contents", Act::Contents), ("O notes", Act::Links), ("E encoding", Act::Charsets), ("W lines of the file", Act::Lines), ("V fonts or cells", Act::Cells), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("T paper", Act::Paper), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
 const SHELF: Buttons<Act> = &[("Enter read", Act::Take(0)), ("D forget", Act::Remove(0)), ("Q close", Act::Quit)];
 const MENU: &str = " Menu ";
 /// The button under a note.
@@ -51,29 +57,34 @@ const PERCENT: usize = 9;
 /// What is shown over the page.
 enum Over { Nothing, Menu, Asked(Act, InputLine), List(Act, Vec<String>, ListState), /** Its blocks, its lines, the first shown, and its place. */ Note(Vec<Block>, Option<Laid>, usize, Place), /** A picture alone, and its size. */ Look(usize, (usize, usize)) }
 
-/// A link on the page shown: its row and cells, what it is followed by, and its words.
-struct Linked { y: usize, cells: core::ops::Range<usize>, link: usize, words: String }
-
-/// A picture on the screen: where the first of its lines there is, its cells, the lines of it there, and the dots it is
-/// shrunk to fit in.
-struct Drawn { x: usize, y: usize, cols: usize, rows: usize, lines: core::ops::Range<usize>, link: usize, most: (usize, usize) }
+/// The pixels of a cell.
+const CELL: (usize, usize) = (8, 16);
 
 /// The text being read.
 pub struct Reading { pub title: String, pub book: Box<dyn Book>, pub pager: Pager, pub kept: Kept, pub hit: Option<Hit> }
 
-pub struct View { term: Terminal, over: Over, /** What became of the last thing asked, until the next. */ pub said: String, shelf: ListState, button: Press, links: Vec<Linked>, hyphens: Hyphens, pictures: Pictures, drawn: Vec<Drawn>, /** The pointer's cell. */ at: Option<(usize, usize)>, /** The buttons under a line that is asked for. */ foot: Foot }
+pub struct View {
+    canvas: Canvas, over: Over, /** What became of the last thing asked, until the next. */ pub said: String, pub looks: Looks, shelf: ListState, button: Press,
+    /// The links, the pictures and the bar of the page shown, and the row its foot begins at.
+    shown: Painted, below: usize,
+    hyphens: Hyphens, pictures: Pictures, /** The answers under a question. */ foot: Foot,
+    /// A note's box, its button and how many lines there is room for.
+    note: (Area, Area, usize),
+    /// How the last page was set, as it was told.
+    told: Option<Setting>,
+}
 
 impl View {
-    pub fn open(info: &BootInfo) -> Option<Self> {
-        let mut term = Terminal::open(info, "read")?;
-        mind::input::pointer(true);
-        term.show_pointer(true);
-        Some(Self { term, over: Over::Nothing, said: String::new(), shelf: ListState::default(), button: Press::default(), links: Vec::new(), hyphens: Hyphens::new(), pictures: Pictures::default(), drawn: Vec::new(), at: None, foot: Foot::default() })
+    pub fn open(info: &'static BootInfo, looks: Looks) -> Option<Self> {
+        let canvas = Canvas::open(info, ((info.width * 5 / 8).clamp(320, 1200), (info.height * 3 / 4).clamp(240, 1000)), "read")?;
+        let pictures = Pictures::new(under(&looks));
+        Some(Self { canvas, over: Over::Nothing, said: String::new(), looks, shelf: ListState::default(), button: Press::default(), shown: Painted::default(), below: 0, hyphens: Hyphens::new(), pictures, foot: Foot::default(), note: Default::default(), told: None })
     }
 
-    pub fn title(&mut self, title: &str) { self.term.set_title(title); }
-    /// Another text is read: the pictures were the last one's.
-    pub fn begin(&mut self) { self.pictures = Pictures::default(); }
+    pub fn title(&mut self, title: &str) { self.canvas.title(title); }
+    /// Another text is read, or on other paper: the pictures are read again.
+    pub fn begin(&mut self) { self.pictures = Pictures::new(under(&self.looks)); }
+    fn grid(&self) -> Rect { Rect::new(0, 0, self.canvas.width / CELL.0, self.canvas.height / CELL.1) }
 
     /// Asks for words or a number.
     pub fn ask(&mut self, what: Act, text: &str) {
@@ -91,7 +102,7 @@ impl View {
     /// The links on the page, each once, with their words.
     pub fn links(&self) -> Vec<(usize, String)> {
         let mut links: Vec<(usize, String)> = Vec::new();
-        for one in &self.links { match links.last_mut().filter(|last| last.0 == one.link) { Some(last) => if !one.words.is_empty() { last.1.push(' '); last.1.push_str(&one.words); }, None => links.push((one.link, one.words.clone())) } }
+        for one in &self.shown.links { match links.last_mut().filter(|last| last.0 == one.link) { Some(last) => if !one.words.is_empty() { last.1.push(' '); last.1.push_str(&one.words); }, None => links.push((one.link, one.words.clone())) } }
         links
     }
     /// What was asked for and typed, or the list's kind; the page alone is shown again.
@@ -138,6 +149,8 @@ impl View {
             Code::F(7) => if key.shift() { Act::Again } else { Act::Find },
             Code::F(1) | Code::Tab | Code::Menu | Code::Enter => { self.over = if matches!(self.over, Over::Menu) { Over::Nothing } else { Over::Menu }; return None; }
             _ if key.char() == Some(' ') => Act::Next,
+            _ if matches!(key.char(), Some('+' | '=')) => Act::Larger,
+            _ if matches!(key.char(), Some('-' | '_')) => Act::Smaller,
             _ if key.is_ctrl('f') => Act::Find,
             _ => { let letter = letter(key)?; READING.iter().find(|(text, _)| text.starts_with(letter))?.1 }
         };
@@ -149,7 +162,9 @@ impl View {
     /// of it one on, in the middle shows the buttons, and on the bar at the bottom goes there.
     pub fn pointer(&mut self, p: Pointer) -> Option<Act> {
         let press = self.button.down(p.buttons & POINTER_LEFT != 0);
-        let (cols, rows, room) = (self.term.cols(), self.term.rows(), self.list_room());
+        let (area, room, at) = (self.grid(), self.list_room(), self.canvas.at(&p));
+        // The cell of what is drawn in cells over the page.
+        let (cols, x, y) = (area.w, at.0 / CELL.0, at.1 / CELL.1);
         if p.wheel != 0 {
             return match &mut self.over {
                 Over::List(_, rows, state) => { state.select(state.selected.saturating_add_signed(p.wheel as isize), rows.len(), room); None }
@@ -159,57 +174,53 @@ impl View {
             };
         }
         if !press { return None; }
-        let area = Rect::new(0, 0, cols, rows);
         match &mut self.over {
             Over::Menu => {
-                let from = rows.saturating_sub(1 + lines(READING, cols));
+                let from = (self.below / CELL.1).saturating_sub(lines(READING, cols));
                 self.over = Over::Nothing;
-                return if (from..rows.saturating_sub(1)).contains(&p.y) { buttons::at(READING, cols, p.x, p.y - from) } else { None };
+                return if (from..self.below / CELL.1).contains(&y) { buttons::at(READING, cols, x, y - from) } else { None };
             }
-            Over::Asked(..) if self.foot.at(p.x, p.y).is_some() => return self.foot.answer(p.x, p.y).and_then(|key| self.key(key)),
-            Over::Asked(..) => { if !area.centered(ASKED.0, ASKED.1).contains(p.x, p.y) { self.done(); } return None; }
+            Over::Asked(..) if self.foot.at(x, y).is_some() => return self.foot.answer(x, y).and_then(|key| self.key(key)),
+            Over::Asked(..) => { if !area.centered(ASKED.0, ASKED.1).contains(x, y) { self.done(); } return None; }
             Over::List(_, rows, state) => {
                 let inner = list_area(area, rows).inner();
-                if !inner.contains(p.x, p.y) { self.done(); return None; }
-                let row = state.top + p.y - inner.y;
+                if !inner.contains(x, y) { self.done(); return None; }
+                let row = state.top + y - inner.y;
                 if row >= rows.len() { return None; }
                 state.select(row, rows.len(), room);
                 return Some(Act::Take(row));
             }
-            Over::Note(_, laid, ..) => {
-                let inner = note_area(area, laid.as_ref()).inner();
-                if p.y + 1 == inner.y + inner.h && inner.contains(p.x, p.y) { return Some(Act::There); }
+            Over::Note(..) => {
+                if self.note.1.contains(at.0, at.1) { return Some(Act::There); }
                 self.over = Over::Nothing;
                 return None;
             }
             Over::Look(..) => { self.over = Over::Nothing; return None; }
             Over::Nothing => {}
         }
-        if let Some(one) = self.links.iter().find(|one| one.y == p.y && one.cells.contains(&p.x)) { return Some(Act::Follow(one.link)); }
-        if p.y + 1 == rows {
-            let bar = bar(cols);
-            if p.x >= cols.saturating_sub(MENU.len()) { self.over = Over::Menu; return None; }
-            return bar.contains(&p.x).then(|| Act::Go((p.x - bar.start) * 1000 / (bar.len() - 1).max(1)));
+        if let Some(one) = self.shown.links.iter().find(|one| one.area.contains(at.0, at.1)) { return Some(Act::Follow(one.link)); }
+        if at.1 >= self.below {
+            let bar = self.shown.bar.clone();
+            if at.0 >= self.shown.menu { self.over = Over::Menu; return None; }
+            return bar.contains(&at.0).then(|| Act::Go((at.0 - bar.start) * 1000 / (bar.len() - 1).max(1)));
         }
-        if p.x < cols / 3 { Some(Act::Previous) } else if p.x >= cols - cols / 3 { Some(Act::Next) } else { self.over = Over::Menu; None }
+        let width = self.canvas.width;
+        if at.0 < width / 3 { Some(Act::Previous) } else if at.0 >= width - width / 3 { Some(Act::Next) } else { self.over = Over::Menu; None }
     }
 
     // The rows a list or a note over the page has.
-    fn list_room(&self) -> usize {
-        let area = Rect::new(0, 0, self.term.cols(), self.term.rows());
-        match &self.over { Over::List(_, rows, _) => list_area(area, rows).inner().h, Over::Note(_, laid, ..) => note_area(area, laid.as_ref()).inner().h.saturating_sub(2).max(1), _ => 1 }
-    }
+    fn list_room(&self) -> usize { match &self.over { Over::List(_, rows, _) => list_area(self.grid(), rows).inner().h, Over::Note(..) => self.note.2.max(1), _ => 1 } }
 
     /// The page, and what is over it; pictures not read yet are read once the rest of the page is on the screen.
     pub fn draw(&mut self, reading: &mut Reading) {
+        self.canvas.resized();
         self.compose(reading);
-        let missing: Vec<(usize, (usize, usize))> = self.drawn.iter().map(|one| (one.link, one.most)).filter(|&(link, most)| self.pictures.get(link, most).is_none()).collect();
+        let missing: Vec<(usize, (usize, usize))> = self.shown.drawn.iter().map(|one| (one.link, (one.area.w, one.area.h))).filter(|&(link, most)| self.pictures.get(link, most).is_none()).collect();
         if !missing.is_empty() {
-            self.term.present();
-            let screen = self.dots(self.term.cols(), self.term.rows());
+            self.canvas.show_all();
             for (link, most) in missing {
                 let started = mind::time::monotonic_ns();
-                let read = self.pictures.read(&*reading.book, link, most, screen.0 * screen.1);
+                let read = self.pictures.read(&*reading.book, link, most, self.canvas.width * self.canvas.height);
                 let ms = (mind::time::monotonic_ns() - started) / 1_000_000;
                 match read {
                     Ok(picture) => mind::println!("[READ] A {} OF {}x{} PIXELS SHOWN AS {}x{}, READ IN {} MS", picture.kind, picture.stored.0, picture.stored.1, picture.width, picture.height, ms),
@@ -218,195 +229,174 @@ impl View {
             }
             self.compose(reading);
         }
-        self.present();
+        self.canvas.show_all();
+        self.canvas.point();
     }
 
-    // The dots of so many cells: pixels on a screen; in a window two across and two down, and twice that for better means.
-    fn dots(&self, cols: usize, rows: usize) -> (usize, usize) { let cell = self.term.cell().unwrap_or((4, 4)); (cols * cell.0, rows * cell.1) }
+    // The colours of what is over the page.
+    fn theme(&self) -> Theme { if self.looks.page { over(self.looks.colours()) } else { DARK } }
 
-    // What was drawn in cells goes to the screen, and the pictures' pixels over their cells, where nothing covers them.
-    fn present(&mut self) {
-        self.at = mind::input::pointer_cell();
-        if self.term.present() > 0 { self.paint(None); }
-    }
-
-    // The pictures' pixels in the cells they still have, or only in the cell `one`; the pointer's stays as it is.
-    fn paint(&mut self, one: Option<(usize, usize)>) {
-        let (Some((screen, x0, y0)), Some(cell)) = (self.term.screen(), self.term.cell()) else { return };
-        let grid = self.term.grid();
-        for drawn in &self.drawn {
-            // A coarse one has no more dots than the cells show.
-            let Some(Ok(picture)) = self.pictures.get(drawn.link, drawn.most).filter(|read| read.as_ref().is_ok_and(|picture| !picture.coarse)) else { continue };
-            let left = ((drawn.cols * cell.0).saturating_sub(picture.width) / 2, (drawn.rows * cell.1).saturating_sub(picture.height) / 2);
-            for row in drawn.lines.clone() {
-                for column in 0..drawn.cols {
-                    let at = (drawn.x + column, drawn.y + row - drawn.lines.start);
-                    if self.at == Some(at) || one.is_some_and(|one| one != at) || grid.get(at.0, at.1) != shown(picture, column, row, drawn) { continue; }
-                    for y in 0..cell.1 {
-                        for x in 0..cell.0 {
-                            let dot = (column * cell.0 + x).checked_sub(left.0).zip((row * cell.1 + y).checked_sub(left.1)).filter(|&(x, y)| x < picture.width && y < picture.height);
-                            screen.pixel(x0 + at.0 * cell.0 + x, y0 + at.1 * cell.1 + y, dot.map_or(DARK.panel.bg, |(x, y)| picture.dots[y * picture.width + x]));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // The page and what is over it, in cells.
+    // The page and what is over it.
     fn compose(&mut self, reading: &mut Reading) {
-        let theme = DARK;
-        let mut cursor = None;
-        let (scale, cell) = (self.dots(1, 1), self.term.cell());
-        let mut grid = self.term.grid();
-        let (cols, rows) = (grid.cols, grid.rows);
-        grid.clear(theme.panel);
-        self.drawn.clear();
+        let (width, height) = (self.canvas.width, self.canvas.height);
+        let theme = self.theme();
         if let Over::Look(link, size) = self.over {
-            self.links.clear();
-            let room = rows.saturating_sub(1).max(1);
-            // As large as it is, or in a window as large as gives each of its pixels a dot.
-            let (wide, high) = cells(size, cell.unwrap_or((2, 4)), cols, room);
-            let one = Drawn { x: (cols - wide) / 2, y: (room - high) / 2, cols: wide, rows: high, lines: 0..high, link, most: (wide * scale.0, high * scale.1) };
-            draw_picture(&mut grid, &self.pictures, &one);
-            let read = self.pictures.get(link, one.most);
-            let kind = read.and_then(|read| read.as_ref().ok()).map_or("picture", |picture| picture.kind);
-            if rows > 1 { grid.text_max(1, rows - 1, &format!("{}, {} × {} pixels; any key closes it", kind, size.0, size.1), cols.saturating_sub(2), theme.accent); }
-            self.drawn.push(one);
-            self.term.set_cursor(None);
+            let room = height.saturating_sub(2 * CELL.1).max(1);
+            // As large as it is, or as there is room for.
+            let (w, h) = mind::picture::shrunk(size, (width, room));
+            let one = Drawn { area: Area { x: (width - w) / 2, y: (room - h) / 2, w, h }, rows: 0..h, link };
+            let kind = self.pictures.get(link, (w, h)).and_then(|read| read.as_ref().ok()).map_or("picture", |picture| picture.kind);
+            self.canvas.pixels().fill(theme.panel.bg);
+            self.canvas.text(CELL.0, (height / CELL.1).saturating_sub(1) * CELL.1, width.saturating_sub(2 * CELL.0), &format!("{}, {} × {} pixels; any key closes it", kind, size.0, size.1), theme.accent.fg);
+            self.shown = Painted { drawn: alloc::vec![one], ..Painted::default() };
+            self.pictures_in(theme.dim.fg);
             return;
         }
-        // The name above and the bar below have a line each, and on a high screen an empty one beside it.
-        let beside = (rows >= 16) as usize;
-        let (setting, margin) = pages::setting(cols, rows.saturating_sub(2 + 2 * beside), reading.book.lines() == Lines::AsIs);
-        let book = &*reading.book;
-        if reading.pager.setting() != setting { reading.pager.set(book, setting); }
-        let page = reading.pager.page(book);
-        self.links.clear();
-        grid.fill(Rect::new(0, 0, cols, 1), ' ', theme.status);
-        let how = if book.charset() == charset::Charset::Utf8 { "" } else { book.charset().name() };
-        let title = grid.text_max(1, 0, &reading.title, cols.saturating_sub(2), theme.status);
-        if title + how.len() + 4 < cols { grid.text_right(cols - 1, 0, how, theme.status); }
-        for (nth, column) in page.columns.iter().enumerate() {
-            let x = margin + nth * (setting.width + BETWEEN);
-            for (y, &spot) in column.iter().enumerate().map(|(y, spot)| (1 + beside + y, spot)) {
-                let Some(line) = reading.pager.line(book, spot) else { continue };
-                if line.kind == Kind::Blank { continue; }
-                if line.kind == Kind::Picture {
-                    if line.from == 0 && x > 0 && reading.kept.marks.iter().any(|mark| mark.place == Place { chapter: spot.chapter, at: line.at }) { grid.put(x - 1, y, '●', theme.accent); }
-                    let shown = &reading.pager.chapter(book, spot.chapter).blocks[line.block];
-                    let (Some((wide, high)), Some(link)) = (shown.picture, shown.link(0)) else { continue };
-                    let at = x + line.indent;
-                    self.links.push(Linked { y, cells: at..at + wide, link, words: String::from(if line.from > 0 { "" } else if shown.worded() { "picture:" } else { "picture" }) });
-                    match self.drawn.last_mut().filter(|last| last.link == link && last.x == at && last.lines.end == line.from) {
-                        Some(last) => last.lines.end += 1,
-                        None => self.drawn.push(Drawn { x: at, y, cols: wide, rows: high, lines: line.from..line.from + 1, link, most: (wide * scale.0, high * scale.1) }),
-                    }
-                    continue;
-                }
-                let next = Place { chapter: spot.chapter, at: line.at + (line.to - line.from) };
-                if x > 0 && reading.kept.marks.iter().any(|mark| (Place { chapter: spot.chapter, at: line.at }..next).contains(&mark.place)) { grid.put(x - 1, y, '●', theme.accent); }
-                let found = reading.hit.filter(|hit| hit.place.chapter == spot.chapter && hit.block == line.block);
-                let mut at = x + line.indent;
-                let laid = reading.pager.chapter(book, spot.chapter);
-                let shown = &laid.blocks[line.block];
-                let mut last = theme.panel;
-                for (i, ch) in laid.shown(&line) {
-                    last = if found.is_some_and(|hit| (hit.from..hit.to).contains(&i)) { theme.selected } else { style(shown, i) };
-                    grid.put(at, y, ch, last);
-                    if let Some(link) = shown.link(i) {
-                        match self.links.last_mut().filter(|one| one.y == y && one.link == link && one.cells.end == at) {
-                            Some(one) => { one.cells.end += 1; one.words.push(ch); }
-                            None => self.links.push(Linked { y, cells: at..at + 1, link, words: String::from(ch) }),
-                        }
-                    }
-                    at += 1;
-                }
-                if line.hyphen { grid.put(at, y, '-', last); }
-            }
+        let as_is = reading.book.lines() == Lines::AsIs;
+        if self.looks.page {
+            let plan = page::plan(width, height, self.looks.size, as_is);
+            self.set(reading, plan.setting);
+            let Reading { title, book, pager, kept, hit } = reading;
+            let mut to = Dots { dots: self.canvas.pixels(), width, height };
+            let read = page::Reading { book: &**book, title: title.as_str(), marks: &mut kept.marks.iter().map(|mark| mark.place), hit: *hit };
+            self.shown = page::paint(&mut to, read, pager, &plan, self.looks.colours(), &self.said);
+            self.below = plan.foot.y;
+        } else {
+            let (cols, rows) = (width / CELL.0, height / CELL.1);
+            // The name above and the bar below have a line each, and on a high screen an empty one beside it.
+            let beside = (rows >= 16) as usize;
+            let (setting, margin) = pages::setting(cols, rows.saturating_sub(2 + 2 * beside), as_is);
+            self.set(reading, setting);
+            self.canvas.pixels().fill(DARK.panel.bg);
+            let said = &self.said;
+            self.shown = self.canvas.dialog(|grid| in_cells(grid, reading, (margin, 1 + beside), said));
+            self.below = rows.saturating_sub(1) * CELL.1;
         }
-        for one in &self.drawn { draw_picture(&mut grid, &self.pictures, one); }
-        if rows > 1 {
-            let far = reading.pager.thousandths(book);
-            let y = rows - 1;
-            grid.text(1, y, &percent(far), theme.accent);
-            if self.said.is_empty() { let bar = bar(cols); grid.bar(bar.start, y, bar.len(), far as u64, 1000, theme.accent, Style::new(theme.dim.fg, theme.dialog.bg)); }
-            else { grid.text_max(PERCENT, y, &self.said, cols.saturating_sub(PERCENT + MENU.len() + 1), theme.accent); }
-            grid.text_right(cols, y, MENU, theme.menu);
-        }
-        match &mut self.over {
-            Over::Nothing | Over::Note(..) | Over::Look(..) => {}
+        self.pictures_in(theme.dim.fg);
+        let mut cursor = None;
+        let mut over = core::mem::replace(&mut self.over, Over::Nothing);
+        match &mut over {
+            Over::Nothing | Over::Look(..) => {}
             Over::Menu => {
-                let high = lines(READING, cols);
-                let from = rows.saturating_sub(1 + high);
-                grid.fill(Rect::new(0, from, cols, high), ' ', theme.dialog);
-                for (x, line, text, _) in place(READING, cols) { button(&mut grid, x, from + line, text, theme.dialog); }
+                let below = self.below / CELL.1;
+                self.canvas.dialog(|grid| {
+                    let high = lines(READING, grid.cols);
+                    let from = below.saturating_sub(high);
+                    grid.fill(Rect::new(0, from, grid.cols, high), ' ', theme.dialog);
+                    for (x, line, text, _) in place(READING, grid.cols) { button(grid, x, from + line, text, theme.dialog, &theme); }
+                });
             }
             Over::Asked(what, line) => {
                 let (title, prompt) = if *what == Act::Find { ("Find", "Words to find, in any case:") } else { ("Go to", "How far through the text, in %:") };
-                let (at, foot) = input_dialog(&mut grid, title, prompt, line, ASKED.0, &theme);
+                let (at, foot) = self.canvas.dialog(|grid| input_dialog(grid, title, prompt, line, ASKED.0, &theme));
                 (cursor, self.foot) = (Some(at), foot);
             }
-            Over::List(what, rows, state) => {
+            Over::List(what, rows, state) => self.canvas.dialog(|grid| {
                 let area = list_area(grid.area(), rows);
-                let inner = dialog(&mut grid, match what { Act::Marks => "Marks: Enter goes, D removes", Act::Contents => "Contents", Act::Links => "Notes and links", _ => "Encoding" }, area.w, area.h, &theme);
+                let inner = dialog(grid, match what { Act::Marks => "Marks: Enter goes, D removes", Act::Contents => "Contents", Act::Links => "Notes and links", _ => "Encoding" }, area.w, area.h, &theme);
                 state.scroll(rows.len(), inner.h);
                 for (y, (index, row)) in rows.iter().enumerate().skip(state.top).take(inner.h).enumerate() {
                     grid.text_padded(inner.x, inner.y + y, row, inner.w, if index == state.selected { theme.selected } else { theme.dialog });
                 }
-            }
+            }),
+            Over::Note(blocks, laid, top, _) => self.note = if self.looks.page { self.note_page(reading, blocks, laid, top) } else { let hyphens = &self.hyphens; self.canvas.dialog(|grid| note_cells(grid, blocks, laid, top, hyphens)) },
         }
-        if let Over::Note(blocks, laid, top, _) = &mut self.over {
-            let all = Rect::new(0, 0, cols, rows);
-            let width = note_width(all);
-            if laid.as_ref().is_none_or(|laid| laid.width != width) { *laid = Some(Laid::new(blocks, 0, width, 0, &self.hyphens)); }
-            let area = note_area(all, laid.as_ref());
-            let inner = dialog(&mut grid, "Note", area.w, area.h, &theme);
-            let room = inner.h.saturating_sub(2);
-            if let Some(laid) = laid {
-                *top = (*top).min(laid.lines.len().saturating_sub(room));
-                for (y, line) in laid.lines.iter().skip(*top).take(room).enumerate() {
-                    let mut at = inner.x + 1 + line.indent;
-                    if line.kind == Kind::Blank { continue; }
-                    let shown = &laid.blocks[line.block];
-                    for (i, ch) in laid.shown(line) { grid.put(at, inner.y + y, ch, Style::new(style(shown, i).fg, theme.dialog.bg)); at += 1; }
-                    if line.hyphen { grid.put(at, inner.y + y, '-', theme.dialog); }
+        self.over = over;
+        if let Some((x, y)) = cursor { self.canvas.screen().fill(x * CELL.0, y * CELL.1 + CELL.1 - 2, CELL.0, 2, theme.input.fg); }
+    }
+
+    // The book is laid out for a page, if the last was another.
+    fn set(&mut self, reading: &mut Reading, setting: Setting) {
+        if reading.pager.setting() != setting { reading.pager.set(&*reading.book, setting); }
+        if self.told == Some(setting) { return; }
+        self.told = Some(setting);
+        let Setting { width, rows, columns, size } = setting;
+        if size > 0 { mind::println!("[READ] A PAGE IN LETTERS OF {}: {} COLUMNS OF {}x{} PIXELS", size, columns, width, rows); } else { mind::println!("[READ] A PAGE IN CELLS: {} COLUMNS OF {}x{}", columns, width, rows); }
+    }
+
+    // The pictures read, in the room left for them; what one is not shown for.
+    fn pictures_in(&mut self, dim: u32) {
+        for one in &self.shown.drawn {
+            let Area { x, y, w, h } = one.area;
+            match self.pictures.get(one.link, (w, h)) {
+                Some(Ok(picture)) => {
+                    let mut to = Dots { width: self.canvas.width, height: self.canvas.height, dots: self.canvas.pixels() };
+                    page::picture(&mut to, picture, one);
                 }
-                if *top + room < laid.lines.len() { grid.text_right(inner.x + inner.w, inner.y + room, "more below", theme.dialog); }
+                Some(Err(why)) => { self.canvas.text(x, y, self.canvas.width.saturating_sub(x), &format!("[picture: {}]", why), dim); }
+                None => {}
             }
-            if inner.h > 0 { button(&mut grid, inner.x + 1, inner.y + inner.h - 1, THERE, theme.dialog); }
         }
-        self.term.set_cursor(cursor);
+    }
+
+    // A note over a page set in fonts, set as the page is: its box, its button, and how many of its lines there is room for.
+    fn note_page(&mut self, reading: &mut Reading, blocks: &[Block], laid: &mut Option<Laid>, top: &mut usize) -> (Area, Area, usize) {
+        let (width, height, size, colours) = (self.canvas.width, self.canvas.height, self.looks.size, self.looks.colours());
+        let (em, lead) = (size as usize, Measures::new(size).lead);
+        let wide = (30 * em).min(width.saturating_sub(4 * em)).max(em);
+        let fonts = reading.pager.fonts();
+        let fonts = &mut *fonts.borrow_mut();
+        if laid.as_ref().is_none_or(|laid| laid.width != wide) { *laid = Some(typeset::lay(blocks, 0, (wide, 0), size, &self.hyphens, fonts)); }
+        let Some(laid) = laid else { return Default::default() };
+        let foot = lead * 3 / 2;
+        let most = (height * 4 / 5).saturating_sub(2 * em + foot).max(lead);
+        let room = laid.lines.iter().map(|line| line.high).sum::<usize>().min(most);
+        // The first line from which all the others fit.
+        let mut left = room;
+        let last = laid.lines.iter().rposition(|line| match left.checked_sub(line.high) { Some(less) => { left = less; false } None => true }).map_or(0, |line| line + 1);
+        *top = (*top).min(last);
+        let area = Area { x: (width - wide.min(width)) / 2, y: height.saturating_sub(room + 2 * em + foot) / 2, w: wide, h: room };
+        let around = Area { x: area.x.saturating_sub(em), y: area.y, w: wide + 2 * em, h: room + 2 * em + foot };
+        let mut to = Dots { dots: self.canvas.pixels(), width, height };
+        let paper = Colours { paper: mixed(colours.paper, 0xFF_FFFF, if colours.paper & 0xFF > 0x80 { 140 } else { 16 }), ..*colours };
+        to.fill(around.x as i32 - 2, around.y as i32 - 2, around.w as i32 + 4, around.h as i32 + 4, colours.faint);
+        to.fill(around.x as i32, around.y as i32, around.w as i32, around.h as i32, paper.paper);
+        let (mut y, mut shown) = (around.y + em, 0);
+        for line in &laid.lines[*top..] {
+            if y + line.high > around.y + em + room { break; }
+            if line.kind == Kind::Text { page::words(&mut to, laid, line, size, fonts, (area.x + line.indent, y), &paper, None, &mut Vec::new()); }
+            y += line.high;
+            shown += 1;
+        }
+        let small = Way { face: Face::Plain, size: size * 4 / 5 };
+        let base = (around.y + around.h - em * 3 / 4) as i32;
+        let there = page::text(&mut to, fonts, THERE, small, (area.x, base), wide, paper.link);
+        if *top + shown < laid.lines.len() { page::text_right(&mut to, fonts, "more below", small, (area.x + wide, base), wide.saturating_sub(there + em), paper.faint); }
+        (around, Area { x: around.x, y: (base as usize).saturating_sub(foot), w: there + 2 * em, h: around.y + around.h - (base as usize).saturating_sub(foot) }, shown.max(1))
     }
 
     /// The texts read before, the last first.
     pub fn draw_shelf(&mut self, kept: &[Kept]) {
         let theme = DARK;
-        self.drawn.clear();
-        let mut grid = self.term.grid();
-        let (cols, rows) = (grid.cols, grid.rows);
-        grid.clear(theme.panel);
-        let foot = rows.saturating_sub(lines(SHELF, cols));
-        grid.frame_titled(Rect::new(0, 0, cols, foot), Line::Double, "read", theme.frame, theme.header);
-        let width = cols.saturating_sub(4);
-        if !self.said.is_empty() { grid.text_max(2, 1, &self.said, width, theme.accent); }
-        else { grid.text_max(2, 1, if kept.is_empty() { "No text has been read yet" } else { "Texts read, the last first" }, width, theme.dim); }
-        if kept.is_empty() { grid.text_max(2, 3, "Enter on a text in fm opens it here, as read FILE does", width, theme.panel); }
-        let room = foot.saturating_sub(SHELF_TOP + 1);
-        self.shelf.scroll(kept.len(), room);
-        for (y, (index, one)) in kept.iter().enumerate().skip(self.shelf.top).take(room).enumerate() {
-            let style = if index == self.shelf.selected { theme.selected } else { theme.panel };
-            grid.fill(Rect::new(1, SHELF_TOP + y, cols.saturating_sub(2), 1), ' ', style);
-            let far = percent(one.thousandths);
-            grid.text_max(2, SHELF_TOP + y, if one.name.is_empty() { crate::title(&one.path) } else { &one.name }, width.saturating_sub(far.len() + 2), style);
-            grid.text_right(cols.saturating_sub(2), SHELF_TOP + y, &far, style);
-        }
-        for (x, line, text, _) in place(SHELF, cols) { button(&mut grid, x, foot + line, text, theme.panel); }
-        self.term.set_cursor(None);
-        self.term.present();
+        self.canvas.resized();
+        (self.shown, self.told) = (Painted::default(), None);
+        self.canvas.pixels().fill(theme.panel.bg);
+        let Self { canvas, shelf, said, .. } = self;
+        canvas.dialog(|grid| {
+            let (cols, rows) = (grid.cols, grid.rows);
+            grid.clear(theme.panel);
+            let foot = rows.saturating_sub(lines(SHELF, cols));
+            grid.frame_titled(Rect::new(0, 0, cols, foot), Line::Double, "read", theme.frame, theme.header);
+            let width = cols.saturating_sub(4);
+            if !said.is_empty() { grid.text_max(2, 1, said, width, theme.accent); }
+            else { grid.text_max(2, 1, if kept.is_empty() { "No text has been read yet" } else { "Texts read, the last first" }, width, theme.dim); }
+            if kept.is_empty() { grid.text_max(2, 3, "Enter on a text in fm opens it here, as read FILE does", width, theme.panel); }
+            let room = foot.saturating_sub(SHELF_TOP + 1);
+            shelf.scroll(kept.len(), room);
+            for (y, (index, one)) in kept.iter().enumerate().skip(shelf.top).take(room).enumerate() {
+                let style = if index == shelf.selected { theme.selected } else { theme.panel };
+                grid.fill(Rect::new(1, SHELF_TOP + y, cols.saturating_sub(2), 1), ' ', style);
+                let far = percent(one.thousandths);
+                grid.text_max(2, SHELF_TOP + y, if one.name.is_empty() { crate::title(&one.path) } else { &one.name }, width.saturating_sub(far.len() + 2), style);
+                grid.text_right(cols.saturating_sub(2), SHELF_TOP + y, &far, style);
+            }
+            for (x, line, text, _) in place(SHELF, cols) { button(grid, x, foot + line, text, theme.panel, &theme); }
+        });
+        self.canvas.show_all();
+        self.canvas.point();
     }
 
-    fn shelf_room(&self) -> usize { self.term.rows().saturating_sub(lines(SHELF, self.term.cols()) + SHELF_TOP + 1) }
+    fn shelf_room(&self) -> usize { let grid = self.grid(); grid.h.saturating_sub(lines(SHELF, grid.w) + SHELF_TOP + 1) }
 
     /// What a key asks for on the shelf of `count` texts.
     pub fn shelf_key(&mut self, key: Key, count: usize) -> Option<Act> {
@@ -421,38 +411,122 @@ impl View {
         }
     }
     pub fn shelf_pointer(&mut self, p: Pointer, count: usize) -> Option<Act> {
-        let (press, room, cols) = (self.button.down(p.buttons & POINTER_LEFT != 0), self.shelf_room(), self.term.cols());
+        let (press, room, grid) = (self.button.down(p.buttons & POINTER_LEFT != 0), self.shelf_room(), self.grid());
+        let (cols, at) = (grid.w, self.canvas.at(&p));
+        let (x, y) = (at.0 / CELL.0, at.1 / CELL.1);
         if p.wheel != 0 { self.shelf.select(self.shelf.selected.saturating_add_signed(p.wheel as isize * 3), count, room); }
         if !press { return None; }
-        let foot = self.term.rows().saturating_sub(lines(SHELF, cols));
-        if p.y >= foot {
-            return match buttons::at(SHELF, cols, p.x, p.y - foot)? { Act::Take(_) if count > 0 => Some(Act::Take(self.shelf.selected)), Act::Remove(_) if count > 0 => Some(Act::Remove(self.shelf.selected)), Act::Quit => Some(Act::Quit), _ => None };
+        let foot = grid.h.saturating_sub(lines(SHELF, cols));
+        if y >= foot {
+            return match buttons::at(SHELF, cols, x, y - foot)? { Act::Take(_) if count > 0 => Some(Act::Take(self.shelf.selected)), Act::Remove(_) if count > 0 => Some(Act::Remove(self.shelf.selected)), Act::Quit => Some(Act::Quit), _ => None };
         }
-        let row = p.y.checked_sub(SHELF_TOP).filter(|&y| y < room)? + self.shelf.top;
+        let row = y.checked_sub(SHELF_TOP).filter(|&y| y < room)? + self.shelf.top;
         if row >= count { return None; }
         self.shelf.select(row, count, room);
         Some(Act::Take(row))
     }
 
     /// The pointer drawn where it is now (a window's manager draws its own).
-    pub fn settle(&mut self) {
-        if mind::windowed::active() { return; }
-        let was = core::mem::replace(&mut self.at, mind::input::pointer_cell());
-        // The cell it left has a picture's pixels again.
-        if self.term.present() > 0 && was.is_some() { self.paint(was); }
+    pub fn settle(&mut self) { self.canvas.point(); }
+}
+
+// What a picture that is clear in places lies on: the page, if it is light, as the paper it was drawn for.
+fn under(looks: &Looks) -> u32 { let paper = looks.colours().paper; if looks.page && paper & 0xFF > 0x80 { paper } else { 0xFF_FFFF } }
+
+// The colours of what is over a page.
+fn over(colours: &Colours) -> Theme {
+    if colours.paper & 0xFF <= 0x80 { return DARK; }
+    let ground = mixed(colours.paper, colours.ink, 28);
+    Theme {
+        panel: Style::new(colours.ink, colours.paper), header: Style::new(colours.link, colours.paper), selected: Style::new(colours.paper, colours.link), dialog: Style::new(colours.ink, ground), dialog_frame: Style::new(colours.title, ground),
+        input: Style::new(colours.ink, colours.paper), accent: Style::new(colours.title, colours.paper), dim: Style::new(colours.faint, colours.paper), ..DARK
     }
 }
 
-// A picture's cell as the screen of cells has it.
-fn shown(picture: &Picture, column: usize, row: usize, drawn: &Drawn) -> Cell { let (ch, fg, bg) = picture.cell(column, row, drawn.cols, drawn.rows); Cell { ch, style: Style::new(fg, bg) } }
-
-// A picture's lines in cells; what it is not shown for, or nothing until it is read.
-fn draw_picture(grid: &mut Grid, pictures: &Pictures, drawn: &Drawn) {
-    match pictures.get(drawn.link, drawn.most) {
-        Some(Ok(picture)) => for row in drawn.lines.clone() { for column in 0..drawn.cols { let cell = shown(picture, column, row, drawn); grid.put(drawn.x + column, drawn.y + row - drawn.lines.start, cell.ch, cell.style); } },
-        Some(Err(why)) => { grid.text_max(drawn.x, drawn.y, &format!("[picture: {}]", why), grid.cols.saturating_sub(drawn.x), DARK.dim); }
-        None => {}
+// The page in cells, its first column at `left` and its first line on row `top`; what is on it, in pixels.
+fn in_cells(grid: &mut Grid, reading: &mut Reading, (left, top): (usize, usize), said: &str) -> Painted {
+    let theme = DARK;
+    let (cols, rows) = (grid.cols, grid.rows);
+    let (book, setting) = (&*reading.book, reading.pager.setting());
+    let mut painted = Painted::default();
+    let area = |x: usize, y: usize, w: usize, h: usize| Area { x: x * CELL.0, y: y * CELL.1, w: w * CELL.0, h: h * CELL.1 };
+    grid.clear(theme.panel);
+    let page = reading.pager.page(book);
+    grid.fill(Rect::new(0, 0, cols, 1), ' ', theme.status);
+    let how = if book.charset() == charset::Charset::Utf8 { "" } else { book.charset().name() };
+    let title = grid.text_max(1, 0, &reading.title, cols.saturating_sub(2), theme.status);
+    if title + how.len() + 4 < cols { grid.text_right(cols - 1, 0, how, theme.status); }
+    for (nth, column) in page.columns.iter().enumerate() {
+        let x = left + nth * (setting.width + BETWEEN);
+        for (y, &spot) in column.iter().enumerate().map(|(y, spot)| (top + y, spot)) {
+            let Some(line) = reading.pager.line(book, spot) else { continue };
+            if line.kind == Kind::Blank { continue; }
+            if line.kind == Kind::Picture {
+                if line.from == 0 && x > 0 && reading.kept.marks.iter().any(|mark| mark.place == Place { chapter: spot.chapter, at: line.at }) { grid.put(x - 1, y, '●', theme.accent); }
+                let shown = &reading.pager.chapter(book, spot.chapter).blocks[line.block];
+                let (Some((wide, high)), Some(link)) = (shown.picture, shown.link(0)) else { continue };
+                let whole = area(x + line.indent, y, wide, high);
+                let words = if line.from > 0 { "" } else if shown.worded() { "picture:" } else { "picture" };
+                painted.links.push(Linked { area: Area { h: CELL.1, ..whole }, link, words: String::from(words) });
+                let strip = line.from * CELL.1..(line.from + 1) * CELL.1;
+                match painted.drawn.last_mut().filter(|last| last.link == link && last.area.x == whole.x && last.rows.end == strip.start) { Some(last) => last.rows.end = strip.end, None => painted.drawn.push(Drawn { area: whole, rows: strip, link }) }
+                continue;
+            }
+            let next = Place { chapter: spot.chapter, at: line.at + (line.to - line.from) };
+            if x > 0 && reading.kept.marks.iter().any(|mark| (Place { chapter: spot.chapter, at: line.at }..next).contains(&mark.place)) { grid.put(x - 1, y, '●', theme.accent); }
+            let found = reading.hit.filter(|hit| hit.place.chapter == spot.chapter && hit.block == line.block);
+            let mut at = x + line.indent;
+            let laid = reading.pager.chapter(book, spot.chapter);
+            let shown = &laid.blocks[line.block];
+            let mut last = theme.panel;
+            for (i, ch) in laid.shown(&line) {
+                last = if found.is_some_and(|hit| (hit.from..hit.to).contains(&i)) { theme.selected } else { style(shown, i) };
+                grid.put(at, y, ch, last);
+                if let Some(link) = shown.link(i) {
+                    let cell = area(at, y, 1, 1);
+                    match painted.links.last_mut().filter(|one| one.link == link && one.area.y == cell.y && one.area.x + one.area.w == cell.x) {
+                        Some(one) => { one.area.w += cell.w; one.words.push(ch); }
+                        None => painted.links.push(Linked { area: cell, link, words: String::from(ch) }),
+                    }
+                }
+                at += 1;
+            }
+            if line.hyphen { grid.put(at, y, '-', last); }
+        }
     }
+    if rows > 1 {
+        let (far, y, bar) = (reading.pager.thousandths(book), rows - 1, bar(cols));
+        grid.text(1, y, &percent(far), theme.accent);
+        if said.is_empty() { grid.bar(bar.start, y, bar.len(), far as u64, 1000, theme.accent, Style::new(theme.dim.fg, theme.dialog.bg)); }
+        else { grid.text_max(PERCENT, y, said, cols.saturating_sub(PERCENT + MENU.len() + 1), theme.accent); }
+        grid.text_right(cols, y, MENU, theme.menu);
+        (painted.bar, painted.menu) = (bar.start * CELL.0..bar.end * CELL.0, cols.saturating_sub(MENU.len()) * CELL.0);
+    }
+    painted
+}
+
+// A note over a page in cells: its box, its button, and how many of its lines there is room for.
+fn note_cells(grid: &mut Grid, blocks: &[Block], laid: &mut Option<Laid>, top: &mut usize, hyphens: &Hyphens) -> (Area, Area, usize) {
+    let (theme, all) = (DARK, grid.area());
+    let width = note_width(all);
+    if laid.as_ref().is_none_or(|laid| laid.width != width) { *laid = Some(Laid::new(blocks, 0, width, 0, hyphens)); }
+    let area = note_area(all, laid.as_ref());
+    let inner = dialog(grid, "Note", area.w, area.h, &theme);
+    let room = inner.h.saturating_sub(2);
+    if let Some(laid) = laid {
+        *top = (*top).min(laid.lines.len().saturating_sub(room));
+        for (y, line) in laid.lines.iter().skip(*top).take(room).enumerate() {
+            let mut at = inner.x + 1 + line.indent;
+            if line.kind == Kind::Blank { continue; }
+            let shown = &laid.blocks[line.block];
+            for (i, ch) in laid.shown(line) { grid.put(at, inner.y + y, ch, Style::new(style(shown, i).fg, theme.dialog.bg)); at += 1; }
+            if line.hyphen { grid.put(at, inner.y + y, '-', theme.dialog); }
+        }
+        if *top + room < laid.lines.len() { grid.text_right(inner.x + inner.w, inner.y + room, "more below", theme.dialog); }
+    }
+    if inner.h > 0 { button(grid, inner.x + 1, inner.y + inner.h - 1, THERE, theme.dialog, &theme); }
+    let pixels = |rect: Rect| Area { x: rect.x * CELL.0, y: rect.y * CELL.1, w: rect.w * CELL.0, h: rect.h * CELL.1 };
+    (pixels(area), pixels(Rect::new(inner.x, (inner.y + inner.h).saturating_sub(1), inner.w, 1)), room)
 }
 
 /// The first row of the texts read.
@@ -501,8 +575,8 @@ fn style(shown: &Shown, i: usize) -> Style {
     style
 }
 
-fn button(grid: &mut Grid, x: usize, y: usize, text: &str, style: Style) {
+fn button(grid: &mut Grid, x: usize, y: usize, text: &str, style: Style, theme: &Theme) {
     let key = text.split(' ').next().unwrap_or("").chars().count();
     grid.text(x, y, text, style);
-    grid.restyle(Rect::new(x, y, key, 1), Style::new(DARK.header.fg, style.bg));
+    grid.restyle(Rect::new(x, y, key, 1), Style::new(theme.header.fg, style.bg));
 }

@@ -1,9 +1,14 @@
 //! The pages of a book on a screen of some lines and one column or two (266-APP-0274): which lines it shows from a place
-//! on, and the way to the next and the one before. No system calls: tested on the host by tests/read_host.rs.
-use crate::book::{self, Book, Place};
+//! on, and the way to the next and the one before. A page is of cells, or of pixels and set in fonts (266-APP-0325).
+//! No system calls: tested on the host by tests/read_host.rs and read_page_host.rs.
+use crate::book::{self, Book, Look, Place};
+use crate::fonts::Fonts;
 use crate::hyphen::Hyphens;
 use crate::layout::{Kind, Laid, Line};
+use crate::typeset::{self, Measures};
+use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 /// Chapters kept laid out.
 const KEPT: usize = 4;
@@ -14,9 +19,9 @@ const BACK: usize = 1000;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Spot { pub chapter: usize, pub line: usize }
 
-/// How the text is set: a column's cells and lines, and how many columns.
+/// How the text is set: a column's cells and lines, and how many columns; with a `size` of an em, its pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Setting { pub width: usize, pub rows: usize, pub columns: usize }
+pub struct Setting { pub width: usize, pub rows: usize, pub columns: usize, pub size: u16 }
 
 /// The widest column, and the narrowest of two: a line longer than about 75 characters is hard to go on from.
 const WIDEST: usize = 76;
@@ -29,28 +34,33 @@ pub const BETWEEN: usize = 6;
 pub fn setting(cols: usize, rows: usize, as_is: bool) -> (Setting, usize) {
     let room = cols - 2 * (cols / 20).min(3).min(cols / 2);
     let (columns, width) = if as_is { (1, room) } else if room >= 2 * NARROWEST + BETWEEN { (2, ((room - BETWEEN) / 2).min(WIDEST)) } else { (1, room.min(WIDEST)) };
-    (Setting { width: width.max(1), rows: rows.max(1), columns }, (cols - (columns * width + (columns - 1) * BETWEEN).min(cols)) / 2)
+    (Setting { width: width.max(1), rows: rows.max(1), columns, size: 0 }, (cols - (columns * width + (columns - 1) * BETWEEN).min(cols)) / 2)
 }
 
 /// What the screen shows: the lines of each column, and the first line after them.
 pub struct Page { pub columns: Vec<Vec<Spot>>, pub next: Option<Spot> }
 
-pub struct Pager { setting: Setting, hyphens: Hyphens, laid: Vec<(usize, Laid)>, top: Spot, place: Place, back: Vec<Spot> }
+pub struct Pager { setting: Setting, hyphens: Hyphens, fonts: Option<Rc<RefCell<Fonts>>>, laid: Vec<(usize, Laid)>, top: Spot, place: Place, back: Vec<Spot> }
 
 impl Pager {
-    pub fn new() -> Self { Self { setting: Setting::default(), hyphens: Hyphens::new(), laid: Vec::new(), top: Spot::default(), place: Place::default(), back: Vec::new() } }
+    pub fn new() -> Self { Self { setting: Setting::default(), hyphens: Hyphens::new(), fonts: None, laid: Vec::new(), top: Spot::default(), place: Place::default(), back: Vec::new() } }
 
     /// The place the page begins at: where it was gone to, or its first line.
     pub fn place(&self) -> Place { self.place }
 
     /// The book is laid out again: another width, or its text is taken apart another way. The place stays.
     pub fn set(&mut self, book: &dyn Book, setting: Setting) {
-        self.setting = Setting { width: setting.width.max(1), rows: setting.rows.max(1), columns: setting.columns.max(1) };
+        self.setting = Setting { width: setting.width.max(1), rows: setting.rows.max(1), columns: setting.columns.max(1), ..setting };
         self.laid.clear();
         self.go(book, self.place);
     }
 
     pub fn setting(&self) -> Setting { self.setting }
+
+    /// The fonts pages are set in, made when they are first asked for.
+    pub fn fonts(&mut self) -> Rc<RefCell<Fonts>> { self.fonts.get_or_insert_with(|| Rc::new(RefCell::new(Fonts::new()))).clone() }
+    // The height of a line of text.
+    fn high(&self) -> usize { if self.setting.size > 0 { Measures::new(self.setting.size).lead } else { 1 } }
 
     pub fn chapter(&mut self, book: &dyn Book, chapter: usize) -> &Laid {
         let at = match self.laid.iter().position(|laid| laid.0 == chapter) {
@@ -58,7 +68,9 @@ impl Pager {
             None => {
                 if self.laid.len() >= KEPT { self.laid.remove(0); }
                 let (blocks, length) = book.chapter(chapter);
-                self.laid.push((chapter, Laid::new(&blocks, length, self.setting.width, self.setting.rows, &self.hyphens)));
+                let Setting { width, rows, size, .. } = self.setting;
+                let laid = if size > 0 { let fonts = self.fonts(); let mut fonts = fonts.borrow_mut(); typeset::lay(&blocks, length, (width, rows), size, &self.hyphens, &mut fonts) } else { Laid::new(&blocks, length, width, rows, &self.hyphens) };
+                self.laid.push((chapter, laid));
                 self.laid.len() - 1
             }
         };
@@ -68,6 +80,9 @@ impl Pager {
     pub fn line(&mut self, book: &dyn Book, spot: Spot) -> Option<Line> { self.chapter(book, spot.chapter).lines.get(spot.line).copied() }
     fn place_of(&mut self, book: &dyn Book, spot: Spot) -> Place { Place { chapter: spot.chapter, at: self.line(book, spot).map_or(0, |line| line.at) } }
     fn is_blank(&mut self, book: &dyn Book, spot: Spot) -> bool { self.line(book, spot).is_some_and(|line| line.kind == Kind::Blank) }
+
+    // A line of a title.
+    fn heads(&mut self, book: &dyn Book, spot: Spot) -> bool { let laid = self.chapter(book, spot.chapter); laid.lines.get(spot.line).is_some_and(|line| line.kind == Kind::Text && matches!(laid.blocks[line.block].look, Look::Title | Look::Subtitle)) }
 
     fn after(&mut self, book: &dyn Book, spot: Spot) -> Option<Spot> {
         if spot.line + 1 < self.chapter(book, spot.chapter).lines.len() { return Some(Spot { line: spot.line + 1, ..spot }); }
@@ -99,14 +114,20 @@ impl Pager {
         let mut columns = Vec::with_capacity(self.setting.columns);
         let mut next = Some(top).filter(|&top| self.line(book, top).is_some());
         for _ in 0..self.setting.columns {
-            let mut column = Vec::with_capacity(self.setting.rows);
+            let (mut column, mut used) = (Vec::new(), 0);
             while let Some(spot) = next {
+                let Some(line) = self.line(book, spot) else { break };
                 // A chapter that begins a page ends the column before it.
-                if column.len() == self.setting.rows || spot.line == 0 && !column.is_empty() && !book.joined(spot.chapter) { break; }
+                if !column.is_empty() && used + line.high > self.setting.rows || spot.line == 0 && !column.is_empty() && !book.joined(spot.chapter) { break; }
                 // A picture is not parted: it begins the next column if it does not fit in this one.
-                if !column.is_empty() && self.line(book, spot).is_some_and(|line| line.kind == Kind::Picture && line.from == 0 && column.len() + line.to > self.setting.rows) { break; }
-                if !(column.is_empty() && self.is_blank(book, spot)) { column.push(spot); }
+                if !column.is_empty() && line.kind == Kind::Picture && line.from == 0 && used + line.to * line.high > self.setting.rows { break; }
+                if !(column.is_empty() && line.kind == Kind::Blank) { column.push(spot); used += line.high; }
                 next = self.after(book, spot);
+            }
+            // A title at the foot goes with what it is of.
+            if next.is_some_and(|next| next.line > 0 && !self.heads(book, next)) {
+                let own = column.iter().rposition(|&spot| !self.heads(book, spot) && !self.is_blank(book, spot)).map_or(0, |last| last + 1);
+                if own > 0 && column[own..].iter().any(|&spot| self.heads(book, spot)) { next = Some(column[own]); column.truncate(own); }
             }
             columns.push(column);
         }
@@ -129,7 +150,9 @@ impl Pager {
         // An empty line above the page is as good as on it.
         let mut was = self.top;
         while let Some(before) = self.before(book, was).filter(|&before| self.is_blank(book, before)) { was = before; }
-        let top = self.up_from(book, was, self.setting.rows * self.setting.columns);
+        let mut top = self.up_over(book, was, self.setting.rows * self.setting.columns);
+        // A line higher than the page is a page.
+        if top == was { top = self.before(book, was).unwrap_or(was); }
         let mut top = self.reaching(book, top, was);
         while top < was && self.is_blank(book, top) { match self.after(book, top) { Some(after) => top = after, None => break } }
         self.begin_at(book, top);
@@ -153,11 +176,13 @@ impl Pager {
     fn within(&mut self, book: &dyn Book, spot: Spot) -> usize { self.line(book, spot).map_or(0, |line| if line.kind == Kind::Picture { line.from } else { 0 }) }
 
     // `lines` lines back from `spot`, but not past the start of a chapter that begins a page, unless `spot` is it.
-    fn up_from(&mut self, book: &dyn Book, spot: Spot, lines: usize) -> Spot {
+    fn up_from(&mut self, book: &dyn Book, spot: Spot, mut lines: usize) -> Spot { self.up_while(book, spot, &mut |_| { let more = lines > 0; lines = lines.saturating_sub(1); more }) }
+    // As many of them as take no more than `high`.
+    fn up_over(&mut self, book: &dyn Book, spot: Spot, mut high: usize) -> Spot { self.up_while(book, spot, &mut |line| match high.checked_sub(line.high) { Some(left) => { high = left; true } None => false }) }
+    fn up_while(&mut self, book: &dyn Book, spot: Spot, more: &mut dyn FnMut(&Line) -> bool) -> Spot {
         let mut top = spot;
-        for _ in 0..lines {
-            if top != spot && top.line == 0 && !book.joined(top.chapter) { break; }
-            match self.before(book, top) { Some(before) => top = before, None => break }
+        while top == spot || top.line > 0 || book.joined(top.chapter) {
+            match self.before(book, top).filter(|&before| self.line(book, before).is_some_and(|line| more(&line))) { Some(before) => top = before, None => break }
         }
         top
     }
@@ -183,7 +208,8 @@ impl Pager {
     pub fn end(&mut self, book: &dyn Book) {
         let Some(chapter) = (0..book.chapters()).rev().find(|&chapter| !self.chapter(book, chapter).lines.is_empty()) else { return };
         let last = Spot { chapter, line: self.chapter(book, chapter).lines.len() - 1 };
-        let top = self.up_from(book, last, self.setting.rows * self.setting.columns - 1);
+        let own = self.line(book, last).map_or(1, |line| line.high);
+        let top = self.up_over(book, last, (self.setting.rows * self.setting.columns).saturating_sub(own));
         let top = if self.page_from(book, top).next.is_some() || self.within(book, top) > 0 { self.reaching(book, top, Spot { line: last.line + 1, ..last }) } else { top };
         self.back.clear();
         self.begin_at(book, top);
@@ -199,7 +225,7 @@ impl Pager {
     pub fn show(&mut self, book: &dyn Book, place: Place) {
         if self.shows(book, place) { return; }
         self.go(book, place);
-        let (was, mut top) = (self.top, self.up_from(book, self.top, (self.setting.rows / 4).min(3)));
+        let (was, mut top) = (self.top, self.up_over(book, self.top, (self.setting.rows / 4).min(3 * self.high())));
         // With lines above it a picture may not fit any more.
         while top < was && !self.page_from(book, top).columns.iter().flatten().any(|&shown| shown == was) { match self.after(book, top) { Some(after) => top = after, None => break } }
         self.begin_at(book, top);
