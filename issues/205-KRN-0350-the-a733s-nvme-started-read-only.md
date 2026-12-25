@@ -81,6 +81,8 @@ The same board run as 205-KRN-0375's, with the loader's stop of 205-PRT-0023:
 
 Evidence for this board and build (MC-12.1).
 
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). It is the merge of `claude/205-KRN-0375-retained-pcie-on-main` (c75af0585) with the kernel's other tasks. **Left:** the runs on the A733.
+
 ## Related
 
 - MOB's request to DRV: `issues/requests-DRV.md`, "Primary NVMe read-only bring-up" (on MOB's branch `codex/205-PRT-0021-a733-firstboot` from 234118e09).

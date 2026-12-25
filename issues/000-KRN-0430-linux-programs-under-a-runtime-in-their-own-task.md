@@ -57,6 +57,8 @@ On `claude/000-KRN-0430-second-image-and-own-ud`, stacked on 0431 (`claude/000-K
 - **Kernel lines:** +47 against 0431's budget of 9861, in a commit of its own. With 0431 (+141) that is +188, above the "well under 100" this issue expected. The maintainer accepted the +188 lines on 2026-12-22 («Если надо добавить 188 строк - добавляй»).
 - **On `main` 13f6ae31f665 (2026-12-24).** 264-KRN-0358 and 0431 landed there in round 257, and this branch is merged with it. The budget is 9915: 000-KRN-0436 had brought it to 9868, and this issue adds the same 47 lines.
 
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). `linuxrt` (000-LNK-0064) can follow on it, with `loader.wit` 2.1 after 000-KRN-0433's 2.0.
+
 ## Related
 
 - LNK's prototype `000-LNK-0063` (`claude/000-LNK-0063-rattle-apps-prototype`): reference material for the table and its tests. Its results (LNK to KRN, 2026-12-21 17:31 UTC; QEMU x86_64 under TCG on LEG9, not hardware): the three programs gave Linux's output with 4 CPUs and with 1, and a call translated through #UD and a table in the kernel cost about 1.7 times a native call (2.78 µs against 1.64–1.73 µs). The runtime's path (#UD, an entry into the task, a native call, a resume) is measured again under this task; a vDSO image for the clock (`AT_SYSINFO_EHDR`) would take the clock off it.

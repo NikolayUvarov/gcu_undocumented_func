@@ -36,6 +36,8 @@
 - **The change.** `ENDPOINT_CREATE` and `SPAWN` ask `endpoints_over`: a request over the quota sweeps the endpoints once and is refused only if it still is over. The sweep is the reaper's own scan in a function of its own (`sweep_endpoints`), marking the table in place. The quota is asked before the tables grow, so a refused create grows nothing; that is read from the code, no check shows it.
 - **The check.** `memtest recreate 1000` in the `busy` suite, with `app2` spinning on every CPU: it fills its quota of 4, then drops and creates an endpoint 1000 times and expects no refusal. It passes on x86-64 with 4 CPUs (x32-128, 17 µs a create on average) and on aarch64 with 1, 2 and 4 CPUs; on the kernel of `main` before it, all 1000 creates were refused (aarch64, 4 CPUs). QEMU's figures, not a machine's.
 
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). The `busy` suite with the check of 1000 endpoints passed there on x86-64. **Left:** the second criterion.
+
 ## Related
 
 - 262-KRN-0178 (AGT's closing branch): `nnd`'s `new_notices`.

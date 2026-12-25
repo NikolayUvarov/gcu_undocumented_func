@@ -1,8 +1,7 @@
-# 000-KRN-0443 — A blocked receive or interrupt wait ends when the capability it was made with goes, a send when nobody can receive it
+# 000-KRN-0443 — A blocked receive or interrupt wait ends when the capability it was made with goes, a send when nobody can receive it — done
+**Type:** kernel · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-3.5
 
-**Type:** kernel · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-24) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-3.5
-
-**Found by:** KRN, reading the code for [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.md)
+**Found by:** KRN, reading the code for [000-KRN-0428](../issues/000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.md)
 
 ## Problem
 
@@ -19,7 +18,7 @@ MC-3.5 asks that the fate of operations in progress be defined when authority go
 
 - [x] `ladybird_kernel` on x86-64 and aarch64, 4 CPUs, and on x86-64 with 1 CPU: a wait to receive ends when its capability is revoked, and when it is dropped; a wait to send ends when the endpoint's last capability is dropped.
 - [x] The `isolation` suite passes as it was, case `b` included (x86-64, 4 and 1 CPUs, and under x2APIC).
-- [ ] The landing gate passes.
+- [x] The landing gate passes.
 
 ## Tested
 
@@ -31,6 +30,10 @@ The first version ended a send as well when its capability went, and case `b` fa
 
 The end of an `IRQ_WAIT` is read from the code; no test covers it.
 
+## Resolution
+
+Landed in round 258 (`main` e586c2da8828, 2026-12-25). The capability checks of `ladybird_kernel` passed on both architectures, and the `isolation` suite on x86-64, in the landing gate `r258` of 71a9ab02d138, where all 57 groups passed. Three groups ran a second time there, for causes of their own.
+
 ## Related
 
-[000-KRN-0440](000-KRN-0440-a-dead-tasks-memory-goes-though-cpu-0-is-busy.md), on the same branch: the sweep runs within a bound though CPU 0 is busy.
+[000-KRN-0440](../issues/000-KRN-0440-a-dead-tasks-memory-goes-though-cpu-0-is-busy.md), on the same branch: the sweep runs within a bound though CPU 0 is busy.

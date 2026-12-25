@@ -148,6 +148,8 @@ queue, or change to the DMA grant. The board still refuses an enabled
 controller. A nonzero shutdown request or status also blocks the grant.
 KRN and PRT review of the ownership transition is outstanding.
 
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). It is the merge of `claude/205-KRN-0375-retained-pcie-on-main` (c75af0585) with the kernel's other tasks. **Left:** the runs on the A733. What a restart of the NVMe driver does to the SSD is [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md).
+
 ## Related
 
 - [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md): the PCIe host after the firmware.
