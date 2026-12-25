@@ -14,6 +14,9 @@ HEADER = re.compile(rb"^\s*[-=]{3,}\s*(?:LAST[ _-]*KMSG|LAST[ _-]*KERNEL[ _-]*(?
 BOUNDARY = re.compile(rb"^\s*[-=]{3,}")
 ATTACH = re.compile(rb"\bramoops(?:\.\d+)?:\s+attached\s+0x([a-f0-9]{1,16})@0x([a-f0-9]{1,16}),"
                     rb"\s*ecc:\s*(\d{1,6})/(\d{1,6})\b", re.I)
+RESERVE = re.compile(rb"\bramoops:\s+msm_reserve_ramoops_memory\b", re.I)
+RESERVED = re.compile(rb"\s+addr=0*b0000000,size=0*400000\s*", re.I)
+SPLIT = re.compile(rb"\s+record_size=0+,ftrace_size=0+\s*", re.I)
 
 
 class Refused(ValueError):
@@ -21,7 +24,8 @@ class Refused(ValueError):
 
 
 def summarize(lines):
-    size = count = attached = matches = restarts = 0
+    size = count = attached = attachment_line = restarts = 0
+    reservations = address = split = 0
     stock = denied = False
     bootloader = None
     for line in lines:
@@ -34,12 +38,21 @@ def summarize(lines):
         if b"Restarting system" in line:
             restarts += 1
             bootloader = count if b"bootloader" in line else None
+        for marker in RESERVE.finditer(line):
+            reservations += 1
+            if RESERVED.fullmatch(line, marker.end()):
+                address = count
+            if SPLIT.fullmatch(line, marker.end()):
+                split = count
         for match in ATTACH.finditer(line):
             attached += 1
             if (int(match[1], 16), int(match[2], 16), int(match[3]), int(match[4])) == (0x400000, 0xb0000000, 0, 0):
-                matches += 1
+                attachment_line = count
+    expected = attached == 1 and attachment_line > 0 and not denied
     return dict(bytes=size, lines=count, stock_build_seen=stock, denied=denied, attachments=attached,
-                expected_layout=attached == matches == 1 and not denied, restarts=restarts,
+                expected_layout=expected, reservation_lines=reservations,
+                reservation_agrees=expected and reservations == 2 and 0 < address < split < attachment_line,
+                restarts=restarts,
                 lines_after_bootloader_restart=None if bootloader is None else count - bootloader)
 
 

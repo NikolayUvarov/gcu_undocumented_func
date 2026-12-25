@@ -1178,7 +1178,11 @@ It never extracts members or prints console text. Delete the report
 and its device copy after the check. Keep only the summary.
 
 `expected_layout` means one matching attachment line and no reported
-access denial. Even a matching layout and a bootloader restart line
+access denial. `reservation_lines` counts Xiaomi's early reservation
+messages in the same console. `reservation_agrees` also requires a
+unique address and size line followed by zero record and ftrace sizes
+before the attachment. A missing early line leaves this check unresolved.
+Even a matching layout and a bootloader restart line
 need independent boot identity and timing checks before inferring
 survival over the specific RAM trial. This command authorizes no write.
 Run `python3 -B tools/nitrogen_probe/test_previous_console.py` on synthetic

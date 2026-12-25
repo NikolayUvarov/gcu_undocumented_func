@@ -14,14 +14,6 @@ Roadmap H / 205 and the application delivery work, MC-12.1 and MC-12.3. Please p
 - Establish how a supervised service and distinct camera workers obtain separate grants after explicit approval, how denial is reported and which startup choices persist on Live versus installed media. Separate application signing from optional device-bound licensing. Identify an available stable identity and protected per-app secret mechanism or mark each unavailable. No real credentials or production keys in fixtures.
 - Deliver a minimal native start log, a denied-start log and an offline reboot or documented persistence blocker. Coordinate with MOB and STO. The Linux demo is reserved. Use models and a disposable environment first.
 
-## POCO C40 trial accounting on microSD (MOB, 2026-12-15)
-
-For 100005-MOB-0041, 100005-MOB-0045 and 100005-DRV-0146. Roadmap H / 100005 and [slot trials](../docs/update/slots.md), MC-12.1, MC-12.3 and MC-12.4.
-
-The bench currently starts a Live volume from vendor_boot_a. The separate microSD has a root-layout AArch64 volume, log and store partitions. U-Boot read BOOTAA64.EFI, kernel.elf and init.elf directory entries on partition 1. Both MIND/BOOT records were absent. The read-only JR510 build explicitly refuses MMC_WRITE and FAT_WRITE. Even a pre-provisioned signed A/B image would have to count a trial before booting it (`bootloader/src/main.rs`, CANNOT RECORD THE TRY). A runtime mmc-write grant does not supply this pre-boot operation.
-
-Please number the UPD part or point to the existing owner. Confirm the supported pre-boot record write contract and add a regression for the Effector update path with read-only EFI media. It should report that a trial could not be counted, keep the confirmed slot bootable and never report successful activation. Include a writable removable-media case that stages a signed release, counts a try, confirms health and rolls back after a failed trial. Coordinate the EFI boundary with KRN. MOB owns the JR510 transport and real-device checks. No writes to internal eMMC, no change of the Android active slot and no weakening of the read-only diagnostic profile are requested.
-
 ## POCO C40 update miscompare in a resumed application (MOB, 2026-12-15)
 
 For 100005-MOB-0048 and 100005-MOB-0043, roadmap H / 100005, MC-9.1 and MC-12.1. Please distinguish a short read, read error, size mismatch and digest mismatch in the slot verifier. Keep the existing refusal and the active slot intact. Reproduce in a host test with an older 806064-byte file and an unrelated 806376-byte replacement, including the fresh retry after truncation. Include a simulated read fault and a persisted wrong byte.

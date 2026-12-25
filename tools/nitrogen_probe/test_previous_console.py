@@ -12,6 +12,8 @@ ATTACH = b"[    1] ramoops: attached 0x400000@0xb0000000, ecc: 0/0\n"
 BODY = b"Linux version 4.4.192-perf-g6859189\n" + ATTACH + b"reboot: Restarting system with command 'bootloader'\n"
 HEADER = b"------ LAST KMSG (/proc/last_kmsg) ------\n"
 PRIVATE = b"private text\n" + ATTACH.replace(b"0/0", b"1/2")
+RESERVE = b"[    0] ramoops: msm_reserve_ramoops_memory addr=b0000000,size=400000\n"
+SPLIT = b"[    0] ramoops: msm_reserve_ramoops_memory record_size=0,ftrace_size=0\n"
 
 
 def archive(entries):
@@ -81,6 +83,28 @@ class PreviousConsole(unittest.TestCase):
         result = console.inspect(archive([("last_kmsg", BODY + b"Restarting system\n")]))
         self.assertEqual(result["restarts"], 2)
         self.assertIsNone(result["lines_after_bootloader_restart"])
+
+    def test_check_reservation_only_in_the_previous_console(self):
+        payload = RESERVE + SPLIT + BODY
+        for name, data in (("console-ramoops", payload), ("bugreport-device.txt", HEADER + payload)):
+            result = console.inspect(archive([(name, data)]))
+            self.assertTrue(result["reservation_agrees"])
+            self.assertEqual(result["reservation_lines"], 2)
+            self.assertNotIn("b0000000", json.dumps(result))
+        data = archive([("bugreport-main.txt", RESERVE + SPLIT + HEADER + BODY)])
+        result = console.inspect(data)
+        self.assertEqual(result["reservation_lines"], 0)
+        self.assertTrue(result["expected_layout"])
+        self.assertFalse(result["reservation_agrees"])
+
+    def test_require_unique_ordered_reservation_and_attachment(self):
+        for early in (SPLIT, RESERVE, SPLIT + RESERVE, RESERVE * 2 + SPLIT, RESERVE + SPLIT * 2,
+                      RESERVE.replace(b"b0000000", b"a0000000") + SPLIT,
+                      RESERVE.replace(b"400000", b"4000000") + SPLIT,
+                      RESERVE + SPLIT.replace(b"=0", b"=10"), RESERVE + SPLIT + PRIVATE):
+            self.assertFalse(console.summarize((early + BODY).splitlines(True))["reservation_agrees"])
+        for stream in (BODY + RESERVE + SPLIT, RESERVE + SPLIT + BODY + b"Permission denied\n"):
+            self.assertFalse(console.summarize(stream.splitlines(True))["reservation_agrees"])
 
 
 if __name__ == "__main__":
