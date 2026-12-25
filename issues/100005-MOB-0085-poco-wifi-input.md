@@ -1,6 +1,6 @@
 # 100005-MOB-0085 — Touch selection and credential recovery on POCO Wi-Fi
 
-**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25, A136 saved profile and DHCP, physical touch correction pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
+**Type:** defect · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25, B137 saved profile and DHCP, physical touch correction pending) · **Blocked by:** physical touch and password correction · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 

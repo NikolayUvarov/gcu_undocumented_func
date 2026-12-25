@@ -2084,3 +2084,70 @@ including the ACK. Neither value measures airtime. Charge a recovered
 run to its final minute. OPEN RUN covers only completed losses still
 awaiting an ACK. Discard, postpone and link replacement break a run.
 No traffic identifiers or frame contents are collected.
+
+### B137 on SD56, delays during log collection (2026-12-25 UTC)
+
+B137 on the enrolled POCO C40, source 73196261f, same SD56
+kernel as A136. Rebuilt twice with identical bytes, signed with
+the test key. Package size 42,588,631, SHA-256
+`b26a3e0610b2609f0977fe86f0bb31d340782455007c9967d1c569c802705ac2`.
+The paired build passed 179 Effector, 127 radio and WLAN and 88
+WCN library tests. Nine changed files in separate archives were
+refused. AAVMF selected trial B137 and returned to A136 after
+nonconfirmation or tampering. fsck passed. These fallback checks
+used emulation only.
+
+Effector over USB updated the running phone once. BOOT1 sequence
+386 confirmed B137 with fallback A136, manifest 707bbc9173066085.
+With the saved UZ channel 8 profile, peer and keys were confirmed
+at 17.181 s and card 2 had DHCP at 17.497 s. Three times the
+LEG9 relay stopped and restarted while the physical cable supplied
+power. Each time collect one starting ring on USB, three on Wi-Fi
+with the relay absent, two after USB returns. The 18 rings grew
+successively on the same boot. The server accepted all nine
+wireless results. Request durations below include operator polling.
+
+| Pause | Wi-Fi requests (s) | USB requests after return (s) | Relay read deltas (bytes) | Card 0 default to agent pin check (s) |
+|---|---|---|---|---:|
+| 1 | 15.182, 15.710, 10.774 | 15.442, 6.493 | 88650, 81286 | 0.295 |
+| 2 | 15.619, 6.696, 19.619 | 10.989, 6.466 | 98145, 88809 | 1.388 |
+| 3 | 16.164, 109.188, 15.655 | 6.205, 11.347 | 112406, 125336 | 0.581 |
+
+On pauses 1 and 3 a heartbeat in progress failed once. The agent
+verified the pin over Wi-Fi 13.244 and 10.921 s after card 2
+became default. On pause 2 the idle TLS connection was renewed
+and the pin verified after 1.117 s. The relay pause does not test
+a physical unplug, loss of the access point, rejoin or touch input.
+
+Over the first ten complete minutes, card 2 and WLAN agreed on
+1,613 accepted frames. WLAN reported three held drops. The log
+does not distinguish the queue's drop reasons. WCN posted and
+completed 1,610 (1,444 ACK, 166 no ACK, no lost replies, discard
+or postpone). 1,017 ACKs were under 20 ms. All 166 no-ACK
+completions took at least 80 ms. The maximum individual delay
+was 392,987 us. Of 24,267 busy replies 360 repeated within the
+same millisecond. The completion stream contained 116 recovered
+runs. The third pause included 97 no-ACKs in 479 completions in
+minutes 7 and 8 combined, against 48 in 851 for minutes 0 to 6.
+
+| Longest run of minute | First post to next ACK (s) | Sum of pending time including that ACK (s) | No ACK count |
+|---|---|---:|---:|
+| 1 | 106.310300–112.328101 | 0.352685 | 2 |
+| 7 | 468.729377–474.761146 | 1.768516 | 6 |
+| 8 | 513.876831–521.046109 | 0.865498 | 3 |
+
+During the 63,649-byte collection, TCP reported 8,007 ms without
+an ACK ending at 521.166 s. Overlapping that interval was a 7.169 s
+run with 0.865 s pending. Most elapsed time between those posts
+and the final ACK was outside their pending times. This does not
+locate the missing time in TCP, the server or the AP, nor identify
+a particular radio frame with a socket. The agent reported
+`POST /api/commands/ack: Transport` at 471.887, 499.202 and
+530.163 s. It recorded acceptance at 555.292 s. The symptom is
+consistent with a stalled transfer and retry. The error does not
+distinguish the send deadline, TLS failure or response timeout.
+Keep the original absolute operation limit and never replay an
+unresolved frame. No change of transmit power or retry policy.
+
+Cumulative 626.308 s ring on LEG9, SHA-256
+`131908ae3037a17f0add614b66764b1891a5119eeeb7a8efc19c5a6cd17666db`.
