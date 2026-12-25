@@ -1,6 +1,6 @@
 # 266 — A reader for texts and books: plain text, FB2, EPUB, PDF, DOC and DOCX
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stages 1 to 5 done, 2026-12-25, but for a book's own fonts; 6 left) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stages 1 to 5 done, 2026-12-25; 6 left) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: a text reader, and a reader of books in FB2, EPUB, PDF, DOC and DOCX.
 
@@ -80,7 +80,8 @@ MIND Core can show a file, but it cannot read a book.
 - **The whole suites on all of it** (2026-12-24, merged with `main` of round 257 and with 257-APP-0287; QEMU x86-64 without KVM, 4 CPUs): `edit`, `tools`, `shell`, `tablet`, `wm`, `audio`, `vfs`, `store`, `normal` and `cameras` pass. No task of this issue had run them all.
 - **Scalable fonts and shaping,** which stages 5 and 6 waited for, are in libmind since 2026-12-25 ([256-APP-0324](../issues-done/256-APP-0324-scalable-fonts-in-libmind.done)).
 - **Stage 5, the page view:** done on 2026-12-25 but for a book's own fonts, [266-APP-0325](../issues-done/266-APP-0325-read-sets-its-pages-in-fonts.done): pages set in PT Serif with both edges even, two on a wide screen, in a `wm` window or on a screen of their own; the size and the paper chosen.
-- **Next:** the fonts that an EPUB book brings, then stage 6, PDF.
+  - The fonts that an EPUB book brings: done on 2026-12-25, [266-APP-0326](../issues-done/266-APP-0326-read-uses-the-fonts-a-book-brings.done), hidden ones and WOFF 1.0 too; F sets the book in the reader's fonts.
+- **Next:** stage 6, PDF, in five tasks: files opened (266-APP-0328), pages drawn (0329, 0330), shown in `read` (0331), their text searched and reflowed (0332), and the packings of scanned pages (0333).
 
 ## Acceptance criteria
 
