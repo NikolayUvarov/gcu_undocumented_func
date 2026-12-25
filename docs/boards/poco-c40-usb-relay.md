@@ -202,3 +202,33 @@ The last radio sample had 44 data completions without ACK out of
 256. TCP logged receive gaps of 8362 and 5001 ms. A short trial of
 relay withdrawal does not establish physical connector behavior or
 sustained Wi-Fi throughput.
+
+## B135 journal failure during installation (2026-12-25 UTC)
+
+On SD56 B135 after 112884 seconds of uptime, the first A136 operation
+failed with `io`. The following ring request failed with `journal`.
+The endpoint remained available. The health command reported 30
+services and empty parentheses for the journal step. With the local
+reboot grant on, native reboot returned `journal`. The gateway
+accepted the explicit exec reboot. Confirmed B135 started again,
+removed the incomplete MIND/A/INSTALL, and returned a fresh ring.
+The block store printed the same 3281 blocks and CORRUPT=5 DAMAGED=9
+as on the earlier B135 boot. The counters concern the separate store,
+not a diagnosis of the journal's filesystem. The identical signed
+release later installed and confirmed A136. The cause of the first
+I/O error remains unknown.
+
+Private evidence SHA-256 on LEG9
+
+- Failed operation `680c255a825c99d1371aa7a374aa0071a025cee55c7847fb1e01ec1a3a9c4bee`
+- Health reply `246503a131d1a63b858535fd334fce4034f5fedaecc76c3490d18daf31fa0417`
+- Recovered B135 ring `94ddc7485279d9edc493a33cc328bc6b8d16479c6f4d23169992c2472f381dfb`
+
+The SD56 agent reduces a runtime journal rewrite to a boolean.
+This loses the failure detail on that path. A full history can reach
+the rewrite path when an expired, acknowledged record is evicted.
+52f4ea627 preserves the failed replacement step and file error.
+On LEG9 the faulting adapter exercised open, write, short write,
+flush, removal and promotion with 64 records. In each case admission
+stopped and restart recovered the intact old or new history.
+The adapter does not identify which step failed on the phone.

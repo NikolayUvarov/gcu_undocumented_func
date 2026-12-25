@@ -26,3 +26,11 @@ Leave native reboot and ACK policy to EFF for review.
 
 801-EFF-0048, 801-EFF-0038, message 7cdaa17a4 and
 [the USB relay](../docs/boards/poco-c40-usb-relay.md).
+
+## Progress on 2026-12-25 UTC
+
+[The failure and recovery](../docs/boards/poco-c40-usb-relay.md#b135-journal-failure-during-installation-2026-12-25-utc)
+are recorded. At 52f4ea627 release builds for AArch64 and x86_64 passed,
+followed by 179 tests in 17 Effector host suites including 13 journal
+gate tests. No new admission or restart authority. EFF review, the
+first I/O cause and a hardware run with diagnostics remain open.
