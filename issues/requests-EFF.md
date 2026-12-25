@@ -291,3 +291,11 @@ the difference between native reboot and exec reboot when the journal
 fails, reported in 7cdaa17a4. MOB is implementing the missing error
 detail. Please confirm the expected policy and ACK semantics of native
 recovery before changing admission.
+
+## POCO ACK transport phase, 2026-12-25
+
+B137 reported three generic ACK POST transport failures before
+acceptance of one ring. MOB takes the limited diagnostics for
+[100005-MOB-0090](100005-MOB-0090-poco-ack-phase.md) as a blocker
+under the owner's delegation. Please review the phase and cause
+labels. No longer timeout, admission change or new retry.

@@ -16,3 +16,21 @@ pub fn selected(mut defaults: impl Iterator<Item = (u8, bool)>) -> Option<u8> {
 pub fn renew(opened: Option<u8>, selected: Option<u8>) -> bool {
     selected.is_some() && opened != selected
 }
+
+// Fixed labels only. No URL, TLS data or command contents enter this diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction { Send, Receive }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure { Deadline, Stopped, TlsTimeout, Tls, Ipc }
+
+pub fn check(now: u64, deadline: u64, stopped: impl FnOnce() -> bool) -> Result<(), Failure> {
+    if now >= deadline { return Err(Failure::Deadline); }
+    if stopped() { return Err(Failure::Stopped); }
+    Ok(())
+}
+
+pub fn diagnostic(paired: bool, last: impl FnOnce() -> bool, direction: Direction, cause: Failure)
+    -> Option<(Direction, Failure)> {
+    (paired && !last()).then_some((direction, cause))
+}
