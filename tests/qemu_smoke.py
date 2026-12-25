@@ -26244,6 +26244,8 @@ def socket_and_tls_reserve_check(args, disk, cpu, certificates):
             image, _, _ = raw_fat_image(Path(temp), extra=extra)
             vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, rtc="utc", extra=card)
             try:
+                # The lease first: before it the stack has no route and netcheck rightly says NoNetwork (000-NET-0138).
+                require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.2.15"), "[NETSTACK] DHCP 10.0.2.15/24")
                 # Stop timed before saturating the pools so it restarts cleanly into 100% full application pools.
                 vm.command("svc stop timed")
                 # 1. Single client hits its 24-socket per-client bound and closes cleanly.
