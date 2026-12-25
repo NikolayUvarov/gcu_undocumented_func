@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), direct observation and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -446,5 +446,14 @@ reproduced and passed all 20 emulator controls and 23 host tests.
 The v5 launcher installed over v4. PRT and KRN received the exact
 package hash in 18213faf2. PRT and KRN approved exactly one attempt (34d5dccac) and reproduced
 the package (4f70ddf02). Timing rules are fixed in 7a85f6a88. All
-2,008 original public card files matched. A foreground tap is still
-needed before the attempt. Android is still the default.
+2,008 original public card files matched. The owner confirmed the attempt on screen.
+
+### Physical RAM init, 2026-12-25 UTC
+
+Both predeclared measurements of the [return to Android](../docs/boards/xiaomi-mi-max3.md#physical-ram-init-return-2026-12-25-utc)
+fell in the checked 39 s path. UTC median 44.808 s, raw 43.406 s.
+The 2,063 public files on the card matched before and after. This
+provides indirect evidence of the EL0 task. Android stays the
+default. No second jump, desktop or autonomous boot. Reported to
+PRT and KRN in c416003b6. Direct observation and a removable
+boot path remain open.
