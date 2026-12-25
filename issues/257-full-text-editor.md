@@ -57,7 +57,8 @@ What a full editor has and `edit` has not:
 - **Step 2, whole lines and brackets:** done in [257-APP-0307](../issues-done/257-APP-0307-lines-and-brackets-in-edit.done) (2026-12-25): indentation by the file's own step, comments, lines duplicated, deleted, moved, joined and sorted, letters' case, the pairs of brackets and new lines that go by them.
 - **Step 2, columns and several cursors:** done in [257-APP-0308](../issues-done/257-APP-0308-columns-and-several-cursors.done) (2026-12-25): a block of columns, a cursor at each place that has the same, in each line or where Ctrl is pressed with the mouse; typing, deleting, moving, copying and pasting at all of them. That ends step 2.
 - **Step 5, the system clipboard:** done in [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done), before this issue's plan reached it.
-- **Step 3, large files by window:** done in [257-APP-0309](../issues-done/257-APP-0309-large-files-in-edit.done) (2026-12-25): a file over 8 MiB, up to 2 GiB, stays on the disk and is read as it is needed, in `edit` and in `fm`'s editor. One of 65 MiB was opened, changed and saved in QEMU. Left of step 3: the hex mode.
+- **Step 3, large files by window:** done in [257-APP-0309](../issues-done/257-APP-0309-large-files-in-edit.done) (2026-12-25): a file over 8 MiB, up to 2 GiB, stays on the disk and is read as it is needed, in `edit` and in `fm`'s editor. One of 65 MiB was opened, changed and saved in QEMU.
+- **Step 3, the hex mode:** done in [257-APP-0310](../issues-done/257-APP-0310-hex-mode-in-edit.done) (2026-12-25): the bytes of a file of any size shown, typed over or inserted, searched, replaced and copied, beside its text in the other pane if wanted. That ends step 3.
 
 ## Acceptance criteria
 
