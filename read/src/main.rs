@@ -3,7 +3,8 @@
 // read: a reader of texts (266-APP-0274). It shows a text a page at a time, its lines joined into paragraphs, in the
 // encoding it finds, and keeps the place and the marks of each text it was given. FB2 books show their titles, emphasis,
 // verse, notes, contents (266-APP-0275) and pictures (266-APP-0276), and so do EPUB books (266-APP-0278), DOCX
-// documents (266-APP-0279) and those of Word 97 to 2003 (266-APP-0280). Its pages are set in fonts (266-APP-0325).
+// documents (266-APP-0279) and those of Word 97 to 2003 (266-APP-0280). Its pages are set in fonts (266-APP-0325). Those of
+// PDF files are drawn as the file has them (266-APP-0331).
 extern crate alloc;
 
 mod archive;
@@ -27,18 +28,19 @@ mod flow;
 mod fonts;
 mod formats;
 mod hyphen;
+mod inputs;
 mod keep;
 mod layout;
+mod leafing;
 mod letters;
 mod looks;
 mod making;
 mod numbers;
 mod page;
 mod pages;
-// Not used yet: files are opened by 266-APP-0331.
-#[allow(dead_code)]
 mod pdf;
 mod pictures;
+mod sheets;
 mod text;
 mod typeset;
 mod view;
@@ -55,13 +57,15 @@ use mind::charset;
 use mind::fs::{own, File};
 use mind::input::KeyOrPointer;
 use pages::Pager;
-use view::{Act, Reading, View};
+use view::{Act, Leaves, Reading, View};
 
 // A screen of its own, and its own directory for what it keeps of each text; it only reads the user's files.
-mind::request!(REQUEST_OWN, memory: 96);
+mind::request!(REQUEST_OWN, memory: 320);
 
 /// The largest text taken: it is held whole.
 const LARGEST: usize = 32 << 20;
+/// The largest PDF file: scanned books are large, and nothing of one is held twice.
+const LARGEST_PDF: usize = 128 << 20;
 /// The place is kept when no key came for so long after a page was turned.
 const KEEP_MS: usize = 2000;
 /// A record of a text, at most.
@@ -71,31 +75,40 @@ const WORDS: usize = 48;
 /// Places gone from, to come back to.
 const CAME: usize = 100;
 
+/// What was opened, and why nothing was.
+enum Opened { Text(Reading), Leaves(Leaves) }
+pub enum Trouble { /** It wants a password, or another one. */ Locked, Said(String) }
+impl From<String> for Trouble { fn from(why: String) -> Self { Trouble::Said(why) } }
+
 /// A text's name without the directories.
 pub fn title(path: &str) -> &str { path.rsplit(['/', ':']).next().unwrap_or(path) }
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
-    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip), an EPUB book without protection (.epub), a DOCX document (.docx, .docm, .dotx) or one of Word 97 to 2003 (.doc, .dot) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from. + and - make the letters larger and smaller, T changes the paper (cream, white, night), V shows the text in the screen's cells and back. The fonts an EPUB book brings are used, also packed as WOFF and hidden by the book's name; F sets it in the reader's own and back. S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
-    let path = mind::process::args_str().trim();
+    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip), an EPUB book without protection (.epub), a DOCX document (.docx, .docm, .dotx), one of Word 97 to 2003 (.doc, .dot) or a PDF file (.pdf) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from. + and - make the letters larger and smaller, T changes the paper (cream, white, night), V shows the text in the screen's cells and back. The fonts an EPUB book brings are used, also packed as WOFF and hidden by the book's name; F sets it in the reader's own and back. S lists the texts read, Q or Esc closes.\nA PDF file shows its pages as they are, one under another: ↑ and ↓ and the wheel move them, a finger or the mouse drags them, + and - change their size, W shows them as wide as the screen, whole, or at a size to read, R turns them, ← and → turn a page or move along one wider than the screen, and G takes a page, or how far through with %. A locked file asks for its password. Its words are not looked for yet.\nTab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
+    let mut path = String::from(mind::process::args_str().trim());
     let windowed = mind::windowed::requested();
-    let mut opened = None;
-    if !path.is_empty() {
-        opened = match open(path) {
-            Ok(reading) => Some(Ok(reading)),
-            Err(why) => { mind::println!("[READ] {}: {}", path, why.to_uppercase()); if !windowed { mind::process::exit_with(1); } Some(Err(format!("{}: {}", title(path), why))) }
-        };
-    }
+    let mut opened = (!path.is_empty()).then(|| open(&path, ""));
+    if matches!(opened, Some(Err(Trouble::Said(_)))) && !windowed { mind::process::exit_with(1); }
     let Some(mut view) = View::open(boot, looks()) else { mind::println!("[READ] NO SCREEN"); return };
+    let mut tried = false;
     loop {
         let closed = match opened.take() {
-            Some(Ok(reading)) => read(&mut view, reading),
-            Some(Err(why)) => { view.said = why; false }
+            Some(Ok((Opened::Text(reading), name))) => read(&mut view, (reading, name)),
+            Some(Ok((Opened::Leaves(leaves), name))) => leafing::read(&mut view, leaves, &name),
+            Some(Err(Trouble::Locked)) => {
+                if let Some(password) = view.password(title(&path), if tried { "that is not its password" } else { "" }, &mut || next(usize::MAX)) {
+                    (opened, tried) = (Some(open(&path, &password)), true);
+                    continue;
+                }
+                false
+            }
+            Some(Err(Trouble::Said(why))) => { view.said = format!("{}: {}", title(&path), why); false }
             None => false,
         };
         if closed { break; }
-        let Some(path) = shelf(&mut view) else { break };
-        opened = Some(open(&path).map_err(|why| { mind::println!("[READ] {}: {}", path, why.to_uppercase()); format!("{}: {}", title(&path), why) }));
+        let Some(chosen) = shelf(&mut view) else { break };
+        (opened, path, tried) = (Some(open(&chosen, "")), chosen, false);
     }
     mind::input::pointer(false);
     mind::println!("[READ] DONE");
@@ -104,7 +117,10 @@ fn main(boot: &'static BootInfo) {
 fn bytes(path: &str) -> Result<Vec<u8>, String> {
     let failed = |error| match error { mind::fs::Error::NotFound => String::from("no such file"), error => format!("cannot be read: {:?}", error) };
     let file = File::open(path).map_err(failed)?;
-    if file.size() > LARGEST { return Err(format!("larger than {} MB; view shows it", LARGEST >> 20)); }
+    let mut head = [0u8; 1024];
+    let begun = file.read_at(0, &mut head).map_err(failed)?;
+    let most = if pdf::file::File::is(&head[..begun]) { LARGEST_PDF } else { LARGEST };
+    if file.size() > most { return Err(format!("larger than {} MB{}", most >> 20, if most == LARGEST { "; view shows it" } else { "" })); }
     let mut bytes = alloc::vec![0u8; file.size()];
     let mut done = 0;
     while done < bytes.len() {
@@ -115,11 +131,19 @@ fn bytes(path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn open(path: &str) -> Result<(Reading, String), String> {
+// Opens a text or a PDF file, which may want a password; what it is not opened for is said in the log.
+fn open(path: &str, password: &str) -> Result<(Opened, String), Trouble> {
+    let opened = opened(path, password);
+    match &opened { Ok(_) => {} Err(Trouble::Locked) => mind::println!("[READ] {}: LOCKED, {}", path, if password.is_empty() { "A PASSWORD IS ASKED FOR" } else { "NOT WITH THIS PASSWORD" }), Err(Trouble::Said(why)) => mind::println!("[READ] {}: {}", path, why.to_uppercase()) }
+    opened
+}
+
+fn opened(path: &str, password: &str) -> Result<(Opened, String), Trouble> {
     let bytes = bytes(path)?;
     let (size, name) = (bytes.len(), keep::name(&bytes));
     let mut kept = record(&name).unwrap_or_default();
     kept.path = String::from(path);
+    if pdf::file::File::is(&bytes) { return Ok((Opened::Leaves(leafing::open(bytes, path, password, kept)?), name)); }
     let book = formats::book(bytes, kept.charset, kept.as_is, LARGEST)?;
     kept.name = book.name();
     let mut pager = Pager::new();
@@ -128,7 +152,7 @@ fn open(path: &str) -> Result<(Reading, String), String> {
     mind::println!("[READ] OPEN {}: {} BYTES, {}, {}, {} MARKS", path, size, book.charset().name(), how, kept.marks.len());
     if book.damaged() > 0 { mind::println!("[READ] {} PLACES OF IT ARE NOT WELL FORMED", book.damaged()); }
     if !book.remark().is_empty() { mind::println!("[READ] {}", book.remark().to_uppercase()); }
-    Ok((Reading { title: if kept.name.is_empty() { String::from(title(path)) } else { kept.name.clone() }, book, pager, kept, hit: None }, name))
+    Ok((Opened::Text(Reading { title: if kept.name.is_empty() { String::from(title(path)) } else { kept.name.clone() }, book, pager, kept, hit: None }), name))
 }
 
 // What is kept of a text; a program run by its path has no directory for it.
@@ -160,22 +184,27 @@ fn keeps(reading: &mut Reading) -> bool {
     own::given() && (!reading.kept.marks.is_empty() || reading.pager.place() != Place::default() || reading.pager.page(&*reading.book).next.is_some())
 }
 
-fn keep(reading: &mut Reading, name: &str) {
+fn store(reading: &mut Reading, name: &str) {
     if !keeps(reading) { return; }
     reading.kept.place = reading.pager.place();
     reading.kept.thousandths = reading.pager.thousandths(&*reading.book);
-    if let Err(error) = own::write(name, reading.kept.text().as_bytes()) { mind::println!("[READ] THE PLACE IS NOT KEPT: {:?}", error); }
+    record_kept(&reading.kept, name);
 }
 
-// When a text is opened its record becomes the latest, and the oldest are left out past the most there may be.
-fn first(reading: &mut Reading, name: &str) {
-    if !keeps(reading) { return; }
+/// A text's record is written.
+pub fn record_kept(kept: &Kept, name: &str) { if let Err(error) = own::write(name, kept.text().as_bytes()) { mind::println!("[READ] THE PLACE IS NOT KEPT: {:?}", error); } }
+
+/// When a text is opened its record becomes the latest, and the oldest are left out past the most there may be.
+pub fn first(kept: &mut Kept, name: &str) {
     let all = records();
     let latest = all.iter().map(|one| one.1.seen).max().unwrap_or(0);
-    reading.kept.seen = mind::rtc::unix_time().unwrap_or(0).max(latest + 1);
+    kept.seen = mind::rtc::unix_time().unwrap_or(0).max(latest + 1);
     for (old, _) in all.iter().filter(|one| one.0 != name).skip(keep::TEXTS - 1) { let _ = own::remove(old); }
-    keep(reading, name);
+    record_kept(kept, name);
 }
+
+/// How pages look is kept.
+pub fn keep_looks(looks: &Looks) { if own::given() { if let Err(error) = own::write(looks::FILE, looks.text().as_bytes()) { mind::println!("[READ] HOW PAGES LOOK IS NOT KEPT: {:?}", error); } } }
 
 // The text is read until it is closed (true), or the texts read before are asked for.
 fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
@@ -184,7 +213,7 @@ fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
     view.begin();
     let (mut words, mut came, mut shown, mut unkept) = (String::new(), Vec::new(), None, false);
     view.draw(&mut reading);
-    first(&mut reading, &name);
+    if keeps(&mut reading) { first(&mut reading.kept, &name); }
     loop {
         for font in reading.pager.said() { mind::println!("[READ] {}", font); }
         let place = reading.pager.place();
@@ -195,18 +224,18 @@ fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
             mind::println!("[READ] AT {}:{}, {}.{} %", place.chapter, place.at, far / 10, far % 10);
         }
         let Some(input) = next(if unkept { KEEP_MS } else { usize::MAX }) else {
-            if unkept { keep(&mut reading, &name); unkept = false; } else { view.draw(&mut reading); }
+            if unkept { store(&mut reading, &name); unkept = false; } else { view.draw(&mut reading); }
             continue;
         };
         let act = match input { KeyOrPointer::Key(key) => { view.said.clear(); view.key(key) } KeyOrPointer::Pointer(p) => view.pointer(p) };
         let Some(act) = act else { if matches!(input, KeyOrPointer::Pointer(p) if p.buttons == 0 && p.wheel == 0) { view.settle(); } else { view.draw(&mut reading); } continue };
         view.said.clear();
         match act {
-            Act::Quit | Act::Shelf => { keep(&mut reading, &name); view.title("read"); return act == Act::Quit; }
+            Act::Quit | Act::Shelf => { store(&mut reading, &name); view.title("read"); return act == Act::Quit; }
             Act::Cells | Act::Larger | Act::Smaller | Act::Paper | Act::Fonts => { view.said = looked(view, act, !reading.book.fonts().is_empty()); view.begin(); }
             _ => view.said = asked(view, &mut reading, act, &mut words, &mut came),
         }
-        if matches!(act, Act::Typed | Act::Mark | Act::Remove(_) | Act::Take(_) | Act::Lines) { keep(&mut reading, &name); }
+        if matches!(act, Act::Typed | Act::Mark | Act::Remove(_) | Act::Take(_) | Act::Lines) { store(&mut reading, &name); }
         view.draw(&mut reading);
     }
 }
@@ -224,7 +253,7 @@ fn looked(view: &mut View, act: Act, own: bool) -> String {
         _ => if looks.step(act == Act::Larger) { format!("letters of {} pixels", looks.size) } else { String::from(if act == Act::Larger { "there are no larger letters" } else { "there are no smaller letters" }) },
     };
     mind::println!("[READ] {}", said.to_uppercase());
-    if own::given() { if let Err(error) = own::write(looks::FILE, looks.text().as_bytes()) { mind::println!("[READ] HOW PAGES LOOK IS NOT KEPT: {:?}", error); } }
+    keep_looks(looks);
     said
 }
 
@@ -322,7 +351,8 @@ fn asked(view: &mut View, reading: &mut Reading, act: Act, words: &mut String, c
             said = String::from(match text.lines() { Lines::AsIs => "lines as the file has them", Lines::Joined => "lines joined into paragraphs", _ => "the file has a paragraph a line" });
         }
         Act::Back => match came.pop() { Some(place) => pager.go(text, place), None => said = String::from("no jump to go back from") },
-        Act::Quit | Act::Shelf | Act::Cells | Act::Larger | Act::Smaller | Act::Paper | Act::Fonts => {}
+        // The last ones are of PDF files.
+        Act::Quit | Act::Shelf | Act::Cells | Act::Larger | Act::Smaller | Act::Paper | Act::Fonts | Act::Password | Act::Whole | Act::Turn | Act::Side(_) | Act::Pan(..) | Act::Slide(_) => {}
     }
     // A jump can be gone back from.
     if pager.place() != from && matches!(act, Act::Home | Act::End | Act::Go(_) | Act::Typed | Act::Again | Act::Before | Act::Take(_) | Act::Links | Act::Follow(_) | Act::There) {
@@ -377,8 +407,8 @@ fn found(text: &dyn Book, pager: &mut Pager, hit: &mut Option<find::Hit>, words:
     String::from(match (round, back) { (false, _) => "", (true, false) => "found from the beginning on", (true, true) => "found from the end back" })
 }
 
-// A number of percent, with a tenth or without, in thousandths.
-fn thousandths(text: &str) -> Option<usize> {
+/// A number of percent, with a tenth or without, in thousandths.
+pub fn thousandths(text: &str) -> Option<usize> {
     let text = text.trim().trim_end_matches('%').trim_end();
     let (whole, tenth) = text.split_once(['.', ',']).unwrap_or((text, "0"));
     let part: usize = if tenth.len() == 1 { tenth.parse().ok()? } else { return None };

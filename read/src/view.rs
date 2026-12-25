@@ -1,26 +1,29 @@
 //! read's screen (266-APP-0274), on its own or in a wm window: a page of the text under its name, how far it is, and over
 //! them, when they are asked for, the buttons, a question, a list or a note; and the texts read before. The page is set in
-//! fonts (266-APP-0325) or in the screen's cells; pictures are drawn in their own pixels in both (266-APP-0276).
+//! fonts (266-APP-0325) or in the screen's cells; pictures are drawn in their own pixels in both (266-APP-0276). The pages of
+//! a PDF file are drawn as it has them (266-APP-0331).
 use crate::buttons::{self, lines, place, Buttons, Press};
 use crate::book::{Block, Book, Lines, Look, Place, Tone};
 use crate::canvas::Canvas;
 use crate::charset;
 use crate::find::Hit;
-use crate::fonts::{mixed, Dots, Way};
+use crate::fonts::{mixed, Dots, Fonts, Way};
 use crate::keep::Kept;
 use crate::hyphen::Hyphens;
 use crate::layout::{Kind, Laid, Shown};
 use crate::looks::Looks;
 use crate::page::{self, Area, Colours, Drawn, Linked, Painted};
 use crate::pages::{self, Pager, Setting, BETWEEN};
+use crate::inputs::Inputs;
 use crate::pictures::Pictures;
+use crate::sheets::{Piece, Sheets};
 use crate::typeset::{self, Measures};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::abi::{BootInfo, POINTER_LEFT};
-use mind::input::Pointer;
+use mind::input::{KeyOrPointer, Pointer};
 use mind::keys::{Code, Key};
 use mind::tui::widgets::{dialog, input_dialog, Buttons as Foot, Edit, InputLine, ListState};
 use mind::tui::{Grid, Line, Rect, Style, Theme, DARK};
@@ -29,14 +32,18 @@ use mind::tui::{Grid, Line, Rect, Style, Theme, DARK};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     Next, Previous, Scroll(isize), Home, End,
-    /// Words to find, a part of the way to go to: asked for, and typed.
-    Find, Percent, Typed,
+    /// Words to find, a part of the way to go to, what a file is locked with: asked for, and typed.
+    Find, Percent, Password, Typed,
     Again, Before,
     Mark, Marks, Contents, Charsets, Lines, Back, Shelf, Quit,
     /// In fonts or in cells; the letters' size; the paper.
     Cells, Larger, Smaller, Paper,
     /// The book's own fonts, or ours alone.
     Fonts,
+    /// The pages of a PDF file: as wide as the screen or whole, turned, moved to a side by a part of the screen, moved by dots.
+    Whole, Turn, Side(isize), Pan(i32, i32),
+    /// As `Go`, while the bar is held.
+    Slide(usize),
     /// The notes and links of the page; one of them; the place of the note shown.
     Links, Follow(usize), There,
     /// A row of the list shown is taken, or removed.
@@ -47,6 +54,8 @@ pub enum Act {
 
 const READING: Buttons<Act> = &[("/ find", Act::Find), ("N next found", Act::Again), ("P found before", Act::Before), ("G go to %", Act::Percent), ("B back", Act::Back), ("M mark here", Act::Mark), ("L marks", Act::Marks),
     ("C contents", Act::Contents), ("O notes", Act::Links), ("E encoding", Act::Charsets), ("W lines of the file", Act::Lines), ("V fonts or cells", Act::Cells), ("F the book's fonts", Act::Fonts), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("T paper", Act::Paper), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
+const SHEETS: Buttons<Act> = &[("G go to page", Act::Percent), ("B back", Act::Back), ("M mark here", Act::Mark), ("L marks", Act::Marks), ("C contents", Act::Contents), ("O links", Act::Links), ("+ larger", Act::Larger), ("- smaller", Act::Smaller),
+    ("W width or whole", Act::Whole), ("R turn", Act::Turn), ("T paper", Act::Paper), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
 const SHELF: Buttons<Act> = &[("Enter read", Act::Take(0)), ("D forget", Act::Remove(0)), ("Q close", Act::Quit)];
 const MENU: &str = " Menu ";
 /// The button under a note.
@@ -55,6 +64,10 @@ const THERE: &str = "Enter goes there";
 const NOTE: usize = 60;
 /// Cells of the bottom line's percentage.
 const PERCENT: usize = 9;
+/// Dots a press may move by and be one still.
+const STILL: usize = 6;
+/// A page that takes longer to draw is waited for with what there is on the screen.
+const SOON_MS: u64 = 150;
 
 /// What is shown over the page.
 enum Over { Nothing, Menu, Asked(Act, InputLine), List(Act, Vec<String>, ListState), /** Its blocks, its lines, the first shown, and its place. */ Note(Vec<Block>, Option<Laid>, usize, Place), /** A picture alone, and its size. */ Look(usize, (usize, usize)) }
@@ -65,6 +78,12 @@ const CELL: (usize, usize) = (8, 16);
 /// The text being read.
 pub struct Reading { pub title: String, pub book: Box<dyn Book>, pub pager: Pager, pub kept: Kept, pub hit: Option<Hit> }
 
+/// The PDF file being read.
+pub struct Leaves { pub title: String, pub sheets: Sheets, pub kept: Kept, /** What was said not to be shown of it. */ pub missing: Vec<&'static str> }
+
+/// What the pointer holds: where it was pressed and was last, whether that was on the bar, and whether it moved.
+struct Grab { from: (usize, usize), last: (usize, usize), bar: bool, moved: bool }
+
 pub struct View {
     canvas: Canvas, over: Over, /** What became of the last thing asked, until the next. */ pub said: String, pub looks: Looks, shelf: ListState, button: Press,
     /// The links, the pictures and the bar of the page shown, and the row its foot begins at.
@@ -74,18 +93,23 @@ pub struct View {
     note: (Area, Area, usize),
     /// How the last page was set, as it was told.
     told: Option<Setting>,
+    /// Pages of a PDF file are shown; what the pointer holds there; the fonts of their foot.
+    leaves: bool, grab: Option<Grab>, fonts: Option<Fonts>,
 }
 
 impl View {
     pub fn open(info: &'static BootInfo, looks: Looks) -> Option<Self> {
         let canvas = Canvas::open(info, ((info.width * 5 / 8).clamp(320, 1200), (info.height * 3 / 4).clamp(240, 1000)), "read")?;
         let pictures = Pictures::new(under(&looks));
-        Some(Self { canvas, over: Over::Nothing, said: String::new(), looks, shelf: ListState::default(), button: Press::default(), shown: Painted::default(), below: 0, hyphens: Hyphens::new(), pictures, foot: Foot::default(), note: Default::default(), told: None })
+        Some(Self { canvas, over: Over::Nothing, said: String::new(), looks, shelf: ListState::default(), button: Press::default(), shown: Painted::default(), below: 0, hyphens: Hyphens::new(), pictures, foot: Foot::default(), note: Default::default(), told: None, leaves: false, grab: None, fonts: None })
     }
 
     pub fn title(&mut self, title: &str) { self.canvas.title(title); }
     /// Another text is read, or on other paper: the pictures are read again.
-    pub fn begin(&mut self) { self.pictures = Pictures::new(under(&self.looks)); }
+    pub fn begin(&mut self) { (self.pictures, self.leaves) = (Pictures::new(under(&self.looks)), false); }
+    /// The pages of a PDF file are read.
+    pub fn leaf(&mut self) { (self.leaves, self.grab, self.over) = (true, None, Over::Nothing); }
+    fn buttons(&self) -> Buttons<Act> { if self.leaves { SHEETS } else { READING } }
     fn grid(&self) -> Rect { Rect::new(0, 0, self.canvas.width / CELL.0, self.canvas.height / CELL.1) }
 
     /// Asks for words or a number.
@@ -140,6 +164,8 @@ impl View {
             _ => {}
         }
         let act = match key.code() {
+            Code::Right if self.leaves => Act::Side(1),
+            Code::Left if self.leaves => Act::Side(-1),
             Code::PageDown | Code::Right => Act::Next,
             Code::PageUp | Code::Left => Act::Previous,
             Code::Down => Act::Scroll(1),
@@ -154,7 +180,7 @@ impl View {
             _ if matches!(key.char(), Some('+' | '=')) => Act::Larger,
             _ if matches!(key.char(), Some('-' | '_')) => Act::Smaller,
             _ if key.is_ctrl('f') => Act::Find,
-            _ => { let letter = letter(key)?; READING.iter().find(|(text, _)| text.starts_with(letter))?.1 }
+            _ => { let letter = letter(key)?; self.buttons().iter().find(|(text, _)| text.starts_with(letter))?.1 }
         };
         self.over = Over::Nothing;
         Some(act)
@@ -163,8 +189,19 @@ impl View {
     /// A pointer event while a text is read: the wheel moves by lines; a press left of the middle goes a page back, right
     /// of it one on, in the middle shows the buttons, and on the bar at the bottom goes there.
     pub fn pointer(&mut self, p: Pointer) -> Option<Act> {
-        let press = self.button.down(p.buttons & POINTER_LEFT != 0);
+        let (down, buttons) = (p.buttons & POINTER_LEFT != 0, self.buttons());
+        let press = self.button.down(down);
         let (area, room, at) = (self.grid(), self.list_room(), self.canvas.at(&p));
+        // The page goes with the pointer; one that was let go where it was pressed is a press.
+        if let Some(grab) = &mut self.grab {
+            let (dx, dy) = (grab.last.0 as i32 - at.0 as i32, grab.last.1 as i32 - at.1 as i32);
+            grab.moved |= grab.from.0.abs_diff(at.0).max(grab.from.1.abs_diff(at.1)) > STILL;
+            let (moved, bar, from) = (grab.moved, grab.bar, grab.from);
+            if moved { grab.last = at; }
+            if !down { self.grab = None; }
+            if !moved { return if down || bar { None } else { self.pressed(from) }; }
+            return if (dx, dy) == (0, 0) { None } else if bar { Some(Act::Slide(self.along(at.0))) } else { Some(Act::Pan(dx, dy)) };
+        }
         // The cell of what is drawn in cells over the page.
         let (cols, x, y) = (area.w, at.0 / CELL.0, at.1 / CELL.1);
         if p.wheel != 0 {
@@ -178,9 +215,9 @@ impl View {
         if !press { return None; }
         match &mut self.over {
             Over::Menu => {
-                let from = (self.below / CELL.1).saturating_sub(lines(READING, cols));
+                let from = (self.below / CELL.1).saturating_sub(lines(buttons, cols));
                 self.over = Over::Nothing;
-                return if (from..self.below / CELL.1).contains(&y) { buttons::at(READING, cols, x, y - from) } else { None };
+                return if (from..self.below / CELL.1).contains(&y) { buttons::at(buttons, cols, x, y - from) } else { None };
             }
             Over::Asked(..) if self.foot.at(x, y).is_some() => return self.foot.answer(x, y).and_then(|key| self.key(key)),
             Over::Asked(..) => { if !area.centered(ASKED.0, ASKED.1).contains(x, y) { self.done(); } return None; }
@@ -200,11 +237,20 @@ impl View {
             Over::Look(..) => { self.over = Over::Nothing; return None; }
             Over::Nothing => {}
         }
+        let bar = at.1 >= self.below && self.shown.bar.contains(&at.0);
+        if self.leaves && (bar || at.1 < self.below) { self.grab = Some(Grab { from: at, last: at, bar, moved: false }); return bar.then(|| Act::Go(self.along(at.0))); }
+        self.pressed(at)
+    }
+
+    // How far through the text a place on the bar is, in thousandths.
+    fn along(&self, x: usize) -> usize { let bar = &self.shown.bar; x.clamp(bar.start, bar.end).saturating_sub(bar.start) * 1000 / bar.len().saturating_sub(1).max(1) }
+
+    // What a press on the page or its foot asks for.
+    fn pressed(&mut self, at: (usize, usize)) -> Option<Act> {
         if let Some(one) = self.shown.links.iter().find(|one| one.area.contains(at.0, at.1)) { return Some(Act::Follow(one.link)); }
         if at.1 >= self.below {
-            let bar = self.shown.bar.clone();
             if at.0 >= self.shown.menu { self.over = Over::Menu; return None; }
-            return bar.contains(&at.0).then(|| Act::Go((at.0 - bar.start) * 1000 / (bar.len() - 1).max(1)));
+            return self.shown.bar.contains(&at.0).then(|| Act::Go(self.along(at.0)));
         }
         let width = self.canvas.width;
         if at.0 < width / 3 { Some(Act::Previous) } else if at.0 >= width - width / 3 { Some(Act::Next) } else { self.over = Over::Menu; None }
@@ -235,8 +281,69 @@ impl View {
         self.canvas.point();
     }
 
+    /// The pages of a PDF file that are in sight and what is over them. Those not drawn yet are drawn, unless a key or a press
+    /// comes first; the screen before stays while that takes no longer than a moment.
+    pub fn draw_leaves(&mut self, leaves: &mut Leaves, inputs: &mut Inputs) {
+        self.compose_leaves(leaves);
+        let mut shown = None;
+        while let Some(piece) = leaves.sheets.missing(false) {
+            let until = (shown.is_none()).then(|| mind::time::monotonic_ns() / 1_000_000 + SOON_MS);
+            if !leaf(leaves, &mut self.canvas, inputs, piece, until) { break; }
+            self.compose_leaves(leaves);
+            if leaves.sheets.missing(false).is_some() { self.canvas.show_all(); shown = Some(()); }
+        }
+        self.canvas.show_all();
+        self.canvas.point();
+    }
+
+    /// Draws what is below the screen, until something comes.
+    pub fn draw_ahead(&mut self, leaves: &mut Leaves, inputs: &mut Inputs) {
+        while let Some(piece) = leaves.sheets.missing(true) { if !leaf(leaves, &mut self.canvas, inputs, piece, None) { break; } }
+    }
+
+    /// Lays the pages out for the screen as it is now.
+    pub fn fit(&mut self, leaves: &mut Leaves) {
+        self.canvas.resized();
+        let (width, foot) = (self.canvas.width, page::low(self.canvas.width, self.canvas.height, self.looks.size));
+        if leaves.sheets.resize((width, foot.y)) { mind::println!("[READ] PAGES AT {} % ON {}x{} DOTS", leaves.sheets.percent(), width, foot.y); }
+    }
+
+    fn compose_leaves(&mut self, leaves: &mut Leaves) {
+        self.fit(leaves);
+        let (width, height, size, colours) = (self.canvas.width, self.canvas.height, self.looks.size, self.looks.sheet());
+        let foot = page::low(width, height, size);
+        let mut to = Dots { dots: self.canvas.pixels(), width, height };
+        self.shown = leaves.sheets.paint(&mut to, self.fonts.get_or_insert_with(Fonts::new), foot, size, colours, &mut leaves.kept.marks.iter().map(|mark| mark.place), &self.said);
+        self.below = foot.y;
+        self.compose_over(None);
+    }
+
+    /// Asks what a file is locked with; `said`: what became of the last answer. None when it is given up.
+    pub fn password(&mut self, name: &str, said: &str, next: &mut dyn FnMut() -> Option<KeyOrPointer>) -> Option<String> {
+        self.begin();
+        self.said = String::from(said);
+        self.ask(Act::Password, "");
+        let mut told = String::from(name);
+        loop {
+            self.canvas.resized();
+            let theme = DARK;
+            let high = self.canvas.height;
+            self.canvas.pixels().fill(theme.panel.bg);
+            (self.shown, self.told, self.below) = (Painted::default(), None, high);
+            let width = self.canvas.width.saturating_sub(2 * CELL.0);
+            if !self.said.is_empty() { told = format!("{}: {}", name, self.said); }
+            self.canvas.text(CELL.0, CELL.1, width, &told, theme.accent.fg);
+            self.compose_over(None);
+            self.canvas.show_all();
+            self.canvas.point();
+            let act = match next() { Some(KeyOrPointer::Key(key)) => self.key(key), Some(KeyOrPointer::Pointer(p)) => self.pointer(p), None => continue };
+            if act == Some(Act::Typed) { self.said.clear(); return self.done().map(|(_, typed)| typed); }
+            if !matches!(self.over, Over::Asked(..)) { self.said.clear(); return None; }
+        }
+    }
+
     // The colours of what is over the page.
-    fn theme(&self) -> Theme { if self.looks.page { over(self.looks.colours()) } else { DARK } }
+    fn theme(&self) -> Theme { if self.leaves { over(self.looks.sheet()) } else if self.looks.page { over(self.looks.colours()) } else { DARK } }
 
     // The page and what is over it.
     fn compose(&mut self, reading: &mut Reading) {
@@ -275,6 +382,12 @@ impl View {
             self.below = rows.saturating_sub(1) * CELL.1;
         }
         self.pictures_in(theme.dim.fg);
+        self.compose_over(Some(reading));
+    }
+
+    // What is over the page.
+    fn compose_over(&mut self, reading: Option<&mut Reading>) {
+        let (theme, buttons, leaves) = (self.theme(), self.buttons(), self.leaves);
         let mut cursor = None;
         let mut over = core::mem::replace(&mut self.over, Over::Nothing);
         match &mut over {
@@ -282,26 +395,29 @@ impl View {
             Over::Menu => {
                 let below = self.below / CELL.1;
                 self.canvas.dialog(|grid| {
-                    let high = lines(READING, grid.cols);
+                    let high = lines(buttons, grid.cols);
                     let from = below.saturating_sub(high);
                     grid.fill(Rect::new(0, from, grid.cols, high), ' ', theme.dialog);
-                    for (x, line, text, _) in place(READING, grid.cols) { button(grid, x, from + line, text, theme.dialog, &theme); }
+                    for (x, line, text, _) in place(buttons, grid.cols) { button(grid, x, from + line, text, theme.dialog, &theme); }
                 });
             }
             Over::Asked(what, line) => {
-                let (title, prompt) = if *what == Act::Find { ("Find", "Words to find, in any case:") } else { ("Go to", "How far through the text, in %:") };
-                let (at, foot) = self.canvas.dialog(|grid| input_dialog(grid, title, prompt, line, ASKED.0, &theme));
+                let (title, prompt) = match what { Act::Find => ("Find", "Words to find, in any case:"), Act::Password => ("Password", "What the file was locked with:"), _ if leaves => ("Go to", "A page, or how far through in %:"), _ => ("Go to", "How far through the text, in %:") };
+                // A password is not shown, and its cursor is at the end.
+                let mut hidden = InputLine::new();
+                if *what == Act::Password { for _ in line.as_str().chars() { hidden.insert('*'); } }
+                let (at, foot) = self.canvas.dialog(|grid| input_dialog(grid, title, prompt, if *what == Act::Password { &mut hidden } else { line }, ASKED.0, &theme));
                 (cursor, self.foot) = (Some(at), foot);
             }
             Over::List(what, rows, state) => self.canvas.dialog(|grid| {
                 let area = list_area(grid.area(), rows);
-                let inner = dialog(grid, match what { Act::Marks => "Marks: Enter goes, D removes", Act::Contents => "Contents", Act::Links => "Notes and links", _ => "Encoding" }, area.w, area.h, &theme);
+                let inner = dialog(grid, match what { Act::Marks => "Marks: Enter goes, D removes", Act::Contents => "Contents", Act::Links if leaves => "Links", Act::Links => "Notes and links", _ => "Encoding" }, area.w, area.h, &theme);
                 state.scroll(rows.len(), inner.h);
                 for (y, (index, row)) in rows.iter().enumerate().skip(state.top).take(inner.h).enumerate() {
                     grid.text_padded(inner.x, inner.y + y, row, inner.w, if index == state.selected { theme.selected } else { theme.dialog });
                 }
             }),
-            Over::Note(blocks, laid, top, _) => self.note = if self.looks.page { self.note_page(reading, blocks, laid, top) } else { let hyphens = &self.hyphens; self.canvas.dialog(|grid| note_cells(grid, blocks, laid, top, hyphens)) },
+            Over::Note(blocks, laid, top, _) => if let Some(reading) = reading { self.note = if self.looks.page { self.note_page(reading, blocks, laid, top) } else { let hyphens = &self.hyphens; self.canvas.dialog(|grid| note_cells(grid, blocks, laid, top, hyphens)) } },
         }
         self.over = over;
         if let Some((x, y)) = cursor { self.canvas.screen().fill(x * CELL.0, y * CELL.1 + CELL.1 - 2, CELL.0, 2, theme.input.fg); }
@@ -430,6 +546,28 @@ impl View {
 
     /// The pointer drawn where it is now (a window's manager draws its own).
     pub fn settle(&mut self) { self.canvas.point(); }
+}
+
+// Draws a part of a page, as long as nothing comes, and says so; whether it is there. The canvas is shown if it takes longer
+// than `until`.
+fn leaf(leaves: &mut Leaves, canvas: &mut Canvas, inputs: &mut Inputs, piece: Piece, until: Option<u64>) -> bool {
+    let started = mind::time::monotonic_ns();
+    let held = core::cell::RefCell::new((canvas, inputs, until));
+    let (there, missing) = leaves.sheets.draw(piece, &|| {
+        let (canvas, inputs, until) = &mut *held.borrow_mut();
+        if until.is_some_and(|until| mind::time::monotonic_ns() / 1_000_000 >= until) { canvas.show_all(); *until = None; }
+        !inputs.come(&mut || canvas.point())
+    });
+    if !there { return false; }
+    let ([left, top, right, bottom], (width, height)) = (piece.area, piece.size);
+    let part = if (right - left) as usize == width && (bottom - top) as usize == height { String::new() } else { format!(", {}x{} AT {}:{}", right - left, bottom - top, left, top) };
+    mind::println!("[READ] PAGE {}: {}x{} DOTS{}, DRAWN IN {} MS", piece.page + 1, width, height, part, (mind::time::monotonic_ns() - started) / 1_000_000);
+    for what in missing {
+        if leaves.missing.contains(&what) { continue; }
+        mind::println!("[READ] PAGE {} IS NOT SHOWN WHOLE: {}", piece.page + 1, what.to_uppercase());
+        leaves.missing.push(what);
+    }
+    true
 }
 
 // What a picture that is clear in places lies on: the page, if it is light, as the paper it was drawn for.
