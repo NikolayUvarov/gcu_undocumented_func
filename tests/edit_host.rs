@@ -16,6 +16,8 @@ mod fs;
 mod chooser;
 #[path = "../edit/src/buffer.rs"]
 mod buffer;
+#[path = "../edit/src/origin.rs"]
+mod origin;
 #[path = "../edit/src/document.rs"]
 mod document;
 #[path = "../edit/src/editor.rs"]
@@ -222,7 +224,7 @@ fn replacing_all_matches_a_byte_vector() {
         b.marks = (0..5).map(|_| random(text.len() + 1)).filter(|&at| boundary(at)).collect();
         let want: Vec<usize> = b.marks.iter().map(|at| moved[at]).collect();
         let mut next = places.iter();
-        let count = b.replace_all(&text, 0, &mut |out| Ok(next.next().map(|&(start, end, new)| { out.extend_from_slice(new.as_bytes()); (start, end) }))).unwrap();
+        let count = b.replace_all(&mut |_, out| Ok(next.next().map(|&(start, end, new)| { out.extend_from_slice(new.as_bytes()); (start, end) }))).unwrap();
         assert_eq!((count, b.text()), (places.len(), model.clone()), "round {round}");
         most = most.max(count);
         assert_eq!(b.marks, want, "round {round}: {places:?}");
@@ -241,7 +243,7 @@ fn replacing_all_matches_a_byte_vector() {
     // Nothing left of what there was.
     let mut b = Buffer::new(vec![b'a'; 1000]);
     let mut at = 0;
-    assert_eq!(b.replace_all(&vec![b'a'; 1000], 0, &mut |_| { at += 1; Ok((at <= 1000).then_some((at - 1, at))) }), Ok(1000));
+    assert_eq!(b.replace_all(&mut |_, _| { at += 1; Ok((at <= 1000).then_some((at - 1, at))) }), Ok(1000));
     assert_eq!((b.text(), b.line_count(), b.byte(0)), (Vec::new(), 1, None));
     b.insert(0, b"x", false).unwrap();
     b.undo(); b.undo();
@@ -254,9 +256,9 @@ fn what_is_refused_changes_nothing() {
     let mut b = Buffer::new(text.clone());
     // Stopped after some of them; and one that would make it too large, at once or by all of them together.
     let mut left = 700;
-    assert_eq!(b.replace_all(&text, 0, &mut |out| { left -= 1; out.push(b'x'); if left == 0 { Err(Refused::Stopped) } else { Ok(Some((3 * (700 - left), 3 * (700 - left) + 1))) } }), Err(Refused::Stopped));
+    assert_eq!(b.replace_all(&mut |_, out| { left -= 1; out.push(b'x'); if left == 0 { Err(Refused::Stopped) } else { Ok(Some((3 * (700 - left), 3 * (700 - left) + 1))) } }), Err(Refused::Stopped));
     let mut at = 0;
-    assert_eq!(b.replace_all(&text, 0, &mut |out| { at += 3; out.resize(100_000, b'x'); Ok((at < 3000).then_some((at, at + 1))) }), Err(Refused::TooLarge));
+    assert_eq!(b.replace_all(&mut |_, out| { at += 3; out.resize(100_000, b'x'); Ok((at < 3000).then_some((at, at + 1))) }), Err(Refused::TooLarge));
     assert_eq!(b.insert(0, &vec![b'x'; buffer::LIMIT], false), Err(Refused::TooLarge));
     assert_eq!((b.text(), b.modified(), b.undo(), b.history()), (text.clone(), false, None, b.history()));
     // It grows on the way over the limit and ends below it.
@@ -264,7 +266,7 @@ fn what_is_refused_changes_nothing() {
     long[0] = b'b';
     let mut b = Buffer::new(long.clone());
     let mut turn = 0;
-    let grown = b.replace_all(&long, 0, &mut |out| { turn += 1; match turn { 1 => { out.resize(200, b'c'); Ok(Some((0, 1))) } 2 => Ok(Some((1000, 2000))), _ => Ok(None) } });
+    let grown = b.replace_all(&mut |_, out| { turn += 1; match turn { 1 => { out.resize(200, b'c'); Ok(Some((0, 1))) } 2 => Ok(Some((1000, 2000))), _ => Ok(None) } });
     assert_eq!((grown, b.len()), (Ok(2), buffer::LIMIT - 100 - 801));
     // The saved text comes back by undo, even after the rest was forgotten.
     let mut b = Buffer::new(b"one".to_vec());
@@ -530,6 +532,8 @@ fn find_replace_goto_and_menu() {
     // F1: the keys.
     e.key(f(1));
     assert!(e.status().contains("DIALOG=HELP"));
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen.iter().any(|line| line.contains("words")) && screen.iter().any(|line| line.contains("then renames it.")) && screen.iter().any(|line| line.contains("[ OK ]")), "{screen:#?}");
     e.key(code(KEY_ESC));
     assert!(e.status().contains("DIALOG=NONE"));
 }
@@ -800,12 +804,13 @@ fn a_file_is_open_once_and_an_untouched_text_makes_way() {
     typed(&mut store, "a.txt");
     store.key(enter());
     assert_eq!((store.files().len(), store.file().path.as_str()), (2, "notes:docs/a.txt"));
-    // The files together are kept within a bound: lines count four bytes each.
-    let newlines = vec![b'\n'; 6 << 20];
-    e.open(newlines.clone(), "ram:lines.txt", false);
-    assert_eq!((e.files().len(), e.file().buffer.line_count()), (3, (6 << 20) + 1));
-    e.open(newlines, "ram:more.txt", false);
-    assert_eq!(e.files().len(), 3);
+    // The files together are kept within a bound.
+    for count in 3..7 {
+        e.open(vec![b'\n'; 7 << 20], &format!("ram:lines{count}.txt"), false);
+        assert_eq!((e.files().len(), e.file().buffer.line_count()), (count, (7 << 20) + 1));
+    }
+    e.open(vec![b'\n'; 7 << 20], "ram:more.txt", false);
+    assert_eq!(e.files().len(), 6);
     assert!(e.notice.as_deref().unwrap().contains("more than 32 MiB together"), "{:?}", e.notice);
 }
 
@@ -1291,7 +1296,7 @@ impl across::Files for Tree {
     }
     fn open(&mut self, path: &str) -> Result<Box<dyn tui::viewer::Source>, String> {
         self.opened.push(path.into());
-        if self.huge.iter().any(|huge| huge == path) { return Ok(Box::new(Piece(Vec::new(), buffer::LIMIT as u64 + 1))); }
+        if self.huge.iter().any(|huge| huge == path) { return Ok(Box::new(Piece(Vec::new(), buffer::LARGEST as u64 + 1))); }
         let text = self.files.iter().find(|(name, _)| name == path).map(|(_, text)| text.clone()).ok_or("cannot be opened")?;
         let size = text.len() as u64 + self.cut.iter().any(|cut| cut == path) as u64;
         Ok(Box::new(Piece(text, size)))
@@ -2449,4 +2454,326 @@ fn random_commands_at_several_cursors() {
         assert_eq!(text(&e), end, "round {round}: {pressed:?}");
     }
     assert!(most > 8, "{most}");
+}
+
+// ---- large files by window (257-APP-0309) ----
+
+/// A file on a disk: what it holds, whether it is still the one opened, and how often and how much of it was read at once.
+#[derive(Clone, Default)]
+struct OnDisk(std::rc::Rc<std::cell::RefCell<(Vec<u8>, bool, usize, usize)>>);
+impl OnDisk {
+    fn new(text: &[u8]) -> Self { let disk = Self::default(); disk.0.borrow_mut().0 = text.to_vec(); disk }
+    fn window(&self) -> Buffer { Buffer::window(Box::new(self.clone()), &mut |_, _| true).unwrap() }
+    fn spoil(&self) { self.0.borrow_mut().1 = true; }
+    fn reads(&self) -> usize { std::mem::take(&mut self.0.borrow_mut().2) }
+}
+impl origin::Origin for OnDisk {
+    fn size(&self) -> u64 { self.0.borrow().0.len() as u64 }
+    fn read(&mut self, offset: u64, out: &mut [u8]) -> usize {
+        let mut own = self.0.borrow_mut();
+        (own.2, own.3) = (own.2 + 1, own.3.max(out.len()));
+        if own.1 { return 0; }
+        let from = (offset as usize).min(own.0.len());
+        let n = out.len().min(own.0.len() - from);
+        out[..n].copy_from_slice(&own.0[from..from + n]);
+        n
+    }
+    fn same(&mut self) -> bool { !self.0.borrow().1 }
+}
+/// The text written into a new file that takes the old one's place, as the program does it; the old one is gone then.
+fn written(buffer: &mut Buffer, old: &OnDisk) -> OnDisk {
+    if !buffer.keep() { assert!(buffer.forget()); }
+    let new = OnDisk::default();
+    let ends = buffer.write(&mut |at, part| { let mut own = new.0.borrow_mut(); assert_eq!(own.0.len(), at); own.0.extend_from_slice(part); Ok(()) }, &mut |_, _| true).unwrap();
+    old.spoil();
+    old.0.borrow_mut().0.fill(b'\n');
+    buffer.written(Box::new(new.clone()), ends);
+    buffer.mark_saved();
+    new
+}
+fn dice(mut seed: u64) -> impl FnMut(usize) -> usize { move |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n.max(1) as u64) as usize } }
+
+// The same keys' work on a text in its file as on a byte vector: undone and made again past any number of saves.
+#[test]
+fn a_text_in_its_file_matches_a_byte_vector() {
+    let mut random = dice(0x9E37_79B9_7F4A_7C15);
+    let alphabet: [&[u8]; 6] = [b"a", b"\n", b"\r\n", "ж".as_bytes(), b"xyz", b"\xFF"];
+    let (mut saves, mut forgotten) = (0, 0);
+    for round in 0..12 {
+        let size = [0, 10, 3000, 5000, 40_000, 700_000][round % 6];
+        let mut original: Vec<u8> = Vec::new();
+        while original.len() < size { original.extend_from_slice(alphabet[random(if round > 5 { 6 } else { 2 })]); if random(400) == 0 { original.extend_from_slice(&[b'-'; 5000]); } }
+        let mut disk = OnDisk::new(&original);
+        let mut b = disk.window();
+        assert!(b.windowed() && b.line_count() == lines_of(&original).len());
+        let mut model = original;
+        let (mut history, mut future) = (vec![model.clone()], Vec::<Vec<u8>>::new());
+        for step in 0..400 {
+            match random(12) {
+                0..=3 => {
+                    let at = random(model.len() + 1);
+                    let data: Vec<u8> = (0..1 + random(3)).flat_map(|_| alphabet[random(6)].iter().copied()).collect();
+                    b.insert(at, &data, false).unwrap();
+                    model.splice(at..at, data);
+                    history.push(model.clone()); future.clear();
+                }
+                4..=6 if !model.is_empty() => {
+                    let start = random(model.len());
+                    let wide = if random(3) == 0 { model.len() / 2 } else { 6 };
+                    let end = (start + 1 + random(wide)).min(model.len());
+                    b.delete(start, end, false).unwrap();
+                    model.drain(start..end);
+                    history.push(model.clone()); future.clear();
+                }
+                7 if model.len() > 20 => {
+                    // Some places at once, one beside the other or far apart.
+                    let (mut places, mut at) = (Vec::new(), random(model.len()));
+                    let wide = [3, 60, 9000][random(3)];
+                    while at < model.len() && places.len() < 900 { let end = (at + random(4)).min(model.len()); places.push((at, end)); at = end + 1 + random(wide); }
+                    let mut next = places.iter();
+                    b.replace_all(&mut |_, out| Ok(next.next().map(|&place| { out.extend_from_slice(b"|\n"); place }))).unwrap();
+                    for &(start, end) in places.iter().rev() { model.splice(start..end, *b"|\n"); }
+                    history.push(model.clone()); future.clear();
+                }
+                8..=9 if history.len() > 1 => { b.undo().unwrap(); future.push(history.pop().unwrap()); model = history.last().unwrap().clone(); }
+                10 if !future.is_empty() => { b.redo().unwrap(); model = future.pop().unwrap(); history.push(model.clone()); }
+                11 if random(4) == 0 => {
+                    disk = written(&mut b, &disk);
+                    assert!(disk.0.borrow().0 == model && !b.modified());
+                    saves += 1;
+                }
+                11 if random(9) == 0 => { assert!(b.forget() && b.undo().is_none() && b.history() == 0); (history, future) = (vec![model.clone()], Vec::new()); forgotten += 1; }
+                _ => {}
+            }
+            assert_eq!(b.len(), model.len(), "round {round}, step {step}");
+            for _ in 0..4 {
+                let at = random(model.len() + 1);
+                assert_eq!(b.byte(at), model.get(at).copied());
+                let line = b.line_of(at);
+                assert!(b.line_start(line) <= at && (line + 1 == b.line_count() || b.line_start(line + 1) > at), "round {round}, step {step}");
+            }
+            if step % 40 == 0 { assert!(b.text() == model, "round {round}, step {step}"); let starts = lines_of(&model); assert_eq!(b.line_count(), starts.len()); for (line, &start) in starts.iter().enumerate() { if random(starts.len() / 200) == 0 { assert_eq!((b.line_start(line), b.line_of(start)), (start, line)); } } }
+        }
+        // All of it back, past the saves.
+        while history.len() > 1 { b.undo().unwrap(); history.pop(); }
+        assert!(b.text() == history[0] && b.undo().is_none() && !b.lost());
+    }
+    assert!(saves > 40 && forgotten > 3, "{saves} {forgotten}");
+}
+
+// Every key and command at random does the same to a text in its file as to one in memory.
+#[test]
+fn an_editor_by_window_does_what_one_in_memory_does() {
+    let mut random = dice(0xD1B5_4A32_D192_ED03);
+    let words = ["ab", "(", ")", "{ ", "}", " ", "  ", "\t", "\n", "\r\n", "жук", "Ab_1", "9", "\u{1F980}", "x\n\n", "ab ab\n"];
+    let keys = [both(KEY_UP), both(KEY_DOWN), shift(KEY_UP), shift(KEY_DOWN), shift(KEY_LEFT), shift(KEY_RIGHT), shift(KEY_HOME), shift(KEY_END), code(KEY_LEFT), code(KEY_RIGHT), code(KEY_UP), code(KEY_DOWN), code(KEY_PAGE_DOWN), code(KEY_PAGE_UP),
+                code(KEY_HOME), code(KEY_END), ctrl_code(KEY_LEFT), ctrl_code(KEY_RIGHT), ctrl_code(KEY_UP), ctrl_code(KEY_DOWN), ctrl_code(KEY_HOME), ctrl_code(KEY_END), code(KEY_BACKSPACE), code(KEY_DELETE), enter(), code(KEY_TAB), shift(KEY_TAB),
+                chr('a'), chr('}'), chr('я'), chr('('), ctrl('n'), ctrl('l'), ctrl('a'), ctrl('c'), ctrl('x'), ctrl('v'), ctrl('v'), ctrl('u'), ctrl('u'), ctrl('y'), ctrl('d'), ctrl('k'), ctrl('j'), ctrl(']'), code(KEY_ESC), fmod(7, MOD_SHIFT), fmod(7, MOD_ALT)];
+    let items = ["Capital letters", "Small letters", "All places like this", "Sort backwards", "Drop repeated ones", "Drop blanks at the ends", "Move up", "Join"];
+    let mut saves = 0;
+    for round in 0..200 {
+        let start: String = (0..random(if round % 10 == 0 { 9000 } else { 60 })).map(|_| words[random(words.len())]).collect();
+        let mut disk = OnDisk::new(start.as_bytes());
+        let mut pair = [Editor::new(start.into_bytes(), "ram:a.txt", false), Editor::new(disk.window(), "ram:a.txt", false)];
+        let sought = ["ab", "k$", "\\n\\n", "жук", "\\b"][random(5)];
+        for e in &mut pair { e.key(f(7)); typed(e, sought); if sought.contains(['\\', '$']) { option(e, "Regular expression"); } e.key(enter()); assert!(e.dialog.is_none()); }
+        let mut pressed = vec![format!("find {sought}")];
+        for _ in 0..80 {
+            let (item, key) = ((random(12) == 0).then(|| items[random(items.len())]), keys[random(keys.len())]);
+            if item.is_none() && key.code() == keys::Code::Esc && !pair[0].file().several() && pair[0].file().anchor.is_none() { continue; }
+            pressed.push(item.map_or_else(|| format!("{:?} {:?} {}{}", key.code(), key.char(), key.shift() as u8, key.ctrl() as u8), String::from));
+            for e in &mut pair { match item { Some(item) => chosen(e, item), None => { e.key(key); } } }
+            let [one, two] = &pair;
+            assert_eq!(all_shown(one), all_shown(two), "round {round}: {pressed:?}");
+            assert_eq!((one.status() + " BY=WINDOW", &one.notice), (two.status(), &two.notice), "round {round}: {pressed:?}");
+            if random(20) == 0 {
+                for e in &mut pair { assert_eq!(e.key(f(2)), Outcome::Save(String::from("ram:a.txt"))); }
+                disk = written(&mut pair[1].file_mut().buffer, &disk);
+                let len = pair[0].file().buffer.len();
+                for e in &mut pair { e.saved("ram:a.txt", Ok(len)); }
+                saves += 1;
+            }
+        }
+        let [one, two] = pair.each_mut().map(labels);
+        assert_eq!(one[1..23], two[1..23], "round {round}: {pressed:?}");
+    }
+    assert!(saves > 500, "{saves}");
+}
+
+// A line of megabytes: its columns are those of a plain count, wherever the cursor goes and whatever changes before it, and a
+// key at its end does not go through all of it.
+#[test]
+fn a_very_long_line_is_walked_in_parts() {
+    let mut random = dice(0x1234_5678_9ABC_DEF1);
+    let naive = |text: &[u8], start: usize, at: usize, tab: usize| { let (mut i, mut column) = (start, 0); while i < at { let (c, n) = buffer::decode(&text[..at], i); column = if c == '\t' { (column / tab + 1) * tab } else { column + 1 }; i += n; } column };
+    for windowed in [false, true] {
+        for round in 0..20 {
+            let mut text: Vec<u8> = (0..random(9000)).flat_map(|_| [b"a".as_slice(), b"\t", "жук".as_bytes(), b"\xD0", "🦀".as_bytes()][random(5)].iter().copied()).collect();
+            let head = b"first\n".to_vec();
+            text.splice(0..0, head);
+            text.extend_from_slice(b"\nlast");
+            let mut e = if windowed { Editor::new(OnDisk::new(&text).window(), "ram:a.txt", false) } else { Editor::new(text, "ram:a.txt", false) };
+            for step in 0..60 {
+                if random(3) == 0 { let (at, kinds) = (random(e.file().buffer.len() + 1), 4 + (random(5) == 0) as usize); e.file_mut().buffer.insert(at, [b"x".as_slice(), b"\t", b"\x90", "ж".as_bytes(), b"\n"][random(kinds)], false).unwrap(); }
+                let text = e.file().buffer.text();
+                let (at, tab) = (random(text.len() + 1), [4, 8][random(2)]);
+                let start = text[..at].iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+                let column = naive(&text, start, at, tab);
+                assert_eq!(e.file().column_of(at, tab), column, "round {round}, step {step}");
+                // The row begins in the same column that the cursor was put at.
+                e.tab = tab;
+                e.file_mut().go(at);
+                let (rows, _, cursor) = draw(&mut e, 40, 10);
+                let line = e.file().line() - e.file().top;
+                assert_eq!(cursor, Some((column - e.file().left, 1 + line)), "round {round}, step {step}");
+                let whole = &text[start..text[at..].iter().position(|&b| b == b'\n').map_or(text.len(), |end| at + end)];
+                let (mut cells, mut i) = (Vec::new(), 0);
+                while i < whole.len() { let (c, n) = buffer::decode(whole, i); if c == '\t' { let next = (cells.len() / tab + 1) * tab; cells.resize(next, ' '); } else { cells.push(c); } i += n; }
+                let wanted: String = (0..40).map(|x| cells.get(e.file().left + x).copied().unwrap_or(' ')).collect();
+                assert_eq!(rows[1 + line], wanted, "round {round}, step {step}");
+            }
+        }
+    }
+    // Eight megabytes in one line of a file.
+    let disk = OnDisk::new(&[b'a'; 8 << 20]);
+    let mut e = Editor::new(disk.window(), "ram:a.json", false);
+    e.key(code(KEY_END));
+    draw(&mut e, 80, 25);
+    disk.reads();
+    let started = std::time::Instant::now();
+    for _ in 0..100 { typed(&mut e, "b"); draw(&mut e, 80, 25); }
+    for _ in 0..50 { e.key(code(KEY_LEFT)); draw(&mut e, 80, 25); }
+    let reads = disk.reads();
+    assert!(reads < 4, "what is around the cursor was read already: {reads}");
+    e.key(code(KEY_HOME));
+    assert!(e.file().cursor == 0 && disk.reads() < 4);
+    e.key(ctrl_code(KEY_RIGHT));
+    println!("150 keys at the end of a line of 8 MiB: {:?}", started.elapsed());
+}
+
+// What is found in a large file, forwards and backwards, is what is found in one string.
+#[test]
+fn a_large_file_is_searched_both_ways() {
+    let mut random = dice(0xABCD_EF01_2345_6789);
+    for (pattern, regular) in [("жук", false), ("ab+c", true), ("^x.*$", true), ("c\\n+a", true), ("\\bend\\b", true), ("$", true), ("nowhere", false)] {
+        let mut text = String::new();
+        while text.len() < 300_000 { text.push_str(["ab", "abbbc", "c\n\na", "x end", " end ", "жук", "\n", "\r\n", "\n"][if random(500) == 0 { random(9) } else { 0 }]); }
+        if pattern == "nowhere" { text = "ab\n".repeat(100_000); }
+        let regex = query(pattern, regular).compile().unwrap();
+        let disk = OnDisk::new(text.as_bytes());
+        let mut buffer = disk.window();
+        for _ in 0..30 { let at = buffer.line_start(random(buffer.line_count())); buffer.insert(at, b"x\n", false).unwrap(); }
+        let text = buffer.text();
+        let (mut all, mut search) = (Vec::new(), regex::Search::new(&regex));
+        let mut next = search.find(&text, 0, &mut || false).unwrap();
+        while let Some(found) = next { all.push(found); next = search.after(&text, found.1, &mut || false).unwrap(); }
+        assert!(all.len() > 5 || pattern == "nowhere", "{pattern}: {}", all.len());
+        for _ in 0..60 {
+            let at = random(text.len() + 1);
+            let from = if random(2) == 0 && !all.is_empty() { all[random(all.len())] } else { (at, at) };
+            let after = regex::Search::new(&regex).after(&text, from.1, &mut || false).unwrap();
+            assert_eq!(find::find(&regex, &buffer, from, false, &mut || false).unwrap(), after.map(|found| (found, false)).or(all.first().map(|&found| (found, true))), "{pattern} after {from:?}");
+            let before = all.iter().rev().find(|&&found| found.1 <= from.0 && found != from);
+            assert_eq!(find::find(&regex, &buffer, from, true, &mut || false).unwrap(), before.map(|&found| (found, false)).or(all.last().map(|&found| (found, true))), "{pattern} before {from:?}");
+        }
+    }
+}
+
+// What would take more memory than there is, or needs the text in memory, is refused and said.
+#[test]
+fn what_a_large_file_does_not_allow_is_said() {
+    let line = b"one line of the log\n";
+    let disk = OnDisk::new(&line.repeat(1_000_000));
+    let mut e = Editor::new(disk.window(), "ram:a.log", false);
+    assert!(e.file().buffer.memory() < 1 << 20, "{}", e.file().buffer.memory());
+    let said = |e: &mut Editor| { let (rows, ..) = draw(e, 100, 25); rows[24].trim().to_string() };
+    e.key(ctrl('a'));
+    e.key(ctrl('c'));
+    assert_eq!(said(&mut e), "Too much at once: in a large file this is done with up to 8 MiB");
+    chosen(&mut e, "Sort backwards");
+    assert_eq!(said(&mut e), "Too much at once: in a large file this is done with up to 8 MiB");
+    assert!(!e.file().buffer.modified());
+    // Each of a million lines changed as one step: its parts stay in the file.
+    let started = std::time::Instant::now();
+    e.key(ctrl_code(KEY_HOME));
+    e.key(fmod(7, MOD_CTRL));
+    cleared(&mut e, "of the");
+    e.key(enter());
+    cleared(&mut e, "in a");
+    e.key(enter());
+    assert_eq!((said(&mut e).as_str(), e.file().buffer.len()), ("Replaced 1000000", 18_000_000));
+    assert_eq!((e.file().buffer.bytes(17_999_964, 18_000_000), e.file().buffer.line_count()), (b"one line in a log\n".repeat(2), 1_000_001));
+    println!("a million places replaced in {:?}, {} bytes of memory", started.elapsed(), e.file().buffer.memory());
+    e.key(ctrl('u'));
+    assert!(e.file().buffer.text() == line.repeat(1_000_000) && !e.file().buffer.modified());
+    // Most of it deleted and saved: what went is no longer kept.
+    e.key(ctrl('a'));
+    e.key(shift(KEY_UP));
+    e.key(code(KEY_DELETE));
+    assert_eq!(e.key(f(2)), Outcome::Save(String::from("ram:a.log")));
+    assert!(said(&mut e).contains("a.log: earlier changes can no longer be undone"));
+    let disk = written(&mut e.file_mut().buffer, &disk);
+    e.saved("ram:a.log", Ok(20));
+    assert_eq!((disk.0.borrow().0.as_slice(), e.file().buffer.modified()), (line.as_slice(), false));
+    // Some of it deleted and saved: it comes back.
+    let disk = OnDisk::new(&line.repeat(1_000_000));
+    let mut e = Editor::new(disk.window(), "ram:a.log", false);
+    let end = e.file().buffer.line_start(300_000);
+    e.file_mut().select(0, end);
+    e.key(code(KEY_DELETE));
+    typed(&mut e, "new\n");
+    assert_eq!(e.key(f(2)), Outcome::Save(String::from("ram:a.log")));
+    written(&mut e.file_mut().buffer, &disk);
+    e.saved("ram:a.log", Ok(1));
+    while e.file().buffer.undoable(false) { e.key(ctrl('u')); }
+    assert!(e.file().buffer.text() == line.repeat(1_000_000) && e.file().buffer.modified());
+}
+
+// A file that another program changed, or that cannot be read, is never saved over with what is not known of it.
+#[test]
+fn a_file_that_is_no_longer_the_one_opened() {
+    let line = b"one line of the log\n";
+    let whole = line.repeat(100_000);
+    let disk = OnDisk::new(&whole);
+    // Read to its end or not at all.
+    assert_eq!(Buffer::window(Box::new(disk.clone()), &mut |done, all| { assert_eq!(all, whole.len()); done < 1_000_000 }).err(), Some(Refused::Stopped));
+    let mut e = Editor::new(disk.window(), "ram:a.log", false);
+    typed(&mut e, "x");
+    draw(&mut e, 100, 25);
+    // Its start is still kept: a key there reads nothing, but a save asks first.
+    disk.spoil();
+    typed(&mut e, "y");
+    assert_eq!(e.key(f(2)), Outcome::Save(String::from("ram:a.log")));
+    let mut parts = 0;
+    assert_eq!(e.file().buffer.write(&mut |_, _| { parts += 1; Ok(()) }, &mut |_, _| true).err().as_deref(), Some(Refused::Lost.text()));
+    assert_eq!((parts, e.file().buffer.lost()), (0, true));
+    e.saved("ram:a.log", Err(String::from(Refused::Lost.text())));
+    assert_eq!(e.key(f(2)), Outcome::Redraw);
+    let rows = draw(&mut e, 100, 25).0;
+    assert!(rows[24].starts_with("The file was changed by another program or cannot be read"), "{rows:#?}");
+    typed(&mut e, "z");
+    assert!(e.file().buffer.modified() && e.file().buffer.len() == whole.len() + 2);
+    // Changed after all of it was read for the save.
+    let disk = OnDisk::new(&whole[..100_000]);
+    let buffer = disk.window();
+    let mut left = 1;
+    assert_eq!(buffer.write(&mut |_, _| { left -= 1; if left == 0 { disk.spoil(); } Ok(()) }, &mut |_, _| true).err().as_deref(), Some(Refused::Lost.text()));
+    // Stopped, or no room on the disk: the text is as it was.
+    let disk = OnDisk::new(&line.repeat(200_000));
+    let buffer = disk.window();
+    let mut told = Vec::new();
+    assert_eq!(buffer.write(&mut |_, _| Ok(()), &mut |done, all| { told.push((done, all)); done < 2 << 20 }).err().as_deref(), Some("stopped"));
+    assert_eq!(told, [(0, 4_000_000), (1 << 20, 4_000_000), (2 << 20, 4_000_000)]);
+    assert_eq!(buffer.write(&mut |at, _| if at == 0 { Ok(()) } else { Err(String::from("the disk is full")) }, &mut |_, _| true).err().as_deref(), Some("the disk is full"));
+    assert!(!buffer.lost());
+    // One not read to its end is not opened.
+    let disk = OnDisk::new(&whole);
+    disk.spoil();
+    assert_eq!(Buffer::window(Box::new(disk), &mut |_, _| true).err(), Some(Refused::Lost));
+    // The other keys go on without a panic in a text that is not known any more.
+    let disk = OnDisk::new(&whole);
+    let mut e = Editor::new(disk.window(), "ram:a.log", false);
+    disk.spoil();
+    for key in [ctrl_code(KEY_END), code(KEY_UP), code(KEY_PAGE_UP), code(KEY_HOME), ctrl_code(KEY_LEFT), ctrl_code(KEY_RIGHT), shift(KEY_DOWN), ctrl('c'), ctrl('n'), ctrl('n'), ctrl('l'), both(KEY_DOWN), ctrl(']'), ctrl('k'), ctrl('d'), ctrl('v'), ctrl('u')] { e.key(key); draw(&mut e, 100, 25); }
+    assert!(e.file().buffer.lost());
 }

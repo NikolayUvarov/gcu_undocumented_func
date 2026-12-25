@@ -6,8 +6,12 @@
 // run in the background.
 extern crate alloc;
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
+use edit::disk::{Lying, Progress};
+use fm::origin::Origin;
 use fm::fm::{Disk, Failure, Fm, Outcome, Place, Sink, Started, VolumeInfo};
 use fm::store::{Store, Volume, WithStore};
 use mind::cid::{Cid, Codec};
@@ -47,7 +51,8 @@ fn failure(error: Error) -> Failure {
     }
 }
 
-struct Vfs;
+// The screen is lent to it for how far long work is.
+struct Vfs { term: Rc<RefCell<Terminal>>, progress: Progress }
 
 // The most pages of 16 names the store: panel lists: 4096 names.
 const NAME_PAGES: usize = 256;
@@ -136,6 +141,8 @@ impl Disk for Vfs {
         Ok(entries)
     }
     fn open(&mut self, path: &str) -> Option<Box<dyn Source>> { File::open(path).ok().map(|file| Box::new(DiskFile(file)) as Box<dyn Source>) }
+    fn window(&mut self, path: &str) -> Option<Box<dyn Origin>> { Lying::open(path).ok().map(|file| Box::new(file) as Box<dyn Origin>) }
+    fn tell(&mut self, text: &str) { self.progress.show(&mut self.term.borrow_mut(), text); }
     // A script runs in the shell's window, on its authority, once the user agrees there (shell.wit `run`); without
     // the shell's commands (fm on the shell's screen) Enter says how to run it.
     fn script(&mut self, path: &str) -> Result<String, String> {
@@ -221,9 +228,10 @@ mind::entry!(main);
 fn main(info: &'static mind::BootInfo) {
     mind::about!("fm — file manager (Norton Commander keys): two panels over the boot disk (A:), the RAM disk (ram:) and, where mounted, log:, models:\nand the block store (store:: names as files, a copy there publishes one, a delete unpublishes it).\nUsage: fm [directory] (A:/data when it exists, else A:/; fm / for the root)\nEnter open, run, play a sound, read a text or a book or show a picture, F3 view, F4 edit, Shift+F4 new file, F5 copy, F6 move or rename, F7 new directory, F8 delete,\nF9 menu, F1 keys, F10 or Esc quit; Tab other panel, Ins mark, Alt+F1/F2 volume, Alt+F7 find, Ctrl+F3-F6 sort.\nTyping goes to the command line: Enter runs it (cd, edit, view, a program with arguments). Ctrl+O hides the panels,\nCtrl+F1/F2 the left/right one, Ctrl+P the other one. The mouse: a click puts the cursor on an entry, a double click\nopens it, a right click marks it, the wheel scrolls, a click on the key bar presses that key.\nIt may change ram:, log: and data/; other files open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_endpoint(Endpoint(SLOT_FILE)); }
-    let Some(mut term) = Terminal::open(info, "fm") else { return };
+    let Some(term) = Terminal::open(info, "fm") else { return };
+    let term = Rc::new(RefCell::new(term));
     let store = (mind::dev::cap_info(SLOT_BLOCKSTORE).0 == CAP_KIND_ENDPOINT).then(|| Volume::new(Remote));
-    let mut disk = WithStore { disk: Vfs, store };
+    let mut disk = WithStore { disk: Vfs { term: term.clone(), progress: Progress::default() }, store };
     // The viewer's window lives as long as the program; the viewer gives it back when it closes.
     let window: &'static mut [u8] = Box::leak(alloc::vec![0u8; 64 * 1024].into_boxed_slice());
     let mut fm = Fm::new(window, &mut disk);
@@ -240,14 +248,16 @@ fn main(info: &'static mind::BootInfo) {
     mind::println!("[FM] READY {}", fm.status());
     // The mouse (issue u001): on a screen the cell under it is shown inverted; in a window wm draws the pointer.
     mind::input::pointer(true);
-    term.show_pointer(true);
+    term.borrow_mut().show_pointer(true);
     loop {
         fm.modifiers = mind::input::modifiers();
+        let mut term = term.borrow_mut();
         let cursor = { let mut grid = term.grid(); fm.draw(&mut grid, &CLASSIC) };
         term.set_cursor(cursor);
         // In a window (wm, issue 088) the title says where the active panel is.
         term.set_title(&alloc::format!("fm {}", panel::display(&fm.panels[fm.active].path)));
         term.present();
+        drop(term);
         // While a job runs, keys are only looked at between slices, and the screen is drawn about every 100 ms.
         let input = if fm.busy() {
             let since = mind::time::uptime_ms();
