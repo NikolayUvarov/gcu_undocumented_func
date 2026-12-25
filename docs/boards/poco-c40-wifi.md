@@ -2005,3 +2005,39 @@ Private SHA-256
 - Wireless `30844a0c142dddcd97201eb8f8254dde186d36a2474532b1320e6144d6ab637c`
 - USB return `eac6695d8735fb4b9bf31cf99e7c1cf59d957604a259f87e917c7d3aea8b317b`
 - Later USB receipt `2fa3465dd690ad40bb79d8183688a70debb7d6534f5e10c622ea7df16f8adc3c`
+
+### A136 on SD56, two relay pauses (2026-12-25 UTC)
+
+The signed A136 update used USB. BOOT0 sequence 383 confirmed A
+with B135 retained. The owner-selected UZ profile on channel 8 was
+applied at 15.941 s, both keys confirmed at 17.631 s, first automatic
+join at 17.661 s and DHCP on card 2 at 28.369 s. No credential was
+edited. On the same boot, stop the host relay only, request three
+complete rings, resume it and collect twice. Repeat after several
+minutes with USB as default. Each log had the preceding bytes as an
+exact prefix and was checked against its server receipt.
+
+| Uptime on this boot (s) | Observation |
+|---|---|
+| 77.424 to 186.722 | Card 2 default. Three logs of 36761, 39584 and 41883 bytes in 15.559, 33.725 and 10.833 s. |
+| 187.391 | Idle TLS renewed for card 0. Two log requests saw 84216 and 87161 bytes read by the relay. |
+| 531.180 to 625.490 | Card 2 default. A heartbeat already in flight failed at 540.520. A new pinned connection appeared at 540.934. Three logs of 54134, 55204 and 57729 bytes in 15.128, 19.999 and 10.900 s. |
+| 626.003 | Idle TLS renewed for card 0. Relay reads increased by 103106 and 94782 bytes during requests for 59251 and 61380 bytes. |
+
+The transfer times include server polling and host retrieval. In the
+first 11 complete minutes the stack recorded 880 frames taken on
+card 2. WLAN replied taken 880 times. WCN posted and completed 880
+frames with 792 ACK and 88 no ACK. The aggregate completion time was
+30,906,935 microseconds with a peak of 251,809 microseconds. There
+were 10,950 busy replies, 195 in the same millisecond, and no lost
+replies or held drops. These are radio completions, not a measure of
+application loss. One series of nine no-ACKs took 1,463 ms to the
+next ACK. This build does not exercise physical USB removal, loss of
+the access point, profile correction by touch or a new catalog.
+
+The final cumulative ring on LEG9 had 61,380 bytes, SHA-256
+`790421fffdc3eb8739bf9be01ee4523b3dfaf9088129cc509bcf8f9b89039f5d`.
+The release SHA-256 was
+`42d3803b4847d2fead85726e7434b94d9219922a49b1f04eab6b7b109b755d0d`.
+The earlier [B119 update](#b119-confirmed-over-wi-fi-2026-12-22-utc)
+is the separate wireless installation result.

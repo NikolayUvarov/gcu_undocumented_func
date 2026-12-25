@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-24, B135 joined after association retry, M2 wait on host, loss and rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, A136 six Wi-Fi logs, AP loss and rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -640,3 +640,7 @@ sets of counters on the paired handset and verify wired recovery.
 ### B133 to B135, 2026-12-24 UTC
 
 [Handset evidence](../docs/boards/poco-c40-wifi.md#b135-on-sd56-one-wait-after-m2-loss-2026-12-24-utc) and [A134 comparison](../docs/boards/poco-c40-wifi.md#a134-on-sd56-two-handovers-2026-12-24-utc). Two earlier first boots stopped on missing pool release. After a separate reboot, A134 completed all 1,209 radio posts in 12 minutes, 180 without ACK. Five held drops accounted for the remaining accepted frames. B135 allows one wait after a retired M2 loss. The handset joined on a retry without entering this path.
+
+### A136, 2026-12-25 UTC
+
+[A136 handset evidence](../docs/boards/poco-c40-wifi.md#a136-on-sd56-two-relay-pauses-2026-12-25-utc). Two relay pauses succeeded. Of 880 WCN posts, 88 completed without an ACK. AP loss and rejoin still need a separate test.
