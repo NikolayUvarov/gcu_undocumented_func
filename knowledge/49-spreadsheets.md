@@ -122,6 +122,9 @@ Found with LibreOffice 24.2.7 on Linux, by files it wrote from cells given their
 - **A cell's style is made from another by name,** and says only what differs: `ce2` from `Default`, `Default` from `style:default-style` of the family `table-cell`. The usual font stands only in the last, so a reader that stops at `Default` loses it.
 - **A heading may take back what its parent has:** `fo:font-weight="normal"`, `fo:wrap-option="no-wrap"`, `style:use-window-font-color="true"` in place of a colour. These say something only where the parent says otherwise.
 - **`fo:border` and `fo:border-left`:** LibreOffice writes the first when all four sides are alike, else all four, `none` among them. A child's `fo:border` is in place of a parent's single sides.
+  - So `fo:border="none"` says something where the usual cell has a line at one side only. `calc` dropped it there until 259-APP-0306, and the cell got the line.
+  - **A line between two cells is said by both,** or by one of them. Programs differ in what they show if the two say different lines; `calc` shows the stronger one (double, thick, thin, broken), and takes the other away when a line is set by hand.
+  - Lines set by hand in `calc` (seven choices, all 15 sets of sides, with a usual cell that has lines and with one that has none) were read by LibreOffice and written again as `.ods` and as `.xlsx`: the lines of all 112 cells were the same in each of the eight files (259-APP-0306, 2026-12-24).
 - **The place in a column takes two attributes:** `style:text-align-source="fix"` of the cell and `fo:text-align="start|center|end"` of the paragraph. With `value-type` the value's own place holds, whatever the second says (ODF 1.3 part 3, 20.364).
 - **A font is named by `style:font-name`,** the name of a `style:font-face` in the same document; `content.xml` and `styles.xml` each have their own list. `fo:font-family` in the style itself, with no list, is read as well.
 - **Whole rows and columns:** a coloured column is `table:default-cell-style-name` of its `table:table-column`; a coloured row is one cell repeated to the last column.
@@ -210,6 +213,7 @@ From nine charts LibreOffice 24.2.7 made over UNO ([tests/data/calc/charts.ods](
 - **Two `workbookPr`** may be there, the second in an extension; only the first says from which year days are counted (`date1904`).
 - **The first two fills of a file are "none" and "gray125" whatever stands there.** So it is believed of Excel, and `calc` does so. Four of the workbooks have solid black as the first, and LibreOffice shows their plain cells black on black.
 - **A style's colour** may be a number of the theme with a tint. The theme's order is light 1, dark 1, light 2, dark 2, then the accents, not that of its document. `indexed` 64 and 65 are the screen's own two.
+- **A style (`xf`) says all of itself.** One without `alignment`, or with a border that has no lines, has none, also where the usual style (the first) has them. In an `.ods` such a style has what its parent has. `calc` took it that way for both until 259-APP-0306. None of the 142 workbooks showed it: found by a file of our own.
 - **Shared formulas** stand once; the others name its number, and their references go along.
 - **A formula over the sheet's edge.** In a rule for the whole of column A the cell above is `A1048576`: a sheet goes on at its other side. `calc` reads such a reference as the nearer way, and writes it so.
 - **Of a filter's rows** nothing says which were hidden by the filter and which by hand.

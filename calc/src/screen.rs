@@ -2,7 +2,7 @@
 //! clipboard and the files (259-APP-0291) are asked of the program with an [`Outcome`].
 use crate::abi::{KEY_DELETE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_PAGE_DOWN, KEY_UP, MOD_ALT, POINTER_LEFT};
 use crate::book::{Book, Look, GENERAL, WIDTH};
-use crate::cell_styles;
+use crate::cell_styles::{self, line_at, Edge, Kind as Drawn, Line, LINES_OFFERED};
 use crate::charset::Charset;
 use crate::chart::{Chart, CHARTS};
 use crate::charting::{self, Shown};
@@ -22,7 +22,7 @@ use crate::rules::{Dress, Dresser, Known, Paint, Rule, AREAS};
 use crate::ruling::{self, Which};
 use crate::sieve::{self, Sieve};
 use crate::text_form::TextForm;
-use crate::work::{area_name, is_general, By, Clip, Done, Find, Place, What, Whole, Work};
+use crate::work::{area_name, is_general, By, Clip, Done, Find, Place, What, Whole, Work, PLACES};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -50,7 +50,7 @@ const FILE: [&str; 7] = ["New", "Open  F3", "Save  F4", "Save as  Shift+F4", "Wh
 const EDIT: [&str; 13] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste values only", "Paste formats only", "Clear  Del", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Replace  Ctrl+F7", "Go to  F5"];
 const INSERT: [&str; 10] = ["Rows above", "Columns before", "Take rows out", "Take columns out", "Fill down  Ctrl+D", "Fill right  Ctrl+R", "Series down  Alt+D", "Series right  Alt+R", "Name for the cells", "Charts  F11"];
 const SHEET: [&str; 8] = ["New sheet", "Rename", "Remove", "Move left", "Move right", "Next  F6", "Previous  Shift+F6", "Names"];
-const FORMAT: [&str; 10] = ["Numbers and dates  F8", "Look: letters, place, colours  Shift+F8", "Bold  Ctrl+B", "Italic", "By conditions", "Column width", "Hide columns", "Hide rows", "Show hidden in the selection", "As usual"];
+const FORMAT: [&str; 11] = ["Numbers and dates  F8", "Look: letters, place, colours  Shift+F8", "Bold  Ctrl+B", "Italic", "Lines around cells", "By conditions", "Column width", "Hide columns", "Hide rows", "Show hidden in the selection", "As usual"];
 const DATA: [&str; 7] = ["Sort", "Smallest first by this column", "Largest first by this column", "Filter on / off  Ctrl+L", "Filter by this column  Alt+Down", "Show all rows", "Filter again"];
 const VIEW: [&str; 5] = ["Keep the rows above and columns before", "Formulas in cells / their values", "Decimal point / comma", "Compute again  Shift+F9", "Keys  F1"];
 const ITEMS: [&[&str]; 7] = [&FILE, &EDIT, &INSERT, &SHEET, &FORMAT, &DATA, &VIEW];
@@ -81,7 +81,7 @@ const HELP: [&str; 20] = [
 /// The formats offered.
 const FORMATS: [&str; 18] = [GENERAL, "0", "0.00", "#,##0", "#,##0.00", "0%", "0.00%", "0.00E+00", "$#,##0.00", "#,##0.00 €", "yyyy-mm-dd", "dd.mm.yyyy", "d mmmm yyyy", "dddd, d mmmm", "hh:mm", "hh:mm:ss", "[h]:mm:ss", "@"];
 
-enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>), /** The look the cursor's cell had. */ Look(Face), /** The rule of this number, or a new one for these cells. */ Rule(Option<usize>, Area, Which), /** The chart it was, and whether it is new. */ Chart(Rc<Chart>, bool) }
+enum Asked { SaveAs, Goto, Width, NewSheet, SheetName, Name, Find, Replace, /** The table to be sorted, and the selected cells alone if they are fewer. */ Sort(Area, Option<Area>), /** The look the cursor's cell had. */ Look(Face), Lines, /** The rule of this number, or a new one for these cells. */ Rule(Option<usize>, Area, Which), /** The chart it was, and whether it is new. */ Chart(Rc<Chart>, bool) }
 enum Dialog { Help, Form(Asked, Form), /** Formats, and one of the user's own. */ Formats(ListState, Form), /** The sheet's rules after a line for a new one. */ Rules(ListState), /** Conditions to choose from. */ Conditions(ListState), /** The sheet's charts after a line for a new one. */ Charts(ListState), /** One as text. */ Chart(Box<Shown>), Names(ListState), Remove(usize), Choose(Chooser),
     /** Which rows are shown by a column. */ Sieve(Box<Sieve>), /** How a text is read. */ Text(Box<TextForm>),
     /** The book has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** What the file at this path will not have. */ Loses(String, Vec<String>, usize), /** What of the file is not shown. */ Left }
@@ -119,6 +119,8 @@ pub struct Screen {
     pub system: bool,
     find: Find,
     with: String,
+    /** Where lines were drawn last, which and of what colour. */
+    lined: [usize; 3],
     /// Cells show their formulas.
     pub formulas: bool,
     pub file: File,
@@ -153,7 +155,7 @@ const SELECTED: Style = Style::new(0xFFFFFF, 0x0060B0);
 impl Screen {
     pub fn new(work: Work) -> Self {
         let file = File::new("", work.book.locale);
-        Self { work, views: BTreeMap::new(), top: (0, 0), follow: true, entry: None, over: None, began: None, dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, clip: None, clip_text: None, system: false, find: Find::default(), with: String::new(), formulas: false, file, root: String::new(), then: Then::Stay, saving: None, modifiers: 0, buttons: 0, drag: Drag::No, widened: None, size: (80, 25), laid: Laid::default(), list: Rect::default(), foot: Buttons::default(), totals: None, dresses: RefCell::default(), ask_time: true }
+        Self { work, views: BTreeMap::new(), top: (0, 0), follow: true, entry: None, over: None, began: None, dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, clip: None, clip_text: None, system: false, find: Find::default(), with: String::new(), lined: [0; 3], formulas: false, file, root: String::new(), then: Then::Stay, saving: None, modifiers: 0, buttons: 0, drag: Drag::No, widened: None, size: (80, 25), laid: Laid::default(), list: Rect::default(), foot: Buttons::default(), totals: None, dresses: RefCell::default(), ask_time: true }
     }
 
     // --- What is shown and selected ---
@@ -261,11 +263,11 @@ impl Screen {
         let mut text = format!("SHEET={} AT={} SELECTED={} SHOWN={} TYPED={}", name, area_name(Area::cell(place.cursor)), area_name(place.area()), book.shown(place.cursor).0, book.typed_text(place.cursor));
         let (done, undone) = self.work.steps();
         text += &format!(" UNDO={}/{}{}", done, undone, if self.work.modified() { " CHANGED" } else { "" });
-        let look = book.style(place.cursor).face.in_words();
+        let look = self.look_in_words(&book.style(place.cursor).face);
         if !look.is_empty() { text += &format!(" LOOK={}", look); }
         let dress = Dresser::new(book, Area::cell(place.cursor), self.work.version, &mut self.dresses.borrow_mut()).at(place.cursor);
         let own = &book.style(place.cursor).face;
-        if let Cow::Owned(look) = worn(own, &dress) { text += &format!(" WORN={}", look.in_words()); }
+        if let Cow::Owned(look) = worn(own, &dress) { text += &format!(" WORN={}", self.look_in_words(&look)); }
         if let Some((from, to, ink)) = dress.bar { text += &format!(" BAR={}-{}% {}", (from * 100.0) as u32, (to * 100.0) as u32, colour_name(ink)); }
         if let Some((sign, _)) = dress.sign { text += &format!(" SIGN={}", sign); }
         if let Some((shown, rows)) = self.work.filtered() { text += &format!(" ROWS={}/{}", shown, rows); }
@@ -391,6 +393,11 @@ impl Screen {
                 let form = Form::new(format!("Look of {}", self.selected_name())).tick("Bold", face.bold).tick("Italic", face.slanted).pick("Place:", SIDES.iter().map(|(name, _)| String::from(*name)).collect(), SIDES.iter().position(|(_, side)| *side == face.side).unwrap_or(0));
                 colour_field(colour_field(form, "Letters:", face.ink, "as usual"), "Behind them:", face.ground, "nothing")
             }
+            Asked::Lines => {
+                let names = |names: &mut dyn Iterator<Item = &'static str>| names.map(String::from).collect::<Vec<String>>();
+                let kinds = names(&mut LINES_OFFERED.iter().map(|(name, _)| *name).chain(["no line"]));
+                Form::new(format!("Lines of {}", self.selected_name())).pick("Where:", names(&mut PLACES.iter().map(|(name, _)| *name)), self.lined[0]).pick("The line:", kinds, self.lined[1]).pick("Its colour:", names(&mut COLOURS.iter().map(|(name, _)| *name)), self.lined[2])
+            }
             Asked::Rule(index, area, which) => ruling::form(which, index.and_then(|index| self.look().rules.get(index).cloned()).as_deref(), area, &self.work.book, colour_field),
             Asked::Chart(ref chart, new) => charting::form(chart, new, place.cursor.sheet, &self.work.book),
             Asked::Width => Form::new("Column width").text("Characters, from 1 to 200:", &format!("{}", self.look().width(place.cursor.column))),
@@ -435,6 +442,12 @@ impl Screen {
                         if new.ground != was.ground { face.ground = new.ground; }
                     })
                 }
+            }
+            Asked::Lines => {
+                // The next cells are offered the same.
+                self.lined = [form.picked(0), form.picked(1), form.picked(2)];
+                let line = LINES_OFFERED.get(self.lined[1]).map(|(_, line)| format!("{} #{:06x}", line, COLOURS[self.lined[2]].1));
+                self.work.lines(PLACES[self.lined[0]].1, line.as_deref())
             }
             Asked::Rule(index, area, which) => {
                 let was = index.and_then(|index| self.work.look().rules.get(index).cloned());
@@ -590,14 +603,15 @@ impl Screen {
             (4, 1) => { self.ask(Asked::Look(self.work.book.style(self.work.place.cursor).face.clone())); Ok(()) }
             (4, 2) => { let bold = !self.work.book.style(self.work.place.cursor).face.bold; self.work.face(|face| face.bold = bold) }
             (4, 3) => { let slanted = !self.work.book.style(self.work.place.cursor).face.slanted; self.work.face(|face| face.slanted = slanted) }
-            (4, 4) => { self.rules(); Ok(()) }
-            (4, 5) => { self.ask(Asked::Width); Ok(()) }
-            (4, 6) if self.work.place.whole == Whole::Rows || area.width() == COLUMNS => Err("all columns are selected"),
-            (4, 6) => { let columns = self.columns_selected(); self.work.relook("hiding columns", |look| for column in columns { set_width(look, column, 0); }); self.step_out(); Ok(()) }
-            (4, 7) if area.height() == ROWS => Err("all rows are selected"),
-            (4, 7) if area.height() > crate::work::AT_ONCE as u32 => Err("too many rows at once"),
-            (4, 7) => { self.work.relook("hiding rows", |look| look.hidden.extend(area.rows.0..=area.rows.1)); self.step_out(); Ok(()) }
-            (4, 8) => { self.work.relook("showing what was hidden", |look| { look.hidden.retain(|&row| row < area.rows.0 || row > area.rows.1); look.widths.retain(|&column, width| *width != 0 || column < area.columns.0 || column > area.columns.1); }); Ok(()) }
+            (4, 4) => { self.ask(Asked::Lines); Ok(()) }
+            (4, 5) => { self.rules(); Ok(()) }
+            (4, 6) => { self.ask(Asked::Width); Ok(()) }
+            (4, 7) if self.work.place.whole == Whole::Rows || area.width() == COLUMNS => Err("all columns are selected"),
+            (4, 7) => { let columns = self.columns_selected(); self.work.relook("hiding columns", |look| for column in columns { set_width(look, column, 0); }); self.step_out(); Ok(()) }
+            (4, 8) if area.height() == ROWS => Err("all rows are selected"),
+            (4, 8) if area.height() > crate::work::AT_ONCE as u32 => Err("too many rows at once"),
+            (4, 8) => { self.work.relook("hiding rows", |look| look.hidden.extend(area.rows.0..=area.rows.1)); self.step_out(); Ok(()) }
+            (4, 9) => { self.work.relook("showing what was hidden", |look| { look.hidden.retain(|&row| row < area.rows.0 || row > area.rows.1); look.widths.retain(|&column, width| *width != 0 || column < area.columns.0 || column > area.columns.1); }); Ok(()) }
             (4, _) => self.work.as_usual(),
             (5, 0) => { let (table, cells) = self.work.table(); if table.height() < 2 { Err("there is no table here to put in order") } else { self.ask(Asked::Sort(table, cells)); Ok(()) } }
             (5, 1) => self.sort_by(false),
@@ -1177,6 +1191,7 @@ impl Screen {
 
     // Where the text begins in the line above the sheet.
     fn line_start(&self) -> usize { self.selected_name().chars().count().max(9) + 4 }
+    fn look_in_words(&self, face: &Face) -> String { [face.in_words(), cell_styles::lines_in_words(face, &self.work.book.usual)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ") }
     fn selected_name(&self) -> String { area_name(self.work.place.area()) }
 
     // The status line, the line with what is in the cell, and the columns' names.
@@ -1194,7 +1209,7 @@ impl Screen {
             let style = self.work.book.style(place.cursor);
             let format = dress.paint.as_ref().and_then(|paint| paint.format.as_ref()).unwrap_or(&style.format);
             if !is_general(format) { state = String::from(&**format); }
-            let own = style.face.in_words();
+            let own = self.look_in_words(&style.face);
             let look = worn(&style.face, &dress).in_words();
             // What a condition gives it is told from its own look.
             let look = match (dress.paint.is_some() || dress.ground.is_some(), look.is_empty()) { (true, true) => String::from("as usual by a condition"), (true, false) => format!("{} by a condition", look), _ => own };
@@ -1233,11 +1248,24 @@ impl Screen {
         let mut known = self.dresses.take();
         let window = { let ends = |all: Option<u32>, last: Option<u32>| (all.unwrap_or(0), last.unwrap_or(0)); let (columns, rows) = (&self.laid.columns, &self.laid.rows); Area { sheet, columns: ends(columns.first().map(|column| column.0), columns.last().map(|column| column.0)), rows: ends(rows.first().map(|row| row.0), rows.last().map(|row| row.0)) } };
         let mut dresser = Dresser::new(&self.work.book, window, self.work.version, &mut known);
-        for &(row, y) in &self.laid.rows {
+        let mut rows = {
+            let (book, columns) = (&self.work.book, &self.laid.columns);
+            self.laid.rows.iter().map(move |&(row, y)| {
+                let dresses: Vec<Dress> = if dresser.is_empty() { Vec::new() } else { columns.iter().map(|&(column, ..)| dresser.at(At { sheet, column, row })).collect() };
+                let faces: Vec<Cow<Face>> = columns.iter().enumerate().map(|(index, &(column, ..))| { let own = &book.style(At { sheet, column, row }).face; match dresses.get(index) { Some(dress) => worn(own, dress), None => Cow::Borrowed(own) } }).collect();
+                (row, y, dresses, faces)
+            }).peekable()
+        };
+        // What is above the first row is seen under the columns' names.
+        if let Some((_, y, _, faces)) = rows.peek() {
+            for (&(_, x, wide), line) in self.laid.columns.iter().zip(faces.iter().map(|face| line_at(face, &self.work.book.usual, Edge::Above))) {
+                let Some(line) = line else { continue };
+                for at in x..(x + wide).min(w) { let cell = grid.get(at, y - 1); if cell.ch == ' ' { grid.put(at, y - 1, low(line), Style::new(line_ink(line, cell.style.bg, theme), cell.style.bg)); } }
+            }
+        }
+        while let Some((row, y, dresses, faces)) = rows.next() {
             // First what is behind the cells, then their texts, which may go on over empty ones.
             let (book, columns) = (&self.work.book, &self.laid.columns);
-            let dresses: Vec<Dress> = if dresser.is_empty() { Vec::new() } else { columns.iter().map(|&(column, ..)| dresser.at(At { sheet, column, row })).collect() };
-            let faces: Vec<Cow<Face>> = columns.iter().enumerate().map(|(index, &(column, ..))| { let own = &book.style(At { sheet, column, row }).face; match dresses.get(index) { Some(dress) => worn(own, dress), None => Cow::Borrowed(own) } }).collect();
             for (index, &(column, x, wide)) in columns.iter().enumerate() {
                 let (at, own) = (At { sheet, column, row }, &*faces[index]);
                 let style = if at == cursor { theme.selected } else if pointed.is_some_and(|pointed| pointed.has(at)) { theme.ok } else if area.has(at) { SELECTED } else { own.ground.map_or(theme.panel, |ground| Style::new(own.ink_on(ground, None), ground)) };
@@ -1246,13 +1274,13 @@ impl Screen {
                 // Between two cells of one colour the line is one of its shades; a border of the file is a bright one.
                 let next = columns.get(index + 1).filter(|next| next.0 == column + 1).map(|_| &*faces[index + 1]);
                 let ground = own.ground.filter(|&ground| next.is_none_or(|next| next.ground == Some(ground)));
-                let bordered = cell_styles::borders(own, &book.usual).1 || next.is_some_and(|next| cell_styles::borders(next, &book.usual).0);
+                let border = stronger(line_at(own, &book.usual, Edge::Right), next.and_then(|next| line_at(next, &book.usual, Edge::Left)));
                 let usual = line(column + 1 == frozen.0);
-                let style = match ground {
-                    Some(ground) => Style::new(if bordered { readable(theme.directory.fg, ground) } else if column + 1 == frozen.0 { readable(usual.fg, ground) } else { shade(ground) }, ground),
-                    None => if bordered { theme.directory } else { usual },
-                };
-                grid.put(x + wide, y, '│', style);
+                let behind = ground.unwrap_or(theme.panel.bg);
+                match border {
+                    Some(border) => grid.put(x + wide, y, match border.kind { Drawn::Broken => '┊', Drawn::Thin => '│', Drawn::Thick => '┃', Drawn::Double => '║' }, Style::new(line_ink(border, behind, theme), behind)),
+                    None => grid.put(x + wide, y, '│', match ground { Some(ground) => Style::new(if column + 1 == frozen.0 { readable(usual.fg, ground) } else { shade(ground) }, ground), None => usual }),
+                }
             }
             for (index, &(column, x, wide)) in self.laid.columns.iter().enumerate() {
                 let at = At { sheet, column, row };
@@ -1293,7 +1321,26 @@ impl Screen {
                 // A text cut off shows that it goes on.
                 if left && length > room && x + room <= w { let style = grid.get(x + room - 1, y).style; grid.put(x + room - 1, y, '…', style); }
             }
+            // A line under the row has no place of its own: it is seen where the row has no signs.
+            let mut below = |index: usize| {
+                let under = rows.peek().map_or_else(|| Cow::Borrowed(&book.style(At { sheet, column: columns[index].0, row: (row + 1).min(ROWS - 1) }).face), |(.., faces)| Cow::Borrowed(&*faces[index]));
+                stronger(line_at(&faces[index], &book.usual, Edge::Below), line_at(&under, &book.usual, Edge::Above))
+            };
+            let mut before = None;
+            for (index, &(column, x, wide)) in columns.iter().enumerate() {
+                let own = before.take().unwrap_or_else(|| below(index));
+                let next = columns.get(index + 1).filter(|next| next.0 == column + 1).map(|_| below(index + 1));
+                if let Some(line) = own {
+                    let sign = low(line);
+                    // It goes on to the next cell's over the line between the two, unless that one is a border.
+                    let bordered = stronger(line_at(&faces[index], &book.usual, Edge::Right), faces.get(index + 1).filter(|_| next.is_some()).and_then(|next| line_at(next, &book.usual, Edge::Left))).is_some();
+                    let on = next.flatten().is_some() && !bordered && column + 1 != frozen.0;
+                    for at in x..(x + wide + on as usize).min(w) { let cell = grid.get(at, y); if cell.ch == ' ' || at == x + wide && cell.ch == '│' { grid.put(at, y, sign, Style::new(line_ink(line, cell.style.bg, theme), cell.style.bg)); } }
+                }
+                before = next;
+            }
         }
+        drop(rows);
         self.dresses.replace(known);
         // A sign at the names of a filtered table: a press on it opens the column's dialog.
         let look = self.work.book.sheet(sheet).map(|sheet| &sheet.look);
@@ -1344,6 +1391,10 @@ impl Screen {
         let kept = if matches!(self.dialog, Some(Dialog::Left)) { self.kept() } else { Vec::new() };
         if let Some(Dialog::Form(Asked::Look(was), form)) = &mut self.dialog {
             form.sample = Some((String::from("  Text and 123.45  "), face_style(&looked(was, form), theme)));
+        }
+        if let Some(Dialog::Form(Asked::Lines, form)) = &mut self.dialog {
+            let sides = ["│▁▁▁▁▁▁│", "┃▂▂▂▂▂▂┃", "┃▂▂▂▂▂▂┃", "║‗‗‗‗‗‗║", "┊______┊", "┊______┊"];
+            form.sample = sides.get(form.picked(1)).map(|sample| (String::from(*sample), Style::new(readable(COLOURS[form.picked(2)].1, theme.dialog.bg), theme.dialog.bg)));
         }
         if let Some(Dialog::Form(Asked::Rule(index, _, which), form)) = &self.dialog {
             let was = index.and_then(|index| self.work.look().rules.get(index).cloned());
@@ -1488,6 +1539,13 @@ fn few(heading: &str, lines: &[String], room: usize) -> Vec<String> {
 
 // A cell's text on one line.
 fn single(text: &str) -> String { text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect() }
+
+// Of the lines two cells have at one place the stronger is seen.
+fn stronger(own: Option<Line>, other: Option<Line>) -> Option<Line> { own.max(other) }
+// The sign for a line at a cell's lower edge.
+fn low(line: Line) -> char { match line.kind { Drawn::Broken => '_', Drawn::Thin => '▁', Drawn::Thick => '▂', Drawn::Double => '‗' } }
+// Black for white paper is no colour of its own where the paper is dark.
+fn line_ink(line: Line, ground: u32, theme: &Theme) -> u32 { readable(if line.colour == 0 && ground == theme.panel.bg { theme.directory.fg } else { line.colour }, ground) }
 
 // The colours of a plain, a bold and a slanted cell's signs.
 fn usual_inks(theme: &Theme) -> [u32; 3] { [theme.panel.fg, theme.directory.fg, SLANTED] }

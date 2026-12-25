@@ -94,6 +94,7 @@ impl Paint {
         if let Some(side) = self.side { face.side = side; }
         if let Some(ink) = self.ink { face.ink = ink; }
         if let Some(ground) = self.ground { face.ground = ground; }
+        face.kept.retain(|(other, _)| !self.kept.iter().any(|(at, _)| crate::face::covers(*at, *other)));
         for (at, value) in &self.kept { match face.kept.iter_mut().find(|(other, _)| other == at) { Some((_, was)) => *was = value.clone(), None => face.kept.push((*at, value.clone())) } }
         face
     }

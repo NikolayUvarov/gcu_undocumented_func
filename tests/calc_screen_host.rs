@@ -886,7 +886,7 @@ fn looks_of_cells() {
     typed(&mut s, "7\n");
     assert_eq!((shown(&s, "B2"), face(&s, "B2")), ("7.00".into(), "right, red on light yellow".into()));
     goto(&mut s, "B2");
-    menu(&mut s, 4, 9);
+    menu(&mut s, 4, 10);
     assert_eq!((shown(&s, "B2"), face(&s, "B2")), ("7".into(), "".into()));
     ctrl(&mut s, 'u');
     menu(&mut s, 4, 3);
@@ -905,7 +905,7 @@ fn looks_of_cells() {
     typed(&mut s, " ");
     press(&mut s, KEY_ESC);
     assert_eq!(s.work.steps(), steps);
-    assert_eq!(files::lost(&s.work.book, 0, files::Kind::Text(csv::Manner::of(Locale::default()))), ["how cells look: colours, bold letters, places"]);
+    assert_eq!(files::lost(&s.work.book, 0, files::Kind::Text(csv::Manner::of(Locale::default()))), ["how cells look: colours, bold letters, places, lines"]);
 }
 
 /// The colours of signs can be read on what is behind them, whatever a file says.
@@ -1144,6 +1144,117 @@ fn looks_of_lines() {
     assert!(!s.work.look().is_lined() && s.work.book.cells() == 0);
 }
 
+/// Lines around cells (259-APP-0306): any of them, against a model that knows the line at each edge of the first cells and
+/// of some far off. An edge between two cells is one, and what was set last is there.
+#[test]
+fn lines_around_cells() {
+    use cell_styles::{line_at, Edge, EDGES};
+    let mut state = 5u64;
+    let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
+    let (columns, rows): (Vec<u32>, Vec<u32>) = ((0..9).chain([100, 101, COLUMNS - 1]).collect(), (0..14).chain([1000, 1001, ROWS - 1]).collect());
+    type Edges = BTreeMap<(bool, u32, u32), String>;
+    // The line above the cell or to the left of it, by the cell's place; the last line of the sheet is after its last cell.
+    let edge_of = |column: u32, row: u32, edge: Edge| match edge { Edge::Above => (true, column, row), Edge::Below => (true, column, row + 1), Edge::Left => (false, column, row), Edge::Right => (false, column + 1, row) };
+    let mut did = [[0; 9]; 4];
+    for round in 0..120 {
+        let mut book = Book::new("One", Locale::default());
+        // Some books' usual cells have lines themselves.
+        if round % 3 == 2 { book.set_usual(Face::default(), vec![(0, "0.74pt solid #112233".into())]); }
+        let usual = if round % 3 == 2 { format!("{:?}", line_at(&Face::default(), &book.usual, Edge::Above)) } else { "None".into() };
+        let mut work = Work::new(book);
+        let mut model = Edges::new();
+        let mut before = Vec::new();
+        for step in 0..30 {
+            let from = At { sheet: 0, column: dice(6) as u32, row: dice(9) as u32 };
+            let whole = match dice(8) { 0 => Whole::Columns, 1 => Whole::Rows, 2 if dice(4) == 0 => Whole::All, _ => Whole::No };
+            work.place = Place { anchor: (dice(3) > 0).then(|| At { sheet: 0, column: from.column + dice(3) as u32, row: from.row + dice(4) as u32 }), whole, ..Place::at(from) };
+            let area = work.place.area();
+            let (places, line) = (dice(9) as usize, cell_styles::LINES_OFFERED.get(dice(8) as usize).map(|(_, line)| format!("{line} #{:06x}", [0, 0xC00000, 0x1234AB][dice(3) as usize])));
+            before.push(everything(&work.book));
+            let steps = work.steps().0;
+            let done = work.lines(work::PLACES[places].1, line.as_deref());
+            if done.is_err() { assert!(work.steps().0 == steps && before.pop().as_ref() == Some(&everything(&work.book)), "step {step}"); }
+            let seen = {
+                let mut face = Face::default();
+                cell_styles::set_lines(&mut face.kept, &Vec::new(), &EDGES, line.as_deref());
+                format!("{:?}", line_at(&face, &Vec::new(), Edge::Left))
+            };
+            if done.is_ok() {
+                did[match whole { Whole::No => 0, Whole::Columns => 1, Whole::Rows => 2, Whole::All => 3 }][places] += 1;
+                for &column in &columns { for &row in &rows { if area.has(At { sheet: 0, column, row }) { for edge in EDGES {
+                    let outer = match edge { Edge::Above => row == area.rows.0, Edge::Below => row == area.rows.1, Edge::Left => column == area.columns.0, Edge::Right => column == area.columns.1 };
+                    let (flat, named) = (matches!(edge, Edge::Above | Edge::Below), match edge { Edge::Above => 5, Edge::Below => 6, Edge::Left => 7, Edge::Right => 8 });
+                    if match places { 0 => true, 1 => outer, 2 => !outer, 3 => !outer && flat, 4 => !outer && !flat, named_place => outer && named_place == named } { model.insert(edge_of(column, row, edge), seen.clone()); }
+                } } } }
+            }
+            // Both cells of an edge are asked, and the stronger of their lines is what is seen.
+            for &column in &columns { for &row in &rows { for edge in EDGES {
+                // Nothing is at the sheet's end but the border of its last cell.
+                if row == ROWS - 1 && edge == Edge::Below || column == COLUMNS - 1 && edge == Edge::Right { continue; }
+                let at = At { sheet: 0, column, row };
+                let other = match edge { Edge::Above => row.checked_sub(1).map(|row| (At { row, ..at }, Edge::Below)), Edge::Below => Some((At { row: row + 1, ..at }, Edge::Above)), Edge::Left => column.checked_sub(1).map(|column| (At { column, ..at }, Edge::Right)), Edge::Right => Some((At { column: column + 1, ..at }, Edge::Left)) };
+                let is = |(at, edge): (At, Edge)| line_at(&work.book.style(at).face, &work.book.usual, edge);
+                let there = format!("{:?}", is((at, edge)).max(other.and_then(is)));
+                let known = model.get(&edge_of(column, row, edge)).unwrap_or(&usual);
+                // Whole columns begin at the sheet's edge: a line between their cells does not keep the one there.
+                if &there != known { assert!(places == 2 || places == 3 || places == 4, "round {round} step {step}: {places} {whole:?} {area:?} {line:?}: {edge:?} of {at:?} is {there}, not {known}, {done:?}"); assert!(matches!(whole, Whole::Columns | Whole::Rows | Whole::All) && (row == 0 && edge == Edge::Above || column == 0 && edge == Edge::Left), "round {round} step {step}: {places} {whole:?} {area:?} {line:?}: {edge:?} of {at:?} is {there}, not {known}"); model.insert(edge_of(column, row, edge), there); }
+            } } }
+            // What is kept is in order, each once, and nothing of it says what the usual cell has.
+            for style in work.book.styles() { assert!(style.face.kept.windows(2).all(|two| two[0].0 < two[1].0), "{:?}", style.face.kept); }
+        }
+        for before in before.iter().rev() { work.undo().unwrap(); assert_eq!(&everything(&work.book), before); }
+        assert!(work.undo().is_none());
+    }
+    println!("{did:?}");
+    assert!(did[..3].iter().flatten().filter(|&&count| count > 5).count() >= 25, "{did:?}");
+}
+
+/// The same from the menu, and how lines are drawn: below a row in its blanks, between columns in the place of the sheet's own.
+#[test]
+fn lines_are_drawn() {
+    let mut s = new();
+    typed(&mut s, "Name\tPrice\nTea\t1.5\nMilk\t2\n");
+    let picture = |s: &mut Screen| draw(s, 80, 25).0[2..8].iter().map(|line| line.chars().take(41).collect::<String>()).collect::<Vec<_>>();
+    goto(&mut s, "A1:B3");
+    menu(&mut s, 4, 4);
+    assert!(s.status().contains("DIALOG=FORM") && seen(&mut s, "Lines of A1:B3") && seen(&mut s, "around each cell") && seen(&mut s, "│▁▁▁▁▁▁│"));
+    enter(&mut s);
+    assert!(s.status().contains("LOOK=lines around"), "{}", s.status());
+    goto(&mut s, "E9");
+    assert_eq!(picture(&mut s), ["    ▁▁▁▁A▁▁▁▁▁│▁▁▁▁B▁▁▁▁▁│    C     │    ", "  1 Name▁▁▁▁▁▁│Price▁▁▁▁▁│          │    ", "  2 Tea▁▁▁▁▁▁▁│▁▁▁▁▁▁▁1.5│          │    ", "  3 Milk▁▁▁▁▁▁│▁▁▁▁▁▁▁▁▁2│          │    ", "  4           │          │          │    ", "  5           │          │          │    "]);
+    let cell_at = |s: &mut Screen, x: usize, y: usize| { let (_, cells, _) = draw(s, 80, 25); cells[y * 80 + x] };
+    let theme = &tui::CLASSIC;
+    // Black is for white paper: it is bright here, and as it is said on a light ground.
+    assert_eq!((cell_at(&mut s, 9, 4).ch, cell_at(&mut s, 9, 4).style), ('▁', tui::Style::new(theme.directory.fg, theme.panel.bg)));
+    goto(&mut s, "A1:B3");
+    s.work.face(|face| face.ground = Some(0xFFF2CC)).unwrap();
+    goto(&mut s, "E9");
+    assert_eq!((cell_at(&mut s, 9, 4).ch, cell_at(&mut s, 9, 4).style), ('▁', tui::Style::new(0, 0xFFF2CC)));
+    // Another of another colour below them all: the form offers what was chosen last.
+    let lined = |s: &mut Screen, name: &str, keys: &str| { goto(s, name); menu(s, 4, 4); for part in keys.split('/') { typed(s, part); press(s, KEY_DOWN); } enter(s) };
+    lined(&mut s, "A3:B3", "bbbb/d/r");
+    assert!(s.status().contains("LOOK=on light yellow, lines around") && s.work.book.style(at("A3")).face.kept.iter().any(|(_, value)| &**value == "1.76pt double-thin #c00000"), "{:?}", s.work.book.style(at("A3")).face);
+    // And the same for the next cells by Enter alone; a medium one between columns.
+    goto(&mut s, "C1");
+    menu(&mut s, 4, 4);
+    assert!(seen(&mut s, "below") && seen(&mut s, "double") && seen(&mut s, "red") && seen(&mut s, "║‗‗‗‗‗‗║"));
+    enter(&mut s);
+    lined(&mut s, "C2:D4", "bbb/m/b");
+    // None at all inside of the first ones: the text goes on over the line that was there.
+    lined(&mut s, "A1:B2", "bb/n/");
+    lined(&mut s, "C5", "aa/ddd/");
+    goto(&mut s, "E9");
+    println!("{}", picture(&mut s).join("\n"));
+    let red = cell_at(&mut s, 9, 5);
+    assert_eq!((red.ch, red.style), ('‗', tui::Style::new(0xC00000, 0xFFF2CC)));
+    // One at a time is undone, and nothing between the cells of a single one is said to be so.
+    let steps = s.work.steps().0;
+    ctrl(&mut s, 'u');
+    assert_eq!(s.work.steps(), (steps - 1, 1));
+    lined(&mut s, "C9", "bb/t/");
+    assert!(s.status().contains("DIALOG=FORM") && seen(&mut s, "nothing is between them: select more cells"));
+}
+
 /// Formats by conditions (259-APP-0296) as from the menu and the dialogs: a new one, its cells as they are drawn, another
 /// before it, changed, moved, taken away, and each step undone.
 #[test]
@@ -1153,7 +1264,7 @@ fn formats_by_conditions() {
     let bg = |s: &mut Screen, row: usize| draw(s, 80, 25).1[(row + 2) * 80 + 6].style.bg;
     let plain = tui::CLASSIC.panel.bg;
     goto(&mut s, "A1:A5");
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     assert!(s.status().contains("DIALOG=RULES") && seen(&mut s, "A new one for A1:A5"), "{}", s.status());
     enter(&mut s);
     assert!(s.status().contains("DIALOG=CONDITIONS") && seen(&mut s, "it is more than"));
@@ -1176,7 +1287,7 @@ fn formats_by_conditions() {
 
     // A formula, relative to the first cell; the new one goes before the other.
     goto(&mut s, "A1:A5");
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     press(&mut s, KEY_HOME);
     enter(&mut s);
     let formula = ruling::ALL.iter().position(|(_, which)| *which == ruling::Which::Formula).unwrap();
@@ -1191,7 +1302,7 @@ fn formats_by_conditions() {
     goto(&mut s, "A5");
     assert!(s.status().contains(" WORN=bold, red on light red"), "{}", s.status());
     // The list opens at the first that is for the cell; Alt+Down puts it after the other, Del takes it away.
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     assert!(seen(&mut s, "it is more than 10") && seen(&mut s, "A1>A$1"));
     s.key(key(KEY_DOWN, MOD_ALT));
     assert_eq!(words(&s), ["A1:A5 it is more than 10", "A1:A5 =A1>A$1"]);
@@ -1213,7 +1324,7 @@ fn formats_by_conditions() {
     typed(&mut s, "A1:A3 A2:A5 C1\n");
     assert_eq!(words(&s), ["A1:A5 C1 it is more than =B1+4"]);
     // A formula typed is that of the cell the form names, though the rule begins with another one now.
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     enter(&mut s);
     assert!(seen(&mut s, "(formulas as A1 has them)"));
     ctrl(&mut s, 'y');
@@ -1239,11 +1350,11 @@ fn formats_by_conditions() {
     goto(&mut s, "E9");
     assert!(s.status().contains(" WORN="), "{}", s.status());
     // "As usual" takes it from these cells only.
-    menu(&mut s, 4, 9);
+    menu(&mut s, 4, 10);
     assert_eq!(words(&s), ["A1:A6 C1 it is more than =B1+4"]);
     // Taken away by the form.
     goto(&mut s, "A1");
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     enter(&mut s);
     for _ in 0..6 { press(&mut s, KEY_DOWN); }
     typed(&mut s, " \n");
@@ -1256,7 +1367,7 @@ fn formats_by_conditions() {
         s.pointer(x, y, POINTER_LEFT, 0, 0);
         s.pointer(x, y, 0, 0, 0);
     };
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     tap(&mut s, "A new one for A1");
     if s.status().contains("DIALOG=RULES") { tap(&mut s, "A new one for A1"); }
     assert!(s.status().contains("DIALOG=CONDITIONS"), "{}", s.status());
@@ -1280,7 +1391,7 @@ fn colours_bars_and_signs_are_drawn() {
     let which = |words: &str| ruling::ALL.iter().find(|(other, _)| *other == words).unwrap().1;
     for (cells, words) in [("B1:B4", "colours: white to blue"), ("A1:A4", "bars, as long as the number is large"), ("C1:C4", "arrows before the numbers")] {
         goto(&mut s, cells);
-        menu(&mut s, 4, 4);
+        menu(&mut s, 4, 5);
         press(&mut s, KEY_HOME);
         enter(&mut s);
         for _ in 0..ruling::ALL.iter().position(|(_, other)| *other == which(words)).unwrap() { press(&mut s, KEY_DOWN); }
@@ -1304,7 +1415,7 @@ fn colours_bars_and_signs_are_drawn() {
     // The numbers are not shown: the bars and signs still are.
     for name in ["A1", "C1"] {
         goto(&mut s, name);
-        menu(&mut s, 4, 4);
+        menu(&mut s, 4, 5);
         enter(&mut s);
         typed(&mut s, " \n");
         press(&mut s, KEY_ESC);
@@ -1510,7 +1621,7 @@ fn any_keys_on_any_screen() {
                 3 => s.key(key(f(1 + dice(11) as u16), mods)),
                 4 | 5 => { let c = ['1', '=', 'A', '2', '+', '(', ')', ':', 'S', 'U', 'c', 'v', 'x', 'd', 'r', 'u', 'y', 'a', ' ', '"', '\'', '.', 'ж', 'l', 'b'][dice(25) as usize]; s.key(letter(c, mods)) }
                 6 => { typed(&mut s, ["=SUM(A1:B9)*2\n", "12\n", "=B2\t", "text\n", "=Sheet1!C:C\n"][dice(5) as usize]); Outcome::Redraw }
-                7 if dice(8) == 0 => { press(&mut s, KEY_ESC); if dice(2) == 0 { menu(&mut s, 4, 4) } else { menu(&mut s, 2, 9) } }
+                7 if dice(8) == 0 => { press(&mut s, KEY_ESC); if dice(2) == 0 { menu(&mut s, 4, 5) } else { menu(&mut s, 2, 9) } }
                 7 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, POINTER_LEFT, 0, 0),
                 8 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, if dice(2) == 0 { POINTER_LEFT } else { 0 }, 0, 0),
                 _ => s.pointer(1, 1, 0, dice(7) as i32 - 3, dice(5) as i32 - 2),
@@ -1771,7 +1882,7 @@ fn dialogs_are_answered_by_the_mouse() {
     assert_eq!(shown(&s, "A1"), "5.000");
     // Conditions: the kinds, back and on; one that was made is gone to, then changed or taken away.
     goto(&mut s, "A1:A3");
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     on(&mut s, "A new one for A1:A3");
     assert!(s.status().contains("DIALOG=CONDITIONS"), "the row the list begins at is taken at once: {}", s.status());
     on(&mut s, "Esc: back");
@@ -1780,10 +1891,10 @@ fn dialogs_are_answered_by_the_mouse() {
     assert!(s.status().contains("DIALOG=FORM"), "{}", s.status());
     typed(&mut s, "3");
     on(&mut s, "[ OK ]");
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     on(&mut s, "Esc: close");
     assert!(!s.status().contains("DIALOG"));
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     on(&mut s, "A new one for");
     assert!(s.status().contains("DIALOG=RULES"), "gone to: {}", s.status());
     on(&mut s, "more than 3");
@@ -1791,7 +1902,7 @@ fn dialogs_are_answered_by_the_mouse() {
     on(&mut s, "more than 3");
     assert!(s.status().contains("DIALOG=FORM"), "and changed: {}", s.status());
     on(&mut s, "[ Cancel ]");
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     on(&mut s, "Del: remove");
     assert!(!seen(&mut s, "more than 3"));
     // The file to open: none.
