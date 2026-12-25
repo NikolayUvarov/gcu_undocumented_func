@@ -122,6 +122,7 @@ pub struct Timing {
     link_us: u64,
     first: u8,
     pending: Option<(u64, usize)>,
+    lost_post: Option<u64>,
     busy_ms: Option<u64>,
     pub sample: Sample,
     pub open: Run,
@@ -137,6 +138,9 @@ pub struct Sample {
     // Ethernet length at wlanfm, including its header. Discard and postpone have no ACK outcome.
     pub size_ack: [u32; 4],
     pub size_no_ack: [u32; 4],
+    // Next outcome after a no-ACK by post spacing, counted in the later completion's minute.
+    pub next_ack: [u32; 4],
+    pub next_no_ack: [u32; 4],
     // Twenty millisecond bins with an overflow bin from 500 ms, split by ACK.
     pub ack: [u32; 26],
     pub other: [u32; 26],
@@ -148,6 +152,7 @@ impl Timing {
         self.link_us = us;
         self.first = 0;
         self.pending = None;
+        self.lost_post = None;
         self.busy_ms = None;
     }
 
@@ -169,6 +174,16 @@ impl Timing {
             Some(false) => self.sample.size_no_ack[bucket] += 1,
             None => {}
         }
+        if let (Some(first), Some(success)) = (self.lost_post.take(), ack) {
+            if let Some(elapsed) = posted.checked_sub(first) {
+                let index = match elapsed {
+                    0..=49_999 => 0, 50_000..=499_999 => 1, 500_000..=1_500_000 => 2, _ => 3,
+                };
+                let counts = if success { &mut self.sample.next_ack } else { &mut self.sample.next_no_ack };
+                counts[index] += 1;
+            }
+        }
+        if ack == Some(false) { self.lost_post = Some(posted); }
         self.open.observe(posted, us, ack, &mut self.sample.recoveries);
         let elapsed = us.saturating_sub(posted);
         let bins = if ack == Some(true) { &mut self.sample.ack } else { &mut self.sample.other };
