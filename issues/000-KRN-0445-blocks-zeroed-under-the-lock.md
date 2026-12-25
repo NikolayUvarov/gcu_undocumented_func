@@ -67,6 +67,7 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title` (on round 258's ca
 |---|---|---|
 | x32 | x86: RAM above 4 GiB | PASS, 1570 s; behind the fills the shell waited at most 0.2 and 0.24 s |
 | acc2 | x86: files and block writes | PASS, 1829 s |
+| acc2 | x86: keys, shell, tools (`windows` among them) | PASS, 1119 s |
 | acc1 | aarch64: programs, shell and four CPUs | PASS, 634 s |
 | acc1 | aarch64: RAM, ACPI and PCI above 4 GiB | PASS, 236 s; the shell waited at most 0.2 and 0.23 s |
 | x32-2 | host tests | PASS, 3151 s ([000-KRN-0450](000-KRN-0450-the-gates-own-test-side-by-side.md)) |

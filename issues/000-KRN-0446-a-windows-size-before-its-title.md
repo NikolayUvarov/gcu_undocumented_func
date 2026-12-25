@@ -17,8 +17,8 @@
 
 ## Acceptance criteria
 
-- [ ] A manager that reads the title and then the size, from the surface or from the broker's `list`, never has a program's title with the room's size.
-- [ ] The `windows` suite passes on both architectures, and the `wm` suite on x86-64, whose screen its checks are written for (said so on 2026-12-25; it was "the window suites on both").
+- [x] A manager that reads the title and then the size, from the surface or from the broker's `list`, never has a program's title with the room's size (read in the code, below).
+- [x] The `windows` suite passes on both architectures, and the `wm` suite on x86-64, whose screen its checks are written for (said so on 2026-12-25; it was "the window suites on both").
 
 ## Progress, 2026-12-24
 
@@ -26,7 +26,7 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title`; the host tests of
 
 ## Progress, 2026-12-25: aarch64, on acc1 at a1cde235cd (QEMU, TCG, 4 CPUs)
 
-- **`windows`: PASS** in 23 s, on AAVMF's ramfb.
+- **`windows`: PASS** in 23 s, on AAVMF's ramfb. On x86-64 it passed on acc2, in "x86: keys, shell, tools".
 - **`wm` does not run there.** Its checks are written for x86's 1280 × 800, 160 × 50 cells.
   - On ramfb the screen is 800 × 600, and the first check of the background stops it, as 000-APP-0172 found.
   - Under U-Boot (`--uboot`, bochs-display) the screen is 1280 × 1024. The desk and the background pass, then the check of a shell window's size stops it: 80 × 31 cells, not 80 × 24.
