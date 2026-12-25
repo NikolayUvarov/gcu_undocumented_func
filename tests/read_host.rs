@@ -71,6 +71,8 @@ mod compound;
 mod doc;
 #[path = "../read/src/docx.rs"]
 mod docx;
+#[path = "../read/src/embedded.rs"]
+mod embedded;
 #[path = "../read/src/epub.rs"]
 mod epub;
 #[path = "../read/src/fb2.rs"]
@@ -1089,15 +1091,15 @@ fn mutated_epubs_are_read_without_a_crash() {
     let mut seed = 0xC2B2_AE3D_27D4_EB4Fu64;
     let mut random = move |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as usize % below.max(1) };
     const TAGS: [&str; 34] = ["<div>", "</div>", "<p>", "</p>", "<h1>", "</h1>", "<h2 id='n'>", "<ul>", "</ul>", "<ol>", "<li>", "</li>", "<table>", "</table>", "<tr>", "<td>", "</td>", "<pre>", "</pre>", "<a href='#n'>", "</a>", "<sup>", "</sup>", "<br/>", "<hr/>", "<img src='images/map.png' alt='x y'/>", "<svg>", "</svg>", "<b>", "</b>", "<i class='c'>", "</i>", "<![CDATA[", "<p id='n'>"];
-    const CSS: [&str; 14] = ["{", "}", ";", ":", "/*", "*/", "\"", ".c", "#n", "p ", "font-style:italic", "text-align:right", "display:none", "@media x"];
-    let (mut opened, mut whole) = (0, 0);
+    const CSS: [&str; 22] = ["{", "}", ";", ":", "/*", "*/", "\"", ".c", "#n", "p ", "font-style:italic", "text-align:right", "display:none", "@media x", "@font-face{", "@font-face{font-family:A;src:url(images/map.png)}", "font-family:A", "src:", "url(", ")", ",", "font:bold 1em A"];
+    let (mut opened, mut whole, mut fonts) = (0, 0, 0);
     for round in 0..5000 {
         // A document of tags as they come, with words between them, and a sheet of the same kind.
         let mut soup: String = (0..random(60)).map(|_| format!("{}{}", TAGS[random(TAGS.len())], ["", " ", "слово и дело ", "1", "\n", "&nbsp;", "&#x41;"][random(7)])).collect();
         if round % 50 == 0 { soup = soup.repeat(400); }
         let sheet: String = (0..random(40)).map(|_| CSS[random(CSS.len())]).collect();
         let mut files = lighthouse(("nav.xhtml", NAV));
-        if round % 2 == 0 { files = epub(METADATA, &["one.xhtml", "a.xhtml"], &[("one.xhtml", xhtml("", &soup).as_bytes()), ("a.xhtml", xhtml(&format!("<style>{sheet}</style>"), &soup).as_bytes()), ("nav.xhtml", soup.as_bytes()), ("images/map.png", &png_of(9, 9))]); }
+        if round % 2 == 0 { files = epub(METADATA, &["one.xhtml", "a.xhtml"], &[("one.xhtml", xhtml("", &soup).as_bytes()), ("a.xhtml", xhtml(&format!("<style>{sheet}</style>"), &soup).as_bytes()), ("nav.xhtml", soup.as_bytes()), ("images/map.png", &png_of(9, 9)), ("META-INF/encryption.xml", format!("<encryption><EncryptedData><EncryptionMethod Algorithm='http://www.idpf.org/2008/embedding'/>{soup}<CipherReference URI='OEBPS/images/map.png'/></EncryptedData></encryption>").as_bytes())]); }
         else {
             // The bytes of an archive changed, their sums made right again so that the damage is read.
             for _ in 0..random(6) + 1 { let at = random(files.len()); files[at] = [random(256) as u8, b'<', b'>', b'/', b'"', b'#', b'&'][random(7)]; }
@@ -1106,6 +1108,7 @@ fn mutated_epubs_are_read_without_a_crash() {
         let Ok(book) = formats::book(files, None, false, 4 << 20) else { continue };
         opened += 1;
         whole += (is_whole(&*book) > 0) as usize;
+        fonts += (0..book.fonts().len()).filter(|&nth| book.font(nth).is_err()).count();
         if round % 10 == 0 {
             let mut pager = Pager::new();
             pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2), size: 0 });
@@ -1114,7 +1117,7 @@ fn mutated_epubs_are_read_without_a_crash() {
             let _ = find::find(&*book, "дело", pager.place(), random(2) == 0);
         }
     }
-    assert!(opened > 4000 && whole > 3500, "{} {}", opened, whole);
+    assert!(opened > 4000 && whole > 3500 && fonts > 200, "{} {} {}", opened, whole, fonts);
 }
 
 // ---- DOCX (266-APP-0279) ----

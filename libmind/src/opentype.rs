@@ -57,6 +57,37 @@ impl core::ops::Deref for File { type Target = [u8]; fn deref(&self) -> &[u8] { 
 impl From<&'static [u8]> for File { fn from(data: &'static [u8]) -> Self { File::Fixed(data) } }
 impl From<Vec<u8>> for File { fn from(data: Vec<u8>) -> Self { File::Held(Rc::new(data)) } }
 
+/// The font packed in a WOFF file (W3C, "WOFF File Format 1.0"), of `most` bytes at most: its tables unpacked and in a list
+/// as other fonts have them.
+pub fn unpacked(data: &[u8], most: usize) -> Result<Vec<u8>, Bad> {
+    let file = Bytes(data);
+    if file.u32(0) != Some(0x774F_4646) { return Err(Bad::NotAFont); }
+    let count = file.u16(12).filter(|count| (1..=256).contains(count)).ok_or(Bad::Cut("its list of tables"))? as usize;
+    let mut out = Vec::new();
+    // How many tables there are, told four times over.
+    let near = 1 << count.ilog2();
+    out.extend_from_slice(file.part(4, 4).ok_or(Bad::Cut("its list of tables"))?.0);
+    for n in [count, near * 16, near.ilog2() as usize, (count - near) * 16] { out.extend_from_slice(&(n as u16).to_be_bytes()); }
+    let list = out.len();
+    out.resize(list + 16 * count, 0);
+    for i in 0..count {
+        let record = file.part(44 + 20 * i, 20).ok_or(Bad::Cut("its list of tables"))?;
+        let number = |at: usize| record.u32(at).unwrap_or(0) as usize;
+        let (at, len) = (out.len(), number(12));
+        let packed = file.part(number(4), number(8)).ok_or(Bad::Cut("a packed table"))?.0;
+        if at.saturating_add(len) > most { return Err(Bad::Unknown("a font too large")); }
+        if packed.len() == len { out.extend_from_slice(packed); } else {
+            let whole = crate::inflate::zlib(packed, &mut |part| { let fits = out.len() + part.len() <= at + len; if fits { out.extend_from_slice(part); } fits });
+            if whole.is_err() || out.len() != at + len { return Err(Bad::Cut("a packed table")); }
+        }
+        out.resize(out.len().next_multiple_of(4), 0);
+        let own = &mut out[list + 16 * i..][..16];
+        own[..4].copy_from_slice(&record.0[..4]);
+        for (to, n) in own[4..].chunks_exact_mut(4).zip([number(16), at, len]) { to.copy_from_slice(&(n as u32).to_be_bytes()); }
+    }
+    Ok(out)
+}
+
 #[derive(Clone)]
 enum Shapes { Glyf { loca: Table, glyf: Table, long: bool }, Cff(Rc<Cff>) }
 
@@ -88,7 +119,8 @@ impl Font {
         } else if index == 0 { 0 } else { return Err(Bad::NotAFont) };
         match all.u32(base) {
             Some(0x0001_0000 | 0x7472_7565 | 0x4F54_544F) => {} // 1.0, "true", "OTTO"
-            Some(0x774F_4646 | 0x774F_4632) => return Err(Bad::Unknown("a font packed for the web (WOFF)")),
+            Some(0x774F_4646) => return Err(Bad::Unknown("a font packed for the web (WOFF)")),
+            Some(0x774F_4632) => return Err(Bad::Unknown("a font packed for the web (WOFF2)")),
             _ => return Err(Bad::NotAFont),
         }
         let count = all.u16(base + 4).ok_or(Bad::Cut("its list of tables"))?;

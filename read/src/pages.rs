@@ -7,6 +7,7 @@ use crate::hyphen::Hyphens;
 use crate::layout::{Kind, Laid, Line};
 use crate::typeset::{self, Measures};
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
@@ -40,10 +41,10 @@ pub fn setting(cols: usize, rows: usize, as_is: bool) -> (Setting, usize) {
 /// What the screen shows: the lines of each column, and the first line after them.
 pub struct Page { pub columns: Vec<Vec<Spot>>, pub next: Option<Spot> }
 
-pub struct Pager { setting: Setting, hyphens: Hyphens, fonts: Option<Rc<RefCell<Fonts>>>, laid: Vec<(usize, Laid)>, top: Spot, place: Place, back: Vec<Spot> }
+pub struct Pager { setting: Setting, /** Pages are set in the book's own fonts, if it brings any. */ own: bool, hyphens: Hyphens, fonts: Option<Rc<RefCell<Fonts>>>, laid: Vec<(usize, Laid)>, top: Spot, place: Place, back: Vec<Spot> }
 
 impl Pager {
-    pub fn new() -> Self { Self { setting: Setting::default(), hyphens: Hyphens::new(), fonts: None, laid: Vec::new(), top: Spot::default(), place: Place::default(), back: Vec::new() } }
+    pub fn new() -> Self { Self { setting: Setting::default(), own: false, hyphens: Hyphens::new(), fonts: None, laid: Vec::new(), top: Spot::default(), place: Place::default(), back: Vec::new() } }
 
     /// The place the page begins at: where it was gone to, or its first line.
     pub fn place(&self) -> Place { self.place }
@@ -56,6 +57,11 @@ impl Pager {
     }
 
     pub fn setting(&self) -> Setting { self.setting }
+    /// The book's own fonts are to be used, or ours alone; it is set again after.
+    pub fn use_own(&mut self, own: bool) { self.own = own; }
+    pub fn uses_own(&self) -> bool { self.own }
+    /// What there is to say of the fonts read since the last time.
+    pub fn said(&self) -> Vec<String> { self.fonts.as_ref().map_or(Vec::new(), |fonts| core::mem::take(&mut fonts.borrow_mut().said)) }
 
     /// The fonts pages are set in, made when they are first asked for.
     pub fn fonts(&mut self) -> Rc<RefCell<Fonts>> { self.fonts.get_or_insert_with(|| Rc::new(RefCell::new(Fonts::new()))).clone() }
@@ -69,7 +75,7 @@ impl Pager {
                 if self.laid.len() >= KEPT { self.laid.remove(0); }
                 let (blocks, length) = book.chapter(chapter);
                 let Setting { width, rows, size, .. } = self.setting;
-                let laid = if size > 0 { let fonts = self.fonts(); let mut fonts = fonts.borrow_mut(); typeset::lay(&blocks, length, (width, rows), size, &self.hyphens, &mut fonts) } else { Laid::new(&blocks, length, width, rows, &self.hyphens) };
+                let laid = if size > 0 { let own = self.own; let fonts = self.fonts(); let mut fonts = fonts.borrow_mut(); fonts.of_book(book.fonts(), own); typeset::set_in(book, &blocks, length, (width, rows), size, &self.hyphens, &mut fonts) } else { Laid::new(&blocks, length, width, rows, &self.hyphens) };
                 self.laid.push((chapter, laid));
                 self.laid.len() - 1
             }

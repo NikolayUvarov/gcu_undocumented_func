@@ -1,0 +1,46 @@
+# 266-APP-0326 — `read` uses the fonts a book brings — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-12.1, MC-12.3
+
+What was left of the fifth stage of [266](../issues/266-a-reader-for-texts-and-books.md), after [266-APP-0325](266-APP-0325-read-sets-its-pages-in-fonts.done).
+
+## Problem
+
+An EPUB book may bring fonts of its own: for its look, or for letters that no other font has. `read` set every book in PT Serif. Such fonts are often hidden by the book's name, or packed as WOFF.
+
+## Plan
+
+- **The style sheets** say which fonts there are (`@font-face`) and what is set in them (`font-family`, `font`).
+- **A font is read** when a page needs it, turned back if it is hidden, unpacked if it is packed, all within a bound.
+- **What a book's font does not have,** a look or a letter, is made or taken from ours.
+- **The reader has the last word:** a key sets the book in our fonts.
+
+## Acceptance criteria
+
+- [x] Host tests: a family found by its name, its nearest look taken, only what is needed read, the two ways of hiding, WOFF, damaged and missing files named and passed over.
+- [x] Books damaged at random are read without a crash.
+- [x] In QEMU: a page in three fonts of a book the same dot by dot as on the host, and the key kept over the next opening.
+- [x] A real book with fonts looked at.
+
+## Resolution
+
+- **`read/src/css.rs`** reads `@font-face` and the names of families; **`embedded.rs`** turns a font back and unpacks it; **`fonts.rs`** chooses among a family's looks, leans or thickens the letters where one is missing, and takes a missing letter from ours.
+- **`mind::opentype::unpacked`** reads WOFF 1.0. WOFF2 is refused by name.
+- **F** sets a book in its own fonts or in the reader's, kept for all texts in `system/own/read/looks`.
+- **The log names each font** read, or why one is not used.
+- **Limits:** 8 MB for a font, 16 MB for all of a book's, 64 fonts, 4 files for each.
+- The packing of the tests' fonts showed a mistake of `mind::deflate`, mended on its own: [259-APP-0327](259-APP-0327-short-texts-packed-wrong.done).
+- **What was learned** is in [knowledge/52](../knowledge/52-scalable-fonts.md), "The fonts of an EPUB book".
+
+**Tested here** (2026-12-25, x86-64):
+- Host tests: `opentype_host` 12, `read_host` 42, `read_page_host` 15 passed.
+- In QEMU, each check alone: `read_fonts_check` (new), `read_page_check`, `read_epub_check`, `read_check`, `read_book_check`, `read_docx_check`, `read_doc_check` pass.
+
+**Not run:** AArch64 in QEMU, a real machine.
+
+**Known limits:**
+- No WOFF2, no `unicode-range` (the fonts of a family are asked in turn instead), no fonts under `@supports` or given as a `data:` link.
+- Sizes of letters, colours and the distance between lines are ours. A title is always bold, whatever the sheet says of it.
+- A variable font shows only its default look ([256-APP-0324](256-APP-0324-scalable-fonts-in-libmind.done)).
+- The fonts that a DOCX document may bring are not read.
+- No book with hidden fonts was at hand: they were tried on books made here.

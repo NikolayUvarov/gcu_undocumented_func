@@ -6,7 +6,7 @@ use crate::book::{Block, Book, Lines, Look, Place, Tone};
 use crate::canvas::Canvas;
 use crate::charset;
 use crate::find::Hit;
-use crate::fonts::{mixed, Dots, Face, Way};
+use crate::fonts::{mixed, Dots, Way};
 use crate::keep::Kept;
 use crate::hyphen::Hyphens;
 use crate::layout::{Kind, Laid, Shown};
@@ -35,6 +35,8 @@ pub enum Act {
     Mark, Marks, Contents, Charsets, Lines, Back, Shelf, Quit,
     /// In fonts or in cells; the letters' size; the paper.
     Cells, Larger, Smaller, Paper,
+    /// The book's own fonts, or ours alone.
+    Fonts,
     /// The notes and links of the page; one of them; the place of the note shown.
     Links, Follow(usize), There,
     /// A row of the list shown is taken, or removed.
@@ -44,7 +46,7 @@ pub enum Act {
 }
 
 const READING: Buttons<Act> = &[("/ find", Act::Find), ("N next found", Act::Again), ("P found before", Act::Before), ("G go to %", Act::Percent), ("B back", Act::Back), ("M mark here", Act::Mark), ("L marks", Act::Marks),
-    ("C contents", Act::Contents), ("O notes", Act::Links), ("E encoding", Act::Charsets), ("W lines of the file", Act::Lines), ("V fonts or cells", Act::Cells), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("T paper", Act::Paper), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
+    ("C contents", Act::Contents), ("O notes", Act::Links), ("E encoding", Act::Charsets), ("W lines of the file", Act::Lines), ("V fonts or cells", Act::Cells), ("F the book's fonts", Act::Fonts), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("T paper", Act::Paper), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
 const SHELF: Buttons<Act> = &[("Enter read", Act::Take(0)), ("D forget", Act::Remove(0)), ("Q close", Act::Quit)];
 const MENU: &str = " Menu ";
 /// The button under a note.
@@ -307,7 +309,7 @@ impl View {
 
     // The book is laid out for a page, if the last was another.
     fn set(&mut self, reading: &mut Reading, setting: Setting) {
-        if reading.pager.setting() != setting { reading.pager.set(&*reading.book, setting); }
+        if reading.pager.setting() != setting || reading.pager.uses_own() != self.looks.own { reading.pager.use_own(self.looks.own); reading.pager.set(&*reading.book, setting); }
         if self.told == Some(setting) { return; }
         self.told = Some(setting);
         let Setting { width, rows, columns, size } = setting;
@@ -336,7 +338,7 @@ impl View {
         let wide = (30 * em).min(width.saturating_sub(4 * em)).max(em);
         let fonts = reading.pager.fonts();
         let fonts = &mut *fonts.borrow_mut();
-        if laid.as_ref().is_none_or(|laid| laid.width != wide) { *laid = Some(typeset::lay(blocks, 0, (wide, 0), size, &self.hyphens, fonts)); }
+        if laid.as_ref().is_none_or(|laid| laid.width != wide) { *laid = Some(typeset::set_in(&*reading.book, blocks, 0, (wide, 0), size, &self.hyphens, fonts)); }
         let Some(laid) = laid else { return Default::default() };
         let foot = lead * 3 / 2;
         let most = (height * 4 / 5).saturating_sub(2 * em + foot).max(lead);
@@ -358,7 +360,7 @@ impl View {
             y += line.high;
             shown += 1;
         }
-        let small = Way { face: Face::Plain, size: size * 4 / 5 };
+        let small = Way { size: size * 4 / 5, ..Way::default() };
         let base = (around.y + around.h - em * 3 / 4) as i32;
         let there = page::text(&mut to, fonts, THERE, small, (area.x, base), wide, paper.link);
         if *top + shown < laid.lines.len() { page::text_right(&mut to, fonts, "more below", small, (area.x + wide, base), wide.saturating_sub(there + em), paper.faint); }
@@ -567,6 +569,7 @@ fn style(shown: &Shown, i: usize) -> Style {
             Tone::Link(_) => return DARK.accent,
             Tone::Struck => style = DARK.dim,
             _ if titled => {}
+            Tone::Family(_) => {}
             Tone::Strong => style = DARK.directory,
             Tone::Emphasis => style = SLANTED,
             Tone::Code => style = TYPED,
