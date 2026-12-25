@@ -4,6 +4,9 @@ extern crate alloc;
 extern crate self as mind;
 
 #[allow(dead_code)]
+#[path = "../libmind/src/charset.rs"]
+mod charset;
+#[allow(dead_code)]
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[allow(dead_code)]

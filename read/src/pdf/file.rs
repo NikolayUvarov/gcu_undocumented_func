@@ -1,6 +1,7 @@
 //! A PDF file as numbered objects (ISO 32000-1, 7.5): where each lies by the file's own tables, old and new, and by a
 //! search through the whole file where these are wrong. A file is what strangers wrote: whatever it says is bounded.
 use super::crypt::Crypt;
+use mind::charset::Charset;
 use super::filter;
 use super::value::{blank, Dict, Reader, Stream, Token, Value};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -47,6 +48,12 @@ struct Held { data: Vec<u8>, objects: Vec<(u32, usize)> }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused { /** No page can be found. */ Damaged, /** It wants a password. */ Locked, /** It is protected in a way that is not known here. */ Unknown(String) }
 
+// A text in Latin-1 and in Windows-1251, where they have its letters.
+fn old(text: &str) -> [Option<Vec<u8>>; 2] {
+    let coder = Charset::Windows1251.coder();
+    [text.chars().map(|ch| u8::try_from(ch as u32).ok()).collect(), text.chars().map(|ch| coder.bytes(ch).map(|(bytes, _)| bytes[0])).collect()]
+}
+
 impl File {
     /// Whether the bytes are a PDF file's: its mark is among the first 1024.
     pub fn is(data: &[u8]) -> bool { mark(data).is_some() }
@@ -74,7 +81,10 @@ impl File {
         let name = self.value(self.trailer.get("ID")).list().and_then(|list| list.first()).and_then(|first| self.value(first).text().map(Vec::from)).unwrap_or_default();
         // What the lock's own texts say is never deciphered.
         let dict = self.whole(dict);
-        self.crypt = Some(Crypt::new(&dict, &name, password)?);
+        let mut crypt = Crypt::new(&dict, &name, password);
+        // Old locks take bytes and do not say of what letters: such a password is tried as code pages have it too.
+        for old in core::str::from_utf8(password).ok().filter(|text| !text.is_ascii()).map(old).into_iter().flatten().flatten() { if matches!(crypt, Err(Refused::Locked)) { crypt = Crypt::new(&dict, &name, &old); } }
+        self.crypt = Some(crypt?);
         self.held.borrow_mut().clear();
         self.found.take();
         Ok(())

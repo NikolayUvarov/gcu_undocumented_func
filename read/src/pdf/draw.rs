@@ -19,6 +19,8 @@ use mind::raster::{Mask, Raster, Rule, Sweep};
 /// States kept within one another, what is drawn within something drawn, and the operators of one page.
 const MOST_STATES: usize = 256;
 const DEEPEST: usize = 24;
+/// The dots of all that is being drawn aside at once.
+const ASIDE: usize = 24 << 20;
 const MOST_STEPS: usize = 20_000_000;
 /// How many steps it counts as that something is drawn within something else.
 const ENTERED: usize = 200;
@@ -27,6 +29,9 @@ const MOST_BYTES: usize = 32 << 20;
 /// The dots of letters kept, at most, and the largest letter whose dots are kept.
 const HELD: usize = 3 << 20;
 const LETTER: usize = 128;
+/// Fonts kept, and the bytes of their files.
+const FACES: usize = 64;
+const FACES_HELD: usize = 32 << 20;
 /// Pictures kept from page to page, in dots.
 const PICTURES: usize = 3 << 20;
 /// Points of an outline that cuts, kept for a text.
@@ -83,6 +88,8 @@ pub struct Painter<'a> {
     /// What is being drawn, one within another, by where each begins in the file: nothing is drawn within itself.
     open: Vec<usize>,
     steps: usize,
+    /// The dots of what is being drawn aside.
+    held: usize,
     /// The colours of a glyph or tile that has none of its own cannot be changed.
     fixed: bool,
     /// Whether what is drawn is still wanted; asked now and then.
@@ -119,7 +126,7 @@ pub fn page(file: &File, page: &Page, scale: f64, area: [i32; 4], store: &mut St
     if store.hidden.is_none() { store.hidden = Some(hidden(file)); }
     let mut painter = Painter {
         file, store, layer: Layer::new(area, 0xFFFF_FFFF), state, states: Vec::new(), path: Path::default(), cuts: None, base, raster: Raster::new(pixels()), sweep: Sweep::default(), text: Matrix::SAME, line: Matrix::SAME, cutting: None,
-        marks: Vec::new(), open: Vec::new(), steps: 0, fixed: false, wanted, stopped: false, groups: Vec::new(), masks: Vec::new(), missing: Vec::new(),
+        marks: Vec::new(), open: Vec::new(), steps: 0, held: 0, fixed: false, wanted, stopped: false, groups: Vec::new(), masks: Vec::new(), missing: Vec::new(),
     };
     // What is outside of the page is not shown.
     let [a, b, c, d] = base.around(page.shown);
@@ -202,7 +209,7 @@ impl<'a> Painter<'a> {
                 Some(Ok(value)) => if held.len() < 512 { held.push(value); },
                 Some(Err(word)) => {
                     self.steps += 1;
-                    if self.steps % 256 == 0 && !(self.wanted)() { self.stopped = true; }
+                    if self.steps % 64 == 0 && !(self.wanted)() { self.stopped = true; }
                     if self.steps > MOST_STEPS { self.lacks("a page of too many steps"); break; }
                     if word == b"BI" { self.within(&mut reader, resources); } else { self.step(word, &held, resources, states); }
                     held.clear();
@@ -398,12 +405,16 @@ impl<'a> Painter<'a> {
     // Draws something on dots of its own.
     fn aside(&mut self, area: [i32; 4], first: u32, draw: impl FnOnce(&mut Self)) -> Option<Layer> {
         if area[0] >= area[2] || area[1] >= area[3] || self.open.len() >= DEEPEST || self.steps > MOST_STEPS { return None; }
-        self.steps += (area[2] - area[0]) as usize * (area[3] - area[1]) as usize / 64;
+        let dots = (area[2] - area[0]) as usize * (area[3] - area[1]) as usize;
+        if self.held + dots > ASIDE { self.lacks("groups within one another that take too much memory"); return None; }
+        self.held += dots;
+        self.steps += dots / 64;
         let below = core::mem::replace(&mut self.layer, Layer::new(area, first));
         let (state, path, marks, text) = (self.state.clone(), core::mem::take(&mut self.path), core::mem::take(&mut self.marks), (self.text, self.line));
         let (cuts, cutting) = (self.cuts.take(), self.cutting.take());
         self.state.clip.cut(area);
         draw(self);
+        self.held -= dots;
         (self.state, self.path, self.marks, (self.text, self.line), self.cuts, self.cutting) = (state, path, marks, text, cuts, cutting);
         Some(core::mem::replace(&mut self.layer, below))
     }
@@ -588,8 +599,8 @@ impl<'a> Painter<'a> {
         let dict = own.dict()?;
         self.store.count += 1;
         let face = Rc::new(Face::new(self.file, dict, self.store.count));
-        // A file of very many fonts keeps the last ones.
-        if self.store.faces.len() >= 64 { self.store.faces.clear(); }
+        // A file of very many fonts, or of large ones, keeps the last.
+        if self.store.faces.len() >= FACES || self.store.faces.values().map(|face| face.size()).sum::<usize>() + face.size() > FACES_HELD { self.store.faces.clear(); }
         if let Some(number) = number { self.store.faces.insert(number, face.clone()); }
         Some(face)
     }

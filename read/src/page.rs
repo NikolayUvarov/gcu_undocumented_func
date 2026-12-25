@@ -154,9 +154,24 @@ fn strips(to: &mut Dots, (title, chapter): (&str, &str), far: usize, fonts: &mut
         let wide = fitted(fonts, chapter, way, half).1;
         text(to, fonts, chapter, way, (plan.name.x + plan.name.w - wide, above), half, colours.faint);
     }
-    let base = (plan.foot.y + plan.foot.h / 2 + em * 3 / 8) as i32;
-    let foot = plan.foot;
-    let after = foot.x + text(to, fonts, &format!("{}.{} %", far / 10, far % 10), way, (foot.x, base), foot.w, colours.faint).max(em * 7 / 2) + em;
+    foot(to, fonts, plan.foot, plan.setting.size, &format!("{}.{} %", far / 10, far % 10), far, colours, said, painted);
+}
+
+/// Where the foot of a page of a PDF file is: over all the width, and no higher than a finger needs.
+pub fn low(width: usize, height: usize, size: u16) -> Area {
+    let (em, h) = (size as usize, (size as usize * 5 / 4).max(FINGER).min(height / 6));
+    let beside = em.min(width / 8);
+    Area { x: beside, y: height - h, w: width - 2 * beside, h }
+}
+
+/// The foot of a page, for a text in letters of `size`: how far it is in words and as a bar, or what is said, and the word
+/// that shows the buttons.
+#[allow(clippy::too_many_arguments)]
+pub fn foot(to: &mut Dots, fonts: &mut Fonts, foot: Area, size: u16, what: &str, far: usize, colours: &Colours, said: &str, painted: &mut Painted) {
+    let way = small(size);
+    let em = way.size as usize;
+    let base = (foot.y + foot.h / 2 + em * 3 / 8) as i32;
+    let after = foot.x + text(to, fonts, what, way, (foot.x, base), foot.w, colours.faint).max(em * 7 / 2) + em;
     let after = after.min(foot.x + foot.w);
     let menu = fitted(fonts, MENU, way, foot.w).1;
     painted.menu = (foot.x + foot.w).saturating_sub(menu).max(after);
@@ -207,8 +222,8 @@ pub fn picture(to: &mut Dots, picture: &mind::picture::Picture, one: &Drawn) {
     }
 }
 
-// A round dot.
-fn dot(to: &mut Dots, x: i32, y: i32, r: i32, colour: u32) {
+/// A round dot.
+pub fn dot(to: &mut Dots, x: i32, y: i32, r: i32, colour: u32) {
     let side = 2 * r + 1;
     let cover = (0..side * side).map(|at| {
         // Points of a pixel nearer to the middle than the radius, of sixteen.

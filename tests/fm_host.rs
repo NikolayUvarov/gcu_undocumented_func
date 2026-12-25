@@ -405,7 +405,7 @@ fn navigation_open_run_and_view() {
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(!fm.viewing());
     assert_eq!((disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (Some("read"), Some("readme.txt")));
-    for (name, is) in [("Книга.FB2", true), ("a.fb2.zip", true), ("a.fbz", true), ("a.zip", false), ("fb2.zip", false), (".txt", false)] {
+    for (name, is) in [("Книга.FB2", true), ("a.fb2.zip", true), ("a.fbz", true), ("Счёт.PDF", true), ("a.zip", false), ("fb2.zip", false), (".txt", false)] {
         assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_text(), is, "{}", name);
     }
     // A picture or a video is gallery's (267-APP-0281, 267-APP-0283).

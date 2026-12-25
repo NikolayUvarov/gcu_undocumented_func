@@ -437,7 +437,7 @@ fn words_are_found_both_ways_and_round_the_end() {
 fn what_is_kept_reads_back() {
     let mark = |at, words: &str| keep::Mark { place: Place { chapter: 2, at }, words: words.into() };
     let kept = keep::Kept {
-        name: String::from("Книга «А» — Автор"), path: "data/книги/a \"b\"\\c.txt".into(), charset: Some(Charset::Koi8R), as_is: true, place: Place { chapter: 3, at: 1234 }, thousandths: 374, seen: 1_798_000_000,
+        name: String::from("Книга «А» — Автор"), path: "data/книги/a \"b\"\\c.txt".into(), charset: Some(Charset::Koi8R), as_is: true, place: Place { chapter: 3, at: 1234 }, zoom: "125".into(), turn: 3, thousandths: 374, seen: 1_798_000_000,
         marks: vec![mark(5, "первые слова\u{1}"), mark(90, "")],
     };
     assert_eq!(keep::Kept::read(kept.text().as_bytes()), Ok(kept.clone()));

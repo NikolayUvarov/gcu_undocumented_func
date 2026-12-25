@@ -95,6 +95,9 @@ impl Look {
 }
 
 impl Face {
+    /// The bytes it holds, near enough: what the file brings for it.
+    pub fn size(&self) -> usize { match &self.shapes { Shapes::Tables(font) => font.size(), Shapes::Cubic(data, _) => data.len(), Shapes::Old(font) => font.size(), _ => 0 } }
+
     /// Reads a font. One that cannot be read is replaced by what is nearest to it.
     pub fn new(file: &File, dict: &Dict, id: u32) -> Self {
         let said = Some(dict.get("ToUnicode")).filter(|value| !value.is_null()).and_then(|value| Map::new(file, value));

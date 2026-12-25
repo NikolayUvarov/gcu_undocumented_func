@@ -1,0 +1,51 @@
+# 266-APP-0331 — `read` shows PDF files: pages, sizes, links and passwords — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The third part of the sixth stage of [266](../issues/266-a-reader-for-texts-and-books.md), after [266-APP-0328](266-APP-0328-pdf-files-opened.done), [0329](266-APP-0329-pdf-pages-drawn.done), [0330](266-APP-0330-pictures-and-shadings-of-pdf-pages.done) and [0333](266-APP-0333-fax-jbig2-and-jpeg-2000.done).
+
+## Problem
+
+`read` could open a PDF file and draw its pages, but only in host tests: there was no way to look at one.
+
+## Plan
+
+- **The pages one under another,** at a size to read, as wide as the screen, whole, or in steps from 25 to 800 %; turned; moved by keys, the wheel, a finger or the mouse.
+- **What a book has:** the contents, links, marks, the way back, the place kept.
+- **A screen that never waits for a page:** what was there stays, a key breaks the drawing off, the next pages are drawn ahead.
+- **A locked file** asks for its password.
+
+## Acceptance criteria
+
+- [x] Host tests of the layout on screens of one dot to 4K, with pages of odd sizes, and of painted screens dot by dot.
+- [x] The same screens, dot by dot, in QEMU; the place, the size, the turn, the paper and a mark after a cut of power.
+- [x] A link, the page dragged, the bar and the buttons by the mouse.
+- [x] A password wrong and right, neither shown nor logged; a damaged file refused with its reason.
+- [x] Every file of the corpus gone through page by page within `read`'s quota of memory.
+
+## Resolution
+
+- **`read/src/sheets.rs`:** where pages lie, how large and turned how; the parts drawn and kept; the painting on each paper; links, marks and the contents. It has no system calls.
+- **`read/src/leafing.rs`:** the loop of a PDF file. **`inputs.rs`:** keys and presses that come while a page is drawn.
+- **`view.rs`** has the buttons of such files, the page held by the pointer, and the question for a password.
+- **A page** of up to 2.6 million dots is drawn whole, a larger one in squares of 1024. At least 6 million dots are kept.
+- **`T`** has a choice of its own for PDF files, white at first. On the dark paper light and dark change over and the hue stays.
+- **The title** is the file's own only if it is one: not the name of a file or of the program that made it.
+- **A password** is tried in UTF-8, and for the older locks in Latin-1 and Windows-1251 too: the encoding that the standard names for them has no Cyrillic.
+- **`read` may use 320 MiB** instead of 96, and takes PDF files of up to 128 MB. `fm` starts it for `.pdf`.
+- **`scripts/pdf_sheets.py`** makes the test document with LibreOffice.
+- **What was learned** is in [knowledge/53](../knowledge/53-pdf-files.md).
+
+**Tested here** (2026-12-25, x86-64):
+- On the host: `read_sheets_host` 8, `pdf_host` 8, `pdf_page_host` 14, `read_host` 42, `read_page_host` 15, `opentype_host` 12, `fm_host` 36 pass.
+- In QEMU (TCG, 4 CPUs): `read_sheets_check` and the seven older checks of `read` pass.
+- The corpus of 0328 on the host, twelve screens of each file: the 370 files that open without a password need at most 62 MB beside the file at 1280 × 800, and 115 MB at 3840 × 2160. The slowest page took 1.9 s and 2.6 s; it is a picture of 9000 × 9000 dots. These are the host's times.
+- `read` and `fm` are built for x86-64 and AArch64.
+
+**Not run:** AArch64 in QEMU, a real machine, a finger on a phone, a PDF file in a `wm` window.
+
+**Known limits:**
+- Words are not looked for, and a page's text is not set anew: 266-APP-0332.
+- The pages are counted from 1. The numbers that a file gives its pages itself are not shown.
+- A field of a form that brings no picture of itself is not drawn.
+- While a finger moves the pages, one that takes long to draw shows its number until the finger rests.

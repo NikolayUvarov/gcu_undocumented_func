@@ -106,6 +106,8 @@ pub struct Font {
 }
 
 impl Font {
+    /// The bytes of the file it is in.
+    pub fn size(&self) -> usize { self.data.len() }
     /// How many fonts a file has: more than one in a collection.
     pub fn count(data: &[u8]) -> usize { if data.starts_with(b"ttcf") { Bytes(data).u32(8).map_or(0, |n| n.min(256) as usize) } else { 1 } }
 
