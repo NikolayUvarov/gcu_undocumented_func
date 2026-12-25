@@ -11,6 +11,7 @@ pub mod buffer;
 pub mod document;
 pub mod editor;
 pub mod find;
+pub mod lines;
 
 /// Whether Esc was pressed: a long search is given up. Other keys pressed meanwhile are dropped.
 pub fn escaped() -> bool { mind::input::read_key().is_some_and(|key| key.is_escape()) }

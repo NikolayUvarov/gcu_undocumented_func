@@ -26,6 +26,8 @@ mod across;
 mod mask;
 #[path = "../libmind/src/pattern.rs"]
 mod pattern;
+#[path = "../edit/src/lines.rs"]
+mod lines;
 #[path = "../edit/src/find.rs"]
 mod find;
 #[path = "../libmind/src/regex.rs"]
@@ -218,7 +220,7 @@ fn replacing_all_matches_a_byte_vector() {
         b.marks = (0..5).map(|_| random(text.len() + 1)).filter(|&at| boundary(at)).collect();
         let want: Vec<usize> = b.marks.iter().map(|at| moved[at]).collect();
         let mut next = places.iter();
-        let count = b.replace_all(&text, &mut |out| Ok(next.next().map(|&(start, end, new)| { out.extend_from_slice(new.as_bytes()); (start, end) }))).unwrap();
+        let count = b.replace_all(&text, 0, &mut |out| Ok(next.next().map(|&(start, end, new)| { out.extend_from_slice(new.as_bytes()); (start, end) }))).unwrap();
         assert_eq!((count, b.text()), (places.len(), model.clone()), "round {round}");
         most = most.max(count);
         assert_eq!(b.marks, want, "round {round}: {places:?}");
@@ -237,7 +239,7 @@ fn replacing_all_matches_a_byte_vector() {
     // Nothing left of what there was.
     let mut b = Buffer::new(vec![b'a'; 1000]);
     let mut at = 0;
-    assert_eq!(b.replace_all(&vec![b'a'; 1000], &mut |_| { at += 1; Ok((at <= 1000).then_some((at - 1, at))) }), Ok(1000));
+    assert_eq!(b.replace_all(&vec![b'a'; 1000], 0, &mut |_| { at += 1; Ok((at <= 1000).then_some((at - 1, at))) }), Ok(1000));
     assert_eq!((b.text(), b.line_count(), b.byte(0)), (Vec::new(), 1, None));
     b.insert(0, b"x", false).unwrap();
     b.undo(); b.undo();
@@ -250,9 +252,9 @@ fn what_is_refused_changes_nothing() {
     let mut b = Buffer::new(text.clone());
     // Stopped after some of them; and one that would make it too large, at once or by all of them together.
     let mut left = 700;
-    assert_eq!(b.replace_all(&text, &mut |out| { left -= 1; out.push(b'x'); if left == 0 { Err(Refused::Stopped) } else { Ok(Some((3 * (700 - left), 3 * (700 - left) + 1))) } }), Err(Refused::Stopped));
+    assert_eq!(b.replace_all(&text, 0, &mut |out| { left -= 1; out.push(b'x'); if left == 0 { Err(Refused::Stopped) } else { Ok(Some((3 * (700 - left), 3 * (700 - left) + 1))) } }), Err(Refused::Stopped));
     let mut at = 0;
-    assert_eq!(b.replace_all(&text, &mut |out| { at += 3; out.resize(100_000, b'x'); Ok((at < 3000).then_some((at, at + 1))) }), Err(Refused::TooLarge));
+    assert_eq!(b.replace_all(&text, 0, &mut |out| { at += 3; out.resize(100_000, b'x'); Ok((at < 3000).then_some((at, at + 1))) }), Err(Refused::TooLarge));
     assert_eq!(b.insert(0, &vec![b'x'; buffer::LIMIT], false), Err(Refused::TooLarge));
     assert_eq!((b.text(), b.modified(), b.undo(), b.history()), (text.clone(), false, None, b.history()));
     // It grows on the way over the limit and ends below it.
@@ -260,7 +262,7 @@ fn what_is_refused_changes_nothing() {
     long[0] = b'b';
     let mut b = Buffer::new(long.clone());
     let mut turn = 0;
-    let grown = b.replace_all(&long, &mut |out| { turn += 1; match turn { 1 => { out.resize(200, b'c'); Ok(Some((0, 1))) } 2 => Ok(Some((1000, 2000))), _ => Ok(None) } });
+    let grown = b.replace_all(&long, 0, &mut |out| { turn += 1; match turn { 1 => { out.resize(200, b'c'); Ok(Some((0, 1))) } 2 => Ok(Some((1000, 2000))), _ => Ok(None) } });
     assert_eq!((grown, b.len()), (Ok(2), buffer::LIMIT - 100 - 801));
     // The saved text comes back by undo, even after the rest was forgotten.
     let mut b = Buffer::new(b"one".to_vec());
@@ -1004,12 +1006,12 @@ fn random_keys_in_two_panes_keep_every_place_in_its_text() {
         for step in 0..400 {
             let mods = [0, 0, 0, MOD_SHIFT, MOD_CTRL][random(5)];
             match random(12) {
-                0..=3 => { e.key(chr(['a', 'Ж', ' ', '\t'][random(4)])); }
-                4 => { e.key(enter()); }
+                0..=3 => { e.key(chr(['a', 'Ж', ' ', '{', '}'][random(5)])); }
+                4 => { e.key([enter(), Key(event(KEY_TAB, '\t' as u32, mods))][random(2)]); }
                 5 => { e.key(code([KEY_BACKSPACE, KEY_DELETE][random(2)])); }
                 6 | 7 => { e.key(Key(event([KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN][random(8)], 0, mods))); }
                 8 => { e.key(f([5, 6][random(2)])); }
-                9 => { e.key(ctrl(['u', 'y', 'x', 'v', 'c', 'a'][random(6)])); }
+                9 => { e.key(ctrl(['u', 'y', 'x', 'v', 'c', 'a', 'd', 'k', 'j', '/', ']'][random(11)])); }
                 10 => if random(6) == 0 && e.files().len() < 4 { e.open(b"one\ntwo\n".to_vec(), &format!("ram:{step}.txt"), random(4) == 0); },
                 _ => { let (x, y) = (random(50), random(14)); e.pointer(x, y, random(2) as u8 * POINTER_LEFT as u8, random(3) as i32 - 1); }
             }
@@ -1579,4 +1581,414 @@ fn the_words_under_the_lines_found_are_pressed() {
     while e.busy() { e.work(&mut disk); }
     on(&mut e, "Shift+F3: search again");
     assert!(e.status().contains("DIALOG=ACROSS"), "{}", e.status());
+}
+
+// ---- Whole lines and brackets (257-APP-0307) ----
+
+fn opened(text: &str, path: &str) -> Editor { Editor::new(text.as_bytes().to_vec(), path, false) }
+// The editor with the text where `<` and `|` mark the selection's other end and the cursor.
+fn marked(text: &str, path: &str) -> Editor {
+    let anchor = text.find('«');
+    let bare = text.replace('«', "");
+    let cursor = bare.find('|').expect("a cursor");
+    let mut e = opened(&bare.replace('|', ""), path);
+    match anchor {
+        Some(anchor) => { let anchor = if text.find('|') < Some(anchor) { anchor - 1 } else { anchor }; e.file_mut().select(anchor, cursor); }
+        None => e.file_mut().move_to(cursor, false),
+    }
+    e
+}
+fn shown(e: &Editor) -> String {
+    let (mut text, file) = (text(e), e.file());
+    let mut places = vec![(file.cursor, '|')];
+    if let Some(anchor) = file.anchor.filter(|&anchor| anchor != file.cursor) { places.push((anchor, '«')); }
+    places.sort();
+    for (at, c) in places.into_iter().rev() { text.insert(at, c); }
+    text
+}
+fn pressed(before: &str, path: &str, key: Key) -> String { let mut e = marked(before, path); e.key(key); shown(&e) }
+fn chosen(e: &mut Editor, item: &str) {
+    e.key(f(9));
+    for menu in 0..6 {
+        let (screen, ..) = draw(e, 80, 25);
+        if screen.iter().any(|line| line.contains(item)) {
+            for _ in 0..12 {
+                let (screen, cells, _) = draw(e, 80, 25);
+                let row = screen.iter().position(|line| line.contains(item)).unwrap();
+                let column = screen[row][..screen[row].find(item).unwrap()].chars().count();
+                if cells[row * 80 + column].style == CLASSIC.menu_selected { e.key(enter()); return; }
+                e.key(code(KEY_DOWN));
+            }
+        }
+        assert!(menu < 5, "{item} is in no menu");
+        e.key(code(KEY_RIGHT));
+    }
+}
+
+#[test]
+fn lines_are_indented() {
+    let tab = Key(event(KEY_TAB, '\t' as u32, 0));
+    let back = Key(event(KEY_TAB, '\t' as u32, MOD_SHIFT));
+    // As the file is: with tabs, or with as many spaces as its lines go deeper by.
+    assert_eq!(pressed("a\n«b\n\nc|\nd\n\te\n", "x.txt", tab), "a\n«\tb\n\n\tc|\nd\n\te\n");
+    assert_eq!(pressed("a\n  b\n    c\n«d\ne\n|f\n", "x.txt", tab), "a\n  b\n    c\n«  d\n  e\n|f\n");
+    assert_eq!(pressed("|fn a() {\n«\n", "x.rs", tab), "|    fn a() {\n«\n", "a line end is in the selection");
+    // Back: a step or what there is of it, tabs and spaces.
+    assert_eq!(pressed("«    a\n      b\n\tc\n  d\ne|", "x.rs", back), "«a\n  b\nc\nd\ne|");
+    assert_eq!(pressed("a\n    c\n        a|b\n", "x.rs", back), "a\n    c\n    a|b\n");
+    assert_eq!(pressed("a\n    b\n  |    ab\n", "x.rs", back), "a\n    b\n|  ab\n");
+    assert_eq!(pressed("|ab\n", "x.rs", back), "|ab\n");
+    // Within a line Tab takes the selection's place; in a text indented with spaces it goes to the next step.
+    assert_eq!(pressed("a«b|c\n", "x.txt", tab), "a\t|c\n");
+    assert_eq!(pressed("fn a() {\n    b|\n", "x.rs", tab), "fn a() {\n    b   |\n");
+    assert_eq!(pressed("fn a() {\n    |\n", "x.rs", tab), "fn a() {\n        |\n");
+    assert_eq!(pressed("a|", "", tab), "a\t|");
+    // One step to undo, the cursor back where it was; and to do again.
+    let mut e = marked("«a\nb|c\n", "x.rs");
+    e.key(tab);
+    assert_eq!(shown(&e), "«    a\n    b|c\n");
+    e.key(tab);
+    e.key(ctrl('u'));
+    assert_eq!(shown(&e), "    a\n    b|c\n");
+    e.key(ctrl('u'));
+    assert_eq!(shown(&e), "a\nb|c\n");
+    e.key(ctrl('y'));
+    assert_eq!(shown(&e), "    a\n    b|c\n");
+    // The menu does the same for the line of the cursor, an empty one too.
+    let mut e = marked("a\n|\n", "x.rs");
+    chosen(&mut e, "Indent  Tab");
+    assert_eq!(shown(&e), "a\n    |\n");
+}
+
+#[test]
+fn what_a_text_is_indented_with() {
+    let unit = |text: &str, path: &str| opened(text, path).file().unit().len() * if opened(text, path).file().unit() == "\t" { 100 } else { 1 };
+    assert_eq!(unit("", "new.rs"), 4);
+    assert_eq!(unit("", "a.txt"), 100);
+    assert_eq!(unit("", ""), 100);
+    assert_eq!(unit("# a\n", "a.md"), 100);
+    assert_eq!(unit("a:\n\tb\n\tc\n", "Makefile"), 100);
+    assert_eq!(unit("int a() {\n\tb;\n    c;\n\td;\n}\n", "a.c"), 100);
+    assert_eq!(unit("{\n  \"a\": {\n    \"b\": 1\n  }\n}\n", "a.json"), 2);
+    assert_eq!(unit("def a():\r\n   b\r\n\r\n   c\r\n", "a.py"), 3);
+    // A comment's stars one space deeper are not a step.
+    assert_eq!(unit("/*\n * a\n * b\n * c\n */\nint a() {\n    b;\n}\n", "a.c"), 4);
+    // The editor's own files, with lines broken at brackets.
+    for file in ["edit/src/editor.rs", "edit/src/document.rs", "tests/qemu_smoke.py", "libmind/src/tui/syntax.rs"] { assert_eq!(unit(&std::fs::read_to_string(file).unwrap(), file), 4, "{file}"); }
+}
+
+#[test]
+fn lines_become_comments_and_back() {
+    let comment = ctrl('/');
+    assert_eq!(pressed("fn a() {\n«    b();\n\n        c();\n|}\n", "a.rs", comment), "fn a() {\n«    // b();\n\n    //     c();\n|}\n");
+    assert_eq!(pressed("fn a() {\n«    // b();\n\n    //     c();\n|}\n", "a.rs", comment), "fn a() {\n«    b();\n\n        c();\n|}\n");
+    // Some are comments: all become ones, and what were comments come back as they were.
+    let mut e = marked("«// a\nb\n//c|\n", "a.c");
+    e.key(comment);
+    assert_eq!(shown(&e), "«// // a\n// b\n// //c|\n");
+    e.key(ctrl('_'));
+    assert_eq!(shown(&e), "«// a\nb\n//c|\n");
+    // Documentation and a script's first line are not lines commented out.
+    for (path, line) in [("a.rs", "/// what it does"), ("a.rs", "//! of the file"), ("a.sh", "#!/bin/sh"), ("a.sh", "## heading")] {
+        let mut e = opened(&format!("{line}\n"), path);
+        e.key(comment);
+        let mark = if path.ends_with("rs") { "//" } else { "#" };
+        assert_eq!(text(&e), format!("{mark} {line}\n"));
+        e.key(comment);
+        assert_eq!(text(&e), format!("{line}\n"));
+    }
+    // The cursor stays at its letter, before the comment's mark or after it.
+    assert_eq!(pressed("    |a\n", "a.py", comment), "    # |a\n");
+    assert_eq!(pressed("  |  ab\n", "a.py", comment), "  |  # ab\n");
+    assert_eq!(pressed("|\n", "a.py", comment), "# |\n");
+    // Without such comments it is said.
+    for (path, said) in [("a.json", "JSON has no comments"), ("a.md", "Markdown has no comments"), ("a.txt", "says no language")] {
+        let mut e = opened("a\n", path);
+        e.key(comment);
+        assert_eq!(text(&e), "a\n");
+        assert!(e.notice.as_ref().is_some_and(|notice| notice.contains(said)), "{:?}", e.notice);
+    }
+}
+
+#[test]
+fn lines_are_doubled_deleted_moved_and_joined() {
+    let (up, down) = (ctrl_code(KEY_UP), ctrl_code(KEY_DOWN));
+    // Double: the cursor in the second ones.
+    assert_eq!(pressed("a\nb|c\nd", "", ctrl('d')), "a\nbc\nb|c\nd");
+    assert_eq!(pressed("a\nb|c", "", ctrl('d')), "a\nbc\nb|c");
+    assert_eq!(pressed("a\r\n«b\r\nc\r\n|d", "", ctrl('d')), "a\r\nb\r\nc\r\n«b\r\nc\r\n|d");
+    // Delete: the column kept; the last line goes with the end before it.
+    assert_eq!(pressed("abc\nde|f\nghi\n", "", ctrl('k')), "abc\ngh|i\n");
+    assert_eq!(pressed("abc\nde|f", "", ctrl('k')), "ab|c");
+    assert_eq!(pressed("abc|", "", ctrl('k')), "|");
+    assert_eq!(pressed("a\n«b\nc|\nd\n", "", ctrl('k')), "a\nd|\n");
+    assert_eq!(pressed("a\n|", "", ctrl('k')), "|a");
+    // Move: the selection goes with its lines, past a last line without an end too.
+    assert_eq!(pressed("a\nb|c\nd", "", down), "a\nd\nb|c");
+    assert_eq!(pressed("a\nb|c\nd\n", "", up), "b|c\na\nd\n");
+    assert_eq!(pressed("a\n«b\nc\n|d\ne\n", "", down), "a\nd\n«b\nc\n|e\n");
+    assert_eq!(pressed("a\n|b\nc\n«d", "", down), "a\nd\n|b\nc«");
+    assert_eq!(pressed("a\n«b\nc\n|d", "", up), "«b\nc\n|a\nd");
+    for (text, key) in [("a|\nb\n", up), ("a\nb|\n", down), ("a\nb\n|", up), ("a\nb\n|", down), ("a\nb|", down)] { assert_eq!(pressed(text, "", key), text); }
+    // Join: a space in place of the end and the blanks around it.
+    assert_eq!(pressed("a|b  \n    cd\ne", "", ctrl('j')), "a|b cd\ne");
+    assert_eq!(pressed("«a\n\nb\n  \nc|\nd", "", ctrl('j')), "«a b c|\nd");
+    assert_eq!(pressed("«\n\nb|\n", "", ctrl('j')), "«b|\n");
+    assert_eq!(pressed("a|\n\nb\n", "", ctrl('j')), "a|\nb\n");
+    assert_eq!(pressed("a|\r\nb\r\n", "", ctrl('j')), "a| b\r\n");
+    for last in ["a\nb|\n", "a\nb|", "|"] { assert_eq!(pressed(last, "", ctrl('j')), last); }
+}
+
+#[test]
+fn lines_are_put_in_order() {
+    let mut e = opened("file10\nFile9\nfile09\nёж\nЕль\nёлка\nжук\nабзац\nb\n\nB\n2.10\n2.9\n-5\n", "");
+    chosen(&mut e, "Sort ");
+    assert_eq!(text(&e), "\n-5\n2.9\n2.10\nB\nb\nFile9\nfile09\nfile10\nабзац\nЕль\nёж\nёлка\nжук\n");
+    assert_eq!((e.done, e.notice.as_deref()), (true, Some("14 lines sorted")));
+    chosen(&mut e, "Sort ");
+    assert_eq!((e.done, e.notice.as_deref()), (false, Some("The lines are in this order")));
+    chosen(&mut e, "Sort backwards");
+    assert!(text(&e).starts_with("жук\nёлка\nёж\nЕль\n") && text(&e).ends_with("2.10\n2.9\n-5\n\n"), "{}", text(&e));
+    e.key(ctrl('u')); e.key(ctrl('u'));
+    assert!(text(&e).starts_with("file10\nFile9\n"));
+    // Only the lines selected; the text's last one gets an end where it is no longer last.
+    let mut e = marked("z\n«c\nb\na|", "");
+    chosen(&mut e, "Sort ");
+    assert_eq!(shown(&e), "z\na|\nb\n«c", "the cursor and the other end stay in their lines");
+    // Repeated ones go, empty lines stay; blanks at the ends.
+    let mut e = opened("a\n\nb\na\n\nA\nb\nb", "");
+    chosen(&mut e, "Drop repeated ones");
+    assert_eq!(text(&e), "a\n\nb\n\nA");
+    assert_eq!(e.notice.as_deref(), Some("3 lines dropped"));
+    chosen(&mut e, "Drop repeated ones");
+    assert_eq!(e.notice.as_deref(), Some("No line is repeated"));
+    let mut e = marked("a  \r\nb\t|\r\n  \r\nc", "");
+    chosen(&mut e, "Drop blanks at the ends");
+    assert_eq!(shown(&e), "a\r\nb|\r\n\r\nc");
+    assert_eq!(e.notice.as_deref(), Some("3 lines trimmed"));
+}
+
+// The order against one that compares letter by letter from the start; the same the other way round.
+#[test]
+fn the_order_of_lines_is_one() {
+    let mut seed = 0x2570_3071u64;
+    let mut random = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 20) as usize % n };
+    let parts = ["a", "A", "b", "1", "2", "0", "00", "10", " ", "е", "Ё", "ё", "ж", "é", "e", "\u{45A}", "\u{459}", "-", "."];
+    // Letters, and numbers with their zeros left out, each with its place among the others.
+    let key = |line: &str| {
+        let (mut key, mut rest) = (Vec::new(), line);
+        while let Some(c) = rest.chars().next() {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 { key.push((48.0, rest[..digits].parse::<u64>().unwrap() + 1)); rest = &rest[digits..]; }
+            else { let small = c.to_lowercase().next().unwrap(); key.push((if small == 'ё' { 'е' as u32 as f64 + 0.5 } else { small as u32 as f64 }, 0)); rest = &rest[c.len_utf8()..]; }
+        }
+        key
+    };
+    for _ in 0..200_000 {
+        let common: String = (0..random(4)).map(|_| parts[random(parts.len())]).collect();
+        let [one, two]: [String; 2] = std::array::from_fn(|_| common.clone() + &(0..random(4)).map(|_| parts[random(parts.len())]).collect::<String>());
+        let wanted = key(&one).partial_cmp(&key(&two)).unwrap().then(one.cmp(&two));
+        assert_eq!(lines::order(one.as_bytes(), two.as_bytes()), wanted, "{one:?} {two:?}");
+        assert_eq!(lines::order(two.as_bytes(), one.as_bytes()), wanted.reverse(), "{two:?} {one:?}");
+    }
+}
+
+#[test]
+fn letters_change_their_case() {
+    let run = |before: &str, item: &str| { let mut e = marked(before, ""); chosen(&mut e, item); shown(&e) };
+    assert_eq!(run("a при|вет b", "Capital letters"), "a ПРИ|ВЕТ b");
+    assert_eq!(run("«Ab ВГ|д", "Small letters"), "«ab вг|д");
+    assert_eq!(run("stra|ße", "Capital letters"), "STRA|SSE");
+    assert_eq!(run("|ıx", "Capital letters"), "IX|", "shorter than it was");
+    assert_eq!(run(" |, a", "Capital letters"), " |, a");
+    // A byte that is no letter stays as it is.
+    let mut e = Editor::new(b"a\xFFb".to_vec(), "", false);
+    e.key(ctrl('a'));
+    chosen(&mut e, "Capital letters");
+    assert_eq!(e.file().buffer.text(), b"A\xFFB");
+}
+
+#[test]
+fn brackets_have_their_pairs() {
+    let source = "fn a(b: [u8; 2]) {\n    let c = \"(}\"; // )\n    let d = '{';\n    if c { e(')') }\n}\n";
+    let pair = |at: usize| { let mut e = opened(source, "a.rs"); e.file_mut().move_to(at, false); e.key(ctrl(']')); e.file().cursor };
+    let at = |text: &str| source.find(text).unwrap();
+    for (open, close) in [(at("(b"), at(") {")), (at("[u8"), at("] )".trim_end_matches(" )"))), (at("{\n"), source.len() - 2), (at("{ e"), at("}\n}"))] {
+        assert_eq!((pair(open), pair(close)), (close, open));
+    }
+    // Just after a bracket is at it too, unless the cursor is on another; elsewhere nothing moves, and that is said.
+    assert_eq!(pair(source.len() - 1), at("{\n"));
+    let mut e = opened(source, "a.rs");
+    e.key(ctrl(']'));
+    assert_eq!((e.file().cursor, e.notice.as_deref()), (0, Some("There is no bracket at the cursor")));
+    let mut e = opened("(a\nb", "a.rs");
+    chosen(&mut e, "The bracket's pair");
+    assert_eq!((e.file().cursor, e.notice.as_deref()), (0, Some("This bracket has no pair")));
+    // Both are shown while both are on the screen, in the pane the keys go to.
+    let paired = tui::Style::new(CLASSIC.panel.bg, CLASSIC.accent.fg);
+    let lit = |e: &mut Editor| { let (_, cells, _) = draw(e, 40, 10); cells.iter().enumerate().filter(|(_, cell)| cell.style == paired).map(|(at, _)| (at % 40, at / 40)).collect::<Vec<_>>() };
+    let mut e = opened(source, "a.rs");
+    assert_eq!(lit(&mut e), []);
+    e.file_mut().move_to(at("{\n"), false);
+    assert_eq!(lit(&mut e), [(17, 1), (0, 5)]);
+    e.key(f(5));
+    assert_eq!(lit(&mut e).len(), 2, "in one of two panes");
+    let mut e = opened(&format!("{{{}}}", "\n".repeat(30)), "");
+    assert_eq!(lit(&mut e), [], "its pair is below the screen");
+}
+
+#[test]
+fn new_lines_go_by_the_brackets() {
+    let enter = enter();
+    // Deeper after an opening one, by the file's step; the closing one goes to a line of its own.
+    assert_eq!(pressed("fn a() {|\n", "a.rs", enter), "fn a() {\n    |\n");
+    assert_eq!(pressed("    fn a() {|}\n", "a.rs", enter), "    fn a() {\n        |\n    }\n");
+    assert_eq!(pressed("  a([ «b|])\r\n", "a.rs", enter), "  a([ \r\n    |\r\n  ])\r\n");
+    assert_eq!(pressed("def a():|\n", "a.py", enter), "def a():\n    |\n");
+    assert_eq!(pressed("a:\n\tb = {|\n", "a.py", enter), "a:\n\tb = {\n\t\t|\n");
+    // Not in a string or a comment, nor in a text or a file of no language.
+    assert_eq!(pressed("  // a {|\n", "a.rs", enter), "  // a {\n  |\n");
+    assert_eq!(pressed("  \"a {|\n", "a.rs", enter), "  \"a {\n  |\n");
+    for path in ["a.md", "a.txt", "", "a.ini"] { assert_eq!(pressed("  a (|)\n", path, enter), "  a (\n  |)\n"); }
+    // A closing one typed after blanks alone goes under the line of its pair.
+    let typed = |text: &str, path: &str, c: char| pressed(text, path, chr(c));
+    assert_eq!(typed("  fn a() {\n      b\n      |\n", "a.rs", '}'), "  fn a() {\n      b\n  }|\n");
+    assert_eq!(typed("a(\n    \"(\",\n    |", "a.rs", ')'), "a(\n    \"(\",\n)|");
+    assert_eq!(typed("a(\n    |", "a.rs", '}'), "a(\n    }|");
+    assert_eq!(typed("a(\n    b |", "a.rs", ')'), "a(\n    b )|");
+    assert_eq!(typed("a(\n    |", "a.txt", ')'), "a(\n    )|");
+    assert_eq!(typed("/* (\n    |", "a.rs", ')'), "/* (\n    )|");
+    // Two steps to undo: the bracket, then the line.
+    let mut e = marked("{|\n", "a.rs");
+    e.key(enter);
+    e.key(chr('}'));
+    assert_eq!(shown(&e), "{\n}|\n");
+    e.key(ctrl('u'));
+    assert_eq!(shown(&e), "{\n    |\n");
+    e.key(ctrl('u'));
+    assert_eq!(shown(&e), "{|\n");
+}
+
+// Random lines, a random selection in them, and each thing done to them against the same done to a plain list of lines.
+#[test]
+fn random_lines_against_a_list() {
+    let mut seed = 0x2570_3070u64;
+    let mut random = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 20) as usize % n };
+    let parts = ["a", "b", "Жук", "", "  ", "    c", "\t", "\td", "a", "x  ", "// e", "    // f", "é\u{301}", "10", "9 ", "{", "}"];
+    let mut done = [0; 12];
+    for round in 0..20_000 {
+        let ending = ["\n", "\r\n"][random(2)];
+        let lines: Vec<String> = (0..1 + random(9)).map(|_| format!("{}{}", parts[random(parts.len())], ["", "", "", "z", " "][random(5)])).collect();
+        let whole = lines.join(ending) + if random(2) == 0 { ending } else { "" };
+        if !whole.contains('\n') && ending == "\r\n" { continue; } // the file would not show its line ending
+        let mut e = opened(&whole, ["a.rs", "a.txt"][random(2)]);
+        let ends: Vec<usize> = whole.char_indices().map(|(at, _)| at).chain([whole.len()]).filter(|&at| !(whole[..at].ends_with('\r'))).collect();
+        let (anchor, cursor) = (ends[random(ends.len())], ends[random(ends.len())]);
+        if random(3) > 0 { e.file_mut().select(anchor, cursor); } else { e.file_mut().move_to(cursor, false); }
+        // The list has the empty line after the last end too, as the editor counts it.
+        let mut list: Vec<String> = whole.split(ending).map(String::from).collect();
+        let line_at = |text: &str, at: usize| text[..at].matches('\n').count();
+        let (low, high) = e.file().selection().unwrap_or((cursor, cursor));
+        let (first, mut last) = (line_at(&whole, low), line_at(&whole, high));
+        if last > first && whole[..high].ends_with('\n') { last -= 1; }
+        let unit = e.file().unit();
+        let real = if whole.ends_with('\n') { list.len() - 2 } else { list.len() - 1 };
+        let all = if e.file().selection().is_some() { (first, last) } else { (0, real) };
+        let item = random(12);
+        let empty = |line: &String| line.trim_matches([' ', '\t']).is_empty();
+        let before = list.clone();
+        match item {
+            0 => for line in &mut list[first..=last] { if first == last || !line.is_empty() { line.insert_str(0, unit); } },
+            1 => for line in &mut list[first..=last] {
+                let gone = if line.starts_with('\t') { 1 } else { line.chars().take_while(|&c| c == ' ').count().min(if unit == "\t" { 4 } else { unit.len() }) };
+                line.drain(..gone);
+            },
+            2 if e.file().path == "a.rs" => {
+                let own: Vec<usize> = (first..=last).filter(|&line| !empty(&list[line]) || (first..=last).all(|line| empty(&list[line]))).collect();
+                let rest = |line: usize| list[line].trim_start_matches([' ', '\t']).to_string();
+                if own.iter().all(|&line| rest(line).starts_with("//")) { for line in own { list[line] = list[line].replacen("// ", "", 1); } }
+                else {
+                    let head = |line: usize| &list[line][..list[line].len() - rest(line).len()];
+                    let common = (0..).take_while(|&at| own.iter().all(|&line| head(line).len() > at && head(line).as_bytes()[at] == head(own[0]).as_bytes()[at])).count();
+                    for line in own { list[line].insert_str(common, "// "); }
+                }
+            }
+            2 => {}
+            3 => { let copy: Vec<String> = list[first..=last].to_vec(); list.splice(first..first, copy); }
+            4 => { list.drain(first..=last); if list.is_empty() { list.push(String::new()); } }
+            5 => if first > 0 && last <= real { let line = list.remove(first - 1); list.insert(last, line); },
+            6 => if last < real { let line = list.remove(last + 1); list.insert(first, line); },
+            7 => {
+                let to = if first == last { (last + 1).min(real).max(first) } else { last };
+                if to > first {
+                    // The first line keeps what it begins with, the last what it ends with.
+                    let mut joined = list[first].clone();
+                    for line in &list[first + 1..=to] {
+                        let (one, two) = (joined.trim_end_matches([' ', '\t']).to_string(), line.trim_start_matches([' ', '\t']));
+                        joined = if one.is_empty() || two.is_empty() { one + two } else { one + " " + two };
+                    }
+                    list.splice(first..=to, [joined]);
+                }
+            }
+            8 | 9 => { let part = &mut list[all.0..=all.1]; part.sort_by(|a, b| lines::order(a.as_bytes(), b.as_bytes())); if item == 9 { part.reverse(); } }
+            10 => { let mut line = all.0; for _ in all.0..=all.1 { if !empty(&list[line]) && list[all.0..line].contains(&list[line]) { list.remove(line); } else { line += 1; } } }
+            _ => for line in &mut list[all.0..=all.1] { *line = line.trim_end_matches([' ', '\t']).to_string(); },
+        }
+        // What the cursor's line held, for those that only change places.
+        let own = before[line_at(&whole, cursor)].clone();
+        done[item] += (list != before) as usize;
+        e.key(f(9)); e.key(code(KEY_RIGHT)); e.key(code(KEY_RIGHT));
+        for _ in 0..item { e.key(code(KEY_DOWN)); }
+        assert_eq!(e.key(enter()), Outcome::Redraw);
+        let what = || format!("round {round} item {item} of {:?} at {anchor} {cursor}: {:?}", whole, text(&e));
+        assert_eq!(text(&e).split('\n').map(|line| line.trim_end_matches('\r').to_string()).collect::<Vec<_>>(), list, "{}", what());
+        assert_eq!(text(&e).matches("\r\n").count(), if ending == "\r\n" { list.len() - 1 } else { 0 }, "{}", what());
+        let file = e.file();
+        for at in [Some(file.cursor), file.anchor].into_iter().flatten() { assert!(text(&e).is_char_boundary(at) && !text(&e)[..at].ends_with('\r'), "{}", what()); }
+        if [3, 5, 6, 8, 9].contains(&item) && !(cursor == high && last != line_at(&whole, high)) { assert_eq!(list[file.line()], own, "{}", what()); }
+        check_lines(&file.buffer);
+        // Undone and done again, with the cursor back.
+        let (after, place) = (text(&e), e.file().cursor);
+        if list != before {
+            e.key(ctrl('u'));
+            assert_eq!((text(&e), e.file().cursor), (whole.clone(), cursor), "undone: item {item} {whole:?}");
+            e.key(ctrl('y'));
+            assert_eq!((text(&e), e.file().cursor), (after, place), "done again: item {item} {whole:?}");
+        } else { assert!(!e.file().buffer.modified() || matches!(item, 5 | 6), "nothing to do is no step to undo: {}", what()); }
+    }
+    assert!(done.iter().all(|&done| done > 150), "{done:?}");
+}
+
+#[test]
+fn lines_of_the_largest_text() {
+    // 8 MiB of 400 000 lines: in order, without the repeated ones, indented; no byte lost.
+    let mut text: String = (0..400_000u32).map(|n| format!("line {}\n", n.wrapping_mul(2_654_435_761) % 300_000)).collect();
+    text.push_str(&"x".repeat(buffer::LIMIT - 64 - text.len()));
+    let mut e = Editor::new(text.clone().into_bytes(), "a.txt", false);
+    let begun = std::time::Instant::now();
+    chosen(&mut e, "Sort ");
+    println!("# sorted in {:?}", begun.elapsed());
+    let mut own: Vec<&str> = text.lines().collect();
+    own.sort_by_key(|line| line.strip_prefix("line ").map_or((1, 0), |n| (0, n.parse::<u32>().unwrap())));
+    assert_eq!(e.notice.as_deref(), Some("400001 lines sorted"));
+    assert!(self::text(&e).lines().eq(own.iter().copied()));
+    chosen(&mut e, "Drop repeated ones");
+    own.dedup();
+    assert!(self::text(&e).lines().eq(own.iter().copied()));
+    e.key(ctrl('a'));
+    e.key(Key(event(KEY_TAB, '\t' as u32, 0)));
+    println!("# all in {:?}", begun.elapsed());
+    assert!(self::text(&e).lines().all(|line| line.starts_with('\t')));
+    // What would be too large is refused and changes nothing.
+    let mut e = Editor::new(vec![b'a'; buffer::LIMIT], "", false);
+    e.key(ctrl('d'));
+    assert!(e.notice.as_ref().is_some_and(|notice| notice.contains("larger than 8 MiB")) && !e.file().buffer.modified());
+    // A read-only file says so.
+    let mut e = Editor::new(b"b\na\n".to_vec(), "a.rs", true);
+    for item in ["Indent  Tab", "Comment / no", "Duplicate", "Delete  Ctrl+K", "Move down", "Join", "Sort ", "Drop repeated", "Drop blanks", "Capital letters"] {
+        e.notice = None;
+        chosen(&mut e, item);
+        assert!(e.notice.as_ref().is_some_and(|notice| notice.contains("READ-ONLY")), "{item}: {:?}", e.notice);
+        assert_eq!(self::text(&e), "b\na\n");
+    }
 }

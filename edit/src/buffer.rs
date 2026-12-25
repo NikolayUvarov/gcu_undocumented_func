@@ -130,13 +130,15 @@ impl Buffer {
     /// Bytes `forget` would free.
     pub fn history(&self) -> usize { (self.original.len() + self.added.capacity()).saturating_sub(self.len) }
 
-    /// The whole text; none when there is no memory for a copy.
-    pub fn copied(&self) -> Option<Vec<u8>> {
+    /// Bytes `start..end`; none when there is no memory for a copy.
+    pub fn taken(&self, start: usize, end: usize) -> Option<Vec<u8>> {
         let mut out = Vec::new();
-        out.try_reserve_exact(self.len).ok()?;
-        for &piece in &self.pieces { out.extend_from_slice(self.slice(piece)); }
+        out.try_reserve_exact(end.min(self.len).saturating_sub(start)).ok()?;
+        for piece in self.between(start, end) { out.extend_from_slice(self.slice(piece)); }
         Some(out)
     }
+    /// The whole text; none when there is no memory for a copy.
+    pub fn copied(&self) -> Option<Vec<u8>> { self.taken(0, self.len) }
     /// The whole text.
     pub fn text(&self) -> Vec<u8> { self.bytes(0, self.len) }
 
@@ -247,6 +249,9 @@ impl Buffer {
         self.open_group = typing;
     }
 
+    /// Where the cursor goes when the last change is undone, and when it is made again.
+    pub fn undone_at(&mut self, before: usize, after: usize) { if let Some(group) = self.undo.last_mut() { (group.before, group.after) = (before, after); } }
+
     /// Ends the current typing group: the next change is undone separately.
     pub fn close_group(&mut self) { self.open_group = false; }
 
@@ -271,16 +276,17 @@ impl Buffer {
         self.change(start.min(end), end, data, [end, start + data.len()], false)
     }
 
-    /// Replaces every place that `next` gives as one change for undo; returns how many. `text` is the whole text; `next` gives
-    /// the bytes of one place after another, in increasing order, and appends to its argument what comes there instead.
-    pub fn replace_all(&mut self, text: &[u8], next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>) -> Result<usize, Refused> {
+    /// Replaces every place that `next` gives as one change for undo; returns how many. `text` is the part of the text from
+    /// `base` that holds them all; `next` gives the bytes of one place after another, in increasing order, and appends to its
+    /// argument what comes there instead.
+    pub fn replace_all(&mut self, text: &[u8], base: usize, next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>) -> Result<usize, Refused> {
         let begun = self.added.len();
-        let result = self.replaced(text, next);
+        let result = self.replaced(text, base, next);
         if result.is_err() { self.added.truncate(begun); }
         result
     }
 
-    fn replaced(&mut self, text: &[u8], next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>) -> Result<usize, Refused> {
+    fn replaced(&mut self, text: &[u8], base: usize, next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>) -> Result<usize, Refused> {
         let mut places: Vec<(usize, usize, Piece)> = Vec::new(); // the first ones, and what came to each
         let mut whole: Option<u32> = None; // where the new stretch begins, once there are too many places for a piece each
         let (mut count, mut first, mut last, mut len) = (0, 0, 0, self.len);
@@ -304,7 +310,7 @@ impl Buffer {
                 let begin = self.added.len() as u32 | ADDED;
                 let mut done = first;
                 for &(start, end, piece) in &places {
-                    self.append(&text[done..start]).ok_or(Refused::NoMemory)?;
+                    self.append(&text[done - base..start - base]).ok_or(Refused::NoMemory)?;
                     let from = (piece.start & !ADDED) as usize;
                     if !room(&mut self.added, piece.len as usize) { return Err(Refused::NoMemory); }
                     self.added.extend_from_within(from..from + piece.len as usize);
@@ -313,7 +319,7 @@ impl Buffer {
                 whole = Some(begin);
             }
             if whole.is_some() {
-                self.append(&text[last..start]).and_then(|_| self.append(&new)).ok_or(Refused::NoMemory)?;
+                self.append(&text[last - base..start - base]).and_then(|_| self.append(&new)).ok_or(Refused::NoMemory)?;
             } else {
                 // The same as the place before got: kept once.
                 let piece = match places.last() { Some(&(_, _, piece)) if self.slice(piece) == &new[..] => piece, _ => self.append(&new).ok_or(Refused::NoMemory)? };
