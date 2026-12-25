@@ -2348,6 +2348,15 @@ layout. Do not infer that RAM was cleared. A later check must handle
 a standalone member before looking for an inline section. No private
 report or console bytes are retained. No address is enabled for writing.
 
+For a future authorized console, compare the early reservation with
+the driver attachment in the same member. The cited Xiaomi source at
+lines 781–813 logs the base and total size, then the record and ftrace
+sizes. Its static platform data leaves those two sizes zero. The
+attachment at lines 694–696 supplies the ECC values. The offline
+reader records whether these observations agree in order. Missing
+early text, duplicate records and conflicting values cannot establish
+agreement. These are source expectations and synthetic cases only.
+
 ### Boot display cross-check, 2026-12-25
 
 On the stock nitrogen tree at index 56 (SHA-256 `549885ab…` above),
