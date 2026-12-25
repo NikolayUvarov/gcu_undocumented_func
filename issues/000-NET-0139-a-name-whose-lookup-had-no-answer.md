@@ -29,7 +29,7 @@ One run of two failed there. On x32 the same line came once, beside a full build
 
 - [x] A host test: when a query goes again, and when a name without an answer is looked up again.
 - [x] In QEMU, a DNS server that keeps silent for one of two names at first: `timed` sets the clock by both servers without a restart. With the services before, the same check fails.
-- [ ] The network groups pass on both architectures.
+- [x] The network groups pass on both architectures.
 
 ## Progress, 2026-12-25
 
@@ -37,7 +37,8 @@ Made on `claude/000-NET-0139-a-lookup-without-an-answer`: `netpolicy/src/again.r
 
 - **The services before, the new check** (this session's container, x86-64, QEMU 8.2.2, TCG): it fails. `timed` says `FEWER THAN 2 ANSWERS (1 OF 1 ANSWERED)` every 11 s, and the clock is not set in 90 s.
 - **The services with the change:** it passes, and a query whose first copy is lost is answered on its second.
-- **"x86: network, TLS and Effector" with the change** passed at a18594f5b6 in the same container, 3407 s. aarch64 is left.
+- **"x86: network, TLS and Effector" with the change** passed at a18594f5b6 in the same container, 3407 s.
+- **On aarch64,** at ccfd5f6aff (the same code with round 260's `main`), QEMU under TCG on the gate's machines: "network, TLS and Effector" passed on x32 in 2009 s, the new check among its lines; "network above 4 GiB" on acc2 in 875 s; "the communication clients and the agents" on acc1 in 464 s.
 - **When every name is silent,** `init` helped before: the grant was refused, and 24 s later `init` started `timed` again. So the fault showed only when some names had answers.
 
 ## Related
