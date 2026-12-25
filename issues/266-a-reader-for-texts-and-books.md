@@ -1,6 +1,6 @@
 # 266 — A reader for texts and books: plain text, FB2, EPUB, PDF, DOC and DOCX
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stages 1 to 4 done, 2026-12-24; 5 and 6 wait for scalable fonts) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stages 1 to 4 done, 2026-12-24; 5 next) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: a text reader, and a reader of books in FB2, EPUB, PDF, DOC and DOCX.
 
@@ -78,7 +78,8 @@ MIND Core can show a file, but it cannot read a book.
   - A document is made into one of XHTML by `making.rs` and `numbers.rs`, which DOC's adapter uses too, and shown by EPUB's code (`documents.rs`).
 - **Stage 4, DOC:** done on 2026-12-24, [266-APP-0280](../issues-done/266-APP-0280-read-shows-doc-documents.done): Word 97 to 2003, with what DOCX has; Word 6, 95 and earlier refused by name. All 338 DOC files of the same tests gone through and compared.
 - **The whole suites on all of it** (2026-12-24, merged with `main` of round 257 and with 257-APP-0287; QEMU x86-64 without KVM, 4 CPUs): `edit`, `tools`, `shell`, `tablet`, `wm`, `audio`, `vfs`, `store`, `normal` and `cameras` pass. No task of this issue had run them all.
-- **Next:** stages 5 and 6, the page view and PDF, wait for scalable fonts and shaping, the stage shared with 256 and 258.
+- **Scalable fonts and shaping,** which stages 5 and 6 waited for, are in libmind since 2026-12-25 ([256-APP-0324](../issues-done/256-APP-0324-scalable-fonts-in-libmind.done)).
+- **Next:** stage 5, the page view.
 
 ## Acceptance criteria
 
