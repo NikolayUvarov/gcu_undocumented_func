@@ -30,6 +30,10 @@ mod document;
 mod editor;
 #[path = "../edit/src/across.rs"]
 mod across;
+#[path = "../edit/src/commands.rs"]
+mod commands;
+#[path = "../edit/src/settings.rs"]
+mod settings;
 #[path = "../edit/src/cursors.rs"]
 mod cursors;
 #[path = "../edit/src/lines.rs"]
@@ -1759,11 +1763,11 @@ fn dialogs_and_jobs_are_answered_by_the_mouse() {
 
 /// fm's own directory: its files by name.
 #[derive(Default)]
-struct Kept(std::collections::BTreeMap<String, Vec<u8>>, String, Vec<u8>);
+struct Kept(std::collections::BTreeMap<String, Vec<u8>>, String, std::collections::BTreeMap<String, Vec<u8>>);
 impl kept::Own for Kept {
     fn names(&mut self) -> Vec<(String, bool)> { self.0.keys().map(|name| (name.clone(), true)).collect() }
     fn read(&mut self, name: &str, at: usize, out: &mut [u8]) -> usize {
-        let bytes = (if name == places::NAME { Some(&self.2) } else { self.0.get(name) }).map_or(&[][..], |bytes| &bytes[at.min(bytes.len())..]);
+        let bytes = self.2.get(name).or(self.0.get(name)).map_or(&[][..], |bytes| &bytes[at.min(bytes.len())..]);
         let n = out.len().min(bytes.len());
         out[..n].copy_from_slice(&bytes[..n]);
         n
@@ -1772,7 +1776,7 @@ impl kept::Own for Kept {
     fn write(&mut self, at: usize, part: &[u8]) -> Result<(), String> { let file = self.0.get_mut(&self.1).unwrap(); assert_eq!(file.len(), at); file.extend_from_slice(part); Ok(()) }
     fn finish(&mut self) -> Result<(), String> { Ok(()) }
     fn remove(&mut self, name: &str) { self.0.remove(name); }
-    fn put(&mut self, places: &[u8]) { self.2 = places.to_vec(); }
+    fn put(&mut self, name: &str, text: &[u8]) -> Result<(), String> { self.2.insert(String::from(name), text.to_vec()); Ok(()) }
     fn stamp(&mut self, _path: &str) -> Option<watch::Stamp> { None }
     fn now(&mut self) -> u32 { 0 }
 }
@@ -1866,7 +1870,7 @@ fn the_editor_goes_where_a_file_was_left() {
     fm.key(f(10), &mut disk);
     fm.keep(300, &mut own);
     // One after the other: only the last one was open last.
-    assert_eq!(String::from_utf8(own.2.clone()).unwrap(), "00000000\t1\t1\t0\tT\tdata/b.txt\n00000000\t0\t3\t0\tT\tdata/a.txt\n");
+    assert_eq!(String::from_utf8(own.2[places::NAME].clone()).unwrap(), "00000000\t1\t1\t0\tT\tdata/b.txt\n00000000\t0\t3\t0\tT\tdata/a.txt\n");
     fm.edit("data/a.txt", false, &mut disk);
     assert!(fm.keep(400, &mut own).shown);
     assert!(fm.status().contains("LINE=3 COL=1"), "{}", fm.status());
@@ -1903,4 +1907,37 @@ fn the_editor_keeps_what_a_save_writes_over() {
     fm.key(code(KEY_ENTER), &mut disk);
     settle(&mut fm, &mut disk);
     assert!(fm.status().contains("BYTES=4 LINES=2 MODIFIED=1 DIALOG=NONE"), "{}", fm.status());
+}
+
+#[test]
+fn the_editors_settings_hold_for_the_next_file() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    disk.dirs.push("data".into());
+    for (path, text) in [("data/a.txt", &b"one\n"[..]), ("data/b.txt", b"two\n")] { disk.add_file(path, text); }
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.writer = 1;
+    fm.edit("data/a.txt", false, &mut disk);
+    fm.keep(0, &mut own);
+    // F9, Options, Settings: the width of a tab.
+    fm.key(f(9), &mut disk);
+    fm.key(code(KEY_LEFT), &mut disk);
+    for _ in 0..3 { fm.key(code(KEY_DOWN), &mut disk); }
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().contains("DIALOG=SETTINGS"), "{}", fm.status());
+    fm.key(code(KEY_RIGHT), &mut disk);
+    fm.key(code(KEY_ESC), &mut disk);
+    fm.key(f(10), &mut disk);
+    assert!(fm.editor.is_none());
+    fm.keep(10, &mut own);
+    assert!(String::from_utf8_lossy(&own.2[settings::NAME]).contains("tab = 8 "));
+    // A key of the user's own goes before fm's editor's.
+    let text = String::from_utf8(own.2[settings::NAME].clone()).unwrap() + "key Ctrl+S = save\n";
+    own.2.insert(String::from(settings::NAME), text.into_bytes());
+    fm.edit("data/b.txt", false, &mut disk);
+    fm.keep(20, &mut own);
+    assert!(screen_has(&draw(&mut fm, 100, 30), "TAB 8"));
+    typed(&mut fm, &mut disk, "x");
+    fm.key(ctrl('s'), &mut disk);
+    assert_eq!(disk.file("data/b.txt").unwrap(), b"xtwo\n");
 }

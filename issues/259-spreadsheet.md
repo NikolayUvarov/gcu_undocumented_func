@@ -92,7 +92,7 @@
 - **2026-12-24, [259-APP-0300](../issues-done/259-APP-0300-charts.done):** charts of columns, bars, lines, a pie and points, each in a window of its own in `wm`, as lines of text in the console, kept in the `.ods` file as LibreOffice has them.
 - **2026-12-24, [259-APP-0301](../issues-done/259-APP-0301-charts-in-workbooks.done):** charts read from and written into `.xlsx`, tried on 433 charts out of Excel's own files. Not opened in Excel itself. The whole suites `edit` and `wm` pass with it.
 - **2026-12-24, [259-APP-0303](../issues-done/259-APP-0303-how-a-text-is-read.done):** what parts a text's cells, its encoding, its decimal sign and the order of its dates said by hand, in a dialog that shows the first rows so, or by a script.
-- **Open:** 400 000 different texts still end the program, until the heap gives small objects more (000-KRN-0444, made on KRN's branch, after round 258).
+- **2026-12-25, many different texts:** 400 000 of them had ended the program. Since a program's small objects may use its whole quota (000-KRN-0444, `main` e586c2da8), a CSV of 500 000 rows with a million different texts opens in 11 s in QEMU (x86-64, TCG, 4 CPUs, 512 MiB). `calc_large_check` in the `edit` suite opens 400 000.
 - **2026-12-24, [000-APP-0304](../issues-done/000-APP-0304-dialog-buttons-take-a-press.done):** the dialogs are answered by a press on their buttons, of the mouse or a finger.
 - **2026-12-25, [259-APP-0306](../issues-done/259-APP-0306-lines-around-cells.done):** lines around cells set by hand, and drawn on all four sides: those above and below in the blanks of the row over them.
 - **Next:** nothing of the plan above can be done before what it waits for.

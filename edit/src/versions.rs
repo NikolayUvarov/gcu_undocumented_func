@@ -101,7 +101,7 @@ impl Editor {
     /// there. The first save since the text was opened, one after ten minutes, and one over another program's text.
     pub fn keeps_version(&self, path: &str, stamp: Option<Stamp>) -> bool {
         let Some(Some((size, at))) = stamp else { return false };
-        if size == 0 || size as usize > LARGEST || !lasts(path) || self.keeper.writer == 0 { return false; }
+        if size == 0 || size as usize > LARGEST || !lasts(path) || self.keeper.writer == 0 || !self.settings.versions { return false; }
         let file = self.file();
         if !same(&file.path, path) || file.watched.known.is_some_and(|known| known != Some((size, at))) { return true; }
         file.buffer.modified() && file.versioned.is_none_or(|last| self.versions.now >= last + APART)

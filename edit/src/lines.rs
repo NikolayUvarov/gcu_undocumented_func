@@ -3,6 +3,7 @@
 use crate::buffer::{decode, Buffer, Next, Refused, Spot};
 use crate::cursors::Put;
 use crate::document::{is_word, Changed, Document, FAR};
+use crate::settings::Indent;
 use crate::tui::syntax::Kind;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -79,7 +80,7 @@ impl Document {
     fn whole(&self, line: usize) -> Vec<u8> { self.buffer.bytes(self.buffer.line_start(line), self.buffer.line_end(line)) }
 
     /// What the text is indented with: a tab, or as many spaces as most often lie between a line and the next. A text with no
-    /// indentation yet: four spaces in a language that is indented, else a tab.
+    /// indentation yet: what the settings say, at first four spaces in a language that is indented, else a tab.
     pub fn unit(&self) -> &'static str {
         let text = self.buffer.bytes(0, SAMPLE.min(self.buffer.len()));
         let (mut tabs, mut spaces, mut before, mut steps) = (0, 0, 0usize, [0; 9]);
@@ -97,8 +98,12 @@ impl Document {
         let most = [7, 6, 5, 3, 8, 2, 4].into_iter().max_by_key(|&step| steps[step]);
         match most.filter(|&step| steps[step] > 0) {
             Some(step) => &SPACES[..step],
-            None if spaces > 0 || self.syntax.is_some_and(|language| !language.opens().is_empty()) => &SPACES[..4],
-            None => "\t",
+            None => match self.indent {
+                Indent::Spaces(step) => &SPACES[..step.min(SPACES.len())],
+                Indent::Language if spaces > 0 || self.syntax.is_some_and(|language| !language.opens().is_empty()) => &SPACES[..4],
+                Indent::Tab if spaces > 0 => &SPACES[..4],
+                Indent::Language | Indent::Tab => "\t",
+            },
         }
     }
 
@@ -329,9 +334,23 @@ impl Document {
 
     /// Takes the blanks away from the ends of the lines selected, or of all; returns from how many.
     pub fn trim(&mut self) -> Result<usize, Refused> {
-        self.writable()?;
         let (first, last) = self.rows_or_all();
-        let mut lines = if self.several() { self.runs() } else { alloc::vec![(first, last)] }.into_iter().flat_map(|(first, last)| first..=last);
+        self.trim_lines(if self.several() { self.runs() } else { alloc::vec![(first, last)] })
+    }
+    /// What the settings ask for at a save: no blanks at the ends of the lines, and an end to the last one.
+    pub(crate) fn tidy(&mut self, trim: bool, end: bool) -> Changed {
+        if trim { self.trim_lines(alloc::vec![(0, self.buffer.line_count() - 1)])?; }
+        let len = self.buffer.len();
+        if !end || len == 0 || self.buffer.line_start(self.buffer.line_count() - 1) == len { return Ok(()); }
+        let (mut ending, spots) = (Some(self.line_ending()), self.spots());
+        self.placed(&mut |_, out| Ok(ending.take().map(|ending| { out.extend_from_slice(ending.as_bytes()); (len, len) })))?;
+        // The cursor does not go to the new line.
+        self.stood(spots.clone(), spots);
+        Ok(())
+    }
+    fn trim_lines(&mut self, runs: Vec<(usize, usize)>) -> Result<usize, Refused> {
+        self.writable()?;
+        let mut lines = runs.into_iter().flat_map(|(first, last)| first..=last);
         self.placed(&mut |text, _| Ok(lines.by_ref().find_map(|line| {
             let (start, end) = (text.line_start(line), text.line_end(line));
             let kept = kept(text, start, end);

@@ -3,7 +3,7 @@
 use crate::chooser::same;
 use crate::document::Document;
 use crate::editor::{Dialog, Editor};
-use crate::kept::{when, Kept, Own};
+use crate::kept::{saved, when, Kept, Own};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -11,7 +11,6 @@ use alloc::vec::Vec;
 
 /// The file they are in, how many are remembered, and the most bytes read of it.
 pub const NAME: &str = "places";
-pub const NEW: &str = "places.new";
 const MOST: usize = 200;
 const READ: usize = 128 << 10;
 /// The milliseconds between two looks at the cursors, and from a move to its being written.
@@ -58,8 +57,7 @@ fn put(list: &mut Vec<Place>, place: Place) {
 
 fn load(own: &mut dyn Own) -> Vec<Place> {
     let mut text = vec![0; READ];
-    // A power cut between the old one's going and the new one's getting its name leaves the new one.
-    let got = match own.read(NAME, 0, &mut text) { 0 => own.read(NEW, 0, &mut text), got => got };
+    let got = saved(own, NAME, &mut text);
     text.truncate(got);
     // The last line may have been cut off.
     text.split_inclusive(|&byte| byte == b'\n').filter_map(|line| Place::read(core::str::from_utf8(line).ok()?.strip_suffix('\n')?)).take(MOST).collect()
@@ -72,6 +70,7 @@ pub struct Placer { next: usize, due: Option<usize>, written: Vec<Place>, closed
 impl Editor {
     // Where the cursors are; the file shown comes last.
     fn here(&self) -> Vec<Place> {
+        if !self.settings.places { return Vec::new(); }
         let shown = self.file();
         let run = self.keeper.writer.max(1);
         self.files().iter().filter(|file| !core::ptr::eq(*file, shown)).chain([shown]).filter(|file| lasts(&file.path)).map(|file| Place::of(file, run)).collect()
@@ -79,7 +78,7 @@ impl Editor {
 
     /// Shows files just opened where they were left, and writes down now and then where the cursors are.
     pub(crate) fn keep_places(&mut self, now: usize, own: &mut dyn Own, kept: &mut Kept) {
-        if self.files().iter().any(|file| !file.placed) { let list = load(own); kept.shown |= self.to_places(&list); }
+        if self.settings.places && self.files().iter().any(|file| !file.placed) { let list = load(own); kept.shown |= self.to_places(&list); }
         if core::mem::take(&mut self.placer.listing) { self.list_places(own); kept.shown = true; }
         if !self.placer.forgotten.is_empty() || !self.placer.closed.is_empty() { self.placer.due = Some(now); }
         else if now < self.placer.next { return; }
@@ -122,11 +121,11 @@ impl Editor {
         for place in closed.into_iter().chain(here) { put(&mut list, Place { at, ..place }); }
         let mut text = String::new();
         for place in &list { text += &place.text(); }
-        own.put(text.as_bytes());
+        let _ = own.put(NAME, text.as_bytes());
     }
 
     // A file is closed: its place stays.
-    pub(crate) fn place_of(&mut self, file: &Document) { if lasts(&file.path) { self.placer.closed.push(Place::of(file, 0)); } }
+    pub(crate) fn place_of(&mut self, file: &Document) { if self.settings.places && lasts(&file.path) { self.placer.closed.push(Place::of(file, 0)); } }
 
     fn list_places(&mut self, own: &mut dyn Own) {
         let list = load(own);
