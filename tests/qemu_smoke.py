@@ -27404,6 +27404,22 @@ class _HeldBench(_Bench):
         self.wfile.write(f"OK {count}\n".encode())
 
 
+class _PacedBench(_Bench):
+    # An upload read at about 1.3 MiB/s, so that it still runs when the check of lost frames begins (000-NET-0140).
+    def handle(self):
+        command, count = self.rfile.readline().split()
+        count = int(count)
+        if command == b"DOWN":
+            self.wfile.write(bytes(65536)); return  # the upload is what is looked at
+        while count > 0:
+            data = self.rfile.read(min(count, 65536))
+            if not data:
+                return
+            count -= len(data)
+            time.sleep(.05)
+        self.wfile.write(f"OK {count}\n".encode())
+
+
 def _bench_server(host, handler=_Bench):
     # netbench's host side: TCP on a free port and a UDP echo on the same port number.
     tcp = socketserver.ThreadingTCPServer((host, 0), handler, bind_and_activate=False)
@@ -27431,8 +27447,8 @@ def held_upload_check(vm, port):
     with the bytes queued, the segments handed to the card since the last acknowledged byte and the peer's window
     field (0: the peer holds it), and again when bytes are acknowledged; the upload completes."""
     stopped = re.compile(r"\[NETSTACK\] TCP SOCKET (\d+) TO 10\.0\.2\.2:" + str(port) + r": NOTHING ACKNOWLEDGED FOR (\d+) MS WITH "
-                         r"([1-9]\d*) BYTES QUEUED \(ESTABLISHED\): SINCE THE LAST, (\d+) SEGMENTS HANDED TO THE CARD, (\d+) WITH DATA, "
-                         r"(\d+) OF THEM REFUSED; THE PEER'S LAST WINDOW FIELD (\d+) \((\d+) MS AGO\)")
+                         r"([1-9]\d*) BYTES QUEUED \(ESTABLISHED\)\s+\[NETSTACK\] TCP SOCKET \1: SINCE THE LAST BYTE ACKNOWLEDGED, (\d+) SEGMENTS HANDED TO THE CARD, "
+                         r"(\d+) WITH DATA, (\d+) REFUSED; THE PEER'S LAST WINDOW FIELD (\d+) \((\d+) MS AGO\)")
     log = ""  # `logs` drains: the lines since its last call are kept here
     log += vm.command(f"logs {vm.services()['netstack']}", raw=True)
     require(vm.command(f"run netbench 10.0.2.2:{port} 8 &"), "NAME=netbench BACKGROUND")
@@ -27458,6 +27474,39 @@ def held_upload_check(vm, port):
           "and again when bytes are acknowledged; it completes", flush=True)
 
 
+def lost_frames_check(vm, port):
+    """000-NET-0140: every frame of an upload is lost for 5 s between the card and the network. The stack's timeout is 1 s and
+    doubles, so what it sends again goes out about 1, 3 and 7 s after the first loss, the last one through. The line that
+    says bytes are acknowledged again names those times, 2 and 4 s apart."""
+    again = re.compile(r"\[NETSTACK\] TCP SOCKET \d+: BYTES ACKNOWLEDGED AGAIN AFTER (\d+) MS; SEGMENTS (\d+) SENT AGAIN, AT UPTIME ([\d., ]+) S")
+    log = vm.command(f"logs {vm.services()['netstack']}", raw=True)
+    assert not again.search(log), again.search(log)[0]
+    log = ""
+    pid = int(re.search(r"PID=(\d+) NAME=netbench BACKGROUND", vm.command(f"run netbench 10.0.2.2:{port} 24 &"))[1])
+    require(vm.program_logs(pid, "NETBENCH DOWN ", 60), "NETBENCH DOWN 65536 BYTES")
+    time.sleep(2)
+    vm.hmp("chardev-add null,id=lost")
+    vm.hmp("object_add filter-redirector,id=loses,netdev=n0,queue=rx,outdev=lost")  # what the guest sends goes nowhere
+    time.sleep(5)
+    vm.hmp("object_del loses")
+    vm.hmp("chardev-remove lost")
+    for _ in range(120):
+        log += vm.command(f"logs {vm.services()['netstack']}", raw=True)
+        if again.search(log):
+            break
+        time.sleep(.25)
+    else:
+        raise AssertionError(("no repeats named", log[-2500:], vm.command("dmesg -s netstack", raw=True)[-2500:]))
+    line = again.search(log)
+    times = [float(at) for at in line[3].split(", ")]
+    apart = [b - a for a, b in zip(times, times[1:])]
+    assert int(line[2]) >= 3 and len(times) >= 3 and 1.8 <= apart[0] <= 3 and 3.8 <= apart[1] <= 5, (line[0], apart)
+    print(f"  {line[0]}", flush=True)
+    require(vm.program_logs(pid, "NETBENCH UP ", 240), "NETBENCH UP 25165824 BYTES")
+    print("PASS: frames lost for 5 s in an upload (000-NET-0140): the stack names the segments it sent again and when, "
+          f"{apart[0]:.1f} and {apart[1]:.1f} s apart as its timeout doubles, and the upload completes", flush=True)
+
+
 def netbench_suite(args, disk):
     # Network stack benchmark (issue 106): TCP down/upload and UDP round trips through virtio_net and netstack, with
     # the CPU time of the stack and the drivers. The numbers are printed (and recorded in docs/profile/network.md); the
@@ -27466,9 +27515,11 @@ def netbench_suite(args, disk):
     # checksum offload and both settings are measured (the host's TCP drops segments with a wrong checksum).
     tcp, udp = _bench_server("10.0.2.2" if args.tap else "127.0.0.1")
     held, held_udp = _bench_server("10.0.2.2" if args.tap else "127.0.0.1", _HeldBench)
-    port, held_port = tcp.server_address[1], held.server_address[1]
+    paced, paced_udp = _bench_server("10.0.2.2" if args.tap else "127.0.0.1", _PacedBench)
+    port, held_port, paced_port = tcp.server_address[1], held.server_address[1], paced.server_address[1]
     (disk / "netpolicy.txt").write_text(f"netbench 10.0.2.2 tcp {port} 3600 1000000000\nnetbench 10.0.2.2 udp {port}\n"
-                                        f"netbench 10.0.2.2 tcp {held_port} 3600 1000000000\nnetbench 10.0.2.2 udp {held_port}\n")
+                                        f"netbench 10.0.2.2 tcp {held_port} 3600 1000000000\nnetbench 10.0.2.2 udp {held_port}\n"
+                                        f"netbench 10.0.2.2 tcp {paced_port} 3600 1000000000\nnetbench 10.0.2.2 udp {paced_port}\n")
     backend = f"tap,id=n0,ifname={args.tap},script=no,downscript=no,vnet_hdr=on" if args.tap else "user,id=n0"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", backend, "-device", "virtio-net-pci,netdev=n0"])
     try:
@@ -27487,10 +27538,14 @@ def netbench_suite(args, disk):
                 assert re.search(r"NETBENCH UDP 500 OF 500 ROUND TRIPS", output), output
                 for line in re.findall(r"NETBENCH .*", output):
                     print(f"  offload {offload} run {run + 1}: " + line.strip(), flush=True)
+        lost_frames_check(vm, paced_port)
         held_upload_check(vm, held_port)
+        # By now the minute of the lost frames has ended: its line says what was sent again and how long nothing was sent.
+        minutes = re.findall(r"CARD 0 IN THE LAST MINUTE: (\d+) TCP SEGMENTS SENT AGAIN, AFTER (\d+) MS WITH NOTHING SENT", vm.command("dmesg -s netstack", raw=True))
+        assert any(int(again) >= 3 and int(waited) >= 6000 for again, waited in minutes), minutes
     finally:
         vm.close()
-        tcp.shutdown(); udp.close(); held.shutdown(); held_udp.close()
+        tcp.shutdown(); udp.close(); held.shutdown(); held_udp.close(); paced.shutdown(); paced_udp.close()
     print(f"PASS: netbench ({'tap, checksum offload offered' if args.tap else 'user networking, no offloads offered'}): TCP download and "
           "upload, UDP round trips, CPU time of netstack and the drivers, offload off and on", flush=True)
 
