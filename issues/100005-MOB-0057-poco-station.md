@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, A138 nine Wi-Fi logs, 143 of 1403 posts without ACK, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, B139 nine Wi-Fi logs, 182 of 1444 posts without ACK, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -689,3 +689,12 @@ next ACK and no-ACK by spacing of the two accepted posts, in ms:
 [0,50), [50,500), [500,1500] and over 1500. Carry the previous
 loss across the minute boundary but not across an unknown outcome
 or a new link. Leave retry policy untouched until this is measured.
+
+### B139 loss intervals, 2026-12-25 UTC
+
+[Three more relay pauses](../docs/boards/poco-c40-wifi.md#b139-on-sd56-the-next-result-after-a-loss-2026-12-25-utc)
+gave nine single acceptances over Wi-Fi and six successful follow-ups
+on USB. 84 of 182 missing ACKs preceded another missing ACK. Reported
+to NET in 2ea1e944c. An interval measured from completion is needed
+to separate the wait for the last report from the next dispatch. The
+AP was not restarted and this is not rejoin evidence.
