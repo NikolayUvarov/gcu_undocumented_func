@@ -305,7 +305,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) | Standalone panelgrid, live commands and camera measurements on phones and monitors | `MOB` | P1 | APP-0213, KRN-0413 and EFF-0049, integration pending | H / 100005, G |
 | [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) | POCO C40 FAT16 divergence after staging | `MOB` | P1 | Recovered, cause and cold restart pending | H / 100005 |
 | [100005-MOB-0080](100005-MOB-0080-poco-wallpaper-area.md) | Keep POCO wallpaper information above the status line | `MOB` | P1 | 31 confirmed then superseded, APP review and layout check pending | H / 100005 |
-| [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md) | Xiaomi Mi Max 3 (nitrogen) backup and removable boot assessment | `MOB` | P1 | 31.350 s vector control, 2,010 files matched, RAM init pending | H / 100005 |
+| [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md) | Xiaomi Mi Max 3 (nitrogen) backup and removable boot assessment | `MOB` | P1 | 2,010 files matched, handoff 57 RAM init passed 20 emulator controls, physical review pending | H / 100005 |
 | [100005-MOB-0085](100005-MOB-0085-poco-wifi-input.md) | Touch selection and Wi-Fi password recovery | `MOB` | P1 | B135 saved profile and DHCP, physical touch correction pending | H / 100005 |
 | [100005-MOB-0087](100005-MOB-0087-poco-ring-identity.md) | Boot identity on a long-running POCO ring request | `MOB` | P1 | B123 repeated the boot ID, rollover and EFF review pending | H / 100005 |
 | [100005-MOB-0088](100005-MOB-0088-poco-link-return.md) | Renew the POCO TLS connection after the default card changes | `MOB` | P1 | B135 traffic measured, EFF review pending | H / 100005 |

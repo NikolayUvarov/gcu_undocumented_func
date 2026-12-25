@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -438,3 +438,11 @@ reviewed tree, fresh controls, review and physical confirmation.
 passed, as did 13 launcher and 10 package and return-time tests.
 Review 5b7fee913 accepted the draft only. No ordinary kernel was
 booted on the handset.
+
+### Candidate after 000-KRN-0436, 2026-12-25 UTC
+
+The [round 260 package](../docs/boards/xiaomi-mi-max3.md#round-260-ram-init-candidate-2026-12-25-utc)
+reproduced and passed all 20 emulator controls and 23 host tests.
+The v5 launcher installed over v4. PRT and KRN received the exact
+package hash in 18213faf2. The first physical EL0 run still needs
+both reviews and a foreground tap. Android is still the default.
