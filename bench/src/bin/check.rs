@@ -344,9 +344,38 @@ fn round_trip(path: &str) -> Verdict {
     }
 }
 
+// 000-KRN-0451: a file removed while it is open. Its handle is refused from then on, also once the next file has its
+// slot in the server's table, and dropping it closes no other.
+fn removed_file() -> Verdict {
+    const OLD: &str = "ram:check-1.tmp"; const NEXT: &str = "ram:check-2.tmp";
+    let result = (|| -> Result<Option<&'static str>, mind::fs::Error> {
+        let mut old = mind::fs::File::create(OLD)?;
+        old.write(b"removed")?;
+        mind::fs::remove(OLD)?;
+        let mut next = mind::fs::File::create(NEXT)?;
+        next.write(b"the next ")?;
+        if old.write_at(0, b"XXXX").is_ok() { return Ok(Some("the removed file's handle wrote into the next file")); }
+        if old.read_at(0, &mut [0u8; 4]).is_ok() { return Ok(Some("the removed file's handle read the next file")); }
+        drop(old);
+        if next.write(b"file").is_err() { return Ok(Some("dropping the removed file's handle closed the next file")); }
+        drop(next);
+        let mut back = [0u8; 32];
+        let got = mind::fs::File::open(NEXT)?.read(&mut back)?;
+        Ok((back[..got] != *b"the next file").then_some("the next file does not hold what was written to it"))
+    })();
+    let _ = mind::fs::remove(NEXT);
+    match result {
+        Ok(None) => pass(String::from("refused; the next file kept its own")),
+        Ok(Some(what)) => fail(String::from(what)),
+        Err(e @ (mind::fs::Error::ReadOnly | mind::fs::Error::Denied)) => skip(format!("not writable here: {:?}", e)),
+        Err(e) => fail(format!("{:?}", e)),
+    }
+}
+
 fn files(run: &mut Run) {
     run.report("ram: write, read", round_trip("ram:check.tmp"));
     run.report("data/ write, read", round_trip("data/check.tmp"));
+    run.report("a removed file's handle", removed_file());
     let mut names = Vec::new();
     run.report("log: the log volume", match mind::fs::list("log:", |e| names.push(String::from_utf8_lossy(e.name).to_lowercase())) {
         Ok(n) => { let boot = report::highest_number(names.iter().map(String::as_str), "boot", ".log"); pass(format!("{} files; this boot's log is boot{:04}.log", n, boot)) }

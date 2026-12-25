@@ -345,7 +345,7 @@ SLOW_CAP = 1200
 # guest, and the update from the previous release builds that release too: 4197 s there held round 257's gate for 21
 # minutes (000-KRN-0439).
 KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"},
-            "x86: an update from the previous release": {"pcu"}}
+            "x86: an update from the previous release": {"pcu"}, "x86: reproducible build": {"pcu"}}
 
 
 def pick(queue, lane, ready, seconds, broken=()):

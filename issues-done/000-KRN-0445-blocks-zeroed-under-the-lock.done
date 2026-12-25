@@ -1,6 +1,5 @@
-# 000-KRN-0445 — A program's blocks of up to 64 MiB are zeroed under the scheduler's lock, a byte at a time
-
-**Type:** kernel, libmind · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-5.4, MC-12.1
+# 000-KRN-0445 — A program's blocks of up to 64 MiB are zeroed under the scheduler's lock, a byte at a time — done
+**Type:** kernel, libmind · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-5.4, MC-12.1
 
 **Found by:** KRN, from round 258's gate; the same stall was reported by LNK (`LANDING/2026-12-24T1528Z-LNK-ready-000-krn-0430-runtime-and-own-ud.md`)
 
@@ -33,7 +32,7 @@
 
 - [x] Behind `memtest fill` the shell answers sooner than with the kernel before, by the same measurement on the same machine.
 - [x] The word functions agree with the byte ones for every alignment and length, overlaps included (`tests/mem_words_host.rs`).
-- [ ] The kernel builds on x86, aarch64 and wasm64 within its budget, and the kernel's groups pass on both architectures.
+- [x] The kernel builds on x86, aarch64 and wasm64 within its budget, and the kernel's groups pass on both architectures (gate `r260`; wasm64 in this session's container, at the same commit).
 - [x] `docs/profile/clocks.md` and `docs/api` name the new boundary.
 
 ## Progress, 2026-12-24
@@ -61,8 +60,25 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title` (on round 258's ca
 
 **In `main` meanwhile:** round 258's kernel has the slow loop, so under QEMU "x86: RAM above 4 GiB" may fail there, and any large block takes about 17 s a GiB. This change ends it.
 
-**Left:** the groups on the gate's machines and on aarch64, a board's figure.
+## Progress, 2026-12-25: on the gate's machines, at a1cde235cd (QEMU, TCG)
+
+| Machine | Group | Result |
+|---|---|---|
+| x32 | x86: RAM above 4 GiB | PASS, 1570 s; behind the fills the shell waited at most 0.2 and 0.24 s |
+| acc2 | x86: files and block writes | PASS, 1829 s |
+| acc2 | x86: keys, shell, tools (`windows` among them) | PASS, 1119 s |
+| acc1 | aarch64: programs, shell and four CPUs | PASS, 634 s |
+| acc1 | aarch64: RAM, ACPI and PCI above 4 GiB | PASS, 236 s; the shell waited at most 0.2 and 0.23 s |
+| x32-2 | host tests | PASS, 3151 s ([000-KRN-0450](000-KRN-0450-the-gates-own-test-side-by-side.done)) |
+
+**Left:** the other groups, in the next round's gate; a board's figure.
+
+## Resolution
+
+Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). The kernel's groups passed on both architectures in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](../issues/000-KRN-0452-the-secure-boot-group-kept-off-pcu.md)). "x86: RAM above 4 GiB", where the slow loop was found, took 1515 s on x32-2. The kernel also builds for wasm64 at that commit.
+
+**Not measured:** a board. Every figure above is from QEMU under TCG or from one Xeon.
 
 ## Related
 
-[262-KRN-0160](../issues-done/262-KRN-0160-large-private-memory-for-a-named-program.done), [262-KRN-0165](../issues-done/262-KRN-0165-the-boot-cpu-keeps-its-tick-while-it-zeroes.done), [262-KRN-0348](../issues-done/262-KRN-0348-tasks-leave-a-cpu-that-zeroes.done), [000-KRN-0438](000-KRN-0438-a-new-programs-screen-is-zeroed-under-the-schedulers-lock.md) (the same for a new program's screen).
+[262-KRN-0160](262-KRN-0160-large-private-memory-for-a-named-program.done), [262-KRN-0165](262-KRN-0165-the-boot-cpu-keeps-its-tick-while-it-zeroes.done), [262-KRN-0348](262-KRN-0348-tasks-leave-a-cpu-that-zeroes.done), [000-KRN-0438](../issues/000-KRN-0438-a-new-programs-screen-is-zeroed-under-the-schedulers-lock.md) (the same for a new program's screen).

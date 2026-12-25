@@ -17,19 +17,21 @@
 
 ## Acceptance criteria
 
-- [ ] A program with the note and without the owner's line starts one worker and is refused a second at the same time, on both architectures.
+- [x] A program with the note and without the owner's line starts one worker and is refused a second at the same time, on both architectures.
 - [x] A program without the note is refused, as before.
 - [x] `docs/api`, the profile and the README say it.
 - [ ] `calc` parses files from outside in a worker (APP's part).
 
 ## Progress, 2026-12-24
 
-Made on `claude/000-KRN-0446-a-windows-size-before-its-title`. The kernel and the ABI are unchanged. The workers check (`smp` suite) has a program with the note: on x86-64 with 4 CPUs and with 1 it started one worker and was refused the second (QEMU 8.2.2). aarch64 is left.
+Made on `claude/000-KRN-0446-a-windows-size-before-its-title`. The kernel and the ABI are unchanged. The workers check (`smp` suite) has a program with the note: on x86-64 with 4 CPUs and with 1 it started one worker and was refused the second (QEMU 8.2.2). On aarch64 with 4 CPUs the same check passed on acc1 on 2026-12-25, at a1cde235cd (QEMU, TCG).
 
 **Costs and bounds:**
 
 - The kernel keeps a copy of the program's file for its workers, charged to the program's memory quota. A program that needs all of its quota asks for that much more.
 - An installed application cannot ask: a line of its manifest carries the first word of requests alone.
+
+**Landed in round 260** (`main` ba5a39fcfcda, 2026-12-25; gate `r260`). APP's part is left: `calc`'s worker.
 
 ## Related
 

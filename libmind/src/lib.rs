@@ -198,6 +198,9 @@ pub mod mastodon; // Mastodon / Fediverse OAuth PKCE, JSON/multipart, Link pagin
 pub mod virtio;
 #[doc(hidden)]
 pub mod rt;
+#[doc(hidden)]
+#[path = "../../common/mem_words.rs"]
+pub mod mem_words; // the memset, memcpy, memmove and memcmp the compiler calls (000-KRN-0445)
 
 pub use abi::BootInfo;
 pub use sys::{Error, Result};
