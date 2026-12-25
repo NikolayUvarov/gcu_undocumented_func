@@ -20,11 +20,6 @@ const HELD: usize = 4 << 20;
 /// The bytes of a book's own fonts, at most.
 const OWN: usize = 16 << 20;
 
-static FILES: [&[u8]; 5] = [
-    include_bytes!("../../third_party/fonts/PTSerif-Regular.ttf"), include_bytes!("../../third_party/fonts/PTSerif-Italic.ttf"),
-    include_bytes!("../../third_party/fonts/PTSerif-Bold.ttf"), include_bytes!("../../third_party/fonts/PTSerif-BoldItalic.ttf"),
-    include_bytes!("../../third_party/fonts/PTMono-Regular.ttf")];
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Face { #[default] Plain, Italic, Bold, BoldItalic, Mono }
 
@@ -104,8 +99,8 @@ enum Kind { Letters(Letters), Space(u8), Cell }
 
 impl Fonts {
     pub fn new() -> Self {
-        // The files are the program's own: they are fonts.
-        let shapers = FILES.iter().filter_map(|&file| Font::new(file, 0).ok()).map(Shaper::new).collect();
+        // The files are the program's own: they are fonts. One for each `Face`; what follows them is for PDF files.
+        let shapers = crate::letters::FILES[..=Face::Mono as usize].iter().filter_map(|&file| Font::new(file, 0).ok()).map(Shaper::new).collect();
         Self { shapers, masks: BTreeMap::new(), held: 0, raster: Raster::new(Scale::new(PIXEL, 1)), own: false, files: Vec::new(), bytes: 0, order: BTreeMap::new(), said: Vec::new() }
     }
 

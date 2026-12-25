@@ -29,11 +29,15 @@ mod formats;
 mod hyphen;
 mod keep;
 mod layout;
+mod letters;
 mod looks;
 mod making;
 mod numbers;
 mod page;
 mod pages;
+// Not used yet: files are opened by 266-APP-0331.
+#[allow(dead_code)]
+mod pdf;
 mod pictures;
 mod text;
 mod typeset;

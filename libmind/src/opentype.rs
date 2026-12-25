@@ -163,6 +163,36 @@ impl Font {
         found.filter(|&glyph| glyph != 0 && glyph < self.glyphs)
     }
 
+    /// Whether it has any table of characters that can be read.
+    pub fn has_characters(&self) -> bool { !self.cmap.0.is_empty() }
+
+    /// The glyph of a code in one table of characters, by the table's platform and encoding: PDF files say which they mean.
+    pub fn by_table(&self, platform: u16, encoding: u16, code: u32) -> Option<u16> {
+        let cmap = self.table(b"cmap");
+        let record = (0..cmap.u16(2)? as usize).filter_map(|i| cmap.part(4 + 8 * i, 8)).find(|record| record.u16(0) == Some(platform) && record.u16(2) == Some(encoding))?;
+        let map = cmap.from(record.u32(4)? as usize)?;
+        lookup(map, map.u16(0)?, code).filter(|&glyph| glyph != 0 && glyph < self.glyphs)
+    }
+
+    /// The glyph with a name of the font's own (the table `post`, version 2); the first 258 names that it need not tell are
+    /// not known here.
+    pub fn by_name(&self, name: &[u8]) -> Option<u16> {
+        let post = self.table(b"post");
+        if post.u32(0)? != 0x0002_0000 { return None; }
+        let count = post.u16(32)? as usize;
+        let mut at = 34 + 2 * count;
+        let mut nth = 258u16;
+        while let Some(len) = post.u8(at) {
+            if post.part(at + 1, len as usize)?.0 == name { return (0..count).find(|&i| post.u16(34 + 2 * i) == Some(nth)).map(|i| i as u16); }
+            at += 1 + len as usize;
+            nth = nth.checked_add(1)?;
+        }
+        None
+    }
+
+    /// The font's glyphs of cubic curves, and the file they are in.
+    pub fn cubic(&self) -> Option<(&[u8], &Cff)> { match &self.shapes { Shapes::Cff(cff) => Some((&self.data, cff)), _ => None } }
+
     /// How far the next glyph lies, in units.
     pub fn advance(&self, glyph: u16) -> u16 { Bytes(&self.data[self.hmtx.clone()]).u16(4 * glyph.min(self.wide - 1) as usize).unwrap_or(0) }
     // Where its leftmost point lies.
