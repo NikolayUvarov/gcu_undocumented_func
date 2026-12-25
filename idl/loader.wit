@@ -100,7 +100,8 @@ interface loader {
     program-of: func(pid: u64) -> result<string<64>, error>;
     /// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
     /// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
-    /// where the kernel has no runtimes (aarch64) and on a helper's session; `not-found` for an unknown session, and where the
-    /// disk has no `linuxrt`: the session stays, so `abort` tells the two apart (2.1, 000-LNK-0064).
+    /// where the kernel has no runtimes (aarch64), on a helper's session, and where the runtime's own words (`--caps`, the
+    /// name) and the arguments together pass the 1024 bytes a task takes: nothing is cut. `not-found` for an unknown session,
+    /// and where the disk has no `linuxrt`: the session stays, so `abort` tells the two apart (2.1, 000-LNK-0064).
     linux: func(session: u32, list-capabilities: bool) -> result<_, error>;
 }

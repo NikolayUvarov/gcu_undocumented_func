@@ -740,6 +740,9 @@ impl Launcher {
         let index = self.find(id, owner).ok_or(loader::Error::NotFound)?;
         let session = self.sessions[index].as_mut().unwrap();
         if !cfg!(target_arch = "x86_64") || session.helper.is_some() { return Err(loader::Error::Invalid); }
+        // The line `load` will write must fit whole: a cut one could name another file.
+        let own = (if list { "--caps ".len() } else { 0 }) + session.name_len + 1;
+        if session.args_len != 0 && own + session.args_len > ARGS_MAX { return Err(loader::Error::Invalid); }
         // Asked for before the launch goes on: a missing runtime is not a missing program.
         runtime_file().map_err(|error| if error == Error::NotFound { loader::Error::NotFound } else { loader::Error::Unreadable })?;
         session.linux = 1 + list as u8;

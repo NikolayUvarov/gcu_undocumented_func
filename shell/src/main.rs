@@ -235,6 +235,7 @@ fn pid_arg(args: &[u8]) -> Option<u64> {
 // codes, as nnclients::NO_BADGE is.
 const NO_LINUXRT: usize = usize::MAX - 0x1200;
 const LINUXRT_MISSING: usize = usize::MAX - 0x1201;
+const LINUX_ARGS: usize = usize::MAX - 0x1202; // the runtime's words and the program's pass ARGS_MAX
 
 // Text for a failed start of a program or service.
 fn error_text(error: Error, service: bool) -> &'static str {
@@ -245,6 +246,7 @@ fn error_text(error: Error, service: bool) -> &'static str {
         Error::Other(ERR_IO) => "CANNOT READ THE PROGRAM: ITS DISK DOES NOT ANSWER (UNPLUGGED?)",
         Error::Other(ERR_FOCUS) => "A WINDOW MANAGER STARTS FROM A CONSOLE (CTRL+ALT+F1…F4), NOT FROM THE SHELL'S WINDOW",
         Error::Other(NO_LINUXRT) => "LINUX PROGRAMS RUN ON X86-64 ONLY, UNDER LINUXRT",
+        Error::Other(LINUX_ARGS) => "ARGUMENTS TOO LONG",
         Error::Other(LINUXRT_MISSING) => "LINUXRT IS NOT ON THIS DISK. LINUX PROGRAMS NEED IT.",
         Error::Other(nnclients::NO_BADGE) => "EVERY CLIENT OF THE MODEL SERVICE IS IN USE OR NOT RETIRED YET (32): TRY WHEN ONE HAS ENDED",
         Error::NotFound if service => "SERVICE NOT AVAILABLE ON THIS MACHINE",
@@ -1072,7 +1074,7 @@ impl Shell {
         let linux = core::mem::take(&mut self.linux);
         let under = if linux == 0 { Ok(()) } else {
             match loader::linux(Endpoint::LOADER, session, linux == 2) {
-                Ok(Err(loader::Error::Invalid)) => Err(Error::Other(NO_LINUXRT)),
+                Ok(Err(loader::Error::Invalid)) => Err(Error::Other(if cfg!(target_arch = "x86_64") { LINUX_ARGS } else { NO_LINUXRT })),
                 Ok(Err(loader::Error::NotFound)) => Err(Error::Other(LINUXRT_MISSING)),
                 Ok(answer) => answer.map_err(failed),
                 Err(error) => Err(error.into()),

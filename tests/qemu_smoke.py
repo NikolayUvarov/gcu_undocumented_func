@@ -976,6 +976,10 @@ def linux_programs(disk):
     (disk / "data/linux/text.txt").write_text(LINUX_TEXT)
     (disk / "data/linux/frame.bin").write_bytes(LINUX_FRAME)
     (disk / "data/linux/nine.txt").write_bytes(b"123456789")
+    # Lines longer than the console takes: 1,020 bytes of arguments, the longest line that fits, one word too many.
+    for name, pad in (("long", 1020 - 5), ("fits", 1024 - len("data/linux/lxprobe ") - 5)):
+        (disk / f"data/linux/{name}.msh").write_text(f"#!msh\nlinux data/linux/lxprobe code {'x' * pad}\n")
+    (disk / "data/linux/words.msh").write_text("#!msh\nlinux data/linux/lxprobe code" + " w" * 63 + "\n")
 
 
 def linux_missing_check(args, disk):
@@ -1039,6 +1043,13 @@ def linux_suite(vm):
     assert host(probe, ["code"], b"")[1] == 42 and "CODE 42" in output and ended and ended[1] == "exited with 42", output[-1500:]
     output = vm.command("linux data/linux/nosuch", timeout=60)
     assert output.count("ERROR: ") == 1 and "ERROR: UNKNOWN PROGRAM" in output, output[-1500:]
+    # A line that does not fit is refused whole, by the loader for its bytes and by linuxrt for its words; one that just fits runs.
+    output = vm.command("msh data/linux/long.msh", timeout=60)
+    assert "ARGUMENTS TOO LONG" in output and "CODE 42" not in output, output[-1500:]
+    output = vm.command("msh data/linux/words.msh", timeout=60)
+    assert "LINUXRT: MORE THAN 64 WORDS IN THE COMMAND LINE: NOT STARTED" in output and "CODE 42" not in output, output[-1500:]
+    output = vm.command("msh data/linux/fits.msh", timeout=60)
+    assert "CODE 42" in output and "TOO LONG" not in output, output[-1500:]
     output, ended = status("linux data/linux/lxprobe ud")
     assert host(probe, ["ud"], b"")[1] == -4 and ended and ended[1] == "ended with a fault (vector 6)", output[-1500:]  # SIGILL on Linux
     require_all(output, "UD next", "LINUXRT: INVALID OPCODE AT", ": 0f 0b ", "NO LINUX CALL: THE PROGRAM ENDS")

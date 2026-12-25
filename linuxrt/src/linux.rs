@@ -76,6 +76,7 @@ fn mailbox() -> *mut SyscallMailbox {
     if base == 0 || !(base..base + THREADS_MAX * HANDLER).contains(&sp) { return core::ptr::null_mut(); }
     MAILBOXES[(sp - base) / HANDLER].load(Ordering::Acquire) as *mut SyscallMailbox
 }
+const WORDS: usize = 64; // the program's argv at most; more is refused, never cut
 fn slot() -> usize { let here = 0usize; (core::ptr::addr_of!(here) as usize - HANDLERS.load(Ordering::Acquire)) / HANDLER }
 fn top(slot: usize) -> usize { HANDLERS.load(Ordering::Acquire) + (slot + 1) * HANDLER }
 fn say(args: core::fmt::Arguments) { mind::process::log_line(args) }
@@ -85,6 +86,7 @@ pub fn main(info: &'static BootInfo) {
     let caps = mind::process::args_str().split_whitespace().next() == Some("--caps");
     let words = || mind::process::args_str().split_whitespace().skip(caps as usize);
     if words().next().is_none() { say(format_args!("LINUXRT: USAGE: linux <program> [arguments]")); mind::process::exit_with(2); }
+    if words().count() > WORDS { say(format_args!("LINUXRT: MORE THAN {} WORDS IN THE COMMAND LINE: NOT STARTED", WORDS)); mind::process::exit_with(7); }
     let program = unsafe { *((mind::sys::info_address() + RUNTIME_OFFSET) as *const RuntimeInfo) };
     if program.base == 0 { say(format_args!("LINUXRT: NO PROGRAM: START ME WITH `linux <program>`")); mind::process::exit_with(2); }
     if caps { list_capabilities(); }
@@ -146,13 +148,13 @@ fn word(at: usize) -> Option<u64> { bytes(at, 8, false).map(|b| u64::from_le_byt
 
 // argc, argv, an empty environment and auxv on the stack's top page, the strings above them, the path last.
 fn initial_stack<'a>(top: usize, words: impl Iterator<Item = &'a str>, program: &RuntimeInfo, info: &BootInfo) -> usize {
-    let mut list = [""; 64];
+    let mut list = [""; WORDS];
     let mut count = 0;
     for w in words.take(list.len()) { list[count] = w; count += 1; }
     let mut cursor = top - 16;
     let place = |cursor: &mut usize, text: &str| { *cursor -= text.len() + 1; let b = bytes(*cursor, text.len() + 1, true).unwrap(); b[..text.len()].copy_from_slice(text.as_bytes()); b[text.len()] = 0; *cursor };
     let path = place(&mut cursor, list[0]);
-    let mut argv = [0usize; 64];
+    let mut argv = [0usize; WORDS];
     for i in (0..count).rev() { argv[i] = place(&mut cursor, list[i]); }
     cursor = (cursor - 16) & !15;
     let random = cursor;
