@@ -37,6 +37,7 @@ Made on `claude/000-NET-0139-a-lookup-without-an-answer`: `netpolicy/src/again.r
 
 - **The services before, the new check** (this session's container, x86-64, QEMU 8.2.2, TCG): it fails. `timed` says `FEWER THAN 2 ANSWERS (1 OF 1 ANSWERED)` every 11 s, and the clock is not set in 90 s.
 - **The services with the change:** it passes, and a query whose first copy is lost is answered on its second.
+- **"x86: network, TLS and Effector" with the change** passed at a18594f5b6 in the same container, 3407 s. aarch64 is left.
 - **When every name is silent,** `init` helped before: the grant was refused, and 24 s later `init` started `timed` again. So the fault showed only when some names had answers.
 
 ## Related
