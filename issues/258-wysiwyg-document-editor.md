@@ -62,8 +62,8 @@
 |---|---|---|
 | [258-APP-0338](../issues-done/258-APP-0338-a-document-and-its-file.done) | the document, its file, a page of HTML | done (2026-12-25) |
 | [258-APP-0339](../issues-done/258-APP-0339-write-a-program-with-its-text-view.done) | the program with its text view: editing, looks, lists, tables, files | done (2026-12-25) |
-| — | text that was not saved comes back, and the page's colours and width are kept | next |
-| — | `.odt` both ways, then `.docx`, each read by a worker with its bytes alone ([000-KRN-0448](000-KRN-0448-one-worker-for-a-program-that-asks.md)) | |
+| [258-APP-0340](../issues-done/258-APP-0340-documents-not-saved-come-back.done) | text that was not saved comes back, and the page's colours and width are kept | done (2026-12-25) |
+| — | `.odt` both ways, then `.docx`, each read by a worker with its bytes alone ([000-KRN-0448](000-KRN-0448-one-worker-for-a-program-that-asks.md)) | next |
 | — | PDF with the fonts in it | |
 | — | the graphical view | |
 | — | comments, tracked changes, counts, spelling | |

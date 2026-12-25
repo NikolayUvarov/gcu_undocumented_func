@@ -129,6 +129,10 @@ pub mod form; // a dialog of lines to type in, boxes and choices, for `calc` and
 #[cfg(feature = "alloc")]
 pub mod staged; // a file written whole or not at all, for `edit` and `calc` (259-APP-0291)
 #[cfg(feature = "alloc")]
+pub mod unsaved; // what is typed and not saved, kept for a crash: `edit`, `fm` and `write` (257-APP-0311, 258-APP-0340)
+#[cfg(feature = "alloc")]
+pub mod own; // a program's own directory as `unsaved` uses it
+#[cfg(feature = "alloc")]
 pub mod charset; // the encodings of a text, guessed and decoded, for `read` and the tables `calc` reads (266-APP-0274)
 #[cfg(feature = "alloc")]
 pub mod png;

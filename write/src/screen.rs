@@ -10,6 +10,8 @@ use crate::rows::{self, INKS, NOWHERE};
 use crate::settled;
 use crate::tables::Cells;
 use crate::view::View;
+use crate::kept::Keeping;
+use crate::settings::Settings;
 use crate::{blocks, hypertext, writing};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -23,6 +25,7 @@ use mind::path;
 use mind::regex::{Regex, Replacement};
 use mind::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, message, Buttons, KeyBars, ListState, MenuAction, MenuBar};
 use mind::tui::{Grid, Rect, Style, Theme};
+use mind::unsaved::{when, Answer, Offer, Stamp};
 
 /// What a key asks of the program.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,20 +36,20 @@ pub enum Outcome { Redraw, Ignored, Quit, /** This text for the clipboard; the s
 
 /// What follows once a changed document was saved or given up.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Then { Stay, Quit, New, Open(String) }
+pub(crate) enum Then { Stay, Quit, New, Open(String) }
 
 /// The file the document is in.
 #[derive(Clone, Debug, Default)]
-pub struct File { pub path: String, pub read_only: bool }
+pub struct File { pub path: String, pub read_only: bool, /** How it was when it was read or written; none: not asked yet. */ pub stamp: Option<Stamp> }
 
 const TITLES: [&str; 7] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View"];
-const FILE: [&str; 6] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "Quit  F10"];
+const FILE: [&str; 7] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "Not saved last time", "Quit  F10"];
 const EDIT: [&str; 14] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words"];
 const INSERT: [&str; 7] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter"];
 const WORDS: [&str; 10] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours", "All looks  F2", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 15] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Begins a page", "What the code is in"];
 const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual"];
-const VIEW: [&str; 6] = ["Headings  F5", "Follow the link or note  F11", "Paper / night", "Narrow / whole width", "Keys  F1", "About this place"];
+const VIEW: [&str; 7] = ["Headings  F5", "Follow the link or note  F11", "Paper / night", "Narrow / whole width", "Not saved: kept / not kept", "Keys  F1", "About this place"];
 const ITEMS: [&[&str]; 7] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["", "", "", "Save as", "", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
 const HELP: [&str; 20] = [
@@ -77,8 +80,9 @@ const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x8
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Asked { SaveAs, WebPage, Link, Image, Table, Looks, Info, Find, Replace }
-enum Dialog { Help, Form(Asked, Form), Kinds(ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
+pub(crate) enum Asked { SaveAs, WebPage, Link, Image, Table, Looks, Info, Find, Replace }
+pub(crate) enum Dialog { Help, Form(Asked, Form), Kinds(ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
+    /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
 
 /// A replacement that asks at each place; the match is selected.
@@ -93,7 +97,7 @@ pub struct Screen {
     pub file: File,
     /// The directory the program's files are in; it can go no higher.
     pub root: String,
-    dialog: Option<Dialog>,
+    pub(crate) dialog: Option<Dialog>,
     pub menu: MenuBar<'static>,
     notice: Option<(bool, String)>,
     asking: Option<Asking>,
@@ -110,7 +114,8 @@ pub struct Screen {
     // The path the document is being written to, and whether as a web page, which is not its own file.
     saving: Option<(String, bool)>,
     written: String,
-    wide: bool,
+    pub settings: Settings,
+    pub(crate) keeping: Keeping,
     pub modifiers: u8,
     buttons: u8,
     drag: Drag,
@@ -134,10 +139,10 @@ impl Screen {
     pub fn new(document: Document) -> Self {
         let editor = Editor::new(document);
         let view = View::new(&editor.document, &INKS[0]);
-        Self { view, editor, file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: String::new(), wide: false, modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
+        Self { view, editor, file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: String::new(), settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
     }
 
-    fn say(&mut self, good: bool, what: impl Into<String>) { self.notice = Some((good, what.into())); }
+    pub(crate) fn say(&mut self, good: bool, what: impl Into<String>) { self.notice = Some((good, what.into())); }
     // After a change the cursor is seen, and what stood in its way is said.
     fn told(&mut self, done: Done) -> Outcome { self.view.follow = true; if let Err(why) = done { self.say(false, why); } Outcome::Redraw }
     fn go(&mut self, to: Place, select: bool) -> Outcome { self.editor.go(to, select); self.view.follow = true; Outcome::Redraw }
@@ -203,7 +208,7 @@ impl Screen {
         out += &format!(" UNDO={}/{}{}", done, undone, if self.editor.modified() { " CHANGED" } else { "" });
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
         if self.menu.open { out += &format!(" MENU={}", ITEMS[self.menu.menu][self.menu.item]); }
-        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Told(..) => " DIALOG=TOLD" }; }
+        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED" }; }
         if self.asking.is_some() { out += " DIALOG=REPLACE"; }
         if let Some((good, notice)) = &self.notice { out += &format!(" {}={}", if *good { "SAID" } else { "WRONG" }, notice); }
         out
@@ -332,6 +337,7 @@ impl Screen {
             (0, 2) => return self.save(),
             (0, 3) => return self.ask(Asked::SaveAs),
             (0, 4) => return self.ask(Asked::WebPage),
+            (0, 5) => { self.lists_kept(); return Outcome::Redraw; }
             (0, _) => return self.then(Then::Quit),
             (1, 0) => { if !editor.undo(false) { self.say(false, "There is nothing to undo"); } Ok(()) }
             (1, 1) => { if !editor.undo(true) { self.say(false, "There is nothing to do again"); } Ok(()) }
@@ -372,9 +378,14 @@ impl Screen {
             (5, _) => editor.align_columns([Align::Left, Align::Centre, Align::Right, Align::Own][item - 11]),
             (6, 0) => { self.heads(); return Outcome::Redraw; }
             (6, 1) => return self.follow(),
-            (6, 2) => { let next = INKS.iter().position(|inks| inks == self.view.inks).map_or(0, |at| (at + 1) % INKS.len()); self.view.recolour(&INKS[next]); return Outcome::Redraw; }
-            (6, 3) => { self.wide = !self.wide; self.view.follow = true; return Outcome::Redraw; }
-            (6, 4) => { self.dialog = Some(Dialog::Help); return Outcome::Redraw; }
+            (6, 2) => { self.setting(|settings| settings.night = !settings.night); return Outcome::Redraw; }
+            (6, 3) => { self.setting(|settings| settings.wide = !settings.wide); return Outcome::Redraw; }
+            (6, 4) => {
+                self.setting(|settings| settings.texts = !settings.texts);
+                self.say(true, if self.settings.texts { "What is not saved is kept for a crash" } else { "What is not saved is no longer kept for a crash" });
+                return Outcome::Redraw;
+            }
+            (6, 5) => { self.dialog = Some(Dialog::Help); return Outcome::Redraw; }
             _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
         };
         self.told(done)
@@ -498,7 +509,7 @@ impl Screen {
     // --- Files ---
 
     // What is asked for; a changed document is saved or given up first.
-    fn then(&mut self, then: Then) -> Outcome {
+    pub(crate) fn then(&mut self, then: Then) -> Outcome {
         if !self.editor.modified() { return self.go_on(then); }
         self.then = then;
         self.dialog = Some(Dialog::Unsaved(0));
@@ -508,10 +519,14 @@ impl Screen {
     pub fn closes(&mut self) -> Outcome {
         if matches!((&self.dialog, &self.then), (Some(Dialog::Unsaved(_)), Then::Quit)) { return Outcome::Redraw; }
         (self.dialog, self.menu.open, self.asking, self.saving) = (None, false, None, None);
+        self.takes_nothing();
         self.then(Then::Quit)
     }
     /// Whether it waits for an answer.
     pub fn waits(&self) -> bool { self.dialog.is_some() }
+    pub(crate) fn busy(&self) -> bool { self.dialog.is_some() || self.asking.is_some() || self.menu.open }
+    // What was to follow does not.
+    fn gives_up(&mut self) { self.then = Then::Stay; self.takes_nothing(); }
     fn go_on(&mut self, then: Then) -> Outcome {
         match then { Then::Stay => {} Then::Quit => return Outcome::Quit, Then::Open(path) => return Outcome::Open(path), Then::New => self.opened(Document::default(), File::default(), String::new()) }
         Outcome::Redraw
@@ -545,15 +560,27 @@ impl Screen {
     pub fn bytes(&self) -> &[u8] { self.written.as_bytes() }
     /// There is such a file already, and it was not said that it may go.
     pub fn exists(&mut self, path: String) { self.dialog = Some(Dialog::Over(path, 1)); }
+    /// Whether the file `path`, as it is `now` on the disk, is asked about before it is written over: it is another one, or
+    /// another program changed it since it was read here.
+    pub fn asks_first(&mut self, path: &str, sure: bool, now: Option<Stamp>) -> bool {
+        if !sure {
+            let there = now.flatten().is_some();
+            if there { self.exists(String::from(path)); }
+            return there;
+        }
+        let changed = same(path, &self.file.path) && matches!((self.file.stamp, now), (Some(known), Some(now)) if known != now);
+        if changed { (self.file.stamp, self.dialog) = (now, Some(Dialog::Changed(String::from(path), 1))); }
+        changed
+    }
     /// The file was written, or not.
     pub fn saved(&mut self, result: Result<usize, String>) -> Outcome {
         let then = core::mem::replace(&mut self.then, Then::Stay);
         self.written = String::new();
         let Some((path, page)) = self.saving.take() else { return Outcome::Redraw };
-        let bytes = match result { Ok(bytes) => bytes, Err(why) => { self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; } };
+        let bytes = match result { Ok(bytes) => bytes, Err(why) => { self.takes_nothing(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; } };
         if page { self.say(true, format!("A copy in {}: {bytes} bytes", name_of(&path))); return self.go_on(then); }
         self.editor.is_saved();
-        self.file = File { path, read_only: false };
+        self.file = File { path, read_only: false, stamp: None };
         let document = &self.editor.document;
         // The first time its file gets signs that only this program knows.
         let own = !document.source.own && settled::own(document);
@@ -571,10 +598,11 @@ impl Screen {
         self.view = View::new(&self.editor.document, self.view.inks);
         self.file = file;
         (self.dialog, self.notice, self.asking, self.then, self.saving, self.drag) = (None, None, None, Then::Stay, None, Drag::No);
+        self.begins_keeping();
         if !said.is_empty() { self.say(true, said); }
     }
     /// It could not be done, and why.
-    pub fn refused(&mut self, why: String) { (self.dialog, self.then) = (None, Then::Stay); self.say(false, why); }
+    pub fn refused(&mut self, why: String) { (self.dialog, self.then) = (None, Then::Stay); self.takes_without_file(); self.say(false, why); }
     /// What is said of a file read in another encoding.
     pub fn from_other(charset: Charset) -> String { format!("Read as {}; it is saved in UTF-8", charset.name()) }
 
@@ -622,7 +650,7 @@ impl Screen {
             Code::Backspace => self.editor.erase(true, ctrl),
             Code::Delete => self.editor.erase(false, ctrl),
             Code::Esc => { self.editor.go(cursor, false); return Outcome::Redraw; }
-            Code::F(1) => return self.command(6, 4),
+            Code::F(1) => return self.command(6, 5),
             Code::F(2) => return self.command(3, 8),
             Code::F(3) => return self.command(0, 1),
             Code::F(4) => return self.command(0, if shift { 3 } else { 2 }),
@@ -659,9 +687,24 @@ impl Screen {
         let height = self.list.h;
         let closes = matches!(key.code(), Code::Esc | Code::F(10));
         match self.dialog.take() {
+            Some(Dialog::Kept(offer, mut selected)) => match buttons_key(key, &mut selected, 3) {
+                Some(chosen) => self.answers_kept(offer, match chosen { Some(0) => Answer::Restore, Some(2) => Answer::Drop, _ => Answer::Later }),
+                None => self.dialog = Some(Dialog::Kept(offer, selected)),
+            },
+            Some(Dialog::NotSaved(mut offers, mut list)) => match key.code() {
+                Code::Enter => return self.take_up(offers.swap_remove(list.selected)),
+                _ if closes => {}
+                _ => { list.key(key, offers.len(), height); self.dialog = Some(Dialog::NotSaved(offers, list)); }
+            },
+            Some(Dialog::Changed(path, mut selected)) => match buttons_key(key, &mut selected, 3) {
+                Some(Some(0)) => return Outcome::Save { path, sure: true },
+                Some(Some(1)) => return self.ask(Asked::SaveAs),
+                Some(_) => self.gives_up(),
+                None => self.dialog = Some(Dialog::Changed(path, selected)),
+            },
             None => return Outcome::Ignored,
             Some(shown @ (Dialog::Help | Dialog::Told(..))) => if !closes && !matches!(key.code(), Code::Enter | Code::F(1)) { self.dialog = Some(shown); },
-            Some(Dialog::Form(asked, mut form)) => match form.key(key) { Told::Nothing => self.dialog = Some(Dialog::Form(asked, form)), Told::Cancel => self.then = Then::Stay, Told::Go => return self.answer(asked, form) },
+            Some(Dialog::Form(asked, mut form)) => match form.key(key) { Told::Nothing => self.dialog = Some(Dialog::Form(asked, form)), Told::Cancel => self.gives_up(), Told::Go => return self.answer(asked, form) },
             Some(Dialog::Kinds(mut list)) => match key.code() {
                 Code::Enter => { let done = match KINDS[list.selected].1 { Kind::Code => self.editor.code(), kind if kind == self.editor.here().kind => Ok(()), kind => self.editor.kind(kind) }; return self.told(done); }
                 _ if closes => {}
@@ -681,19 +724,19 @@ impl Screen {
             Some(Dialog::Unsaved(mut selected)) => match buttons_key(key, &mut selected, 3) {
                 Some(Some(0)) => return self.save(),
                 Some(Some(1)) => { let then = core::mem::replace(&mut self.then, Then::Stay); return self.go_on(then); }
-                Some(_) => self.then = Then::Stay,
+                Some(_) => self.gives_up(),
                 None => self.dialog = Some(Dialog::Unsaved(selected)),
             },
             Some(Dialog::Over(path, mut selected)) => match buttons_key(key, &mut selected, 3) {
                 Some(Some(0)) => return Outcome::Save { path, sure: true },
                 Some(Some(1)) => { let page = self.saving.as_ref().is_some_and(|(_, page)| *page); return self.ask(if page { Asked::WebPage } else { Asked::SaveAs }); }
-                Some(_) => self.then = Then::Stay,
+                Some(_) => self.gives_up(),
                 None => self.dialog = Some(Dialog::Over(path, selected)),
             },
             Some(Dialog::Lost(path, sure, lost, mut selected)) => match buttons_key(key, &mut selected, 3) {
                 Some(Some(0)) => return Outcome::Save { path, sure },
-                Some(Some(1)) => { self.then = Then::Stay; return self.go(Place { paragraph: lost, at: 0 }, false); }
-                Some(_) => self.then = Then::Stay,
+                Some(Some(1)) => { self.gives_up(); return self.go(Place { paragraph: lost, at: 0 }, false); }
+                Some(_) => self.gives_up(),
                 None => self.dialog = Some(Dialog::Lost(path, sure, lost, selected)),
             },
         }
@@ -767,7 +810,7 @@ impl Screen {
     fn dialog_pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32) -> Outcome {
         let foot = self.foot;
         if pressed {
-            let key = match self.dialog.as_mut() { Some(Dialog::Unsaved(selected) | Dialog::Over(_, selected) | Dialog::Lost(.., selected)) => foot.choose(x, y, selected), Some(Dialog::Choose(_)) | None => None, Some(_) => foot.answer(x, y) };
+            let key = match self.dialog.as_mut() { Some(Dialog::Unsaved(selected) | Dialog::Over(_, selected) | Dialog::Lost(.., selected) | Dialog::Kept(_, selected) | Dialog::Changed(_, selected)) => foot.choose(x, y, selected), Some(Dialog::Choose(_)) | None => None, Some(_) => foot.answer(x, y) };
             if let Some(key) = key { return self.dialog_key(key); }
         }
         let rows = self.list;
@@ -781,6 +824,7 @@ impl Screen {
             }
             Some(Dialog::Kinds(list)) => (list, KINDS.len()),
             Some(Dialog::Heads(heads, list)) => (list, heads.len()),
+            Some(Dialog::NotSaved(offers, list)) => (list, offers.len()),
             _ => return Outcome::Ignored,
         };
         if wheel != 0 { let to = (list.selected as i64 + wheel as i64).clamp(0, len as i64 - 1) as usize; list.select(to, len, rows.h); return Outcome::Redraw; }
@@ -800,7 +844,7 @@ impl Screen {
         // Beside the text stand the levels of headings, where there is room for them.
         let margin = if w >= 60 { 5 } else { usize::from(w >= 12) };
         let most = w.saturating_sub(2 * margin + 1).max(1);
-        let width = if self.wide { most } else { most.min(80) };
+        let width = if self.settings.wide { most } else { most.min(80) };
         self.text = Rect::new(margin + (most - width) / 2, page.y, width, page.h);
         self.view.fit(&self.editor, width, page.h);
         let cursor = self.draw_page(grid, page, margin);
@@ -914,6 +958,21 @@ impl Screen {
                 None
             }
             Dialog::Choose(chooser) => { let height = grid.rows.saturating_sub(10).clamp(1, 16); Some(chooser.draw(grid, height, "There are no files here", theme)) }
+            Dialog::NotSaved(offers, list) => {
+                let rows = rows(offers.len(), 8);
+                let inner = dialog(grid, "Not saved last time", 72, rows + 4, theme);
+                self.foot = Buttons::foot(grid, inner, &["Open", "Cancel"], theme);
+                list.scroll(offers.len(), rows);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                for (row, offer) in offers.iter().enumerate().skip(list.top).take(rows) { grid.text_padded(inner.x, inner.y + row - list.top, &format!(" {}  {}", when(offer.head.at), if offer.head.path.is_empty() { "(a new document)" } else { &offer.head.path }), inner.w, if row == list.selected { theme.selected } else { theme.dialog }); }
+                None
+            }
+            Dialog::Kept(offer, selected) => {
+                let what = format!("{} as it was at {}", if offer.head.path.is_empty() { "A new document" } else { &offer.head.path }, when(offer.head.at));
+                self.foot = message(grid, "It was not saved last time", &[&what, if offer.changed { "The file has been changed since." } else { "Put it back?" }], &["Restore", "Later", "Throw away"], *selected, theme);
+                None
+            }
+            Dialog::Changed(path, selected) => { self.foot = message(grid, "The file is another one now", &[&format!("Another program changed {} since it was read here.", name_of(path)), "Write over it?"], &["Write over it", "Another name", "Cancel"], *selected, theme); None }
             Dialog::Unsaved(selected) => { self.foot = message(grid, "Not saved yet", &[&format!("{title} has changed. Save it?")], &["Save", "Don't save", "Cancel"], *selected, theme); None }
             Dialog::Over(path, selected) => { self.foot = message(grid, "There is such a file", &[&format!("{} is there already", name_of(path)), "Write over it?"], &["Write over it", "Another name", "Cancel"], *selected, theme); None }
             Dialog::Lost(_, _, nth, selected) => { self.foot = message(grid, "Not all of it can be saved", &[&format!("Paragraph {} would be read otherwise than it is here:", *nth + 1), &lost], &["Save anyway", "Go there", "Cancel"], *selected, theme); None }

@@ -64,6 +64,8 @@ mod versions;
 mod watch;
 #[path = "../libmind/src/sha256.rs"]
 mod sha256;
+#[path = "../libmind/src/unsaved.rs"]
+mod unsaved;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
 #[path = "../libmind/src/spell.rs"]
@@ -3504,7 +3506,7 @@ fn a_large_file_is_kept_as_what_was_changed() {
 #[test]
 fn nothing_is_kept_of_what_was_given_up() {
     // Closed or left with "Don't save", saved and left at once, or the record not yet whole: no trace stays.
-    for way in 0..4 {
+    for way in 0..5 {
         let mut own = Kept::default();
         let mut e = run(&b"text\n".repeat(40_000), "data/a.txt", 1);
         kept_now(&mut e, 0, &mut own);
@@ -3512,10 +3514,10 @@ fn nothing_is_kept_of_what_was_given_up() {
         typed(&mut e, "b");
         e.key(fmod(6, 0));
         kept_now(&mut e, 0, &mut own);
-        if way == 3 { e.keep(2000, &mut own); assert!(own.open.is_some()); } else { kept_now(&mut e, 2000, &mut own); assert_eq!(own.files.len(), 1); }
+        if way > 2 { e.keep(2000, &mut own); assert!(own.open.is_some()); } else { kept_now(&mut e, 2000, &mut own); assert_eq!(own.files.len(), 1); }
         e.key(f(6));
         match way {
-            0 => { e.key(f(8)); e.key(code(KEY_RIGHT)); e.key(enter()); kept_now(&mut e, 2000, &mut own); assert!(own.files.is_empty()); assert_eq!(e.files().len(), 1); }
+            0 | 4 => { e.key(f(8)); e.key(code(KEY_RIGHT)); e.key(enter()); kept_now(&mut e, 2000, &mut own); assert!(own.files.is_empty() && own.open.is_none()); assert_eq!(e.files().len(), 1); }
             1 | 3 => { e.key(f(10)); e.key(code(KEY_RIGHT)); assert_eq!(e.key(enter()), Outcome::Quit); }
             _ => { e.key(f(10)); assert_eq!(e.key(enter()), Outcome::Save(String::from("data/b.txt"))); assert_eq!(e.saved("data/b.txt", Ok(7)), Outcome::Quit); }
         }

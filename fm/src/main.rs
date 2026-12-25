@@ -26,6 +26,7 @@ use mind::idl::loader;
 use mind::input::{Input, KeyOrPointer};
 use mind::ipc::Endpoint;
 use mind::keys::Key;
+use mind::own::{self, Directory};
 use fm::watch::Stamp;
 use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
@@ -136,7 +137,7 @@ impl Store for Remote {
 }
 
 impl Disk for Vfs {
-    fn stamp(&mut self, path: &str) -> Option<Stamp> { disk::stamp(path) }
+    fn stamp(&mut self, path: &str) -> Option<Stamp> { own::stamp(path) }
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
         let mut entries = Vec::new();
         fs::list(path, |e| entries.push(Entry { name: String::from_utf8_lossy(e.name).into(), size: e.size as u64, dir: e.is_dir, flags: e.flags, modified: e.modified }))
@@ -228,7 +229,7 @@ impl Disk for Vfs {
 }
 
 // What other programs did with the editor's files, and a little of what is to be kept for a crash.
-fn keep(fm: &mut Fm, own: &mut Option<disk::Kept>, disk: &mut dyn Disk) -> Kept {
+fn keep(fm: &mut Fm, own: &mut Option<Directory>, disk: &mut dyn Disk) -> Kept {
     let now = mind::time::uptime_ms();
     let mut kept = fm.watch(now, disk);
     if let Some(own) = own { kept = kept.and(fm.keep(now, own)); }
@@ -250,8 +251,8 @@ fn main(info: &'static mind::BootInfo) {
     let mut fm = Fm::new(window, &mut disk);
     fm.stop = edit::escaped;
     // What is typed in the editor and not saved is kept (257-APP-0311).
-    let mut own = disk::Kept::open();
-    if own.is_some() { fm.writer = disk::Kept::writer(); }
+    let mut own = Directory::open();
+    if own.is_some() { fm.writer = Directory::writer(); }
     // `fm <directory>` opens the left panel there (`fm /` at the boot disk's root), `fm <file>` its directory with the
     // cursor on it (000-APP-0067); `fm` alone in data/, where the user may write, when it exists (000-APP-0062).
     let args = mind::process::args_str().trim();
