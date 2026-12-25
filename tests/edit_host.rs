@@ -36,6 +36,14 @@ mod lines;
 mod hex;
 #[path = "../edit/src/find.rs"]
 mod find;
+#[path = "../edit/src/kept.rs"]
+mod kept;
+#[path = "../edit/src/places.rs"]
+mod places;
+#[path = "../edit/src/watch.rs"]
+mod watch;
+#[path = "../libmind/src/sha256.rs"]
+mod sha256;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
 
@@ -535,7 +543,7 @@ fn find_replace_goto_and_menu() {
     e.key(f(1));
     assert!(e.status().contains("DIALOG=HELP"));
     let (screen, ..) = draw(&mut e, 80, 25);
-    assert!(screen.iter().any(|line| line.contains("words")) && screen.iter().any(|line| line.contains("then renames it.")) && screen.iter().any(|line| line.contains("[ OK ]")), "{screen:#?}");
+    assert!(screen.iter().any(|line| line.contains("words")) && screen.iter().any(|line| line.contains("opened again (F9).")) && screen.iter().any(|line| line.contains("[ OK ]")), "{screen:#?}");
     e.key(code(KEY_ESC));
     assert!(e.status().contains("DIALOG=NONE"));
 }
@@ -618,7 +626,7 @@ fn quit_from_the_menu_and_the_key_bar() {
     let row = screen.iter().position(|l| l.contains("Quit  F10")).expect("the File menu is drawn");
     let column = screen[row].find("Quit").map(|byte| screen[row][..byte].chars().count()).unwrap();
     assert_eq!(editor.pointer(column, row, 0, 0), Outcome::Redraw, "the mouse over Quit highlights it");
-    assert_eq!(editor.menu.item, 5);
+    assert_eq!(editor.menu.item, 8);
     assert_eq!(editor.pointer(column + 1, row, 0, 0), Outcome::Ignored, "moving over the same item changes nothing");
     assert_eq!(editor.pointer(column, row, POINTER_LEFT as u8, 0), Outcome::Quit, "File > Quit clicked");
     let mut editor = fresh();
@@ -2317,7 +2325,7 @@ fn several_cursors_are_drawn_and_stay_in_their_pane() {
     // The list of keys, all of it on a screen of 25 lines.
     e.key(f(1));
     let (screen, ..) = draw(&mut e, 80, 25);
-    assert!(screen_has(&screen, "Arrows, Home/End") && screen_has(&screen, "Ctrl+Shift+") && screen_has(&screen, "Saving writes its own"));
+    assert!(screen_has(&screen, "Arrows, Home/End") && screen_has(&screen, "Ctrl+Shift+") && screen_has(&screen, "A text not saved"));
     e.key(code(KEY_ESC));
     // A file in two panes: the other one has its own place, and going there leaves one cursor.
     e.key(f(5));
@@ -3186,4 +3194,808 @@ fn a_large_file_by_its_bytes() {
     data[5 << 20] = 0xCD;
     data.push(0xEF);
     assert!(bytes(&e) == data);
+}
+
+#[test]
+fn a_file_is_let_go_before_it_is_replaced() {
+    // Whether the file is held; it is again once something is read.
+    struct Held(Vec<u8>, std::rc::Rc<std::cell::Cell<bool>>);
+    impl origin::Origin for Held {
+        fn size(&self) -> u64 { self.0.len() as u64 }
+        fn read(&mut self, offset: u64, out: &mut [u8]) -> usize { self.1.set(true); out.copy_from_slice(&self.0[offset as usize..][..out.len()]); out.len() }
+        fn rest(&mut self) { self.1.set(false); }
+    }
+    let (bytes, held) = (b"line\n".repeat(200_000), std::rc::Rc::new(std::cell::Cell::new(false)));
+    let mut buffer = Buffer::window(Box::new(Held(bytes.clone(), held.clone())), &mut |_, _| true).unwrap();
+    assert!(held.get());
+    let mut out = Vec::new();
+    buffer.write(&mut |_, part| { out.extend_from_slice(part); Ok(()) }, &mut |_, _| true).unwrap();
+    assert!(out == bytes && !held.get());
+    let mut again = [0; 10];
+    assert_eq!((buffer.read(500_000, &mut again), &again, held.get()), (10, b"line\nline\n", true));
+    buffer.lose();
+    assert!(!held.get());
+}
+
+// --- what was typed and not saved comes back (257-APP-0311) ---------------------------------------------------------
+
+/// The program's own directory in memory. After `power` more steps (a byte written, a file made, flushed or removed) nothing
+/// reaches it any more; a write fails once it holds `room` bytes.
+#[derive(Clone, Default)]
+struct Kept { places: Vec<u8>, files: std::collections::BTreeMap<String, Vec<u8>>, open: Option<String>, stamps: std::collections::BTreeMap<String, (u32, u32)>, room: Option<usize>, power: Option<usize>, steps: usize, time: u32, fresh: bool }
+impl Kept {
+    fn step(&mut self) -> bool { self.steps += 1; if let Some(power) = &mut self.power { if *power == 0 { return false; } *power -= 1; } true }
+}
+impl kept::Own for Kept {
+    fn names(&mut self) -> Vec<(String, bool)> { self.files.keys().map(|name| (name.clone(), !self.fresh)).collect() }
+    fn read(&mut self, name: &str, at: usize, out: &mut [u8]) -> usize {
+        let Some(bytes) = (if name == places::NAME { Some(&self.places) } else { self.files.get(name) }) else { return 0 };
+        let n = out.len().min(bytes.len().saturating_sub(at));
+        out[..n].copy_from_slice(&bytes[at.min(bytes.len())..][..n]);
+        n
+    }
+    fn create(&mut self, name: &str) -> Result<(), String> {
+        assert!(self.open.is_none() && !self.files.contains_key(name));
+        if self.step() { self.files.insert(String::from(name), Vec::new()); }
+        self.open = Some(String::from(name));
+        Ok(())
+    }
+    fn write(&mut self, at: usize, part: &[u8]) -> Result<(), String> {
+        let name = self.open.clone().unwrap();
+        if self.room.is_some_and(|room| self.files.values().map(Vec::len).sum::<usize>() + part.len() > room) { return Err(String::from("the disk is full")); }
+        for (i, &byte) in part.iter().enumerate() {
+            if !self.step() { continue; }
+            let file = self.files.get_mut(&name).unwrap();
+            assert_eq!(file.len(), at + i);
+            file.push(byte);
+        }
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<(), String> { self.step(); self.open = None; Ok(()) }
+    fn remove(&mut self, name: &str) { assert_ne!(self.open.as_deref(), Some(name)); if self.step() { self.files.remove(name); } }
+    fn put(&mut self, places: &[u8]) { self.places = places.to_vec(); }
+    fn stamp(&mut self, path: &str) -> Option<watch::Stamp> { Some(self.stamps.get(path).copied()) }
+    fn now(&mut self) -> u32 { self.time += 1; self.time }
+}
+/// All that is to be done at this moment.
+fn kept_now(e: &mut Editor, now: usize, own: &mut Kept) -> kept::Kept {
+    let mut all = kept::Kept::default();
+    loop {
+        let one = e.keep(now, own);
+        all = kept::Kept { again: one.again, shown: all.shown | one.shown, told: [all.told, one.told].concat() };
+        if all.again != Some(0) { return all; }
+    }
+}
+fn run(bytes: &[u8], path: &str, writer: u64) -> Editor { let mut e = Editor::new(bytes.to_vec(), path, false); e.keeps_as(writer); e }
+fn dialog_of(e: &Editor) -> String { let status = e.status(); status[status.find("DIALOG=").unwrap() + 7..].split(' ').next().unwrap().to_string() }
+
+#[test]
+fn an_unsaved_text_comes_back() {
+    let mut own = Kept::default();
+    own.stamps.insert(String::from("data/a.txt"), (6, 77));
+    let mut e = run(b"first\n", "data/a.txt", 1);
+    assert_eq!(kept_now(&mut e, 0, &mut own), kept::Kept::default());
+    // Two seconds after the last key, not before.
+    typed(&mut e, "ab");
+    assert_eq!(kept_now(&mut e, 1000, &mut own).again, Some(2000));
+    typed(&mut e, "c");
+    assert_eq!(kept_now(&mut e, 2900, &mut own).again, Some(2000));
+    assert_eq!(kept_now(&mut e, 4899, &mut own).again, Some(1));
+    assert!(own.files.is_empty());
+    let kept = kept_now(&mut e, 4900, &mut own);
+    assert_eq!((kept.again, kept.shown, kept.told.len()), (None, false, 1));
+    assert_eq!(kept.told[0], "KEPT 9 BYTES OF data/a.txt IN 1-0.kept");
+    // Nothing is written again while nothing changes; the next record takes the place of this one.
+    let steps = own.steps;
+    assert_eq!(kept_now(&mut e, 60_000, &mut own), kept::Kept::default());
+    assert_eq!(own.steps, steps);
+    typed(&mut e, "d");
+    kept_now(&mut e, 70_000, &mut own);
+    kept_now(&mut e, 72_000, &mut own);
+    assert_eq!(own.files.keys().collect::<Vec<_>>(), ["1-1.kept"]);
+    // The program is gone; the next one offers it before anything is typed.
+    let mut e = run(b"first\n", "data/a.txt", 2);
+    assert!(e.asks_kept());
+    assert!(kept_now(&mut e, 0, &mut own).shown);
+    assert_eq!(dialog_of(&e), "KEPT");
+    let rows = draw(&mut e, 80, 25).0;
+    assert!(screen_has(&rows, "data/a.txt: 10 bytes, 1980-00-00 00:00") && screen_has(&rows, "It was not saved.") && screen_has(&rows, "[ Restore ] [ Later ] [ Throw away ]"), "{rows:#?}");
+    assert_eq!(e.key(enter()), Outcome::Redraw);
+    let kept = kept_now(&mut e, 0, &mut own);
+    assert_eq!(kept.told, ["RESTORED FROM 1-1.kept"]);
+    assert_eq!((text(&e).as_str(), e.file().cursor, e.file().buffer.modified()), ("abcdfirst\n", 4, true));
+    assert!(screen_has(&draw(&mut e, 80, 25).0, "The text that was not saved is back"));
+    // It stays kept, under its name, until another text is.
+    assert_eq!(kept_now(&mut e, 60_000, &mut own), kept::Kept::default());
+    assert_eq!(own.files.len(), 1);
+    // Undone the file is as it was, and nothing is kept; made again it is.
+    e.key(ctrl('u'));
+    assert_eq!((text(&e).as_str(), e.file().buffer.modified()), ("first\n", false));
+    assert_eq!(kept_now(&mut e, 60_000, &mut own).told, ["NO LONGER KEPT: 1-1.kept"]);
+    assert!(own.files.is_empty());
+    e.key(ctrl('y'));
+    kept_now(&mut e, 61_000, &mut own);
+    kept_now(&mut e, 63_000, &mut own);
+    assert_eq!(own.files.len(), 1);
+    // Saved, it is no longer needed.
+    e.saved("data/a.txt", Ok(10));
+    kept_now(&mut e, 63_000, &mut own);
+    assert!(own.files.is_empty());
+}
+
+#[test]
+fn texts_are_kept_while_they_are_typed() {
+    // A megabyte: written in parts, between which keys are answered.
+    let first = "line of the text\n".repeat(60_000);
+    let (mut own, mut e) = (Kept::default(), run(first.as_bytes(), "data/a.txt", 1));
+    kept_now(&mut e, 0, &mut own);
+    let (mut now, mut begun, mut wanted, mut kept) = (0, None, String::new(), 0);
+    // A key every 100 ms for a minute, without a rest.
+    for n in 0..600 {
+        typed(&mut e, if n % 7 == 0 { "\n" } else { "x" });
+        if n % 50 == 0 { e.key(ctrl('u')); e.key(ctrl_code(KEY_END)); }
+        now += 100;
+        let one = e.keep(now, &mut own);
+        if one.again == Some(0) && begun.is_none() { (begun, wanted) = (Some(now), text(&e)); }
+        if !one.told.is_empty() {
+            kept += 1;
+            assert_eq!(own.files.len(), 1);
+            // What it has is the text as it was when it was begun.
+            let mut other = run(first.as_bytes(), "data/a.txt", 2);
+            kept_now(&mut other, 0, &mut own.clone());
+            assert_eq!(dialog_of(&other), "KEPT");
+            other.key(enter());
+            kept_now(&mut other, 0, &mut own.clone());
+            assert!(text(&other) == wanted);
+            begun = None;
+        }
+    }
+    // After 15 s at first, then not before 20 times as long as the last one took (1.6 s with a part at a key).
+    assert_eq!(kept, 2);
+    // Its history given up in between: begun anew.
+    kept_now(&mut e, now + 60_000, &mut own);
+    typed(&mut e, "last");
+    e.keep(now + 120_000, &mut own);
+    assert_eq!(e.keep(now + 122_000, &mut own).again, Some(0));
+    e.keep(now + 122_000, &mut own);
+    assert!(e.file_mut().buffer.forget());
+    e.key(ctrl_code(KEY_END));
+    let told = kept_now(&mut e, now + 122_000, &mut own).told;
+    assert_eq!((told.len(), own.files.len(), own.open.is_none()), (1, 1, true));
+    let wanted = text(&e);
+    let mut other = run(b"", "data/a.txt", 2);
+    kept_now(&mut other, 0, &mut own);
+    other.key(enter());
+    kept_now(&mut other, 0, &mut own);
+    assert!(text(&other) == wanted);
+}
+
+#[test]
+fn a_record_cut_off_leaves_the_one_before() {
+    // The power goes at every step of the second record: one of the two texts is offered each time.
+    let first = |own: &mut Kept| {
+        let mut e = run(b"first\n", "data/a.txt", 1);
+        kept_now(&mut e, 0, own);
+        typed(&mut e, "one ");
+        kept_now(&mut e, 0, own);
+        kept_now(&mut e, 2000, own);
+        e
+    };
+    let mut own = Kept::default();
+    let mut e = first(&mut own);
+    let before = own.steps;
+    typed(&mut e, "two ");
+    kept_now(&mut e, 10_000, &mut own);
+    kept_now(&mut e, 12_000, &mut own);
+    let steps = own.steps - before;
+    assert!(steps > 100);
+    let mut seen = [0; 2];
+    for power in 0..=steps {
+        let mut own = Kept::default();
+        let mut e = first(&mut own);
+        own.power = Some(power);
+        typed(&mut e, "two ");
+        kept_now(&mut e, 10_000, &mut own);
+        kept_now(&mut e, 12_000, &mut own);
+        (own.power, own.open) = (None, None);
+        // One that another editor may be writing is let alone.
+        own.fresh = true;
+        let (mut other, count) = (run(b"first\n", "data/a.txt", 2), own.files.len());
+        kept_now(&mut other, 0, &mut own);
+        assert!(own.files.len() == count || power + 2 >= steps, "{power}");
+        own.fresh = false;
+        let mut other = run(b"first\n", "data/a.txt", 2);
+        kept_now(&mut other, 0, &mut own);
+        assert_eq!((dialog_of(&other).as_str(), own.files.len()), ("KEPT", 1), "{power}");
+        other.key(enter());
+        kept_now(&mut other, 0, &mut own);
+        seen[match text(&other).as_str() { "one first\n" => 0, "one two first\n" => 1, other => panic!("{power}: {other}") }] += 1;
+    }
+    assert!(seen[0] > 100 && seen[1] >= 1, "{seen:?}");
+    // Any byte of it changed: not a record any more.
+    let mut own = Kept::default();
+    first(&mut own);
+    let (name, bytes) = own.files.iter().next().map(|(name, bytes)| (name.clone(), bytes.clone())).unwrap();
+    for at in 0..bytes.len() {
+        let mut own = own.clone();
+        own.files.get_mut(&name).unwrap()[at] ^= 1;
+        let mut other = run(b"first\n", "data/a.txt", 2);
+        kept_now(&mut other, 0, &mut own);
+        assert_eq!(dialog_of(&other), "NONE", "{at}");
+    }
+}
+
+#[test]
+fn a_large_file_is_kept_as_what_was_changed() {
+    let whole = b"one line of the log\n".repeat(100_000);
+    let disk = OnDisk::new(&whole);
+    let mut own = Kept::default();
+    own.stamps.insert(String::from("ram:a.log"), (whole.len() as u32, 5));
+    let mut e = Editor::new(disk.window(), "ram:a.log", false);
+    e.keeps_as(1);
+    kept_now(&mut e, 0, &mut own);
+    typed(&mut e, "begin ");
+    e.key(ctrl_code(KEY_END));
+    typed(&mut e, "end");
+    e.file_mut().go(1_000_000);
+    e.key(ctrl('k'));
+    kept_now(&mut e, 0, &mut own);
+    kept_now(&mut e, 2000, &mut own);
+    let wanted = e.file().buffer.text();
+    assert!(own.files["1-0.kept"].len() < 200, "{}", own.files["1-0.kept"].len());
+    let mut other = Editor::new(disk.window(), "ram:a.log", false);
+    kept_now(&mut other, 0, &mut own);
+    other.key(enter());
+    kept_now(&mut other, 0, &mut own);
+    assert!(other.file().buffer.text() == wanted && other.file().buffer.windowed());
+    other.key(ctrl('u'));
+    assert!(other.file().buffer.text() == whole);
+    // The file is another one: what is kept is not enough, and that is said.
+    let mut own = own;
+    own.files.clear();
+    typed(&mut e, "more");
+    kept_now(&mut e, 10_000, &mut own);
+    kept_now(&mut e, 12_000, &mut own);
+    own.stamps.insert(String::from("ram:a.log"), (whole.len() as u32, 6));
+    let mut other = Editor::new(disk.window(), "ram:a.log", false);
+    kept_now(&mut other, 0, &mut own);
+    let rows = draw(&mut other, 80, 25).0;
+    assert!(screen_has(&rows, "it cannot be put together") && screen_has(&rows, "[ Later ] [ Throw away ]") && !screen_has(&rows, "Restore"), "{rows:#?}");
+    // Left there, then thrown away.
+    other.key(enter());
+    assert!(kept_now(&mut other, 0, &mut own).told[0].starts_with("LEFT"));
+    assert_eq!(own.files.len(), 1);
+    let mut other = Editor::new(disk.window(), "ram:a.log", false);
+    kept_now(&mut other, 0, &mut own);
+    other.key(code(KEY_RIGHT));
+    other.key(enter());
+    assert!(kept_now(&mut other, 0, &mut own).told[0].starts_with("THROWN AWAY"));
+    assert!(own.files.is_empty() && other.file().buffer.text() == whole);
+}
+
+#[test]
+fn nothing_is_kept_of_what_was_given_up() {
+    // Closed or left with "Don't save", saved and left at once, or the record not yet whole: no trace stays.
+    for way in 0..4 {
+        let mut own = Kept::default();
+        let mut e = run(&b"text\n".repeat(40_000), "data/a.txt", 1);
+        kept_now(&mut e, 0, &mut own);
+        e.open(b"other\n".to_vec(), "data/b.txt", false);
+        typed(&mut e, "b");
+        e.key(fmod(6, 0));
+        kept_now(&mut e, 0, &mut own);
+        if way == 3 { e.keep(2000, &mut own); assert!(own.open.is_some()); } else { kept_now(&mut e, 2000, &mut own); assert_eq!(own.files.len(), 1); }
+        e.key(f(6));
+        match way {
+            0 => { e.key(f(8)); e.key(code(KEY_RIGHT)); e.key(enter()); kept_now(&mut e, 2000, &mut own); assert!(own.files.is_empty()); assert_eq!(e.files().len(), 1); }
+            1 | 3 => { e.key(f(10)); e.key(code(KEY_RIGHT)); assert_eq!(e.key(enter()), Outcome::Quit); }
+            _ => { e.key(f(10)); assert_eq!(e.key(enter()), Outcome::Save(String::from("data/b.txt"))); assert_eq!(e.saved("data/b.txt", Ok(7)), Outcome::Quit); }
+        }
+        e.leave(&mut own);
+        assert!(own.files.is_empty() && own.open.is_none(), "{way}");
+    }
+}
+
+#[test]
+fn a_new_text_and_the_list_of_all() {
+    let mut own = Kept::default();
+    // A text without a name, and two files, each left by a run of its own.
+    for (n, path, words) in [(1, "", "a new text"), (2, "data/a.txt", "of a"), (3, "data/b.txt", "of b")] {
+        let mut e = run(b"", path, n);
+        kept_now(&mut e, 0, &mut own);
+        assert_eq!(dialog_of(&e), "NONE");
+        typed(&mut e, words);
+        kept_now(&mut e, 0, &mut own);
+        kept_now(&mut e, 2000, &mut own);
+    }
+    assert_eq!(own.files.len(), 3);
+    // Without a file the new text is offered; left there, the others are told of next time it is not there.
+    let mut e = run(b"", "", 4);
+    kept_now(&mut e, 0, &mut own);
+    let rows = draw(&mut e, 80, 25).0;
+    assert!(screen_has(&rows, "A new text: 10 bytes"), "{rows:#?}");
+    e.key(code(KEY_ESC));
+    kept_now(&mut e, 0, &mut own);
+    assert_eq!((dialog_of(&e).as_str(), own.files.len()), ("NONE", 3));
+    // The list: the newest first; one of a file that is not open is opened, and offered there.
+    let list = |e: &mut Editor, own: &mut Kept| { chosen(e, "Texts not saved"); kept_now(e, 0, own); };
+    list(&mut e, &mut own);
+    assert_eq!(dialog_of(&e), "NOTSAVED");
+    let rows = draw(&mut e, 80, 25).0;
+    let at = |text: &str| rows.iter().position(|row| row.contains(text)).unwrap_or_else(|| panic!("{text}: {rows:#?}"));
+    assert!(at("data/b.txt") < at("data/a.txt") && at("data/a.txt") < at("  (new)"));
+    e.key(code(KEY_DOWN));
+    assert_eq!(e.key(enter()), Outcome::Open(String::from("data/a.txt")));
+    e.open(Vec::new(), "data/a.txt", false);
+    assert!(e.asks_kept());
+    kept_now(&mut e, 0, &mut own);
+    assert_eq!(dialog_of(&e), "KEPT");
+    e.key(enter());
+    kept_now(&mut e, 0, &mut own);
+    assert_eq!(text(&e), "of a");
+    // Of the new text: in a text of its own, as the one shown is taken.
+    list(&mut e, &mut own);
+    e.key(code(KEY_DOWN));
+    e.key(enter());
+    assert_eq!((dialog_of(&e).as_str(), e.files().len()), ("KEPT", 2));
+    e.key(enter());
+    kept_now(&mut e, 0, &mut own);
+    assert_eq!((text(&e).as_str(), e.file().path.as_str()), ("a new text", ""));
+    // One left: a run without a file says so.
+    let mut other = run(b"", "", 5);
+    let mut rest = own.clone();
+    rest.files.retain(|name, _| name.starts_with("3-"));
+    assert!(kept_now(&mut other, 0, &mut rest).shown);
+    assert!(screen_has(&draw(&mut other, 80, 25).0, "A text was not saved last time: Menu, File, Texts not saved"));
+    // None at all.
+    list(&mut other, &mut Kept::default());
+    assert!(screen_has(&draw(&mut other, 80, 25).0, "There is no text that was not saved"));
+    // The mouse: a row of the list, then a button.
+    list(&mut other, &mut rest);
+    let rows = draw(&mut other, 80, 25).0;
+    let y = rows.iter().position(|row| row.contains("data/b.txt")).unwrap();
+    assert_eq!(other.pointer(20, y, POINTER_LEFT, 0), Outcome::Open(String::from("data/b.txt")));
+}
+
+#[test]
+fn a_full_disk_is_said_once() {
+    let (mut own, mut e) = (Kept { room: Some(50), ..Kept::default() }, run(b"text\n", "data/a.txt", 1));
+    kept_now(&mut e, 0, &mut own);
+    typed(&mut e, "x");
+    kept_now(&mut e, 0, &mut own);
+    let kept = kept_now(&mut e, 2000, &mut own);
+    assert_eq!((kept.told, kept.shown, kept.again), (vec![String::from("NOT KEPT: the disk is full")], true, Some(60_000)));
+    assert!(screen_has(&draw(&mut e, 100, 25).0, "What is typed in a.txt is not kept for a crash: the disk is full"));
+    assert!(own.files.is_empty() && own.open.is_none());
+    // A minute later once more, without a word; with room it is kept.
+    assert_eq!(kept_now(&mut e, 62_000, &mut own), kept::Kept { again: Some(60_000), ..kept::Kept::default() });
+    own.room = None;
+    assert_eq!(kept_now(&mut e, 121_999, &mut own).again, Some(1));
+    assert_eq!(kept_now(&mut e, 122_000, &mut own).told.len(), 1);
+    assert_eq!(own.files.len(), 1);
+}
+
+/// The disk as other programs leave it: each file's text and the time of its last change.
+#[derive(Default)]
+struct Others { files: std::collections::BTreeMap<String, (Vec<u8>, u32)>, looks: usize }
+impl Others {
+    fn with(path: &str, text: &[u8]) -> Self { let mut others = Self::default(); others.write(path, text); others }
+    fn write(&mut self, path: &str, text: &[u8]) { let time = self.files.values().map(|file| file.1).max().unwrap_or(0) + 1; self.files.insert(String::from(path), (Vec::from(text), time)); }
+    fn stamp(&self, path: &str) -> Option<watch::Stamp> { Some(self.files.get(path).map(|(text, time)| (text.len() as u32, *time))) }
+    /// What the program does at `now`, and what it says of it.
+    fn look(&mut self, e: &mut Editor, now: usize) -> Vec<String> {
+        let told = e.watch(now, &mut |path| { self.looks += 1; self.stamp(path) }).told;
+        self.reread(e);
+        told
+    }
+    fn reread(&mut self, e: &mut Editor) {
+        while let Some(path) = e.rereads() {
+            let read = self.files.get(&path).map(|(text, _)| (Buffer::from(text.clone()), false)).ok_or(String::from("not found"));
+            e.reread(&path, self.stamp(&path), read);
+        }
+    }
+    /// Until a change that is there was seen: twice, and once if nothing was looked at before.
+    fn settle(&mut self, e: &mut Editor, from: usize) -> Vec<String> { (0..3).flat_map(|n| self.look(e, from + 1000 * n)).collect() }
+    /// F2: whether it was written, and what is asked if not.
+    fn save(&mut self, e: &mut Editor, outcome: Outcome) -> bool {
+        let Outcome::Save(path) = outcome else { panic!("{outcome:?}") };
+        if e.overwrites(&path, self.stamp(&path)) { return false; }
+        let text = e.file().buffer.text();
+        self.write(&path, &text);
+        e.saved(&path, Ok(text.len()));
+        true
+    }
+}
+
+#[test]
+fn a_file_another_program_changed_is_read_again() {
+    let mut disk = Others::with("a.txt", b"one\ntwo\nthree\nfour\n");
+    let mut e = Editor::new(disk.files["a.txt"].0.clone(), "a.txt", false);
+    draw(&mut e, 80, 25);
+    assert!(disk.settle(&mut e, 0).is_empty());
+    e.file_mut().move_to(15, false); // in "four"
+    // A line put in before it and the end cut off: the cursor stays in its word.
+    disk.write("a.txt", b"one\ntwo\nnew\nthree\nfour");
+    assert!(disk.look(&mut e, 3000).is_empty(), "seen once: it may still be written to");
+    assert_eq!(disk.look(&mut e, 4000), ["CHANGED BY ANOTHER PROGRAM: a.txt"]);
+    assert_eq!((e.file().buffer.text(), e.file().cursor, e.file().buffer.modified()), (b"one\ntwo\nnew\nthree\nfour".to_vec(), 19, false));
+    assert!(e.notice.as_ref().is_some_and(|said| said.contains("read again; Ctrl+U shows it as it was")), "{:?}", e.notice);
+    // Not again until it changes once more; one step back is the text before.
+    assert!(disk.settle(&mut e, 5000).is_empty());
+    e.key(ctrl('u'));
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"one\ntwo\nthree\nfour\n".to_vec(), true));
+    e.key(ctrl('y'));
+    assert!(!e.file().buffer.modified());
+    // The same bytes with another time are nothing new.
+    let same = disk.files["a.txt"].0.clone();
+    disk.write("a.txt", &same);
+    e.notice = None;
+    disk.settle(&mut e, 8000);
+    assert!(e.notice.is_none() && !e.file().buffer.modified());
+    assert!(disk.save(&mut e, Outcome::Save("a.txt".into())), "nothing to ask");
+    // Between two looks the disk is left alone; a file whose state is not known is not touched.
+    disk.settle(&mut e, 12_000);
+    let looks = disk.looks;
+    for now in 14_001..14_900 { disk.look(&mut e, now); }
+    assert_eq!(disk.looks, looks);
+    let before = e.file().buffer.text();
+    for n in 0..4 { assert!(e.watch(20_000 + 1000 * n, &mut |_| None).told.is_empty()); }
+    assert_eq!(e.file().buffer.text(), before);
+}
+
+#[test]
+fn both_changed_and_the_save_asks() {
+    let start = |disk: &mut Others| {
+        let mut e = Editor::new(disk.files["a.txt"].0.clone(), "a.txt", false);
+        draw(&mut e, 80, 25);
+        disk.settle(&mut e, 0);
+        e.key(chr('m'));
+        disk.write("a.txt", b"theirs\n");
+        assert_eq!(disk.settle(&mut e, 5000), ["CHANGED BY ANOTHER PROGRAM: a.txt"]);
+        assert!(e.dialog.is_none() && e.file().buffer.text() == b"mold\n" && e.status().contains(" DISK=CHANGED"), "nothing is put in the way of the typing: {}", e.status());
+        assert!(draw(&mut e, 80, 25).0[0].contains("CHANGED ON DISK"));
+        let outcome = e.key(f(2));
+        assert!(!disk.save(&mut e, outcome) && e.status().contains("DIALOG=CHANGED"), "{}", e.status());
+        let screen = draw(&mut e, 80, 25).0;
+        assert!(screen_has(&screen, "was changed by another program since") && screen_has(&screen, "[ Write over it ] [ Read it again ] [ Cancel ]"), "{screen:#?}");
+        e
+    };
+    // Written over it.
+    let mut disk = Others::with("a.txt", b"old\n");
+    let mut e = start(&mut disk);
+    let outcome = e.key(enter());
+    assert!(disk.save(&mut e, outcome));
+    assert_eq!(disk.files["a.txt"].0, b"mold\n");
+    assert!(disk.settle(&mut e, 9000).is_empty() && !e.status().contains("DISK="), "its own save is not another program's");
+    // Read again: what was typed is one step back.
+    let mut disk = Others::with("a.txt", b"old\n");
+    let mut e = start(&mut disk);
+    e.key(code(KEY_RIGHT));
+    assert_eq!(e.key(enter()), Outcome::Redraw);
+    disk.reread(&mut e);
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"theirs\n".to_vec(), false));
+    assert!(e.notice.as_ref().unwrap().contains("Ctrl+U brings back what was typed"));
+    e.key(ctrl('u'));
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"mold\n".to_vec(), true));
+    let outcome = e.key(f(2));
+    assert!(disk.save(&mut e, outcome), "both were seen");
+    // Neither; and once it changes again after the answer, it is asked again.
+    let mut disk = Others::with("a.txt", b"old\n");
+    let mut e = start(&mut disk);
+    e.key(code(KEY_ESC));
+    assert!(e.dialog.is_none() && e.file().buffer.text() == b"mold\n");
+    let outcome = e.key(f(2));
+    assert!(!disk.save(&mut e, outcome));
+    let outcome = e.key(enter());
+    disk.write("a.txt", b"theirs again\n");
+    assert!(!disk.save(&mut e, outcome) && e.status().contains("DIALOG=CHANGED"));
+    // At the end: F10, Save, written over, and the editor is left; put off, it stays.
+    e.key(code(KEY_ESC));
+    e.key(f(10));
+    let outcome = e.key(enter());
+    assert!(!disk.save(&mut e, outcome));
+    e.key(code(KEY_ESC));
+    e.key(f(10));
+    let outcome = e.key(enter());
+    assert!(!disk.save(&mut e, outcome));
+    let Outcome::Save(path) = e.key(enter()) else { panic!() };
+    assert!(!e.overwrites(&path, disk.stamp(&path)));
+    assert_eq!(e.saved(&path, Ok(5)), Outcome::Quit);
+}
+
+#[test]
+fn a_file_that_is_gone_and_one_that_is_there_already() {
+    let mut disk = Others::with("dir/a.txt", b"text\n");
+    let mut e = Editor::new(b"text\n".to_vec(), "dir/a.txt", false);
+    draw(&mut e, 80, 25);
+    disk.settle(&mut e, 0);
+    // A program that saves as this one does takes it away for a moment.
+    let file = disk.files.remove("dir/a.txt").unwrap();
+    assert!(disk.look(&mut e, 5000).is_empty());
+    disk.files.insert("dir/a.txt".into(), file);
+    assert!(disk.settle(&mut e, 6000).is_empty() && !e.file().buffer.modified());
+    disk.files.clear();
+    assert_eq!(disk.settle(&mut e, 9000), ["GONE: dir/a.txt"]);
+    assert!(e.status().contains("MODIFIED=1") && e.status().contains("DISK=GONE") && e.notice.as_ref().unwrap().contains("F2 writes it again"), "{}", e.status());
+    assert_ne!(e.key(f(10)), Outcome::Quit, "the text is only here");
+    e.key(code(KEY_ESC));
+    let outcome = e.key(f(2));
+    assert!(disk.save(&mut e, outcome) && !e.file().buffer.modified());
+    disk.settle(&mut e, 20_000);
+    assert!(!e.status().contains("DISK="));
+    // Under another name: a file that is there is not written over without asking.
+    disk.write("dir/b.txt", b"other\n");
+    let other = |e: &mut Editor| { e.key(shift(KEY_F1 + 1)); e.key(ctrl('y')); typed(e, "dir/b.txt"); e.key(enter()) };
+    let outcome = other(&mut e);
+    assert!(!disk.save(&mut e, outcome) && e.status().contains("DIALOG=EXISTS"), "{}", e.status());
+    assert!(screen_has(&draw(&mut e, 80, 25).0, "[ Write over it ] [ Cancel ]"));
+    e.key(code(KEY_ESC));
+    assert_eq!((disk.files["dir/b.txt"].0.as_slice(), e.file().path.as_str()), (&b"other\n"[..], "dir/a.txt"));
+    let outcome = other(&mut e);
+    assert!(!disk.save(&mut e, outcome));
+    let outcome = e.key(enter());
+    assert!(disk.save(&mut e, outcome));
+    assert_eq!((disk.files["dir/b.txt"].0.as_slice(), e.file().path.as_str()), (&b"text\n"[..], "dir/b.txt"));
+    // A new file that another program made meanwhile.
+    let mut e = Editor::new(Vec::new(), "dir/new.txt", false);
+    disk.settle(&mut e, 0);
+    disk.write("dir/new.txt", b"made\n");
+    disk.settle(&mut e, 5000);
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"made\n".to_vec(), false));
+}
+
+#[test]
+fn files_not_shown_and_open_dialogs() {
+    let mut disk = Others::with("a.txt", b"a\n");
+    disk.write("b.txt", b"b\n");
+    let mut e = Editor::new(b"a\n".to_vec(), "a.txt", false);
+    e.open(b"b\n".to_vec(), "b.txt", false);
+    draw(&mut e, 80, 25);
+    disk.settle(&mut e, 0);
+    // Nothing changes under a dialog; it is caught up with once that is closed.
+    e.key(f(7));
+    disk.write("a.txt", b"a and more\n");
+    disk.write("b.txt", b"b and more\n");
+    assert!(disk.settle(&mut e, 5000).is_empty());
+    e.key(code(KEY_ESC));
+    disk.settle(&mut e, 9000);
+    assert_eq!([e.files()[0].buffer.text(), e.files()[1].buffer.text()], [b"a and more\n".to_vec(), b"b and more\n".to_vec()]);
+    // Asked for in the menu.
+    disk.write("b.txt", b"other\n");
+    e.key(chr('x'));
+    e.key(f(9));
+    for _ in 0..3 { e.key(code(KEY_DOWN)); }
+    assert_eq!(e.key(enter()), Outcome::Redraw);
+    disk.reread(&mut e);
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"other\n".to_vec(), false));
+    e.key(ctrl('u'));
+    assert_eq!(e.file().buffer.text(), b"xb and more\n");
+    // Two panes on one file: both keep their places.
+    let mut e = Editor::new(b"1\n2\n3\n4\n5\n".to_vec(), "c.txt", false);
+    disk.write("c.txt", b"1\n2\n3\n4\n5\n");
+    disk.settle(&mut e, 0);
+    draw(&mut e, 80, 25);
+    e.key(f(5));
+    e.file_mut().move_to(8, false);
+    e.key(f(6));
+    e.file_mut().move_to(2, false);
+    disk.write("c.txt", b"1\n2\n3\n3a\n4\n5\n");
+    disk.settle(&mut e, 5000);
+    assert_eq!(e.file().cursor, 2);
+    e.key(f(6));
+    assert_eq!(e.file().buffer.text()[e.file().cursor..], *b"5\n");
+}
+
+#[test]
+fn any_text_read_again_is_the_files() {
+    let mut seed = 0x2570_3120u64;
+    let mut random = move |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 20) as usize % n };
+    for round in 0..400 {
+        let mut text = |most: usize| { let count = random(most); (0..count).map(|_| b"ab\r\n\xD0\xB6"[random(6)]).collect::<Vec<u8>>() };
+        let (old, new) = (text(60), text(60));
+        // Alike at both ends as a rule.
+        let (head, tail) = (text(5000), text(5000));
+        let whole = |middle: &[u8]| [&head[..], middle, &tail].concat();
+        let (old, new) = (whole(&old), whole(&new));
+        let mut file = document::Document::new(old.clone(), "a.txt", false);
+        let at = random(old.len() + 1);
+        file.move_to(at, false);
+        assert_eq!(file.reread(&new).unwrap(), old != new, "{round}");
+        assert_eq!(file.buffer.text(), new);
+        assert!(file.cursor <= new.len() && (at >= head.len() || file.cursor == at || !head.is_char(at)), "{round}: {at} became {}", file.cursor);
+        if old != new { file.buffer.undo().unwrap(); }
+        assert_eq!(file.buffer.text(), old);
+    }
+}
+trait CharAt { fn is_char(&self, at: usize) -> bool; }
+impl CharAt for Vec<u8> { fn is_char(&self, at: usize) -> bool { let byte = |at: usize| self.get(at).copied(); !(byte(at) == Some(0xB6) || at > 0 && byte(at - 1) == Some(b'\r') && byte(at) == Some(b'\n') || at == self.len()) } }
+
+#[test]
+fn a_large_file_is_read_again_in_place() {
+    let line = b"what was written to the log at this time\n";
+    let text: Vec<u8> = line.iter().copied().cycle().take(buffer::LIMIT + 100 * line.len()).collect();
+    let window = |text: &[u8]| OnDisk::new(text).window();
+    let mut e = Editor::new(window(&text), "big.log", false);
+    draw(&mut e, 80, 25);
+    let known = Some(Some((text.len() as u32, 1)));
+    e.watch(0, &mut |_| known);
+    e.file_mut().move_to(5_000_000, false);
+    let longer = [&text[..], b"one more\n"].concat();
+    let now = Some(Some((longer.len() as u32, 2)));
+    for n in 1..4 { e.watch(1000 * n, &mut |_| now); }
+    assert!(e.rereads().is_none() && e.status().contains("LOST=1 DISK=CHANGED"), "not by itself: it takes long. {}", e.status());
+    e.key(f(9));
+    for _ in 0..3 { e.key(code(KEY_DOWN)); }
+    e.key(enter());
+    assert_eq!(e.rereads().as_deref(), Some("big.log"));
+    e.reread("big.log", now, Ok((window(&longer), false)));
+    assert_eq!((e.file().buffer.len(), e.file().cursor, e.file().buffer.modified()), (longer.len(), 5_000_000, false));
+    assert!(!e.status().contains("LOST") && !e.status().contains("DISK="), "{}", e.status());
+    // With changes it is asked first: they cannot be brought back.
+    e.key(chr('x'));
+    e.key(f(9));
+    for _ in 0..3 { e.key(code(KEY_DOWN)); }
+    e.key(enter());
+    assert!(e.rereads().is_none() && e.status().contains("DIALOG=LOSES"));
+    e.key(enter()); // Cancel is chosen at first
+    assert!(e.rereads().is_none() && e.file().buffer.modified());
+}
+
+// --- where the files were left (257-APP-0313) ---------------------------------------------------------------------------
+
+/// What the program does with the files asked for: those of `disk` are opened, others are no longer there.
+fn brought(e: &mut Editor, disk: &[(&str, &[u8])]) {
+    while let Some(path) = e.opens() {
+        match disk.iter().find(|file| file.0 == path) { Some((_, text)) => e.open(text.to_vec(), &path, false), None => e.missing(path) }
+    }
+}
+fn screen_of(e: &mut Editor) -> String { draw(e, 100, 30).0.join("\n") }
+fn listed(own: &Kept) -> Vec<String> { String::from_utf8(own.places.clone()).unwrap().lines().map(|line| line.splitn(3, '\t').nth(2).unwrap().replace('\t', " ")).collect() }
+
+#[test]
+fn a_file_is_shown_where_it_was_left() {
+    let text: Vec<u8> = (1..=100).flat_map(|n| format!("line {}\n", n).into_bytes()).collect();
+    let mut own = Kept::default();
+    let mut e = run(&text, "data/a.txt", 1);
+    assert_eq!(kept_now(&mut e, 0, &mut own), kept::Kept::default());
+    for _ in 0..60 { e.key(code(KEY_DOWN)); }
+    e.key(code(KEY_RIGHT));
+    // Written half a minute after the file was opened or the cursor moved, and when the editor is left.
+    kept_now(&mut e, 1000, &mut own);
+    kept_now(&mut e, 29_999, &mut own);
+    assert!(own.places.is_empty());
+    kept_now(&mut e, 32_000, &mut own);
+    assert_eq!(listed(&own), ["61 1 T data/a.txt"]);
+    e.key(code(KEY_DOWN));
+    e.leave(&mut own);
+    assert_eq!(listed(&own), ["62 1 T data/a.txt"]);
+
+    let mut e = run(&text, "data/A.TXT", 2);
+    assert!(kept_now(&mut e, 0, &mut own).shown);
+    assert!(e.status().starts_with("LINE=62 COL=2 "), "{}", e.status());
+    assert_eq!((e.notice.as_deref(), e.done, e.file().top), (Some("Line 62, where it was left; Ctrl+Home: the start"), true, 51));
+    // Only once: a place the user goes to stays.
+    e.key(ctrl_code(KEY_HOME));
+    assert!(!kept_now(&mut e, 5000, &mut own).shown);
+    assert!(e.status().starts_with("LINE=1 COL=1 "));
+
+    // The file has become shorter, its line too.
+    let mut e = run(b"one\ntwo", "data/a.txt", 3);
+    kept_now(&mut e, 0, &mut own);
+    assert!(e.status().starts_with("LINE=2 COL=2 "), "{}", e.status());
+    let mut e = run(b"", "data/a.txt", 3);
+    assert!(!kept_now(&mut e, 0, &mut own).shown);
+    // Bytes, and a file of zeros that was looked at as a text.
+    let mut e = run(b"\0\x01\x02\x03", "data/b.bin", 4);
+    kept_now(&mut e, 0, &mut own);
+    e.key(code(KEY_RIGHT));
+    e.key(code(KEY_RIGHT));
+    e.leave(&mut own);
+    assert_eq!(listed(&own)[0], "1 2 B data/b.bin");
+    let mut e = run(b"\0\x01\x02\x03", "data/b.bin", 4);
+    kept_now(&mut e, 0, &mut own);
+    assert!(e.status().starts_with("HEX=2 "), "{}", e.status());
+    // What was not saved goes before the place: its own is in the record.
+    let mut e = run(&text, "data/a.txt", 5);
+    kept_now(&mut e, 0, &mut own);
+    e.key(ctrl_code(KEY_HOME));
+    typed(&mut e, "new ");
+    kept_now(&mut e, 0, &mut own);
+    kept_now(&mut e, 2000, &mut own);
+    let mut e = run(&text, "data/a.txt", 6);
+    kept_now(&mut e, 0, &mut own);
+    assert_eq!(dialog_of(&e), "KEPT");
+    e.key(code(KEY_ENTER));
+    kept_now(&mut e, 0, &mut own);
+    assert!(e.status().starts_with("LINE=1 COL=5 ") && e.file().buffer.modified(), "{}", e.status());
+    // Files on ram: are gone with the next start, and a text without a name has none.
+    let mut own = Kept::default();
+    for path in ["ram:x.txt", "RAM:dir/x.txt", "log:x", ""] { let mut e = run(b"abc", path, 1); e.key(code(KEY_RIGHT)); e.leave(&mut own); }
+    assert!(own.places.is_empty());
+}
+
+#[test]
+fn the_files_of_last_time() {
+    let disk: [(&str, &[u8]); 4] = [("data/a.txt", b"a\na\na"), ("data/b.txt", b"b\nb"), ("data/dir/c.txt", b"c"), ("data/d.txt", b"d")];
+    let mut own = Kept::default();
+    let menu = |e: &mut Editor| { e.key(f(9)); for _ in 0..5 { e.key(code(KEY_DOWN)); } e.key(code(KEY_ENTER)); };
+    let mut e = run(disk[0].1, disk[0].0, 1);
+    menu(&mut e);
+    assert!(kept_now(&mut e, 0, &mut own).shown && dialog_of(&e) == "NONE" && e.notice.as_ref().unwrap().starts_with("None yet"), "{:?}", e.notice);
+    for (path, text) in &disk[1..] { e.open(text.to_vec(), path, false); }
+    e.key(ctrl_code(KEY_END));
+    // One is closed before the others.
+    e.key(f(8));
+    kept_now(&mut e, 10, &mut own);
+    assert_eq!(listed(&own), ["1 0 T data/dir/c.txt", "1 0 T data/b.txt", "1 0 T data/a.txt", "1 1 T data/d.txt"]);
+    e.leave(&mut own);
+
+    // From another directory it is told how to open them; from their own one or all are opened.
+    let mut e = run(b"", "ram:new.txt", 2);
+    menu(&mut e);
+    kept_now(&mut e, 0, &mut own);
+    assert_eq!(dialog_of(&e), "PLACES");
+    let screen = screen_of(&mut e);
+    assert!(screen.contains("* 1980-00-00 00:") && screen.contains("data/dir/c.txt:1") && screen.contains("data/d.txt:1"), "{screen}");
+    e.key(code(KEY_ENTER));
+    assert_eq!((e.opens(), e.notice.as_deref()), (None, Some("data/dir/c.txt is not in ram:: `edit data/dir/c.txt` opens it")));
+    let mut e = run(b"", "", 3);
+    e.root = String::from("data");
+    menu(&mut e);
+    kept_now(&mut e, 0, &mut own);
+    e.key(f(4));
+    brought(&mut e, &disk);
+    assert_eq!(e.files().iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["data/a.txt", "data/b.txt", "data/dir/c.txt"]);
+    assert_eq!(e.file().path, "data/dir/c.txt");
+    kept_now(&mut e, 10, &mut own);
+    // One that is gone leaves the list; another is taken out by hand.
+    menu(&mut e);
+    kept_now(&mut e, 20, &mut own);
+    for _ in 0..3 { e.key(code(KEY_DOWN)); }
+    e.key(code(KEY_ENTER));
+    brought(&mut e, &disk[..3]);
+    assert_eq!(e.notice.as_deref(), Some("data/d.txt is no longer on the disk"));
+    kept_now(&mut e, 30, &mut own);
+    assert_eq!(listed(&own).len(), 3);
+    e.leave(&mut own);
+    let mut e = run(b"", "", 4);
+    e.root = String::from("data");
+    menu(&mut e);
+    kept_now(&mut e, 0, &mut own);
+    e.key(code(KEY_DOWN));
+    e.key(code(KEY_DELETE));
+    e.key(code(KEY_ESC));
+    e.leave(&mut own);
+    assert_eq!(listed(&own).len(), 2);
+    // Clicks: a row opens its file.
+    let mut e = run(b"", "", 5);
+    e.root = String::from("data");
+    menu(&mut e);
+    kept_now(&mut e, 0, &mut own);
+    let screen = screen_of(&mut e);
+    let row = screen.lines().position(|line| line.contains("data/a.txt:1")).unwrap();
+    e.pointer(20, row, POINTER_LEFT, 0);
+    brought(&mut e, &disk);
+    assert_eq!(e.file().path, "data/a.txt");
+}
+
+#[test]
+fn a_list_of_places_is_read_as_far_as_it_is_whole() {
+    // Cut off, with other words, or another program's: what cannot be read is left out, and nothing breaks.
+    let good = b"5CFA0000\t7\t3\t1\tT\tdata/a.txt\n5CFA0000\t0\t1\t0\tB\tdata/b c.txt\n";
+    let mut own = Kept { places: [&good[..], b"nonsense\n\xff\xfe\n5CFA0000\t7\t0\t0\tT\tdata/zero.txt\n5CFA0000\t7\t1\t0\tT\t\n5CFA0000\t7\t9\t9\tT\tdata/cut"].concat(), ..Kept::default() };
+    let mut e = run(b"1\n2\n34567\n", "data/a.txt", 1);
+    kept_now(&mut e, 0, &mut own);
+    assert!(e.status().starts_with("LINE=3 COL=2 "), "{}", e.status());
+    e.leave(&mut own);
+    assert_eq!(listed(&own), ["3 1 T data/a.txt", "1 0 B data/b c.txt"]);
+    // No more than so many are remembered.
+    let mut own = Kept { places: (0..300).flat_map(|n| format!("00000001\t0\t1\t0\tT\tdata/{}.txt\n", n).into_bytes()).collect(), ..Kept::default() };
+    let mut e = run(b"x", "data/new.txt", 1);
+    e.key(code(KEY_RIGHT));
+    e.leave(&mut own);
+    assert_eq!((listed(&own).len(), listed(&own)[0].as_str(), listed(&own)[199].as_str()), (200, "1 1 T data/new.txt", "1 0 T data/198.txt"));
+    for (root, path, within) in [("", "data/a", true), ("", "ram:a", false), ("data", "data/a", true), ("data", "DATA/dir/a", true), ("data", "database/a", false), ("data", "data", false), ("ram:", "ram:a", true), ("ram:", "log:a", false), ("ram:dir", "ram:dir/a", true), ("data/я", "data/я/a", true), ("data/я", "data/x", false)] {
+        assert_eq!(places::within(root, path), within, "{root} {path}");
+    }
 }

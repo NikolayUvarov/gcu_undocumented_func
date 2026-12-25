@@ -5,6 +5,7 @@ use crate::panel::{VFS_ENTRY_ARCHIVE, VFS_ENTRY_HIDDEN, VFS_ENTRY_READ_ONLY, VFS
 use crate::buffer::Buffer;
 use crate::chooser::Entry as EditEntry;
 use crate::editor::{Editor, Outcome as EditOutcome};
+use crate::kept::{Kept, Own};
 use crate::origin::Origin;
 use crate::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, POINTER_LEFT, POINTER_RIGHT};
 use crate::keys::{self, Code, Key};
@@ -12,6 +13,7 @@ use crate::panel::{self, display, inside, is_root, join, matches, parent, resolv
 use crate::tui::viewer::{Action, Source, Viewer};
 use crate::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, input_dialog, message, progress, Buttons, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Line, Rect, Theme};
+use crate::watch::Stamp;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -77,6 +79,8 @@ pub trait Disk {
     fn flush(&mut self, path: &str) -> Result<(), Failure>;
     /// The store volumes `storefs` serves (311-APP-0135), each as `notes:`; none without its client.
     fn store_volumes(&mut self) -> Vec<String> { Vec::new() }
+    /// How a file is on the disk (257-APP-0312), or none if that is not known.
+    fn stamp(&mut self, _path: &str) -> Option<Stamp> { None }
     /// Whether fm holds the system clipboard (000-APP-0032); without it the editor keeps its own copy.
     fn clipboard(&mut self) -> bool { false }
     /// A text to the system clipboard: why not, when it did not take it.
@@ -376,6 +380,9 @@ pub struct Fm<'b> {
     pub notice: Option<String>,
     pub job: Option<Box<Job>>,
     pub editor: Option<Editor>,
+    left: Option<Editor>, // closed, and what was kept of its texts not yet removed
+    /// Who writes the records of what is typed in the editor (`Editor::keeps_as`); 0 when nothing is kept.
+    pub writer: u64,
     viewer: Option<Viewer<'b, Boxed>>,
     window: Option<&'b mut [u8]>,
     quick: Vec<u8>,
@@ -411,7 +418,7 @@ impl<'b> Fm<'b> {
     /// Both panels on the root; `window` is the viewer's buffer (64 KiB is plenty).
     pub fn new(window: &'b mut [u8], disk: &mut dyn Disk) -> Self {
         let mut fm = Self { panels: [Panel::new(Mode::Full), Panel::new(Mode::Brief)], active: 0, menu: MenuBar::new(&MENU_TITLES, &MENU_ITEMS), dialog: None, notice: None,
-                            job: None, editor: None, viewer: None, window: Some(window), quick: vec![0; PREVIEW], preview: None, volumes: [String::new(), String::new()],
+                            job: None, editor: None, left: None, writer: 0, viewer: None, window: Some(window), quick: vec![0; PREVIEW], preview: None, volumes: [String::new(), String::new()],
                             modifiers: 0, stop: || false, command: InputLine::new(), hidden: [false; 2], output: Vec::new(), size: (0, 0), buttons: 0, click: None, rows: Rect::default(), foot: Buttons::default() };
         fm.load(0, "", None, disk);
         fm.load(1, "", None, disk);
@@ -515,6 +522,7 @@ impl<'b> Fm<'b> {
         let (text, read_only) = match Self::text(path, new, disk, self.stop) { Ok(read) => read, Err(why) => { self.notice = Some(why); return; } };
         let mut editor = Editor::new(text, path, read_only);
         editor.system = disk.clipboard();
+        editor.keeps_as(self.writer);
         editor.stop = self.stop;
         // fm lends its editor every volume: another file may be opened anywhere (257-APP-0285).
         editor.root = String::from(&path[..path.find(':').map_or(0, |at| at + 1)]);
@@ -559,12 +567,41 @@ impl<'b> Fm<'b> {
     fn close_editor(&mut self, disk: &mut dyn Disk) {
         let Some(editor) = self.editor.take() else { return };
         let (dir, name) = parent(&editor.file().path);
+        self.left = (self.writer != 0).then_some(editor);
         for side in 0..2 {
             let focus = (self.panels[side].path.eq_ignore_ascii_case(&dir) && side == self.active).then_some(name.as_str());
             let path = self.panels[side].path.clone();
             self.load(side, &path, focus, disk);
         }
     }
+
+    /// Looks whether other programs changed the editor's files, and reads those again that they did (257-APP-0312).
+    pub fn watch(&mut self, now: usize, disk: &mut dyn Disk) -> Kept {
+        let kept = self.editor.as_mut().map_or_else(Kept::default, |editor| editor.watch(now, &mut |path| disk.stamp(path)));
+        self.read_again(disk);
+        kept
+    }
+    fn opened(editor: &mut Editor, path: &str, new: bool, disk: &mut dyn Disk, stop: fn() -> bool) {
+        match Self::text(path, new, disk, stop) { Ok((text, read_only)) => editor.open(text, path, read_only), Err(why) => editor.refused(why) }
+    }
+    // The files read again, and those chosen among the ones of last time (257-APP-0313).
+    fn read_again(&mut self, disk: &mut dyn Disk) {
+        let Some(editor) = self.editor.as_mut() else { return };
+        while let Some(path) = editor.rereads() {
+            let stamp = disk.stamp(&path);
+            let read = Self::text(&path, false, disk, self.stop);
+            editor.reread(&path, stamp, read);
+        }
+        while let Some(path) = editor.opens() { if disk.open(&path).is_none() { editor.missing(path); } else { Self::opened(editor, &path, false, disk, self.stop); } }
+    }
+
+    /// What is typed in the editor and not saved is kept for a crash, a part at a time (257-APP-0311).
+    pub fn keep(&mut self, now: usize, own: &mut dyn Own) -> Kept {
+        if let Some(mut left) = self.left.take() { left.leave(own); }
+        self.editor.as_mut().map_or_else(Kept::default, |editor| editor.keep(now, own))
+    }
+    /// Whether something was left of the file just opened is still to be seen.
+    pub fn asks_kept(&self) -> bool { self.left.is_some() || self.editor.as_ref().is_some_and(|editor| editor.asks_kept()) }
 
     fn editor_key(&mut self, key: Key, disk: &mut dyn Disk) -> Outcome {
         let Some(editor) = self.editor.as_mut() else { return Outcome::Ignored };
@@ -576,19 +613,21 @@ impl<'b> Fm<'b> {
         let Some(editor) = self.editor.as_mut() else { return Outcome::Ignored };
         match outcome {
             EditOutcome::Quit => self.close_editor(disk),
+            EditOutcome::Save(path) if editor.overwrites(&path, disk.stamp(&path)) => {}
             EditOutcome::Save(path) => {
                 let result = Self::save(&path, &mut editor.file_mut().buffer, disk, self.stop);
                 if editor.saved(&path, result) == EditOutcome::Quit { self.close_editor(disk); }
             }
             EditOutcome::Open(path) => {
                 let new = disk.open(&path).is_none();
-                match Self::text(&path, new, disk, self.stop) { Ok((text, read_only)) => editor.open(text, &path, read_only), Err(why) => editor.refused(why) }
+                Self::opened(editor, &path, new, disk, self.stop);
             }
             EditOutcome::List(dir) => match disk.list(&dir) {
                 Ok(entries) => editor.listed(&dir, entries.into_iter().filter(|entry| entry.name != "..").map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()),
                 Err(why) => editor.refused(format!("{}: {}", display(&dir), why)),
             },
-            EditOutcome::Redraw => {}
+            // The menu may have asked for a file to be read again.
+            EditOutcome::Redraw => self.read_again(disk),
             EditOutcome::Ignored => return Outcome::Ignored,
             // Through the system clipboard (000-APP-0032); the editor's own copy where it does not answer.
             EditOutcome::Copy(text) => if let Err(why) = disk.copy(&text) { editor.copied_here(format!("Copied here only: {}", why), disk.paste().ok()); },

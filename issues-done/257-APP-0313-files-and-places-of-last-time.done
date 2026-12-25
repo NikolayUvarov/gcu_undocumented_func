@@ -1,0 +1,36 @@
+# 257-APP-0313 — `edit` goes where a file was left and lists the files of last time — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-12.1, MC-12.3
+
+The third part of the fourth step of [257](../issues/257-full-text-editor.md): recent files, and sessions (the open files and positions kept).
+
+## Problem
+
+- A file opened again was always shown from its first line, and the place worked at had to be looked for.
+- Files that are worked on together had to be opened one after another each time, and nothing told which ones they were.
+
+## Plan
+
+- One list in the program's own directory, which 257-APP-0311 asked for: the path, the line and the byte in it, the time, and which files were open together.
+- Nothing is opened by itself: a file named is opened alone, the others are one key away.
+
+## Acceptance criteria
+
+- Host tests: the place found again, also in a shorter file and among bytes; the list, all of it at once, one that is gone, one taken out; a damaged list.
+- In QEMU: the place and the list after the editor was left.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/places.rs`** (new). The list is a text, a line for each file; what cannot be read in it is left out. It is written under another name first, so that a power cut leaves the old one or the new one.
+- **The line and the byte in it** are kept, not the byte of the file: changes within the lines above do not move the place. A file that became shorter shows its end.
+- **Files outside the editor's directory** are listed but not opened: the launcher lends the editor one directory only (Article 3), and the list says which command opens them.
+- **`fm`'s editor** has a list of its own.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README.
+- **Tested here (2026-12-25, x86-64):**
+  - `tests/edit_host.rs` (88 passed, 3 new), `tests/fm_host.rs` (30, 1 new).
+  - In QEMU on one tree with 257-APP-0311, 0312, 0313 and 205-APP-0193's change of `wm`, on the kernel of round 258: `edit_places_check` and the whole suites `edit`, `tools`, `tablet` and `wm`.
+  - The list looked at in a screenshot.
+  - `edit` and `fm` built for both architectures without warnings, aarch64 with 257-APP-0315 over it.
+- **Not run:** aarch64 in QEMU; a real machine.
+- **Known limits:** the panes and what is selected are not remembered; two editors at once each write their own files into the list, and the last one to write is taken as the last time.
