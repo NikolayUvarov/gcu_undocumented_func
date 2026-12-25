@@ -1,6 +1,6 @@
 # 801-UPD-0065 — A block store that does not answer never holds the updater
 
-**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** open (2026-12-25) · **Blocked by:** — · **Roadmap:** C / 801 · **Constitution:** MC-9.3, MC-12.3
+**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-12-25), on `claude/801-UPD-0065-a-store-that-does-not-answer` · **Blocked by:** — · **Roadmap:** C / 801 · **Constitution:** MC-9.3, MC-12.3
 
 **Asked by:** STO, 2026-12-21, while reading how the updater uses the store for [310-STO-0064](310-STO-0064-the-index-kept-on-the-medium.md)
 
