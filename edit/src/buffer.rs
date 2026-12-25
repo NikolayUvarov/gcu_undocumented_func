@@ -1,21 +1,37 @@
 //! The text of the editor: a piece table over the original file (never changed) and an append buffer, with the start
 //! of every line kept up to date, and undo/redo of grouped changes. Bytes are kept as they are: line endings (LF or
-//! CRLF) and invalid UTF-8 survive a save byte for byte.
+//! CRLF) and invalid UTF-8 survive a save byte for byte. A change that memory does not allow is refused (257-APP-0286).
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// The largest text the editor opens (the per-task heap is 16 MiB).
+/// The largest text the editor opens.
 pub const LIMIT: usize = 8 << 20;
+// With more places than this a replacement of them all is written as one new stretch of text.
+const PLACES: usize = 512;
 
+/// Why a change was not made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Source { Original, Added }
+pub enum Refused { ReadOnly, TooLarge, NoMemory, Stopped }
 
+impl Refused {
+    pub fn text(self) -> &'static str {
+        match self {
+            Refused::ReadOnly => "READ-ONLY: this file cannot be changed here (Shift+F2 saves a copy where you may write)",
+            Refused::TooLarge => "The text would be larger than 8 MiB",
+            Refused::NoMemory => "There is no memory for this change (F8 closes a file)",
+            Refused::Stopped => "Stopped: nothing was changed",
+        }
+    }
+}
+
+// A stretch of bytes of the original (`start` below ADDED) or of the append buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Piece { source: Source, start: usize, len: usize }
+struct Piece { start: u32, len: u32 }
+const ADDED: u32 = 1 << 31;
 
-/// One change: bytes inserted or deleted at a position.
+/// One change: the pieces that were at a position, and those that are there after it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Change { Insert { at: usize, bytes: Vec<u8> }, Delete { at: usize, bytes: Vec<u8> } }
+struct Change { at: usize, old: Vec<Piece>, new: Vec<Piece> }
 
 /// A group of changes undone together, with the cursor before and after.
 #[derive(Clone, Debug, Default)]
@@ -26,31 +42,43 @@ pub struct Buffer {
     added: Vec<u8>,
     pieces: Vec<Piece>,
     len: usize,
-    lines: Vec<usize>, // byte offset where each line starts; lines[0] == 0
+    lines: Vec<u32>, // byte offset where each line starts; lines[0] == 0
     undo: Vec<Group>,
     redo: Vec<Group>,
     saved: usize, // undo depth at the last save (usize::MAX: never matches)
     open_group: bool,
     changed: usize, // the first line changed since `take_changed` (usize::MAX: none)
+    /// Places in the text that stay where they are in it while it changes before and after them (257-APP-0285).
+    pub marks: Vec<usize>,
+}
+
+fn length(pieces: &[Piece]) -> usize { pieces.iter().map(|piece| piece.len as usize).sum() }
+fn newlines(bytes: &[u8]) -> usize { bytes.iter().filter(|&&b| b == b'\n').count() }
+
+// Room for `more` in `list`, and some to spare; false when there is none.
+fn room<T>(list: &mut Vec<T>, more: usize) -> bool {
+    list.capacity() - list.len() >= more || list.try_reserve_exact(more.max(list.len() / 8).max(64)).is_ok() || list.try_reserve_exact(more).is_ok()
 }
 
 impl Buffer {
     pub fn new(original: Vec<u8>) -> Self {
         let len = original.len();
-        let pieces = if len > 0 { vec![Piece { source: Source::Original, start: 0, len }] } else { Vec::new() };
-        let mut lines = vec![0];
-        lines.extend(original.iter().enumerate().filter(|(_, &b)| b == b'\n').map(|(i, _)| i + 1));
-        Self { original, added: Vec::new(), pieces, len, lines, undo: Vec::new(), redo: Vec::new(), saved: 0, open_group: false, changed: usize::MAX }
+        let pieces = if len > 0 { vec![Piece { start: 0, len: len as u32 }] } else { Vec::new() };
+        // Counted first: a table that grows by doubling could take twice the room.
+        let mut lines = Vec::with_capacity(1 + newlines(&original));
+        lines.push(0);
+        lines.extend(original.iter().enumerate().filter(|(_, &b)| b == b'\n').map(|(i, _)| i as u32 + 1));
+        Self { original, added: Vec::new(), pieces, len, lines, undo: Vec::new(), redo: Vec::new(), saved: 0, open_group: false, changed: usize::MAX, marks: Vec::new() }
     }
 
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn line_count(&self) -> usize { self.lines.len() }
     /// Byte offset of the start of line `line` (0-based; clamped).
-    pub fn line_start(&self, line: usize) -> usize { self.lines[line.min(self.lines.len() - 1)] }
+    pub fn line_start(&self, line: usize) -> usize { self.lines[line.min(self.lines.len() - 1)] as usize }
     /// Byte offset of the end of line `line`, before its line ending.
     pub fn line_end(&self, line: usize) -> usize {
-        let next = if line + 1 < self.lines.len() { self.lines[line + 1] - 1 } else { return self.len };
+        let next = if line + 1 < self.lines.len() { self.lines[line + 1] as usize - 1 } else { return self.len };
         if next > self.line_start(line) && self.byte(next - 1) == Some(b'\r') { next - 1 } else { next }
     }
     /// The first line changed since the last call, if any (the highlighter's states after it are stale).
@@ -60,113 +88,161 @@ impl Buffer {
     }
 
     /// The line that holds byte offset `at`.
-    pub fn line_of(&self, at: usize) -> usize { self.lines.partition_point(|&start| start <= at) - 1 }
+    pub fn line_of(&self, at: usize) -> usize { self.lines.partition_point(|&start| start as usize <= at) - 1 }
 
-    fn slice(&self, piece: &Piece) -> &[u8] {
-        let data = match piece.source { Source::Original => &self.original, Source::Added => &self.added };
-        &data[piece.start..piece.start + piece.len]
+    fn slice(&self, piece: Piece) -> &[u8] {
+        let (data, start) = if piece.start & ADDED == 0 { (&self.original, piece.start) } else { (&self.added, piece.start & !ADDED) };
+        &data[start as usize..start as usize + piece.len as usize]
     }
 
     pub fn byte(&self, at: usize) -> Option<u8> {
         let mut offset = 0;
-        for piece in &self.pieces {
-            if at < offset + piece.len { return Some(self.slice(piece)[at - offset]); }
-            offset += piece.len;
+        for &piece in &self.pieces {
+            if at < offset + piece.len as usize { return Some(self.slice(piece)[at - offset]); }
+            offset += piece.len as usize;
         }
         None
     }
 
+    // The pieces of `start..end`, each with its place in the text.
+    fn between(&self, start: usize, end: usize) -> impl Iterator<Item = Piece> + '_ {
+        let mut offset = 0;
+        self.pieces.iter().map_while(move |&piece| {
+            let (a, b) = (offset, offset + piece.len as usize);
+            offset = b;
+            if a >= end { return None; }
+            let (from, to) = (start.clamp(a, b), end.min(b));
+            Some(Piece { start: piece.start + (from - a) as u32, len: to.saturating_sub(from) as u32 })
+        }).filter(|piece| piece.len > 0)
+    }
+
     /// Bytes `start..end` copied out.
     pub fn bytes(&self, start: usize, end: usize) -> Vec<u8> {
-        let end = end.min(self.len);
-        let mut out = Vec::with_capacity(end.saturating_sub(start));
-        let mut offset = 0;
-        for piece in &self.pieces {
-            let (a, b) = (offset, offset + piece.len);
-            if b > start && a < end {
-                let from = start.max(a) - a; let to = end.min(b) - a;
-                out.extend_from_slice(&self.slice(piece)[from..to]);
-            }
-            offset = b;
-            if offset >= end { break; }
-        }
+        let mut out = Vec::with_capacity(end.min(self.len).saturating_sub(start));
+        for piece in self.between(start, end) { out.extend_from_slice(self.slice(piece)); }
         out
     }
 
+    /// Bytes of memory it takes: its text, what is known of its lines and what can be undone.
+    pub fn memory(&self) -> usize { self.original.len() + self.added.capacity() + (self.lines.capacity() + 2 * self.pieces.capacity()) * 4 }
+    /// Bytes the text itself takes, with the table of its lines.
+    pub fn size(&self) -> usize { self.len + self.lines.len() * 4 }
+    /// Bytes `forget` would free.
+    pub fn history(&self) -> usize { (self.original.len() + self.added.capacity()).saturating_sub(self.len) }
+
+    /// The whole text; none when there is no memory for a copy.
+    pub fn copied(&self) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(self.len).ok()?;
+        for &piece in &self.pieces { out.extend_from_slice(self.slice(piece)); }
+        Some(out)
+    }
     /// The whole text.
     pub fn text(&self) -> Vec<u8> { self.bytes(0, self.len) }
 
-    /// Copies bytes from `at` into `out`; returns how many (for the viewer).
+    /// Copies bytes from `at` into `out`; returns how many.
     pub fn read(&self, at: usize, out: &mut [u8]) -> usize {
-        let data = self.bytes(at, at + out.len());
-        out[..data.len()].copy_from_slice(&data);
-        data.len()
+        let mut done = 0;
+        for piece in self.between(at, at + out.len()) { out[done..done + piece.len as usize].copy_from_slice(self.slice(piece)); done += piece.len as usize; }
+        done
     }
 
-    // Index of the piece holding `at` and the offset inside it, splitting a piece so a boundary falls at `at`.
+    // Index of the piece that begins at `at`, splitting one so that a boundary falls there.
     fn split(&mut self, at: usize) -> usize {
         let mut offset = 0;
         for i in 0..self.pieces.len() {
             let piece = self.pieces[i];
             if at == offset { return i; }
-            if at < offset + piece.len {
-                let inside = at - offset;
+            if at < offset + piece.len as usize {
+                let inside = (at - offset) as u32;
                 self.pieces[i].len = inside;
-                self.pieces.insert(i + 1, Piece { source: piece.source, start: piece.start + inside, len: piece.len - inside });
+                self.pieces.insert(i + 1, Piece { start: piece.start + inside, len: piece.len - inside });
                 return i + 1;
             }
-            offset += piece.len;
+            offset += piece.len as usize;
         }
         self.pieces.len()
     }
 
-    fn raw_insert(&mut self, at: usize, data: &[u8]) {
-        if data.is_empty() { return; }
-        let at = at.min(self.len);
-        let start = self.added.len();
-        self.added.extend_from_slice(data);
-        let index = self.split(at);
-        // Typing at the end of the last added piece extends it.
-        if index > 0 && self.pieces[index - 1].source == Source::Added && self.pieces[index - 1].start + self.pieces[index - 1].len == start {
-            self.pieces[index - 1].len += data.len();
-        } else {
-            self.pieces.insert(index, Piece { source: Source::Added, start, len: data.len() });
-        }
-        self.len += data.len();
+    // Two pieces that lie one after the other in their store become one: typing at the end of the last added piece extends it.
+    fn join(&mut self, index: usize) {
+        if index == 0 || index >= self.pieces.len() { return; }
+        let (left, right) = (self.pieces[index - 1], self.pieces[index]);
+        if left.start + left.len == right.start { self.pieces[index - 1].len += right.len; self.pieces.remove(index); }
+    }
+
+    // Room in the tables for `pieces` more pieces that hold `lines` line ends.
+    fn prepared(&mut self, pieces: usize, lines: usize) -> bool { room(&mut self.pieces, pieces + 2) && room(&mut self.lines, lines) }
+
+    // `new` in place of the bytes `at..end`; returns the pieces that were there. The room for it is `prepared`.
+    fn swap(&mut self, at: usize, end: usize, new: &[Piece]) -> Vec<Piece> {
+        let (first, last) = (self.split(at), self.split(end));
+        let old: Vec<Piece> = self.pieces.splice(first..last, new.iter().copied()).collect();
+        self.join(first + new.len());
+        self.join(first);
+        let len = length(new);
+        self.len = self.len - (end - at) + len;
+        // The lines that began in what went make way for those that begin in what came; the later ones move.
         let line = self.line_of(at);
         self.changed = self.changed.min(line);
-        for start in &mut self.lines[line + 1..] { *start += data.len(); }
-        let new: Vec<usize> = data.iter().enumerate().filter(|(_, &b)| b == b'\n').map(|(i, _)| at + i + 1).collect();
-        let tail = self.lines.split_off(line + 1);
-        self.lines.extend(new);
-        self.lines.extend(tail);
+        let (from, to) = (line + 1, self.lines.partition_point(|&start| start as usize <= end));
+        let count: usize = new.iter().map(|&piece| newlines(self.slice(piece))).sum();
+        let mut lines = core::mem::take(&mut self.lines);
+        let before = lines.len();
+        let tail = before - to;
+        if from + count + tail > before { lines.resize(from + count + tail, 0); }
+        lines.copy_within(to..before, from + count);
+        lines.truncate(from + count + tail);
+        for start in &mut lines[from + count..] { *start = (*start as usize + len - (end - at)) as u32; }
+        let (mut offset, mut index) = (at, from);
+        for &piece in new {
+            for (i, _) in self.slice(piece).iter().enumerate().filter(|(_, &b)| b == b'\n') { lines[index] = (offset + i + 1) as u32; index += 1; }
+            offset += piece.len as usize;
+        }
+        self.lines = lines;
+        let mut marks = core::mem::take(&mut self.marks);
+        for mark in &mut marks {
+            if *mark > end { *mark = *mark - (end - at) + len; continue; }
+            *mark = (*mark).min(at + len);
+            while *mark > at && self.byte(*mark).is_some_and(|b| b & 0xC0 == 0x80) { *mark -= 1; }
+        }
+        self.marks = marks;
+        old
     }
 
-    fn raw_delete(&mut self, start: usize, end: usize) -> Vec<u8> {
-        let end = end.min(self.len);
-        if start >= end { return Vec::new(); }
-        let removed = self.bytes(start, end);
-        self.changed = self.changed.min(self.line_of(start));
-        let first = self.split(start);
-        let last = self.split(end);
-        self.pieces.drain(first..last);
-        self.len -= end - start;
-        let n = end - start;
-        self.lines.retain(|&s| s <= start || s > end);
-        for s in &mut self.lines { if *s > end { *s -= n; } }
-        removed
+    // `data` at the end of the append buffer; none when there is no memory for it.
+    fn append(&mut self, data: &[u8]) -> Option<Piece> {
+        if self.added.len() + data.len() >= ADDED as usize || !room(&mut self.added, data.len()) { return None; }
+        let start = self.added.len() as u32 | ADDED;
+        self.added.extend_from_slice(data);
+        Some(Piece { start, len: data.len() as u32 })
     }
 
-    fn record(&mut self, change: Change, cursor_before: usize, cursor_after: usize, typing: bool) {
+    // Puts `data` in place of `start..end` as one change; with `typing` it joins the changes of the keys before it.
+    fn change(&mut self, start: usize, end: usize, data: &[u8], cursor: [usize; 2], typing: bool) -> Result<(), Refused> {
+        if self.len - (end - start) + data.len() > LIMIT { return Err(Refused::TooLarge); }
+        if !self.prepared(1, newlines(data)) { return Err(Refused::NoMemory); }
+        let new = if data.is_empty() { Vec::new() } else { vec![self.append(data).ok_or(Refused::NoMemory)?] };
+        let old = self.swap(start, end, &new);
+        self.record(Change { at: start, old, new }, cursor, typing);
+        Ok(())
+    }
+
+    fn record(&mut self, change: Change, [before, after]: [usize; 2], typing: bool) {
         self.redo.clear();
-        let merge = typing && self.open_group && self.undo.last().is_some_and(|g| g.typing);
-        if merge {
-            let group = self.undo.last_mut().unwrap();
-            group.changes.push(change);
-            group.after = cursor_after;
-        } else {
-            if self.saved > self.undo.len() { self.saved = usize::MAX; }
-            self.undo.push(Group { changes: vec![change], before: cursor_before, after: cursor_after, typing });
+        match self.undo.last_mut().filter(|group| typing && self.open_group && group.typing) {
+            Some(group) => {
+                group.after = after;
+                // A letter after a letter: one longer change.
+                match (group.changes.last_mut(), &change.new[..]) {
+                    (Some(Change { at, old, new }), [piece]) if old.is_empty() && change.old.is_empty() && new.len() == 1 && *at + new[0].len as usize == change.at && new[0].start + new[0].len == piece.start => new[0].len += piece.len,
+                    _ => group.changes.push(change),
+                }
+            }
+            None => {
+                if self.saved > self.undo.len() { self.saved = usize::MAX; }
+                self.undo.push(Group { changes: vec![change], before, after, typing });
+            }
         }
         self.open_group = typing;
     }
@@ -175,65 +251,114 @@ impl Buffer {
     pub fn close_group(&mut self) { self.open_group = false; }
 
     /// Inserts `data` at `at`; `typing` groups consecutive keys for undo.
-    pub fn insert(&mut self, at: usize, data: &[u8], typing: bool) {
-        if data.is_empty() || self.len + data.len() > LIMIT { return; }
-        self.raw_insert(at, data);
-        self.record(Change::Insert { at, bytes: data.to_vec() }, at, at + data.len(), typing);
+    pub fn insert(&mut self, at: usize, data: &[u8], typing: bool) -> Result<(), Refused> {
+        if data.is_empty() { return Ok(()); }
+        let at = at.min(self.len);
+        self.change(at, at, data, [at, at + data.len()], typing)
     }
 
-    /// Deletes `start..end`; returns the deleted bytes.
-    pub fn delete(&mut self, start: usize, end: usize, typing: bool) -> Vec<u8> {
-        let removed = self.raw_delete(start, end);
-        if !removed.is_empty() { self.record(Change::Delete { at: start, bytes: removed.clone() }, end, start, typing); }
-        removed
+    /// Deletes `start..end`.
+    pub fn delete(&mut self, start: usize, end: usize, typing: bool) -> Result<(), Refused> {
+        let end = end.min(self.len);
+        if start >= end { return Ok(()); }
+        self.change(start, end, &[], [end, start], typing)
     }
 
     /// Replaces `start..end` with `data` as one change for undo.
-    pub fn replace(&mut self, start: usize, end: usize, data: &[u8]) {
+    pub fn replace(&mut self, start: usize, end: usize, data: &[u8]) -> Result<(), Refused> {
         let end = end.min(self.len);
-        if start > end || self.len - (end - start) + data.len() > LIMIT { return; }
         self.close_group();
-        let removed = self.raw_delete(start, end);
-        self.raw_insert(start, data);
-        self.redo.clear();
-        if self.saved > self.undo.len() { self.saved = usize::MAX; }
-        let mut changes = Vec::new();
-        if !removed.is_empty() { changes.push(Change::Delete { at: start, bytes: removed }); }
-        if !data.is_empty() { changes.push(Change::Insert { at: start, bytes: data.to_vec() }); }
-        self.undo.push(Group { changes, before: end, after: start + data.len(), typing: false });
+        self.change(start.min(end), end, data, [end, start + data.len()], false)
     }
 
-    /// Several replacements as one change for undo (replace all): (start, end, new bytes), in increasing order.
-    pub fn replace_all(&mut self, ranges: &[(usize, usize)], data: &[u8]) {
-        let removed: usize = ranges.iter().map(|&(start, end)| end - start).sum();
-        if ranges.is_empty() || self.len - removed + ranges.len() * data.len() > LIMIT { return; }
-        self.close_group();
-        let mut changes = Vec::new();
-        // From the end, so earlier positions stay valid.
-        for &(start, end) in ranges.iter().rev() {
-            let removed = self.raw_delete(start, end);
-            self.raw_insert(start, data);
-            changes.push(Change::Delete { at: start, bytes: removed });
-            changes.push(Change::Insert { at: start, bytes: data.to_vec() });
-        }
-        self.redo.clear();
-        if self.saved > self.undo.len() { self.saved = usize::MAX; }
-        let first = ranges[0].0;
-        self.undo.push(Group { changes, before: first, after: first, typing: false });
+    /// Replaces every place that `next` gives as one change for undo; returns how many. `text` is the whole text; `next` gives
+    /// the bytes of one place after another, in increasing order, and appends to its argument what comes there instead.
+    pub fn replace_all(&mut self, text: &[u8], next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>) -> Result<usize, Refused> {
+        let begun = self.added.len();
+        let result = self.replaced(text, next);
+        if result.is_err() { self.added.truncate(begun); }
+        result
     }
 
-    fn apply(&mut self, change: &Change, forward: bool) {
-        match (change, forward) {
-            (Change::Insert { at, bytes }, true) | (Change::Delete { at, bytes }, false) => self.raw_insert(*at, bytes),
-            (Change::Insert { at, bytes }, false) | (Change::Delete { at, bytes }, true) => { self.raw_delete(*at, at + bytes.len()); }
+    fn replaced(&mut self, text: &[u8], next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>) -> Result<usize, Refused> {
+        let mut places: Vec<(usize, usize, Piece)> = Vec::new(); // the first ones, and what came to each
+        let mut whole: Option<u32> = None; // where the new stretch begins, once there are too many places for a piece each
+        let (mut count, mut first, mut last, mut len) = (0, 0, 0, self.len);
+        let mut marks: Vec<(usize, Option<usize>)> = self.marks.iter().map(|&mark| (mark, None)).collect();
+        let mut new = Vec::new();
+        loop {
+            new.clear();
+            let Some((start, end)) = next(&mut new)? else { break };
+            if count == 0 { (first, last) = (start, start); }
+            // How far the places before this one moved what follows them.
+            let moved = len as isize - self.len as isize;
+            let began = (start as isize + moved) as usize;
+            for (mark, now) in marks.iter_mut().filter(|(_, now)| now.is_none()) {
+                if *mark <= start { *now = Some((*mark as isize + moved) as usize); } else if *mark < end { *now = Some(began); }
+            }
+            len = len - (end - start) + new.len();
+            // Those to come may still make it shorter, but not by more than there is.
+            if len > LIMIT + (self.len - end) { return Err(Refused::TooLarge); }
+            count += 1;
+            if whole.is_none() && places.len() == PLACES {
+                let begin = self.added.len() as u32 | ADDED;
+                let mut done = first;
+                for &(start, end, piece) in &places {
+                    self.append(&text[done..start]).ok_or(Refused::NoMemory)?;
+                    let from = (piece.start & !ADDED) as usize;
+                    if !room(&mut self.added, piece.len as usize) { return Err(Refused::NoMemory); }
+                    self.added.extend_from_within(from..from + piece.len as usize);
+                    done = end;
+                }
+                whole = Some(begin);
+            }
+            if whole.is_some() {
+                self.append(&text[last..start]).and_then(|_| self.append(&new)).ok_or(Refused::NoMemory)?;
+            } else {
+                // The same as the place before got: kept once.
+                let piece = match places.last() { Some(&(_, _, piece)) if self.slice(piece) == &new[..] => piece, _ => self.append(&new).ok_or(Refused::NoMemory)? };
+                places.push((start, end, piece));
+            }
+            last = end;
         }
+        if count == 0 { return Ok(0); }
+        if len > LIMIT { return Err(Refused::TooLarge); }
+        let mut pieces = Vec::new();
+        match whole {
+            Some(begin) => pieces.extend(Some(Piece { start: begin, len: (self.added.len() as u32 | ADDED) - begin }).filter(|piece| piece.len > 0)),
+            None => {
+                let mut done = first;
+                for &(start, end, piece) in &places { pieces.extend(self.between(done, start)); if piece.len > 0 { pieces.push(piece); } done = end; }
+            }
+        }
+        let lines = pieces.iter().map(|&piece| newlines(self.slice(piece))).sum();
+        if !self.prepared(pieces.len(), lines) { return Err(Refused::NoMemory); }
+        self.close_group();
+        let moved = len as isize - self.len as isize;
+        let old = self.swap(first, last, &pieces);
+        for (mark, (was, now)) in self.marks.iter_mut().zip(marks) { *mark = now.unwrap_or((was as isize + moved) as usize); }
+        self.record(Change { at: first, old, new: pieces }, [first, first], false);
+        Ok(count)
     }
+
+    // Makes the changes of `group` again, or takes them back; whether there was memory for it.
+    fn apply(&mut self, group: &Group, forward: bool) -> bool {
+        let coming = |change: &Change| if forward { change.new.clone() } else { change.old.clone() };
+        let (pieces, lines) = group.changes.iter().map(coming).fold((0, 0), |(pieces, lines), new| (pieces + new.len() + 2, lines + new.iter().map(|&piece| newlines(self.slice(piece))).sum::<usize>()));
+        if !self.prepared(pieces, lines) { return false; }
+        let mut one = |change: &Change| if forward { self.swap(change.at, change.at + length(&change.old), &change.new) } else { self.swap(change.at, change.at + length(&change.new), &change.old) };
+        if forward { for change in &group.changes { one(change); } } else { for change in group.changes.iter().rev() { one(change); } }
+        true
+    }
+
+    /// Whether there is a group to undo, or with `forward` to make again.
+    pub fn undoable(&self, forward: bool) -> bool { !if forward { &self.redo } else { &self.undo }.is_empty() }
 
     /// Undoes the last group; returns where the cursor goes.
     pub fn undo(&mut self) -> Option<usize> {
         self.close_group();
         let group = self.undo.pop()?;
-        for change in group.changes.iter().rev() { self.apply(change, false); }
+        if !self.apply(&group, false) { self.undo.push(group); return None; }
         let cursor = group.before;
         self.redo.push(group);
         Some(cursor)
@@ -242,10 +367,20 @@ impl Buffer {
     /// Redoes the last undone group; returns where the cursor goes.
     pub fn redo(&mut self) -> Option<usize> {
         let group = self.redo.pop()?;
-        for change in &group.changes { self.apply(change, true); }
+        if !self.apply(&group, true) { self.redo.push(group); return None; }
         let cursor = group.after;
         self.undo.push(group);
         Some(cursor)
+    }
+
+    /// Gives up what could be undone, for its memory; false when there is none even for that.
+    pub fn forget(&mut self) -> bool {
+        let Some(text) = self.copied() else { return false };
+        self.saved = if self.modified() { usize::MAX } else { 0 };
+        (self.undo, self.redo, self.open_group) = (Vec::new(), Vec::new(), false);
+        self.pieces = if text.is_empty() { Vec::new() } else { vec![Piece { start: 0, len: text.len() as u32 }] };
+        (self.original, self.added) = (text, Vec::new());
+        true
     }
 
     /// The text differs from what was last saved (or loaded).
@@ -253,7 +388,7 @@ impl Buffer {
     pub fn mark_saved(&mut self) { self.close_group(); self.saved = self.undo.len(); }
 
     /// The line ending the text uses: CRLF if its first line ends so.
-    pub fn crlf(&self) -> bool { self.lines.len() > 1 && self.lines[1] >= 2 && self.byte(self.lines[1] - 2) == Some(b'\r') }
+    pub fn crlf(&self) -> bool { self.lines.len() > 1 && self.lines[1] >= 2 && self.byte(self.lines[1] as usize - 2) == Some(b'\r') }
 
     /// The character at `at` and its length; an invalid byte is U+FFFD of length 1.
     pub fn char_at(&self, at: usize) -> Option<(char, usize)> {
@@ -274,18 +409,6 @@ impl Buffer {
 
     /// The start of the character after the one at `at`.
     pub fn next(&self, at: usize) -> usize { self.char_at(at).map_or(self.len, |(_, len)| at + len) }
-
-    /// Finds `needle` from `from` ignoring case (Unicode lower case), wrapping around; returns its byte range.
-    pub fn find(&self, needle: &str, from: usize) -> Option<(usize, usize)> { find_in(&self.text(), needle, from, true) }
-
-    /// Every match of `needle` (ignoring case), in order, not overlapping.
-    pub fn find_all(&self, needle: &str) -> Vec<(usize, usize)> {
-        let text = self.text();
-        let mut out = Vec::new();
-        let mut from = 0;
-        while let Some((start, end)) = find_in(&text, needle, from, false) { out.push((start, end)); from = end; }
-        out
-    }
 }
 
 /// A character of `text` at `at` and its length; an invalid byte is U+FFFD of length 1.
@@ -293,24 +416,4 @@ pub fn decode(text: &[u8], at: usize) -> (char, usize) {
     let lead = text[at];
     let need = match lead { 0x00..=0x7F => return (lead as char, 1), 0xC2..=0xDF => 1, 0xE0..=0xEF => 2, 0xF0..=0xF4 => 3, _ => return ('\u{FFFD}', 1) };
     match text.get(at..at + need + 1).and_then(|s| core::str::from_utf8(s).ok()).and_then(|s| s.chars().next()) { Some(c) => (c, need + 1), None => ('\u{FFFD}', 1) }
-}
-
-fn lower(c: char) -> char { c.to_lowercase().next().unwrap_or(c) }
-
-fn find_in(text: &[u8], needle: &str, from: usize, wrap: bool) -> Option<(usize, usize)> {
-    if needle.is_empty() { return None; }
-    let needle: Vec<char> = needle.chars().map(lower).collect();
-    let try_at = |start: usize| -> Option<usize> {
-        let mut at = start;
-        for &want in &needle {
-            if at >= text.len() { return None; }
-            let (c, n) = decode(text, at);
-            if lower(c) != want { return None; }
-            at += n;
-        }
-        Some(at)
-    };
-    let from = from.min(text.len());
-    let wrapped = if wrap { 0..from } else { 0..0 };
-    (from..text.len()).chain(wrapped).filter(|&i| text[i] & 0xC0 != 0x80).find_map(|i| try_at(i).map(|end| (i, end)))
 }

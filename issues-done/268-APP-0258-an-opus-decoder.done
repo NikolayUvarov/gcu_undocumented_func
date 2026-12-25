@@ -1,0 +1,66 @@
+# 268-APP-0258 — `mind::opus`: an Opus decoder in integers, and `play` reads Ogg Opus — done
+
+**Type:** tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-3.1, MC-11.4, MC-11.11, MC-12.2
+
+## Problem
+
+[268](../issues/268-an-audio-player.md)'s third step is Ogg Vorbis and Opus. Vorbis plays already ([268-APP-0257](268-APP-0257-an-ogg-vorbis-decoder.done)); an Ogg Opus file is refused.
+
+**Why a port of the reference decoder.** The MP3 and Vorbis decoders are our own, from formulas. Opus is defined by its reference decoder's code (RFC 6716, section 6): SILK is specified to the bit, and CELT's bit allocation must take the same integer steps as the encoder's. That code has a fixed-point build, which suits soft-float programs, and is BSD-3-Clause.
+
+## Plan
+
+**`mind::opus` in libmind,** the fixed-point reference decoder of RFC 6716 in Rust, with RFC 8251's changes:
+- the packet's frames, and packets of several streams;
+- SILK, CELT and hybrid modes, the transitions between them, and the redundant CELT frames;
+- lost packets concealed;
+- output at 48 kHz, mono or stereo a stream;
+- the tables copied from the RFC's source by `scripts/opus_tables.py`.
+
+**`mind::opus::ogg` beside it,** our own, from RFC 7845, on `mind::ogg`:
+- **The input:** the file's bytes and a memory quota (MC-11.4).
+- **What it reads:** channel mappings 0 and 1 (up to 8 channels, in WAV's order), the pre-skip, the end the last granule position gives, the output gain, and TITLE, ARTIST and ALBUM.
+- **Seeking:** from a page that begins at least 80 ms before the target.
+- **Refused by name:** other channel mappings, damaged headers, a stream larger than its quota. Damage in the audio is concealed and counted, never a panic (MC-11.11).
+
+**`play` reads Ogg Opus:** `.opus` files in a directory, and Opus in `.ogg` files.
+
+## Acceptance criteria
+
+- RFC 8251's twelve test vectors: every packet's final range matches, and each output passes `opus_compare`'s measure. Run by hand, since they are too large for the repository and carry no licence file.
+- `tests/opus_host.rs` passes against libopus' output on a corpus of our own, with the differences stated as measurements, not as conformance (MC-12.2).
+- `tests/play_host.rs` passes with Ogg Opus.
+- `play` builds for x86-64 and AArch64, and `play_check` of the `audio` suite passes on x86-64 with the Ogg Opus heard.
+- THIRD_PARTY.md records the source and its licence. `knowledge/` records what was learned. `docs/tools/README.md` and its Russian copy describe Ogg Opus in `play`.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`.
+
+**The codec,** a port of RFC 6716's fixed-point reference decoder with RFC 8251's changes (BSD-3-Clause, recorded in THIRD_PARTY.md):
+- `libmind/src/opus.rs`: packets, modes, transitions, several streams;
+- `opus_celt.rs`, `opus_silk.rs`, `opus_range.rs`, `opus_fixed.rs`: its layers;
+- `opus_tables.rs`: the tables, copied by `scripts/opus_tables.py`.
+
+**The Ogg reader,** `libmind/src/opus_ogg.rs` (`mind::opus::ogg`), our own, in the shape of `mind::vorbis`: `Decoder::new(bytes, quota)`, `info()`, `tag()`, `sample()`, `next_block()`, `seek()`, and the counters `skipped`, `lost()` and `junk()`.
+
+**`play/`:** an Ogg Opus adapter, `.opus` files in a directory, and a new `--help`. It builds for x86-64 and AArch64 with no warnings. `play.elf` for x86-64 is 593 544 bytes, 193 KB more than with Vorbis.
+
+**The checks** (x86-64, this track's container, 2026-12-23):
+- **RFC 8251's twelve vectors,** by hand, decoded to stereo at 48 kHz: no packet's final range is wrong, and the outputs pass at 72.4 to 100 % of `opus_compare`'s measure (our port of it). The three SILK ones are the reference's bytes. Mono output was not compared.
+- **`tests/opus_host.rs`: 9 tests pass.** Against libopus 1.4 through FFmpeg 6.1.1, the two SILK files give the same samples, the hybrid one differs by at most 1 step of 16 bits and the CELT ones by at most 18. Every length is FFmpeg's.
+- **`tests/play_host.rs`: 10 tests pass,** Ogg Opus among them.
+- **A scratch fuzz run** of 30 000 decoders over 1 200 000 packets, most of them damaged, ended with no panic, with overflow checks on. Before it, fuzzing found two reads out of bounds in the ported concealment, which are fixed.
+- **The `audio` suite** (`play_check` alone, at the full image built from this tree, 4 CPUs, local QEMU): PASS on AC97 and HDA. `music/f.opus` was announced as `OGG 48000 HZ, 2 CHANNELS, OPUS 152 KBIT/S, 0:01`, ended at 0:01 with 0 underruns and 0 damaged frames, and was heard at its pitch, side, level and length beside the other formats.
+
+What was learned is in [knowledge/36](../knowledge/36-opus-decoding.md): after a seek the sound takes a moment to settle, in libopus as here.
+
+**Left in [268](../issues/268-an-audio-player.md):**
+- chained Ogg streams, of which only the first is played;
+- R128 gain tags, with ReplayGain;
+- gapless playback from one file to the next;
+- AAC, and the player's other parts.
+
+## Related
+
+[268](../issues/268-an-audio-player.md), [268-APP-0257](268-APP-0257-an-ogg-vorbis-decoder.done) (`mind::ogg`, which this reads with), [knowledge/36](../knowledge/36-opus-decoding.md), [knowledge/28](../knowledge/28-video-and-sound-codecs-for-the-recorder.md) (codecs' licences and patents).

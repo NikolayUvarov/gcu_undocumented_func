@@ -1,6 +1,6 @@
 # 266 — A reader for texts and books: plain text, FB2, EPUB, PDF, DOC and DOCX
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (planned, 2026-12-13) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (stages 1 to 4 done, 2026-12-24; 5 and 6 wait for scalable fonts) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: a text reader, and a reader of books in FB2, EPUB, PDF, DOC and DOCX.
 
@@ -66,6 +66,20 @@ MIND Core can show a file, but it cannot read a book.
 - The reader's memory is its own quota (MC-5.1). A book larger than it is opened chapter by chapter, never failing silently.
 - An adapter's time on one file is bounded and reported.
 
+## Progress
+
+- **Stage 1, plain text:** done on 2026-12-24, [266-APP-0274](../issues-done/266-APP-0274-read-shows-plain-texts-by-pages.done). `read` shows texts in the five encodings by pages, with the place and the marks of each text kept in `system/own/read/`, words found and broken. The formats to come give the same `Book` (`read/src/book.rs`): chapters of paragraphs, a place as a chapter and a character. Left of it: AArch64 in QEMU, a real machine.
+- **Stage 2, FB2:** the book without its pictures done on 2026-12-24, [266-APP-0275](../issues-done/266-APP-0275-read-shows-fb2-books.done): the description, titles, tones, verse, epigraphs, notes, links and contents, from a file or a ZIP archive, through `mind::xml`, a bounded XML reader. The model of `read/src/book.rs` has what EPUB and DOCX need of these.
+  - The pictures and the cover done on 2026-12-24, [266-APP-0276](../issues-done/266-APP-0276-the-pictures-of-fb2-books-in-read.done): in their own pixels on a screen of `read`'s own, in cells in a `wm` window. Progressive JPEGs are read whole since [266-APP-0277](../issues-done/266-APP-0277-progressive-jpeg-read-whole.done).
+- **Stage 3, EPUB:** done on 2026-12-24, [266-APP-0278](../issues-done/266-APP-0278-read-shows-epub-books.done): versions 2 and 3, from the container to the notes, with the emphasis and alignment of style sheets; protected books refused by name.
+  - What a page of text needs beside a parser is now in modules of `read` that the next adapters use: `flow.rs` (blocks from pieces of text, the page of a book's description, pictures) and `archive.rs` (the files of a ZIP archive).
+  - The font had no letters of the old Russian spelling and none of Latin beyond Latin-1, so such books showed boxes in their place. Since round 257 it has them, Greek and the small figures as well ([000-KRN-0437](../issues-done/000-KRN-0437-more-letters-in-mind-mono-16.done), at APP's request).
+- **Stage 4, DOCX:** done on 2026-12-24, [266-APP-0279](../issues-done/266-APP-0279-read-shows-docx-documents.done): styles, numbered lists, tables, notes, fields, frames, formulas and pictures; macros, objects and what was deleted named, never run. All 1986 DOCX files of LibreOffice 24.2.7.2's tests gone through and compared with its own text.
+  - A document is made into one of XHTML by `making.rs` and `numbers.rs`, which DOC's adapter uses too, and shown by EPUB's code (`documents.rs`).
+- **Stage 4, DOC:** done on 2026-12-24, [266-APP-0280](../issues-done/266-APP-0280-read-shows-doc-documents.done): Word 97 to 2003, with what DOCX has; Word 6, 95 and earlier refused by name. All 338 DOC files of the same tests gone through and compared.
+- **The whole suites on all of it** (2026-12-24, merged with `main` of round 257 and with 257-APP-0287; QEMU x86-64 without KVM, 4 CPUs): `edit`, `tools`, `shell`, `tablet`, `wm`, `audio`, `vfs`, `store`, `normal` and `cameras` pass. No task of this issue had run them all.
+- **Next:** stages 5 and 6, the page view and PDF, wait for scalable fonts and shaping, the stage shared with 256 and 258.
+
 ## Acceptance criteria
 
 - **Host tests for each adapter** on a stated corpus, with what was kept and what was named as lost:
@@ -84,4 +98,4 @@ MIND Core can show a file, but it cannot read a book.
 
 ## Related
 
-[256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md) (scalable fonts and shaping), [257](257-full-text-editor.md) (the text editor), [255](255-text-web-browser.md) (`www`, `html`'s reducer), `view` (`docs/tools/README.md` section 4.3).
+[256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md) (scalable fonts and shaping), [257](257-full-text-editor.md) (the text editor), [255](../issues-done/255-text-web-browser.done) (`www`, `html`'s reducer), `view` (`docs/tools/README.md` section 4.3).

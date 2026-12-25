@@ -1,0 +1,47 @@
+# 266-APP-0275 — `read` shows FB2 books — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.3
+
+The second stage of [266](../issues/266-a-reader-for-texts-and-books.md), without the pictures, after [266-APP-0274](266-APP-0274-read-shows-plain-texts-by-pages.done).
+
+## Problem
+
+`read` shows plain texts only. FB2 is the format most Russian books are kept in: XML with a description, sections with titles, emphasis, verse, notes, and pictures in Base64. The model of a book in `read` had paragraphs alone, and `libmind` had no reader of XML.
+
+## Plan
+
+- **`mind::xml`:** a bounded reader that gives tags and texts as slices of the document, expands nothing and opens nothing.
+- **The model** (`read/src/book.rs`): what a block is (a title, verse, who wrote it), how it is set in, tones and links of its characters, the contents, and what a link leads to.
+- **The adapter** (`read/src/fb2.rs`): one pass over the document at the opening finds the chapters, the contents and what is linked to; a chapter is read when it is shown.
+- **The screen:** titles in the middle, tones as colours, the contents (C), notes and links (O, or a press).
+- **Archives:** `.fb2.zip` through `mind::zip`.
+- **`fm`:** Enter on a book opens `read`.
+
+## Acceptance criteria
+
+- Host tests of the XML reader and of the adapter: a document with all the format has; the encodings; archives; documents that are not well formed; random damage with no crash.
+- Real books read with nothing lost, measured.
+- In QEMU: a book opened, a chapter by the contents, a note by a key and by a press, a link, an archive from `fm`.
+- The tools guide in both languages, and the findings in the knowledge base.
+
+## Resolution
+
+- **`libmind/src/xml.rs`:** `Reader` gives `Start`, `End`, `Text` (at most 4 KB at a time) and `Data`. It reads on from any event, so a chapter needs only its place in the document. A DOCTYPE is passed over: no entity but XML's five and nineteen of HTML exists. What is not well formed is read as near to what was meant as can be, and counted.
+- **`read/src/fb2.rs`:**
+  - The description's page comes first; then a chapter begins at each title that does not stand right under another. One longer than 32 KB goes on as another, with no page begun, even within a paragraph.
+  - A note is shown over the page, up to 6 KB of it. A bare number of a note gets brackets.
+  - Bounds (MC-11.4): 20 000 chapters and lines of contents, 100 000 places linked to, 48 elements within one another; past that depth an element is passed over and its text is kept.
+  - A link outside the book is named and never opened; characters that turn the direction of a text are not shown (MC-11.5).
+- **`read/src/formats.rs`:** the format by the file's bytes. An archive's names in a code page, which `mind::zip` refuses, are made plain in memory first; everything else that reader checks stays.
+- **`read/src/layout.rs`, `view.rs`:** how each kind of block is set, and the colours of the tones. A title is never broken within a word.
+- **Mended in passing:** a tab within a joined paragraph took up to eight cells and moved the places after it; it is one space now. A chapter with nothing in it no longer gives an empty page.
+- **Tests:**
+  - `tests/xml_host.rs`: 8, among them 40 000 documents with random damage.
+  - `tests/read_host.rs`: 18, of them 7 new, among them 6000 books and archives with random damage, each read whole, and 600 of them turned page by page.
+  - `tests/fm_host.rs`: the names of books.
+  - `read_book_check` in the `edit` suite (QEMU x86-64, TCG).
+- **Measured:** 29 books in the public domain, all of their text there as Python's XML reader counts it; the largest, 2.5 MB of XML, opens in 42 ms on the host ([knowledge/43](../knowledge/43-fictionbook-files.md)).
+
+**Not done, and named so:**
+- Pictures are named in their places and not shown: [266-APP-0276](266-APP-0276-the-pictures-of-fb2-books-in-read.done).
+- Not run: AArch64 in QEMU, a real machine, a finger on a phone. Books of other makers than one library's converter were not at hand; what they use was tested on documents of our own.

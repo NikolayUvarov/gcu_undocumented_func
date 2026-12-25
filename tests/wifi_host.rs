@@ -131,19 +131,21 @@ fn a_protected_network_is_joined_with_its_passphrase_unseen() {
 
 #[test]
 fn a_station_that_does_not_remember_joins_without_keeping_the_key() {
-    // The station answers `remember` with unsupported until it keeps keys in keystore (550-NET-0018): wifi joins
-    // without it and says so.
+    // The station answers `remember` with unsupported when keystore cannot list its networks or keeps 16 others
+    // (wifi.wit 1.5): wifi joins without it and says so.
     let mut demo = Demo::new();
     demo.remembers = false;
     let mut w = Wifi::new(true);
     w.refresh(&mut demo);
     w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
+    // Remember ticked by default: the box says the key is kept only once joined (100005-APP-0252).
+    assert!(screen(&w).iter().any(|row| row.contains("Kept once joined; a wrong password keeps the old key")), "{:?}", screen(&w));
     typed(&mut w, &mut demo, DEMO_PASSPHRASE);
     w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     assert!(w.status().contains("LINK=JOINING MIND-Lab"), "{} / {}", w.status(), w.notice);
     w.poll(&mut demo);
     assert!(w.status().contains("LINK=JOINED MIND-Lab"), "{}", w.status());
-    assert!(w.notice.contains("does not remember networks yet"), "{}", w.notice);
+    assert!(w.notice.contains("the passphrase was not kept, since keystore cannot list its networks or keeps 16 others"), "{}", w.notice);
     assert!(!w.rows[0].remembered);
 }
 
@@ -287,12 +289,12 @@ fn a_join_without_a_screen_reports_its_end_and_never_the_passphrase() {
         [WIFI] NOT HEARD YET Nowhere: SCAN 2 OF 3, 10 ACCESS POINTS, NOT IT\n[WIFI] NOT HEARD YET Nowhere: SCAN 3 OF 3, 10 ACCESS POINTS, NOT IT\n\
         [WIFI] REFUSED Nowhere: no network of that name was heard"));
     assert_eq!((demo.scans, waited), (headless::SCANS, 2 * headless::SCAN_GAP_MS));
-    // A station that does not remember networks is asked again without.
+    // A station that cannot keep the key (wifi.wit 1.5: keystore cannot list its networks or keeps 16 others) is asked again without.
     let mut forgetful = Demo::new();
     forgetful.remembers = false;
     let (code, line, _) = join_with(&mut forgetful, b"MIND-Lab", DEMO_PASSPHRASE, true);
     assert_eq!(code, headless::JOINED);
-    assert!(line.ends_with(", NOT REMEMBERED: THE STATION KEEPS NO NETWORKS"), "{line}");
+    assert!(line.ends_with(", NOT REMEMBERED: KEYSTORE CANNOT LIST ITS NETWORKS OR KEEPS 16 OTHERS"), "{line}");
     // No station at all.
     let (code, line, _) = join_with(&mut Absent(String::from("no radio")), b"MIND-Lab", DEMO_PASSPHRASE, false);
     assert_eq!((code, line.as_str()), (headless::NO_STATION, "[WIFI] NO STATION: no radio"));

@@ -1,0 +1,41 @@
+# 266-APP-0276 — The pictures and the cover of FB2 books in `read` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-11.3, MC-11.4, MC-11.5, MC-12.3
+
+The rest of the second stage of [266](../issues/266-a-reader-for-texts-and-books.md), after [266-APP-0275](266-APP-0275-read-shows-fb2-books.done).
+
+## Problem
+
+`read` only names a book's pictures. An FB2 file holds them itself, as JPEG or PNG in Base64, and names one of them as its cover.
+
+## Plan
+
+- **The decoding and shrinking of `play`'s covers** (268-APP-0264) becomes a module of `libmind` that both programs use.
+- **The layout:** a picture between paragraphs has lines of its own, with its words under it, and is never parted by a page.
+- **The screen:** its own pixels where `read` has the screen to itself, cells in a window. The words of a page show first, and the pictures when they are read.
+- **A picture alone** on the screen by a press or O.
+
+## Acceptance criteria
+
+- Host tests: a cover and pictures found in a document; sizes in cells; pages that part no picture and pass over no line, forwards and back; random damage.
+- In QEMU: a cover and a picture compared pixel by pixel with the files, on the page and alone.
+
+## Resolution
+
+- **`libmind/src/picture.rs`** (`mind::picture`) is `play/src/cover.rs` moved, with the size to shrink to and the colour under what is clear given by the caller. `play` uses it as before.
+- **`read/src/fb2.rs`** finds the `binary` elements in its one pass. A picture's size is read from the first 4 KB of its file; a paragraph or a line of a title that holds nothing but a picture is one. An ornament above a title is no part of the contents.
+- **`read/src/layout.rs`, `pages.rs`:** a picture takes no more cells than it has pixels for. One that does not fit in what is left of a column begins the next. Going back finds the page that reaches the one left, as pages with pictures have fewer lines.
+- **`read/src/pictures.rs`:** the pictures shown last are kept shrunk to their place, two million dots or a screen's worth at most, and the oldest are let go before another is read (MC-11.4).
+- **`read/src/view.rs`:** the quarter blocks of `play`'s covers, and on a screen of its own the pixels over them where nothing covers the picture.
+- **What is clear in a PNG** is shown white, as on the paper it was drawn for.
+- **Mended in passing:** from the first line of a chapter with an empty line above it, going back did not leave the chapter once the pages passed were forgotten.
+- **Tests:**
+  - `tests/read_host.rs`: 21, of them 3 new. 60 books with pictures of random sizes are paged through both ways at random widths and heights; the books with random damage have pictures too.
+  - `tests/play_host.rs`: 31, the covers' among them, through the shared module.
+  - `read_book_check` in the `edit` suite (QEMU x86-64, TCG): the cover and a picture of 160 by 96 with all its pixels, on the page, alone, and on the page again.
+  - `play_check` of the `audio` suite with its covers, in the same QEMU.
+
+**Not done, and named so:**
+- A progressive JPEG shows by an eighth of its size, as in `play`: `mind::jpegdec` does not decode its finer scans. Done since in [266-APP-0277](266-APP-0277-progressive-jpeg-read-whole.done).
+- A picture among the words of a line is named there and opens by itself.
+- Not run: AArch64 in QEMU, a real machine, a finger on a phone. Real books with pictures were not at hand.

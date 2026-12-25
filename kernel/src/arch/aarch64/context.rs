@@ -222,11 +222,17 @@ pub unsafe fn resume_at(sp: usize, pc: u64) { let f = frame(sp); f[ELR] = pc; f[
 pub unsafe fn save(sp: usize, destination: usize) { core::ptr::copy(sp as *const u8, destination as *mut u8, SIZE); }
 
 pub unsafe fn initial(saved: usize, entry: usize, stack_top: usize) {
+    initial_with(saved, entry, stack_top, crate::paging::USER_INFO, crate::paging::USER_MAILBOX, crate::paging::USER_EXIT);
+}
+pub unsafe fn initial_thread(saved: usize, entry: usize, stack_top: usize, arg0: usize, arg1: usize) {
+    initial_with(saved, entry, stack_top, arg0, arg1, 0);
+}
+unsafe fn initial_with(saved: usize, entry: usize, stack_top: usize, arg0: usize, arg1: usize, lr: usize) {
     core::ptr::write_bytes(saved as *mut u8, 0, SIZE); // the vector registers and FPCR start at zero too
     let f = frame(saved);
-    f[X0] = crate::paging::USER_INFO as u64;
-    f[X0 + 1] = crate::paging::USER_MAILBOX as u64;
-    f[30] = crate::paging::USER_EXIT as u64;
+    f[X0] = arg0 as u64;
+    f[X0 + 1] = arg1 as u64;
+    f[30] = lr as u64;
     f[SP_EL0] = stack_top as u64;
     f[ELR] = entry as u64;
     f[SPSR] = 0; // EL0t, interrupts enabled

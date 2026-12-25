@@ -20,8 +20,10 @@ static mut IDLE: Frame = Frame([0; SIZE]);
 static mut CURRENT: usize = 0;
 static mut ROOT: u64 = 0;
 static mut TLB: Tlb = Tlb::new();
-/// The emulator's thread registers: no task saves them on aarch64 either.
+/// The emulator's thread registers (TPIDR_EL0 saved per task since 650-KRN-0354, TPIDRRO_EL0 zero).
 static mut TPIDR: (u64, u64) = (0, 0);
+pub unsafe fn read_tls() -> u64 { TPIDR.0 }
+pub unsafe fn write_tls(pointer: u64) { TPIDR.0 = pointer; }
 /// Memory below this is never RAM to a task (the null page).
 const RAM_BASE: u64 = 4096;
 /// Instructions between looks at the clock.

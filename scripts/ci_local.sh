@@ -85,7 +85,7 @@ X86_GROUPS=(
     "x86: a developer's release through the Effector agent|$X86 --suites effector-update"
     "x86: a release that loses the server, rolled back|$X86 --suites rollback"
     "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes"
-    "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap"
+    "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap,ladybird_kernel"
     "x86: keys, shell, tools|$X86 --suites keys,shell,tools,bench,windows,tablet,usb,ehci,ohci,nnd,iso,cameras"
     "x86: the window manager|$X86 --suites wm"
     "x86: files and block writes|$X86 --suites vfs,edit,disk,block,store,storefaults"
@@ -95,7 +95,7 @@ X86_GROUPS=(
     "x86: NVMe boot disk|$X86 --disk nvme --suites vfs,nvme2"
     "x86: 16 CPUs|$X86 --cpus 16 --suites normal"
     "x86: RAM above 4 GiB|$X86 --memory 6G --suites normal,display,net,vfs,fill"
-    "x86: one CPU|$X86 --cpus 1 --suites smp,isolation,heap,services"
+    "x86: one CPU|$X86 --cpus 1 --suites smp,isolation,heap,services,ladybird_kernel"
     "x86: AVX state|$X86 --cpu-model max --suites busy,smp"
     "x86: AVX state, one CPU|$X86 --cpu-model max --cpus 1 --suites busy,smp"
     "x86: no PIT|$X86 --machine pit=off --suites normal,busy"
@@ -116,7 +116,7 @@ A64_GROUPS=(
     "aarch64: boot and fault containment|python3 tests/aarch64_smoke.py"
     # The image written to a stick, booted from xHCI, its log partition read on the host (000-KRN-0336): GitHub alone ran it.
     "aarch64: USB image|python3 scripts/make_usb_image.py --arch aarch64 --no-build --force && python3 tests/usb_image_smoke.py --arch aarch64"
-    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,ehci,ohci,devicetree,efivar,nnd"
+    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,ehci,ohci,devicetree,efivar,nnd,ladybird_kernel"
     # The tools as aarch64's virt shows them: a 37-row screen, a VirtIO tablet, BOOTAA64.EFI (000-APP-0137, 000-KRN-0240).
     "aarch64: tools|$A64 --suites tools,iso"
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"
@@ -172,9 +172,9 @@ cd "${TREE:-$ROOT}" || exit 2
 # Missing tools are reported up front, not as a failure in the middle of the run.
 missing=()
 for tool in cargo rustup python3 mcopy mkfs.fat qemu-img swtpm; do command -v "$tool" >/dev/null || missing+=("$tool"); done
-want host && { command -v java >/dev/null || missing+=(java); } # the models (TLC) only
+want host && selected "models (TLC)" && { command -v java >/dev/null || missing+=(java); } # "build (x86)" is of the host part too, and a machine that only builds has no Java (000-KRN-0435)
 SSHD_PATH=${MIND_SSHD:-/usr/sbin/sshd}
-want host && { [[ $SSHD_PATH == /* && -f $SSHD_PATH && -x $SSHD_PATH ]] || missing+=("sshd (openssh-server or MIND_SSHD: $SSHD_PATH)"); } # the SSH client's host tests (351-NET-0026)
+want host && { selected "host tests" || selected "host tests, crates"; } && { [[ $SSHD_PATH == /* && -f $SSHD_PATH && -x $SSHD_PATH ]] || missing+=("sshd (openssh-server or MIND_SSHD: $SSHD_PATH)"); } # the SSH client's host tests (351-NET-0026)
 { want x86 || want host; } && { command -v qemu-system-x86_64 >/dev/null || missing+=(qemu-system-x86_64); [[ -f $OVMF ]] || missing+=("$OVMF"); }
 want aarch64 && { command -v qemu-system-aarch64 >/dev/null || missing+=(qemu-system-aarch64); [[ -f /usr/share/AAVMF/AAVMF_CODE.fd ]] || missing+=(AAVMF); }
 want host && selected "host tests" && { PATH=$HOST_TESTS_PATH python3 -c 'import tomllib' 2>/dev/null || missing+=("Python 3.11 or later (tomllib): sudo scripts/setup_build_env.sh --only python $(id -un)"); } # scripts/models.py and tests/models_host.rs; "build (x86)" of the host part does not need it

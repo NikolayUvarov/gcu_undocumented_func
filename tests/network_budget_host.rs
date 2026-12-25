@@ -52,6 +52,16 @@ mod tests {
     }
 
     #[test]
+    fn an_absent_card_is_asked_at_once_and_then_each_second() {
+        // 000-NET-0138: a stack started 0.2 s after the kernel asks then, not at the machine's first whole second.
+        assert!(turn::look(None, 200));
+        assert!(!turn::look(Some(200), 201) && !turn::look(Some(200), 1199));
+        assert!(turn::look(Some(200), 1200));
+        // A card gone since is asked at once when its last look is old, and a clock read a little behind does not ask.
+        assert!(turn::look(Some(200), 90_000) && !turn::look(Some(5000), 4999));
+    }
+
+    #[test]
     fn slow_calls_share_one_budget_and_an_expired_call_never_contacts_the_peer() {
         time::MS.set(10);
         let deadline = Deadline::after(10, 2000);

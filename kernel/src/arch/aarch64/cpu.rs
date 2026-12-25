@@ -283,8 +283,21 @@ pub unsafe fn reschedule() { asm!("svc #0"); }
 pub unsafe fn wait_for_interrupt() { asm!("msr daifclr, #2", "wfi", "msr daifset, #2"); }
 pub unsafe fn disable_interrupts() { asm!("msr daifset, #2"); }
 pub unsafe fn halt_here() -> ! { asm!("msr daifset, #0xf"); loop { asm!("wfi"); } }
+/// Code copied to [start, start + len) reaches the point of unification, where instruction fetch finds it; `code_written`
+/// follows (000-KRN-0436). Not needed where the CPU says so (CTR_EL0.IDC); QEMU does not model it.
+pub unsafe fn code_copied(start: usize, len: usize) {
+    let ctr: usize;
+    asm!("mrs {}, ctr_el0", out(reg) ctr);
+    if ctr & 1 << 28 != 0 { return; }
+    let line = 4 << (ctr >> 16 & 0xF); // DminLine, in words
+    for at in (start & !(line - 1)..start + len).step_by(line) { asm!("dc cvau, {}", in(reg) at); }
+}
 /// Code was written to memory a task will execute (program images, the exit page).
 pub fn code_written() { unsafe { asm!("dsb ish", "ic ialluis", "dsb ish", "isb"); } }
+/// User thread pointer in TPIDR_EL0, which EL0 may also write directly (650-KRN-0354).
+pub fn valid_tls(_pointer: u64) -> bool { true }
+pub unsafe fn read_tls() -> u64 { let v: u64; asm!("mrs {}, tpidr_el0", out(reg) v, options(nomem, nostack)); v }
+pub unsafe fn write_tls(pointer: u64) { asm!("msr tpidr_el0, {}", in(reg) pointer, options(nomem, nostack)); }
 
 /// What the processor offers programs (BootInfo.cpu_features): RNDR and SHA-256 when ID_AA64ISAR0_EL1 lists them.
 pub fn features() -> u64 {
