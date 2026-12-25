@@ -1,6 +1,6 @@
 # 100005-UPD-0064 — The running release is put again from its slot when the store refuses its pin as incomplete
 
-**Type:** `updater` · **Owner:** `UPD`; MOB makes it, UPD reviews · **Priority:** P1 · **Status:** in progress (2026-12-25) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-9.3, MC-12.3
+**Type:** `updater` · **Owner:** `UPD`; MOB makes it, UPD reviews · **Priority:** P1 · **Status:** on branch, host and x86 QEMU passed, UPD review before POCO (2026-12-25) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-9.3, MC-12.3
 
 **Asked by:** MOB, for [100005-MOB-0091](100005-MOB-0091-poco-kept-releases.md)
 
@@ -26,7 +26,13 @@ How the blocks were lost on the card is STO's question, not this task's.
 
 ## Acceptance criteria
 
-- [ ] A host test: a lost block of a small and of a large file, the second pin taken, both trees read back whole after a mount.
-- [ ] A second refusal ends the attempt, and the older release stays pinned.
-- [ ] The `updatestore` suite passes.
+- [x] A host test: a lost block of a small and of a large file, the second pin taken, both trees read back whole after a mount.
+- [x] A second refusal ends the attempt, and the older release stays pinned.
+- [x] The `updatestore` suite passes.
 - [ ] On the POCO: the running release kept again. MOB's run, after the review.
+
+## Progress (2026-12-25)
+
+MOB implementation `376edb801`, in fast-test `eb0b15e05`.
+[Host, updatestore and a separate damaged-record QEMU run](../docs/boards/poco-c40-retention.md#updater-recovery-on-leg9-2026-12-25)
+passed. UPD review requested in `4e62d5d51` before any paired run.

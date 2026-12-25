@@ -55,3 +55,36 @@ The two local test log SHA-256 values, in commit order, are
 and `65677cd8ca2981dc72cae0730e8b638aacb608af1fe8ec77b68c26d327945356`.
 This reproduces a possible mechanism. The failed records on the POCO
 have not been attributed to a particular file or cause.
+
+## Updater recovery on LEG9, 2026-12-25
+
+Commit `376edb801` on `08c61938b`. Both bare-metal updater targets
+built. With `rustc --edition=2021 -O -C debug-assertions=on --test`,
+`tests/updater_host.rs` passed 24 cases and `tests/blockstore_host.rs`
+passed 109 plus the separately selected 3 GiB case. The remount test
+covers two file sizes and a second refusal with both old pins intact.
+
+On the full x86-64 build, `tests/qemu_smoke.py --qemu qemu-system-x86_64
+--firmware /usr/share/ovmf/OVMF.fd --cpus 4 --suites updatestore`
+passed. Release 6 reused 154 of 156 files. Offline apply and rollback
+recovered deliberately damaged slot files. Log SHA-256
+`ef2def2d7f2ddea5aaed1a44357a82865c2e98ca77a96ebd1011d3ccff49b229`.
+
+A separate four-CPU QEMU run exercised the new branch directly.
+Use the same fixture up to release 5's first pin and stop the VM.
+On that disposable store only, call the harness's
+`damage_record(store, 33, which=12)` (first sector 430 in this run).
+Boot with the same virtual disks and test server. Check pin 1 and run
+`update fetch`. At 29.508 s the pin was incomplete. At 34.353 s the
+updater reported 156 of 156 files put again from B, 52,374,577 bytes,
+zero reused and pin 2. Boot again with networking removed. Check
+`update kept` against both original pin IDs and roots and run
+`blocks check ROOT tree` on each. Both had 160 files including metadata,
+52,391,739 bytes for 5 and 52,391,777 for 6. The slot image passed fsck.
+Log SHA-256
+`9bca6e8fd9862f762c149214cd9bf00342aa8f7f356ad225a5b478972e476c80`.
+
+This exercises the checked staging call. It does not exercise the
+paired SD56 running slot on the handset. UPD review requested in
+`4e62d5d51` before that run. No new radio or TLS behaviour is in this
+change.
