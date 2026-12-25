@@ -71,7 +71,7 @@ A recorder may split its work in two ways.
   - Any program may start one.
   - It passes only copies of capabilities it holds, into the 24 launch slots. Nothing else reaches the second program, whatever its request note asks.
 - **A worker** (`mind::process::start_worker`, the system call `WORKER_START`): a copy of the same program on another CPU, in an address space of its own. It holds exactly the capabilities passed to it.
-  - Only a program the owner names in `data/memory.conf` may start workers: the loader then starts it with `SPAWN_WORKERS`.
+  - A program the owner names in `data/memory.conf` may start workers: the loader then starts it with `SPAWN_WORKERS`. One that asks `more::WORKER` in its request note may start a single one (000-KRN-0448).
   - At most one live worker per online CPU, and two on a machine with one CPU.
   - A worker ends when its creator ends.
 
@@ -123,7 +123,7 @@ What a port can take from it:
 What it shows, round by round:
 
 1. **Lent, written, taken back.** The borrower reads the counter and the pattern. The owner then writes a new counter, and the borrower reads the new one in the same pages: they are shared, not copied. After `revoke`, the borrower's slot is empty and its range reads zeros.
-2. **The owner killed while it lends.** The borrower's next call fails (`Peer`, within about a second). The kernel has taken the lease back as `revoke` does: the borrower's slot is empty and its range reads zeros.
+2. **The owner killed while it lends.** The borrower's next call fails (`Peer`, within about a second). The kernel takes the lease back as `revoke` does: the borrower's slot is empty and its range reads zeros. It does so as it clears the ended task away, which may come after that answer: right after `Peer` the borrower was seen still holding the lease once (QEMU x86-64 without KVM, 4 CPUs, 2026-12-24). So the borrower waits for its slot to empty, 1 s at most, and says how long it took.
 
 So an owner's end, by exit or by kill, takes back what it lent (ABI 48, [205-KRN-0396](../../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done)). The owner needs no code of its own for that, and could run none, since a stop gives no notice (above). A borrower must expect its range to turn to zeros at any time, and must not take zeros for data: a call that fails with `Peer` tells it why. Before ABI 48, a kill took back nothing: the borrower kept the lease and the owner's last bytes.
 
@@ -144,7 +144,7 @@ What a native recorder finds for pictures, sound and files, format by format. Ea
 | Need | Today | Where, bounds, tests | Status |
 |---|---|---|---|
 | A JPEG still, written | baseline 8-bit YCbCr 4:2:0, quality scaled as libjpeg scales it, a restart marker each row of 16×16 blocks | `libmind/src/jpeg.rs`; `tests/jpeg_host.rs` decodes what it writes | present |
-| A JPEG read | baseline greyscale or YCbCr, any sampling, restart markers; progressive and 12-bit refused; a row of blocks at a time | `libmind/src/jpegdec.rs`; `tests/image_host.rs`, fuzzed | present |
+| A JPEG read | greyscale or YCbCr, any sampling, restart markers; baseline (`decode`) and progressive (`progressive`, or `preview` for an eighth of its size); 12-bit refused; a row of blocks at a time | `libmind/src/jpegdec.rs`; `tests/image_host.rs`, `tests/progressive_host.rs`, fuzzed | present |
 | PNG | read only: greyscale, RGB, palette, 1 to 16 bits, not interlaced | `libmind/src/png.rs`; `tests/image_host.rs` | present (read); writing it: not needed by the recorder |
 | A BMP still | written by `camera` | `camera/src/main.rs` | present, in `camera` only |
 | Motion JPEG video | AVI with one Motion JPEG stream: the header first and again at the end, the `idx1` index after the frames | `libmind/src/avi.rs`; `tests/jpeg_host.rs`; used by `record` and `camera` | present |

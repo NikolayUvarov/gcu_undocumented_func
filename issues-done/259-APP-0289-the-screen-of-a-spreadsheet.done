@@ -1,0 +1,45 @@
+# 259-APP-0289 — The screen of `calc`: editing, copies, fills, undo — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
+
+The second step of [259](../issues/259-spreadsheet.md), after [its core](259-APP-0288-the-core-of-a-spreadsheet.done): a book is seen and changed.
+
+## Problem
+
+`calc` computed, but nobody could type into it.
+
+## Plan
+
+- The screen as a library without I/O, as `edit` and `gallery` have theirs, so that keys, the mouse and what is drawn are tested on the host.
+- Every change goes through one place that keeps how to take it back.
+- What section 2 of 259's plan lists, but sorting, filtering and files, which are later steps.
+
+## Acceptance criteria
+
+- Host tests: typing, pointing, selecting, copies and cuts, fills and series, sheets and names, find and replace, the mouse.
+- Any changes undone one by one and done again give the same books, compared whole.
+- Any keys on any size of screen do not end the program.
+- A QEMU check of the program itself.
+- The documentation in both languages.
+
+## Resolution
+
+- **What can be done to a book** (`calc/src/work.rs`): each change is one step with a name, made of parts that turn a book into what it was and, turned again, back: cells of an area, rows and columns put in, a sheet, a name, how a sheet looks. Undo and redo are the same operation.
+  - The last 1000 steps are kept as far as they fit in 32 MiB, the last one always.
+  - A change that takes a sheet, rows or columns out keeps them, with all the formulas elsewhere that referred to them.
+- **Cut and paste** moves cells with everything that refers to them, whole ranges included, also to another sheet. A copy moves its own relative references.
+- **Series:** the step between the first two numbers; days, months or years between dates (from 31 January the ends of the months); a number at a text's end; anything else is repeated.
+- **What is typed** (`entry.rs`): where a formula wants a value, the arrows and the mouse point at cells instead of moving; F4 goes through the four kinds of reference; the functions that begin as the word are offered.
+- **The screen** (`screen.rs`): the columns and rows on it are lists with their places, used by drawing and by the mouse alike, so that hidden ones, those that stay and those scrolled to need nothing of their own.
+- **The core changed for it:** a sheet keeps its widths, hidden rows and what stays; a number without a format is shown with an exponent where its digits have no room in the column (1234567890123 in 10 characters: `1.2346E+12`), before it was `###`.
+- **The program** (`main.rs`) asks for the clipboard and 224 MiB, and for a stack of 1 MiB in `linker.ld`, as 0288 measured what 64 nested functions need. It is in `wm`'s menu under "Files".
+- **Found on the way:** `Key::latin()` gives nothing while Ctrl or Alt is held; shortcuts take `Key::letter()`, which is the same in the Russian layout.
+
+**Tests:**
+- `tests/calc_screen_host.rs`: 13 tests, all pass, among them 60 books of 60 random changes each, undone and done again twice and compared whole, and compared with a book typed anew; 60 000 random keys and presses on seven sizes of screen.
+- `tests/calc_host.rs`: its 19 tests pass.
+- Both architectures build without warnings (974 144 bytes on x86-64, 943 120 on aarch64).
+- The QEMU suite `edit` passes with `calc_check` in it (x86-64 on 4 CPUs without KVM, on acc-1 through Effector, 2026-12-24): a table typed in and computed, a copy through the system clipboard, a formula pointed together, undo and redo, a second sheet, days filled down, a wrong formula mended, and a changed book left only when told to.
+
+**Not checked:** a finger on a phone, a real machine, AArch64 in QEMU.
+**Limits:** the book is on no disk; [the next step](259-APP-0291-calc-opens-and-saves-files.done), in the same commit, gives it files, more memory (320 MiB) and one more test here. Enter does not go round the selected cells, as it does in other spreadsheets. A book of a million cells is computed without a word on the screen while it lasts.

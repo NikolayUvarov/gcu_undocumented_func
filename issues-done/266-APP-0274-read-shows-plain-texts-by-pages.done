@@ -1,0 +1,51 @@
+# 266-APP-0274 — `read`: plain texts, a page at a time — done
+
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** G / [266](../issues/266-a-reader-for-texts-and-books.md) · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
+
+## Problem
+
+`view` shows a file and forgets it: it has no pages, no kept place and no marks, and a Russian text in Windows-1251 or KOI8-R shows as mojibake. [266](../issues/266-a-reader-for-texts-and-books.md) plans a reader, and its first stage is plain text.
+
+## Plan
+
+- **A program `read`,** started as `read FILE`, from `fm` and from `wm`'s menu, on its own screen or in a window.
+- **Texts in UTF-8, UTF-16, Windows-1251, KOI8-R and CP866,** the encoding found from the bytes or chosen by hand.
+- **Pages:** lines the file broke at a column joined into paragraphs, words broken at a line's end in Russian and English, two columns on a wide screen.
+- **The place kept for each text,** marks, words found, going to a percentage.
+- **Its parts without system calls,** so that the next stages' formats use the same pages, search and marks.
+
+## Acceptance criteria
+
+- **Host tests:** texts in the five encodings; lines joined and verse left alone; every character of a text shown once, on pages that go on and back; the same place at any width; words found both ways; records that read back or are refused; any bytes without a crash.
+- **QEMU:** a text in Windows-1251 opened and read on, and its place kept across a restart.
+- **Docs:** a section in `docs/tools` in both languages, `read --help`, the sources recorded.
+
+## Resolution
+
+Done on 2026-12-24 on `claude/wizardly-franklin-kec1a9`. `docs/tools/README.md`, section 4.20, says how it is used; [knowledge/42](../knowledge/42-reading-plain-texts.md), what was learned and measured.
+
+- `read/src/book.rs`: what any format gives: chapters of paragraphs, a place as a chapter and a character in it.
+- `read/src/charset.rs`, `text.rs`: the encodings and the plain text as a book.
+- `read/src/hyphen.rs`, `layout.rs`, `pages.rs`: words broken, lines and pages.
+- `read/src/find.rs`, `keep.rs`: words found; what is kept of a text.
+- `read/src/view.rs`, `main.rs`: the screen and the program.
+- `third_party/hyphen/`: TeX's patterns for English (THIRD_PARTY.md). Russian words are broken by rules of our own.
+- `fm`: Enter on a `.txt` starts `read`; F3 still views. Not on the block store, whose client `read` is not given.
+- `wm`: `read` is in the menu under "Files".
+
+**What differs from 266's plan:**
+- The places are kept in `system/own/read/`, the directory the loader gives a program that asks for one ([000-KRN-0170](000-KRN-0170-a-programs-own-data-directory.done)), not in `data/apps/read/`.
+- The QEMU check is in the `edit` suite, which has a raw disk and the tools for it, not in a suite of its own.
+
+**The checks** (this track's container, x86-64):
+- `tests/read_host.rs` (11 tests), `tests/fm_host.rs` (23) and `tests/wm_host.rs` (95) pass.
+- `read_check`, new in the `edit` suite, passes in QEMU under TCG: 184 KB of Windows-1251 in two columns, words found, a page marked, the bar pressed, the machine cut off, the text opened at the same page with its mark after the next boot, another encoding, the file's own lines, Enter in `fm`.
+- Looked at by eye in QEMU: the buttons, the questions, the marks, the list of texts and a window of `wm`.
+- On the host a text of 32 MB opened in about 1 ms, and words that are not in it were looked for in 0.6 s.
+- `read` builds for x86-64 and for AArch64 with no warnings.
+
+**Not checked:** AArch64 in QEMU; a real machine; a finger on a phone's screen; Ukrainian and Belarusian texts.
+
+## Related
+
+[266](../issues/266-a-reader-for-texts-and-books.md) (the main task: FB2, EPUB, DOCX, DOC, the page view, PDF), `view` (`docs/tools/README.md` section 4.3), [257](../issues/257-full-text-editor.md) (the text editor).

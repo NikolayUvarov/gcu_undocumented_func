@@ -3,8 +3,9 @@
 // only in a run of the same slot, and only at once with the evidence of a freeze (the watchdog's, or the kernel's record
 // of a fault), else after two such runs in a row. Pure: the mark's bytes in, the decision out; init keeps the bytes in the firmware variable RUN_MARK_NAME.
 
-/// The mark's format, its first byte; version 1 was the one byte `1`, which said nothing of what was starting.
-pub const VERSION: u8 = 2;
+/// The mark's format, its first byte. Version 1 was the one byte `1`; version 2 held masks of eight bits (205-KRN-0400).
+/// Neither is read: such a mark names no service.
+pub const VERSION: u8 = 3;
 /// A start settles once it and the boot (READY) have run this long: services report no readiness of their own.
 pub const SETTLE_MS: usize = 30_000;
 /// After a safe start, how long past READY the left-out services start again, one at a time, each once the one
@@ -14,7 +15,7 @@ pub const RETURN_MS: usize = 120_000;
 /// The run's mark: the slot of the run that set it, the list's services whose start had not settled, and those
 /// suspected already by an earlier run cut short. A bit for each service of the list, in its order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mark { pub slot: u8, pub starting: u8, pub suspected: u8 }
+pub struct Mark { pub slot: u8, pub starting: u16, pub suspected: u16 }
 
 /// How the last run's mark read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,12 +24,16 @@ pub enum Read { Kept(Mark), Version(u8), Damaged }
 impl Mark {
     pub fn read(bytes: &[u8]) -> Read {
         match bytes {
-            [VERSION, slot, starting, suspected] => Read::Kept(Mark { slot: *slot, starting: *starting, suspected: *suspected }),
+            [VERSION, slot, s0, s1, p0, p1] => Read::Kept(Mark { slot: *slot, starting: u16::from_le_bytes([*s0, *s1]), suspected: u16::from_le_bytes([*p0, *p1]) }),
             [version, ..] if *version != VERSION => Read::Version(*version),
             _ => Read::Damaged,
         }
     }
-    pub fn bytes(&self) -> [u8; 4] { [VERSION, self.slot, self.starting, self.suspected] }
+    /// The version, the slot, then the two masks, little-endian.
+    pub fn bytes(&self) -> [u8; 6] {
+        let (s, p) = (self.starting.to_le_bytes(), self.suspected.to_le_bytes());
+        [VERSION, self.slot, s[0], s[1], p[0], p[1]]
+    }
 }
 
 /// What the last run's end means for this boot.
@@ -53,7 +58,7 @@ pub enum Why {
 
 /// This boot's decision: the services left out, those named in its line, those suspected for the next boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Decision { pub left_out: u8, pub named: u8, pub suspected: u8, pub why: Why }
+pub struct Decision { pub left_out: u16, pub named: u16, pub suspected: u16, pub why: Why }
 
 /// The decision after the last run: `last` none when it left no mark, `slot` this boot's, `evidence` when the
 /// watchdog restarted it or the kernel stopped it on a fault.
@@ -74,8 +79,11 @@ pub fn decide(last: Option<Read>, slot: u8, evidence: bool) -> Decision {
     }
 }
 
+/// The most services the list may hold: the masks' bits.
+pub const LIST_MAX: usize = u16::BITS as usize;
+
 /// The bit of the `index`-th service of the list.
-pub fn bit(index: usize) -> u8 { if index < 8 { 1 << index } else { 0 } }
+pub const fn bit(index: usize) -> u16 { if index < LIST_MAX { 1 << index } else { 0 } }
 
 /// Whether a start made at `started` has settled at `now`, READY having come at `ready` (none: not yet).
 pub fn settled(started: usize, ready: Option<usize>, now: usize) -> bool {
@@ -84,7 +92,7 @@ pub fn settled(started: usize, ready: Option<usize>, now: usize) -> bool {
 
 /// The next left-out service to start again, by its index in the list, the radios first (`first`, a mask of the
 /// list's radios): none before RETURN_MS past READY, or while another start has not settled.
-pub fn next_return(waiting: u8, first: u8, unsettled: bool, ready: Option<usize>, now: usize) -> Option<usize> {
+pub fn next_return(waiting: u16, first: u16, unsettled: bool, ready: Option<usize>, now: usize) -> Option<usize> {
     if waiting == 0 || unsettled || !ready.is_some_and(|ready| now >= ready + RETURN_MS) { return None; }
     let pick = if waiting & first != 0 { waiting & first } else { waiting };
     Some(pick.trailing_zeros() as usize)

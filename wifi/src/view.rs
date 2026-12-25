@@ -97,7 +97,7 @@ pub struct Wifi {
     pub demo: bool,
     /// In a window of `wm`, whose title bar already names `wifi`: the frame names only the demo.
     pub windowed: bool,
-    // Remembering was asked and the station answered that it does not remember networks: said when joined.
+    // Remembering was asked and the station answered that it cannot keep the key: said when joined.
     unkept: bool,
     retry: Option<Vec<u8>>,
     pressed: bool,
@@ -231,7 +231,7 @@ impl Wifi {
                 if link != self.link {
                     match &link {
                         Link::Joined { ssid, .. } => {
-                            self.notice = format!("Joined {}{}", shown(ssid), if self.unkept { ": the station does not remember networks yet, so it did not keep the passphrase" } else { "" });
+                            self.notice = format!("Joined {}{}", shown(ssid), if self.unkept { ": the passphrase was not kept, since keystore cannot list its networks or keeps 16 others" } else { "" });
                             self.unkept = false;
                             if self.retry.as_ref() == Some(ssid) { self.retry = None; }
                         }
@@ -542,6 +542,8 @@ impl Wifi {
             cursor = Some((bx + 2 + line.cursor_chars() - start, by + 2));
             grid.text_max(bx + 2, by + 3, if *reveal { "[x] Show password (F2)" } else { "[ ] Show password (F2)" }, width, theme.dialog);
             grid.text_max(bx + 2, by + 4, if *remember { "[x] Remember (Tab)" } else { "[ ] Remember (Tab)" }, width, theme.dialog);
+            // wifi.wit 1.5: the key is kept only once the link is up (100005-APP-0252).
+            if *remember && problem.is_none() { grid.text_max(bx + 2, by + 5, "Kept once joined; a wrong password keeps the old key", width, theme.dim); }
             if let Some(why) = problem { grid.text_max(bx + 2, by + 5, why, width, theme.error); }
             grid.text_max(bx + 2, by + 7, "[Join]  [Clear]  [Back]", width, theme.header);
             grid.text_max(bx + 2, by + 8, "Enter: join · Esc: back", width, theme.dim);

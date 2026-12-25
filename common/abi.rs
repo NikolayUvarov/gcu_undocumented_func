@@ -3,15 +3,15 @@
 
 // The UEFI bootloader passes the kernel only system service images; the loader service reads applications from disk.
 // The kernel starts only image 0 (`init`); init decides which of the others to start and what each one receives.
-pub const BOOT_IMAGES: usize = 69;
+pub const BOOT_IMAGES: usize = 71;
 // ABI 10's image array stays in the fixed prefix; later images are appended after all ABI 10 fields.
 pub const BOOT_PREFIX_IMAGES: usize = 36;
-pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "a733_gmac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "shell"];
-pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "a733_gmac.elf", "sunxi_display.elf", "sunxi_ir.elf", "sunxi_i2c.elf", "axp_pmic.elf", "sunxi_spi.elf", "spi_nor.elf", "sunxi_ths.elf", "spmi_pmic.elf", "pmic_keys.elf", "nvt_ts.elf", "unred.elf", "msgd.elf", "shell.elf"];
+pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "a733_gmac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "a733_npu", "aic8800", "shell"];
+pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "a733_gmac.elf", "sunxi_display.elf", "sunxi_ir.elf", "sunxi_i2c.elf", "axp_pmic.elf", "sunxi_spi.elf", "spi_nor.elf", "sunxi_ths.elf", "spmi_pmic.elf", "pmic_keys.elf", "nvt_ts.elf", "unred.elf", "msgd.elf", "a733_npu.elf", "aic8800.elf", "shell.elf"];
 // Further instances of a boot image, one per device (issue 105): `<image>#<n>` runs image `<image>` for its n-th device.
 // init starts each right after the image's first instance; netstack holds the network card drivers in slots 2 and 3.
 // sunxi_mmc#1: the H5's eMMC, always read-only, in no list of the system's disks (100004-KRN-0379).
-pub const SERVICE_INSTANCES: [&str; 8] = ["virtio_net#1", "ramdisk#1", "virtio_blk#1", "virtio_blk#2", "rtl8168#1", "ramdisk#2", "nvme#1", "sunxi_mmc#1"]; // ramdisk#1: the block store's disk without one of its own (300-KRN-0001); virtio_blk#1, #2: the second and third VirtIO disks (300-KRN-0025, 251-KRN-0031: boot, models and store on aarch64); rtl8168#1: the DEXP's second wired port (211-KRN-0187); ramdisk#2: the boot volume in memory, on a live boot (352-KRN-0268); nvme#1: the second NVMe controller, read-only (213-KRN-0282, for 213-DRV-0060)
+pub const SERVICE_INSTANCES: [&str; 9] = ["virtio_net#1", "ramdisk#1", "virtio_blk#1", "virtio_blk#2", "rtl8168#1", "ramdisk#2", "nvme#1", "sunxi_mmc#1", "sunxi_i2c#1"]; // sunxi_i2c#1: the A733's S_TWI0, its PMIC read only (205-KRN-0389); ramdisk#1: the block store's disk without one of its own (300-KRN-0001); virtio_blk#1, #2: the second and third VirtIO disks (300-KRN-0025, 251-KRN-0031: boot, models and store on aarch64); rtl8168#1: the DEXP's second wired port (211-KRN-0187); ramdisk#2: the boot volume in memory, on a live boot (352-KRN-0268); nvme#1: the second NVMe controller, read-only (213-KRN-0282, for 213-DRV-0060)
 // The largest task or endpoint quota SPAWN can delegate (16 bits): the root quota init holds (issue 171).
 pub const QUOTA_MAX: usize = 0xFFFF;
 pub const NAME_MAX: usize = 16; // task name in ps and in spawn requests
@@ -99,11 +99,32 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // and every mapping of it elsewhere becomes the borrower's own zeroed pages (205-KRN-0396).
 // ABI 49 moves SLOT_DYNAMIC to 49 for SLOT_BENCH, the shell's client of the Effector gateway badged BADGE_BENCH, which a
 // launcher may fill (100005-KRN-0415).
+// ABI 50: the ELF loader accepts one PT_TLS segment (alignment a power of two up to a page), places TlsTemplate at
+// TLS_OFFSET in the task's info page, and saves/restores the user thread pointer (FS.base on x86_64, TPIDR_EL0 on
+// aarch64), read or set by SYSCALL_THREAD_POINTER (650-KRN-0354).
+// ABI 51: threads sharing a task's address space, capability table and quotas (SYSCALL_THREAD_START, SYSCALL_THREAD_EXIT,
+// THREADS_MAX), with per-thread mailboxes above USER_MAILBOX, cross-CPU TLB shootdown across threads, whole-task fault
+// termination, and futex wait/wake on a 32-bit word (SYSCALL_FUTEX_WAIT, SYSCALL_FUTEX_WAKE, WAIT_FUTEX; 650-KRN-0355).
+// ABI 52: HEAP_MAX_BLOCKS raised to 4096 (mapping table charged to the task's quota), MEM_MAP_PRIVATE (1) for private
+// copy-on-write mappings of CAP_KIND_MEMORY, and SYSCALL_MEM_PROTECT (73, PROT_*) under W^X (264-KRN-0357).
+// ABI 53: ELF segments backed by non-contiguous frame runs/pages, read-only segments shared across live instances by
+// content SHA-256 hash (charged to the first live holder and transferred on exit, counted once in StatMemory.images), and .mind_request carried
+// in an ELF64 PT_NOTE program header (owner "MIND\0", type 1, 16-byte MINDREQ1 descriptor; 262-KRN-0356).
+// ABI 54: SPAWN_CHARGED (32) in SPAWN charges the child's image, stack, kernel structures, private memory tree and CPU
+// budget use to a live descendant task named by PID in msg[1] >> 32, ending charged children with that task (264-KRN-0358).
+// ABI 55: lazy zero pages, each mapped and charged at its first touch: a writable segment's bytes past its file data, from
+// LAZY_BSS_MIN on, and ALLOC_LAZY's ranges; MEM_DISCARD (74) drops their frames; a touch nothing can pay for ends the
+// task with EXIT_MEMORY; a revoked private mapping's uncopied pages are such pages too (000-KRN-0431).
+// ABI 56: SPAWN_RUNTIME (64) loads a second image, a runtime, at USER_RUNTIME and starts the task there with the program's
+// place in RuntimeInfo at RUNTIME_OFFSET; SYSCALL_UD_ENTRY (75) sends the task's own #UD to an entry in that runtime,
+// x86_64 only (000-KRN-0430).
+// ABI 57: SPAWN's arg2 carries an image number, by which the spawner's children share read-only segments; the kernel
+// hashes no program (000-KRN-0434).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 49;
+pub const ABI_VERSION: u32 = 57;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -142,8 +163,12 @@ pub const ABI_VERSION: u32 = 49;
 // Handoff 53: `sunxi_ths`, the Allwinner boards' thermal sensors, after `spi_nor` (100004-KRN-0371), adds one image
 // (first written as 51; renumbered above 0361's and 0359's, which landed first).
 // Handoff 54: `msgd`, the micro-messenger server, after `unred` and last before the shell (950-KRN-0425), adds one image.
-// Handoff 55: cpu_count is the AArch64 limit including the boot CPU. On x86 it counts the supplied APIC IDs (100005-KRN-0420).
-pub const BOOT_HANDOFF_VERSION: u32 = 55;
+// Handoff 55: `a733_npu`, the A733's NPU service, after `msgd` and last before the shell (178-KRN-0341 part B, for
+// 178-DRV-0154), adds one image (first written as 53; renumbered above 0371's and 0425's, which landed first).
+// Handoff 56: `aic8800`, the A733's Wi-Fi on SDC1, after `a733_npu` and last before the shell (205-DRV-0141,
+// 205-KRN-0400), adds one image (first written as 52 on the A733 bench branch; renumbered above those landed since).
+// Handoff 57: cpu_count is the AArch64 limit including the boot CPU. On x86 it counts the supplied APIC IDs (100005-KRN-0420).
+pub const BOOT_HANDOFF_VERSION: u32 = 57;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;
@@ -253,7 +278,8 @@ pub const SYSCALL_ENDPOINT_CREATE: usize = 12;
 pub const SYSCALL_SPAWN: usize = 13;
 pub const SYSCALL_CAP_DROP: usize = 14;
 pub const SYSCALL_MEM_SHARE: usize = 15;
-pub const SYSCALL_MEM_MAP: usize = 16; // an MMIO range inside the boot framebuffer's memory BAR maps write-combining on x86 (213-KRN-0271), other MMIO uncached
+pub const SYSCALL_MEM_MAP: usize = 16; // arg2: 0 shared, MEM_MAP_PRIVATE private CoW of CAP_KIND_MEMORY; MMIO in the boot framebuffer's BAR maps write-combining on x86 (213-KRN-0271)
+pub const MEM_MAP_PRIVATE: usize = 1;
 pub const SYSCALL_PORT_IN: usize = 17;
 pub const SYSCALL_PORT_OUT: usize = 18;
 pub const SYSCALL_IRQ_WAIT: usize = 19;
@@ -338,10 +364,11 @@ pub const DEVICE_STOP: usize = 0;
 pub const DEVICE_START: usize = 1;
 pub const DEVICE_REGISTERS: usize = 2;
 // Why a task ended (a watch's notice, EXIT_STATUS): EXIT_NORMAL | code << 8 (EXIT's code, 0: success, issue 166),
-// EXIT_KILLED, or EXIT_FAULT | vector << 8.
+// EXIT_KILLED, EXIT_FAULT | vector << 8, or EXIT_MEMORY.
 pub const EXIT_NORMAL: usize = 0;
 pub const EXIT_KILLED: usize = 1;
 pub const EXIT_FAULT: usize = 2; // | vector << 8
+pub const EXIT_MEMORY: usize = 3; // it touched a lazy page that its quota, a payer's or free memory did not cover (000-KRN-0431)
 // EXIT_STATUS (process control): arg1 = PID of one of the last EXIT_STATUSES tasks that ended → its reason.
 pub const SYSCALL_EXIT_STATUS: usize = 58;
 pub const EXIT_STATUSES: usize = 16;
@@ -597,10 +624,21 @@ pub const MSG_FLAG_IRQ: usize = 2;
 pub const MSG_FLAG_EXIT: usize = 4; // exit notice of a watched task (TASK_WATCH)
 
 // HEAP_MAX_BYTES is the default memory quota of a task (SPAWN); blocks are heap blocks and mappings together.
-pub const HEAP_PAGE_SIZE: usize = 4096; pub const HEAP_MAX_BLOCKS: usize = 64; pub const HEAP_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const HEAP_PAGE_SIZE: usize = 4096; pub const HEAP_MAX_BLOCKS: usize = 4096; pub const HEAP_MAX_BYTES: usize = 16 * 1024 * 1024;
 // ALLOC's arg2 holds flags: ALLOC_SMALL_PAGES maps the block in 4 KiB pages only, not 2 MiB and 1 GiB ones, as for a
 // measurement of what large pages give (262-KRN-0161, ABI 19). Any other bit refuses the call.
 pub const ALLOC_SMALL_PAGES: usize = 1;
+// ALLOC_LAZY (alone, ABI 55): a range of at most LAZY_MAX_BYTES that may exceed the quota. Each 4 KiB page is mapped, zeroed
+// and charged when it is first touched, by the program or by a call's buffer; a touch nothing can pay for ends the task
+// with EXIT_MEMORY, a call's buffer answers ERR_NO_MEMORY. MEM_PROTECT without PROT_EXEC and FREE take it as any block;
+// MEM_SHARE and MEM_DETACH refuse it. A call touches at most LAZY_BUFFER_MAX of one buffer: a longer one (STAT, TASK_LIST,
+// FAULTS) must have been touched past that (000-KRN-0431).
+pub const ALLOC_LAZY: usize = 2;
+pub const LAZY_MAX_BYTES: usize = 64 << 30; // what 4 KiB pages of one address space cover (paging.rs)
+pub const LAZY_BUFFER_MAX: usize = 64 * 1024;
+// A writable segment's whole pages past its file data are lazy when they take at least this much (an ELF's large .bss):
+// charged to the task and its payers as they are touched, not to the spawner at the start.
+pub const LAZY_BSS_MIN: usize = 2 * 1024 * 1024;
 // The largest program image: the span of its loaded segments (a large .bss included) and its file, read whole (262-KRN-0292).
 // The image's pages are charged to the spawner's memory quota, as before; the window above it starts past this bound.
 pub const IMAGE_MAX: usize = 512 * 1024 * 1024;
@@ -615,13 +653,16 @@ pub const SHARED_MAX_BYTES: usize = 256 * 1024 * 1024;
 // Program loader: idl/loader.wit (list, run with arguments). Legacy adapter until loader v1: CALL on SLOT_LOADER with
 // the program name packed into msg[2..4] and an optional endpoint for the child's INIT slot; reply msg[2] = PID or error.
 
-// SPAWN (requires the spawn privilege): arg1/arg2 = name, msg[0] = image memory capability or SPAWN_BOOT | boot image
+// SPAWN (requires the spawn privilege): arg1 = name, arg2 = its length | image number << 32, msg[0] = image memory capability or SPAWN_BOOT | boot image
 // index (boot images need the platform privilege), msg[1] = ELF length | PID << 32 (SPAWN_FOREGROUND), msg[2] = address of a Grant array,
 // msg[3] = grant count | SPAWN_* flags << 8 | child task quota << 16 | child endpoint quota << 32 | child memory quota in
 // MiB << 48 (0: HEAP_MAX_BYTES, SPAWN_MEMORY_ALL: the spawner's). The quotas are taken
 // from the spawner's (MC-3.13): a spawner's live children each reserve 1 + their task quota of its task quota, and their
 // endpoint quotas plus the endpoints it created count against its endpoint quota. Each grant copies the spawner's capability into a child slot;
 // endpoint rights are narrowed by the mask, reply capabilities are not transferable.
+// The image number (ABI 57, 000-KRN-0434): children one task started from memory with the same number share their
+// read-only segments while one of them runs, so the spawner gives one number to one content alone; 0 shares nothing. An
+// image whose read-only segments lie elsewhere than those kept under its number is refused with ERR_INVALID.
 pub const SPAWN_BOOT: usize = 1 << 63;
 // Memory quota (issue 150): private memory (heap blocks, memory objects) of a task and its live descendants is charged
 // to it and to every spawner above; a child's quota is at most its spawner's. init's quota is the frame pool.
@@ -638,6 +679,20 @@ pub const SPAWN_TEXT: usize = 8;
 // The kernel keeps the task's program (its ELF, or its boot image's index), charged with its image, so that the task may
 // start workers of it (WORKER_START, 262-KRN-0163, ABI 18). Without the flag WORKER_START answers ERR_RIGHTS.
 pub const SPAWN_WORKERS: usize = 16;
+// Charges the child's image, stack, kernel structures, private memory tree and CPU budget use to the live descendant of
+// the spawner named by PID in msg[1] >> 32, bounded by that task's memory quota, and ends the child when that task ends
+// (264-KRN-0358, ABI 54, MC-3.13). Mutually exclusive with SPAWN_FOREGROUND and SPAWN_SERVICE.
+pub const SPAWN_CHARGED: usize = 32;
+// The task runs a runtime (000-KRN-0430, ABI 56, x86_64 only): after the grants, one more 16-byte record names a memory
+// capability (u64) and the runtime's ELF length (u64). The kernel loads the runtime's segments, each with its own access,
+// as the task's own pages at USER_RUNTIME (at most RUNTIME_MAX), and starts the task at the runtime's entry with the
+// runtime's stack and TLS; the program is loaded as ever, and RuntimeInfo at RUNTIME_OFFSET names where. Not with
+// SPAWN_SERVICE or SPAWN_WORKERS; ERR_INVALID on aarch64.
+pub const SPAWN_RUNTIME: usize = 64;
+pub const RUNTIME_MAX: usize = 8 << 20;
+pub const RUNTIME_OFFSET: usize = 3632;
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)] #[repr(C)]
+pub struct RuntimeInfo { pub base: u64, pub entry: u64, pub headers: u64, pub header_count: u64, pub ud_entry: u64 } // headers: 0 if not loaded; ud_entry: UD_ENTRY's
 pub const SPAWN_GRANTS_MAX: usize = SLOT_DYNAMIC; // one for each fixed slot since ABI 27: the shell's grew past 32 (311-KRN-0190)
 // Program arguments: the SPAWN name buffer may be `name\0arguments`; the kernel copies the arguments into the child's
 // read-only info page at ARGS_OFFSET as a u16 length followed by the bytes.
@@ -905,9 +960,49 @@ pub const SYSCALL_NODE_UPDATE: usize = 66;
 // within 2 % (ERR_INVALID otherwise) and leaves 8N1; ERR_IO when the UART stays busy. The console (index 0) takes 0 alone.
 // Either way the reply's arg2 holds the overruns of its line and msg[2] the bytes lost past its receive ring since it opened.
 pub const SYSCALL_CONSOLE_RATE: usize = 67;
+// THREAD_POINTER (ABI 50, 650-KRN-0354): arg2 = TLS_SET sets the calling context's user thread pointer to arg1
+// (FS.base on x86_64, where arg1 >= 1 << 47 answers ERR_INVALID; TPIDR_EL0 on aarch64) and returns arg1;
+// arg2 = TLS_GET (with arg1 = 0) reads and returns the current thread pointer. Saved and restored on every switch.
+pub const SYSCALL_THREAD_POINTER: usize = 68;
+pub const TLS_SET: usize = 0;
+pub const TLS_GET: usize = 1;
+// THREAD_START (ABI 51, 650-KRN-0355): arg1 = entry, arg2 = 16-byte aligned user stack top, msg[0] = argument (passed in
+// rdi/x0; the thread's own mailbox address USER_MAILBOX + index * 4096 is passed in rsi/x1 and returned in arg2),
+// msg[1] = initial thread pointer, msg[2] = 0 or 4-byte aligned clear_tid u32 address (zeroed and woken on THREAD_EXIT),
+// msg[3] = 0 -> thread ID. Shares the task's address space, capabilities and memory/CPU quotas; up to THREADS_MAX live
+// threads per task (initial thread included). A fault in any thread terminates the whole task (MC-6.1).
+pub const SYSCALL_THREAD_START: usize = 69;
+// THREAD_EXIT (ABI 51, 650-KRN-0355): arg1 = 0 -> ends the calling thread (or the task if it is the last live thread).
+pub const SYSCALL_THREAD_EXIT: usize = 70;
+// FUTEX_WAIT (ABI 51, 650-KRN-0355): arg1 = 4-byte aligned readable user u32 address, arg2 = expected u32,
+// msg[0] = timeout in nanoseconds (0: none) -> 0 when woken, ERR_BUSY if *arg1 != expected, ERR_TIMEOUT on expiry.
+pub const SYSCALL_FUTEX_WAIT: usize = 71;
+// FUTEX_WAKE (ABI 51, 650-KRN-0355): arg1 = 4-byte aligned readable user u32 address, arg2 = max waiters -> woken count.
+pub const SYSCALL_FUTEX_WAKE: usize = 72;
+pub const THREADS_MAX: usize = 64;
+// MEM_PROTECT (ABI 52, 264-KRN-0357): arg1 = page-aligned address in the caller's heap/mapping window, arg2 = page-aligned
+// byte length (> 0), msg[0] = PROT_* -> 0. PROT_WRITE | PROT_EXEC is always refused with ERR_RIGHTS (MC-3.3 W^X).
+pub const SYSCALL_MEM_PROTECT: usize = 73;
+// MEM_DISCARD (ABI 55, 000-KRN-0431): arg1 = page-aligned address in one lazy range, arg2 = page-aligned byte length (> 0) -> 0.
+// The range stays and reads as zeroes again; its frames go back and leave the task's quota.
+pub const SYSCALL_MEM_DISCARD: usize = 74;
+// UD_ENTRY (ABI 56, 000-KRN-0430, x86_64 only): arg1 = an address in the task's runtime (SPAWN_RUNTIME), or 0 -> 0. Then
+// an invalid opcode outside the runtime copies the thread's 22 saved words (r15 to rax, vector, error, rip, cs, rflags,
+// rsp, ss) to UD_SAVE_OFFSET in the thread's mailbox page and resumes the thread at arg1 with that page's address plus
+// UD_SAVE_OFFSET in rdi, its stack pointer unchanged and rflags 0x202; one inside the runtime ends the task as ever.
+pub const SYSCALL_UD_ENTRY: usize = 75;
+pub const UD_SAVE_OFFSET: usize = 2048;
+pub const PROT_NONE: usize = 0;
+pub const PROT_READ: usize = 1;
+pub const PROT_WRITE: usize = 2;
+pub const PROT_EXEC: usize = 4;
 // A worker's info page holds at WORKER_OFFSET its index (1, 2, ...; 0 in a task that is no worker), then its argument
 // word, a u64 each.
 pub const WORKER_OFFSET: usize = 3584;
+// A task's info page holds at TLS_OFFSET its ELF PT_TLS template (ABI 50, 650-KRN-0354); memsz is 0 without PT_TLS.
+pub const TLS_OFFSET: usize = 3600;
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)] #[repr(C)]
+pub struct TlsTemplate { pub vaddr: u64, pub filesz: u64, pub memsz: u64, pub align: u64 }
 pub const TEXT_CLOSE: usize = 1;
 pub const TEXT_QUEUE: usize = 4096;
 pub const TEXT_WAIT_MS: u64 = 1000;
@@ -933,7 +1028,7 @@ pub const STAT_LINE_BYTES: usize = 496;
 #[derive(Clone, Copy, Default, Debug)] #[repr(C)] pub struct StatHeader { pub version: u32, pub record_size: u32, pub count: u32, pub total: u32 }
 // What a task waits for (StatTask.wait); wait_on is the endpoint index, IRQ line or the server's PID.
 pub const WAIT_NONE: u8 = 0; pub const WAIT_SEND: u8 = 1; pub const WAIT_RECEIVE: u8 = 2; pub const WAIT_REPLY: u8 = 3;
-pub const WAIT_SLEEP: u8 = 4; pub const WAIT_IRQ: u8 = 5; pub const WAIT_FLUSH: u8 = 6; pub const WAIT_EXITED: u8 = 7; pub const WAIT_RUNNING: u8 = 8;
+pub const WAIT_SLEEP: u8 = 4; pub const WAIT_IRQ: u8 = 5; pub const WAIT_FLUSH: u8 = 6; pub const WAIT_EXITED: u8 = 7; pub const WAIT_RUNNING: u8 = 8; pub const WAIT_FUTEX: u8 = 9;
 #[derive(Clone, Copy, Default, Debug)] #[repr(C)] pub struct StatTask {
     pub pid: u64, pub parent: u64, pub name: [u8; NAME_MAX], pub wait: u8, pub cpu: u8, pub service: u8, pub screen: u8, pub wait_on: u32,
     pub run_ns: u64, pub runs: u64, pub ticks: u64, pub calls: u64, pub sends: u64, pub receives: u64, pub started_ns: u64,

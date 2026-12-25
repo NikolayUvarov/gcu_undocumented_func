@@ -13,6 +13,8 @@ pub const DEFAULT_HOLD_S: u32 = 30;
 pub const MAX_HOLD_S: u32 = 600;
 /// How long the borrower stays after its owner ended, so its log can be read.
 pub const LINGER_S: u32 = 60;
+/// How long the borrower waits for the kernel to take back what an ended owner lent.
+pub const REVOKED_WITHIN_MS: usize = 5000;
 
 // The borrower's calls.
 pub const ASK: usize = 1; // lend me the pages

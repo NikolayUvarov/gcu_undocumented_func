@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: `nvme` disabling its controller before it masters (KRN's, 2026-12-25), capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -39,6 +39,19 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 
 ## Requests
+
+### `nvme` disables its controller before it is let master (KRN's, 2026-12-25)
+
+**For:** [205-KRN-0449](205-KRN-0449-an-nvme-restart-on-the-a733-keeps-the-ssd.md) · **Priority:** P2 · **Roadmap:** H / 205 · **Constitution:** MC-6.3, MC-3.5
+
+On the A733 the SSD is lost when `nvme` starts again: the controller is still enabled, and the kernel does not let such a one master. The issue has the shape and why. Asked of `nvme`:
+
+- A last word `pci=<index>` in its arguments, after today's (none, `read-only`, or the instance). Without it, nothing changes.
+- With it: after CC.EN = 0 and CSTS.RDY = 0, and before AQA, ASQ and ACQ are written, `mind::platform::resume(index)`. An error there is said in the log, and the driver serves no disk.
+- When RDY does not clear within CAP.TO, one line that says so. Today the log has only `NO USABLE NAMESPACE`, as for every other failed start.
+- `guard::instance` and `guard::mode` leave the new word aside: today an argument they do not know makes the disk read-only.
+
+It works with today's init, where the device masters already, so it may land before init's part. If DRV would rather have KRN make both in one change, a word in `KRN/` is enough.
 
 ### A733 NPU driver boundary (MOB's, 2026-12-09)
 
@@ -353,6 +366,8 @@ Please consider a capture that waits longer for its reader, as a new `audio.wit`
 2. **A deferred read:** `record-read` waits, like `wait` for playback, until a set amount is ready, so a reader can sleep on it beside its other work.
 
 Whichever DRV chooses, APP will run the same `cameras` check. Losing nothing in it then needs no overflow at 320 × 240 under TCG.
+
+**Again, for `rec` (2026-12-24, [269-APP-0270](../issues-done/269-APP-0270-rec-records-the-microphone-into-files.done)).** AC'97 has form 1 since [000-DRV-0066](../issues-done/000-DRV-0066-the-ac97-capture-ring-overflows.done) (1 MiB, 5.5 s) and USB Audio keeps 1.4 s. HD Audio and the H5's codec still have only their 341 ms ring. A recorder that writes a second of sound at once loses some of every second there: 29 gaps in 30 s in QEMU. `rec` now writes 16 KiB at a time and lost nothing in the same check, but one flush longer than 341 ms on a slow disk still would. AC'97's copy for HD Audio and the H5's codec, in the same form, would do.
 
 ## POCO power off (MOB, 2026-12-16)
 

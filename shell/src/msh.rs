@@ -60,6 +60,8 @@ impl ShellHost<'_> {
         if matches!(crate::redirect::split(line), Ok(Some(_))) && !self.allowed("files") { return Err(String::from("> needs `requires: files` in the script")); }
         let shell = &mut *self.shell;
         let outer = shell.term.capture.replace(Vec::new());
+        let within = shell.captured;
+        shell.captured |= keep;
         let before = (shell.console, shell.focused);
         shell.command(line.as_bytes());
         // A program it started runs to its end (a console program) or until it leaves the foreground. The shell's loop
@@ -90,6 +92,7 @@ impl ShellHost<'_> {
             break;
         }
         let bytes = core::mem::replace(&mut shell.term.capture, outer).unwrap_or_default();
+        shell.captured = within;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if !keep { for &byte in &bytes { shell.term.print_char(byte); } shell.term.render(None); }
         if let Some(reason) = text.lines().find_map(|l| l.strip_prefix("ERROR: ")) { return Err(reason.to_string()); }
@@ -99,6 +102,7 @@ impl ShellHost<'_> {
             Some(Exit::Code(code)) => Err(alloc::format!("{} exited with {}", word, code)),
             Some(Exit::Killed) => Err(alloc::format!("{} was stopped", word)),
             Some(Exit::Fault(vector)) => Err(alloc::format!("{} ended with a fault (vector {})", word, vector)),
+            Some(Exit::Memory) => Err(alloc::format!("{} touched memory past its quota", word)),
         }
     }
 }

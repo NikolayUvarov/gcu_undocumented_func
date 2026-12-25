@@ -42,6 +42,22 @@ Without a writable `data/`, its key would be new at each boot, so the hub would 
   - The form lays its labels above their values under 40 columns.
   - Not done: taps on its rows (item 3, with [100005-APP-0197](100005-APP-0197-wms-touch-mode.md)'s gestures) and the on-screen keyboard (0197, item 5); the QEMU check at 720 x 1650 and 1650 x 720 (waits for a phone-sized mode in QEMU, [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md)).
   - Evidence: QEMU (TCG, x86-64, in this session's container), 2026-12-16, the `hub` suite's new check (also `--suites hubwindow`), at QEMU's 1280 x 800 with a local `tools/mindhub` on the host: a request typed in `improve window` in `wm` and filed by Submit, `Filed as request #1` shown and its title at the hub; a second refused by band 0's one request a day, the form kept and not called sent; with the hub stopped, kept as a draft and said not sent; the window opened again read the draft back, and Drop dropped it; one request at the hub. Host tests: `tests/improve_host.rs`, 12 tests, pass (`new_request_tests`: a request typed, checked and submitted; each field checked as `improve new` checks it; a draft kept, read back, left and dropped; the form on a phone's grid in both turns). Not tested yet: phone sizes in QEMU.
+- **2026-12-23: item 3, the window by touch, and item 4 for the window,** in `improve/app/src/window.rs`, `newform.rs` and `main.rs` ([docs/hub/improve.md](../docs/hub/improve.md), section 5, version 7).
+  - `improve window` now takes the pointer's events as well as keys. A tap is a press let go on the cell where it went down; it does what its place does:
+    - in the list, a request's row opens it;
+    - on the bottom rows, a key's name or its words press that key (`n new`, `Esc back`, `a answer #2`, `Enter send`, `Tab next`); ↑ ↓ ← → are a key each;
+    - in the form, a field's label or value chooses it, a choice's `<` turns it back and the rest of it on, and `[ Submit ]` and `[ Drop ]` act as Enter on them.
+  - So every action of the window has a tap as well as a key (item 4, for the window; the console commands keep their keys).
+  - The keys take as many rows as they need, so none is cut at a narrow window's edge; before, a request's keys were cut at 40 columns.
+  - A move with the button down scrolls the list or the request by the rows moved, and is no tap. That is what `wm`'s touch mode gives the window for a finger's swipe on it ([100005-APP-0197](100005-APP-0197-wms-touch-mode.md), item 4). The wheel scrolls three rows a step. In the list the choice stays on the rows shown, which stay where a drag left them until a key moves the choice off them.
+  - The text is typed on a keyboard or `wm`'s on-screen one (0197, item 5): `improve` needs nothing of its own for that.
+  - **Host tests** (`tests/improve_host.rs`): 15 pass on this cloud container (x86-64 Linux host, `rustc --edition=2021 -C debug-assertions=on --test`), 3 of them new:
+    - taps on a row, the status line, each key the list's and a request's rows name, ↑ and ↓, and the typed line's Backspace and Enter;
+    - a drag of the list and of a request, a move within a cell still a tap, a drag back where it began no tap, and the wheel within the list's ends;
+    - the form by taps at 72 × 14 and at 30 × 24, where labels stand above their values: the kind turned both ways, the title chosen and typed, Submit with no text refused and the text chosen, the visibility turned, `Tab next`, Submit and Drop.
+    - The request test now expects its keys on three rows at 40 columns.
+  - **QEMU** (TCG, x86-64, 4 CPUs, OVMF, this cloud container; an image built from this change's code): the `hubwindow` check, now with QEMU's VirtIO tablet, rc 0. The second request is reached by clicks: a request's row opened it, `Esc back` went back, `n new` opened the form, the title's label chose the title and `[ Submit ]` sent it. The hub refused it by band 0's bound as before. At 1280 × 800 `wm` is not in touch mode, so the clicks reach `improve` as they come: this checks `improve`'s taps, not `wm`'s gestures, which 0197's own checks cover.
+  - **Not done:** the check at 720 × 1650 and 1650 × 720 in QEMU (it waits for a phone-sized mode, [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md)), and the phone. The window's rows are one cell high, as `improve` cannot know it is in touch mode; how well a finger hits them on the POCO is for MOB's run.
 
 ## Related
 

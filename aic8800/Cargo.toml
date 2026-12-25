@@ -1,0 +1,19 @@
+[package]
+name = "aic8800"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+# libmind for the driver on its target; the protocol, data path and radio build on the host too (205-DRV-0141).
+[target.'cfg(target_os = "none")'.dependencies]
+libmind = { path = "../libmind" }
+
+[dependencies]
+dot11 = { path = "../dot11" }
+wpa = { path = "../wpa" }
+zeroize = { version = "1", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = 3

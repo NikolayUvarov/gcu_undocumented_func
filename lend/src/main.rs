@@ -133,9 +133,12 @@ fn borrower() {
             Ok(_) => { mind::time::sleep(100); }
             Err(Error::Other(ERR_TIMEOUT)) => {}
             Err(error) => {
-                let kept = mind::dev::cap_info(RECEIVE).0 != 0;
-                mind::println!("[LEND] BORROWER: THE OWNER ENDED ({:?}) AFTER {} MS; SLOT {} {}; THE RANGE READS {}", error, uptime_ms() - waiting,
-                               RECEIVE, if kept { "STILL HOLDS THE LEASE" } else { "EMPTY" }, reads(map.as_slice()));
+                // The kernel takes the lease back when it clears the ended task away, which may be after this answer (205-KRN-0396).
+                let ended = uptime_ms();
+                let mut kept = mind::dev::cap_info(RECEIVE).0 != 0;
+                while kept && uptime_ms() - ended < REVOKED_WITHIN_MS { mind::time::sleep(1); kept = mind::dev::cap_info(RECEIVE).0 != 0; }
+                mind::println!("[LEND] BORROWER: THE OWNER ENDED ({:?}) AFTER {} MS; SLOT {} {}, {} MS LATER; THE RANGE READS {}", error, ended - waiting,
+                               RECEIVE, if kept { "STILL HOLDS THE LEASE" } else { "EMPTY" }, uptime_ms() - ended, reads(map.as_slice()));
                 break;
             }
         }

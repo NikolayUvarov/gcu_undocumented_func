@@ -1,0 +1,54 @@
+# 269-APP-0272 — `rec`: recordings in FLAC — done
+
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** G / [269](../issues/269-a-voice-recorder.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+An hour of `rec`'s WAV in one channel is 346 MB, in two 691 MB. [269](../issues/269-a-voice-recorder.md) asks for FLAC, which keeps every sample in fewer bytes. The repository has a decoder ([268-APP-0253](268-APP-0253-a-flac-decoder.done)) and no encoder.
+
+## Plan
+
+- **An encoder** in `libmind`, from RFC 9639: 16-bit sound of one or two channels, a block at a time as it comes.
+- **`rec` writes FLAC when the user chooses it,** with the promises it makes for WAV: on the disk every second, completed after a cut, split with nothing lost between, played from any place in the list.
+- **WAV stays the default** until the user chooses.
+
+## Acceptance criteria
+
+- **Host tests:**
+  - what goes in comes out of `mind::flac` sample for sample, for silence, tones, noise, clipping and every short length;
+  - the head's length, block sizes and MD5 are right;
+  - a recording cut after any second, with the write after it torn, keeps all but the last second;
+  - a file is read from any place, and past damaged blocks with all else in its place.
+- **A decoder of someone else** gives the same samples.
+- **QEMU:** a known sound recorded in FLAC and got back byte for byte by a decoder that shares nothing with ours; played from the list; the choice remembered; a killed recording completed.
+
+## Resolution
+
+Done on 2026-12-24 on `claude/wizardly-franklin-kec1a9`. `docs/tools/README.md`, section 4.19, says how it is used.
+
+- `libmind/src/flacenc.rs` (`mind::flacenc`): the encoder. [knowledge/31](../knowledge/31-flac-decoding.md) says how it chooses, and gives its sizes beside FFmpeg's.
+- `libmind/src/md5.rs` (`mind::md5`): MD5 of the samples as they come, for STREAMINFO.
+- `libmind/src/flac.rs`: the decoder of one frame is taken out of the decoder of a whole file (`Frames`), so that `rec` reads a file a window at a time. `play` uses it as before.
+- `rec/src/stream.rs`: a FLAC file read from any place; what the file is by its head; its last whole block.
+- `rec/src/tape.rs`: the recording under way, now in either kind.
+- `rec/src/main.rs`, `view.rs`, `names.rs`, `shelf.rs`: `--format`, F in the list and `rec.conf`; names that end with `.flac`. Two recordings of one name and different kinds are refused, because their marks would share a file.
+
+**What differs from WAV:**
+- A pause leaves up to 85 ms (less than a block) unwritten until the recording goes on or stops, since only a stream's last block may be short.
+- A file completed after a cut has no MD5 in its head: that would take decoding all of it.
+- A file with no whole block in its last megabyte is left as it is, and the log says so. It is not removed.
+
+**The checks** (this track's container, x86-64):
+- `tests/flacenc_host.rs` (5 tests), `tests/rec_host.rs` (19), `tests/flac_host.rs` (10) and `tests/play_host.rs` (31) pass.
+- FFmpeg 6.1.1 decoded what the encoder made of ten sound files byte for byte.
+- `rec_flac_check`, new in the `audio` suite, passes in QEMU under TCG: 12 s of tones in two files, 17 % of their bytes in WAV; played with no underrun; a killed recording completed with 6.3 s.
+- `rec` and `play` build for x86-64 and for AArch64 with no warnings.
+- The whole suites `tablet`, `wm` and `audio` run after this commit. Their result is recorded in [269](../issues/269-a-voice-recorder.md).
+
+**Mended on the way:** the `tablet` suite pressed a fixed row of `wm`'s menu for `play`, and `rec` in the menu since [269-APP-0270](269-APP-0270-rec-records-the-microphone-into-files.done) had moved it. The check now finds the row on the screen.
+
+**Not checked:** AArch64 in QEMU, a real microphone, a real disk, a real power cut, and the files in a player on another system.
+
+## Related
+
+[269-APP-0271](269-APP-0271-rec-plays-renames-and-keeps-its-recordings.done) (the list), [268-APP-0253](268-APP-0253-a-flac-decoder.done) (the decoder), [268](../issues/268-an-audio-player.md) (`play`).

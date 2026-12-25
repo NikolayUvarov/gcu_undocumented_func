@@ -174,6 +174,8 @@ def test_a_pool_takes_the_longest_first():
     # Each machine's load once, before the gate; and how long each lane worked, after it.
     endpoints[0]["load"] = {"cpu_cores": 16, "load_percent": 7.8}
     assert land.machine_loads(["x32", "x32-2", "pcu"], endpoints) == {"x32": "16 cores, 8% busy", "pcu": "? cores, load unknown"}
+    assert "pcu" in land.KEPT_OFF["x86: an update from the previous release"]  # it builds that release too: an hour there
+    assert "pcu" in land.KEPT_OFF["x86: reproducible build"]  # two builds from nothing: more than two hours there (round 258)
     results = [{"lane": "x32", "seconds": 600}, {"lane": "x32", "seconds": 300}, {"lane": "pcu", "seconds": 120}, {"lane": "-", "seconds": 0}]
     assert land.lane_minutes(results) == {"x32": (15, 2), "pcu": (2, 1)}
 

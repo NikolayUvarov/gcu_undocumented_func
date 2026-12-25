@@ -1,6 +1,6 @@
 # 267 — The camera application and a gallery: photos and videos taken, browsed, viewed and played
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (planned, 2026-12-13) · **Blocked by:** — for the gallery and the application on the synthetic source; a real camera through [158](158-video-capture.md)'s UVC driver (`KRN`) and the boards' own cameras (`MOB`); sound in videos through `audio_gw` (`DRV`) · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-11.3, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (steps 1 to 3 done, 2026-12-24) · **Blocked by:** — for the player; a trial with a real camera through [158](158-video-capture.md)'s UVC driver, and the boards' own cameras (`MOB`); the camera's controls in `video.wit` (`KRN`) · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-4.1, MC-5.1, MC-11.3, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-12-13, at the maintainer's request: an application to control the camera, for photos and videos, and a gallery.
 
@@ -60,6 +60,21 @@
 3. the player for `camera`'s and `record`'s AVIs;
 4. a real camera, as soon as 158's UVC driver is in `main`;
 5. sound in videos, GIF and WebP, and the camera's controls.
+
+**Progress.**
+- **Step 1 is done** ([267-APP-0281](../issues-done/267-APP-0281-gallery-shows-the-pictures-on-the-disk.done), 2026-12-24): `gallery` with the grid, the viewer, a slide show, names and the trash. Its thumbnails are in the program's own directory, `system/own/gallery/`, and not under `data/apps/`.
+- **Left of the gallery, besides GIF and WebP:**
+  - a turn given by hand kept for the next time;
+  - several pictures marked and thrown away or copied at once, copying to another disk, opening with another program;
+  - a trackpad's pinch;
+  - the next picture decoded ahead;
+  - tiles and buttons of a size for a finger on a phone's screen.
+- **Step 2 is done** ([267-APP-0282](../issues-done/267-APP-0282-camera-takes-photos-and-videos.done), 2026-12-24): `camera` without a file is an application with photo and video modes, a shutter, a timer, JPEG photos with EXIF and videos with the microphone's sound, each with a `.json` beside it, on the synthetic source. `gallery` finds its photos in the QEMU check. The microphone's sound, a part of step 5, came with it.
+- **Step 3 is done** ([267-APP-0283](../issues-done/267-APP-0283-gallery-plays-videos.done), 2026-12-24): `gallery` lists and plays Motion JPEG videos in AVI with their sound, those of `camera` and `record` and of other writers.
+- **JPEGs are decoded twice as fast or more** ([267-APP-0284](../issues-done/267-APP-0284-jpegs-decoded-faster.done), 2026-12-24), pixel for pixel as before: a video of 1920 × 1080 at 30 frames a second is now within reach of one core of a 2.1 GHz Xeon.
+- **The whole suites on all of it** (2026-12-24, merged with `main` of round 257 and with 257-APP-0287; QEMU x86-64 without KVM, 4 CPUs): `edit`, `tools`, `shell`, `tablet`, `wm`, `audio`, `vfs`, `store`, `normal` and `cameras` pass.
+- **Left of the player:** the parts of an OpenDML file after its first gigabyte, other codecs, a faster and a slower speed.
+- **Left of the application:** the camera's controls; a trial with a real camera and a real microphone; buttons of a size for a finger on a phone's screen.
 
 **Budgets:** the gallery's memory and its cache are its own quotas (MC-5.1). The cache is cut oldest first when full, and says so.
 
