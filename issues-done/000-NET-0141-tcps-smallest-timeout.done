@@ -1,6 +1,5 @@
-# 000-NET-0141 — TCP repeats a lost segment after 1 s at the soonest
-
-**Type:** `netstack` · **Owner:** `NET` · **Priority:** P2 · **Status:** open (2026-12-25) · **Blocked by:** MOB's word on a repeat in `wcn` · **Roadmap:** H / 100005 · **Constitution:** MC-12.1
+# 000-NET-0141 — TCP repeats a lost segment after 1 s at the soonest — done
+**Type:** `netstack` · **Owner:** `NET` · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** MOB's word on a repeat in `wcn` · **Roadmap:** H / 100005 · **Constitution:** MC-12.1
 
 **Found by:** NET, while answering MOB on the POCO's 7-second gap
 
@@ -37,9 +36,20 @@ Two smoltcp stacks in virtual time over a radio with the POCO's losses, a 40 KB 
 
 - [x] The wait measured on the POCO with 000-NET-0140 (A138).
 - [x] How often a frame is lost after a loss, by the time between them: MOB's B139, `NET/2026-12-25T1708Z-MOB-b139-loss-by-spacing.md`.
-- [ ] A shape chosen, with its reason here.
-- [ ] The same transfers before and after, on the POCO and on a wired card in QEMU: their time, the segments sent again, and those a peer got twice.
+- [x] A shape chosen, with its reason here: left as it is.
+- The same transfers before and after: nothing was changed, so there is nothing to compare.
+
+## Resolution
+
+**Decided on 2026-12-25: smoltcp stays as it is.** No code changed.
+
+- **Measured by MOB on the POCO** (A138, B139, with 000-NET-0140): the pauses are TCP's own waiting, to 0.5 ms. After a frame without an ACK the next one is lost in 40 to 48 % of the cases, at any distance up to seconds.
+- **A model fitted to B139** ([knowledge/55](../knowledge/55-tcp-over-a-radio-that-loses-frames.md)): a smallest timeout of 300 ms shortens a 40 KB upload from 4,061 to 3,765 ms on average, with more segments sent twice. That does not carry a patched copy of a third-party crate. It is a model and no evidence for a board.
+- **A repeat by the radio's driver** gains more in the model (2,526 ms). MOB decided against it for the POCO (`NET/2026-12-25T1726Z-MOB-0141-poco-decision.md`): a missing ACK does not show that the frame did not arrive, and the firmware gives the host no control of the repeated frame's identity over the air. It may come back with a documented repeat of the same frame by the firmware.
+- **What remains** is the cause of the spells, 100005-MOB-0057.
+
+**What followed from the measurement:** a TLS `send` gave up after 5 s, sooner than TCP's third repeat. That is [000-NET-0142](../issues/000-NET-0142-a-tls-send-holds-up-every-session.md).
 
 ## Related
 
-[100005-NET-0136](100005-NET-0136-a-held-frame-offered-to-a-busy-radio-once-a-millisecond.md), 100005-MOB-0057.
+[100005-NET-0136](../issues/100005-NET-0136-a-held-frame-offered-to-a-busy-radio-once-a-millisecond.md), 100005-MOB-0057.
