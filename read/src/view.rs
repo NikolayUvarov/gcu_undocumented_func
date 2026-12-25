@@ -9,6 +9,7 @@ use crate::charset;
 use crate::find::Hit;
 use crate::fonts::{mixed, Dots, Fonts, Way};
 use crate::keep::Kept;
+use crate::leafing::Flows;
 use crate::hyphen::Hyphens;
 use crate::layout::{Kind, Laid, Shown};
 use crate::looks::Looks;
@@ -54,8 +55,10 @@ pub enum Act {
 
 const READING: Buttons<Act> = &[("/ find", Act::Find), ("N next found", Act::Again), ("P found before", Act::Before), ("G go to %", Act::Percent), ("B back", Act::Back), ("M mark here", Act::Mark), ("L marks", Act::Marks),
     ("C contents", Act::Contents), ("O notes", Act::Links), ("E encoding", Act::Charsets), ("W lines of the file", Act::Lines), ("V fonts or cells", Act::Cells), ("F the book's fonts", Act::Fonts), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("T paper", Act::Paper), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
-const SHEETS: Buttons<Act> = &[("G go to page", Act::Percent), ("B back", Act::Back), ("M mark here", Act::Mark), ("L marks", Act::Marks), ("C contents", Act::Contents), ("O links", Act::Links), ("+ larger", Act::Larger), ("- smaller", Act::Smaller),
-    ("W width or whole", Act::Whole), ("R turn", Act::Turn), ("T paper", Act::Paper), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
+const TEXTS: Buttons<Act> = &[("/ find", Act::Find), ("N next found", Act::Again), ("P found before", Act::Before), ("G go to page", Act::Percent), ("B back", Act::Back), ("M mark here", Act::Mark), ("L marks", Act::Marks),
+    ("C contents", Act::Contents), ("O links", Act::Links), ("V the pages", Act::Cells), ("+ larger", Act::Larger), ("- smaller", Act::Smaller), ("T paper", Act::Paper), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
+const SHEETS: Buttons<Act> = &[("/ find", Act::Find), ("N next found", Act::Again), ("P found before", Act::Before), ("G go to page", Act::Percent), ("B back", Act::Back), ("M mark here", Act::Mark), ("L marks", Act::Marks), ("C contents", Act::Contents), ("O links", Act::Links), ("+ larger", Act::Larger), ("- smaller", Act::Smaller),
+    ("W width or whole", Act::Whole), ("R turn", Act::Turn), ("V text alone", Act::Cells), ("T paper", Act::Paper), ("S texts read", Act::Shelf), ("Q close", Act::Quit)];
 const SHELF: Buttons<Act> = &[("Enter read", Act::Take(0)), ("D forget", Act::Remove(0)), ("Q close", Act::Quit)];
 const MENU: &str = " Menu ";
 /// The button under a note.
@@ -76,10 +79,10 @@ enum Over { Nothing, Menu, Asked(Act, InputLine), List(Act, Vec<String>, ListSta
 const CELL: (usize, usize) = (8, 16);
 
 /// The text being read.
-pub struct Reading { pub title: String, pub book: Box<dyn Book>, pub pager: Pager, pub kept: Kept, pub hit: Option<Hit> }
+pub struct Reading { pub title: String, pub book: Box<dyn Book>, pub pager: Pager, pub kept: Kept, pub hit: Option<Hit>, /** What was looked for last. */ pub words: String, /** The PDF file it is the text of. */ pub flows: Option<Box<Flows>> }
 
 /// The PDF file being read.
-pub struct Leaves { pub title: String, pub sheets: Sheets, pub kept: Kept, /** What was said not to be shown of it. */ pub missing: Vec<&'static str> }
+pub struct Leaves { pub title: String, pub sheets: Sheets, pub kept: Kept, /** What was said not to be shown of it. */ pub missing: Vec<&'static str>, /** What was looked for last, and the place of what was found. */ pub words: String, pub hit: Option<Place> }
 
 /// What the pointer holds: where it was pressed and was last, whether that was on the bar, and whether it moved.
 struct Grab { from: (usize, usize), last: (usize, usize), bar: bool, moved: bool }
@@ -94,14 +97,14 @@ pub struct View {
     /// How the last page was set, as it was told.
     told: Option<Setting>,
     /// Pages of a PDF file are shown; what the pointer holds there; the fonts of their foot.
-    leaves: bool, grab: Option<Grab>, fonts: Option<Fonts>,
+    leaves: bool, grab: Option<Grab>, /** What is read is the text of a PDF file. */ pub flows: bool, fonts: Option<Fonts>,
 }
 
 impl View {
     pub fn open(info: &'static BootInfo, looks: Looks) -> Option<Self> {
         let canvas = Canvas::open(info, ((info.width * 5 / 8).clamp(320, 1200), (info.height * 3 / 4).clamp(240, 1000)), "read")?;
         let pictures = Pictures::new(under(&looks));
-        Some(Self { canvas, over: Over::Nothing, said: String::new(), looks, shelf: ListState::default(), button: Press::default(), shown: Painted::default(), below: 0, hyphens: Hyphens::new(), pictures, foot: Foot::default(), note: Default::default(), told: None, leaves: false, grab: None, fonts: None })
+        Some(Self { canvas, over: Over::Nothing, said: String::new(), looks, shelf: ListState::default(), button: Press::default(), shown: Painted::default(), below: 0, hyphens: Hyphens::new(), pictures, foot: Foot::default(), note: Default::default(), told: None, leaves: false, flows: false, grab: None, fonts: None })
     }
 
     pub fn title(&mut self, title: &str) { self.canvas.title(title); }
@@ -109,8 +112,20 @@ impl View {
     pub fn begin(&mut self) { (self.pictures, self.leaves) = (Pictures::new(under(&self.looks)), false); }
     /// The pages of a PDF file are read.
     pub fn leaf(&mut self) { (self.leaves, self.grab, self.over) = (true, None, Over::Nothing); }
-    fn buttons(&self) -> Buttons<Act> { if self.leaves { SHEETS } else { READING } }
+    fn buttons(&self) -> Buttons<Act> { if self.leaves { SHEETS } else if self.flows { TEXTS } else { READING } }
     fn grid(&self) -> Rect { Rect::new(0, 0, self.canvas.width / CELL.0, self.canvas.height / CELL.1) }
+
+    /// Says something at the foot while what was asked for is not done yet.
+    pub fn tell(&mut self, said: &str) {
+        let theme = self.theme();
+        self.canvas.dialog(|grid| {
+            let y = grid.rows.saturating_sub(1);
+            grid.fill(Rect::new(0, y, grid.cols, 1), ' ', theme.dialog);
+            grid.text_max(1, y, said, grid.cols.saturating_sub(2), theme.dialog);
+        });
+        self.canvas.show_all();
+        self.canvas.point();
+    }
 
     /// Asks for words or a number.
     pub fn ask(&mut self, what: Act, text: &str) {
@@ -321,7 +336,7 @@ impl View {
     /// Asks what a file is locked with; `said`: what became of the last answer. None when it is given up.
     pub fn password(&mut self, name: &str, said: &str, next: &mut dyn FnMut() -> Option<KeyOrPointer>) -> Option<String> {
         self.begin();
-        self.said = String::from(said);
+        (self.flows, self.said) = (false, String::from(said));
         self.ask(Act::Password, "");
         let mut told = String::from(name);
         loop {
@@ -365,7 +380,7 @@ impl View {
         if self.looks.page {
             let plan = page::plan(width, height, self.looks.size, as_is);
             self.set(reading, plan.setting);
-            let Reading { title, book, pager, kept, hit } = reading;
+            let Reading { title, book, pager, kept, hit, .. } = reading;
             let mut to = Dots { dots: self.canvas.pixels(), width, height };
             let read = page::Reading { book: &**book, title: title.as_str(), marks: &mut kept.marks.iter().map(|mark| mark.place), hit: *hit };
             self.shown = page::paint(&mut to, read, pager, &plan, self.looks.colours(), &self.said);
@@ -387,7 +402,7 @@ impl View {
 
     // What is over the page.
     fn compose_over(&mut self, reading: Option<&mut Reading>) {
-        let (theme, buttons, leaves) = (self.theme(), self.buttons(), self.leaves);
+        let (theme, buttons, leaves, flows) = (self.theme(), self.buttons(), self.leaves, self.flows);
         let mut cursor = None;
         let mut over = core::mem::replace(&mut self.over, Over::Nothing);
         match &mut over {
@@ -402,7 +417,7 @@ impl View {
                 });
             }
             Over::Asked(what, line) => {
-                let (title, prompt) = match what { Act::Find => ("Find", "Words to find, in any case:"), Act::Password => ("Password", "What the file was locked with:"), _ if leaves => ("Go to", "A page, or how far through in %:"), _ => ("Go to", "How far through the text, in %:") };
+                let (title, prompt) = match what { Act::Find => ("Find", "Words to find, in any case:"), Act::Password => ("Password", "What the file was locked with:"), _ if leaves || flows => ("Go to", "A page, or how far through in %:"), _ => ("Go to", "How far through the text, in %:") };
                 // A password is not shown, and its cursor is at the end.
                 let mut hidden = InputLine::new();
                 if *what == Act::Password { for _ in line.as_str().chars() { hidden.insert('*'); } }
@@ -411,7 +426,7 @@ impl View {
             }
             Over::List(what, rows, state) => self.canvas.dialog(|grid| {
                 let area = list_area(grid.area(), rows);
-                let inner = dialog(grid, match what { Act::Marks => "Marks: Enter goes, D removes", Act::Contents => "Contents", Act::Links if leaves => "Links", Act::Links => "Notes and links", _ => "Encoding" }, area.w, area.h, &theme);
+                let inner = dialog(grid, match what { Act::Marks => "Marks: Enter goes, D removes", Act::Contents => "Contents", Act::Links if leaves || flows => "Links", Act::Links => "Notes and links", _ => "Encoding" }, area.w, area.h, &theme);
                 state.scroll(rows.len(), inner.h);
                 for (y, (index, row)) in rows.iter().enumerate().skip(state.top).take(inner.h).enumerate() {
                     grid.text_padded(inner.x, inner.y + y, row, inner.w, if index == state.selected { theme.selected } else { theme.dialog });

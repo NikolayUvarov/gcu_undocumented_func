@@ -1,17 +1,21 @@
 //! The fonts of a page (ISO 32000-1, 9.5 to 9.8): what glyph each code of a text is, how far it goes and what outline it
 //! has. A font that the file does not bring is drawn with one of the reader's own, squeezed to the widths the file tells.
 use super::cmap::Map;
+use super::draw::{BOLD, EVEN, LEANS};
 use super::file::File;
 use super::function::numbers;
 use super::metrics::TIMES;
 use super::names::{self, Base};
+use super::pages::four;
 use super::shape::Matrix;
 use super::type1::Type1;
 use super::value::{Dict, Stream, Value};
 use crate::letters;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::{OnceCell, RefCell};
 use mind::cff::Cff;
 use mind::opentype::{Font, Pen, UNIT};
 
@@ -58,6 +62,13 @@ pub struct Face {
     /// Of fonts with more glyphs.
     many: Option<Many>,
     said: Option<Map>,
+    /// How its letters look: `BOLD`, `LEANS`, `EVEN`.
+    pub looks: u8,
+    /// How high its letters are, of its size, if that is told: of glyphs that are drawn as pages are.
+    high: f64,
+    /// The characters of codes asked for before, and those of the glyphs, for a font whose codes the file does not explain.
+    known: RefCell<BTreeMap<u32, Option<Rc<str>>>>,
+    turned: OnceCell<BTreeMap<u16, char>>,
 }
 
 struct Many {
@@ -90,6 +101,7 @@ fn look(name: &str, flags: i64) -> Look {
 }
 
 impl Look {
+    fn looks(&self) -> u8 { (if self.bold { BOLD } else { 0 }) | (if self.lean { LEANS } else { 0 }) | (if self.kind == Kind::Mono { EVEN } else { 0 }) }
     // Which of the reader's own fonts, and whether it is made to lean.
     fn nearest(&self) -> (usize, bool) { match self.kind { Kind::Serif => ((self.lean as usize) + 2 * (self.bold as usize), false), Kind::Mono => (4, self.lean), Kind::Sans => (5 + self.bold as usize, self.lean) } }
 }
@@ -127,8 +139,15 @@ impl Face {
         let glyphs: Vec<Option<Rc<Stream>>> = own.iter().map(|name| name.as_ref().and_then(|name| file.value(all.dict()?.get(core::str::from_utf8(name).ok()?)).stream().cloned())).collect();
         let matrix = numbers(file, dict.get("FontMatrix")).try_into().map_or(Matrix::scaled(0.001, 0.001), Matrix);
         let widths = Self::widths(file, dict, &Value::Null).into_iter().map(|wide| wide.unwrap_or(0.0) * 1000.0 * matrix.0[0]).collect();
-        let texts = own.iter().map(|name| names::of_name(core::str::from_utf8(name.as_ref()?).ok()?)).collect();
-        Self { id, glyphs: glyphs.iter().enumerate().map(|(code, glyph)| glyph.as_ref().map(|_| code as u32)).collect(), widths, texts, shapes: Shapes::Drawn(Drawn { glyphs, matrix, resources: file.get(dict, "Resources") }), many: None, said }
+        let mut texts: Vec<Option<char>> = own.iter().map(|name| names::of_name(core::str::from_utf8(name.as_ref()?).ok()?)).collect();
+        numbered(&own, &mut texts);
+        // Its units may be any: the box around its glyphs tells how high they are, or else how wide most of them are.
+        let widths: Vec<f64> = widths;
+        let around = four(file, &file.get(dict, "FontBBox")).map_or(0.0, |r| ((r[3] - r[1]) * matrix.0[3]).abs());
+        let (sum, count) = widths.iter().filter(|&&wide| wide > 0.0).fold((0.0, 0), |sum, wide| (sum.0 + wide, sum.1 + 1));
+        let mean = if count > 0 { 2.0 * sum / count as f64 } else { 1.0 };
+        let high = if around > mean / 3.0 && around < 3.0 * mean { around * 0.85 } else { mean };
+        Self { looks: 0, high, known: RefCell::default(), turned: OnceCell::new(), id, glyphs: glyphs.iter().enumerate().map(|(code, glyph)| glyph.as_ref().map(|_| code as u32)).collect(), widths, texts, shapes: Shapes::Drawn(Drawn { glyphs, matrix, resources: file.get(dict, "Resources") }), many: None, said }
     }
 
     // The widths told for the codes, of the size of the font.
@@ -182,7 +201,7 @@ impl Face {
             Some(Shapes::Tables(font)) => (0..256).map(|code| by_table(font, code as u8, flags & 4 != 0, encoded, own[code].as_deref(), base).map(u32::from)).collect(),
             _ => Vec::new(),
         };
-        let mut face = Self { id, shapes: shapes.unwrap_or(Shapes::Nothing), glyphs, widths: Vec::new(), texts, many: None, said };
+        let mut face = Self { id, shapes: shapes.unwrap_or(Shapes::Nothing), glyphs, widths: Vec::new(), texts, many: None, said, looks: look.looks(), high: 1.0, known: RefCell::default(), turned: OnceCell::new() };
         if let Shapes::Nothing = face.shapes { face.stand_in(&look, &told); }
         // A font whose widths the file does not tell has those of its own.
         face.widths = (0..256).map(|code| told[code].unwrap_or_else(|| {
@@ -245,11 +264,12 @@ impl Face {
         let glyphs = file.get(own, "CIDToGIDMap").stream().map(|stream| file.unpacked(stream, 1 << 17).data);
         let description = file.get(own, "FontDescriptor");
         let shapes = Self::brought(file, &description).unwrap_or(Shapes::Nothing);
+        let name = file.get(own, "BaseFont").name().map(|name| String::from_utf8_lossy(name).into_owned()).unwrap_or_default();
+        let look = look(&name, description.dict().and_then(|own| file.get(own, "Flags").whole()).unwrap_or(0));
         let many = Many { codes, widths, usual: file.get(own, "DW").number().unwrap_or(1000.0) / 1000.0, tall, usual_tall, glyphs };
-        let mut face = Self { id, shapes, glyphs: Vec::new(), widths: Vec::new(), texts: Vec::new(), many: Some(many), said };
+        let mut face = Self { id, shapes, glyphs: Vec::new(), widths: Vec::new(), texts: Vec::new(), many: Some(many), said, looks: look.looks(), high: 1.0, known: RefCell::default(), turned: OnceCell::new() };
         if let Shapes::Nothing = face.shapes {
-            let name = file.get(own, "BaseFont").name().map(|name| String::from_utf8_lossy(name).into_owned()).unwrap_or_default();
-            let (nth, lean) = look(&name, description.dict().and_then(|own| file.get(own, "Flags").whole()).unwrap_or(0)).nearest();
+            let (nth, lean) = look.nearest();
             if let Ok(font) = Font::new(letters::FILES[nth], 0) { face.shapes = Shapes::Own { font, squeezed: if nth < 4 { 0.92 } else { 1.0 }, lean }; }
         }
         face
@@ -304,6 +324,47 @@ impl Face {
         self.texts.get(code as usize).copied().flatten().map(String::from)
     }
 
+    /// How high its letters are, of its size.
+    pub fn high(&self) -> f64 { self.high }
+
+    /// Tells the characters of a code that can be read, or that there are none.
+    pub fn characters(&self, code: u32, tell: &mut dyn FnMut(Option<&str>)) {
+        if let Some(text) = self.known.borrow().get(&code) { return tell(text.as_deref()); }
+        let readable = |text: String| Some(text.chars().filter(|c| !c.is_control() && *c != '\u{FFFD}').collect::<String>()).filter(|text| !text.is_empty());
+        let named = || self.many.is_none().then(|| self.texts.get(code as usize).copied().flatten().map(String::from)).flatten();
+        let text: Option<Rc<str>> = self.text(code).and_then(readable).or_else(|| named().and_then(readable)).or_else(|| self.by_glyph(code).map(String::from)).or_else(|| self.is_empty(code).then(|| String::from(" "))).map(Rc::from);
+        tell(text.as_deref());
+        self.known.borrow_mut().insert(code, text);
+    }
+
+    fn glyph_of(&self, code: u32) -> Option<u32> { match &self.many { Some(many) => self.glyph(many, code, many.codes.glyph(code)), None => self.glyphs.get(code as usize).copied().flatten() } }
+
+    // Whether the font has a glyph for a code and there is nothing to be seen of it, as of a space.
+    fn is_empty(&self, code: u32) -> bool {
+        struct Any(bool);
+        impl Pen for Any {
+            fn move_to(&mut self, _: i32, _: i32) {}
+            fn line_to(&mut self, _: i32, _: i32) { self.0 = true; }
+            fn quad_to(&mut self, _: i32, _: i32, _: i32, _: i32) { self.0 = true; }
+            fn curve_to(&mut self, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32) { self.0 = true; }
+            fn close(&mut self) {}
+        }
+        if matches!(self.shapes, Shapes::Drawn(_) | Shapes::Nothing | Shapes::Own { .. }) { return false; }
+        let mut any = Any(false);
+        self.glyph_of(code).is_some_and(|glyph| self.outline(glyph, &mut any)) && !any.0
+    }
+
+    // The character whose glyph a code is, by the table of the font itself.
+    fn by_glyph(&self, code: u32) -> Option<char> {
+        let Shapes::Tables(font) = &self.shapes else { return None };
+        let glyph = self.glyph_of(code)?;
+        self.turned.get_or_init(|| {
+            let mut all = BTreeMap::new();
+            for c in ('\u{20}'..='\u{D7FF}').chain('\u{F900}'..='\u{FFFC}') { if let Some(glyph) = font.glyph(c).filter(|&glyph| glyph != 0) { all.entry(glyph).or_insert(c); } }
+            all
+        }).get(&(glyph as u16)).copied()
+    }
+
     pub fn drawing(&self) -> Option<&Drawn> { match &self.shapes { Shapes::Drawn(drawn) => Some(drawn), _ => None } }
 
     // How wide the font itself makes a glyph.
@@ -332,6 +393,18 @@ impl Face {
             _ => true,
         }
     }
+}
+
+// Programs call glyphs by the codes of their characters too: `65`, `a65`, `C65`. If all names that mean nothing are so.
+fn numbered(own: &[Option<Rc<[u8]>>], texts: &mut [Option<char>]) {
+    let number = |name: &[u8]| {
+        let from = name.iter().position(u8::is_ascii_digit).filter(|&from| from <= 2)?;
+        core::str::from_utf8(&name[from..]).ok()?.parse::<u8>().ok().filter(|&code| code >= 32 || matches!(code, 9 | 10 | 13))
+    };
+    let unknown = |code: usize| own[code].as_deref().filter(|name| texts[code].is_none() && *name != b".notdef");
+    let all: Vec<(usize, Option<u8>)> = (0..own.len()).filter_map(|code| Some((code, number(unknown(code)?)))).collect();
+    if all.iter().any(|one| one.1.is_none()) { return; }
+    for (code, number) in all { texts[code] = number.and_then(|number| names::character(Base::Win, number)); }
 }
 
 // The glyph of a character, or of one that looks the same.

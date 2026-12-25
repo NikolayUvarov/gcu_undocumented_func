@@ -1,18 +1,26 @@
-//! Reading a PDF file (266-APP-0331): it is opened, its pages are shown, and what the keys and the pointer ask for is done.
+//! Reading a PDF file (266-APP-0331): it is opened, its pages are shown, and what the keys and the pointer ask for is done;
+//! and the way from its pages to their text set anew and back (266-APP-0332).
 use crate::book::Place;
+use crate::find;
 use crate::inputs::Inputs;
 use crate::keep::{self, Kept, Mark};
 use crate::page;
+use crate::pages::Pager;
 use crate::pdf::file::Refused;
 use crate::pdf::pages::{Document, Target};
+use crate::reflow::{Reflowed, Whole};
 use crate::sheets::{titled, Sheets, Zoom, LINE};
-use crate::view::{Act, Leaves, View};
-use crate::{first, keep_looks, record_kept, thousandths, Trouble, CAME, KEEP_MS, WORDS};
+use crate::view::{Act, Leaves, Reading, View};
+use crate::{first, gone_round, keep_looks, looks_on, record_kept, thousandths, Left, Opened, Trouble, CAME, KEEP_MS, WORDS};
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::fs::own;
 use mind::input::KeyOrPointer;
+
+/// The pages whose text is read, and places of the text with those of the pages they were made from.
+pub struct Flows { leaves: Leaves, pairs: Vec<(Place, Place)> }
 
 /// The file's pages, as they were last shown.
 pub fn open(bytes: Vec<u8>, path: &str, password: &str, mut kept: Kept) -> Result<Leaves, Trouble> {
@@ -29,7 +37,7 @@ pub fn open(bytes: Vec<u8>, path: &str, password: &str, mut kept: Kept) -> Resul
     sheets.resize((1, 1));
     mind::println!("[READ] OPEN {}: {} BYTES, PDF, {} PAGES{}, {} IN THE CONTENTS, {} MARKS, IN {} MS", path, size, count, locked, sheets.contents.len(), kept.marks.len(), (mind::time::monotonic_ns() - started) / 1_000_000);
     let title = if kept.name.is_empty() { String::from(crate::title(path)) } else { kept.name.clone() };
-    Ok(Leaves { title, sheets, kept, missing: Vec::new() })
+    Ok(Leaves { title, sheets, kept, missing: Vec::new(), words: String::new(), hit: None })
 }
 
 // Whether the file is worth a record.
@@ -42,8 +50,59 @@ fn store(leaves: &mut Leaves, name: &str) {
     record_kept(kept, name);
 }
 
-/// The file is read until it is closed (true), or the texts read before are asked for.
-pub fn read(view: &mut View, mut leaves: Leaves, name: &str) -> bool {
+// The text of the pages set anew, from what is on the screen on; the pages and why, if there is none.
+fn anew(view: &mut View, inputs: &mut Inputs, mut leaves: Leaves) -> Result<Reading, (Leaves, String)> {
+    let texts = leaves.sheets.texts.clone();
+    leaves.kept.anew = false;
+    let ((from, _), count) = (leaves.sheets.below(), leaves.sheets.count());
+    let mut told = mind::time::monotonic_ns() / 1_000_000;
+    // Pages before and after a text may be pictures alone.
+    let mut found = None;
+    for page in (from..count).chain((0..from).rev()) {
+        if !looks_on(view, inputs, &mut told, page, count) { return Err((leaves, String::from("stopped"))); }
+        if texts.has(page) { found = Some(page); break; }
+    }
+    let Some(page) = found else { mind::println!("[READ] NO PAGE HAS A TEXT"); return Err((leaves, String::from("no page has a text: they are pictures alone"))) };
+    let place = if page == from { let (page, below) = leaves.sheets.below(); texts.anew(page, &below) } else { texts.anew(page, &|_| true) };
+    let mut pairs = alloc::vec![(place, leaves.sheets.place())];
+    let mut kept = leaves.kept.clone();
+    for mark in &mut kept.marks { let was = mark.place; mark.place = texts.anew(was.chapter, &|area| leaves.sheets.is_below(was, area)); pairs.push((mark.place, was)); }
+    kept.marks.sort_by_key(|mark| mark.place);
+    let book = Reflowed::new(texts, &leaves.sheets.contents);
+    let mut pager = Pager::new();
+    pager.go(&book, place);
+    mind::println!("[READ] THE TEXT OF THE PAGES SET ANEW, FROM PAGE {} ON", place.chapter + 1);
+    Ok(Reading { title: leaves.title.clone(), book: Box::new(book), pager, kept, hit: None, words: leaves.words.clone(), flows: Some(Box::new(Flows { leaves, pairs })) })
+}
+
+// The pages are where the text of them is read, and have its marks.
+fn settle(reading: &mut Reading) {
+    let Some(flows) = &mut reading.flows else { return };
+    let Flows { leaves, pairs } = &mut **flows;
+    let sheets = &mut leaves.sheets;
+    let of = |sheets: &crate::sheets::Sheets, place: Place| pairs.iter().find(|pair| pair.0 == place).map_or_else(|| { let (page, area) = sheets.texts.stands(place); sheets.place_of(page, area) }, |pair| pair.1);
+    let place = of(sheets, reading.pager.place());
+    leaves.kept.marks = reading.kept.marks.iter().map(|mark| Mark { place: of(sheets, mark.place), words: mark.words.clone() }).collect();
+    leaves.kept.marks.sort_by_key(|mark| mark.place);
+    sheets.go(place);
+    (leaves.kept.anew, leaves.words) = (true, reading.words.clone());
+}
+
+/// What is kept of the file is written while its text is read.
+pub fn store_anew(reading: &mut Reading, name: &str) { settle(reading); if let Some(flows) = &mut reading.flows { store(&mut flows.leaves, name); } }
+
+/// The pages of the text that was read, where it was.
+pub fn paged(mut reading: Reading) -> Result<Leaves, Reading> {
+    settle(&mut reading);
+    let Some(flows) = reading.flows.take() else { return Err(reading) };
+    let mut leaves = flows.leaves;
+    (leaves.kept.anew, leaves.kept.place) = (false, leaves.sheets.place());
+    mind::println!("[READ] THE PAGES AGAIN");
+    Ok(leaves)
+}
+
+/// The file is read until it is closed, or the texts read before are asked for, or its text set anew.
+pub fn read(view: &mut View, mut leaves: Leaves, name: &str) -> Left {
     view.title(&format!("read {}", leaves.title));
     view.leaf();
     view.said.clear();
@@ -53,7 +112,11 @@ pub fn read(view: &mut View, mut leaves: Leaves, name: &str) -> bool {
     loop {
         view.fit(&mut leaves);
         // Where it was left is gone to once the size of the screen is known.
-        if let Some(place) = place.take() { leaves.sheets.go(place); if keeps(&leaves) { first(&mut leaves.kept, name); } }
+        if let Some(place) = place.take() {
+            leaves.sheets.go(place);
+            if keeps(&leaves) { first(&mut leaves.kept, name); }
+            if leaves.kept.anew { match anew(view, &mut inputs, leaves) { Ok(reading) => return Left::As(Opened::Text(reading)), Err((back, why)) => (leaves, view.said) = (back, why) } }
+        }
         view.draw_leaves(&mut leaves, &mut inputs);
         let still = !inputs.come(&mut || view.settle());
         let now = leaves.sheets.place();
@@ -75,8 +138,10 @@ pub fn read(view: &mut View, mut leaves: Leaves, name: &str) -> bool {
             let act = match input { KeyOrPointer::Key(key) => { view.said.clear(); view.key(key) } KeyOrPointer::Pointer(p) => view.pointer(p) };
             if let Some(act) = act {
                 if !matches!(act, Act::Pan(..) | Act::Slide(_)) { view.said.clear(); }
-                if matches!(act, Act::Quit | Act::Shelf) { store(&mut leaves, name); view.title("read"); return act == Act::Quit; }
-                view.said = asked(view, &mut leaves, act, &mut came);
+                if matches!(act, Act::Quit | Act::Shelf) { store(&mut leaves, name); view.title("read"); return if act == Act::Quit { Left::Closed } else { Left::Shelf }; }
+                if act == Act::Cells {
+                    match anew(view, &mut inputs, leaves) { Ok(reading) => return Left::As(Opened::Text(reading)), Err((back, why)) => (leaves, view.said) = (back, why) }
+                } else { view.said = asked(view, &mut leaves, act, &mut inputs, &mut came); }
                 if matches!(act, Act::Typed | Act::Mark | Act::Remove(_) | Act::Take(_) | Act::Larger | Act::Smaller | Act::Whole | Act::Turn) { store(&mut leaves, name); }
             }
             next = inputs.pop();
@@ -85,9 +150,13 @@ pub fn read(view: &mut View, mut leaves: Leaves, name: &str) -> bool {
 }
 
 // What a key or a press asks for is done; what is said of it.
-fn asked(view: &mut View, leaves: &mut Leaves, act: Act, came: &mut Vec<Place>) -> String {
+fn asked(view: &mut View, leaves: &mut Leaves, act: Act, inputs: &mut Inputs, came: &mut Vec<Place>) -> String {
+    let from = leaves.sheets.place();
+    let typed = if act == Act::Typed { view.done() } else { None };
+    if let Some((Act::Find, words)) = &typed { leaves.words = words.clone(); }
+    let looks = matches!(act, Act::Again | Act::Before) && !leaves.words.is_empty();
+    let sought = (looks || matches!(typed, Some((Act::Find, _)))).then(|| found(view, leaves, inputs, looks, act == Act::Before));
     let Leaves { sheets, kept, .. } = leaves;
-    let from = sheets.place();
     let mut said = String::new();
     match act {
         Act::Next => { if !sheets.next() { said = String::from("this is the end"); } }
@@ -100,7 +169,9 @@ fn asked(view: &mut View, leaves: &mut Leaves, act: Act, came: &mut Vec<Place>) 
         Act::End => sheets.go_thousandths(1000),
         Act::Go(far) | Act::Slide(far) => sheets.go_thousandths(far),
         Act::Percent => view.ask(act, ""),
-        Act::Typed => if let Some((_, typed)) = view.done() {
+        _ if sought.is_some() => said = sought.unwrap_or_default(),
+        Act::Find | Act::Again | Act::Before => view.ask(Act::Find, &leaves.words),
+        Act::Typed => if let Some((_, typed)) = typed {
             let typed = typed.trim();
             match typed.parse::<usize>() {
                 Ok(page) if (1..=sheets.count()).contains(&page) => sheets.go(Place { chapter: page - 1, at: 0 }),
@@ -122,7 +193,9 @@ fn asked(view: &mut View, leaves: &mut Leaves, act: Act, came: &mut Vec<Place>) 
             if kept.marks.len() < before { said = String::from("the mark is removed"); }
             else if before == keep::MARKS { said = format!("a file has {} marks at most", keep::MARKS); }
             else {
-                let words = sheets.titled(from).chars().take(WORDS).collect();
+                let (page, below) = sheets.below();
+                let mut words = sheets.texts.words(sheets.texts.place(page, &below), WORDS);
+                if words.is_empty() { words = sheets.titled(from).chars().take(WORDS).collect(); }
                 kept.marks.insert(kept.marks.partition_point(|other| other.place < from), Mark { place: from, words });
                 said = format!("marked: {}", kept.marks.len());
             }
@@ -152,15 +225,39 @@ fn asked(view: &mut View, leaves: &mut Leaves, act: Act, came: &mut Vec<Place>) 
             _ => {}
         },
         Act::Back => match came.pop() { Some(place) => sheets.go(place), None => said = String::from("no jump to go back from") },
-        Act::Find | Act::Again | Act::Before => said = String::from("words are not looked for in PDF files yet"),
         Act::Quit | Act::Shelf | Act::Cells | Act::Fonts | Act::Charsets | Act::Lines | Act::There | Act::Password => {}
     }
     // A jump can be gone back from.
-    if sheets.place() != from && matches!(act, Act::Home | Act::End | Act::Go(_) | Act::Typed | Act::Take(_) | Act::Links | Act::Follow(_)) {
+    if sheets.place() != from && matches!(act, Act::Home | Act::End | Act::Go(_) | Act::Typed | Act::Again | Act::Before | Act::Take(_) | Act::Links | Act::Follow(_)) {
         if came.len() == CAME { came.remove(0); }
         came.push(from);
     }
     said
+}
+
+// Looks for the words on from what was found, if that is still on the screen and `on`, or from what is on it.
+fn found(view: &mut View, leaves: &mut Leaves, inputs: &mut Inputs, on: bool, back: bool) -> String {
+    let (texts, count) = (leaves.sheets.texts.clone(), leaves.sheets.count());
+    let last = leaves.hit.filter(|_| on && leaves.sheets.hit.as_ref().is_some_and(|(page, areas)| leaves.sheets.sees(*page, areas)));
+    let from = match last {
+        Some(place) => if back { place } else { Place { at: place.at + 1, ..place } },
+        None => { let (page, below) = leaves.sheets.below(); texts.place(page, &below) }
+    };
+    let mut told = mind::time::monotonic_ns() / 1_000_000;
+    let (hit, round) = match find::find_while(&Whole(&texts), &leaves.words, from, back, &mut |page| looks_on(view, inputs, &mut told, page, count)) {
+        Ok(Some(found)) => found,
+        Err(_) => return String::from("stopped"),
+        Ok(None) => {
+            (leaves.hit, leaves.sheets.hit) = (None, None);
+            mind::println!("[READ] NOT FOUND");
+            return if leaves.words.trim().is_empty() { String::new() } else if texts.is_none() { String::from("no page has a text: they are pictures alone") } else { format!("not found: {}", leaves.words.trim()) };
+        }
+    };
+    let (page, areas) = (hit.place.chapter, texts.boxes(hit.place.chapter, hit.block, hit.from, hit.to));
+    leaves.sheets.show(page, &areas);
+    (leaves.hit, leaves.sheets.hit) = (Some(hit.place), Some((page, areas)));
+    mind::println!("[READ] FOUND ON PAGE {}:{}{}", page + 1, hit.place.at, if round { ", ROUND THE END" } else { "" });
+    String::from(gone_round(round, back))
 }
 
 // How the pages are shown now, for the foot and the log.

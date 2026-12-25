@@ -110,9 +110,7 @@ pub fn paint(to: &mut Dots, reading: Reading, pager: &mut Pager, plan: &Plan, co
         }
     }
     let far = pager.thousandths(book);
-    let nth = book.contents().partition_point(|entry| entry.place <= pager.place());
-    let chapter = nth.checked_sub(1).map_or("", |nth| book.contents()[nth].title.as_str());
-    strips(to, (reading.title, chapter), far, &mut fonts.borrow_mut(), plan, colours, said, &mut painted);
+    strips(to, (reading.title, &book.part(pager.place())), far, &mut fonts.borrow_mut(), plan, colours, said, &mut painted);
     painted
 }
 

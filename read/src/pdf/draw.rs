@@ -1,12 +1,13 @@
 //! Draws the pages of a PDF file (266-APP-0329): goes through what a page is drawn by (ISO 32000-1, 7.8 and Annex A) and
-//! paints it on dots. Nothing in the file is run but this and the small programs of its colours.
+//! paints it on dots, or gathers its letters and paints nothing (266-APP-0332). Nothing in the file is run but this and
+//! the small programs of its colours.
 use super::colour::Space;
 use super::face::{Face, Sign};
 use super::file::File;
 use super::filter::{self, apply, Unpacked};
 use super::function::{numbers, Function};
 use super::layer::{times, Blend, Clip, Cover, Layer};
-use super::pages::{four, Page};
+use super::pages::{four, words, Page};
 use super::picture::{self, Picture};
 use super::shade::Shade;
 use super::shape::{ceil, fixed, floor, pixels, Cap, Join, Line, Matrix, Path};
@@ -42,6 +43,25 @@ const PART: f64 = 65536.0;
 /// Groups and masks of a page kept to be used again, at most, and their dots.
 const KEPT: usize = 24;
 const KEPT_DOTS: usize = 2 << 20;
+
+/// Letters gathered from one page.
+const LETTERS: usize = 1 << 18;
+
+/// How a letter looks, and `ASIDE` for one that is no part of the page's text: its number or what runs above all pages.
+pub const BOLD: u8 = 1;
+pub const LEANS: u8 = 2;
+pub const EVEN: u8 = 4;
+pub const ASIDE_TEXT: u8 = 8;
+
+/// A character of a page, in points from the page's left upper corner: where it begins on its line, how far the next one
+/// is, and which way up and how high its letters are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Letter { pub c: char, pub at: (f32, f32), pub along: (f32, f32), pub up: (f32, f32), pub looks: u8 }
+
+/// A marked part that is open: whether it hides what is in it, whether that is aside of the text, and the characters that
+/// the file says to be there, with the letters gathered before it.
+#[derive(Clone, Default)]
+struct Marked { off: bool, aside: bool, said: Option<(usize, Rc<[u8]>)> }
 
 /// What a group's dots depend on beside what is in it: its place, the box, and the state it takes over.
 #[derive(Clone, PartialEq)]
@@ -83,8 +103,9 @@ pub struct Painter<'a> {
     text: Matrix,
     line: Matrix,
     cutting: Option<Raster>,
-    /// Marked parts that are open: whether each hides what is in it.
-    marks: Vec<bool>,
+    marks: Vec<Marked>,
+    /// The letters, when they are wanted and not the dots.
+    letters: Option<Vec<Letter>>,
     /// What is being drawn, one within another, by where each begins in the file: nothing is drawn within itself.
     open: Vec<usize>,
     steps: usize,
@@ -117,6 +138,19 @@ pub fn placed(page: &Page, scale: f64) -> Matrix {
 /// Draws the part `area` of a page (in dots from its left upper corner, `scale` of them a point) on white. `wanted` is
 /// asked now and then whether to go on; when it says no the page is left as it is.
 pub fn page(file: &File, page: &Page, scale: f64, area: [i32; 4], store: &mut Store, wanted: &dyn Fn() -> bool) -> (Layer, Vec<&'static str>) {
+    let painter = through(file, page, scale, area, None, store, wanted);
+    (painter.layer, painter.missing)
+}
+
+/// The letters of a page in the order they are drawn in, those not seen too, as the text of a scanned page has them.
+pub fn letters(file: &File, page: &Page, store: &mut Store, wanted: &dyn Fn() -> bool) -> Vec<Letter> {
+    let (wide, high) = page.size();
+    let most = |n: f64| n.min(1e6) as i32 + 1;
+    through(file, page, 1.0, [0, 0, most(wide), most(high)], Some(Vec::new()), store, wanted).letters.unwrap_or_default()
+}
+
+// Goes through a page, and then its notes.
+fn through<'a>(file: &'a File, page: &Page, scale: f64, area: [i32; 4], letters: Option<Vec<Letter>>, store: &'a mut Store, wanted: &'a dyn Fn() -> bool) -> Painter<'a> {
     let base = placed(page, scale);
     let black = Ink { space: Rc::new(Space::Gray), look: 0, pattern: None };
     let state = State {
@@ -125,8 +159,8 @@ pub fn page(file: &File, page: &Page, scale: f64, area: [i32; 4], store: &mut St
     };
     if store.hidden.is_none() { store.hidden = Some(hidden(file)); }
     let mut painter = Painter {
-        file, store, layer: Layer::new(area, 0xFFFF_FFFF), state, states: Vec::new(), path: Path::default(), cuts: None, base, raster: Raster::new(pixels()), sweep: Sweep::default(), text: Matrix::SAME, line: Matrix::SAME, cutting: None,
-        marks: Vec::new(), open: Vec::new(), steps: 0, held: 0, fixed: false, wanted, stopped: false, groups: Vec::new(), masks: Vec::new(), missing: Vec::new(),
+        file, store, layer: Layer::new(if letters.is_some() { [0; 4] } else { area }, 0xFFFF_FFFF), state, states: Vec::new(), path: Path::default(), cuts: None, base, raster: Raster::new(pixels()), sweep: Sweep::default(), text: Matrix::SAME, line: Matrix::SAME, cutting: None,
+        marks: Vec::new(), letters, open: Vec::new(), steps: 0, held: 0, fixed: false, wanted, stopped: false, groups: Vec::new(), masks: Vec::new(), missing: Vec::new(),
     };
     // What is outside of the page is not shown.
     let [a, b, c, d] = base.around(page.shown);
@@ -143,7 +177,7 @@ pub fn page(file: &File, page: &Page, scale: f64, area: [i32; 4], store: &mut St
     painter.run(0, &data, &resources);
     painter.state = first;
     painter.notes(page);
-    (painter.layer, painter.missing)
+    painter
 }
 
 // The groups that a file does not show unless it is told to (8.11).
@@ -223,13 +257,17 @@ impl<'a> Painter<'a> {
         self.open.pop();
     }
 
-    fn is_shown(&self) -> bool { !self.marks.contains(&true) && !self.state.clip.is_empty() }
+    fn is_shown(&self) -> bool { !self.marks.iter().any(|mark| mark.off) && !self.state.clip.is_empty() }
 
     fn step(&mut self, word: &[u8], held: &[Value], resources: &Value, states: usize) {
         let n = |nth: usize| held.get(nth).and_then(Value::number).unwrap_or(0.0);
         let all = |count: usize| held.len() >= count && held[..count].iter().all(|value| value.number().is_some());
         let six = || Matrix([n(0), n(1), n(2), n(3), n(4), n(5)]);
         match word {
+            // Nothing is painted where only letters are gathered.
+            b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"b" | b"B*" | b"b*" if self.letters.is_some() => self.done(),
+            b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K" | b"cs" | b"CS" | b"sc" | b"scn" | b"SC" | b"SCN" | b"sh" if self.letters.is_some() => {}
+
             // States and what lies in them.
             b"q" => if self.states.len() < MOST_STATES { self.states.push(self.state.clone()); },
             b"Q" => if self.states.len() > states { if let Some(state) = self.states.pop() { self.state = state; } },
@@ -318,11 +356,13 @@ impl<'a> Painter<'a> {
             b"d1" => self.fixed = true,
             b"BDC" => {
                 let own = held.get(1).map(|value| match value.name() { Some(name) => self.resource(resources, "Properties", name), None => value.clone() }).unwrap_or_default();
-                let off = held.first().is_some_and(|tag| tag.is("OC")) && self.is_hidden(&own);
-                if self.marks.len() < MOST_STATES { self.marks.push(off); }
+                let tag = |name: &str| held.first().is_some_and(|tag| tag.is(name));
+                let mut mark = Marked { off: tag("OC") && self.is_hidden(&own), aside: tag("Artifact"), said: None };
+                if let Some(letters) = &self.letters { mark.said = self.file.value(&own).dict().and_then(|own| self.file.get(own, "ActualText").text().map(|said| (letters.len(), said.into()))); }
+                if self.marks.len() < MOST_STATES { self.marks.push(mark); }
             }
-            b"BMC" => if self.marks.len() < MOST_STATES { self.marks.push(false); },
-            b"EMC" => { self.marks.pop(); }
+            b"BMC" => if self.marks.len() < MOST_STATES { self.marks.push(Marked { aside: held.first().is_some_and(|tag| tag.is("Artifact")), ..Marked::default() }); },
+            b"EMC" => if let Some((from, said)) = self.marks.pop().and_then(|mark| mark.said) { self.told(from, &words(&said)); },
             _ => {}
         }
     }
@@ -354,7 +394,7 @@ impl<'a> Painter<'a> {
                 (b"Font", _) => if let Some([font, size]) = value.list() { let size = self.file.value(size).number().unwrap_or(0.0); self.state.text.face = self.read_face(font); self.state.text.size = size; },
                 // Of several the first that is known.
                 (b"BM", _) => self.state.blend = match &value { Value::List(list) => list.iter().find_map(|one| Blend::named(self.file.value(one).name()?)), one => one.name().and_then(Blend::named) }.unwrap_or(Blend::Normal),
-                (b"SMask", _) => self.state.soft = match value.dict() { Some(dict) => self.soft(&dict.clone(), resources), None => None },
+                (b"SMask", _) if self.letters.is_none() => self.state.soft = match value.dict() { Some(dict) => self.soft(&dict.clone(), resources), None => None },
                 _ => {}
             }
         }
@@ -452,6 +492,8 @@ impl<'a> Painter<'a> {
             match self.path.as_rectangle(&self.state.matrix) {
                 // The dots that a level box touches are let through whole, as a page's pictures side by side want.
                 Some([a, b, c, d]) => { let far = |n: f64| n.clamp(-1e6, 1e6); self.state.clip.cut([floor(far(a) + 0.02) as i32, floor(far(b) + 0.02) as i32, ceil(far(c) - 0.02) as i32, ceil(far(d) - 0.02) as i32]); }
+                // Letters that no whole shape lets through are few: the box around it is near enough.
+                None if self.letters.is_some() => { let far = |n: f64| n.clamp(-1e6, 1e6); let [a, b, c, d] = self.path.around(&self.state.matrix); self.state.clip.cut([floor(far(a)) as i32, floor(far(b)) as i32, ceil(far(c)) as i32, ceil(far(d)) as i32]); }
                 None => { self.raster.again(pixels()); self.path.fill(&self.state.matrix, &mut self.raster); let raster = core::mem::replace(&mut self.raster, Raster::new(pixels())); self.cut(&raster, rule); self.raster = raster; }
             }
         }
@@ -616,7 +658,8 @@ impl<'a> Painter<'a> {
         for sign in all {
             let own = &self.state.text;
             let (size, stretch, rise) = (own.size, own.stretch, own.rise);
-            if shown && sign.glyph.is_some() {
+            if self.letters.is_some() { if shown { self.gather(&face, &sign); } }
+            else if shown && sign.glyph.is_some() {
                 let matrix = Matrix([size * stretch, 0.0, 0.0, size, sign.from.0 * size * stretch, sign.from.1 * size + rise]).then(&self.text).then(&self.state.matrix);
                 if face.drawing().is_some() { self.drawn(&face, sign, &matrix, resources); } else { self.letter(&face, sign.glyph.unwrap_or(0), &matrix); }
             }
@@ -692,6 +735,46 @@ impl<'a> Painter<'a> {
         true
     }
 
+    // Keeps the characters of a code, those of several side by side in its width.
+    fn gather(&mut self, face: &Face, sign: &Sign) {
+        let own = &self.state.text;
+        let place = Matrix([own.size * own.stretch, 0.0, 0.0, own.size, 0.0, own.rise]).then(&self.text).then(&self.state.matrix);
+        let high = face.high();
+        // A text from top to bottom is one turned to the right, its line through the middle of its signs.
+        let (at, along, up) = if face.is_upright() { (place.at(-0.35 * high, 0.0), place.way(0.0, sign.wide), place.way(high, 0.0)) } else { (place.at(0.0, 0.0), place.way(sign.wide, 0.0), place.way(0.0, high)) };
+        let [left, top, right, bottom] = self.state.clip.area.map(|n| n as f64);
+        let (x, y) = (at.0 + along.0 / 2.0 + up.0 / 4.0, at.1 + along.1 / 2.0 + up.1 / 4.0);
+        if !(left - 1.0..=right + 1.0).contains(&x) || !(top - 1.0..=bottom + 1.0).contains(&y) { return; }
+        let Some(letters) = &mut self.letters else { return };
+        let looks = face.looks | if self.marks.iter().any(|mark| mark.aside) { ASIDE_TEXT } else { 0 };
+        let mut each = |c: char, nth: usize, count: usize| {
+            let part = |n: f64| (n / count as f64) as f32;
+            let along = (part(along.0), part(along.1));
+            if letters.len() < LETTERS { letters.push(Letter { c, at: (at.0 as f32 + along.0 * nth as f32, at.1 as f32 + along.1 * nth as f32), along, up: (up.0 as f32, up.1 as f32), looks }); }
+        };
+        face.characters(sign.code, &mut |text| match text {
+            Some(text) => { let count = text.chars().count(); for (nth, c) in text.chars().enumerate() { each(c, nth, count); } }
+            // What is drawn and has no name is still something.
+            None => if sign.blank { each(' ', 0, 1); } else if sign.glyph.is_some() && sign.wide != 0.0 { each('\u{FFFD}', 0, 1); },
+        });
+    }
+
+    // What the letters from one on are said to be (14.9.4): the characters told take their places.
+    fn told(&mut self, from: usize, said: &str) {
+        let Some(letters) = &mut self.letters else { return };
+        let Some((&first, &last)) = letters.get(from..).and_then(|own| Some((own.first()?, own.last()?))) else { return };
+        let count = said.chars().count();
+        if count == 0 { letters.truncate(from); return; }
+        // Letters of several lines stay as they are.
+        let end = (last.at.0 + last.along.0, last.at.1 + last.along.1);
+        let (x, y) = (end.0 - first.at.0, end.1 - first.at.1);
+        let (long, high) = (first.along.0.abs() + first.along.1.abs(), first.up.0.abs() + first.up.1.abs());
+        if (x * first.along.1 - y * first.along.0).abs() > long * high || count > 4 * (letters.len() - from) + 8 { return; }
+        letters.truncate(from);
+        let along = (x / count as f32, y / count as f32);
+        for (nth, c) in said.chars().enumerate() { if letters.len() < LETTERS { letters.push(Letter { c, at: (first.at.0 + along.0 * nth as f32, first.at.1 + along.1 * nth as f32), along, ..first }); } }
+    }
+
     // A letter that is drawn as a page is (9.6.5).
     fn drawn(&mut self, face: &Rc<Face>, sign: Sign, matrix: &Matrix, resources: &Value) {
         let Some(own) = face.drawing() else { return };
@@ -719,6 +802,7 @@ impl<'a> Painter<'a> {
         let Some(stream) = value.stream() else { return };
         if self.is_hidden(stream.dict.get("OC")) { return; }
         match self.file.get(&stream.dict, "Subtype").name() {
+            Some(b"Image") if self.letters.is_some() => {}
             Some(b"Image") => {
                 let shown = self.taken();
                 let key = (number, shown.0, shown.1);
@@ -779,7 +863,7 @@ impl<'a> Painter<'a> {
         let group = file.get(dict, "Group");
         let group = group.dict().filter(|group| file.get(group, "S").is("Transparency"));
         // A whole that covers what is below it as its parts do needs no dots of its own.
-        let whole = joined && group.is_some_and(|group| state.fill_part != 255 || state.blend != Blend::Normal || state.soft.is_some() || file.get(group, "I").truth() == Some(true) && self.blends(&own));
+        let whole = joined && self.letters.is_none() && group.is_some_and(|group| state.fill_part != 255 || state.blend != Blend::Normal || state.soft.is_some() || file.get(group, "I").truth() == Some(true) && self.blends(&own));
         if !self.state.clip.is_empty() {
             let data = file.unpacked(stream, MOST_BYTES).data;
             let (text, line) = (self.text, self.line);
@@ -877,7 +961,7 @@ impl<'a> Painter<'a> {
         let end = (from..rest.len().saturating_sub(1)).find(|&at| ended(at) && words(at)).unwrap_or(rest.len());
         let data = rest[..own.unwrap_or(end)].to_vec();
         reader.at = (reader.at + end + 2).min(reader.data.len());
-        if !self.is_shown() { return; }
+        if !self.is_shown() || self.letters.is_some() { return; }
         let data = if ways.is_empty() { Unpacked { data, left: None, whole: true } } else { apply(self.file, data, &ways, &said, picture::BYTES, true) };
         match picture::read(self.file, &dict, data, &|value| self.space(resources, value), self.taken(), self.wanted) { Ok(picture) => self.picture(&picture), Err(picture::STOPPED) => self.stopped = true, Err(why) => self.lacks(why) }
     }

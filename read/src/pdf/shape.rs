@@ -71,6 +71,14 @@ impl Path {
     pub fn close(&mut self) { if !self.steps.is_empty() { self.steps.push(Step::Close); self.at = self.first; } }
     pub fn rectangle(&mut self, x: f64, y: f64, wide: f64, high: f64) { self.move_to(x, y); self.line_to(x + wide, y); self.line_to(x + wide, y + high); self.line_to(x, y + high); self.close(); }
 
+    /// A box around it once it is moved, the points of its curves within.
+    pub fn around(&self, matrix: &Matrix) -> [f64; 4] {
+        let mut all = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        let mut take = |x: f64, y: f64| { let (x, y) = matrix.at(x, y); all = [all[0].min(x), all[1].min(y), all[2].max(x), all[3].max(y)]; };
+        for step in &self.steps { match *step { Step::Move(x, y) | Step::Line(x, y) => take(x, y), Step::Curve(c) => for two in c.chunks_exact(2) { take(two[0], two[1]); }, Step::Close => {} } }
+        all
+    }
+
     /// If it is one rectangle with level sides once it is moved: that rectangle.
     pub fn as_rectangle(&self, matrix: &Matrix) -> Option<[f64; 4]> {
         if !matrix.is_square() { return None; }

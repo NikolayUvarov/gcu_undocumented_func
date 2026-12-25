@@ -417,6 +417,16 @@ fn words_are_found_both_ways_and_round_the_end() {
     // е is ё, quotes and dashes are of any kind.
     assert!(find::find(&book, "еще один день\", - говорил", start, false).is_some());
     for none in ["", "  ", "нет такого"] { assert_eq!(find::find(&book, none, start, false), None); }
+    // A search that is not wanted any longer stops at the chapter it came to; each is asked for once, the first again at the end.
+    let count = book.chapters();
+    for back in [false, true] {
+        let order: Vec<usize> = (0..=count).map(|nth| if back { count + 1 - nth } else { 1 + nth } % count).collect();
+        for stop in [1, count, count + 1] {
+            let mut asked = vec![];
+            assert_eq!(find::find_while(&book, "нет такого", Place { chapter: 1, at: 0 }, back, &mut |nth| { asked.push(nth); asked.len() < stop }), Err(order[stop - 1]), "{back} {stop}");
+            assert_eq!(asked, order[..stop]);
+        }
+    }
     // The only one, from after it.
     let small = Text::new("одно слово".into(), None, false);
     assert!(matches!(find::find(&small, "слово", Place { chapter: 0, at: 7 }, false), Some((hit, true)) if hit.from == 5));
@@ -437,7 +447,7 @@ fn words_are_found_both_ways_and_round_the_end() {
 fn what_is_kept_reads_back() {
     let mark = |at, words: &str| keep::Mark { place: Place { chapter: 2, at }, words: words.into() };
     let kept = keep::Kept {
-        name: String::from("Книга «А» — Автор"), path: "data/книги/a \"b\"\\c.txt".into(), charset: Some(Charset::Koi8R), as_is: true, place: Place { chapter: 3, at: 1234 }, zoom: "125".into(), turn: 3, thousandths: 374, seen: 1_798_000_000,
+        name: String::from("Книга «А» — Автор"), path: "data/книги/a \"b\"\\c.txt".into(), charset: Some(Charset::Koi8R), as_is: true, place: Place { chapter: 3, at: 1234 }, zoom: "125".into(), turn: 3, anew: true, thousandths: 374, seen: 1_798_000_000,
         marks: vec![mark(5, "первые слова\u{1}"), mark(90, "")],
     };
     assert_eq!(keep::Kept::read(kept.text().as_bytes()), Ok(kept.clone()));
