@@ -37,7 +37,7 @@ Rattle (knowledge/29) builds proved programs only as static-pie Linux x86-64 exe
 
 ## Resolution
 
-On `claude/000-LNK-0064-linuxrt`, on `main` e586c2da8 (round 258), which holds 000-KRN-0430, 000-KRN-0431, 264-KRN-0358, 000-KRN-0433 and 800-LNK-0062.
+On `claude/000-LNK-0064-linuxrt`, on `main` ba5a39fcf (round 260), which holds 000-KRN-0430, 000-KRN-0431, 264-KRN-0358, 000-KRN-0433 and 800-LNK-0062.
 
 - **Code:**
   - `linuxrt/`;
@@ -87,3 +87,10 @@ On `claude/000-LNK-0064-linuxrt`, on `main` e586c2da8 (round 258), which holds 0
   - **The fourth run's failure is the host's clock:** "the RTC advances: 3 s in 1.21 s", at a load of 1.3. LEG9's clock is stepped by about 1.6 s every 34 s (knowledge/50), and the guest's RTC follows it. The guest printed 07:05:32 just before the check; the host's journal has `Dec 25 07:05:35.966840 … Clock change detected`, and no other step within 30 s. That this step fell into the check's wait of 1.21 s is inferred, not seen.
   - **Two more runs are invalid, spoiled by a build beside them:** the first failed at a load of 47 with no prompt after `cat data/ssh/known_hosts`, the second at a load of 80 in `faces --view both --auto 8`. Neither reached `cameras`.
 - **At f3b11c893, 2026-12-25** (LEG9): both x86 builds, "network driver without legacy", "host tests, crates", "models (TLC)", "NRL checks", "x86: USB image" and "x86: Secure Boot with our keys" passed.
+  - The same day the long run on LEG9 passed 22 more x86 groups, "x86: reproducible build", the aarch64 build and all 20 aarch64 groups on it. No group failed or ran twice.
+- **On round 260's candidate ba5a39fcf, merged as 29de3d437, 2026-12-25:** `main` came to have 000-KRN-0448 (`more::WORKER`). A Linux program gets no worker, neither by the owner's line nor by its request note. The `linux` suite holds the second: lxprobe built with a note for 96 MiB and a worker gets the memory, which shows that the note was read, and a task quota of 0.
+- **At 29de3d437, 2026-12-25** (QEMU under TCG on LEG9; tests, not proofs): each of the 58 groups of `scripts/ci_local.sh --list` ran, and 55 passed at their first run. Three failed once and passed at their one second run:
+  - **"x86: network, TLS and Effector"**, in `hub_check`: `wm` logged `improve`'s window before its title was written. A race in `main`'s `wm`, read in the code and not reproduced here; APP mends it as 000-APP-0334.
+  - **"aarch64: network, TLS and Effector"**, in `static_setup_check`: no static address within the check's 40 looks. It failed at a load of 90, beside a build of a whole release that our own queue had started, and passed alone; the cause is not shown.
+  - **"x86: services, storage, audio"**, in `reboot_disk_gone_check`: the restart came before `svc` had printed `ata stopped`. Read in the code, not reproduced; KRN mends the check as 000-KRN-0453.
+  - **What is not excluded:** the run at f3b11c893 had no failure, this one three, each in another check that depends on timing. Neither round 260's changes nor `linuxrt` is ruled out as a common influence.

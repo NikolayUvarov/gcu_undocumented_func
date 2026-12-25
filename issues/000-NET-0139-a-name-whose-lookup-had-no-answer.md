@@ -33,4 +33,4 @@ One run of two failed there. On x32 the same line came once, beside a full build
 
 ## Related
 
-[111-NET-0074](../issues-done/111-NET-0074-a-grants-host-names.done), [351-NET-0003](../issues-done/351-NET-0003-names-in-the-network-policy.done), [000-NET-0138](000-NET-0138-the-stacks-first-look-for-a-card.md).
+[111-NET-0074](../issues-done/111-NET-0074-a-grants-host-names.done), [351-NET-0003](../issues-done/351-NET-0003-names-in-the-network-policy.done), [000-NET-0138](../issues-done/000-NET-0138-the-stacks-first-look-for-a-card.done).

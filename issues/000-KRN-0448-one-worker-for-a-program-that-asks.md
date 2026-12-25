@@ -31,6 +31,8 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title`. The kernel and th
 - The kernel keeps a copy of the program's file for its workers, charged to the program's memory quota. A program that needs all of its quota asks for that much more.
 - An installed application cannot ask: a line of its manifest carries the first word of requests alone.
 
+**Landed in round 260** (`main` ba5a39fcfcda, 2026-12-25; gate `r260`). APP's part is left: `calc`'s worker.
+
 ## Related
 
 [262-KRN-0163](../issues-done/262-KRN-0163-workers-on-several-cpus.done), [100005-KRN-0416](100005-KRN-0416-a-second-word-of-program-requests.md).
