@@ -388,7 +388,7 @@ fn busy_repeats_and_latency_follow_the_descriptor_across_minutes() {
     let mut bins = [0; 26];
     bins[0] = 1;
     assert_eq!(t.sample, Sample { repeated: 1, completed: 2, sum_us: 2_200, max_us: 2_100, ack: bins, other: bins, size_ack: [1, 0, 0, 0],
-                                 size_no_ack: [1, 0, 0, 0], next_ack: [0; 4], next_no_ack: [0; 4], recoveries: Default::default() });
+                                 size_no_ack: [1, 0, 0, 0], next_ack: [0; 4], next_no_ack: [0; 4], gap_ack: [0; 4], gap_no_ack: [0; 4], recoveries: Default::default() });
 }
 
 #[test]
@@ -571,4 +571,43 @@ fn after_loss_crosses_minutes_but_breaks_on_rejoin_or_unknown_outcome() {
     }
     assert_eq!(t.sample.next_no_ack, [0, 1, 0, 0]);
     assert_eq!(t.sample.next_ack, [0, 0, 1, 0]);
+    assert_eq!(t.sample.gap_no_ack, [0, 1, 0, 0]);
+    assert_eq!(t.sample.gap_ack, [0, 0, 1, 0]);
+}
+
+#[test]
+fn after_report_excludes_the_wait_for_the_first_frame_and_the_following_completion() {
+    use station_events::Timing;
+    for (gap, bin) in [(0, 0), (49_999, 0), (50_000, 1), (499_999, 1), (500_000, 2),
+                       (1_500_000, 2), (1_500_001, 3)] {
+        for success in [true, false] {
+            let mut t = Timing::default();
+            t.posted(59_800_000, 64);
+            t.busy(59_900_000);
+            t.completed(59_990_000, Some(false));
+            let old = std::mem::take(&mut t.sample);
+            assert_eq!(old.gap_ack, [0; 4]);
+            assert_eq!(old.gap_no_ack, [0; 4]);
+            t.posted(59_990_000 + gap, 1500);
+            t.completed(60_220_000 + gap, Some(success));
+            let mut expected = [0; 4];
+            expected[bin] = 1;
+            assert_eq!(t.sample.gap_ack, if success { expected } else { [0; 4] });
+            assert_eq!(t.sample.gap_no_ack, if success { [0; 4] } else { expected });
+            if gap == 0 && success { assert_eq!(t.sample.next_ack, [0, 1, 0, 0]); }
+        }
+    }
+}
+
+#[test]
+fn after_report_never_turns_reversed_time_into_an_immediate_success() {
+    for (first, done, next) in [(20, 10, 30), (10, 30, 20)] {
+        let mut t = station_events::Timing::default();
+        t.posted(first, 64);
+        t.completed(done, Some(false));
+        t.posted(next, 64);
+        t.completed(40, Some(true));
+        assert_eq!(t.sample.gap_ack, [0; 4]);
+        assert_eq!(t.sample.gap_no_ack, [0; 4]);
+    }
 }

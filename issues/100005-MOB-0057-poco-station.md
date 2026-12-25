@@ -698,3 +698,12 @@ on USB. 84 of 182 missing ACKs preceded another missing ACK. Reported
 to NET in 2ea1e944c. An interval measured from completion is needed
 to separate the wait for the last report from the next dispatch. The
 AP was not restarted and this is not rejoin evidence.
+
+### Separate completion and dispatch
+
+The paired diagnostic also counts the next result from the service's
+observation of the no-ACK report to the next accepted post. Use the
+same four intervals as the post-to-post series. Keep the counters
+separate across minute boundaries, unknown outcomes and new links.
+Neither counter observes an actual duplicate transmission. No change
+to frame ownership, firmware settings or retry policy.
