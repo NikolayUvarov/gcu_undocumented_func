@@ -1,7 +1,8 @@
 //! An open file of the editor (257-APP-0285): its text, its name and what that says of it, and the place of the pane that
 //! shows it, with the movement and the changes made there, and its lines drawn into a part of the screen.
-use crate::buffer::{decode, Buffer, Refused, Spot};
+use crate::buffer::{decode, Buffer, Known, Refused, Spot};
 use crate::cursors::{Block, Put};
+use crate::lines::blanks;
 use crate::regex::{Regex, Replacement, Search};
 use crate::tui::syntax::{self, Kind, Language, State};
 use crate::tui::{Grid, Rect, Style, Theme};
@@ -39,10 +40,17 @@ pub struct Document {
 
 pub(crate) fn is_word(c: char) -> bool { c.is_alphanumeric() || c == '_' }
 fn after_tab(column: usize, tab: usize) -> usize { (column / tab + 1) * tab }
+/// Bytes of a line looked at together; in one that is longer the display column is kept from part to part.
+const BLOCK: usize = 1 << 10;
+/// What is longer than this without a break is not walked over as a word, nor kept as an indentation.
+pub(crate) const FAR: usize = 64 << 10;
 
 impl Document {
-    pub fn new(text: Vec<u8>, path: &str, read_only: bool) -> Self {
-        Self { buffer: Buffer::new(text), cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, path: String::from(path), read_only, syntax: syntax::for_path(path), states: alloc::vec![State::Normal], given_up: false, other: None, aside: Vec::new() }
+    pub fn new(text: impl Into<Buffer>, path: &str, read_only: bool) -> Self {
+        let buffer = text.into();
+        // The colours of a line go by all those before it: not known of a text that stays in its file.
+        let syntax = syntax::for_path(path).filter(|_| !buffer.windowed());
+        Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, other: None, aside: Vec::new() }
     }
 
     /// Its name without the directory.
@@ -53,7 +61,7 @@ impl Document {
     /// The name it is saved under now; another ending may name another language.
     pub fn renamed(&mut self, path: &str) {
         self.path = String::from(path);
-        let syntax = syntax::for_path(path);
+        let syntax = syntax::for_path(path).filter(|_| !self.buffer.windowed());
         if syntax.map(|l| l.name) != self.syntax.map(|l| l.name) { self.syntax = syntax; self.states.truncate(1); }
     }
 
@@ -80,25 +88,35 @@ impl Document {
 
     /// Display column of byte offset `at` on its line (tabs expanded).
     pub fn column_of(&self, at: usize, tab: usize) -> usize {
-        let start = self.buffer.line_start(self.buffer.line_of(at));
-        let bytes = self.buffer.bytes(start, at);
-        let mut column = 0; let mut i = 0;
-        while i < bytes.len() { let (c, n) = decode(&bytes, i); column = if c == '\t' { after_tab(column, tab) } else { column + 1 }; i += n; }
-        column
+        self.walked(0, self.buffer.line_start(self.buffer.line_of(at)), at, usize::MAX, tab).1
+    }
+    // From the start of a line on to the byte `end`, or to the character that reaches past display column `column`: where that
+    // is and in which column. Of a long line a place on the way is kept, one in each of two slots.
+    fn walked(&self, slot: usize, start: usize, end: usize, column: usize, tab: usize) -> (usize, usize) {
+        let known = self.buffer.known[slot].get();
+        let (mut at, mut col) = if known.start == start && known.tab == tab && known.at <= end && known.column <= column { (known.at, known.column) } else { (start, 0) };
+        let mut block = [0; BLOCK + 3];
+        while at < end {
+            let wanted = block.len().min(end - at);
+            let got = self.buffer.read(at, &mut block[..wanted]);
+            let (text, mut i) = (&block[..got], 0);
+            // A character that the block may have cut is the next one's.
+            while i < if got > BLOCK { BLOCK } else { got } {
+                let (c, n) = decode(text, i);
+                let next = if c == '\t' { after_tab(col, tab) } else { col + 1 };
+                if next > column { return (at + i, col); }
+                (col, i) = (next, i + n);
+            }
+            if i == 0 { break; }
+            at += i;
+            if at + 4 <= end { self.buffer.known[slot].set(Known { start, at, column: col, tab }); }
+        }
+        (at, col)
     }
 
     // The byte offset on `line` at display column `column` (or the line end).
     pub(crate) fn offset_at(&self, line: usize, column: usize, tab: usize) -> usize {
-        let (start, end) = (self.buffer.line_start(line), self.buffer.line_end(line));
-        let bytes = self.buffer.bytes(start, end);
-        let mut at = 0; let mut col = 0;
-        while at < bytes.len() {
-            let (c, n) = decode(&bytes, at);
-            let next = if c == '\t' { after_tab(col, tab) } else { col + 1 };
-            if next > column { break; }
-            col = next; at += n;
-        }
-        start + at
+        self.walked(1, self.buffer.line_start(line), self.buffer.line_end(line), column, tab).0
     }
     /// The byte offset shown `x` cells across and `y` down.
     pub fn shown_at(&self, x: usize, y: usize, tab: usize) -> usize { self.offset_at((self.top + y).min(self.buffer.line_count() - 1), self.left + x, tab) }
@@ -122,17 +140,17 @@ impl Document {
 
     pub fn word_left(&self) -> usize {
         let word = |at: usize| self.buffer.char_at(at).is_some_and(|(c, _)| is_word(c));
-        let mut at = self.cursor;
-        while at > 0 { let p = self.buffer.previous(at); if word(p) { break; } at = p; }
-        while at > 0 { let p = self.buffer.previous(at); if !word(p) { break; } at = p; }
+        let (mut at, far) = (self.cursor, self.cursor.saturating_sub(FAR));
+        while at > far { let p = self.buffer.previous(at); if word(p) { break; } at = p; }
+        while at > far { let p = self.buffer.previous(at); if !word(p) { break; } at = p; }
         at
     }
 
     pub fn word_right(&self) -> usize {
         let word = |at: usize| self.buffer.char_at(at).is_some_and(|(c, _)| is_word(c));
-        let (mut at, len) = (self.cursor, self.buffer.len());
-        while at < len && word(at) { at = self.buffer.next(at); }
-        while at < len && !word(at) { at = self.buffer.next(at); }
+        let (mut at, far) = (self.cursor, self.buffer.len().min(self.cursor + FAR));
+        while at < far && word(at) { at = self.buffer.next(at); }
+        while at < far && !word(at) { at = self.buffer.next(at); }
         at
     }
 
@@ -147,8 +165,7 @@ impl Document {
     /// To the end of the line's indentation, or from there to its start.
     pub fn home(&self) -> usize {
         let start = self.buffer.line_start(self.line());
-        let bytes = self.buffer.bytes(start, self.buffer.line_end(self.line()));
-        let indent = start + bytes.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+        let indent = blanks(&self.buffer, start, self.buffer.line_end(self.line()));
         if self.cursor == indent { start } else { indent }
     }
 
@@ -161,7 +178,7 @@ impl Document {
         if self.buffer.byte(previous) == Some(b'\n') && previous > 0 && self.buffer.byte(previous - 1) == Some(b'\r') { previous - 1 } else { previous }
     }
 
-    pub fn writable(&self) -> Changed { if self.read_only { Err(Refused::ReadOnly) } else { Ok(()) } }
+    pub fn writable(&self) -> Changed { if self.read_only { Err(Refused::ReadOnly) } else if self.buffer.lost() { Err(Refused::Lost) } else { Ok(()) } }
 
     /// Deletes the selection; whether there was one.
     pub fn delete_selection(&mut self) -> Result<bool, Refused> {
@@ -242,7 +259,7 @@ impl Document {
         let (deeper, closed) = self.opened(at, end);
         let start = self.buffer.line_start(self.buffer.line_of(at));
         let mut text = Vec::from(self.line_ending());
-        text.extend(self.buffer.bytes(start, at).into_iter().take_while(|&b| b == b' ' || b == b'\t'));
+        text.extend(self.buffer.bytes(start, blanks(&self.buffer, start, at.min(start + FAR))));
         let next = if closed { text.clone() } else { Vec::new() };
         if deeper { text.extend_from_slice(self.unit().as_bytes()); }
         text.extend_from_slice(&next);
@@ -292,17 +309,17 @@ impl Document {
     pub fn replace_all(&mut self, regex: &Regex, with: &Replacement, from: usize, rest: usize, stop: &mut dyn FnMut() -> bool) -> Result<usize, Refused> {
         self.writable()?;
         self.alone();
-        let text = self.buffer.copied().ok_or(Refused::NoMemory)?;
-        let limit = text.len() - rest;
+        let limit = self.buffer.len() - rest;
+        // The start of the line after the last one selected is not in the selection.
+        let past = limit > from && rest > 0 && self.buffer.byte(limit - 1) == Some(b'\n');
         let (mut search, mut end) = (Search::new(regex), None);
         self.buffer.marks.push(self.cursor);
-        let replaced = self.buffer.replace_all(&text, 0, &mut |out| {
-            let found = match end { None => search.find(&text, from, stop), Some(end) => search.after(&text, end, stop) }.map_err(|_| Refused::Stopped)?;
-            // The start of the line after the last one selected is not in the selection.
-            let past = limit > from && limit < text.len() && text[limit - 1] == b'\n';
+        let replaced = self.buffer.replace_all(&mut |text, out| {
+            let found = match end { None => search.find_in(text, from, stop), Some(end) => search.after_in(text, end, stop) }.map_err(|_| Refused::Stopped)?;
+            if text.lost() { return Err(Refused::Lost); }
             let Some(found) = found.filter(|found| found.1 <= limit && !(past && found.0 == limit)) else { return Ok(None) };
             end = Some(found.1);
-            if with.write(&search, &text, out, crate::buffer::LIMIT) { Ok(Some(found)) } else { Err(Refused::TooLarge) }
+            if with.write(&search, text, out, crate::buffer::LIMIT) { Ok(Some(found)) } else { Err(Refused::TooLarge) }
         });
         self.cursor = self.buffer.marks.pop().unwrap_or(0);
         if replaced.is_ok() { (self.anchor, self.goal) = (None, None); }
@@ -313,11 +330,10 @@ impl Document {
     pub fn replace_one(&mut self, regex: &Regex, with: &Replacement, stop: &mut dyn FnMut() -> bool) -> Result<usize, Refused> {
         self.writable()?;
         self.alone();
-        let text = self.buffer.copied().ok_or(Refused::NoMemory)?;
         let at = self.anchor.map_or(self.cursor, |anchor| anchor.min(self.cursor));
         let (mut search, mut new) = (Search::new(regex), Vec::new());
-        let Some((start, end)) = search.find(&text, at, stop).map_err(|_| Refused::Stopped)? else { return Ok(text.len()) };
-        if !with.write(&search, &text, &mut new, crate::buffer::LIMIT) { return Err(Refused::TooLarge); }
+        let Some((start, end)) = search.find_in(&self.buffer, at, stop).map_err(|_| Refused::Stopped)? else { return Ok(self.buffer.len()) };
+        if !with.write(&search, &self.buffer, &mut new, crate::buffer::LIMIT) { return Err(Refused::TooLarge); }
         self.buffer.replace(start, end, &new)?;
         (self.cursor, self.anchor, self.goal) = (start + new.len(), None, None);
         Ok(self.cursor)
@@ -372,26 +388,28 @@ impl Document {
         for row in 0..area.h {
             let line = self.top + row;
             if line >= self.buffer.line_count() { break; }
-            let start = self.buffer.line_start(line);
-            let bytes = self.buffer.bytes(start, self.buffer.line_end(line));
-            let kinds = language.map(|l| { let mut kinds = alloc::vec![Kind::Text; bytes.len()]; l.line(&bytes, self.state_at(l, line), &mut kinds); kinds });
-            let (mut at, mut col) = (0usize, 0usize);
-            let own: Vec<(usize, usize)> = spots.iter().map(Spot::range).filter(|&(from, to)| from <= start + bytes.len() && to >= start).collect();
-            let cursors: Vec<usize> = spots.iter().filter(|_| several).map(|spot| spot.cursor).filter(|&at| at >= start && at <= start + bytes.len()).collect();
-            while at < bytes.len() && col < self.left + area.w {
-                let (c, n) = decode(&bytes, at);
+            let (start, end) = (self.buffer.line_start(line), self.buffer.line_end(line));
+            let kinds = language.map(|l| { let whole = self.buffer.bytes(start, end); let mut kinds = alloc::vec![Kind::Text; whole.len()]; l.line(&whole, self.state_at(l, line), &mut kinds); kinds });
+            // From the first character in sight on, as many as the row can have.
+            let (begin, mut col) = self.walked(1, start, end, self.left, tab);
+            let bytes = self.buffer.bytes(begin, end.min(begin + 4 * (area.w + 1)));
+            let mut i = 0;
+            let own: Vec<(usize, usize)> = spots.iter().map(Spot::range).filter(|&(from, to)| from <= end && to >= start).collect();
+            let cursors: Vec<usize> = spots.iter().filter(|_| several).map(|spot| spot.cursor).filter(|&at| at >= start && at <= end).collect();
+            while i < bytes.len() && col < self.left + area.w {
+                let ((c, n), at) = (decode(&bytes, i), begin + i);
                 let next = if c == '\t' { after_tab(col, tab) } else { col + 1 };
-                let selected = own.iter().any(|&(from, to)| start + at >= from && start + at < to);
-                let style = if cursors.contains(&(start + at)) { standing } else if selected { theme.selected } else if pair.is_some_and(|pair| pair.contains(&(start + at))) { paired } else if c == '\u{FFFD}' { theme.error }
-                            else { kinds.as_ref().map_or(theme.panel, |k| syntax::style(theme, k.get(at).copied().unwrap_or(Kind::Text))) };
+                let selected = own.iter().any(|&(from, to)| at >= from && at < to);
+                let style = if cursors.contains(&at) { standing } else if selected { theme.selected } else if pair.is_some_and(|pair| pair.contains(&at)) { paired } else if c == '\u{FFFD}' { theme.error }
+                            else { kinds.as_ref().map_or(theme.panel, |k| syntax::style(theme, k.get(at - start).copied().unwrap_or(Kind::Text))) };
                 for x in col.max(self.left)..next.min(self.left + area.w) {
                     let ch = if c == '\t' || x > col { ' ' } else if c.is_control() { '\u{FFFD}' } else { c };
                     grid.put(area.x + x - self.left, area.y + row, ch, style);
                 }
-                (col, at) = (next, at + n);
+                (col, i) = (next, i + n);
             }
             // A selected line ending shows as one selected cell, and a cursor there as one too.
-            let end = start + bytes.len();
+            if begin + i < end { continue; }
             let style = if cursors.contains(&end) { Some(standing) } else { own.iter().any(|&(from, to)| end >= from && end < to).then_some(theme.selected) };
             if let Some(style) = style.filter(|_| col >= self.left && col < self.left + area.w) { grid.put(area.x + col - self.left, area.y + row, ' ', style); }
         }

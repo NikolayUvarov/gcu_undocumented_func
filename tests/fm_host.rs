@@ -22,6 +22,8 @@ mod fs;
 mod chooser;
 #[path = "../edit/src/buffer.rs"]
 mod buffer;
+#[path = "../edit/src/origin.rs"]
+mod origin;
 #[path = "../edit/src/document.rs"]
 mod document;
 #[path = "../edit/src/editor.rs"]
@@ -89,14 +91,14 @@ impl Sink for MemSink {
     }
 }
 
-struct Mem { files: Vec<(String, Data, u32, u8)>, dirs: Vec<String>, runs: Vec<String>, args: Vec<String>, lists: usize, flushes: usize, space: Rc<Counter<u64>>, broken: Vec<String>,
+struct Mem { told: Vec<String>, files: Vec<(String, Data, u32, u8)>, dirs: Vec<String>, runs: Vec<String>, args: Vec<String>, lists: usize, flushes: usize, space: Rc<Counter<u64>>, broken: Vec<String>,
              log: Vec<String>, fail_flushes: usize, pass_flushes: usize, scripts: Vec<String>, shell: bool, clip: Option<Vec<u8>>, stores: Vec<String> } // removals and flushes in order; flushes that fail after those that pass; scripts run, the shell's commands held; storefs's volumes
 
 const RAM: u64 = 64 * 1024;
 
 impl Mem {
     fn sample() -> Self {
-        let mut disk = Mem { files: Vec::new(), dirs: Vec::new(), runs: Vec::new(), args: Vec::new(), lists: 0, flushes: 0, space: Rc::new(Counter::new(RAM)), broken: Vec::new(), log: Vec::new(), fail_flushes: 0, pass_flushes: 0, scripts: Vec::new(), shell: true, clip: None, stores: Vec::new() };
+        let mut disk = Mem { told: Vec::new(), files: Vec::new(), dirs: Vec::new(), runs: Vec::new(), args: Vec::new(), lists: 0, flushes: 0, space: Rc::new(Counter::new(RAM)), broken: Vec::new(), log: Vec::new(), fail_flushes: 0, pass_flushes: 0, scripts: Vec::new(), shell: true, clip: None, stores: Vec::new() };
         disk.dirs = vec!["EFI".into(), "EFI/BOOT".into(), "docs".into(), "docs/old".into()];
         for (path, bytes, time) in [("kernel.elf", vec![0x7F, b'E', b'L', b'F'], STAMP), ("top.elf", vec![1; 3000], STAMP - 1), ("readme.txt", "Hello\nПривет, мир\n".as_bytes().to_vec(), STAMP + 1),
                                     ("EFI/BOOT/BOOTX64.EFI", vec![b'M', b'Z'], 0), ("docs/notes.txt", b"notes".to_vec(), 0), ("docs/old/notes.md", b"old".to_vec(), 0),
@@ -186,6 +188,7 @@ impl Disk for Mem {
         if found { Ok(()) } else { Err(Failure::NotFound) }
     }
     fn writable(&mut self, path: &str) -> bool { Self::allowed(path) && self.file(path).is_some() }
+    fn tell(&mut self, text: &str) { self.told.push(text.into()); }
     fn volume(&mut self, path: &str) -> Option<VolumeInfo> {
         if path.starts_with("models:") { return None; } // no model disk
         Some(if path.starts_with("ram:") { VolumeInfo { label: "MIND RAM".into(), fat_bits: 16, bytes: RAM, free: self.space.get() } }
@@ -1116,6 +1119,39 @@ fn draws_jobs_and_dialogs_on_any_screen() {
 // The first cell of `text` anywhere on the screen.
 fn cell(screen: &[String], text: &str) -> (usize, usize) {
     screen.iter().enumerate().find_map(|(y, line)| line.find(text).map(|at| (line[..at].chars().count(), y))).unwrap_or_else(|| panic!("{} not on the screen: {:#?}", text, screen))
+}
+
+// A file over 8 MiB stays on the disk while it is edited, and after a save the new one is read (257-APP-0309).
+#[test]
+fn a_large_file_in_the_editor() {
+    let mut disk = Mem::sample();
+    disk.dirs.push("data".into());
+    let line = b"one line of a log\n";
+    let whole = line.repeat(600_000);
+    disk.add_file("data/a.log", &whole);
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.load(0, "data", Some("a.log"), &mut disk);
+    fm.key(f(4), &mut disk);
+    assert!(fm.status().starts_with("EDITOR LINE=1 COL=1 BYTES=10800000 LINES=600001 MODIFIED=0") && fm.status().ends_with("BY=WINDOW"), "{}", fm.status());
+    assert_eq!((disk.told.first().unwrap().as_str(), disk.told.last().unwrap().as_str()), ("Reading A:/data/a.log: 0 %   Esc stops it", "Reading A:/data/a.log: 99 %   Esc stops it"));
+    assert!(fm.editor.as_ref().unwrap().file().buffer.memory() < 1 << 20);
+    fm.key(Key(event(KEY_END, 0, MOD_CTRL)), &mut disk);
+    typed(&mut fm, &mut disk, "end");
+    disk.told.clear();
+    fm.key(f(2), &mut disk);
+    assert!(disk.file("data/a.log").unwrap() == [whole.as_slice(), b"end"].concat() && disk.file("data/a.log.tmp").is_none(), "{}", fm.status());
+    assert_eq!((disk.told.len(), disk.told.last().unwrap().as_str()), (12, "Saving A:/data/a.log: 100 %   Esc stops it"));
+    fm.key(Key(event(0, 'u' as u32, MOD_CTRL)), &mut disk);
+    assert!(fm.status().contains("BYTES=10800000 LINES=600001 MODIFIED=1"), "{}", fm.status());
+    // Stopped, it stays as it was, on the disk too.
+    fm.stop = || true;
+    fm.editor.as_mut().unwrap().stop = || true;
+    fm.key(f(2), &mut disk);
+    assert!(fm.editor.as_ref().unwrap().notice.as_deref() == Some("Not saved: stopped") && disk.file("data/a.log.tmp").is_none() && disk.file("data/a.log").unwrap().ends_with(b"end"));
+    fm.editor = None;
+    fm.key(f(4), &mut disk);
+    assert!(fm.editor.is_none() && fm.notice.as_deref().unwrap().contains("a.log: Stopped"), "{:?}", fm.notice);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! More than one cursor in a file (257-APP-0308): a block of columns, and cursors at any places. A key moves them all, and
 //! what is typed or deleted is done at each, as one change for undo.
-use crate::buffer::{decode, Refused, Spot, LIMIT};
+use crate::buffer::{Refused, Spot, LIMIT};
 use crate::document::{is_word, Changed, Document};
 use alloc::vec::Vec;
 
@@ -137,18 +137,19 @@ impl Document {
             if !all { return Ok(Some(1)); }
         }
         let Some((start, end)) = self.selection() else { return Ok(Some(0)) };
-        let text = self.buffer.copied().ok_or(Refused::NoMemory)?;
-        let wanted = &text[start..end];
+        let wanted = self.buffer.taken(start, end)?;
         // A word taken by this command is looked for whole.
-        let within = |start: usize, end: usize| (start > 0 && is_word(decode(&text, previous(&text, start)).0)) || (end < text.len() && is_word(decode(&text, end).0));
+        let word = |at: usize| self.buffer.char_at(at).is_some_and(|(c, _)| is_word(c));
+        let within = |start: usize, end: usize| (start > 0 && word(self.buffer.previous(start))) || word(end);
         let whole = self.by_word == wanted && !within(start, end);
         let mut taken: Vec<(usize, usize)> = self.spots().iter().map(Spot::range).collect();
         taken.sort_unstable();
-        let (mut at, mut round, mut added) = (end, false, 0);
+        let (mut at, mut round) = (end, false);
+        let mut added: Vec<Spot> = Vec::new();
         // Once round the text from the selection, without the places that are selected.
-        loop {
-            let Some(found) = find(&text, wanted, at).filter(|&found| !round || found < start) else {
-                if round { return Ok(Some(added)); }
+        let every = loop {
+            let Some(found) = self.buffer.find(&wanted, at).filter(|&found| !round || found < start) else {
+                if round { break true; }
                 (at, round) = (0, true);
                 continue;
             };
@@ -157,13 +158,14 @@ impl Document {
             let index = taken.partition_point(|&(_, end)| end <= found);
             if taken.get(index).is_some_and(|&(from, _)| from < at) { continue; }
             if whole && within(found, at) { continue; }
-            if self.more.len() + 1 >= MOST { return Ok(None); }
+            if self.more.len() + added.len() + 1 >= MOST { break false; }
             taken.insert(index, (found, at));
-            let own = self.spot();
-            self.more.push(if all { Spot { cursor: at, anchor: Some(found), goal: None } } else { own });
-            added += 1;
-            if !all { self.buffer.close_group(); self.stand_at(Spot { cursor: at, anchor: Some(found), goal: None }); return Ok(Some(added)); }
-        }
+            added.push(Spot { cursor: at, anchor: Some(found), goal: None });
+            if !all { break true; }
+        };
+        let count = added.len();
+        if all { self.more.extend(added); } else if let Some(&next) = added.first() { self.buffer.close_group(); self.more.push(self.spot()); self.stand_at(next); }
+        Ok(every.then_some(count))
     }
 
     /// Does at every cursor what `put` says of one, given their number in the order of the text, as one change for undo;
@@ -187,10 +189,8 @@ impl Document {
             moved += put.new.len() as isize - (put.range.1 - put.range.0) as isize;
         }
         let after = settled(after);
-        let (from, to) = (puts[0].range.0, puts.iter().map(|put| put.range.1).max().unwrap_or(0));
-        let text = self.buffer.taken(from, to).ok_or(Refused::NoMemory)?;
         let mut next = puts.iter();
-        self.buffer.replace_places(&text, from, &mut |out| Ok(next.next().map(|put| { out.extend_from_slice(&put.new); put.range })), [before, after.clone()], typing)?;
+        self.buffer.replace_places(&mut |_, out| Ok(next.next().map(|put| { out.extend_from_slice(&put.new); put.range })), [before, after.clone()], typing)?;
         self.stand_all(&after);
         Ok(())
     }
@@ -202,7 +202,7 @@ impl Document {
     }
 
     /// The selections one after another, each in a line of its own; of a block every line has its part, an empty one too.
-    pub fn selected(&self, tab: usize) -> Vec<u8> {
+    pub fn selected(&self, tab: usize) -> Result<Vec<u8>, Refused> {
         let mut parts: Vec<(usize, usize)> = match self.block() {
             Some(block) => (block.from.0.min(block.to.0)..=block.from.0.max(block.to.0)).map(|line| {
                 let (one, two) = (self.offset_at(line, block.from.1, tab), self.offset_at(line, block.to.1, tab));
@@ -210,14 +210,16 @@ impl Document {
             }).collect(),
             None => self.spots().iter().map(Spot::range).filter(|(start, end)| start < end).collect(),
         };
-        if parts.iter().all(|(start, end)| start == end) { return Vec::new(); }
+        if parts.iter().all(|(start, end)| start == end) { return Ok(Vec::new()); }
         parts.sort_unstable();
-        let mut out = Vec::new();
+        let (mut out, len) = (Vec::new(), parts.iter().map(|(start, end)| end - start + 1).sum::<usize>() - 1);
+        if len > LIMIT { return Err(Refused::TooMuch); }
+        out.try_reserve_exact(len).map_err(|_| Refused::NoMemory)?;
         for (index, (start, end)) in parts.into_iter().enumerate() {
             if index > 0 { out.push(b'\n'); }
-            out.extend_from_slice(&self.buffer.bytes(start, end));
+            out.extend_from_slice(&self.buffer.taken(start, end)?);
         }
-        out
+        Ok(out)
     }
 
     /// Pastes at every cursor: a line of `text` at each when it has as many, else all of it.
@@ -275,12 +277,10 @@ impl Document {
             }
             puts.push(((at, at), new));
         }
-        let Some(&(from, _)) = puts.first().map(|put| &put.0) else { return Ok(()) };
-        let to = puts.last().map_or(from, |put| put.0.1);
+        if puts.is_empty() { return Ok(()); }
         let at = self.cursor + lines.first().map_or(0, |line| line.len());
-        let text = self.buffer.taken(from, to).ok_or(Refused::NoMemory)?;
         let mut next = puts.iter();
-        self.buffer.replace_places(&text, from, &mut |out| Ok(next.next().map(|(place, new)| { out.extend_from_slice(new); *place })), [Vec::new(), Vec::new()], true)?;
+        self.buffer.replace_places(&mut |_, out| Ok(next.next().map(|(place, new)| { out.extend_from_slice(new); *place })), [Vec::new(), Vec::new()], true)?;
         self.stand(at, None);
         Ok(())
     }
@@ -317,17 +317,4 @@ fn settled(mut spots: Vec<Spot>) -> Vec<Spot> {
 fn lines(text: &[u8]) -> Vec<&[u8]> {
     let text = text.strip_suffix(b"\n").unwrap_or(text);
     text.split(|&b| b == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line)).collect()
-}
-
-// Where the character before `at` begins.
-fn previous(text: &[u8], at: usize) -> usize { (1..=4.min(at)).map(|back| at - back).find(|&start| text[start] & 0xC0 != 0x80).unwrap_or(at - 1) }
-
-// The first place from `at` that has `wanted`.
-fn find(text: &[u8], wanted: &[u8], mut at: usize) -> Option<usize> {
-    let first = *wanted.first()?;
-    loop {
-        at += text.get(at..)?.iter().position(|&b| b == first)?;
-        if text[at..].starts_with(wanted) { return Some(at); }
-        at += 1;
-    }
 }

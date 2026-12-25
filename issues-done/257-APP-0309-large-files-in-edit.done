@@ -1,0 +1,39 @@
+# 257-APP-0309 — Large files in `edit`, read from the disk as they are needed — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+The first part of the third step of [257](../issues/257-full-text-editor.md); the hex mode is its second.
+
+## Problem
+
+- **A file over 8 MiB** was refused by `edit` and by `fm`'s editor. `view` shows it, but nothing in the system could change it.
+- **The search across files** left such files out.
+
+## Plan
+
+- The original of the piece table stays in its file; what is typed is in memory. The same editor for both kinds of text, not a second one.
+- What must have the text in memory takes a bounded part of it, or says that it cannot.
+- A file that another program changes meanwhile is noticed: its bytes are the text.
+
+## Acceptance criteria
+
+- Host tests: a text in its file does what the same text in memory does, at random keys and commands; saved, and undone past the save.
+- In QEMU: a file larger than the limit opened, changed at both ends and in the middle, saved, undone, with its memory measured; one written over by another program is not saved.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/origin.rs`** (new): where bytes lie, in memory or in a file, with the count of line ends before every 2 KiB; 16 pages of 16 KiB are kept of a file.
+- **`edit/src/buffer.rs`:** each piece knows where it begins and how many line ends come before it, instead of a table of all lines, for small texts too. `write` gives the text a part at a time; `keep` reads into memory what undo needs of the old file, and `written` gives the pieces their places in the new one.
+- **`edit/src/disk.rs`** (new): the file in the system, whose size and time are asked for by its path, and how far a long reading or writing is.
+- **`mind::regex`** searches a text that is read a part at a time (`Text`); `mind::staged::replace` writes a new file by a function and says where the text is if the rename fails.
+- **`fm`'s editor** has all of it, and the search across files reads files up to 2 GiB.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1; [knowledge/50](../knowledge/50-editing-files-larger-than-memory.md).
+- **Tested here (2026-12-25, x86-64):**
+  - `tests/edit_host.rs` (62 passed, 6 new), `tests/fm_host.rs` (26), `tests/regex_host.rs` (7), `tests/search_host.rs` (9), `tests/script_host.rs` (7).
+  - `edit_window_check` in QEMU without KVM: 16 MiB opened in 7 s and saved in 15 s, with 1216 KiB of memory for it and another of 8 MiB beside it; with 29 MiB, 15 s and 44 s on QEMU's IDE disk, 2 s and 11 s on AHCI or NVMe.
+  - The same check once with a file of 65 MiB (1 400 000 lines) on the emulated AHCI disk: opened in 6 s, saved in 32 s, 1476 KiB of memory. That is the 64 MiB file of 257's acceptance criteria; the suite keeps the smaller one for its time.
+  - The whole suites `edit` and `tools` in QEMU: passed, 15 minutes together.
+  - `edit`, `fm`, `calc`, `grep` and `find` build for both architectures without warnings.
+- **Not run:** aarch64 in QEMU; a real machine; a file near 2 GiB: the largest tried is 65 MiB.
+- **Known limits:** a change by another program within the two seconds of a FAT time that leaves the size as it was is not seen; a log that is being written becomes unreadable for the editor, which is what `view` is for.

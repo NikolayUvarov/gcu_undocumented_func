@@ -5,6 +5,7 @@ use crate::panel::{VFS_ENTRY_ARCHIVE, VFS_ENTRY_HIDDEN, VFS_ENTRY_READ_ONLY, VFS
 use crate::buffer::Buffer;
 use crate::chooser::Entry as EditEntry;
 use crate::editor::{Editor, Outcome as EditOutcome};
+use crate::origin::Origin;
 use crate::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, POINTER_LEFT, POINTER_RIGHT};
 use crate::keys::{self, Code, Key};
 use crate::panel::{self, display, inside, is_root, join, matches, parent, resolve, same_volume, Entry, Mode, Panel, Sort};
@@ -51,6 +52,10 @@ pub trait Disk {
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, String>;
     /// A file to read.
     fn open(&mut self, path: &str) -> Option<Box<dyn Source>>;
+    /// A large file that is read while it is edited (257-APP-0309).
+    fn window(&mut self, path: &str) -> Option<Box<dyn Origin>> { Some(Box::new(Still(self.open(path)?))) }
+    /// How far long work is.
+    fn tell(&mut self, _text: &str) {}
     /// Starts a program with arguments; says where it shows itself.
     fn run(&mut self, path: &str, args: &str) -> Result<Started, String>;
     /// Asks the shell to run a script in its window, on its authority, once the user agrees there (000-APP-0067): what
@@ -117,6 +122,20 @@ struct Searched<'a>(&'a mut dyn Disk);
 impl crate::across::Files for Searched<'_> {
     fn list(&mut self, dir: &str) -> Result<Vec<EditEntry>, String> { Ok(self.0.list(dir)?.into_iter().map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()) }
     fn open(&mut self, path: &str) -> Result<Box<dyn Source>, String> { self.0.open(path).ok_or_else(|| String::from("cannot be opened")) }
+}
+
+// How far the reading or writing of a large text is.
+fn told(what: &str, path: &str, done: usize, all: usize) -> String { format!("{} {}: {} %   Esc stops it", what, display(path), done as u64 * 100 / all as u64) }
+
+// A file that stays as it is while it is open.
+pub(crate) struct Still(pub Box<dyn Source>);
+impl Origin for Still {
+    fn size(&self) -> u64 { self.0.size() }
+    fn read(&mut self, offset: u64, out: &mut [u8]) -> usize {
+        let mut done = 0;
+        while done < out.len() { let got = self.0.read(offset + done as u64, &mut out[done..]); if got == 0 { break; } done += got; }
+        done
+    }
 }
 
 /// A boxed source as a `Source`.
@@ -467,19 +486,25 @@ impl<'b> Fm<'b> {
         self.viewer = Some(Viewer::new(Boxed(source), window, &display(path)));
     }
 
-    // The text of `path` for the editor (none of a missing file when `new`), and whether it may not be changed.
-    fn text(path: &str, new: bool, disk: &mut dyn Disk) -> Result<(Vec<u8>, bool), String> {
+    // The text of `path` for the editor (none of a missing file when `new`), and whether it may not be changed. A large one
+    // stays on the disk.
+    fn text(path: &str, new: bool, disk: &mut dyn Disk, stop: fn() -> bool) -> Result<(Buffer, bool), String> {
         let text = match disk.open(path) {
             Some(mut source) => {
                 let size = source.size();
-                if size > crate::buffer::LIMIT as u64 { return Err(format!("{} is larger than 8 MiB", display(path))); }
-                let mut text = vec![0u8; size as usize];
-                let mut at = 0;
-                while at < text.len() { let n = source.read(at as u64, &mut text[at..]); if n == 0 { break; } at += n; }
-                text.truncate(at);
-                text
+                if size > crate::buffer::LIMIT as u64 {
+                    drop(source);
+                    let file = disk.window(path).ok_or_else(|| format!("Cannot open {}", display(path)))?;
+                    Buffer::window(file, &mut |done, all| { disk.tell(&told("Reading", path, done, all)); !stop() }).map_err(|why| format!("{}: {}", display(path), why.text()))?
+                } else {
+                    let mut text = vec![0u8; size as usize];
+                    let mut at = 0;
+                    while at < text.len() { let n = source.read(at as u64, &mut text[at..]); if n == 0 { break; } at += n; }
+                    text.truncate(at);
+                    Buffer::from(text)
+                }
             }
-            None if new => return Ok((Vec::new(), false)),
+            None if new => return Ok((Buffer::from(Vec::new()), false)),
             None => return Err(format!("Cannot open {}", display(path))),
         };
         Ok((text, !new && !disk.writable(path)))
@@ -487,7 +512,7 @@ impl<'b> Fm<'b> {
 
     /// Opens `path` in the editor (a missing file when `new`).
     pub fn edit(&mut self, path: &str, new: bool, disk: &mut dyn Disk) {
-        let (text, read_only) = match Self::text(path, new, disk) { Ok(read) => read, Err(why) => { self.notice = Some(why); return; } };
+        let (text, read_only) = match Self::text(path, new, disk, self.stop) { Ok(read) => read, Err(why) => { self.notice = Some(why); return; } };
         let mut editor = Editor::new(text, path, read_only);
         editor.system = disk.clipboard();
         editor.stop = self.stop;
@@ -501,7 +526,7 @@ impl<'b> Fm<'b> {
     // Saves the editor's text through a staging file of its own (`name.tmp`, else `name.tmp1`, … never one that exists,
     // 175-APP-0035), flushed to its medium before the old file goes (175-APP-0036); then it replaces the file (best effort
     // on FAT).
-    fn save(path: &str, text: &Buffer, disk: &mut dyn Disk) -> Result<usize, String> {
+    fn save(path: &str, text: &mut Buffer, disk: &mut dyn Disk, stop: fn() -> bool) -> Result<usize, String> {
         let mut staged = None;
         for n in 0..100 {
             let name = if n == 0 { format!("{}.tmp", path) } else { format!("{}.tmp{}", path, n) };
@@ -512,19 +537,21 @@ impl<'b> Fm<'b> {
             }
         }
         let Some((mut sink, temporary)) = staged else { return Err(format!("{}.tmp to {}.tmp99 all exist", display(path), display(path))) };
-        let written = (|| -> Result<(), Failure> {
-            let mut part = vec![0u8; SLICE.min(text.len())];
-            for at in (0..text.len()).step_by(SLICE) { let got = text.read(at, &mut part); sink.write(&part[..got])?; }
-            sink.finish()
-        })();
+        let written = text.write(&mut |_, part| sink.write(part).map_err(|failure| failure.text()), &mut |done, all| { disk.tell(&told("Saving", path, done, all)); !stop() })
+            .and_then(|ends| sink.finish().map(|()| ends).map_err(|failure| failure.text()));
         drop(sink);
-        if let Err(failure) = written { let _ = disk.remove(&temporary); return Err(failure.text()); }
+        let ends = match written { Ok(ends) => ends, Err(why) => { let _ = disk.remove(&temporary); return Err(why); } };
         if let Err(failure) = disk.flush(&temporary) { let _ = disk.remove(&temporary); return Err(format!("not written to disk: {}", failure.text())); }
         match disk.remove(path) {
             Ok(()) | Err(Failure::NotFound) => {}
             Err(failure) => { let _ = disk.remove(&temporary); return Err(failure.text()); }
         }
-        disk.rename(&temporary, path).map_err(|f| format!("{} (the text is in {})", f.text(), display(&temporary)))?;
+        let renamed = disk.rename(&temporary, path);
+        // What stayed in the old file is read from the new one.
+        if text.windowed() {
+            match disk.window(if renamed.is_ok() { path } else { &temporary }) { Some(file) => text.written(file, ends), None => text.lose() }
+        }
+        renamed.map_err(|f| format!("{} (the text is in {})", f.text(), display(&temporary)))?;
         disk.flush(path).map_err(|f| format!("not written to disk: {}", f.text()))?;
         Ok(text.len())
     }
@@ -550,12 +577,12 @@ impl<'b> Fm<'b> {
         match outcome {
             EditOutcome::Quit => self.close_editor(disk),
             EditOutcome::Save(path) => {
-                let result = Self::save(&path, &editor.file().buffer, disk);
+                let result = Self::save(&path, &mut editor.file_mut().buffer, disk, self.stop);
                 if editor.saved(&path, result) == EditOutcome::Quit { self.close_editor(disk); }
             }
             EditOutcome::Open(path) => {
                 let new = disk.open(&path).is_none();
-                match Self::text(&path, new, disk) { Ok((text, read_only)) => editor.open(text, &path, read_only), Err(why) => editor.refused(why) }
+                match Self::text(&path, new, disk, self.stop) { Ok((text, read_only)) => editor.open(text, &path, read_only), Err(why) => editor.refused(why) }
             }
             EditOutcome::List(dir) => match disk.list(&dir) {
                 Ok(entries) => editor.listed(&dir, entries.into_iter().filter(|entry| entry.name != "..").map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()),

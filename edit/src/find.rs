@@ -1,6 +1,7 @@
 //! What the editor searches for, and the dialogs that ask it (257-APP-0286).
 use crate::keys::{event, Code, Key};
-use crate::regex::{Error, Options, Regex, Replacement, Search};
+use crate::buffer::Buffer;
+use crate::regex::{Error, Options, Regex, Replacement, Search, Stopped};
 use crate::tui::widgets::{dialog, Buttons, Edit, InputLine};
 use crate::tui::{Grid, Rect, Theme};
 use alloc::format;
@@ -196,19 +197,33 @@ impl Finder {
 }
 
 /// The match after `from`, or with `back` the last one before it; whether the search went round the text's end.
-pub fn find(regex: &Regex, text: &[u8], from: (usize, usize), back: bool, stop: &mut dyn FnMut() -> bool) -> Result<Option<((usize, usize), bool)>, crate::regex::Stopped> {
+pub fn find(regex: &Regex, text: &Buffer, from: (usize, usize), back: bool, stop: &mut dyn FnMut() -> bool) -> Result<Option<((usize, usize), bool)>, Stopped> {
     let mut search = Search::new(regex);
     if !back {
-        if let Some(found) = search.after(text, from.1, stop)? { return Ok(Some((found, false))); }
-        return Ok(search.find(text, 0, stop)?.map(|found| (found, true)));
+        if let Some(found) = search.after_in(text, from.1, stop)? { return Ok(Some((found, false))); }
+        return Ok(search.find_in(text, 0, stop)?.map(|found| (found, true)));
     }
-    let (mut before, mut last, mut next) = (None, None, search.find(text, 0, stop)?);
-    while let Some(found) = next {
-        if found.1 <= from.0 && found != from { before = Some(found); }
-        // Those after the place matter only when none is before it.
-        if before.is_some() && found.0 >= from.0 { break; }
-        last = Some(found);
-        next = search.after(text, found.1, stop)?;
+    if let Some(found) = last(&mut search, text, from.0, from, stop)? { return Ok(Some((found, false))); }
+    Ok(last(&mut search, text, text.len(), (usize::MAX, 0), stop)?.map(|found| (found, true)))
+}
+
+/// Bytes gone back at first: four times as many at every step.
+const BACK: usize = 64 << 10;
+// The last match that ends at `end` or before it and is not `own`. A match goes forward, so parts of the text are gone through
+// from further and further back.
+fn last(search: &mut Search, text: &Buffer, end: usize, own: (usize, usize), stop: &mut dyn FnMut() -> bool) -> Result<Option<(usize, usize)>, Stopped> {
+    let mut step = BACK;
+    loop {
+        // From a line's start, as going through the whole text would come there, unless the line is a very long one.
+        let near = end.saturating_sub(step);
+        let start = text.line_start(text.line_of(near));
+        let start = if near - start > step { text.next(text.previous(near)) } else { start };
+        let (mut kept, mut next) = (None, search.find_in(text, start, stop)?);
+        while let Some(found) = next.filter(|found| found.0 <= end) {
+            if found.1 <= end && found != own { kept = Some(found); }
+            next = search.after_in(text, found.1, stop)?;
+        }
+        if kept.is_some() || start == 0 { return Ok(kept); }
+        step *= 4;
     }
-    Ok(before.map(|found| (found, false)).or(last.map(|found| (found, true))))
 }

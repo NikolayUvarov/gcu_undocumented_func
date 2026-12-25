@@ -9,10 +9,12 @@ pub use mind::{abi, chooser, keys, pattern, regex, tui};
 pub mod across;
 pub mod buffer;
 pub mod cursors;
+pub mod disk;
 pub mod document;
 pub mod editor;
 pub mod find;
 pub mod lines;
+pub mod origin;
 
 /// Whether Esc was pressed: a long search is given up. Other keys pressed meanwhile are dropped.
 pub fn escaped() -> bool { mind::input::read_key().is_some_and(|key| key.is_escape()) }
