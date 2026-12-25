@@ -13121,6 +13121,138 @@ def read_sheets_check(args):
           "kept over a cut of power; contents, a link, the page moved by hand, the bar and the menu by the mouse; a password that is neither shown nor logged; a cut file refused", flush=True)
 
 
+def read_words_check(args):
+    """266-APP-0332: the text of a PDF file's pages in read (tests/data/read/pdf/sheets.pdf). Words are found on the pages, on
+    and back, and marked; the text is set anew from there, looked through and marked itself; the pages come back where they
+    were, and after a cut of power what was read last. Four screens are compared dot by dot, by their SHA-256, with the
+    host's. A file of pictures alone has no text to look for; a search through many pages is stopped by Esc."""
+    if not raw_tools():
+        print("SKIP: read's check of a PDF file's text needs mkfs.fat and mtools", flush=True)
+        return
+    book, path = (ROOT / "tests/data/read/pdf/sheets.pdf").read_bytes(), "data/books/sheets.pdf"
+    sums = {words[0]: words[3] for words in map(str.split, (ROOT / "tests/data/read/sheets.txt").read_text().splitlines())}
+
+    def made(pages, content):
+        # Pages of one content, each read by itself.
+        kids = " ".join(f"{nth + 4} 0 R" for nth in range(pages))
+        out = [b"<< /Type /Catalog /Pages 2 0 R >>", f"<< /Type /Pages /Count {pages} /Kids [{kids}] /MediaBox [0 0 400 600] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>".encode(), b"<< /Length %d >> stream\n%s\nendstream" % (len(content), content)]
+        out += [b"<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>"] * pages
+        return b"%PDF-1.4\n" + b"".join(b"%d 0 obj %s endobj\n" % (nth + 1, one) for nth, one in enumerate(out)) + b"trailer << /Root 1 0 R >>\n"
+
+    many = made(4000, b"\n".join(b"BT /F1 9 Tf 20 %d Td (Line %d of a page that all others are alike, with words enough to look at) Tj ET" % (580 - 10 * nth, nth) for nth in range(56)))
+    with tempfile.TemporaryDirectory(prefix="smoke-words-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/books/scan.pdf": made(3, b"100 100 200 300 re f"), "data/books/many.pdf": many})
+        disk, logs = image.relative_to(ROOT).as_posix(), ""
+
+        def shows(vm, name):
+            until = time.monotonic() + 40
+            while True:
+                time.sleep(.3)
+                shot = vm.screenshot()
+                if hashlib.sha256(shot[len(shot) - 1280 * 800 * 3:]).hexdigest() == sums[name]:
+                    return
+                if time.monotonic() > until:
+                    vm.keep(f"read-words-{name}", shot)
+                    raise AssertionError(f"the screen is not {name}")
+
+        def asked(vm, keys, *lines, timeout=40):
+            since = len(vm.log)
+            vm.send_bytes(keys.encode() if isinstance(keys, str) else keys)
+            for line in lines:
+                vm.logged(line, since, timeout=timeout)
+            return since
+
+        def bare(vm):
+            for _ in range(2):
+                vm.send_bytes(b"\t")
+                time.sleep(.4)
+
+        vm = VM(args, disk, raw=True, snapshot=False)
+        try:
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged("[READ] PAGE 2: 1042x1473 DOTS, DRAWN IN ", since)
+            # On the pages: both in the first paragraph of the first chapter; and back, and round the end.
+            asked(vm, "/размер страницы\r", "[READ] FOUND ON PAGE 3:")
+            bare(vm)
+            shows(vm, "found")
+            asked(vm, "n", "[READ] FOUND ON PAGE 3:")
+            bare(vm)
+            shows(vm, "again")
+            asked(vm, "m", "[READ] MARKED: 1")
+            asked(vm, "p", "[READ] FOUND ON PAGE 3:")
+            asked(vm, "p", "[READ] FOUND ON PAGE 8:", ", ROUND THE END", "[READ] AT PAGE ")
+            # The line has what was looked for last: Ctrl+Y clears it.
+            asked(vm, "/\x19no such words\r", "[READ] NOT FOUND")
+            asked(vm, "b", "[READ] AT PAGE 2:")
+            # The text of the pages set anew from the mark on; what is asked for there is found in it.
+            asked(vm, "v", "[READ] THE TEXT OF THE PAGES SET ANEW, FROM PAGE 3 ON", "[READ] AT 2:0, ")
+            bare(vm)
+            shows(vm, "anew")
+            vm.keep("read-words", vm.screenshot())
+            asked(vm, "g5\r", "[READ] AT 4:0, 50.0 %")
+            asked(vm, "/\x19letter 216\r", "[READ] FOUND AT 4:")
+            bare(vm)
+            shows(vm, "rows")
+            asked(vm, "m", "[READ] MARKED: 2")
+            asked(vm, "/\x19Back to\r", "[READ] FOUND AT 7:")
+            asked(vm, "b", "[READ] AT 4:0, ")
+            time.sleep(4)
+        finally:
+            vm.close()
+            logs += vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read-words.log").write_text(logs)
+        vm = VM(args, disk, raw=True, snapshot=False)
+        try:
+            # After the cut the file opens as it was read last: its text, at that place, with both marks. The pages have them too.
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged("[READ] THE TEXT OF THE PAGES SET ANEW, FROM PAGE 5 ON", since, timeout=40)
+            vm.logged("[READ] AT 4:0, 50.0 %", since)
+            vm.collect()
+            require(vm.log[since:], "5 IN THE CONTENTS, 2 MARKS")
+            asked(vm, "v", "[READ] THE PAGES AGAIN", "[READ] AT PAGE 5:0, ")
+            vm.send_bytes(b"l")
+            time.sleep(1)
+            shown = "\n".join(screen_text(vm))
+            vm.keep("read-words-marks", vm.screenshot())
+            assert "page    2" in shown and "page    5" in shown, shown
+            asked(vm, "\x1b[A\r", "[READ] AT PAGE 2:")
+            asked(vm, "q", "[READ] DONE")
+            time.sleep(.5)
+            vm.serial(enter=False)
+            # Pictures alone have no text.
+            since = len(vm.log)
+            vm.send("read data/books/scan.pdf\n")
+            vm.logged("[READ] AT PAGE 1:0, ", since)
+            asked(vm, "/words\r", "[READ] NOT FOUND")
+            asked(vm, "v", "[READ] NO PAGE HAS A TEXT")
+            asked(vm, "q", "[READ] DONE")
+            time.sleep(.5)
+            vm.serial(enter=False)
+            # Many pages take a while: it is told how far the search is, and Esc stops it, not the reader.
+            since = len(vm.log)
+            vm.send("read data/books/many.pdf\n")
+            vm.logged("4000 PAGES", since)
+            vm.logged("[READ] AT PAGE 1:0, ", since)
+            vm.send_bytes(b"/nowhere\r")
+            time.sleep(3)
+            looking = screen_text(vm)[-1]
+            vm.keep("read-words-looking", vm.screenshot())
+            assert re.search(canon("looking: ") + r"\d+" + canon(" of 4000"), looking), looking
+            since = asked(vm, b"\x1b", "[READ] STOPPED AT ")
+            stopped = int(re.search(r"\[READ\] STOPPED AT (\d+) OF 4000", ANSI.sub("", vm.log[since:])).group(1))
+            assert 2 < stopped < 4000, stopped
+            asked(vm, "q", "[READ] DONE")
+        finally:
+            vm.close()
+            logs += "\n=== the next boot ===\n" + vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read-words.log").write_text(logs)
+        fsck_volume(image, start, sectors)
+    print("PASS: the text of a PDF file's pages in read (266-APP-0332): words found on the pages and marked there, on, back and round the end; the text set anew and gone back from, "
+          f"two screens of each the same dot by dot as the host's; marks and the way it was read kept over a cut of power; pages without a text; a search stopped at page {stopped} of 4000", flush=True)
+
+
 class Painted:
     """What a program that draws its own pixels has on a screen of 1280 by 800, and what it says for the keys it is sent."""
 
@@ -34184,6 +34316,7 @@ def main():
             read_doc_check(args)
             read_page_check(args)
             read_sheets_check(args)
+            read_words_check(args)
             read_fonts_check(args)
             gallery_check(args)
             gallery_film_check(args)

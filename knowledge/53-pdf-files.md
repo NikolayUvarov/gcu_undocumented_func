@@ -1,10 +1,10 @@
 # PDF files: what they say, what they mean, and how other readers show them
 
-What the tools track learned while writing the PDF reader of `read` (`read/src/pdf/`; [266-APP-0328](../issues-done/266-APP-0328-pdf-files-opened.done), [0329](../issues-done/266-APP-0329-pdf-pages-drawn.done), [0330](../issues-done/266-APP-0330-pictures-and-shadings-of-pdf-pages.done), [0331](../issues-done/266-APP-0331-read-shows-pdf-files.done), [0333](../issues-done/266-APP-0333-fax-jbig2-and-jpeg-2000.done)).
+What the tools track learned while writing the PDF reader of `read` (`read/src/pdf/`; [266-APP-0328](../issues-done/266-APP-0328-pdf-files-opened.done), [0329](../issues-done/266-APP-0329-pdf-pages-drawn.done), [0330](../issues-done/266-APP-0330-pictures-and-shadings-of-pdf-pages.done), [0331](../issues-done/266-APP-0331-read-shows-pdf-files.done), [0332](../issues-done/266-APP-0332-the-text-of-pdf-pages.done), [0333](../issues-done/266-APP-0333-fax-jbig2-and-jpeg-2000.done)).
 
-**Sources:** ISO 32000-1:2008 (Adobe's free copy), ITU-T T.4, T.6, T.88 and T.800, Adobe's Type 1 Font Format and Technical Notes 5014 and 5176.
+**Sources:** ISO 32000-1:2008 (Adobe's free copy), ITU-T T.4, T.6, T.88 and T.800, Adobe's Type 1 Font Format and Technical Notes 5014 and 5176; for the order of a page's text T. M. Breuel, "High Performance Document Layout Analysis", 2003.
 
-**Compared with** poppler 24.02.0 (`pdftoppm`, `pdfinfo`), libtiff and OpenJPEG 2.5.4 of Pillow, and OpenJPEG 2.5.0 through its library, on x86-64, 2026-12-25. The corpus is 386 PDF files from the source packages of PyMuPDF, img2pdf, ocrmypdf, pdfreader, pikepdf, pypdf and pypdfium2 on PyPI. Their licences differ, so none of them is in this repository.
+**Compared with** poppler 24.02.0 (`pdftoppm`, `pdfinfo`, `pdftotext`), libtiff and OpenJPEG 2.5.4 of Pillow, and OpenJPEG 2.5.0 through its library, on x86-64, 2026-12-25. The corpus is 386 PDF files from the source packages of PyMuPDF, img2pdf, ocrmypdf, pdfreader, pikepdf, pypdf and pypdfium2 on PyPI. Their licences differ, so none of them is in this repository.
 
 ## Opening a file
 
@@ -53,8 +53,41 @@ What the tools track learned while writing the PDF reader of `read` (`read/src/p
 - **JPEG 2000:** marks 0xFF30 to 0xFF3F have no length and are passed over (`p0_02.j2k` of the standard's conformance files). Poppler does not give back the source of a picture with colours of a lower resolution, nor of one with a mask of its own (`SMaskInData 1`).
 - **Comparing with poppler dot by dot** needs a scale of 7 dots a point or so, and the middle dot of each square: it smooths pictures at 1:1.
 
+## The text of a page
+
+A page says where each glyph stands and nothing of words, lines or their order. All of that is found from the places.
+
+**What a code means** is asked in this order: the font's `ToUnicode`; the glyph's name; the font's own `cmap` turned round, from the glyph to the character; and a glyph with nothing to be seen is a space.
+- Names such as `65`, `a65` and `C65` are the codes of characters, if all names of the font that mean nothing else are so.
+- A wrong `ToUnicode` cannot be told from a right one: `0034-cmyk.pdf` of pikepdf has its bytes changed over, and poppler shows the same wrong characters.
+- A font with none of these gives no characters. We show `U+FFFD`; poppler gives other characters, which are not those on the page.
+
+**Words and lines:**
+- A gap parts words if it is wider than the usual one between the letters of that line by 0.13 of their size. A bound that is the same everywhere parts the letters of spaced titles.
+- Letters of one line may stand up or down from one another by up to a third of their size, as those of a scanned page's text layer do.
+- An accent may be drawn over its letter as a glyph of its own, and `fi` as one glyph for two letters.
+
+**Columns:** a gap between them may be as narrow as one between words. It is told by going on through several lines at the same place.
+- Rows with a gap are a table if few of their parts are long. A text in columns has long lines in each.
+- **The order** is Breuel's: of two blocks that share some width the upper one is first; of two others the left one, if nothing between them is as wide as both.
+
+**Set anew:** page numbers and running heads have to go, as they fall into the middle of sentences.
+- What neighbouring pages have at the same place is such a head. At most one of its numbers may differ, the page's own: "Page 3 lists 185 to 266" is a text of its own and "Page 3 of 4" is not.
+- `/Artifact` marks heads and feet in some files, and in others a form's own words. So it is believed only at a page's top and foot.
+- Page numbers are written in letters too: `iv`.
+- Leaving such things out took 61 156 of 1.53 million characters of 1249 pages. No page lost its whole text, but captions lying at one place of neighbouring pages (`Figure 7`, `Figure 8`) go with the heads.
+
+**Beside `pdftotext`** (773 pages with a text, at most 20 of a file): 93.8 % of words and signs are the same, and 89.6 % of the pairs of neighbours, which says how alike the order is. 44 pages have less than 90 % of the words. The reasons looked at:
+- fonts whose characters are not told (above);
+- text outside the shown part of a page, which `pdftotext` gives and we do not (`0072-test_2904.pdf` of PyMuPDF, page 2);
+- letters set apart or turned, which it breaks into single letters;
+- values of form fields without a picture, which we do not show.
+
+**How long:** the letters and paragraphs of a page take 0.6 to 4 ms on the host, the worst page of the corpus 225 ms. 262 144 letters in one line, at one place or all over a page take less than a second, as the comparisons of pieces are bounded in number.
+
 ## What did not work
 
 - **Comparing pages by the difference of their dots** says little: letters moved by a third of a dot give a large one. The mean after a blur, and the worst square of 32 × 32 dots, found all real mistakes. A lost line of text shows in the second and not in the first.
 - **Damaging packed files** only ever tests the unpacking: a changed byte in a Flate stream loses the rest of it. The files were unpacked first, and then their bytes changed.
 - **A random page** paints nothing in 85 of 100 cases if words and numbers come in any order. With each word given what it takes, most pages have something on them, and five more mistakes were found in the first minutes.
+- **A table set in letters of one width at the places of the page** was far wider than a screen: letters on paper are narrower than those. Each column is as near to the one before as its longest cells let it be.

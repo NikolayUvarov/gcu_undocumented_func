@@ -1,0 +1,54 @@
+# 266-APP-0332 — The text of PDF pages: words found, and the text set anew — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The last part of the sixth stage of [266](../issues/266-a-reader-for-texts-and-books.md), after [266-APP-0331](266-APP-0331-read-shows-pdf-files.done).
+
+## Problem
+
+`read` showed the pages of a PDF file as pictures: no word could be looked for in them, and on a small screen a page had to be moved to and fro to be read.
+
+## Plan
+
+- **The text of a page:** the characters its codes mean, and words, lines, columns, tables and paragraphs out of where the letters stand.
+- **Words found** on the pages, shown and lit where they are.
+- **The text set anew** as a book's, in the reader's fonts, size and paper, and the way back to the page.
+- **One place and one set of marks** for both.
+
+## Acceptance criteria
+
+- [x] Host tests of words, lines, columns, tables, accents, letters joined in one glyph, scripts that go to the left, turned and spaced letters.
+- [x] The corpus of 0328 compared with `pdftotext` page by page, and the large differences looked at.
+- [x] No damaged file and no random page ends the reader or takes longer than a moment.
+- [x] Words found on a page and in the text set anew; the same screens dot by dot in QEMU as on the host.
+- [x] The place and the marks hold in both, over a cut of power.
+- [x] A search of a long file can be stopped.
+
+## Resolution
+
+- **`read/src/pdf/text.rs`:** the paragraphs of a page out of its letters, without system calls. `draw.rs` gives the letters (`letters`), `face.rs` the characters of codes.
+- **`read/src/reflow.rs`:** the pages' paragraphs as a `Book`, a chapter for each page, so `read`'s own pages show it. Paragraphs are joined over columns and pages; page numbers and what neighbouring pages have at one place are left out.
+- **Keys on the pages:** `/` (F7, Ctrl+F), N and P look for words, V shows the text from what is on the screen on, and V in the text shows the pages again. Esc or a press stops a search.
+- **Kept:** which of the two a file was left in. Marks are kept as places on pages.
+- **What was learned** is in [knowledge/53](../knowledge/53-pdf-files.md).
+
+**Tested here** (2026-12-25, x86-64):
+- On the host: `pdf_text_host` 5, `read_sheets_host` 13, `read_host` 42, `pdf_page_host` 14, `pdf_host` 8, `read_page_host` 15, `opentype_host` 12, `fm_host` 36 pass.
+- In QEMU (TCG, 4 CPUs): `read_words_check` and the eight older checks of `read` pass.
+- Beside `pdftotext` 24.02 (386 files, at most 20 pages of each, 773 pages with a text): 93.8 % of the words and 89.6 % of the pairs of neighbours are the same.
+- 13 copies of each of these files, 12 of them damaged, and 9000 random pages: none ended the program or was slow.
+- The texts of all pages of a file need at most 32 MB beside the file. A page takes 0.6 to 4 ms on the host, the worst 225 ms.
+- `read` is built for x86-64 and AArch64.
+
+**Not run:** AArch64 in QEMU, a real machine, a finger on a phone, a PDF file in a `wm` window.
+
+**Known limits:**
+- The order of a page of many small blocks is a guess, as the file does not say it. What a file says itself of its structure (tagged PDF) is not used.
+- A caption at the same place of neighbouring pages is taken for a running head and left out.
+- The value of a form's field that brings no picture of itself is neither shown nor found.
+- Text cannot be copied out of a page.
+- A search that finds nothing does not say how many pages have no text, as scanned ones.
+
+## Related
+
+- [266](../issues/266-a-reader-for-texts-and-books.md), [266-APP-0328](266-APP-0328-pdf-files-opened.done), [266-APP-0329](266-APP-0329-pdf-pages-drawn.done), [266-APP-0325](266-APP-0325-read-sets-its-pages-in-fonts.done)

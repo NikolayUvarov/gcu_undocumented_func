@@ -149,13 +149,18 @@ mod voice { pub mod math; }
 #[path = "../read/src/pdf/mod.rs"]
 mod pdf;
 #[allow(dead_code)]
+#[path = "../read/src/reflow.rs"]
+mod reflow;
+#[allow(dead_code)]
 #[path = "../read/src/sheets.rs"]
 mod sheets;
 
-use book::Place;
+use book::{Book, Look, Place, Target as Leads, Tone};
 use fonts::{Dots, Fonts};
 use page::{low, Painted, PAPERS};
+use pages::Pager;
 use pdf::pages::{Document, Spot, Target};
+use reflow::{Reflowed, Whole};
 use sheets::{titled, tinted, Piece, Sheets, Zoom, PERCENTS};
 
 /// tests/data/read/pdf/sheets.pdf: a cover, contents, five chapters; the seventh page lies on its side.
@@ -359,6 +364,199 @@ fn contents_links_and_titles() {
     for (told, title) in [(" Война \n и мир ", "Война и мир"), ("Documentation of 7.4", "Documentation of 7.4"), ("Node.js", "Node.js"), ("Printing", "Printing"), ("Title and Deed", "Title and Deed")] { assert_eq!(titled(told), title); }
 }
 
+/// A file of pages with these contents, 400 by 600 points, in Helvetica; `more`: what a page has beside them.
+fn made(pages: &[String], more: &str) -> Document {
+    let kids: String = (0..pages.len()).map(|nth| format!("{} 0 R ", 2 * nth + 4)).collect();
+    let mut out = format!("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count {} /Kids [{kids}] /MediaBox [0 0 400 600] /Resources << /Font << /F1 3 0 R >> >> >> endobj\n3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n", pages.len());
+    for (nth, page) in pages.iter().enumerate() { out += &format!("{0} 0 obj << /Type /Page /Parent 2 0 R /Contents {1} 0 R {more} >> endobj\n{1} 0 obj << /Length {2} >> stream\n{page}\nendstream endobj\n", 2 * nth + 4, 2 * nth + 5, page.len()); }
+    Document::open((out + "trailer << /Root 1 0 R >>\n").into_bytes(), b"").unwrap()
+}
+fn line(size: f32, x: f32, y: f32, text: &str) -> String { format!("BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET\n") }
+
+/// Words are found on every page, on and back and round the end, and each hit is shown and marked where it stands.
+#[test]
+fn words_are_found_on_the_pages() {
+    for (zoom, turn, screen) in [(Zoom::Auto, 0, (1280, 772)), (Zoom::Percent(400), 0, (700, 500)), (Zoom::Whole, 0, (1280, 772)), (Zoom::Width, 1, (900, 600)), (Zoom::Percent(300), 3, (320, 500))] {
+        let mut book = sheets(zoom);
+        book.set(zoom, turn);
+        book.resize(screen);
+        let texts = book.texts.clone();
+        let mut at = { let (page, below) = book.below(); texts.place(page, &below) };
+        assert_eq!(at, Place::default());
+        let mut found = vec![];
+        loop {
+            let Some((hit, round)) = find::find(&Whole(&texts), "НИ ОДНА строка", at, false) else { panic!("not found") };
+            if round { break; }
+            let areas = texts.boxes(hit.place.chapter, hit.block, hit.from, hit.to);
+            book.show(hit.place.chapter, &areas);
+            assert!(book.sees(hit.place.chapter, &areas), "{zoom:?} {turn} {hit:?} {areas:?}");
+            // What was shown is not moved again, and it is below what the screen begins with.
+            let top = book.place();
+            book.show(hit.place.chapter, &areas);
+            assert_eq!(book.place(), top);
+            found.push(hit.place);
+            at = Place { at: hit.place.at + 1, ..hit.place };
+        }
+        // Once in every Russian paragraph.
+        assert_eq!((found.len(), found.windows(2).all(|two| two[0] < two[1])), (29, true), "{zoom:?}");
+        let (last, round) = find::find(&Whole(&texts), "ни одна строка", Place::default(), true).unwrap();
+        assert_eq!((last.place, round), (found[28], true));
+    }
+    // As long as it is wanted.
+    let book = sheets(Zoom::Auto);
+    let mut asked = vec![];
+    assert_eq!(find::find_while(&Whole(&book.texts), "no such words", Place { chapter: 6, at: 0 }, false, &mut |page| { asked.push(page); asked.len() < 5 }), Err(2));
+    assert_eq!(asked, [6, 7, 0, 1, 2]);
+    assert!(!book.texts.is_none());
+    // Pages of pictures alone.
+    let empty = Sheets::new(blank(&[(300, 300), (300, 300)]), Zoom::Auto, 0);
+    assert_eq!(find::find(&Whole(&empty.texts), "words", Place::default(), false), None);
+    assert!(empty.texts.is_none() && !empty.texts.has(1) && empty.texts.words(Place::default(), 9).is_empty());
+}
+
+/// The dots behind what was found change as the paper does; those elsewhere stay.
+#[test]
+fn what_was_found_is_marked_on_the_page() {
+    for paper in 0..PAPERS.len() {
+        let mut book = sheets(Zoom::Auto);
+        book.resize((1280, low(1280, 800, 20).y));
+        let (hit, _) = find::find(&Whole(&book.texts), "steps: set a font", Place::default(), false).unwrap();
+        let areas = book.texts.boxes(hit.place.chapter, hit.block, hit.from, hit.to);
+        assert_eq!(areas.len(), 1);
+        book.show(hit.place.chapter, &areas);
+        let (plain, _) = painted(&mut book, (1280, 800), paper, &[], "");
+        book.hit = Some((hit.place.chapter, areas));
+        let (dots, _) = painted(&mut book, (1280, 800), paper, &[], "");
+        picture(["found-cream", "found", "found-night"][paper], &dots, 1280);
+        let changed: Vec<usize> = (0..dots.len()).filter(|&at| dots[at] != plain[at]).collect();
+        let (left, right) = (changed.iter().map(|at| at % 1280).min().unwrap(), changed.iter().map(|at| at % 1280).max().unwrap());
+        let (top, bottom) = (changed[0] / 1280, changed[changed.len() - 1] / 1280);
+        // 16 letters of 11 points at 1.75 dots a point, and most of the box is paper.
+        assert!((110..200).contains(&(right - left)) && (12..24).contains(&(bottom - top)) && (200..300).contains(&top), "{left}..{right} {top}..{bottom}");
+        assert!(changed.iter().filter(|&&at| dots[at] == PAPERS[paper].found).count() * 2 > changed.len());
+    }
+}
+
+#[test]
+fn a_text_is_set_anew() {
+    let book = sheets(Zoom::Auto);
+    let anew = Reflowed::new(book.texts.clone(), &book.contents);
+    let all: Vec<_> = (0..anew.chapters()).map(|nth| anew.chapter(nth)).collect();
+    for (blocks, length) in &all {
+        let mut at = 0;
+        for block in blocks { let long = block.text.chars().count(); assert_eq!(block.at, at); at += long + 1; assert!(block.spans.iter().all(|span| span.from < span.to && span.to <= long)); }
+        assert_eq!(*length, at.saturating_sub(1));
+    }
+    assert_eq!((all[0].0[0].look, all[2].0[0].look, all[2].0[1].look), (Look::Title, Look::Title, Look::Text));
+    assert!(all[2].0[0].spans.iter().any(|span| span.tone == Tone::Strong));
+    // The last paragraph of a page goes on with the next one's first.
+    assert!(all[4].0.iter().any(|block| block.text.starts_with("Letter") && block.fixed));
+    // Links and contents lead to the headings.
+    let link = |text: &str| all.iter().flat_map(|all| &all.0).find(|block| block.text == text).unwrap().spans.iter().find_map(|span| if let Tone::Link(link) = span.tone { Some((link, span.to - span.from)) } else { None }).unwrap();
+    let (to, long) = link("3. Таблица размеров");
+    assert_eq!((anew.follow(to), long), (Leads::Place(Place { chapter: 4, at: 0 }), 19));
+    assert_eq!(anew.follow(link("The rules of the format are in ISO 32000-1.").0), Leads::Outside("https://www.iso.org/standard/51502.html".into()));
+    assert_eq!((anew.follow(usize::MAX), anew.follow(9)), (Leads::Nowhere, Leads::Nowhere));
+    assert_eq!(anew.contents().iter().map(|entry| entry.title.as_str()).collect::<Vec<_>>()[3], "The page on its side");
+    assert_eq!((0..6).map(|nth| anew.entry(nth)).collect::<Vec<_>>(), [2, 3, 4, 6, 7].iter().map(|&chapter| Some(Place { chapter, at: 0 })).chain([None]).collect::<Vec<_>>());
+    // Paged as any book is, from the first page to the last.
+    let mut pager = Pager::new();
+    pager.set(&anew, pages::Setting { width: 40, rows: 10, columns: 1, size: 0 });
+    let mut count = 1;
+    while pager.next(&anew) { count += 1; }
+    assert!((30..45).contains(&count) && pager.place().chapter == 7, "{count} {:?}", pager.place());
+}
+
+/// What all pages have at their edges is left out, and paragraphs go on over the ends of columns and pages.
+#[test]
+fn pages_of_a_book_are_joined() {
+    let full = "a line of the text that goes on as far as there is room";
+    let note = |nth: usize| format!("Note {} is smaller than the text.", "x".repeat(nth + 1));
+    // Page `nth` ends in the middle of a sentence, and has a note at its foot.
+    let page = |nth: usize| {
+        let mut out = line(9.0, 60.0, 560.0, if nth % 2 == 0 { "The Name of the Book" } else { "The Name of a Chapter" }) + &line(9.0, 190.0, 30.0, &format!("- {} -", nth + 1));
+        out += &line(12.0, 40.0, 500.0, &format!("ends the sentence {nth}."));
+        for one in 0..3 { out += &line(12.0, if one == 0 { 55.0 } else { 40.0 }, 480.0 - 14.0 * one as f32, &if one == 0 { format!("Paragraph {nth}: {}", &full[..41]) } else { full.to_string() }); }
+        out + &line(8.0, 40.0, 60.0, &note(nth))
+    };
+    let book = Sheets::new(made(&(0..40).map(page).collect::<Vec<_>>(), ""), Zoom::Auto, 0);
+    let anew = Reflowed::new(book.texts.clone(), &book.contents);
+    let all: Vec<_> = (0..40).map(|nth| anew.chapter(nth).0).collect();
+    let of = |nth: usize| all[nth].iter().map(|block| block.text.as_str()).collect::<Vec<_>>();
+    let whole = |nth: usize| format!("Paragraph {nth}: {} {full} {full} ends the sentence {}.", &full[..41], nth + 1);
+    assert_eq!(of(0), ["The Name of the Book", "ends the sentence 0.", &whole(0), &note(0)]);
+    for nth in 1..39 { assert_eq!(of(nth), [whole(nth), note(nth)], "{nth}"); }
+    // All of it is found on the pages.
+    assert!(find::find(&Whole(&book.texts), "- 12 -", Place::default(), false).is_some());
+    // Every character is on the page it came from, and the way back leads to it.
+    for nth in [0, 5, 16, 38] {
+        let (blocks, _) = anew.chapter(nth);
+        for block in &blocks {
+            for at in 0..block.text.chars().count() {
+                let place = Place { chapter: nth, at: block.at + at };
+                let (page, area) = book.texts.stands(place);
+                assert_eq!(page, nth + (block.text.starts_with("Paragraph") && at >= whole(nth).find(" ends").unwrap() + 1) as usize, "{nth} {at}");
+                if let Some(area) = area { let back = book.texts.anew(page, &|one| one == area); assert!(back.chapter == nth && back.at <= place.at && place.at - back.at < 2, "{place:?} {back:?}"); }
+            }
+        }
+    }
+    // What has more than the page's number in it is a text of its own, and a page with nothing but a number keeps it.
+    let page = |nth: usize| if nth == 2 { line(9.0, 190.0, 30.0, "3") } else { line(9.0, 60.0, 560.0, &format!("Page {} of 4", nth + 1)) + &line(9.0, 60.0, 40.0, &format!("Page {} lists {} to {}.", nth + 1, 10 * nth, 10 * nth + 9)) + &line(12.0, 40.0, 300.0, "Words.") };
+    let four = Sheets::new(made(&(0..4).map(page).collect::<Vec<_>>(), ""), Zoom::Auto, 0);
+    let anew = Reflowed::new(four.texts.clone(), &four.contents);
+    assert_eq!((0..4).map(|nth| anew.chapter(nth).0.into_iter().map(|block| block.text).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        [vec!["Page 1 of 4", "Words.", "Page 1 lists 0 to 9."], vec!["Words.", "Page 2 lists 10 to 19."], vec!["3"], vec!["Words.", "Page 4 lists 30 to 39."]]);
+    // Numbers of pages are written in letters too.
+    let page = |nth: usize| line(9.0, 190.0, 30.0, ["ii", "iii", "iv"][nth]) + &line(12.0, 40.0, 300.0, ["Words.", "civic.", "x"][nth]);
+    let three = Sheets::new(made(&(0..3).map(page).collect::<Vec<_>>(), ""), Zoom::Auto, 0);
+    let anew = Reflowed::new(three.texts.clone(), &three.contents);
+    assert_eq!((0..3).map(|nth| anew.chapter(nth).0.into_iter().map(|block| block.text).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec!["Words."], vec!["civic."], vec!["x"]]);
+    // What a file says is none of its text goes from the edges, and from elsewhere if the pages beside have it too.
+    let aside = |x: f32, y: f32, text: &str| format!("/Artifact BMC {} EMC\n", line(9.0, x, y, text));
+    let page = |nth: usize| aside(60.0, 560.0, &format!("A head of {}", ["one", "two", "three"][nth])) + &aside(60.0, 300.0, "Draft") + &aside(60.0, 250.0, &format!("Name {}:", ["one", "two", "three"][nth])) + &line(12.0, 40.0, 200.0, "Words.");
+    let three = Sheets::new(made(&(0..3).map(page).collect::<Vec<_>>(), ""), Zoom::Auto, 0);
+    let anew = Reflowed::new(three.texts.clone(), &three.contents);
+    assert_eq!((0..3).map(|nth| anew.chapter(nth).0.into_iter().map(|block| block.text).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec!["Draft", "Name one:", "Words."], vec!["Name two:", "Words."], vec!["Name three:", "Words."]]);
+    // One paragraph over all pages is in parts, none of it lost and none twice.
+    let long = Sheets::new(made(&(0..40).map(|nth| (0..3).map(|one| line(12.0, 40.0, 400.0 - 14.0 * one as f32, &format!("word{} {full}", 3 * nth + one))).collect::<String>()).collect::<Vec<_>>(), ""), Zoom::Auto, 0);
+    let anew = Reflowed::new(long.texts.clone(), &long.contents);
+    let blocks: Vec<_> = (0..40).flat_map(|nth| anew.chapter(nth).0).collect();
+    let words: Vec<String> = blocks.iter().flat_map(|block| block.text.split(' ').filter(|word| word.starts_with("word")).map(String::from).collect::<Vec<_>>()).collect();
+    assert_eq!((blocks.len(), words), (3, (0..120).map(|nth| format!("word{nth}")).collect::<Vec<_>>()));
+}
+
+/// From the pages to the text and back the reader stays where they were.
+#[test]
+fn places_go_from_pages_to_the_text_and_back() {
+    let mut book = sheets(Zoom::Auto);
+    book.resize((1280, 772));
+    let texts = book.texts.clone();
+    let anew = Reflowed::new(texts.clone(), &book.contents);
+    let squeezed = |text: String| text.replace('\u{AD}', "").split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = |place: Place| { let mut at = place.at; for block in anew.chapter(place.chapter).0 { let long = block.text.chars().count(); if at < long { return block.text.chars().skip(at).take(12).collect::<String>(); } at -= long + 1; } String::new() };
+    let mut seen = vec![];
+    for step in 0..200 {
+        let was = book.place();
+        let (to, on) = { let (page, below) = book.below(); (texts.anew(page, &below), texts.place(page, &below)) };
+        // The same words are first on the screen and in the text.
+        let (own, whole) = (squeezed(words(to)), texts.words(on, 12));
+        assert!(!own.is_empty() && whole.starts_with(&own), "{step} {was:?} {to:?}: {own}, {whole}");
+        let (page, area) = texts.stands(to);
+        let back = book.place_of(page, area);
+        // Within a line or two of the top, or at the next page's beginning when only its margin is seen.
+        assert!(back.chapter == was.chapter && back.at.abs_diff(was.at) < 1100 || back.at == 0 && back.chapter - was.chapter < 2, "{was:?} {back:?}");
+        seen.push(to);
+        if !book.scroll(97) { break; }
+    }
+    assert!(seen.windows(2).all(|two| two[0] <= two[1]) && seen.len() > 100);
+    // A mark below a part of a page, and one of a page that is no more.
+    let place = texts.anew(3, &|area| book.is_below(Place { chapter: 3, at: 5000 }, area));
+    assert!(place.chapter == 3 && place.at > 300, "{place:?}");
+    assert!(book.is_below(Place { chapter: 99, at: 0 }, [0.0; 4]));
+    assert_eq!(texts.anew(99, &|_| true).chapter, 99);
+    assert_eq!(texts.stands(Place { chapter: 99, at: 7 }), (99, None));
+}
+
 #[test]
 fn papers_keep_the_letters_and_the_colours() {
     let [cream, white, night] = &PAPERS;
@@ -400,6 +598,41 @@ fn screens_are_painted_as_they_were() {
     one("turned", screen, Zoom::Whole, 1, 2, at(5), &[]);
     one("large", screen, Zoom::Percent(300), 0, 0, at(3), &[]);
     one("phone", (360, 760), Zoom::Auto, 0, 1, at(3), &[]);
+    // What was found, on its page; and the text set anew from that page on, with a mark there, as in the check.
+    let mut book = sheets(Zoom::Auto);
+    book.resize((1280, low(1280, 800, 20).y));
+    let search = |book: &mut Sheets, words: &str, from: Place| {
+        let hit = find::find(&Whole(&book.texts), words, from, false).unwrap().0;
+        let areas = book.texts.boxes(hit.place.chapter, hit.block, hit.from, hit.to);
+        book.show(hit.place.chapter, &areas);
+        book.hit = Some((hit.place.chapter, areas));
+        Place { at: hit.place.at + 1, ..hit.place }
+    };
+    let next = search(&mut book, "размер страницы", Place::default());
+    let mut keep = |name: &str, dots: Vec<u32>| {
+        picture(name, &dots, 1280);
+        let rgb: Vec<u8> = dots.iter().flat_map(|dot| [(dot >> 16) as u8, (dot >> 8) as u8, *dot as u8]).collect();
+        sums += &format!("{name} 1280 800 {}\n", sha256::digest(&rgb).iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    };
+    keep("found", painted(&mut book, screen, 1, &[], "").0);
+    search(&mut book, "размер страницы", next);
+    keep("again", painted(&mut book, screen, 1, &[], "").0);
+    let anew = Reflowed::new(book.texts.clone(), &book.contents);
+    let mut pager = Pager::new();
+    let plan = page::plan(1280, 800, 20, false);
+    pager.set(&anew, plan.setting);
+    let title = titled(&book.book.told("Title"));
+    let mut text = |name: &str, pager: &mut Pager, hit: Option<find::Hit>| {
+        let mut dots = vec![0; 1280 * 800];
+        page::paint(&mut Dots { dots: &mut dots, width: 1280, height: 800 }, page::Reading { book: &anew, title: &title, marks: &mut [Place { chapter: 2, at: 0 }].into_iter(), hit }, pager, &plan, &PAPERS[0], "");
+        keep(name, dots);
+    };
+    pager.go(&anew, { let (page, below) = book.below(); book.texts.anew(page, &below) });
+    text("anew", &mut pager, None);
+    pager.go(&anew, Place { chapter: 4, at: 0 });
+    let hit = find::find(&anew, "letter 216", pager.place(), false).unwrap().0;
+    pager.show(&anew, hit.place);
+    text("rows", &mut pager, Some(hit));
     let path = "tests/data/read/sheets.txt";
     if std::env::var_os("MIND_WRITE").is_some() { std::fs::write(path, &sums).unwrap(); }
     assert_eq!(std::fs::read_to_string(path).unwrap(), sums);
