@@ -16,13 +16,24 @@ fn units() -> [&'static str; N] { ordered(false) }
 
 fn ordered(station: bool) -> [&'static str; N] {
     let mut units = ["init"; N];
-    let mut p = 1;
-    for image in ordered_images(&BOOT_SERVICES, station).map(|i| BOOT_SERVICES[i]) {
-        units[p] = image; p += 1;
-        for instance in SERVICE_INSTANCES.iter().filter(|i| base(i) == image) { units[p] = instance; p += 1; }
-    }
-    assert_eq!(p, N);
+    let order = Order::<N>::for_station(&BOOT_SERVICES, &SERVICE_INSTANCES, station);
+    assert_eq!(order.placed(), N - 1);
+    for (p, u) in order.units().enumerate() { units[p + 1] = if u < BOOT_IMAGES { BOOT_SERVICES[u] } else { SERVICE_INSTANCES[u - BOOT_IMAGES] }; }
     units
+}
+
+// The order before 205-KRN-0400, images alone moved: each image in BOOT_SERVICES' order from 1, those MOVED names just
+// after the one they follow, then each its further instances.
+fn image_order() -> Vec<&'static str> {
+    let image_moved = |n: &str| moves(false).any(|(m, _)| m == n) && !n.contains('#');
+    let mut out = Vec::new();
+    for image in BOOT_SERVICES.iter().skip(1).filter(|i| !image_moved(i)) {
+        for name in std::iter::once(*image).chain(moves(false).filter(|(m, a)| a == image && !m.contains('#') && *m != "aic8800").map(|(m, _)| m)) {
+            out.push(name);
+            out.extend(SERVICE_INSTANCES.iter().filter(|i| base(i) == name));
+        }
+    }
+    out
 }
 
 fn at(units: &[&str; N], name: &str) -> usize { units.iter().position(|u| *u == name).unwrap_or_else(|| panic!("{name}")) }
@@ -168,7 +179,7 @@ fn poco_passive_radio_after_wlan_gives_it_no_client_or_wait() {
 fn poco_station_is_opt_in_and_wlan_waits_for_its_grant() {
     assert!(BEFORE.contains(&("wlan", "wcn_wifi")));
     assert!(moves(true).any(|rule| rule == ("wcn_wifi", "bcm_wifi")));
-    assert_eq!(start_images(&BOOT_SERVICES).collect::<Vec<_>>(), ordered_images(&BOOT_SERVICES, WCN_STATION).collect::<Vec<_>>());
+    assert_eq!(Order::<N>::of(&BOOT_SERVICES, &SERVICE_INSTANCES).units().collect::<Vec<_>>(), Order::<N>::for_station(&BOOT_SERVICES, &SERVICE_INSTANCES, WCN_STATION).units().collect::<Vec<_>>());
     let u = ordered(true);
     assert_eq!(at(&u, "wcn_wifi"), at(&u, "bcm_fmac") + 1);
     assert!(at(&u, "wcn_wifi") < at(&u, "wlan"));
@@ -218,8 +229,9 @@ fn the_boards_i2c_bus_and_its_pmic_start_after_sunxi_ir_and_can_be_turned_off() 
     // 100004-KRN-0366: sunxi_i2c, then axp_pmic, its client, after sunxi_ir. Turning the bus off turns the PMIC off.
     let units = units();
     assert_eq!(at(&units, "sunxi_i2c"), at(&units, "sunxi_ir") + 1);
+    // 205-KRN-0389: the second instance, the A733's S_TWI0; moved before wlan with aic8800, its client (205-KRN-0400).
     assert_eq!(at(&units, "axp_pmic"), at(&units, "sunxi_i2c") + 1);
-    assert!(configurable("sunxi_i2c") && configurable("axp_pmic"));
+    assert!(configurable("sunxi_i2c") && configurable("sunxi_i2c#1") && configurable("axp_pmic"));
     assert!(NEEDS.contains(&("axp_pmic", "sunxi_i2c")));
 }
 
@@ -248,43 +260,46 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     let units = units();
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ths") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
+    // nvt_ts, unred, msgd, a733_npu, then aic8800 follow them in BOOT_SERVICES; aic8800 starts before wlan (205-KRN-0400).
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
-    assert_eq!(at(&units, "wcn_wifi"), at(&units, "msgd") + 1);
+    assert_eq!(at(&units, "jr510_accel"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "a733_npu") + 1);
     assert_eq!(at(&units, "shell"), at(&units, "wcn_wifi") + 1);
     assert!(configurable("wcn_wifi"));
-    assert!(configurable("spmi_pmic") && configurable("pmic_keys"));
+    assert!(configurable("spmi_pmic") && configurable("pmic_keys") && configurable("aic8800"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
 }
 
 #[test]
-fn the_phones_touch_panel_starts_before_the_proxy_and_can_be_turned_off() {
-    // 100005-KRN-0361: nvt_ts after pmic_keys, long after vfs_server (its firmware) and the compositor; then the proxy.
+fn the_phones_touch_panel_precedes_the_radio_in_the_image_table() {
+    // 100005-KRN-0361: nvt_ts after pmic_keys, long after vfs_server (its firmware) and the compositor; then the accelerometer, proxy, radio and shell.
     let units = units();
     assert_eq!(at(&units, "nvt_ts"), at(&units, "pmic_keys") + 1);
     assert_eq!(at(&units, "jr510_accel"), at(&units, "nvt_ts") + 1);
-    assert_eq!(at(&units, "unred"), at(&units, "jr510_accel") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "a733_npu") + 1);
     assert!(at(&units, "nvt_ts") > at(&units, "vfs_server") && at(&units, "nvt_ts") > at(&units, "compositor"));
     assert!(configurable("nvt_ts") && configurable("jr510_accel"));
 }
 
 #[test]
-fn the_proxy_starts_before_msgd_and_wcn_after_its_broker_and_can_be_turned_off() {
-    // 104000-KRN-0359: unred after jr510_accel, before msgd, wcn_wifi and the shell; after netpolicy, whose flow it needs, and tls,
+fn the_proxy_precedes_the_radio_after_its_broker_and_can_be_turned_off() {
+    // 104000-KRN-0359: unred between jr510_accel and msgd; after netpolicy, whose flow it needs, and tls,
     // whose client it holds when tls runs. Turning the broker off turns the proxy off.
     let units = units();
-    assert_eq!(at(&units, "unred"), at(&units, "jr510_accel") + 1);
     assert!(at(&units, "shell") > at(&units, "unred"));
+    assert_eq!(at(&units, "unred"), at(&units, "jr510_accel") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "a733_npu") + 1);
     assert!(at(&units, "unred") > at(&units, "netpolicy") && at(&units, "unred") > at(&units, "tls"));
     assert!(configurable("unred"));
     assert!(NEEDS.contains(&("unred", "netpolicy")));
 }
 
 #[test]
-fn msgd_starts_last_before_the_shell_after_netpolicy_tls_and_parse_and_can_be_turned_off() {
-    // 950-KRN-0425: msgd after unred, then wcn_wifi in fast-test and the shell; after netpolicy, tls and parse, all three of which it needs.
+fn msgd_starts_before_the_radio_after_netpolicy_tls_and_parse_and_can_be_turned_off() {
+    // 950-KRN-0425: msgd after unred, then the NPU, radio and shell; after netpolicy, tls and parse, all three of which it needs.
     let units = units();
     assert_eq!(at(&units, "msgd"), at(&units, "unred") + 1);
-    assert!(at(&units, "shell") > at(&units, "msgd"));
+    assert_eq!(at(&units, "shell"), at(&units, "wcn_wifi") + 1);
     assert!(at(&units, "msgd") > at(&units, "netpolicy") && at(&units, "msgd") > at(&units, "tls") && at(&units, "msgd") > at(&units, "parse"));
     assert!(configurable("msgd"));
     for need in ["netpolicy", "tls", "parse"] {
@@ -292,6 +307,16 @@ fn msgd_starts_last_before_the_shell_after_netpolicy_tls_and_parse_and_can_be_tu
         let (plan, _) = parsed(&format!("disable {need}\n"));
         assert_eq!(plan.needs[at(&units, "msgd")], Some(at(&units, need)), "{need}");
     }
+}
+
+#[test]
+fn the_a733s_npu_starts_between_msgd_and_the_passive_radio_and_can_be_turned_off() {
+    // 178-KRN-0341 part B: a733_npu after msgd, the passive POCO radio next, as aic8800 starts before wlan; configurable, and it needs no other service.
+    let units = units();
+    assert_eq!(at(&units, "a733_npu"), at(&units, "msgd") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "a733_npu") + 1);
+    assert!(configurable("a733_npu"));
+    assert!(!NEEDS.iter().any(|(name, _)| *name == "a733_npu"));
 }
 
 #[test]
@@ -490,4 +515,34 @@ fn country_argument_is_exclusive_to_the_opted_in_paired_station() {
                        bits == 31 && code == Some("UZ"));
         }
     }
+}
+
+#[test]
+fn the_a733s_radio_and_its_pmic_bus_start_after_vfs_server_and_before_wlan() {
+    // 205-KRN-0400: aic8800 reads its firmware through vfs_server and its rails through sunxi_i2c#1, and wlan takes it as
+    // its FullMAC radio: S_TWI0's instance right after vfs_server's followers, aic8800 right after it, both before wlan.
+    let units = units();
+    assert!(at(&units, "sunxi_i2c#1") > at(&units, "vfs_server"));
+    assert_eq!(at(&units, "sunxi_i2c#1"), at(&units, "usb_hid") + 1);
+    assert_eq!(at(&units, "aic8800"), at(&units, "sunxi_i2c#1") + 1);
+    assert!(at(&units, "aic8800") < at(&units, "wlan"));
+    assert!(BEFORE.contains(&("wlan", "aic8800")));
+    // Nothing else moves: the other units keep the order they had with images alone moved.
+    let others: Vec<_> = units[1..].iter().copied().filter(|u| !matches!(*u, "sunxi_i2c#1" | "aic8800")).collect();
+    let before: Vec<_> = image_order().into_iter().filter(|u| !matches!(*u, "sunxi_i2c#1" | "aic8800")).collect();
+    assert_eq!(others, before);
+    // A file may still order or turn it off; wlan after it is init's own rule.
+    let (plan, refused) = parsed("disable aic8800\n");
+    assert!(refused.is_empty() && plan.off[at(&units, "aic8800")]);
+}
+
+#[test]
+fn a_moved_unit_may_follow_an_instance_or_a_moved_one() {
+    // Each unit once, init first, every instance after its image's first one unless MOVED places it.
+    let units = units();
+    assert_eq!(units.iter().collect::<std::collections::HashSet<_>>().len(), N);
+    for instance in SERVICE_INSTANCES.iter().filter(|i| !moves(false).any(|(m, _)| m == **i)) {
+        assert!(at(&units, base(instance)) < at(&units, instance), "{instance}");
+    }
+    for (m, after) in moves(false) { assert!(at(&units, after) < at(&units, m), "{m} after {after}"); }
 }

@@ -7,7 +7,6 @@
 extern crate alloc;
 
 use core::alloc::{GlobalAlloc, Layout};
-use core::ffi::c_void;
 use core::panic::PanicInfo;
 use linked_list_allocator::LockedHeap;
 
@@ -30,6 +29,8 @@ unsafe impl GlobalAlloc for IrqAllocator {
 mod abi;
 #[path = "../../common/fadt.rs"]
 mod fadt;
+#[path = "../../common/mem_words.rs"]
+mod mem_words;
 #[path = "../../common/spinlock.rs"]
 mod spinlock;
 #[path = "../../common/text_ring.rs"]
@@ -71,37 +72,6 @@ mod task_table;
 mod tpm2;
 mod trial;
 mod user_heap;
-
-#[no_mangle]
-pub unsafe extern "C" fn memset(s: *mut c_void, c: i32, n: usize) -> *mut c_void {
-    let s_u8 = s as *mut u8;
-    for i in 0..n {
-        core::ptr::write_volatile(s_u8.add(i), c as u8);
-    }
-    s
-}
-#[no_mangle]
-pub unsafe extern "C" fn memcpy(dest: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {
-    let d_u8 = dest as *mut u8;
-    let s_u8 = src as *const u8;
-    for i in 0..n {
-        core::ptr::write_volatile(d_u8.add(i), core::ptr::read_volatile(s_u8.add(i)));
-    }
-    dest
-}
-#[no_mangle]
-pub unsafe extern "C" fn memcmp(s1: *const c_void, s2: *const c_void, n: usize) -> i32 {
-    let s1_u8 = s1 as *const u8;
-    let s2_u8 = s2 as *const u8;
-    for i in 0..n {
-        let a = core::ptr::read_volatile(s1_u8.add(i));
-        let b = core::ptr::read_volatile(s2_u8.add(i));
-        if a != b {
-            return (a as i32) - (b as i32);
-        }
-    }
-    0
-}
 
 // Boot line and kernel diagnostics go to COM1, and to the screen until a task takes it (211-KRN-0013); the command
 // shell is a ring 3 service started by init.

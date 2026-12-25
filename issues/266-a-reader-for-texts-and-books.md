@@ -77,6 +77,7 @@ MIND Core can show a file, but it cannot read a book.
 - **Stage 4, DOCX:** done on 2026-12-24, [266-APP-0279](../issues-done/266-APP-0279-read-shows-docx-documents.done): styles, numbered lists, tables, notes, fields, frames, formulas and pictures; macros, objects and what was deleted named, never run. All 1986 DOCX files of LibreOffice 24.2.7.2's tests gone through and compared with its own text.
   - A document is made into one of XHTML by `making.rs` and `numbers.rs`, which DOC's adapter uses too, and shown by EPUB's code (`documents.rs`).
 - **Stage 4, DOC:** done on 2026-12-24, [266-APP-0280](../issues-done/266-APP-0280-read-shows-doc-documents.done): Word 97 to 2003, with what DOCX has; Word 6, 95 and earlier refused by name. All 338 DOC files of the same tests gone through and compared.
+- **The whole suites on all of it** (2026-12-24, merged with `main` of round 257 and with 257-APP-0287; QEMU x86-64 without KVM, 4 CPUs): `edit`, `tools`, `shell`, `tablet`, `wm`, `audio`, `vfs`, `store`, `normal` and `cameras` pass. No task of this issue had run them all.
 - **Next:** stages 5 and 6, the page view and PDF, wait for scalable fonts and shaping, the stage shared with 256 and 258.
 
 ## Acceptance criteria

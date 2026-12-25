@@ -9,17 +9,26 @@ static READY: AtomicBool = AtomicBool::new(false);
 pub fn select() { BOARD.store(true, Ordering::Release); }
 pub fn owns(start: u64, end: u64) -> bool { BOARD.load(Ordering::Acquire) && host::owns(start, end) }
 
+// The last read that answered, and apart from it a read that faulted (KRN's review condition 3, 2026-12-16).
 #[derive(Default)]
-struct Access { at: u32, value: u32, fault: (u64, u64) }
+struct Access { last: Option<(u32, u32)>, fault: Option<(u32, u64, u64)> }
 impl Access {
     fn load(&mut self, at: u32) -> Option<u32> {
-        self.at = at;
-        self.value = platform::read_contained(at as usize).map_err(|e| self.fault = e).ok()?;
-        Some(self.value)
+        match platform::read_contained(at as usize) {
+            Ok(value) => { self.last = Some((at, value)); Some(value) }
+            Err((kind, esr)) => { self.fault = Some((at, kind, esr)); None }
+        }
     }
     fn refused(&self) {
         READY.store(false, Ordering::Release);
-        let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: A733 PCIE REFUSED AT {:#X} VALUE {:#X} FAULT {} ESR {:#X}\r", self.at, self.value, self.fault.0, self.fault.1);
+        let mut out = crate::PanicSerial;
+        match (self.fault, self.last) {
+            (Some((at, kind, esr)), last) => { let _ = write!(out, "MIND CORE KERNEL: A733 PCIE REFUSED: READ OF {:#X} FAULTED (KIND {} ESR {:#X})", at, kind, esr);
+                if let Some((at, value)) = last { let _ = write!(out, "; THE LAST READ THAT ANSWERED WAS {:#X} = {:#X}", at, value); } }
+            (None, Some((at, value))) => { let _ = write!(out, "MIND CORE KERNEL: A733 PCIE REFUSED: {:#X} READ {:#X}", at, value); }
+            (None, None) => { let _ = write!(out, "MIND CORE KERNEL: A733 PCIE REFUSED BEFORE ANY READ"); }
+        }
+        let _ = writeln!(out, "\r");
     }
 }
 impl Read for Access {
@@ -29,9 +38,7 @@ impl Read for Access {
 }
 impl host::Endpoint for Access {
     fn command(&mut self, word: u16) -> Option<()> {
-        self.at = host::CFG + 4;
-        self.value = word as u32;
-        platform::retained_command(word).map_err(|e| self.fault = e).ok()
+        platform::retained_command(word).map_err(|(kind, esr)| self.fault = Some((host::CFG + 4, kind, esr))).ok()
     }
     fn nvme(&mut self, offset: u32) -> Option<u32> { self.load(host::BAR + offset) }
     fn observed(&mut self, state: &host::Status) {
@@ -49,9 +56,28 @@ pub unsafe fn probe(address: u64, map: &[crate::abi::StatPhys]) -> bool {
         return false;
     }
     let mut io = Access::default();
-    let Some(disk) = binding.and_then(|h| h.retained(&mut io)) else { io.refused(); return false };
+    let Some(disk) = binding.and_then(|h| h.retained(&mut io)) else {
+        // Unclocked, held in reset or with its link down, nothing behind the host can master: the memory is taken.
+        if host::quiet(&mut Access::default()) == Some(true) {
+            crate::serial_print("MIND CORE KERNEL: A733 PCIE UNCLOCKED OR ITS LINK DOWN: NOTHING CAN MASTER, THE FIRMWARE'S BOOT-SERVICES MEMORY IS TAKEN\n");
+            return true;
+        }
+        io.refused(); return false
+    };
     let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: A733 PCIE 1F6D:ABCD LINK UP 01:00.0 ID {:08X} CLASS {:06X} BAR {:#X} CMD {:#X}\r", disk.id, host::CLASS, disk.bar, disk.command);
-    if disk.park(&mut io).is_none() { io.refused(); return false; }
+    if disk.park(&mut io).is_none() { crate::serial_print("MIND CORE KERNEL: A733 PCIE: THE NVME IS NOT IDLE AFTER THE PARK (ITS CC AND CSTS ABOVE)\n"); io.refused(); return false; }
+    // Condition 1: the pool took conventional memory before the park, so the firmware's queues must lie in boot-services memory.
+    let kind_at = |at: u64| map.iter().find(|r| r.start <= at && r.pages.checked_mul(4096).is_some_and(|n| at < r.start + n)).map(|r| r.kind);
+    match host::admin_queues(&mut io) {
+        Some((asq, acq)) if host::queues_kept(asq, acq, kind_at) => {
+            let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: A733 PCIE: THE FIRMWARE'S ADMIN QUEUES {:#X} AND {:#X} LIE IN ITS BOOT-SERVICES MEMORY\r", asq, acq);
+        }
+        Some((asq, acq)) => {
+            let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: A733 PCIE: THE FIRMWARE'S ADMIN QUEUES {:#X} (TYPE {:?}) AND {:#X} (TYPE {:?}) ARE NOT IN ITS BOOT-SERVICES MEMORY\r", asq, kind_at(asq), acq, kind_at(acq));
+            io.refused(); return false;
+        }
+        None => { io.refused(); return false; }
+    }
     READY.store(true, Ordering::Release);
     true
 }

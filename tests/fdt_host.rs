@@ -382,6 +382,104 @@ fn a733_explicit_console_is_not_replaced_by_alias_and_bad_uart_is_refused() {
     assert_eq!(console(&Tree::open(&blob).unwrap()).unwrap().speed, Some(57600));
 }
 
+// A copy of `blob` with the bytes at `value`'s place in it (a property's value) changed by `change`.
+fn patched(blob: &[u8], value: &[u8], change: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let at = value.as_ptr() as usize - blob.as_ptr() as usize;
+    let mut copy = blob.to_vec(); change(&mut copy[at..at + value.len()]); copy
+}
+
+#[test]
+fn the_h5s_uart1_on_its_exact_tuple_alone() {
+    // 100004-KRN-0378: the Zero Plus2's UART1, the AP6212A's Bluetooth, at 0x01C28400 on SPI 1.
+    let tree = Tree::open(ZERO_PLUS2).unwrap();
+    let uart1 = Some(SecondUart { base: 0x01C2_8400, spi: 1, ccu: 0x01C2_0000, pio: 0x01C2_0800 });
+    assert_eq!(h5_second_uart(&tree), uart1);
+    assert_eq!(board(&tree).second_uart, uart1);
+    // The A64 has a UART1 at the same address, the H618 and QEMU none: no other board opens one.
+    for blob in [PINEPHONE, ZERO3, VIRT_V2, VIRT_V3] { assert_eq!(h5_second_uart(&Tree::open(blob).unwrap()), None); }
+    // The H5's tree with one part of the tuple changed is refused: UART1 disabled, on another SPI, another root, no CCU.
+    let node = tree.at_path(b"/soc/serial@1c28400").unwrap();
+    let root = tree.at_path(b"/").unwrap();
+    let ccu = tree.find(|n| n.compatible(&["allwinner,sun50i-h5-ccu"])).unwrap();
+    let variants = [
+        patched(ZERO_PLUS2, node.prop("status").unwrap(), |v| v[..4].copy_from_slice(b"fail")),
+        patched(ZERO_PLUS2, node.prop("interrupts").unwrap(), |v| v[7] = 2),
+        patched(ZERO_PLUS2, node.prop("reg-io-width").unwrap(), |v| v[3] = 1),
+        patched(ZERO_PLUS2, root.prop("compatible").unwrap(), |v| { let n = v.len(); v[n - 2] = b'6'; }),
+        patched(ZERO_PLUS2, ccu.prop("compatible").unwrap(), |v| v[0] = b'x'),
+    ];
+    for (i, blob) in variants.iter().enumerate() {
+        let tree = Tree::open(blob).unwrap();
+        assert_eq!(h5_second_uart(&tree), None, "variant {i}");
+        assert!(board(&tree).console.is_some(), "variant {i}: the console stays");
+    }
+}
+
+// 100005-KRN-0374: the part of ramoops U-Boot sets aside for MIND, next to its own log.
+fn log_tree(reg: &[u32], extra: impl FnOnce(&mut Writer), others: impl FnOnce(&mut Writer)) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.begin("").cells("#address-cells", &[2]).cells("#size-cells", &[2]);
+    w.begin("memory@80000000").text("device_type", "memory").cells("reg", &[0, 0x80000000, 0, 0xc0000000]).end();
+    w.begin("reserved-memory").cells("#address-cells", &[2]).cells("#size-cells", &[2]).prop("ranges", &[]);
+    w.begin("mind-log@e0000000").text("compatible", "mind,log").cells("reg", reg);
+    extra(&mut w);
+    w.end().begin("uboot-log@e03c0000").cells("reg", &[0, 0xe03c0000, 0, 0x40000]).end().end();
+    others(&mut w);
+    w.end().finish()
+}
+
+fn no_map(w: &mut Writer) { w.prop("no-map", &[]); }
+const LOG_REG: &[u32] = &[0, 0xe0000000, 0, 0x3c0000];
+
+#[test]
+fn lasting_log_requires_one_checked_reservation() {
+    let check = |blob: &[u8]| fdt::log_range(&Tree::open(blob).unwrap(), 1 << 40, (0x100000, 0x180000), |_, _| Ok(()));
+    for blob in [VIRT_V2, VIRT_V3, ZERO3, ZERO_PLUS2, PINEPHONE] { assert_eq!(check(blob), Ok(None)); }
+    assert_eq!(check(&log_tree(LOG_REG, no_map, |_| {})), Ok(Some((0xe0000000, 0x3c0000))));
+    assert_eq!(check(&log_tree(LOG_REG, |w| { w.text("status", "disabled"); }, |_| {})), Ok(None));
+    assert_eq!(check(&log_tree(LOG_REG, |_| {}, |_| {})), Err("NEEDS NO-MAP"));
+    assert_eq!(check(&log_tree(LOG_REG, |w| { w.prop("no-map", &[1]); }, |_| {})), Err("NEEDS NO-MAP"));
+    assert_eq!(check(&log_tree(LOG_REG, |w| { no_map(w); w.prop("reusable", &[]); }, |_| {})), Err("NEEDS NO-MAP"));
+    assert_eq!(check(&log_tree(LOG_REG, no_map, |w| {
+        w.begin("reserved-memory").begin("other").text("compatible", "mind,log").end().end();
+    })), Err("MULTIPLE LOG RANGES"));
+    let single = |reg: &[u32]| check(&log_tree(reg, no_map, |_| {}));
+    assert_eq!(single(&[0, 0x200000, 0, 65536]), Ok(Some((0x200000, 65536))));
+    assert_eq!(single(&[0, 0x200000, 0, 16 << 20]), Ok(Some((0x200000, 16 << 20))));
+    assert_eq!(single(&[0, 0x201000, 0]), Err("BAD LOG RANGE"));
+    assert_eq!(single(&[LOG_REG, LOG_REG].concat()), Err("BAD LOG RANGE"));
+    assert_eq!(single(&[0, 1, 0, 65536]), Err("UNALIGNED RANGE"));
+    assert_eq!(single(&[0, 4096, 0, 65537]), Err("UNALIGNED RANGE"));
+    assert_eq!(single(&[0, 4096, 0, 61440]), Err("BAD LOG SIZE"));
+    assert_eq!(single(&[0, 4096, 0, (16 << 20) + 4096]), Err("BAD LOG SIZE"));
+    assert_eq!(single(&[0, 0, 0, 65536]), Err("OUTSIDE MAP"));
+    assert_eq!(single(&[255, 0xfffff000, 0, 65536]), Err("OUTSIDE MAP"));
+    assert_eq!(single(&[u32::MAX, 0xfffff000, 0, 65536]), Err("OUTSIDE MAP"));
+    assert_eq!(single(&[0, 0xff000, 0, 65536]), Err("KERNEL IMAGE"));
+    assert_eq!(single(&[0, 0xe0000000, 0, 0x400000]), Err("REGISTER OR RESERVATION"));
+    let gpio = log_tree(LOG_REG, no_map, |w| {
+        w.begin("bus").cells("#address-cells", &[1]).cells("#size-cells", &[1])
+            .cells("ranges", &[0, 0, 0xdffff000, 0x4000]).begin("gpio")
+            .cells("reg", &[0, 0x10, 0xff8, 0x10]).end().end();
+    });
+    assert_eq!(check(&gpio), Err("REGISTER OR RESERVATION"));
+}
+
+#[test]
+fn only_reserved_device_blocks_can_keep_the_log() {
+    let test = |regs: &[(u32, u64, u64)]| fdt::log_range(
+        &Tree::open(&log_tree(LOG_REG, no_map, |_| {})).unwrap(), 1 << 40, (1, 2),
+        |s, e| fdt::log_memory(s, e, regs.iter().copied(), |k| (1..=10).contains(&k)));
+    let reserved = (0, 0xe0000000, 1024);
+    assert_eq!(test(&[reserved, (7, 0xe0400000, 1)]), Ok(Some((0xe0000000, 0x3c0000))));
+    assert_eq!(test(&[]), Err("NOT RESERVED"));
+    assert_eq!(test(&[(0, 0xe0000000, 959)]), Err("NOT RESERVED"));
+    assert_eq!(test(&[reserved, (7, 0xe03bf000, 1)]), Err("NOT RESERVED"));
+    assert_eq!(test(&[reserved, (11, 0xe0000000, 1)]), Err("NOT RESERVED"));
+    assert_eq!(test(&[reserved, (7, 0xe03c0000, 1)]), Err("CACHEABLE BLOCK"));
+    assert_eq!(test(&[reserved, (7, 0, u64::MAX)]), Err("BAD MEMORY MAP"));
+}
+
 #[path = "../init/src/nvme_policy.rs"]
 mod nvme_policy;
 #[allow(dead_code)]
@@ -543,39 +641,6 @@ fn a733_pcie_refuses_link_loss_missing_reads_and_a_different_bar() {
     assert!(host.retained(&mut Retained { linux: true, ..Default::default() }).is_none());
 }
 
-// A copy of `blob` with the bytes at `value`'s place in it (a property's value) changed by `change`.
-fn patched(blob: &[u8], value: &[u8], change: impl FnOnce(&mut [u8])) -> Vec<u8> {
-    let at = value.as_ptr() as usize - blob.as_ptr() as usize;
-    let mut copy = blob.to_vec(); change(&mut copy[at..at + value.len()]); copy
-}
-
-#[test]
-fn the_h5s_uart1_on_its_exact_tuple_alone() {
-    // 100004-KRN-0378: the Zero Plus2's UART1, the AP6212A's Bluetooth, at 0x01C28400 on SPI 1.
-    let tree = Tree::open(ZERO_PLUS2).unwrap();
-    let uart1 = Some(SecondUart { base: 0x01C2_8400, spi: 1, ccu: 0x01C2_0000, pio: 0x01C2_0800 });
-    assert_eq!(h5_second_uart(&tree), uart1);
-    assert_eq!(board(&tree).second_uart, uart1);
-    // The A64 has a UART1 at the same address, the H618 and QEMU none: no other board opens one.
-    for blob in [PINEPHONE, ZERO3, VIRT_V2, VIRT_V3] { assert_eq!(h5_second_uart(&Tree::open(blob).unwrap()), None); }
-    // The H5's tree with one part of the tuple changed is refused: UART1 disabled, on another SPI, another root, no CCU.
-    let node = tree.at_path(b"/soc/serial@1c28400").unwrap();
-    let root = tree.at_path(b"/").unwrap();
-    let ccu = tree.find(|n| n.compatible(&["allwinner,sun50i-h5-ccu"])).unwrap();
-    let variants = [
-        patched(ZERO_PLUS2, node.prop("status").unwrap(), |v| v[..4].copy_from_slice(b"fail")),
-        patched(ZERO_PLUS2, node.prop("interrupts").unwrap(), |v| v[7] = 2),
-        patched(ZERO_PLUS2, node.prop("reg-io-width").unwrap(), |v| v[3] = 1),
-        patched(ZERO_PLUS2, root.prop("compatible").unwrap(), |v| { let n = v.len(); v[n - 2] = b'6'; }),
-        patched(ZERO_PLUS2, ccu.prop("compatible").unwrap(), |v| v[0] = b'x'),
-    ];
-    for (i, blob) in variants.iter().enumerate() {
-        let tree = Tree::open(blob).unwrap();
-        assert_eq!(h5_second_uart(&tree), None, "variant {i}");
-        assert!(board(&tree).console.is_some(), "variant {i}: the console stays");
-    }
-}
-
 #[test]
 fn a733_pcie_requires_both_bus_gates_and_resets_before_dbi() {
     let blob = pcie_tree(1, "");
@@ -680,12 +745,62 @@ fn a733_pcie_reads_the_parked_firmware_status_before_refusing_a_live_controller(
         assert_eq!(broken.observed, None);
         assert_eq!(broken.reads.last(), Some(&at));
     }
-    for register in [(0x1c, 2), (0x1c, 4), (0x1c, 8), (0x14, 1 << 14), (0x14, 2 << 14)] {
+    for register in [(0x1c, 2), (0x1c, 4), (0x1c, 0xc), (0x1c, 0x14), (0x14, 1 << 14), (0x14, 2 << 14)] {
         let mut busy = Endpoint { register: Some(register), ..new() };
-        assert!(device.park(&mut busy).is_none());
+        assert!(device.park(&mut busy).is_none(), "{register:x?}");
         assert!(busy.observed.is_some());
         assert_eq!(busy.writes, [0x502]);
     }
+    // Condition 4 (KRN, 2026-12-16): a shutdown completed before the handover (SHST 2) and NSSRO or PP set are idle.
+    for csts in [8, 0x10, 0x18, 0x20] {
+        let mut stopped = Endpoint { register: Some((0x1c, csts)), ..new() };
+        assert!(device.park(&mut stopped).is_some(), "CSTS {csts:#x}");
+    }
+}
+
+// The firmware's admin queues read through the parked BAR, and where they lie (condition 1).
+struct Queues([u32; 4]);
+impl a733_pcie::Read for Queues {
+    fn ccu(&mut self, _: u32) -> Option<u32> { panic!("CCU") }
+    fn dbi(&mut self, _: u32) -> Option<u32> { panic!("DBI") }
+    fn cfg0(&mut self, _: u32) -> Option<u32> { panic!("CFG0") }
+}
+impl a733_pcie::Endpoint for Queues {
+    fn command(&mut self, _: u16) -> Option<()> { panic!("command") }
+    fn nvme(&mut self, offset: u32) -> Option<u32> { Some(self.0[((offset - 0x28) / 4) as usize]) }
+    fn observed(&mut self, _: &a733_pcie::Status) {}
+}
+
+#[test]
+fn a733_pcie_keeps_the_grant_only_while_the_firmwares_queues_are_in_its_boot_services_memory() {
+    use a733_pcie::{admin_queues, queues_kept};
+    assert_eq!(admin_queues(&mut Queues([0xbd40_0000, 1, 0xbd40_1000, 0])), Some((0x1_bd40_0000, 0xbd40_1000)));
+    assert_eq!(admin_queues(&mut Queues([u32::MAX, 0, 0, 0])), None, "an unreadable queue register refuses");
+    // Boot-services data (4) below 0xc000_0000, conventional (7) above it, nothing past 0x2_0000_0000.
+    let kind = |at: u64| (at < 0x2_0000_0000).then_some(if at < 0xc000_0000 { 4 } else { 7 });
+    assert!(queues_kept(0xbd40_0000, 0xbd40_1000, kind));
+    assert!(queues_kept(0, 0, kind), "never set up: no firmware queue");
+    assert!(!queues_kept(0xbd40_0000, 0xc000_1000, kind), "a completion queue in conventional memory");
+    assert!(!queues_kept(0x3_0000_0000, 0xbd40_1000, kind), "outside the map");
+}
+
+#[test]
+fn a733_pcie_board_is_the_orange_pi_4_pros_root_alone_and_a_quiet_host_gives_memory_back() {
+    use a733_pcie::{board, quiet};
+    let blob = pcie_tree(1, "");
+    assert!(board(&Tree::open(&blob).unwrap()));
+    let other = blob.windows(22).position(|w| w == b"xunlong,orangepi-4-pro").map(|at| {
+        let mut b = blob.clone(); b[at..at + 22].copy_from_slice(b"xunlong,orangepi-4-prx"); b }).unwrap();
+    assert!(!board(&Tree::open(&other).unwrap()), "another sun60iw2p1 board");
+    // quiet: an unclocked gate, a held reset or a link down is quiet; a fault is no answer; a live link is not quiet.
+    assert_eq!(quiet(&mut Retained::default()), Some(false));
+    for (offset, value) in [(0x1380, 0), (0x1384, 0), (0x138c, 1 << 16)] {
+        let mut bus = Retained { gate: Some((offset, value)), ..Default::default() };
+        assert_eq!(quiet(&mut bus), Some(true), "{offset:#x}");
+        assert_eq!(bus.links, 0, "no DBI read behind a closed gate");
+    }
+    assert_eq!(quiet(&mut Retained { drop_at: 1, ..Default::default() }), Some(true));
+    assert_eq!(quiet(&mut Retained { fail_at: 4, ..Default::default() }), None);
 }
 
 #[test]
@@ -733,69 +848,4 @@ fn a733_pcie_owns_only_command_and_refuses_active_firmware_queues() {
         assert_eq!(broken.attempts, fail);
         assert_eq!(broken.state & 4, 0);
     }
-}
-
-// 100005-KRN-0374: the part of ramoops U-Boot sets aside for MIND, next to its own log.
-fn log_tree(reg: &[u32], extra: impl FnOnce(&mut Writer), others: impl FnOnce(&mut Writer)) -> Vec<u8> {
-    let mut w = Writer::default();
-    w.begin("").cells("#address-cells", &[2]).cells("#size-cells", &[2]);
-    w.begin("memory@80000000").text("device_type", "memory").cells("reg", &[0, 0x80000000, 0, 0xc0000000]).end();
-    w.begin("reserved-memory").cells("#address-cells", &[2]).cells("#size-cells", &[2]).prop("ranges", &[]);
-    w.begin("mind-log@e0000000").text("compatible", "mind,log").cells("reg", reg);
-    extra(&mut w);
-    w.end().begin("uboot-log@e03c0000").cells("reg", &[0, 0xe03c0000, 0, 0x40000]).end().end();
-    others(&mut w);
-    w.end().finish()
-}
-
-fn no_map(w: &mut Writer) { w.prop("no-map", &[]); }
-const LOG_REG: &[u32] = &[0, 0xe0000000, 0, 0x3c0000];
-
-#[test]
-fn lasting_log_requires_one_checked_reservation() {
-    let check = |blob: &[u8]| fdt::log_range(&Tree::open(blob).unwrap(), 1 << 40, (0x100000, 0x180000), |_, _| Ok(()));
-    for blob in [VIRT_V2, VIRT_V3, ZERO3, ZERO_PLUS2, PINEPHONE] { assert_eq!(check(blob), Ok(None)); }
-    assert_eq!(check(&log_tree(LOG_REG, no_map, |_| {})), Ok(Some((0xe0000000, 0x3c0000))));
-    assert_eq!(check(&log_tree(LOG_REG, |w| { w.text("status", "disabled"); }, |_| {})), Ok(None));
-    assert_eq!(check(&log_tree(LOG_REG, |_| {}, |_| {})), Err("NEEDS NO-MAP"));
-    assert_eq!(check(&log_tree(LOG_REG, |w| { w.prop("no-map", &[1]); }, |_| {})), Err("NEEDS NO-MAP"));
-    assert_eq!(check(&log_tree(LOG_REG, |w| { no_map(w); w.prop("reusable", &[]); }, |_| {})), Err("NEEDS NO-MAP"));
-    assert_eq!(check(&log_tree(LOG_REG, no_map, |w| {
-        w.begin("reserved-memory").begin("other").text("compatible", "mind,log").end().end();
-    })), Err("MULTIPLE LOG RANGES"));
-    let single = |reg: &[u32]| check(&log_tree(reg, no_map, |_| {}));
-    assert_eq!(single(&[0, 0x200000, 0, 65536]), Ok(Some((0x200000, 65536))));
-    assert_eq!(single(&[0, 0x200000, 0, 16 << 20]), Ok(Some((0x200000, 16 << 20))));
-    assert_eq!(single(&[0, 0x201000, 0]), Err("BAD LOG RANGE"));
-    assert_eq!(single(&[LOG_REG, LOG_REG].concat()), Err("BAD LOG RANGE"));
-    assert_eq!(single(&[0, 1, 0, 65536]), Err("UNALIGNED RANGE"));
-    assert_eq!(single(&[0, 4096, 0, 65537]), Err("UNALIGNED RANGE"));
-    assert_eq!(single(&[0, 4096, 0, 61440]), Err("BAD LOG SIZE"));
-    assert_eq!(single(&[0, 4096, 0, (16 << 20) + 4096]), Err("BAD LOG SIZE"));
-    assert_eq!(single(&[0, 0, 0, 65536]), Err("OUTSIDE MAP"));
-    assert_eq!(single(&[255, 0xfffff000, 0, 65536]), Err("OUTSIDE MAP"));
-    assert_eq!(single(&[u32::MAX, 0xfffff000, 0, 65536]), Err("OUTSIDE MAP"));
-    assert_eq!(single(&[0, 0xff000, 0, 65536]), Err("KERNEL IMAGE"));
-    assert_eq!(single(&[0, 0xe0000000, 0, 0x400000]), Err("REGISTER OR RESERVATION"));
-    let gpio = log_tree(LOG_REG, no_map, |w| {
-        w.begin("bus").cells("#address-cells", &[1]).cells("#size-cells", &[1])
-            .cells("ranges", &[0, 0, 0xdffff000, 0x4000]).begin("gpio")
-            .cells("reg", &[0, 0x10, 0xff8, 0x10]).end().end();
-    });
-    assert_eq!(check(&gpio), Err("REGISTER OR RESERVATION"));
-}
-
-#[test]
-fn only_reserved_device_blocks_can_keep_the_log() {
-    let test = |regs: &[(u32, u64, u64)]| fdt::log_range(
-        &Tree::open(&log_tree(LOG_REG, no_map, |_| {})).unwrap(), 1 << 40, (1, 2),
-        |s, e| fdt::log_memory(s, e, regs.iter().copied(), |k| (1..=10).contains(&k)));
-    let reserved = (0, 0xe0000000, 1024);
-    assert_eq!(test(&[reserved, (7, 0xe0400000, 1)]), Ok(Some((0xe0000000, 0x3c0000))));
-    assert_eq!(test(&[]), Err("NOT RESERVED"));
-    assert_eq!(test(&[(0, 0xe0000000, 959)]), Err("NOT RESERVED"));
-    assert_eq!(test(&[reserved, (7, 0xe03bf000, 1)]), Err("NOT RESERVED"));
-    assert_eq!(test(&[reserved, (11, 0xe0000000, 1)]), Err("NOT RESERVED"));
-    assert_eq!(test(&[reserved, (7, 0xe03c0000, 1)]), Err("CACHEABLE BLOCK"));
-    assert_eq!(test(&[reserved, (7, 0, u64::MAX)]), Err("BAD MEMORY MAP"));
 }

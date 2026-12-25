@@ -12,7 +12,7 @@ import release
 import sign_manifest
 
 # Pin the order too, as unrelated branches can allocate the same handoff number.
-ORDER = "736c055b866c76cffc96ea5a4464c4fa122b9316637746b588ef9478d870e58b"
+ORDER = "179c9d83d9c73df1ee0a7fbaf8fb02a564c1424cc7d56c7e4fbd7e8744abad90"
 OMITTED = {"ata.elf", "ps2_kbd.elf", "rtl8168.elf", "rtw89_wifi.elf", "bcm_wifi.elf", "wlansim.elf"}
 LOADER = "EFI/BOOT/BOOTAA64.EFI"
 
@@ -21,13 +21,13 @@ def profile(revision):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("expected a full commit hash")
     abi = subprocess.check_output(["git", "-C", ROOT, "show", revision + ":common/abi.rs"], text=True)
-    for name, value in (("BOOT_IMAGES", 68), ("BOOT_HANDOFF_VERSION", 56), ("ABI_VERSION", 48)):
+    for name, value in (("BOOT_IMAGES", 73), ("BOOT_HANDOFF_VERSION", 62), ("ABI_VERSION", 57)):
         if not re.search(rf"^pub const {name}: (?:usize|u32) = {value};$", abi, re.M):
             raise ValueError(f"expected {name} {value}")
     names = re.search(r"BOOT_FILES[^=]*=\s*\[(.*?)\];", abi, re.S)
     files = re.findall(r'"([\w-]+\.elf)"', names[1]) if names else []
     if hashlib.sha256("\n".join(files).encode()).hexdigest() != ORDER:
-        raise ValueError("POCO handoff 56 requires the ordered panel, accelerometer and station image table")
+        raise ValueError("POCO handoff 62 requires the ordered panel, accelerometer and station image table")
     return files
 
 
@@ -53,7 +53,7 @@ def check(volume, revision, require_usb=False, sd_power=False, panel_only=False,
     missing = required.difference(names)
     if missing:
         raise ValueError("missing signed files: " + ", ".join(sorted(missing)))
-    if set(names).intersection(OMITTED | {"sunxi_ths.elf"}):
+    if set(names).intersection(OMITTED):
         raise ValueError("unexpected service in the panel and station trial")
     for name, size, digest in entries:
         data = (volume / name).read_bytes()
@@ -112,4 +112,4 @@ if __name__ == "__main__":
         present = check(args.volume, args.revision, args.require_usb, args.sd_power, args.panel_only, args.compare)
     except (OSError, ValueError, subprocess.CalledProcessError, release.ReleaseError) as e:
         parser.error(str(e))
-    print(f"POCO release checked: 56/68 ABI 48, loader, kernel and {present} required aarch64 services")
+    print(f"POCO release checked: 62/73 ABI 57, loader, kernel and {present} required aarch64 services")

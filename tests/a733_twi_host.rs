@@ -8,6 +8,13 @@ mod fdt;
 mod nodes;
 #[path = "../common/a733_twi.rs"]
 mod twi;
+use twi as a733_twi;
+#[path = "../init/src/r_pio.rs"]
+mod r_pio;
+#[path = "../init/src/services.rs"]
+mod services;
+#[path = "../libmind/src/memconf.rs"]
+mod memconf;
 
 #[derive(Default)]
 struct Writer {
@@ -292,4 +299,76 @@ fn only_the_two_pins_and_controller_are_changed_and_readback_is_required() {
         assert_eq!(result, Ok(if fail == list.len() { Ok(()) } else { Err(list[fail].1) }));
     }
     assert_eq!(b.open(|_, _, _, _| Err("unavailable")), Err("unavailable"));
+}
+
+// 205-KRN-0389: S_TWI0 opened as R_TWI2 is: APBS1 checked first, then PL0/PL1 and the controller's gate and reset, each
+// read first and written only where it differs, and every write read back.
+#[test]
+fn the_pmic_bus_changes_only_pl0_pl1_and_its_own_gate_and_reset() {
+    let b = twi::Binding { bus: 30, ccu: 11, pins: 15 };
+    let list = [(15, 0x14, 0xff, 0), (15, 0x24, 0xf, 5), (15, 0, 0xff, 0x22), (11, 0x19c, 0x10000, 0x10000), (11, 0x19c, 1, 1)];
+    for fail in 0..=list.len() {
+        let mut writes = Vec::new();
+        let result = b.open_pmic(|node, reg, mask, value| {
+            if mask == 0 { return Ok::<_, ()>(match reg { 0x10 => 0x4000000, 0x14 => 0xff, _ => 0 }); }
+            writes.push((node, reg, mask, value));
+            Ok(if writes.len() == fail + 1 { !value } else { value })
+        });
+        assert_eq!(writes, list[..(fail + 1).min(list.len())]);
+        assert_eq!(result, Ok(if fail == list.len() { Ok(()) } else { Err(list[fail].1) }));
+    }
+    // Linux's PL pins as read on the board (2026-12-16) with the gate and reset open need no write; another APBS1 is refused first.
+    let linux = |_: usize, reg: usize, mask: u32, _: u32| -> Result<u32, ()> {
+        assert_eq!(mask, 0);
+        Ok(match reg { 0x10 => 0x4000000, 0x14 => 0x1111_1100, 0x24 => 0x0050_0005, 0 => 0xffff_1f22, 0x19c => 0x0005_0005, _ => 0 })
+    };
+    assert_eq!(b.open_pmic(linux), Ok(Ok(())));
+    assert_eq!(b.open_pmic(|_, reg, mask, _| { assert_eq!((reg, mask), (0x10, 0)); Ok::<_, ()>(0x0300_0000) }), Ok(Err(0x10)));
+}
+
+// The A733's units on R_PIO's page in init's real start order, over the kernel's rule: a lent page takes no NODE_UPDATE,
+// not even a read. `before_loan` is what init does with the clock chip's bus when it lends the page to aic8800.
+fn start_in_order(before_loan: bool) -> (Vec<&'static str>, Option<Result<Result<(), usize>, &'static str>>) {
+    const N: usize = abi::BOOT_IMAGES + abi::SERVICE_INSTANCES.len();
+    let rtc_bus = check(&fixture("")).unwrap().unwrap();
+    let pmic_bus = twi::Binding { bus: 30, ..rtc_bus };
+    let lent = std::cell::Cell::new(false);
+    let registers = std::cell::RefCell::new(std::collections::HashMap::from([((rtc_bus.ccu, 0x10), 0x0400_0000u32)]));
+    let update = |node: usize, reg: usize, mask: u32, value: u32| {
+        if node == rtc_bus.pins && lent.get() { return Err("rights"); }
+        let mut registers = registers.borrow_mut();
+        let word = registers.entry((node, reg)).or_insert(0);
+        *word = *word & !mask | value & mask;
+        Ok(*word)
+    };
+    let (mut page, mut order, mut rtc) = (r_pio::RPio::new(), Vec::new(), None);
+    for unit in services::Order::<N>::of(&abi::BOOT_SERVICES, &abi::SERVICE_INSTANCES).units() {
+        let name = if unit < abi::BOOT_IMAGES { abi::BOOT_SERVICES[unit] } else { abi::SERVICE_INSTANCES[unit - abi::BOOT_IMAGES] };
+        match name {
+            "sunxi_i2c#1" => assert_eq!(pmic_bus.open_pmic(update), Ok(Ok(()))),
+            "aic8800" => page.lend(before_loan.then_some(&rtc_bus), update, || { lent.set(true); Ok(()) }).unwrap(),
+            "sunxi_i2c" => rtc = Some(page.open_rtc_bus(&rtc_bus, update)),
+            _ => continue,
+        }
+        order.push(name);
+    }
+    (order, rtc)
+}
+
+#[test]
+fn the_clock_chips_bus_opens_though_aic8800_holds_its_pins_page_first() {
+    // The order of 205-KRN-0400 alone: the board's `A733 R_TWI2 SETUP FAILED (Rights)` of 2026-12-19.
+    assert_eq!(start_in_order(false), (vec!["sunxi_i2c#1", "aic8800", "sunxi_i2c"], Some(Err("rights"))));
+    assert_eq!(start_in_order(true), (vec!["sunxi_i2c#1", "aic8800", "sunxi_i2c"], Some(Ok(Ok(())))));
+}
+
+#[test]
+fn a_clock_chips_bus_that_does_not_open_never_stops_the_loan() {
+    let b = check(&fixture("")).unwrap().unwrap();
+    let mut page = r_pio::RPio::new();
+    // Another APBS1 clock: refused at its check, the page lent all the same, and the bus's service hears the same answer.
+    assert_eq!(page.lend(Some(&b), |_, _, _, _| Ok::<_, &str>(0), || Ok("page")), Ok("page"));
+    assert_eq!(page.open_rtc_bus(&b, |_, _, _, _| panic!("opened twice")), Ok(Err(0x10)));
+    // A loan the kernel refuses is said as it is; without the bus nothing is written.
+    assert_eq!(r_pio::RPio::new().lend(None, |_, _, _, _| panic!("written"), || Err::<(), _>("busy")), Err("busy"));
 }

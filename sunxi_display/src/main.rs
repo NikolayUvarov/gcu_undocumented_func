@@ -21,6 +21,8 @@ use mind::dev::{cap_info, Dma, Mmio};
 use mind::idl::display::{self as wit, PixelFormat};
 use mind::ipc::Endpoint;
 
+#[allow(dead_code)]
+mod a733;
 mod ccu;
 mod de2;
 mod de33;
@@ -45,6 +47,8 @@ const TAG: &str = "[SUNXI_DISPLAY]";
 const COMPATIBLE: [&str; 1] = ["allwinner,sun50i-h616-dw-hdmi"];
 /// The H5's DE2 mixer 0 (its tree has the H3's compatible string): the page flip on U-Boot's mode.
 const FLIP_COMPATIBLE: &str = "allwinner,sun8i-h3-de2-mixer-0";
+/// The A733's HDMI output (205-DRV-0142): the firmware's mode read back, re-timed to `mode=` where init passes one.
+const A733_COMPATIBLE: &str = "allwinner,sun60i-a733-hdmi";
 /// The H5's board check (`test`): flips between the GOP's framebuffer and colour bars, a second each.
 const TEST_FLIPS: usize = 6;
 const SLOT_TCON_TOP: usize = 7;
@@ -53,16 +57,19 @@ const SLOT_TCON_TV: usize = 8;
 const POLL_MS: usize = 500;
 
 // The arguments init passes.
-struct Args<'a> { compatible: &'a str, clock_khz: u32, screen: Option<(u16, u16)>, pattern: bool, fb: Option<u64>, test: bool }
+struct Args<'a> { compatible: &'a str, clock_khz: u32, screen: Option<(u16, u16)>, pattern: bool, fb: Option<u64>, test: bool, mode: Option<&'a str>, edid: bool, then: Option<&'a str> }
 
 fn args(text: &str) -> Args<'_> {
-    let mut args = Args { compatible: "", clock_khz: ccu::PIXEL_KHZ, screen: None, pattern: false, fb: None, test: false };
+    let mut args = Args { compatible: "", clock_khz: ccu::PIXEL_KHZ, screen: None, pattern: false, fb: None, test: false, mode: None, edid: false, then: None };
     for word in text.split_whitespace() {
         if let Some(value) = word.strip_prefix("clock=") { args.clock_khz = value.parse().unwrap_or(0); }
         else if let Some(value) = word.strip_prefix("screen=") {
             args.screen = value.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).filter(|&(w, h)| w > 0 && h > 0);
         }
         else if let Some(value) = word.strip_prefix("fb=0x") { args.fb = u64::from_str_radix(value, 16).ok(); }
+        else if let Some(value) = word.strip_prefix("mode=") { args.mode = Some(value); }
+        else if let Some(value) = word.strip_prefix("then=") { args.then = Some(value); }
+        else if word == "edid" { args.edid = true; }
         else if word == "pattern" { args.pattern = true; }
         else if word == "test" { args.test = true; }
         else if word.contains(',') { args.compatible = word; }
@@ -253,6 +260,7 @@ fn main(info: &'static BootInfo) {
     mind::about!("sunxi_display — driver of the Allwinner H616's HDMI output (DE 3.3, TCON TV, DesignWare HDMI): the monitor's EDID, a mode, a framebuffer scanned out; on the H5, the compositor's frames flipped at vertical blank on U-Boot's mode (DE2).\nUsage: started by init with the node's compatible string, clock=, screen=WxH and pattern; on the H5, fb= and test.");
     let args = args(mind::process::args_str());
     if args.compatible == FLIP_COMPATIBLE { h5(info, &args) }
+    if args.compatible == A733_COMPATIBLE { a733_output(info, &args) }
     if !args.compatible.is_empty() && !COMPATIBLE.contains(&args.compatible) {
         mind::println!("{} {} IS NO HDMI OUTPUT THIS DRIVER SERVES: NOT DRIVEN", TAG, args.compatible);
         idle();
@@ -282,6 +290,175 @@ fn main(info: &'static BootInfo) {
 
 // Nothing to drive: the grant held, nothing more done with it.
 fn idle() -> ! { loop { mind::time::sleep(3_600_000); } }
+
+// The A733 (205-DRV-0142): the HDMI output the firmware lit, read back and said; with `mode=`, re-timed by a733.rs's
+// steps, and the firmware's 1080p60 put back by the same steps if one fails. The DE keeps scanning the boot screen, so
+// a smaller mode shows its top left. Slots: SLOT_DEV0 the DE, SLOT_DEV1 the HDMI node (the controller at 0, its top PHY
+// at a733::TOP_PHY), SLOT_TCON_TV TCON TV 0.
+fn a733_output(info: &BootInfo, args: &Args) -> ! {
+    let map = |slot| if cap_info(slot).0 == CAP_KIND_MMIO { Mmio::map(slot).ok() } else { None };
+    let (Some(de), Some(hdmi), Some(tv)) = (map(SLOT_DEV0), map(SLOT_DEV1), map(SLOT_TCON_TV)) else {
+        mind::println!("{} A733: THE DE, HDMI OR TCON TV WINDOW NOT LENT: NOT DRIVEN", TAG);
+        idle()
+    };
+    let say_now = |when: &str| {
+        let running = a733::running(tv.read32(a733::TCON_CTL), tv.read32(a733::TCON_BASIC2), tv.read32(a733::TCON_BASIC3), tv.read32(a733::TCON_BASIC4));
+        mind::println!("{} A733 HDMI {}: TCON TV {:?} (W, H, HT, VT), TOP PHY PLL {:#010x}, PHY_STAT0 {:#04x}, DE OUTPUT {:#010x}, LAYER {:#010x} AT {:#010x}, ASU {:#x} OUT {:#010x}",
+            TAG, when, running, hdmi.read32(a733::TOP_PHY + 0x20), hdmi.read8(a733::PHY_STAT0), de.read32(a733::DE_SIZES[0]), de.read32(a733::DE_SIZES[1]), de.read32(0x10_1018), de.read32(a733::ASU_CTL), de.read32(a733::ASU + 0x40));
+    };
+    say_now("AS THE FIRMWARE LEFT IT");
+    // The mode: the one `mode=` names, else the sink's preferred one where `edid` asks and this driver has its rows,
+    // else the firmware's 1080p60.
+    let chosen = if let Some(name) = args.mode { a733::timing(name).ok_or(name) } else if args.edid { Ok(a733_from_edid(&hdmi)) } else { Ok(a733::CEA_1080P60) };
+    let t = match chosen {
+        Ok(t) => t,
+        Err(name) => { mind::println!("{} A733: {} IS NOT A MODE THIS DRIVER SETS: THE FIRMWARE'S KEPT", TAG, name); idle() }
+    };
+    a733_set(info, &de, &hdmi, &tv, &t, &say_now);
+    // A second mode later in the same boot (`then=`), so one boot shows both (the bench's self-view).
+    if let Some(t) = args.then.and_then(a733::timing) {
+        let _ = mind::time::sleep(A733_THEN_MS);
+        mind::println!("{} A733: {} S ON, THE SECOND MODE ASKED: {}x{}", TAG, A733_THEN_MS / 1000, t.width, t.height);
+        a733_set(info, &de, &hdmi, &tv, &t, &say_now);
+    }
+    idle()
+}
+
+/// How long the first mode stays before `then=`'s.
+const A733_THEN_MS: usize = 40_000;
+
+// `t` set unless it runs already; a failed step puts the firmware's 1080p60 back.
+fn a733_set(info: &BootInfo, de: &Mmio, hdmi: &Mmio, tv: &Mmio, t: &a733::Timing, say_now: &dyn Fn(&str)) {
+    if t.width > info.width as u32 || t.height > info.height as u32 {
+        return mind::println!("{} A733: {}x{} IS LARGER THAN THE BOOT SCREEN {}x{}: NOT SET", TAG, t.width, t.height, info.width, info.height);
+    }
+    let running = a733::running(tv.read32(a733::TCON_CTL), tv.read32(a733::TCON_BASIC2), tv.read32(a733::TCON_BASIC3), tv.read32(a733::TCON_BASIC4));
+    if running == Some((t.width, t.height, t.htotal(), t.vtotal())) {
+        return mind::println!("{} A733 HDMI: {}x{} RUNS ALREADY: NOTHING WRITTEN", TAG, t.width, t.height);
+    }
+    let start = mind::time::monotonic_ns();
+    let source = (info.width as u32, info.height as u32);
+    match a733_steps(de, hdmi, tv, t, source) {
+        Ok(()) => {
+            mind::println!("{} A733 HDMI RE-TIMED TO {}x{} AT {} KHZ (VIC {}) IN {} MS; THE {}x{} BOOT SCREEN {}", TAG, t.width, t.height, t.khz, t.vic, (mind::time::monotonic_ns() - start) / 1_000_000,
+                source.0, source.1, if (t.width, t.height) == source { "SHOWN AS IT IS" } else { "SCALED TO IT BY VCH0'S ASU" });
+            say_now("NOW");
+        }
+        Err((k, step)) => {
+            mind::println!("{} A733 HDMI: STEP {} ({:?}) FAILED: THE FIRMWARE'S 1920x1080 PUT BACK", TAG, k, step);
+            match a733_steps(de, hdmi, tv, &a733::CEA_1080P60, source) {
+                Ok(()) => say_now("PUT BACK"),
+                Err((k, step)) => mind::println!("{} A733 HDMI: PUTTING 1080P60 BACK FAILED AT STEP {} ({:?}): THE NEXT BOOT'S FIRMWARE LIGHTS IT", TAG, k, step),
+            }
+        }
+    }
+}
+
+// The sink's EDID over the controller's DDC master, its name and preferred timing said, and the mode for it: that
+// timing where this driver has its rows, else the firmware's 1080p60.
+fn a733_from_edid(hdmi: &Mmio) -> a733::Timing {
+    let mut bytes = [0u8; 2 * edid::BLOCK];
+    let read = match a733_edid(hdmi, &mut bytes) {
+        Ok(n) => n,
+        Err(why) => { mind::println!("{} A733 EDID NOT READ: {}: 1920x1080", TAG, why); return a733::CEA_1080P60 }
+    };
+    let parsed = match edid::Edid::parse(&bytes[..read]) {
+        Ok(e) => e,
+        Err(e) => { mind::println!("{} A733 EDID OF {} BYTES NOT TAKEN: {:?}: 1920x1080", TAG, read, e); return a733::CEA_1080P60 }
+    };
+    let name = core::str::from_utf8(parsed.name()).unwrap_or("?").trim();
+    let Some(p) = parsed.preferred() else { mind::println!("{} A733 EDID ({} BYTES) OF \"{}\": NO PREFERRED TIMING: 1920x1080", TAG, read, name); return a733::CEA_1080P60 };
+    let chosen = a733::for_preferred(p.pixel_khz, p.h_active as u32, p.v_active as u32);
+    mind::println!("{} A733 EDID ({} BYTES) OF \"{}\": PREFERRED {}x{} AT {} KHZ (TOTAL {}x{}); {}", TAG, read, name, p.h_active, p.v_active, p.pixel_khz,
+        p.h_active + p.h_front + p.h_sync + p.h_back, p.v_active + p.v_front + p.v_sync + p.v_back,
+        if chosen.is_some() { "SET AS IT IS" } else { "NO ROWS FOR IT HERE: 1920x1080" });
+    chosen.unwrap_or(a733::CEA_1080P60)
+}
+
+// The EDID's blocks over the DesignWare DDC master, as the pinned firmware's MindDdcRead reads them
+// (tools/a733_firmware/display_mode.h): slave 0x50, standard mode at 24 MHz, one byte a read, each polled for done.
+fn a733_edid(hdmi: &Mmio, out: &mut [u8; 2 * edid::BLOCK]) -> Result<usize, &'static str> {
+    const IH_I2CM_STAT0: usize = 0x0105;
+    const IH_MUTE_I2CM_STAT0: usize = 0x0185;
+    hdmi.write8(0x7E09, 0);
+    a733_pause(100);
+    hdmi.write8(0x7E07, 0);
+    for (offset, value) in [(0x7E0B, 0), (0x7E0C, 221), (0x7E0D, 0), (0x7E0E, 245), (0x7E05, 0), (0x7E06, 0)] { hdmi.write8(offset, value); }
+    hdmi.write8(IH_MUTE_I2CM_STAT0, 3);
+    for (offset, value) in [(0x7E00, 0x50), (0x7E08, 0x30), (0x7E0A, 0)] { hdmi.write8(offset, value); }
+    let mut length = edid::BLOCK;
+    let mut at = 0;
+    while at < length {
+        hdmi.write8(IH_I2CM_STAT0, 3);
+        hdmi.write8(0x7E01, at as u8);
+        hdmi.write8(0x7E04, 1);
+        let mut status = 0;
+        for _ in 0..100 {
+            a733_pause(100);
+            status = hdmi.read8(IH_I2CM_STAT0) & 3;
+            if status != 0 { break; }
+        }
+        hdmi.write8(IH_I2CM_STAT0, status);
+        match status { 2 => {}, 0 => return Err("NO ANSWER"), _ => return Err("THE SINK REFUSED A READ") }
+        out[at] = hdmi.read8(0x7E03);
+        if at == 126 {
+            if out[at] > 1 { length = 2 * edid::BLOCK; } else { length = edid::BLOCK * (1 + out[at] as usize); }
+        }
+        at += 1;
+    }
+    Ok(length)
+}
+
+// a733.rs's steps for `t` on the three windows: the first that fails, and where.
+fn a733_steps(de: &Mmio, hdmi: &Mmio, tv: &Mmio, t: &a733::Timing, source: (u32, u32)) -> Result<(), (usize, a733::Step)> {
+    use a733::{Block as B, Step};
+    let (steps, n) = a733::steps(t, source).ok_or((0, Step::Pause(0)))?;
+    let word = |block: B, offset: usize| -> (&Mmio, usize) {
+        match block { B::Dw => (hdmi, offset), B::TopPhy => (hdmi, a733::TOP_PHY + offset), B::Tcon => (tv, offset), B::De => (de, offset) }
+    };
+    for (k, step) in steps[..n].iter().enumerate() {
+        let done = match *step {
+            Step::Write8(offset, value) => { hdmi.write8(offset, value); true }
+            Step::Mask8(offset, mask, on) => { let v = hdmi.read8(offset); hdmi.write8(offset, if on { v | mask } else { v & !mask }); true }
+            Step::Touch8(offset) => { hdmi.write8(offset, hdmi.read8(offset)); true }
+            Step::Write32(block, offset, value) => { let (w, at) = word(block, offset); w.write32(at, value); true }
+            Step::Update32(block, offset, clear, set) => { let (w, at) = word(block, offset); w.write32(at, (w.read32(at) & !clear) | set); true }
+            Step::WaitPllLock => a733_wait(|| hdmi.read32(a733::TOP_PHY + 0x40) & 1 != 0, 200, 100),
+            Step::PhyI2c(address, data) => a733_phy_write(hdmi, address, data),
+            Step::WaitTmdsLock => a733_wait(|| hdmi.read8(a733::PHY_STAT0) & 1 != 0, 500, 5),
+            Step::Pause(us) => { a733_pause(us); true }
+        };
+        if !done { return Err((k, *step)); }
+    }
+    Ok(())
+}
+
+// One Synopsys PHY register over the controller's PHY I2C master: done, or its error or no answer in 10 ms.
+fn a733_phy_write(hdmi: &Mmio, address: u8, data: u16) -> bool {
+    hdmi.write8(a733::IH_I2CMPHY_STAT0, 0x03);
+    hdmi.write8(a733::PHY_I2CM_ADDRESS, address);
+    hdmi.write8(a733::PHY_I2CM_DATAO_1, (data >> 8) as u8);
+    hdmi.write8(a733::PHY_I2CM_DATAO_0, data as u8);
+    hdmi.write8(a733::PHY_I2CM_OPERATION, 0x10);
+    for _ in 0..1000 {
+        a733_pause(10);
+        let status = hdmi.read8(a733::IH_I2CMPHY_STAT0);
+        if status != 0 { hdmi.write8(a733::IH_I2CMPHY_STAT0, status); return status & 0x01 == 0; }
+    }
+    false
+}
+
+fn a733_wait(ready: impl Fn() -> bool, tries: u32, us: u32) -> bool {
+    for _ in 0..tries { if ready() { return true; } a733_pause(us); }
+    ready()
+}
+
+// A pause of `us` microseconds: slept by the millisecond, spun below it.
+fn a733_pause(us: u32) {
+    if us >= 1000 { let _ = mind::time::sleep(us as usize / 1000); return; }
+    let end = mind::time::monotonic_ns() + us as u64 * 1000;
+    while mind::time::monotonic_ns() < end { core::hint::spin_loop(); }
+}
 
 // --- The H5: page flips on U-Boot's mode (100004-DRV-0125) ---
 

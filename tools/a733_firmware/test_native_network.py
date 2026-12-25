@@ -3,10 +3,19 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from package_native import bench_peer, network_files, trial_modes
+from package_native import bench_peer, link_conf, network_files, time_server, trial_modes
 
 
 class LiveNetwork(unittest.TestCase):
+    def test_link_words_are_opt_in_bring_up_steps(self):
+        self.assertEqual(link_conf([]), b'baud=460800 dev\n')
+        self.assertEqual(link_conf(['npu-identity']), b'baud=460800 dev npu-identity\n')
+        self.assertEqual(link_conf(['npu-job']), b'baud=460800 dev npu-job\n')
+        self.assertEqual(link_conf(['npu-identity', 'a733-720p']), b'baud=460800 dev npu-identity a733-720p\n')
+        for bad in (['mmc-write'], ['npu-identity', 'npu-identity'], ['uart'], ['aic8800']):
+            with self.assertRaises(ValueError):
+                link_conf(bad)
+
     source = ('# owner comment\neffector-config 1\nserver https://example.test:9443/effector/\n'
               'pin leaf:' + '15' * 32 + '\npin spki:' + 'a7' * 32 + '\naddress 192.0.2.21\n'
               'hostname source-machine\ntoken none\nrestart-after 123\n')
@@ -16,6 +25,15 @@ class LiveNetwork(unittest.TestCase):
         self.assertEqual(network_files(bench=bench_peer('192.0.2.33:49152')), {
             'netpolicy.txt': b'netbench 192.0.2.33 tcp 49152 3600 67108864\n'
                              b'netbench 192.0.2.33 udp 49152 3600 67108864\n'})
+
+    def test_time_servers_are_timed_lines(self):
+        files = network_files(time_servers=[time_server('89.109.251.19'), time_server('46.188.16.150')])
+        self.assertEqual(files, {'netpolicy.txt': b'timed 89.109.251.19 udp 123 4294967295\ntimed 46.188.16.150 udp 123 4294967295\n'})
+        for bad in ('192.168.2.1', '127.0.0.1', '224.0.0.1', '0.0.0.0', 'time.example'):
+            with self.assertRaises(ValueError):
+                time_server(bad)
+        with self.assertRaises(ValueError):
+            network_files(time_servers=['89.109.251.19'] * 2)
 
     def test_link_only_does_not_start_a_service_without_writable_state(self):
         self.assertEqual(trial_modes(True, None), b'link-console\n')

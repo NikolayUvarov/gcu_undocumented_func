@@ -61,7 +61,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "unred", "msgd", "wcn_wifi", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "unred", "msgd", "a733_npu", "aic8800", "wcn_wifi", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -283,10 +283,13 @@ class VM:
 
     def program_logs(self, pid, until, tries=80):
         """What program `pid` logged, until `until` is in it. `logs` drains the log, and a line printed in pieces may
-        be drained half at a time ("[MEMTEST] HELD " in one, "144 MiB INTACT=true" in the next), so bodies are joined."""
-        text = ""
+        be drained half at a time ("[MEMTEST] HELD " in one, "144 MiB INTACT=true" in the next), so bodies are joined.
+        `logs_took`: the seconds the longest of its `logs` took."""
+        text, self.logs_took = "", 0
         for _ in range(tries):
+            asked = time.monotonic()
             output = self.command(f"logs {pid}").replace("\r", "")
+            self.logs_took = max(self.logs_took, time.monotonic() - asked)
             body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", output, re.S)
             text += body[1] if body else output
             if until in text:
@@ -512,9 +515,10 @@ def font16():
 
 
 def glyph_lookup():
-    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point."""
+    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point, and to Latin
+    Extended-A or Greek (Π like П) only when no other letter is drawn so."""
     lookup = {}
-    for code, (_, rows) in sorted(font16().items(), reverse=True):
+    for code, (_, rows) in sorted(font16().items(), key=lambda glyph: (0x100 <= glyph[0] < 0x400, glyph[0]), reverse=True):
         lookup[tuple(rows)] = chr(code)
     return lookup
 
@@ -634,6 +638,7 @@ def hold_frames(vm, frames, leave_mib):
 
 def frames_free(vm):
     # Free bytes of the frame pool for task memory (issue 150), once two readings agree.
+    settle(vm)
     previous = None
     for _ in range(20):
         free = int(re.search(r"FRAMES=\d+ FRAMES_FREE=(\d+)", vm.command("free"))[1])
@@ -651,26 +656,44 @@ def test_bmp(width, height, pixel):
     return b"BM" + struct.pack("<IHHI", 54 + len(rows), 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(rows), 2835, 2835, 0, 0) + rows
 
 
+def settle(vm):
+    """Before a suite's first reading of memory, its baseline. The services' start goes on after the first prompt, and the
+    kernel frees what it held as it ends: its list of revoked memory once nothing references that memory (224 bytes), a
+    4 KiB memory object, and 4320 bytes of arena while the block store mounts its medium (16 CPUs on aarch64, up to 3.6 s
+    after boot). The baseline waits for the loader to have read every program's request words, a buffer of 20 KiB at a
+    time (000-KRN-0433), for no memory object to be pending, and for the block store to wait for requests (read from
+    `stat`: `logs` would drain the lines later checks look for)."""
+    if getattr(vm, "settled", False):
+        return
+    vm.settled = True
+    loader, seen = vm.services().get("loader"), None
+    for _ in range(60):
+        if loader is None:
+            break
+        # It rests a second at most between two programs, so a wait with no system call in 1.2 s is the end of the
+        # reading. `dmesg` would tell too, but it is a program, and the suites count theirs from the first.
+        now = re.search(r"STATE=(\w+) .*?SYSCALLS=(\d+)", vm.command(f"stat {loader}", raw=True), re.S)
+        if now and now[1] == "RECV" and now.groups() == seen:
+            break
+        seen = now and now.groups()
+        time.sleep(1.2)
+    for _ in range(40):
+        if re.search(r"OBJECTS=0/", vm.command("free")):
+            break
+        time.sleep(.25)
+    store = vm.services().get("blockstore")
+    for _ in range(120):
+        if store is None or re.search(r"STATE=RECV ", vm.command(f"stat {store}", raw=True)):
+            break
+        time.sleep(.25)
+
+
 def heap_used(vm):
     # IDL clients allocate a buffer per call (log lines of the services, for instance), so a reading can catch one in
     # flight: the value counts once two readings in a row agree.
-    if not getattr(vm, "settled", False):
-        # The first reading is a suite's baseline. The services' start goes on after the first prompt, and the kernel frees
-        # what it held as it ends: its list of revoked memory once nothing references that memory (224 bytes), a 4 KiB
-        # memory object, and 4320 bytes of arena while the block store mounts its medium (16 CPUs on aarch64, up to 3.6 s
-        # after boot). The baseline waits for no memory object to be pending and for the block store to wait for requests
-        # (read from `stat`: `logs` would drain the lines later checks look for), then until readings half a second apart
-        # agree.
-        vm.settled = True
-        for _ in range(40):
-            if re.search(r"OBJECTS=0/", vm.command("free")):
-                break
-            time.sleep(.25)
-        store = vm.services().get("blockstore")
-        for _ in range(120):
-            if store is None or re.search(r"STATE=RECV ", vm.command(f"stat {store}", raw=True)):
-                break
-            time.sleep(.25)
+    if not getattr(vm, "heap_settled", False):
+        vm.heap_settled = True
+        settle(vm)  # a suite's baseline: then until readings half a second apart agree
         used = heap_used(vm)
         for _ in range(10):
             time.sleep(.5)
@@ -923,6 +946,17 @@ def pool_covers_free_ram(vm):
     return ranges
 
 
+def runtime_refusals_check(vm):
+    """000-KRN-0430: UD_ENTRY is refused to a task without a runtime (on aarch64 to every task), and a native program's own
+    invalid opcode still ends it as EXIT_FAULT; on aarch64 SPAWN_RUNTIME is refused as invalid before any right."""
+    output = vm.command("udprobe", timeout=60)
+    require_all(output, "[UDPROBE] UD_ENTRY REFUSED=true", "[UDPROBE] SPAWN_RUNTIME INVALID" if vm.arch == "aarch64" else "[UDPROBE] SPAWN_RUNTIME REFUSED")
+    vector = "6" if vm.arch == "x86_64" else None
+    faults = re.findall(r"^FAULT PID=\d+ CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
+    assert faults and (vector is None or faults[-1] == vector), faults
+    print(f"PASS: UD_ENTRY refused without a runtime{', SPAWN_RUNTIME refused as invalid' if vm.arch == 'aarch64' else ''}; a native invalid opcode faulted (vector {faults[-1]}) (000-KRN-0430)", flush=True)
+
+
 def ram_above_4g(vm):
     """Issue 171 (171-KRN-0001): the frame pool takes the free RAM above 4 GiB too, the highest range first; a
     program's heap from it is written and read back whole."""
@@ -1026,14 +1060,18 @@ def big_memory_check(vm):
     log = vm.program_logs(holders[0], "BIG HELD", tries=2400)
     require(log, "[MEMTEST] BIG: OUT OF MEMORY AFTER ")
     most, rest = int(re.search(r"BIG HELD (\d+) MiB", log)[1]), 0
+    waited, filling = 0, 0
     for _ in range(8):
-        output = vm.command("run memtest fill &")
+        began = time.monotonic()
+        output = vm.command("run memtest fill &", timeout=60)
+        waited = max(waited, time.monotonic() - began)
         started = re.search(r"STARTED PID=(\d+)", output)
         if not started:
             require(output, "OUT OF MEMORY")  # not even an image and a stack fit above the reserve
             break
         holders.append(int(started[1]))
         filled = int(re.search(r"FILLED (\d+) KiB", vm.program_logs(holders[-1], "FILLED"))[1])
+        waited, filling = max(waited, vm.logs_took), max(filling, time.monotonic() - began)
         rest += filled
         # Below its 64 blocks of 16 MiB it ran out of memory, or of its 64 blocks with smaller ones among them (which
         # the pool's size decides: 100004-KRN-0301 made it larger); only the first ends the fill.
@@ -1069,7 +1107,7 @@ def big_memory_check(vm):
     require(vm.command("rm data/memory.conf"), "OK")
     slept = f", and a 10 ms sleep on CPU 1 in at most {nap} ms while CPU 0 zeroed (262-KRN-0165)" if nap is not None else ""
     print(f"PASS: 3 GiB for a program the owner names (262-KRN-0160), in GiB blocks zeroed and aligned, every page written and read back in {held:.0f} s; the shell answered in at most {max(answers):.1f} s meanwhile{slept}; none without the owner's line; the frames came back", flush=True)
-    print(f"PASS: the reserve held (262-KRN-0160): with a line of 16 GiB, memtest took {most} MiB in GiB blocks and {rest // 1024} MiB more in small ones, {left // 1024} KiB of the frame pool stayed (reserve {RECOVERY_RESERVE // 1024} KiB); `svc` could not start, and init restarted a killed rtc, which served", flush=True)
+    print(f"PASS: the reserve held (262-KRN-0160): with a line of 16 GiB, memtest took {most} MiB in GiB blocks and {rest // 1024} MiB more in small ones (up to {filling:.1f} s a fill, the shell waiting at most {waited:.2f} s, 000-KRN-0445), {left // 1024} KiB of the frame pool stayed (reserve {RECOVERY_RESERVE // 1024} KiB); `svc` could not start, and init restarted a killed rtc, which served", flush=True)
     print(f"PASS: large pages (262-KRN-0161): the 3 GiB took {kernel // 1024} KiB of kernel bytes with their page tables; kbench read a GiB at random in {rows['large pages'][0]:.0f} ns a read in large pages and {rows['4 KiB pages'][0]:.0f} ns in 4 KiB pages (QEMU, not a machine's figure)", flush=True)
 
 
@@ -1205,6 +1243,8 @@ def normal_suite(vm):
         # the kernel left it for EL1, and init's system calls reached the kernel's vectors (the suite runs past them).
         el = 2 if "virtualization=on" in (getattr(vm.args, "machine", None) or "") else 1
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
+        # 205-PRT-0022: what the firmware lets the kernel's pages do, asked before the loader jumps there.
+        assert re.search(r"BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: (?:MADE )?EXECUTABLE|BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: THE FIRMWARE DOES NOT TELL", vm.log), vm.log[:6000]
         # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
         # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
         # The boot CPU's stack is the loader's, in its own data (AAVMF and U-Boot alike): boot-services memory only if a
@@ -1428,10 +1468,14 @@ def normal_suite(vm):
     # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
     # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371:
-    # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "wcn_wifi"):
+    # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1; 178-KRN-0341
+    # part B: nor the A733's NPU (and no `npu-job`).
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "wcn_wifi", "a733_npu"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
+    # 205-DRV-0141, 205-KRN-0400: aic8800 says why in its own words; wlan takes wlansim, the first radio that runs.
+    assert "aic8800" not in services, services
+    require(log, "[INIT] aic8800 NOT STARTED: NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)")
     # 104000-KRN-0359, 950-KRN-0425: the proxy and msgd wait for their files, which the image does not have.
     assert "unred" not in services and "msgd" not in services, services
     require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
@@ -2582,7 +2626,7 @@ CHECKS_PASS = ["clocks advance", "memory: write, read back", "memory: quota hold
                "a program starts", "IPC: call and reply", "IPC: a lent page", "a program ends", "text input: none",
                "text input: to its end", "text input: rights", "text input: writer gone", "launch: every slot",
                "launch: stop and notice", "a tool's console closes", "kernel memory unreadable",
-               "own code unwritable", "null pointer faults", "the boot was checked", "the RTC's date", "the RTC advances", "the monotonic clock", "sleeps last as asked", "ram: write, read",
+               "own code unwritable", "null pointer faults", "the boot was checked", "the RTC's date", "the RTC advances", "the monotonic clock", "sleeps last as asked", "ram: write, read", "a removed file's handle",
                "ram: consistent", "programs on the disk", "its own directory", "system/own/ hidden", "the boot", "the modes", "a mode change refused",
                "a replace refused", "vfs_server", "loader", "sysmon", "shell"]
 CHECK_ROW = re.compile(r"^│ ([✓✗○]) │ (.+?) +│ (.*?) *│$", re.M)  # PIDs are renumbered, so widths vary
@@ -3768,6 +3812,14 @@ def busy_suite(vm):
     fixture = vm.command("logs 1")
     require(fixture, "BUSY FIXTURE")
     avx_expected(vm, fixture)
+    # A dropped endpoint's quota is back for the next create though no CPU is ever idle: app2 on each never waits (000-KRN-0428).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    vm.send("memtest recreate 1000\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest recreate 1000\n")
+    require(out, "[MEMTEST] RECREATED 1000 TIMES, QUOTA=4 REFUSED=0 ")
+    print(re.search(r"\[MEMTEST\] RECREATED.*", out)[0].strip())
+    for spinner in spinners:
+        require(vm.command(f"kill {spinner}"), f"KILLED PID={spinner}")
     # Scheduling budget (C7): 20 ms per 100 ms keeps the busy loop near 20 % of its CPU (enforced at the 10 ms tick).
     require(vm.command("budget 1 20 100"), "BUDGET PID=1 20 MS PER 100 MS")
     def run_ms():
@@ -3797,6 +3849,20 @@ def busy_suite(vm):
     share = ran / (ran + idle)
     wall = ran / ((time.monotonic() - start) * 1000)
     assert share > 0.9, ("no budget: the loop takes the time other tasks leave on its CPU", share, ran, idle, others, wall)
+    # A killed program's memory is back though CPU 0 is never idle: app2 on each CPU never waits (000-KRN-0440).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    free = lambda: int(re.search(r"FRAMES_FREE=(\d+)", vm.command("free"))[1])
+    before = free()
+    pid = re.search(r"PID=(\d+)", vm.command("run clock &"))[1]
+    time.sleep(1)
+    held = before - free()
+    vm.command(f"kill {pid}")
+    deadline = time.monotonic() + 5
+    while (left := before - free()) > 0 and time.monotonic() < deadline:
+        time.sleep(.2)
+    assert held > 1 << 20 and left <= 0, f"a killed program held {held} bytes, {left} of them 5 s after its end"
+    for spinner in spinners:
+        vm.command(f"kill {spinner}")
     require(vm.command("kill 1"), "KILLED PID=1")
     vm.command("kill 2")
     assert heap_used(vm) == baseline
@@ -3858,6 +3924,8 @@ def smp_suite(vm):
     require(vm.service_logs("init", "rtc RESTARTED"), "rtc RESTARTED")
     assert heap_used(vm) == baseline
     workers_check(vm)
+    lazy_pages_check(vm)  # here, as this suite runs on both architectures and on one CPU (000-KRN-0431)
+    runtime_refusals_check(vm)
     nnd_check(vm)
     kept, idle = ("register", "WFI") if vm.arch == "aarch64" else ("SIMD", "HLT")
     if vm.arch == "aarch64":
@@ -3881,6 +3949,30 @@ def smp_suite(vm):
         vm.serial()
     print(f"PASS: {vm.cpus} online CPUs, concurrent pinned tasks, {kept} preservation, supervisor reserve under load, remote kill, all CPUs {idle}", flush=True)
     revocation_steps_check(vm)
+    tls_and_threads_check(vm)
+
+
+def tls_and_threads_check(vm):
+    """650-KRN-0354 and 650-KRN-0355: ELF PT_TLS template initialization + FS.base/TPIDR_EL0 preservation across sleeps
+    and IPC, plus 4 shared-address-space threads under futex mutex, timed futex wait, clear_tid wakeup, and task-wide
+    fault termination (MC-6.1) returning kernel arena and frame-pool memory cleanly."""
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    vm.send("memtest tls\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest tls\n")
+    require(out, "[MEMTEST] TLS TEMPLATE=64..96 ALIGN=64 INIT=true ISOLATED=true PEER=true REFUSED_BAD=true")
+    vm.send("memtest threads 4\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest threads 4\n")
+    require(out, "[MEMTEST] THREADS N=4 COUNT=8000/8000 TLS=true FUTEX=true CHURN=true REFUSED=true")
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest threads 4 fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest threads 4 fault\n")
+    assert "THREADS SURVIVED FAULT" not in out, out
+    task_rows_reaped(vm)
+    faults_after = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    assert faults_after > faults_before, vm.command("faults")
+    assert not re.search(r"^\d+ memtest ", vm.command("ps", raw=True), re.M), vm.command("ps", raw=True)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (heap_used(vm), base_heap, frames_free(vm), base_frames)
+    print(f"PASS: ELF PT_TLS + thread pointer across sleeps/IPC (650-KRN-0354) and 4 shared-space threads + futex + task-wide fault teardown (650-KRN-0355) on {vm.cpus} CPU(s)", flush=True)
 
 
 def revocation_steps_check(vm):
@@ -3936,11 +4028,15 @@ def giveup_suite(vm):
 def workers_check(vm):
     """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU
     and two on one (801-KRN-0333), each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
-    its workers. Without the owner's line it starts none."""
+    its workers. Without the owner's line it starts none, or a single one if its request note asks for it (000-KRN-0448)."""
     def memtest(args):
         vm.send(f"memtest {args}\n")
         return vm.expect("MIND> ", timeout=120, after=f"memtest {args}\n")
     require(memtest("workers 1"), "[MEMTEST] WORKER 1 REFUSED Rights")
+    # 000-KRN-0448: memtest with more::WORKER in its note starts one without the owner's line, never two at once.
+    vm.send("oneworker workers 2\n")
+    output = vm.expect("MIND> ", timeout=120, after="oneworker workers 2\n")
+    require_all(output, "[MEMTEST] WORKER 2 REFUSED Other", "[MEMTEST] WORKERS 1 STARTED, 1 COUNTED 200000 EACH")
     vm.command("mkdir data")
     require(vm.command("write data/memory.conf memtest 160"), "WROTE 12 BYTES")
     cpus = vm.cpus
@@ -3962,7 +4058,7 @@ def workers_check(vm):
     require(output, "kbench: 2 measurements, 0 failed")
     require(vm.command("rm data/memory.conf"), "OK")
     held = f"held, the program and its {cpus - 1} workers ran on {cpus} CPUs, and killing it ended them" if cpus > 1 else "one CPU: no held check"
-    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line; {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
+    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line, one for a program whose note asks for it (000-KRN-0448); {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
 
 
 def nnd_check(vm):
@@ -4449,22 +4545,23 @@ def protection_check(vm):
 def large_image_check(vm):
     """262-KRN-0292: a program whose image spans 72 MiB, from a 6 MiB file, starts and runs: the kernel takes images up to
     IMAGE_MAX (512 MiB, 8 MiB before) and the loader files of that size (4 MiB before). Its image is charged as its pages
-    are. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
-    output = vm.command("run bigclock &")
+    are: the 72 MiB are nearly all .bss, which is lazy (000-KRN-0431), so only its file's pages and those it touched
+    are charged, less than 2 MiB. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
+    output = vm.command("run bigclock &", timeout=90)
     pid = int(re.search(r"STARTED PID=(\d+) NAME=bigclock BACKGROUND", output)[1])
     task = int(re.search(r"^(\d+) bigclock ", vm.command("ps", raw=True), re.M)[1])  # its real PID: ps's rows are not translated
     image = int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {task}", raw=True))[1])
-    assert image == 72 << 20, image
+    assert 0 < image < 2 << 20 and image % 4096 == 0, image  # the lazy .bss is charged as touched (000-KRN-0431)
     time.sleep(1)
     assert re.search(r"^\d+ bigclock ", vm.command("ps", raw=True), re.M), "the large image ran on"
     require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
     task_rows_reaped(vm)
     before, frames_before = heap_used(vm), frames_free(vm)
-    require(vm.command("run hugeclock &"), "NOT A PROGRAM FILE")
+    require(vm.command("run hugeclock &", timeout=60), "NOT A PROGRAM FILE")
     assert not re.search(r"^\d+ hugeclock ", vm.command("ps", raw=True), re.M)
     assert heap_used(vm) == before and frames_free(vm) == frames_before, "a refused image leaves nothing allocated"
-    print("PASS: a program spanning 72 MiB from a 6 MiB file ran; one past IMAGE_MAX (512 MiB) was refused, nothing kept "
-          "(262-KRN-0292)", flush=True)
+    print(f"PASS: a program spanning 72 MiB from a 6 MiB file ran, {image // 1024} KiB of it charged (its .bss lazy, 000-KRN-0431); "
+          "one past IMAGE_MAX (512 MiB) was refused, nothing kept (262-KRN-0292)", flush=True)
 
 
 def memory_suite(vm):
@@ -4712,7 +4809,271 @@ def heap_suite(vm):
     assert int(task_rows(vm)[1][-1]) > int(first[1][-1])
     vm.command("kill 1")
     assert heap_used(vm) == baseline
+    mappings_check(vm)
     print(f"PASS: private heaps on {vm.cpus} CPUs; zero/reuse/limits/invalid free; page-table reclamation; concurrent allocator; NX/guards/stale TLB; OOM recovery; exit/kill/fault cleanup", flush=True)
+
+
+def mappings_check(vm):
+    """264-KRN-0357: > 64 active mappings (up to HEAP_MAX_BLOCKS = 4096), MEM_MAP_PRIVATE copy-on-write over a sealed file,
+    MEM_PROTECT W^X enforcement and RW->RX code execution, plus PROT_NONE guard page fault containment."""
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    vm.send("memtest mappings\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest mappings\n")
+    require(out, "[MEMTEST] MAPPINGS MANY=true COW_FILE=true WX_REFUSED=true PROTECT_EXEC=true")
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest mappings guard-fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest mappings guard-fault\n")
+    assert "GUARD SURVIVED" not in out, out
+    task_rows_reaped(vm)
+    assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
+    print("PASS: 300+ mappings, MEM_MAP_PRIVATE file CoW, W^X MEM_PROTECT RW->RX execution and PROT_NONE guard fault (264-KRN-0357)", flush=True)
+
+
+def lazy_pages_check(vm):
+    """000-KRN-0431: memlazy's 256 MiB .bss and its lazy ranges under an 8 MiB quota: frames follow the touched pages, not
+    the span; a touch past the quota ends it with EXIT_MEMORY while the others run on."""
+    def memlazy(args, timeout=180):
+        vm.send(f"memlazy {args}\n")
+        return vm.expect("MIND> ", timeout=timeout, after=f"memlazy {args}\n")
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    used, sleeper = {}, int(re.search(r"STARTED PID=(\d+)", vm.command("run memlazy touch 1 hold &"))[1])
+    for pages in (16, 256, 1024):
+        before = frames_free(vm)
+        pid = int(re.search(r"STARTED PID=(\d+)", vm.command(f"run memlazy touch {pages} hold &"))[1])
+        deadline, out = time.monotonic() + 30, ""
+        while f"[MEMLAZY] {pages} OF 65536 PAGES TOUCHED ZERO=true KEPT=true" not in out:
+            assert time.monotonic() < deadline, out
+            out += vm.command(f"logs {pid}")
+            time.sleep(.2)
+        used[pages] = before - frames_free(vm)
+        vm.command(f"kill {pid}")
+    # 1008 pages more take 1008 frames, a page table and a 16 KiB list for each 2 MiB they are spread over (128 of them).
+    grown = used[1024] - used[16]
+    assert 1008 * 4096 <= grown <= 1008 * 4096 + 128 * 5 * 4096, used
+    assert used[1024] < 16 << 20, used
+    output = vm.command('msh -c "memlazy past or { print(error) }"', timeout=180)
+    require_all(output, "[MEMLAZY] 6 MIB TOUCHED", "memlazy touched memory past its quota")
+    assert "QUOTA PASSED" not in output and "[MEMLAZY] 8 MIB" not in output, output
+    require(memlazy("ranges"), "[MEMLAZY] RANGES ALIGNED=true REFUSED=true ZERO=true DISCARDED=true MISUSE=true BUFFER=true PROTECT=true SHARE_REFUSED=true OVER=true AGAIN=true")
+    require(memlazy("threads"), "[MEMLAZY] THREADS=4 WRONG=0")
+    assert sleeper in task_rows(vm), "another task ended with the one past its quota"
+    vm.command(f"kill {sleeper}")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (base_heap, heap_used(vm), base_frames, frames_free(vm))
+    print(f"PASS: lazy zero pages (000-KRN-0431): a 256 MiB .bss took {', '.join(f'{b // 1024} KiB for {p} touched pages' for p, b in used.items())}; "
+          "EXIT_MEMORY past the quota; ranges, MEM_DISCARD, protections and four threads on them", flush=True)
+
+
+def elf_with_extra_sections(source, dest, extra_sections, memory_mib):
+    """Builds a copy of `source` with `extra_sections` synthetic ELF64 section headers (> 64 total, > 4 KiB .shstrtab)
+    and updates its PT_NOTE MINDREQ2 memory quota to `memory_mib` MiB (262-KRN-0356, 100005-KRN-0416)."""
+    data = bytearray(source.read_bytes())
+    note = data.index(b"MINDREQ2")
+    data[note + 12:note + 16] = int(memory_mib).to_bytes(4, "little")
+    shoff = int.from_bytes(data[0x28:0x30], "little")
+    shentsize = int.from_bytes(data[0x3A:0x3C], "little")
+    shnum = int.from_bytes(data[0x3C:0x3E], "little")
+    shstrndx = int.from_bytes(data[0x3E:0x40], "little")
+    assert shentsize == 64 and shnum > 0 and shstrndx < shnum
+    shdrs = [bytearray(data[shoff + i * 64:shoff + (i + 1) * 64]) for i in range(shnum)]
+    str_sh = shdrs[shstrndx]
+    str_off = int.from_bytes(str_sh[0x18:0x20], "little")
+    str_len = int.from_bytes(str_sh[0x20:0x28], "little")
+    strtab = bytearray(data[str_off:str_off + str_len])
+    insert_at = max(1, shstrndx)
+    added = []
+    for idx in range(extra_sections):
+        noff = len(strtab)
+        strtab.extend(f".text._ZN8Ladybird14SyntheticFiller{idx:04d}Ev\0".encode())
+        sh = bytearray(64)
+        sh[0:4] = noff.to_bytes(4, "little")
+        sh[4:8] = (1).to_bytes(4, "little")
+        added.append(sh)
+    while len(data) % 8 != 0:
+        data.append(0)
+    new_str_off = len(data)
+    data.extend(strtab)
+    while len(data) % 8 != 0:
+        data.append(0)
+    str_sh[0x18:0x20] = new_str_off.to_bytes(8, "little")
+    str_sh[0x20:0x28] = len(strtab).to_bytes(8, "little")
+    new_shdrs = shdrs[:insert_at] + added + shdrs[insert_at:]
+    new_shstrndx = shstrndx + (len(added) if shstrndx >= insert_at else 0)
+    new_shoff = len(data)
+    for sh in new_shdrs:
+        data.extend(sh)
+    data[0x28:0x30] = new_shoff.to_bytes(8, "little")
+    data[0x3C:0x3E] = len(new_shdrs).to_bytes(2, "little")
+    data[0x3E:0x40] = new_shstrndx.to_bytes(2, "little")
+    dest.write_bytes(data)
+
+
+def elf_with_malformed_note(source, dest):
+    """Corrupts the PT_NOTE `descsz` field from 20 to 12 so loader must refuse the malformed request note (262-KRN-0356)."""
+    data = bytearray(source.read_bytes())
+    phoff = int.from_bytes(data[0x20:0x28], "little")
+    phnum = int.from_bytes(data[0x38:0x3A], "little")
+    for i in range(phnum):
+        ph = data[phoff + i * 56:phoff + (i + 1) * 56]
+        if int.from_bytes(ph[0:4], "little") == 4:
+            noff = int.from_bytes(ph[8:16], "little")
+            data[noff + 4:noff + 8] = (12).to_bytes(4, "little")
+            dest.write_bytes(data)
+            return
+    raise AssertionError("no PT_NOTE header in source ELF")
+
+
+def shared_and_segmented_images_check(vm):
+    """262-KRN-0356: (1) two concurrent instances share read-only segment frames in StatMemory.images, isolate writable
+    globals, fault on RO write, and transfer RO quota charge when the first exits; (2) > 64-section ELF PT_NOTE request is
+    honoured while a malformed PT_NOTE is refused; (3) a 48 MiB segmented image launches in a fragmented frame pool where
+    a 48 MiB contiguous heap block is refused."""
+    def images_bytes():
+        previous = None
+        for _ in range(20):
+            val = int(re.search(r"IMAGES=(\d+)", vm.command("free"))[1])
+            if val == previous:
+                return val
+            previous = val
+            time.sleep(.1)
+        raise AssertionError("StatMemory.images did not settle")
+
+    def task_image(pid):
+        return int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {pid}"))[1])
+
+    base_heap, base_frames, img0 = heap_used(vm), frames_free(vm), images_bytes()
+
+    # 1. Shared RO segments across two instances + RO write fault + quota transfer on first holder exit.
+    p1 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 101 &"))[1])
+    require(vm.program_logs(p1, "RO-HOLD TAG=101"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0x65")
+    img1 = images_bytes()
+    t1_img = task_image(p1)
+    assert img1 - img0 == t1_img and t1_img >= 64 * 1024, (img0, img1, t1_img)
+
+    p2 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 202 &"))[1])
+    require(vm.program_logs(p2, "RO-HOLD TAG=202"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0xca")
+    img2 = images_bytes()
+    t2_img = task_image(p2)
+    assert img2 - img1 == t2_img and t2_img < t1_img // 2, (img1, img2, t1_img, t2_img)
+
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest ro-write-fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest ro-write-fault\n")
+    assert "RO-WRITE-FAULT SURVIVED" not in out, out
+    task_rows_reaped(vm)
+    assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
+
+    require(vm.command(f"kill {p1}"), f"KILLED PID={p1}")
+    task_rows_reaped(vm)
+    assert task_image(p2) == t1_img, "RO charge must transfer to remaining live holder"
+    assert images_bytes() == img1
+    require(vm.command(f"kill {p2}"), f"KILLED PID={p2}")
+    task_rows_reaped(vm)
+    assert images_bytes() == img0
+
+    # 2. > 64-section ELF PT_NOTE `.mind_request` honoured (192 MiB quota) + malformed PT_NOTE refused.
+    vm.send("sec80 alloc 176\n")
+    out = vm.expect("MIND> ", timeout=120, after="sec80 alloc 176\n")
+    require(out, "[MEMTEST] HELD 176 MiB INTACT=true")
+    require(out, "[MEMTEST] FREED")
+    bad = vm.command("run extra/badnote &")
+    assert "STARTED PID=" not in bad, bad
+
+    # 3. Fragmented frame pool: chop free RAM above MEMORY_RESERVE into 128 KiB holes, then launch 48 MiB segmented image.
+    # A holder touches 140 MiB: holders start until what one leaves untouched cannot hold 48 MiB in one piece, however the
+    # firmware split the memory (000-KRN-0441).
+    frags, untouched = [], None
+    while untouched is None or untouched >= 48 * 1024 * 1024:
+        untouched = frames_free(vm) - 140 * 1024 * 1024
+        out_f = vm.command("run memtest fragment 140 &")
+        m_f = re.search(r"STARTED PID=(\d+)", out_f)
+        if not m_f:
+            break
+        fpid = int(m_f[1])
+        require(vm.program_logs(fpid, "FRAGMENT KEPT="), "HOLES=")
+        frags.append(fpid)
+    assert frags, "no fragment holder started"
+    vm.send("seg48 segmented 48\n")
+    out = vm.expect("MIND> ", timeout=180, after="seg48 segmented 48\n")
+    require(out, "[MEMTEST] SEGMENTED MIB=48 CONTIGUOUS=false ZEROED=true RW=true")
+    for fpid in frags:
+        require(vm.command(f"kill {fpid}"), f"KILLED PID={fpid}")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
+    print("PASS: shared RO segments + RO write fault + >64-section PT_NOTE request + malformed note refusal + 48 MiB segmented launch in fragmented pool (262-KRN-0356)", flush=True)
+
+
+def ended_waits_check(vm):
+    """000-KRN-0443: a thread's wait to receive ends with ERR_INVALID when the capability it was made with is revoked or
+    dropped, and its send with ERR_PEER once nobody can receive it."""
+    base_heap = heap_used(vm)
+    for mode, error in (("revoke", "Invalid"), ("recv", "Invalid"), ("send", "Peer")):
+        vm.send(f"memtest waits {mode}\n")
+        out = vm.expect("MIND> ", timeout=60, after=f"memtest waits {mode}\n")
+        require(out, f"[MEMTEST] WAITS {mode} GONE=true ENDED=Some({error}) IN TIME=true")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap
+    print("PASS: a wait ends with the capability it was made with (000-KRN-0443)", flush=True)
+
+
+def package_helpers_check(vm):
+    """264-KRN-0358: (1) a non-package boot-disk program calling `loader::begin_helper` is refused with `Rights`; (2) a
+    signed `MIND-APP-MANIFEST 2` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
+    read-only memory lease, is refused unlisted/traversal helpers and capabilities it does not hold, charges the
+    helper's memory and CPU budget to the caller's own quota, and receives its exit code (42) on a watched endpoint
+    without `SLOT_CONTROL`; (3) killing the caller automatically terminates its live charged helper and returns all
+    kernel heap and frame-pool bytes."""
+    base_heap = heap_used(vm)
+    base_frames = frames_free(vm)
+
+    vm.send("memtest pkg-nonpkg\n")
+    out = vm.expect("MIND> ", timeout=60, after="memtest pkg-nonpkg\n")
+    require(out, "[MEMTEST] PKG-NONPKG REFUSED=true")
+
+    started = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/pkghelp/hub.elf pkg-hub &"))
+    assert started, vm.command("dmesg -s loader", raw=True)[-1500:]
+    hub_pid = int(started[1])
+    logs = vm.program_logs(hub_pid, "[MEMTEST] PKG-HUB ", tries=80)
+    require(logs, "[MEMTEST] PKG-HUB UNLISTED=true SELF=true MISSING=true TRAV=true OVER=true CPU=true UNHELD=true/true WATCH_RO=true GRANTED=true FRONT=true ID=true WORKER=true QUOTA=true/true/true EXIT=true")
+    for _ in range(30):
+        if hub_pid not in task_rows(vm):
+            break
+        time.sleep(0.1)
+    assert hub_pid not in task_rows(vm), task_rows(vm)
+
+    # Verify live stat accounting (`MEMORY=`, `BUDGET=`) and automatic helper termination when the caller is killed.
+    started2 = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/pkghelp/hub.elf pkg-hub hold &"))
+    assert started2, vm.command("dmesg -s loader", raw=True)[-1500:]
+    hub2 = int(started2[1])
+    hold_log = vm.program_logs(hub2, "[MEMTEST] PKG-HUB HOLDING HELPER=", tries=80)
+    m_helper = re.search(r"HELPER=(\d+) WORKER_OK=true ID_OK=true", hold_log)
+    assert m_helper, hold_log
+    worker2 = int(m_helper[1])
+    hub_stat = vm.command(f"stat {hub2}")
+    worker_stat = vm.command(f"stat {worker2}", raw=True)
+    m_hub_mem = re.search(r"MEMORY=(\d+)/(\d+)", hub_stat)
+    m_worker_mem = re.search(r"MEMORY=(\d+)/(\d+)", worker_stat)
+    assert m_hub_mem and m_worker_mem, (hub_stat, worker_stat)
+    assert int(m_worker_mem[2]) == 48 << 20 and int(m_worker_mem[1]) >= 32 << 20, worker_stat
+    assert int(m_hub_mem[2]) == 160 << 20 and int(m_hub_mem[1]) > int(m_worker_mem[1]), (hub_stat, worker_stat)
+    require(hub_stat, "ENDPOINTS=2/32")
+    require(worker_stat, "CAPS=2/4095")
+    require(worker_stat, "BAND=1 BUDGET_US=50000 PERIOD_US=100000")
+    require(vm.command(f"kill {hub2}"), f"KILLED PID={hub2}")
+    task_rows_reaped(vm)
+    assert "ERROR: NO SUCH PID" in vm.command(f"stat {worker2}", raw=True), vm.command("ps")
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (heap_used(vm), base_heap, frames_free(vm), base_frames)
+    print("PASS: signed package starts its named helper with lent capabilities, caller-charged memory/CPU quota, exit notice without SLOT_CONTROL, unlisted/unheld refusals, and teardown on caller exit (264-KRN-0358)", flush=True)
+
+
+def ladybird_kernel_suite(vm):
+    tls_and_threads_check(vm)
+    mappings_check(vm)
+    lazy_pages_check(vm)
+    ended_waits_check(vm)
+    shared_and_segmented_images_check(vm)
+    package_helpers_check(vm)
 
 
 def dzen_suite(vm):
@@ -7640,7 +8001,7 @@ def services_suite(vm):
     matching = int(re.search(r"PROGRAMS ON DISK MATCHING a\* \((\d+)\):", output)[1])
     names = [name for row in output.splitlines() if row.startswith("  ") for name in row.split()]
     assert len(names) == matching and {"app", "app2"} <= set(names) and all(n.startswith("a") for n in names), output
-    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw a733_gmac axp_pmic\n")
+    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw a733_gmac axp_pmic a733_npu aic8800\n")
     output = vm.command("list -l f*")
     assert re.search(r"^  fm +\d+ KB  file manager", output, re.M) and not re.search(r"^  [^f]", output, re.M), output
     assert "SERVICES" not in output, output
@@ -8703,8 +9064,8 @@ def proxy_service_check(args):
             assert "unred" in services and "timed" not in services, (services, vm.command("dmesg -s init", raw=True)[-3000:], vm.command("dmesg -s unred", raw=True)[-2000:])
             log = ""
             for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
-                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443")
-                if "[UNRED] LISTENING ON TCP 8443" in log:
+                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+                if "[UNRED] LISTENING ON TCP 8443 (HTTPS)" in log:
                     break
                 time.sleep(2)
             require_all(log, "[UNRED] FORWARD PROXY: TCP 7300, 0 ALLOW AND 0 DENY PATTERNS", "[UNRED] LISTENING ON TCP 7300",
@@ -8884,7 +9245,7 @@ MODES_EFFECTOR_FILES = {"netpolicy.txt": b"effector 10.0.2.2 tcp 9 600 1000\n",
                         "data/effector/token": b"mind-effector-test-token\n", "data/effector/policy": GATEWAY_POLICY}
 
 
-SAFE_LIST = ("bcm_wifi", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display")
+SAFE_LIST = ("bcm_wifi", "bcm_fmac", "rtw89_wifi", "rtw88_wifi", "aic8800", "video_gw", "audio_gw", "tts", "bt_hci", "display")
 SETTLED = "[INIT] EVERY START OF THE SAFE START'S LIST SETTLED: A RUN CUT NOW LEAVES NOTHING OUT"
 
 
@@ -8898,7 +9259,7 @@ def cut_twice(vm, via):
         vm.expect("MIND> ", timeout=120)
         if cut == 0:
             log = vm.command("dmesg -s init", raw=True)
-            require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: ")
+            require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH LEAVES OUT: ")
             assert "[INIT] SAFE START:" not in log, log[-2000:]
 
 
@@ -21012,14 +21373,22 @@ def tts_neural_suite(args, disk):
 
 
 def large_bss(path):
+    """heap_app with 7 MiB more in its last segment, all of it file data of zeroes: the spawn must take those frames at
+    once, so spawns run out of memory, where a .bss of 2 MiB or more would be lazy (000-KRN-0431). The segment's bytes
+    move to the file's end, padded to its new size, at an offset congruent with its address."""
     data = bytearray(path.read_bytes())
     offset = int.from_bytes(data[32:40], "little")
     count = int.from_bytes(data[56:58], "little")
     loads = [offset + i * 56 for i in range(count)
              if int.from_bytes(data[offset + i * 56:offset + i * 56 + 4], "little") == 1]
     last = loads[-1]
-    size = int.from_bytes(data[last + 40:last + 48], "little") + 7 * 1024 * 1024
-    data[last + 40:last + 48] = size.to_bytes(8, "little")
+    field = lambda at: int.from_bytes(data[last + at:last + at + 8], "little")
+    file_offset, address, file_size, size = field(8), field(16), field(32), field(40) + 7 * 1024 * 1024
+    start = len(data) + (address - len(data)) % 4096
+    segment = bytes(data[file_offset:file_offset + file_size])
+    data += bytes(start - len(data)) + segment + bytes(size - file_size)
+    data[last + 8:last + 16] = start.to_bytes(8, "little")
+    data[last + 32:last + 48] = size.to_bytes(8, "little") + size.to_bytes(8, "little")
     path.write_bytes(data)
 
 
@@ -22753,9 +23122,21 @@ def hold_server(body):
     return server
 
 
+def lazy_bss(data):
+    """The bytes of an ELF's writable segments that the kernel maps at their first touch and charges to the task itself
+    (000-KRN-0431): the whole pages past the file data, where they come to LAZY_BSS_MIN (2 MiB)."""
+    offset, count, page = int.from_bytes(data[32:40], "little"), int.from_bytes(data[56:58], "little"), lambda n: (n + 4095) // 4096 * 4096
+    segments = (struct.unpack_from("<IIQQQQQQ", data, offset + i * 56) for i in range(count))
+    spans = [page(va + memory) - page(va + file) for kind, flags, _, va, _, file, memory, _ in segments if kind == 1 and flags & 2]
+    return sum(span for span in spans if span >= 2 << 20)
+
+
 def session_parsers_check(vm, held, body):
     """109-NET-0010: two downloads at once have their heads parsed in two processes of their own, each holding only its
-    own endpoint, and each ends with its download."""
+    own endpoint, and each ends with its download. The loader's quota for a helper pays for every lazy page `parse` has."""
+    quota = int(re.search(r"const HELPER_MEMORY_MIB: u16 = (\d+);", (ROOT / "loader/src/main.rs").read_text())[1]) << 20
+    due = lazy_bss((ROOT / IMAGE / "parse.elf").read_bytes())
+    assert due + (256 << 10) <= quota, f"parse's lazy .bss of {due} bytes against a helper's quota of {quota}"
     url = f"http://10.0.2.2:{held.server_address[1]}"
     service = vm.services()["parse"]
     for name in ("h1", "h2"):
@@ -24146,12 +24527,12 @@ def proxy_check(args, disk):
                 time.sleep(.25)
             return text
         log = ""
+        last = "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)"  # the ports open one after another, this one last (000-KRN-0442)
         for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
-            log += unred_logs("[UNRED] LISTENING ON TCP 8443", tries=8)  # `logs` drains: what it gives is kept
-            if "[UNRED] LISTENING ON TCP 8443" in log:
+            log += unred_logs(last, tries=8)  # `logs` drains: what it gives is kept
+            if last in log:
                 break
-        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128",
-                    "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
+        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128", last)
         # listen-https: the boot service's TLS client may present the device, so its listener is not refused.
         require(log, "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
         assert "TLS LISTEN DENIED" not in log, log[-2000:]
@@ -27346,6 +27727,8 @@ def socket_and_tls_reserve_check(args, disk, cpu, certificates):
             image, _, _ = raw_fat_image(Path(temp), extra=extra)
             vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, rtc="utc", extra=card)
             try:
+                # The lease first: before it the stack has no route and netcheck rightly says NoNetwork (000-NET-0138).
+                require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.2.15"), "[NETSTACK] DHCP 10.0.2.15/24")
                 # Stop timed before saturating the pools so it restarts cleanly into 100% full application pools.
                 vm.command("svc stop timed")
                 # 1. Single client hits its 24-socket per-client bound and closes cleanly.
@@ -28318,7 +28701,8 @@ def tpm_check(args, cpu):
                 require(log, "[KEYSTORE] THE TPM IS ASKED AGAIN EVERY 10 S: THE KEY IT SEALED IS HELD ONCE IT ANSWERS")
                 require(service_log(vm, "blockstore", "[BLOCKSTORE] NOT MOUNTED"),
                         f"[BLOCKSTORE] NOT MOUNTED: ITS VOLUME KEY IS KEPT BY KEYSTORE AS {volume[1]}, WHICH HOLDS NO DEVICE KEY IT MAY USE YET: TRIED AGAIN EVERY 30 S")
-                late = service_log(vm, "keystore", "THE TPM ANSWERS NOW", tries=300)
+                # The line that ends the change: keystore writes the first one, then derives the key's certificate (801-NET-0137).
+                late = service_log(vm, "keystore", f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ", tries=300)
                 require(late, "[KEYSTORE] THE TPM ANSWERS NOW: DEVICE KEY FROM system/keystore/device.sealed (SEALED BY THE TPM), HELD IN PLACE OF THE ONE FOR THIS BOOT")
                 require(late.partition("THE TPM ANSWERS NOW")[2], f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ")
                 require(service_log(vm, "blockstore", "THE MEDIUM MOUNTED", tries=300), "[BLOCKSTORE] KEYSTORE GAVE THE KEPT VOLUME KEY NOW: THE MEDIUM MOUNTED")
@@ -28620,9 +29004,9 @@ def request_words(data):
         s = section(i)
         at = int.from_bytes(s[:4], "little")
         if names[at:at + 14] == b".mind_request\0":
-            note = data[int.from_bytes(s[0x18:0x20], "little"):][:20]
-            if note[:8] == b"MINDREQ2":
-                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (8, 12, 16))
+            note = data[int.from_bytes(s[0x18:0x20], "little"):][:40]  # Elf64_Nhdr, "MIND", then the descriptor (262-KRN-0356)
+            if note[:20] == struct.pack("<III8s", 5, 20, 1, b"MIND") and note[20:28] == b"MINDREQ2":
+                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (28, 32, 36))
     return None
 
 
@@ -30118,6 +30502,47 @@ def wm_suite(vm):
     print(f"PASS: wm fit to content (211-APP-0046): camera's picture scaled to the left half ({fitted[0]} of the bars' points), "
           f"Alt+0 back to 320 × 240 where it stood, and the test pattern there pixel for pixel (frame {fitted[1]})", flush=True)
     assert re.findall(r"\[WM\] STARTED camera PID \d+ WITH ([^\n]*)", "".join(seen))[-1].split(",")[-1] == "camera", "wm lends the camera"
+
+    def asking_window():
+        # 000-KRN-0447: a program that takes the closes of its window itself stays after the first, its window open and
+        # its waits whole, and ends at the second.
+        run_line("data/asker.elf ask q", "[WM] STARTED data/asker")
+        pid = re.findall(r"\[WM\] STARTED data/asker\S* PID (\d+)", "".join(seen))[-1]
+        while not windows_of(pid):
+            wait("[WM] WINDOW", lines=0)
+        window = windows_of(pid)[-1]
+        while state()[1] != window:
+            wait()
+        said, waits = [], []
+
+        def logged(text):
+            # Its log, until it has the line `text`, while wm waits in the background.
+            for _ in range(24):
+                vm.background(wm_pid)
+                said.append(vm.command(f"logs {pid}").replace("\r", ""))
+                vm.send(f"fg {wm_pid}\n")
+                vm.expect(f"FOREGROUND PID={wm_pid}")
+                if f"{text}\n" in "".join(said):
+                    return
+                time.sleep(.5)
+            raise AssertionError((text, said))
+
+        for close, then in ((1, "STAYS"), (2, "ENDS")):
+            keys("alt-w", text=f"[WM] CLOSE {window}")
+            if close == 2:  # before `logged`: what wm says in the background does not reach the serial line
+                until(f"GONE {window}")
+                while window in state()[2]:
+                    wait()
+            logged(f"[WINTEST] q {then}")
+            told = re.search(rf"\[WINTEST\] q CLOSE {close} ASKED IN (\d+) WAITS, STATE ASKS=true", "".join(said))
+            assert told and int(told[1]) < 20, said  # of 100 ms in half a second, some ended by a key's release
+            waits.append(int(told[1]))
+            if close == 1:
+                time.sleep(1)  # a program that ends takes its window with it within half a second
+                assert any("STAYED" in row for row in inside(window)), inside(window)
+        print(f"PASS: wm: a program that takes its window's close itself (000-KRN-0447) asked for half a second in {waits[0]} waits and stayed, its window open; closed again, it asked in {waits[1]} and ended", flush=True)
+
+    asking_window()
     run_line("console", "STARTED console")
     console_pid = re.findall(r"\[WM\] STARTED console PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
     assert "camera" in console_pid[1], console_pid
@@ -33736,7 +34161,7 @@ def trial_check(args, disk):
                 log = vm.command("dmesg -s init", raw=True)
                 require(log, "[INIT] TRIAL BOOT: EVERY BOOT SERVICE STARTED, THE BOOT VOLUME MOUNTED; CONFIRMED ONCE THE EFFECTOR SERVER ACCEPTS")
                 if cut == 1:
-                    require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: ")
+                    require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH LEAVES OUT: ")
                 assert SETTLED not in log, log[-2000:]
                 vm.hmp("system_reset")
             out = vm.expect("BOOT: SLOT A LOADED", timeout=120)
@@ -34329,10 +34754,21 @@ def main():
                 # video/synthetic: the video gateway serves its test pattern, for camera in windows (158-APP-0043).
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/sky.bmp").write_bytes(test_bmp(64, 40, lambda x, y: 0xC08040 if x < 32 else 0x4080C0))
+                # asker: wintest without REQUEST_CONSOLE (1), so that wm starts it in a window of its own (000-KRN-0447);
+                # in data/, where wm's menu lists no program.
+                elf = bytearray((disk / "wintest.elf").read_bytes())
+                elf[elf.index(b"MINDREQ2") + 8] &= ~1
+                (disk / "data/asker.elf").write_bytes(elf)
                 for kind in ("png", "jpg"):  # the same halves (000-APP-0050)
                     shutil.copy(ROOT / f"tests/data/images/halves.{kind}", disk / f"data/sky.{kind}")
                 (disk / "video").mkdir()
                 (disk / "video/synthetic").write_text("the video gateway's test pattern stands in for a camera\n")
+            if suite in ("smp", "workers"):
+                # oneworker: memtest asking for one worker of its own (more::WORKER 4 in the second word, 000-KRN-0448).
+                elf = bytearray((disk / "memtest.elf").read_bytes())
+                note = elf.index(b"MINDREQ2") + 16
+                elf[note:note + 4] = (4).to_bytes(4, "little")
+                (disk / "oneworker.elf").write_bytes(elf)
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())
@@ -34400,6 +34836,22 @@ def main():
                 large_bss(disk / "app2.elf")
                 large_image(disk / "clock.elf", disk / "bigclock.elf", 72 << 20, 6 << 20)  # 262-KRN-0292
                 large_image(disk / "clock.elf", disk / "hugeclock.elf", (512 << 20) + (8 << 20), 0)
+            elif suite == "ladybird_kernel":
+                large_image(disk / "memtest.elf", disk / "seg48.elf", 50 << 20, 0)
+                elf_with_extra_sections(disk / "memtest.elf", disk / "sec80.elf", 80, 192)
+                (disk / "extra").mkdir(exist_ok=True)
+                elf_with_malformed_note(disk / "memtest.elf", disk / "extra/badnote.elf")
+                import app_package
+                pkg_arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+                pkg_pub = sign_manifest.public_key(app_package.TEST_SEED)
+                (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
+                (disk / "data" / "effector" / "policy").write_text(f"effector-policy 1\nagent off\npackage-key pkghelp {pkg_pub.hex()}\n")
+                pkg_dir = disk / "data" / "apps" / "pkghelp" / "1"
+                pkg_dir.mkdir(parents=True, exist_ok=True)
+                for fname in ("hub.elf", "worker.elf", "unlisted.elf"):
+                    shutil.copyfile(disk / "memtest.elf", pkg_dir / fname)
+                app_package.build(pkg_dir, "pkghelp", 1, pkg_arch, 0, seed=app_package.TEST_SEED, helpers=("worker.elf",))
+                (disk / "data" / "apps" / "pkghelp" / "current").write_text("1\n")
             sign_manifest.sign_volume(disk)
             if suite == "boot":
                 boot_suite(args, disk)
@@ -34598,7 +35050,7 @@ def main():
                     serial_load_suite(vm)
                 else:
                     {"normal": normal_suite, "busy": busy_suite, "memory": memory_suite,
-                     "smp": smp_suite, "isolation": isolation_suite, "giveup": giveup_suite, "heap": heap_suite,
+                     "smp": smp_suite, "isolation": isolation_suite, "giveup": giveup_suite, "heap": heap_suite, "ladybird_kernel": ladybird_kernel_suite,
                      "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
             finally:
                 vm.close()

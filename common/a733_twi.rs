@@ -1,4 +1,4 @@
-// Orange Pi 4 Pro R_TWI2, checked before any clock or MMIO action (205-KRN-0360).
+// Orange Pi 4 Pro R_TWI2 (205-KRN-0360) and S_TWI0 (205-KRN-0389), each checked before any clock or MMIO action.
 use crate::{abi, fdt, nodes};
 
 const BUS: &str = "allwinner,sunxi-twi-v101";
@@ -52,11 +52,16 @@ fn range(n: &fdt::Node, name: &str, base: u64, size: u64) -> bool {
         && n.first_reg() == Some((base, size))
 }
 
-fn shares_page(base: u64, size: u64) -> bool {
-    size != 0 && base < BASE + 4096 && base.saturating_add(size) > BASE
+fn shares_page(base: u64, size: u64) -> bool { shares(BASE, base, size) }
+
+fn shares(page: u64, base: u64, size: u64) -> bool {
+    size != 0 && base < page + 4096 && base.saturating_add(size) > page
 }
 
-fn record(table: &[u8], name: &str, base: u64, size: u64) -> Option<usize> {
+fn record(table: &[u8], name: &str, base: u64, size: u64) -> Option<usize> { record_paged(table, name, base, size, BASE) }
+
+// The node's record, alone in the kernel's table; nothing else may reach into the page at `page`.
+fn record_paged(table: &[u8], name: &str, base: u64, size: u64, page: u64) -> Option<usize> {
     let (head, records) = nodes::read(table)?;
     if head.left_out != 0 || head.count as usize > abi::PLATFORM_NODES_MAX {
         return None;
@@ -70,10 +75,10 @@ fn record(table: &[u8], name: &str, base: u64, size: u64) -> Option<usize> {
             if r.flags & abi::NODE_MORE != 0 || selected.replace(index).is_some() {
                 return None;
             }
-        } else if base == BASE
+        } else if base == page
             && r.regs[..r.reg_count as usize]
                 .iter()
-                .any(|&[b, s]| shares_page(b, s))
+                .any(|&[b, s]| shares(page, b, s))
         {
             return None;
         }
@@ -171,6 +176,91 @@ impl Binding {
             (self.pins, 0x04, 0xff00, 0x3300),
             (self.ccu, 0x19c, 1 << 18, 1 << 18),
             (self.ccu, 0x19c, 1 << 2, 1 << 2),
+        ] {
+            if update(node, offset, 0, 0)? & mask != value && update(node, offset, mask, value)? & mask != value {
+                return Ok(Err(offset));
+            }
+        }
+        Ok(Ok(()))
+    }
+}
+
+/// S_TWI0, the AXP8191's bus (205-KRN-0389): 400 kHz, its page alone, the PMIC at 0x36, PL0/PL1 as `s_twi0`.
+pub const PMIC_BASE: u64 = 0x07083000;
+pub const AXP8191: u8 = 0x36;
+
+pub fn find_pmic(tree: &fdt::Tree, table: &[u8]) -> Result<Option<Binding>, &'static str> {
+    let root = tree.at_path(b"/").ok_or("TREE ROOT")?;
+    if !root.compatible(&["xunlong,orangepi-4-pro"]) || !root.compatible(&["arm,sun60iw2p1"]) {
+        return Ok(None);
+    }
+    let bus = unique(tree, |n| range(n, BUS, PMIC_BASE, SIZE) && enabled(n)).ok_or("S_TWI0 CONTROLLER")?;
+    if bus.prop("status") != Some(b"okay\0")
+        || bus.cells() != (1, 0)
+        || bus.u32("clock-frequency") != Some(400000)
+        || bus.prop("twi_drv_used") != Some(&1u32.to_be_bytes()[..])
+    {
+        return Err("S_TWI0 PROFILE");
+    }
+    let mut users = 0usize;
+    if !tree.walk(|n| {
+        if let Some(regs) = n.reg() {
+            for (base, size) in regs {
+                if shares(PMIC_BASE, base, size) && enabled(n) { users += 1; }
+            }
+        }
+        true
+    }) || users != 1
+    {
+        return Err("S_TWI0 PAGE");
+    }
+    let pmic = unique(tree, |n| n.is_child_of(&bus) && n.enabled() && n.u32("reg") == Some(AXP8191.into()))
+        .ok_or("S_TWI0 ADDRESS")?;
+    if !pmic.compatible(&["x-powers,axp8191"]) || pmic.prop("status") != Some(b"okay\0") {
+        return Err("S_TWI0 PMIC");
+    }
+    let clock = provider(bus.prop("clocks"), 18).ok_or("S_TWI0 CLOCK")?;
+    let ccu = reference(tree, clock).ok_or("S_TWI0 CCU")?;
+    if provider(bus.prop("resets"), 8) != Some(clock)
+        || !range(&ccu, CCU, 0x07010000, 0x340)
+        || ccu.u32("#clock-cells") != Some(1)
+        || ccu.u32("#reset-cells") != Some(1)
+    {
+        return Err("S_TWI0 CLOCK OR RESET");
+    }
+    let pins = bus.u32("pinctrl-0").and_then(|h| reference(tree, h)).ok_or("S_TWI0 PIN GROUP")?;
+    if !pins.parent().is_some_and(|p| range(&p, PINS, 0x07025000, 0x410))
+        || pins.prop("function") != Some(b"s_twi0\0")
+        || pins.prop("pins") != Some(b"PL0\0PL1\0")
+        || pins.u32("drive-strength") != Some(10)
+    {
+        return Err("S_TWI0 PIN PROFILE");
+    }
+    Ok(Some(Binding {
+        bus: record_paged(table, BUS, PMIC_BASE, SIZE, PMIC_BASE).ok_or("S_TWI0 TABLE OR SHARED PAGE")?,
+        ccu: record(table, CCU, 0x07010000, 0x340).ok_or("S_TWI0 CCU TABLE")?,
+        pins: record(table, PINS, 0x07025000, 0x410).ok_or("S_TWI0 PIN TABLE")?,
+    }))
+}
+
+impl Binding {
+    pub fn pmic_args(&self, out: &mut impl core::fmt::Write) -> core::fmt::Result {
+        write!(out, "{} reg={:#x}", BUS, PMIC_BASE)
+    }
+
+    // Only S_TWI0 and PL0/PL1, as Linux leaves them: function 2, drive 0, pull-up; APBS1 must be the qualified clock.
+    pub fn open_pmic<E>(&self, mut update: impl FnMut(usize, usize, u32, u32) -> Result<u32, E>)
+        -> Result<Result<(), usize>, E>
+    {
+        if update(self.ccu, 0x10, 0, 0)? & 0x0700_001f != 0x0400_0000 {
+            return Ok(Err(0x10));
+        }
+        for (node, offset, mask, value) in [
+            (self.pins, 0x14, 0xff, 0),
+            (self.pins, 0x24, 0xf, 0x5),
+            (self.pins, 0x00, 0xff, 0x22),
+            (self.ccu, 0x19c, 1 << 16, 1 << 16),
+            (self.ccu, 0x19c, 1, 1),
         ] {
             if update(node, offset, 0, 0)? & mask != value && update(node, offset, mask, value)? & mask != value {
                 return Ok(Err(offset));

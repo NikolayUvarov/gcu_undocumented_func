@@ -213,7 +213,9 @@ remains one hour and 64 MiB, shared by its rules.
 
 The packager reads the settings back from the final ISO and records their
 hashes with the actual slot A binaries. Use the trusted cable to check UTC
-before TLS on a board without a clock. Keep the trial ISO private.
+before TLS on a board without a clock. The Live agent still needs private
+writable state and audit storage from KRN/EFF. Packaging does not establish
+a heartbeat or a durable update. Keep the trial ISO private.
 
 On a repeat test of the same board, preserve its verified owner ID in
 `data/effector/agent_id` on the assigned target only. Before restaging,
@@ -223,6 +225,7 @@ The session journal and audit are volatile even with an owner ID.
 Without that file the next Live boot needs a new enrollment. Verify
 readiness and an actual operation on every boot. See the
 [repeat boot result](../../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board).
+
 
 ### Compare a read-only A733 NVMe trial (205-MOB-0023, 205-PRT-0023)
 

@@ -149,6 +149,12 @@ pub const IRQ_LINES: [u8; 11] = [1, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14];
 pub unsafe fn registers(sp: usize) -> &'static [u64; 22] {
     &*(*(sp as *const usize) as *const [u64; 22])
 }
+// The task's own #UD (000-KRN-0430): its 22 words copied to `save`, it resumes at `entry` with `user` in RDI.
+pub unsafe fn divert(sp: usize, entry: usize, save: usize, user: usize) {
+    let words = *(sp as *const usize) as *mut [u64; 22];
+    (save as *mut [u64; 22]).write(*words);
+    (*words)[17] = entry as u64; (*words)[8] = user as u64; (*words)[19] = 0x202;
+}
 // The interrupted kernel code resumes at `pc` with RAX and RDX zero (a checked MSR read that faulted).
 pub unsafe fn resume_at(sp: usize, pc: u64) {
     let registers = *(sp as *const usize) as *mut u64;
@@ -163,11 +169,14 @@ pub unsafe fn save(sp: usize, destination: usize) {
 }
 // A zero XSAVE header starts every component in its initial state; FCW and MXCSR are set in the legacy area.
 pub unsafe fn initial(saved: usize, entry: usize, stack_top: usize) {
+    initial_thread(saved, entry, stack_top, crate::paging::USER_INFO, crate::paging::USER_MAILBOX);
+}
+pub unsafe fn initial_thread(saved: usize, entry: usize, stack_top: usize, arg0: usize, arg1: usize) {
     let area = area();
     let words = core::slice::from_raw_parts_mut((saved + 64 + area) as *mut u64, 22);
     words.fill(0);
-    words[8] = crate::paging::USER_INFO as u64;
-    words[9] = crate::paging::USER_MAILBOX as u64;
+    words[8] = arg0 as u64;
+    words[9] = arg1 as u64;
     words[17] = entry as u64;
     words[18] = 0x23;
     words[19] = 0x202;

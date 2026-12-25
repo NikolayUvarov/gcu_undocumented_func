@@ -38,6 +38,7 @@ if crates; then
 cargo test --quiet --manifest-path wpa/Cargo.toml --target-dir "$OUT/wpa-target"
 cargo test --quiet --lib --manifest-path wcn_wifi/Cargo.toml --target-dir "$OUT/wpa-target" # WCN3990 host supplicant (100005-MOB-0057)
 cargo test --quiet --manifest-path dot11/Cargo.toml --target-dir "$OUT/wpa-target" # the station (550-NET-0017)
+cargo test --quiet --lib --manifest-path aic8800/Cargo.toml --target-dir "$OUT/wpa-target" # the AIC8800 as a wlanfm 1.1 radio, the WPA2 exchange on the host (205-DRV-0141)
 cargo test --quiet --manifest-path mmp/Cargo.toml --target-dir "$OUT/mmp-target" # the micro-messenger's mmp/1 protocol and decoder fuzzing (950-COM-0001)
 (cd mmp && cargo build --quiet --release --target x86_64-unknown-none --target-dir "$OUT/mmp-target") # and still no_std, as MIND Core's msg links it
 # The Ryzen GPU's compute (178-DRV-0128): gfx9_compute stays no_std, and its kernels, built by rustc's own AMDGPU target
