@@ -11,8 +11,11 @@ cover kernel placement without entry (39), a temporary identity
 map (40), timer INTID 19 via the initial distributor view (48)
 and an in-Image single-CPU device tree (49). The new loader and kernel
 run to the reset instruction in QEMU with the eight-CPU description.
-The version 2 helper is installed on Android. Android remains the default. There is no
-verified MIND boot on this handset.
+Version 5 of the Android helper launched the reviewed one-CPU RAM
+package through a PC. [The measured return](#physical-ram-init-return-2026-12-25-utc)
+is consistent with the ordinary MIND kernel running an EL0 task
+through its checked waits. Android remains the default. No MIND
+desktop, autonomous boot or usable dual boot has been demonstrated.
 
 ## Read-only observations, 2026-12-19
 
@@ -2173,7 +2176,7 @@ a670c20a4 and 5b7fee913. They are distinct from the emulator's
 debugger measurements. Other results are unexplained. Never adjust
 a window after a run.
 
-| Condition | Draft QEMU seconds | Handset window, not yet run |
+| Condition | Draft QEMU seconds | Fixed handset window |
 |---|---:|---:|
 | Forced GIC wait failure or EL0 undefined instruction | 0.015 or 0.009 | 3.5 to 8 |
 | Invalid STAT memory figure | 33.022 | 36.5 to 38.9 |
@@ -2244,6 +2247,46 @@ The preflight matched all 2,008 original public card files by path
 and SHA-256. Relative to the preceding 2,010-file inventory, two
 empty Android temporary files were gone and 55 Android files had
 appeared before this trial. No changed hash among common names.
-The new 2,063-file inventory stays private. Recheck it on return.
-The owner still needs to tap the foreground prompt. No physical
-result for this package yet.
+The new 2,063-file inventory stays private.
+
+### Physical RAM init return (2026-12-25 UTC)
+
+The owner tapped the v5 foreground prompt. The guest reported one
+SENT at 15:44:58.073 UTC for the 6dac28f4 package above. Android
+V12.0.1.0.QEDMIXM came back by 15:46:21 UTC. Seven consecutive
+`return_timing.py` queries reported one new boot ID, completed boot
+and `bootloader` for both reasons. No power recovery or second attempt.
+
+| Reference | Median (s) | Range (s) | Largest query RTT (s) |
+|---|---:|---:|---:|
+| Guest SENT, host UTC | 44.808 | 44.780–44.869 | 0.393 |
+| SENT observation, host CLOCK_MONOTONIC_RAW | 43.406 | 43.374–43.444 | 0.409 |
+
+The two measures used the same samples. The observation bracket
+was 5.538 ms. Elapsed UTC minus raw time varied from 1.355 to
+1.443 s. The UTC median is only 92 ms below the predeclared upper
+bound. Both clocks fall inside the original 42.5–44.9 s interval.
+The result is consistent with a one-CPU MIND kernel entering EL0,
+checking the timer across 39 s of waits and requesting restart.
+This is a timing inference. A different reset with the same delay
+cannot be excluded. There was no display trace or storage driver
+in this image. No conclusion for other CPUs or for autonomous boot.
+
+Android mounted the same public volume. A repeat of the read-only
+`find . -type f -exec sha256sum {} +` inventory on the card found
+all 2,063 paths and hashes unchanged, including the original 2,008.
+The Android installation remained bootable. No MIND image was
+written to internal storage or the card in this trial.
+
+- Private guest log SHA-256 `51eec03e58af9fce5a53c59e57193cb6abbc18254c2f12212383e57012b48da8`
+- Paired timing JSON SHA-256 `3c95f8ad67bf401da4d799efa1331899932dc3330ed4f57e12f5f1df3b389212`
+- Report to PRT and KRN on internal-dev-messages, c416003b6.
+
+After return, `wm size`, `wm density` and `dumpsys display`
+reported 1080 × 2160, 440 dpi and one 60 Hz mode in Android.
+`dumpsys SurfaceFlinger --display-id` returned no identification
+data. The ADB shell could see the fb0 symlink but access to
+`/sys/class/graphics/fb0/name` was denied. These observations do
+not identify an inherited plane, format, stride or physical address
+at MIND entry. Do not write into the display reservation on that
+basis.
