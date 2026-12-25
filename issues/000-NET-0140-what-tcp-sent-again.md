@@ -1,6 +1,6 @@
 # 000-NET-0140 — `netstack` says which TCP segments it sent again, and when
 
-**Type:** `netstack` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-25) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** `netstack` · **Owner:** `NET` · **Priority:** P2 · **Status:** ready, waits for the round of 2026-12-26 · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 **Asked by:** MOB, `NET/2026-12-25T1608Z-MOB-poco-b137-seven-second-gap.md`, for 100005-MOB-0057
 
@@ -26,9 +26,9 @@ No content and no sequence number is written.
 
 - [x] Host tests: repeats, waits, what is no repeat, numbers that wrap, a place used by another connection (`tests/netstack_repeats_host.rs`).
 - [x] QEMU, x86-64 (this session's container, TCG, 788fd6f65f): an upload whose frames are all lost for 5 s. `lost_frames_check` in the `netbench` suite: nothing acknowledged for 7,001 ms, repeats at 38.500, 40.501 and 44.501 s. The upload completes.
-- [ ] The network groups pass on x86-64 and aarch64.
+- [x] The network groups pass on x86-64 and aarch64 (788fd6f65f, 2026-12-25, QEMU, TCG): "network benchmark" on pcu, "network, TLS and Effector" on x32 (x86-64, 2,626 s) and on acc2 (aarch64, 2,157 s).
 - [x] On the POCO: the repeats of a stop found among the radio's frames, and a minute's repeats beside its no-ACK count. MOB's run A138 (2026-12-25, SD56, with 788fd6f65f): posts 1.000418, 2.000530 and 4.002682 s apart, the stack's repeats within 0.5 ms of them; one minute with 34 repeats after 49,121 ms in all, beside 146 frames with an ACK and 32 without. `NET/2026-12-25T1640Z-MOB-a138-repeat-uptimes-match-wcn.md`.
 
 ## Related
 
-[000-NET-0141](000-NET-0141-tcps-smallest-timeout.md) (the wait itself), [100005-NET-0132](100005-NET-0132-a-lost-lease-said.md) (what became of a card's frames).
+[000-NET-0141](../issues-done/000-NET-0141-tcps-smallest-timeout.done) (the wait itself), [100005-NET-0132](100005-NET-0132-a-lost-lease-said.md) (what became of a card's frames).

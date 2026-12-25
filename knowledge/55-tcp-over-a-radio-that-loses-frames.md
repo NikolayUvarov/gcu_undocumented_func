@@ -1,6 +1,6 @@
 # A short TCP upload over a radio that loses frames
 
-Learned in [000-NET-0140](../issues/000-NET-0140-what-tcp-sent-again.md) and [000-NET-0141](../issues/000-NET-0141-tcps-smallest-timeout.md), 2026-12-25.
+Learned in [000-NET-0140](../issues/000-NET-0140-what-tcp-sent-again.md) and [000-NET-0141](../issues-done/000-NET-0141-tcps-smallest-timeout.done), 2026-12-25.
 
 ## What smoltcp does (0.14.0, `src/socket/tcp.rs`, 0BSD)
 
@@ -41,3 +41,5 @@ Two smoltcp 0.14.0 stacks in virtual time, with an adjustable smallest timeout. 
 - The driver knows of the loss at once and knows which frame it was. TCP can only guess, a second later. So a repeat there gains most in both models, though in B it gets through only every second time.
 - A lower smallest timeout gains little in B, and the peer gets more segments twice. With the driver's repeat it gains nothing.
 - **Most of the time goes in the spells.** No shape brings the 95 % time below 12 s in B. What makes the spells is the larger question.
+
+**Decided (2026-12-25):** TCP stays as it is. MOB does not repeat frames in the POCO's driver: a report without an ACK does not show that the frame was lost, and the host cannot make the repeat the same frame over the air, so a peer may get it twice.
