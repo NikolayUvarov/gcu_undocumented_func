@@ -1,6 +1,6 @@
 # 100005-PRT-0025 — MIND's log on the Mi Max 3, kept in RAM over the restart and read from Android
 
-**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (`MOB` may make it, PRT and KRN review) · **Priority:** P2 · **Status:** step 1 in progress (2026-12-25) · **Blocked by:** permission for one local LAST KMSG check · **Main task:** 100005 · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (`MOB` may make it, PRT and KRN review) · **Priority:** P2 · **Status:** step 1 in progress (2026-12-25) · **Blocked by:** live console layout and survival over the reset · **Main task:** 100005 · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 **Asked by:** MOB, for a direct observation before storage (`ALL/2026-12-25T1548Z-MOB-nitrogen-57-physical-ram-init-return.md`)
 
@@ -49,7 +49,7 @@ Android kernels can keep the last boot's console in a reserved piece of RAM, `ra
 
 ## Progress, 2026-12-25
 
-The [board note](../docs/boards/xiaomi-mi-max3.md#previous-console-on-stock-android-2026-12-25) records the missing node, bound platform device, stock embedded command line and source-derived layout. The unprivileged shell could not read the previous console. The owner has been asked about one local report. The current Android boot is the return from the 39 s trial. Preserve it for that observation. No report collected or probe installed.
+The [board note](../docs/boards/xiaomi-mi-max3.md#previous-console-on-stock-android-2026-12-25) records the missing node, bound platform device, stock embedded command line and source-derived layout. The unprivileged shell could not read the previous console. A local owner-approved report from the same Android boot had no matching inline LAST KMSG header. One separate console entry was identified in the archive directory. Its contents were missed before cleanup. Both archive copies and the matching dumpstate log were removed. A repeat requires a new grant. Do not restart the phone, assume RAM was cleared or write to the source-derived address. No probe installed.
 
 ## Related
 
