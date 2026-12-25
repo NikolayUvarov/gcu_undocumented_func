@@ -9632,7 +9632,9 @@ def reboot_disk_gone_check(args):
     """801-KRN-0251 (EFF's request): the boot disk's driver stopped under the gateway, whose files then cannot be written;
     its reboot is still decided by the owner's `reboot on`, from the policy init read whole before, and the machine
     restarts (QEMU exits: -no-reboot). Before 0251 init refused it, finding no policy on the disk. The log of that boot is
-    in logd's ring alone, gone with the restart: the serial line carries the kernel's word that init asked."""
+    in logd's ring alone, gone with the restart: the serial line carries the kernel's word that init asked. The stub asks
+    only once a write has failed, so that word also says the disk was gone. `svc`'s own `stopped` is not waited for: init
+    may restart the machine before svc runs again to print it (000-KRN-0453)."""
     if not raw_tools():
         print("SKIP: reboot with the disk gone needs mkfs.fat and mtools", flush=True)
         return
@@ -9662,7 +9664,6 @@ def reboot_disk_gone_check(args):
             time.sleep(1)
             vm.collect()
             assert asked in vm.log[mark:], vm.log[-3000:]
-            assert f"{driver} stopped" in vm.log[mark:], vm.log[-3000:]
             assert "PANIC" not in vm.log, vm.log[-2000:]
         finally:
             vm.close()

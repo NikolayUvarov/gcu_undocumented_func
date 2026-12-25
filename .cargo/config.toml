@@ -1,0 +1,5 @@
+# Joined by cargo to each crate's own flags (000-KRN-0454). The Cortex-A53 erratum 843419: an ADRP in the last two words of
+# a page, a load or store after it and one through its register may use a wrong address. The linker moves such a pair apart.
+# Rust passes this for aarch64-unknown-none, not for the softfloat target (nightly-2026-10-02).
+[target.aarch64-unknown-none-softfloat]
+rustflags = ["-C", "link-arg=--fix-cortex-a53-843419"]
