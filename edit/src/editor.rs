@@ -14,6 +14,7 @@ use crate::places::{last_run, within, Place, Placer};
 use crate::regex::{Regex, Replacement};
 use crate::tui::widgets::{dialog, fkey_at, fkey_bar, buttons_key, input_dialog, message, Buttons, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Rect, Style, Theme};
+use crate::versions::{Version, Versions, Wish};
 use crate::watch::{Question, Stamp, Watcher};
 use alloc::format;
 use alloc::string::String;
@@ -46,6 +47,7 @@ pub enum Then { Stay, Close, Quit }
 pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, Then), Unsaved(usize, Then), Help, Files(ListState), Choose(Chooser), /** The lines a search across files found. */ Found,
                   /** A text that was not saved, and the button chosen; all there are (257-APP-0311). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState),
                   /** The files of last time (257-APP-0313). */ Places(Vec<Place>, ListState),
+                  /** What saves wrote over in the file shown (257-APP-0315). */ Versions(Vec<Version>, ListState),
                   /** Asked before a text goes (257-APP-0312): the file, how it is on the disk, and the button chosen. */ Sure(Question, String, Stamp, Then, usize) }
 
 /// How the panes lie.
@@ -53,7 +55,7 @@ pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, 
 pub enum Split { None, Beside, Below }
 
 const TITLES: [&str; 6] = ["File", "Edit", "Lines", "Search", "View", "Options"];
-const FILE_ITEMS: [&str; 9] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Read again", "Open files  F4", "Files of last time", "Texts not saved", "Close  F8", "Quit  F10"];
+const FILE_ITEMS: [&str; 10] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Read again", "Open files  F4", "Files of last time", "Texts not saved", "Earlier versions", "Close  F8", "Quit  F10"];
 const EDIT_ITEMS: [&str; 12] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Select all  Ctrl+A", "Capital letters", "Small letters",
                                 "One more place like this  Ctrl+N", "All places like this", "Each line selected apart  Ctrl+L", "Columns  Ctrl+Shift+Up / Down"];
 const LINE_ITEMS: [&str; 12] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
@@ -163,6 +165,7 @@ pub struct Editor {
     pub(crate) keeper: Keeper,
     /// Where the files were left.
     pub(crate) placer: Placer,
+    pub(crate) versions: Versions,
     /// What is done with files that other programs change.
     pub(crate) watcher: Watcher,
 }
@@ -174,7 +177,7 @@ impl Editor {
         let unlike = unlike(&file);
         Self { files: alloc::vec![file], panes: [0; 2], active: 0, split: Split::None, areas: [Rect::new(0, 1, 80, 20); 2], root: String::from(parent(path)), overwrite: false, insert: false, tab: 4,
                clipboard: Vec::new(), stale: None, columns: false, system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, done: !read_only, notice: if read_only { Some(String::from(Refused::ReadOnly.text())) } else { unlike }, earlier: Vec::new(), with: String::new(), across: None, names: String::new(), within: None, going: None, stop: || false,
-               size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, from: None, colours: true, then: Then::Stay, keeper: Keeper::default(), placer: Placer::default(), watcher: Watcher::default() }
+               size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, from: None, colours: true, then: Then::Stay, keeper: Keeper::default(), placer: Placer::default(), versions: Versions::default(), watcher: Watcher::default() }
     }
 
     /// The file the keys go to.
@@ -201,7 +204,7 @@ impl Editor {
     }
     fn forgotten(&mut self, name: &str) { self.say(false, format!("{}: earlier changes can no longer be undone, their memory was needed", name)); }
     // Makes a change that adds `more` bytes; where memory is short, histories go first.
-    fn changed<T>(&mut self, more: usize, mut change: impl FnMut(&mut Document) -> Result<T, Refused>) -> Result<T, Refused> {
+    pub(crate) fn changed<T>(&mut self, more: usize, mut change: impl FnMut(&mut Document) -> Result<T, Refused>) -> Result<T, Refused> {
         self.file().writable()?;
         if !self.spare(more) { return Err(Refused::NoMemory); }
         self.allow();
@@ -241,6 +244,18 @@ impl Editor {
         if self.shared() && split == Split::None { self.file_mut().share(false); }
         let before = core::mem::replace(&mut self.split, split);
         if before == Split::None && split != Split::None { self.panes[self.active ^ 1] = self.panes[self.active]; self.file_mut().share(true); }
+    }
+
+    /// An earlier version of the file `path` shown beside it, to be read and copied from.
+    pub(crate) fn beside(&mut self, text: Vec<u8>, path: &str, version: &Version) {
+        if self.split == Split::None { self.set_split(Split::Beside); }
+        let files = self.files.len();
+        self.other_pane();
+        self.opened(text.into(), "", true);
+        if self.files.len() == files && !self.file().path.is_empty() { return; }
+        let called = format!("{} of {}", path.rsplit(['/', ':']).next().unwrap_or(""), when(version.at));
+        self.file_mut().version_of(path, called);
+        self.say(true, format!("As it was on {}: read and copy, F6 goes back to the file, F8 closes this", when(version.at)));
     }
 
     // The next open file (1), or the one before.
@@ -289,10 +304,11 @@ impl Editor {
                 let file = self.file_mut();
                 file.buffer.mark_saved(); file.read_only = false; file.renamed(path);
                 self.wrote();
+                self.wrote_over(true);
                 self.say(true, format!("Saved {} bytes", bytes));
                 match then { Then::Stay => Outcome::Redraw, Then::Close => self.close(), Then::Quit => self.quit() }
             }
-            Err(error) => { self.stay(); self.say(false, format!("Not saved: {}", error)); Outcome::Redraw }
+            Err(error) => { self.wrote_over(false); self.stay(); self.say(false, format!("Not saved: {}", error)); Outcome::Redraw }
         }
     }
 
@@ -588,7 +604,8 @@ impl Editor {
             (0, 4) => self.dialog = Some(Dialog::Files(ListState { selected: self.panes[self.active], top: 0 })),
             (0, 5) => self.placer.listing = true,
             (0, 6) => self.keeper.listing = true,
-            (0, 7) => return self.close(),
+            (0, 7) => self.versions.listing = true,
+            (0, 8) => return self.close(),
             (0, _) => return self.quit(),
             (1, 0 | 1) => { let undone = self.file_mut().undo(item == 1); self.told(undone); }
             (1, 2) => return self.copied(true),
@@ -822,6 +839,17 @@ impl Editor {
                 }
                 _ => { state.key(key, list.len(), height); true }
             },
+            Dialog::Versions(versions, list) => match key.code() {
+                Code::Esc | Code::F(10) => false,
+                Code::Enter => { self.wish(versions.swap_remove(list.selected), Wish::PutBack); false }
+                Code::F(3) => { self.wish(versions.swap_remove(list.selected), Wish::Beside); false }
+                Code::Delete => {
+                    self.wish(versions.remove(list.selected), Wish::Drop);
+                    list.selected = list.selected.min(versions.len().saturating_sub(1));
+                    !versions.is_empty()
+                }
+                _ => { list.key(key, versions.len(), height); true }
+            },
             Dialog::Choose(chooser) => match chooser.key(key) { Chosen::Nothing => true, Chosen::Cancel => false, chosen => return self.chosen(chosen) },
         };
         if keep && self.dialog.is_none() { self.dialog = Some(dialog); }
@@ -846,6 +874,7 @@ impl Editor {
             Dialog::Found if self.across.as_ref().is_some_and(|across| across.state == State::Running) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_ESC, 0), (KEY_F1 + 2, MOD_ALT)]),
             Dialog::Found => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 2, MOD_SHIFT)]),
             Dialog::Places(..) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 3, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
+            Dialog::Versions(..) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 2, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             // Read, and closed by a press anywhere.
             Dialog::Help => Some(Key(keys::event(KEY_ESC, 0, 0))),
             _ => foot.answer(x, y),
@@ -860,6 +889,7 @@ impl Editor {
             Some(Dialog::Files(list)) => (list, files),
             Some(Dialog::NotSaved(offers, list)) => (list, offers.len()),
             Some(Dialog::Places(places, list)) => (list, places.len()),
+            Some(Dialog::Versions(versions, list)) => (list, versions.len()),
             Some(Dialog::Find(finder)) => return if pressed && finder.press(y) { Outcome::Redraw } else { Outcome::Ignored },
             Some(Dialog::Found) => match &mut self.across { Some(across) => { let len = across.places.len(); (&mut across.list, len) } None => return Outcome::Ignored },
             Some(Dialog::Choose(chooser)) => {
@@ -881,6 +911,7 @@ impl Editor {
             Some(Dialog::Found) => self.go(),
             Some(Dialog::NotSaved(mut offers, _)) => self.take_up(offers.swap_remove(row)),
             Some(Dialog::Places(places, _)) => { self.open_places(&places, row, false); Outcome::Redraw }
+            Some(Dialog::Versions(mut versions, _)) => { self.wish(versions.swap_remove(row), Wish::Beside); Outcome::Redraw }
             _ => { self.show(row); Outcome::Redraw }
         }
     }
@@ -1123,7 +1154,7 @@ impl Editor {
         let state_width = state.chars().count() + 1;
         grid.text_right(w, 0, &format!("{} ", state), theme.status);
         if state_width <= w { grid.text_padded(w - state_width, 0, mark, mark.len(), theme.error); }
-        grid.text_max(1, 0, if file.path.is_empty() { "(new)" } else { &file.path }, w.saturating_sub(state_width + 2), theme.status);
+        grid.text_max(1, 0, file.whole_name(), w.saturating_sub(state_width + 2), theme.status);
     }
 
     /// Draws the editor; returns the cursor position for the terminal.
@@ -1218,6 +1249,17 @@ impl Editor {
                 }
                 None
             }
+            Dialog::Versions(versions, list) => {
+                let height = rows(versions.len());
+                let inner = dialog(grid, "Earlier versions", 64, height + 4, theme);
+                self.rows = Rect::new(inner.x, inner.y, inner.w, inner.h.saturating_sub(2).min(height));
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), inner.w.saturating_sub(2), &["Enter: put it back", "F3: beside", "Del: drop it", "Esc: close"], theme.dialog);
+                list.scroll(versions.len(), self.rows.h);
+                for (row, (index, version)) in versions.iter().enumerate().skip(list.top).take(self.rows.h).enumerate() {
+                    grid.text_padded(inner.x, inner.y + row, &format!(" {}", version.told()), inner.w, if index == list.selected { theme.selected } else { theme.dialog });
+                }
+                None
+            }
             Dialog::Places(places, list) => {
                 let height = rows(places.len());
                 let inner = dialog(grid, "Files of last time", 76, height + 4, theme);
@@ -1239,7 +1281,7 @@ impl Editor {
                 self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), inner.w.saturating_sub(2), &["Enter: show it", "Esc: close"], theme.dialog);
                 list.scroll(self.files.len(), self.rows.h);
                 for (row, (index, file)) in self.files.iter().enumerate().skip(list.top).take(self.rows.h).enumerate() {
-                    let text = format!(" {} {}", if file.buffer.modified() { '*' } else { ' ' }, if file.path.is_empty() { "(new)" } else { &file.path });
+                    let text = format!(" {} {}", if file.buffer.modified() { '*' } else { ' ' }, file.whole_name());
                     grid.text_padded(inner.x, inner.y + row, &text, inner.w, if index == list.selected { theme.selected } else { theme.dialog });
                 }
                 None
@@ -1276,7 +1318,7 @@ impl Editor {
     /// One line of state for the log after each key (tests follow it).
     pub fn status(&self) -> String {
         let dialog = match self.dialog { None => "NONE", Some(Dialog::Find(ref finder)) => match finder.purpose { Purpose::Find => "FIND", Purpose::Replace => "REPLACE", Purpose::Across => "ACROSS" }, Some(Dialog::Found) => "FOUND", Some(Dialog::Ask(_)) => "ASK", Some(Dialog::Goto(_)) => "GOTO", Some(Dialog::SaveAs(..)) => "SAVEAS",
-                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED", Some(Dialog::Places(..)) => "PLACES",
+                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED", Some(Dialog::Places(..)) => "PLACES", Some(Dialog::Versions(..)) => "VERSIONS",
                                          Some(Dialog::Sure(Question::Changed, ..)) => "CHANGED", Some(Dialog::Sure(Question::Exists, ..)) => "EXISTS", Some(Dialog::Sure(Question::Loses, ..)) => "LOSES" };
         let file = self.file();
         let (place, lines) = match file.hex {

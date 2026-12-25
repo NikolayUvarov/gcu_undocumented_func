@@ -42,6 +42,8 @@ mod find;
 mod kept;
 #[path = "../edit/src/places.rs"]
 mod places;
+#[path = "../edit/src/versions.rs"]
+mod versions;
 #[path = "../edit/src/watch.rs"]
 mod watch;
 #[path = "../libmind/src/regex.rs"]
@@ -1876,4 +1878,29 @@ fn the_editor_goes_where_a_file_was_left() {
     assert!(fm.status().contains("DIALOG=PLACES"), "{}", fm.status());
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(fm.status().contains("BYTES=2 LINES=2 MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2"), "{}", fm.status());
+}
+
+#[test]
+fn the_editor_keeps_what_a_save_writes_over() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    disk.dirs.push("data".into());
+    disk.add_file("data/note.txt", b"one\n");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.writer = 1;
+    fm.edit("data/note.txt", false, &mut disk);
+    let mut settle = |fm: &mut Fm, disk: &mut Mem| { fm.watch(0, disk); while fm.keep(0, &mut own).again == Some(0) {} own.0.keys().filter(|name| name.ends_with(".was")).count() };
+    assert_eq!(settle(&mut fm, &mut disk), 0);
+    typed(&mut fm, &mut disk, "my ");
+    fm.key(f(2), &mut disk);
+    assert_eq!((disk.file("data/note.txt").unwrap(), settle(&mut fm, &mut disk)), (b"my one\n".to_vec(), 1));
+    // From the menu, put back.
+    fm.key(f(9), &mut disk);
+    for _ in 0..7 { fm.key(code(KEY_DOWN), &mut disk); }
+    fm.key(code(KEY_ENTER), &mut disk);
+    settle(&mut fm, &mut disk);
+    assert!(fm.status().contains("DIALOG=VERSIONS"), "{}", fm.status());
+    fm.key(code(KEY_ENTER), &mut disk);
+    settle(&mut fm, &mut disk);
+    assert!(fm.status().contains("BYTES=4 LINES=2 MODIFIED=1 DIALOG=NONE"), "{}", fm.status());
 }

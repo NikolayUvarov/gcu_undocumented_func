@@ -615,6 +615,9 @@ impl<'b> Fm<'b> {
             EditOutcome::Quit => self.close_editor(disk),
             EditOutcome::Save(path) if editor.overwrites(&path, disk.stamp(&path)) => {}
             EditOutcome::Save(path) => {
+                // What is there now is kept as an earlier version (257-APP-0315).
+                let stamp = disk.stamp(&path);
+                if editor.keeps_version(&path, stamp) { if let (Some(Some((_, at))), Ok((text, _))) = (stamp, Self::text(&path, false, disk, self.stop)) { editor.writes_over(&path, at, text.bytes(0, text.len())); } }
                 let result = Self::save(&path, &mut editor.file_mut().buffer, disk, self.stop);
                 if editor.saved(&path, result) == EditOutcome::Quit { self.close_editor(disk); }
             }

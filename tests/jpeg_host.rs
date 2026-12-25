@@ -267,7 +267,8 @@ fn avi_file(sound: Option<avi::Sound>, chunks: &[Option<u32>], block: u32) -> (V
         let (len, (at, head)) = match chunk { Some(len) => (*len, index.add(*len)), None => (block, index.add_sound(block)) };
         assert_eq!(at, file.len());
         file.extend_from_slice(&head);
-        file.extend(std::iter::repeat(k as u8 + 1).take(len as usize + (len & 1) as usize));
+        file.extend(std::iter::repeat(k as u8 + 1).take(len as usize));
+        file.resize(file.len() + (len & 1) as usize, 0);
     }
     assert_eq!(index.end(), file.len());
     file.extend_from_slice(&index.index());
@@ -328,6 +329,13 @@ fn a_cut_avi_is_read_again_from_its_chunks() {
             let kept = |list: &[(u32, u32)]| list.iter().copied().filter(|&(at, size)| start + at as usize + 4 + size as usize <= len).collect::<Vec<_>>();
             assert_eq!((&found.frames, &found.blocks), (&kept(&whole.frames), &kept(&whole.blocks)), "cut at {}", len);
             assert!(found.end() <= len + 1, "past the cut by at most the pad byte of a whole chunk");
+            // Made whole, that byte too: written from the cut's end at the latest, with no gap before it.
+            let (at, rest) = found.rest(len);
+            assert!(at <= len && at == found.end().min(len));
+            let mut repaired = file[..at].to_vec();
+            repaired.extend_from_slice(&rest);
+            assert_eq!((repaired.len(), &repaired[found.end()..]), (found.end() + found.index().len(), &found.index()[..]), "cut at {}", len);
+            assert!(repaired[start..found.end()] == file[start..found.end()], "cut at {}", len);
         }
         // Zeros after the last chunk (space the file system gave and nothing wrote) end it as well.
         let mut zeroed = file[..whole.end()].to_vec();

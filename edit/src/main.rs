@@ -44,6 +44,13 @@ impl Shown {
     }
 }
 
+fn whole(file: &File) -> Result<Vec<u8>, Error> {
+    let mut text = vec![0u8; file.size()];
+    let got = file.read_at(0, &mut text)?;
+    text.truncate(got);
+    Ok(text)
+}
+
 // The file's text and whether it may be changed in place; a missing file is a new, empty one. A large one stays on the disk.
 fn load(path: &str, shown: &mut Shown) -> Result<(Buffer, bool), String> {
     let new = || Ok((Buffer::from(Vec::new()), false));
@@ -53,10 +60,7 @@ fn load(path: &str, shown: &mut Shown) -> Result<(Buffer, bool), String> {
     let text = if file.size() > LIMIT {
         Buffer::window(Box::new(Lying::open(path).map_err(because)?), &mut |done, all| shown.told("Reading", path, done, all)).map_err(|why| format!("{}: {}", path, why.text()))?
     } else {
-        let mut text = vec![0u8; file.size()];
-        let got = file.read_at(0, &mut text).map_err(because)?;
-        text.truncate(got);
-        Buffer::from(text)
+        Buffer::from(whole(&file).map_err(because)?)
     };
     let read_only = File::open_mode(path, fs::MODE_WRITE).is_err();
     Ok((text, read_only))
@@ -191,6 +195,9 @@ fn main(info: &'static mind::BootInfo) {
             }
             Outcome::Save(path) if editor.overwrites(&path, disk::stamp(&path)) => Outcome::Redraw,
             Outcome::Save(path) => {
+                // What is there now is kept as an earlier version (257-APP-0315).
+                let stamp = disk::stamp(&path);
+                if editor.keeps_version(&path, stamp) { if let (Some(Some((_, at))), Ok(text)) = (stamp, File::open(&path).and_then(|file| whole(&file))) { editor.writes_over(&path, at, text); } }
                 let result = save(&path, &mut editor.file_mut().buffer, &mut shown);
                 match &result { Ok(bytes) => mind::println!("[EDIT] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[EDIT] NOT SAVED {}", error) }
                 editor.saved(&path, result)

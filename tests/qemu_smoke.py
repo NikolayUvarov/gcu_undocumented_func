@@ -11042,6 +11042,43 @@ def edit_places_check(vm):
     print("PASS: edit's places (257-APP-0313): a file opened again at the line it was left at, and both files of last time from the list", flush=True)
 
 
+def edit_versions_check(vm):
+    """257-APP-0315: what a save writes over is kept: put back from the list as one change, and shown beside the text."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def listed():
+        keys(b"\x1b[20~", "MENU=1")
+        for _ in range(7): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
+        keys(b"\r", "DIALOG=VERSIONS")
+    require(vm.command("write data/older.txt the text before"), "WROTE 16 BYTES")
+    keys(b"edit data/older.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=16 ")
+    start = len(vm.log)
+    keys(b"not ", "BYTES=20 ")
+    keys(b"\x1bOQ", "BYTES=20 LINES=2 MODIFIED=0 ")
+    status_line(vm, "[EDIT] VERSION KEPT IN ")
+    require(vm.log[start:], "[EDIT] SAVED 20 BYTES TO data/older.txt")
+    listed()
+    time.sleep(.3)
+    screen = "\n".join(screen_text(vm))
+    assert canon("Earlier versions") in screen and canon("16 bytes") in screen, screen
+    vm.serial(enter=False)
+    keys(b"\r", "LINE=1 COL=1 BYTES=16 LINES=2 MODIFIED=1 ")
+    keys(b"\x15", "BYTES=20 LINES=2 MODIFIED=0 ")
+    listed()
+    keys(b"\x1bOR", "BYTES=16 LINES=2 MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2 PANE=2 BESIDE")
+    time.sleep(.3)
+    screen = "\n".join(screen_text(vm))
+    # The cell with the cursor, the version's first, is not told.
+    assert canon("not the text before") in screen and screen.count(canon("he text before")) == 2 and canon("older.txt of 2") in screen, screen
+    vm.serial(enter=False)
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    require(vm.command("rm data/older.txt"), "OK")
+    print("PASS: edit's earlier versions (257-APP-0315): the text a save wrote over put back as one change, and shown beside the new one", flush=True)
+
+
 def edit_power_check(args):
     """257-APP-0311: the machine goes off with two texts open and not saved: a small one, and one that stays in its file, of
     which only the changes are kept. The next start puts both together, and saves them."""
@@ -11678,6 +11715,7 @@ def edit_suite(args):
             edit_kept_check(vm)
             edit_others_check(vm)
             edit_places_check(vm)
+            edit_versions_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)
@@ -30363,14 +30401,14 @@ def tablet_suite(vm, wav):
     require(click(159, 49, "[FM] DONE"), "[FM] POINTER 159,49 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
     # Quit in a program's menu and key bar (issue u013): edit's File > Quit clicked (F9 opens the menu: File's
-    # ninth item is on row 10); view's 10 Quit clicked.
+    # tenth item is on row 11); view's 10 Quit clicked.
     vm.send("edit ram:quit.txt\n")
     vm.expect("[EDIT] READY")
     time.sleep(.3)
     vm.hmp("sendkey f9")
     vm.serial(enter=False)
     time.sleep(.3)
-    require(click(5, 10, "[EDIT] DONE"), "[EDIT] POINTER 5,10 BUTTONS=1 WHEEL=0")
+    require(click(5, 11, "[EDIT] DONE"), "[EDIT] POINTER 5,11 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
     vm.send("view kernel.elf\n")
     vm.expect("[VIEW] OPEN")

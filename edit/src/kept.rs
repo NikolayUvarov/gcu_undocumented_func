@@ -180,7 +180,9 @@ impl Editor {
         if core::mem::take(&mut self.keeper.listing) { self.list_kept(own); kept.shown = true; }
         for file in self.files_mut() { if file.watched.known.is_none() && !file.path.is_empty() { file.watched.known = own.stamp(&file.path); } }
         self.keep_places(now, own, &mut kept);
+        let versions = self.keep_versions(now, own, &mut kept);
         if self.asks_kept() { kept.shown |= self.look(own); }
+        if versions { kept.sooner(0); return kept; }
         // The one that is being written goes first: a file is written to at a time.
         let first = self.files().iter().position(|file| file.keeping.writing.is_some()).unwrap_or(0);
         for index in (first..self.files().len()).chain(0..first) {
@@ -257,6 +259,7 @@ impl Editor {
         for file in self.files_mut() { gone.extend(file.keeping.names()); }
         if !gone.is_empty() { let _ = own.finish(); }
         for name in gone { own.remove(&name); }
+        self.finish_versions(own);
         self.write_places(own);
     }
     /// A file is closed, its changes saved or given up.
@@ -338,6 +341,7 @@ impl Editor {
 }
 
 impl Keeping {
+    pub(crate) fn writes(&self) -> bool { self.writing.is_some() }
     fn names(&mut self) -> impl Iterator<Item = String> { self.name.take().into_iter().chain(self.writing.take().map(|writing| writing.name)) }
     fn has(&self, name: &str) -> bool { self.name.as_deref() == Some(name) || self.writing.as_ref().is_some_and(|writing| writing.name == name) }
 }

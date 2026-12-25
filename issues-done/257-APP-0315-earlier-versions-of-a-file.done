@@ -1,0 +1,37 @@
+# 257-APP-0315 — Earlier versions of a file in `edit` and `fm`'s editor — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-12.1, MC-12.3
+
+The last part of the fourth step of [257](../issues/257-full-text-editor.md): backups.
+
+## Problem
+
+- Undo ends when a file is closed. A text saved by mistake over a good one was gone then, and so was another program's text that a save wrote over after its question.
+- A copy beside the file (`name~`) is what other editors leave. It fills the user's directory, and there is one of each file only.
+
+## Plan
+
+- Before a save the editor reads what is in the file and keeps it in its own directory, which has the texts not saved (257-APP-0311) already.
+- One for each time a file is worked on, not one for each save: what lies between undo has.
+- A limit for a file and for all together, the oldest first to go.
+
+## Acceptance criteria
+
+- Host tests: when one is kept and when not, the list, one put back and one beside the text, the limits, a write cut off at each step, a full disk.
+- In QEMU: a version kept, put back and shown beside the text.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/versions.rs`** (new). A version's file has the path, the text and a SHA-256 over both. Its name has a number made of the path, the time and the length, so the list and the limits need no file read. It is written 64 KiB at a time between the keys, after the save.
+- **A save does not wait for it and does not fail with it:** a version that cannot be kept is said once.
+- **Put back** through `Document::reread`, so only what differs changes, as one step for undo. **Beside the text** it has no name and is read only.
+- **`fm`'s editor** does the same in `fm`'s own directory.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README.
+- **Tested here (2026-12-25, x86-64):**
+  - `tests/edit_host.rs` (92 passed, 4 new), `tests/fm_host.rs` (31, 1 new).
+  - In QEMU on one tree with 205-APP-0314, on the kernel of round 258: `edit_versions_check` and the whole suites `edit`, `tablet`, `cameras` and `shell`.
+  - The list looked at in a screenshot.
+  - `edit` and `fm` build for both architectures without warnings.
+- **Not run:** aarch64 in QEMU; a real machine.
+- **Known limits:** `edit` and `fm` have versions of their own each; a file moved or renamed leaves its versions under the old path; a power cut in the second after a save leaves that version out.
