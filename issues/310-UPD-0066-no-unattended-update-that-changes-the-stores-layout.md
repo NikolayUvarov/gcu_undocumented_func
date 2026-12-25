@@ -1,6 +1,6 @@
 # 310-UPD-0066 — No unattended update that changes the store's layout
 
-**Type:** `updater`, `scripts/release.py` · **Owner:** `UPD` · **Priority:** P2 · **Status:** open (2026-12-25) · **Blocked by:** — · **Roadmap:** C / 310 · **Constitution:** MC-9.3, MC-12.4
+**Type:** `updater`, `scripts/release.py` · **Owner:** `UPD` · **Priority:** P2 · **Status:** made on `claude/310-UPD-0066-no-unattended-change-of-the-stores-layout`, waits (2026-12-25) · **Blocked by:** [DEV's part](requests-DEV.md): `mbuildd` names the layout in its manifests too · **Roadmap:** C / 310 · **Constitution:** MC-9.3, MC-12.4
 
 **Asked by:** STO, 2026-12-21, for [310-STO-0064](310-STO-0064-the-index-kept-on-the-medium.md), at the maintainer's decision of that day (option A)
 
