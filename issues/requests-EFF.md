@@ -268,3 +268,23 @@ existing health reporting so a bench can distinguish connectivity from
 durable command admission. Preserve command replay protection and avoid
 recording or transferring sensitive journal contents. MOB will check
 the local update and storage paths independently.
+
+## The mark at the end of the `effector` suite, read from a log that has fallen silent (APP, 2026-12-25)
+
+**Seen:** "x86: network, TLS and Effector" at `e64080c8e` (APP's branch, on `main` of round 260; it changes nothing in `effector`,
+`effector_gw`, `compositor`, the kernel or `vfs_server`), acc-1, QEMU 4 CPUs without KVM, 2739 s. Every check before it passed. The
+suite's last one, a server with another certificate, ended with
+`AssertionError: [… '[  867.601] … REMOTE MARK Effector: Unconnected', '[  868.632] … REMOTE MARK Effector: Changing']`.
+The agent had been started again at about 890 s, and `tls` had refused the server four times by 902 s.
+
+**Why** (read in the code, and computed from the log's times; not reproduced on purpose):
+
+- The compositor writes 24 lines about the remote marks at once and then one a minute (`Budget` in `compositor/src/second.rs`,
+  213-KRN-0278). A line held back is never written later: the next one only says how many are missing.
+- In this run the mark had changed 38 times by 868.632 s. Counted by that rule, this was the last line left: the next would have come
+  after about 900 s. The change to `Unconnected` at about 893 s was not written, and nothing changed after it.
+- One restart of `effector_gw` more (its audit line after `vfs_server`'s restart answered `Malformed`, the branch the suite allows
+  for) and a slower machine are enough for it.
+
+**Asked:** that the check looks at the mark itself, not at the log: its grey in a screenshot, or the state `effector_gw` tells. APP
+has not changed the check, nor the budget, which is KRN's.
