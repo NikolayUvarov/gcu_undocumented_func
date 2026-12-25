@@ -268,3 +268,11 @@ existing health reporting so a bench can distinguish connectivity from
 durable command admission. Preserve command replay protection and avoid
 recording or transferring sensitive journal contents. MOB will check
 the local update and storage paths independently.
+
+## POCO degraded journal, 2026-12-25
+
+Please review [100005-MOB-0089](100005-MOB-0089-poco-journal.md) and
+the difference between native reboot and exec reboot when the journal
+fails, reported in 7cdaa17a4. MOB is implementing the missing error
+detail. Please confirm the expected policy and ACK semantics of native
+recovery before changing admission.
