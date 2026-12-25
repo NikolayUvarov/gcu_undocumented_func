@@ -1,5 +1,6 @@
 """Keep a redacted POCO Wi-Fi timeline from overlapping Effector rings on one boot."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -12,6 +13,12 @@ from effector_update import Client, require
 
 LINE = re.compile(rb"\[ *(\d+)\.(\d{3})\] (.*)")
 SOURCE = re.compile(rb"([a-z_]+)\(\d+\) \[([A-Z_]+)\] (.*)")
+LINK = re.compile(rb"effector\([0-9]+\) EFFECTOR: LINK (Send|Receive) (Deadline|Stopped|TlsTimeout|Tls|Ipc)")
+TCP = re.compile(rb"CARD 2 IN THE LAST MINUTE: ([0-9]{1,20}) TCP SEGMENTS SENT AGAIN, AFTER "
+                 rb"([0-9]{1,20}) MS WITH NOTHING SENT")
+RADIO = re.compile(rb"W8: MINUTE ([0-9]{1,20}) TX OK ([0-9]{1,10}) NO ACK ([0-9]{1,10}) BUSY ([0-9]{1,10}) "
+                   rb"OTHER ([0-9]{1,10}) LOST REPLIES ([0-9]{1,10}) POSTED ([0-9]{1,10}) DROP ([0-9]{1,10}) "
+                   rb"POSTPONE ([0-9]{1,10})")
 MINUTE = re.compile(rb"CARD 2 IN THE LAST MINUTE: (\d+) FRAMES TAKEN, (\d+) REFUSED OR UNANSWERED, (\d+) VISITS PASSED OVER .*")
 SENDS = (rb"(?P<taken>[0-9]{1,20}) FRAMES TAKEN, (?P<refused>[0-9]{1,20}) REFUSED, "
          rb"(?P<unanswered>[0-9]{1,20}) UNANSWERED, (?P<down>[0-9]{1,20}) WITH THE LINK DOWN")
@@ -34,11 +41,17 @@ MARKERS = {
 
 
 def classify(body):
+    link = LINK.fullmatch(body)
+    if link:
+        return dict(event="effector-failure", direction=link[1].decode().lower(), cause=link[2].decode())
     msg = SOURCE.fullmatch(body)
     if not msg or OWNERS.get(msg[2]) != msg[1]:
         return
     tag, text = msg[2], msg[3]
     if tag == b"NETSTACK":
+        repeat = TCP.fullmatch(text)
+        if repeat:
+            return dict(event="card2-tcp-repeat", segments=int(repeat[1]), idle_ms=int(repeat[2]))
         match = CARD_MINUTE.fullmatch(text) or LEASE.fullmatch(text)
         if match:
             counts = {k: int(match[k]) for k in ("taken", "refused", "unanswered", "down")}
@@ -54,6 +67,10 @@ def classify(body):
             route = text.removeprefix(b"DEFAULT ROUTE: ")
             return dict(event="default", card={b"CARD 0": "usb", b"CARD 2": "wifi", b"NONE": "none"}.get(route, "other"))
     if tag == b"WCN_WIFI":
+        radio = RADIO.fullmatch(text)
+        if radio:
+            fields = ("minute", "ack", "no_ack", "busy", "other", "lost_replies", "posted", "dropped", "postponed")
+            return dict(event="wcn-minute", **dict(zip(fields, map(int, radio.groups()))))
         if text.endswith(b"RESET REQUIRED"):
             return dict(event="radio-reset-required")
         if text.startswith(b"W8: DATA NO ACK "):
@@ -91,6 +108,9 @@ class Timeline:
         result = dict(sha256=hashlib.sha256(raw).hexdigest(), first_ms=rows[0][0], last_ms=rows[-1][0],
                       gap=bool(prev and not shared), overlap=shared,
                       events=[dict(ms=t, **event) for t, _, event in rows[shared:] if event])
+        # Count only newly covered failures, even when the first ring has rolled out.
+        counts = Counter(e["direction"] for e in result["events"] if e["event"] == "effector-failure")
+        result["effector_failures"] = dict(send=counts["send"], receive=counts["receive"])
         self.previous = rows
         return result
 

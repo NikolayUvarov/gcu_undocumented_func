@@ -897,3 +897,13 @@ link-down sends separately. A card2-minute row covers the last minute.
 A card2-lease-ended row covers the lifetime of the lease and includes
 the elapsed seconds and link state. It omits the address. Do not add
 overlapping counts or infer whether the server revoked the lease.
+
+For 100005-MOB-0065 each observation also counts new Effector link
+failures by direction in \`effector_failures\`. An \`effector-failure\`
+event retains only its time, direction and a known cause. This covers
+all routes. Compare with the default route events separately. Add
+counts only over continuous coverage. A gap leaves the totals unknown.
+The \`wcn-minute\` rows report radio outcomes and the \`card2-tcp-repeat\`
+rows report repeated TCP segments and the sum of idle milliseconds.
+The producers have independent minute boundaries. A radio frame with
+no observed ACK cannot establish packet loss at the peer.

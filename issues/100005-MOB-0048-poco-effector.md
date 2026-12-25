@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25, A136 confirmed, nine Wi-Fi logs and three returns to USB, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25, A142 confirmed via USB, nine Wi-Fi logs, signed catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -186,3 +186,7 @@ Effector confirmed B125 with A124 as fallback. The separate reboot permission pe
 ### A136 after standby, 2026-12-25 UTC
 
 [Third relay pause](../docs/boards/poco-c40-wifi.md#a136-third-relay-pause-after-standby-2026-12-25-utc). The retry of the same signed package confirmed A136 over USB. The first failure is under 100005-MOB-0089. No catalog was offered in this run.
+
+### A142 on SD56, 2026-12-25 UTC
+
+[Paired TLS handovers](../docs/boards/poco-c40-wifi.md#b141-and-a142-on-sd56-paired-tls-handovers-2026-12-25-utc). The server accepted all nine wireless log completions once. One heartbeat receive deadline remained. Discovery of a fresh signed offer over Wi-Fi remains open.

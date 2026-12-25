@@ -2320,3 +2320,61 @@ reassociation after losing the AP or installing a release over Wi-Fi.
 
 Private Effector ring through 3855.339 s, 143,939 bytes, SHA-256
 `87c49d30ccd0048185e08873046c871e35a5029cd3ecdc253cf0f20d3420a2d0`.
+
+### B141 and A142 on SD56, paired TLS handovers (2026-12-25 UTC)
+
+On the same enrolled POCO with USB power throughout, stop only the host
+relay. Check a new server heartbeat, the same boot ID and the default
+route in each fresh ring. Request three rings, restore the relay and
+request two more. The last ring must contain exactly one accepted
+completion for each Wi-Fi operation with its own byte count. Keep the
+rings private. See the redacted [observer](../../tools/jr510_uboot/README.md#preserve-the-poco-link-transitions-across-log-rollover-100005-mob-0065).
+
+B141 (8ab829443) included the retention readback experiment. A142
+(709ef2324, fast-test c8c84be01) paired NET-0142 from 81f4bfd78 with
+SD56. Only init, TLS, webcheck, the updater and signed metadata changed.
+The normal updater replaced the readback variant. The station, TCP,
+Effector, radio provisioning and loader stayed fixed. This comparison
+does not include the newer TLS boot sessions or root cache.
+
+LEG9 built TLS and webcheck for both targets, init and the normal
+updater for AArch64. The paired branch checked 40 generated interfaces,
+464 host cases in 31 suites, 88 WCN library cases and the separate
+3 GiB store case. Two bundles matched byte for byte. Twelve modified
+payloads with recomputed ZIP CRCs were refused. AAVMF booted the trial,
+returned to B141 when it was left unconfirmed and refused a modified
+tls.elf before falling back. The disposable volume passed fsck.
+
+Effector installed A142 over USB. BOOT0 sequence 401 confirmed A with
+B as fallback at 11.989 s. Both keys were confirmed at 17.061 s,
+DHCP on card 2 at 17.551 s on the paired UZ channel 8 profile. The
+store reported CORRUPT=5 and DAMAGED=9 at mount, then kept 142 and 141
+at 36.874 s. The records' original cause remains unresolved.
+
+| Slot and pause | First result and readiness after pause (s) | Three Wi-Fi requests (s) | Two USB requests after return (s) |
+|---|---:|---|---|
+| B141 1 | 40.3 | 33.325, 11.428, 24.939 | 6.628, 6.662 |
+| A142 1 | 23.5 | 12.795, 11.244, 11.678 | 15.816, 6.575 |
+| A142 2 | 21.5 | 11.001, 11.185, 11.271 | 6.393, 10.970 |
+| A142 3 | 34.2 | 24.356, 21.089, 16.198 | 6.763, 11.912 |
+
+The server accepted all three B141 and all nine A142 wireless results
+once. B141 recorded two heartbeat receive deadlines and one send TLS
+timeout on commands/ack at 253.576 s. A142 recorded one heartbeat
+receive deadline at 392.726 s. No send timeout or TLS ten-second
+close was logged on A142. Radio conditions and response lengths differed.
+These runs do not isolate the effect of the TLS change.
+
+B141 reported 61 completions without ACK out of 445 and 78 repeated
+TCP segments on card 2. A142 minutes 0 through 7 reported 1,166 ACKs
+and 79 missing ACKs for 1,245 posts. Of those 79, 19 preceded another
+missing ACK and 60 preceded an ACK. The stack reported 138 repeated
+TCP segments. No WLAN unanswered calls, discarded frames or lost
+replies were counted. The AP stayed present. Recovery from AP loss
+and installing a signed release over Wi-Fi remain separate tests.
+
+SHA-256 of the signed A142 bundle and private final rings (in order):
+
+- 42,591,239 bytes, `054597fef836b1d1abfa0e8dbefe204ebf44c4c135639185808cca78c8d73f65`
+- B141 at 306.009 s, 55,191 bytes, `1e23edb4641f956736571715255cb9d6e9f283ba84f8c25f956b56064c954a43`
+- A142 at 509.824 s, 71,984 bytes, `f3b9f2c46422b265cc2e6d244dfecc02346e3e43839906cbda3ca3ebd5d4dcd7`
