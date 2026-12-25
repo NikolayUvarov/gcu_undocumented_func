@@ -1,0 +1,41 @@
+# 266-APP-0279 — `read` shows DOCX documents — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-11.3, MC-11.4, MC-11.5, MC-12.1, MC-12.3
+
+The first half of the fourth stage of [266](../issues/266-a-reader-for-texts-and-books.md). DOC (Word 97–2003) is the other half, with a task of its own.
+
+## Problem
+
+Letters, contracts and papers come as DOCX, and MIND Core has no program that shows one.
+
+## Plan
+
+- **An adapter for DOCX** that gives the same `Book` as the others: the document, its styles, numbering, notes, links and pictures, from the ZIP archive.
+- **What it shares with DOC**, the next format, apart from what is DOCX's own.
+- **Fields, macros and objects are named and never run** (MC-11.5). An encrypted document is refused.
+
+## Acceptance criteria
+
+- Host tests: styles, lists, tables, notes, links, fields, frames, formulas, changes, what is refused, random damage.
+- LibreOffice's test documents read, and their text compared with its own, with what is kept and what is lost named.
+- In QEMU: a document opened from `fm`, its table, a list, a note, its contents, a picture, an encrypted one refused.
+
+## Resolution
+
+- **`read/src/docx.rs`** goes through the document's events once and says what each paragraph and run is, by its own properties and its styles.
+- **`read/src/making.rs`** writes them as one document of XHTML: paragraphs, titles, lists, tables, citations, notes, links, fields, frames, and characters of symbol fonts. Nothing in it is DOCX's own: DOC's adapter is to use it as it is.
+- **`read/src/numbers.rs`** counts the lists by their schemes.
+- **`read/src/documents.rs`** is what `epub.rs` had for its documents, moved out of it: chapters, places, links, notes and pictures. An EPUB book gives it many documents, a DOCX file the one that was made.
+- **What is not shown or not done is said** in the bottom line and in the log: `never run: macros, 1 object; not shown: 2 deletions`.
+- **What was learned** is in [knowledge/46](../knowledge/46-docx-files.md).
+- **Tests:**
+  - `tests/read_host.rs`: 36, of them 8 new; 5000 documents made or damaged at random in each run, and 200 000 of another seed once.
+  - All 1986 files `.docx`, `.docm` and `.dotx` of LibreOffice 24.2.7.2's tests: 1976 read, 10 refused with a reason, none with a crash. Of 186 136 words of LibreOffice's own text 3901 are not in `read`'s, 2883 of them in one file that is no archive; those looked at of the rest are differences by design (knowledge/46). The files are not in the repository.
+  - `read_docx_check` in the `edit` suite, with `read_check`, `read_book_check` and `read_epub_check` (QEMU x86-64, TCG); four real documents looked at there.
+  - `read` and `fm` build for AArch64.
+
+**Not done, and named so:**
+- Headers and footers, page numbers, the words of comments, what was deleted, EMF and WMF pictures, the readings above East Asian words, and the indents of paragraphs are not shown.
+- Numbers in the manner of East Asia, Hebrew and Arabic, spelled out, or with zeros before them (`001`) are decimals. Notes are numbered through the whole document, also where the file asks for it by page or section.
+- A table is rows of words with `│` between the cells, not columns under one another.
+- Not run: AArch64 in QEMU, a real machine, a finger on a phone, the rest of the `edit` suite and the `wm`, `tablet` and `normal` suites on this image.

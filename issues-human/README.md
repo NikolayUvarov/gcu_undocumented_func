@@ -20,7 +20,7 @@ The kernel session checked every section against the repository, GitHub and Effe
 **Decisions** (no hardware):
 
 6. [§17](#17-the-ijgs-terms-for-the-jpeg-codes-two-rewrites-a-legal-question): the IJG's terms.
-6a. [§26](#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question): the patent pools for H.264, H.265 and AAC. Nothing waits on it yet: the recorder stays on Motion JPEG and PCM.
+6a. [§26](#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question): the patent pools for H.264, H.265 and AAC. The player's AAC files wait on it ([268](../issues/268-an-audio-player.md)); the recorder stays on Motion JPEG and PCM.
 7. [§11](#11-iain-m-bankss-names-in-the-projects-identity): the Culture's names.
 8. [§9](#9-the-constitution-and-rfc-001-changes-the-critique-proposes): the Constitution's editorial changes.
 9. [§19](#19-the-ryzens-mind-core-boot-drive-refused-writes-twice-a-medium-error-replace-it): close it, or replace the drive.
@@ -525,6 +525,7 @@ The recorder ([205-APP-0196](../issues/205-APP-0196-the-recorders-media-path.md)
 - **AAC.** Via LA's AAC programme, and its MPEG Audio pool of 2026-12-18. The US patents on AAC-LC are reported expired.
 - **What applies whoever writes the code.** The patents read on the method: a hardware encoder (the A733's engine, which DRV is asked to bring up), our own Rust code and a third party's library all carry them.
 - **Licences.** The usable encoders are GPL (x264, x265), which this MIT OR Apache-2.0 tree cannot take. Cisco's OpenH264 is covered by Cisco's royalties only as Cisco's own binary.
+- **What waits on it.** `play` ([268](../issues/268-an-audio-player.md)) reads every other common music format, and would need an AAC-LC decoder for most `.m4a` files. It names them as AAC and refuses them.
 - **Royalty-free alternatives:** Opus for sound, and Matroska (RFC 9559) as a container. The A733 encodes no royalty-free video format.
 
 - [ ] **Decide** one of these, or say what else you want:
@@ -532,4 +533,4 @@ The recorder ([205-APP-0196](../issues/205-APP-0196-the-recorders-media-path.md)
   - **(b)** The A733's hardware encoder may be used for your own devices (as the proprietary files are, AGENTS.md section 3), not for images others download.
   - **(c)** Only formats whose patents have expired, as they expire (AAC-LC first, by the reports).
 
-Done when your answer is noted here and in 205-APP-0196.
+Done when your answer is noted here, in 205-APP-0196 and in 268.

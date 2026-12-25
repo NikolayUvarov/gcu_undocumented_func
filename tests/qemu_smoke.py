@@ -7,8 +7,12 @@ FAT roots are created below usb_root and removed, leaving the built OS intact.
 """
 import argparse
 import base64
+import calendar
+import cmath
 import codecs
+import datetime
 import hashlib
+import io
 import json
 import http.server
 import math
@@ -26,9 +30,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import wave
+import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +61,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "unred", "msgd", "wcn_wifi", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "unred", "msgd", "a733_npu", "aic8800", "wcn_wifi", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -277,10 +283,13 @@ class VM:
 
     def program_logs(self, pid, until, tries=80):
         """What program `pid` logged, until `until` is in it. `logs` drains the log, and a line printed in pieces may
-        be drained half at a time ("[MEMTEST] HELD " in one, "144 MiB INTACT=true" in the next), so bodies are joined."""
-        text = ""
+        be drained half at a time ("[MEMTEST] HELD " in one, "144 MiB INTACT=true" in the next), so bodies are joined.
+        `logs_took`: the seconds the longest of its `logs` took."""
+        text, self.logs_took = "", 0
         for _ in range(tries):
+            asked = time.monotonic()
             output = self.command(f"logs {pid}").replace("\r", "")
+            self.logs_took = max(self.logs_took, time.monotonic() - asked)
             body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", output, re.S)
             text += body[1] if body else output
             if until in text:
@@ -433,12 +442,15 @@ class VM:
             self.collect()
             self.output = ""
 
-    def logged(self, text, since, timeout=30):
-        # `text` in the log after position `since`, whatever expect() or serial() dropped meanwhile.
+    def logged(self, text, since, timeout=30, line=False):
+        # `text` in the log after position `since`, whatever expect() or serial() dropped meanwhile; with `line`, once
+        # its line is whole.
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.collect()
-            if text in to_ordinal(ANSI.sub("", self.log[since:]).replace("\r", "")):
+            log = to_ordinal(ANSI.sub("", self.log[since:]).replace("\r", ""))
+            at = log.find(text)
+            if at >= 0 and (not line or "\n" in log[at + len(text):]):
                 self.output = ""
                 return
             time.sleep(.02)
@@ -503,9 +515,10 @@ def font16():
 
 
 def glyph_lookup():
-    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point."""
+    """Bitmap -> character; glyphs drawn alike (Latin o and Cyrillic о) map to the lowest code point, and to Latin
+    Extended-A or Greek (Π like П) only when no other letter is drawn so."""
     lookup = {}
-    for code, (_, rows) in sorted(font16().items(), reverse=True):
+    for code, (_, rows) in sorted(font16().items(), key=lambda glyph: (0x100 <= glyph[0] < 0x400, glyph[0]), reverse=True):
         lookup[tuple(rows)] = chr(code)
     return lookup
 
@@ -625,6 +638,7 @@ def hold_frames(vm, frames, leave_mib):
 
 def frames_free(vm):
     # Free bytes of the frame pool for task memory (issue 150), once two readings agree.
+    settle(vm)
     previous = None
     for _ in range(20):
         free = int(re.search(r"FRAMES=\d+ FRAMES_FREE=(\d+)", vm.command("free"))[1])
@@ -642,26 +656,44 @@ def test_bmp(width, height, pixel):
     return b"BM" + struct.pack("<IHHI", 54 + len(rows), 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(rows), 2835, 2835, 0, 0) + rows
 
 
+def settle(vm):
+    """Before a suite's first reading of memory, its baseline. The services' start goes on after the first prompt, and the
+    kernel frees what it held as it ends: its list of revoked memory once nothing references that memory (224 bytes), a
+    4 KiB memory object, and 4320 bytes of arena while the block store mounts its medium (16 CPUs on aarch64, up to 3.6 s
+    after boot). The baseline waits for the loader to have read every program's request words, a buffer of 20 KiB at a
+    time (000-KRN-0433), for no memory object to be pending, and for the block store to wait for requests (read from
+    `stat`: `logs` would drain the lines later checks look for)."""
+    if getattr(vm, "settled", False):
+        return
+    vm.settled = True
+    loader, seen = vm.services().get("loader"), None
+    for _ in range(60):
+        if loader is None:
+            break
+        # It rests a second at most between two programs, so a wait with no system call in 1.2 s is the end of the
+        # reading. `dmesg` would tell too, but it is a program, and the suites count theirs from the first.
+        now = re.search(r"STATE=(\w+) .*?SYSCALLS=(\d+)", vm.command(f"stat {loader}", raw=True), re.S)
+        if now and now[1] == "RECV" and now.groups() == seen:
+            break
+        seen = now and now.groups()
+        time.sleep(1.2)
+    for _ in range(40):
+        if re.search(r"OBJECTS=0/", vm.command("free")):
+            break
+        time.sleep(.25)
+    store = vm.services().get("blockstore")
+    for _ in range(120):
+        if store is None or re.search(r"STATE=RECV ", vm.command(f"stat {store}", raw=True)):
+            break
+        time.sleep(.25)
+
+
 def heap_used(vm):
     # IDL clients allocate a buffer per call (log lines of the services, for instance), so a reading can catch one in
     # flight: the value counts once two readings in a row agree.
-    if not getattr(vm, "settled", False):
-        # The first reading is a suite's baseline. The services' start goes on after the first prompt, and the kernel frees
-        # what it held as it ends: its list of revoked memory once nothing references that memory (224 bytes), a 4 KiB
-        # memory object, and 4320 bytes of arena while the block store mounts its medium (16 CPUs on aarch64, up to 3.6 s
-        # after boot). The baseline waits for no memory object to be pending and for the block store to wait for requests
-        # (read from `stat`: `logs` would drain the lines later checks look for), then until readings half a second apart
-        # agree.
-        vm.settled = True
-        for _ in range(40):
-            if re.search(r"OBJECTS=0/", vm.command("free")):
-                break
-            time.sleep(.25)
-        store = vm.services().get("blockstore")
-        for _ in range(120):
-            if store is None or re.search(r"STATE=RECV ", vm.command(f"stat {store}", raw=True)):
-                break
-            time.sleep(.25)
+    if not getattr(vm, "heap_settled", False):
+        vm.heap_settled = True
+        settle(vm)  # a suite's baseline: then until readings half a second apart agree
         used = heap_used(vm)
         for _ in range(10):
             time.sleep(.5)
@@ -914,6 +946,17 @@ def pool_covers_free_ram(vm):
     return ranges
 
 
+def runtime_refusals_check(vm):
+    """000-KRN-0430: UD_ENTRY is refused to a task without a runtime (on aarch64 to every task), and a native program's own
+    invalid opcode still ends it as EXIT_FAULT; on aarch64 SPAWN_RUNTIME is refused as invalid before any right."""
+    output = vm.command("udprobe", timeout=60)
+    require_all(output, "[UDPROBE] UD_ENTRY REFUSED=true", "[UDPROBE] SPAWN_RUNTIME INVALID" if vm.arch == "aarch64" else "[UDPROBE] SPAWN_RUNTIME REFUSED")
+    vector = "6" if vm.arch == "x86_64" else None
+    faults = re.findall(r"^FAULT PID=\d+ CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
+    assert faults and (vector is None or faults[-1] == vector), faults
+    print(f"PASS: UD_ENTRY refused without a runtime{', SPAWN_RUNTIME refused as invalid' if vm.arch == 'aarch64' else ''}; a native invalid opcode faulted (vector {faults[-1]}) (000-KRN-0430)", flush=True)
+
+
 def ram_above_4g(vm):
     """Issue 171 (171-KRN-0001): the frame pool takes the free RAM above 4 GiB too, the highest range first; a
     program's heap from it is written and read back whole."""
@@ -1017,14 +1060,18 @@ def big_memory_check(vm):
     log = vm.program_logs(holders[0], "BIG HELD", tries=2400)
     require(log, "[MEMTEST] BIG: OUT OF MEMORY AFTER ")
     most, rest = int(re.search(r"BIG HELD (\d+) MiB", log)[1]), 0
+    waited, filling = 0, 0
     for _ in range(8):
-        output = vm.command("run memtest fill &")
+        began = time.monotonic()
+        output = vm.command("run memtest fill &", timeout=60)
+        waited = max(waited, time.monotonic() - began)
         started = re.search(r"STARTED PID=(\d+)", output)
         if not started:
             require(output, "OUT OF MEMORY")  # not even an image and a stack fit above the reserve
             break
         holders.append(int(started[1]))
         filled = int(re.search(r"FILLED (\d+) KiB", vm.program_logs(holders[-1], "FILLED"))[1])
+        waited, filling = max(waited, vm.logs_took), max(filling, time.monotonic() - began)
         rest += filled
         # Below its 64 blocks of 16 MiB it ran out of memory, or of its 64 blocks with smaller ones among them (which
         # the pool's size decides: 100004-KRN-0301 made it larger); only the first ends the fill.
@@ -1060,7 +1107,7 @@ def big_memory_check(vm):
     require(vm.command("rm data/memory.conf"), "OK")
     slept = f", and a 10 ms sleep on CPU 1 in at most {nap} ms while CPU 0 zeroed (262-KRN-0165)" if nap is not None else ""
     print(f"PASS: 3 GiB for a program the owner names (262-KRN-0160), in GiB blocks zeroed and aligned, every page written and read back in {held:.0f} s; the shell answered in at most {max(answers):.1f} s meanwhile{slept}; none without the owner's line; the frames came back", flush=True)
-    print(f"PASS: the reserve held (262-KRN-0160): with a line of 16 GiB, memtest took {most} MiB in GiB blocks and {rest // 1024} MiB more in small ones, {left // 1024} KiB of the frame pool stayed (reserve {RECOVERY_RESERVE // 1024} KiB); `svc` could not start, and init restarted a killed rtc, which served", flush=True)
+    print(f"PASS: the reserve held (262-KRN-0160): with a line of 16 GiB, memtest took {most} MiB in GiB blocks and {rest // 1024} MiB more in small ones (up to {filling:.1f} s a fill, the shell waiting at most {waited:.2f} s, 000-KRN-0445), {left // 1024} KiB of the frame pool stayed (reserve {RECOVERY_RESERVE // 1024} KiB); `svc` could not start, and init restarted a killed rtc, which served", flush=True)
     print(f"PASS: large pages (262-KRN-0161): the 3 GiB took {kernel // 1024} KiB of kernel bytes with their page tables; kbench read a GiB at random in {rows['large pages'][0]:.0f} ns a read in large pages and {rows['4 KiB pages'][0]:.0f} ns in 4 KiB pages (QEMU, not a machine's figure)", flush=True)
 
 
@@ -1196,6 +1243,8 @@ def normal_suite(vm):
         # the kernel left it for EL1, and init's system calls reached the kernel's vectors (the suite runs past them).
         el = 2 if "virtualization=on" in (getattr(vm.args, "machine", None) or "") else 1
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
+        # 205-PRT-0022: what the firmware lets the kernel's pages do, asked before the loader jumps there.
+        assert re.search(r"BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: (?:MADE )?EXECUTABLE|BOOT: KERNEL AT 0x[0-9a-f]+, \d+ PAGES: THE FIRMWARE DOES NOT TELL", vm.log), vm.log[:6000]
         # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
         # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
         # The boot CPU's stack is the loader's, in its own data (AAVMF and U-Boot alike): boot-services memory only if a
@@ -1419,10 +1468,14 @@ def normal_suite(vm):
     # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
     # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371:
-    # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "wcn_wifi"):
+    # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1; 178-KRN-0341
+    # part B: nor the A733's NPU (and no `npu-job`).
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "sunxi_i2c#1", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "wcn_wifi", "a733_npu"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
+    # 205-DRV-0141, 205-KRN-0400: aic8800 says why in its own words; wlan takes wlansim, the first radio that runs.
+    assert "aic8800" not in services, services
+    require(log, "[INIT] aic8800 NOT STARTED: NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)")
     # 104000-KRN-0359, 950-KRN-0425: the proxy and msgd wait for their files, which the image does not have.
     assert "unred" not in services and "msgd" not in services, services
     require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
@@ -1775,6 +1828,15 @@ def shell_suite(vm):
     vm.expect("MODE=LIST ROWS=9 AT=MIND-Lab LINK=OFF", after="[WIFI] READY")
     vm.send_bytes(b"\r")
     vm.expect("[WIFI] MODE=PASSPHRASE MIND-Lab REMEMBER=true")
+    # wifi.wit 1.5: with Remember ticked the box says the key is kept only once joined (100005-APP-0252).
+    for _ in range(20):
+        time.sleep(.2)
+        screen = screen_text(vm)
+        vm.serial(enter=False)
+        if any(canon("Kept once joined; a wrong password keeps the old key") in row for row in screen):
+            break
+    else:
+        raise AssertionError(screen)
     typed_as_dots("correct horse")
     vm.send_bytes(b"\r")
     vm.expect("LINK=JOINED MIND-Lab 02:4D:49:4E:44:01")
@@ -1789,8 +1851,8 @@ def shell_suite(vm):
     vm.send_bytes(b"q")
     vm.expect("SHELL RESUMED.")
     time.sleep(.2); vm.collect(); vm.output = ""
-    print("PASS: wifi without a station says so; wifi --demo joins MIND-Lab with a passphrase shown as dots, and its country "
-          "list finds UZ and applies it", flush=True)
+    print("PASS: wifi without a station says so; wifi --demo joins MIND-Lab with a passphrase shown as dots, Remember saying "
+          "the key is kept only once joined, and its country list finds UZ and applies it", flush=True)
     early_end_check(vm)
     # battery (211-APP-0070): QEMU's firmware names no embedded controller, so no battery service runs.
     require(vm.command("battery"), "NO BATTERY SERVICE")
@@ -2142,14 +2204,15 @@ def lend_check(vm):
     # The owner killed while its pages are lent: the borrower outlives it and says what it has left.
     require(vm.command(f"kill {owner}"), f"KILLED PID={owner}")
     after = drained(borrower, "ENDING IN 60 S", timeout=20)
-    ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE); THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
+    ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE), (\d+) MS LATER; THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
     assert ended, after
-    # A dead owner's leases are revoked (205-KRN-0396): nothing of its pages is left to the borrower.
-    assert (ended[3], ended[4]) == ("EMPTY", "ZEROS"), after
+    # A dead owner's leases are revoked (205-KRN-0396) as the kernel clears the task away: nothing of its pages is left to
+    # the borrower, who waits 5 s for it at most.
+    assert (ended[3], ended[5]) == ("EMPTY", "ZEROS"), after
     require(vm.command(f"kill {borrower}"), f"KILLED PID={borrower}")
     print(f"PASS: lend (205-APP-0195): pages lent read-only to a program the owner started, its write seen in the same "
           f"pages, the lease taken back (slot empty, the range zeros), lent again; the owner killed: the borrower saw it "
-          f"end ({ended[1]}) after {ended[2]} ms, its lease revoked: slot 21 empty, the range reading zeros", flush=True)
+          f"end ({ended[1]}) after {ended[2]} ms, its lease revoked {ended[4]} ms later: slot 21 empty, the range reading zeros", flush=True)
 
 
 def faces_check(vm):
@@ -2563,7 +2626,7 @@ CHECKS_PASS = ["clocks advance", "memory: write, read back", "memory: quota hold
                "a program starts", "IPC: call and reply", "IPC: a lent page", "a program ends", "text input: none",
                "text input: to its end", "text input: rights", "text input: writer gone", "launch: every slot",
                "launch: stop and notice", "a tool's console closes", "kernel memory unreadable",
-               "own code unwritable", "null pointer faults", "the boot was checked", "the RTC's date", "the RTC advances", "the monotonic clock", "sleeps last as asked", "ram: write, read",
+               "own code unwritable", "null pointer faults", "the boot was checked", "the RTC's date", "the RTC advances", "the monotonic clock", "sleeps last as asked", "ram: write, read", "a removed file's handle",
                "ram: consistent", "programs on the disk", "its own directory", "system/own/ hidden", "the boot", "the modes", "a mode change refused",
                "a replace refused", "vfs_server", "loader", "sysmon", "shell"]
 CHECK_ROW = re.compile(r"^│ ([✓✗○]) │ (.+?) +│ (.*?) *│$", re.M)  # PIDs are renumbered, so widths vary
@@ -3644,6 +3707,11 @@ def search_check(vm):
     assert lines(utf8("grep -l o ram:a.txt ram:docs/заметки.txt ram:docs/b.md")) == ["ram:a.txt"]
     assert lines(vm.command("grep -c ^# ram:docs/b.md")) == ["1"]
     assert lines(vm.command("grep ELF kernel.elf")) == ["BINARY FILE kernel.elf MATCHES"]
+    # 257-APP-0287: the editor's regular expressions, whole words, a text as it is, and quotes around spaces.
+    assert lines(vm.command(r"grep -n (l+)o\s\w{5}$ ram:a.txt")) == ["1:hello world"]
+    assert lines(vm.command("grep -c -w worl ram:a.txt")) == ["0"] and lines(vm.command("grep -c -w wor.. ram:a.txt")) == ["1"]
+    assert lines(vm.command('grep "o wor" ram:a.txt')) == ["hello world"] and lines(vm.command("grep -F o.w ram:a.txt")) == []
+    require(vm.command("grep a(b ram:a.txt"), "GREP: BAD PATTERN AT CHARACTER 2: a ( without its )")
     require(vm.command("grep x ram:docs"), "GREP: ram:docs: IS A DIRECTORY (USE -R)")
     require(vm.command("find -bogus"), "FIND: UNKNOWN OPTION -bogus")
     # `|` (000-APP-0074): what a shell command prints is grep's text input (the maintainer: `ps | grep wm`). The line's
@@ -3651,6 +3719,7 @@ def search_check(vm):
     def piped(line):
         return [row for row in lines(vm.command(line, timeout=30)) if row != line]
     assert piped("cat ram:a.txt | grep hello") == ["hello world"]
+    assert piped('cat ram:a.txt | grep "x|hell"') == ["hello world"], "| within quotes is the expression's (257-APP-0287)"
     found = piped("ps | grep shell")
     assert found and all("shell" in row for row in found), found
     assert piped("ls ram:docs | grep -c md") == ["1"]
@@ -3728,6 +3797,14 @@ def busy_suite(vm):
     fixture = vm.command("logs 1")
     require(fixture, "BUSY FIXTURE")
     avx_expected(vm, fixture)
+    # A dropped endpoint's quota is back for the next create though no CPU is ever idle: app2 on each never waits (000-KRN-0428).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    vm.send("memtest recreate 1000\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest recreate 1000\n")
+    require(out, "[MEMTEST] RECREATED 1000 TIMES, QUOTA=4 REFUSED=0 ")
+    print(re.search(r"\[MEMTEST\] RECREATED.*", out)[0].strip())
+    for spinner in spinners:
+        require(vm.command(f"kill {spinner}"), f"KILLED PID={spinner}")
     # Scheduling budget (C7): 20 ms per 100 ms keeps the busy loop near 20 % of its CPU (enforced at the 10 ms tick).
     require(vm.command("budget 1 20 100"), "BUDGET PID=1 20 MS PER 100 MS")
     def run_ms():
@@ -3757,6 +3834,20 @@ def busy_suite(vm):
     share = ran / (ran + idle)
     wall = ran / ((time.monotonic() - start) * 1000)
     assert share > 0.9, ("no budget: the loop takes the time other tasks leave on its CPU", share, ran, idle, others, wall)
+    # A killed program's memory is back though CPU 0 is never idle: app2 on each CPU never waits (000-KRN-0440).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    free = lambda: int(re.search(r"FRAMES_FREE=(\d+)", vm.command("free"))[1])
+    before = free()
+    pid = re.search(r"PID=(\d+)", vm.command("run clock &"))[1]
+    time.sleep(1)
+    held = before - free()
+    vm.command(f"kill {pid}")
+    deadline = time.monotonic() + 5
+    while (left := before - free()) > 0 and time.monotonic() < deadline:
+        time.sleep(.2)
+    assert held > 1 << 20 and left <= 0, f"a killed program held {held} bytes, {left} of them 5 s after its end"
+    for spinner in spinners:
+        vm.command(f"kill {spinner}")
     require(vm.command("kill 1"), "KILLED PID=1")
     vm.command("kill 2")
     assert heap_used(vm) == baseline
@@ -3818,6 +3909,8 @@ def smp_suite(vm):
     require(vm.service_logs("init", "rtc RESTARTED"), "rtc RESTARTED")
     assert heap_used(vm) == baseline
     workers_check(vm)
+    lazy_pages_check(vm)  # here, as this suite runs on both architectures and on one CPU (000-KRN-0431)
+    runtime_refusals_check(vm)
     nnd_check(vm)
     kept, idle = ("register", "WFI") if vm.arch == "aarch64" else ("SIMD", "HLT")
     if vm.arch == "aarch64":
@@ -3841,6 +3934,30 @@ def smp_suite(vm):
         vm.serial()
     print(f"PASS: {vm.cpus} online CPUs, concurrent pinned tasks, {kept} preservation, supervisor reserve under load, remote kill, all CPUs {idle}", flush=True)
     revocation_steps_check(vm)
+    tls_and_threads_check(vm)
+
+
+def tls_and_threads_check(vm):
+    """650-KRN-0354 and 650-KRN-0355: ELF PT_TLS template initialization + FS.base/TPIDR_EL0 preservation across sleeps
+    and IPC, plus 4 shared-address-space threads under futex mutex, timed futex wait, clear_tid wakeup, and task-wide
+    fault termination (MC-6.1) returning kernel arena and frame-pool memory cleanly."""
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    vm.send("memtest tls\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest tls\n")
+    require(out, "[MEMTEST] TLS TEMPLATE=64..96 ALIGN=64 INIT=true ISOLATED=true PEER=true REFUSED_BAD=true")
+    vm.send("memtest threads 4\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest threads 4\n")
+    require(out, "[MEMTEST] THREADS N=4 COUNT=8000/8000 TLS=true FUTEX=true CHURN=true REFUSED=true")
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest threads 4 fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest threads 4 fault\n")
+    assert "THREADS SURVIVED FAULT" not in out, out
+    task_rows_reaped(vm)
+    faults_after = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    assert faults_after > faults_before, vm.command("faults")
+    assert not re.search(r"^\d+ memtest ", vm.command("ps", raw=True), re.M), vm.command("ps", raw=True)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (heap_used(vm), base_heap, frames_free(vm), base_frames)
+    print(f"PASS: ELF PT_TLS + thread pointer across sleeps/IPC (650-KRN-0354) and 4 shared-space threads + futex + task-wide fault teardown (650-KRN-0355) on {vm.cpus} CPU(s)", flush=True)
 
 
 def revocation_steps_check(vm):
@@ -3874,11 +3991,15 @@ def revocation_steps_check(vm):
 def workers_check(vm):
     """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU
     and two on one (801-KRN-0333), each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
-    its workers. Without the owner's line it starts none."""
+    its workers. Without the owner's line it starts none, or a single one if its request note asks for it (000-KRN-0448)."""
     def memtest(args):
         vm.send(f"memtest {args}\n")
         return vm.expect("MIND> ", timeout=120, after=f"memtest {args}\n")
     require(memtest("workers 1"), "[MEMTEST] WORKER 1 REFUSED Rights")
+    # 000-KRN-0448: memtest with more::WORKER in its note starts one without the owner's line, never two at once.
+    vm.send("oneworker workers 2\n")
+    output = vm.expect("MIND> ", timeout=120, after="oneworker workers 2\n")
+    require_all(output, "[MEMTEST] WORKER 2 REFUSED Other", "[MEMTEST] WORKERS 1 STARTED, 1 COUNTED 200000 EACH")
     vm.command("mkdir data")
     require(vm.command("write data/memory.conf memtest 160"), "WROTE 12 BYTES")
     cpus = vm.cpus
@@ -3900,7 +4021,7 @@ def workers_check(vm):
     require(output, "kbench: 2 measurements, 0 failed")
     require(vm.command("rm data/memory.conf"), "OK")
     held = f"held, the program and its {cpus - 1} workers ran on {cpus} CPUs, and killing it ended them" if cpus > 1 else "one CPU: no held check"
-    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line; {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
+    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line, one for a program whose note asks for it (000-KRN-0448); {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
 
 
 def nnd_check(vm):
@@ -4387,22 +4508,23 @@ def protection_check(vm):
 def large_image_check(vm):
     """262-KRN-0292: a program whose image spans 72 MiB, from a 6 MiB file, starts and runs: the kernel takes images up to
     IMAGE_MAX (512 MiB, 8 MiB before) and the loader files of that size (4 MiB before). Its image is charged as its pages
-    are. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
-    output = vm.command("run bigclock &")
+    are: the 72 MiB are nearly all .bss, which is lazy (000-KRN-0431), so only its file's pages and those it touched
+    are charged, less than 2 MiB. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
+    output = vm.command("run bigclock &", timeout=90)
     pid = int(re.search(r"STARTED PID=(\d+) NAME=bigclock BACKGROUND", output)[1])
     task = int(re.search(r"^(\d+) bigclock ", vm.command("ps", raw=True), re.M)[1])  # its real PID: ps's rows are not translated
     image = int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {task}", raw=True))[1])
-    assert image == 72 << 20, image
+    assert 0 < image < 2 << 20 and image % 4096 == 0, image  # the lazy .bss is charged as touched (000-KRN-0431)
     time.sleep(1)
     assert re.search(r"^\d+ bigclock ", vm.command("ps", raw=True), re.M), "the large image ran on"
     require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
     task_rows_reaped(vm)
     before, frames_before = heap_used(vm), frames_free(vm)
-    require(vm.command("run hugeclock &"), "NOT A PROGRAM FILE")
+    require(vm.command("run hugeclock &", timeout=60), "NOT A PROGRAM FILE")
     assert not re.search(r"^\d+ hugeclock ", vm.command("ps", raw=True), re.M)
     assert heap_used(vm) == before and frames_free(vm) == frames_before, "a refused image leaves nothing allocated"
-    print("PASS: a program spanning 72 MiB from a 6 MiB file ran; one past IMAGE_MAX (512 MiB) was refused, nothing kept "
-          "(262-KRN-0292)", flush=True)
+    print(f"PASS: a program spanning 72 MiB from a 6 MiB file ran, {image // 1024} KiB of it charged (its .bss lazy, 000-KRN-0431); "
+          "one past IMAGE_MAX (512 MiB) was refused, nothing kept (262-KRN-0292)", flush=True)
 
 
 def memory_suite(vm):
@@ -4650,7 +4772,271 @@ def heap_suite(vm):
     assert int(task_rows(vm)[1][-1]) > int(first[1][-1])
     vm.command("kill 1")
     assert heap_used(vm) == baseline
+    mappings_check(vm)
     print(f"PASS: private heaps on {vm.cpus} CPUs; zero/reuse/limits/invalid free; page-table reclamation; concurrent allocator; NX/guards/stale TLB; OOM recovery; exit/kill/fault cleanup", flush=True)
+
+
+def mappings_check(vm):
+    """264-KRN-0357: > 64 active mappings (up to HEAP_MAX_BLOCKS = 4096), MEM_MAP_PRIVATE copy-on-write over a sealed file,
+    MEM_PROTECT W^X enforcement and RW->RX code execution, plus PROT_NONE guard page fault containment."""
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    vm.send("memtest mappings\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest mappings\n")
+    require(out, "[MEMTEST] MAPPINGS MANY=true COW_FILE=true WX_REFUSED=true PROTECT_EXEC=true")
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest mappings guard-fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest mappings guard-fault\n")
+    assert "GUARD SURVIVED" not in out, out
+    task_rows_reaped(vm)
+    assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
+    print("PASS: 300+ mappings, MEM_MAP_PRIVATE file CoW, W^X MEM_PROTECT RW->RX execution and PROT_NONE guard fault (264-KRN-0357)", flush=True)
+
+
+def lazy_pages_check(vm):
+    """000-KRN-0431: memlazy's 256 MiB .bss and its lazy ranges under an 8 MiB quota: frames follow the touched pages, not
+    the span; a touch past the quota ends it with EXIT_MEMORY while the others run on."""
+    def memlazy(args, timeout=180):
+        vm.send(f"memlazy {args}\n")
+        return vm.expect("MIND> ", timeout=timeout, after=f"memlazy {args}\n")
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    used, sleeper = {}, int(re.search(r"STARTED PID=(\d+)", vm.command("run memlazy touch 1 hold &"))[1])
+    for pages in (16, 256, 1024):
+        before = frames_free(vm)
+        pid = int(re.search(r"STARTED PID=(\d+)", vm.command(f"run memlazy touch {pages} hold &"))[1])
+        deadline, out = time.monotonic() + 30, ""
+        while f"[MEMLAZY] {pages} OF 65536 PAGES TOUCHED ZERO=true KEPT=true" not in out:
+            assert time.monotonic() < deadline, out
+            out += vm.command(f"logs {pid}")
+            time.sleep(.2)
+        used[pages] = before - frames_free(vm)
+        vm.command(f"kill {pid}")
+    # 1008 pages more take 1008 frames, a page table and a 16 KiB list for each 2 MiB they are spread over (128 of them).
+    grown = used[1024] - used[16]
+    assert 1008 * 4096 <= grown <= 1008 * 4096 + 128 * 5 * 4096, used
+    assert used[1024] < 16 << 20, used
+    output = vm.command('msh -c "memlazy past or { print(error) }"', timeout=180)
+    require_all(output, "[MEMLAZY] 6 MIB TOUCHED", "memlazy touched memory past its quota")
+    assert "QUOTA PASSED" not in output and "[MEMLAZY] 8 MIB" not in output, output
+    require(memlazy("ranges"), "[MEMLAZY] RANGES ALIGNED=true REFUSED=true ZERO=true DISCARDED=true MISUSE=true BUFFER=true PROTECT=true SHARE_REFUSED=true OVER=true AGAIN=true")
+    require(memlazy("threads"), "[MEMLAZY] THREADS=4 WRONG=0")
+    assert sleeper in task_rows(vm), "another task ended with the one past its quota"
+    vm.command(f"kill {sleeper}")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (base_heap, heap_used(vm), base_frames, frames_free(vm))
+    print(f"PASS: lazy zero pages (000-KRN-0431): a 256 MiB .bss took {', '.join(f'{b // 1024} KiB for {p} touched pages' for p, b in used.items())}; "
+          "EXIT_MEMORY past the quota; ranges, MEM_DISCARD, protections and four threads on them", flush=True)
+
+
+def elf_with_extra_sections(source, dest, extra_sections, memory_mib):
+    """Builds a copy of `source` with `extra_sections` synthetic ELF64 section headers (> 64 total, > 4 KiB .shstrtab)
+    and updates its PT_NOTE MINDREQ2 memory quota to `memory_mib` MiB (262-KRN-0356, 100005-KRN-0416)."""
+    data = bytearray(source.read_bytes())
+    note = data.index(b"MINDREQ2")
+    data[note + 12:note + 16] = int(memory_mib).to_bytes(4, "little")
+    shoff = int.from_bytes(data[0x28:0x30], "little")
+    shentsize = int.from_bytes(data[0x3A:0x3C], "little")
+    shnum = int.from_bytes(data[0x3C:0x3E], "little")
+    shstrndx = int.from_bytes(data[0x3E:0x40], "little")
+    assert shentsize == 64 and shnum > 0 and shstrndx < shnum
+    shdrs = [bytearray(data[shoff + i * 64:shoff + (i + 1) * 64]) for i in range(shnum)]
+    str_sh = shdrs[shstrndx]
+    str_off = int.from_bytes(str_sh[0x18:0x20], "little")
+    str_len = int.from_bytes(str_sh[0x20:0x28], "little")
+    strtab = bytearray(data[str_off:str_off + str_len])
+    insert_at = max(1, shstrndx)
+    added = []
+    for idx in range(extra_sections):
+        noff = len(strtab)
+        strtab.extend(f".text._ZN8Ladybird14SyntheticFiller{idx:04d}Ev\0".encode())
+        sh = bytearray(64)
+        sh[0:4] = noff.to_bytes(4, "little")
+        sh[4:8] = (1).to_bytes(4, "little")
+        added.append(sh)
+    while len(data) % 8 != 0:
+        data.append(0)
+    new_str_off = len(data)
+    data.extend(strtab)
+    while len(data) % 8 != 0:
+        data.append(0)
+    str_sh[0x18:0x20] = new_str_off.to_bytes(8, "little")
+    str_sh[0x20:0x28] = len(strtab).to_bytes(8, "little")
+    new_shdrs = shdrs[:insert_at] + added + shdrs[insert_at:]
+    new_shstrndx = shstrndx + (len(added) if shstrndx >= insert_at else 0)
+    new_shoff = len(data)
+    for sh in new_shdrs:
+        data.extend(sh)
+    data[0x28:0x30] = new_shoff.to_bytes(8, "little")
+    data[0x3C:0x3E] = len(new_shdrs).to_bytes(2, "little")
+    data[0x3E:0x40] = new_shstrndx.to_bytes(2, "little")
+    dest.write_bytes(data)
+
+
+def elf_with_malformed_note(source, dest):
+    """Corrupts the PT_NOTE `descsz` field from 20 to 12 so loader must refuse the malformed request note (262-KRN-0356)."""
+    data = bytearray(source.read_bytes())
+    phoff = int.from_bytes(data[0x20:0x28], "little")
+    phnum = int.from_bytes(data[0x38:0x3A], "little")
+    for i in range(phnum):
+        ph = data[phoff + i * 56:phoff + (i + 1) * 56]
+        if int.from_bytes(ph[0:4], "little") == 4:
+            noff = int.from_bytes(ph[8:16], "little")
+            data[noff + 4:noff + 8] = (12).to_bytes(4, "little")
+            dest.write_bytes(data)
+            return
+    raise AssertionError("no PT_NOTE header in source ELF")
+
+
+def shared_and_segmented_images_check(vm):
+    """262-KRN-0356: (1) two concurrent instances share read-only segment frames in StatMemory.images, isolate writable
+    globals, fault on RO write, and transfer RO quota charge when the first exits; (2) > 64-section ELF PT_NOTE request is
+    honoured while a malformed PT_NOTE is refused; (3) a 48 MiB segmented image launches in a fragmented frame pool where
+    a 48 MiB contiguous heap block is refused."""
+    def images_bytes():
+        previous = None
+        for _ in range(20):
+            val = int(re.search(r"IMAGES=(\d+)", vm.command("free"))[1])
+            if val == previous:
+                return val
+            previous = val
+            time.sleep(.1)
+        raise AssertionError("StatMemory.images did not settle")
+
+    def task_image(pid):
+        return int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {pid}"))[1])
+
+    base_heap, base_frames, img0 = heap_used(vm), frames_free(vm), images_bytes()
+
+    # 1. Shared RO segments across two instances + RO write fault + quota transfer on first holder exit.
+    p1 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 101 &"))[1])
+    require(vm.program_logs(p1, "RO-HOLD TAG=101"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0x65")
+    img1 = images_bytes()
+    t1_img = task_image(p1)
+    assert img1 - img0 == t1_img and t1_img >= 64 * 1024, (img0, img1, t1_img)
+
+    p2 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 202 &"))[1])
+    require(vm.program_logs(p2, "RO-HOLD TAG=202"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0xca")
+    img2 = images_bytes()
+    t2_img = task_image(p2)
+    assert img2 - img1 == t2_img and t2_img < t1_img // 2, (img1, img2, t1_img, t2_img)
+
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest ro-write-fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest ro-write-fault\n")
+    assert "RO-WRITE-FAULT SURVIVED" not in out, out
+    task_rows_reaped(vm)
+    assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
+
+    require(vm.command(f"kill {p1}"), f"KILLED PID={p1}")
+    task_rows_reaped(vm)
+    assert task_image(p2) == t1_img, "RO charge must transfer to remaining live holder"
+    assert images_bytes() == img1
+    require(vm.command(f"kill {p2}"), f"KILLED PID={p2}")
+    task_rows_reaped(vm)
+    assert images_bytes() == img0
+
+    # 2. > 64-section ELF PT_NOTE `.mind_request` honoured (192 MiB quota) + malformed PT_NOTE refused.
+    vm.send("sec80 alloc 176\n")
+    out = vm.expect("MIND> ", timeout=120, after="sec80 alloc 176\n")
+    require(out, "[MEMTEST] HELD 176 MiB INTACT=true")
+    require(out, "[MEMTEST] FREED")
+    bad = vm.command("run extra/badnote &")
+    assert "STARTED PID=" not in bad, bad
+
+    # 3. Fragmented frame pool: chop free RAM above MEMORY_RESERVE into 128 KiB holes, then launch 48 MiB segmented image.
+    # A holder touches 140 MiB: holders start until what one leaves untouched cannot hold 48 MiB in one piece, however the
+    # firmware split the memory (000-KRN-0441).
+    frags, untouched = [], None
+    while untouched is None or untouched >= 48 * 1024 * 1024:
+        untouched = frames_free(vm) - 140 * 1024 * 1024
+        out_f = vm.command("run memtest fragment 140 &")
+        m_f = re.search(r"STARTED PID=(\d+)", out_f)
+        if not m_f:
+            break
+        fpid = int(m_f[1])
+        require(vm.program_logs(fpid, "FRAGMENT KEPT="), "HOLES=")
+        frags.append(fpid)
+    assert frags, "no fragment holder started"
+    vm.send("seg48 segmented 48\n")
+    out = vm.expect("MIND> ", timeout=180, after="seg48 segmented 48\n")
+    require(out, "[MEMTEST] SEGMENTED MIB=48 CONTIGUOUS=false ZEROED=true RW=true")
+    for fpid in frags:
+        require(vm.command(f"kill {fpid}"), f"KILLED PID={fpid}")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
+    print("PASS: shared RO segments + RO write fault + >64-section PT_NOTE request + malformed note refusal + 48 MiB segmented launch in fragmented pool (262-KRN-0356)", flush=True)
+
+
+def ended_waits_check(vm):
+    """000-KRN-0443: a thread's wait to receive ends with ERR_INVALID when the capability it was made with is revoked or
+    dropped, and its send with ERR_PEER once nobody can receive it."""
+    base_heap = heap_used(vm)
+    for mode, error in (("revoke", "Invalid"), ("recv", "Invalid"), ("send", "Peer")):
+        vm.send(f"memtest waits {mode}\n")
+        out = vm.expect("MIND> ", timeout=60, after=f"memtest waits {mode}\n")
+        require(out, f"[MEMTEST] WAITS {mode} GONE=true ENDED=Some({error}) IN TIME=true")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap
+    print("PASS: a wait ends with the capability it was made with (000-KRN-0443)", flush=True)
+
+
+def package_helpers_check(vm):
+    """264-KRN-0358: (1) a non-package boot-disk program calling `loader::begin_helper` is refused with `Rights`; (2) a
+    signed `MIND-APP-MANIFEST 2` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
+    read-only memory lease, is refused unlisted/traversal helpers and capabilities it does not hold, charges the
+    helper's memory and CPU budget to the caller's own quota, and receives its exit code (42) on a watched endpoint
+    without `SLOT_CONTROL`; (3) killing the caller automatically terminates its live charged helper and returns all
+    kernel heap and frame-pool bytes."""
+    base_heap = heap_used(vm)
+    base_frames = frames_free(vm)
+
+    vm.send("memtest pkg-nonpkg\n")
+    out = vm.expect("MIND> ", timeout=60, after="memtest pkg-nonpkg\n")
+    require(out, "[MEMTEST] PKG-NONPKG REFUSED=true")
+
+    started = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/pkghelp/hub.elf pkg-hub &"))
+    assert started, vm.command("dmesg -s loader", raw=True)[-1500:]
+    hub_pid = int(started[1])
+    logs = vm.program_logs(hub_pid, "[MEMTEST] PKG-HUB ", tries=80)
+    require(logs, "[MEMTEST] PKG-HUB UNLISTED=true SELF=true MISSING=true TRAV=true OVER=true CPU=true UNHELD=true/true WATCH_RO=true GRANTED=true FRONT=true ID=true WORKER=true QUOTA=true/true/true EXIT=true")
+    for _ in range(30):
+        if hub_pid not in task_rows(vm):
+            break
+        time.sleep(0.1)
+    assert hub_pid not in task_rows(vm), task_rows(vm)
+
+    # Verify live stat accounting (`MEMORY=`, `BUDGET=`) and automatic helper termination when the caller is killed.
+    started2 = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/pkghelp/hub.elf pkg-hub hold &"))
+    assert started2, vm.command("dmesg -s loader", raw=True)[-1500:]
+    hub2 = int(started2[1])
+    hold_log = vm.program_logs(hub2, "[MEMTEST] PKG-HUB HOLDING HELPER=", tries=80)
+    m_helper = re.search(r"HELPER=(\d+) WORKER_OK=true ID_OK=true", hold_log)
+    assert m_helper, hold_log
+    worker2 = int(m_helper[1])
+    hub_stat = vm.command(f"stat {hub2}")
+    worker_stat = vm.command(f"stat {worker2}", raw=True)
+    m_hub_mem = re.search(r"MEMORY=(\d+)/(\d+)", hub_stat)
+    m_worker_mem = re.search(r"MEMORY=(\d+)/(\d+)", worker_stat)
+    assert m_hub_mem and m_worker_mem, (hub_stat, worker_stat)
+    assert int(m_worker_mem[2]) == 48 << 20 and int(m_worker_mem[1]) >= 32 << 20, worker_stat
+    assert int(m_hub_mem[2]) == 160 << 20 and int(m_hub_mem[1]) > int(m_worker_mem[1]), (hub_stat, worker_stat)
+    require(hub_stat, "ENDPOINTS=2/32")
+    require(worker_stat, "CAPS=2/4095")
+    require(worker_stat, "BAND=1 BUDGET_US=50000 PERIOD_US=100000")
+    require(vm.command(f"kill {hub2}"), f"KILLED PID={hub2}")
+    task_rows_reaped(vm)
+    assert "ERROR: NO SUCH PID" in vm.command(f"stat {worker2}", raw=True), vm.command("ps")
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (heap_used(vm), base_heap, frames_free(vm), base_frames)
+    print("PASS: signed package starts its named helper with lent capabilities, caller-charged memory/CPU quota, exit notice without SLOT_CONTROL, unlisted/unheld refusals, and teardown on caller exit (264-KRN-0358)", flush=True)
+
+
+def ladybird_kernel_suite(vm):
+    tls_and_threads_check(vm)
+    mappings_check(vm)
+    lazy_pages_check(vm)
+    ended_waits_check(vm)
+    shared_and_segmented_images_check(vm)
+    package_helpers_check(vm)
 
 
 def dzen_suite(vm):
@@ -7578,7 +7964,7 @@ def services_suite(vm):
     matching = int(re.search(r"PROGRAMS ON DISK MATCHING a\* \((\d+)\):", output)[1])
     names = [name for row in output.splitlines() if row.startswith("  ") for name in row.split()]
     assert len(names) == matching and {"app", "app2"} <= set(names) and all(n.startswith("a") for n in names), output
-    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw a733_gmac axp_pmic\n")
+    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw a733_gmac axp_pmic a733_npu aic8800\n")
     output = vm.command("list -l f*")
     assert re.search(r"^  fm +\d+ KB  file manager", output, re.M) and not re.search(r"^  [^f]", output, re.M), output
     assert "SERVICES" not in output, output
@@ -7867,7 +8253,9 @@ def dmesg_check(vm):
     require(vm.command(f"kill {follower}"), "KILLED")
 
 
-BLOCK_IMAGE_MB, BLOCK_FS_MB = 64, 60
+# The raw test disk and its FAT16 volume: the built OS and what the suites record there, 4 MiB left for `block_suite`'s
+# second partition (000-KRN-0432; 64 and 60 until 2026-12-23).
+BLOCK_IMAGE_MB, BLOCK_FS_MB = 96, 92
 
 
 def block_pattern(kind, sector):
@@ -7881,19 +8269,19 @@ def block_pattern(kind, sector):
 MTOOLS_ENV = dict(os.environ, MTOOLS_SKIP_CHECK="1")
 
 
-def raw_fat_image(temp, replace=None, extra=None):
+def raw_fat_image(temp, replace=None, extra=None, megabytes=BLOCK_FS_MB):
     """A raw disk image: an MBR with one EFI system partition (what OVMF boots from a fixed disk) holding a FAT16 file
-    system of BLOCK_FS_MB with the built OS; `replace` maps file names to other files, `extra` paths to the bytes of
+    system of `megabytes` with the built OS; `replace` maps file names to other files, `extra` paths to the bytes of
     more files. Returns (image, start, sectors)."""
     image = temp / "disk.img"
-    start, fs_sectors = 2048, (BLOCK_FS_MB << 20) // 512
+    start, fs_sectors = 2048, (megabytes << 20) // 512
     with image.open("wb") as f:
-        f.truncate(BLOCK_IMAGE_MB << 20)
+        f.truncate(BLOCK_IMAGE_MB - BLOCK_FS_MB + megabytes << 20)
         mbr = bytearray(512)
         mbr[446:462] = struct.pack("<B3sB3sII", 0x80, b"\xfe\xff\xff", 0xEF, b"\xfe\xff\xff", start, fs_sectors)
         mbr[510:512] = b"\x55\xaa"
         f.write(mbr)
-    subprocess.run(["mkfs.fat", "-F", "16", "-n", "MINDTEST", "--offset", str(start), "-h", str(start), str(image), str(BLOCK_FS_MB << 10)], check=True, capture_output=True)
+    subprocess.run(["mkfs.fat", "-F", "16", "-n", "MINDTEST", "--offset", str(start), "-h", str(start), str(image), str(megabytes << 10)], check=True, capture_output=True)
     files = temp / "files"
     (files / "EFI/BOOT").mkdir(parents=True)
     for name in [*(p.name for p in (ROOT / IMAGE).glob("*.elf")), BOOT_EFI]:
@@ -8639,8 +9027,8 @@ def proxy_service_check(args):
             assert "unred" in services and "timed" not in services, (services, vm.command("dmesg -s init", raw=True)[-3000:], vm.command("dmesg -s unred", raw=True)[-2000:])
             log = ""
             for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
-                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443")
-                if "[UNRED] LISTENING ON TCP 8443" in log:
+                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+                if "[UNRED] LISTENING ON TCP 8443 (HTTPS)" in log:
                     break
                 time.sleep(2)
             require_all(log, "[UNRED] FORWARD PROXY: TCP 7300, 0 ALLOW AND 0 DENY PATTERNS", "[UNRED] LISTENING ON TCP 7300",
@@ -8820,7 +9208,7 @@ MODES_EFFECTOR_FILES = {"netpolicy.txt": b"effector 10.0.2.2 tcp 9 600 1000\n",
                         "data/effector/token": b"mind-effector-test-token\n", "data/effector/policy": GATEWAY_POLICY}
 
 
-SAFE_LIST = ("bcm_wifi", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display")
+SAFE_LIST = ("bcm_wifi", "bcm_fmac", "rtw89_wifi", "rtw88_wifi", "aic8800", "video_gw", "audio_gw", "tts", "bt_hci", "display")
 SETTLED = "[INIT] EVERY START OF THE SAFE START'S LIST SETTLED: A RUN CUT NOW LEAVES NOTHING OUT"
 
 
@@ -8834,7 +9222,7 @@ def cut_twice(vm, via):
         vm.expect("MIND> ", timeout=120)
         if cut == 0:
             log = vm.command("dmesg -s init", raw=True)
-            require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: ")
+            require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH LEAVES OUT: ")
             assert "[INIT] SAFE START:" not in log, log[-2000:]
 
 
@@ -9453,15 +9841,15 @@ def camera_check(vm):
     # says so; Esc ends it.
     require(vm.command("camera -c 1 -s data/cam1.bmp", timeout=30), "camera: camera 1: the video gateway lists one camera, number 0")
     vm.send("camera -c 0\n")
-    vm.expect("[CAMERA] OPENED test pattern 320X240 AT 10/S", timeout=30)
+    vm.expect("[CAMERA] OPENED test pattern 640X480 AT 30/S: MODE 0 (OF 0 TO 2), 640x480 at 30/s SYNTHETIC", timeout=30)
     since = len(vm.log)
     vm.hmp("sendkey n")
     vm.serial(enter=False)
     vm.logged("[CAMERA] ONE CAMERA ONLY: test pattern", since)
-    # 158-APP-0152: the pattern's three modes (video.wit 1.1): 640x480 at 30, 320x240 at 10, 160x120 at 5. Opened at
-    # 320x240 at 10 it is mode 1; m steps on to mode 2, round to 0, and Shift+m back, each at its own size.
-    for keys, line in (("m", "160X120 AT 5/S: MODE 2 (OF 0 TO 2), 160x120 at 5/s SYNTHETIC"), ("m", "640X480 AT 30/S: MODE 0 (OF 0 TO 2), 640x480 at 30/s SYNTHETIC"),
-                       ("shift-m", "160X120 AT 5/S: MODE 2 (OF 0 TO 2), 160x120 at 5/s SYNTHETIC")):
+    # 158-APP-0152: the pattern's three modes (video.wit 1.1): 640x480 at 30, 320x240 at 10, 160x120 at 5. The largest is
+    # opened, mode 0 (267-APP-0282); m steps on to modes 1 and 2 and round to 0, and Shift+m back, each at its own size.
+    for keys, line in (("m", "320X240 AT 10/S: MODE 1 (OF 0 TO 2), 320x240 at 10/s SYNTHETIC"), ("m", "160X120 AT 5/S: MODE 2 (OF 0 TO 2), 160x120 at 5/s SYNTHETIC"),
+                       ("m", "640X480 AT 30/S: MODE 0 (OF 0 TO 2), 640x480 at 30/s SYNTHETIC"), ("shift-m", "160X120 AT 5/S: MODE 2 (OF 0 TO 2), 160x120 at 5/s SYNTHETIC")):
         since = len(vm.log)
         vm.hmp(f"sendkey {keys}")
         vm.serial(enter=False)
@@ -9652,8 +10040,10 @@ def camera_sound_check(vm, heard=None):
     or silence at its rate where the host cannot give one): 3 s of frames and as much sound, lined up with the first frame, its drift said; `camera
     -f` leaves a whole file as it is; a recording killed before its end is given its index again up to its last whole
     chunk. The drift is the device's: with the tone (`heard`, what QEMU read of it) the host measures how fast the
-    device went, and the drift must be what that pace gives over the time camera measured it, within 500 ms. Returns
-    what the summary says of the two files and the device's pace."""
+    device went, and the drift must be what that pace gives over the time camera measured it, within 500 ms. An overflow
+    of the gateway takes a part of it away: camera puts as much silence there as brings the sound back to the clock, so
+    what is left is the pace's since the last of them, from none to all of it. Returns what the summary says of the two
+    files and the device's pace."""
     if "[-a]" not in vm.command("camera --help", timeout=30):
         print("SKIP: camera's sound: this tree's camera records no sound (205-APP-0196)", flush=True)
         return None
@@ -9666,8 +10056,11 @@ def camera_sound_check(vm, heard=None):
     pictures, size, samples, rate, chunks, overflows = int(got[1]), int(got[2]), int(got[3]), int(got[4]), int(got[5]), int(got[6])
     lost, began, drift, over = float(got[7] or 0), float(got[8]), float(got[9]), float(got[10])
     # The sound as long as the frames, whatever the gateway dropped while the slow TCG encoder ran (silence in its place),
-    # and its drift the device's: none from silence at its rate, the tone's hurried pace over the time measured.
-    assert samples == 3 * rate and chunks >= 3 and abs(began) < 1000 and abs(drift - (pace - 1) * over) < 500 and (lost > 0) == (overflows > 0), (got.groups(), pace)
+    # and its drift the device's: none from silence at its rate, the tone's hurried pace over the time measured, or over
+    # the part of it after the last overflow. What a fast device dropped may be less than it was ahead by: then none is missing.
+    hurried = (pace - 1) * over
+    drifts = (min(0, hurried) - 500, max(0, hurried) + 500) if overflows else (hurried - 500, hurried + 500)
+    assert samples == 3 * rate and chunks >= 3 and abs(began) < 1000 and drifts[0] < drift < drifts[1] and (lost == 0 or overflows > 0), (got.groups(), pace)
     require(vm.service_logs("audio_gw", "CAPTURE STOPPED"), "[AUDIO] CAPTURE STARTED FOR PID")
     whole = vm.command("camera -f data/sound.avi", timeout=60)
     require(whole, f"[CAMERA] WHOLE data/sound.avi: 30 FRAMES ({pictures} PICTURES), {chunks} SOUND BLOCKS ({samples} SAMPLES AT {rate} HZ), {size} BYTES; NOTHING TO REPAIR")
@@ -10153,7 +10546,8 @@ def vfs_suite(args):
         try:
             require(vm.command("cat data/notes.txt"), "line one")
             # With the screenshot, the recording, and the camera's still and video.
-            require(vm.command("ls data"), f"8 ENTRIES, 7 FILES, {15 + size + len(avi_file) + len(half) + len(mtype('data/cam.bmp')) + len(mtype('data/cam.avi'))} BYTES")
+            # data/media/ from screenshot, data/photos/ and data/videos/ from camera (267-APP-0282).
+            require(vm.command("ls data"), f"10 ENTRIES, 7 FILES, {15 + size + len(avi_file) + len(half) + len(mtype('data/cam.bmp')) + len(mtype('data/cam.avi'))} BYTES")
             # Three screenshots and a recording, and PrintScreen's on x86.
             shots = 5 if args.arch == "x86_64" else 4
             require(vm.command("ls data/media"), f"{shots} ENTRIES, {shots} FILES, ")
@@ -10469,10 +10863,10 @@ def edit_check(vm):
     time.sleep(.3)
     screen = screen_text(vm)
     vm.serial()
-    keys(b"\x1b[15~", "DIALOG=NONE")  # F5 is bound to nothing: a fresh state line (serial() may drop the last one)
+    keys(b"\x1b[24~", "DIALOG=NONE")  # F12 is bound to nothing: a fresh state line (serial() may drop the last one)
     assert canon("ram:hello.txt") in screen[0] and canon("Ln 2 Col 9") in screen[0] and canon("INS") in screen[0], screen[0]
     assert screen[1].startswith(canon("Hello, мир")) and screen[2].startswith(canon("строка 2")), screen[1:3]
-    assert canon("2Save") in screen[-1] and canon("10Quit") in screen[-1], screen[-1]
+    assert canon("2Save") in screen[-1] and canon("3Open") in screen[-1] and canon("10Quit") in screen[-1], screen[-1]
     assert any(canon("Ctrl+U or Alt+Backspace: undo") in row for row in screen), screen
     keys(f2, "[EDIT] SAVED 28 BYTES TO ram:hello.txt")
     leave(f10, "[EDIT] DONE")
@@ -10498,7 +10892,7 @@ def edit_check(vm):
         keys(shift_f2, "DIALOG=SAVEAS")
         keys(b"\x7f" * 16, "DIALOG=SAVEAS")
         keys(outside, "DIALOG=SAVEAS")
-        keys(b"\r", "[EDIT] NOT SAVED denied: the editor may change only its file's directory")
+        keys(b"\r", "[EDIT] NOT SAVED denied: only the file's directory may be changed")
     leave(f10, "[EDIT] DONE")
     # A file with CR LF line endings keeps them; a new line gets one too.
     assert "BYTES=15 LINES=3 MODIFIED=0" in start("data/crlf.txt")
@@ -10518,7 +10912,7 @@ def edit_check(vm):
     keys(b"\r", "[EDIT] NOT SAVED denied")
     leave(f10, "[EDIT] DONE")
     require(vm.command("ls ram:"), "1 ENTRIES, 1 FILES")
-    require(vm.command("ls data"), "2 ENTRIES, 2 FILES, 59 BYTES")
+    require(vm.command("ls data"), f"4 ENTRIES, 4 FILES, {59 + sum((ROOT / f'tests/data/calc/libreoffice.{kind}').stat().st_size for kind in ('ods', 'xlsx'))} BYTES")  # those for calc
     # T4: a Rust file in its language's colours on the classic blue, pixel for pixel: keyword, plain text, comment.
     require(vm.command("write ram:colour.rs fn main() // note"), "WROTE 18 BYTES")  # no braces: msh would read them
     start("ram:colour.rs")
@@ -10550,6 +10944,481 @@ def edit_check(vm):
     print("PASS: edit: Latin and Cyrillic text saved on ram: and in data/ (F2, the unsaved-changes dialog), read back; CRLF kept; a boot file opens read-only; the editor's client is confined to its file's directory; a Rust file in its colours; a save leaves an existing name.tmp alone", flush=True)
 
 
+def edit_files_check(vm):
+    """257-APP-0285: several files in `edit`: one opened from the list of the first one's directory and one from a
+    directory in it, two panes beside each other with text copied from one to the other, a file closed, and changes in
+    two files saved on the way out."""
+    def keys(data, text):
+        vm.send_bytes(data)
+        return status_line(vm, text)
+    def leave(data, text):
+        vm.send_bytes(data)
+        require(vm.expect("EXITED. SHELL RESUMED."), text)
+        time.sleep(.1); vm.collect(); vm.output = ""
+    f3, f5, f6, f8, f10, f12 = b"\x1bOR", b"\x1b[15~", b"\x1b[17~", b"\x1b[19~", b"\x1b[21~", b"\x1b[24~"  # F12 does nothing: a fresh state line
+    require(vm.command("mkdir data/lists"), "MIND> ")
+    require(vm.command("write data/one.txt first file"), "WROTE")
+    require(vm.command("write data/lists/two.txt second file"), "WROTE")
+    # A directory instead of a file: its names are listed, those that hold what is typed.
+    vm.send_bytes(b"edit data/\n")
+    status_line(vm, "[EDIT] READY")
+    keys(f12, "DIALOG=OPEN")
+    keys(b"one", "DIALOG=OPEN")
+    keys(b"\r", "[EDIT] OPENED")
+    keys(f12, "BYTES=11 LINES=2 MODIFIED=0 DIALOG=NONE")
+    # Another from the directory in it, beside the first.
+    keys(f5, "PANE=1 BESIDE")
+    keys(f6, "PANE=2 BESIDE")
+    keys(f3, "DIALOG=OPEN")
+    keys(b"\r", "NAMES IN data/lists")
+    keys(f12, "DIALOG=OPEN")
+    keys(b"two\r", "[EDIT] OPENED")
+    keys(f12, "FILE=2/2 PANE=2 BESIDE")
+    keys(b"\x1b[1;6F", "LINE=2 COL=1 ")  # Ctrl+Shift+End: all of it, copied and put at the end of the first file
+    keys(b"\x03", "[EDIT] COPIED 12 BYTES")
+    keys(f6, "FILE=1/2 PANE=1 BESIDE")
+    keys(b"\x1b[1;5F", "LINE=2 COL=1")
+    keys(b"\x16", "[EDIT] PASTED 12 BYTES")
+    keys(f12, "LINE=3 COL=1 BYTES=23 LINES=3 MODIFIED=1")
+    keys(f6, "FILE=2/2 PANE=2 BESIDE")
+    keys(b"\x1b[1;5F", "LINE=2 COL=1")
+    keys(b"!", "BYTES=13 LINES=2 MODIFIED=1")
+    time.sleep(.3)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    half = len(screen[0]) // 2 + 1  # where the second pane starts, past the line between them
+    assert screen[1].startswith(canon(" one.txt*   two.txt* ")), screen[1]
+    assert canon("3:1 one.txt*") in screen[2][:half] and canon("2:2 two.txt*") in screen[2][half:], screen[2]
+    assert screen[3].startswith(canon("first file")) and screen[4].startswith(canon("second file")) and canon("second file") in screen[3][half - 1:] and canon("!") in screen[4][half - 1:], screen[3:5]
+    # A place outside the directory is refused, and the editor goes on.
+    keys(f3, "DIALOG=OPEN")
+    keys(b"ram:x.txt\r", "[EDIT] CANNOT OPEN")
+    keys(f12, "DIALOG=NONE MENU=0 FILE=2/2 PANE=2 BESIDE")
+    keys(f10, "DIALOG=UNSAVED")
+    keys(b"\r", "[EDIT] SAVED 13 BYTES TO data/lists/two.txt")
+    keys(f12, "FILE=1/2 PANE=2 BESIDE")
+    leave(b"\r", "[EDIT] SAVED 23 BYTES TO data/one.txt")
+    require(vm.command("cat data/one.txt"), "second file")
+    require(vm.command("cat data/lists/two.txt"), "!")
+    # A file alone in the editor: closed, it ends the editor.
+    vm.send_bytes(b"edit data/one.txt\n")
+    status_line(vm, "[EDIT] READY")
+    leave(f8, "[EDIT] DONE")
+    print("PASS: edit's files (257-APP-0285): a directory listed and a file chosen by typing, another from a directory in it, two panes, text copied from one file to the other, both saved on the way out; a file outside the directory refused", flush=True)
+
+
+def edit_search_check(vm):
+    """257-APP-0286: `edit` replaces what a regular expression finds, with its groups: all at once, undone in one step,
+    then place by place; an expression that is wrong stays in the dialog."""
+    def keys(data, text):
+        vm.send_bytes(data)
+        return status_line(vm, text)
+    def leave(data, text):
+        vm.send_bytes(data)
+        require(vm.expect("EXITED. SHELL RESUMED."), text)
+        time.sleep(.1); vm.collect(); vm.output = ""
+    f2, ctrl_f7, f10 = b"\x1bOQ", b"\x1b[18;5~", b"\x1b[21~"
+    for name in ("pairs", "asked"): require(vm.command(f"write data/{name}.txt width = 80, height = 25, depth = 7"), "WROTE 35 BYTES")
+    vm.send_bytes(b"edit data/pairs.txt\n")
+    status_line(vm, "[EDIT] READY")
+    # Tab goes from the second line over capitals and words to the third option, the expression. Its ) is missing.
+    keys(ctrl_f7, "DIALOG=REPLACE")
+    keys(rb"(\w+) = (\d+" + b"\r", "DIALOG=REPLACE")
+    keys(b"$2 -> $1\t\t\t \r", "DIALOG=REPLACE")
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    assert any(canon("a ( without its )") in line for line in screen) and any(canon("[x] Regular expression") in line for line in screen), screen
+    keys(b"\x1b[F)\r", "DIALOG=REPLACE")
+    keys(b"\r", "BYTES=38 LINES=2 MODIFIED=1 DIALOG=NONE")
+    keys(f2, "[EDIT] SAVED 38 BYTES TO data/pairs.txt")
+    keys(b"\x15", "BYTES=35 LINES=2 MODIFIED=1")  # Ctrl+U: all of them taken back in one step
+    keys(f10, "DIALOG=UNSAVED")
+    leave(b"\x1b[C\r", "[EDIT] DONE")
+    require(vm.command("cat data/pairs.txt"), "80 -> width, 25 -> height, 7 -> depth")
+    # Place by place: the first left, the second changed, the rest left.
+    vm.send_bytes(b"edit data/asked.txt\n")
+    status_line(vm, "[EDIT] READY")
+    keys(ctrl_f7, "DIALOG=REPLACE")
+    keys(rb"\d+" + b"\r", "DIALOG=REPLACE")
+    keys(b"[$0]\t\t\t \t \r", "DIALOG=ASK")
+    keys(b"n", "COL=24 BYTES=35 LINES=2 MODIFIED=0 DIALOG=ASK")
+    keys(b"y", "BYTES=37 LINES=2 MODIFIED=1 DIALOG=ASK")
+    keys(b"s", "DIALOG=NONE")
+    keys(f10, "DIALOG=UNSAVED")
+    leave(b"\r", "[EDIT] SAVED 37 BYTES TO data/asked.txt")
+    require(vm.command("cat data/asked.txt"), "width = 80, height = [25], depth = 7")
+    print("PASS: edit's search (257-APP-0286): a regular expression with groups replaced in all places and undone in one step, then place by place; a wrong one explained in the dialog", flush=True)
+
+
+def edit_across_check(vm):
+    """257-APP-0287: `edit` finds a line in the files of a directory and goes to it, in a file that is open and in one
+    that is not; and the lines found stay for another look."""
+    def keys(data, text):
+        vm.send_bytes(data)
+        return status_line(vm, text)
+    def leave(data, text):
+        vm.send_bytes(data)
+        require(vm.expect("EXITED. SHELL RESUMED."), text)
+        time.sleep(.1); vm.collect(); vm.output = ""
+    shift_f3, alt_f3, f10, f12 = b"\x1b[13;2~", b"\x1b[13;3~", b"\x1b[21~", b"\x1b[24~"
+    # The files the checks before this one left in data/: one.txt and lists/two.txt have "second".
+    vm.send_bytes(b"edit data/one.txt\n")
+    status_line(vm, "[EDIT] READY")
+    keys(shift_f3, "DIALOG=ACROSS")
+    keys(b"SECOND\t*.txt", "DIALOG=ACROSS")
+    vm.send_bytes(b"\r")
+    line = status_line(vm, "STATE=DONE", timeout=60, whole=True)
+    assert "DIALOG=FOUND" in line and "PLACE=1/2 " in line, line
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    for row in (" lists/two.txt:1: second file", " one.txt:2: second file", "2 lines in 2 of "): assert any(canon(row) in line for line in screen), (row, screen)
+    keys(b"\r", "LINE=2 COL=7 BYTES=23 LINES=3 MODIFIED=0 DIALOG=NONE")
+    # The second line found is in a file not open yet: it is opened beside this one, what was found selected.
+    keys(alt_f3, "PLACE=1/2 ")
+    keys(b"\x1b[B", "PLACE=2/2 ")
+    keys(b"\r", "[EDIT] OPENED")
+    keys(f12, "LINE=1 COL=7 BYTES=13 LINES=2 MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2")
+    leave(f10, "[EDIT] DONE")
+    print("PASS: edit's search across files (257-APP-0287): two lines found in the files of a directory and one in it, each gone to, a file not open yet opened", flush=True)
+
+
+def edit_large_check(args):
+    """257-APP-0285: a text of nearly 8 MiB, one of four million empty lines beside it, and a save of the first: it
+    is written a part at a time, where the editor used to run out of memory. 257-APP-0286: all its lines changed by an
+    expression, taken back and changed again."""
+    with tempfile.TemporaryDirectory(prefix="smoke-edit-large-", dir=ROOT / IMAGE) as temp:
+        text = b"".join(b"line %06d of a large file, as wide as a page\n" % n for n in range(165_000))
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/large.txt": text, "data/lines.txt": b"\n" * (4 << 20)}, megabytes=120)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            vm.send_bytes(b"edit data/large.txt\n")
+            line = status_line(vm, "[EDIT] READY", timeout=60)
+            assert f"BYTES={len(text)} LINES=165001 " in line, line
+            vm.send_bytes(b"\x1bOR")
+            status_line(vm, "DIALOG=OPEN")
+            vm.send_bytes(b"lines.txt\r")
+            status_line(vm, f"[EDIT] OPENED {4 << 20} BYTES", timeout=60)
+            vm.send_bytes(b"\x1b[24~")  # F12 does nothing: a fresh state line
+            status_line(vm, f"LINES={(4 << 20) + 1} MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2")
+            vm.send_bytes(b"\x1bOS\x1b[A\r")  # the list of open files: the one before
+            status_line(vm, "FILE=1/2")
+            vm.send_bytes(b">")
+            status_line(vm, f"BYTES={len(text) + 1} ")
+            # Every line changed by an expression (257-APP-0286), taken back, and changed again.
+            vm.send_bytes(b"\x1b[18;5~")
+            status_line(vm, "DIALOG=REPLACE")
+            vm.send_bytes(rb"line (\d+) of a (\w+)" + b"\r$1: $2\t\t\t ")
+            time.sleep(1)
+            began = time.monotonic()
+            vm.send_bytes(b"\r")
+            changed = text.replace(b"line ", b"").replace(b" of a", b":")
+            status_line(vm, f"BYTES={len(changed) + 1} LINES=165001 ", timeout=300)
+            took = time.monotonic() - began
+            vm.send_bytes(b"\x15")
+            status_line(vm, f"BYTES={len(text) + 1} LINES=165001 ", timeout=60)
+            vm.send_bytes(b"\x19")
+            status_line(vm, f"BYTES={len(changed) + 1} LINES=165001 ", timeout=60)
+            vm.send_bytes(b"\x1bOQ")
+            status_line(vm, f"[EDIT] SAVED {len(changed) + 1} BYTES", timeout=120)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        saved = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/large.txt"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert saved == b">" + changed, len(saved)
+    print(f"PASS: edit's large files (257-APP-0285): 7.4 MiB and four million lines open together, every line of the first changed by an expression ({took:.0f} s), taken back, changed again and saved byte for byte", flush=True)
+
+
+def calc_check(vm):
+    """259-APP-0289: `calc`: a small table typed in, its sums, references that go along with a copy, a fill, dates, a second
+    sheet, undo and redo, the system clipboard, and leaving a changed book only when told to."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f2, f5, f6, f8, f10 = b"\x1bOQ", b"\x1b[15~", b"\x1b[17~", b"\x1b[19~", b"\x1b[21~"
+    up, down, right, left = b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D"
+    ctrl = lambda letter: bytes([ord(letter) & 31])
+    vm.send_bytes(b"calc\n")
+    line = status_line(vm, "[CALC] READY", timeout=20)
+    assert "SHEET=Sheet1 AT=A1 SELECTED=A1 SHOWN= TYPED= UNDO=0/0" in line, line
+    keys(b"Item\tPrice\tCount\tSum\rTea\t2.5\t4\t=B2*C2\rCoffee\t7.25\t2\r", "AT=A4 SELECTED=A4 SHOWN= TYPED= UNDO=11/0")
+    # A formula goes along with its copy; another one takes the cells pointed at by arrows.
+    keys(f5 + b"d2\r", "AT=D2 SELECTED=D2 SHOWN=10 TYPED==B2*C2")
+    keys(ctrl("c"), "[CALC] COPIED 2 BYTES TO THE CLIPBOARD")
+    keys(down + ctrl("v"), "AT=D3 SELECTED=D3 SHOWN=14.5 TYPED==B3*C3")
+    assert "PASTED 2 BYTES FROM THE CLIPBOARD" in vm.log
+    keys(down + b"=SUM(" + up, "ENTRY==SUM(D3")
+    keys(b"\x1b[1;2A", "ENTRY==SUM(D2:D3")
+    keys(b")\r", "AT=D5")
+    keys(up, "AT=D4 SELECTED=D4 SHOWN=24.5 TYPED==SUM(D2:D3) UNDO=13/0 CHANGED")
+    # A change is computed at once; undone and done again.
+    keys(f5 + b"C2\r" + b"40\r", "AT=C3")
+    keys(f5 + b"d4\r", "SHOWN=114.5 TYPED==SUM(D2:D3)")
+    keys(ctrl("u"), "AT=C2 SELECTED=C2 SHOWN=4 TYPED=4 UNDO=13/1")
+    keys(f5 + b"d4\r", "SHOWN=24.5")
+    keys(ctrl("y"), "AT=C2 SELECTED=C2 SHOWN=40 TYPED=40 UNDO=14/0")
+    keys(f5 + b"d4\r", "SHOWN=114.5")
+    # A second sheet with a formula of the first; days filled down.
+    keys(b"\x1b[20~" + right * 3 + b"\r", "DIALOG=FORM")
+    keys(b"\r", "SHEET=Sheet2 AT=A1")
+    keys(b"=Sheet1!D4*2\r" + up, "SHOWN=229 TYPED==Sheet1!D4*2")
+    keys(right + b"2026-12-30\r" + f5 + b"B1:B4\r", "SELECTED=B1:B4 SHOWN=2026-12-30")
+    # From the menu: a serial line has no Alt+D.
+    keys(b"\x1b[20~" + right * 2 + down * 6 + b"\r" + f5 + b"B4\r", "AT=B4 SELECTED=B4 SHOWN=2027-01-02 TYPED=2027-01-02")
+    keys(f6, "SHEET=Sheet1 AT=D4")
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    for text in ("Coffee", "7.25", "114.5", "=SUM(D2:D3)", "Sheet1   Sheet2"): assert any(canon(text) in line for line in screen), (text, screen)
+    # A wrong formula stays to be mended; a changed book is left only when told to.
+    keys(f5 + b"A9\r=1+*2\r", "ENTRY==1+*2 WRONG=")
+    keys(b"\x1b", "AT=A9 SELECTED=A9 SHOWN= TYPED= ")
+    keys(f10, "DIALOG=UNSAVED")
+    keys(b"\x1b", "SHEET=Sheet1 AT=A9 SELECTED=A9 SHOWN= TYPED= ")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    print("PASS: calc (259-APP-0289): a table typed in and computed, a formula copied through the system clipboard with its references, cells pointed at, a change computed at once, undone and done again, a second sheet, days filled down, a wrong formula mended, a changed book left only when told to", flush=True)
+
+
+def calc_files_check(vm):
+    """259-APP-0291: `calc` with files on a real disk: a new one saved and read again, a copy of one sheet's values as CSV,
+    LibreOffice's file from the list with what of it is not shown, and a changed book saved on the way out."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f3, f4, f5, f10, save_as = b"\x1bOR", b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[14;2~"
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/costs.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "UNDO=0/0 FILE=data/costs.ods SAID=A new file" in line, line
+    keys(b"Tea\t2.5\t4\t=B1*C1\rCoffee\t7.25\t2\t=B2*C2\r\t\t\t=SUM(D1:D2)\r", "AT=A4 SELECTED=A4 SHOWN= TYPED= UNDO=9/0 CHANGED FILE=data/costs.ods")
+    keys(f4, "UNDO=9/0 FILE=data/costs.ods SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/costs.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "SHEET=Sheet1 AT=A4 " in line and "FILE=data/costs.ods" in line and "SAID" not in line, line
+    keys(f5 + b"d3\r", "SHOWN=24.5 TYPED==SUM(D1:D2) UNDO=0/0 FILE=data/costs.ods")
+    # The values as CSV are a copy; then another file, with things calc has not.
+    keys(save_as, "DIALOG=SAVEAS")
+    keys(b"\x7f" * len("ods") + b"csv\r", "DIALOG=LOSES")
+    keys(b"\r", "FILE=data/costs.ods SAID=A copy in costs.csv")
+    keys(f3, "DIALOG=OPEN")
+    keys(b"their\r", "FILE=data/their.ods SAID=Not shown, and lost if it is saved here: ")
+    keys(f3, "DIALOG=OPEN")
+    keys(b"costs.c\r", "SHOWN=Tea TYPED=Tea UNDO=0/0 FILE=data/costs.csv SAID=Text parted by commas, in UTF-8")
+    # Changed, and saved when it is left.
+    keys(f5 + b"b1\r3\r", "AT=B2")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(b"\r")
+    leave()
+    print("PASS: calc's files (259-APP-0291): a new .ods saved on a FAT disk and read again with its formulas and its cursor, one sheet's values copied as CSV, LibreOffice's file opened from the list with what of it is not shown, a changed CSV saved on the way out")
+
+
+def calc_table_check(vm):
+    """259-APP-0292: `calc`'s sorting and filters: a table sorted by a column with its totals left in place, the rows of one
+    value shown and summed, both kept by the file, and all rows shown again."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f4, f5, f10, right, down = b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[C", b"\x1b[B"
+    data_menu = b"\x1b[20~" + right * 5
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/table.ods\n")
+    status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    keys(b"Name\tPrice\rTea\t2.5\rMilk\t1\rBread\t3\rTea\t2\rTotal\t=SUBTOTAL(9,B2:B5)\r", "AT=A7 SELECTED=A7 SHOWN= TYPED= UNDO=12/0")
+    keys(f5 + b"b3\r", "AT=B3 SELECTED=B3 SHOWN=1 ")
+    keys(data_menu + b"\r", "DIALOG=FORM")
+    keys(b"\r", "AT=B3 SELECTED=B3 SHOWN=2 TYPED=2 UNDO=13/0 CHANGED FILE=data/table.ods SAID=4 rows of A1:B5 are in order by B")
+    # Alt+Down puts the filter on; what is typed is looked for among the names, and Enter takes what is seen.
+    keys(f5 + b"a3\r", "AT=A3 SELECTED=A3 SHOWN=Tea ")
+    keys(b"\x1b[1;3B", "ROWS=4/4 FILE=data/table.ods DIALOG=FILTER")
+    keys(b"tea\r", "ROWS=2/4 FILE=data/table.ods SAID=2 of 4 rows are shown")
+    keys(f5 + b"b6\r", "AT=B6 SELECTED=B6 SHOWN=4.5 ")
+    keys(f4, "ROWS=2/4 FILE=data/table.ods SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/table.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=B6 SELECTED=B6 SHOWN=4.5 " in line and "UNDO=0/0 ROWS=2/4 FILE=data/table.ods" in line and "SAID" not in line, line
+    keys(data_menu + down * 5 + b"\r", "SHOWN=8.5 TYPED==SUBTOTAL(9,B2:B5) UNDO=1/0 CHANGED ROWS=4/4")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    leave()
+    print("PASS: calc's tables (259-APP-0292): rows sorted by a column with the line of totals left where it was, the rows of one name shown and summed, the filter kept by the .ods file and read again, all rows shown", flush=True)
+
+
+def calc_looks_check(vm):
+    """259-APP-0293: how cells look in `calc`: bold by a key, a place and colours from the dialog for cells that look in two
+    ways, taken back and done again, kept by the file; a copy as CSV says that it has none of it."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f4, f5, f10, down, right, look, save_as = b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[B", b"\x1b[C", b"\x1b[19;2~", b"\x1b[14;2~"
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/looks.ods\n")
+    status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    keys(b"Name\tPrice\rTea\t2.5\r", "AT=A3 SELECTED=A3 SHOWN= TYPED= UNDO=4/0")
+    keys(f5 + b"a1:b1\r" + b"\x02", "AT=A1 SELECTED=A1:B1 SHOWN=Name TYPED=Name UNDO=5/0 CHANGED LOOK=bold FILE=data/looks.ods")
+    # Right, red, on light yellow; what is bold stays so.
+    keys(f5 + b"a1:b2\r" + look, "DIALOG=FORM")
+    keys(down * 2 + b"r" + down + b"r" + down + b"llll\r", "SELECTED=A1:B2 SHOWN=Name TYPED=Name UNDO=6/0 CHANGED LOOK=bold, right, red on light yellow FILE=data/looks.ods")
+    keys(b"\x15", "UNDO=5/1 CHANGED LOOK=bold FILE=data/looks.ods")
+    keys(b"\x19", "UNDO=6/0 CHANGED LOOK=bold, right, red on light yellow FILE=data/looks.ods")
+    keys(f5 + b"b2\r", "AT=B2 SELECTED=B2 SHOWN=2.5 TYPED=2.5 UNDO=6/0 CHANGED LOOK=right, red on light yellow FILE=data/looks.ods")
+    keys(f4, "LOOK=right, red on light yellow FILE=data/looks.ods SAID=Saved")
+    keys(save_as, "DIALOG=SAVEAS")
+    keys(b"\x7f" * len("ods") + b"csv\r", "DIALOG=LOSES")
+    keys(b"\x1b", "UNDO=6/0 LOOK=right, red on light yellow FILE=data/looks.ods")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/looks.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=B2 SELECTED=B2 SHOWN=2.5 TYPED=2.5 UNDO=0/0 LOOK=right, red on light yellow FILE=data/looks.ods" in line and "SAID" not in line, line
+    keys(f5 + b"a1\r", "SHOWN=Name TYPED=Name UNDO=0/0 LOOK=bold, right, red on light yellow FILE=data/looks.ods")
+    # A whole column bold and a whole row on light yellow (259-APP-0294): what is typed far down has the column's look.
+    keys(f5 + b"c:c\r" + b"\x02", "AT=C1 SELECTED=C:C SHOWN= TYPED= UNDO=1/0 CHANGED LOOK=bold FILE=data/looks.ods")
+    keys(f5 + b"5:5\r" + look, "DIALOG=FORM")
+    keys(down * 4 + b"llll\r", "AT=A5 SELECTED=5:5 SHOWN= TYPED= UNDO=2/0 CHANGED LOOK=on light yellow FILE=data/looks.ods")
+    keys(f5 + b"c900\r" + b"7\r", "AT=C901 SELECTED=C901 SHOWN= TYPED= UNDO=3/0 CHANGED LOOK=bold FILE=data/looks.ods")
+    keys(f5 + b"c5\r", "AT=C5 SELECTED=C5 SHOWN= TYPED= UNDO=3/0 CHANGED LOOK=bold, on light yellow FILE=data/looks.ods")
+    keys(b"\x15" * 2, "UNDO=1/2 CHANGED FILE=data/looks.ods SAID=Undone")
+    keys(b"\x19" * 2, "UNDO=3/0 CHANGED LOOK=bold FILE=data/looks.ods SAID=Done again")
+    keys(f4, "UNDO=3/0 LOOK=bold FILE=data/looks.ods SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/looks.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=C900 SELECTED=C900 SHOWN=7 TYPED=7 UNDO=0/0 LOOK=bold FILE=data/looks.ods" in line and "SAID" not in line, line
+    keys(f5 + b"c1048576\r", "AT=C1048576 SELECTED=C1048576 SHOWN= TYPED= UNDO=0/0 LOOK=bold FILE=data/looks.ods")
+    keys(f5 + b"xfd5\r", "AT=XFD5 SELECTED=XFD5 SHOWN= TYPED= UNDO=0/0 LOOK=on light yellow FILE=data/looks.ods")
+    keys(f5 + b"b2\r", "SHOWN=2.5 TYPED=2.5 UNDO=0/0 LOOK=right, red on light yellow FILE=data/looks.ods")
+    vm.send_bytes(f10)
+    leave()
+    print("PASS: calc's looks (259-APP-0293, 0294): bold by a key, a place and colours from the dialog with what was bold left so, a whole column and a whole row to the sheet's end, undone and done again, kept by the .ods file and read again", flush=True)
+
+
+def calc_rules_check(vm):
+    """259-APP-0296: `calc`'s formats by conditions: cells red above a number, bars of the numbers, both as what is typed
+    changes, kept by the file and read again, taken back and done again, and one taken away in the list."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f4, f5, f10, up, down, right, home, end = b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[F"
+    rules = b"\x1b[20~" + right * 4 + down * 4 + b"\r"
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/rules.ods\n")
+    status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    keys(b"5\r12\r20\r", "AT=A4 SELECTED=A4 SHOWN= TYPED= UNDO=3/0")
+    keys(f5 + b"a1:a3\r", "AT=A1 SELECTED=A1:A3 ")
+    keys(rules, "DIALOG=RULES")
+    keys(b"\r", "DIALOG=CONDITIONS")
+    keys(b"\r", "DIALOG=FORM")
+    keys(b"10\r", "AT=A1 SELECTED=A1:A3 SHOWN=5 TYPED=5 UNDO=4/0 CHANGED FILE=data/rules.ods")
+    keys(f5 + b"a2\r", "AT=A2 SELECTED=A2 SHOWN=12 TYPED=12 UNDO=4/0 CHANGED WORN=red on light red FILE=data/rules.ods")
+    keys(b"1\r" + f5 + b"a2\r", "AT=A2 SELECTED=A2 SHOWN=1 TYPED=1 UNDO=5/0 CHANGED FILE=data/rules.ods")
+    # Bars for the same cells, from 0 to the largest.
+    keys(f5 + b"a1:a3\r", "AT=A1 SELECTED=A1:A3 ")
+    keys(rules, "DIALOG=RULES")
+    keys(home + b"\r", "DIALOG=CONDITIONS")
+    keys(end + up * 3 + b"\r", "DIALOG=FORM")
+    keys(b"\r", "AT=A1 SELECTED=A1:A3 SHOWN=5 TYPED=5 UNDO=6/0 CHANGED BAR=0-25% ")
+    keys(f5 + b"a3\r", "AT=A3 SELECTED=A3 SHOWN=20 TYPED=20 UNDO=6/0 CHANGED WORN=red on light red BAR=0-100% ")
+    keys(b"\x15" * 2, "UNDO=4/2 CHANGED WORN=red on light red FILE=data/rules.ods SAID=Undone")
+    keys(b"\x19" * 2, "AT=A1 SELECTED=A1:A3 SHOWN=5 TYPED=5 UNDO=6/0 CHANGED BAR=0-25% ")
+    keys(f5 + b"a3\r", "AT=A3 SELECTED=A3 SHOWN=20 ")
+    keys(f4, "SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/rules.ods\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=A3 SELECTED=A3 SHOWN=20 TYPED=20 UNDO=0/0 WORN=red on light red BAR=0-100% " in line and "SAID" not in line, line
+    # The bars are the first in the list, and the other rule stays when they go.
+    keys(rules, "DIALOG=RULES")
+    keys(b"\x1b[3~", "UNDO=1/0 CHANGED WORN=red on light red FILE=data/rules.ods DIALOG=RULES")
+    keys(b"\x1b", "AT=A3 SELECTED=A3 SHOWN=20 TYPED=20 UNDO=1/0 CHANGED WORN=red on light red FILE=data/rules.ods")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    leave()
+    print("PASS: calc's formats by conditions (259-APP-0296): cells above a number in a look of their own and bars of the numbers from the dialogs, gone when another number is typed, undone and done again, kept by the .ods file and read again, one taken away in the list", flush=True)
+
+
+def calc_xlsx_check(vm):
+    """259-APP-0297: Excel workbooks in `calc`: LibreOffice's opened with what of it is not shown, a new one saved under
+    that kind of name, and an .ods book with its rules saved as one and read again."""
+    def keys(data, text, timeout=10):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    f4, f5, f10, save_as = b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[14;2~"
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"calc data/their.xlsx\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "SHEET=Main AT=A1 " in line and "FILE=data/their.xlsx SAID=Not shown, and lost if it is saved here: " in line and "merged cells" in line, line
+    keys(f5 + b"d3\r", "SHOWN=14.5 TYPED==B3*C3 UNDO=0/0 FILE=data/their.xlsx")
+    vm.send_bytes(f10)
+    leave()
+    # A new book is what its name says.
+    vm.send_bytes(b"calc data/costs.xlsx\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "UNDO=0/0 FILE=data/costs.xlsx SAID=A new file" in line, line
+    keys(b"Tea\t2.5\t4\t=B1*C1\rCoffee\t7.25\t2\t=B2*C2\r\t\t\t=SUM(D1:D2)\r", "AT=A4 SELECTED=A4 SHOWN= TYPED= UNDO=9/0 CHANGED FILE=data/costs.xlsx")
+    keys(f4, "UNDO=9/0 FILE=data/costs.xlsx SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    # The rules' book under another name: the file that is open is then that one.
+    vm.send_bytes(b"calc data/rules.ods\n")
+    status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    keys(save_as, "DIALOG=SAVEAS")
+    keys(b"\x7f" * len("ods") + b"xlsx\r", "FILE=data/rules.xlsx SAID=Saved")
+    vm.send_bytes(f10)
+    leave()
+    vm.send_bytes(b"calc data/rules.xlsx\n")
+    line = status_line(vm, "[CALC] READY", timeout=20, whole=True)
+    assert "AT=A3 SELECTED=A3 SHOWN=20 TYPED=20 UNDO=0/0 WORN=red on light red BAR=0-100% " in line and "SAID" not in line, line
+    vm.send_bytes(f10)
+    leave()
+    print("PASS: calc's Excel workbooks (259-APP-0297): LibreOffice's .xlsx opened with what of it is not shown, a new one saved with its formulas, an .ods book with formats by conditions saved as .xlsx and read again with them", flush=True)
+
+
+def calc_script_check(vm):
+    """259-APP-0298: `calc` without a screen: values, a sheet as text and a book as another kind of file, asked of the files
+    that the checks before left; what `capture` gives a script is what the program printed."""
+    def told(command, timeout=30):
+        lines = vm.command(command, timeout=timeout).replace("\r", "").split("\n")
+        assert not any("[CALC] READY" in line for line in lines), lines
+        return [line for line in lines[1:-1] if not line.startswith("STARTED PID=")]
+    out = told("calc data/costs.xlsx --line D3 A1:D2 \"=IF(D3>20;\"\"much\"\";0)\" =TODAY()")
+    assert out[:4] == ["24.5", "Tea\t2.5\t4\t10", "Coffee\t7.25\t2\t14.5", "much"], out
+    assert abs((datetime.date.fromisoformat(out[4]) - datetime.date.today()).days) <= 1, out  # the clock's day, whatever the time zones
+    assert told("calc data/their.ods --line --sheets") == ["Main", "Other", "Second sheet"]
+    require(vm.command("calc data/costs.xlsx --line --to tsv > data/said.tsv"), "40 BYTES WRITTEN TO /data/said.tsv")
+    out = told("calc data/their.xlsx --line --to theirs.csv")
+    assert re.fullmatch(r"data/theirs\.csv: \d+ bytes", out[0]) and any(line.startswith("not in it: merged cells") for line in out) and any(line.startswith("not in it: 2 other sheets") for line in out), out
+    assert re.fullmatch(r"data/costs2\.ods: \d+ bytes", told("calc data/costs.xlsx --line --to costs2.ods")[0])
+    assert told("calc data/costs2.ods --line D3 =D3*2") == ["24.5", "49"], "read again"
+    # A script gets the program's lines and nothing of the shell's; an error in a cell ends it.
+    out = vm.command("msh ask.msh", timeout=30).replace("\r", "")
+    assert "\n<24.5>\n" in out and "\n24.5\n#DIV/0!\n" in out and "\nended: calc exited with 1\n" in out, out
+    require(vm.command("calc data/none.ods --line A1"), "ERROR: data/none.ods: ")
+    require(vm.command("calc data/costs2.ods --line --to costs2.ods"), "ERROR: --to takes another file than the one that is read (usage: calc FILE --line ")
+    print("PASS: calc without a screen (259-APP-0298): cells, ranges and formulas printed, a sheet sent to a file as text, a workbook written as .ods and read again, a script given a cell's value alone, an error in a cell said by the exit code", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -10564,9 +11433,24 @@ def edit_suite(args):
         mtools = lambda *command: subprocess.run(list(command), env=MTOOLS_ENV, check=True, capture_output=True).stdout
         mtools("mmd", "-i", part, "::/data")
         mtools("mcopy", "-i", part, str(crlf), "::/data/crlf.txt")
+        mtools("mcopy", "-i", part, str(ROOT / "tests/data/calc/libreoffice.ods"), "::/data/their.ods")
+        mtools("mcopy", "-i", part, str(ROOT / "tests/data/calc/libreoffice.xlsx"), "::/data/their.xlsx")
+        ask = Path(temp) / "ask.msh"
+        ask.write_text('#!msh\nrequires: file\nlet total = capture("calc data/costs2.ods --line D3")?\nprint("<{trim(total)}>")\ncalc data/costs2.ods --line D3 =1/0 or { print("ended: {error}") }\n')
+        mtools("mcopy", "-i", part, str(ask), "::/ask.msh")
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         try:
             edit_check(vm)
+            edit_files_check(vm)
+            edit_search_check(vm)
+            edit_across_check(vm)
+            calc_check(vm)
+            calc_files_check(vm)
+            calc_table_check(vm)
+            calc_looks_check(vm)
+            calc_rules_check(vm)
+            calc_xlsx_check(vm)
+            calc_script_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)
@@ -10575,8 +11459,1126 @@ def edit_suite(args):
         assert mtools("mtype", "-i", part, "::/data/crlf.txt") == "один\r\ntwo\r\nтри\r\n4".encode()
         assert mtools("mtype", "-i", part, "::/readme.txt") == readme.read_bytes()
         names = mtools("mdir", "-b", "-i", part, "::/data").decode().split()
-        assert sorted(n.rsplit("/", 1)[-1] for n in names) == ["crlf.txt", "edit.txt"], names
+        assert sorted(n.rstrip("/").rsplit("/", 1)[-1] for n in names) == ["asked.txt", "costs.csv", "costs.ods", "costs.xlsx", "costs2.ods", "crlf.txt", "edit.txt", "lists", "looks.ods", "one.txt", "pairs.txt", "rules.ods", "rules.xlsx", "said.tsv", "table.ods", "their.ods", "their.xlsx", "theirs.csv"], names
+        assert mtools("mtype", "-i", part, "::/data/one.txt") == b"first file\nsecond file\n"
+        assert mtools("mtype", "-i", part, "::/data/lists/two.txt") == b"second file\n!"
+        # calc's files as other programs see them.
+        assert mtools("mtype", "-i", part, "::/data/costs.csv") == b"Tea,3,4,10\r\nCoffee,7.25,2,14.5\r\n,,,24.5\r\n"
+        with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/costs.ods"))) as book:
+            first, content = book.infolist()[0], book.read("content.xml").decode()
+            assert abs((datetime.date(*first.date_time[:3]) - datetime.date.today()).days) <= 1, first.date_time
+            assert book.testzip() is None and (first.filename, first.compress_type) == ("mimetype", zipfile.ZIP_STORED) and book.read(first) == b"application/vnd.oasis.opendocument.spreadsheet"
+        assert 'table:formula="of:=SUM([.D1:.D2])"' in content and 'office:value="24.5"' in content, content[-1500:]
+        with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/table.ods"))) as book: content = book.read("content.xml").decode()
+        assert content.count('table:visibility="filter"') == 2 and '<table:filter-condition table:field-number="0" table:value="Tea" table:operator="="/>' in content, content[-1500:]
+        with zipfile.ZipFile(io.BytesIO(mtools("mtype", "-i", part, "::/data/costs.xlsx"))) as book:
+            assert book.testzip() is None and book.namelist()[0] == "[Content_Types].xml", book.namelist()
+            sheet, texts = book.read("xl/worksheets/sheet1.xml").decode(), book.read("xl/sharedStrings.xml").decode()
+        assert '<c r="D3"><f>SUM(D1:D2)</f><v>24.5</v></c>' in sheet and "<t>Coffee</t>" in texts, sheet[-1500:]
+        assert mtools("mtype", "-i", part, "::/data/said.tsv") == b"Tea\t2.5\t4\t10\nCoffee\t7.25\t2\t14.5\n\t\t\t24.5\n"
+        for kind in ("ods", "xlsx"): assert mtools("mtype", "-i", part, f"::/data/their.{kind}") == (ROOT / f"tests/data/calc/libreoffice.{kind}").read_bytes()
     print("PASS: edit image: fsck.fat clean; mtools reads the saved files byte for byte; no temporary files left", flush=True)
+
+
+def read_check(args):
+    """266-APP-0274: read, the reader of texts, on a raw disk of its own. A long text in Windows-1251 whose lines are
+    broken at 70 characters: its encoding found and its lines joined, pages turned by a key and by a press, words found,
+    a page marked, half the way gone to by a press on the bar and back. The machine is then cut off; after the next boot
+    `read` alone lists the text, and opens it at the page it was left at, with its mark. Another encoding and the file's
+    own lines on demand, and Enter on the text in fm."""
+    if not raw_tools():
+        print("SKIP: read's check needs mkfs.fat and mtools", flush=True)
+        return
+    said = ["Старый смотритель поднялся на маяк, когда солнце уже касалось воды, и зажёг лампу.", "Ночью пришёл туман, и корабли шли вдоль берега медленно, подавая голоса.",
+            "Утром он записал в журнал ветер, волну и число парусов у горизонта.", "Чайка сидела на перилах и смотрела на него одним глазом."]
+    entries = [f"{i}-я запись. " + " ".join(said[(i + k) % 4] for k in range(1 + i % 5)) for i in range(1, 801)]
+    book = "\r\n\r\n".join("\r\n".join(textwrap.wrap(entry, 70, break_on_hyphens=False)) for entry in entries).encode("cp1251")
+    path = "data/books/tale.txt"
+    with tempfile.TemporaryDirectory(prefix="smoke-read-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/note.txt": "Коротко.\n".encode()})
+        disk, logs = image.relative_to(ROOT).as_posix(), ""
+
+        def shown(vm):
+            time.sleep(.4)
+            return "\n".join(screen_text(vm))
+
+        def turned(vm, how):
+            # Where the page shown after `how`, keys or a press at a cell, begins, and how far it is.
+            since = len(vm.log)
+            if isinstance(how, bytes):
+                vm.send_bytes(how)
+            else:
+                vm.tablet_at(how[0] * 8 + 4, how[1] * 16 + 8)
+                time.sleep(.1)
+                vm.tablet_click()
+            vm.logged("[READ] AT ", since)
+            vm.logged(" %", since)
+            return re.search(r"\[READ\] AT (\d+:\d+), (\d+\.\d) %", ANSI.sub("", vm.log[since:])).groups()
+
+        vm = VM(args, disk, raw=True, snapshot=False, tablet=True)
+        try:
+            require(vm.command("read --help"), "read — a reader of texts and books.")
+            require(vm.command("read data/nosuch.txt"), "[READ] data/nosuch.txt: NO SUCH FILE")
+            since = len(vm.log)
+            vm.send("read data/note.txt\n")
+            vm.logged("[READ] AT 0:0, 100.0 %", since)
+            assert canon("Коротко.") in shown(vm)
+            vm.send_bytes(b"q")
+            vm.logged("[READ] DONE", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged(f"[READ] OPEN {path}: {len(book)} BYTES, Windows-1251, LINES JOINED, 0 MARKS", since)
+            vm.logged("[READ] AT 0:0, ", since)
+            screen = shown(vm)
+            vm.keep("read", vm.screenshot())
+            assert all(canon(text) in screen for text in ("tale.txt", "Windows-1251", "1-я запись. Ночью пришёл туман", "Menu")), screen
+            # Two columns on a screen of 160 cells, and no line as short as the file's.
+            assert re.search(canon("Ночью пришёл туман") + ".{30,}" + canon("запись"), screen), screen
+            assert turned(vm, b" ")[0] != "0:0"
+            vm.send_bytes(b"/")
+            time.sleep(.2)
+            found = turned(vm, "600-Я ЗАПИСЬ".encode() + b"\r")
+            require(vm.log[since:], "[READ] FOUND AT ")
+            screen = shown(vm)
+            assert canon("600-я запись.") in screen, screen
+            vm.send_bytes(b"m")
+            vm.logged("[READ] MARKED: 1", since)
+            # The bar is 144 cells from cell 9 on; the buttons' own row is the last.
+            half = turned(vm, (9 + 72, 49))
+            assert 49.5 <= float(half[1]) <= 50.5, half
+            assert turned(vm, b"b") == found
+            # A press on the right of the page turns it.
+            left = turned(vm, (150, 25))
+            assert float(left[1]) > float(found[1]), (found, left)
+            time.sleep(4)
+        finally:
+            vm.close()
+            logs += vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read.log").write_text(logs)
+        vm = VM(args, disk, raw=True, snapshot=False)
+        try:
+            since = len(vm.log)
+            vm.send("read\n")
+            vm.logged("[READ] 1 TEXTS READ BEFORE", since)
+            screen = shown(vm)
+            assert re.search(r"tale\.txt +" + re.escape(left[1]) + " %", screen), (left, screen)
+            assert turned(vm, b"\r") == left
+            require(vm.log[since:], f"[READ] OPEN {path}: {len(book)} BYTES, Windows-1251, LINES JOINED, 1 MARKS")
+            vm.send_bytes(b"l")
+            screen = shown(vm)
+            assert canon("Marks: Enter goes") in screen, screen
+            assert turned(vm, b"\r") == found
+            # KOI8-R is the next in the list; the letters are then others.
+            vm.send_bytes(b"e")
+            time.sleep(.2)
+            vm.send_bytes(b"\x1b[B\r")
+            vm.logged("[READ] AGAIN: KOI8-R, ", since)
+            screen = shown(vm)
+            assert canon("запись") not in screen, screen
+            vm.send_bytes(b"e")
+            time.sleep(.2)
+            vm.send_bytes(b"\x1b[A\r")
+            vm.logged("[READ] AGAIN: Windows-1251, LINES JOINED", since)
+            vm.send_bytes(b"w")
+            vm.logged("[READ] AGAIN: Windows-1251, LINES AS THEY ARE", since)
+            screen = shown(vm)
+            lines = [canon(line) for line in book.decode("cp1251").split("\r\n") if len(line) > 60]
+            assert sum(line in screen for line in lines) > 5, screen
+            vm.send_bytes(b"w")
+            time.sleep(.3)
+            vm.send_bytes(b"q")
+            vm.logged("[READ] DONE", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send("fm data/books\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            assert turned(vm, b"\x1b[B\r") == found
+            vm.send_bytes(b"q")
+            vm.logged("[READ] DONE", since)
+            time.sleep(.5)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            logs += "\n=== the next boot ===\n" + vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read.log").write_text(logs)
+        fsck_volume(image, start, sectors)
+    print(f"PASS: read (266-APP-0274): {len(book)} bytes of Windows-1251 broken at 70 characters read in two columns, words found, a page marked, the bar pressed; "
+          f"after the machine was cut off the text opened at {left[1]} %, where it was left, with its mark; another encoding, the file's own lines, Enter in fm", flush=True)
+
+
+def read_book_check(args):
+    """266-APP-0275: read on an FB2 book in Windows-1251, and in a ZIP archive under a name in CP866. Its page of the
+    description, a chapter gone to by the contents, a note opened by a key and by a press on its number and gone to, a
+    link back, the book named by its title on the shelf, and Enter on the archive in fm. 266-APP-0276: its cover and a
+    picture between its words in their own pixels, and the picture alone on the screen by a press on it."""
+    if not raw_tools():
+        print("SKIP: read's check of books needs mkfs.fat and mtools", flush=True)
+        return
+    said = "Смотритель поднялся на маяк и зажёг лампу, потому что с моря шёл туман и корабли искали берег."
+    chapters = "".join(f"<section id='c{i}'><title><p>Глава {i}</p></title><p>Начало главы {i}.</p>"
+                       + ("<p>О лестнице сказано<a l:href='#n1' type='note'>[1]</a> не всё, <emphasis>см.</emphasis> <a l:href='#c2'>раньше</a>.</p><poem><stanza><v>Гори, огонь, гори,</v><v>Плыви, корабль, домой.</v></stanza></poem>" if i == 7 else "")
+                       + ("<image l:href='#map' title='Карта берега'/>" if i == 2 else "") + f"<p>{said}</p>" * 40 + "</section>" for i in range(1, 13))
+    pictures = "".join(f"<binary id='{name[0]}' content-type='image/{name[1]}'>{base64.encodebytes((ROOT / 'tests/data/images' / file).read_bytes()).decode()}</binary>" for name, file in ((("cover", "jpeg"), "halvesprog.jpg"), (("map", "png"), "big.png")))
+    book = ("<?xml version='1.0' encoding='windows-1251'?><FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0' xmlns:l='http://www.w3.org/1999/xlink'>"
+            "<description><title-info><author><first-name>Анна</first-name><last-name>Маякова</last-name></author><book-title>Огонь &amp; туман</book-title><coverpage><image l:href='#cover'/></coverpage><annotation><p>О маяке и море.</p></annotation></title-info></description>"
+            f"<body><title><p>Огонь и туман</p></title>{chapters}</body><body name='notes'><title><p>Примечания</p></title><section id='n1'><title><p>1</p></title><p>Ступеней было двести сорок.</p></section></body>{pictures}</FictionBook>").encode("cp1251")
+    path = "data/books/light.fb2"
+    with tempfile.TemporaryDirectory(prefix="smoke-read-", dir=ROOT / IMAGE) as temp:
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("Ogon.fb2", book)
+        # The name as an old archiver leaves it: in CP866, with no mark of UTF-8.
+        packed = packed.getvalue().replace(b"Ogon.fb2", "Огон.fb2".encode("cp866"))
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/zipped/light.fb2.zip": packed})
+        disk = image.relative_to(ROOT).as_posix()
+        vm = VM(args, disk, raw=True, snapshot=False, tablet=True)
+        try:
+            def shown():
+                time.sleep(.4)
+                return "\n".join(screen_text(vm))
+
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                return since
+
+            def pixels():
+                picture = vm.screenshot()
+                start = len(picture) - 1280 * 800 * 3
+                return lambda x, y: tuple(picture[start + (y * 1280 + x) * 3:][:3])
+
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            # The description's page, the body's title with the first chapter's, eleven chapters and the notes.
+            opened = f": {len(book)} BYTES, Windows-1251, FB2, 14 CHAPTERS, 15 IN THE CONTENTS, "
+            vm.logged(f"[READ] OPEN {path}{opened}0 MARKS", since)
+            vm.logged("[READ] A PROGRESSIVE JPEG OF 64x40 PIXELS SHOWN AS 64x40, READ IN ", since)
+            vm.logged("[READ] AT 0:0, 0.0 %", since)
+            screen = shown()
+            # The cover (progressive, 266-APP-0277): 8 cells by 3 in the middle of a column of 74 from the fourth cell on, its 40 lines in the middle of 48.
+            at = pixels()
+            cover = [at(*spot) for spot in ((288, 36), (288, 75), (319, 60), (320, 60), (351, 36), (351, 75), (300, 35), (300, 76))]
+            assert cover == [(0xC0, 0x80, 0x40)] * 3 + [(0x40, 0x80, 0xC0)] * 3 + [at(280, 60)] * 2, cover
+            assert all(canon(text) in screen for text in ("Огонь & туман — Анна Маякова", "Windows-1251", "О маяке и море.")), screen
+            # The first chapter begins the other column, and the second a page of its own.
+            assert canon("Глава 1") in screen and canon("Глава 2") not in screen, screen
+            vm.send_bytes(b"c")
+            screen = shown()
+            assert canon("Contents") in screen and re.search(r"\d+\.\d % +" + canon("Глава 7"), screen), screen
+            # From the first row, over the body's title and six chapters, to the seventh.
+            asked(b"\x1b[B" * 8 + b"\r", "[READ] AT 7:0, ")
+            screen = shown()
+            vm.keep("read-book", vm.screenshot())
+            assert all(canon(text) in screen for text in ("Глава 7", "сказано[1] не всё, см. раньше.", "Гори, огонь, гори,")), screen
+            vm.send_bytes(b"o")
+            screen = shown()
+            assert canon("Notes and links") in screen and canon("[1]  1 Ступеней было двести сорок.") in screen, screen
+            since = asked(b"\r", "[READ] A NOTE AT 13:")
+            screen = shown()
+            assert canon("Ступеней было двести сорок.") in screen and "Enter goes there" in screen and canon("Глава 7") in screen, screen
+            asked(b"\r", "[READ] AT 13:")
+            assert canon("Примечания") in shown() or canon("Ступеней") in shown()
+            asked(b"b", "[READ] AT 7:0, ")
+            # The number pressed, and a press beside the note, which closes it.
+            row, line = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("сказано[1]") in line)
+            vm.tablet_at((line.index("[1]") + 1) * 8 + 4, row * 16 + 8)
+            time.sleep(.1)
+            since = len(vm.log)
+            vm.tablet_click()
+            vm.logged("[READ] A NOTE AT 13:", since)
+            assert canon("Ступеней было двести сорок.") in shown()
+            vm.tablet_at(4, 45 * 16)
+            time.sleep(.1)
+            vm.tablet_click()
+            assert canon("Ступеней было двести сорок.") not in shown()
+            # The second link of the page leads to a chapter.
+            vm.send_bytes(b"o")
+            time.sleep(.3)
+            since = asked(b"\x1b[B\r", "[READ] AT 2:0, ")
+            # The picture under the chapter's first words: 20 cells by 6, each of its pixels.
+            require(vm.log[since:], "[READ] A PNG OF 160x96 PIXELS SHOWN AS 160x96, READ IN ")
+            screen = shown()
+            assert canon("Карта берега") in screen, screen
+
+            def big(x, y):
+                n = (x * 7919 + y * 104729 + x * y * 31) % 251
+                return (x * 3 + n // 8) & 255, (y * 5 + n // 4) & 255, n & 255
+
+            def is_at(left, top):
+                at = pixels()
+                wrong = [(x, y, at(left + x, top + y), big(x, y)) for y in range(96) for x in range(160) if at(left + x, top + y) != big(x, y)]
+                assert not wrong, (len(wrong), wrong[:4])
+            is_at(240, 96)
+            # Pressed, it is alone on the screen; a key closes it, and the page has it again.
+            vm.tablet_at(300, 140)
+            time.sleep(.2)
+            vm.tablet_click()
+            assert canon("PNG, 160 × 96 pixels; any key closes it") in shown() and canon("Глава 2") not in shown()
+            vm.tablet_at(4, 45 * 16)
+            time.sleep(.2)
+            is_at(560, 336)
+            vm.send_bytes(b"x")
+            assert canon("Карта берега") in shown()
+            is_at(240, 96)
+            asked(b"s", "[READ] 1 TEXTS READ BEFORE")
+            screen = shown()
+            assert re.search(canon("Огонь & туман — Анна Маякова") + r" +\d+\.\d %", screen), screen
+            asked(b"q", "[READ] DONE")
+            since = len(vm.log)
+            vm.send("fm data/zipped\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            asked(b"\x1b[B\r", f"[READ] OPEN data/zipped/light.fb2.zip: {len(packed)} BYTES, Windows-1251, FB2, 14 CHAPTERS, 15 IN THE CONTENTS, 0 MARKS")
+            assert canon("О маяке и море.") in shown()
+            asked(b"q", "[READ] DONE")
+            time.sleep(.5)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-book.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: read on an FB2 book (266-APP-0275): the description's page, a chapter by the contents, a note by a key and by a press, a link, the title on the shelf, and the same book in a ZIP archive from fm; its cover and a picture in their own pixels, and the picture alone (266-APP-0276)", flush=True)
+
+
+def read_epub_check(args):
+    """266-APP-0278: read on an EPUB 3 book packed as such books are. Its page with the cover, the contents of two depths
+    gone by, a chapter in another file with a style sheet's alignment, a note of a third file by a press on its raised
+    number, a link from file to file, a picture in its own pixels, Enter on the book in fm, and a protected one refused by name."""
+    if not raw_tools():
+        print("SKIP: read's check of EPUB books needs mkfs.fat and mtools", flush=True)
+        return
+    said = "Смотритель поднялся на маяк и зажёг лампу, потому что с моря шёл туман и корабли искали берег."
+
+    def page(body):
+        return f"<?xml version='1.0' encoding='utf-8'?><!DOCTYPE html><html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops'><head><title>x</title><link rel='stylesheet' type='text/css' href='../css/book.css'/></head><body>{body}</body></html>"
+    files = {f"text/ch{i:02}.xhtml": page(f"<h1 id='c{i}'>Глава {i}</h1><p>Начало главы {i}.</p>"
+             + ("<p class='right'>Из журнала маяка</p><p>О лестнице сказано<a class='ref' href='notes.xhtml#n1'>1</a> не всё, <i>см.</i> <a href='ch02.xhtml#map'>раньше</a>.</p><ul><li>Свет</li><li>Колокол</li></ul><table><tr><th>День</th><th>Ветер</th></tr><tr><td>1</td><td>северный</td></tr></table>" if i == 7 else "")
+             + ("<figure id='map'><img src='../images/map.png' alt='Карта берега'/></figure>" if i == 2 else "") + f"<p>{said}</p>" * 40) for i in range(1, 13)}
+    files["text/cover.xhtml"] = page("<div><svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 64 40'><image width='64' height='40' xlink:href='../images/cover.jpg'/></svg></div>")
+    files["text/notes.xhtml"] = page("<h2>Примечания</h2><aside epub:type='footnote' id='n1'><p>Ступеней было двести сорок.</p></aside>")
+    files["css/book.css"] = "p { margin: 0 } .right { text-align: right; text-indent: 0 }\n.ref { vertical-align: super; font-size: 70% }"
+
+    def lines(chapters):
+        return "".join(f"<li><a href='text/ch{i:02}.xhtml'>Глава {i}</a></li>" for i in chapters)
+    files["nav.xhtml"] = page(f"<nav epub:type='toc'><ol><li><span>Часть первая</span><ol>{lines(range(1, 7))}</ol></li><li><span>Часть вторая</span><ol>{lines(range(7, 13))}</ol></li><li><a href='text/notes.xhtml'>Примечания</a></li></ol></nav>")
+    kinds = {"xhtml": "application/xhtml+xml", "css": "text/css", "png": "image/png", "jpg": "image/jpeg"}
+    spine = ["text/cover.xhtml", *sorted(name for name in files if name.startswith("text/ch")), "text/notes.xhtml"]
+    names = [*files, "images/cover.jpg", "images/map.png"]
+    items = "".join(f"<item id='i{n}' href='{name}' media-type='{kinds[name.rsplit('.')[-1]]}'{dict([('nav.xhtml', ' properties=' + repr('nav')), ('images/cover.jpg', ' properties=' + repr('cover-image'))]).get(name, '')}/>" for n, name in enumerate(names))
+    package = ("<?xml version='1.0' encoding='utf-8'?><package xmlns='http://www.idpf.org/2007/opf' version='3.0'><metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title>Огонь &amp; туман</dc:title><dc:creator>Анна Маякова</dc:creator><dc:description>О маяке и море.</dc:description></metadata>"
+               f"<manifest>{items}</manifest><spine>{''.join(f'<itemref idref={chr(39)}i{names.index(name)}{chr(39)}/>' for name in spine)}</spine></package>")
+    container = "<?xml version='1.0'?><container version='1.0' xmlns='urn:oasis:names:tc:opendocument:xmlns:container'><rootfiles><rootfile full-path='OEBPS/content.opf' media-type='application/oebps-package+xml'/></rootfiles></container>"
+    data = ROOT / "tests/data/images"
+
+    def packed(more):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip")
+            archive.writestr("META-INF/container.xml", container)
+            for name, text in more.items():
+                archive.writestr(name, text)
+            archive.writestr("OEBPS/content.opf", package)
+            for name, text in files.items():
+                archive.writestr("OEBPS/" + name, text)
+            archive.write(data / "halvesprog.jpg", "OEBPS/images/cover.jpg")
+            archive.write(data / "big.png", "OEBPS/images/map.png")
+        return out.getvalue()
+    book = packed({})
+    locked = packed({"META-INF/encryption.xml": "<encryption xmlns='urn:oasis:names:tc:opendocument:xmlns:container' xmlns:enc='http://www.w3.org/2001/04/xmlenc#'><enc:EncryptedData><enc:EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#aes128-cbc'/><enc:CipherData><enc:CipherReference URI='OEBPS/text/ch01.xhtml'/></enc:CipherData></enc:EncryptedData></encryption>",
+                     "META-INF/rights.xml": "<adept:rights xmlns:adept='http://ns.adobe.com/adept'/>"})
+    path = "data/books/light.epub"
+    with tempfile.TemporaryDirectory(prefix="smoke-epub-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/locked.epub": locked})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            def shown():
+                time.sleep(.4)
+                return "\n".join(screen_text(vm))
+
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                return since
+
+            def pixels():
+                picture = vm.screenshot()
+                start = len(picture) - 1280 * 800 * 3
+                return lambda x, y: tuple(picture[start + (y * 1280 + x) * 3:][:3])
+
+            since = len(vm.log)
+            vm.send("read data/locked.epub\n")
+            vm.logged("[READ] data/locked.epub: THE BOOK IS PROTECTED (ADOBE ADEPT): ONLY BOOKS WITHOUT PROTECTION ARE READ", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send(f"fm {path.rsplit('/', 1)[0]}\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            # The page of the book itself, for that of its cover, then twelve chapters and the notes; the contents have two parts more.
+            opened = asked(b"\x1b[B\r", f"[READ] OPEN {path}: {len(book)} BYTES, UTF-8, EPUB, 14 CHAPTERS, 16 IN THE CONTENTS, 0 MARKS")
+            vm.logged("[READ] A PROGRESSIVE JPEG OF 64x40 PIXELS SHOWN AS 64x40, READ IN ", opened)
+            screen = shown()
+            at = pixels()
+            cover = [at(*spot) for spot in ((288, 36), (288, 75), (319, 60), (320, 60), (351, 36), (351, 75), (300, 35), (300, 76))]
+            assert cover == [(0xC0, 0x80, 0x40)] * 3 + [(0x40, 0x80, 0xC0)] * 3 + [at(280, 60)] * 2, cover
+            assert all(canon(text) in screen for text in ("Огонь & туман — Анна Маякова", "О маяке и море.")), screen
+            vm.send_bytes(b"c")
+            screen = shown()
+            assert canon("Contents") in screen and all(re.search(r"\d+\.\d % +" + canon(text), screen) for text in ("Часть первая", "Глава 1", "Глава 7", "Примечания")), screen
+            # Over the book's own line, two parts and six chapters, to the seventh.
+            asked(b"\x1b[B" * 9 + b"\r", "[READ] AT 7:0, ")
+            screen = shown()
+            vm.keep("read-epub", vm.screenshot())
+            assert all(canon(text) in screen for text in ("Глава 7", "сказано[1] не всё, см. раньше.", "День │ Ветер", "1 │ северный")), screen
+            # A dot before each item (its glyph is another's the other way round), and a line at the right end of the column of 74 cells.
+            assert all(re.search(r"(?m)^   \S  " + canon(text) + " ", screen) for text in ("Свет", "Колокол")), screen
+            row, line = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("Из журнала маяка") in line)
+            assert line.index(canon("Из журнала маяка")) == 3 + 74 - len("Из журнала маяка"), (row, line)
+            row, line = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("сказано[1]") in line)
+            vm.tablet_at((line.index("[1]") + 1) * 8 + 4, row * 16 + 8)
+            time.sleep(.1)
+            since = len(vm.log)
+            vm.tablet_click()
+            vm.logged("[READ] A NOTE AT 13:", since)
+            screen = shown()
+            assert canon("Ступеней было двести сорок.") in screen and canon("Глава 7") in screen, screen
+            vm.tablet_at(4, 45 * 16)
+            time.sleep(.1)
+            vm.tablet_click()
+            assert canon("Ступеней было двести сорок.") not in shown()
+            # The second link of the page: to a picture in another file.
+            vm.send_bytes(b"o")
+            time.sleep(.3)
+            since = asked(b"\x1b[B\r", "[READ] AT 2:")
+            vm.logged("[READ] A PNG OF 160x96 PIXELS SHOWN AS 160x96, READ IN ", since)
+            screen = shown()
+            assert canon("Карта берега") in screen, screen
+            at = pixels()
+
+            def big(x, y):
+                n = (x * 7919 + y * 104729 + x * y * 31) % 251
+                return (x * 3 + n // 8) & 255, (y * 5 + n // 4) & 255, n & 255
+            tops = [top for top in range(0, 700, 16) if all(at(240 + x, top + y) == big(x, y) for y in range(96) for x in range(160))]
+            assert len(tops) == 1, tops
+            asked(b"b", "[READ] AT 7:0, ")
+            asked(b"q", "[READ] DONE")
+            time.sleep(.5)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-epub.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: read on an EPUB 3 book from fm (266-APP-0278): its cover, contents of two depths, a chapter with a list, a table and a style sheet's alignment, a note by a press, a link and a picture in another file, and a protected book refused by name", flush=True)
+
+
+def read_docx_check(args):
+    """266-APP-0279: read on a DOCX document from fm. Its table on lines of its own with the head's row, a list of two depths
+    numbered as its scheme says, words deleted from it left out and counted, a note by a press on its number, its contents
+    by the titles, a picture beside the text after its paragraph in its own pixels, and an encrypted one refused by name."""
+    if not raw_tools():
+        print("SKIP: read's check of DOCX documents needs mkfs.fat and mtools", flush=True)
+        return
+    word, office = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    said = "Смотритель поднялся на маяк и зажёг лампу, потому что с моря шёл туман и корабли искали берег."
+
+    def text(words, says=""):
+        return f"<w:r><w:rPr>{says}</w:rPr><w:t xml:space='preserve'>{words}</w:t></w:r>"
+
+    def line(inner, says=""):
+        return f"<w:p><w:pPr>{says}</w:pPr>{inner}</w:p>"
+
+    def item(level, words):
+        return line(text(words), f"<w:numPr><w:ilvl w:val='{level}'/><w:numId w:val='1'/></w:numPr>")
+
+    def titled(words):
+        return line(text(words), "<w:pStyle w:val='1'/>")
+
+    def row(cells, says=""):
+        return f"<w:tr><w:trPr>{says}</w:trPr>{''.join(f'<w:tc>{line(text(cell))}</w:tc>' for cell in cells)}</w:tr>"
+    body = (titled("План работ") + line(text("О лестнице сказано") + "<w:r><w:footnoteReference w:id='1'/></w:r>" + text(" не всё") + "<w:del w:id='1'><w:r><w:delText>, но это зачёркнуто</w:delText></w:r></w:del>" + text("; ") + text("важное", "<w:b/>") + text("."))
+            + f"<w:tbl>{row(['День', 'Ветер'], '<w:tblHeader/>')}{row(['1', 'северный'])}{row(['2', 'южный'])}</w:tbl>"
+            + item(0, "Поднять лампу") + item(1, "проверить трос") + item(1, "смазать блок") + item(0, "Зажечь свет") + line(text(said)) * 40
+            + titled("Карта") + line(text("Вот ") + "<w:r><w:drawing><wp:anchor><wp:docPr id='1' name='x' descr='Карта берега'/><a:blip r:embed='map'/></wp:anchor></w:drawing></w:r>" + text("берег.")) + line(text(said)) * 40)
+    space = f"xmlns:w='{word}' xmlns:r='{office}' xmlns:wp='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'"
+
+    def links(*all):
+        return "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>" + "".join(f"<Relationship Id='{name}' Type='{kind if ':' in kind else office + '/' + kind}' Target='{to}'/>" for name, kind, to in all) + "</Relationships>"
+
+    def level(depth, form, shown):
+        return f"<w:lvl w:ilvl='{depth}'><w:start w:val='1'/><w:numFmt w:val='{form}'/><w:lvlText w:val='{shown}'/></w:lvl>"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'/>")
+        archive.writestr("_rels/.rels", links(("a", "officeDocument", "word/document.xml"), ("b", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", "docProps/core.xml")))
+        archive.writestr("docProps/core.xml", "<cp:coreProperties xmlns:cp='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title>Работы &amp; дни</dc:title><dc:creator>Анна Маякова</dc:creator></cp:coreProperties>")
+        archive.writestr("word/document.xml", f"<w:document {space}><w:body>{body}<w:sectPr/></w:body></w:document>")
+        archive.writestr("word/_rels/document.xml.rels", links(("s", "styles", "styles.xml"), ("n", "numbering", "numbering.xml"), ("f", "footnotes", "footnotes.xml"), ("map", "image", "media/map.png"), ("m", "http://schemas.microsoft.com/office/2006/relationships/vbaProject", "vbaProject.bin")))
+        archive.writestr("word/styles.xml", f"<w:styles {space}><w:style w:type='paragraph' w:styleId='1'><w:name w:val='heading 1'/></w:style></w:styles>")
+        archive.writestr("word/numbering.xml", f"<w:numbering {space}><w:abstractNum w:abstractNumId='0'>{level(0, 'decimal', '%1.')}{level(1, 'russianLower', '%1.%2)')}</w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num></w:numbering>")
+        archive.writestr("word/footnotes.xml", f"<w:footnotes {space}><w:footnote w:id='1'>{line('<w:r><w:footnoteRef/></w:r>' + text(' Ступеней было двести сорок.'))}</w:footnote></w:footnotes>")
+        archive.writestr("word/vbaProject.bin", b"nothing of this is read")
+        archive.write(ROOT / "tests/data/images/big.png", "word/media/map.png")
+    document = out.getvalue()
+    path = "data/papers/plan.docx"
+    with tempfile.TemporaryDirectory(prefix="smoke-docx-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/locked.docx": (ROOT / "tests/data/read/locked.docx").read_bytes()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            def shown():
+                time.sleep(.4)
+                return "\n".join(screen_text(vm))
+
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                return since
+
+            since = len(vm.log)
+            vm.send("read data/locked.docx\n")
+            vm.logged("[READ] data/locked.docx: AN ENCRYPTED DOCUMENT", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send(f"fm {path.rsplit('/', 1)[0]}\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            opened = asked(b"\x1b[B\r", f"[READ] OPEN {path}: {len(document)} BYTES, UTF-8, DOCX, 2 CHAPTERS, 3 IN THE CONTENTS, 0 MARKS")
+            vm.logged("[READ] NEVER RUN: MACROS; NOT SHOWN: 1 DELETION", opened)
+            screen = shown()
+            vm.keep("read-docx", vm.screenshot())
+            assert all(canon(text) in screen for text in ("План работ", "сказано[1] не всё; важное.", "День │ Ветер", "1 │ северный", "2 │ южный", "never run: macros; not shown: 1 deletion")) and canon("зачёркнуто") not in screen, screen
+            rows = [line[:80].rstrip() for line in screen.splitlines()]
+            numbered = [next(line for line in rows if canon(words) in line) for words in ("Поднять лампу", "проверить трос", "смазать блок", "Зажечь свет")]
+            assert numbered == [canon(text) for text in ("   1. Поднять лампу", "      1.а) проверить трос", "      1.б) смазать блок", "   2. Зажечь свет")], numbered
+            row, line_shown = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("сказано[1]") in line)
+            vm.tablet_at((line_shown.index("[1]") + 1) * 8 + 4, row * 16 + 8)
+            time.sleep(.1)
+            since = len(vm.log)
+            vm.tablet_click()
+            vm.logged("[READ] A NOTE AT 1:", since)
+            screen = shown()
+            assert canon("Ступеней было двести сорок.") in screen and canon("План работ") in screen, screen
+            vm.send_bytes(b"\x1b")
+            time.sleep(.3)
+            vm.send_bytes(b"c")
+            screen = shown()
+            assert canon("Contents") in screen and all(re.search(r"\d+\.\d % +" + canon(text), screen) for text in ("План работ", "Карта", "Notes")), screen
+            since = asked(b"\x1b[B\r", "[READ] AT 0:")
+            vm.logged("[READ] A PNG OF 160x96 PIXELS SHOWN AS 160x96, READ IN ", since)
+            screen = shown()
+            assert canon("Вот берег.") in screen and canon("Карта берега") in screen, screen
+            picture = vm.screenshot()
+            first = len(picture) - 1280 * 800 * 3
+
+            def big(x, y):
+                n = (x * 7919 + y * 104729 + x * y * 31) % 251
+                return (x * 3 + n // 8) & 255, (y * 5 + n // 4) & 255, n & 255
+            tops = [top for top in range(0, 700, 16) if all(tuple(picture[first + ((top + y) * 1280 + 240 + x) * 3:][:3]) == big(x, y) for y in range(96) for x in range(160))]
+            assert len(tops) == 1, tops
+            asked(b"q", "[READ] DONE")
+            time.sleep(.5)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-docx.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: read on a DOCX document (266-APP-0279): its table, a list numbered in two depths, a deletion and macros said and left out, a note by a press, its contents, a picture beside the text in its own pixels, and an encrypted one refused by name", flush=True)
+
+
+def read_doc_check(args):
+    """266-APP-0280: read on a DOC document of Word 97 from fm, the one tests/read_host.rs makes (tests/data/read/pilot.doc):
+    the numbers of its lists, a table, words that are hidden left out, a note by a press on its number, its contents by the
+    styles, a picture of its stream of data in its own pixels, and a spreadsheet refused by name."""
+    if not raw_tools():
+        print("SKIP: read's check of DOC documents needs mkfs.fat and mtools", flush=True)
+        return
+    document, path = (ROOT / "tests/data/read/pilot.doc").read_bytes(), "data/papers/pilot.doc"
+    # The name of the stream that has the text, changed to that of a table's.
+    other = document.replace("WordDocument".encode("utf-16-le"), "Workbook\0\0\0\0".encode("utf-16-le")).replace(bytes([26, 0, 2, 1]), bytes([18, 0, 2, 1]))
+    with tempfile.TemporaryDirectory(prefix="smoke-doc-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/sums.doc": other})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            def shown():
+                time.sleep(.4)
+                return "\n".join(screen_text(vm))
+
+            def asked(keys, line):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged(line, since)
+                return since
+
+            since = len(vm.log)
+            vm.send("read data/sums.doc\n")
+            vm.logged("[READ] data/sums.doc: A SPREADSHEET, NOT A TEXT", since)
+            vm.logged("MIND> ", since)
+            since = len(vm.log)
+            vm.send(f"fm {path.rsplit('/', 1)[0]}\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            opened = asked(b"\x1b[B\r", f"[READ] OPEN {path}: {len(document)} BYTES, UTF-8, DOC, 2 CHAPTERS, 4 IN THE CONTENTS, 0 MARKS")
+            screen = shown()
+            vm.keep("read-doc", vm.screenshot())
+            assert all(canon(text) in screen for text in ("Отчет & план", "Первая глава", "Обычный жирный только курсив лишнее КРУПНО и m^2.", "§ IV Раздел", "День │ Ветер", "1 │ северный", "Слово[1] и дело.")) and canon("скрыто") not in screen, screen
+            lines = [line.strip() for half in ([line[:80] for line in screen.splitlines()], [line[80:] for line in screen.splitlines()]) for line in half]
+            numbered = [line for line in lines if re.match(r"\d\.", line)]
+            assert numbered == [canon(text) for text in ("1. раз", "1.a) а", "1.b) б", "2. два", "2.a) снова а", "3. три", "1. сначала", "2. и дальше")], numbered
+            vm.logged("[READ] A JPEG OF 40x24 PIXELS SHOWN AS 40x24, READ IN ", opened)
+            picture, pixels = vm.screenshot(), (ROOT / "tests/data/images/plain.jpg.rgb").read_bytes()
+            first = len(picture) - 1280 * 800 * 3
+            # A decoder may differ by a little from the one that made the pixels to compare with.
+            near = [(top, left) for top in range(16, 760, 4) for left in range(0, 1240, 8) if all(max(abs(a - b) for a, b in zip(picture[first + ((top + y) * 1280 + left) * 3:][:120], pixels[y * 120:][:120])) <= 8 for y in range(24))]
+            assert len(near) == 1, near
+            row, line_shown = next((y, line) for y, line in enumerate(screen_text(vm)) if canon("Слово[1]") in line)
+            vm.tablet_at((line_shown.index("[1]") + 1) * 8 + 4, row * 16 + 8)
+            time.sleep(.1)
+            since = len(vm.log)
+            vm.tablet_click()
+            vm.logged("[READ] A NOTE AT 1:", since)
+            screen = shown()
+            assert canon("О слове.") in screen and canon("Первая глава") in screen, screen
+            vm.send_bytes(b"\x1b")
+            time.sleep(.3)
+            vm.send_bytes(b"c")
+            screen = shown()
+            assert canon("Contents") in screen and all(re.search(r"\d+\.\d % +" + canon(text), screen) for text in ("Первая глава", "§ IV Раздел", "§ V Другой раздел", "Notes")), screen
+            vm.send_bytes(b"\x1b")
+            time.sleep(.3)
+            asked(b"q", "[READ] DONE")
+            time.sleep(.5)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-doc.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: read on a DOC document (266-APP-0280): its lists' numbers, its table, a note by a press, its contents, a picture of its own in its own pixels, and a spreadsheet refused by name", flush=True)
+
+
+class Painted:
+    """What a program that draws its own pixels has on a screen of 1280 by 800, and what it says for the keys it is sent."""
+
+    def __init__(self, vm):
+        self.vm, self.lookup = vm, glyph_lookup()
+
+    def asked(self, keys, line, timeout=30):
+        # Everything said from the keys on, once `line` was.
+        since = len(self.vm.log)
+        self.vm.send_bytes(keys)
+        self.vm.logged(line, since, timeout=timeout)
+        time.sleep(.3)
+        self.vm.collect()
+        return to_ordinal(ANSI.sub("", self.vm.log[since:]).replace("\r", ""))
+
+    def rows(self, left, top, across, down):
+        # A part of the screen, a row of RGB bytes after another.
+        shot = self.vm.screenshot()
+        first = len(shot) - 1280 * 800 * 3
+        return [shot[first + ((top + y) * 1280 + left) * 3:][:across * 3] for y in range(down)]
+
+    def words(self, top, colour=b"\xd0\xd0\xd0"):
+        # The text of a line of the screen, from its pixels: its rows are no multiple of a cell's.
+        strip = self.rows(8, top, 1264, 16)
+        bits = [[[row[(cell * 8 + at) * 3:][:3] == colour for at in range(8)] for row in strip] for cell in range(158)]
+        return "".join(self.lookup.get(tuple(sum(0x80 >> at for at in range(8) if row[at]) for row in cell), "?") for cell in bits).rstrip()
+
+    def click(self, x, y):
+        self.vm.tablet_at(x, y)
+        time.sleep(.2)
+        for down in (True, False):
+            self.vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+            time.sleep(.2)
+
+
+def gallery_check(args):
+    """267-APP-0281: gallery on a disk with pictures of several days: the grid's order and headings, thumbnails in their own
+    pixels and upright, one picture at its full size compared pixel for pixel, moved by keys and a drag, the next one, a
+    picture renamed, thrown away, put back and removed for good, thumbnails kept for the next start, and a picture opened
+    from fm. A picture whose days in the trash are over is removed, what else lies there is left alone."""
+    if not raw_tools():
+        print("SKIP: gallery's check needs mkfs.fat and mtools", flush=True)
+        return
+    data, width, height = ROOT / "tests/data/images", 1600, 1000
+    sea = [b"".join(bytes((x * 7 + y & 255, y * 5 & 255, (x ^ y) & 255)) for x in range(width)) for y in range(height)]
+    bmp = b"BM" + struct.pack("<IIIIiiHHIIiiII", 54 + width * height * 3, 0, 54, 40, width, height, 1, 24, 0, 0, 2835, 2835, 0, 0) + b"".join(reversed(sea))
+    # The pictures, each with when it was written: by the host's clock in UTC, as mtools takes it.
+    files = {"photos/2026-12/sea.bmp": (bmp, "2026-12-24 10:00"), "media/screen-001.bmp": ((data / "bmp565.bmp").read_bytes(), "2026-12-24 09:00"),
+             "photos/phone.jpg": ((data / "exif.jpg").read_bytes(), "2026-12-23 12:00"), "photos/small-shot.PNG": ((data / "rgb.png").read_bytes(), "2026-12-23 09:00"),
+             "photos/broken.jpg": ((data / "big.jpg").read_bytes()[:3000], "2026-12-20 09:00"), "photos/notes.txt": (b"no picture", "2026-12-24 11:00"),
+             "photos/trash/2020-01-01 old.jpg": ((data / "plain.jpg").read_bytes(), "2020-01-01 09:00"), "photos/trash/2020-01-01 old.txt": (b"left alone", "2020-01-01 09:00")}
+    rgb = lambda name: (data / name).read_bytes()
+    # The line under the grid, over its one line of buttons; that under a picture is further up.
+    title, foot = 8, 800 - 32 - 20 + 2
+
+    with tempfile.TemporaryDirectory(prefix="smoke-gallery-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        for name, (content, when) in files.items():
+            path = Path(temp) / "data" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            seconds = calendar.timegm(time.strptime(when, "%Y-%m-%d %H:%M"))
+            os.utime(path, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", *[str(p) for p in (Path(temp) / "data").iterdir()], "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            screen = Painted(vm)
+            asked, rows, words = screen.asked, screen.rows, screen.words
+
+            def near(got, want, by):
+                return all(abs(a - b) <= by for a, b in zip(b"".join(got), want)) and len(b"".join(got)) == len(want)
+
+            # The part of sea.bmp from pixel (x, y) on, as the screen has it.
+            part = lambda x, y, across, down: [b"".join(sea[y + row][at * 3:at * 3 + 3][::-1] for at in range(x, x + across)) for row in range(down)]
+            since = len(vm.log)
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] data/photos/trash/2020-01-01 old.jpg: 30 DAYS IN THE TRASH, REMOVED", since)
+            vm.logged("[GALLERY] 5 PICTURES AND 0 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] data/photos/broken.jpg: ", since)
+            vm.logged("[GALLERY] THUMBNAILS: 4 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ", since)
+            time.sleep(.3)
+            vm.keep("gallery", vm.screenshot())
+            # Seven tiles of 168 by 128 across; under the second day the phone's picture, upright, and the small one.
+            tile = lambda column, row: (28 + column * 176, 32 + row)
+            (x, y), (sx, sy) = tile(0, 200), tile(1, 200)
+            upright = b"".join(rgb("plain.jpg.rgb")[(23 - x) * 120 + y * 3:][:3] for y in range(40) for x in range(24))
+            assert near(rows(x + 72, y + 44, 24, 40), upright, 8), "the picture taken upright lies on its side, or is elsewhere"
+            small = b"".join(bytes((x * 6 & 255, y * 10 & 255, (x + y) * 4 & 255)) for y in range(24) for x in range(40))
+            assert b"".join(rows(sx + 64, sy + 52, 40, 24)) == small, "a small picture's thumbnail is not its own pixels"
+            assert (words(title), words(foot)) == (canon("5 pictures, by date"), canon("sea.bmp   1600×1000   4688 KB   24 December 2026 10:00")), (words(title), words(foot))
+            # Alone, fitted; then at its full size, the very pixels, moved by a key and by a drag.
+            text = asked(b"\r", "[GALLERY] SHOWN data/photos/2026-12/sea.bmp: 1 OF 5, ")
+            shown = re.search(r"sea\.bmp: 1 OF 5, (\d+)x(\d+) AT (\d+),(\d+)", text)
+            across, down, left, top = map(int, shown.groups())
+            assert (top, across + 2 * left, across // 16) == (0, 1280, down // 10), text
+            vm.keep("gallery-fitted", vm.screenshot())
+            text = asked(b"1", "[GALLERY] AT 100 %: 1600x1000 FROM ")
+            x, y = map(int, re.search(r"FROM (\d+),(\d+)", text).groups())
+            assert (x, y) == (160, (1000 - down) // 2), text
+            assert rows(0, 0, 1280, down) == part(x, y, 1280, down), "the picture at its full size is not its own pixels"
+            vm.send_bytes(b"\x1b[C\x1b[C\x1b[B")
+            time.sleep(.5)
+            assert rows(0, 0, 1280, down) == part(x + 128, y + 64, 1280, down), "moved by the arrows it is elsewhere"
+            vm.tablet_at(700, 300)
+            vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+            for step in range(1, 6):
+                vm.tablet_at(700 + step * 20, 300 + step * 10)
+                time.sleep(.05)
+            vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+            time.sleep(.5)
+            # The pointer is drawn where it was left.
+            assert rows(0, 0, 780, down) == part(x + 28, y + 14, 780, down), "the drag did not move it by its length"
+            asked(b"0", "[GALLERY] AT ")
+            # The next ones, in the grid's order: a small one keeps its size, one is turned upright.
+            text = asked(b"\x1b[C", "[GALLERY] SHOWN data/media/screen-001.bmp: 2 OF 5, 13x7 AT ")
+            left, top = map(int, re.search(r"13x7 AT (\d+),(\d+)", text).groups())
+            assert b"".join(rows(left, top, 13, 7)) == rgb("bmp565.bmp.rgb"), "the small picture is not its own pixels"
+            asked(b" ", "[GALLERY] SHOWN data/photos/phone.jpg: 3 OF 5, 24x40 AT ")
+            assert words(down + 2) == canon("3/5   phone.jpg   24×40 JPEG   100 %   taken 2026-11-30 09:08   MIND Phone 1"), words(down + 2)
+            # The slide show has the whole screen; a key ends it. One turned by hand is turned.
+            since = len(vm.log)
+            asked(b"s", "[GALLERY] SHOWN data/photos/phone.jpg: 3 OF 5, 24x40 AT 628,380")
+            vm.logged("[GALLERY] SHOWN data/photos/small-shot.PNG: 4 OF 5, 40x24 AT 620,388", since)
+            time.sleep(.3)
+            assert b"".join(rows(620, 388, 40, 24)) == small and len(set(b"".join(rows(0, 700, 1280, 100)))) <= 3, "the slide show has not the whole screen"
+            vm.send_bytes(b" ")
+            time.sleep(.3)
+            assert words(foot) == canon("the slide show is over"), words(foot)
+            vm.send_bytes(b"r")
+            time.sleep(.3)
+            turned = b"".join(small[((23 - x) * 40 + y) * 3:][:3] for y in range(40) for x in range(24))
+            assert b"".join(rows(628, (down - 40) // 2, 24, 40)) == turned, "a picture turned by hand is not turned"
+            asked(b"\x1b[D", "[GALLERY] SHOWN data/photos/phone.jpg: 3 OF 5, 24x40 AT ")
+            # Thrown away; in the trash; put back; the next takes its place each time.
+            text = asked(b"d", "[GALLERY] SHOWN data/photos/small-shot.PNG: 3 OF 4, 40x24 AT ")
+            thrown = re.search(r"TO THE TRASH: (data/photos/trash/\d{4}-\d\d-\d\d phone\.jpg)", text)[1]
+            asked(b"n", "")
+            vm.send_bytes(b"\x7f" * 10)
+            asked("Берег\r".encode(), "[GALLERY] RENAMED: data/photos/Берег.PNG")
+            asked(b"g", "")
+            asked(b"t", "[GALLERY] THUMBNAILS: 5 MADE, ")
+            assert (words(title), words(foot)) == (canon("The trash: 1 picture"), canon("phone.jpg   24×40   1 KB   23 December 2026 12:00   30 days left")), (words(title), words(foot))
+            asked(b"u", "[GALLERY] PUT BACK: data/photos/phone.jpg")
+            assert words(title) == canon("The trash: 0 pictures"), words(title)
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            # For good only when it is asked for twice.
+            vm.send_bytes(b"\x1b[F")
+            asked(b"d", "[GALLERY] TO THE TRASH: ")
+            asked(b"t", "")
+            asked(b"d", "")
+            assert words(foot) == canon("D once more removes it for good"), words(foot)
+            asked(b"d", "[GALLERY] REMOVED: data/photos/trash/")
+            asked(b"q", "[GALLERY] DONE")
+            # Again: the thumbnails are there, but of a picture written anew since.
+            vm.command("rm data/photos/2026-12/sea.bmp")
+            taken = vm.command("screenshot data/photos/2026-12/sea.bmp", timeout=60)
+            assert "SCREENSHOT data/photos/2026-12/sea.bmp: 1280x800, 3072054 BYTES" in taken, taken
+            since = len(vm.log)
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] 4 PICTURES AND 0 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] THUMBNAILS: 1 MADE, 3 KEPT FROM BEFORE, 0 NOT TO BE READ", since)
+            # By directory the phone's picture is the first of the second one's.
+            asked(b"o", "")
+            assert words(title) == canon("4 pictures, by folder"), words(title)
+            assert near(rows(*(at + by for at, by in zip(tile(0, 200), (72, 44))), 24, 40), upright, 24), "a thumbnail kept is not the picture's"
+            asked(b"\x1b", "[GALLERY] DONE")
+            # From fm, Enter shows a picture, and Esc ends where it was opened.
+            since = len(vm.log)
+            vm.send("fm data/media\n")
+            vm.expect("[FM] READY")
+            time.sleep(.3)
+            asked(b"\x1b[B\r", "[GALLERY] SHOWN data/media/screen-001.bmp: 1 OF 1, 13x7 AT ")
+            asked(b"\x1b", "[GALLERY] DONE")
+            time.sleep(.5)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1b[21~")
+            vm.logged("MIND> ", since)
+            listing = vm.command("ls data/photos/trash")
+            assert "old.txt" in listing and "1 ENTRIES" in listing, listing
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print("PASS: gallery (267-APP-0281): pictures by date with their thumbnails, one at its full size pixel for pixel, moved by keys and a drag, the next ones, a slide show, one turned, one renamed, thrown away, put back and removed for good, thumbnails kept, and a picture opened from fm", flush=True)
+
+
+
+def flat_jpeg(greys, across):
+    """A baseline JPEG of one component whose 8 by 8 blocks are each of one grey: `greys` row by row, `across` in a row."""
+    out, bits, before = bytearray(), "", 0
+    # The standard's codes for a DC difference's length (K.3); of the AC ones only the end of a block, the bit 0.
+    codes, code, kind = {}, 0, 0
+    for length, count in enumerate((0, 1, 5, 1, 1, 1, 1, 1, 1), 1):
+        for _ in range(count):
+            codes[kind] = f"{code:0{length}b}"
+            code, kind = code + 1, kind + 1
+        code <<= 1
+    for grey in greys:
+        step, before = grey - 128 - before, grey - 128
+        size = abs(step).bit_length()
+        bits += codes[size] + (f"{step if step > 0 else step + (1 << size) - 1:0{size}b}" if size else "") + "0"
+    bits += "1" * (-len(bits) % 8)
+    for at in range(0, len(bits), 8):
+        byte = int(bits[at:at + 8], 2)
+        out += b"\xff\0" if byte == 255 else bytes([byte])
+    segment = lambda mark, body: bytes([255, mark]) + struct.pack(">H", len(body) + 2) + body
+    return (b"\xff\xd8" + segment(0xDB, b"\0" + b"\x08" * 64) + segment(0xC0, struct.pack(">BHHB", 8, len(greys) // across * 8, across * 8, 1) + b"\x01\x11\0")
+            + segment(0xC4, b"\0" + bytes((0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0)) + bytes(range(12))) + segment(0xC4, b"\x10" + bytes([1] + [0] * 15) + b"\0")
+            + segment(0xDA, b"\x01\x01\0\0\x3f\0") + bytes(out) + b"\xff\xd9")
+
+
+def tones_avi(seconds, fps=10, rate=22050):
+    """A video of 64 by 48 whose upper eight blocks are the frame's number, a white one a 1, with a sound of 500 + 50 k Hz
+    in its second k; every fourth frame has no bytes, as those `camera` repeats, and shows the one before it."""
+    def chunk(name, body):
+        return name + struct.pack("<I", len(body)) + body + b"\0" * (len(body) & 1)
+    movi, index, phase, count = bytearray(b"movi"), bytearray(), 0.0, seconds * fps
+    for n in range(count):
+        frame = b"" if n % 4 == 3 else flat_jpeg([255 if n >> 7 - cell & 1 else 0 for cell in range(8)] + [64 + n % 128] * 40, 8)
+        sound = bytearray()
+        for i in range(rate // fps):
+            phase += 2 * math.pi * (500 + 50 * (n // fps)) / rate
+            sound += struct.pack("<h", int(round(0.4 * 32767 * math.sin(phase))))
+        for name, body in ((b"00dc", frame), (b"01wb", bytes(sound))):
+            index += name + struct.pack("<III", 16, len(movi), len(body))
+            movi += chunk(name, body)
+    video = chunk(b"strh", b"vidsMJPG" + struct.pack("<IIIIIIIIIHHHH", 0, 0, 0, 1, fps, 0, count, 4096, 0xFFFFFFFF, 0, 0, 64, 48)) + chunk(b"strf", struct.pack("<IiiHH4sIiiII", 40, 64, 48, 1, 24, b"MJPG", 64 * 48 * 3, 0, 0, 0, 0))
+    sound = chunk(b"strh", b"auds" + struct.pack("<IIIIIIIIIIHHHH", 0, 0, 0, 0, 2, rate * 2, 0, count * (rate // fps), 4410, 0xFFFFFFFF, 2, 0, 0, 0)) + chunk(b"strf", struct.pack("<HHIIHH", 1, 1, rate, rate * 2, 2, 16))
+    head = b"hdrl" + chunk(b"avih", struct.pack("<14I", 1_000_000 // fps, 0, 0, 0x10, count, 0, 2, 4096, 64, 48, 0, 0, 0, 0)) + chunk(b"LIST", b"strl" + video) + chunk(b"LIST", b"strl" + sound)
+    body = b"AVI " + chunk(b"LIST", head) + chunk(b"LIST", bytes(movi)) + chunk(b"idx1", bytes(index))
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def gallery_film_check(args):
+    """267-APP-0283: gallery plays a video of 20 s with its sound: the picture where it is paused is the frame it names, a
+    frame on and back, 5 s on, a press on the line of its place, to its end and from the start again; the sound heard up to
+    a pause is as long as the pictures, and goes on at the place's own tone. In the grid each video has its length; one
+    whose sound cannot be played is shown without it, one of another codec is named; a slide show plays them."""
+    if not raw_tools():
+        print("SKIP: gallery's videos need mkfs.fat and mtools", flush=True)
+        return
+    import wave
+    data = ROOT / "tests/data/video"
+    files = {"tones.avi": (tones_avi(20), "2026-12-24 12:00"), "silent.avi": ((data / "silent.avi").read_bytes(), "2026-12-24 11:00"),
+             "mp3.avi": ((data / "mp3.avi").read_bytes(), "2026-12-24 10:00"), "other.avi": ((data / "mpeg4.avi").read_bytes(), "2026-12-24 09:00")}
+    title, foot = 8, 800 - 32 - 20 + 2
+    # The capture and the log are kept beside the suites' own, for a look after a failure.
+    capture = Path(tempfile.gettempdir()) / "mind-core-gallery-film.wav"
+    with tempfile.TemporaryDirectory(prefix="smoke-film-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        for name, (content, when) in files.items():
+            path = Path(temp) / "data/videos" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            seconds = calendar.timegm(time.strptime(when, "%Y-%m-%d %H:%M"))
+            os.utime(path, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", str(Path(temp) / "data/videos"), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+        try:
+            screen, place = Painted(vm), []
+            asked, words = screen.asked, screen.words
+
+            def number(text, line):
+                # The frame said, which is the one shown: its own number, or that of the one before it when it has no bytes.
+                at = int(re.findall(re.escape(line) + r" FRAME (\d+)", text)[-1])
+                x, y, across, down = place
+                strip = screen.rows(x, y + down // 12, across, 1)[0]
+                cells = [strip[(2 * cell + 1) * across // 16 * 3] for cell in range(8)]
+                assert all(grey < 8 or grey > 247 for grey in cells), cells
+                shown = sum(1 << 7 - cell for cell, grey in enumerate(cells) if grey > 127)
+                assert shown == (at - 1 if at % 4 == 3 else at), (at, shown, text)
+                return at
+
+            since = len(vm.log)
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] 0 PICTURES AND 4 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] data/videos/other.avi: A VIDEO THAT IS NOT MOTION JPEG", since)
+            vm.logged("[GALLERY] THUMBNAILS: 3 MADE, 0 KEPT FROM BEFORE, 1 NOT TO BE READ", since)
+            time.sleep(.3)
+            vm.keep("gallery-videos", vm.screenshot())
+            assert (words(title), words(foot)) == (canon("4 videos, by date"), canon(f"tones.avi   64×48   0:20   {-(-len(files['tones.avi'][0]) // 1024)} KB   24 December 2026 12:00")), (words(title), words(foot))
+            text = asked(b"\r", "[GALLERY] PLAYS FROM FRAME 0")
+            require(text, "[GALLERY] VIDEO data/videos/tones.avi: 64x48, 200 FRAMES AT 10/S, 0:20.000, SOUND 22050 HZ, 1 CHANNELS, 16 BITS")
+            across, down, x, y = map(int, re.search(r"SHOWN data/videos/tones\.avi: 1 OF 4, (\d+)x(\d+) AT (\d+),(\d+)", text).groups())
+            place[:] = x, y, across, down
+            assert y == 0 and down > 600 and abs(across - down * 4 // 3) <= 1, text
+            time.sleep(3)
+            vm.keep("gallery-video", vm.screenshot())
+            first = number(asked(b" ", "[GALLERY] PAUSED AT FRAME "), "PAUSED AT")
+            assert 25 <= first <= 80, first
+            assert number(asked(b".", "[GALLERY] AT FRAME "), "] AT") == first + 1
+            assert number(asked(b",", "[GALLERY] AT FRAME "), "] AT") == first
+            assert number(asked(b",", "[GALLERY] AT FRAME "), "] AT") == first - 1
+            second = number(asked(b"\x1b[C", "[GALLERY] AT FRAME "), "] AT")
+            assert second == first + 49, (first, second)
+            vm.send_bytes(b" ")
+            time.sleep(2)
+            third = number(asked(b" ", "[GALLERY] PAUSED AT FRAME "), "PAUSED AT")
+            assert second + 15 <= third <= second + 60, (second, third)
+            # Of its line, 1264 pixels from the eighth, the place nine tenths along; then on to the end.
+            since = len(vm.log)
+            line = down + 8
+            screen.click(8 + 1264 * 9 // 10, line)
+            vm.logged("[GALLERY] AT FRAME ", since)
+            time.sleep(.5)
+            vm.collect()
+            fourth = number(to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", "")), "] AT")
+            assert 178 <= fourth <= 180, fourth
+            text = asked(b" ", "[GALLERY] ENDED: ", timeout=30)
+            shown, passed, breaks = map(int, re.search(r"ENDED: 200 FRAMES, (\d+) PICTURES SHOWN, (\d+) PASSED OVER, 0 NOT TO BE READ, (\d+) BREAKS IN THE SOUND", text).groups())
+            assert shown + passed == sum(1 for n in range(fourth, 200) if n % 4 != 3) + (fourth % 4 == 3) and shown >= 5, (fourth, text)
+            # Over, it says where it is, and Space begins it again.
+            state = words(down + 16 + 2)
+            assert state.startswith(canon("1/4   tones.avi   0:20 / 0:20   64×48   10/s")), state
+            asked(b" ", "[GALLERY] PLAYS FROM FRAME 0")
+            time.sleep(1)
+            number(asked(b" ", "[GALLERY] PAUSED AT FRAME "), "PAUSED AT")
+            # The slide show plays each to its end, and shows what is not to be read for a while.
+            asked(b"g", "")
+            vm.send_bytes(b"\x1b[C")
+            since = len(vm.log)
+            asked(b"s", "[GALLERY] SHOWN data/videos/silent.avi: 2 OF 4, ")
+            vm.logged("[GALLERY] ENDED: 6 FRAMES, ", since)
+            vm.logged("48x32, 4 FRAMES AT 10/S, 0:00.400, ITS SOUND IS NOT PCM", since)
+            vm.logged("[GALLERY] ENDED: 4 FRAMES, 3 PICTURES SHOWN, ", since)
+            vm.logged("[GALLERY] data/videos/other.avi: A VIDEO THAT IS NOT MOTION JPEG", since)
+            vm.logged("[GALLERY] VIDEO data/videos/tones.avi: ", since, timeout=20)
+            vm.logged("[GALLERY] PLAYS FROM FRAME 0", since)
+            time.sleep(.5)
+            vm.send_bytes(b" ")
+            asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-film.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    # The capture stands while nothing plays: a stretch heard at once is one of tones that follow each other. The first is
+    # up to the first pause, the second up to the next, the third to the end. The same tone after a silence is a break in
+    # the sound, which a busy host may make: the program has to have counted it.
+    tones, parts, broken = [500 + 50 * k for k in range(20)], [], 0
+    for tone, begin, end in (run for run in tone_runs(left, rate, 0, len(left), tones) if run[0]):
+        if parts and tone == parts[-1][0][-1]:
+            broken += len(parts) <= 3
+        elif not parts or tone != parts[-1][0][-1] + 50:
+            parts.append(([tone], begin))
+        else:
+            parts[-1][0].append(tone)
+        parts[-1] = (*parts[-1][:2], end + int(rate * 0.04))
+    assert broken <= breaks, ("breaks in the sound the program did not see", broken, breaks, parts)
+    heard = []
+    for (runs, begin, end), (at, to) in zip(parts, ((0, first), (second, third), (fourth, 200)), strict=False):
+        # A place pressed may lie at its frame's end, a hundredth of a second before the next tone.
+        assert runs[0] in (tones[at // 10], tones[(at + 1) // 10]) and abs(runs[-1] - tones[min(to, 199) // 10]) <= 50, (at, to, parts)
+        heard.append((end - begin) / rate - (to - at) / 10)
+        assert -0.15 < heard[-1] < 0.25, ("the sound and the pictures are apart", at, to, heard)
+    print(f"PASS: gallery plays videos (267-APP-0283): 20 s with its sound paused at frame {first}, the picture its own frame, stepped, 5 s on, pressed at its line, to its end ({shown} pictures, {passed} passed over, {breaks} breaks in the sound) "
+          f"and again; the sound longer than the pictures by {', '.join(f'{by * 1000:.0f}' for by in heard)} ms; without a sound that is not PCM, another codec named, a slide show", flush=True)
+
+
+def camera_app_check(args):
+    """267-APP-0282: camera as an application on the synthetic source: photos by Space held down, by the self-timer, by
+    Enter as a BMP and by a click, each the pattern's own frame as gallery shows it, with a file beside it that goes into the
+    trash and back with it; a video ended by Esc; one killed as it is recorded, made whole at the next start; gallery plays
+    both to their end (267-APP-0283)."""
+    if not raw_tools():
+        print("SKIP: camera's check needs mkfs.fat and mtools", flush=True)
+        return
+    stem = r"\d{4}-\d\d-\d\d_\d{4}_\d\d(?:-\d)?"
+    # The lines under the picture: what is about to be taken, and what became of it.
+    state, said, bright, red = 720 + 2, 720 + 22, b"\x80\xd0\xff", b"\xff\x50\x50"
+    with tempfile.TemporaryDirectory(prefix="smoke-camera-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept", "video/synthetic": b"the video gateway's test pattern stands in for a camera\n"})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            screen, photos = Painted(vm), []
+            asked, words = screen.asked, screen.words
+
+            def begin():
+                since = len(vm.log)
+                vm.send("camera\n")
+                vm.logged("[CAMERA] OPENED test pattern 640X480 AT 30/S: MODE 0 (OF 0 TO 2), 640x480 at 30/s SYNTHETIC", since, timeout=60)
+                time.sleep(1)
+                vm.collect()
+                return to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))
+
+            def photo(text, kind):
+                taken = re.findall(rf"\[CAMERA\] PHOTO data/photos/({stem}\.{kind}): 640X480, FRAME (\d+), (\d+) BYTES", text)
+                assert len(taken) == 1, text
+                photos.append((taken[0][0], int(taken[0][1]), int(taken[0][2])))
+                assert words(said, bright) == canon(f"{taken[0][0]} is kept"), words(said, bright)
+
+            begin()
+            assert words(state) == canon("Photo · JPEG"), words(state)
+            photo(asked(b"    ", " BYTES"), "jpg")
+            vm.keep("camera", vm.screenshot())
+            time.sleep(1)
+            asked(b"t ", "[CAMERA] A PHOTO IN 3 S")
+            time.sleep(.7)
+            asked(b" ", "[CAMERA] THE TIMER IS STOPPED")
+            time.sleep(3)
+            before = time.monotonic()
+            asked(b" ", "[CAMERA] A PHOTO IN 3 S")
+            assert re.fullmatch(canon("A photo in ") + r"[123]" + canon(" s"), words(state, bright)), words(state, bright)
+            photo(asked(b"", " BYTES"), "jpg")
+            assert time.monotonic() - before > 2.5, "the timer did not wait"
+            # From 3 s to 10, to none; BMP.
+            vm.send_bytes(b"ttf")
+            time.sleep(.7)
+            assert words(state) == canon("Photo · BMP"), words(state)
+            photo(asked(b"\r", " BYTES"), "bmp")
+            vm.send_bytes(b"f")
+            time.sleep(1)
+            since = len(vm.log)
+            screen.click(640, 300)
+            vm.logged(" BYTES", since)
+            time.sleep(.5)
+            photo(to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", "")), "jpg")
+            # The second button, V video.
+            since = len(vm.log)
+            screen.click(140, 784)
+            vm.logged("[CAMERA] VIDEOS NOW", since)
+            time.sleep(.7)
+            assert words(state) == canon("Video · with sound"), words(state)
+            vm.send_bytes(b"a")
+            time.sleep(.5)
+            text = asked(b" ", ", NO SOUND")
+            video = re.search(rf"RECORDING data/videos/({stem})\.avi, NO SOUND", text)[1]
+            time.sleep(4)
+            shown = words(state, red)
+            assert re.search(r"0:0[2-9] ", shown), shown
+            text = asked(b"\x1b", " BYTES")
+            made = re.search(rf"VIDEO data/videos/{video}\.avi: (\d+) FRAMES \((\d+) PICTURES\) 640X480 AT 30/S, SEQUENCE (\d+)\.\.(\d+), TIMESTAMPS ON THE RATE, (\d+) BYTES", text)
+            assert made and int(made[4]) - int(made[3]) + 1 == int(made[1]) and int(made[2]) >= 3, text
+            time.sleep(1)
+            text = asked(b" ", ", NO SOUND")
+            cut = re.search(rf"RECORDING data/videos/({stem})\.avi, NO SOUND", text)[1]
+            time.sleep(3)
+            since = len(vm.log)
+            vm.send_bytes(b"\x1a")
+            vm.logged("SHELL RESUMED.", since)
+            pid = re.findall(r"STARTED PID=(\d+) NAME=camera", to_ordinal(ANSI.sub("", vm.log)))[-1]
+            time.sleep(.5)
+            require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+            text = begin()
+            mended = re.search(rf"\[CAMERA\] REPAIRED data/videos/{cut}\.avi: (\d+) FRAMES \((\d+) PICTURES\), ", text)
+            assert mended and int(mended[2]) >= 1 and "REPAIRED data/videos/" + video not in text, text
+            asked(b"q", "[CAMERA] SHOWN ")
+            time.sleep(.5)
+            # gallery finds the four and the two videos, which came last and so are first, and plays these to their end: every
+            # picture recorded is shown or passed over, and the last one is a frame of the recording (267-APP-0283).
+            since = len(vm.log)
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] 4 PICTURES AND 2 VIDEOS IN data/photos, data/videos, data/media, 0 IN THE TRASH", since)
+            vm.logged("[GALLERY] THUMBNAILS: 6 MADE", since, timeout=60)
+            for keys, name, frames, pictures in ((b"\r", cut, mended[1], mended[2]), (b"\x1b[6~ ", video, made[1], made[2])):
+                text = asked(keys, "[GALLERY] ENDED: ", timeout=60)
+                played = re.search(rf"ENDED: {frames} FRAMES, (\d+) PICTURES SHOWN, (\d+) PASSED OVER, 0 NOT TO BE READ", text)
+                assert played and int(played[1]) + int(played[2]) == int(pictures), (pictures, text)
+                across, down, x, y = map(int, re.search(rf"SHOWN data/videos/{name}\.avi: \d OF 6, (\d+)x(\d+) AT (\d+),(\d+)", text).groups())
+                strip = screen.rows(x, y + down * 59 // 60, across, 1)[0]
+                number = sum(1 << (31 - cell) for cell in range(32) if strip[(2 * cell + 1) * across // 64 * 3] > 127)
+                assert name == cut or int(made[3]) <= number <= int(made[4]), (number, made[0])
+            left = {name: frame for name, frame, _ in photos}
+            for _ in range(4):
+                text = asked(b"\x1b[6~", " OF 6, 640x480 AT ", timeout=60)
+                shown = re.search(r"SHOWN data/photos/(\S+): \d OF 6, 640x480 AT (\d+),(\d+)", text)
+                assert shown and shown[1] in left, (left, text)
+                name, x, y = shown.groups()
+                got, frame = screen.rows(int(x), int(y), 640, 480), left.pop(name)
+                colour = lambda x, y: video_pattern(frame, x % 640, y, 640, 480)
+                number = sum(1 << (31 - cell) for cell in range(32) if got[472][(cell * 20 + 10) * 3] > 127)
+                assert number == frame, (name, number, frame)
+                for y in range(0, 480, 7):
+                    for x in range(0, 640, 3):
+                        want = colour(x, y)
+                        # A JPEG's colours run into each other where two bars meet: those places are passed over.
+                        if name.endswith(".jpg") and (y > 440 or colour(x - 16, y) != want or colour(x + 16, y) != want):
+                            continue
+                        dot = got[y][x * 3:x * 3 + 3]
+                        assert all(abs(a - b) <= (12 if name.endswith(".jpg") else 0) for a, b in zip(dot, (want >> 16, want >> 8 & 255, want & 255))), (name, x, y, dot, hex(want))
+            assert not left, left
+            text = asked(b"d", "[GALLERY] SHOWN ")
+            thrown = re.search(rf"TO THE TRASH: data/photos/trash/(\d{{4}}-\d\d-\d\d ({stem})\.\w+)", text)
+            asked(b"q", "[GALLERY] DONE")
+            time.sleep(.5)
+            listing = vm.command("ls data/photos/trash")
+            assert thrown[1] in listing and thrown[1][:-4] + ".json" in listing, (thrown[1], listing)
+            vm.send("gallery\n")
+            asked(b"t", "[GALLERY] THUMBNAILS: ")
+            asked(b"u", "[GALLERY] PUT BACK: data/photos/" + thrown[2])
+            asked(b"q", "[GALLERY] DONE")
+            time.sleep(.5)
+            listing = vm.command("ls data/photos")
+            assert all(name in listing and name[:-4] + ".json" in listing for name, _, _ in photos), listing
+        finally:
+            vm.close()
+        kept = lambda path: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{path}"], check=True, env=MTOOLS_ENV, capture_output=True).stdout
+        for name, _, size in photos:
+            told, content = json.loads(kept(f"data/photos/{name[:-4]}.json")), kept(f"data/photos/{name}")
+            assert (told["photo"], told["camera"], told["mode"], told["width"], told["height"]) == (name, "test pattern", "640x480 at 30/s SYNTHETIC", 640, 480), told
+            assert (told["taken"][:10], told["taken"][11:19].replace(":", "")) == (name[:10], name[11:15] + name[16:18]), (told, name)
+            assert len(content) == size and (name.endswith(".bmp") or b"Exif\0\0II*\0" in content[:40] and b"test pattern\0" in content[:200]), (name, len(content), size)
+        for name, frames, pictures in ((video, int(made[1]), int(made[2])), (cut, int(mended[1]), int(mended[2]))):
+            avi, told = kept(f"data/videos/{name}.avi"), json.loads(kept(f"data/videos/{name}.json"))
+            chunks = avi_chunks(avi, b"00dc")
+            assert (told["video"], told["camera"]) == (f"{name}.avi", "test pattern"), told
+            assert (len(chunks), sum(1 for c in chunks if c), struct.unpack_from("<I", avi, 48)[0], avi[44] & 0x10) == (frames, pictures, frames, 0x10), (name, len(chunks), frames, pictures)
+            assert chunks[0] and all(c[:2] == b"\xff\xd8" and c[-2:] == b"\xff\xd9" for c in chunks if c), name
+    print(f"PASS: camera as an application: four photos of the test pattern (Space held down, the timer, Enter as a BMP, a click), each its own frame in gallery "
+          f"(the BMP pixel for pixel), the file beside a photo into the trash and back with it; a video of {made[1]} frames ({made[2]} pictures), and one of {mended[1]} "
+          f"frames whose program was killed, made whole at the next start, both played to their end", flush=True)
 
 
 def fat16_chain_link(image, start, name):
@@ -10792,7 +12794,7 @@ def models_check(args, boot, temp):
 
 
 def block_suite(args, block_elf):
-    """Block write through each driver: a raw FAT image (the file system in its first 60 MiB, then a blank FAT32
+    """Block write through each driver: a raw FAT image (the file system in its first BLOCK_FS_MB, then a blank FAT32
     partition to the disk's end) boots with the test stand-in for vfs_server. init gives it the two partitions as windows
     2 and 3 of the driver, write-badged, and no client of the whole disk (307-KRN-0229). It writes 8 sectors near the end
     of the blank one, flushes and reads them back, leaves the file system's alone, and is refused a sector past each
@@ -12736,14 +14738,15 @@ def hub_check(args, disk):
 def hub_window_check(args, disk):
     """100003-APP-0202, item 5: a new request typed in `improve window` in wm, against `tools/mindhub` on the host. Filed
     by Submit, its number shown; a second refused by the user's band and kept on the form; with the hub stopped, kept as
-    a draft and not called sent; the window opened again reads the draft back, and Drop drops it. QEMU's 1280 x 800
-    screen (the phone's sizes are the host tests'); no request reaches a real hub."""
+    a draft and not called sent; the window opened again reads the draft back, and Drop drops it. Item 3: the second
+    reached by taps, QEMU's tablet as a mouse (a request's row, `Esc back`, `n new`, the title's label, `[ Submit ]`).
+    QEMU's 1280 x 800 screen (the phone's sizes are the host tests'); no request reaches a real hub."""
     work = Path(tempfile.mkdtemp(prefix="mind-hub-window-"))
     port, pin, serve, call = _mindhub(work)
     hub = serve()
     (disk / "netpolicy.txt").write_text(f"# improve reaches the test's hub on the host\nimprove 10.0.2.2 tcp {port} 1800 {1 << 20}\n")
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", tablet=True,
             extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
     try:
         out = vm.command(f"improve setup mind.test 10.0.2.2 {port} {pin}", timeout=60)
@@ -12773,6 +14776,21 @@ def hub_window_check(args, disk):
             vm.send_bytes(b"improve window\r")
             vm.logged('"improve" AT ', since, timeout=120)
 
+        def tap(text, at=0):
+            # A click on `text` in improve's window, searched from its head down: the window's own tap (item 3); wm is
+            # not in touch mode at 1280 x 800, so the press and the release reach improve as they come. The pointer is
+            # moved off after, so that it hides no text read next.
+            rows = screen_text(vm)
+            head = next((y for y, row in enumerate(rows) if canon("MIND Hub:") in row), 0)
+            found = [(y, rows[y].find(canon(text))) for y in range(head, len(rows)) if canon(text) in rows[y]]
+            assert found, (text, rows)
+            y, x = found[0]
+            vm.tablet_at((x + at) * 8 + 4, y * 16 + 8)
+            time.sleep(.3)
+            vm.tablet_click()
+            time.sleep(.3)
+            vm.tablet_at(1276, 796)
+
         since = len(vm.log)
         vm.send("wm\n")
         vm.expect("[WM] READY", timeout=180)
@@ -12795,16 +14813,23 @@ def hub_window_check(args, disk):
         assert any(canon("MIND Hub: #1 Typed in the window") in r for r in rows), rows
         filed = call("admin", "GET", "/hub/admin/v1/requests/1")
         assert "Typed in the window" in filed and '"kind":"improvement"' in filed.replace(" ", ""), filed
-        # A second: band 0 takes one request a day, so the hub refuses it; the form stays, not called sent.
+        # A second: band 0 takes one request a day, so the hub refuses it; the form stays, not called sent. Reached by
+        # taps (item 3): the request's row opens it, `Esc back` goes back, `n new` opens the form, the title's label
+        # chooses the title, `[ Submit ]` sends.
         keys("esc")
         on_screen("MIND Hub: your requests (1)")
-        vm.send_bytes(b"n")
+        tap("Typed in the window")
+        on_screen("MIND Hub: #1 Typed in the window", "Esc back")
+        tap("Esc back")
+        on_screen("MIND Hub: your requests (1)", "n new")
+        tap("n new")
         on_screen("MIND Hub: a new request", "< fault >")
-        keys("ret")
+        tap("Title")
+        on_screen("Enter next  Tab next")
         vm.send_bytes(b"Second from the window")
         keys("tab")
         vm.send_bytes(b"Past the band's bound")
-        keys("tab", "tab", "ret")
+        tap("[ Submit ]", 3)
         on_screen("Not sent: refused (429 requests)", "MIND Hub: a new request", "Second from the window")
         # The hub stopped: Submit keeps it as a draft on the device, and says it is not sent.
         hub.terminate()
@@ -12840,8 +14865,9 @@ def hub_window_check(args, disk):
         hub.terminate()
         hub.wait(timeout=10)
         shutil.rmtree(work, ignore_errors=True)
-    print("PASS: hub window (100003-APP-0202, item 5): a new request typed in improve window in wm and filed by Submit, its number "
-          "shown and its text at the hub; a second refused by band 0's one request a day, the form kept and not called sent; "
+    print("PASS: hub window (100003-APP-0202, items 5 and 3): a new request typed in improve window in wm and filed by Submit, its number "
+          "shown and its text at the hub; a second, reached by taps (a request's row opened it, Esc back, n new, the title's "
+          "label, Submit), refused by band 0's one request a day, the form kept and not called sent; "
           "with the hub stopped, kept as a draft and said not sent; the window opened again read the draft back, and Drop "
           "dropped it; one request at the hub (QEMU's 1280 x 800, a local tools/mindhub)", flush=True)
 
@@ -15063,6 +17089,1068 @@ def beep_demo_tones(left, rate, first):
     assert {131, 98} <= set(heard[5:]), ("the timpani", runs)
 
 
+# The quarters of a cover: the upper left and right, the lower left and right.
+PLAY_COVER = ("d02020", "20b040", "2040d0", "e0c020")
+
+
+def rec_source():
+    """Seventy seconds of sound no two parts of which are alike, one channel at 48 kHz, as a WAV file: what `rec --wav`
+    records in the microphone's place. Returns the file and its samples as bytes."""
+    import random
+    draw, level, samples = random.Random(270), 0, bytearray()
+    for _ in range(70 * 48000):  # 6.4 MB: `rec --wav` reads at most 8 MiB
+        level = max(-20000, min(20000, level + draw.randrange(-900, 901)))
+        samples += struct.pack("<h", level)
+    head = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(samples), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(samples))
+    return head + samples, bytes(samples)
+
+
+def rec_check(args):
+    """269-APP-0270: rec, the voice recorder, on a raw disk of its own. A WAV file of known sound stands in for the
+    microphone: 4 s of it recorded and got back byte for byte as one channel; 5 s split every 2 s into three files with
+    nothing lost between. The microphone of QEMU's HD Audio (a test tone where the host can give one, else silence)
+    recorded for 30 s with a pause and a mark by a key and a press; another begun and stopped by presses. A recording whose program is killed is completed at the next
+    start; one QEMU is stopped in the middle of, as by a power cut, has all but its last second on the disk."""
+    if not raw_tools():
+        print("SKIP: rec's recordings need mkfs.fat and mtools", flush=True)
+        return
+    source, sound = rec_source()
+    with tempfile.TemporaryDirectory(prefix="smoke-rec-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={"known.wav": source}, megabytes=124)
+        tone = tone_microphone(args, Path(temp))
+        before = os.environ.get("ALSA_CONFIG_PATH")
+        try:
+            if tone:
+                os.environ["ALSA_CONFIG_PATH"] = tone[1]
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, **({"extra": tone[0]} if tone else {"audio": "none", "audio_card": "HDA"}))
+        finally:
+            if before is None:
+                os.environ.pop("ALSA_CONFIG_PATH", None)
+            else:
+                os.environ["ALSA_CONFIG_PATH"] = before
+
+        def ran(command, timeout=90):
+            vm.send(command + "\n")
+            return ANSI.sub("", vm.expect("MIND> ", timeout=timeout, after="[REC] DONE")).replace("\r", "")
+
+        def press(line, word, text):
+            # A press on `word` of the bottom line `line`, whose first word is at cell 1.
+            since = len(vm.log)
+            vm.tablet_at((1 + line.index(word)) * 8 + 4, 49 * 16 + 8)
+            time.sleep(.1)
+            vm.tablet_click()
+            vm.logged(text, since, timeout=30)
+            return since
+
+        recording, resting = "Space pause  M mark  S stop  Q stop and close", "Space go on  M mark  S stop  Q stop and close"
+        ready = "R record  Enter play  N rename  D delete  T trash  F format  Q close"
+        try:
+            require(vm.command("rec --help"), "rec — a voice recorder: the microphone into WAV, FLAC or Opus files in data/recordings/.")
+            require(vm.command("rec 5x"), "USAGE: REC [TIME] [--mono|--stereo] [--format wav|flac|opus] [--split TIME] [--wav FILE]")
+            require(vm.command("rec --wav nosuch.wav 3"), "[REC] CANNOT READ NOSUCH.WAV: ")
+            log = ran("rec --wav known.wav 4")
+            require(log, "[REC] 0 RECORDINGS IN data/recordings")
+            known = re.search(r"\[REC\] STOPPED: (\d{4}-\d\d-\d\d_\d{4}_\d\d\.wav), 4000 MS, MONO, 1 FILE, 384000 BYTES OF SOUND, PEAK -\d+ DBFS, 0 MARKS, SOUND LOST 0 TIMES\n", log)
+            assert known, log
+            log = ran("rec --wav known.wav --split 2 5")
+            require(log, "[REC] 1 RECORDINGS IN data/recordings")
+            parts = re.findall(r"\[REC\] INTO data/recordings/(\S+)\n", log)
+            assert len(parts) == 3 and parts[1:] == [parts[0][:-4] + "-2.wav", parts[0][:-4] + "-3.wav"], log
+            require(log, f"[REC] STOPPED: {parts[2]} THE LAST, 5000 MS, MONO, 3 FILES, 480000 BYTES OF SOUND")
+            # The microphone, for 30 s of sound: paused by a key after some of it, marked, gone on with.
+            since = len(vm.log)
+            vm.send("rec 30\n")
+            vm.logged("[REC] INTO data/recordings/", since, timeout=30)
+            time.sleep(6)
+            shown = "\n".join(screen_text(vm))
+            assert re.search(rf"{canon('recording')}  0:\d\d  {canon('stereo')} ", shown) and canon(recording) in shown, shown
+            vm.keep("rec", vm.screenshot())
+            vm.send_bytes(b" ")
+            vm.logged("[REC] PAUSED AT ", since)
+            time.sleep(2)
+            press(resting, "Space go on", "[REC] GOES ON AT ")
+            time.sleep(1)
+            vm.send_bytes(b"m")
+            vm.logged("[REC] MARK 1 AT ", since)
+            vm.logged("[REC] DONE", since, timeout=90)
+            log = ANSI.sub("", vm.log[since:]).replace("\r", "")
+            heard = re.search(r"\[REC\] STOPPED: (\S+), 30000 MS, STEREO, 1 FILE, 5760000 BYTES OF SOUND, PEAK (-\d+) DBFS, 1 MARKS, SOUND LOST (\d+) TIMES\n", log)
+            paused, on, mark = (int(re.search(rf"\[REC\] {what} (\d+) MS\n", log)[1]) for what in ("PAUSED AT", "GOES ON AT", "MARK 1 AT"))
+            assert heard and paused == on and 1000 < paused < mark < 30000, log
+            # The gateway keeps 341 ms on HD Audio: a second written at once lost some of every second (29 times here).
+            assert int(heard[3]) < 10, log
+            microphone = vm.service_logs("audio_gw", "CAPTURE STOPPED")
+            assert len(re.findall(r"\[AUDIO\] CAPTURE STARTED FOR PID \d+", microphone)) == 2, microphone  # let go while paused
+            vm.logged("MIND> ", since, timeout=10)
+            # Without a time: nothing is recorded until it is asked for, here by presses; the list has it then.
+            since = len(vm.log)
+            vm.send("rec\n")
+            vm.logged("[REC] 5 RECORDINGS IN data/recordings", since, timeout=30)
+            time.sleep(1)
+            assert "[REC] RECORDING" not in vm.log[since:], vm.log[since:]
+            press(ready, "R record", "[REC] INTO data/recordings/")
+            time.sleep(1)
+            asked = press(recording, "S stop", "[REC] STOPPED: ")
+            by_hand = re.search(r"\[REC\] STOPPED: (\S+), \d+ MS, STEREO, 1 FILE, (\d+) BYTES OF SOUND", ANSI.sub("", vm.log[asked:]))
+            assert by_hand, vm.log[asked:]
+            time.sleep(.5)
+            shown = "\n".join(screen_text(vm))
+            assert canon("Recordings: 6, ") in shown and canon(by_hand[1]) in shown and canon("1 mark") in shown, shown
+            press(ready, "Q close", "[REC] DONE")
+            vm.logged("MIND> ", since, timeout=10)
+            # Killed while it records: the next start completes the file.
+            since = len(vm.log)
+            started = re.search(r"PID=(\d+) NAME=rec BACKGROUND", vm.command("run rec --wav known.wav 60 &"))
+            assert started, vm.log[-1500:]
+            into = re.search(r"\[REC\] INTO data/recordings/(\S+)", vm.program_logs(started[1], "[REC] INTO data/recordings/", tries=120))
+            time.sleep(5)
+            require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+            log = ran("rec --wav known.wav 1")
+            cut = re.search(rf"\[REC\] {re.escape(into[1])}: ITS STOP NEVER CAME, COMPLETED WITH (\d+) MS\n", log)
+            assert cut and int(cut[1]) >= 2000, log
+            require(log, "[REC] 7 RECORDINGS IN data/recordings")
+            require(vm.command("sync"), "OK")
+            # QEMU stopped in the middle of another, as by a power cut: nothing is written after that.
+            started = re.search(r"PID=(\d+) NAME=rec BACKGROUND", vm.command("run rec --wav known.wav 60 &"))
+            lost = re.search(r"\[REC\] INTO data/recordings/(\S+)", vm.program_logs(started[1], "[REC] INTO data/recordings/", tries=120))
+            began = time.monotonic()
+            time.sleep(7)
+            vm.process.kill()
+            seconds = time.monotonic() - began
+        finally:
+            vm.close()
+        from_disk = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/recordings/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+
+        def recorded(name, channels):
+            wav = from_disk(name)
+            assert wav[:44] == struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", len(wav) - 8, b"WAVE", b"fmt ", 16, 1, channels, 48000, 96000 * channels, 2 * channels, 16, b"data", len(wav) - 44), (name, len(wav), wav[:44])
+            return wav[44:]
+
+        assert recorded(known[1], 1) == sound[:4 * 96000], "the 4 s are not the source's"
+        split = [recorded(name, 1) for name in parts]
+        assert [len(part) for part in split] == [192000, 192000, 96000] and b"".join(split) == sound[:5 * 96000], [len(part) for part in split]
+        assert len(recorded(by_hand[1], 2)) == int(by_hand[2])
+        torn = recorded(into[1], 1)
+        assert torn == sound[:len(torn)] and len(torn) // 96 == int(cut[1]), (len(torn), cut[1])
+        pcm = recorded(heard[1], 2)
+        assert len(pcm) == 30 * 192000, len(pcm)
+        assert json.loads(from_disk(heard[1][:-4] + ".json")) == {"recording": heard[1], "marks_ms": [mark], "lost_ms": []} or int(heard[3]) > 0, from_disk(heard[1][:-4] + ".json")
+        if tone:
+            silent, over, hz = tone_heard(pcm, 48000)
+            assert over > 25 and all(abs(got - want) <= want * 0.03 for got, want in zip(hz, TONE_HZ)), (silent, over, hz)
+        else:
+            assert not any(pcm), "QEMU's microphone is not silent"
+        # The power cut's: the header not completed, the source's sound, all but the last second of it.
+        torn = from_disk(lost[1])
+        whole = (len(torn) - 44) / 96000
+        assert torn[40:44] == b"\xff" * 4 and torn[44:] == sound[:len(torn) - 44] and seconds - 2.5 <= whole <= seconds + 1.5, (whole, seconds, torn[:44])
+    print(f"PASS: rec: 4 s of a known sound in the microphone's place recorded byte for byte, one channel; 5 s split every 2 s with nothing lost between; "
+          f"{'QEMU' + chr(39) + 's test tone' if tone else 'a silent microphone'} recorded for 30 s of sound, paused at {paused} ms with the microphone let go, marked at {mark} ms, "
+          f"sound lost {heard[3]} times; killed while it recorded, the file completed at the next start with {cut[1]} ms; QEMU stopped {seconds:.1f} s into another, {whole:.1f} s of it on the disk (269-APP-0270)")
+
+
+def rec_list_check(args):
+    """269-APP-0271: rec's list of recordings on a raw disk that has two, one whose second k is a tone of 1000 + 50 k Hz
+    with two marks beside it, and a trash of two, thrown away long ago and five days ago. The first of the trash is gone at
+    the start. The tone is played: to the next mark by a key, to a place by a press on the bar, then twice as fast, each
+    heard in QEMU's capture at the pitch of the second it is, and at twice the speed for half as long. The recording is
+    renamed with its marks, put into the trash and got back; the other one of the trash is removed for good."""
+    import datetime
+    import wave
+    if not raw_tools():
+        print("SKIP: rec's list needs mkfs.fat and mtools", flush=True)
+        return
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+
+    def recording(frames):
+        data = b"".join(frames)
+        return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(data)) + data
+
+    tone = recording(struct.pack("<h", round(12000 * math.sin(2 * math.pi * (1000 + 50 * (i // 48000)) * i / 48000))) for i in range(30 * 48000))
+    short = recording(struct.pack("<h", 0) for _ in range(48000))
+    name, marks = "2026-01-02_0304_05.wav", [12000, 21000]
+    extra = {name: tone, name[:-4] + ".json": json.dumps({"recording": name, "marks_ms": marks, "lost_ms": []}).encode(), "2026-01-01_0000_00.wav": short,
+             "trash/2020-01-01 Old.wav": short, "trash/2020-01-01 Old.json": b"{}", f"trash/{today - datetime.timedelta(days=5)} Later.wav": short}
+    with tempfile.TemporaryDirectory(prefix="smoke-rec-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={f"data/recordings/{at}": data for at, data in extra.items()}, megabytes=124)
+        capture = Path(tempfile.gettempdir()) / "mind-core-rec-list.wav"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+
+        def key(data, text, wait=0.0):
+            since = len(vm.log)
+            vm.send_bytes(data)
+            vm.logged(text, since, timeout=30)
+            time.sleep(wait)
+            return ANSI.sub("", vm.log[since:]).replace("\r", "")
+
+        def shown(*texts):
+            screen = ""
+            for _ in range(20):
+                screen = "\n".join(screen_text(vm))
+                if all(canon(text) in screen for text in texts):
+                    return
+                time.sleep(.2)
+            raise AssertionError((texts, screen))
+
+        try:
+            since = len(vm.log)
+            vm.send("rec\n")
+            vm.logged("[REC] 2 RECORDINGS IN data/recordings", since, timeout=30)
+            require(ANSI.sub("", vm.log[since:]), "[REC] Old.wav: 30 DAYS IN THE TRASH, REMOVED")
+            shown(name, "0:30  mono · 2 marks", "R record  Enter play  N rename  D delete  T trash  F format  Q close")
+            key(b"\r", f"[REC] PLAYING {name}, 30000 MS, 2 MARKS", 1.5)
+            to_mark = re.search(r"\[REC\] FROM (\d+) MS TO 12000 MS", key(b"n", " TO 12000 MS", 1.5))
+            assert to_mark and 500 < int(to_mark[1]) < 4000, vm.log[-2000:]
+            shown("► playing  0:1", "of 0:30 · 1x")
+            vm.keep("rec-list", vm.screenshot())
+            # The bar is 156 cells wide from cell 2 on: two thirds of it are the recording's twentieth second.
+            since = len(vm.log)
+            vm.tablet_at((2 + 104) * 8 + 4, 3 * 16 + 8)
+            time.sleep(.1)
+            vm.tablet_click()
+            vm.logged(" TO 20000 MS", since, timeout=30)
+            time.sleep(1.2)
+            for percent in (125, 150, 175, 200):
+                key(b"+", f"[REC] SPEED {percent} % AT ")
+            time.sleep(2.5)
+            shown("· 2x")
+            stopped = re.search(rf"\[REC\] PLAYED {re.escape(name)} TO (\d+) MS, (\d+) UNDERRUNS", key(b"s", " UNDERRUNS"))
+            assert stopped and 24000 < int(stopped[1]) < 30000, vm.log[-2000:]
+            # A new name typed over the old one; one that is taken is refused.
+            vm.send_bytes(b"n")
+            time.sleep(.3)
+            shown("A new name:", "Enter rename  Esc cancel")
+            vm.send_bytes(b"\x7f" * 18 + b"2026-01-01_0000_00\r")
+            shown("there is a recording of that name")
+            vm.send_bytes(b"n")
+            time.sleep(.3)
+            key(b"\x7f" * 18 + "Разговор 1".encode() + b"\r", f"[REC] {name} IS NOW Разговор 1.wav")
+            shown("Разговор 1.wav", "0:30  mono · 2 marks", "Recordings: 2, ")
+            key(b"d", "[REC] Разговор 1.wav INTO THE TRASH")
+            shown("Recordings: 1, ")
+            key(b"t", "[REC] 2 IN THE TRASH")
+            shown("In the trash: 2, ", "Разговор 1.wav", "30 days left", "Later.wav", "25 days left")
+            key(b"r", "[REC] Разговор 1.wav BACK FROM THE TRASH")
+            vm.send_bytes(b"d")
+            shown("Later.wav cannot be got back then")
+            key(b"d", "[REC] Later.wav REMOVED FOR GOOD")
+            shown("The trash is empty")
+            vm.send_bytes(b"\x1b")
+            shown("Recordings: 2, ", "Разговор 1.wav", "0:30  mono · 2 marks")
+            since = len(vm.log)
+            vm.send_bytes(b"q")
+            vm.logged("[REC] DONE", since, timeout=10)
+            vm.logged("MIND> ", since, timeout=10)
+            require(vm.command("sync"), "OK")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-rec-list.log").write_text(vm.log)
+        on_disk = lambda tool, at: subprocess.run([tool, "-b" if tool == "mdir" else "-n", "-i", f"{image}@@{start * 512}", f"::/data/recordings/{at}"], env=MTOOLS_ENV, capture_output=True).stdout
+        assert on_disk("mtype", "Разговор 1.wav") == tone, "the renamed recording is not what it was"
+        assert json.loads(on_disk("mtype", "Разговор 1.json")) == {"recording": "Разговор 1.wav", "marks_ms": marks, "lost_ms": []}
+        left_there = on_disk("mdir", "").decode() + on_disk("mdir", "trash").decode()
+        assert "Old" not in left_there and "Later" not in left_there and name[:-4] not in left_there, left_there
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    begins = next(i for i, sample in enumerate(left) if abs(sample) > 1000)
+    runs = [((hz - 1000) // 50, (last - first) / rate + 0.04) for hz, first, last in tone_runs(left, rate, begins, len(left), [1000 + 50 * k for k in range(30)]) if hz]
+    seconds = [second for second, _ in runs]
+    marked, pressed = seconds.index(12), seconds.index(20)
+    assert seconds[0] == 0 and marked < pressed and seconds[marked:pressed] == list(range(12, 12 + pressed - marked)), runs
+    fast = [length for second, length in runs[pressed + 2:-1] if second > 21]
+    assert len(fast) >= 2 and all(0.4 < length < 0.6 for length in fast), runs
+    print(f"PASS: rec's list (269-APP-0271): a recording played from its start, from its mark at 12 s and from a press on the bar at 20 s, each heard at that second's tone; at twice the speed seconds of {', '.join(f'{length:.2f}' for length in fast)} s "
+          f"at their own pitch, {stopped[2]} underruns; renamed with its marks, into the trash and back byte for byte; one of the trash removed for good, one whose 30 days were over at the start", flush=True)
+
+
+def flac_samples(data):
+    """The 16-bit samples of one channel in a FLAC stream as `rec` writes it (RFC 9639): a decoder that shares nothing with
+    `mind::flac`. Each block's CRC-16, the stream's length, the sizes of its blocks and its MD5 are checked when it has them."""
+    assert data[:8] == b"fLaC\x80\0\0\x22", data[:8]
+    packed = int.from_bytes(data[18:26], "big")
+    rate, channels, bits, total = packed >> 44, (packed >> 41 & 7) + 1, (packed >> 36 & 31) + 1, packed & (1 << 36) - 1
+    assert (rate, channels, bits) == (48000, 1, 16) and data[8:12] == struct.pack(">HH", 4096, 4096), (rate, channels, bits, data[8:12])
+    table = [0] * 256
+    for i in range(256):
+        crc = i << 8
+        for _ in range(8):
+            crc = (crc << 1 ^ (0x8005 if crc & 0x8000 else 0)) & 0xFFFF
+        table[i] = crc
+    out, at, number, sizes = [], 42, 0, []
+    while at < len(data):
+        text = bin(int.from_bytes(b"\1" + data[at:at + 4096 * 2 + 64], "big"))[3:]
+        place = 0
+
+        def take(count, signed=False):
+            nonlocal place
+            value = int(text[place:place + count], 2) if count else 0
+            place += count
+            return value - (1 << count) if signed and count and value >> count - 1 else value
+
+        assert take(16) == 0xFFF8, (number, at)
+        size, head = take(4), take(4) * 256 + take(8)
+        assert head == 0xA08 and size in (12, 7), (size, head)
+        first = take(8)
+        more = 0 if first < 0x80 else 8 - (first ^ 0xFF).bit_length() - 1
+        coded = first if not more else first & (1 << 6 - more) - 1
+        for _ in range(more):
+            coded = coded << 6 | take(8) & 0x3F
+        assert coded == number, (coded, number)
+        count = 4096 if size == 12 else take(16) + 1
+        take(8)
+        kind = take(8) >> 1
+        if kind == 0:
+            sound = [take(16, True)] * count
+        elif kind == 1:
+            sound = [take(16, True) for _ in range(count)]
+        else:
+            order, by, shift = kind - 8 if kind < 32 else kind - 31, None, 0
+            sound = [take(16, True) for _ in range(order)]
+            if kind < 32:
+                by = ([], [1], [2, -1], [3, -3, 1], [4, -6, 4, -1])[order]
+            else:
+                precision, shift = take(4) + 1, take(5)
+                by = [take(precision, True) for _ in range(order)]
+            assert take(2) == 0
+            parts = 1 << take(4)
+            for part in range(parts):
+                rice = take(4)
+                for _ in range(count // parts - (order if part == 0 else 0)):
+                    ones = text.index("1", place) - place
+                    place += ones + 1
+                    folded = ones << rice | take(rice)
+                    sound.append((folded >> 1 ^ -(folded & 1)) + (sum(c * sound[-1 - i] for i, c in enumerate(by)) >> shift))
+        end = at + (place + 7) // 8
+        crc = 0
+        for byte in data[at:end]:
+            crc = crc << 8 & 0xFFFF ^ table[crc >> 8 ^ byte]
+        assert crc == int.from_bytes(data[end:end + 2], "big"), (number, "CRC-16")
+        sizes.append(end + 2 - at)
+        assert size == 12 or end + 2 == len(data), (number, count, "a short block that is not the last")
+        out += sound
+        at, number = end + 2, number + 1
+    pcm = struct.pack(f"<{len(out)}h", *out)
+    if total:
+        assert total == len(out), (total, len(out))
+    if any(data[26:42]):
+        assert data[26:42] == hashlib.md5(pcm).digest() and (min(sizes), max(sizes)) == (int.from_bytes(data[12:15], "big"), int.from_bytes(data[15:18], "big")), (sizes, data[12:42])
+    return pcm
+
+
+def rec_flac_check(args):
+    """269-APP-0272: rec's recordings in FLAC, on a raw disk of its own. A tone of 1000 + 50 k Hz in its second k stands in
+    for the microphone: 12 s of it recorded in two files, which a decoder of the test's own gives back byte for byte. In
+    the list the first is played from its start and from a press on the bar, heard at the tones of its seconds; FLAC is
+    chosen there by a key, which the next start of rec remembers. A recording whose program is killed is completed then."""
+    if not raw_tools():
+        print("SKIP: rec's FLAC recordings need mkfs.fat and mtools", flush=True)
+        return
+    sound = b"".join(struct.pack("<h", round(12000 * math.sin(2 * math.pi * (1000 + 50 * (i // 48000)) * i / 48000))) for i in range(40 * 48000))
+    source = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(sound), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(sound)) + sound
+    with tempfile.TemporaryDirectory(prefix="smoke-rec-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={"tone.wav": source}, megabytes=124)
+        capture = Path(tempfile.gettempdir()) / "mind-core-rec-flac.wav"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+
+        def ran(command, timeout=90):
+            vm.send(command + "\n")
+            return ANSI.sub("", vm.expect("MIND> ", timeout=timeout, after="[REC] DONE")).replace("\r", "")
+
+        try:
+            log = ran("rec --wav tone.wav --format flac --split 8 12")
+            parts = re.findall(r"\[REC\] INTO data/recordings/(\S+)\n", log)
+            assert len(parts) == 2 and re.fullmatch(r"\d{4}-\d\d-\d\d_\d{4}_\d\d\.flac", parts[0]) and parts[1] == parts[0][:-5] + "-2.flac", log
+            size = re.search(rf"\[REC\] STOPPED: {re.escape(parts[1])} THE LAST, 12000 MS, MONO, 2 FILES, (\d+) BYTES OF SOUND, PEAK -\d+ DBFS, 0 MARKS, SOUND LOST 0 TIMES\n", log)
+            assert size and int(size[1]) < 12 * 96000 * 7 // 10, log
+            since = len(vm.log)
+            vm.send("rec\n")
+            vm.logged("[REC] 2 RECORDINGS IN data/recordings", since, timeout=30)
+            time.sleep(1)
+            shown = "\n".join(screen_text(vm))
+            assert all(canon(text) in shown for text in ("records WAV", "F format", parts[0], "0:08  mono", parts[1], "0:04  mono")), shown
+            vm.send_bytes(b"\r")
+            vm.logged(f"[REC] PLAYING {parts[0]}, 8000 MS, 0 MARKS", since, timeout=10)
+            time.sleep(1.5)
+            # The bar is 156 cells wide from cell 2 on: its cell 98 is 5025 ms.
+            vm.tablet_at((2 + 98) * 8 + 4, 3 * 16 + 8)
+            time.sleep(.1)
+            vm.tablet_click()
+            vm.logged(" TO 5025 MS", since, timeout=10)
+            vm.logged(" UNDERRUNS", since, timeout=30)
+            ended = re.search(rf"\[REC\] PLAYED {re.escape(parts[0])} TO 8000 MS, (\d+) UNDERRUNS", ANSI.sub("", vm.log[since:]))
+            assert ended, vm.log[since:]
+            vm.send_bytes(b"f")
+            vm.logged("[REC] RECORDS FLAC FROM NOW ON", since, timeout=10)
+            time.sleep(.5)
+            shown = "\n".join(screen_text(vm))
+            assert canon("records FLAC") in shown, shown
+            vm.keep("rec-flac", vm.screenshot())
+            vm.send_bytes(b"q")
+            vm.logged("[REC] DONE", since, timeout=10)
+            vm.logged("MIND> ", since, timeout=10)
+            # Remembered: in FLAC without being told. Killed while it records: the next start completes the file.
+            started = re.search(r"PID=(\d+) NAME=rec BACKGROUND", vm.command("run rec --wav tone.wav 30 &"))
+            assert started, vm.log[-1500:]
+            into = re.search(r"\[REC\] INTO data/recordings/(\S+)", vm.program_logs(started[1], "[REC] INTO data/recordings/", tries=120))
+            assert into and into[1].endswith(".flac"), into
+            time.sleep(5)
+            require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+            log = ran("rec --wav tone.wav --format wav 1")
+            cut = re.search(rf"\[REC\] {re.escape(into[1])}: ITS STOP NEVER CAME, COMPLETED WITH (\d+) MS\n", log)
+            assert cut and int(cut[1]) >= 2000 and re.search(r"\[REC\] STOPPED: \S+\.wav, 1000 MS", log), log
+            log = ran("rec --wav tone.wav 1")
+            assert "ITS STOP NEVER CAME" not in log and re.search(r"\[REC\] STOPPED: \S+\.flac, 1000 MS", log), log
+            require(log, "[REC] 4 RECORDINGS IN data/recordings")
+            require(vm.command("sync"), "OK")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-rec-flac.log").write_text(vm.log)
+        from_disk = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/recordings/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        split = [from_disk(name) for name in parts]
+        assert all(any(part[26:42]) for part in split) and [flac_samples(part) for part in split] == [sound[:8 * 96000], sound[8 * 96000:12 * 96000]], "the 12 s are not the source's"
+        torn = flac_samples(from_disk(into[1]))
+        assert torn == sound[:len(torn)] and len(torn) // 96 == int(cut[1]), (len(torn), cut[1])
+        assert from_disk("rec.conf") == b"format=flac\n", from_disk("rec.conf")
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    begins = next(i for i, sample in enumerate(left) if abs(sample) > 1000)
+    seconds = [(hz - 1000) // 50 for hz, _, _ in tone_runs(left, rate, begins, len(left), [1000 + 50 * k for k in range(40)]) if hz]
+    assert seconds[0] == 0 and seconds[-3:] == [5, 6, 7] and seconds[:-3] == list(range(len(seconds) - 3)), seconds
+    print(f"PASS: rec in FLAC (269-APP-0272): 12 s of a known sound in two files decoded byte for byte by the test's own decoder, {int(size[1]) * 100 / (12 * 96000):.0f} % of the sound's bytes; played from the start and from a press on the bar at 5 s, "
+          f"heard at the tones of its seconds, {ended[1]} underruns; FLAC chosen in the list and remembered; killed while it recorded, completed at the next start with {cut[1]} ms", flush=True)
+
+
+def opus_pages(data):
+    """The pages of an Ogg Opus file by RFC 3533 and RFC 7845, every CRC, number and packet of them checked: the channels,
+    the frames that are skipped, and of each page of sound its flags, its granule position and its packets' sizes."""
+    table = []
+    for n in range(256):
+        crc = n << 24
+        for _ in range(8):
+            crc = crc << 1 ^ (0x104C11DB7 if crc >> 31 else 0)
+        table.append(crc)
+    at, pages, serial = 0, [], data[14:18]
+    while at < len(data):
+        assert data[at:at + 5] == b"OggS\0" and data[at + 14:at + 18] == serial, at
+        count = data[at + 26]
+        sizes, size = [], 0
+        for n in data[at + 27:at + 27 + count]:
+            size += n
+            if n < 255:
+                sizes.append(size)
+                size = 0
+        body = at + 27 + count
+        end = body + sum(sizes)
+        crc = 0
+        for byte in data[at:at + 22] + bytes(4) + data[at + 26:end]:
+            crc = crc << 8 & 0xFFFFFFFF ^ table[crc >> 24 ^ byte]
+        assert size == 0 and end <= len(data) and struct.unpack("<II", data[at + 18:at + 26]) == (len(pages), crc), (at, len(pages))
+        pages.append((data[at + 5], struct.unpack("<q", data[at + 6:at + 14])[0], sizes, data[body:end]))
+        at = end
+    head, tags = pages[0], pages[1]
+    assert (head[0], tags[0], head[3][:9], tags[3][:8]) == (2, 0, b"OpusHead\x01", b"OpusTags"), pages[:2]
+    channels, skip, rate = struct.unpack("<BHI", head[3][9:16])
+    # Speech alone, wide band, three frames of 20 ms in each packet.
+    for _, _, sizes, body in pages[2:]:
+        assert all(body[sum(sizes[:n])] == 0x58 | (channels - 1) << 2 for n in range(len(sizes))), sizes
+    assert rate == 48000
+    return channels, skip, [(flags, granule, sizes) for flags, granule, sizes, _ in pages[2:]]
+
+
+def rec_opus_check(args):
+    """269-APP-0273: rec's recordings in Opus, on a raw disk of its own, as rec_flac_check. The files are read by the
+    test's own reader of Ogg; what their packets sound like is heard as the list plays the first from its start and from a
+    press on the bar, at the tones of its seconds, and as `play` plays the second, which begins at the first one's end."""
+    if not raw_tools():
+        print("SKIP: rec's Opus recordings need mkfs.fat and mtools", flush=True)
+        return
+    sound = b"".join(struct.pack("<h", round(12000 * math.sin(2 * math.pi * (1000 + 50 * (i // 48000)) * i / 48000))) for i in range(40 * 48000))
+    source = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(sound), b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", len(sound)) + sound
+    with tempfile.TemporaryDirectory(prefix="smoke-rec-", dir=ROOT / IMAGE) as temp:
+        image, start, _ = raw_fat_image(Path(temp), extra={"tone.wav": source}, megabytes=124)
+        capture = Path(tempfile.gettempdir()) / "mind-core-rec-opus.wav"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True, audio=str(capture), audio_card="HDA")
+
+        def ran(command, timeout=90, done="[REC] DONE"):
+            vm.send(command + "\n")
+            return ANSI.sub("", vm.expect("MIND> ", timeout=timeout, after=done)).replace("\r", "")
+
+        try:
+            began = time.monotonic()
+            log = ran("rec --wav tone.wav --format opus --split 8 12")
+            took = time.monotonic() - began
+            parts = re.findall(r"\[REC\] INTO data/recordings/(\S+)\n", log)
+            assert len(parts) == 2 and re.fullmatch(r"\d{4}-\d\d-\d\d_\d{4}_\d\d\.opus", parts[0]) and parts[1] == parts[0][:-5] + "-2.opus", log
+            size = re.search(rf"\[REC\] STOPPED: {re.escape(parts[1])} THE LAST, 12000 MS, MONO, 2 FILES, (\d+) BYTES OF SOUND, PEAK -\d+ DBFS, 0 MARKS, SOUND LOST 0 TIMES\n", log)
+            assert size and int(size[1]) < 12 * 6000, log
+            since = len(vm.log)
+            vm.send("rec\n")
+            vm.logged("[REC] 2 RECORDINGS IN data/recordings", since, timeout=30)
+            time.sleep(1)
+            shown = "\n".join(screen_text(vm))
+            assert all(canon(text) in shown for text in ("records WAV", "F format", parts[0], "0:08  mono", parts[1], "0:04  mono")), shown
+            vm.send_bytes(b"\r")
+            vm.logged(f"[REC] PLAYING {parts[0]}, 8000 MS, 0 MARKS", since, timeout=10)
+            time.sleep(1.5)
+            # The bar is 156 cells wide from cell 2 on: its cell 98 is 5025 ms.
+            vm.tablet_at((2 + 98) * 8 + 4, 3 * 16 + 8)
+            time.sleep(.1)
+            vm.tablet_click()
+            vm.logged(" TO 5025 MS", since, timeout=10)
+            vm.logged(" UNDERRUNS", since, timeout=30)
+            ended = re.search(rf"\[REC\] PLAYED {re.escape(parts[0])} TO 8000 MS, (\d+) UNDERRUNS", ANSI.sub("", vm.log[since:]))
+            assert ended, vm.log[since:]
+            # From WAV by FLAC to Opus.
+            for kind in ("FLAC", "OPUS"):
+                vm.send_bytes(b"f")
+                vm.logged(f"[REC] RECORDS {kind} FROM NOW ON", since, timeout=10)
+            time.sleep(.5)
+            shown = "\n".join(screen_text(vm))
+            assert canon("records OPUS") in shown, shown
+            vm.keep("rec-opus", vm.screenshot())
+            vm.send_bytes(b"q")
+            vm.logged("[REC] DONE", since, timeout=10)
+            vm.logged("MIND> ", since, timeout=10)
+            log = ran(f"play data/recordings/{parts[1]}", done="[PLAY] DONE")
+            require(log, f"[PLAY] data/recordings/{parts[1]} ENDED AT 0:04, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED")
+            # Remembered: in Opus without being told. Killed while it records, it leaves whole pages, which are a whole file.
+            started = re.search(r"PID=(\d+) NAME=rec BACKGROUND", vm.command("run rec --wav tone.wav 30 &"))
+            assert started, vm.log[-1500:]
+            into = re.search(r"\[REC\] INTO data/recordings/(\S+)", vm.program_logs(started[1], "[REC] INTO data/recordings/", tries=120))
+            assert into and into[1].endswith(".opus"), into
+            time.sleep(5)
+            require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+            log = ran("rec --wav tone.wav --format wav 1")
+            assert "ITS STOP NEVER CAME" not in log and "[REC] 3 RECORDINGS IN data/recordings" in log, log
+            log = ran("rec --wav tone.wav 1")
+            assert "ITS STOP NEVER CAME" not in log and re.search(r"\[REC\] STOPPED: \S+\.opus, 1000 MS", log), log
+            require(log, "[REC] 4 RECORDINGS IN data/recordings")
+            require(vm.command("sync"), "OK")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-rec-opus.log").write_text(vm.log)
+        from_disk = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/recordings/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+        for name, seconds in zip(parts, (8, 4)):
+            channels, skip, pages = opus_pages(from_disk(name))
+            assert (channels, pages[-1][1] - skip) == (1, seconds * 48000) and [flags for flags, _, _ in pages] == [0] * (len(pages) - 1) + [4], (skip, pages)
+            assert all(granule == 46080 * (n + 1) for n, (_, granule, _) in enumerate(pages[:-1])), pages
+        channels, skip, torn = opus_pages(from_disk(into[1]))
+        kept = (torn[-1][1] - skip) // 48
+        assert channels == 1 and kept >= 2000 and all(flags == 0 for flags, _, _ in torn), (kept, torn)
+        assert from_disk("rec.conf") == b"format=opus\n", from_disk("rec.conf")
+    with wave.open(str(capture)) as audio:
+        frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+    left = struct.unpack(f"<{len(frames) // 2}h", frames)[0::2]
+    begins = next(i for i, sample in enumerate(left) if abs(sample) > 1000)
+    seconds = [(hz - 1000) // 50 for hz, _, _ in tone_runs(left, rate, begins, len(left), [1000 + 50 * k for k in range(40)]) if hz]
+    assert seconds[0] == 0 and seconds[-7:] == [5, 6, 7, 8, 9, 10, 11] and seconds[:-7] == list(range(len(seconds) - 7)), seconds
+    print(f"PASS: rec in Opus (269-APP-0273): 12 s of a known sound in two files, {int(size[1]) * 8 / 12000:.1f} kbit/s, recorded in {took:.1f} s; every page as RFC 3533 and RFC 7845 have it, as many frames as were given; played by the list from the "
+          f"start and from a press on the bar at 5 s, {ended[1]} underruns, and by play, heard at the tones of their seconds; Opus chosen in the list and remembered; killed while it recorded, {kept} ms of it are whole", flush=True)
+
+
+def play_files(disk):
+    """268-APP-0255: what play's check plays. music/: a.flac, 1.5 s at 44.1 kHz with tags, 440 Hz on the left at half
+    scale and 660 Hz on the right at a quarter (tests/data/flac/play_tone.flac); b.wav, 0.8 s of 24-bit 96 kHz in six
+    channels, 1000 Hz front left, 1500 Hz front right and 50 Hz in the LFE, the rest silent; c.wav, text; d.wav, 0.6 s of
+    700 Hz at half scale, 8-bit mono at 8 kHz; e.mp3, a.flac's tones through LAME at 128 kbit/s (268-APP-0256,
+    tests/data/mp3/play_tone.mp3); c.ogg, the same tones through libvorbis at quality 4 (268-APP-0257,
+    tests/data/vorbis/play_tone.ogg), named to play between b.wav's tone and d.wav's; f.opus, 1.5 s at 48 kHz through
+    libopus at 96 kbit/s, 550 Hz on the left at half scale and 660 Hz on the right at a quarter (268-APP-0258,
+    tests/data/opus/play_tone.opus); g.m4a, a.flac's tones as Apple Lossless (268-APP-0267, tests/data/alac/play_tone.m4a).
+    long.wav: 24 s of 16-bit 48 kHz stereo whose tone is 1000 + 50 k Hz in its second k,
+    so that the capture says where playing was. music/more/mix.m3u8 (268-APP-0259): My tone.wav, d.wav's
+    copy beside it, a stream, a file that is not there, and ../d.wav. halves/ (268-APP-0261): 2 s of 880 Hz at 44.1 kHz cut
+    in two files where no buffer or cycle ends. levels/ (268-APP-0262): a.flac again with a ReplayGain of -6.02 dB among its
+    comments, and e.mp3 as b.mp3 with one of -12.04 dB in an ID3v2 user text frame. covers/ (268-APP-0264): a.flac with
+    tests/data/images/halves.jpg (64 by 40, C08040 on the left and 4080C0 on the right) as its front cover, e.mp3 with a PNG
+    of 1500 by 1500 whose quarters are of four colours in an ID3v2 picture frame, and d.wav, which has none."""
+    def wav(path, rate, channels, bits, frames, tag=1):
+        width = bits // 8
+        data = b"".join(frames)
+        header = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, tag, channels, rate,
+                             rate * channels * width, channels * width, bits, b"data", len(data))
+        path.write_bytes(header + data)
+    music = disk / "music"
+    music.mkdir()
+    shutil.copyfile(ROOT / "tests/data/flac/play_tone.flac", music / "a.flac")
+    shutil.copyfile(ROOT / "tests/data/mp3/play_tone.mp3", music / "e.mp3")
+    shutil.copyfile(ROOT / "tests/data/vorbis/play_tone.ogg", music / "c.ogg")
+    shutil.copyfile(ROOT / "tests/data/opus/play_tone.opus", music / "f.opus")
+    shutil.copyfile(ROOT / "tests/data/alac/play_tone.m4a", music / "g.m4a")
+    six = []
+    for i in range(int(96000 * 0.8)):
+        t = i / 96000
+        values = (0.5 * math.sin(2 * math.pi * 1000 * t), 0.5 * math.sin(2 * math.pi * 1500 * t), 0, 0.5 * math.sin(2 * math.pi * 50 * t), 0, 0)
+        six.append(b"".join(int(round(v * 8388607)).to_bytes(3, "little", signed=True) for v in values))
+    wav(music / "b.wav", 96000, 6, 24, six)
+    (music / "c.wav").write_text("not a sound at all\n")
+    wav(music / "d.wav", 8000, 1, 8, [bytes([128 + int(round(63.5 * math.sin(2 * math.pi * 700 * i / 8000)))]) for i in range(int(8000 * 0.6))])
+    (music / "more").mkdir()
+    shutil.copyfile(music / "d.wav", music / "more/My tone.wav")
+    (music / "more/mix.m3u8").write_text("#EXTM3U\n#EXTINF:0,700 Hz\nMy tone.wav\nhttp://radio.example/x.mp3\ngone.wav\n../d.wav\n")
+    frames, phase = [], 0.0
+    for i in range(48000 * 24):
+        phase += 2 * math.pi * (1000 + 50 * (i // 48000)) / 48000
+        value = int(round(0.4 * 32767 * math.sin(phase)))
+        frames.append(struct.pack("<hh", value, value))
+    wav(disk / "long.wav", 48000, 2, 16, frames)
+    (disk / "halves").mkdir()
+    tone = [struct.pack("<hh", *[int(round(0.4 * 32767 * math.sin(2 * math.pi * 880 * i / 44100)))] * 2) for i in range(88200)]
+    wav(disk / "halves/1.wav", 44100, 2, 16, tone[:44561])
+    wav(disk / "halves/2.wav", 44100, 2, 16, tone[44561:])
+    (disk / "levels").mkdir()
+    flac, at, blocks = (music / "a.flac").read_bytes(), 4, []
+    while not blocks or blocks[-1][0] < 128:
+        size = int.from_bytes(flac[at + 1:at + 4], "big")
+        blocks.append((flac[at], flac[at + 4:at + 4 + size]))
+        at += 4 + size
+    gain = b"replaygain_track_gain=-6.02 dB"
+    out = b"fLaC"
+    for kind, body in blocks:
+        if kind & 127 == 4:
+            count = 4 + int.from_bytes(body[:4], "little")
+            body = body[:count] + struct.pack("<I", struct.unpack("<I", body[count:count + 4])[0] + 1) + body[count + 4:] + struct.pack("<I", len(gain)) + gain
+        out += bytes([kind]) + len(body).to_bytes(3, "big") + body
+    (disk / "levels/a.flac").write_bytes(out + flac[at:])
+    (disk / "covers").mkdir()
+    image = (ROOT / "tests/data/images/halves.jpg").read_bytes()
+    block = struct.pack(">II", 3, 10) + b"image/jpeg" + struct.pack(">IIIIII", 0, 64, 40, 24, 0, len(image)) + image
+    first = 8 + int.from_bytes(flac[5:8], "big")
+    (disk / "covers/1.flac").write_bytes(flac[:first] + b"\x06" + len(block).to_bytes(3, "big") + block + flac[first:])
+    upper, lower = ((b"\0" + bytes.fromhex(left) * 750 + bytes.fromhex(right) * 750) * 750 for left, right in (PLAY_COVER[:2], PLAY_COVER[2:]))
+    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    image = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1500, 1500, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(upper + lower)) + chunk(b"IEND", b"")
+    seven = lambda n: bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127])
+    body = b"\0image/png\0\x03\0" + image
+    frame = b"APIC" + seven(len(body)) + b"\0\0" + body
+    (disk / "covers/2.mp3").write_bytes(b"ID3\x04\0\0" + seven(len(frame)) + frame + (music / "e.mp3").read_bytes())
+    shutil.copyfile(music / "d.wav", disk / "covers/3.wav")
+    (disk / "covers/4.ogg").write_bytes((music / "c.ogg").read_bytes() * 2)  # two streams, one after another (268-APP-0266)
+    text = b"\x03REPLAYGAIN_TRACK_GAIN\0-12.04 dB"
+    frame = b"TXXX" + bytes([0, 0, 0, len(text), 0, 0]) + text
+    (disk / "levels/b.mp3").write_bytes(b"ID3\x04\0\0\0\0\0" + bytes([len(frame)]) + frame + (music / "e.mp3").read_bytes())
+
+
+def tone_runs(samples, rate, start, end, tones, step=0.02, floor=300):
+    """The strongest of `tones` in 40 ms windows every `step` s from `start` to `end`, as (tone, first, last) runs
+    (None: below `floor`); runs of one window are dropped. Where a pause or a seek cuts a tone, its phase may turn over
+    inside one window, which then holds more of a neighbouring tone than of its own (1650 Hz read as 1600): one window of
+    another tone between two runs of the same one is that cut, and the run goes on. A silent window still parts them."""
+    labels = []
+    for at in range(start, end - int(rate * 0.04), int(rate * step)):
+        powers = {hz: tone_power(samples, rate, at, hz) for hz in tones}
+        hz = max(powers, key=powers.get)
+        labels.append((hz if powers[hz] > floor else None, at))
+    runs = []
+    for hz, at in labels:
+        if runs and runs[-1][0] == hz:
+            runs[-1][2] = at
+        else:
+            runs.append([hz, at, at])
+    joined = []
+    for index, run in enumerate(runs):
+        if run[1] == run[2]:
+            continue
+        cut = index > 1 and runs[index - 1][0] is not None and runs[index - 1][1] == runs[index - 1][2] and runs[index - 2] is before
+        if joined and cut and joined[-1][0] == run[0]:
+            joined[-1][2] = run[2]
+        else:
+            joined.append(list(run))
+        before = run
+    return joined
+
+
+def play_covers_check(vm):
+    """268-APP-0264: a JPEG and a large PNG cover are read while their files play, with no underrun; each shows on play's
+    screen of 160 by 50 cells in its place, its colours where they are in the picture, and a file without one shows none. 268-APP-0266: the last file, two Ogg streams one
+    after another, plays both with no underrun."""
+    log = vm.command("play covers", timeout=60)
+    require_all(log, "[PLAY] covers/1.flac: A JPEG COVER OF 64x40 PIXELS, READ IN ", "[PLAY] covers/1.flac ENDED AT 0:01, 0 UNDERRUNS",
+                "[PLAY] covers/2.mp3: A PNG COVER OF 1500x1500 PIXELS, READ IN ", "[PLAY] covers/2.mp3 ENDED AT 0:01, 0 UNDERRUNS", "[PLAY] covers/3.wav ENDED AT 0:00, 0 UNDERRUNS",
+                "[PLAY] covers/4.ogg: 2 STREAMS ONE AFTER ANOTHER, 0 LEFT OUT", "[PLAY] STREAM 1/2: ", "[PLAY] STREAM 2/2: ", "[PLAY] covers/4.ogg ENDED AT 0:03, 0 UNDERRUNS, 0 DAMAGED")
+    took = re.search(r"1500x1500 PIXELS, READ IN (\d+) MS", log)[1]
+    since = len(vm.log)
+    vm.send("play covers\n")
+    # The cells of each cover, and its colours: 24 rows, its own shape, at the right of the frame.
+    for name, (x, y, w, h), quarters, seen in (("1", (81, 1, 77, 24), ("c08040", "4080c0") * 2, "covers/1.flac: A JPEG COVER"), ("2", (110, 1, 48, 24), PLAY_COVER, "covers/2.mp3: A PNG COVER"),
+                                               ("3", (81, 1, 77, 24), None, "covers/3.wav: WAV")):
+        vm.logged(seen, since, timeout=30)
+        vm.send_bytes(b" ")
+        vm.logged("[PLAY] PAUSED", since)
+        time.sleep(.3)
+        shot = vm.screenshot()
+        vm.keep(f"play-cover-{name}", shot)
+        head = re.match(rb"P6\s(\d+)\s(\d+)\s255\s", shot)
+        assert head and (int(head[1]), int(head[2])) == (1280, 800), shot[:20]
+        pixel = lambda px, py: shot[head.end() + (py * 1280 + px) * 3:][:3].hex()
+        left, top, right, bottom = x * 8, y * 16, (x + w) * 8 - 1, (y + h) * 16 - 1
+        across, down = (left + right) // 2, (top + bottom) // 2
+        if quarters:
+            # The corners, and each side of the middle to within a dot.
+            for px, py, colour in [(px, py, quarters[(px > across) + 2 * (py > down)]) for px in (left, across - 8, across + 9, right) for py in (top, down - 8, down + 9, bottom)]:
+                assert pixel(px, py) == colour, (name, px, py, pixel(px, py), colour)
+            assert pixel(left - 1, down) != quarters[0] and pixel(across, bottom + 1) not in quarters, name
+        else:
+            assert len({pixel(px, down) for px in range(left, right)}) == 1, "a cover left on the screen"
+        since = len(vm.log)
+        vm.send_bytes(b"n")
+    vm.logged("[PLAY] STREAM 2/2: ", since)
+    vm.send_bytes(b"q")
+    vm.logged("[PLAY] DONE", since)
+    vm.logged("MIND> ", since, timeout=10)
+    return f"the covers of a FLAC (JPEG) and an MP3 (PNG of 1500 by 1500, read in {took} ms) on the screen, a chained Ogg file"
+
+
+def play_levels_check(vm):
+    """268-APP-0262: G turns to the files' own ReplayGain, which the next play still applies; play_levels_heard has the capture."""
+    vm.send("play levels\n")
+    vm.expect("[PLAY] levels/a.flac: FLAC 44100 HZ", timeout=30)
+    since = len(vm.log)
+    vm.send_bytes(b"g")
+    vm.logged("[PLAY] LEVEL BY TRACK: -6.0 dB", since)
+    vm.keep("play-levels", vm.screenshot())
+    vm.send_bytes(b"q")
+    vm.logged("[PLAY] DONE", since)
+    vm.logged("MIND> ", since, timeout=10)
+    time.sleep(1.5)
+    log = vm.command("play levels", timeout=30)
+    require_all(log, "[PLAY] levels/a.flac: FLAC", "[PLAY] LEVEL BY TRACK: -6.0 dB", "[PLAY] levels/a.flac ENDED AT 0:01, 0 UNDERRUNS",
+                "[PLAY] levels/b.mp3: MP3", "[PLAY] LEVEL BY TRACK: -12.0 dB", "[PLAY] levels/b.mp3 ENDED AT 0:01, 0 UNDERRUNS", "[PLAY] DONE")
+    time.sleep(1)
+
+
+def play_levels_heard(left, rate, full):
+    """The last sound of the capture: 1.5 s of a.flac's 440 Hz 6.02 dB under `full`, its level as it is, and 1.5 s of the MP3's
+    12.04 dB under it (and at 0.950 of it, as LAME left the tone). They are measured back from the end: Q stopped the play
+    before them, and a stopped device writes no silence that would part the two."""
+    end = next(i for i in range(len(left) - 1, 0, -1) if abs(left[i]) > 100)
+    heard = [tone_power(left, rate, end - int(rate * back), 440, seconds=0.2) / full for back in (2.95, 2.3, 1.75, 1.45, 0.8, 0.25)]
+    wanted = [0.5] * 3 + [0.25 * 0.950] * 3
+    assert all(abs(h - w) < 0.01 for h, w in zip(heard, wanted)), ("the levels", heard)
+    return f"levels by track: {heard[1]:.3f} and {heard[4]:.3f} of the tone's own"
+
+
+def play_halves_heard(left, rate, start):
+    """268-APP-0261: the two files of halves/ in the capture from `start` as one tone: its phase and level hold over their
+    join. One frame lost or added there would turn the phase by 0.125 at 44.1 kHz. Returns where the tone ends."""
+    loud = [i for i in range(start, len(left)) if abs(left[i]) > 100]
+    assert loud, "the halves were not played"
+    first = loud[0]
+    last = next((loud[k - 1] for k in range(1, len(loud)) if loud[k] - loud[k - 1] > rate), loud[-1])
+    assert abs((last - first) / rate - 2.0) < 0.01, ("the halves' length", (last - first) / rate)
+    # Windows of 0.05 s, 44 whole cycles, every 0.05 s; the tone's angle at each window's start is taken out.
+    size, vectors = int(rate * 0.05), []
+    for at in range(first + size, last - 2 * size, size):
+        vectors.append(sum(left[at + i] * cmath.exp(-2j * math.pi * 880 * (at + i) / rate) for i in range(size)) / size)
+    turns = [abs(cmath.phase(b / a)) for a, b in zip(vectors, vectors[1:])]
+    levels = [abs(v) for v in vectors]
+    assert len(turns) > 30 and max(turns) < 0.03, ("the phase at the join", [round(t, 3) for t in turns])
+    assert max(levels) < 1.02 * min(levels), ("the level at the join", [round(v) for v in levels])
+    return last + 1, max(turns)
+
+
+def play_check(args, disk):
+    """268-APP-0255: play on AC'97 and on HD Audio. A directory's files in name order: a FLAC at 44.1 kHz, a 96 kHz WAV
+    in six channels mixed to stereo, an Ogg Vorbis at 44.1 kHz (268-APP-0257), a text refused, an 8 kHz 8-bit WAV, an MP3
+    at 44.1 kHz (268-APP-0256), an Ogg Opus at 48 kHz (268-APP-0258), an Apple Lossless at 44.1 kHz (268-APP-0267); each is heard
+    at its own pitch (resampled to 48 kHz, not sped up), on its side, at its level, for its length, with no silence inside
+    it and none between files that follow (268-APP-0261); then a tone cut in two files, heard as one. On AC'97 then the keys:
+    → goes 10 s on, Space pauses and goes on, ← goes 10 s back, N plays the next file, Q stops. On HD Audio a playlist,
+    the mouse on play's screen and Enter in fm (268-APP-0259), the kept lists and the last place (268-APP-0260), the
+    covers in its files' tags (268-APP-0264), and the levels the tags ask for (268-APP-0262)."""
+    import wave
+    play_files(disk)
+    results = []
+    for card in ("AC97", "HDA"):
+        # The capture and the log are kept beside the suites' own, for a look after a failure.
+        wav = Path(tempfile.gettempdir()) / f"mind-core-play-{card}.wav"
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), audio=str(wav), audio_card=card, tablet=card == "HDA")
+        try:
+            require(vm.command("play --help"), "play — WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus and Apple Lossless (MP4) files through the audio gateway.")
+            require(vm.command("play"), "PLAY: NAME A FILE OR A DIRECTORY (PLAY --HELP)")
+            require(vm.command("play nosuch.wav"), "[PLAY] nosuch.wav: CANNOT OPEN IT: ")
+            time.sleep(1)
+            vm.send("play music\n")
+            log = vm.expect("MIND> ", timeout=90, after="[PLAY] DONE")
+            for line in ("[PLAY] 1/8 music/a.flac", "[PLAY] music/a.flac: FLAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01",
+                         "[PLAY] TITLE: Тон 440", "[PLAY] ARTIST: MIND Core", "[PLAY] music/a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
+                         "[PLAY] music/b.wav: WAV 96000 HZ, 6 CHANNELS, 24 BITS, 0:00", "[PLAY] music/b.wav ENDED AT 0:00, 0 UNDERRUNS",
+                         "[PLAY] music/c.ogg: OGG 44100 HZ, 2 CHANNELS, VORBIS 128 KBIT/S, 0:01",
+                         "[PLAY] music/c.ogg ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
+                         "[PLAY] music/c.wav: NOT A FORMAT PLAY READS (WAV, FLAC, MP3, OGG VORBIS, OGG OPUS, APPLE LOSSLESS)", "[PLAY] music/d.wav: WAV 8000 HZ, 1 CHANNELS, 8 BITS, 0:00",
+                         "[PLAY] music/d.wav ENDED AT 0:00, 0 UNDERRUNS",
+                         "[PLAY] music/e.mp3: MP3 44100 HZ, 2 CHANNELS, MPEG-1 LAYER III 128 KBIT/S, 0:01",
+                         "[PLAY] music/e.mp3 ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
+                         "[PLAY] music/f.opus: OGG 48000 HZ, 2 CHANNELS, OPUS 152 KBIT/S, 0:01", "[PLAY] TITLE: Тон 550",
+                         "[PLAY] music/f.opus ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED",
+                         "[PLAY] music/g.m4a: ALAC 44100 HZ, 2 CHANNELS, 16 BITS, 0:01", "[PLAY] music/g.m4a ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED", "[PLAY] DONE"):
+                require(log, line)
+            filters = dict(re.findall(r"\[PLAY\] (\d+) HZ TO 48000 HZ, THE FILTER MADE IN (\d+) MS", log))
+            assert set(filters) == {"44100", "96000", "8000"}, log
+            time.sleep(1.5)  # a second of silence before each of the next
+            vm.send("play halves\n")
+            log = vm.expect("MIND> ", timeout=30, after="[PLAY] DONE")
+            for line in ("[PLAY] halves/1.wav ENDED AT 0:01, 0 UNDERRUNS", "[PLAY] 2/2 halves/2.wav", "[PLAY] halves/2.wav ENDED AT 0:00, 0 UNDERRUNS"):
+                require(log, line)
+            assert log.count("THE FILTER MADE") == 1, log
+            time.sleep(1.5)
+            if card == "AC97":
+                keys = play_keys_check(vm)
+            else:
+                mouse = play_mouse_check(vm) + "; " + play_lists_check(vm) + "; " + play_covers_check(vm)
+                play_levels_check(vm)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-play-{card}.log").write_text(vm.log)
+        with wave.open(str(wav)) as audio:
+            frames, rate = audio.readframes(audio.getnframes()), audio.getframerate()
+        samples = struct.unpack(f"<{len(frames) // 2}h", frames)
+        left, right = samples[0::2], samples[1::2]
+        loud = [i for i, sample in enumerate(left) if abs(sample) > 100]
+        assert loud, f"{card} played nothing"
+        end = next((loud[k - 1] for k in range(1, len(loud)) if loud[k] - loud[k - 1] > rate), loud[-1]) + 1
+        runs = [run for run in tone_runs(left, rate, loud[0], end, (440, 1000, 700, 550)) if run[0]]
+        assert [run[0] for run in runs] == [440, 1000, 440, 700, 440, 550, 440], runs
+        levels = []
+        # Measured over 0.2 s, a whole number of every tone's cycles: no leak from one into another's measure.
+        def power(samples, at, hz):
+            return tone_power(samples, rate, at, hz, seconds=0.2)
+        for (hz, first, last), seconds, other in zip(runs, (1.5, 0.8, 1.5, 0.6, 1.5, 1.5, 1.5), (660, 1500, 660, 700, 660, 660, 660)):
+            assert abs((last + int(rate * 0.04) - first) / rate - seconds) < 0.08, (hz, (last - first) / rate)
+            middle = (first + last) // 2 - int(rate * 0.1)
+            assert power(right, middle, other) > 20 * max(power(right, middle, hz) if hz != other else 0, 1), (hz, "the right")
+            zeros, run = 0, 0
+            for sample in left[first + int(rate * 0.04):last]:
+                run = run + 1 if sample == 0 else 0
+                zeros = max(zeros, run)
+            assert zeros < 64, (hz, f"a silence of {zeros} frames inside it")
+            levels.append(power(left, middle, hz))
+            if hz == 550:
+                # At 48 kHz as it came, nothing resampled.
+                assert abs(power(right, middle, 660) / levels[-1] - 0.5) < 0.03, ("the Opus right at a quarter", levels[-1])
+            if hz == 440:
+                # Resampled, not played at 48 kHz as it came: 440 Hz, not 479 Hz.
+                assert levels[-1] > 20 * power(left, middle, 479), ("the pitch", len(levels), levels[-1], power(left, middle, 479))
+                assert abs(power(right, middle, 660) / levels[-1] - 0.5) < 0.03, ("the right at a quarter", len(levels))
+            if hz == 1000:
+                assert power(left, middle, 50) < levels[1] / 20 and power(left, middle, 1500) < levels[1] / 20, "b.wav's mixdown"
+        # The six channels' front left in the left with the centre's and the surround's weights (-7.66 dB); d.wav at half scale.
+        assert abs(levels[1] / levels[0] - 16384 / 39554) < 0.02, levels
+        assert abs(levels[3] / levels[0] - 63.5 / 64) < 0.03, levels
+        # libvorbis keeps the tone's level (tests/vorbis_host.rs); LAME as FFmpeg 6.1.1 drives it gives 0.950 of it (tests/mp3_host.rs).
+        assert abs(levels[2] / levels[0] - 1.0) < 0.03, levels
+        assert abs(levels[4] / levels[0] - 0.950) < 0.03, levels
+        # libopus keeps the tone's level (1.000 decoded on the host by mind::opus).
+        assert abs(levels[5] / levels[0] - 1.0) < 0.03, levels
+        # Apple Lossless gives the FLAC's own samples.
+        assert abs(levels[6] / levels[0] - 1.0) < 0.003, levels
+        # Between files that follow with no gap (268-APP-0261) no silence either: the 440 Hz to the 1000 Hz and to the Vorbis,
+        # the 700 Hz to the MP3, to the Opus and to the Apple Lossless. A text to refuse is between the Vorbis and the 700 Hz.
+        silences = []
+        for index in (0, 1, 3, 4, 5):
+            zeros = run = 0
+            for sample in left[runs[index][2]:runs[index + 1][1] + int(rate * 0.04)]:
+                run = run + 1 if abs(sample) < 30 else 0
+                zeros = max(zeros, run)
+            silences.append(zeros)
+        assert max(silences) < rate * 0.002, ("silence between the files, in frames", silences)
+        end, turn = play_halves_heard(left, rate, end)
+        results.append(f"{card} peak {max(abs(x) for x in left[runs[0][1]:runs[0][2]])}, filters {filters} ms, silences between files {silences} frames, "
+                       f"a tone cut in two files one within {turn:.3f} rad")
+        if card == "AC97":
+            keys += play_keys_heard(left, rate, end)
+        else:
+            mouse += "; " + play_levels_heard(left, rate, levels[0])
+    print("PASS: play (268-APP-0255, 268-APP-0256, 268-APP-0257, 268-APP-0258, 268-APP-0259, 268-APP-0260, 268-APP-0261, 268-APP-0262, 268-APP-0264, 268-APP-0266, 268-APP-0267): a directory's FLAC at 44.1 kHz, six-channel 24-bit WAV at 96 kHz, "
+          "Ogg Vorbis at 44.1 kHz, 8-bit WAV at 8 kHz, MP3 at 44.1 kHz, Ogg Opus at 48 kHz and Apple Lossless at 44.1 kHz heard at their pitch, side, level and length without silences, "
+          "a text refused; " + "; ".join(results) + "; " + keys + "; " + mouse, flush=True)
+
+
+def play_lists_check(vm):
+    """268-APP-0260: K keeps the list under the name typed; play alone goes on with the last list from the file and the
+    second it stopped at, repeating as before; L shows the kept lists, Enter plays one and Del removes it; `play @NAME`
+    plays one and says when there is none. Its directory is refused to the shell."""
+    def key(data, text):
+        since = len(vm.log)
+        vm.send_bytes(data)
+        vm.logged(text, since, timeout=15)
+        return since
+    vm.send("play music/d.wav long.wav\n")
+    vm.expect("[PLAY] long.wav: WAV 48000 HZ, 2 CHANNELS, 16 BITS, 0:24", timeout=30)
+    key(b"r", "[PLAY] REPEAT ALL")
+    vm.send_bytes(b"k")  # it offers "list 1"
+    time.sleep(.3)
+    vm.keep("play-name", vm.screenshot())
+    key(b"\x7f2\r", "[PLAY] KEPT AS list 2")
+    since = len(vm.log)
+    vm.send_bytes(b"k\x7f2\r")  # the name is taken: the first Enter only says so
+    time.sleep(.5)
+    vm.collect()
+    assert "KEPT AS" not in vm.log[since:], vm.log[since:]
+    key(b"\r", "[PLAY] KEPT AS list 2")
+    vm.send_bytes(b"\x1b[C")
+    time.sleep(1)
+    since = key(b"q", "[PLAY] DONE")
+    ended = re.search(r"long\.wav ENDED AT 0:(\d\d)", ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    assert ended and int(ended[1]) >= 11, vm.log[since:][-1000:]
+    vm.logged("MIND> ", since, timeout=10)
+    since = len(vm.log)
+    vm.send("play\n")
+    vm.logged(f"[PLAY] THE LAST LIST: 2 FILES, FROM FILE 2 AT 0:{ended[1]}", since, timeout=15)
+    vm.logged("[PLAY] long.wav: WAV", since, timeout=15)
+    time.sleep(1)
+    since = key(b"n", "[PLAY] 1/2 music/d.wav")  # it repeats, as before
+    again = re.search(r"long\.wav ENDED AT 0:(\d\d)", ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    assert again and 0 <= int(again[1]) - int(ended[1]) <= 6, (ended[1], vm.log[since:][-1000:])
+    vm.logged("[PLAY] long.wav: WAV", since, timeout=15)
+    vm.send_bytes(b"l")
+    time.sleep(.3)
+    vm.keep("play-lists", vm.screenshot())
+    since = key(b"\r", "[PLAY] LIST list 2: 2 FILES")
+    vm.logged("[PLAY] 1/2 music/d.wav", since, timeout=15)
+    vm.logged("[PLAY] DONE", since, timeout=40)  # a kept list repeats nothing: it ends
+    vm.logged("MIND> ", since, timeout=10)
+    vm.send("play @list 2\n")
+    vm.expect("[PLAY] LIST list 2: 2 FILES", timeout=15)
+    vm.expect("[PLAY] long.wav: WAV", timeout=15)
+    vm.send_bytes(b"l")
+    time.sleep(.3)
+    key(b"\x1b[3~", "[PLAY] list 2 REMOVED")
+    vm.send_bytes(b"\x1b")
+    time.sleep(.5)
+    since = key(b"q", "[PLAY] DONE")
+    vm.logged("MIND> ", since, timeout=10)
+    require(vm.command("play @list", timeout=15), "[PLAY] LIST list: CANNOT READ IT: NotFound")
+    require(vm.command("ls system/own/play"), "DENIED")
+    return f"a list kept, picked, played by name and removed; play alone goes on at 0:{ended[1]} of the second file"
+
+
+def play_mouse_check(vm):
+    """268-APP-0259: a playlist's files play from its directory on, its stream is skipped and its missing file is said; a
+    name with spaces plays. On play's screen a press on the bar goes there, on a file
+    plays it, on the bottom line's words does what they say; a list that repeats starts again. Enter on a FLAC in fm
+    plays it, and fm comes back."""
+    log = vm.command("play music/more/mix.m3u8", timeout=60)
+    require_all(log, "[PLAY] music/more/mix.m3u8: 3 FILES, 1 LINES SKIPPED", "[PLAY] 1/3 music/more/My tone.wav", "[PLAY] music/more/My tone.wav ENDED AT 0:00, 0 UNDERRUNS",
+                "[PLAY] 2/3 music/more/gone.wav", "[PLAY] music/more/gone.wav: CANNOT OPEN IT: ",
+                "[PLAY] 3/3 music/d.wav", "[PLAY] music/d.wav ENDED AT 0:00, 0 UNDERRUNS", "[PLAY] DONE")
+    require(vm.command("play music/more/My tone.wav", timeout=60), "[PLAY] music/more/My tone.wav ENDED AT 0:00, 0 UNDERRUNS")
+
+    def click(x, y, text):
+        # A press on cell (x, y) of the 160x50 screen; where the log was before it.
+        since = len(vm.log)
+        vm.tablet_at(x * 8 + 4, y * 16 + 8)
+        time.sleep(.1)
+        vm.tablet_click()
+        if text:
+            vm.logged(text, since, timeout=15)
+        return since
+    # The bottom line's words as play/src/layout.rs puts them: two cells apart, from cell 1.
+    words, at = {}, 1
+    for word in ("Space pause", "← 10 s", "→ 10 s", "P previous", "N next", "Q stop", "R repeat", "S shuffle"):
+        words[word] = at + 1
+        at += len(word) + 2
+    press = lambda word, text: click(words[word], 49, text)
+    vm.send("play long.wav music/d.wav\n")
+    vm.expect("[PLAY] long.wav: WAV 48000 HZ, 2 CHANNELS, 16 BITS, 0:24", timeout=30)
+    time.sleep(.5)
+    press("R repeat", "[PLAY] REPEAT ALL")
+    press("S shuffle", "[PLAY] SHUFFLED")
+    press("S shuffle", "[PLAY] IN ORDER")
+    click(3, 5, "[PLAY] PAUSED")  # the time beside the bar
+    vm.keep("play-mouse", vm.screenshot())
+    press("Space pause", "[PLAY] GOES ON")
+    # "> 0:00 " and " 0:24" beside a bar of 144 cells from cell 9: cell 108 of it is second 18.
+    click(9 + 108, 5, None)
+    time.sleep(.5)
+    since = press("N next", "[PLAY] 2/2 music/d.wav")
+    ended = re.search(r"\[PLAY\] long\.wav ENDED AT 0:(\d\d), 0 UNDERRUNS", ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    assert ended and 18 <= int(ended[1]) <= 21, vm.log[since:][-2000:]
+    vm.logged("[PLAY] 1/2 long.wav", since, timeout=20)  # it repeats
+    time.sleep(.5)
+    since = click(5, 8, "[PLAY] 2/2 music/d.wav")  # the list's second row
+    vm.logged("[PLAY] 1/2 long.wav", since, timeout=20)
+    time.sleep(.5)
+    since = press("Q stop", "[PLAY] DONE")
+    vm.logged("MIND> ", since, timeout=10)
+    # fm: Down to a.flac, Enter; play is in front until its end, then fm.
+    since = len(vm.log)
+    vm.send("fm music\n")
+    vm.logged("[FM] READY", since)
+    for _ in range(12):
+        if re.findall(r"CURRENT=(\S+)", vm.log[since:])[-1:] == ["a.flac"]:
+            break
+        vm.send_bytes(b"\x1b[B")
+        time.sleep(.4)
+        vm.collect()
+    since = len(vm.log)
+    vm.send_bytes(b"\r")
+    vm.logged("[PLAY] 1/1 ", since)
+    vm.logged("a.flac ENDED AT 0:01, 0 UNDERRUNS, 0 DAMAGED FRAMES SKIPPED", since)
+    vm.logged("[PLAY] DONE", since)
+    time.sleep(.5)
+    vm.send_bytes(b"\x1b[21~")
+    vm.logged("[FM] DONE", since)
+    vm.logged("MIND> ", since, timeout=10)
+    return f"a playlist's files, a name with spaces, the mouse (to 0:18 by the bar, long.wav ended at 0:{ended[1]}, repeat, shuffle, a file of the list, stop) and Enter in fm"
+
+
+def play_keys_check(vm):
+    """play's keys on long.wav, whose tone says the second playing: → 10 s on, Space pauses and goes on, ← 10 s back,
+    N to the next file; Q stops a second run at once. The log here; play_keys_heard checks the capture."""
+    vm.send("play long.wav music/d.wav\n")
+    vm.expect("[PLAY] long.wav: WAV 48000 HZ, 2 CHANNELS, 16 BITS, 0:24", timeout=30)
+    since = len(vm.log)
+    time.sleep(1.5)
+    # On the UART, as the program in front gets them: VT100's arrows, a space, letters. Its screen is kept while paused.
+    for key, wait in ((b"\x1b[C", 1.5), (b" ", 1.0), (b" ", 1.5), (b"\x1b[D", 1.2), (b"n", 0)):
+        vm.send_bytes(key)
+        time.sleep(wait)
+        if key == b" " and wait == 1.0:
+            vm.keep("play", vm.screenshot())
+    vm.logged("[PLAY] PAUSED", since)
+    vm.logged("[PLAY] GOES ON", since)
+    vm.logged("[PLAY] 2/2 music/d.wav", since)
+    vm.logged("[PLAY] DONE", since, timeout=20)
+    ended = re.search(r"\[PLAY\] long\.wav ENDED AT 0:(\d\d), (\d+) UNDERRUNS", ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    assert ended and 3 <= int(ended[1]) <= 8, vm.log[since:][-2000:]
+    vm.logged("MIND> ", since, timeout=10)
+    vm.send("play long.wav\n")
+    vm.expect("[PLAY] long.wav: WAV 48000 HZ", timeout=30)
+    time.sleep(.5)
+    since = len(vm.log)
+    vm.send_bytes(b"q")
+    vm.logged("[PLAY] DONE", since, timeout=5)
+    vm.logged("MIND> ", since, timeout=10)
+    return f"keys: → Space Space ← N, long.wav ended at 0:{ended[1]}, then Q"
+
+
+def play_keys_heard(left, rate, start):
+    """The keys of play_keys_check in the capture from `start`: long.wav's seconds as its tones say them, 10 on after →,
+    10 back after ←, then d.wav's 700 Hz (N), then long.wav's first second again (Q stopped it). The pause is not heard:
+    QEMU's AC'97 writes no samples while the gateway has it stopped (a device that ran dry writes silence), so the 4 s
+    between → and ← hold 3 s of sound, on from the second the pause began."""
+    runs = tone_runs(left, rate, start, len(left), [1000 + 50 * k for k in range(24)] + [700], step=0.05)
+    heard = [(None if hz is None else "d" if hz == 700 else (hz - 1000) // 50, first / rate) for hz, first, _ in runs]
+    while heard and heard[0][0] is None:
+        heard.pop(0)
+    what = [w for w, _ in heard]
+    text = " ".join("-" if w is None else str(w) for w in what)
+    seconds = lambda i: isinstance(what[i], int)
+    assert what[:2] == [0, 1], text
+    on = next(i for i in range(1, len(what)) if seconds(i) and seconds(i - 1) and 9 <= what[i] - what[i - 1] <= 11)
+    back = next(i for i in range(on + 1, len(what)) if seconds(i) and seconds(i - 1) and 9 <= what[i - 1] - what[i] <= 11)
+    d = what.index("d", back)
+    assert all(seconds(i) and what[i] - what[on] == i - on for i in range(on, back)), text
+    assert all(seconds(i) and what[i] - what[back] == i - back for i in range(back, d)), text
+    assert what[d + 1:] in ([None, 0], [None, 0, None]), text
+    before, between = heard[on][1] - heard[0][1], heard[back][1] - heard[on][1]
+    assert 1.2 < before < 1.8 and 2.6 < between < 3.4, (text, before, between)
+    return f" (heard: seconds {text}; {before:.2f} s before →, {between:.2f} s from → to ←)"
+
+
 def sound_kept_check(args, disk):
     """000-APP-0076, 000-APP-0077: the levels `volume` and `mic` set are kept in data/sound.conf, and the shell sets them
     again when it starts after a reboot, on AC'97 and on HD Audio (QEMU's hda-duplex codec)."""
@@ -16832,14 +19920,22 @@ def tts_neural_suite(args, disk):
 
 
 def large_bss(path):
+    """heap_app with 7 MiB more in its last segment, all of it file data of zeroes: the spawn must take those frames at
+    once, so spawns run out of memory, where a .bss of 2 MiB or more would be lazy (000-KRN-0431). The segment's bytes
+    move to the file's end, padded to its new size, at an offset congruent with its address."""
     data = bytearray(path.read_bytes())
     offset = int.from_bytes(data[32:40], "little")
     count = int.from_bytes(data[56:58], "little")
     loads = [offset + i * 56 for i in range(count)
              if int.from_bytes(data[offset + i * 56:offset + i * 56 + 4], "little") == 1]
     last = loads[-1]
-    size = int.from_bytes(data[last + 40:last + 48], "little") + 7 * 1024 * 1024
-    data[last + 40:last + 48] = size.to_bytes(8, "little")
+    field = lambda at: int.from_bytes(data[last + at:last + at + 8], "little")
+    file_offset, address, file_size, size = field(8), field(16), field(32), field(40) + 7 * 1024 * 1024
+    start = len(data) + (address - len(data)) % 4096
+    segment = bytes(data[file_offset:file_offset + file_size])
+    data += bytes(start - len(data)) + segment + bytes(size - file_size)
+    data[last + 8:last + 16] = start.to_bytes(8, "little")
+    data[last + 32:last + 48] = size.to_bytes(8, "little") + size.to_bytes(8, "little")
     path.write_bytes(data)
 
 
@@ -17331,7 +20427,7 @@ def telnet_console(vm, switch, port):
     events, since = switch.events, len(vm.log)
     mark = events.mark()
     vm.send(f"telnet --dump ram:switch.txt 10.0.2.2 {port}\n")
-    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED ", since, timeout=60)
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED ", since, timeout=60, line=True)
     cols, rows = telnet_size(vm, since, port, "CONNECTED")
     # The size the screen gives (its last row is telnet's status line), and XTERM first.
     assert events.wait("naws", since=mark) == (cols, rows), (events.of("naws"), cols, rows)
@@ -17589,7 +20685,7 @@ def sshc_first(vm, server, fingerprint):
     vm.send(f"ssh -p {server.port} --dump ram:first.txt {server.user}@10.0.2.2\n")
     telnet_screen(vm, f"[10.0.2.2]:{server.port} is not known", f"ED25519 {fingerprint}", "Trust it? O once, A always", tries=120)
     vm.send_bytes(b"a")
-    vm.logged(f"[SSHC] {peer} CONNECTED ", since, timeout=60)
+    vm.logged(f"[SSHC] {peer} CONNECTED ", since, timeout=60, line=True)
     found = re.findall(rf"\[SSHC\] {re.escape(peer)} CONNECTED (\d+)x(\d+)", ANSI.sub("", vm.log[since:]))
     cols, rows = map(int, found[-1])
     time.sleep(2)  # the remote shell's prompt
@@ -18573,9 +21669,21 @@ def hold_server(body):
     return server
 
 
+def lazy_bss(data):
+    """The bytes of an ELF's writable segments that the kernel maps at their first touch and charges to the task itself
+    (000-KRN-0431): the whole pages past the file data, where they come to LAZY_BSS_MIN (2 MiB)."""
+    offset, count, page = int.from_bytes(data[32:40], "little"), int.from_bytes(data[56:58], "little"), lambda n: (n + 4095) // 4096 * 4096
+    segments = (struct.unpack_from("<IIQQQQQQ", data, offset + i * 56) for i in range(count))
+    spans = [page(va + memory) - page(va + file) for kind, flags, _, va, _, file, memory, _ in segments if kind == 1 and flags & 2]
+    return sum(span for span in spans if span >= 2 << 20)
+
+
 def session_parsers_check(vm, held, body):
     """109-NET-0010: two downloads at once have their heads parsed in two processes of their own, each holding only its
-    own endpoint, and each ends with its download."""
+    own endpoint, and each ends with its download. The loader's quota for a helper pays for every lazy page `parse` has."""
+    quota = int(re.search(r"const HELPER_MEMORY_MIB: u16 = (\d+);", (ROOT / "loader/src/main.rs").read_text())[1]) << 20
+    due = lazy_bss((ROOT / IMAGE / "parse.elf").read_bytes())
+    assert due + (256 << 10) <= quota, f"parse's lazy .bss of {due} bytes against a helper's quota of {quota}"
     url = f"http://10.0.2.2:{held.server_address[1]}"
     service = vm.services()["parse"]
     for name in ("h1", "h2"):
@@ -20139,12 +23247,12 @@ def proxy_check(args, disk):
                 time.sleep(.25)
             return text
         log = ""
+        last = "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)"  # the ports open one after another, this one last (000-KRN-0442)
         for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
-            log += unred_logs("[UNRED] LISTENING ON TCP 8443", tries=8)  # `logs` drains: what it gives is kept
-            if "[UNRED] LISTENING ON TCP 8443" in log:
+            log += unred_logs(last, tries=8)  # `logs` drains: what it gives is kept
+            if last in log:
                 break
-        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128",
-                    "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
+        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128", last)
         # listen-https: the boot service's TLS client may present the device, so its listener is not refused.
         require(log, "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
         assert "TLS LISTEN DENIED" not in log, log[-2000:]
@@ -20622,7 +23730,8 @@ def slow_radio_check(args):
     (ARP) for 10.0.4.99. While the radio is silent the wired card's network works at once: each ping answered within 2 s,
     and a page fetched over TCP; the station joins once the radio answers; when the station's radio goes silent after the
     join, the wired card keeps working the same way, wlan withdraws the link and the stack takes the wireless card down
-    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works."""
+    (100005-NET-0131), and once the radio answers the station joins again by itself and the card works. Last, the network's
+    server gives 20 s leases and answers no renewal: the stack says the lease ended and takes a new one (100005-NET-0132)."""
     if not args.slow_radio_elf or not raw_tools():
         print("SKIP: the slow radio needs wlansim built with `slow` (scripts/x86_fixtures.sh) and mtools", flush=True)
         return
@@ -20649,7 +23758,7 @@ def slow_radio_check(args):
             time.sleep(.5)
         return log
 
-    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.1 icmp\n"
+    policy = b"console 10.0.2.2 icmp\nconsole 10.0.4.99 icmp\nconsole 10.0.4.97 icmp\nconsole 10.0.4.1 icmp\n"
     with tempfile.TemporaryDirectory(prefix="smoke-slow-radio-", dir=ROOT / IMAGE) as temp:
         image, _, _ = raw_fat_image(Path(temp), {"wlansim.elf": args.slow_radio_elf},
                                     extra={"netpolicy.txt": policy, "data/wifijoin.txt": b"MIND-TEST\nmind test passphrase\n"})
@@ -20702,10 +23811,26 @@ def slow_radio_check(args):
             back = until("netstack", rf"CARD {down[1]} BACK ON ITS NETWORK AFTER \d+ MS|\[NETSTACK\] DHCP 10\.0\.4\.15/24 GATEWAY 10\.0\.4\.1", 60)
             how = "its address kept" if "BACK ON ITS NETWORK" in back else "a new lease"
             require(vm.command("ping 10.0.4.1"), "PING: 3 SENT, 3 RECEIVED")
+            # 100005-NET-0132 (MOB's A122): a lease that no server renews, the link up all along: the stack says the lease
+            # ended and what became of the card's sends, then asks again. The server gives 20 s leases once asked to.
+            vm.command("ping 10.0.4.97")
+            until("wlansim", r"\[WLANSIM\] DHCP LEASES OF 20 S FROM NOW ON, NO RENEWAL ANSWERED", 20)
+            require(vm.command("wifi leave"), "[WIFI]")
+            # The stack looks at a card's link once a second: joined again before it looked, it would keep the old lease of
+            # an hour and ask for no new one (round 256's gate, 2026-12-24).
+            until("netstack", rf"CARD {down[1]} LINK DOWN: ADDRESS", 20)
+            require(front_command(vm, join, 90), "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
+            lost = until("netstack", r"LEASE OF 10\.0\.4\.15 ENDED AFTER .*\n(.*\n)*.*DHCP 10\.0\.4\.15/24", 90)
+            ended = re.search(rf"\[NETSTACK\] CARD {down[1]} LEASE OF 10\.0\.4\.15 ENDED AFTER (\d+) S, ITS LINK UP: NOT RENEWED, OR TAKEN BACK; "
+                              r"SINCE IT BEGAN (\d+) FRAMES TAKEN, \d+ REFUSED, \d+ UNANSWERED, \d+ WITH THE LINK DOWN", lost)
+            assert ended and 15 <= int(ended[1]) <= 60 and int(ended[2]) > 0, lost
+            require(vm.command(f"logs {vm.services()['wlansim']}", raw=True), "[WLANSIM] DHCP RENEWAL NOT ANSWERED")
             assert "FAULT PID=" not in vm.command("faults")
         finally:
             vm.close()
             web.shutdown()
+    print(f"PASS: a lease no server renewed (100005-NET-0132): the stack said after {ended[1]} s that the station's lease had ended with its link up, "
+          f"{ended[2]} frames taken since it began, and took a new one", flush=True)
     print(f"PASS: a radio that answers late: the wired card's pings answered within {silent} ms and a page fetched while it was "
           f"silent, the station joined once it answered and its first scan had found the country; with the joined station's radio silent, within {stalled} ms and a page fetched", flush=True)
     print(f"PASS: the joined station's silent radio (100005-NET-0131): wlan withdrew the {withdrawn[1].lower()} with no event of the radio's, "
@@ -23131,6 +26256,8 @@ def socket_and_tls_reserve_check(args, disk, cpu, certificates):
             image, _, _ = raw_fat_image(Path(temp), extra=extra)
             vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, rtc="utc", extra=card)
             try:
+                # The lease first: before it the stack has no route and netcheck rightly says NoNetwork (000-NET-0138).
+                require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.2.15"), "[NETSTACK] DHCP 10.0.2.15/24")
                 # Stop timed before saturating the pools so it restarts cleanly into 100% full application pools.
                 vm.command("svc stop timed")
                 # 1. Single client hits its 24-socket per-client bound and closes cleanly.
@@ -24103,7 +27230,8 @@ def tpm_check(args, cpu):
                 require(log, "[KEYSTORE] THE TPM IS ASKED AGAIN EVERY 10 S: THE KEY IT SEALED IS HELD ONCE IT ANSWERS")
                 require(service_log(vm, "blockstore", "[BLOCKSTORE] NOT MOUNTED"),
                         f"[BLOCKSTORE] NOT MOUNTED: ITS VOLUME KEY IS KEPT BY KEYSTORE AS {volume[1]}, WHICH HOLDS NO DEVICE KEY IT MAY USE YET: TRIED AGAIN EVERY 30 S")
-                late = service_log(vm, "keystore", "THE TPM ANSWERS NOW", tries=300)
+                # The line that ends the change: keystore writes the first one, then derives the key's certificate (801-NET-0137).
+                late = service_log(vm, "keystore", f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ", tries=300)
                 require(late, "[KEYSTORE] THE TPM ANSWERS NOW: DEVICE KEY FROM system/keystore/device.sealed (SEALED BY THE TPM), HELD IN PLACE OF THE ONE FOR THIS BOOT")
                 require(late.partition("THE TPM ANSWERS NOW")[2], f"[KEYSTORE] DEVICE KEY READY: MIND {plain} ")
                 require(service_log(vm, "blockstore", "THE MEDIUM MOUNTED", tries=300), "[BLOCKSTORE] KEYSTORE GAVE THE KEPT VOLUME KEY NOW: THE MEDIUM MOUNTED")
@@ -24405,9 +27533,9 @@ def request_words(data):
         s = section(i)
         at = int.from_bytes(s[:4], "little")
         if names[at:at + 14] == b".mind_request\0":
-            note = data[int.from_bytes(s[0x18:0x20], "little"):][:20]
-            if note[:8] == b"MINDREQ2":
-                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (8, 12, 16))
+            note = data[int.from_bytes(s[0x18:0x20], "little"):][:40]  # Elf64_Nhdr, "MIND", then the descriptor (262-KRN-0356)
+            if note[:20] == struct.pack("<III8s", 5, 20, 1, b"MIND") and note[20:28] == b"MINDREQ2":
+                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (28, 32, 36))
     return None
 
 
@@ -25185,9 +28313,9 @@ def wm_suite(vm):
 
     def camera_fit(cam, natural):
         # 211-APP-0046: on the left half the picture is scaled to fit it whole (more of the bars' pixels); Alt+0 gives the
-        # frame back to the stream's 320 x 240 where it stands, and the picture is the test pattern pixel for pixel: the
-        # frame its counter rows name (mind::video).
-        assert state()[2][cam][2:] == (42, 17), state()
+        # frame back to the stream's 320 x 240 and the 112 lines under it where it stands, and the picture is the test
+        # pattern pixel for pixel: the frame its counter rows name (mind::video).
+        assert state()[2][cam][2:] == (42, 24), state()
         keys("alt-left")
         until(f"[WM] PIXELS {cam} 624X736")
         time.sleep(.6)
@@ -25196,9 +28324,9 @@ def wm_suite(vm):
         assert sum(larger.values()) > 3 * sum(natural.values()), (larger, natural)
         mark = len("".join(seen))
         mode, focus, rects = keys("alt-0")
-        assert rects[cam] == (0, 1, 42, 17), rects
-        while f"[WM] PIXELS {cam} 320X240" not in "".join(seen)[mark:]:
-            wait(f"[WM] PIXELS {cam} 320X240", lines=0)
+        assert rects[cam] == (0, 1, 42, 24), rects
+        while f"[WM] PIXELS {cam} 320X352" not in "".join(seen)[mark:]:
+            wait(f"[WM] PIXELS {cam} 320X352", lines=0)
         bars = [bytes.fromhex(c) for c in ("ffffff", "ffff00", "00ffff", "00ff00", "ff00ff", "ff0000", "0000ff", "000000")]
         for _ in range(10):
             time.sleep(.3)
@@ -25663,6 +28791,9 @@ def wm_suite(vm):
                 # launcher ended), so the walk lets them finish rather than run the rest of the suite beside them.
                 # console's own lines stay off the serial line: its note in the window says when the program ended.
                 tool = name.split(">")[-1]
+                if tool == "play" and ids:  # with nothing to play it says why in its window (268-APP-0269)
+                    rows = inside(ids[-1])
+                    assert any(canon(text) in row for row in rows for text in ("no audio device", "Nothing to play yet")), rows
                 if tool in RUN_TO_END and ids:
                     deadline = time.monotonic() + 900
                     while not any(f"({tool} ended" in row for row in inside(ids[-1])):
@@ -25710,10 +28841,13 @@ def wm_suite(vm):
                     screen_has("Choose the picture (BMP, PNG, JPEG): data")
                     keys("esc", text="SETTINGS=Picture:Image file")
                     keys("f3", text="BROWSE=data:..")
-                    # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089).
+                    # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089),
+                    # data/recordings/ once rec was opened (269-APP-0270), data/photos/ and data/videos/ once camera was
+                    # (267-APP-0282).
                     keys("down", text="BROWSE=data:")
-                    if last_state().endswith("BROWSE=data:media"):
-                        keys("down", text="BROWSE=data:sky.bmp")
+                    for made in ("media", "photos", "recordings", "videos"):
+                        if last_state().endswith(f"BROWSE=data:{made}"):
+                            keys("down", text="BROWSE=data:")
                     assert last_state().endswith("BROWSE=data:sky.bmp"), last_state()
                     keys("down", text="BROWSE=data:sky.jpg")
                     keys("ret", text="[WM] SETTINGS background = image data/sky.jpg;")
@@ -25890,13 +29024,54 @@ def wm_suite(vm):
         console_has("KILLED PID=")
 
     def run_line(command, text):
-        names = [{" ": "spc", "-": "minus", ":": "shift-semicolon", ".": "dot"}.get(c, c) for c in command]
+        names = [{" ": "spc", "-": "minus", ":": "shift-semicolon", ".": "dot", "/": "slash"}.get(c, c) for c in command]
         return keys("alt-r", *names, "ret", text=text)
 
-    _, fitted = camera_window(lambda: run_line("camera", "STARTED camera"), fit=True)
+    _, fitted = camera_window(lambda: run_line("camera -z 320x240 -r 10", "STARTED camera"), fit=True)
     print(f"PASS: wm fit to content (211-APP-0046): camera's picture scaled to the left half ({fitted[0]} of the bars' points), "
           f"Alt+0 back to 320 × 240 where it stood, and the test pattern there pixel for pixel (frame {fitted[1]})", flush=True)
     assert re.findall(r"\[WM\] STARTED camera PID \d+ WITH ([^\n]*)", "".join(seen))[-1].split(",")[-1] == "camera", "wm lends the camera"
+
+    def asking_window():
+        # 000-KRN-0447: a program that takes the closes of its window itself stays after the first, its window open and
+        # its waits whole, and ends at the second.
+        run_line("data/asker.elf ask q", "[WM] STARTED data/asker")
+        pid = re.findall(r"\[WM\] STARTED data/asker\S* PID (\d+)", "".join(seen))[-1]
+        while not windows_of(pid):
+            wait("[WM] WINDOW", lines=0)
+        window = windows_of(pid)[-1]
+        while state()[1] != window:
+            wait()
+        said, waits = [], []
+
+        def logged(text):
+            # Its log, until it has the line `text`, while wm waits in the background.
+            for _ in range(24):
+                vm.background(wm_pid)
+                said.append(vm.command(f"logs {pid}").replace("\r", ""))
+                vm.send(f"fg {wm_pid}\n")
+                vm.expect(f"FOREGROUND PID={wm_pid}")
+                if f"{text}\n" in "".join(said):
+                    return
+                time.sleep(.5)
+            raise AssertionError((text, said))
+
+        for close, then in ((1, "STAYS"), (2, "ENDS")):
+            keys("alt-w", text=f"[WM] CLOSE {window}")
+            if close == 2:  # before `logged`: what wm says in the background does not reach the serial line
+                until(f"GONE {window}")
+                while window in state()[2]:
+                    wait()
+            logged(f"[WINTEST] q {then}")
+            told = re.search(rf"\[WINTEST\] q CLOSE {close} ASKED IN (\d+) WAITS, STATE ASKS=true", "".join(said))
+            assert told and int(told[1]) < 20, said  # of 100 ms in half a second, some ended by a key's release
+            waits.append(int(told[1]))
+            if close == 1:
+                time.sleep(1)  # a program that ends takes its window with it within half a second
+                assert any("STAYED" in row for row in inside(window)), inside(window)
+        print(f"PASS: wm: a program that takes its window's close itself (000-KRN-0447) asked for half a second in {waits[0]} waits and stayed, its window open; closed again, it asked in {waits[1]} and ended", flush=True)
+
+    asking_window()
     run_line("console", "STARTED console")
     console_pid = re.findall(r"\[WM\] STARTED console PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
     assert "camera" in console_pid[1], console_pid
@@ -26874,15 +30049,15 @@ def tablet_suite(vm, wav):
     require(click(10, 2, "CURRENT=EFI "), "[FM] POINTER 10,2 BUTTONS=1 WHEEL=0")  # the first entry
     require(click(159, 49, "[FM] DONE"), "[FM] POINTER 159,49 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
-    # Quit in a program's menu and key bar (issue u013): edit's File > Quit clicked (F9 opens the menu: File's third
-    # item is on row 4); view's 10 Quit clicked.
+    # Quit in a program's menu and key bar (issue u013): edit's File > Quit clicked (F9 opens the menu: File's sixth
+    # item is on row 7); view's 10 Quit clicked.
     vm.send("edit ram:quit.txt\n")
     vm.expect("[EDIT] READY")
     time.sleep(.3)
     vm.hmp("sendkey f9")
     vm.serial(enter=False)
     time.sleep(.3)
-    require(click(5, 4, "[EDIT] DONE"), "[EDIT] POINTER 5,4 BUTTONS=1 WHEEL=0")
+    require(click(5, 7, "[EDIT] DONE"), "[EDIT] POINTER 5,7 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
     vm.send("view kernel.elf\n")
     vm.expect("[VIEW] OPEN")
@@ -26988,6 +30163,47 @@ def tablet_suite(vm, wav):
     assert not held and dropped[:2] != (x, y), (dropped, held)
     time.sleep(.3)
     assert accent_on_left_edge(dropped) == 0, "no mark after the release"
+    # play from the menu with nothing to play (268-APP-0269): its window says how to begin and offers the kept lists.
+    start = len(vm.log)
+    # Below beep's window, where it was dragged up: clock's may be small or as large as the quarter above it.
+    assert dropped[1] + dropped[3] <= 45, dropped
+    assert "MODE=MENU" in click(100, 45, "MODE=MENU", button="right")
+
+    def row_of(text, left, right):
+        # The menu ends at the screen's foot, and its lists grow with the programs there are.
+        for _ in range(20):
+            time.sleep(.2)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            rows = [y for y, row in enumerate(screen) if y > 24 and re.search(rf"\b{canon(text)}\b", row[left:right])]
+            if len(rows) == 1: return rows[0]
+        raise AssertionError((text, rows, screen))
+    vm.tablet_at(103 * 8 + 4, row_of("Sound and voice", 100, 126) * 16 + 8)
+    rows = [row_of("play", 125, 140)]
+    pid = re.search(r"\[WM\] STARTED play PID (\d+)", click(127, rows[0], "[WM] STARTED play PID"))[1]
+    window = re.search(fr"\[WM\] WINDOW (\d+) PID {pid} ", logged(vm, start, f"PID {pid} TEXT"))[1]
+
+    def shown(text):
+        for _ in range(30):
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for y, row in enumerate(screen):
+                if canon(text) in row:
+                    return row.index(canon(text)), y
+            time.sleep(.2)
+        raise AssertionError((text, screen))
+    shown("Nothing to play yet")
+    shown("In fm, Enter on a sound plays it")
+    x, y = shown("L lists")
+    vm.tablet_at(x * 8 + 4, y * 16 + 8)
+    time.sleep(.05)
+    vm.tablet_click()
+    shown("No list is kept: K keeps the one that plays.")
+    start = len(vm.log)
+    vm.hmp("sendkey q"); vm.serial(enter=False)
+    shown("Nothing to play yet")
+    vm.hmp("sendkey q"); vm.serial(enter=False)
+    logged(vm, start, f"[WM] GONE {window}", timeout=12)
     start = len(vm.log)
     vm.hmp("sendkey alt-x"); vm.serial(enter=False)
     require(logged(vm, start, "RESUMED.", timeout=12).replace("\n", ""), "CLOSE ALL: 4 WINDOWS")
@@ -27005,7 +30221,7 @@ def tablet_suite(vm, wav):
     beep_demo_tones(left, rate, loud[0])
     print("PASS: tablet: the VirtIO tablet's positions; fm clicked through it, 10 Quit in the bottom right corner; edit's File > Quit and view's 10 Quit clicked; wm's [▲] and [×] at the screen's right edge; "
           "the desktop menu opened by a right click, a program started from its Clocks submenu; the top bar clicked (help, run); uptime in a console window; "
-          "beep from the menu: its lines in its console window, its tones in the WAV; a window dragged by its title marked until the release", flush=True)
+          "beep from the menu: its lines in its console window, its tones in the WAV; play from the menu with nothing to play says so in its window (268-APP-0269); a window dragged by its title marked until the release", flush=True)
 
 
 def windows_suite(vm):
@@ -27228,6 +30444,89 @@ INPUT_TO_PRESENT = (r"\[WM\] INPUT TO PRESENT: (\d+) PASSES WITH (\d+) EVENTS, A
                     r"(?:NO SLEEP ENDED OVER (\d+) MS LATE|(\d+) SLEEPS? ENDED OVER (\d+) MS LATE, AT MOST ([\d.]+) MS)")
 
 
+def phone_check(args, disk):
+    """100005-APP-0204: wm at a phone's sizes, QEMU's VGA asked for 720 × 1650 upright and 1648 × 720 across through
+    data/displays.txt (MC-12.1: QEMU's screen, not the phone's). Across is 1648, not 1650: QEMU's VGA shows a width
+    rounded down to a multiple of 8 while OVMF gives the guest 1650 (knowledge/30-qemu-vga-widths.md); both are 103 × 22
+    cells at 200 %. At each, wm starts at 100 %; Settings' screen page, reached by keys, offers 200 %, which is chosen
+    there and applied at once (16 × 32 cells: 45 × 51 upright, 103 × 22 across) and kept in data/wm.conf. The screen is
+    read at that cell: the Scale row says 200 %, and the keys are shown. Settings, closed, open again there with their
+    pages. x86 only: aarch64's ramfb takes no size of the test's."""
+    if args.arch != "x86_64":
+        print("SKIP: phone sizes (100005-APP-0204): QEMU's VGA with a size of the test's is x86's", flush=True)
+        return
+    (disk / "data").mkdir(exist_ok=True)
+    said = []
+    for (width, height), (cols, rows) in (((720, 1650), (45, 51)), ((1648, 720), (103, 22))):
+        (disk / "data/displays.txt").write_text(f"mode first {width}x{height}\n")
+        (disk / "data/wm.conf").write_text("background = none; scale = 100\n")
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64"])
+        try:
+            screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+            assert screen and screen[1] == f"{width}X{height}", (screen and screen[1], vm.log[-2000:])
+            # The screen as QEMU shows it is the screen the guest was given, at its size.
+            shown_size = vm.screenshot().split(b"\n", 3)[1].decode()
+            assert shown_size == f"{width} {height}", (shown_size, width, height)
+            mark = len(vm.log)
+            vm.send("wm\n")
+            vm.expect("[WM] READY", timeout=180)
+            logged(vm, mark, f"[WM] SCALE 100%: CELLS OF 8X16 PIXELS ON {width}X{height}", timeout=30)
+
+            def keys(*names, text):
+                # PS/2 keys from QEMU's monitor; the log from them once `text` came in a whole line.
+                start = len(vm.log)
+                for name in names:
+                    vm.hmp(f"sendkey {name}")
+                    time.sleep(.08)
+                vm.serial(enter=False)
+                return logged(vm, start, text, timeout=30)
+
+            def last_state(text):
+                return re.findall(r"\[WM\] (MODE=[^\n]*)", text)[-1]
+
+            def shown(*texts, cell=(16, 32)):
+                # The screen read at `cell` once every text is on it.
+                for _ in range(30):
+                    time.sleep(.3)
+                    lines = screen_text(vm, cell)
+                    vm.serial(enter=False)
+                    if all(any(canon(t) in line for line in lines) for t in texts):
+                        return lines
+                raise AssertionError((texts, lines))
+
+            # Alt+S opens Settings; ↓ to the Screen page, whatever its place among the pages; Enter to its Scale row.
+            on_screen = lambda state: re.search(r" SETTINGS=Screen(?:\s|$)", state)
+            state = last_state(keys("alt-s", text="MODE=SETTINGS"))
+            for _ in range(16):
+                if on_screen(state):
+                    break
+                state = last_state(keys("down", text="MODE=SETTINGS"))
+            assert on_screen(state), state
+            keys("ret", text="SETTINGS=Screen:Scale")
+            # → through the scales offered until 200 %, each kept in data/wm.conf; the grid made anew after the line.
+            for _ in range(8):
+                start = len(vm.log)
+                if re.search(r"; scale = 200;[^\n]*SAVED", keys("right", text="SAVED")):
+                    break
+            else:
+                raise AssertionError(vm.log[-3000:])
+            logged(vm, start, f"[WM] SCALE 200%: CELLS OF 16X32 PIXELS, {cols}X{rows} OF THEM", timeout=30)
+            lines = shown("200%", "Esc")
+            assert len(lines) == rows and len(lines[0]) == cols, (len(lines), len(lines[0]))
+            # Closed, and open again at 200 %: the pages are there.
+            keys("esc", text="MODE=NORMAL")
+            keys("alt-s", text="MODE=SETTINGS")
+            shown("Screen", "Esc")
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+            said.append(f"{width} × {height}: {cols} × {rows} cells")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-phone-{width}x{height}.log").write_text(vm.log)
+    print("PASS: wm at a phone's sizes (100005-APP-0204, QEMU's VGA, not a phone's panel): from 100 %, Settings' screen page "
+          f"reached by keys offered 200 %, chosen and applied at once and kept in data/wm.conf ({'; '.join(said)}); the Scale "
+          "row read 200 % at 16 × 32 cells with the keys shown; Settings closed and opened again there", flush=True)
+
+
 def latency_check(args, disk):
     """205-APP-0193: where a pointer move's time goes in wm, at the screen size --latency-mode (3440x1440, 430 x 90 cells,
     as the A733's monitor) on x86. Three cases, each wm on its own: a static desktop (no background), Showcase at 20
@@ -27241,7 +30540,7 @@ def latency_check(args, disk):
     width, height = (int(v) for v in args.latency_mode.split("x"))
     extra = ["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64"]
     cases = (("static desktop", "wm\n", None), ("Showcase at 20 frames a second", f"wm reef {int(args.latency_seconds) + 30} aquarium-motion=showcase aquarium-fps=20\n", None),
-             ("a moving preview", "wm\n", "camera"))
+             ("a moving preview", "wm\n", "camera -z 320x240 -r 10"))
     results = []
     for name, command, start in cases:
         slug = re.sub(r"\W+", "-", name.lower())
@@ -27255,10 +30554,10 @@ def latency_check(args, disk):
             pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
             if start:  # typed in wm's run line, as a user starts it
                 begun = len(vm.log)
-                for key in ("alt-r", *start, "ret"):
+                for key in ("alt-r", *({" ": "spc", "-": "minus"}.get(c, c) for c in start), "ret"):
                     vm.hmp(f"sendkey {key}")
                 vm.serial(enter=False)
-                vm.logged('PIXELS 320X240 "camera 1/1: test pattern, 320x240 at 10/s', begun, timeout=120)  # its lines go to its window
+                vm.logged('PIXELS 320X352 "camera 1/1: test pattern, 320x240 at 10/s', begun, timeout=120)  # its lines go to its window
             time.sleep(3)
             def cpu(after=False):
                 vm.background(pid)
@@ -29164,7 +32463,7 @@ def trial_check(args, disk):
                 log = vm.command("dmesg -s init", raw=True)
                 require(log, "[INIT] TRIAL BOOT: EVERY BOOT SERVICE STARTED, THE BOOT VOLUME MOUNTED; CONFIRMED ONCE THE EFFECTOR SERVER ACCEPTS")
                 if cut == 1:
-                    require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: ")
+                    require(log, "[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH LEAVES OUT: ")
                 assert SETTLED not in log, log[-2000:]
                 vm.hmp("system_reset")
             out = vm.expect("BOOT: SLOT A LOADED", timeout=120)
@@ -29497,7 +32796,7 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86),phone (100005-APP-0204: wm at 720x1650 and 1648x720, x86; also in tablet)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
@@ -29680,6 +32979,15 @@ def main():
             continue
         if suite == "edit":
             edit_suite(args)
+            edit_large_check(args)
+            read_check(args)
+            read_book_check(args)
+            read_epub_check(args)
+            read_docx_check(args)
+            read_doc_check(args)
+            gallery_check(args)
+            gallery_film_check(args)
+            camera_app_check(args)
             continue
         if suite == "disk":
             disk_suite(args)
@@ -29739,10 +33047,21 @@ def main():
                 # video/synthetic: the video gateway serves its test pattern, for camera in windows (158-APP-0043).
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/sky.bmp").write_bytes(test_bmp(64, 40, lambda x, y: 0xC08040 if x < 32 else 0x4080C0))
+                # asker: wintest without REQUEST_CONSOLE (1), so that wm starts it in a window of its own (000-KRN-0447);
+                # in data/, where wm's menu lists no program.
+                elf = bytearray((disk / "wintest.elf").read_bytes())
+                elf[elf.index(b"MINDREQ2") + 8] &= ~1
+                (disk / "data/asker.elf").write_bytes(elf)
                 for kind in ("png", "jpg"):  # the same halves (000-APP-0050)
                     shutil.copy(ROOT / f"tests/data/images/halves.{kind}", disk / f"data/sky.{kind}")
                 (disk / "video").mkdir()
                 (disk / "video/synthetic").write_text("the video gateway's test pattern stands in for a camera\n")
+            if suite in ("smp", "workers"):
+                # oneworker: memtest asking for one worker of its own (more::WORKER 4 in the second word, 000-KRN-0448).
+                elf = bytearray((disk / "memtest.elf").read_bytes())
+                note = elf.index(b"MINDREQ2") + 16
+                elf[note:note + 4] = (4).to_bytes(4, "little")
+                (disk / "oneworker.elf").write_bytes(elf)
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())
@@ -29810,6 +33129,22 @@ def main():
                 large_bss(disk / "app2.elf")
                 large_image(disk / "clock.elf", disk / "bigclock.elf", 72 << 20, 6 << 20)  # 262-KRN-0292
                 large_image(disk / "clock.elf", disk / "hugeclock.elf", (512 << 20) + (8 << 20), 0)
+            elif suite == "ladybird_kernel":
+                large_image(disk / "memtest.elf", disk / "seg48.elf", 50 << 20, 0)
+                elf_with_extra_sections(disk / "memtest.elf", disk / "sec80.elf", 80, 192)
+                (disk / "extra").mkdir(exist_ok=True)
+                elf_with_malformed_note(disk / "memtest.elf", disk / "extra/badnote.elf")
+                import app_package
+                pkg_arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+                pkg_pub = sign_manifest.public_key(app_package.TEST_SEED)
+                (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
+                (disk / "data" / "effector" / "policy").write_text(f"effector-policy 1\nagent off\npackage-key pkghelp {pkg_pub.hex()}\n")
+                pkg_dir = disk / "data" / "apps" / "pkghelp" / "1"
+                pkg_dir.mkdir(parents=True, exist_ok=True)
+                for fname in ("hub.elf", "worker.elf", "unlisted.elf"):
+                    shutil.copyfile(disk / "memtest.elf", pkg_dir / fname)
+                app_package.build(pkg_dir, "pkghelp", 1, pkg_arch, 0, seed=app_package.TEST_SEED, helpers=("worker.elf",))
+                (disk / "data" / "apps" / "pkghelp" / "current").write_text("1\n")
             sign_manifest.sign_volume(disk)
             if suite == "boot":
                 boot_suite(args, disk)
@@ -29845,6 +33180,9 @@ def main():
             if suite == "net":
                 net_suite(args, disk)
                 continue
+            if suite == "slowradio":  # the net suite's check of a silent radio and a lost lease alone (100005-NET-0132)
+                slow_radio_check(args)
+                continue
             if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
                 proxy_check(args, disk)
                 continue
@@ -29862,6 +33200,9 @@ def main():
                 continue
             if suite == "latency":  # wm's input to present at --latency-mode (205-APP-0193)
                 latency_check(args, disk)
+                continue
+            if suite == "phone":  # the tablet suite's check of wm at a phone's sizes alone (100005-APP-0204)
+                phone_check(args, disk)
                 continue
             if suite == "download":  # net's downloads, `get` and the API clients' checks alone (000-NET-0047)
                 download_check(args, disk)
@@ -29938,6 +33279,11 @@ def main():
                 continue
             if suite == "audio":  # the levels across a reboot, on machines of their own first (000-APP-0076, 000-APP-0077)
                 sound_kept_check(args, disk)
+                play_check(args, disk)  # 268-APP-0255, on AC'97 and HD Audio
+                rec_check(args)  # 269-APP-0270, on a raw disk of its own
+                rec_list_check(args)  # 269-APP-0271, on another
+                rec_flac_check(args)  # 269-APP-0272, on a third
+                rec_opus_check(args)  # 269-APP-0273, on a fourth
             if suite == "ttsneural":  # 252-APP-0128: with a model disk of its own; named only, in no gate group
                 tts_neural_suite(args, disk)
                 continue
@@ -29991,11 +33337,13 @@ def main():
                     voice_at_start_check(args, disk, wav)
                 elif suite == "tablet":
                     tablet_suite(vm, wav)
+                    vm.close()
+                    phone_check(args, disk)  # wm at a phone's sizes, two machines of their own (100005-APP-0204)
                 elif suite == "serialload":  # 000-KRN-0188, named only, in no gate group
                     serial_load_suite(vm)
                 else:
                     {"normal": normal_suite, "busy": busy_suite, "memory": memory_suite,
-                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite,
+                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite, "ladybird_kernel": ladybird_kernel_suite,
                      "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
             finally:
                 vm.close()

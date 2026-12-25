@@ -1,0 +1,378 @@
+//! Host tests of `gallery` (267-APP-0281): the order and the grid of the pictures, the thumbnails kept, how a picture lies
+//! and which part of it is shown, what EXIF says, the names and the trash, and the clock of a video (267-APP-0283).
+#![allow(dead_code)]
+extern crate alloc;
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
+#[path = "../libmind/src/inflate.rs"]
+mod inflate;
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[path = "../libmind/src/picture.rs"]
+mod picture;
+#[path = "../libmind/src/png.rs"]
+mod png;
+
+#[path = "../gallery/src/album.rs"]
+mod album;
+#[path = "../gallery/src/cache.rs"]
+mod cache;
+#[path = "../gallery/src/clock.rs"]
+mod clock;
+#[path = "../gallery/src/exif.rs"]
+mod exif;
+#[path = "../gallery/src/look.rs"]
+mod look;
+#[path = "../gallery/src/names.rs"]
+mod names;
+#[path = "../rec/src/shelf.rs"]
+mod shelf;
+#[path = "../gallery/src/turn.rs"]
+mod turn;
+
+use album::{groups, File, Layout, Order, GAP, HEAD, TILE};
+use look::{paint, Look};
+use picture::{shrunk, Picture};
+use turn::Turn;
+
+fn data(name: &str) -> Vec<u8> { std::fs::read(format!("tests/data/images/{name}")).unwrap() }
+fn stamp(year: u32, month: u32, day: u32, hour: u32) -> u32 { ((year - 1980) << 9 | month << 5 | day) << 16 | hour << 11 }
+fn listed(path: &str, modified: u32) -> File { File { path: path.into(), size: 1, modified } }
+
+#[test]
+fn names_tell_pictures_and_videos() {
+    for (name, parts) in [("a.jpg", Some(("a", ".jpg"))), ("IMG_1.JPG", Some(("IMG_1", ".JPG"))), ("вид.из окна.png", Some(("вид.из окна", ".png"))), ("x.Jpeg", Some(("x", ".Jpeg"))), ("s.bmp", Some(("s", ".bmp"))), ("v.1.AVI", Some(("v.1", ".AVI"))),
+        (".jpg", None), ("a.gif", None), ("jpg", None), ("", None), ("a.jpg.txt", None)] { assert_eq!(names::split(name), parts, "{name}"); }
+    for (path, is) in [("data/videos/a.avi", true), ("A.Avi", true), ("a.avi.jpg", false), ("data.avi/a", false), ("avi", false), ("", false)] { assert_eq!(names::is_video(path), is, "{path}"); }
+    for (path, dir, name) in [("data/photos/a.jpg", "data/photos", "a.jpg"), ("ram:a.jpg", "ram:", "a.jpg"), ("ram:b/a.jpg", "ram:b", "a.jpg"), ("a.jpg", "", "a.jpg")] {
+        assert_eq!(names::part(path), (dir, name));
+        assert_eq!(names::join(dir, name), path);
+    }
+}
+
+#[test]
+fn pictures_are_ordered_and_grouped() {
+    let mut files = vec![listed("p/b/2.jpg", stamp(2026, 12, 23, 10)), listed("p/a/1.jpg", stamp(2026, 12, 24, 9)), listed("p/a/3.jpg", stamp(2026, 12, 23, 11)), listed("p/a/0.jpg", 0), listed("p/b/4.jpg", stamp(2026, 12, 24, 9))];
+    let sorted = |files: &mut Vec<File>, order: Order| { files.sort_by(|a, b| order.compare(a, b)); files.iter().map(|file| names::part(&file.path).1[..1].to_string()).collect::<String>() };
+    assert_eq!(sorted(&mut files, Order::Date), "14320");
+    assert_eq!(groups(&files, Order::Date), [2, 2, 1]);
+    assert_eq!([0, 2, 4].map(|at: usize| Order::Date.heading(&files[at])), ["24 December 2026", "23 December 2026", "no date"]);
+    assert_eq!(sorted(&mut files, Order::Folder), "13042");
+    assert_eq!(groups(&files, Order::Folder), [3, 2]);
+    assert_eq!(Order::Folder.heading(&files[4]), "p/b");
+    assert_eq!(groups(&[], Order::Date), []);
+}
+
+#[test]
+fn the_grid_finds_its_tiles() {
+    // Three across: 5 under one heading, 1 under the next, 4 under the last.
+    let width = 3 * (TILE.0 + GAP) + GAP + 7;
+    let grid = Layout::new(width, &[5, 1, 4]);
+    let tall = TILE.1 + GAP;
+    assert_eq!(grid.rows.iter().map(|row| (row.first, row.count)).collect::<Vec<_>>(), [(0, 0), (0, 3), (3, 2), (5, 0), (5, 1), (6, 0), (6, 3), (9, 1)]);
+    assert_eq!(grid.height, 3 * HEAD + 5 * tall);
+    // Each tile is found by its corners and nothing beside it.
+    for index in 0..10 {
+        let (x, y) = grid.place(index).unwrap();
+        for (dx, dy) in [(0, 0), (TILE.0 - 1, 0), (0, TILE.1 - 1), (TILE.0 - 1, TILE.1 - 1)] { assert_eq!(grid.at(x + dx, y + dy), Some(index)); }
+        assert_ne!(grid.at(x + TILE.0, y), Some(index));
+        assert_eq!((grid.at(x, y + TILE.1), grid.at(x.saturating_sub(grid.left + 1), y).filter(|&at| at == index)), (None, None));
+        assert!(x + TILE.0 <= width);
+    }
+    assert_eq!((grid.place(10), grid.at(0, 0), grid.at(grid.left, 5), grid.at(grid.left, grid.height + 5)), (None, None, None, None));
+    // Up and down keep the column, or take the row's last.
+    assert_eq!([(2, 1), (4, 1), (4, 2), (2, 3), (9, -1), (8, -2), (0, -1), (8, 1), (9, 1), (0, 100), (9, -100)].map(|(from, by)| grid.step(from, by)), [4, 5, 7, 8, 6, 4, 0, 9, 9, 9, 0]);
+    // A page shows the rows in it; a picture is brought into it whole, its group's heading with the first row.
+    assert_eq!(grid.shown(0, HEAD + 1).len(), 2);
+    assert_eq!(grid.shown(HEAD, 1), &grid.rows[1..2]);
+    let page = 200;
+    assert_eq!(grid.reveal(0, 500, page), 0);
+    for index in 0..10 { for top in (0..grid.height).step_by(37) { let (top, y) = (grid.reveal(index, top, page), grid.place(index).unwrap().1); assert!(y >= top && y + TILE.1 <= top + page, "{index}: {y} from {top}"); assert_eq!(grid.reveal(index, top, page), top); } }
+    // One column where not even one fits, and no pictures at all.
+    assert_eq!(Layout::new(50, &[2]).rows.len(), 3);
+    let none = Layout::new(500, &[]);
+    assert_eq!((none.height, none.step(0, 1), none.at(9, 9), none.reveal(0, 7, 100), none.shown(0, 100).len()), (0, 0, None, 0, 0));
+}
+
+#[test]
+fn thumbnails_are_kept_and_made_again_after_a_change() {
+    let source = cache::Source { path: "data/photos/Вид 1.jpg", size: 1234, modified: stamp(2026, 12, 24, 9) };
+    let shown = cache::Shown { size: (4000, 3000), ms: 61_500 };
+    let kept = cache::write(source, shown, b"JPEG");
+    assert_eq!(cache::read(&kept, source), Some((shown, &b"JPEG"[..])));
+    // Of a file written again, of another size, of another file under the same name: made anew.
+    for other in [cache::Source { size: 1235, ..source }, cache::Source { modified: source.modified + 1, ..source }, cache::Source { path: "data/photos/Вид 2.jpg", ..source }] { assert_eq!(cache::read(&kept, other), None); }
+    for cut in 0..kept.len() - 4 { assert_eq!(cache::read(&kept[..cut], source), None, "{cut}"); }
+    let mut damaged = kept.clone();
+    damaged[0] ^= 1;
+    assert_eq!(cache::read(&damaged, source), None);
+    assert_eq!((cache::name(""), cache::name("a")), ("cbf29ce484222325.thumb".into(), "af63dc4c8601ec8c.thumb".into()), "FNV-1a's own values");
+    assert!(cache::ours(&cache::name("a")) && !cache::ours("a.json"));
+    // Past the most files or bytes the oldest go, the oldest first.
+    let files = |n: u32, size: u32| (0..n).map(|i| (format!("{i}"), size, i * 7 % n)).collect::<Vec<_>>();
+    assert!(cache::over(files(cache::MOST as u32, 100)).is_empty());
+    assert_eq!(cache::over(files(cache::MOST as u32 + 2, 100)).len(), 2);
+    let over = cache::over(files(10, (cache::BYTES / 4) as u32));
+    assert_eq!(over.len(), 6);
+    assert_eq!(over.iter().map(|name| name.parse::<u32>().unwrap() * 7 % 10).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+}
+
+// What `turn` shows of a picture 5 by 3 whose pixels are numbered.
+fn turned(turn: Turn) -> Vec<u32> {
+    let dots: Vec<u32> = (0..15).collect();
+    let size = turn.size((5, 3));
+    let mut out = vec![99; size.0 * size.1];
+    paint(&dots, (5, 3), turn, size, (0, 0), &mut out, size.0, size);
+    out
+}
+
+#[test]
+fn pictures_lie_as_exif_says() {
+    // What Pillow's ImageOps.exif_transpose makes of the same picture.
+    let want: [[u32; 15]; 8] = [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [4, 3, 2, 1, 0, 9, 8, 7, 6, 5, 14, 13, 12, 11, 10], [14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0], [10, 11, 12, 13, 14, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4],
+        [0, 5, 10, 1, 6, 11, 2, 7, 12, 3, 8, 13, 4, 9, 14], [10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4], [14, 9, 4, 13, 8, 3, 12, 7, 2, 11, 6, 1, 10, 5, 0], [4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11, 0, 5, 10]];
+    for (i, want) in want.iter().enumerate() { assert_eq!(turned(Turn::of(i as u32 + 1)), want, "orientation {}", i + 1); }
+    assert_eq!([0, 9, 77].map(Turn::of), [Turn::default(); 3]);
+    // Turned on from upright: 6, 3, 8 and upright again.
+    let mut turn = Turn::of(1);
+    for next in [6, 3, 8, 1] { turn = turn.on(1); assert_eq!(turn, Turn::of(next)); }
+    // Turned on, a mirrored picture turns the way it is seen: a quarter more of what was shown.
+    for from in 1..=8 {
+        let (was, size) = (turned(Turn::of(from)), Turn::of(from).size((5, 3)));
+        let again: Vec<u32> = (0..size.0).flat_map(|x| (0..size.1).rev().map(move |y| (x, y))).map(|(x, y)| was[y * size.0 + x]).collect();
+        assert_eq!(turned(Turn::of(from).on(1)), again, "{from}");
+    }
+}
+
+// An EXIF segment of one directory and one in it, of numbers of either order of bytes.
+fn segment(big: bool, orientation: u16, texts: &[(u16, &str)], taken: &str) -> Vec<u8> {
+    let (two, four) = (|v: u16| if big { v.to_be_bytes() } else { v.to_le_bytes() }, |v: u32| if big { v.to_be_bytes() } else { v.to_le_bytes() });
+    let mut tiff: Vec<u8> = if big { b"MM\0\x2A".to_vec() } else { b"II\x2A\0".to_vec() };
+    tiff.extend(four(8));
+    let entries = texts.len() + 2;
+    let mut after = 8 + 2 + entries * 12 + 4;
+    let mut tail = Vec::new();
+    tiff.extend(two(entries as u16));
+    let mut text = |tiff: &mut Vec<u8>, tail: &mut Vec<u8>, tag: u16, text: &str| {
+        tiff.extend([two(tag), two(2)].concat());
+        tiff.extend(four(text.len() as u32 + 1));
+        if text.len() < 4 { let mut short = text.as_bytes().to_vec(); short.resize(4, 0); tiff.extend(short); } else { tiff.extend(four(after as u32)); tail.extend(text.bytes().chain([0])); after += text.len() + 1; }
+    };
+    for (tag, value) in texts { text(&mut tiff, &mut tail, *tag, value); }
+    tiff.extend([two(0x112), two(3)].concat());
+    tiff.extend(four(1));
+    tiff.extend([two(orientation), two(0)].concat());
+    let _ = &text;
+    let inner = 8 + 2 + entries * 12 + 4 + tail.len();
+    tiff.extend([two(0x8769), two(4)].concat());
+    tiff.extend(four(1));
+    tiff.extend(four(inner as u32));
+    tiff.extend(four(0));
+    tiff.extend(&tail);
+    tiff.extend(two(1));
+    tiff.extend([two(0x9003), two(2)].concat());
+    tiff.extend(four(taken.len() as u32 + 1));
+    tiff.extend(four(inner as u32 + 18));
+    tiff.extend(four(0));
+    tiff.extend(taken.bytes().chain([0]));
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 1, 0xFF, 0xE1];
+    out.extend((tiff.len() as u16 + 8).to_be_bytes());
+    out.extend(b"Exif\0\0");
+    out.extend(tiff);
+    out
+}
+
+#[test]
+fn exif_says_how_and_when_a_picture_was_taken() {
+    // One Pillow wrote.
+    let read = exif::read(&data("exif.jpg"));
+    assert_eq!(read, exif::Exif { turn: Turn::of(6), taken: Some(((2026, 11, 30), (9, 8, 7))), camera: "MIND Phone 1".into() });
+    assert_eq!(exif::read(&data("plain.jpg")), exif::Exif::default());
+    assert_eq!(exif::read(&data("rgb.png")), exif::Exif::default());
+    for big in [false, true] {
+        let whole = segment(big, 3, &[(0x10F, "Canon"), (0x110, "EOS 80D")], "2025:01:02 03:04:05");
+        assert_eq!(exif::read(&whole), exif::Exif { turn: Turn::of(3), taken: Some(((2025, 1, 2), (3, 4, 5))), camera: "Canon EOS 80D".into() }, "{big}");
+        assert_eq!(exif::read(&segment(big, 1, &[(0x10F, "LG")], "0000:00:00 00:00:00")), exif::Exif { camera: "LG".into(), ..Default::default() });
+        // Damaged, it says less, and nothing breaks.
+        for cut in 0..whole.len() { assert_eq!(exif::read(&whole[..cut]), exif::Exif::default()); }
+        for at in 12..whole.len() { for value in [0, 1, 0x7F, 0x80, 0xFF] { let mut other = whole.clone(); other[at] = value; exif::read(&other); } }
+    }
+}
+
+#[test]
+fn a_picture_is_fitted_and_never_enlarged() {
+    let look = |size, area| Look::new(size, area);
+    assert_eq!((look((4000, 3000), (800, 800)).total(), look((4000, 3000), (800, 800)).part()), ((800, 600), (0, 100, 800, 600)));
+    assert_eq!((look((100, 50), (800, 601)).total(), look((100, 50), (800, 601)).part()), ((100, 50), (350, 275, 100, 50)));
+    assert_eq!((look((4000, 3000), (800, 600)).percent(), look((10, 10), (800, 600)).percent()), (20, 100));
+    // What is decoded to fit has the very size shown, however it lies.
+    for size in [(4000, 3001), (3999, 3001), (17, 4001), (5000, 7), (640, 480)] {
+        for turn in [Turn::of(1), Turn::of(6)] { for area in [(800, 600), (799, 601), (123, 987)] {
+            let look = look(turn.size(size), area);
+            assert_eq!(turn.size(shrunk(size, turn.size(look.area()))), look.total());
+        } }
+    }
+}
+
+#[test]
+fn a_video_fills_the_area() {
+    let look = |size, area| Look::new(size, area).filling();
+    assert_eq!((look((64, 48), (1280, 700)).total(), look((64, 48), (1280, 700)).part()), ((933, 700), (173, 0, 933, 700)));
+    assert_eq!((look((640, 480), (320, 600)).total(), look((640, 480), (320, 600)).percent()), ((320, 240), 50));
+    assert_eq!(look((9000, 1), (300, 200)).total(), (300, 1));
+    // At its full size, then larger and smaller, it is as any picture; fitted again, turned or in another area it fills.
+    let mut film = look((64, 48), (1280, 700));
+    film.set(Some(100), None);
+    assert_eq!(film.total(), (64, 48));
+    film.set(None, None);
+    film.turned((48, 64));
+    assert_eq!(film.total(), (525, 700));
+    film.resize((480, 700));
+    assert_eq!((film.total(), film.part()), ((480, 640), (0, 30, 480, 640)));
+    // It fills at 1000 %, more than there is a step for; from a step below, smaller is the next one, not that.
+    film.larger(None);
+    assert_eq!((film.fitted(), film.percent()), (true, 1000));
+    film.set(Some(100), None);
+    film.smaller(None);
+    assert_eq!((film.fitted(), film.percent()), (false, 50));
+    let mut film = look((640, 480), (320, 600));
+    film.larger(None);
+    film.smaller(None);
+    assert_eq!((film.fitted(), film.percent()), (true, 50));
+}
+
+#[test]
+fn the_clock_goes_with_the_sound() {
+    use clock::Clock;
+    let second = 1_000_000_000;
+    let mut clock = Clock::stand(2_000_000);
+    assert_eq!((clock.place(5 * second), clock.goes()), (2_000_000, false));
+    clock.go(5 * second);
+    assert_eq!((clock.place(5 * second), clock.place(6 * second + 500_000_000), clock.goes()), (2_000_000, 3_500_000, true));
+    // Within the buffer the device is in, the machine's clock says where; before and after it, the device does.
+    let mut kept = clock;
+    kept.keep(6 * second, 2_990_000, 21_333);
+    assert_eq!(kept, clock);
+    kept.keep(6 * second, 2_900_000, 21_333);
+    assert_eq!((kept.place(6 * second), kept.place(7 * second)), (2_921_333, 3_921_333));
+    kept.keep(7 * second, 4_100_000, 21_333);
+    assert_eq!(kept.place(7 * second), 4_100_000);
+    kept.stop(8 * second);
+    kept.keep(9 * second, 0, 21_333);
+    assert_eq!((kept, kept.place(99 * second)), (Clock::stand(5_100_000), 5_100_000));
+    // A machine's clock a part in a thousand off the device's stays within a buffer of it, and never goes back.
+    let (mut clock, mut last) = (Clock::stand(0), 0);
+    clock.go(0);
+    for ms in 1..60_000u64 {
+        let (now, heard) = (ms * 1_001_000, ms * 1000 / 21_333 * 21_333);
+        clock.keep(now, heard, 21_333);
+        assert!(clock.place(now) >= last && clock.place(now).abs_diff(ms * 1000) <= 21_334, "{ms}: {}", clock.place(now));
+        last = clock.place(now);
+    }
+}
+
+#[test]
+fn zooming_keeps_what_is_under_the_pointer() {
+    let mut look = Look::new((4000, 3000), (800, 600));
+    assert!(!look.moves() && look.fitted());
+    // The middle first.
+    look.set(Some(100), None);
+    assert_eq!((look.total(), look.from(), look.part()), ((4000, 3000), (1600, 1200), (0, 0, 800, 600)));
+    look.shift(-37, 11);
+    assert_eq!(look.from(), (1563, 1211));
+    look.shift(-100_000, 100_000);
+    assert_eq!(look.from(), (0, 2400));
+    look.shift(5, -5);
+    assert_eq!(look.from(), (5, 2395));
+    // About a pixel: what is there stays there, within a pixel of the fitted picture, up and down again.
+    let mut look = Look::new((4000, 3000), (800, 600));
+    for at in [(100, 500), (790, 10), (400, 300)] {
+        let under = |look: &Look| { let (from, total) = (look.from(), look.total()); (((from.0 + at.0) * 2 + 1) as f64 / 2.0 / total.0 as f64, ((from.1 + at.1) * 2 + 1) as f64 / 2.0 / total.1 as f64) };
+        look.set(None, None);
+        let was = under(&look);
+        for _ in 0..4 {
+            look.larger(Some(at));
+            let now = under(&look);
+            assert!((now.0 - was.0).abs() * 800.0 <= 1.0 && (now.1 - was.1).abs() * 600.0 <= 1.0, "{at:?} {}: {was:?} {now:?}", look.percent());
+        }
+        assert_eq!(look.percent(), 200);
+        for percent in [100, 50, 25] { look.smaller(Some(at)); assert_eq!(look.percent(), percent); }
+        look.smaller(Some(at));
+        assert!(look.fitted() && look.percent() == 20);
+        look.smaller(Some(at));
+        assert!(look.fitted());
+    }
+    // The steps end; a small picture is fitted at its full size, and larger from there.
+    let mut small = Look::new((10, 10), (800, 600));
+    small.larger(None);
+    assert_eq!((small.percent(), small.part()), (200, (390, 290, 20, 20)));
+    for _ in 0..9 { small.larger(None); }
+    assert_eq!(small.percent(), 800);
+    small.resize((40, 40));
+    assert_eq!((small.moves(), small.part()), (true, (0, 0, 40, 40)));
+    small.turned((10, 10));
+    assert_eq!(small.percent(), 800);
+}
+
+#[test]
+fn what_is_painted_is_the_part_shown() {
+    let (w, h) = (37, 23);
+    let dots: Vec<u32> = (0..w * h).map(|i| (i % w * 6) as u32 * 0x10000 + (i / w * 10) as u32 * 0x100 + 7).collect();
+    // At its full size the very pixels, wherever it is seen from; twice as large each twice.
+    for (total, from, size) in [((37, 23), (0, 0), (37, 23)), ((37, 23), (5, 9), (20, 14)), ((74, 46), (11, 3), (50, 40))] {
+        let mut out = vec![0; 60 * 50];
+        paint(&dots, (w, h), Turn::default(), total, from, &mut out, 60, size);
+        let part = total.0 / w;
+        for y in 0..50 { for x in 0..60 {
+            let want = if x < size.0 && y < size.1 { dots[(from.1 + y) / part * w + (from.0 + x) / part] } else { 0 };
+            assert_eq!(out[y * 60 + x], want, "{total:?} {x},{y}");
+        } }
+    }
+    // Shrunk, a pixel is the mean of those that fall in it, as the decoder's own shrinking is when there are four or fewer.
+    let png = data("big.png");
+    let whole = Picture::decode(&png, 0, (4096, 4096), &mut || {}).unwrap();
+    for most in [(80, 48), (53, 32), (40, 24)] {
+        let small = Picture::decode(&png, 0, most, &mut || {}).unwrap();
+        let size = (small.width, small.height);
+        let mut out = vec![0; size.0 * size.1];
+        paint(&whole.dots, (whole.width, whole.height), Turn::default(), size, (0, 0), &mut out, size.0, size);
+        assert_eq!(out, small.dots, "{size:?}");
+    }
+}
+
+#[test]
+fn a_thumbnail_is_the_picture_shrunk_and_upright() {
+    // The camera's picture lies on its side: its left lower corner is shown at the upper left.
+    let data = data("exif.jpg");
+    let turn = exif::read(&data).turn;
+    let picture = Picture::decode(&data, 0, turn.size(cache::SIZE), &mut || {}).unwrap();
+    let (held, size) = ((picture.width, picture.height), turn.size((picture.width, picture.height)));
+    assert_eq!((held, size), ((40, 24), (24, 40)));
+    let mut dots = vec![0; size.0 * size.1];
+    paint(&picture.dots, held, turn, size, (0, 0), &mut dots, size.0, size);
+    assert_eq!((dots[0], dots[size.0 - 1], dots[size.0 * size.1 - 1]), (picture.dots[23 * 40], picture.dots[0], picture.dots[39]));
+    // Kept as a JPEG and read back it is nearly the same.
+    let mut jpeg = Vec::new();
+    jpeg::Encoder::new(85).encode(&dots, size.0, size.1, size.0, &mut jpeg);
+    let kept = cache::write(cache::Source { path: "a.jpg", size: 9, modified: 9 }, cache::Shown { size: (24, 40), ms: 0 }, &jpeg);
+    let (_, jpeg) = cache::read(&kept, cache::Source { path: "a.jpg", size: 9, modified: 9 }).unwrap();
+    let back = Picture::decode(jpeg, 0, cache::SIZE, &mut || {}).unwrap();
+    assert_eq!((back.width, back.height), size);
+    let off: u32 = back.dots.iter().zip(&dots).map(|(a, b)| [16, 8, 0].iter().map(|s| (a >> s & 255).abs_diff(b >> s & 255)).sum::<u32>()).sum();
+    assert!(off / (dots.len() as u32 * 3) < 8, "{}", off / (dots.len() as u32 * 3));
+}
+
+#[test]
+fn the_trash_keeps_a_pictures_name() {
+    let name = shelf::thrown(Some((2026, 12, 24)), "Вид 1.JPG");
+    assert_eq!(name, "2026-12-24 Вид 1.JPG");
+    assert_eq!(shelf::whence(&name), Some(((2026, 12, 24), "Вид 1.JPG")));
+    // What another program threw away there is not this one's.
+    assert_eq!(shelf::whence("2026-12-24 2026-12-13_1423_07.wav"), None);
+    assert_eq!(shelf::free("a.JPG", |name| ["a.JPG", "a (2).JPG"].contains(&name)), "a (3).JPG");
+    assert_eq!(shelf::title("Лето", ".JPG").unwrap(), "Лето.JPG");
+    assert!(shelf::title(" ", ".jpg").is_err() && shelf::title("a/b", ".jpg").is_err());
+}

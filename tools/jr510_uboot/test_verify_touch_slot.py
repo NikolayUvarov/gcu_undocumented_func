@@ -1,4 +1,4 @@
-"""Exercise the offline POCO 56 release check without a board or firmware."""
+"""Exercise the offline POCO 61 release check without a board or firmware."""
 import hashlib
 import os
 import tempfile
@@ -19,7 +19,7 @@ class TouchRelease(unittest.TestCase):
         env = patch.dict(os.environ, {"MIND_KEYS": "", "MIND_ROOT_KEYS": ""})
         env.start()
         self.addCleanup(env.stop)
-        self.files = ["init.elf", *sorted(trial.OMITTED), "nvt_ts.elf", "jr510_accel.elf", "wcn_wifi.elf"] + [f"fixture_{i}.elf" for i in range(58)]
+        self.files = ["init.elf", *sorted(trial.OMITTED), "sunxi_ths.elf", "nvt_ts.elf", "jr510_accel.elf", "unred.elf", "msgd.elf", "a733_npu.elf", "aic8800.elf", "wcn_wifi.elf"] + [f"fixture_{i}.elf" for i in range(58)]
         expected = hashlib.sha256("\n".join(self.files).encode()).hexdigest()
         pin = patch.object(trial, "ORDER", expected)
         pin.start()
@@ -35,7 +35,7 @@ class TouchRelease(unittest.TestCase):
                 extra = b"W8: WLANFM 1.1 READY"
             (self.volume / name).write_bytes(arm + extra)
         self.sign()
-        abi = f"pub const BOOT_IMAGES: usize = 68;\npub const BOOT_HANDOFF_VERSION: u32 = 56;\npub const ABI_VERSION: u32 = 48;\npub const BOOT_FILES: [&str; 68] = {self.files};"
+        abi = f"pub const BOOT_IMAGES: usize = 73;\npub const BOOT_HANDOFF_VERSION: u32 = 61;\npub const ABI_VERSION: u32 = 57;\npub const BOOT_FILES: [&str; 73] = {self.files};"
         self.abi = abi.replace("'", '"')
 
     def sign(self):
@@ -45,12 +45,24 @@ class TouchRelease(unittest.TestCase):
         with patch.object(trial.subprocess, "check_output", return_value=self.abi):
             return trial.check(self.volume, self.commit, **kwargs)
 
-    def test_only_abi_48_for_this_loader_table(self):
+    def test_only_abi_57_for_this_loader_table(self):
         current = self.abi
-        for value in (47, 49):
-            self.abi = current.replace("ABI_VERSION: u32 = 48;", f"ABI_VERSION: u32 = {value};")
-            with self.assertRaisesRegex(ValueError, "expected ABI_VERSION 48"):
+        for value in (47, 48, 49, 56, 58):
+            self.abi = current.replace("ABI_VERSION: u32 = 57;", f"ABI_VERSION: u32 = {value};")
+            with self.assertRaisesRegex(ValueError, "expected ABI_VERSION 57"):
                 self.check()
+
+    def test_earlier_panel_table_and_missing_thermal_service(self):
+        current = self.abi
+        for key, value, old in (("BOOT_HANDOFF_VERSION: u32", 61, 59), ("BOOT_IMAGES: usize", 73, 71)):
+            self.abi = current.replace(f"{key} = {value};", f"{key} = {old};")
+            with self.assertRaisesRegex(ValueError, "expected BOOT_"):
+                self.check()
+        self.abi = current
+        (self.volume / "sunxi_ths.elf").unlink()
+        self.sign()
+        with self.assertRaisesRegex(ValueError, "missing signed files.*sunxi_ths"):
+            self.check()
 
     def test_station_needs_matching_radio_and_no_bench(self):
         init = self.volume / "init.elf"
@@ -78,7 +90,7 @@ class TouchRelease(unittest.TestCase):
             self.check(compare=True)
         radio.write_bytes(radio.read_bytes() + b" W8: UZ B54 CAP")
         self.sign()
-        self.assertEqual(self.check(compare=True), 62)
+        self.assertEqual(self.check(compare=True), 67)
         for flags in ({}, {"panel_only": True}, {"sd_power": True}):
             with self.assertRaisesRegex(ValueError, "comparison init"):
                 self.check(**flags)
@@ -90,18 +102,18 @@ class TouchRelease(unittest.TestCase):
             self.check(compare=True)
 
     def test_slot_and_usb(self):
-        self.assertEqual(self.check(), 62)
+        self.assertEqual(self.check(), 67)
         with self.assertRaisesRegex(ValueError, "MIND_POCO_USB_NET"):
             self.check(require_usb=True)
         with (self.volume / "init.elf").open("ab") as f:
             f.write(b" usb-net")
         self.sign()
-        self.assertEqual(self.check(require_usb=True), 62)
+        self.assertEqual(self.check(require_usb=True), 67)
 
     def test_application_is_not_a_boot_service(self):
-        (self.volume / "unred.elf").write_bytes((self.volume / "nvt_ts.elf").read_bytes())
+        (self.volume / "wm.elf").write_bytes((self.volume / "nvt_ts.elf").read_bytes())
         self.sign()
-        self.assertEqual(self.check(), 62)
+        self.assertEqual(self.check(), 67)
 
     def test_another_signed_loader_with_the_same_number(self):
         self.loader.write_bytes(self.loader.read_bytes().replace(b"nvt_ts.elf", b"sunxi_ths.elf"))
@@ -135,7 +147,7 @@ class TouchRelease(unittest.TestCase):
                 self.check(sd_power=True)
         init.write_bytes(data.replace(b"station24", b"passive24-uz-power8 usb-net WCN SD POWER PROBE"))
         self.sign()
-        self.assertEqual(self.check(sd_power=True), 62)
+        self.assertEqual(self.check(sd_power=True), 67)
         with self.assertRaisesRegex(ValueError, "MIND_POCO_WCN_STATION"):
             self.check()
 
@@ -152,7 +164,7 @@ class TouchRelease(unittest.TestCase):
                     self.check(panel_only=True)
         init.write_bytes(data.replace(b"station24", b"passive24 usb-net"))
         self.sign()
-        self.assertEqual(self.check(panel_only=True), 62)
+        self.assertEqual(self.check(panel_only=True), 67)
         with self.assertRaisesRegex(ValueError, "one enrolled diagnostic"):
             self.check(sd_power=True, panel_only=True)
         with self.assertRaisesRegex(ValueError, "MIND_POCO_WCN_STATION"):

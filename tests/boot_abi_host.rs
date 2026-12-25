@@ -59,20 +59,20 @@ fn version_read_needs_only_the_old_record() {
 // (110-NET-0070).
 #[test]
 fn the_handoff_takes_only_its_own_loader() {
-    assert_eq!(BOOT_HANDOFF_VERSION, 59);
+    assert_eq!(BOOT_HANDOFF_VERSION, 61);
     // A handoff is numbered above every ABI when it changes; an ABI change alone leaves it (ABI 26, 750-KRN-0192; ABI 29,
     // 100000-KRN-0222). It stays above every ABI a loader wrote in its place before the handoff existed (ABI 18 and older,
     // 351-KRN-0166). Handoffs 33, 34 and 35 came at ABI 32 (110-NET-0070, 112-NET-0072, 000-KRN-0235), as handoff 30 at ABI 29 (100000-KRN-0221), and ABIs 33 (801-KRN-0246), 34 (000-KRN-0217) and 35 (801-KRN-0261) left it. Handoff 36 came at ABI 35, with ABI 36
     // (352-KRN-0268: BootInfo's live volume), handoff 38 at ABI 37 (213-KRN-0270: `display`), handoff 41 at ABI 40
     // (100004-KRN-0299: `sunxi_mmc`), handoff 42 at ABI 41 (100004-KRN-0306: `bcm_fmac`), handoff 43 at
-    // ABI 42 (100000-KRN-0279: the seed), handoff 44 at ABI 43 (100004-KRN-0305: `sun8i_emac`), handoff 45 at ABI 43 (100004-KRN-0315: `sunxi_display` and `sunxi_ir`), handoff 46 at ABI 44 (100004-KRN-0324: the first screen's modes), which ABI 45 (213-KRN-0329) left, handoff 47 at ABI 46 (205-KRN-0352: `a733_gmac`) handoff 48 at ABI 46 (100005-KRN-0361: `spmi_pmic` and `pmic_keys`) handoff 49 at ABI 46 (100004-KRN-0366: `sunxi_i2c` and `axp_pmic`) handoff 50 at ABI 46 (100004-KRN-0368: `sunxi_spi` and `spi_nor`) handoff 51 at ABI 46 (100005-KRN-0361: `nvt_ts`, first written as 49) handoff 52 (104000-KRN-0359: `unred`, first written as 49), handoff 53 at ABI 49 (100004-KRN-0371: `sunxi_ths`, first written as 51) and handoff 54 at ABI 49 (950-KRN-0425: `msgd`): the next change of the handoff takes a number above ABI_VERSION.
+    // ABI 42 (100000-KRN-0279: the seed), handoff 44 at ABI 43 (100004-KRN-0305: `sun8i_emac`), handoff 45 at ABI 43 (100004-KRN-0315: `sunxi_display` and `sunxi_ir`), handoff 46 at ABI 44 (100004-KRN-0324: the first screen's modes), which ABI 45 (213-KRN-0329) left, handoff 47 at ABI 46 (205-KRN-0352: `a733_gmac`) handoff 48 at ABI 46 (100005-KRN-0361: `spmi_pmic` and `pmic_keys`) handoff 49 at ABI 46 (100004-KRN-0366: `sunxi_i2c` and `axp_pmic`) handoff 50 at ABI 46 (100004-KRN-0368: `sunxi_spi` and `spi_nor`) handoff 51 at ABI 46 (100005-KRN-0361: `nvt_ts`, first written as 49) handoff 52 (104000-KRN-0359: `unred`, first written as 49), handoff 53 at ABI 49 (100004-KRN-0371: `sunxi_ths`, first written as 51), handoff 54 at ABI 49 (950-KRN-0425: `msgd`), handoff 55 at ABI 49 (178-KRN-0341 part B: `a733_npu`, first written as 53) and handoff 56 at ABI 49 (205-KRN-0400: `aic8800`, first written as 52): the next change of the handoff takes a number above ABI_VERSION.
     assert!(BOOT_HANDOFF_VERSION > 18, "a handoff is above every ABI an older loader wrote in its place");
-    // Handoff 47 adds a733_gmac while the syscall ABI remains 46 (205-KRN-0352); handoff 48 spmi_pmic and pmic_keys (100005-KRN-0361); handoff 49 sunxi_i2c and axp_pmic (100004-KRN-0366); handoff 50 sunxi_spi and spi_nor (100004-KRN-0368); handoff 51 nvt_ts (100005-KRN-0361); handoff 52 unred (104000-KRN-0359); handoff 53 sunxi_ths (100004-KRN-0371).
-    // Handoff 58 combines the thermal service with the JR510 accelerometer and station at ABI 49.
-    const ABI_AT_THE_HANDOFF: u32 = 49;
+    // Handoff 47 adds a733_gmac while the syscall ABI remains 46 (205-KRN-0352); handoff 48 spmi_pmic and pmic_keys (100005-KRN-0361); handoff 49 sunxi_i2c and axp_pmic (100004-KRN-0366); handoff 50 sunxi_spi and spi_nor (100004-KRN-0368); handoff 51 nvt_ts (100005-KRN-0361); handoff 52 unred (104000-KRN-0359); handoff 53 sunxi_ths (100004-KRN-0371); handoff 54 msgd (950-KRN-0425); handoff 55 a733_npu (178-KRN-0341 part B); handoff 56 aic8800 (205-KRN-0400).
+    // Handoff 61 adds the POCO accelerometer and radio to 56 (100005-KRN-0385 and 100005-KRN-0383).
+    const ABI_AT_THE_HANDOFF: u32 = 57;
     assert!(BOOT_HANDOFF_VERSION > ABI_AT_THE_HANDOFF && ABI_VERSION >= ABI_AT_THE_HANDOFF, "a handoff that changed was numbered above every ABI then");
-    assert_eq!(BOOT_IMAGES, 71, "a change of the boot images is a change of the handoff");
-    assert_eq!(size_of::<BootInfo>(), 1688, "a change of BootInfo is a change of the handoff");
+    assert_eq!(BOOT_IMAGES, 73, "a change of the boot images is a change of the handoff");
+    assert_eq!(size_of::<BootInfo>(), 1720, "a change of BootInfo is a change of the handoff");
     // httpd serves through tls and parse, so it starts after both (110-NET-0070); it comes after effector, as the
     // gateway's lists of services hold the first 48 units alone (requests-EFF.md).
     let at = BOOT_SERVICES.iter().position(|&name| name == "httpd").unwrap();
@@ -123,8 +123,10 @@ fn the_handoff_takes_only_its_own_loader() {
     assert_eq!((BOOT_SERVICES[display + 9], BOOT_SERVICES[display + 10], BOOT_FILES[display + 9]), ("nvt_ts", "jr510_accel", "nvt_ts.elf"));
     assert_eq!((BOOT_FILES[display + 10], BOOT_SERVICES[display + 11]), ("jr510_accel.elf", "unred"));
     assert_eq!((BOOT_FILES[display + 11], BOOT_SERVICES[display + 12]), ("unred.elf", "msgd"));
-    assert_eq!((BOOT_FILES[display + 12], BOOT_SERVICES[display + 13]), ("msgd.elf", "wcn_wifi"));
-    assert_eq!((BOOT_FILES[display + 13], BOOT_SERVICES[display + 14]), ("wcn_wifi.elf", "shell"));
+    assert_eq!((BOOT_SERVICES[display + 13], BOOT_FILES[display + 12]), ("a733_npu", "msgd.elf"));
+    assert_eq!((BOOT_SERVICES[display + 14], BOOT_FILES[display + 13]), ("aic8800", "a733_npu.elf"));
+    assert_eq!((BOOT_SERVICES[display + 15], BOOT_FILES[display + 14]), ("wcn_wifi", "aic8800.elf"));
+    assert_eq!((BOOT_SERVICES[display + 16], BOOT_FILES[display + 15]), ("shell", "wcn_wifi.elf"));
     assert!(radio > BOOT_SERVICES.iter().position(|&name| name == "vfs_server").unwrap());
     assert!(BOOT_SERVICES.iter().position(|&name| name == "effector").unwrap() < 48, "the gateway's lists hold the effector session");
     assert!(at > BOOT_SERVICES.iter().position(|&name| name == "parse").unwrap() && at > BOOT_SERVICES.iter().position(|&name| name == "netpolicy").unwrap());

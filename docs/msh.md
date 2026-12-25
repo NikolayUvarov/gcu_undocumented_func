@@ -111,14 +111,14 @@ after an error**:
 
 - **Built in:** `print(…)`, `len`, `str`, `int` (an `err` when not a number), `type`, `lines`, `words`,
   `split(text, sep)`, `join(list, sep)`, `trim`, `upper`, `lower`, `replace(text, from, to)`, `contains` (a string,
-  a list, or a record's field), `starts_with`, `ends_with`, `match(text, pattern)` (the patterns of `grep`: `.` `*`
+  a list, or a record's field), `starts_with`, `ends_with`, `match(text, pattern)` (a simple pattern: `.` `*`
   `[a-z]` `^` `$`), `push(list, item)` (a new list), `range(a, b)`, `keys(record)`, `ok`, `err`, `fail`, `is_ok`,
   `is_err`, `unwrap`.
 - **From the shell:**
 
 | Function | Returns |
 |---|---|
-| `capture("command line")` | `ok(text)`: what the command printed, kept off the screen; or `err(reason)` |
+| `capture("command line")` | `ok(text)`: what the command printed, kept off the screen, without the shell's own line that a program started; or `err(reason)` |
 | `ps()` | `ok([{pid, name, state, cpu, service, focus, console}, …])` |
 | `services()` | `ok([name, …])`: the services running |
 | `files(dir)` | `ok([{name, size, dir}, …])` |

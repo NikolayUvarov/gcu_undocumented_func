@@ -172,7 +172,7 @@ The `wcn_wifi` service accepts one optional survey argument from init. These are
 For the station trial with a USB fallback, build with both `MIND_POCO_WCN_STATION=1` and `MIND_POCO_USB_NET=1`.
 Unset `MIND_POCO_SCAN_BENCH` and `MIND_POCO_RATE_PROBE`.
 Run `python3 tools/jr510_uboot/verify_touch_slot.py --require-usb VOLUME FULL_COMMIT`.
-The current check expects ABI 48 and the handoff 56 table of 68 images. Rebuild ABI 47 inputs.
+The check expects ABI 57 and the handoff 61 table of 73 images. Rebuild the EFI loader, kernel and all 67 required arm64 services together. A handoff 56 or 59 slot is refused.
 It checks the selected source, signed files and build markers. Confirm the actual service and link on the phone separately.
 A FullMAC boot without a saved country starts under `00`. At the Uzbekistan test site use `wifi country UZ`,
 then `wifi country` and `wifi channels UZ`. Check the applied country and radio answer again after restart.

@@ -6,25 +6,28 @@ pub const MAX: usize = 4096;
 
 // What the file may turn off or order: services init starts after vfs_server, the essential ones aside (the core,
 // loader, the link, the Effector services, which data/mode.conf decides, the shell, and tpm, which seals the device key).
-pub const CONFIGURABLE: [&str; 47] = ["blockstore", "storefs", "gpio", "battery", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "sun8i_emac", "a733_gmac", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "bcm_fmac",
-                                      "keystore", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "httpd", "sshd", "ssh", "windows", "sysmon", "nnd", "updater", "clipboard", "display", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "unred", "msgd", "wcn_wifi"];
+pub const CONFIGURABLE: [&str; 49] = ["blockstore", "storefs", "gpio", "battery", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "sun8i_emac", "a733_gmac", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "bcm_fmac", "aic8800",
+                                      "keystore", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "httpd", "sshd", "ssh", "windows", "sysmon", "nnd", "updater", "clipboard", "display", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "unred", "msgd", "a733_npu", "wcn_wifi"];
 // What one cannot work without: turning the second off turns the first off, and the first starts after it.
 pub const NEEDS: [(&str, &str); 20] = [("storefs", "blockstore"), ("netpolicy", "netstack"), ("timed", "netpolicy"), ("tls", "netstack"), ("tls", "keystore"), ("ssh", "netstack"), ("ssh", "keystore"), ("tts", "audio_gw"),
                                          ("httpd", "netpolicy"), ("httpd", "tls"), ("httpd", "parse"), ("sshd", "netpolicy"), ("sshd", "keystore"), ("pmic_keys", "spmi_pmic"), ("axp_pmic", "sunxi_i2c"), ("spi_nor", "sunxi_spi"),
                                          ("unred", "netpolicy"), ("msgd", "netpolicy"), ("msgd", "tls"), ("msgd", "parse")];
 // What init grants the first only when the second already runs: the first starts after it.
-pub const BEFORE: [(&str, &str); 25] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac"), ("wlan", "wcn_wifi"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"), ("netstack", "a733_gmac"),
+pub const BEFORE: [(&str, &str); 26] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac"), ("wlan", "aic8800"), ("wlan", "wcn_wifi"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"), ("netstack", "a733_gmac"),
                                         ("netstack", "wlan"), ("updater", "tls"), ("updater", "parse"), ("updater", "netpolicy"), ("shell", "battery"),
                                         ("shell", "wlan"), ("shell", "ssh"), ("shell", "updater"), ("shell", "blockstore"), ("shell", "gpio"), ("shell", "video_gw"),
                                         ("shell", "nnd"), ("shell", "storefs"), ("blockstore", "keystore"), ("timed", "tls")];
-// Images that start elsewhere than their place in BOOT_SERVICES, each right after the one named: the block store's
+// Units that start elsewhere than their place in BOOT_SERVICES, each right after the one named: the block store's
 // secrets client is keystore's (308-KRN-0183), and nothing before keystore needs the store; timed's NTS-KE client is
 // tls's (111-NET-0075), and nothing needs timed; sunxi_mmc, placed last so that no index the gateway's lists hold moves,
 // serves a disk vfs_server mounts (100004-KRN-0299); usb_hid reads its settings through vfs_server (700-KRN-0300), and
 // nothing before vfs_server takes keys; sun8i_emac, placed last as sunxi_mmc is, is a wired card netstack takes, so it
 // starts after rtl8168 and before netstack (100004-KRN-0305); bcm_fmac, placed last as they are, is a radio wlan takes,
-// so it starts after bcm_wifi, past vfs_server for its firmware and before wlan (100004-KRN-0318).
-pub const MOVED: [(&str, &str); 8] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi"), ("wcn_wifi", "bcm_wifi")];
+// so it starts after bcm_wifi, past vfs_server for its firmware and before wlan (100004-KRN-0318); the A733's aic8800 is
+// one too, and reads its rails through sunxi_i2c#1, the PMIC's bus, so that instance starts after vfs_server (and usb_hid) and
+// aic8800 right after it, both before wlan (205-KRN-0400). A moved unit may follow an instance or another moved one.
+pub const MOVED: [(&str, &str); 10] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi"), ("wcn_wifi", "bcm_wifi"),
+                                      ("sunxi_i2c#1", "vfs_server"), ("aic8800", "sunxi_i2c#1")];
 
 // Keep the passive bench at its old position and move only the opt-in station ahead of wlan.
 pub const WCN_STATION: bool = cfg!(target_arch = "aarch64") && matches!(option_env!("MIND_POCO_WCN_STATION"), Some(s) if matches!(s.as_bytes(), b"1")) && option_env!("MIND_POCO_SCAN_BENCH").is_none();
@@ -58,17 +61,38 @@ pub fn wcn_allowed(live: bool, enrolled_slot: bool, station: bool, sd_power: boo
     live || (station && enrolled_slot)
 }
 
-// The images in init's start order: BOOT_SERVICES' order from 1, each of MOVED put just after the one it follows.
-pub fn start_images(images: &'static [&'static str]) -> impl Iterator<Item = usize> {
-    ordered_images(images, WCN_STATION)
-}
+// The units in init's start order, as positions over `images` then `instances` (init itself left out): BOOT_SERVICES'
+// order from 1, each image followed by its further instances, and each of MOVED put just after the unit it follows.
+pub struct Order<const N: usize> { units: [usize; N], len: usize }
 
-pub fn ordered_images(images: &'static [&'static str], station: bool) -> impl Iterator<Item = usize> {
-    let moved = move |i: usize| moves(station).any(|(name, _)| name == images[i]);
-    (1..images.len()).filter(move |&i| !moved(i)).flat_map(move |i| {
-        let moved = moves(station).filter(move |(_, after)| *after == images[i]).filter_map(move |(name, _)| images.iter().position(|n| *n == name));
-        core::iter::once(i).chain(moved)
-    })
+impl<const N: usize> Order<N> {
+    pub fn of(images: &[&str], instances: &[&str]) -> Self {
+        Self::for_station(images, instances, WCN_STATION)
+    }
+    pub fn for_station(images: &[&str], instances: &[&str], station: bool) -> Self {
+        let mut order = Self { units: [0; N], len: 0 };
+        let moved = |n: &str| moves(station).any(|(name, _)| name == n);
+        for i in (1..images.len()).filter(|&i| !moved(images[i])) { order.place(images, instances, i, 0, station); }
+        order
+    }
+    fn name<'a>(images: &[&'a str], instances: &[&'a str], u: usize) -> &'a str { if u < images.len() { images[u] } else { instances[u - images.len()] } }
+    // `u`, its instances when an image, then the units MOVED puts after it, each with its own in turn.
+    fn place(&mut self, images: &[&str], instances: &[&str], u: usize, depth: usize, station: bool) {
+        if self.len >= N || depth > MOVED.len() { return; }
+        self.units[self.len] = u; self.len += 1;
+        let name = Self::name(images, instances, u);
+        let moved = |n: &str| moves(station).any(|(m, _)| m == n);
+        if u < images.len() {
+            for k in (0..instances.len()).filter(|&k| base(instances[k]) == name && !moved(instances[k])) { self.place(images, instances, images.len() + k, depth, station); }
+        }
+        for (m, _) in moves(station).filter(|(_, after)| *after == name) {
+            if let Some(v) = (0..images.len() + instances.len()).find(|&v| Self::name(images, instances, v) == m) { self.place(images, instances, v, depth + 1, station); }
+        }
+    }
+    /// The positions in start order.
+    pub fn units(self) -> impl Iterator<Item = usize> { (0..self.len).map(move |p| self.units[p]) }
+    /// How many units have their place: every one but init, unless `of` stopped at N or `place` at a cycle in MOVED.
+    pub fn placed(&self) -> usize { self.len }
 }
 
 // A unit's image name: `virtio_net#1` is an instance of `virtio_net`.

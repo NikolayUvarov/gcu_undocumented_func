@@ -1,0 +1,39 @@
+# 259-APP-0295 — A circle that hung `calc`, and wide tables computed again slowly — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+A mend of [the core](259-APP-0288-the-core-of-a-spreadsheet.done) of [259](../issues/259-spreadsheet.md), found by the random changes of the next step's test.
+
+## Problem
+
+- **Some circles never ended.** [259](../issues/259-spreadsheet.md) says that a circle is `#CIRC!` on its cells, "never a hang". A sheet of 16 cells, eleven of them `SUBTOTAL` over areas that meet, had `calc` compute for ever once its rows were sorted. In other books a cell inside a circle showed a number.
+- **A formula filled to the right was slow.** What depends on a change was looked up among all formulas, once for each cell found. Formulas one under another count as one there; beside each other each counts. With 12 000 different formulas in 60 columns and 200 rows a change took 1.9 s, with a row of 16 384 formulas 2.1 s.
+
+## Plan
+
+- Find out why the search goes on, and compare circles with a check of every path from each cell to each.
+- Look up formulas by the part of the sheet they refer to.
+
+## Acceptance criteria
+
+- Books of random areas have `#CIRC!` in just those cells from which a path leads back to them, whatever was changed and in which order.
+- What is computed again after a change in a wide table is what computing all gives.
+
+## Resolution
+
+- **The circle** (`book.rs`, `compute_one`). The search is Tarjan's. A cell that is done with but in a circle with an open one kept the number of the open cell it came back to. That one may be put into the circle too; its number then belongs to another cell or to none.
+  - A number of none was taken for "nothing open here": the cell was computed again, asked for the same area, and so on.
+  - Such a cell now has its place in the list of circles, which says which open cells were there before it.
+- **All references of a cell in a circle are followed.** It went no further than the area where the circle was found, so a cell reached only through its other references was in the circle or not by where the search began. A part that is not asked for (`IF`) still makes no circle.
+- **Who refers to a place** (`readers.rs`): after 16 places compared with every formula, the formulas are put in order by the parts they refer to, one column wide and 64 rows high. Those that refer to more than 64 parts stay apart and are compared each time. A formula that was found is not looked at again.
+
+| One change and what depends on it | Before | Now |
+|---|---|---|
+| 60 × 200 different formulas, some of them over wide areas | 1.9 s | 44 ms |
+| A row of 16 384 cells, each made from the one before | 2.1 s | 6 ms |
+
+An Intel Xeon of a cloud machine, one core, `rustc` nightly-2026-10-02 with optimisation; the mean of 20 and of 29 changes. All 12 000 formulas computed anew take 30 ms.
+
+**Tests** (`tests/calc_host.rs`, 21 pass, two new): 800 books of 30 cells, each changed 12 times and compared with every path; the old search fails in the second of them. A table of 40 × 90 different formulas with fixed and relative ends, names, another sheet and wide areas, changed 60 times and compared with computing all; a row of 4000. The other tests of `calc` pass on the host as before.
+
+**Not checked:** a real machine; the times on MIND Core itself.

@@ -12,7 +12,7 @@ const WINDOW: u64 = crate::mmu::IDENTITY_END;
 fn mapped(address: u64) -> usize { if address != 0 && address < WINDOW { address as usize } else { 0 } }
 
 // The blob at `address`, its size from its header: at most 16 MiB, within the identity map.
-unsafe fn blob(address: u64) -> Option<&'static [u8]> {
+pub(super) unsafe fn blob(address: u64) -> Option<&'static [u8]> {
     if address == 0 || address.checked_add(40)? > WINDOW { return None; }
     let size = fdt::total_size(core::slice::from_raw_parts(address as *const u8, 40))?;
     if size < 40 || size > 1 << 24 || address.checked_add(size as u64)? > WINDOW { return None; }
@@ -68,7 +68,8 @@ pub unsafe fn init(address: u64) -> bool {
     if let Some(intid) = b.timer { board::set(&board::TIMER_PPI, intid as usize); }
     if let Some(conduit) = b.psci { acpi::set_conduit(conduit == fdt::Conduit::Smc); }
     if let Some((base, spi)) = b.rtc { board::set(&board::RTC, mapped(base)); if let Some(spi) = spi { board::set(&board::RTC_LINE, spi as usize); } }
-    if let Some((base, first, last)) = b.ecam { crate::pcicfg::configure(base, first, last); }
+    if super::a733_pcie::board(&tree) { super::retained::select(); }
+    else if let Some((base, first, last)) = b.ecam { crate::pcicfg::configure(base, first, last); }
     if let Some(w) = b.watchdog { board::set(&board::WATCHDOG, mapped(w.base)); board::set(&board::WATCHDOG_V103, usize::from(w.kind == fdt::WatchdogKind::V103)); }
     if !b.dma_coherent {
         board::DMA_COHERENT.store(false, Ordering::Relaxed);
@@ -110,7 +111,7 @@ pub unsafe fn init(address: u64) -> bool {
         board::get(&board::GIC_VERSION), board::get(&board::GICD), board::get(&board::GICC), board::get(&board::GICR), board::get(&board::GITS), board::get(&board::V2M),
         board::get(&board::UART), uart.0, uart.1, uart.2, board::get(&board::UART_LINE), board::get(&board::TIMER_PPI), started,
         match b.psci { Some(fdt::Conduit::Smc) => "SMC", Some(fdt::Conduit::Hvc) => "HVC", None => "NONE" }, board::get(&board::RTC),
-        if b.ecam.is_some() { "YES" } else { "NONE" }, reserved, board::get(&board::ENTRY_EL));
+        if crate::pcicfg::ecam().is_some() { "YES" } else { "NONE" }, reserved, board::get(&board::ENTRY_EL));
     if display > 0 { let _ = writeln!(out, "MIND CORE KERNEL: THE H616'S {} DISPLAY BLOCKS ADDED AS NODES: THE TREE NAMES NONE\r", display); }
     let _ = writeln!(out, "MIND CORE KERNEL: DEVICE TREE: {} DEVICE NODES TO LEND{}, {} OF THEM SHARING A PAGE WITH ANOTHER: THOSE PAGES ARE LENT TO NONE\r",
         nodes.count(), if nodes.left_out() > 0 { " (MORE LEFT OUT)" } else { "" }, shared);

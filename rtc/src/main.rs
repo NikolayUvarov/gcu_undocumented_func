@@ -5,7 +5,11 @@
 // memory (100004-MOB-0016).
 // Ring 3 RTC driver: answers CALL with the time since midnight and the date (UTC), and sets them for the client with the
 // setting badge; it keeps the time zone the clocks show the time in, which the same client sets (idl/rtc.wit 1.3).
+mod a733;
 mod cmos;
+#[allow(dead_code)] // The board grant is read only. The host model exercises writes.
+mod hym8563;
+mod hym_client;
 mod memory;
 mod sunxi;
 mod civil { pub use mind::rtc::{civil_from_days, days_from_civil}; }
@@ -70,7 +74,7 @@ impl sunxi::Registers for Sunxi<'_> {
 
 // The device in SLOT_DEV0: CMOS ports, the PL031's registers (RTCDR: seconds since 1970, UTC), an Allwinner RTC's, no
 // device (a clock in memory), or one it does not drive (every reading none).
-enum Clock { Cmos(Ports), Pl031(Mmio), Sunxi(Mmio, sunxi::Kind), Memory(memory::Memory), Absent }
+enum Clock { Cmos(Ports), Pl031(Mmio), Sunxi(Mmio, sunxi::Kind), Memory(memory::Memory), Hym(a733::Seed), Absent }
 const DAYS_1970_TO_2000: u32 = 10957;
 impl Clock {
     fn time(&self) -> Option<usize> {
@@ -78,6 +82,7 @@ impl Clock {
             Self::Cmos(cmos) => read_time(*cmos),
             Self::Pl031(rtc) => Some(rtc.read32(0) as usize % 86400),
             Self::Sunxi(rtc, kind) => sunxi::read(*kind, &mut Sunxi(rtc)).map(|(_, seconds)| seconds as usize),
+            Self::Hym(seed) => seed.clock.read(mind::time::monotonic_ns()).map(|(_, seconds)| seconds as usize),
             Self::Memory(clock) => clock.read(mind::time::monotonic_ns()).map(|(_, seconds)| seconds as usize),
             Self::Absent => None,
         }
@@ -87,6 +92,7 @@ impl Clock {
             Self::Cmos(cmos) => read_date(*cmos),
             Self::Pl031(rtc) => (rtc.read32(0) / 86400).checked_sub(DAYS_1970_TO_2000),
             Self::Sunxi(rtc, kind) => sunxi::read(*kind, &mut Sunxi(rtc)).map(|(days, _)| days),
+            Self::Hym(seed) => seed.clock.read(mind::time::monotonic_ns()).map(|(days, _)| days),
             Self::Memory(clock) => clock.read(mind::time::monotonic_ns()).map(|(days, _)| days),
             Self::Absent => None,
         }
@@ -100,6 +106,7 @@ impl Clock {
                 mind::println!("[RTC] NOT SET: {}", why.text());
                 if why == sunxi::Refused::Range { rtc::Error::Invalid } else { rtc::Error::Unavailable }
             }),
+            Self::Hym(seed) => return if seed.set(date, seconds, mind::time::monotonic_ns()) { Ok(()) } else { Err(rtc::Error::Invalid) },
             Self::Memory(clock) => return if clock.set(date, seconds, mind::time::monotonic_ns()) { Ok(()) } else { Err(rtc::Error::Invalid) },
             Self::Absent => return Err(rtc::Error::Unavailable),
             Self::Cmos(cmos) => {
@@ -151,6 +158,10 @@ fn main(_info: &'static BootInfo) {
             (None, _) => { mind::println!("[RTC] {} IS NOT A CLOCK IT DRIVES; EVERY READING NONE", name); Clock::Absent }
         },
         (CAP_KIND_PORTS, _) => Clock::Cmos(Ports(SLOT_DEV0)),
+        (mind::abi::CAP_KIND_ENDPOINT, Some("haoyu,hym8563")) => {
+            mind::println!("[RTC] HYM8563 READ-ONLY SEED, SETS STAY IN MEMORY");
+            Clock::Hym(a733::Seed::new())
+        }
         _ => {
             let mut clock = memory::Memory::new();
             let args = mind::process::args_str();
@@ -176,8 +187,14 @@ fn main(_info: &'static BootInfo) {
         // Requests are checked against idl/rtc.wit before they are served (MC-2.4).
         let Ok(request) = Endpoint::SERVICE.recv(RECEIVED) else { continue };
         let _ = match rtc::decode(&request, RECEIVED) {
-            Ok((rtc::Request::Now, call)) => rtc::reply_now(call, clock.time().map(|seconds| seconds as u32)),
-            Ok((rtc::Request::Date, call)) => rtc::reply_date(call, clock.date()),
+            Ok((rtc::Request::Now, call)) => {
+                if let Clock::Hym(seed) = &mut clock { hym_client::refresh(seed); }
+                rtc::reply_now(call, clock.time().map(|seconds| seconds as u32))
+            }
+            Ok((rtc::Request::Date, call)) => {
+                if let Clock::Hym(seed) = &mut clock { hym_client::refresh(seed); }
+                rtc::reply_date(call, clock.date())
+            }
             Ok((rtc::Request::Set { date, seconds }, call)) => {
                 let result = if request.badge & mind::rtc::BADGE_SET == 0 { Err(rtc::Error::Rights) } else { clock.set(date, seconds) };
                 if result.is_ok() { mind::println!("[RTC] SET BY PID {}", request.sender); }

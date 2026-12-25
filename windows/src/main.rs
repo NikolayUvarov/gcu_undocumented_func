@@ -109,8 +109,8 @@ impl Broker {
     }
 
     fn info(w: &Window) -> Info {
+        let mut title = [0u8; TITLE]; let len = w.surface.title(&mut title); // before the size (000-KRN-0446)
         let (kind, width, height) = w.surface.check().unwrap_or((mind::window::Kind::Text, 0, 0));
-        let mut title = [0u8; TITLE]; let len = w.surface.title(&mut title);
         Info { id: w.id, owner: w.owner, kind: if kind == mind::window::Kind::Pixels { Kind::Pixels } else { Kind::Text }, width: width as u16, height: height as u16,
                title: Text::new(core::str::from_utf8(&title[..len]).unwrap_or("")).unwrap_or_default(), place: w.place }
     }

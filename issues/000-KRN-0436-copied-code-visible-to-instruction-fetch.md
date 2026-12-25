@@ -1,6 +1,6 @@
 # 000-KRN-0436 — A program's code, copied by the kernel, made visible to instruction fetch on aarch64
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-24) · **Blocked by:** 000-KRN-0431, which changes the same functions and the budget, for the landing · **Roadmap:** H / 000 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-24) · **Blocked by:** — (the boards' runs are MOB's) · **Roadmap:** H / 000 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Found by:** KRN, reading MOB's plan for a RAM `init` on the Mi Max 3 (`ALL/2026-12-24T0435Z-MOB-nitrogen-ram-init-proposal.md` on `internal-dev-messages`)
 
@@ -21,11 +21,19 @@ The loader's copy of the kernel has the same gap: [205-PRT-0022](205-PRT-0022-th
 
 ## Acceptance criteria
 
-- [ ] The aarch64 groups of the gate that start programs pass, `ladybird_kernel` with its code made at run time among them.
+- [x] The aarch64 groups of the gate that start programs pass, `ladybird_kernel` with its code made at run time among them.
 - [ ] On a board whose CPU has IDC clear, the system starts and runs its suites or programs as before, with the build's ID recorded. (MOB: the POCO, the H5 or the A733.)
 - [ ] The Mi Max 3's RAM `init` is built with it.
 
 QEMU can show that the change breaks nothing. It cannot show that the gap is closed: that rests on the architecture's text and the code.
+
+## Progress, 2026-12-24
+
+Made on `claude/000-KRN-0436-code-visible-to-fetch` as planned. **Passed at 86373101a** (acc1, on round 256's candidate): aarch64 "programs, shell and four CPUs" (`ladybird_kernel` with its run-time code among its suites) and "boot and fault containment"; x86-64 "keys, shell, tools", where `code_copied` does nothing. Then 000-KRN-0431 was merged in, which changes the same functions; the round's gate tests the two together.
+
+**In `main` since round 257** (13f6ae31f665), after 000-KRN-0431. Every group passed in its gate, aarch64's among them.
+
+**Left:** the boards.
 
 ## Related
 

@@ -313,6 +313,28 @@ impl File {
         let _ = crate::ipc::drop_cap(lent);
         result
     }
+    /// Reads `[offset, offset + bytes)` of the file into a sealed read-only `CAP_KIND_MEMORY` capability (264-KRN-0357).
+    pub fn read_sealed(&self, offset: u64, bytes: usize) -> Result<usize> {
+        let span = bytes.max(1).checked_next_multiple_of(HEAP_PAGE_SIZE).ok_or(Error::Invalid)?;
+        let pages = crate::mem::Pages::new(span).ok_or(Error::NoMemory)?;
+        let shared = pages.share().map_err(Error::from)?;
+        let filled = self.fill(offset, shared);
+        let _ = crate::ipc::revoke(shared);
+        let _ = crate::ipc::drop_cap(shared);
+        filled?;
+        let object = pages.detach().map_err(Error::from)?;
+        let sealed = crate::ipc::mint(object, CAP_READ, 0, 0).map_err(Error::from);
+        let _ = crate::ipc::drop_cap(object);
+        sealed
+    }
+    /// Maps `[offset, offset + bytes)` of the file privately with copy-on-write (`MEM_MAP_PRIVATE`, 264-KRN-0357):
+    /// untouched pages stay shared read-only with the file's memory object, and writes copy only the touched page.
+    pub fn map_private(&self, offset: u64, bytes: usize) -> Result<crate::mem::Mapping> {
+        let sealed = self.read_sealed(offset, bytes)?;
+        let mapped = crate::mem::Mapping::new_private(sealed).map_err(Error::from);
+        let _ = crate::ipc::drop_cap(sealed);
+        mapped
+    }
     /// Writes at `offset` without changing the current position; the file grows.
     pub fn write_at(&mut self, offset: usize, data: &[u8]) -> Result<usize> {
         let mut done = 0;

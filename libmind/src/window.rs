@@ -3,7 +3,7 @@
 //! content to the screen, asks for another size and queues input events. Each side writes only its own fields, and
 //! each checks what it reads: the other side may be broken or hostile. No file here depends on the kernel: host tests
 //! build it.
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 use crate::abi::{pointer_absolute_fields, pointer_absolute_scroll};
 
 /// A pointer event of a window (issue u001): the window manager queues an absolute pointer event (`common/abi.rs`,
@@ -58,10 +58,12 @@ pub fn fit_pixels(width: usize, height: usize) -> (usize, usize) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Text = 1, Pixels = 2 }
 
-/// What the manager asks of the program (written by the manager and the broker).
+/// What the manager asks of the program (written by the manager and the broker), and the program's answer to a close
+/// (window.wit 2.2, 000-KRN-0447): the program writes the state only over `STATE_CLOSE` and its own `STATE_ASKS`.
 pub const STATE_SHOWN: u32 = 0;
 pub const STATE_HIDDEN: u32 = 1; // no manager shows it: drawing less is fine
 pub const STATE_CLOSE: u32 = 2; // the window is closed: the program should end
+pub const STATE_ASKS: u32 = 3; // the program took the close and asks its user first: shown until it ends or stays
 
 // Offsets in the header. The program writes MAGIC..DAMAGE and the title, the manager WANTED, STATE and the event head.
 const O_MAGIC: usize = 0;
@@ -147,10 +149,12 @@ impl Surface {
         self.u32(O_LAYOUT).store(LAYOUT, Ordering::Relaxed);
         self.u32(O_MAGIC).store(MAGIC, Ordering::Release);
     }
+    /// Seen after what the program wrote before it (000-KRN-0446): written last when a window opens.
     pub fn set_title(&self, title: &str) {
         let mut end = title.len().min(TITLE);
         while !title.is_char_boundary(end) { end -= 1; }
         let mut bytes = [0u8; TITLE]; bytes[..end].copy_from_slice(&title.as_bytes()[..end]);
+        fence(Ordering::Release);
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.base.add(O_TITLE), TITLE); }
     }
     /// After a resize the program draws at its new size (it must fit the surface's memory).
@@ -229,6 +233,13 @@ impl Surface {
         Some(word)
     }
 
+    /// The program takes the manager's close and asks its user first (window.wit 2.2): the state reads `STATE_ASKS`. False
+    /// without a close to take.
+    pub fn take_close(&self) -> bool { self.answer(STATE_CLOSE, STATE_ASKS) }
+    /// The user stays: the window is shown as before. False when the manager wrote another state meanwhile.
+    pub fn stay(&self) -> bool { self.answer(STATE_ASKS, STATE_SHOWN) }
+    fn answer(&self, from: u32, to: u32) -> bool { self.u32(O_STATE).compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire).is_ok() }
+
     // Manager and broker side.
 
     /// The header's layout, 1 for one without the field; None without a header.
@@ -246,9 +257,11 @@ impl Surface {
     fn kind(&self) -> Option<Kind> {
         match self.u32(O_KIND).load(Ordering::Acquire) { 1 => Some(Kind::Text), 2 => Some(Kind::Pixels), _ => None }
     }
-    /// The program's title (invalid UTF-8 is cut at the first bad byte).
+    /// The program's title (invalid UTF-8 is cut at the first bad byte). What is read after it is at least as new: with a
+    /// title comes the size the program opened with (000-KRN-0446).
     pub fn title(&self, out: &mut [u8; TITLE]) -> usize {
         unsafe { core::ptr::copy_nonoverlapping(self.base.add(O_TITLE), out.as_mut_ptr(), TITLE); }
+        fence(Ordering::Acquire);
         let len = out.iter().position(|&b| b == 0).unwrap_or(TITLE);
         match core::str::from_utf8(&out[..len]) { Ok(_) => len, Err(e) => e.valid_up_to() }
     }

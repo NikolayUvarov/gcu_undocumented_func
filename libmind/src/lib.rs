@@ -84,6 +84,8 @@ pub mod rtc;
 pub mod sha256; // the portable sha256.rs and the processor's instructions (310-STO-0058, 0059)
 pub mod stat;
 pub mod sys;
+pub mod thread;
+pub mod thread_local;
 pub mod time;
 pub mod tls; // the TLS service's client, connects waited for on the program's side (801-NET-0110)
 pub mod wallclock;
@@ -96,6 +98,10 @@ pub mod window;
 pub mod windowed;
 #[cfg(feature = "alloc")]
 pub mod avi;
+#[cfg(feature = "alloc")]
+pub mod movie; // Motion JPEG videos in AVI files read for the gallery (267-APP-0283)
+#[cfg(feature = "alloc")]
+pub mod bmp; // BMP pictures read by rows, for wm's backgrounds and gallery (267-APP-0281)
 #[cfg(feature = "alloc")]
 pub mod llm; // language-model provider interface and streaming SSE wire adapters (260-AGT-0001)
 #[cfg(feature = "alloc")]
@@ -114,6 +120,14 @@ pub mod sse;
 #[cfg(feature = "alloc")]
 pub mod zip;
 #[cfg(feature = "alloc")]
+pub mod deflate; // DEFLATE and a ZIP archive written, for the documents `calc` saves (259-APP-0290)
+#[cfg(feature = "alloc")]
+pub mod chooser; // the dialog that chooses a file, for `edit`, fm's editor and `calc` (259-APP-0291)
+#[cfg(feature = "alloc")]
+pub mod staged; // a file written whole or not at all, for `edit` and `calc` (259-APP-0291)
+#[cfg(feature = "alloc")]
+pub mod charset; // the encodings of a text, guessed and decoded, for `read` and the tables `calc` reads (266-APP-0274)
+#[cfg(feature = "alloc")]
 pub mod png;
 pub mod uac;
 #[cfg(feature = "alloc")]
@@ -122,6 +136,8 @@ pub mod uvc;
 pub mod script;
 #[cfg(feature = "alloc")]
 pub mod pattern;
+#[cfg(feature = "alloc")]
+pub mod regex; // expressions with groups, in time by the text's length (257-APP-0286)
 #[cfg(feature = "alloc")]
 pub mod path;
 #[cfg(feature = "alloc")]
@@ -135,6 +151,31 @@ pub mod model_file;
 #[cfg(feature = "alloc")]
 pub mod vt; // a VT100 and xterm terminal emulator for telnet and ssh (265-APP-0167)
 #[cfg(feature = "alloc")]
+pub mod flac; // FLAC decoded from memory for the audio player (268-APP-0253)
+#[cfg(feature = "alloc")]
+pub mod flacenc; // sound into FLAC for the recorder (269-APP-0272)
+pub mod md5;
+#[cfg(feature = "alloc")]
+pub mod resample; // music to 48 kHz for the audio player (268-APP-0254)
+#[cfg(feature = "alloc")]
+pub mod stretch; // sound faster or slower at its own pitch (269-APP-0271)
+#[cfg(feature = "alloc")]
+pub mod mp3; // MPEG audio Layer III decoded from memory for the audio player (268-APP-0256)
+#[cfg(feature = "alloc")]
+pub mod ogg; // Ogg pages and packets read from memory for the audio player (268-APP-0257)
+#[cfg(feature = "alloc")]
+pub mod vorbis; // Vorbis I decoded from an Ogg stream in memory for the audio player (268-APP-0257)
+#[cfg(feature = "alloc")]
+pub mod opus; // Opus decoded in integers, and Ogg Opus read from memory, for the audio player (268-APP-0258)
+#[cfg(feature = "alloc")]
+pub mod mp4; // The sound track and tags of an MP4 file read from memory for the audio player (268-APP-0267)
+#[cfg(feature = "alloc")]
+pub mod alac; // Apple Lossless decoded from an MP4 file in memory for the audio player (268-APP-0267)
+#[cfg(feature = "alloc")]
+pub mod xml; // a bounded reader of XML for the books `read` shows (266-APP-0275)
+#[cfg(feature = "alloc")]
+pub mod picture; // a JPEG or PNG shrunk and drawn in cells, for play's covers and read's books (268-APP-0264, 266-APP-0276)
+#[cfg(feature = "alloc")]
 pub mod html; // safe HTML-to-text reducer and link extractor for mail and www (261-COM-0004)
 #[cfg(feature = "alloc")]
 pub mod mime; // RFC 5322, MIME, RFC 2047/2231 and format=flowed (261-COM-0004)
@@ -147,6 +188,9 @@ pub mod mastodon; // Mastodon / Fediverse OAuth PKCE, JSON/multipart, Link pagin
 pub mod virtio;
 #[doc(hidden)]
 pub mod rt;
+#[doc(hidden)]
+#[path = "../../common/mem_words.rs"]
+pub mod mem_words; // the memset, memcpy, memmove and memcmp the compiler calls (000-KRN-0445)
 
 pub use abi::BootInfo;
 pub use sys::{Error, Result};
@@ -165,18 +209,35 @@ mod global {
         fn free(&mut self, address: usize, _bytes: usize) { crate::sys::call(SYSCALL_FREE, address, 0); }
     }
 
-    pub struct Global(UnsafeCell<Heap<Kernel>>);
-    unsafe impl Sync for Global {} // processes are single-threaded
+    pub struct Global {
+        lock: crate::thread::RawMutex,
+        heap: UnsafeCell<Heap<Kernel>>,
+    }
+    unsafe impl Sync for Global {}
     unsafe impl GlobalAlloc for Global {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 { (*self.0.get()).alloc(layout) }
-        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) { (*self.0.get()).dealloc(pointer, layout) }
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            self.lock.lock();
+            let ptr = (*self.heap.get()).alloc(layout);
+            self.lock.unlock();
+            ptr
+        }
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            self.lock.lock();
+            (*self.heap.get()).dealloc(pointer, layout);
+            self.lock.unlock();
+        }
     }
 
     #[global_allocator]
-    static HEAP: Global = Global(UnsafeCell::new(Heap::new(Kernel)));
+    static HEAP: Global = Global { lock: crate::thread::RawMutex::new(), heap: UnsafeCell::new(Heap::new(Kernel)) };
 
     /// Arenas, large blocks and pages in use by this program's heap.
-    pub fn stats() -> Stats { unsafe { (*HEAP.0.get()).stats() } }
+    pub fn stats() -> Stats {
+        HEAP.lock.lock();
+        let s = unsafe { (*HEAP.heap.get()).stats() };
+        HEAP.lock.unlock();
+        s
+    }
 }
 #[cfg(feature = "alloc")]
 pub use global::stats as heap_stats;
@@ -190,6 +251,7 @@ macro_rules! entry {
         pub extern "C" fn _start(info: &'static $crate::abi::BootInfo, mailbox: *mut $crate::abi::SyscallMailbox) -> ! {
             unsafe { $crate::sys::init(mailbox) };
             $crate::process::check_abi(info);
+            let _tls = $crate::thread_local::init_main();
             $crate::sha256::tell(info.cpu_features & $crate::abi::FEATURE_SHA2 != 0); // aarch64's SHA2 (310-STO-0059)
             $crate::log::prepare();
             $crate::output::prepare();

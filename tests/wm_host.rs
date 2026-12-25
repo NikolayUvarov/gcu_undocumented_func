@@ -27,6 +27,8 @@ mod launcher;
 mod keyboard;
 #[path = "../wm/src/shortcuts.rs"]
 mod shortcuts;
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]
@@ -1581,13 +1583,15 @@ fn png_and_jpeg_pictures_cover_the_desktop() {
             assert!((j >> s & 255).abs_diff(mean(&reference, s)) <= 1, "({}, {}): {:x}", fx, fy, j);
         }
     }
-    // A progressive JPEG is named as such.
-    assert_eq!(cover(&picture("progressive.jpg"), &mut png_frame, 40, 24), Err("a progressive or lossless JPEG"));
+    // A progressive JPEG is the picture its baseline twin is (266-APP-0277).
+    let (mut plain, mut progressive) = (vec![0u32; 80 * 48], vec![1u32; 80 * 48]);
+    assert_eq!((cover(&picture("plain.jpg"), &mut plain, 80, 48), cover(&picture("progressive.jpg"), &mut progressive, 80, 48)), (Ok(()), Ok(())));
+    assert!(plain == progressive);
     // Through the backdrop: still, and a notice naming the file and why when it cannot be used.
     let (b, problem) = Backdrop::new(Config::parse("background = image sky.png").0, (80, 48), &mut |_| Some(picture("rgb.png")));
     assert!(problem.is_none() && !b.moving());
-    let (b, problem) = Backdrop::new(Config::parse("background = image old.jpg").0, (80, 48), &mut |_| Some(picture("progressive.jpg")));
-    assert_eq!(problem.as_deref(), Some("old.jpg: a progressive or lossless JPEG; the pattern instead"));
+    let (b, problem) = Backdrop::new(Config::parse("background = image old.jpg").0, (80, 48), &mut |_| Some(picture("progressive.jpg")[..630].to_vec()));
+    assert_eq!(problem.as_deref(), Some("old.jpg: a JPEG cut short; the pattern instead"));
     assert!(b.moving());
 }
 

@@ -1,0 +1,44 @@
+# 259-APP-0296 — Formats by conditions in `calc` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.3, MC-11.5, MC-12.1, MC-12.3
+
+The eighth step of [259](../issues/259-spreadsheet.md), after [looks of whole rows and columns](259-APP-0294-looks-of-whole-rows-and-columns.done).
+
+## Problem
+
+A cell's look was the same whatever its value. A file of another program that marks late days red or puts bars behind amounts lost that when `calc` saved it, which it said.
+
+## Plan
+
+- Cells look otherwise by what is in them: a value, a text, a day, a formula; numbers get colours, bars and signs by their size.
+- An `.ods` file keeps it as LibreOffice does, and `calc` tells cells apart as LibreOffice does.
+
+## Acceptance criteria
+
+- Every kind of condition in LibreOffice's files is read, shown and written back.
+- The cells a condition goes for are those LibreOffice shows so; what is otherwise on purpose is named.
+- Conditions go along with rows and columns put in and taken out, copies, cuts and fills, and each change is undone.
+- They are made, changed, ordered and taken away from the menu, by keys and by touch.
+
+## Resolution
+
+- **Rules of a sheet** (`rules.rs`): each has the areas it is for, none of them twice, and what it makes of their cells. What a cell looks like is worked out when it is drawn, not kept in it, so a rule for a million rows costs one line (MC-5.1). What needs all cells of a rule (averages, the largest, what is there twice) is found once after a change: 0.14 s for 500 000 cells on the host, 0.2 ms for a screen after that.
+- **Changes** (`work.rs`): rules are part of a sheet's look, so each change of them is a step for undo. They follow rows, columns, copies, cuts and fills; areas are split and joined again, up to 100 000 on a sheet. Sorting leaves them on the cells they are for.
+- **In a file** (`conditions.rs`): LibreOffice's own elements are read and written. Where a file has only ODF's `style:map`, that is read. What cannot be understood is counted and told (MC-11.5).
+- **On the screen** (`ruling.rs`, `screen.rs`): "By conditions" in the menu Format lists the sheet's rules with a sample of each, and 45 conditions to choose from for a new one. A formula typed there is as the cell the form names has it, also when the cells of the rule are changed in the same form. Bars are drawn to an eighth of a character.
+- **Found on the way:** after another book was opened, looks worked out for the one before could be shown for it. Forgotten now, with a test that fails without that.
+
+**What differs from LibreOffice on purpose** is in [knowledge/49](../knowledge/49-spreadsheets.md): empty cells are in no average and are not alike to one another, texts are alike without regard to capitals, and an error or a reference outside the sheet does not make a condition go.
+
+**Tests:**
+- `tests/calc_host.rs`: 24 pass, three new: every condition against a list of the cells it goes for, days around a Thursday, colours, bars and signs by hand-computed marks, 3000 random sets of areas against single places.
+- `tests/calc_files_host.rs`: 16 pass and 1 is run by hand, three new: LibreOffice's file with 41 rules (`tests/data/calc/rules.ods`), what each cell of it looks like, read and written again; 300 books with any rules there and back; `style:map` alone, and what cannot be read. Damaged files now include that one.
+- `tests/calc_screen_host.rs`: 22 pass, two new: the dialogs by keys and by touch, and the drawing at every width. The model of single places now has rules too: 150 pairs of sheets, 40 random changes each. Random keys go through the new dialogs.
+- LibreOffice 24.2.7 shows our file with all 41 rules as its own: the HTML export of both differs in one line, the columns' width. 90 random books of ours, 302 400 cells, against its HTML, and 10 080 cells with scales and bars against its PDF: the rest that differs is in the knowledge base.
+- Both architectures build without warnings (2 232 784 bytes on x86-64, 2 030 200 on AArch64).
+- The sheet, the list, the conditions and the form were looked at as pictures, 110 × 25 and 45 × 40.
+- `calc_rules_check` of the QEMU suite `edit`: a look above a number and bars made from the dialogs, gone when another number is typed, undone and done again, saved, read again, one taken away. The whole suite ran here on 2026-12-24 (x86-64, 4 CPUs, no KVM), with this `calc` in the image of 3b8c6d65a: exit 0.
+
+**Not checked:** formats of numbers from a condition against LibreOffice (only that they are kept, and one looked at); other programs than LibreOffice; a finger on a phone; a real machine; AArch64 in QEMU.
+
+**Left for later:** the form does not change the marks and colours of a colour scale or of a set of signs from a file; the look a condition gives has no place in the column and no format of numbers in the form, though both are read, shown and kept.
