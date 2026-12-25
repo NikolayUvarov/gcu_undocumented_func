@@ -1,0 +1,150 @@
+#![no_std]
+#![no_main]
+// write: an editor of documents (write::screen), in the console or in a wm window. It asks its launcher for its file
+// (`REQUEST_FILE`), as `edit` does: a client confined to the file's directory (`ram:` without a file), and for the clipboard.
+extern crate alloc;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use mind::abi::*;
+use mind::chooser::{parent, Entry};
+use mind::fs::{self, Error, File};
+use mind::input::{Input, Key, Pointer};
+use mind::ipc::Endpoint;
+use mind::staged::{self, describe};
+use mind::tui::{Terminal, CLASSIC};
+use write::doc::Document;
+use write::files;
+use write::screen::{self, Outcome, Screen};
+
+// A document takes 48 MiB at most (editing::ROOM), four times that while it is written with a copy of all of it kept, and
+// what can be undone 32 MiB.
+mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD, memory: 320);
+mind::entry!(main);
+
+/// A document, what is said of it, and the file it is in.
+struct Opened { document: Document, file: screen::File, said: String }
+
+// The document in a file; one that is not there yet is a new one.
+fn load(path: &str) -> Result<Opened, String> {
+    let wrong = |why: &str| format!("{}: {}", path, why);
+    let file = match File::open(path) {
+        Err(Error::NotFound) => return Ok(Opened { document: Document::default(), file: screen::File { path: String::from(path), read_only: false }, said: String::from("A new file") }),
+        file => file.map_err(|error| wrong(&describe(error)))?,
+    };
+    if file.size() > files::LIMIT { return Err(wrong(&format!("larger than {} MiB", files::LIMIT >> 20))); }
+    let mut bytes = alloc::vec![0; file.size()];
+    let got = file.read_at(0, &mut bytes).map_err(|error| wrong(&describe(error)))?;
+    if got != bytes.len() { return Err(wrong("read in part only")); }
+    let (document, charset) = files::read(&bytes).map_err(|why| wrong(&why))?;
+    let read_only = File::open_mode(path, fs::MODE_WRITE).is_err();
+    Ok(Opened { document, file: screen::File { path: String::from(path), read_only }, said: charset.map_or(String::new(), Screen::from_other) })
+}
+
+fn save(path: &str, bytes: &[u8]) -> Result<usize, String> {
+    if bytes.len() > files::LIMIT { return Err(format!("it would be larger than the {} MiB write reads", files::LIMIT >> 20)); }
+    staged::write(path, |file| file.write_at(0, bytes).map(drop))?;
+    Ok(bytes.len())
+}
+
+fn list(dir: &str) -> Result<Vec<Entry>, String> {
+    let mut names = Vec::new();
+    fs::list(dir, |e| if let Ok(name) = core::str::from_utf8(e.name) { if name != "." && name != ".." { names.push(Entry { name: String::from(name), dir: e.is_dir }); } }).map_err(|error| format!("{}: {}", dir, describe(error)))?;
+    Ok(names)
+}
+
+// What the user does next.
+enum Came { Key(Key), Pointer(Pointer), /** The window was closed (000-APP-0323). */ Close }
+// None: something else is to be drawn again.
+fn next(screen: &Screen) -> Option<Came> {
+    loop {
+        while let Some(input) = mind::input::read_input() {
+            match input { Input::Key(event) => if let Some(key) = Key::from_event(event.to_word()) { return Some(Came::Key(key)); }, Input::Pointer(pointer) => return Some(Came::Pointer(pointer)) }
+        }
+        if mind::windowed::closing() { return Some(Came::Close); }
+        if mind::input::modifiers() != screen.modifiers || mind::windowed::resize_pending() { return None; }
+        mind::time::sleep(1000);
+    }
+}
+
+fn main(info: &'static mind::BootInfo) {
+    mind::about!("write — an editor of documents: headings, lists, tables, notes, links and words in their looks, seen as they are and kept as Markdown.\nUsage: write [file.md | directory/]   (without either: a new document on ram:)\nKeys: F1 help, F2 looks, F3 open, F4 save (Shift+F4: under another name), F5 headings, F6 kind of paragraph, F7 find, Ctrl+F7 replace, F8 link, F9 menu, F10 quit; Ctrl+B bold, Ctrl+I italic, Ctrl+L list, Ctrl+U undo.\nIn the shell `write FILE TEXT` is a command of its own: it puts a line of text in a file.");
+    let named = mind::process::args_str().trim();
+    // The client's root is the file's directory, or the directory named.
+    let root = if named.is_empty() { "ram:" } else { parent(named) };
+    if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_scope(Endpoint(SLOT_FILE), root); }
+    let mut refused = None;
+    let first = if named.is_empty() || named.ends_with('/') { None } else {
+        match load(named) { Ok(opened) => Some(opened), Err(error) => {
+                mind::println!("[WRITE] CANNOT OPEN {}", error);
+                // In a console that is said; a window says why there is nothing in it.
+                if !mind::windowed::requested() && !mind::windowed::active() { return; }
+                refused = Some(error);
+                None
+            }
+        }
+    };
+    let Some(mut term) = Terminal::open(info, "write") else { return };
+    let mut screen = Screen::new(Document::default());
+    screen.root = String::from(root);
+    if let Some(opened) = first { screen.opened(opened.document, opened.file, opened.said); }
+    if let Some(error) = refused { screen.refused(error); }
+    if named.ends_with('/') { match list(root) { Ok(names) => screen.listed(root, names), Err(error) => screen.refused(error) } }
+    screen.system = mind::clipboard::client().is_some();
+    mind::println!("[WRITE] READY {}", screen.status());
+    mind::input::pointer(true);
+    term.show_pointer(true);
+    // A closed window does not end it before it asked about a changed document.
+    mind::windowed::closes_itself();
+    let mut closed = false;
+    loop {
+        if closed && !screen.waits() { closed = false; mind::windowed::stays(); mind::println!("[WRITE] STAYS"); }
+        screen.modifiers = mind::input::modifiers();
+        let cursor = { let mut grid = term.grid(); screen.draw(&mut grid, &CLASSIC) };
+        term.set_cursor(cursor);
+        term.present();
+        // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
+        let Some(input) = next(&screen) else { continue };
+        let outcome = match input {
+            Came::Close => { closed = true; mind::println!("[WRITE] ITS WINDOW IS CLOSED"); screen.closes() }
+            Came::Key(key) => screen.key(key),
+            Came::Pointer(p) => match screen.pointer(p.x, p.y, p.buttons, p.wheel) {
+                Outcome::Ignored => continue, // moves of the mouse are not logged
+                outcome => { mind::println!("[WRITE] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel); outcome }
+            },
+        };
+        let after = match outcome {
+            Outcome::Save { path, sure } => {
+                if !sure && File::open(&path).is_ok() { screen.exists(path); Outcome::Redraw } else {
+                    let result = save(&path, screen.bytes());
+                    match &result { Ok(bytes) => mind::println!("[WRITE] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[WRITE] NOT SAVED {}", error) }
+                    screen.saved(result)
+                }
+            }
+            outcome => outcome,
+        };
+        // What was to follow a saved document: another one, or the end.
+        match after {
+            Outcome::Quit => break,
+            Outcome::Open(path) => match load(&path) {
+                Ok(opened) => { mind::println!("[WRITE] OPENED {} PARAGRAPHS OF {} RO={}", opened.document.paragraphs.len(), path, opened.file.read_only as u8); screen.opened(opened.document, opened.file, opened.said); }
+                Err(error) => { mind::println!("[WRITE] CANNOT OPEN {}", error); screen.refused(error); }
+            },
+            Outcome::List(dir) => match list(&dir) {
+                Ok(names) => { mind::println!("[WRITE] {} NAMES IN {}", names.len(), dir); screen.listed(&dir, names); }
+                Err(error) => { mind::println!("[WRITE] CANNOT LIST {}", error); screen.refused(error); }
+            },
+            Outcome::Copy(text) => match mind::clipboard::copy(&text) {
+                Ok(generation) => mind::println!("[WRITE] COPIED {} BYTES TO THE CLIPBOARD, GENERATION {}", text.len(), generation),
+                Err(error) => { mind::println!("[WRITE] NOT COPIED TO THE CLIPBOARD: {}", error.text()); screen.refused(format!("Copied here only: {}", error.text())); }
+            },
+            Outcome::Paste => match mind::clipboard::paste() {
+                Ok(text) => { mind::println!("[WRITE] PASTED {} BYTES FROM THE CLIPBOARD", text.len()); screen.pasted(Some(&text)); }
+                Err(error) => { mind::println!("[WRITE] NOT PASTED FROM THE CLIPBOARD: {}", error.text()); screen.pasted(None); }
+            },
+            Outcome::Redraw | Outcome::Ignored | Outcome::Save { .. } => {}
+        }
+        mind::println!("[WRITE] {}", screen.status());
+    }
+    mind::println!("[WRITE] DONE");
+}

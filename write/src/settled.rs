@@ -149,6 +149,8 @@ fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
 /// The document so.
 pub fn settled(document: &Document) -> Document {
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), own: document.own || own(document), last: document.last, ..Document::default() };
+    // An empty paragraph at the end, where one would go on typing, is not a part of the file.
+    while other.paragraphs.last().is_some_and(|p| *p == Paragraph::default()) { other.paragraphs.pop(); }
     let count = other.paragraphs.len();
     let mut lines = alloc::vec![false; count];
     level(document, &mut other.paragraphs, 0..count, 0, &mut lines);

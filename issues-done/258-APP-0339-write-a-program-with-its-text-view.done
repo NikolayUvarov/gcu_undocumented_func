@@ -1,0 +1,63 @@
+# 258-APP-0339 — `write`: the program with its text view — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
+
+The second part of [258](../issues/258-wysiwyg-document-editor.md): the program `write`, on the documents and the file of [258-APP-0338](258-APP-0338-a-document-and-its-file.done).
+
+## Problem
+
+- Nothing on MIND Core edits a formatted document: `edit` shows Markdown's signs, `read` shows documents and does not change them.
+- 258 wants a text view first, for the console and for `wm`'s text windows: headings, emphasis, lists and tables seen as such, and changed in that view.
+
+## Plan
+
+- **The editing** apart from the screen: typing, paragraphs parted and joined, lists, quotes, tables, notes, looks, copies, search, steps back and forth.
+- **The page** laid out in rows of characters: containers, tables with columns as wide as their words need, and the place in the text of every cell of the screen.
+- **The screen:** keys as in `edit`, menus, dialogs, the mouse, files.
+- **The program:** `write [FILE]`, in the image, in `wm`'s menu, in the shell.
+
+## Acceptance criteria
+
+- [x] A document is made in the text view with a heading, looks, a list, a table and a note, saved as Markdown, opened again and changed.
+- [x] Any row of changes is taken back step by step to the document as it was, and done again.
+- [x] Whatever keys and presses come, on a screen of any size, the program goes on and the cursor is where the text says.
+- [x] Nothing is lost in silence: a document changed and not saved is asked about, also when its window is closed; what the file cannot say is named before it is written.
+- [x] A key in a document of a megabyte is answered at once.
+
+## Resolution
+
+- **`write/src/editing.rs`, `containers.rs`, `tables.rs`, `clip.rs`, `find.rs`:** the changes. Each is a stretch of paragraphs replaced by others, and the step back is the stretch that was there.
+  - A row of typing is one step for each word; signs of Markdown at the beginning of a line are taken as a step of their own, so undo leaves them as text.
+  - Steps are kept up to 1000 and 32 MiB, a document up to 48 MiB.
+- **`rows.rs`, `view.rs`:** the page. A paragraph with its containers, or a whole table, is a block of rows laid out when it is on the screen and kept until it changes, so a key costs what the rows on the screen cost, not the document.
+- **`screen.rs`, `files.rs`, `main.rs`:** the screen and the program. How it is used is in [docs/tools](../docs/tools/README.md), section 4.23.
+- **`mind::form`:** `calc`'s dialog of lines, boxes and choices is in `libmind` now, for both.
+- **The log has places and sizes,** as `edit`'s does, and none of the document's words: the system log is kept on the disk.
+- **The names meet.** `write FILE TEXT` was the shell's command and `console`'s, and is still. Without a text it wrote an empty line over the file; now `write` and `write FILE` are the program.
+- **`docs/write/format.md`:** an empty paragraph is written as `&nbsp;`.
+
+**Tested here** (2026-12-25, x86-64):
+- **On the host:**
+  - `tests/write_host.rs`, 18 tests: with 40 000 rounds for each random one they pass, and the 652 examples of CommonMark 0.31.2 still do.
+  - `tests/write_screen_host.rs`, 10 tests. Its random keys, menus and presses on screens from 1 × 1 up ran 60 000 rounds before the last changes and 20 000 on the program as it is.
+  - `tests/calc_screen_host.rs` and `tests/console_host.rs`, for the dialog that moved and for `console`'s command.
+- **Speed on the host:** 1 MB of short paragraphs, lists and tables opens in 0.05 s, a letter takes 0.8 ms, the file is written, read again and compared in 0.17 s.
+- **In QEMU** (TCG, 4 CPUs):
+  - `write_check` in the suite `edit`: a letter typed, saved, read again and looked at on the screen; signs of `write`'s own; copies, search and replacement, a link followed, a web page, an archive refused, a change given up.
+  - The whole suite `edit`, of which `write_check` is the last part. `wm` and `tablet` are run beside this commit; their result is added here.
+  - By hand, once: a novel of 3.3 MB opens in 2.4 s and is saved in 4.1 s; 9000 parts with lists and tables (1.5 MB, 81 000 paragraphs) in 1.8 s and 3.5 s; a table of 5000 rows in 1.0 s, its first key takes 0.3 s; 400 000 paragraphs are refused with their number.
+- **Built** for x86-64 and AArch64: `write`, `calc`, `shell`, `wm`, `console`, and `init` and `clock`, which have no heap.
+
+**Not run:** AArch64 in QEMU; a real machine; a finger on a touch screen (its presses come as the mouse's).
+
+**Known limits:**
+- The file is read in the program itself, not in a worker with its bytes alone. That comes with the files of other programs (`.odt`, `.docx`).
+- Text that was not saved does not come back after a power cut, as it does in `edit` (257-APP-0311).
+- The colours and the width of the page are not kept from one run to the next.
+- A table is laid out as a whole at each key in it.
+- An address on the network is copied, not opened.
+- Pictures are shown by their words.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0338](258-APP-0338-a-document-and-its-file.done), [257](257-full-text-editor.done), [259-APP-0289](259-APP-0289-the-screen-of-a-spreadsheet.done)

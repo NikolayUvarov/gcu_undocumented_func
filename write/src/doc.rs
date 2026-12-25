@@ -65,7 +65,7 @@ pub enum Kind { #[default] Body, Title, Heading(u8), /** Lines as they are, `SOF
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Origin { pub block: usize, pub nth: usize }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Paragraph {
     pub kind: Kind,
     pub rich: Rich,

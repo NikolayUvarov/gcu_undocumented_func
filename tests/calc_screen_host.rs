@@ -34,7 +34,7 @@ mod entry;
 mod eval;
 #[path = "../calc/src/files.rs"]
 mod files;
-#[path = "../calc/src/form.rs"]
+#[path = "../libmind/src/form.rs"]
 mod form;
 #[path = "../calc/src/filters.rs"]
 mod filters;

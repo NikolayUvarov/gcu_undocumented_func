@@ -34,7 +34,7 @@
   - **Office Open XML (`.docx`, ISO/IEC 29500):** the same, after `.odt`.
   - **PDF:** export only, with the fonts embedded.
 
-**2. The text view (console and `wm`'s text windows).**
+**2. The text view (console and `wm`'s text windows).** Done as [258-APP-0339](../issues-done/258-APP-0339-write-a-program-with-its-text-view.done). Emphasis is shown by colours, as the screen's font has one weight; Ctrl+U is undo, as in `edit`, so underlined is Alt+U.
 
 - On `mind::tui`: headings in colour and capitals, emphasis by attributes (bold, underline, inverse), lists and tables drawn with box characters, images as `[image: caption]`.
 - **Editing** as in `edit`: the same keys for movement, selection, the clipboard, undo, search.
@@ -61,7 +61,8 @@
 | Task | What | State |
 |---|---|---|
 | [258-APP-0338](../issues-done/258-APP-0338-a-document-and-its-file.done) | the document, its file, a page of HTML | done (2026-12-25) |
-| 258-APP-0339 | the program with its text view: editing, looks, lists, tables, files | next |
+| [258-APP-0339](../issues-done/258-APP-0339-write-a-program-with-its-text-view.done) | the program with its text view: editing, looks, lists, tables, files | done (2026-12-25) |
+| — | text that was not saved comes back, and the page's colours and width are kept | next |
 | — | `.odt` both ways, then `.docx`, each read by a worker with its bytes alone ([000-KRN-0448](000-KRN-0448-one-worker-for-a-program-that-asks.md)) | |
 | — | PDF with the fonts in it | |
 | — | the graphical view | |

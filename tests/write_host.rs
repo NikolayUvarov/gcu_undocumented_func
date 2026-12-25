@@ -23,8 +23,14 @@ mod json;
 mod attributes;
 #[path = "../write/src/blocks.rs"]
 mod blocks;
+#[path = "../write/src/clip.rs"]
+mod clip;
+#[path = "../write/src/containers.rs"]
+mod containers;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/editing.rs"]
+mod editing;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]
@@ -33,11 +39,16 @@ mod inline;
 mod layers;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/tables.rs"]
+mod tables;
 #[path = "../write/src/writing.rs"]
 mod writing;
 
+use containers::List;
 use doc::*;
+use editing::{Done, Editor, Place};
 use hypertext::Html;
+use tables::Cells;
 
 fn read(text: &str) -> Document { blocks::read(text).unwrap() }
 fn body(text: &str) -> String { Html::new(&read(text), true).body() }
@@ -313,6 +324,301 @@ fn any_text_is_read_and_left_as_it_was() {
         }
     }
     assert_eq!(bad, 0, "texts that lost something");
+}
+
+/// A text of our format with `¦` where the cursor is and `‹` where the selection began.
+fn editor(text: &str) -> Editor {
+    let mut document = read(&format!("---\nwrite: 1\n---\n{text}"));
+    let mut places = [None; 2];
+    for (which, sign) in ["¦", "‹"].into_iter().enumerate() {
+        for (nth, paragraph) in document.paragraphs.iter_mut().enumerate() {
+            let Some(at) = paragraph.text().find(sign) else { continue };
+            paragraph.rich.replace(at..at + sign.len(), &Rich::default());
+            places[which] = Some(Place { paragraph: nth, at });
+        }
+    }
+    // The one that stood before the other in its paragraph was found without it.
+    if let [Some(cursor), Some(anchor)] = &mut places { if cursor.paragraph == anchor.paragraph && cursor.at > anchor.at { cursor.at -= "‹".len(); } }
+    let mut editor = Editor::new(document);
+    if let Some(anchor) = places[1] { editor.go(anchor, false); }
+    if let Some(cursor) = places[0] { editor.go(cursor, places[1].is_some()); }
+    editor
+}
+/// The document the same way.
+fn seen(editor: &Editor) -> String {
+    let mut document = editor.document.clone();
+    let selected = editor.selected;
+    let mut signs = vec![(selected.cursor, "¦")];
+    if let Some(anchor) = selected.anchor.filter(|&anchor| anchor != selected.cursor) { signs.push((anchor, "‹")); }
+    signs.sort();
+    for (place, sign) in signs.into_iter().rev() {
+        let rich = &mut document.paragraphs[place.paragraph].rich;
+        let (look, next) = (if place.at > 0 { rich.look(editing::before(&rich.text, place.at)) } else { Look::default() }, rich.look(place.at));
+        let look = if look == next { look } else { Look::default() };
+        let mut mark = Rich::default();
+        mark.push(sign, Look { object: 0, ..look });
+        rich.replace(place.at..place.at, &mark);
+    }
+    writing::piece(&document).trim_start_matches("---\nwrite: 1\n---\n\n").trim_end().to_string()
+}
+#[track_caller]
+fn turns(before: &str, what: impl FnOnce(&mut Editor) -> Done, after: &str) {
+    let mut one = editor(before);
+    let was = one.document.paragraphs.clone();
+    let done = what(&mut one);
+    assert_eq!(seen(&one), after, "{before:?} {done:?}");
+    sound(&one).unwrap();
+    while one.undo(false) {}
+    assert_eq!(one.document.paragraphs, was);
+}
+fn types(editor: &mut Editor, text: &str) -> Done { for c in text.chars() { if c == '\n' { editor.enter()?; } else { editor.typed(c)?; } } Ok(()) }
+
+#[test]
+fn a_text_is_typed_and_taken_away() {
+    turns("¦", |e| types(e, "Some words\nand more"), "Some words\n\nand more¦");
+    turns("One **two¦** three", |e| types(e, "x"), "One **twox**¦ three");
+    turns("One **two** ¦three", |e| types(e, "x "), "One **two** x ¦three");
+    turns("a [b¦c](/u) d", |e| types(e, "x"), "a [bx¦c](/u) d");
+    turns("a [bc](/u)¦ d", |e| types(e, "x"), "a [bc](/u)x¦ d");
+    turns("One ‹two¦ three", |e| types(e, "x"), "One x¦ three");
+    turns("One tw‹o\n\n- a\n- b¦c", |e| types(e, "x"), "One twx¦c");
+    turns("e\u{301}¦a", |e| e.erase(true, false), "¦a");
+    turns("one two¦ three", |e| e.erase(true, true), "one ¦ three");
+    turns("one ¦two three", |e| e.erase(false, true), "one ¦three");
+    turns("# Head¦", |e| types(e, "\nx"), "# Head\n\nx¦");
+    turns("# He¦ad", |e| e.enter(), "# He\n\n# ¦ad");
+    turns("a\n\n# ¦Head", |e| types(e, "\n"), "a\n\n&nbsp;\n\n# ¦Head");
+    turns("One ¦two", |e| e.line_end(), "One \\\n¦two");
+    turns("```\na¦\nb\n```", |e| types(e, "\nx"), "```\na\nx¦\nb\n```");
+    turns("```rust\na¦\n```", |e| types(e, "\n\nx"), "```rust\na\n```\n\nx¦");
+    turns("¦", |e| types(e, "```rust\nlet a;\n\n---\nb"), "```rust\nlet a;\n```\n\n---\n\nb¦");
+}
+
+#[test]
+fn signs_become_looks_as_they_are_typed() {
+    turns("¦", |e| types(e, "# One\n- a\nb\n\nc"), "# One\n\n- a\n- b\n\nc¦");
+    turns("¦", |e| types(e, "3. a\nb"), "3. a\n4. b¦");
+    turns("¦", |e| types(e, "[x] a\nb"), "- [x] a\n- [ ] b¦");
+    turns("¦", |e| types(e, "- [ ] a\nb"), "- [ ] a\n- [ ] b¦");
+    turns("¦", |e| types(e, "> a\nb\n\nc"), "> a\n>\n> b\n\nc¦");
+    turns("¦", |e| types(e, "###### a"), "###### a¦");
+    turns("¦", |e| types(e, "####### a 1.5 - b"), "####### a 1.5 - b¦");
+    // The sign itself is wanted: a step back.
+    let mut one = editor("¦");
+    types(&mut one, "- ").unwrap();
+    assert!(one.undo(false));
+    types(&mut one, "a").unwrap();
+    assert_eq!(seen(&one), "\\- a¦");
+}
+
+#[test]
+fn lists_are_made_and_left() {
+    turns("- one\n- t¦wo\n\n  more\n- three", |e| e.enter(), "- one\n\n- t\n\n- ¦wo\n\n  more\n\n- three");
+    turns("- one\n\n  mo¦re\n- three", |e| e.enter(), "- one\n\n  mo\n\n  ¦re\n\n- three");
+    turns("- one¦\n- three", |e| e.another(), "- one\n\n  ¦\n\n- three");
+    turns("- one\n- ¦two\n- three", |e| e.enter(), "- one\n-\n- ¦two\n- three");
+    turns("1. one\n2. ¦\n3. three", |e| e.enter(), "1. one\n\n¦\n\n2. three");
+    turns("1. one\n2. ¦two\n3. three", |e| e.erase(true, false), "1. one\n\n¦two\n\n2. three");
+    turns("- one\n\n¦two\n\n- three", |e| e.erase(true, false), "- one¦two\n- three");
+    turns("- one\n- two¦\n  - in\n- three", |e| e.erase(false, false), "- one\n- two¦in\n- three");
+    turns("‹one\n\ntwo\n\nthree¦", |e| e.list(List::Bullets), "- ‹one\n- two\n- three¦");
+    turns("- a\n\n¦one\n\n- b", |e| e.list(List::Bullets), "- a\n- ¦one\n- b");
+    turns("- a\n- ¦one\n- b", |e| e.list(List::Numbers), "1. a\n2. ¦one\n3. b");
+    turns("- a\n- ¦one\n- b", |e| e.list(List::Boxes), "- [ ] a\n- [ ] ¦one\n- [ ] b");
+    turns("- a\n- ¦one\n- b", |e| e.list(List::Bullets), "- a\n\n¦one\n\n- b");
+    turns("- a\n- ¦b\n- c", |e| e.indent(false), "- a\n  - ¦b\n- c");
+    turns("- a\n  - x\n- ‹b\n  - y\n- c¦", |e| e.indent(false), "- a\n  - x\n  - ‹b\n    - y\n  - c¦");
+    turns("- a\n  - ¦b\n  - c\n- d", |e| e.indent(true), "- a\n- ¦b\n  - c\n- d");
+    turns("- a\n  1. b\n  2. ¦\n- d", |e| e.enter(), "- a\n  1. b\n- ¦\n- d");
+    turns("- ¦a", |e| e.indent(false), "- ¦a");
+    turns("- [ ] a\n- [ ] ¦b", |e| e.tick(), "- [ ] a\n- [x] ¦b");
+}
+
+#[test]
+fn paragraphs_take_kinds_quotes_and_places() {
+    turns("One ¦two", |e| e.kind(Kind::Heading(2)), "## One ¦two");
+    turns("## One ¦two", |e| e.kind(Kind::Heading(2)), "One ¦two");
+    turns("‹One\n\n# two\n\n¦three", |e| e.kind(Kind::Title), "{.title}\n‹One\n\n{.title}\ntwo\n\n¦three");
+    turns("‹One\n\ntwo¦", |e| e.code(), "```\nOne\ntwo¦\n```");
+    turns("```\nOne\ntwo¦\n```", |e| e.code(), "‹One\n\ntwo¦");
+    turns("One ¦two", |e| e.align(Align::Centre), "{align=center}\nOne ¦two");
+    turns("a\n\nOne ¦two", |e| e.page(), "a\n\n{page-break}\nOne ¦two");
+    turns("a\n\n{page-break}\n¦two", |e| e.erase(true, false), "a\n\n¦two");
+    turns("a\n\nOne ¦two", |e| e.rule(), "a\n\nOne&#32;\n\n---\n\n¦two");
+    turns("a\n\n---\n¦two", |e| e.erase(true, false), "a\n\n¦two");
+    turns("‹a\n\nb¦\n\nc", |e| e.quote(), "> ‹a\n>\n> b¦\n\nc");
+    turns("> a\n>\n> ¦b\n>\n> c", |e| e.quote(), "> a\n\n¦b\n\n> c");
+    turns("- ‹a\n- b¦\n- c", |e| e.quote(), "> - ‹a\n> - b¦\n\n- c");
+    turns("> a\n>\n> ¦", |e| e.enter(), "> a\n\n¦");
+}
+
+#[test]
+fn looks_are_put_on_and_off() {
+    turns("One ‹two¦ three", |e| e.mark(STRONG), "One ‹**two**¦ three");
+    turns("One **‹two¦** three", |e| e.mark(STRONG), "One ‹two¦ three");
+    turns("‹One\n\n*tw¦o*", |e| e.mark(EMPHASIS), "‹*One*\n\n*tw¦o*");
+    turns("One¦", |e| { e.mark(STRONG)?; types(e, "x")?; e.mark(STRONG)?; types(e, "y") }, "One**x**y¦");
+    turns("H‹2¦O", |e| { e.mark(RAISED)?; e.mark(LOWERED) }, "H‹[2]{.sub}¦O");
+    turns("One ‹two¦", |e| e.set_link("/u", "t"), "One ‹[two](/u \"t\")¦");
+    turns("One [t¦wo](/u) x", |e| e.set_link("/v", ""), "One [t¦wo](/v) x");
+    turns("One [t¦wo](/u) x", |e| e.set_link("", ""), "One t¦wo x");
+    turns("One ¦x", |e| e.set_link("http://a.b", ""), "One <http://a.b>¦x");
+    turns("One ¦x", |e| e.set_image(Thing::Image { from: "a.png".into(), words: "A".into(), title: String::new(), width: 50 }), "One ![A](a.png){width=50%}¦x");
+    turns("One¦ x\n\ny", |e| { e.note()?; types(e, "Said.") }, "One[^1] x\n\ny\n\n[^1]: Said.¦");
+    turns("One[^1] x\n\ny[^1]¦\n\n‹z\n\n[^1]: Said.", |e| { let end = e.end(); e.go(end, true); e.erase(true, false) }, "One x\n\ny\n\n¦");
+    turns("One[^1]¦ x\n\n[^1]: Said.", |e| { assert!(e.follow_note()); types(e, "a")?; assert!(e.follow_note()); types(e, "b") }, "One[^1]b¦ x\n\n[^1]: aSaid.");
+}
+
+const GRID: &str = "| a | b |\n| --- | ---: |\n| c | ¦d |\n| e | f |";
+
+#[test]
+fn tables_are_made_and_changed() {
+    turns("x¦", |e| { e.insert_table(2, 2, true)?; types(e, "1")?; e.next_cell(false); types(e, "2") }, "x\n\n| 1 | 2¦ |\n| --- | --- |\n|  |  |");
+    turns("| a |\n| --- |\n| b¦ |", |e| { e.next_cell(false); types(e, "c")?; e.next_cell(true); types(e, "d") }, "| a |\n| --- |\n| d¦b |\n| c |");
+    turns(GRID, |e| e.change_table(Cells::Above), "| a | b |\n| --- | ---: |\n|  | ¦ |\n| c | d |\n| e | f |");
+    turns(GRID, |e| e.change_table(Cells::Below), "| a | b |\n| --- | ---: |\n| c | d |\n|  | ¦ |\n| e | f |");
+    turns(GRID, |e| e.change_table(Cells::Before), "| a |  | b |\n| --- | --- | ---: |\n| c | ¦ | d |\n| e |  | f |");
+    turns(GRID, |e| e.change_table(Cells::RowsOut), "| a | b |\n| --- | ---: |\n| e | ¦f |");
+    turns(GRID, |e| e.change_table(Cells::ColumnsOut), "| a |\n| --- |\n| ¦c |\n| e |");
+    turns(&format!("x\n\n{GRID}\n\ny"), |e| e.change_table(Cells::Out), "x\n\n¦y");
+    turns(GRID, |e| e.align_columns(Align::Centre), &GRID.replace("---:", ":---:"));
+    turns("| a | b |\n| --- | --- |\n| ‹c | d |\n| e | f¦ |", |e| { e.change_table(Cells::Join)?; e.change_table(Cells::Above) }, "::: table\n::: row head\n::: cell\na\n::: cell\nb\n::: row\n::: cell\n¦\n::: cell\n::: row\n::: cell down=2 across=2\nc\n\nd\n\ne\n\nf\n::: row\n:::");
+    turns("| a | b |\n| --- | --- |\n| ‹c | d¦ |", |e| { e.change_table(Cells::Join)?; e.change_table(Cells::Part) }, "::: table\n::: row head\n::: cell\na\n::: cell\nb\n::: row\n::: cell\n¦c\n\nd\n::: cell\n:::");
+    // What goes across cells leaves them, and a table that is within goes.
+    turns("| a | b |\n| --- | --- |\n| c‹1 | d |\n| e | 2¦f |", |e| e.erase(true, false), "| a | b |\n| --- | --- |\n| c¦ |  |\n|  | f |");
+    turns("x‹1\n\n| a | b |\n| --- | --- |\n| c | d |\n\n2¦y", |e| e.erase(true, false), "x¦y");
+    turns("x‹1\n\n| a | b |\n| --- | --- |\n| c | 2¦d |", |e| e.erase(true, false), "x¦\n\n|  |  |\n| --- | --- |\n|  | d |");
+}
+
+#[test]
+fn a_copy_is_put_in_elsewhere() {
+    let copied = |from: &str, into: &str, after: &str| { let clip = editor(from).taken().unwrap(); turns(into, |e| e.paste(&clip), after); };
+    copied("One **t‹wo** [th¦ree](/u)", "a¦b", "a**wo** [th](/u)¦b");
+    copied("On‹e\n\ntwo\n\nth¦ree", "a¦b", "ae\n\ntwo\n\nth¦b");
+    copied("- ‹a\n- b¦", "x\n\n¦", "x\n\n- a\n- b¦");
+    copied("- ‹a\n- b¦", "1. x\n2. ¦\n3. y", "1. x\n2. a\n3. b¦\n4. y");
+    copied("- o\n  - ‹a\n  - b¦", "x¦y", "x\n\n- a\n- b\n\n¦y");
+    copied("| ‹a |\n| --- |\n| b |\n\nc¦", "| x |\n| --- |\n| ¦ |", "::: table\n::: row head\n::: cell\nx\n::: row\n::: cell\n| a |\n| --- |\n| b |\n\nc¦\n:::");
+    copied("| a | b | c |\n| --- | --- | --- |\n| d | ‹e | f |\n| g | h¦ | i |", "¦", "::: table\n::: row\n::: cell\n::: cell\ne\n::: cell\nf\n::: row\n::: cell\ng\n::: cell\nh\n::: cell\n¦\n:::");
+    copied("One ‹![p](q.png)¦", "a¦", "a![p](q.png)¦");
+    copied("# ‹One¦", "a¦b", "aOne¦b");
+    let clip = editor("‹# One\n\n1. a\n2. b\n\n| c | d |\n| --- | --- |\n| e ![pic](q) | f |¦").taken();
+    assert!(clip.is_none());
+    let mut one = editor("# One\n\n1. a\n2. b\n\n   more\n\n| c | d |\n| --- | --- |\n| e ![pic](q) | f |");
+    one.select_all();
+    assert_eq!(clip::plain(&one.taken().unwrap()), "One\n1. a\n2. b\n  more\nc\td\ne pic\tf");
+    turns("a¦", |e| e.paste(&clip::from_text("x\r\n\r\ny")), "ax\n\ny¦");
+    turns("```\na¦\n```", |e| e.paste(&clip::from_text("x\ny")), "```\nax\ny¦\n```");
+}
+
+/// Whether a document is what the editor takes it for.
+fn sound(editor: &Editor) -> Result<(), String> {
+    let document = &editor.document;
+    let cursor = editor.cursor();
+    if !document.paragraphs.get(cursor.paragraph).is_some_and(|p| p.text().is_char_boundary(cursor.at)) { return Err(format!("cursor {cursor:?}")); }
+    let mut seen = std::collections::HashSet::new();
+    let mut lists = std::collections::HashMap::new();
+    let mut grids: std::collections::HashMap<Id, Vec<Cell>> = std::collections::HashMap::new();
+    for (nth, paragraph) in document.paragraphs.iter().enumerate() {
+        let err = |what: &str| Err(format!("{what} at {nth}: {paragraph:?}"));
+        let rich = &paragraph.rich;
+        if rich.runs.iter().map(|run| run.len).sum::<usize>() != rich.text.len() || rich.runs.iter().any(|run| run.len == 0) || rich.runs.windows(2).any(|pair| pair[0].look == pair[1].look) { return err("runs"); }
+        if rich.spans().any(|(range, look)| (look.object != 0) != rich.text[range.clone()].contains(OBJECT) || (look.object != 0 && document.get(look.object).is_none())) { return err("objects"); }
+        if paragraph.raw() && rich.runs.iter().any(|run| run.look != Look::default()) { return err("a look in code"); }
+        if paragraph.kind == Kind::Matter && nth > 0 { return err("matter"); }
+        let before = nth.checked_sub(1).map(|at| &document.paragraphs[at].within[..]).unwrap_or(&[]);
+        let common = shared(before, &paragraph.within);
+        for (depth, frame) in paragraph.within.iter().enumerate() {
+            let number = match frame { Frame::Quote(id) => (0, *id, 0, 0), Frame::Item(item) => (1, item.item, 0, 0), Frame::Cell(cell) => (2, cell.table, cell.row, cell.column), Frame::Note(id) => (3, *id, 0, 0) };
+            if depth < common { if before[depth] != *frame { return err("two views of a container"); } } else if !seen.insert(number) { return err("a container met again"); }
+            if let Frame::Item(item) = frame {
+                let of = (item.from, item.loose, depth);
+                if *lists.entry(item.list).or_insert(of) != of { return err("a list's items differ"); }
+                if depth >= common && nth > 0 && lists.contains_key(&item.list) && seen.contains(&(4, item.list, 0, 0)) && !(common == depth && before.get(depth).is_some_and(|other| other.akin(frame))) { return err("a list met again"); }
+                seen.insert((4, item.list, 0, 0));
+            }
+            if let (Frame::Cell(cell), true) = (frame, depth >= common) { grids.entry(cell.table).or_default().push(*cell); }
+            if matches!(frame, Frame::Note(_)) && depth > 0 { return err("a note within"); }
+        }
+    }
+    for cells in grids.values() {
+        if cells.windows(2).any(|pair| (pair[0].row, pair[0].column) >= (pair[1].row, pair[1].column)) { return Err(format!("cells out of order {cells:?}")); }
+        let (rows, columns) = cells.iter().fold((0, 0), |(rows, columns), cell| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across)));
+        let mut taken = std::collections::HashSet::new();
+        for cell in cells { for row in cell.row..cell.row + u32::from(cell.down) { for column in cell.column..cell.column + cell.across { if !taken.insert((row, column)) { return Err(format!("cells over one another {cells:?}")); } } } }
+        if taken.len() != rows as usize * usize::from(columns) { return Err(format!("a hole in a table {cells:?}")); }
+    }
+    Ok(())
+}
+
+fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'static str {
+    if dice.roll(3) == 0 { let paragraph = dice.roll(e.document.paragraphs.len()); let at = dice.roll(e.document.paragraphs[paragraph].text().len() + 1); let select = dice.roll(2) == 0; e.go(Place { paragraph, at }, select); }
+    let _ = match dice.roll(40) {
+        0..=4 => { let _ = types(e, dice.one(&["word", " ", "- ", "# ", "1. ", "> ", "[ ] ", "[x] ", "a\nb", "---\n", "```\n", "\n"])); return "type"; }
+        5 | 6 => { let _ = e.enter(); return "enter"; }
+        7 => { let _ = e.another(); return "another"; }
+        8 => { let _ = e.line_end(); return "line end"; }
+        9..=12 => { let _ = e.erase(true, dice.roll(3) == 0); return "backspace"; }
+        13 | 14 => { let _ = e.erase(false, dice.roll(3) == 0); return "delete"; }
+        15 => { let _ = e.mark(*dice.one(&[STRONG, EMPHASIS, CODE, STRUCK, UNDERLINE, RAISED, LOWERED])); return "mark"; }
+        16 => { let _ = e.looks(|look| look.colour = Some([1, 2, 3])); return "colour"; }
+        17 => { let _ = e.kind(*dice.one(&[Kind::Body, Kind::Title, Kind::Heading(2)])); return "kind"; }
+        18 => { let _ = e.code(); return "code"; }
+        19 => { let _ = e.align(*dice.one(&[Align::Own, Align::Centre])); return "align"; }
+        20 => { let _ = e.page(); return "page"; }
+        21 => { let _ = e.rule(); return "rule"; }
+        22..=24 => { let _ = e.list(*dice.one(&[List::Bullets, List::Numbers, List::Boxes])); return "list"; }
+        25 | 26 => { let _ = e.indent(false); return "indent"; }
+        27 => { let _ = e.indent(true); return "outdent"; }
+        28 => { let _ = e.quote(); return "quote"; }
+        29 => { let _ = e.tick(); return "tick"; }
+        30 => { let _ = e.note(); return "note"; }
+        31 => { e.follow_note(); return "follow"; }
+        32 => { let _ = e.insert_table(1 + dice.roll(3), 1 + dice.roll(3), dice.roll(2) == 0); return "table"; }
+        33 | 34 => { let what = *dice.one(&[Cells::Above, Cells::Below, Cells::Before, Cells::After, Cells::RowsOut, Cells::ColumnsOut, Cells::Out, Cells::Join, Cells::Part, Cells::Head]); let _ = e.change_table(what); return ["above", "below", "before", "after", "rows out", "columns out", "table out", "join", "part", "head"][what as usize]; }
+        35 => { let _ = e.align_columns(Align::Right); return "columns"; }
+        36 => { e.next_cell(dice.roll(2) == 0); return "next cell"; }
+        37 => if let Some(taken) = e.taken() { *clip = Some(taken); return "copy"; },
+        38 => if let Some(clip) = clip { let _ = e.paste(clip); return "paste"; },
+        _ => { if dice.roll(2) == 0 { let _ = e.set_link("/u", ""); } else { let _ = e.set_image(Thing::Image { from: "p".into(), words: "w".into(), title: String::new(), width: 0 }); } return "link"; }
+    };
+    "nothing"
+}
+
+#[test]
+fn any_changes_leave_a_document_whole_and_are_taken_back() {
+    for seed in 1..=rounds(1500) {
+        let mut dice = Dice(seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1);
+        let mut document = Document { own: true, ..Document::default() };
+        let notes: Vec<Id> = (0..dice.roll(2)).map(|nth| document.thing(Thing::Note(format!("n{nth}")))).collect();
+        if dice.roll(3) > 0 { grown(&mut dice, &mut document, &[], true, &notes, 0); }
+        for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], true, &notes, 1); }
+        // As it is read, with where each paragraph stands in the file.
+        let text = writing::write(&document).text;
+        let mut one = Editor::new(read(&text));
+        let was = one.document.paragraphs.clone();
+        let mut clip = None;
+        let mut before = writing::piece(&one.document);
+        for step in 0..12 {
+            let place = one.selected;
+            let done = acts(&mut dice, &mut one, &mut clip);
+            let after = writing::piece(&one.document);
+            if let Err(what) = sound(&one) { panic!("seed {seed} step {step} {done} at {place:?}: {what}\n{before}\n=====\n{after}"); }
+            before = after;
+        }
+        let written = writing::write(&one.document);
+        if let Some(nth) = written.lost { panic!("seed {seed} paragraph {nth}\nWANT {:?}\nGOT  {:?}\n{}", settled::settled(&one.document).paragraphs.get(nth), settled::settled(&read(&written.text)).paragraphs.get(nth), written.text); }
+        let (now, end) = (one.document.paragraphs.clone(), one.selected.cursor);
+        while one.undo(false) {}
+        assert_eq!(one.document.paragraphs, was, "seed {seed}: not taken back");
+        assert!(!one.modified());
+        assert_eq!(writing::write(&one.document).text, text, "seed {seed}");
+        let any = one.steps().1 > 0;
+        while one.undo(true) {}
+        assert_eq!(one.document.paragraphs, now, "seed {seed}: not made again");
+        assert!(!any || one.modified() || now == was);
+        let _ = end;
+    }
 }
 
 /// Texts that make a careless reader go over them again and again.
