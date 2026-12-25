@@ -28,6 +28,8 @@ mod document;
 mod editor;
 #[path = "../edit/src/across.rs"]
 mod across;
+#[path = "../edit/src/lines.rs"]
+mod lines;
 #[path = "../edit/src/find.rs"]
 mod find;
 #[path = "../libmind/src/regex.rs"]

@@ -43,19 +43,24 @@ pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Split { None, Beside, Below }
 
-const TITLES: [&str; 5] = ["File", "Edit", "Search", "View", "Options"];
+const TITLES: [&str; 6] = ["File", "Edit", "Lines", "Search", "View", "Options"];
 const FILE_ITEMS: [&str; 6] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Open files  F4", "Close  F8", "Quit  F10"];
-const EDIT_ITEMS: [&str; 6] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Select all  Ctrl+A"];
-const SEARCH_ITEMS: [&str; 7] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3"];
+const EDIT_ITEMS: [&str; 8] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Select all  Ctrl+A", "Capital letters", "Small letters"];
+const LINE_ITEMS: [&str; 12] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
+                                "Join  Ctrl+J", "Sort", "Sort backwards", "Drop repeated ones", "Drop blanks at the ends"];
+const SEARCH_ITEMS: [&str; 8] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3", "The bracket's pair  Ctrl+]"];
 const VIEW_ITEMS: [&str; 4] = ["Two panes: beside, below, one  F5", "Other pane  F6", "Next file  Ctrl+PgDn", "Previous file  Ctrl+PgUp"];
 const OPTION_ITEMS: [&str; 3] = ["Tab width 4 / 8", "Insert / overwrite  Ins", "Syntax colours on / off"];
-const ITEMS: [&[&str]; 5] = [&FILE_ITEMS, &EDIT_ITEMS, &SEARCH_ITEMS, &VIEW_ITEMS, &OPTION_ITEMS];
+const ITEMS: [&[&str]; 6] = [&FILE_ITEMS, &EDIT_ITEMS, &LINE_ITEMS, &SEARCH_ITEMS, &VIEW_ITEMS, &OPTION_ITEMS];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Save", "Open", "Files", "Split", "Pane", "Search", "Close", "Menu", "Quit"], shift: ["", "Save as", "In files", "", "", "", "Next", "", "", ""],
                                          ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "Found", "", "", "", "Previous", "Go to", "", ""] };
-const HELP: [&str; 13] = [
+const HELP: [&str; 16] = [
     "Arrows, Home/End, PgUp/PgDn; Ctrl+Home/End: text; Ctrl+←/→: words",
     "Shift + movement selects; Ctrl+A: all; Ctrl+C/X/V: copy, cut, paste",
     "Ctrl+U or Alt+Backspace: undo; Ctrl+Y: redo; Ins: overwrite",
+    "Tab, Shift+Tab: the selected lines' indentation; Ctrl+/: comments",
+    "Ctrl+D: duplicate lines; Ctrl+K: delete; Ctrl+↑/↓: move; Ctrl+J: join",
+    "Ctrl+]: the bracket's pair; the menu Lines: sort, drop repeated ones",
     "F3: open another file; F4: the open files; Ctrl+PgDn/PgUp: next, previous",
     "F5: two panes beside each other, one below the other, one; F6: other pane",
     "F2: save; Shift+F2: save as; F8: close the file; F10 or Esc: quit",
@@ -448,23 +453,75 @@ impl Editor {
             (1, 2) => return self.copied(true),
             (1, 3) => return self.copied(false),
             (1, 4) => return self.pasted(),
-            (1, _) => { let file = self.file_mut(); let end = file.buffer.len(); file.select(0, end); }
-            (2, 0) => self.asks(Purpose::Find),
-            (2, 1) => self.find(false),
-            (2, 2) => self.find(true),
-            (2, 3) => self.asks(Purpose::Replace),
-            (2, 4) => self.dialog = Some(Dialog::Goto(InputLine::new())),
-            (2, 6) if self.across.is_some() => self.dialog = Some(Dialog::Found),
-            (2, _) => self.asks_across(),
-            (3, 0) => self.set_split(match self.split { Split::None => Split::Beside, Split::Beside => Split::Below, Split::Below => Split::None }),
-            (3, 1) => self.other_pane(),
-            (3, 2) => self.step(1),
-            (3, _) => self.step(-1),
+            (1, 5) => { let file = self.file_mut(); let end = file.buffer.len(); file.select(0, end); }
+            (1, _) => self.case(item == 6),
+            (2, _) => self.lines(item),
+            (3, 0) => self.asks(Purpose::Find),
+            (3, 1) => self.find(false),
+            (3, 2) => self.find(true),
+            (3, 3) => self.asks(Purpose::Replace),
+            (3, 4) => self.dialog = Some(Dialog::Goto(InputLine::new())),
+            (3, 6) if self.across.is_some() => self.dialog = Some(Dialog::Found),
+            (3, 7) => self.bracket(),
+            (3, _) => self.asks_across(),
+            (4, 0) => self.set_split(match self.split { Split::None => Split::Beside, Split::Beside => Split::Below, Split::Below => Split::None }),
+            (4, 1) => self.other_pane(),
+            (4, 2) => self.step(1),
+            (4, _) => self.step(-1),
             (_, 0) => self.tab = if self.tab == 4 { 8 } else { 4 },
             (_, 1) => self.overwrite = !self.overwrite,
             _ => self.colours = !self.colours,
         }
         Outcome::Redraw
+    }
+
+    // The menu Lines (257-APP-0307), for the lines selected or the cursor's.
+    fn lines(&mut self, item: usize) {
+        let tab = self.tab;
+        // The most that is added: the lines worked on twice over, and what is put into them.
+        let file = self.file();
+        let (first, last) = if item >= 8 { file.rows_or_all() } else { file.rows() };
+        let long = file.buffer.line_start(last + 1).max(file.buffer.line_end(last)) - file.buffer.line_start(first);
+        let more = 2 * long + 16 * (last + 1 - first);
+        let said = |count: usize, done: &str, none: &str| if count > 0 { (true, done.replace("{}", &format!("{} line{}", count, if count == 1 { "" } else { "s" }))) } else { (false, String::from(none)) };
+        let told = match item {
+            0 | 1 => self.changed(more, |file| file.indent(item == 0, tab)).map(|_| None),
+            2 => self.changed(more, |file| file.comment()).map(|known| {
+                (!known).then(|| (false, self.file().syntax.map_or(String::from("The file's name says no language: its comments are not known"), |language| format!("{} has no comments that go to the end of a line", language.name))))
+            }),
+            3 => self.changed(more, Document::duplicate).map(|_| None),
+            4 => self.changed(0, |file| file.delete_lines(tab)).map(|_| None),
+            5 | 6 => self.changed(more, |file| file.shift(item == 6)).map(|_| None),
+            7 => self.changed(more, Document::join).map(|_| None),
+            8 | 9 => self.changed(more, |file| file.sort(item == 9)).map(|count| Some(said(count.unwrap_or(0), "{} sorted", "The lines are in this order"))),
+            10 => self.changed(more, Document::unrepeat).map(|count| Some(said(count, "{} dropped", "No line is repeated"))),
+            _ => self.changed(0, Document::trim).map(|count| Some(said(count, "{} trimmed", "No line ends with blanks"))),
+        };
+        match told {
+            Ok(Some((done, text))) => self.say(done, text),
+            Ok(None) => {}
+            Err(why) => self.told(Err(why)),
+        }
+    }
+
+    fn case(&mut self, capital: bool) {
+        let more = self.file().selection().map_or(0, |(start, end)| 2 * (end - start));
+        match self.changed(more, |file| file.case(capital)) {
+            Ok(true) => {}
+            Ok(false) => self.say(false, String::from("There is no word at the cursor")),
+            Err(why) => self.told(Err(why)),
+        }
+    }
+
+    // To the bracket that goes with the one at the cursor.
+    fn bracket(&mut self) {
+        let file = self.file_mut();
+        let last = file.buffer.line_count() - 1;
+        match file.bracket().map(|at| file.pair(at, 0, last)) {
+            Some(Some(at)) => file.move_to(at, false),
+            Some(None) => self.say(false, String::from("This bracket has no pair")),
+            None => self.say(false, String::from("There is no bracket at the cursor")),
+        }
     }
 
     // What the chooser asked for: a directory is listed, a file opened.
@@ -679,10 +736,12 @@ impl Editor {
             Code::Right if ctrl => { let at = file.word_right(); file.move_to(at, shift); }
             Code::Left => { let at = match file.selection() { Some((start, _)) if !shift => start, _ => file.left(file.cursor) }; file.move_to(at, shift); }
             Code::Right => { let at = match file.selection() { Some((_, end)) if !shift => end, _ => file.right(file.cursor) }; file.move_to(at, shift); }
+            Code::Up if ctrl => return self.command(2, 5),
+            Code::Down if ctrl => return self.command(2, 6),
             Code::Up => file.vertical(-1, shift, tab),
             Code::Down => file.vertical(1, shift, tab),
-            Code::PageUp if ctrl => return self.command(3, 3),
-            Code::PageDown if ctrl => return self.command(3, 2),
+            Code::PageUp if ctrl => return self.command(4, 3),
+            Code::PageDown if ctrl => return self.command(4, 2),
             Code::PageUp => { file.vertical(-page, shift, tab); file.top = file.top.saturating_sub(page as usize); }
             Code::PageDown => { file.vertical(page, shift, tab); file.top += page as usize; }
             Code::Home if ctrl => file.move_to(0, shift),
@@ -693,18 +752,21 @@ impl Editor {
             Code::Backspace if alt => changed = file.undo(false),
             Code::Backspace => changed = file.backspace(),
             Code::Delete => changed = file.delete(),
-            Code::Tab => changed = file.type_text("\t", overwrite),
+            // Selected lines get deeper; within a line a tab takes the selection's place.
+            Code::Tab if shift => return self.command(2, 1),
+            Code::Tab if file.selection().is_some_and(|(start, end)| file.buffer.line_of(start) != file.buffer.line_of(end)) => return self.command(2, 0),
+            Code::Tab => changed = file.tab(overwrite, tab),
             Code::Insert => self.overwrite = !self.overwrite,
             Code::Esc if file.anchor.is_some() => file.anchor = None,
             Code::Esc | Code::F(10) => return self.quit(),
             Code::F(1) => self.dialog = Some(Dialog::Help),
             Code::F(2) => return self.command(0, if shift { 2 } else { 1 }),
-            Code::F(3) => return if shift { self.command(2, 5) } else if alt { self.command(2, 6) } else { self.command(0, 0) },
+            Code::F(3) => return if shift { self.command(3, 5) } else if alt { self.command(3, 6) } else { self.command(0, 0) },
             Code::F(4) => return self.command(0, 3),
-            Code::F(5) => return self.command(3, 0),
-            Code::F(6) => return self.command(3, 1),
-            Code::F(7) => return self.command(2, if ctrl { 3 } else if alt { 2 } else { shift as usize }),
-            Code::F(8) => return if alt { self.command(2, 4) } else { self.close() },
+            Code::F(5) => return self.command(4, 0),
+            Code::F(6) => return self.command(4, 1),
+            Code::F(7) => return self.command(3, if ctrl { 3 } else if alt { 2 } else { shift as usize }),
+            Code::F(8) => return if alt { self.command(3, 4) } else { self.close() },
             Code::F(9) => { self.menu.open = true; self.menu.menu = 0; self.menu.item = 0; }
             Code::Char if ctrl => match key.char().map(|c| c.to_ascii_lowercase()) {
                 Some('c') => return self.copied(false),
@@ -713,6 +775,12 @@ impl Editor {
                 Some('a') => return self.command(1, 5),
                 Some('u') => return self.command(1, 0),
                 Some('y') => return self.command(1, 1),
+                // A terminal sends Ctrl+/ as Ctrl+_, and Ctrl+J as Enter.
+                Some('/' | '_') => return self.command(2, 2),
+                Some('d') => return self.command(2, 3),
+                Some('k') => return self.command(2, 4),
+                Some('j') => return self.command(2, 7),
+                Some(']') => return self.command(3, 7),
                 _ => return Outcome::Ignored,
             },
             Code::Char => match key.text() { Some(c) => { let mut b = [0u8; 4]; changed = file.type_text(c.encode_utf8(&mut b), overwrite); } None => return Outcome::Ignored },
@@ -792,7 +860,7 @@ impl Editor {
                 area = Rect::new(area.x, area.y + 1, area.w, area.h.saturating_sub(1));
             }
             self.areas[pane] = area;
-            let at = file.draw(grid, area, self.tab, self.colours, theme);
+            let at = file.draw(grid, area, self.tab, self.colours, active, theme);
             if active { cursor = at; }
             if shared && !active { file.turn(); }
         }

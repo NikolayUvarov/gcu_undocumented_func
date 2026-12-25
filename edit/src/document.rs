@@ -3,7 +3,7 @@
 use crate::buffer::{decode, Buffer, Refused};
 use crate::regex::{Regex, Replacement, Search};
 use crate::tui::syntax::{self, Kind, Language, State};
-use crate::tui::{Grid, Rect, Theme};
+use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -29,7 +29,7 @@ pub struct Document {
     other: Option<(bool, usize)>,
 }
 
-fn is_word(c: char) -> bool { c.is_alphanumeric() || c == '_' }
+pub(crate) fn is_word(c: char) -> bool { c.is_alphanumeric() || c == '_' }
 fn after_tab(column: usize, tab: usize) -> usize { (column / tab + 1) * tab }
 
 impl Document {
@@ -78,7 +78,7 @@ impl Document {
     }
 
     // The byte offset on `line` at display column `column` (or the line end).
-    fn offset_at(&self, line: usize, column: usize, tab: usize) -> usize {
+    pub(crate) fn offset_at(&self, line: usize, column: usize, tab: usize) -> usize {
         let (start, end) = (self.buffer.line_start(line), self.buffer.line_end(line));
         let bytes = self.buffer.bytes(start, end);
         let mut at = 0; let mut col = 0;
@@ -98,6 +98,8 @@ impl Document {
         (anchor != self.cursor).then(|| (anchor.min(self.cursor), anchor.max(self.cursor)))
     }
     pub fn select(&mut self, from: usize, to: usize) { (self.anchor, self.cursor, self.goal) = (Some(from), to, None); }
+    /// Puts the cursor and the other end of the selection where a change left them.
+    pub(crate) fn stand(&mut self, cursor: usize, anchor: Option<usize>) { (self.cursor, self.anchor, self.goal) = (cursor, anchor, None); }
 
     pub fn move_to(&mut self, at: usize, select: bool) {
         if select { self.anchor.get_or_insert(self.cursor); } else { self.anchor = None; }
@@ -172,6 +174,7 @@ impl Document {
     /// Types `text` at the cursor (replacing the selection; with `overwrite` the character under the cursor).
     pub fn type_text(&mut self, text: &str, overwrite: bool) -> Changed {
         self.writable()?;
+        if text.len() == 1 && self.close_bracket(text.as_bytes()[0])? { return Ok(()); }
         if overwrite && self.selection().is_none() && self.cursor < self.buffer.line_end(self.line()) {
             let next = self.buffer.next(self.cursor);
             self.buffer.delete(self.cursor, next, true)?;
@@ -190,16 +193,29 @@ impl Document {
     /// The line ending the file uses.
     pub fn line_ending(&self) -> &'static str { if self.buffer.crlf() { "\r\n" } else { "\n" } }
 
+    /// A tab, or in a text indented with spaces, as many as reach its next step (257-APP-0307).
+    pub fn tab(&mut self, overwrite: bool, tab: usize) -> Changed {
+        let unit = self.unit();
+        let at = self.selection().map_or(self.cursor, |(start, _)| start);
+        self.type_text(if unit == "\t" { unit } else { &unit[self.column_of(at, tab) % unit.len()..] }, overwrite)
+    }
+
     pub fn newline(&mut self) -> Changed {
         self.writable()?;
-        // The line ending of the file, and the indentation of the current line.
-        let at = self.selection().map_or(self.cursor, |(start, _)| start);
+        // The line ending of the file, and the indentation of the current line; one step more after an opening bracket, and
+        // the bracket that closes it in a line of its own.
+        let (at, end) = self.selection().unwrap_or((self.cursor, self.cursor));
+        let (deeper, closed) = self.opened(at, end);
         let start = self.buffer.line_start(self.buffer.line_of(at));
-        let indent = self.buffer.bytes(start, at).into_iter().take_while(|&b| b == b' ' || b == b'\t');
         let mut text = Vec::from(self.line_ending());
-        text.extend(indent);
+        text.extend(self.buffer.bytes(start, at).into_iter().take_while(|&b| b == b' ' || b == b'\t'));
+        let next = if closed { text.clone() } else { Vec::new() };
+        if deeper { text.extend_from_slice(self.unit().as_bytes()); }
+        text.extend_from_slice(&next);
         self.buffer.close_group();
-        self.put(&text, false)
+        self.put(&text, false)?;
+        self.cursor -= next.len();
+        Ok(())
     }
 
     pub fn backspace(&mut self) -> Changed {
@@ -236,7 +252,7 @@ impl Document {
         let limit = text.len() - rest;
         let (mut search, mut end) = (Search::new(regex), None);
         self.buffer.marks.push(self.cursor);
-        let replaced = self.buffer.replace_all(&text, &mut |out| {
+        let replaced = self.buffer.replace_all(&text, 0, &mut |out| {
             let found = match end { None => search.find(&text, from, stop), Some(end) => search.after(&text, end, stop) }.map_err(|_| Refused::Stopped)?;
             // The start of the line after the last one selected is not in the selection.
             let past = limit > from && limit < text.len() && text[limit - 1] == b'\n';
@@ -275,8 +291,25 @@ impl Document {
         self.states[line]
     }
 
-    /// Draws the lines around the cursor in `area`; returns the cell the cursor is in.
-    pub fn draw(&mut self, grid: &mut Grid, area: Rect, tab: usize, colours: bool, theme: &Theme) -> (usize, usize) {
+    // What was known of the lines after a change is so no longer.
+    fn refresh(&mut self) { if let Some(changed) = self.buffer.take_changed() { self.states.truncate(changed + 1); } }
+    /// What each byte of `line` is in the file's language; plain text without one.
+    pub(crate) fn kinds(&mut self, line: usize) -> Vec<Kind> {
+        self.refresh();
+        let bytes = self.buffer.bytes(self.buffer.line_start(line), self.buffer.line_end(line));
+        let mut kinds = alloc::vec![Kind::Text; bytes.len()];
+        if let Some(language) = self.syntax { let state = self.state_at(language, line); language.line(&bytes, state, &mut kinds); }
+        kinds
+    }
+    /// Whether `line` begins inside a comment or a string.
+    pub(crate) fn begins_quoted(&mut self, line: usize) -> bool {
+        self.refresh();
+        self.syntax.is_some_and(|language| self.state_at(language, line) != State::Normal)
+    }
+
+    /// Draws the lines around the cursor in `area`, in the pane the keys go to (`active`) with the pair of the bracket at the
+    /// cursor; returns the cell the cursor is in.
+    pub fn draw(&mut self, grid: &mut Grid, area: Rect, tab: usize, colours: bool, active: bool, theme: &Theme) -> (usize, usize) {
         let (width, height) = (area.w.max(1), area.h.max(1));
         // The cursor stays in sight.
         let line = self.line();
@@ -285,7 +318,10 @@ impl Document {
         self.left = self.left.min(column).max((column + 1).saturating_sub(width));
         let selection = self.selection();
         let language = self.syntax.filter(|_| colours);
-        if let Some(changed) = self.buffer.take_changed() { self.states.truncate(changed + 1); }
+        self.refresh();
+        let bracket = self.bracket().filter(|_| active && selection.is_none());
+        let pair = bracket.and_then(|at| Some([at, self.pair(at, self.top, self.top + height)?]));
+        let paired = Style::new(theme.panel.bg, theme.accent.fg);
         for row in 0..area.h {
             let line = self.top + row;
             if line >= self.buffer.line_count() { break; }
@@ -297,7 +333,7 @@ impl Document {
                 let (c, n) = decode(&bytes, at);
                 let next = if c == '\t' { after_tab(col, tab) } else { col + 1 };
                 let selected = selection.is_some_and(|(s, e)| start + at >= s && start + at < e);
-                let style = if selected { theme.selected } else if c == '\u{FFFD}' { theme.error }
+                let style = if selected { theme.selected } else if pair.is_some_and(|pair| pair.contains(&(start + at))) { paired } else if c == '\u{FFFD}' { theme.error }
                             else { kinds.as_ref().map_or(theme.panel, |k| syntax::style(theme, k.get(at).copied().unwrap_or(Kind::Text))) };
                 for x in col.max(self.left)..next.min(self.left + area.w) {
                     let ch = if c == '\t' || x > col { ' ' } else if c.is_control() { '\u{FFFD}' } else { c };

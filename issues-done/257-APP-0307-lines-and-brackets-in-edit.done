@@ -1,0 +1,44 @@
+# 257-APP-0307 — `edit` works on whole lines and goes by the brackets — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+The first part of the second step of [257](../issues/257-full-text-editor.md).
+
+## Problem
+
+- **Tab with several lines selected replaced them all by a tab.** To move a block of a program a step deeper a person went through its lines one by one.
+- **Nothing worked on lines:** no comments put before several at once, no line moved, duplicated, joined or sorted.
+- **Tab typed a tab in a file indented with spaces,** and Enter after `{` stayed at the line's own indentation.
+- **A bracket's pair** had to be found by eye.
+
+## Plan
+
+- One place for all that is done to whole lines (`edit/src/lines.rs`), over the piece table, each thing one step for undo.
+- A menu of its own, Lines, and keys for the frequent ones. Keys that `wm` takes (Alt with the arrows) are not used.
+- The brackets by the language's own rules (`mind::tui::syntax`): not those in strings and comments.
+
+## Acceptance criteria
+
+- Host tests: each thing by examples, and all of them on random lines against a plain list of lines, undone and done again.
+- In QEMU: a short program typed with its brackets, sorted, commented, indented, its lines duplicated, moved and deleted, saved and read back.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/lines.rs`,** used by `edit` and by `fm`'s editor:
+  - **indentation:** Tab over more than one line, Shift+Tab. The step is the file's: it is counted from the first 64 KiB how much deeper its lines go; tabs if at least as many lines begin with one. Tab within a line types the same step;
+  - **comments:** Ctrl+/ (a terminal sends it as Ctrl+_), all in one column; `///`, `//!`, `#!` and `##` are not taken for lines commented out, so what was made a comment always comes back as it was;
+  - **lines** duplicated (Ctrl+D), deleted (Ctrl+K), moved (Ctrl+↑, Ctrl+↓), joined (Ctrl+J), sorted both ways, without repeated ones, without blanks at the ends. A last line without an ending gets one when it is no longer last, and the new last one loses its;
+  - **letters' case** of the selection or a word;
+  - **brackets:** the pair lit in the colours of the theme's accent while it is on the screen, Ctrl+] to it wherever it is; Enter a step deeper after one that opens, the closing one on a line of its own or back under its pair's line. The pair on the screen is looked for among the lines shown only, so drawing does not depend on the file's length.
+- **`Buffer::replace_all`** takes a part of the text and where it begins: what is done to a few lines of a large file copies those lines only. `Buffer::undone_at` says where the cursor goes at undo: back where it was.
+- **`mind::tui::syntax`:** a language says how its comment begins and what a line ends with when the next ones are deeper.
+- **Changed for the user:** Tab over a selection of several lines no longer replaces it; Tab in a file indented with spaces types spaces; Ctrl+↑ and Ctrl+↓, which did what the arrows do, move lines; the menus Search, View and Options stand one place further right.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1.
+- **Tested here (2026-12-25, x86-64):**
+  - `tests/edit_host.rs` (46 passed, 11 new): the examples; 20 000 random texts, selections and things done to them against a list of lines, with LF and CR LF, undone and done again with the cursor in its place; the order of lines against one that compares from the start (200 000 pairs); 8 MiB of 400 000 lines sorted in 0.3 s; the test of random keys in two panes has the new keys too. `tests/fm_host.rs` 25, `tests/tui_host.rs` 13.
+  - `edit_lines_check` in the `edit` suite, in QEMU without KVM.
+  - Screenshots of the menu, the lit pair and the list of keys looked at.
+  - `edit` and `fm` build for both architectures without warnings.
+- **Not done:** column selection and several cursors, the rest of 257's second step.
+- **Not run:** aarch64 in QEMU; a real machine; Ctrl+/ and Ctrl+] on a USB keyboard (the decoder gives them by the key's position, as other letters with Ctrl).

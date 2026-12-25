@@ -10760,6 +10760,57 @@ def edit_across_check(vm):
     print("PASS: edit's search across files (257-APP-0287): two lines found in the files of a directory and one in it, each gone to, a file not open yet opened", flush=True)
 
 
+def edit_lines_check(vm):
+    """257-APP-0307: `edit` on whole lines of a program: they go by its brackets as they are typed, are put in order from
+    the menu, made comments, indented, doubled, moved and deleted; and a bracket's pair is shown and gone to."""
+    def keys(data, text):
+        vm.send_bytes(data)
+        return status_line(vm, text)
+    down, right, end = b"\x1b[B", b"\x1b[C", b"\x1b[F"
+    vm.send_bytes(b"edit ram:lines.rs\n")
+    status_line(vm, "[EDIT] READY")
+    # Enter after a bracket goes one step deeper, and the one that closes it goes back under its line.
+    keys(b"fn a(b: u8) {\r", "LINE=2 COL=5 BYTES=18 ")
+    keys(b"z();\r", "LINE=3 COL=5 ")
+    keys(b"y(\"}\");\r", "LINE=4 COL=5 ")
+    keys(b"}", "LINE=4 COL=2 BYTES=36 ")
+    # Ctrl+]: to its pair, past the bracket in a string; both are lit.
+    keys(b"\x1d", "LINE=1 COL=13 ")
+    time.sleep(.3)
+    _, size, _, _ = vm.screenshot().split(b"\n", 3)
+    width, height = map(int, size.split())
+    x0, y0 = width % 8 // 2, height % 16 // 2 + 16
+    check_text16(vm, x0, y0 + 3 * 16, "}", 0x0000AA, 0xFFFF55)
+    check_text16(vm, x0 + 7 * 8, y0 + 2 * 16, "}", 0xFFFF55, 0x0000AA)
+    vm.serial(enter=False)
+    # The lines between them selected and sorted: the menu's third title, its ninth line. The cursor stays in its line.
+    keys(b"\x1b[24~" + down, "LINE=2 ")
+    keys(b"\x1b[1;2B", "LINE=3 ")
+    keys(b"\x1b[20~" + right * 2 + down * 8, "MENU=1")
+    time.sleep(.3)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    assert any(canon("Sort backwards") in row for row in screen) and any(canon("Comment / no comment") in row for row in screen), screen
+    keys(b"\r", "LINE=2 COL=12 BYTES=36 LINES=4 MODIFIED=1 DIALOG=NONE MENU=0")
+    # Comments (a terminal sends Ctrl+/ as 0x1F), one step back, one deeper.
+    keys(b"\x1f", "BYTES=42 ")
+    keys(b"\x1b[Z", "BYTES=34 ")
+    keys(b"\t", "BYTES=42 ")
+    # The last line doubled, moved up twice, and the third, that was there, deleted.
+    keys(b"\x1b[1;5F" + b"\x04", "LINE=5 COL=2 BYTES=44 LINES=5 ")
+    keys(b"\x1b[1;5A" * 2, "LINE=3 COL=2 BYTES=44 ")
+    keys(b"\x0b", "LINE=3 COL=2 BYTES=42 LINES=4 ")
+    keys(b"\x1bOQ", "[EDIT] SAVED 42 BYTES TO ram:lines.rs")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    text = vm.command("cat ram:lines.rs")
+    lines = [line.rstrip() for line in text.splitlines()]
+    begun = lines.index("fn a(b: u8) {")
+    assert lines[begun:begun + 4] == ["fn a(b: u8) {", '    // y("}");', "    // z();", "}"], text
+    print("PASS: edit's lines (257-APP-0307): a new line one step deeper after a bracket and the closing one under its line, a bracket's pair past one in a string lit and gone to, lines sorted from the menu, made comments, taken a step back and forth, doubled, moved and deleted", flush=True)
+
+
 def edit_large_check(args):
     """257-APP-0285: a text of nearly 8 MiB, one of four million empty lines beside it, and a save of the first: it
     is written a part at a time, where the editor used to run out of memory. 257-APP-0286: all its lines changed by an
@@ -11275,6 +11326,7 @@ def edit_suite(args):
             edit_files_check(vm)
             edit_search_check(vm)
             edit_across_check(vm)
+            edit_lines_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)
