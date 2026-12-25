@@ -10811,6 +10811,49 @@ def edit_lines_check(vm):
     print("PASS: edit's lines (257-APP-0307): a new line one step deeper after a bracket and the closing one under its line, a bracket's pair past one in a string lit and gone to, lines sorted from the menu, made comments, taken a step back and forth, doubled, moved and deleted", flush=True)
 
 
+def edit_columns_check(vm):
+    """257-APP-0308: several cursors in `edit`: a block of columns begun by Ctrl+Shift+Down and typed into, taken back as one
+    step, copied and pasted under one another; the next place with the same word taken along by Ctrl+N, and both changed."""
+    def keys(data, text):
+        vm.send_bytes(data)
+        return status_line(vm, text)
+    vm.send_bytes(b"edit ram:columns.txt\n")
+    status_line(vm, "[EDIT] READY")
+    keys(b"a=1\rbb=2\r\rcc=3\r", "LINE=5 COL=1 BYTES=15 ")
+    keys(b"\x1b[1;5H", "LINE=1 COL=1 ")
+    keys(b"\x1b[1;6B" * 3, "LINE=4 COL=1 BYTES=15 LINES=5 MODIFIED=1 DIALOG=NONE MENU=0 CURSORS=4")
+    keys(b"- ", "LINE=4 COL=3 BYTES=23 LINES=5 MODIFIED=1 DIALOG=NONE MENU=0 CURSORS=4")
+    keys(b"\x15", "LINE=4 COL=1 BYTES=15 LINES=5 MODIFIED=1 DIALOG=NONE MENU=0 CURSORS=4")
+    # The first letter of each line; pasted at one cursor they come under one another, the empty line's too.
+    keys(b"\x1b[1;2C", "LINE=4 COL=2 ")
+    vm.send_bytes(b"\x03")
+    keys(b"\x1b", "LINE=4 COL=2 BYTES=15 LINES=5 MODIFIED=1 DIALOG=NONE MENU=0\n")
+    keys(b"\x1b[1;5F", "LINE=5 COL=1 ")
+    keys(b"\x16", "[EDIT] PASTED 6 BYTES")
+    keys(b"\x1b[24~", "LINE=5 COL=2 BYTES=21 LINES=8 ")  # F12 does nothing: a fresh state line
+    # The word at the cursor, then the same one at the start of the text.
+    keys(b"\x0e", "LINE=5 COL=2 ")
+    keys(b"\x0e", "LINE=1 COL=2 BYTES=21 LINES=8 MODIFIED=1 DIALOG=NONE MENU=0 CURSORS=2")
+    keys(b"xy", "LINE=1 COL=3 BYTES=23 LINES=8 MODIFIED=1 DIALOG=NONE MENU=0 CURSORS=2")
+    # The cursor the terminal does not show is drawn.
+    time.sleep(.3)
+    _, size, _, _ = vm.screenshot().split(b"\n", 3)
+    width, height = map(int, size.split())
+    x0, y0 = width % 8 // 2, height % 16 // 2 + 16
+    check_text16(vm, x0, y0 + 4 * 16, "xy", 0x55FFFF, 0x0000AA)
+    check_text16(vm, x0 + 2 * 8, y0 + 4 * 16, " ", 0x0000AA, 0x55FFFF)
+    vm.serial(enter=False)
+    keys(b"\x1bOQ", "[EDIT] SAVED 23 BYTES TO ram:columns.txt")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    text = vm.command("cat ram:columns.txt")
+    lines = [line.rstrip() for line in text.splitlines()]
+    begun = lines.index("xy=1")
+    assert lines[begun:begun + 7] == ["xy=1", "bb=2", "", "cc=3", "xy", "b", ""] and lines[begun + 7].startswith("c"), text
+    print("PASS: edit's columns and cursors (257-APP-0308): four lines typed into at once and taken back in one step, a block of columns copied and pasted under one another, a word's next place taken along and both changed, the second cursor drawn")
+
+
 def edit_large_check(args):
     """257-APP-0285: a text of nearly 8 MiB, one of four million empty lines beside it, and a save of the first: it
     is written a part at a time, where the editor used to run out of memory. 257-APP-0286: all its lines changed by an
@@ -11327,6 +11370,7 @@ def edit_suite(args):
             edit_search_check(vm)
             edit_across_check(vm)
             edit_lines_check(vm)
+            edit_columns_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)
