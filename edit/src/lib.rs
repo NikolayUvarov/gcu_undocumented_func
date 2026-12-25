@@ -13,6 +13,7 @@ pub mod disk;
 pub mod document;
 pub mod editor;
 pub mod find;
+pub mod hex;
 pub mod lines;
 pub mod origin;
 

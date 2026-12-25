@@ -591,7 +591,7 @@ impl<'b> Fm<'b> {
             EditOutcome::Redraw => {}
             EditOutcome::Ignored => return Outcome::Ignored,
             // Through the system clipboard (000-APP-0032); the editor's own copy where it does not answer.
-            EditOutcome::Copy(text) => if let Err(why) = disk.copy(&text) { editor.refused(format!("Copied here only: {}", why)); },
+            EditOutcome::Copy(text) => if let Err(why) = disk.copy(&text) { editor.copied_here(format!("Copied here only: {}", why), disk.paste().ok()); },
             EditOutcome::Paste => match disk.paste() { Ok(text) => editor.paste_text(&text), Err(_) => editor.paste() },
         }
         Outcome::Redraw

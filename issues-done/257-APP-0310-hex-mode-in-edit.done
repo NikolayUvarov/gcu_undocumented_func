@@ -1,0 +1,36 @@
+# 257-APP-0310 — The bytes of a file in hex in `edit` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+The second part of the third step of [257](../issues/257-full-text-editor.md), after [257-APP-0309](257-APP-0309-large-files-in-edit.done).
+
+## Problem
+
+- **A byte could only be looked at.** `view` shows a file in hex; `edit`'s own hex mode was left out in issue [067](067-editor.done), and nothing in the system changed a byte by its value.
+- **A file that is not a text** was shown in the editor as rows of replacement marks.
+
+## Plan
+
+- The bytes are another look at the same text: its undo, saving, search and window over a large file stay as they are.
+- Keys, dialogs and the mouse do there what they do in the text wherever that has a meaning; the rest is refused with a word on how to get back.
+
+## Acceptance criteria
+
+- Host tests: rows at every width; keys at random against a plain list of bytes, with undo; copies as digits and as bytes; bytes searched against a plain comparison; a character or a CR LF not left cut when the text is shown again.
+- In QEMU: bytes typed, copied through the system clipboard, searched and saved; the file opened again and read from the screen.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/hex.rs`** (new): the rows, the keys and the drawing. `Document` has the bytes' own first row and side for each pane, so that one may show the text and the other the bytes.
+- **Shift+F4** shows the bytes or the text; a file with a zero among its first 4096 bytes is opened as bytes. Typed over what is there, or put in between after Ins; Tab goes between digits and characters; Alt+F8 goes to an offset.
+- **`mind::regex`** searches for bytes (`Regex::bytes`, `4D 5A ?? 90`), with the engine it has: windows over a large file, both directions, replacement.
+- **The clipboard:** among the digits a copy is their text. The system's clipboard holds only text, so other bytes stay in the editor and are pasted until the clipboard has something newer; `edit` and `fm` pasted the older text in such a case.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1.
+- **Tested here (2026-12-25, x86-64):**
+  - `tests/edit_host.rs` (71 passed, 9 new), `tests/fm_host.rs` (27, 1 new), `tests/regex_host.rs` (8, 1 new), `tests/search_host.rs` (9).
+  - `edit_hex_check` in QEMU, and the screen, the dialogs, the menu and the keys' list looked at in screenshots.
+  - The whole suites `edit` and `tools` in QEMU: passed, 14 minutes together.
+  - `edit`, `fm`, `calc`, `grep` and `find` build for both architectures without warnings.
+- **Not run:** aarch64 in QEMU; a real machine; a finger on a phone.
+- **Known limits:** a text in UTF-16 has zeros and is shown as bytes; characters outside ASCII are not shown beside the digits.

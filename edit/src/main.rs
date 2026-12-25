@@ -94,7 +94,7 @@ fn save(path: &str, text: &mut Buffer, shown: &mut Shown) -> Result<usize, Strin
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 2 GiB, several at once; one over 8 MiB is read from the disk as it is needed.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
+    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 2 GiB, several at once; one over 8 MiB is read from the disk as it is needed.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, Shift+F4 the bytes in hex or the text, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
@@ -144,7 +144,7 @@ fn main(info: &'static mind::BootInfo) {
             Outcome::Copy(text) => {
                 match core::str::from_utf8(&text).map_err(|_| mind::clipboard::Error::Invalid).and_then(mind::clipboard::copy) {
                     Ok(generation) => mind::println!("[EDIT] COPIED {} BYTES TO THE CLIPBOARD, GENERATION {}", text.len(), generation),
-                    Err(error) => { mind::println!("[EDIT] NOT COPIED TO THE CLIPBOARD: {}", error.text()); editor.refused(String::from("Copied here only: the clipboard did not take it")); }
+                    Err(error) => { mind::println!("[EDIT] NOT COPIED TO THE CLIPBOARD: {}", error.text()); editor.copied_here(String::from("Copied here only: the clipboard did not take it"), mind::clipboard::paste().ok().map(String::into_bytes)); }
                 }
                 continue;
             }

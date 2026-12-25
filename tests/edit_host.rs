@@ -32,6 +32,8 @@ mod pattern;
 mod cursors;
 #[path = "../edit/src/lines.rs"]
 mod lines;
+#[path = "../edit/src/hex.rs"]
+mod hex;
 #[path = "../edit/src/find.rs"]
 mod find;
 #[path = "../libmind/src/regex.rs"]
@@ -2776,4 +2778,412 @@ fn a_file_that_is_no_longer_the_one_opened() {
     disk.spoil();
     for key in [ctrl_code(KEY_END), code(KEY_UP), code(KEY_PAGE_UP), code(KEY_HOME), ctrl_code(KEY_LEFT), ctrl_code(KEY_RIGHT), shift(KEY_DOWN), ctrl('c'), ctrl('n'), ctrl('n'), ctrl('l'), both(KEY_DOWN), ctrl(']'), ctrl('k'), ctrl('d'), ctrl('v'), ctrl('u')] { e.key(key); draw(&mut e, 100, 25); }
     assert!(e.file().buffer.lost());
+}
+
+// --- bytes in hexadecimal (257-APP-0310) ----------------------------------------------------------------------------
+
+fn in_hex(bytes: &[u8]) -> Editor {
+    let mut e = Editor::new(bytes.to_vec(), "ram:a.bin", false);
+    if e.file().hex.is_none() { e.key(fmod(4, MOD_SHIFT)); }
+    draw(&mut e, 80, 25);
+    e
+}
+fn bytes(e: &Editor) -> Vec<u8> { e.file().buffer.text() }
+
+#[test]
+fn bytes_are_typed_as_digits_and_as_characters() {
+    let mut e = in_hex(b"Hello, world");
+    assert!(e.status().starts_with("HEX=0 SIDE=DIGITS BYTES=12 MODIFIED=0"), "{}", e.status());
+    // Two digits a byte, over what is there.
+    e.key(chr('4'));
+    assert_eq!(bytes(&e), b"Hello, world"); // 0x48 begins with a 4 already
+    assert!(e.status().starts_with("HEX=0 SIDE=DIGITS HALF=1"));
+    typed(&mut e, "a4F");
+    assert_eq!(bytes(&e), b"JOllo, world");
+    assert!(e.status().starts_with("HEX=2 SIDE=DIGITS BYTES=12 MODIFIED=1"));
+    // The keys of A to F on the Russian layout; what is no digit is told of.
+    typed(&mut e, "4В4у");
+    assert_eq!(bytes(&e), b"JOMNo, world");
+    e.key(chr('x'));
+    assert!(e.notice.as_ref().unwrap().contains("Tab"));
+    // Among the characters any of them, a letter of two bytes over two.
+    e.key(code(KEY_TAB));
+    typed(&mut e, "xж!");
+    assert_eq!(bytes(&e), "JOMNxж!orld".as_bytes());
+    // All of it was one run of typing.
+    e.key(ctrl('u'));
+    assert_eq!(bytes(&e), "Hello, world".as_bytes());
+    e.key(ctrl('y'));
+    assert_eq!(bytes(&e), "JOMNxж!orld".as_bytes());
+    // At the end the text grows; with Ins bytes go in between.
+    e.key(ctrl_code(KEY_END));
+    typed(&mut e, "s");
+    e.key(code(KEY_TAB));
+    typed(&mut e, "0a");
+    assert_eq!(bytes(&e), "JOMNxж!orlds\n".as_bytes());
+    e.key(ctrl_code(KEY_HOME));
+    e.key(code(KEY_INSERT));
+    typed(&mut e, "ff0");
+    assert_eq!(&bytes(&e)[..4], &[0xFF, 0x00, b'J', b'O']);
+    // The byte just begun goes; then the one before it.
+    e.key(code(KEY_BACKSPACE));
+    assert_eq!(&bytes(&e)[..3], &[0xFF, b'J', b'O']);
+    e.key(code(KEY_BACKSPACE));
+    e.key(code(KEY_DELETE));
+    assert_eq!(&bytes(&e)[..2], b"OM");
+    // Writing over, Backspace steps back and takes nothing.
+    e.key(code(KEY_INSERT));
+    e.key(code(KEY_RIGHT));
+    let before = bytes(&e);
+    typed(&mut e, "4");
+    e.key(code(KEY_BACKSPACE));
+    assert!(e.status().starts_with("HEX=1 SIDE=DIGITS BYTES"));
+    e.key(code(KEY_BACKSPACE));
+    assert!(e.status().starts_with("HEX=0 SIDE=DIGITS BYTES"));
+    assert_eq!(bytes(&e).len(), before.len());
+}
+
+#[test]
+fn bytes_are_copied_with_their_digits_or_as_they_are() {
+    let all: Vec<u8> = (0..=255).collect();
+    let mut e = in_hex(&all);
+    assert!(e.notice.as_ref().unwrap().starts_with("Not a text"));
+    for _ in 0..18 { e.key(shift(KEY_RIGHT)); }
+    e.key(ctrl('c'));
+    e.key(ctrl_code(KEY_END));
+    e.key(ctrl('v'));
+    assert_eq!(bytes(&e)[256..], all[..18]);
+    // Written over what is there, as one step for undo.
+    e.key(ctrl_code(KEY_HOME));
+    e.key(code(KEY_DOWN));
+    e.key(ctrl('v'));
+    assert_eq!(bytes(&e)[16..34], all[..18]);
+    assert_eq!(bytes(&e).len(), 274);
+    e.key(ctrl('u'));
+    assert_eq!(bytes(&e)[..256], all[..]);
+    // The copy is a text with the digits, in rows as they are shown.
+    e.paste_text(b"4D 5a\n9000");
+    assert_eq!(bytes(&e)[16..20], [0x4D, 0x5A, 0x90, 0]);
+    for wrong in [&b"4D 5"[..], b"hello", b"4 D5 A", b"??", b"\xFF"] {
+        e.paste_text(wrong);
+        assert!(e.notice.as_ref().unwrap().starts_with("Not bytes in hex"), "{:?}", e.notice);
+        assert_eq!(bytes(&e).len(), 274);
+    }
+    // Among the characters it is what it is, invalid as a text or not.
+    e.key(code(KEY_TAB));
+    e.paste_text(b"4D");
+    assert_eq!(&bytes(&e)[20..22], b"4D");
+    // The system clipboard did not take such bytes: they are pasted here until it has something else.
+    e.system = true;
+    e.key(ctrl_code(KEY_HOME));
+    e.key(shift(KEY_END));
+    let Outcome::Copy(copied) = e.key(ctrl('c')) else { panic!() };
+    assert_eq!(copied, all[..16]);
+    e.copied_here("no".into(), Some(b"older".to_vec()));
+    e.key(ctrl_code(KEY_END));
+    assert_eq!(e.key(ctrl('v')), Outcome::Paste);
+    e.paste_text(b"older");
+    assert_eq!(bytes(&e)[274..], all[..16]);
+    e.paste_text(b"newer");
+    assert_eq!(&bytes(&e)[290..], b"newer");
+    // Cut takes them out in either way of typing.
+    e.key(ctrl_code(KEY_HOME));
+    e.key(shift(KEY_DOWN));
+    e.key(ctrl('x'));
+    assert_eq!(bytes(&e).len(), 279);
+}
+
+#[test]
+fn bytes_are_drawn_in_rows_as_wide_as_the_pane() {
+    let all: Vec<u8> = (0..600u32).map(|n| (n * 7) as u8).collect();
+    let mut e = in_hex(&all);
+    for (cols, row, offset) in [(120, 16, 8), (76, 16, 8), (75, 16, 6), (74, 16, 6), (72, 16, 4), (71, 8, 8), (43, 8, 8), (39, 8, 4), (38, 4, 8), (27, 4, 8), (23, 4, 4), (22, 2, 8), (15, 2, 4), (11, 1, 4), (5, 1, 4)] {
+        for at in [0usize, 1, 7, 8, 15, 16, 255, 599, 600] {
+            e.file_mut().go(at);
+            for letters in [false, true] {
+                e.file_mut().hex.as_mut().unwrap().letters = letters;
+                let (screen, _, cursor) = draw(&mut e, cols, 12);
+                let (x, y) = cursor.unwrap();
+                let top = e.file().hex.unwrap().top;
+                assert_eq!((top % row, at / row), (0, top / row + y - 1), "{cols} {at}");
+                if cols < 15 { continue; }
+                for (line, start) in (top..=600).step_by(row).take(10).enumerate() {
+                    let own = &all[start.min(600)..(start + row).min(600)];
+                    let gap = if row == 16 { 1 } else { 0 };
+                    let digits: String = own.iter().enumerate().map(|(i, b)| format!("{}{:02X} ", if i == 8 { " " } else { "" }, b)).collect();
+                    let letters: String = own.iter().map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { '·' }).collect();
+                    let shown = format!("{:0offset$X}: {:<width$}{}", start, digits, letters, width = 3 * row + 1 + gap);
+                    let wanted = if own.is_empty() && at < 600 { "" } else { shown.trim_end() };
+                    assert_eq!(screen[line + 1].trim_end(), wanted, "{cols} {at}");
+                }
+                // A press where the cursor is comes back to it.
+                e.file_mut().go(0);
+                e.file_mut().press(x, y - 1, false);
+                assert_eq!((e.file().cursor, e.file().hex.unwrap().letters), (at, letters), "{cols} {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn keys_among_bytes_do_what_they_do_in_a_plain_list() {
+    let mut random = dice(310);
+    for round in 0..400 {
+        let start: Vec<u8> = (0..random(70)).map(|_| if random(3) == 0 { 0 } else { random(256) as u8 }).collect();
+        let mut e = in_hex(&start);
+        let (mut text, mut at, mut anchor, mut half, mut letters, mut insert, mut copy) = (start.clone(), 0usize, None::<usize>, false, false, false, Vec::<u8>::new());
+        for _ in 0..60 {
+            let select = random(3) == 0;
+            let with = |c: u16| if select { shift(c) } else { code(c) };
+            let range = anchor.filter(|&a| a != at).map(|a: usize| (a.min(at), a.max(at)));
+            // Puts bytes at the cursor, or over the selection's start, or in its place.
+            let here = at;
+            let put = |text: &mut Vec<u8>, new: &[u8], insert: bool| {
+                let (from, to) = range.unwrap_or((here, here));
+                let to = if insert { to } else { (from + new.len()).min(text.len()) };
+                text.splice(from..to, new.iter().copied());
+                from
+            };
+            let (len, mut gone) = (text.len(), None);
+            match random(17) {
+                0 => { e.key(with(KEY_LEFT)); let to = if select { at.saturating_sub(1) } else if let Some((from, _)) = range { from } else if half { at } else { at.saturating_sub(1) }; gone = Some(to); }
+                1 => { e.key(with(KEY_RIGHT)); let to = range.filter(|_| !select).map_or(at + 1, |(_, to)| to); gone = Some(to); }
+                2 => { e.key(with(KEY_UP)); let to = if at < 16 { at } else { at - 16 }; gone = Some(to); }
+                3 => { e.key(with(KEY_DOWN)); let to = if at + 16 <= len { at + 16 } else if at / 16 < len / 16 { len } else { at }; gone = Some(to); }
+                4 => { e.key(with(KEY_HOME)); let to = at - at % 16; gone = Some(to); }
+                5 => { e.key(with(KEY_END)); let to = at - at % 16 + if select { 16 } else { 15 }; gone = Some(to); }
+                6 => { e.key(Key(event(KEY_LEFT, 0, MOD_CTRL | if select { MOD_SHIFT } else { 0 }))); let to = (0..at).rev().find(|to| to % 8 == 0).unwrap_or(0); gone = Some(to); }
+                7 => { e.key(Key(event(KEY_RIGHT, 0, MOD_CTRL | if select { MOD_SHIFT } else { 0 }))); let to = (at + 1..).find(|to| to % 8 == 0).unwrap(); gone = Some(to); }
+                8 => { e.key(code(KEY_TAB)); letters = !letters; half = false; }
+                9 => { e.key(code(KEY_INSERT)); insert = !insert; }
+                10 => { e.key(ctrl('c')); if let Some((from, to)) = range { copy = if letters { text[from..to].to_vec() } else { text[from..to].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().chunks(16).map(|row| row.join(" ")).collect::<Vec<_>>().join("\n").into_bytes() }; } }
+                11 => {
+                    e.key(ctrl('v'));
+                    let new = if letters { Some(copy.clone()) } else { String::from_utf8(copy.clone()).ok().and_then(|text| regex::hexadecimal(&text).ok()).and_then(|bytes| bytes.into_iter().collect()) };
+                    if let Some(new) = new.filter(|new| !new.is_empty()) { at = put(&mut text, &new, insert) + new.len(); (anchor, half) = (None, false); }
+                }
+                12 => {
+                    e.key(code(KEY_BACKSPACE));
+                    if let Some((from, to)) = range { text.drain(from..to); at = from; } else if insert && half { text.remove(at); } else if insert && at > 0 { at -= 1; text.remove(at); } else if !insert && !half { at = at.saturating_sub(1); }
+                    (anchor, half) = (None, false);
+                }
+                13 => { e.key(code(KEY_DELETE)); if let Some((from, to)) = range { text.drain(from..to); at = from; } else if at < len { text.remove(at); } (anchor, half) = (None, false); }
+                _ if letters => { let c = ['a', 'ж', '7', '€'][random(4)]; e.key(chr(c)); let new = c.to_string().into_bytes(); at = put(&mut text, &new, insert) + new.len(); (anchor, half) = (None, false); }
+                _ => {
+                    let digit = random(16) as u8;
+                    e.key(chr(char::from_digit(digit as u32, 16).unwrap()));
+                    if half { text[at] = text[at] & 0xF0 | digit; at += 1; half = false; } else {
+                        let from = range.map_or(at, |(from, _)| from);
+                        let low = if insert { 0 } else { text.get(from).map_or(0, |b| b & 15) };
+                        at = put(&mut text, &[digit << 4 | low], insert);
+                        half = true;
+                    }
+                    anchor = None;
+                }
+            }
+            if let Some(to) = gone { if select { anchor.get_or_insert(at); } else { anchor = None; } at = to.min(len); half = false; }
+            assert_eq!(bytes(&e), text, "round {round}");
+            let file = e.file();
+            assert_eq!((file.cursor, file.selection(), file.half()), (at, anchor.filter(|&a| a != at).map(|a| (a.min(at), a.max(at))), half), "round {round}: {}", e.status());
+            check_lines(&file.buffer);
+        }
+        // Taken back to the first text and made again.
+        while e.file().buffer.undoable(false) { e.key(ctrl('u')); }
+        assert_eq!(bytes(&e), start, "round {round}");
+        while e.file().buffer.undoable(true) { e.key(ctrl('y')); }
+        assert_eq!(bytes(&e), text, "round {round}");
+    }
+}
+
+#[test]
+fn a_text_and_its_bytes_are_one_file() {
+    // A file with a zero in it is shown as bytes at once; the text shows whole characters.
+    let mut e = Editor::new(b"MZ\0\x01".to_vec(), "ram:a.exe", false);
+    assert!(e.status().starts_with("HEX=0 ") && e.notice.as_ref().unwrap().contains("Shift+F4"));
+    e.key(fmod(4, MOD_SHIFT));
+    assert!(e.status().starts_with("LINE=1 COL=1 BYTES=4 LINES=1 "));
+    let mut e = Editor::new("жук\r\nдом".as_bytes().to_vec(), "ram:a.txt", false);
+    assert!(e.status().starts_with("LINE=1"));
+    draw(&mut e, 80, 25);
+    for at in 0..=14 {
+        e.key(fmod(4, MOD_SHIFT));
+        draw(&mut e, 80, 25);
+        e.key(ctrl_code(KEY_HOME));
+        for _ in 0..at { e.key(code(KEY_RIGHT)); }
+        assert_eq!(e.file().cursor, at);
+        e.key(fmod(4, MOD_SHIFT));
+        let whole = [0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14][at];
+        assert_eq!((e.file().cursor, e.file().selection()), (whole, None));
+    }
+    // A selection takes whole characters in.
+    e.key(fmod(4, MOD_SHIFT));
+    draw(&mut e, 80, 25);
+    e.file_mut().select(3, 7);
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!((e.file().selection(), e.file().cursor), (Some((2, 8)), 8));
+    // One change among the bytes, one in the text, and undo goes through both.
+    e.key(fmod(4, MOD_SHIFT));
+    e.file_mut().go(1);
+    typed(&mut e, "b0");
+    assert_eq!(text(&e), "аук\r\nдом"); // D0 B6 is ж, D0 B0 is а
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!(e.file().cursor, 2);
+    typed(&mut e, "т");
+    e.key(ctrl('u'));
+    e.key(ctrl('u'));
+    assert_eq!((text(&e), e.file().cursor), ("жук\r\nдом".into(), 0));
+    // What is the text's is not done among the bytes.
+    e.key(fmod(4, MOD_SHIFT));
+    for key in [ctrl('d'), ctrl('k'), ctrl('n'), ctrl('l'), ctrl('/'), ctrl(']'), ctrl_code(KEY_UP), Key(event(KEY_DOWN, 0, MOD_CTRL | MOD_SHIFT))] {
+        e.notice = None;
+        e.key(key);
+        assert!(e.notice.as_ref().unwrap().starts_with("This is done in the text"));
+        assert!(!e.file().buffer.modified() && !e.file().several());
+    }
+    // Read-only: no digit is taken.
+    let mut e = Editor::new(b"\0\0".to_vec(), "a.bin", true);
+    for key in [chr('1'), code(KEY_DELETE), ctrl('v')] { e.key(key); assert!(e.notice.is_some() && !e.file().buffer.modified()); }
+}
+
+#[test]
+fn bytes_and_the_text_are_shown_beside_each_other() {
+    let mut e = Editor::new("one\ntwo\nthree\n".as_bytes().to_vec(), "ram:a.txt", false);
+    draw(&mut e, 100, 25);
+    e.key(f(5));
+    e.key(f(6));
+    e.key(fmod(4, MOD_SHIFT));
+    let (screen, ..) = draw(&mut e, 100, 25);
+    assert!(screen[2].starts_with("one ") && screen[2].contains("00000000: 6F 6E 65 0A 74 77 6F 0A  one·two·"), "{}", screen[2]);
+    assert!(screen[0].contains("0x0: 111  of 14 bytes  OVR  HEX"), "{}", screen[0]);
+    // What is typed in the one pane is in the other, whose place stays.
+    typed(&mut e, "4f");
+    e.key(f(6));
+    let (screen, ..) = draw(&mut e, 100, 25);
+    assert!(screen[2].starts_with("One ") && screen[2].contains("00000000: 4F 6E"), "{}", screen[2]);
+    assert!(e.status().starts_with("LINE=1 COL=1 "));
+    e.key(code(KEY_DOWN));
+    typed(&mut e, "и ");
+    e.key(f(6));
+    let (screen, ..) = draw(&mut e, 100, 25);
+    assert!(screen[3].starts_with("и two") && screen[2].contains("00000000: 4F 6E 65 0A D0 B8 20 74") && e.status().starts_with("HEX=1 SIDE=DIGITS BYTES=17"), "{:?} {}", &screen[2..4], e.status());
+    // The rows in sight stay as well.
+    let mut e = in_hex(&[7; 3000]);
+    e.key(f(5));
+    e.key(ctrl_code(KEY_END));
+    draw(&mut e, 100, 25);
+    let top = e.file().hex.unwrap().top;
+    assert!(top > 2700);
+    e.key(f(6));
+    assert_eq!(e.file().hex.unwrap().top, 0);
+    draw(&mut e, 100, 25);
+    e.key(f(6));
+    assert_eq!((e.file().hex.unwrap().top, e.file().cursor), (top, 3000));
+}
+
+#[test]
+fn bytes_are_looked_for_and_gone_to() {
+    let mut data: Vec<u8> = (0..5000u32).map(|n| (n % 251) as u8).collect();
+    data[3000..3004].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
+    data[4000..4004].copy_from_slice(&[0xFF, 0xD8, 0x0A, 0xE1]);
+    let mut e = in_hex(&data);
+    let find = |e: &mut Editor, text: &str| { e.key(f(7)); e.key(ctrl('y')); typed(e, text); e.key(enter()); };
+    // Among the digits bytes are asked for.
+    find(&mut e, "ffd8 ?? E?");
+    assert!(e.status().contains("DIALOG=FIND"));
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, "Bytes in hex:") && screen_has(&screen, "[x] Bytes in hex, not a text") && screen_has(&screen, "bytes are two digits each") && !screen_has(&screen, "Whole words"));
+    e.key(code(KEY_ESC));
+    find(&mut e, "ffd8 ??");
+    assert_eq!(e.file().selection(), Some((3000, 3003)));
+    e.key(fmod(7, MOD_SHIFT));
+    assert_eq!(e.file().selection(), Some((4000, 4003))); // a line's end is a byte like others
+    e.key(fmod(7, MOD_SHIFT));
+    assert_eq!(e.file().selection(), Some((3000, 3003)));
+    e.key(fmod(7, MOD_ALT));
+    assert_eq!(e.file().selection(), Some((4000, 4003)));
+    // All of them replaced, one step for undo.
+    e.key(fmod(7, MOD_CTRL));
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, "Replace with the bytes:"));
+    e.key(enter());
+    typed(&mut e, "0?");
+    e.key(enter());
+    assert!(e.status().contains("DIALOG=REPLACE"));
+    e.key(ctrl('y'));
+    typed(&mut e, "00 01 02 03");
+    e.key(enter());
+    assert!(e.notice.as_ref().unwrap().starts_with("Replaced 2"), "{:?}", e.notice);
+    assert_eq!((bytes(&e).len(), &bytes(&e)[3000..3005]), (5002, &[0, 1, 2, 3, 0xE0][..]));
+    e.key(ctrl('u'));
+    assert_eq!(bytes(&e), data);
+    // Among the characters a text is asked for, and the last search of each kind is offered again.
+    e.key(code(KEY_TAB));
+    e.key(ctrl_code(KEY_HOME));
+    find(&mut e, "xyz");
+    assert_eq!(e.file().selection(), Some((88, 91)));
+    e.key(f(7));
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, "xyz") && screen_has(&screen, "[ ] Bytes in hex, not a text") && screen_has(&screen, "Whole words"));
+    e.key(code(KEY_ESC));
+    e.key(code(KEY_TAB));
+    e.key(f(7));
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, "ffd8 ??") && screen_has(&screen, "[x] Bytes in hex"));
+    e.key(code(KEY_ESC));
+    // An offset, one from here, a part of the file; what is none is said.
+    let go = |e: &mut Editor, text: &str| { e.key(fmod(8, MOD_ALT)); typed(e, text); e.key(enter()); e.file().cursor };
+    assert_eq!([go(&mut e, "1F"), go(&mut e, "0x100"), go(&mut e, "+10"), go(&mut e, "-0x20"), go(&mut e, "50%"), go(&mut e, "ffffff"), go(&mut e, "-ffffff")], [0x1F, 0x100, 0x110, 0xF0, 2500, 5000, 0]);
+    for wrong in ["", "x", "0x", "+", "+-1", "101%", "%", "12 3"] { assert_eq!(go(&mut e, wrong), 0); assert!(e.notice.as_ref().unwrap().starts_with("An offset in hex"), "{wrong}"); }
+    // Bytes found while the text is shown: the characters they are in.
+    let mut e = in_hex("жук".as_bytes());
+    find(&mut e, "b6 d1");
+    assert_eq!(e.file().selection(), Some((1, 3)));
+    e.key(fmod(4, MOD_SHIFT));
+    e.key(code(KEY_HOME));
+    e.key(fmod(7, MOD_SHIFT));
+    assert_eq!(e.file().selection(), Some((0, 4)));
+}
+
+#[test]
+fn the_mouse_among_bytes() {
+    let mut e = in_hex(&(0..200).collect::<Vec<u8>>());
+    // On the second digit of byte 18, then among the characters, then a drag over a row and a half.
+    e.pointer(10 + 2 * 3 + 1, 2, POINTER_LEFT, 0);
+    e.pointer(10 + 2 * 3 + 1, 2, 0, 0);
+    assert!(e.status().starts_with("HEX=12 SIDE=DIGITS HALF=1"), "{}", e.status());
+    e.key(chr('f'));
+    assert_eq!(bytes(&e)[18], 0x1F);
+    e.pointer(60 + 5, 1, POINTER_LEFT, 0);
+    assert!(e.status().starts_with("HEX=5 SIDE=CHARS "), "{}", e.status());
+    e.pointer(60 + 13, 2, POINTER_LEFT, 0);
+    e.pointer(60 + 13, 2, 0, 0);
+    assert_eq!(e.file().selection(), Some((5, 29)));
+    let (_, cells, _) = draw(&mut e, 80, 25);
+    let style = |x: usize, y: usize| cells[y * 80 + x].style;
+    assert!(style(60 + 5, 1) == CLASSIC.selected && style(10 + 5 * 3, 1) == CLASSIC.selected && style(60 + 4, 1) != CLASSIC.selected && style(60 + 12, 2) == CLASSIC.selected && style(60 + 13, 2) != CLASSIC.selected);
+    e.pointer(20, 5, 0, 1);
+    assert_eq!(e.file().cursor, 29 + 3 * 16);
+}
+
+#[test]
+fn a_large_file_by_its_bytes() {
+    let mut data = vec![0u8; 9 << 20];
+    data[5 << 20] = 0xAB;
+    let disk = OnDisk::new(&data);
+    let mut e = Editor::new(disk.window(), "ram:big.bin", false);
+    draw(&mut e, 80, 25);
+    assert!(e.status().contains("SIDE=DIGITS") && e.status().contains("BY=WINDOW"));
+    let began = std::time::Instant::now();
+    e.key(f(7));
+    typed(&mut e, "AB");
+    e.key(enter());
+    assert_eq!(e.file().selection(), Some((5 << 20, (5 << 20) + 1)));
+    typed(&mut e, "cd");
+    e.key(ctrl_code(KEY_END));
+    typed(&mut e, "ef");
+    draw(&mut e, 80, 25);
+    println!("round: found and changed in {:?}", began.elapsed());
+    data[5 << 20] = 0xCD;
+    data.push(0xEF);
+    assert!(bytes(&e) == data);
 }

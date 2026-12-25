@@ -10,10 +10,11 @@ use alloc::vec::Vec;
 
 /// A text or an expression to find, and how.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Query { pub text: String, pub case: bool, pub words: bool, pub regular: bool }
+pub struct Query { pub text: String, pub case: bool, pub words: bool, pub regular: bool, /** Bytes in hexadecimal (257-APP-0310). */ pub bytes: bool }
 
 impl Query {
     pub fn compile(&self) -> Result<Regex, Error> {
+        if self.bytes { return Regex::bytes(&self.text); }
         let options = Options { ignore_case: !self.case, whole_words: self.words };
         if self.regular { Regex::new(&self.text, options) } else { Regex::literal(&self.text, options) }
     }
@@ -25,7 +26,7 @@ pub struct Asking { pub regex: Regex, pub with: Replacement, /** Bytes from wher
 pub const ANSWERS: [&str; 4] = ["Yes", "No", "All", "Stop"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field { Find, With, Names, Within, Case, Words, Regular, Selection, Ask }
+enum Field { Find, With, Names, Within, Bytes, Case, Words, Regular, Selection, Ask }
 
 /// What the dialog is for: a search or a replacement in the text, or a search across files (257-APP-0287).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub struct Finder {
     /// Only in the selection; none where nothing is selected.
     pub selection: Option<bool>,
     pub ask: bool,
+    /// Bytes may be asked for: the file shows them.
+    pub hex: bool,
     at: Field,
     // What is wrong with the expression, or with the replacement.
     wrong: Option<(Field, Error)>,
@@ -63,7 +66,7 @@ impl Finder {
     pub fn new(purpose: Purpose, last: Option<&Query>, with: &str, selection: Option<bool>) -> Self {
         let query = last.cloned().unwrap_or_default();
         let new = Query { text: String::new(), ..query.clone() };
-        Self { purpose, find: line(&query.text), with: line(with), names: InputLine::new(), within: InputLine::new(), query, selection, ask: false, at: Field::Find, wrong: None, back: last.is_some() as usize, new, places: Vec::new() }
+        Self { purpose, find: line(&query.text), with: line(with), names: InputLine::new(), within: InputLine::new(), query, selection, ask: false, hex: false, at: Field::Find, wrong: None, back: last.is_some() as usize, new, places: Vec::new() }
     }
 
     /// Asks for a search across the files under `within` whose names match `names`.
@@ -74,7 +77,7 @@ impl Finder {
     pub fn query(&self) -> Query { Query { text: String::from(self.find.as_str()), ..self.query.clone() } }
     pub fn with(&self) -> &str { self.with.as_str() }
     /// The replacement as it is written: in an expression's `$1` and `\n` mean something.
-    pub fn replacement(&self, regex: &Regex, newline: &str) -> Result<Replacement, Error> { if self.query.regular { Replacement::new(self.with(), regex, newline) } else { Ok(Replacement::literal(self.with())) } }
+    pub fn replacement(&self, regex: &Regex, newline: &str) -> Result<Replacement, Error> { if self.query.bytes { Replacement::bytes(self.with()) } else if self.query.regular { Replacement::new(self.with(), regex, newline) } else { Ok(Replacement::literal(self.with())) } }
 
     /// What cannot be understood is said, with the cursor on it.
     pub fn wrong_in(&mut self, with: bool, error: Error) {
@@ -88,16 +91,17 @@ impl Finder {
     fn fields(&self) -> Vec<Field> {
         let mut fields = alloc::vec![Field::Find];
         match self.purpose { Purpose::Find => {} Purpose::Replace => fields.push(Field::With), Purpose::Across => fields.extend([Field::Names, Field::Within]) }
-        fields.extend([Field::Case, Field::Words, Field::Regular]);
+        if (self.hex || self.query.bytes) && self.purpose != Purpose::Across { fields.push(Field::Bytes); }
+        if !self.query.bytes { fields.extend([Field::Case, Field::Words, Field::Regular]); }
         if self.purpose == Purpose::Replace { if self.selection.is_some() { fields.push(Field::Selection); } fields.push(Field::Ask); }
         fields
     }
     fn set(&self, field: Field) -> bool {
-        match field { Field::Case => self.query.case, Field::Words => self.query.words, Field::Regular => self.query.regular, Field::Selection => self.selection == Some(true), Field::Ask => self.ask, _ => false }
+        match field { Field::Bytes => self.query.bytes, Field::Case => self.query.case, Field::Words => self.query.words, Field::Regular => self.query.regular, Field::Selection => self.selection == Some(true), Field::Ask => self.ask, _ => false }
     }
     fn toggle(&mut self, field: Field) {
         let option = match field {
-            Field::Case => &mut self.query.case, Field::Words => &mut self.query.words, Field::Regular => &mut self.query.regular, Field::Ask => &mut self.ask,
+            Field::Bytes => &mut self.query.bytes, Field::Case => &mut self.query.case, Field::Words => &mut self.query.words, Field::Regular => &mut self.query.regular, Field::Ask => &mut self.ask,
             Field::Selection => match &mut self.selection { Some(only) => only, None => return },
             _ => return,
         };
@@ -119,10 +123,12 @@ impl Finder {
             Code::Enter => return Told::Go,
             Code::Tab => self.step(if key.shift() { -1 } else { 1 }),
             Code::Up | Code::Down if self.at == Field::Find => {
+                // Bytes are not looked for across files.
+                let earlier: Vec<&Query> = earlier.iter().filter(|query| !query.bytes || self.purpose != Purpose::Across).collect();
                 let back = if key.code() == Code::Up { (self.back + 1).min(earlier.len()) } else { self.back.saturating_sub(1) };
                 if back != self.back {
                     if self.back == 0 { self.new = self.query(); }
-                    let query = if back == 0 { self.new.clone() } else { earlier[earlier.len() - back].clone() };
+                    let query = if back == 0 { self.new.clone() } else { (*earlier[earlier.len() - back]).clone() };
                     (self.find, self.query, self.wrong, self.back) = (line(&query.text), query, None, back);
                 }
             }
@@ -157,9 +163,9 @@ impl Finder {
         for field in fields {
             let here = field == self.at;
             if y >= inner.bottom() { break; }
-            let regular = self.query.regular;
+            let (regular, bytes) = (self.query.regular, self.query.bytes);
             if let Some(line) = self.written(field) {
-                let title = match field { Field::Find if regular => "Expression:", Field::Find => "Text:", Field::Names => "In the files named (*.txt *.md; empty: all):", Field::Within => "In the directory, and those in it:", _ => "Replace with:" };
+                let title = match field { Field::Find if bytes => "Bytes in hex:", Field::With if bytes => "Replace with the bytes:", Field::Find if regular => "Expression:", Field::Find => "Text:", Field::Names => "In the files named (*.txt *.md; empty: all):", Field::Within => "In the directory, and those in it:", _ => "Replace with:" };
                 grid.text_max(inner.x + 1, y, title, width, theme.dialog);
                 y += 1;
                 if y >= inner.bottom() { break; }
@@ -168,7 +174,7 @@ impl Finder {
                 // Its title is pressed as well.
                 self.places.push((y - 1, field));
             } else {
-                let name = match field { Field::Case => "Capital and small letters differ", Field::Words => "Whole words only", Field::Regular => "Regular expression", Field::Selection => "Only in the selection", _ => "Ask at each place" };
+                let name = match field { Field::Bytes => "Bytes in hex, not a text", Field::Case => "Capital and small letters differ", Field::Words => "Whole words only", Field::Regular => "Regular expression", Field::Selection => "Only in the selection", _ => "Ask at each place" };
                 grid.text_padded(inner.x + 1, y, &format!("[{}] {}", if self.set(field) { 'x' } else { ' ' }, name), width, if here { theme.selected } else { theme.dialog });
             }
             self.places.push((y, field));
@@ -182,6 +188,8 @@ impl Finder {
                 None => {
                     let regular = self.query.regular;
                     let hints = match self.at {
+                        Field::Find if self.query.bytes => ["Two digits a byte: 4D 5A 90; ?? is any byte", "Up, Down: earlier searches; Tab: the options"],
+                        Field::With if self.query.bytes => ["Two digits a byte: 4D 5A 90; empty: what is found goes", "Tab: the options"],
                         Field::Find if regular => [". [a-z] \\d \\w \\s ^ $ \\b ( ) | * + ? {2,5} \\n", "Up, Down: earlier searches; Tab: the options"],
                         Field::With if regular => ["$1 to $9: the ( ) of the expression; $0: all found", "\\n: a new line; \\t: a tab; \\$ and \\\\: the signs"],
                         Field::Find => ["Up, Down: earlier searches; Tab: the options", ""],

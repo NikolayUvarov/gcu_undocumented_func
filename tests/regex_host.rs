@@ -185,3 +185,34 @@ fn time_grows_with_the_text_only() {
         assert_eq!(Search::new(&regex).find(text.as_bytes(), 0, &mut || { asked += 1; asked == 3 }), Err(Stopped), "{pattern}");
     }
 }
+
+// --- bytes in hexadecimal (257-APP-0310) ----------------------------------------------------------------------------
+
+#[test]
+fn bytes_are_found_wherever_they_lie() {
+    use regex::{hexadecimal, Regex, Replacement, Search};
+    assert_eq!(hexadecimal("4D 5a90\n??"), Ok(vec![Some(0x4D), Some(0x5A), Some(0x90), None]));
+    assert_eq!(hexadecimal(" "), Ok(vec![]));
+    for (wrong, at) in [("4", 0), ("4D 5", 3), ("4 D", 0), ("4D ?", 3), ("4D ?A", 3), ("0x4D", 0), ("4D,5A", 2), ("жж", 0), ("4D 5ж", 3)] { assert_eq!(Regex::bytes(wrong).unwrap_err().at, at, "{wrong}"); }
+    assert_eq!(Replacement::bytes("4D ??").unwrap_err().at, 3);
+    let mut seed = 310u64;
+    let mut random = move |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 8) as usize % n };
+    // Those that make line ends and characters of several bytes, against every place compared.
+    let some = [0u8, b'\r', b'\n', 0xD0, 0xB6, 0xFF, b'a', b'A'];
+    let mut found = 0;
+    for _ in 0..20_000 {
+        let data: Vec<u8> = (0..random(40)).map(|_| some[random(8)]).collect();
+        let wanted: Vec<Option<u8>> = (0..1 + random(3)).map(|_| if random(5) == 0 { None } else { Some(some[random(8)]) }).collect();
+        let text: Vec<String> = wanted.iter().map(|byte| byte.map_or("??".into(), |byte| format!("{byte:02x}"))).collect();
+        let regex = Regex::bytes(&text.join([" ", ""][random(2)])).unwrap();
+        let (mut search, mut at) = (Search::new(&regex), 0);
+        let matches = |at: usize| at + wanted.len() <= data.len() && wanted.iter().zip(&data[at..]).all(|(want, byte)| want.is_none_or(|want| want == *byte));
+        loop {
+            let next = (at..data.len()).find(|&at| matches(at)).map(|at| (at, at + wanted.len()));
+            assert_eq!(search.find_in(&&data[..], at, &mut || false), Ok(next), "{text:?} in {data:?} from {at}");
+            let Some((_, end)) = next else { break };
+            (at, found) = (end, found + 1);
+        }
+    }
+    assert!(found > 10_000, "{found}");
+}
