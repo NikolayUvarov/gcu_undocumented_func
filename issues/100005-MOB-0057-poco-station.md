@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, B137 nine Wi-Fi logs, one 109 s delay, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, A138 nine Wi-Fi logs, 143 of 1403 posts without ACK, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -671,3 +671,13 @@ uptime without assigning a socket from timing alone. Count ACK and
 no ACK separately by Ethernet length at submission (through 128,
 512, 1200 and above 1200 bytes). Ignore discard, postpone, rejected
 offers and unknown completions for those counts. Record no frame data.
+
+### A138, 2026-12-25 UTC
+
+[Three relay pauses and the size counts](../docs/boards/poco-c40-wifi.md#a138-on-sd56-timed-tcp-repeats-and-wcn-completions-2026-12-25-utc).
+Nine Wi-Fi collections and six after restoration succeeded on one
+boot. The agent recovered from one timed-out result send. Observed
+143 no-ACK completions in 1,403 posts. TCP repeat times matched
+two WCN post times to within 0.5 ms. Sent e03ee2205 and 6961811f0 to
+NET for 000-NET-0141, cb0267826 to EFF. Radio losses and AP rejoin
+remain open.
