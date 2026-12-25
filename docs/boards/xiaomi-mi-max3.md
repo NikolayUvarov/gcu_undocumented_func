@@ -2297,6 +2297,13 @@ clock and UTC as the cross-check. Keep the same delay plus
 3.5 to 5.9 s windows. The recorded 2026-12-24 and 2026-12-25
 results retain their original primary clock.
 
+The [v2 host observer](../../tools/nitrogen_probe/README.md#read-the-android-return-time)
+pairs seven uptime readings across both clocks. A synthetic 1.4 s
+wall-clock shift between send and return gives a raw median of
+43.395 s and UTC 44.800 s with a 5 ms polling bracket
+(`python3 -B tools/nitrogen_probe/test_return_timing.py`). This is a
+host fixture for the next observation, not another handset run.
+
 ### Previous console on stock Android, 2026-12-25
 
 [100005-PRT-0025](../../issues/100005-PRT-0025-a-log-that-outlives-the-restart-on-nitrogen.md).
