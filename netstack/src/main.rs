@@ -374,7 +374,7 @@ fn sockets_in<'a>(links: &'a mut [Option<Link>; CARDS], lo: &'a mut Lo, link: us
 }
 
 struct Stack {
-    links: [Option<Link>; CARDS], tried: [u64; CARDS], turn: turn::Turn<CARDS>,
+    links: [Option<Link>; CARDS], tried: [Option<u64>; CARDS], turn: turn::Turn<CARDS>,
     // The minute of the cards' last counts, and each card's frames taken, refused and visits passed over then (801-NET-0093).
     minute: u64, counted: [(Tally, [u64; 3]); CARDS],
     slots: [Option<Slot>; SOCKETS], generations: [u32; SOCKETS], waiting: Vec<Waiting>, closing: Vec<(usize, SocketHandle, u64)>,
@@ -486,7 +486,7 @@ impl Link {
 
 impl Stack {
     fn new() -> Self {
-        Self { links: [const { None }; CARDS], tried: [0; CARDS], turn: turn::Turn::new(), minute: 0, counted: [(Tally::default(), [0; 3]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
+        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), minute: 0, counted: [(Tally::default(), [0; 3]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
                sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
     }
 
@@ -667,8 +667,8 @@ impl Stack {
         while let Some(visit) = self.turn.next(now_ms()) {
             let (index, now) = (visit.index, visit.started_ms);
             let deadline = CardDeadline { index, deadline: Deadline::after(now, visit.remaining_ms) };
-            if self.links[index].is_none() && now.saturating_sub(self.tried[index]) >= 1000 {
-                self.tried[index] = now; self.links[index] = Link::new(index, deadline, self.name.options());
+            if self.links[index].is_none() && turn::look(self.tried[index], now) {
+                self.tried[index] = Some(now); self.links[index] = Link::new(index, deadline, self.name.options());
                 if self.off & 1 << index != 0 && self.links[index].is_some() {
                     self.take_out(index);
                     mind::println!("[NETSTACK] CARD {} OUT OF USE FROM ITS START", index);
