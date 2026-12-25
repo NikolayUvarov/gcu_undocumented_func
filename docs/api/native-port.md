@@ -74,6 +74,7 @@ A recorder may split its work in two ways.
   - A program the owner names in `data/memory.conf` may start workers: the loader then starts it with `SPAWN_WORKERS`. One that asks `more::WORKER` in its request note may start a single one (000-KRN-0448).
   - At most one live worker per online CPU, and two on a machine with one CPU.
   - A worker ends when its creator ends.
+  - `mind::apart` has one read a file from outside with nothing but its bytes (259-APP-0335); `calc` is the example.
 
 What each grant does when it is passed on, read from the services' code at this revision:
 

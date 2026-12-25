@@ -2,7 +2,7 @@
 
 **Type:** defect, tools · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
 
-The eleventh step of [259](../issues/259-spreadsheet.md), after [`calc` for scripts](259-APP-0298-calc-for-scripts.done), where the defect was found.
+The eleventh step of [259](259-spreadsheet.done), after [`calc` for scripts](259-APP-0298-calc-for-scripts.done), where the defect was found.
 
 ## Problem
 

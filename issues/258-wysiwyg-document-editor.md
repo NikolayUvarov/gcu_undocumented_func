@@ -67,4 +67,4 @@
 
 ## Related
 
-[257](../issues-done/257-full-text-editor.done) (the text editor: keys, search, spell checking), [256](256-graphical-web-browser-current-standards-only.md) (fonts and shaping), [259](259-spreadsheet.md) (tables, and a sheet embedded in a document).
+[257](../issues-done/257-full-text-editor.done) (the text editor: keys, search, spell checking), [256](256-graphical-web-browser-current-standards-only.md) (fonts and shaping), [259](../issues-done/259-spreadsheet.done) (tables, and a sheet embedded in a document).

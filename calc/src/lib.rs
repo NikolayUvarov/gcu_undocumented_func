@@ -1,4 +1,4 @@
-//! `calc`, the spreadsheet (issues/259-spreadsheet.md): what it computes (259-APP-0288), its screen (259-APP-0289) and its
+//! `calc`, the spreadsheet (issues-done/259-spreadsheet.done): what it computes (259-APP-0288), its screen (259-APP-0289) and its
 //! files (259-APP-0291).
 //! Everything but the program's main builds on the host and is tested there (tests/calc_host.rs, tests/calc_screen_host.rs).
 #![no_std]
@@ -40,6 +40,8 @@ pub mod script;
 pub mod sieve;
 pub mod text_form;
 pub mod value;
+pub mod waiting;
+pub mod wire;
 pub mod work;
 pub mod xlsx;
 pub mod xlsx_charts;

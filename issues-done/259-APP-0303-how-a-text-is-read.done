@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.5, MC-12.1, MC-12.3
 
-The fourteenth step of [259](../issues/259-spreadsheet.md), after [`calc`'s files](259-APP-0291-calc-opens-and-saves-files.done) and [`calc` for scripts](259-APP-0298-calc-for-scripts.done).
+The fourteenth step of [259](259-spreadsheet.done), after [`calc`'s files](259-APP-0291-calc-opens-and-saves-files.done) and [`calc` for scripts](259-APP-0298-calc-for-scripts.done).
 
 ## Problem
 

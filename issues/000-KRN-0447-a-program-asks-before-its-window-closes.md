@@ -2,7 +2,7 @@
 
 **Type:** libmind, `window.wit` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — · **Roadmap:** G / 257, 259 · **Constitution:** MC-2.10, MC-12.4
 
-**Asked by:** APP, for [257](../issues-done/257-full-text-editor.done) and [259](259-spreadsheet.md)
+**Asked by:** APP, for [257](../issues-done/257-full-text-editor.done) and [259](../issues-done/259-spreadsheet.done)
 
 ## Problem
 

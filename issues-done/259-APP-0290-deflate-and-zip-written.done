@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1
 
-The third step of [259](../issues/259-spreadsheet.md): an `.ods` file is a ZIP archive, and `libmind` could only read one.
+The third step of [259](259-spreadsheet.done): an `.ods` file is a ZIP archive, and `libmind` could only read one.
 
 ## Problem
 

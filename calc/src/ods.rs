@@ -245,6 +245,8 @@ impl Read {
                     if tag.attribute("print-ranges").is_some() { note(&mut self.left, "areas to print"); }
                     if !tag.empty { self.table = Some(Table { sheet, look: Look::default(), column: 0, row: 0, mapped: BTreeMap::new(), by_column: Vec::new(), ruled: false }); self.sheet(&mut reader)?; }
                 }
+                // All versions there are begin so, and 1.0 and 1.1 need not say theirs.
+                Event::Start(tag) if tag.name == b"office:document-content" => if said(&tag, "version").is_some_and(|version| version.split('.').next() != Some("1")) { note(&mut self.left, "what is new in its version of OpenDocument"); },
                 Event::Start(tag) if tag.name == b"table:database-ranges" => if !tag.empty { self.areas = filters::read(&mut reader); },
                 Event::Start(tag) => if !self.other(&mut reader, &tag) { self.sheets.start(&tag); self.named(&tag); },
                 Event::End(name) => self.sheets.end(name),

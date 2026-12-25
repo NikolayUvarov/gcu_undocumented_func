@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.5, MC-12.1, MC-12.3
 
-The fifteenth step of [259](../issues/259-spreadsheet.md), after [how cells look](259-APP-0293-how-cells-look.done) and [`calc`'s buttons](000-APP-0304-dialog-buttons-take-a-press.done).
+The fifteenth step of [259](259-spreadsheet.done), after [how cells look](259-APP-0293-how-cells-look.done) and [`calc`'s buttons](000-APP-0304-dialog-buttons-take-a-press.done).
 
 ## Problem
 

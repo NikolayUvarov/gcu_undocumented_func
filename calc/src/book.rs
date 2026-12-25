@@ -90,6 +90,12 @@ impl Sheet {
     /// How many columns and rows from the first have something.
     pub fn used(&self) -> (u32, u32) { (self.columns.iter().rposition(|column| !column.is_empty()).map_or(0, |last| last as u32 + 1), self.columns.iter().filter_map(Column::last).map(|row| row + 1).max().unwrap_or(0)) }
     fn cell(&self, column: u32, row: u32) -> Option<&Cell> { self.columns.get(column as usize)?.get(row) }
+    /// A column's cells as another book had them, their values with them; it has none here yet.
+    pub(crate) fn lay(&mut self, column: u32, cells: Column) {
+        for (&row, cell) in cells.iter() { if let Some(formula) = &cell.formula { self.run(column, row, formula); } }
+        if self.columns.len() <= column as usize { self.columns.resize_with(column as usize + 1, Column::new); }
+        self.columns[column as usize] = cells;
+    }
     fn cell_mut(&mut self, column: u32, row: u32) -> Option<&mut Cell> { self.columns.get_mut(column as usize)?.get_mut(row) }
 
     fn unrun(&mut self, column: u32, row: u32) {

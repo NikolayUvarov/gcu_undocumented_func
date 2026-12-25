@@ -92,6 +92,8 @@ mod tui;
 mod util;
 #[path = "../calc/src/value.rs"]
 mod value;
+#[path = "../calc/src/waiting.rs"]
+mod waiting;
 #[path = "../calc/src/work.rs"]
 mod work;
 #[path = "../libmind/src/xml.rs"]
@@ -583,6 +585,7 @@ fn leaving() {
 
 fn menu(screen: &mut Screen, menu: usize, item: usize) -> Outcome { screen.menu.open = true; (screen.menu.menu, screen.menu.item) = (menu, item); enter(screen) }
 fn enter(screen: &mut Screen) -> Outcome { screen.key(Key(event(KEY_ENTER, '\n' as u32, 0))) }
+fn first(bytes: &[u8], reading: csv::Reading, locale: Locale) -> Result<files::Parsed, String> { files::first(bytes, locale, reading, text_form::SHOWN as u32).map_err(String::from) }
 /// The program's part of an answer: files in memory.
 fn disk(screen: &mut Screen, disk: &mut BTreeMap<String, Vec<u8>>, mut outcome: Outcome) -> Outcome {
     if let Outcome::Save { path, sure } = outcome {
@@ -594,7 +597,9 @@ fn disk(screen: &mut Screen, disk: &mut BTreeMap<String, Vec<u8>>, mut outcome: 
     }
     match outcome {
         Outcome::Open(path) => match disk.get(&path).map(|bytes| files::open(bytes, &path, false, Locale::default(), Default::default())) { Some(Ok(opened)) => screen.opened(opened), Some(Err(why)) => screen.refused(why.into()), None => screen.refused("none".into()) },
-        Outcome::Read(path) => match disk.get(&path) { Some(bytes) => screen.text(bytes.clone()), None => screen.refused("none".into()) },
+        Outcome::Read(path) => match disk.get(&path) { Some(bytes) => screen.text(first(bytes, screen.reading(), screen.work.book.locale)), None => screen.refused("none".into()) },
+        Outcome::First(reading) => { let rows = first(&disk[&screen.file.path], reading, screen.work.book.locale); screen.first(rows); }
+        Outcome::ReadSo(reading) => match files::open(&disk[&screen.file.path], &screen.file.path, screen.file.read_only, screen.work.book.locale, reading) { Ok(opened) => screen.opened(opened), Err(why) => screen.refused(why.into()) },
         Outcome::List(dir) => screen.listed(&dir, disk.keys().filter_map(|path| path.strip_prefix(&dir)).map(|name| chooser::Entry { name: name.trim_start_matches('/').into(), dir: false }).collect()),
         other => return other,
     }
@@ -755,6 +760,9 @@ fn a_text_is_read_another_way() {
     let (mut s, mut files) = (new(), BTreeMap::new());
     s.root = "ram:".into();
     let another = |s: &mut Screen, files: &mut BTreeMap<String, Vec<u8>>| { press(s, f(9)); for _ in 0..5 { press(s, KEY_DOWN); } let outcome = enter(s); disk(s, files, outcome) };
+    // A key in the dialog, whose rows the program reads.
+    let go = |s: &mut Screen, files: &mut BTreeMap<String, Vec<u8>>, code: u16| { let outcome = press(s, code); disk(s, files, outcome) };
+    let sign = |s: &mut Screen, files: &mut BTreeMap<String, Vec<u8>>, c: char| { let outcome = s.key(letter(c, 0)); disk(s, files, outcome) };
     // Only a text has another way.
     another(&mut s, &mut files);
     assert!(s.status().contains("WRONG=only a text, such as a .csv file"), "{}", s.status());
@@ -765,16 +773,17 @@ fn a_text_is_read_another_way() {
     another(&mut s, &mut files);
     assert!(s.status().ends_with("DIALOG=TEXT") && seen(&mut s, "How the text is read") && seen(&mut s, "◄ KOI8-R"), "{}", s.status());
     // Down to the sign, which is the one once it is typed; the rows under it follow.
-    press(&mut s, KEY_DOWN);
-    typed(&mut s, "~");
+    go(&mut s, &mut files, KEY_DOWN);
+    sign(&mut s, &mut files, '~');
     assert!(seen(&mut s, "◄ the sign below") && seen(&mut s, "Кофе│1,5 │2026-03-04"), "{:#?}", draw(&mut s, 80, 25).0);
-    for _ in 0..2 { press(&mut s, KEY_DOWN); }
-    press(&mut s, KEY_RIGHT);
+    for _ in 0..2 { go(&mut s, &mut files, KEY_DOWN); }
+    go(&mut s, &mut files, KEY_RIGHT);
     assert!(seen(&mut s, "Кофе│ 1.5│2026-03-04") && seen(&mut s, "Чай │2.25│24/12/2026"), "{:#?}", draw(&mut s, 80, 25).0);
-    press(&mut s, KEY_DOWN);
-    press(&mut s, KEY_RIGHT);
+    go(&mut s, &mut files, KEY_DOWN);
+    go(&mut s, &mut files, KEY_RIGHT);
     assert!(seen(&mut s, "Кофе│ 1.5│2026-04-03") && seen(&mut s, "Чай │2.25│2026-12-24"), "{:#?}", draw(&mut s, 80, 25).0);
-    enter(&mut s);
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
     assert!(s.status().contains("SHOWN=Кофе") && s.status().contains("SAID=Text parted by the sign ~, in KOI8-R"), "{}", s.status());
     assert_eq!((*s.work.book.value(at("B2"))).clone(), Value::Number(2.25));
     // It is written with the same signs, in UTF-8; the dialog knows how it was read, and how it is written since.
@@ -789,18 +798,21 @@ fn a_text_is_read_another_way() {
     // The mouse: the right half of a line is the next choice; the sheet stays till Enter.
     let (lines, ..) = draw(&mut s, 80, 25);
     let y = lines.iter().position(|line| line.contains("Encoding")).unwrap();
-    s.pointer(50, y, POINTER_LEFT, 0, 0);
+    let outcome = s.pointer(50, y, POINTER_LEFT, 0, 0);
+    assert!(matches!(outcome, Outcome::First(_)));
+    disk(&mut s, &mut files, outcome);
     s.pointer(50, y, 0, 0, 0);
     assert!(seen(&mut s, "UTF-16 LE"));
     // What cannot be read so stays in the dialog and says why.
-    press(&mut s, KEY_UP);
-    press(&mut s, KEY_BACKSPACE);
+    go(&mut s, &mut files, KEY_UP);
+    go(&mut s, &mut files, KEY_BACKSPACE);
     assert!(seen(&mut s, "type the sign between the cells"), "{:#?}", draw(&mut s, 80, 25).0);
-    enter(&mut s);
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
     assert!(s.status().contains("DIALOG=TEXT"), "{}", s.status());
-    typed(&mut s, "\"");
+    sign(&mut s, &mut files, '"');
     assert!(seen(&mut s, "quotes are around a cell"));
-    press(&mut s, KEY_ESC);
+    go(&mut s, &mut files, KEY_ESC);
     assert!(s.status().contains("AT=B2 SELECTED=B2 SHOWN=2.25") && !s.status().contains("DIALOG="), "{}", s.status());
     // A changed book is asked about first.
     typed(&mut s, "9\n");
@@ -811,7 +823,9 @@ fn a_text_is_read_another_way() {
     assert_eq!(outcome, Outcome::Read("ram:odd.csv".into()));
     disk(&mut s, &mut files, outcome);
     assert!(s.status().contains("DIALOG=TEXT") && s.work.modified());
-    enter(&mut s);
+    let outcome = enter(&mut s);
+    assert!(matches!(outcome, Outcome::ReadSo(_)));
+    disk(&mut s, &mut files, outcome);
     assert!(!s.work.modified() && !s.status().contains("DIALOG="), "{}", s.status());
     // A workbook has no such things to say.
     let refused = files::open(&std::fs::read("tests/data/calc/libreoffice.ods").unwrap(), "a.csv", false, Locale::default(), csv::Reading { comma: Some(true), ..Default::default() });
@@ -1837,6 +1851,25 @@ fn what_a_script_asks_for() {
 }
 
 // A press on words of the screen, the lowest of them, and the button let go.
+/// While a worker reads a file it is said which, and a press or Esc stops it.
+#[test]
+fn a_file_that_takes_long_can_be_stopped() {
+    let mut s = new();
+    let mut cells = vec![Cell::BLANK; 80 * 25];
+    let mut waiting = waiting::Waiting::default();
+    for (name, shown) in [("a.ods", "a.ods is being read".to_string()), (&*format!("{}таблица.xlsx", "x".repeat(300)), format!("…{}таблица.xlsx is being read", "x".repeat(35)))] {
+        let mut grid = Grid::new(&mut cells, 80, 25);
+        s.draw(&mut grid, &CLASSIC);
+        waiting.draw(&mut grid, name, 12, &CLASSIC);
+        let lines: Vec<String> = cells.chunks(80).map(|row| row.iter().map(|cell| cell.ch).collect()).collect();
+        for words in [&*shown, "12 s", "[ Esc: stop ]"] { assert!(lines.iter().any(|line| line.contains(words)), "{words}: {lines:#?}"); }
+        let y = lines.iter().position(|line| line.contains("Esc: stop")).unwrap();
+        let x = lines[y][..lines[y].find("Esc: stop").unwrap()].chars().count();
+        assert!(waiting.press(x, y) && !waiting.press(x, y - 1) && !waiting.press(2, y));
+    }
+    assert!(waiting.key(key(KEY_ESC, 0)) && !waiting.key(key(KEY_ENTER, 0)) && !waiting.key(letter('q', 0)));
+}
+
 fn on(s: &mut Screen, words: &str) -> Outcome {
     let (screen, ..) = draw(s, 80, 25);
     let (x, y) = screen.iter().enumerate().rev().find_map(|(y, line)| line.find(words).map(|at| (line[..at].chars().count() + 1, y))).unwrap_or_else(|| panic!("no {words}: {screen:#?}"));
@@ -1918,8 +1951,10 @@ fn dialogs_are_answered_by_the_mouse() {
     assert_eq!((shown(&s, "A1").as_str(), s.status().contains("DIALOG")), ("a~b", false));
     ask(&mut s, &mut files);
     on(&mut s, "Another sign:");
-    typed(&mut s, "~");
-    on(&mut s, "[ Read it so ]");
+    let outcome = s.key(letter('~', 0));
+    disk(&mut s, &mut files, outcome);
+    let outcome = on(&mut s, "[ Read it so ]");
+    disk(&mut s, &mut files, outcome);
     assert_eq!((shown(&s, "B2").as_str(), s.status().contains("DIALOG")), ("2", false));
     // A filter's conditions and its ticks.
     let mut s = new();

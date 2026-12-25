@@ -10,7 +10,7 @@ use crate::chooser::{join, parent, same, Chooser, Chosen, Entry as Name};
 use crate::csv::Reading;
 use crate::entry::Entry;
 use crate::face::{colour_name, readable, shade, Face, Side, COLOURS};
-use crate::files::{self, File, Kind, Opened};
+use crate::files::{self, File, Kind, Opened, Parsed};
 use crate::form::{Form, Told};
 use crate::format::{Colour, Format};
 use crate::formula::{column_name, read_range, sheet_prefix, Area, At, COLUMNS, ROWS};
@@ -38,7 +38,8 @@ pub enum Outcome { Redraw, Ignored, Quit, /** This chart is shown in a window; i
     /** The book is written to this path as [`Screen::bytes`], then [`Screen::saved`]; if it is not `sure` and there is such a file, [`Screen::exists`] instead. */
     Save { path: String, sure: bool },
     /** This file is read and given to [`Screen::opened`]. */ Open(String),
-    /** The bytes of this file are given to [`Screen::text`]. */ Read(String),
+    /** The first rows of this file, a text, are given to [`Screen::text`] as [`Screen::reading`] says. */ Read(String),
+    /** The same rows read so, given to [`Screen::first`]. */ First(Reading), /** All of that file read so, for [`Screen::opened`] or [`Screen::refused`]. */ ReadSo(Reading),
     /** The names in this directory are given to [`Screen::listed`]. */ List(String) }
 
 /// What follows once a changed book was saved or given up.
@@ -171,7 +172,7 @@ impl Screen {
     /// The time it is, in days: TODAY and NOW are computed again, and RAND.
     pub fn time(&mut self, now: f64) { self.ask_time = false; self.work.book.refresh(now); self.work.version += 1; }
     /// The program could not do what was asked.
-    pub fn refused(&mut self, why: String) { self.say(false, why); }
+    pub fn refused(&mut self, why: String) { if let Some(Dialog::Text(form)) = &mut self.dialog { form.refuse(why); } else { self.say(false, why); } }
 
     fn show_sheet(&mut self, sheet: u32) {
         if sheet == self.sheet() { return; }
@@ -826,11 +827,14 @@ impl Screen {
         match chosen { Chosen::List(dir) => Outcome::List(dir), Chosen::Open(path) => self.then(Then::Open(path)), Chosen::Nothing | Chosen::Cancel => Outcome::Redraw }
     }
 
-    /// The bytes of the text the book is from, asked for with [`Outcome::Read`].
-    pub fn text(&mut self, bytes: Vec<u8>) { self.dialog = Some(Dialog::Text(Box::new(TextForm::new(bytes, self.file.reading, self.work.book.locale)))); }
-    fn read_so(&mut self, mut form: Box<TextForm>) {
-        match form.reading().and_then(|reading| files::open(&form.bytes, &self.file.path, self.file.read_only, self.work.book.locale, reading)) { Ok(opened) => self.opened(opened), Err(why) => { form.refuse(why); self.dialog = Some(Dialog::Text(form)); } }
-    }
+    /// How the text the book is from was read.
+    pub fn reading(&self) -> Reading { self.file.reading }
+    /// The first rows of that text, asked for with [`Outcome::Read`]: another way is asked for.
+    pub fn text(&mut self, first: Result<Parsed, String>) { self.dialog = Some(Dialog::Text(Box::new(TextForm::new(first, self.file.reading, self.work.book.locale)))); }
+    /// The same read as the dialog says now, asked for with [`Outcome::First`].
+    pub fn first(&mut self, first: Result<Parsed, String>) { if let Some(Dialog::Text(form)) = &mut self.dialog { form.show(first); } }
+    /// Whether it is still being asked, and that text needed.
+    pub fn asks_how(&self) -> bool { matches!(self.dialog, Some(Dialog::Text(_))) }
 
     /// Another book is shown, with nothing to undo.
     pub fn opened(&mut self, opened: Opened) {
@@ -938,7 +942,14 @@ impl Screen {
                 _ => { list.key(key, ruling::ALL.len(), height); self.dialog = Some(Dialog::Conditions(list)); }
             },
             Some(Dialog::Sieve(mut sieve)) => { let chosen = sieve.key(key); self.sieve_done(sieve, chosen); }
-            Some(Dialog::Text(mut form)) => match form.key(key) { Told::Nothing => self.dialog = Some(Dialog::Text(form)), Told::Cancel => {} Told::Go => self.read_so(form) },
+            Some(Dialog::Text(mut form)) => match form.key(key) { 
+                Told::Cancel => {}
+                told => {
+                    let outcome = match form.reading() { Ok(reading) if told == Told::Go => Outcome::ReadSo(reading), _ => form.next().map_or(Outcome::Redraw, Outcome::First) };
+                    self.dialog = Some(Dialog::Text(form));
+                    return outcome;
+                }
+            },
             Some(Dialog::Choose(mut chooser)) => match chooser.key(key) { Chosen::Nothing => self.dialog = Some(Dialog::Choose(chooser)), chosen => return self.chosen(chosen) },
             Some(Dialog::Unsaved(mut selected)) => match buttons_key(key, &mut selected, 3) {
                 Some(Some(0)) => return self.save(),
@@ -1082,7 +1093,7 @@ impl Screen {
         let (list, len) = match &mut self.dialog {
             Some(Dialog::Form(_, form)) => return if pressed && form.press(x, y) { Outcome::Redraw } else { Outcome::Ignored },
             Some(Dialog::Sieve(sieve)) => return if sieve.pointer(x, y, pressed, wheel) { Outcome::Redraw } else { Outcome::Ignored },
-            Some(Dialog::Text(form)) => return if pressed && form.press(x, y) { Outcome::Redraw } else { Outcome::Ignored },
+            Some(Dialog::Text(form)) => return if pressed && form.press(x, y) { form.next().map_or(Outcome::Redraw, Outcome::First) } else { Outcome::Ignored },
             Some(Dialog::Help | Dialog::Left) if pressed => { self.dialog = None; return Outcome::Redraw; }
             Some(Dialog::Choose(chooser)) => {
                 let Some(chosen) = chooser.pointer(x, y, pressed, wheel) else { return Outcome::Ignored };
