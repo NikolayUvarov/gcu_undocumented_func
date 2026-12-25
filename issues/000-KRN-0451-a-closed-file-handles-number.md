@@ -22,9 +22,17 @@ The count goes round after 16,777,216 uses of one slot. A `File` held that long 
 
 ## Acceptance criteria
 
-- [ ] A host test of the table: a closed number names nothing, whoever closed it, also when its slot holds another file.
+- [x] A host test of the table: a closed number names nothing, whoever closed it, also when its slot holds another file.
 - [ ] `check files` in QEMU, on both architectures: a file removed while it is open can neither be read nor written through its old handle once another file is open, and dropping that handle leaves the other one open. With the service before, the same check fails.
 - [ ] The files suites pass on both architectures.
+
+## Progress, 2026-12-25
+
+Made on `claude/000-KRN-0446-a-windows-size-before-its-title` (0dbc295cb9): `vfs_server/src/handles.rs`, `tests/vfs_handles_host.rs` (4 tests), and the row "a removed file's handle" of `check files`.
+
+- **The service before, the new check** (this session's container, x86-64, QEMU 8.2.2, TCG): the check fails with "the removed file's handle wrote into the next file". So what was read from the code happens.
+- **The service with the change, the same image otherwise:** the row passes, "refused; the next file kept its own", and with it the whole `bench` suite.
+- **On x32,** "x86: keys, shell, tools" passed at 0dbc295cb9 in 994 s, the row among its checks.
 
 ## Related
 
