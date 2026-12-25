@@ -2334,8 +2334,16 @@ console and pmsg at 0xb0200000, with zero ECC. This explains how a
 bound driver could coexist with no node. It does not establish the
 address on the running handset or survival over a reset.
 
-Before another reboot, the missing evidence is a local, owner-approved
-LAST KMSG check for the actual attachment address, size and ECC, and
-whether the console ends in the Android session that requested
-bootloader entry before the trial. Keep the boot identifier private and
-check it has not changed. No candidate address is enabled for writing.
+The owner allowed one local `adb -s "$serial" bugreport "$private/one.zip"`
+at 17:12 UTC. Comparing the hash of `/proc/sys/kernel/random/boot_id`
+before and after matched the saved Android return. There was no
+LAST KMSG section heading in the main text in the checked formats.
+The ZIP directory contained exactly one separate previous-console
+name matching last_kmsg or console-ramoops with an optional numeric
+suffix. The checker missed the standalone member, and both the local
+copy and the handset's matching archive and dumpstate log were deleted
+without reading its contents. File metadata alone cannot establish
+that the console has bytes, which boot they belong to, or the physical
+layout. Do not infer that RAM was cleared. A later check must handle
+a standalone member before looking for an inline section. No private
+report or console bytes are retained. No address is enabled for writing.
