@@ -13,13 +13,16 @@ Measured on 2026-12-25 on LEG9 (WSL2, Linux 6.6.87.2-microsoft-standard-WSL2, cl
 | 75 s, 04:09 UTC (the coordinating session) | — | 75.014 s | 78.797 s | 0.9520 |
 
 - **The processor's counter runs at 3072.0 MHz** by `CLOCK_MONOTONIC_RAW` over 34 s (`rdtsc`), and at 3227.9 MHz by `CLOCK_MONOTONIC`.
-- **The kernel's `tick` (`adjtimex` with `modes` 0) is not a fixed wrong value.** It changed 17 times in 95 s, between 9188 and 10241 (10000 is right), in a pattern that repeats about every 33 s. A single reading says little: 9538 and 9387 were read minutes apart.
+- **The kernel's `tick` (`adjtimex` with `modes` 0) is not a fixed wrong value.** It changed 17 times in 95 s, between 9188 and 10241 (10000 is right), in a pattern that repeats about every 33 s. A single reading says little: 9538 and 9387 were read minutes apart. The coordinating session, in 70 s of its own, saw it change five times, all between 9522 and 9526, so the swing is not always as wide.
 - **It is not new.** `journalctl | grep 'Clock change detected'` (systemd-resolved) counts 1640 on 2026-12-22, 2197 on the 23rd, 1779 on the 24th; the first is of 2026-08-11.
-- `systemd-timesyncd` is active in the distribution, and `/dev/ptp_hyperv` is there.
+- `systemd-timesyncd` is active in the distribution and polls every 32 s; `/dev/ptp_hyperv` is there.
+- **Windows' own clock is behind internet time**, by 0.88 s at 04:18 UTC (the coordinating session: `w32tm /stripchart` against ntp.ubuntu.com, three samples, +0.887, +0.883 and +0.885 s). Windows' time service (`w32time`) is stopped.
 
 ## What is not known
 
-What writes the `tick`. A guess: two programs correct the same kernel clock, `systemd-timesyncd` here and another in WSL's own system distribution, each undoing the other. It was not looked into.
+- **What writes the `tick`.** Inferred, not seen: two sources disagree. `systemd-timesyncd` steps Linux to internet time, and a second program pulls it back towards Windows' clock, through `/dev/ptp_hyperv`. No such program is in the distribution's process list. It may run in WSL's own system distribution, which could not be looked into: `wsl --system` is refused there, as GUI applications are disabled (WSL 2.6.1).
+- **Why a step is 1.6 s** when Windows is only 0.88 s behind.
+- **Whether the steps stop once Windows' clock is right.** Not tried.
 
 ## What it does to tests and figures
 
