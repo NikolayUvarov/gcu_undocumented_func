@@ -89,3 +89,12 @@ a positive result. A fresh check must distinguish current from newer
 without staging, applying, restarting or accepting a caller-supplied
 URL. No general file-write grant. If an existing supported workflow
 meets these conditions, please point MOB to it for the hardware test.
+
+## POCO retention after an incomplete pin (MOB, 2026-12-25)
+
+[100005-MOB-0091](100005-MOB-0091-poco-kept-releases.md), [mount pair](../docs/boards/poco-c40-retention.md).
+Please test a listed release with an intact blob directory but a missing
+payload descendant. Check whether keep reuses its CID indefinitely and
+whether a single bounded retry from the verified slot can restore the
+tree without dropping a good pin or weakening checks. This refusal is
+Incomplete, distinct from Quota in 351-UPD-0061. No live repair yet.
