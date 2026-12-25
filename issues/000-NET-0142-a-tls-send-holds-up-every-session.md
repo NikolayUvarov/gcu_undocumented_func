@@ -24,7 +24,8 @@ No program changes: all 20 clients handle `again`.
 ## Acceptance criteria
 
 - [x] Host tests of what is held: order, bound, errors (`tests/tls_held_host.rs`).
-- [ ] QEMU: a peer that takes no bytes for 8 s; another program's session is served meanwhile; every byte and the close_notify arrive though the client ends right after its last send. The check fails with the service before the change.
+- [x] QEMU, x86-64 (this session's container, TCG): a peer that takes no bytes for 8 s; another program's session was served in 0.7 s meanwhile; all 1,500,000 bytes and the close_notify arrived though the client ends right after its last send. `tls_held_send_check` in the `tls` suite, with `webcheck --push`.
+- [ ] The check fails with the service before the change, and with one that answers `close` at once.
 - [ ] The network groups pass on x86-64 and aarch64.
 - [ ] On the POCO: a stop longer than 5 s no longer ends a send. MOB's run.
 

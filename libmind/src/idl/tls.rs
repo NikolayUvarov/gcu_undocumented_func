@@ -36,6 +36,10 @@
 //! server holds up no other session, its owner's included. `send`, `receive` and `export` answer `again` until the
 //! handshake is done. The `connect` calls of 1.x are gone: a 1.x client is refused (a client of another major).
 //! `libmind`'s `mind::tls` keeps the waiting shape for a program that wants it, on the program's side.
+//!
+//! 2.1 (000-NET-0142): nor does `send` wait for a peer that takes nothing. 2.0 did, for up to 5 s, all other sessions
+//! with it, and then failed. What TCP does not take at once stays in the session, up to 4 KiB and one record more, and
+//! goes out by itself; with more held, `send` answers `again`, and how long that may go on is the client's to say.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -45,7 +49,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:tls";
-pub const VERSION: (u8, u8, u8) = (2, 0, 0);
+pub const VERSION: (u8, u8, u8) = (2, 1, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed. `certificate`: the server certificate is not valid for the name or not trusted;
@@ -154,7 +158,8 @@ pub fn connected(endpoint: Endpoint, session: u32) -> Result<core::result::Resul
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Peer as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
-/// Encrypts and sends `data`; returns how many bytes were taken.
+/// Encrypts and sends `data`; returns how many bytes were taken: all, or `again` while the session holds more than
+/// 4 KiB that TCP has not taken (2.1).
 pub fn send(endpoint: Endpoint, session: u32, data: &[u8]) -> Result<core::result::Result<u32, Error>> {
     let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
     let length = {
@@ -186,7 +191,9 @@ pub fn receive(endpoint: Endpoint, session: u32, length: u32, out: &mut [u8]) ->
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); let data = codec::decode_bytes::<4096>(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)?; out.get_mut(..data.len()).ok_or(SysError::Invalid)?.copy_from_slice(data); data.len() }))
 }
 
-/// Sends close_notify, closes the connection and frees the session and the lent flow.
+/// Sends close_notify, closes the connection and frees the session and the lent flow. What the session still holds
+/// goes out first, for 10 s at most (2.1): the answer waits for it, unless the session was accepted, and nothing
+/// waits after a `send` answered `again`: its client gave up.
 pub fn close(endpoint: Endpoint, session: u32) -> Result<core::result::Result<(), Error>> {
     let words = [6 | MAJOR << 8 | ((session) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;

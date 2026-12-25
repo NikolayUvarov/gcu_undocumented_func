@@ -6,6 +6,7 @@ from WSL. Run after 02_build.sh; pass --qemu and --firmware as needed. Temporary
 FAT roots are created below usb_root and removed, leaving the built OS intact.
 """
 import argparse
+import array
 import base64
 import calendar
 import cmath
@@ -25660,6 +25661,63 @@ def _png_chunks(png, kind):
         at += 12 + length
 
 
+class _HeldUpload:
+    """A TLS server that reads a request's head and then nothing until `go`; the rest fast, its last 300 KB slowly, so
+    that the guest still holds bytes when its client closes the connection (000-NET-0142)."""
+
+    def __init__(self, certificates):
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.load_cert_chain(certificates / "server.pem", certificates / "server.key")
+        self.listener = socket.socket()
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+        self.listener.bind(("127.0.0.1", 0)); self.listener.listen(1)
+        self.port, self.began, self.go, self.body, self.end = self.listener.getsockname()[1], threading.Event(), threading.Event(), b"", None
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        try:
+            taken, _ = self.listener.accept()
+            taken.settimeout(120)
+            with self.context.wrap_socket(taken, server_side=True, suppress_ragged_eofs=False) as link:
+                got = b""
+                while b"\r\n\r\n" not in got:
+                    got += link.recv(4096)
+                head, _, rest = got.partition(b"\r\n\r\n")
+                length, body = int(re.search(rb"Content-Length: (\d+)", head)[1]), bytearray(rest)
+                self.began.set()
+                self.go.wait(120)
+                while piece := link.recv(4096):
+                    body += piece
+                    if len(body) > length - 300_000:
+                        time.sleep(.01)
+                self.body, self.end = bytes(body), "close_notify"
+        except (OSError, TypeError) as error:
+            self.end = repr(error)
+
+
+def tls_held_send_check(vm, held, good):
+    # 000-NET-0142 (tls.wit 2.1): a peer that takes no bytes for 8 s holds up its own client alone. Under 2.0 `send` waited
+    # in the service, all other sessions with it, and failed after 5 s. webcheck closes behind its last byte and ends.
+    size = 1_500_000
+    require(vm.command(f"run webcheck https://10.0.2.2:{held.port}/held --name mind.test --push {size} &"), "BACKGROUND")
+    assert held.began.wait(60), held.end
+    began = time.monotonic()
+    time.sleep(1.5)
+    beside = time.monotonic()
+    require(vm.command(f"https 10.0.2.2:{good} /while-held mind.test"), "hello from the host: /while-held to nobody")
+    beside = time.monotonic() - beside
+    while time.monotonic() - began < 8:
+        time.sleep(.1)
+    held.go.set()
+    held.thread.join(120)
+    log = vm.command("dmesg -s tls", raw=True)
+    assert held.end == "close_notify" and held.body == array.array("I", range(size // 4)).tobytes(), (held.end, len(held.body), log[-1500:])
+    assert "BYTES NOT TAKEN BY TCP" not in log, log[-1500:]
+    print(f"PASS: TLS: a peer that took no bytes for 8 s held up its own client alone: another session was served in {beside:.1f} s "
+          f"meanwhile; all {size} bytes and the close_notify arrived after it, their program ended behind the last (000-NET-0142)", flush=True)
+
+
 def tls_suite(args, disk):
     # TLS service and key service (issue 103): HTTPS with the server certificate verified against tlsroots.pem, wrong
     # name and untrusted CA refused, the device certificate (key in the key service only) for a server that asks for
@@ -25675,6 +25733,7 @@ def tls_suite(args, disk):
     silent, taken = socket.socket(), []
     silent.bind(("127.0.0.1", 0)); silent.listen(4)
     ports["silent"] = silent.getsockname()[1]
+    upload = _HeldUpload(certificates)
     network = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
     # Copies of clock that also ask for the network, the TLS client (351-APP-0017) and the SSH service's (351-APP-0084):
     # tlsclock has a rule in the policy, tlsnone none; scripts that declare only `network`, or one client, start tlsclock too.
@@ -25683,8 +25742,8 @@ def tls_suite(args, disk):
     elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") | 64 | 131072 | 16777216).to_bytes(4, "little")
     for name in ("tlsclock", "tlsnone"):
         (disk / f"{name}.elf").write_bytes(elf)
-    (disk / "netpolicy.txt").write_text(f"tlsclock 10.0.2.2 tcp {ports['good']} 600 100000\nwebcheck 10.0.2.2 tcp {ports['asking']} 600 100000\n"
-                                        f"webcheck 10.0.2.2 tcp {ports['silent']} 600 100000\n")
+    (disk / "netpolicy.txt").write_text(f"tlsclock 10.0.2.2 tcp {ports['good']} 600 100000\nwebcheck 10.0.2.2 tcp {ports['asking']} 600 10000000\n"
+                                        f"webcheck 10.0.2.2 tcp {ports['silent']} 600 10000000\nwebcheck 10.0.2.2 tcp {upload.port} 600 10000000\n")
     (disk / "data").mkdir(exist_ok=True)
     (disk / "data/notls.msh").write_text("#!msh\nrequires: network\nrun tlsclock &\n")
     (disk / "data/tls.msh").write_text("#!msh\nrequires: network tls\nrun tlsclock &\n")
@@ -25766,6 +25825,7 @@ def tls_suite(args, disk):
             time.sleep(.5)
         require(log, ended)
         assert "ended.test VERIFIED" not in log and "ended.test FAILED" not in log, log[-2000:]
+        tls_held_send_check(vm, upload, ports["good"])
         # The device certificate: the server trusts exactly it; offered only with -c.
         pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
         der = ssl.PEM_cert_to_DER_cert(pem)
@@ -25816,7 +25876,7 @@ def tls_suite(args, disk):
         vm.close()
         for server in (good, rogue, asking):
             server.shutdown()
-        for connection in (*taken, silent):
+        for connection in (*taken, silent, upload.listener):
             connection.close()
         (Path(tempfile.gettempdir()) / f"mind-core-tls-{args.cpus}cpu.log").write_text(vm.log)
     vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=[*network, *(["-cpu", without] if without else [])])
