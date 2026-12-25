@@ -635,6 +635,7 @@ def hold_frames(vm, frames, leave_mib):
 
 def frames_free(vm):
     # Free bytes of the frame pool for task memory (issue 150), once two readings agree.
+    settle(vm)
     previous = None
     for _ in range(20):
         free = int(re.search(r"FRAMES=\d+ FRAMES_FREE=(\d+)", vm.command("free"))[1])
@@ -652,26 +653,44 @@ def test_bmp(width, height, pixel):
     return b"BM" + struct.pack("<IHHI", 54 + len(rows), 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(rows), 2835, 2835, 0, 0) + rows
 
 
+def settle(vm):
+    """Before a suite's first reading of memory, its baseline. The services' start goes on after the first prompt, and the
+    kernel frees what it held as it ends: its list of revoked memory once nothing references that memory (224 bytes), a
+    4 KiB memory object, and 4320 bytes of arena while the block store mounts its medium (16 CPUs on aarch64, up to 3.6 s
+    after boot). The baseline waits for the loader to have read every program's request words, a buffer of 20 KiB at a
+    time (000-KRN-0433), for no memory object to be pending, and for the block store to wait for requests (read from
+    `stat`: `logs` would drain the lines later checks look for)."""
+    if getattr(vm, "settled", False):
+        return
+    vm.settled = True
+    loader, seen = vm.services().get("loader"), None
+    for _ in range(60):
+        if loader is None:
+            break
+        # It rests a second at most between two programs, so a wait with no system call in 1.2 s is the end of the
+        # reading. `dmesg` would tell too, but it is a program, and the suites count theirs from the first.
+        now = re.search(r"STATE=(\w+) .*?SYSCALLS=(\d+)", vm.command(f"stat {loader}", raw=True), re.S)
+        if now and now[1] == "RECV" and now.groups() == seen:
+            break
+        seen = now and now.groups()
+        time.sleep(1.2)
+    for _ in range(40):
+        if re.search(r"OBJECTS=0/", vm.command("free")):
+            break
+        time.sleep(.25)
+    store = vm.services().get("blockstore")
+    for _ in range(120):
+        if store is None or re.search(r"STATE=RECV ", vm.command(f"stat {store}", raw=True)):
+            break
+        time.sleep(.25)
+
+
 def heap_used(vm):
     # IDL clients allocate a buffer per call (log lines of the services, for instance), so a reading can catch one in
     # flight: the value counts once two readings in a row agree.
-    if not getattr(vm, "settled", False):
-        # The first reading is a suite's baseline. The services' start goes on after the first prompt, and the kernel frees
-        # what it held as it ends: its list of revoked memory once nothing references that memory (224 bytes), a 4 KiB
-        # memory object, and 4320 bytes of arena while the block store mounts its medium (16 CPUs on aarch64, up to 3.6 s
-        # after boot). The baseline waits for no memory object to be pending and for the block store to wait for requests
-        # (read from `stat`: `logs` would drain the lines later checks look for), then until readings half a second apart
-        # agree.
-        vm.settled = True
-        for _ in range(40):
-            if re.search(r"OBJECTS=0/", vm.command("free")):
-                break
-            time.sleep(.25)
-        store = vm.services().get("blockstore")
-        for _ in range(120):
-            if store is None or re.search(r"STATE=RECV ", vm.command(f"stat {store}", raw=True)):
-                break
-            time.sleep(.25)
+    if not getattr(vm, "heap_settled", False):
+        vm.heap_settled = True
+        settle(vm)  # a suite's baseline: then until readings half a second apart agree
         used = heap_used(vm)
         for _ in range(10):
             time.sleep(.5)
@@ -922,6 +941,17 @@ def pool_covers_free_ram(vm):
     print(f"PASS: the frame pool is every free range of the firmware map ({ranges} ranges, {total >> 20} MiB); free and "
           f"top show it as the machine's memory ({used} MiB in use), the kernel arena apart", flush=True)
     return ranges
+
+
+def runtime_refusals_check(vm):
+    """000-KRN-0430: UD_ENTRY is refused to a task without a runtime (on aarch64 to every task), and a native program's own
+    invalid opcode still ends it as EXIT_FAULT; on aarch64 SPAWN_RUNTIME is refused as invalid before any right."""
+    output = vm.command("udprobe", timeout=60)
+    require_all(output, "[UDPROBE] UD_ENTRY REFUSED=true", "[UDPROBE] SPAWN_RUNTIME INVALID" if vm.arch == "aarch64" else "[UDPROBE] SPAWN_RUNTIME REFUSED")
+    vector = "6" if vm.arch == "x86_64" else None
+    faults = re.findall(r"^FAULT PID=\d+ CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
+    assert faults and (vector is None or faults[-1] == vector), faults
+    print(f"PASS: UD_ENTRY refused without a runtime{', SPAWN_RUNTIME refused as invalid' if vm.arch == 'aarch64' else ''}; a native invalid opcode faulted (vector {faults[-1]}) (000-KRN-0430)", flush=True)
 
 
 def ram_above_4g(vm):
@@ -3775,6 +3805,14 @@ def busy_suite(vm):
     fixture = vm.command("logs 1")
     require(fixture, "BUSY FIXTURE")
     avx_expected(vm, fixture)
+    # A dropped endpoint's quota is back for the next create though no CPU is ever idle: app2 on each never waits (000-KRN-0428).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    vm.send("memtest recreate 1000\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest recreate 1000\n")
+    require(out, "[MEMTEST] RECREATED 1000 TIMES, QUOTA=4 REFUSED=0 ")
+    print(re.search(r"\[MEMTEST\] RECREATED.*", out)[0].strip())
+    for spinner in spinners:
+        require(vm.command(f"kill {spinner}"), f"KILLED PID={spinner}")
     # Scheduling budget (C7): 20 ms per 100 ms keeps the busy loop near 20 % of its CPU (enforced at the 10 ms tick).
     require(vm.command("budget 1 20 100"), "BUDGET PID=1 20 MS PER 100 MS")
     def run_ms():
@@ -3804,6 +3842,20 @@ def busy_suite(vm):
     share = ran / (ran + idle)
     wall = ran / ((time.monotonic() - start) * 1000)
     assert share > 0.9, ("no budget: the loop takes the time other tasks leave on its CPU", share, ran, idle, others, wall)
+    # A killed program's memory is back though CPU 0 is never idle: app2 on each CPU never waits (000-KRN-0440).
+    spinners = [re.search(r"PID=(\d+)", vm.command("run app2 &"))[1] for _ in range(vm.cpus - 1)]
+    free = lambda: int(re.search(r"FRAMES_FREE=(\d+)", vm.command("free"))[1])
+    before = free()
+    pid = re.search(r"PID=(\d+)", vm.command("run clock &"))[1]
+    time.sleep(1)
+    held = before - free()
+    vm.command(f"kill {pid}")
+    deadline = time.monotonic() + 5
+    while (left := before - free()) > 0 and time.monotonic() < deadline:
+        time.sleep(.2)
+    assert held > 1 << 20 and left <= 0, f"a killed program held {held} bytes, {left} of them 5 s after its end"
+    for spinner in spinners:
+        vm.command(f"kill {spinner}")
     require(vm.command("kill 1"), "KILLED PID=1")
     vm.command("kill 2")
     assert heap_used(vm) == baseline
@@ -3866,6 +3918,7 @@ def smp_suite(vm):
     assert heap_used(vm) == baseline
     workers_check(vm)
     lazy_pages_check(vm)  # here, as this suite runs on both architectures and on one CPU (000-KRN-0431)
+    runtime_refusals_check(vm)
     nnd_check(vm)
     kept, idle = ("register", "WFI") if vm.arch == "aarch64" else ("SIMD", "HLT")
     if vm.arch == "aarch64":
@@ -4895,8 +4948,11 @@ def shared_and_segmented_images_check(vm):
     assert "STARTED PID=" not in bad, bad
 
     # 3. Fragmented frame pool: chop free RAM above MEMORY_RESERVE into 128 KiB holes, then launch 48 MiB segmented image.
-    frags = []
-    for _ in range(3):
+    # A holder touches 140 MiB: holders start until what one leaves untouched cannot hold 48 MiB in one piece, however the
+    # firmware split the memory (000-KRN-0441).
+    frags, untouched = [], None
+    while untouched is None or untouched >= 48 * 1024 * 1024:
+        untouched = frames_free(vm) - 140 * 1024 * 1024
         out_f = vm.command("run memtest fragment 140 &")
         m_f = re.search(r"STARTED PID=(\d+)", out_f)
         if not m_f:
@@ -4913,6 +4969,19 @@ def shared_and_segmented_images_check(vm):
     task_rows_reaped(vm)
     assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
     print("PASS: shared RO segments + RO write fault + >64-section PT_NOTE request + malformed note refusal + 48 MiB segmented launch in fragmented pool (262-KRN-0356)", flush=True)
+
+
+def ended_waits_check(vm):
+    """000-KRN-0443: a thread's wait to receive ends with ERR_INVALID when the capability it was made with is revoked or
+    dropped, and its send with ERR_PEER once nobody can receive it."""
+    base_heap = heap_used(vm)
+    for mode, error in (("revoke", "Invalid"), ("recv", "Invalid"), ("send", "Peer")):
+        vm.send(f"memtest waits {mode}\n")
+        out = vm.expect("MIND> ", timeout=60, after=f"memtest waits {mode}\n")
+        require(out, f"[MEMTEST] WAITS {mode} GONE=true ENDED=Some({error}) IN TIME=true")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap
+    print("PASS: a wait ends with the capability it was made with (000-KRN-0443)", flush=True)
 
 
 def package_helpers_check(vm):
@@ -4969,6 +5038,7 @@ def ladybird_kernel_suite(vm):
     tls_and_threads_check(vm)
     mappings_check(vm)
     lazy_pages_check(vm)
+    ended_waits_check(vm)
     shared_and_segmented_images_check(vm)
     package_helpers_check(vm)
 
@@ -8961,8 +9031,8 @@ def proxy_service_check(args):
             assert "unred" in services and "timed" not in services, (services, vm.command("dmesg -s init", raw=True)[-3000:], vm.command("dmesg -s unred", raw=True)[-2000:])
             log = ""
             for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
-                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443")
-                if "[UNRED] LISTENING ON TCP 8443" in log:
+                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+                if "[UNRED] LISTENING ON TCP 8443 (HTTPS)" in log:
                     break
                 time.sleep(2)
             require_all(log, "[UNRED] FORWARD PROXY: TCP 7300, 0 ALLOW AND 0 DENY PATTERNS", "[UNRED] LISTENING ON TCP 7300",
@@ -23559,12 +23629,12 @@ def proxy_check(args, disk):
                 time.sleep(.25)
             return text
         log = ""
+        last = "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)"  # the ports open one after another, this one last (000-KRN-0442)
         for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
-            log += unred_logs("[UNRED] LISTENING ON TCP 8443", tries=8)  # `logs` drains: what it gives is kept
-            if "[UNRED] LISTENING ON TCP 8443" in log:
+            log += unred_logs(last, tries=8)  # `logs` drains: what it gives is kept
+            if last in log:
                 break
-        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128",
-                    "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
+        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128", last)
         # listen-https: the boot service's TLS client may present the device, so its listener is not refused.
         require(log, "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
         assert "TLS LISTEN DENIED" not in log, log[-2000:]

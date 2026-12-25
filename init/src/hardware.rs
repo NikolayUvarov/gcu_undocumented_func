@@ -49,7 +49,9 @@ fn write(files: Endpoint, dir: u32, name: &str, data: &[u8]) -> bool {
 
 // The kernel's memory object of `kind`, mapped, with its slot (dropped by `done` once the mapping is gone).
 pub fn object(kind: usize, a: usize) -> Option<(usize, Mapping)> {
-    let slot = platform::cap(kind, a, 0).ok()?;
+    map_object(platform::cap(kind, a, 0).ok()?)
+}
+fn map_object(slot: usize) -> Option<(usize, Mapping)> {
     match Mapping::new(slot) { Ok(map) => Some((slot, map)), Err(_) => { let _ = mind::ipc::drop_cap(slot); None } }
 }
 pub fn done((slot, map): (usize, Mapping)) { drop(map); let _ = mind::ipc::drop_cap(slot); }
@@ -190,6 +192,7 @@ pub struct Nodes {
     /// The first Allwinner SD/MMC controller, mmc0, the SD slot, with its compatible string (100004-KRN-0299). Only the
     /// first: on the H5 the second `-h5-mmc` is the Wi-Fi's SDIO.
     pub mmc: Option<(usize, &'static str)>,
+    pub nvme: crate::nvme_policy::Policy,
     /// The H5's eMMC controller, mmc2, for sunxi_mmc#1, always read-only (100004-KRN-0379).
     pub emmc: Option<usize>,
     pub a733_mmc: Option<crate::a733_mmc::Binding>,
@@ -266,8 +269,9 @@ const SUNXI_MMC: [&str; 3] = ["allwinner,sun50i-h616-mmc", "allwinner,sun50i-h5-
 pub const SDIO_WIFI: &[u8] = b"allwinner,sun50i-h5-mmc";
 
 /// Reads the kernel's table and names what was found on the boot log.
-pub fn platform_nodes() -> Nodes {
+pub fn platform_nodes(link: &[u8]) -> Nodes {
     let mut found = Nodes::default();
+    if !cfg!(target_arch = "aarch64") { found.nvme = crate::nvme_policy::Policy::Normal; }
     let Some(table) = object(PLATFORM_NODES, 0) else { mind::println!("[INIT] PLATFORM NODES NOT READ"); return found };
     let Some((header, records)) = mind::nodes::read(table.1.as_slice()) else { mind::println!("[INIT] PLATFORM NODES: A SHORT TABLE, NOT READ"); done(table); return found };
     let mut other_console = FixedBuf::<{ NODE_COMPATIBLE }>::new();
@@ -319,8 +323,15 @@ pub fn platform_nodes() -> Nodes {
         *whole = page.is_some_and(|page| records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
             .all(|(_, n)| mind::nodes::rtc_sharer(n.compatible()))));
     }
-    if let Some(tree) = object(PLATFORM_DEVICE_TREE, 0) {
+    // A missing tree is normal on ACPI. Failure to map a supplied tree must not enable NVMe writes.
+    let tree = match platform::cap(PLATFORM_DEVICE_TREE, 0, 0) {
+        Ok(slot) => map_object(slot),
+        Err(mind::sys::Error::NotFound) => { found.nvme = crate::nvme_policy::Policy::Normal; None }
+        Err(_) => None,
+    };
+    if let Some(tree) = tree {
         if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
+            if cfg!(target_arch = "aarch64") { found.nvme = crate::nvme_policy::Policy::from_tree(&t, link); }
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
             found.cpu_clock = match crate::sunxi_cpu_clock::find(&t, table.1.as_slice()) {
                 Ok(binding) => Some(binding),

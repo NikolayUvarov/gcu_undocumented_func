@@ -6,7 +6,7 @@
 
 ## Problem
 
-Read in the code of `main` 13f6ae31f, not measured yet:
+Read in the code of `main` 13f6ae31f, and measured in QEMU (below):
 
 - **Two moments.** `terminate` marks a task `Exited` and answers its callers with `Peer` at once. What the task lent is revoked later, in `reap` (`revoke_lent`, 205-KRN-0396). Its frames, screen and image go there too.
 - **Who reaps.** On x86-64 and aarch64 only CPU 0's idle loop calls `reap` (`kernel/src/main.rs`). `select` takes the idle loop only when CPU 0 has no ready task.
@@ -26,7 +26,19 @@ Read in the code of `main` 13f6ae31f, not measured yet:
 
 - [ ] QEMU on 1 and 4 CPUs, both architectures: with CPU 0 kept busy by a program, a killed owner's lease is gone from its borrower and its frames are back in the pool within the stated time.
 - [ ] The longest hold of the scheduler's lock by the pass is measured, and is no longer than today's.
-- [ ] `docs/api` names the bound and the order.
+- [x] `docs/api` names the bound and the order.
+
+## Progress
+
+**2026-12-24, on `claude/000-KRN-0443-waits-end-with-their-capability`, with 000-KRN-0428 and 000-KRN-0443:**
+
+- **Measured before the change** (QEMU without KVM, x86-64, 1 and 4 CPUs, `app2` spinning on each CPU): 20 s after a program was killed, its 4.3 MB were not back in the pool.
+- **The change.** `select` gives CPU 0 to the idle loop, which reaps, when the last pass is 50 ms or more old (`REAP_LATE_MS`), though a task is ready there. The pass itself is the one of before, so its hold of the scheduler's lock is today's; it runs beside ready tasks now, at most once in 50 ms.
+- **After it:** the memory is back in 0.1 s.
+- **The order stays** (step 3): the end is told first, the revocation follows within the bound.
+- **A test:** `busy_suite` kills a program while `app2` spins on every CPU and expects its memory back within 5 s. It passes with the change on x86-64 (4 CPUs) and aarch64 (1 and 4 CPUs), and fails without it.
+
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). **Left:** the lease of a killed owner under a busy CPU 0 on aarch64, and the hold of the scheduler's lock by the pass.
 
 ## Related
 

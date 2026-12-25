@@ -438,7 +438,7 @@ types! {
     install: Bus Refusal Error Disk Layout;
     keyboard: Layout SwitchKey State;
     keystore: Error Purpose Usage WifiNetwork KeyState;
-    loader: Error Program Needs HelperKind;
+    loader: Error Note Program Needs HelperKind;
     log: Error Entry State;
     net: Error Info Counters;
     netpolicy: Error Grant Question Choice;
