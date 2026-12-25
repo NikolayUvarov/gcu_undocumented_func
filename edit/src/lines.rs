@@ -1,6 +1,7 @@
 //! The editor's work on whole lines (257-APP-0307): their indentation and comments, their order, joined and repeated ones,
 //! and the pairs of brackets that what is typed after them goes by.
-use crate::buffer::{decode, Refused};
+use crate::buffer::{decode, Refused, Spot};
+use crate::cursors::Put;
 use crate::document::{is_word, Changed, Document};
 use crate::tui::syntax::Kind;
 use alloc::vec::Vec;
@@ -46,15 +47,26 @@ pub fn order(one: &[u8], two: &[u8]) -> Ordering {
 }
 
 impl Document {
-    /// The lines the selection is in, or the cursor's; one at whose start the selection ends is not in it.
-    pub fn rows(&self) -> (usize, usize) {
-        let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
+    // The lines one selection is in, or the cursor's; one at whose start the selection ends is not in it.
+    fn rows_of(&self, spot: &Spot) -> (usize, usize) {
+        let (start, end) = spot.range();
         let (first, last) = (self.buffer.line_of(start), self.buffer.line_of(end));
         (first, if last > first && end == self.buffer.line_start(last) { last - 1 } else { last })
     }
+    /// The lines of every selection or cursor, those beside each other taken together, from the first on.
+    pub fn runs(&self) -> Vec<(usize, usize)> {
+        let mut rows: Vec<(usize, usize)> = self.spots().iter().map(|spot| self.rows_of(spot)).collect();
+        rows.sort_unstable();
+        rows.dedup_by(|next, last| { let beside = next.0 <= last.1 + 1; if beside { last.1 = last.1.max(next.1); } beside });
+        rows
+    }
+    /// From the first of them to the last.
+    pub fn rows(&self) -> (usize, usize) { let runs = self.runs(); (runs[0].0, runs[runs.len() - 1].1) }
+    /// Whether more than one line is selected at a cursor.
+    pub fn over_lines(&self) -> bool { self.spots().iter().any(|spot| { let (start, end) = spot.range(); self.buffer.line_of(start) != self.buffer.line_of(end) }) }
     /// The lines selected, or all of them, but not the empty one after the last line end.
     pub fn rows_or_all(&self) -> (usize, usize) {
-        if self.selection().is_some() { return self.rows(); }
+        if self.several() || self.selection().is_some() { return self.rows(); }
         (0, self.last())
     }
     // The last line that holds something, or is the only one.
@@ -90,25 +102,26 @@ impl Document {
         }
     }
 
-    // Puts what `next` gives in place of the places it names, one after another in the lines `rows`; the cursor and the other
-    // end of the selection stay where they are in the text. Returns how many there were.
+    // Puts what `next` gives in place of the places it names, one after another in the lines `rows`; the cursors and the other
+    // ends of their selections stay where they are in the text. Returns how many there were.
     fn placed(&mut self, (first, last): (usize, usize), next: &mut dyn FnMut(&mut Vec<u8>) -> Option<(usize, usize)>) -> Result<usize, Refused> {
         self.writable()?;
         let (from, to) = (self.buffer.line_start(first), self.after(last));
         let text = self.buffer.taken(from, to).ok_or(Refused::NoMemory)?;
-        let (before, alone) = (self.cursor, self.selection().is_none());
-        // What is put in where the cursor stands goes before it.
-        let mut past = 0;
-        self.buffer.marks.extend([self.cursor, self.anchor.unwrap_or(self.cursor)]);
+        let before = self.spots();
+        // What is put in where a cursor stands goes before it.
+        let mut past = alloc::vec![0; before.len()];
+        let others = self.buffer.marks.len();
+        self.buffer.marks.extend(before.iter().flat_map(|spot| [spot.cursor, spot.anchor.unwrap_or(spot.cursor)]));
         let placed = self.buffer.replace_all(&text, from, &mut |out| {
             let place = next(out);
-            if alone && place == Some((before, before)) { past = out.len(); }
+            for (spot, past) in before.iter().zip(&mut past) { if place == Some((spot.cursor, spot.cursor)) && spot.range().0 == spot.range().1 { *past = out.len(); } }
             Ok(place)
         });
-        let anchor = self.buffer.marks.pop().unwrap_or(0);
-        let cursor = self.buffer.marks.pop().unwrap_or(0) + if placed.is_ok() { past } else { 0 };
-        self.stand(cursor, self.anchor.map(|_| anchor));
-        if placed.is_ok_and(|placed| placed > 0) { self.buffer.undone_at(before, cursor); }
+        let marks = self.buffer.marks.split_off(others);
+        if *placed.as_ref().map_err(|&why| why)? == 0 { return placed; }
+        let after: Vec<Spot> = before.iter().zip(marks.chunks_exact(2)).zip(past).map(|((spot, mark), past)| Spot { cursor: mark[0] + past, anchor: spot.anchor.map(|_| mark[1] + past), goal: None }).collect();
+        self.stood(before, after);
         placed
     }
 
@@ -118,7 +131,7 @@ impl Document {
         let unit = self.unit();
         let width = if unit == "\t" { tab } else { unit.len() };
         let mut places = Vec::new();
-        for line in first..=last {
+        for line in self.runs().into_iter().flat_map(|(first, last)| first..=last) {
             let start = self.buffer.line_start(line);
             if more {
                 if first == last || start < self.buffer.line_end(line) { places.push((start, start)); }
@@ -140,7 +153,7 @@ impl Document {
         self.writable()?;
         let Some(mark) = self.syntax.and_then(|language| language.comment_mark()).map(str::as_bytes) else { return Ok(false) };
         let (first, last) = self.rows();
-        let lines: Vec<(usize, Vec<u8>)> = (first..=last).map(|line| (self.buffer.line_start(line), self.whole(line))).collect();
+        let lines: Vec<(usize, Vec<u8>)> = self.runs().into_iter().flat_map(|(first, last)| first..=last).map(|line| (self.buffer.line_start(line), self.whole(line))).collect();
         let empty = |line: &[u8]| indentation(line) == line.len();
         let all_empty = lines.iter().all(|(_, line)| empty(line));
         let lines: Vec<&(usize, Vec<u8>)> = lines.iter().filter(|(_, line)| all_empty || !empty(line)).collect();
@@ -193,12 +206,12 @@ impl Document {
                 None => from,
             }
         };
-        let (cursor, anchor) = (moved(self.cursor), self.anchor.map(moved));
+        let before = self.spots();
+        let after: Vec<Spot> = before.iter().map(|spot| Spot { cursor: moved(spot.cursor), anchor: spot.anchor.map(moved), goal: None }).collect();
         let marks = self.buffer.marks.iter().map(|&mark| moved(mark)).collect();
         self.buffer.replace(from, to, &new)?;
         self.buffer.marks = marks;
-        self.buffer.undone_at(self.cursor, cursor);
-        self.stand(cursor, anchor);
+        self.stood(before, after);
         Ok(())
     }
 
@@ -217,32 +230,45 @@ impl Document {
         let (first, last) = self.rows();
         let count = (last + 1 - first) as u32;
         if last > self.last() || (if down { last == self.last() } else { first == 0 }) { return Ok(()); }
-        let (start, cursor, anchor) = (self.buffer.line_start(first), self.cursor, self.anchor);
+        let (start, before) = (self.buffer.line_start(first), self.spots());
         if down { self.arrange(first, last + 1, &core::iter::once(count).chain(0..count).collect::<Vec<u32>>())?; }
         else { self.arrange(first - 1, last, &(1..=count).chain(core::iter::once(0)).collect::<Vec<u32>>())?; }
         // The selection goes with its lines, one that ends at the start of the next line too.
         let now = self.buffer.line_start(if down { first + 1 } else { first - 1 });
         let moved = |at: usize| (now + at - start).min(self.buffer.len());
-        let (new, anchor) = (moved(cursor), anchor.map(moved));
-        self.buffer.undone_at(cursor, new);
-        self.stand(new, anchor);
+        let after: Vec<Spot> = before.iter().map(|spot| Spot { cursor: moved(spot.cursor), anchor: spot.anchor.map(moved), goal: None }).collect();
+        self.stood(before, after);
         Ok(())
     }
 
-    /// Deletes the lines selected; the cursor stays in its column.
+    /// Deletes the lines of every selection or cursor; one cursor is left for those beside each other, in its column.
     pub fn delete_lines(&mut self, tab: usize) -> Changed {
         self.writable()?;
-        let (first, last) = self.rows();
-        let column = self.column_of(self.cursor, tab);
-        // With the text's last line goes the line end before it.
-        let (from, to) = if last + 1 == self.buffer.line_count() && first > 0 { (self.buffer.line_end(first - 1), self.buffer.len()) } else { (self.buffer.line_start(first), self.after(last)) };
-        if from == to { return Ok(()); }
-        let before = self.cursor;
-        self.buffer.close_group();
-        self.buffer.delete(from, to, false)?;
-        let at = self.offset_at(first.min(self.buffer.line_count() - 1), column, tab);
-        self.buffer.undone_at(before, at);
-        self.stand(at, None);
+        let (before, runs) = (self.spots(), self.runs());
+        // The column of the first cursor in each run, and which run has the one that the screen follows.
+        let runs: Vec<(usize, usize, usize)> = runs.into_iter().map(|(first, last)| {
+            let own = before.iter().find(|spot| (first..=last).contains(&self.rows_of(spot).0)).map_or(0, |spot| self.column_of(spot.cursor, tab));
+            (first, last, own)
+        }).collect();
+        let main = self.rows_of(&before[0]).0;
+        // With the text's last line goes the line end before it, but for one that goes itself.
+        let mut places: Vec<(usize, usize)> = Vec::new();
+        for &(first, last, _) in &runs {
+            let (from, to) = if last + 1 == self.buffer.line_count() && first > 0 { (self.buffer.line_end(first - 1), self.buffer.len()) } else { (self.buffer.line_start(first), self.after(last)) };
+            if from < to { places.push((from, to)); }
+        }
+        let (Some(&(from, _)), Some(&(_, to))) = (places.first(), places.last()) else { return Ok(()) };
+        let text = self.buffer.taken(from, to).ok_or(Refused::NoMemory)?;
+        let mut next = places.iter();
+        self.buffer.replace_all(&text, from, &mut |_| Ok(next.next().copied()))?;
+        let mut gone = 0;
+        let mut after: Vec<Spot> = Vec::new();
+        for (first, last, column) in runs {
+            let spot = Spot::at(self.offset_at((first - gone).min(self.buffer.line_count() - 1), column, tab));
+            if (first..=last).contains(&main) { after.insert(0, spot); } else { after.push(spot); }
+            gone += last + 1 - first;
+        }
+        self.stood(before, after);
         Ok(())
     }
 
@@ -316,41 +342,42 @@ impl Document {
         let (first, last) = self.rows_or_all();
         let from = self.buffer.line_start(first);
         let text = self.buffer.taken(from, self.after(last)).ok_or(Refused::NoMemory)?;
-        let mut lines = cut(&text, last + 1 - first)?.into_iter();
-        self.placed((first, last), &mut |_| lines.by_ref().find_map(|(start, end, _)| {
+        let runs = if self.several() { self.runs() } else { alloc::vec![(first, last)] };
+        let mut lines = cut(&text, last + 1 - first)?.into_iter().zip(first..).filter(|(_, line)| runs.iter().any(|run| (run.0..=run.1).contains(line)));
+        self.placed((first, last), &mut |_| lines.by_ref().find_map(|((start, end, _), _)| {
             let kept = start + text[start..end].iter().rposition(|&b| !blank(b)).map_or(0, |at| at + 1);
             (kept < end).then_some((from + kept, from + end))
         }))
     }
 
-    /// Writes the selection, or the word at the cursor, in capital or in small letters; false without either.
+    /// Writes the selections, or the words at the cursors, in capital or in small letters; false without any.
     pub fn case(&mut self, capital: bool) -> Result<bool, Refused> {
         self.writable()?;
-        let Some((start, end)) = self.selection().or_else(|| self.word()) else { return Ok(false) };
-        let old = self.buffer.taken(start, end).ok_or(Refused::NoMemory)?;
-        let mut new = Vec::new();
-        if new.try_reserve_exact(old.len()).is_err() { return Err(Refused::NoMemory); }
-        let mut at = 0;
-        while at < old.len() {
-            let (c, n) = decode(&old, at);
-            let mut put = |c: char| { let mut bytes = [0; 4]; new.extend_from_slice(c.encode_utf8(&mut bytes).as_bytes()); };
-            if n == 1 && !c.is_ascii() { new.push(old[at]); } else if capital { c.to_uppercase().for_each(&mut put); } else { c.to_lowercase().for_each(&mut put); }
-            at += n;
-        }
-        if new == old { return Ok(true); }
-        let before = self.cursor;
-        let selected = self.selection().is_some();
-        self.buffer.replace(start, end, &new)?;
-        // In a word that was not selected the cursor stays where it was.
-        let at = if selected || new.len() != old.len() { start + new.len() } else { before };
-        self.buffer.undone_at(before, at);
-        self.stand(at, selected.then_some(start));
+        if self.spots().iter().all(|spot| spot.range().0 == spot.range().1 && self.word_at(spot.cursor).is_none()) { return Ok(false); }
+        // As far as it is written, and whether the last part is as long as it was.
+        let (mut done, mut same) = (0, true);
+        self.buffer.close_group();
+        self.put_each(false, &mut |file, _| {
+            let Some((start, end)) = file.selection().or_else(|| file.word()).filter(|&(_, end)| end > done) else {
+                // Beside no word, or in one that the cursor before it had written.
+                let at = file.cursor.max(done);
+                return Put { range: (at, at), new: Vec::new(), back: Some(if same { at - file.cursor } else { 0 }) };
+            };
+            let start = start.max(done);
+            let old = file.buffer.bytes(start, end);
+            let new = cased(&old, capital);
+            // In a word that was not selected the cursor stays where it was.
+            (done, same) = (end, new.len() == old.len());
+            let back = if file.selection().is_some() { None } else { Some(if same { end - file.cursor } else { 0 }) };
+            Put { range: (start, end), new, back }
+        })?;
         Ok(true)
     }
-    // The word the cursor is in or beside.
-    fn word(&self) -> Option<(usize, usize)> {
+    /// The word the cursor is in or beside.
+    pub fn word(&self) -> Option<(usize, usize)> { self.word_at(self.cursor) }
+    fn word_at(&self, at: usize) -> Option<(usize, usize)> {
         let word = |at: usize| self.buffer.char_at(at).is_some_and(|(c, _)| is_word(c));
-        let (mut start, mut end) = (self.cursor, self.cursor);
+        let (mut start, mut end) = (at, at);
         while start > 0 && word(self.buffer.previous(start)) { start = self.buffer.previous(start); }
         while end < self.buffer.len() && word(end) { end = self.buffer.next(end); }
         (start < end).then_some((start, end))
@@ -404,7 +431,7 @@ impl Document {
     pub fn close_bracket(&mut self, c: u8) -> Result<bool, Refused> {
         self.writable()?;
         let Some((wanted, false)) = other(c) else { return Ok(false) };
-        if self.selection().is_some() || !self.syntax.is_some_and(|language| language.opens().contains(&wanted)) { return Ok(false); }
+        if self.several() || self.selection().is_some() || !self.syntax.is_some_and(|language| language.opens().contains(&wanted)) { return Ok(false); }
         let line = self.line();
         let start = self.buffer.line_start(line);
         let head = self.buffer.bytes(start, self.cursor);
@@ -429,6 +456,18 @@ impl Document {
         if quoted(self.kinds(line)[last]) { return (false, false); }
         (true, other(head[last]).is_some_and(|(close, _)| self.buffer.byte(end) == Some(close)))
     }
+}
+
+// `old` in capital or in small letters; what is no letter stays as it is, byte for byte.
+fn cased(old: &[u8], capital: bool) -> Vec<u8> {
+    let (mut new, mut at) = (Vec::with_capacity(old.len()), 0);
+    while at < old.len() {
+        let (c, n) = decode(old, at);
+        let mut put = |c: char| { let mut bytes = [0; 4]; new.extend_from_slice(c.encode_utf8(&mut bytes).as_bytes()); };
+        if n == 1 && !c.is_ascii() { new.push(old[at]); } else if capital { c.to_uppercase().for_each(&mut put); } else { c.to_lowercase().for_each(&mut put); }
+        at += n;
+    }
+    new
 }
 
 // Where each of the `count` lines of `text` begins and ends, and where the next one begins.

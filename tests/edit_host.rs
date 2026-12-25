@@ -26,6 +26,8 @@ mod across;
 mod mask;
 #[path = "../libmind/src/pattern.rs"]
 mod pattern;
+#[path = "../edit/src/cursors.rs"]
+mod cursors;
 #[path = "../edit/src/lines.rs"]
 mod lines;
 #[path = "../edit/src/find.rs"]
@@ -38,7 +40,7 @@ use buffer::{Buffer, Refused};
 use chooser::Entry;
 use editor::{Editor, Outcome, Split};
 use keys::{event, Key};
-use tui::{Cell, Grid, CLASSIC};
+use tui::{Cell, Grid, Style, CLASSIC};
 
 fn chr(ch: char) -> Key { Key(event(0, ch as u32, 0)) }
 fn code(code: u16) -> Key { Key(event(code, 0, 0)) }
@@ -1649,11 +1651,11 @@ fn lines_are_indented() {
     assert_eq!(shown(&e), "«    a\n    b|c\n");
     e.key(tab);
     e.key(ctrl('u'));
-    assert_eq!(shown(&e), "    a\n    b|c\n");
+    assert_eq!(shown(&e), "«    a\n    b|c\n");
     e.key(ctrl('u'));
-    assert_eq!(shown(&e), "a\nb|c\n");
+    assert_eq!(shown(&e), "«a\nb|c\n");
     e.key(ctrl('y'));
-    assert_eq!(shown(&e), "    a\n    b|c\n");
+    assert_eq!(shown(&e), "«    a\n    b|c\n");
     // The menu does the same for the line of the cursor, an empty one too.
     let mut e = marked("a\n|\n", "x.rs");
     chosen(&mut e, "Indent  Tab");
@@ -1991,4 +1993,460 @@ fn lines_of_the_largest_text() {
         assert!(e.notice.as_ref().is_some_and(|notice| notice.contains("READ-ONLY")), "{item}: {:?}", e.notice);
         assert_eq!(self::text(&e), "b\na\n");
     }
+}
+
+// The text with every cursor: `|`, or `‖` for the one the screen follows when there are several, and `«` at the other end of
+// what is selected at it.
+fn all_shown(e: &Editor) -> String {
+    let (mut text, file) = (text(e), e.file());
+    let mut places = Vec::new();
+    for (index, spot) in file.spots().iter().enumerate() {
+        places.push((spot.cursor, if index == 0 && file.several() { '‖' } else { '|' }));
+        if let Some(anchor) = spot.anchor.filter(|&anchor| anchor != spot.cursor) { places.push((anchor, '«')); }
+    }
+    // A selection's end and the next one's start in one place: in the order of the text.
+    places.sort_by_key(|&(at, _)| at);
+    for (at, c) in places.into_iter().rev() { text.insert(at, c); }
+    text
+}
+// The editor with cursors where `|` stands, each with what a `«` before it begins.
+fn with_cursors(text: &str, path: &str) -> Editor {
+    let (mut bare, mut spots, mut anchor) = (String::new(), Vec::new(), None);
+    for c in text.chars() { match c { '«' => anchor = Some(bare.len()), '|' => spots.push(buffer::Spot { cursor: bare.len(), anchor: anchor.take(), goal: None }), c => bare.push(c) } }
+    let mut e = opened(&bare, path);
+    e.file_mut().stand_all(&spots);
+    e
+}
+fn keys(before: &str, path: &str, keys: &[Key]) -> String { let mut e = with_cursors(before, path); for &key in keys { e.key(key); } all_shown(&e) }
+fn both(code: u16) -> Key { Key(event(code, 0, MOD_CTRL | MOD_SHIFT)) }
+
+// What Ctrl+C or Ctrl+X takes.
+fn taken(e: &mut Editor, cut: bool) -> String {
+    e.system = true;
+    let outcome = e.key(ctrl(if cut { 'x' } else { 'c' }));
+    e.system = false;
+    match outcome { Outcome::Copy(text) => String::from_utf8(text).unwrap(), _ => String::from("nothing") }
+}
+fn last_row(e: &mut Editor) -> String { draw(e, 80, 25).0[24].trim().to_string() }
+
+#[test]
+fn columns_are_selected_and_changed() {
+    let (up, down) = (both(KEY_UP), both(KEY_DOWN));
+    let mut e = marked("one| two\nab\nthree four\n\nlast line\n", "x.txt");
+    e.key(down);
+    assert_eq!(all_shown(&e), "one| two\nab\nthree four\n\nlast line\n", "the next line ends before the column");
+    e.key(down);
+    assert_eq!(all_shown(&e), "one| two\nab\nthr‖ee four\n\nlast line\n");
+    e.key(shift(KEY_RIGHT)); e.key(shift(KEY_RIGHT));
+    assert_eq!(all_shown(&e), "one« t|wo\nab\nthr«ee‖ four\n\nlast line\n");
+    e.key(shift(KEY_DOWN)); e.key(shift(KEY_DOWN));
+    assert_eq!(all_shown(&e), "one« t|wo\nab\nthr«ee| four\n\nlas«t ‖line\n");
+    assert!(draw(&mut e, 80, 25).0[0].contains("3 cursors  Ln 5 Col 6"));
+    // Back to the lines above the one it was begun in, and to the left of its column.
+    e.key(shift(KEY_UP)); e.key(shift(KEY_UP));
+    assert_eq!(all_shown(&e), "one« t|wo\nab\nthr«ee‖ four\n\nlast line\n");
+    for _ in 0..4 { e.key(shift(KEY_LEFT)); }
+    assert_eq!(all_shown(&e), "o|ne« two\na|b«\nt‖hr«ee four\n\nlast line\n");
+    // What is typed comes in place of the block, in every line of it; one step for undo.
+    typed(&mut e, "XY");
+    assert_eq!(all_shown(&e), "oXY| two\naXY|\ntXY‖ee four\n\nlast line\n");
+    e.key(code(KEY_BACKSPACE));
+    assert_eq!(all_shown(&e), "oX| two\naX|\ntX‖ee four\n\nlast line\n");
+    e.key(ctrl('u'));
+    assert_eq!(all_shown(&e), "o|ne« two\na|b«\nt‖hr«ee four\n\nlast line\n");
+    e.key(ctrl('y'));
+    assert_eq!(all_shown(&e), "oX| two\naX|\ntX‖ee four\n\nlast line\n");
+    e.key(ctrl('u'));
+    // Undone, it is the block again.
+    e.key(shift(KEY_END));
+    assert_eq!(all_shown(&e), "one« two|\nab\nthr«ee four‖\n\nlast line\n");
+    e.key(shift(KEY_HOME));
+    assert_eq!(all_shown(&e), "|one« two\n|ab«\n‖thr«ee four\n\nlast line\n");
+    e.key(code(KEY_ESC));
+    assert_eq!(all_shown(&e), "one two\nab\n|thr«ee four\n\nlast line\n", "one cursor again");
+    e.key(up); e.key(up);
+    assert_eq!(all_shown(&e), "‖one« two\n|ab«\n|thr«ee four\n\nlast line\n", "from what was selected");
+    e.key(code(KEY_DELETE));
+    assert_eq!(all_shown(&e), "‖ two\n|\n|ee four\n\nlast line\n");
+    // By the page, and no further than the text goes.
+    let mut e = marked(&format!("|{}", "abc\n".repeat(100)), "x.txt");
+    draw(&mut e, 80, 25);
+    e.key(down); e.key(shift(KEY_RIGHT)); e.key(shift(KEY_PAGE_DOWN));
+    let page = e.file().spots().len();
+    assert!((20..=25).contains(&page));
+    e.key(shift(KEY_PAGE_UP));
+    assert_eq!(e.file().spots().len(), 2);
+    for _ in 0..6 { e.key(shift(KEY_PAGE_DOWN)); }
+    assert_eq!((e.file().spots().len(), e.file().line()), (101, 100), "a block from the lines' start has the empty ones too");
+    for _ in 0..5 { e.key(shift(KEY_RIGHT)); }
+    e.key(shift(KEY_LEFT));
+    assert_eq!(e.file().spots().iter().map(|spot| spot.range().1 - spot.range().0).sum::<usize>(), 200, "not past the longest line");
+    // Tabs and wide letters go by the columns they are shown at.
+    let mut e = marked("a\tb\n|  \n\u{416}\u{416}\u{416}\u{416}\u{416}\u{416}\n\tx\n", "x.txt");
+    e.file_mut().select_block((0, 4), (3, 5), 4);
+    assert_eq!(all_shown(&e), "a\t«b|\n  \n\u{416}\u{416}\u{416}\u{416}«\u{416}|\u{416}\n\t«x‖\n");
+}
+
+#[test]
+fn columns_are_copied_and_pasted() {
+    let mut e = opened("one two\nab\nthree four\n--\n  .\n", "x.txt");
+    e.file_mut().select_block((0, 1), (2, 5), 4);
+    assert_eq!(taken(&mut e, false), "ne t\nb\nhree", "of a line that ends within them what there is");
+    // At one cursor under one another, what stands after them moved by their width.
+    e.file_mut().go(23);
+    assert_eq!(all_shown(&e), "one two\nab\nthree four\n-|-\n  .\n");
+    e.key(ctrl('v'));
+    assert_eq!(all_shown(&e), "one two\nab\nthree four\n-ne t|-\n b    .\n hree");
+    e.key(ctrl('u'));
+    assert_eq!(all_shown(&e), "one two\nab\nthree four\n-|-\n  .\n");
+    // In place of what is selected, as one step.
+    e.file_mut().select(0, 3);
+    e.key(ctrl('v'));
+    assert_eq!(all_shown(&e), "ne t| two\nb   ab\nhreethree four\n--\n  .\n");
+    e.key(ctrl('u'));
+    assert_eq!(all_shown(&e), "«one| two\nab\nthree four\n--\n  .\n");
+    // Over a block of as many lines, each to its own.
+    e.file_mut().select_block((0, 0), (2, 1), 4);
+    e.key(ctrl('v'));
+    assert_eq!(all_shown(&e), "ne t|ne two\nb|b\nhree‖hree four\n--\n  .\n");
+    e.key(ctrl('u'));
+    // Over fewer cursors all of it goes to each.
+    e.file_mut().select_block((3, 0), (4, 2), 4);
+    e.key(ctrl('v'));
+    assert_eq!(text(&e), "one two\nab\nthree four\nne t\nb\nhree\nne t\nb\nhree.\n");
+    e.key(ctrl('u'));
+    // Cut; a short line has an empty part, so that the lines come back where they were.
+    e.file_mut().select_block((0, 3), (2, 5), 4);
+    assert_eq!((taken(&mut e, true).as_str(), all_shown(&e).as_str()), (" t\n\nee", "one|wo\nab\nthr‖ four\n--\n  .\n"));
+    e.key(code(KEY_ESC)); e.file_mut().go(3);
+    e.key(ctrl('v'));
+    assert_eq!(text(&e), "one two\nab\nthree four\n--\n  .\n");
+    // Selections anywhere are lines too, and one selection is text as before.
+    let mut e = with_cursors("«aa| b «cc|\n«dd|\n", "x.txt");
+    assert_eq!(taken(&mut e, false), "aa\ncc\ndd");
+    e.key(code(KEY_ESC)); let end = e.file().buffer.len(); e.file_mut().go(end);
+    e.key(ctrl('v'));
+    assert_eq!(all_shown(&e), "aa b cc\ndd\naa\ncc\ndd|");
+    // Nothing is selected: nothing is taken.
+    let mut e = with_cursors("a|b\nc|d\n", "x.txt");
+    assert_eq!((taken(&mut e, true).as_str(), all_shown(&e).as_str()), ("nothing", "a‖b\nc|d\n"));
+    // Another program's text: a line for each cursor.
+    e.paste_text(b"1\r\n2\r\n");
+    assert_eq!(all_shown(&e), "a1‖b\nc2|d\n");
+    // At each of them it would be more than a file has.
+    let mut e = with_cursors(&"a|\n".repeat(cursors::MOST), "x.txt");
+    e.paste_text(&vec![b'x'; buffer::LIMIT / 256]);
+    assert!(text(&e) == "a\n".repeat(cursors::MOST) && last_row(&mut e).contains(Refused::TooLarge.text()), "{}", last_row(&mut e));
+    // Read only: copied, not changed.
+    let mut e = Editor::new(b"ab\nab\n".to_vec(), "x.txt", true);
+    e.file_mut().select_block((0, 0), (1, 1), 4);
+    e.key(ctrl('x')); e.key(chr('x')); e.key(ctrl('v')); e.key(enter()); e.key(code(KEY_DELETE)); e.key(code(KEY_BACKSPACE));
+    assert_eq!((all_shown(&e), e.file().buffer.modified()), (String::from("«a|b\n«a‖b\n"), false));
+}
+
+#[test]
+fn several_cursors_type_and_move() {
+    let (left, right, home, end) = (code(KEY_LEFT), code(KEY_RIGHT), code(KEY_HOME), code(KEY_END));
+    assert_eq!(keys("a|b|c\nd|\n", "x.txt", &[chr('1'), chr('2')]), "a12‖b12|c\nd12|\n");
+    assert_eq!(keys("a|b|c\nd|\n", "x.txt", &[code(KEY_BACKSPACE)]), "‖c\n|\n", "two at one place are one");
+    assert_eq!(keys("a|b|c|", "x.txt", &[code(KEY_BACKSPACE), ctrl('u'), ctrl('y'), chr('x')]), "x|", "made again they are one too");
+    assert_eq!(keys("a|b\nc|\nd", "x.txt", &[code(KEY_DELETE)]), "a‖\nc|d");
+    assert_eq!(keys("a|\r\nb|\r\nc", "x.txt", &[code(KEY_DELETE)]), "a‖b|c", "a line end is one character");
+    assert_eq!(keys("«ab|c\n«ab|c\nx|yz", "x.txt", &[chr('-')]), "-‖c\n-|c\nx-|yz");
+    assert_eq!(keys("fn a() {|\nfn b() {|\n", "x.rs", &[enter(), chr('x')]), "fn a() {\n    x‖\nfn b() {\n    x|\n");
+    assert_eq!(keys("fn a() {|}\nfn b() {|}\n", "x.rs", &[enter()]), "fn a() {\n    ‖\n}\nfn b() {\n    |\n}\n");
+    assert_eq!(keys("  a|\n   b|\n    c\n        d|\n", "x.rs", &[Key(event(KEY_TAB, '\t' as u32, 0))]), "  a ‖\n   b    |\n    c\n        d   |\n");
+    // Moved each by itself; those that meet are one.
+    assert_eq!(keys("a|b|c\nd|\n", "x.txt", &[left]), "‖a|bc\n|d\n");
+    assert_eq!(keys("a|b|c\nd|\n", "x.txt", &[left, left]), "‖abc|\nd\n");
+    assert_eq!(keys("ab|cd\n  ef|gh\n", "x.txt", &[end]), "abcd‖\n  efgh|\n");
+    assert_eq!(keys("ab|cd\n  ef|gh\n", "x.txt", &[home]), "‖abcd\n  |efgh\n");
+    assert_eq!(keys("ab|cd\n  ef|gh\n", "x.txt", &[ctrl_code(KEY_HOME)]), "|abcd\n  efgh\n");
+    assert_eq!(keys("one t|wo\nthree f|our\n", "x.txt", &[ctrl_code(KEY_RIGHT)]), "one two\n‖three four\n|");
+    assert_eq!(keys("ab|cd\n\nefgh|\n", "x.txt", &[code(KEY_DOWN), code(KEY_DOWN)]), "abcd\n\nef‖gh\n|");
+    // With Shift each selects; selections that meet are one, and go the way the first went.
+    assert_eq!(keys("a|b|c|d", "x.txt", &[shift(KEY_RIGHT)]), "a«b‖«c|«d|");
+    assert_eq!(keys("a|b|c|d", "x.txt", &[shift(KEY_RIGHT), shift(KEY_RIGHT)]), "a«bcd|");
+    assert_eq!(keys("ab|cd|", "x.txt", &[shift(KEY_HOME)]), "|abcd«");
+    assert_eq!(keys("«ab|cd«ef|", "x.txt", &[right]), "ab‖cdef|");
+    assert_eq!(keys("«ab|cd«ef|", "x.txt", &[left]), "‖abcd|ef");
+    // Over what is there, but not over a line's end.
+    let mut e = with_cursors("a|bc\nd|\n", "x.txt");
+    e.key(code(KEY_INSERT)); typed(&mut e, "12");
+    assert_eq!(all_shown(&e), "a12‖\nd12|\n");
+    // A search, a jump and a press leave one; a letter typed after a move is a step of its own.
+    let mut e = with_cursors("a|b\na|b\n", "x.txt");
+    typed(&mut e, "x"); e.key(left); typed(&mut e, "y");
+    assert_eq!(all_shown(&e), "ay‖xb\nay|xb\n");
+    e.key(ctrl('u')); assert_eq!(all_shown(&e), "a‖xb\na|xb\n");
+    e.key(ctrl('u')); assert_eq!(all_shown(&e), "a‖b\na|b\n");
+    assert!(!e.file().buffer.modified());
+    draw(&mut e, 80, 25);
+    e.pointer(1, 2, POINTER_LEFT as u8, 0);
+    assert_eq!(all_shown(&e), "ab\na|b\n");
+}
+
+#[test]
+fn places_like_the_one_selected() {
+    let mut e = marked("fo|o food foo\nfoo.foo\n", "x.txt");
+    e.key(ctrl('n'));
+    assert_eq!(all_shown(&e), "«foo| food foo\nfoo.foo\n", "the word first");
+    e.key(ctrl('n'));
+    assert_eq!(all_shown(&e), "«foo| food «foo‖\nfoo.foo\n", "a word is looked for whole");
+    e.key(ctrl('n')); e.key(ctrl('n'));
+    assert_eq!(all_shown(&e), "«foo| food «foo|\n«foo|.«foo‖\n");
+    e.key(ctrl('n'));
+    assert_eq!((e.file().spots().len(), last_row(&mut e).as_str()), (4, "There are no more places like this"));
+    typed(&mut e, "a");
+    assert_eq!(all_shown(&e), "a| food a|\na|.a‖\n");
+    // What was selected by hand is found within words, from there on and round to the start.
+    let mut e = marked("foo food «foo|\nfoo\n", "x.txt");
+    for _ in 0..3 { e.key(ctrl('n')); }
+    assert_eq!(all_shown(&e), "«foo| «foo‖d «foo|\n«foo|\n");
+    // All at once; the screen stays.
+    let mut e = marked("a b a b a|\n", "x.txt");
+    chosen(&mut e, "All places like this");
+    assert_eq!(all_shown(&e), "«a| b «a| b «a‖\n");
+    // Places do not lie over each other.
+    let mut e = marked("«aa|aaa", "x.txt");
+    chosen(&mut e, "All places like this");
+    assert_eq!(all_shown(&e), "«aa‖«aa|a");
+    let mut e = marked("a |  b", "x.txt");
+    e.key(ctrl('n'));
+    assert_eq!((all_shown(&e).as_str(), last_row(&mut e).as_str()), ("a |  b", "There is no word at the cursor"));
+    // No more than there may be.
+    let mut e = marked(&format!("|{}", "ab ".repeat(600)), "x.txt");
+    chosen(&mut e, "All places like this");
+    assert_eq!(e.file().spots().len(), cursors::MOST);
+    assert!(last_row(&mut e).contains("512 cursors"));
+    // Each line of what is selected.
+    let mut e = marked("a«b\n\ncde\nf|g\n", "x.txt");
+    e.key(ctrl('l'));
+    assert_eq!(all_shown(&e), "a«b‖\n|\n«cde|\n«f|g\n");
+    let mut e = marked("«ab\ncd\n|ef", "x.txt");
+    e.key(ctrl('l'));
+    assert_eq!(all_shown(&e), "«ab‖\n«cd|\nef");
+    let mut e = marked("ab|", "x.txt");
+    e.key(ctrl('l'));
+    assert_eq!(last_row(&mut e), "Select some lines first");
+    let mut e = marked(&format!("«{}|", "x\n".repeat(1000)), "x.txt");
+    e.key(ctrl('l'));
+    assert_eq!((e.file().spots().len(), last_row(&mut e).contains("512")), (cursors::MOST, true));
+}
+
+#[test]
+fn lines_with_several_cursors() {
+    let tab = Key(event(KEY_TAB, '\t' as u32, 0));
+    // Lines apart: each of them, and not those between.
+    assert_eq!(keys("a|\nb\nc|\n", "x.rs", &[ctrl('/')]), "// a‖\nb\n// c|\n");
+    assert_eq!(keys("«a\nb|\nc\n«d\ne|\n", "x.rs", &[tab]), "«    a\n    b‖\nc\n«    d\n    e|\n");
+    assert_eq!(keys("    a|\n    b\n    c|\n", "x.rs", &[Key(event(KEY_TAB, '\t' as u32, MOD_SHIFT))]), "a‖\n    b\nc|\n");
+    assert_eq!(keys("ab|\nc\nde|\nf\n", "x.txt", &[ctrl('k')]), "c‖\nf|\n");
+    assert_eq!(keys("a|\nb|\nc\nd|", "x.txt", &[ctrl('k')]), "c|", "the last line's end goes with it, and two that meet are one");
+    assert_eq!(keys("a|\nb\nc|\n", "x.txt", &[ctrl('k'), ctrl('u')]), "a‖\nb\nc|\n");
+    let mut e = with_cursors("a |\nb \nc |\n", "x.txt");
+    chosen(&mut e, "Drop blanks at the ends");
+    assert_eq!(all_shown(&e), "a‖\nb \nc|\n");
+    // Beside each other they are lines selected.
+    assert_eq!(keys("a|\nb|\nc\n", "x.txt", &[ctrl('d')]), "a\nb\na‖\nb|\nc\n");
+    assert_eq!(keys("a\nb|\nc|\nd\n", "x.txt", &[ctrl_code(KEY_UP)]), "b‖\nc|\na\nd\n");
+    assert_eq!(keys("a\nb|\nc|\nd\n", "x.txt", &[ctrl_code(KEY_DOWN), ctrl('u')]), "a\nb‖\nc|\nd\n");
+    // Those apart cannot be put in another order.
+    for key in [ctrl('d'), ctrl_code(KEY_UP), ctrl_code(KEY_DOWN), ctrl('j')] {
+        let mut e = with_cursors("a|\nb\nc|\n", "x.txt");
+        e.key(key);
+        assert_eq!((all_shown(&e).as_str(), last_row(&mut e).as_str()), ("a‖\nb\nc|\n", "The cursors are in lines apart: this is for lines beside each other"));
+    }
+    // Letters: in every selection, in the word at each cursor, in a word with two of them once.
+    let mut e = with_cursors("o|ne «two| thr«ee| f|ou|r\n", "x.txt");
+    chosen(&mut e, "Capital letters");
+    assert_eq!(all_shown(&e), "O‖NE «TWO| thr«EE| F|OU|R\n");
+    e.key(ctrl('u'));
+    assert_eq!(all_shown(&e), "o‖ne «two| thr«ee| f|ou|r\n");
+    let mut e = with_cursors("|ab«cd|ef\n", "x.txt");
+    chosen(&mut e, "Capital letters");
+    assert_eq!(text(&e), "ABCDEF\n");
+}
+
+#[test]
+fn the_mouse_makes_cursors_and_columns() {
+    let mut e = marked("|abcdef\nab\nabcdef\nabc\n", "x.txt");
+    draw(&mut e, 80, 25);
+    let press = |e: &mut Editor, x: usize, y: usize| { e.pointer(x, y, POINTER_LEFT as u8, 0); e.pointer(x, y, 0, 0); };
+    let top = 1;
+    press(&mut e, 1, top);
+    e.modifiers = MOD_CTRL;
+    press(&mut e, 2, top + 2);
+    assert_eq!(all_shown(&e), "a|bcdef\nab\nab‖cdef\nabc\n");
+    // One pressed again goes; the last stays.
+    press(&mut e, 1, top);
+    assert_eq!(all_shown(&e), "abcdef\nab\nab|cdef\nabc\n");
+    press(&mut e, 2, top + 2);
+    assert_eq!(all_shown(&e), "abcdef\nab\nab|cdef\nabc\n");
+    // Dragged: columns, past the end of a line that is shorter too.
+    e.pointer(3, top, POINTER_LEFT as u8, 0);
+    assert_eq!(e.pointer(3, top, POINTER_LEFT as u8, 0), Outcome::Ignored);
+    e.pointer(4, top + 1, POINTER_LEFT as u8, 0); e.pointer(5, top + 2, POINTER_LEFT as u8, 0);
+    assert_eq!(all_shown(&e), "abc«de|f\nab\nabc«de‖f\nabc\n");
+    e.pointer(10, top + 20, POINTER_LEFT as u8, 0);
+    assert_eq!(all_shown(&e), "abc«def|\nab\nabc«def|\nabc‖\n");
+    e.pointer(10, top + 20, 0, 0);
+    e.modifiers = 0;
+    press(&mut e, 0, top);
+    assert_eq!(all_shown(&e), "|abcdef\nab\nabcdef\nabc\n");
+}
+
+#[test]
+fn several_cursors_are_drawn_and_stay_in_their_pane() {
+    let mut e = with_cursors("ab|c\nde|\n«fg|h\n", "x.txt");
+    let (_, cells, cursor) = draw(&mut e, 40, 12);
+    let top = 1;
+    let standing = Style::new(CLASSIC.panel.bg, CLASSIC.panel.fg);
+    let at = |x: usize, y: usize| cells[(top + y) * 40 + x].style;
+    assert_eq!((at(2, 0), at(2, 1), at(2, 2)), (standing, standing, standing), "within a line, at its end and after what is selected");
+    assert_eq!((at(0, 2), at(1, 2)), (CLASSIC.selected, CLASSIC.selected));
+    assert_eq!((at(1, 0), at(3, 1)), (CLASSIC.panel, CLASSIC.panel));
+    assert_eq!(cursor, Some((2, top)));
+    // The list of keys, all of it on a screen of 25 lines.
+    e.key(f(1));
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, "Arrows, Home/End") && screen_has(&screen, "Ctrl+Shift+") && screen_has(&screen, "Saving writes its own"));
+    e.key(code(KEY_ESC));
+    // A file in two panes: the other one has its own place, and going there leaves one cursor.
+    e.key(f(5));
+    typed(&mut e, "x");
+    draw(&mut e, 80, 25);
+    assert_eq!(all_shown(&e), "abx‖c\ndex|\nx|h\n");
+    e.key(f(6));
+    typed(&mut e, "y");
+    assert_eq!(text(&e).matches('y').count(), 1);
+    e.key(f(6));
+    typed(&mut e, "z");
+    assert_eq!(text(&e).matches('z').count(), 1);
+}
+
+// Keys at several cursors against letters and cursors in one list.
+#[test]
+fn random_keys_at_several_cursors() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Item { Letter(char), Cursor(bool) }
+    use Item::*;
+    let mut seed = 7u64;
+    let mut random = |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % below as u64) as usize };
+    let said = |items: &[Item]| items.iter().map(|item| match item { Letter(c) => *c, Cursor(true) => '‖', Cursor(false) => '|' }).collect::<String>();
+    // Cursors beside each other are one.
+    let settled = |items: &mut Vec<Item>| {
+        let mut out: Vec<Item> = Vec::new();
+        for &item in items.iter() { match (out.last_mut(), item) { (Some(Cursor(main)), Cursor(other)) => *main |= other, _ => out.push(item) } }
+        *items = out;
+    };
+    for round in 0..3000 {
+        let mut items: Vec<Item> = (0..random(40)).map(|_| Letter(['a', 'b', ' ', '\n', '\u{44f}', '\u{20ac}', '\n', '_'][random(8)])).collect();
+        for main in 0..1 + random(6) { let at = random(items.len() + 1); items.insert(at, Cursor(main == 0)); }
+        settled(&mut items);
+        let start = said(&items).replace('‖', "").replace('|', "");
+        let mut e = opened(&start, "x.txt");
+        let spots = |items: &[Item]| {
+            let (mut at, mut spots) = (0, Vec::new());
+            for item in items { match item { Letter(c) => at += c.len_utf8(), Cursor(main) => spots.insert(if *main { 0 } else { spots.len() }, buffer::Spot::at(at)) } }
+            spots
+        };
+        e.file_mut().stand_all(&spots(&items));
+        let plain = |items: &[Item]| { let text = said(items); if items.iter().filter(|item| matches!(item, Cursor(_))).count() == 1 { text.replace('‖', "|") } else { text } };
+        assert_eq!(all_shown(&e), plain(&items));
+        let (mut before, mut steps) = (vec![items.clone()], 0);
+        for _ in 0..random(25) {
+            let what = random(6);
+            let old = items.clone();
+            let key = match what {
+                0 | 1 => { let c = ['x', '\u{44b}', '9'][random(3)]; let mut out = Vec::new(); for &item in &items { if let Cursor(_) = item { out.push(Letter(c)); } out.push(item); } items = out; chr(c) }
+                2 => { let mut out: Vec<Item> = Vec::new(); for &item in &items { if let (Cursor(_), Some(Letter(_))) = (item, out.last()) { out.pop(); } out.push(item); } items = out; code(KEY_BACKSPACE) }
+                3 => { let mut out = Vec::new(); let mut skip = false; for &item in &items { match item { Letter(_) if skip => skip = false, Letter(_) => out.push(item), Cursor(_) => { out.push(item); skip = true; } } } items = out; code(KEY_DELETE) }
+                4 => { for at in 1..items.len() { if let (Letter(_), Cursor(_)) = (items[at - 1], items[at]) { items.swap(at - 1, at); } } code(KEY_LEFT) }
+                _ => { for at in (1..items.len()).rev() { if let (Cursor(_), Letter(_)) = (items[at - 1], items[at]) { items.swap(at - 1, at); } } code(KEY_RIGHT) }
+            };
+            settled(&mut items);
+            e.key(key);
+            assert_eq!(all_shown(&e), plain(&items), "round {round}: {:?} after {:?}", key.code(), said(&old));
+            if what < 4 && random(3) == 0 { e.file_mut().buffer.close_group(); before.push(items.clone()); steps += 1; }
+        }
+        check_lines(&e.file().buffer);
+        // Back to the start and on again.
+        let end = text(&e);
+        while e.file().buffer.undoable(false) { e.key(ctrl('u')); }
+        assert_eq!(text(&e), start, "round {round}, {steps} steps");
+        while e.file().buffer.undoable(true) { e.key(ctrl('y')); }
+        assert_eq!(text(&e), end, "round {round}");
+        check_lines(&e.file().buffer);
+    }
+}
+
+// As many cursors as there may be, all over the largest text: the time and the memory of a letter.
+#[test]
+fn the_most_cursors_in_the_largest_text() {
+    let line = "0123456789 abcdefghij klmnopqrst\n";
+    let count = (buffer::LIMIT - 100_000) / line.len();
+    let mut e = opened(&line.repeat(count), "x.txt");
+    let spots: Vec<buffer::Spot> = (0..cursors::MOST).map(|index| buffer::Spot::at(index * (count / cursors::MOST) * line.len() + 11)).collect();
+    e.file_mut().stand_all(&spots);
+    let (started, before) = (std::time::Instant::now(), e.file().buffer.memory());
+    typed(&mut e, &"x".repeat(100));
+    for _ in 0..20 { e.key(code(KEY_BACKSPACE)); }
+    let took = started.elapsed();
+    assert_eq!(e.file().buffer.len(), count * line.len() + 80 * cursors::MOST);
+    // One piece for what was typed at each, however long it is.
+    let more = e.file().buffer.memory() - before;
+    assert!(more < 64 << 10, "{more} bytes more");
+    e.key(ctrl('u'));
+    assert!(!e.file().buffer.modified() && e.file().spots() == spots);
+    println!("{more} bytes more, 120 keys at {} cursors in {} bytes: {took:?}", cursors::MOST, count * line.len());
+}
+
+// Every command at random with several cursors: they stay at characters of the text and apart from each other, and all of it
+// is undone and made again.
+#[test]
+fn random_commands_at_several_cursors() {
+    let mut seed = 99u64;
+    let mut random = |below: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % below as u64) as usize };
+    let keys = [both(KEY_UP), both(KEY_DOWN), both(KEY_DOWN), shift(KEY_UP), shift(KEY_DOWN), shift(KEY_LEFT), shift(KEY_RIGHT), shift(KEY_RIGHT), shift(KEY_HOME), shift(KEY_END), code(KEY_LEFT), code(KEY_RIGHT), code(KEY_UP), code(KEY_DOWN),
+                code(KEY_HOME), code(KEY_END), ctrl_code(KEY_LEFT), ctrl_code(KEY_RIGHT), ctrl_code(KEY_UP), ctrl_code(KEY_DOWN), ctrl_code(KEY_HOME), ctrl_code(KEY_END), code(KEY_BACKSPACE), code(KEY_DELETE), enter(), code(KEY_TAB), shift(KEY_TAB), code(KEY_INSERT),
+                chr('a'), chr('}'), chr('\u{44f}'), ctrl('n'), ctrl('n'), ctrl('l'), ctrl('c'), ctrl('x'), ctrl('v'), ctrl('v'), ctrl('u'), ctrl('y'), ctrl('/'), ctrl('d'), ctrl('k'), ctrl('j'), ctrl(']'), code(KEY_ESC), f(5), f(6)];
+    let mut most = 0;
+    for round in 0..4000 {
+        let path = ["a.rs", "a.txt", "a.py"][random(3)];
+        let line_end = ["\n", "\r\n"][random(2)];
+        let start: String = (0..random(60)).map(|_| ["a", "ab", " ", "    ", "\t", "{", "}", "// ", "\u{44f}\u{44e}", "\u{20ac}", "1", line_end, line_end, line_end][random(14)]).collect();
+        let mut e = opened(&start, path);
+        draw(&mut e, 40, 12);
+        let mut pressed = Vec::new();
+        for _ in 0..40 {
+            let more = e.file().several();
+            match random(12) {
+                0 => { e.modifiers = if random(2) == 0 { MOD_CTRL } else { 0 }; let (x, y) = (random(20), 1 + random(10)); pressed.push(format!("press {x} {y} {}", e.modifiers)); e.pointer(x, y, POINTER_LEFT as u8, 0); if random(2) == 0 { e.pointer(random(20), 1 + random(10), POINTER_LEFT as u8, 0); } e.pointer(x, y, 0, 0); e.modifiers = 0; }
+                1 => { let item = ["Capital letters", "Small letters", "All places like this", "Sort", "Drop repeated ones", "Drop blanks at the ends"][random(6)]; pressed.push(String::from(item)); chosen(&mut e, item); draw(&mut e, 40, 12); }
+                _ => {
+                    let key = keys[random(keys.len())];
+                    if key.code() == keys::Code::Esc && !more && e.file().anchor.is_none() { continue; }
+                    pressed.push(format!("{:?} {:?} {}{}", key.code(), key.char(), key.shift() as u8, key.ctrl() as u8));
+                    e.key(key);
+                }
+            }
+            if random(4) == 0 { draw(&mut e, 40, 12); }
+            let (now, spots) = (e.file().buffer.text(), e.file().spots());
+            most = most.max(spots.len());
+            let whole = String::from_utf8(now).unwrap_or_else(|_| panic!("round {round}: not UTF-8 after {pressed:?}"));
+            let mut ranges: Vec<(usize, usize)> = spots.iter().map(buffer::Spot::range).collect();
+            assert!(ranges.iter().all(|&(from, to)| whole.is_char_boundary(from) && whole.is_char_boundary(to)), "round {round}: {ranges:?} in {whole:?} after {pressed:?}");
+            ranges.sort();
+            assert!(ranges.windows(2).all(|two| two[0].1 <= two[1].0 && two[0] != two[1]), "round {round}: {ranges:?} after {pressed:?}");
+        }
+        for file in 0..e.files().len() { check_lines(&e.files()[file].buffer); }
+        let end = text(&e);
+        let mut steps = 0;
+        while e.file().buffer.undoable(false) { e.key(ctrl('u')); steps += 1; }
+        assert_eq!(text(&e), start, "round {round}: {pressed:?}");
+        for _ in 0..steps { e.key(ctrl('y')); }
+        assert_eq!(text(&e), end, "round {round}: {pressed:?}");
+    }
+    assert!(most > 8, "{most}");
 }

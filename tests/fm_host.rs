@@ -28,6 +28,8 @@ mod document;
 mod editor;
 #[path = "../edit/src/across.rs"]
 mod across;
+#[path = "../edit/src/cursors.rs"]
+mod cursors;
 #[path = "../edit/src/lines.rs"]
 mod lines;
 #[path = "../edit/src/find.rs"]

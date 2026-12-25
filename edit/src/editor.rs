@@ -1,7 +1,8 @@
 //! The editor: its open files in one pane or two, keys (docs/tools §4.2), dialogs and drawing. It does no I/O: files and
 //! directories are asked of the program with an `Outcome`, which reports back with `saved`, `open`, `listed` or `refused`.
-use crate::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, MOD_ALT, MOD_SHIFT, POINTER_LEFT};
-use crate::buffer::Refused;
+use crate::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, MOD_ALT, MOD_CTRL, MOD_SHIFT, POINTER_LEFT};
+use crate::buffer::{Refused, Spot};
+use crate::cursors::MOST;
 use crate::chooser::{parent, same, Chooser, Chosen, Entry};
 use crate::document::{Changed, Document};
 use crate::across::{Across, Files, State};
@@ -45,7 +46,8 @@ pub enum Split { None, Beside, Below }
 
 const TITLES: [&str; 6] = ["File", "Edit", "Lines", "Search", "View", "Options"];
 const FILE_ITEMS: [&str; 6] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Open files  F4", "Close  F8", "Quit  F10"];
-const EDIT_ITEMS: [&str; 8] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Select all  Ctrl+A", "Capital letters", "Small letters"];
+const EDIT_ITEMS: [&str; 12] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Select all  Ctrl+A", "Capital letters", "Small letters",
+                                "One more place like this  Ctrl+N", "All places like this", "Each line selected apart  Ctrl+L", "Columns  Ctrl+Shift+Up / Down"];
 const LINE_ITEMS: [&str; 12] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
                                 "Join  Ctrl+J", "Sort", "Sort backwards", "Drop repeated ones", "Drop blanks at the ends"];
 const SEARCH_ITEMS: [&str; 8] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3", "The bracket's pair  Ctrl+]"];
@@ -54,12 +56,14 @@ const OPTION_ITEMS: [&str; 3] = ["Tab width 4 / 8", "Insert / overwrite  Ins", "
 const ITEMS: [&[&str]; 6] = [&FILE_ITEMS, &EDIT_ITEMS, &LINE_ITEMS, &SEARCH_ITEMS, &VIEW_ITEMS, &OPTION_ITEMS];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Save", "Open", "Files", "Split", "Pane", "Search", "Close", "Menu", "Quit"], shift: ["", "Save as", "In files", "", "", "", "Next", "", "", ""],
                                          ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "Found", "", "", "", "Previous", "Go to", "", ""] };
-const HELP: [&str; 16] = [
+const HELP: [&str; 18] = [
     "Arrows, Home/End, PgUp/PgDn; Ctrl+Home/End: text; Ctrl+←/→: words",
     "Shift + movement selects; Ctrl+A: all; Ctrl+C/X/V: copy, cut, paste",
     "Ctrl+U or Alt+Backspace: undo; Ctrl+Y: redo; Ins: overwrite",
     "Tab, Shift+Tab: the selected lines' indentation; Ctrl+/: comments",
     "Ctrl+D: duplicate lines; Ctrl+K: delete; Ctrl+↑/↓: move; Ctrl+J: join",
+    "Ctrl+Shift+↑/↓: columns, then Shift + arrows; Esc: one cursor again",
+    "Ctrl+N: one more place like the one selected; Ctrl+L: lines apart",
     "Ctrl+]: the bracket's pair; the menu Lines: sort, drop repeated ones",
     "F3: open another file; F4: the open files; Ctrl+PgDn/PgUp: next, previous",
     "F5: two panes beside each other, one below the other, one; F6: other pane",
@@ -85,6 +89,7 @@ pub struct Editor {
     pub overwrite: bool,
     pub tab: usize,
     clipboard: Vec<u8>,
+    columns: bool, // the copy is a block of columns: its lines go under one another
     /// Whether the program holds the system clipboard (000-APP-0032): copies and pastes go through it then.
     pub system: bool,
     pub menu: MenuBar<'static>,
@@ -111,6 +116,7 @@ pub struct Editor {
     pub modifiers: u8,
     buttons: u8, // the mouse buttons held at the last pointer event
     dragging: bool, // the button went down in the text: moving selects
+    from: Option<(usize, usize)>, // with Ctrl held: the line and the column of a block of columns
     /// Whether a language's colours are shown.
     pub colours: bool,
     // What follows the save asked for.
@@ -121,8 +127,8 @@ impl Editor {
     /// A read-only file says so at once (and READ-ONLY stays in the status line).
     pub fn new(text: Vec<u8>, path: &str, read_only: bool) -> Self {
         Self { files: alloc::vec![Document::new(text, path, read_only)], panes: [0; 2], active: 0, split: Split::None, areas: [Rect::new(0, 1, 80, 20); 2], root: String::from(parent(path)), overwrite: false, tab: 4,
-               clipboard: Vec::new(), system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, notice: read_only.then(|| String::from(Refused::ReadOnly.text())), done: false, earlier: Vec::new(), with: String::new(), across: None, names: String::new(), within: None, going: None, stop: || false,
-               size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, colours: true, then: Then::Stay }
+               clipboard: Vec::new(), columns: false, system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, notice: read_only.then(|| String::from(Refused::ReadOnly.text())), done: false, earlier: Vec::new(), with: String::new(), across: None, names: String::new(), within: None, going: None, stop: || false,
+               size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, from: None, colours: true, then: Then::Stay }
     }
 
     /// The file the keys go to.
@@ -166,14 +172,15 @@ impl Editor {
     fn show(&mut self, index: usize) {
         if self.panes[self.active] == index { return; }
         // The other pane goes on alone with the file both showed.
-        if self.shared() { let file = self.file_mut(); file.turn(); file.share(false); }
+        if self.shared() { let file = self.file_mut(); file.alone(); file.turn(); file.share(false); }
         self.panes[self.active] = index;
         if self.shared() { self.file_mut().share(true); }
     }
 
     fn other_pane(&mut self) {
         if self.split == Split::None { return self.step(1); }
-        if self.shared() { self.file_mut().turn(); }
+        // Several cursors are of the pane they were made in.
+        if self.shared() { let file = self.file_mut(); file.alone(); file.turn(); }
         self.active ^= 1;
     }
 
@@ -281,23 +288,32 @@ impl Editor {
     /// The editor's own copy pasted: without the system clipboard, or where it did not answer.
     pub fn paste(&mut self) {
         let text = core::mem::take(&mut self.clipboard);
-        let pasted = self.changed(text.len(), |file| file.paste(&text));
+        self.put(&text, self.columns);
         self.clipboard = text;
+    }
+
+    // Pastes `text` at each cursor; the lines of a block of columns under one another at one cursor.
+    fn put(&mut self, text: &[u8], columns: bool) -> bool {
+        let (tab, count) = (self.tab, self.file().more.len() + 1);
+        let pasted = self.changed(text.len() * count, |file| if columns && !file.several() { file.paste_block(text, tab) } else { file.paste(text) });
         self.told(pasted);
+        pasted.is_ok()
     }
 
     /// `text` from the system clipboard pasted, and kept as the editor's own copy (000-APP-0032).
     pub fn paste_text(&mut self, text: &[u8]) {
-        let pasted = self.changed(text.len(), |file| file.paste(text));
-        if pasted.is_ok() && !text.is_empty() { self.clipboard = text.to_vec(); }
-        self.told(pasted);
+        let columns = self.columns && self.clipboard == text;
+        if self.put(text, columns) && !text.is_empty() { (self.clipboard, self.columns) = (text.to_vec(), columns); }
     }
 
     // Copy, cut and paste, through the system clipboard where the program holds it.
     fn copied(&mut self, cut: bool) -> Outcome {
+        let tab = self.tab;
         let file = self.file_mut();
-        let Some((start, end)) = file.selection() else { return Outcome::Redraw };
-        let text = file.buffer.bytes(start, end);
+        let text = file.selected(tab);
+        if text.is_empty() { return Outcome::Redraw; }
+        self.columns = self.file().block().is_some() && self.file().several();
+        let file = self.file_mut();
         if cut { let gone = file.delete_selection().map(drop); self.told(gone); }
         self.clipboard = text;
         if self.system { Outcome::Copy(self.clipboard.clone()) } else { Outcome::Redraw }
@@ -394,7 +410,7 @@ impl Editor {
         let file = &mut self.files[self.panes[self.active]];
         if !same(&file.path, &path) { return; }
         let at = file.buffer.line_start(line.min(file.buffer.line_count() - 1));
-        file.move_to(at, false);
+        file.go(at);
         let (Some(text), mut stop) = (file.buffer.copied(), self.stop) else { return };
         if let Ok(Some((start, end))) = crate::regex::Search::new(&across.regex).find(&text, at, &mut stop) { if file.buffer.line_of(start) == line { file.select(start, end); } }
     }
@@ -454,7 +470,13 @@ impl Editor {
             (1, 3) => return self.copied(false),
             (1, 4) => return self.pasted(),
             (1, 5) => { let file = self.file_mut(); let end = file.buffer.len(); file.select(0, end); }
-            (1, _) => self.case(item == 6),
+            (1, 6 | 7) => self.case(item == 6),
+            (1, 8 | 9) => self.alike(item == 9),
+            (1, 10) => {
+                if self.file().spots().iter().all(|spot| spot.range().0 == spot.range().1) { self.say(false, String::from("Select some lines first")); }
+                else if !self.file_mut().by_lines() { self.most(); }
+            }
+            (1, _) => self.stretch(1, 0, None),
             (2, _) => self.lines(item),
             (3, 0) => self.asks(Purpose::Find),
             (3, 1) => self.find(false),
@@ -481,6 +503,8 @@ impl Editor {
         // The most that is added: the lines worked on twice over, and what is put into them.
         let file = self.file();
         let (first, last) = if item >= 8 { file.rows_or_all() } else { file.rows() };
+        // To put lines in another order they have to lie together.
+        if matches!(item, 3 | 5..=10) && file.runs().len() > 1 { return self.say(false, String::from("The cursors are in lines apart: this is for lines beside each other")); }
         let long = file.buffer.line_start(last + 1).max(file.buffer.line_end(last)) - file.buffer.line_start(first);
         let more = 2 * long + 16 * (last + 1 - first);
         let said = |count: usize, done: &str, none: &str| if count > 0 { (true, done.replace("{}", &format!("{} line{}", count, if count == 1 { "" } else { "s" }))) } else { (false, String::from(none)) };
@@ -504,8 +528,30 @@ impl Editor {
         }
     }
 
+    fn most(&mut self) { self.say(false, format!("A file has {} cursors at most: Ctrl+F7 changes more places", MOST)); }
+
+    // A block of columns begun at the cursor, or the one there is made longer or wider.
+    fn stretch(&mut self, lines: isize, columns: isize, end: Option<bool>) {
+        let tab = self.tab;
+        if !self.file_mut().stretch(lines, columns, end, tab) { self.most(); }
+    }
+
+    // One more place that has what is selected, or all of them, each with a cursor.
+    fn alike(&mut self, all: bool) {
+        // A copy of the text is searched.
+        let long = self.file().buffer.len();
+        if !self.spare(long) { return self.told(Err(Refused::NoMemory)); }
+        match self.file_mut().alike(all) {
+            Ok(Some(0)) => { let word = self.file().selection().is_some(); self.say(false, String::from(if word { "There are no more places like this" } else { "There is no word at the cursor" })); }
+            Ok(Some(_)) if all => { let count = self.file().more.len() + 1; self.say(true, format!("{} places", count)); }
+            Ok(Some(_)) => {}
+            Ok(None) => self.most(),
+            Err(why) => self.told(Err(why)),
+        }
+    }
+
     fn case(&mut self, capital: bool) {
-        let more = self.file().selection().map_or(0, |(start, end)| 2 * (end - start));
+        let more = self.file().spots().iter().map(|spot| 2 * (spot.range().1 - spot.range().0)).sum();
         match self.changed(more, |file| file.case(capital)) {
             Ok(true) => {}
             Ok(false) => self.say(false, String::from("There is no word at the cursor")),
@@ -518,7 +564,7 @@ impl Editor {
         let file = self.file_mut();
         let last = file.buffer.line_count() - 1;
         match file.bracket().map(|at| file.pair(at, 0, last)) {
-            Some(Some(at)) => file.move_to(at, false),
+            Some(Some(at)) => file.go(at),
             Some(None) => self.say(false, String::from("This bracket has no pair")),
             None => self.say(false, String::from("There is no bracket at the cursor")),
         }
@@ -560,7 +606,7 @@ impl Editor {
             Dialog::Goto(line) => match line.key(key) {
                 Edit::Submit => {
                     match line.as_str().trim().parse::<usize>() {
-                        Ok(n) if n >= 1 => { let file = self.file_mut(); let at = file.buffer.line_start(n - 1); file.move_to(at, false); }
+                        Ok(n) if n >= 1 => { let file = self.file_mut(); let at = file.buffer.line_start(n - 1); file.go(at); }
                         _ => self.say(false, String::from("A line number, please")),
                     }
                     false
@@ -687,7 +733,15 @@ impl Editor {
             // Past the pane's edge as far as its nearest cell.
             let area = self.areas[self.active];
             let (x, y) = (x.clamp(area.x, area.right().max(area.x + 1) - 1) - area.x, y.clamp(area.y, area.bottom().max(area.y + 1) - 1) - area.y);
+            let from = self.from;
             let file = self.file_mut();
+            if let Some(from) = from {
+                // With Ctrl held when it went down: columns, those past the ends of the lines too.
+                let to = (file.top + y, file.left + x);
+                if file.block().map_or(from, |block| block.to) == to { return Outcome::Ignored; }
+                if !file.select_block(from, to, tab) { self.most(); }
+                return Outcome::Redraw;
+            }
             let at = file.shown_at(x, y, tab);
             if at == file.cursor { return Outcome::Ignored; }
             file.move_to(at, true);
@@ -708,9 +762,13 @@ impl Editor {
         self.notice = None;
         if pane != self.active { self.other_pane(); }
         let area = self.areas[pane];
+        let one_more = self.modifiers & MOD_CTRL != 0;
         let file = self.file_mut();
         let at = file.shown_at(x - area.x, y - area.y, tab);
-        file.move_to(at, false);
+        let place = ((file.top + y - area.y).min(file.buffer.line_count() - 1), file.left + x - area.x);
+        let room = if one_more { file.add(Spot::at(at)) } else { file.go(at); true };
+        if !room { self.most(); }
+        self.from = one_more.then_some(place);
         self.dragging = true;
         Outcome::Redraw
     }
@@ -730,33 +788,40 @@ impl Editor {
         let page = self.areas[self.active].h.max(2) as isize - 1;
         let (tab, overwrite) = (self.tab, self.overwrite);
         let file = &mut self.files[self.panes[self.active]];
+        // Shift with the arrows goes on with a block of columns.
+        let block = shift && !ctrl && !alt && file.block().is_some();
         let mut changed = Ok(());
         match key.code() {
-            Code::Left if ctrl => { let at = file.word_left(); file.move_to(at, shift); }
-            Code::Right if ctrl => { let at = file.word_right(); file.move_to(at, shift); }
-            Code::Left => { let at = match file.selection() { Some((start, _)) if !shift => start, _ => file.left(file.cursor) }; file.move_to(at, shift); }
-            Code::Right => { let at = match file.selection() { Some((_, end)) if !shift => end, _ => file.right(file.cursor) }; file.move_to(at, shift); }
+            Code::Up | Code::Down if block || (ctrl && shift) => { self.stretch(if key.code() == Code::Up { -1 } else { 1 }, 0, None); return Outcome::Redraw; }
+            Code::PageUp | Code::PageDown if block => { self.stretch(if key.code() == Code::PageUp { -page } else { page }, 0, None); return Outcome::Redraw; }
+            Code::Left | Code::Right if block => { self.stretch(0, if key.code() == Code::Left { -1 } else { 1 }, None); return Outcome::Redraw; }
+            Code::Home | Code::End if block => { self.stretch(0, 0, Some(key.code() == Code::End)); return Outcome::Redraw; }
+            Code::Left if ctrl => file.each(&mut |file| { let at = file.word_left(); file.move_to(at, shift); }),
+            Code::Right if ctrl => file.each(&mut |file| { let at = file.word_right(); file.move_to(at, shift); }),
+            Code::Left => file.each(&mut |file| { let at = match file.selection() { Some((start, _)) if !shift => start, _ => file.left(file.cursor) }; file.move_to(at, shift); }),
+            Code::Right => file.each(&mut |file| { let at = match file.selection() { Some((_, end)) if !shift => end, _ => file.right(file.cursor) }; file.move_to(at, shift); }),
             Code::Up if ctrl => return self.command(2, 5),
             Code::Down if ctrl => return self.command(2, 6),
-            Code::Up => file.vertical(-1, shift, tab),
-            Code::Down => file.vertical(1, shift, tab),
+            Code::Up => file.each(&mut |file| file.vertical(-1, shift, tab)),
+            Code::Down => file.each(&mut |file| file.vertical(1, shift, tab)),
             Code::PageUp if ctrl => return self.command(4, 3),
             Code::PageDown if ctrl => return self.command(4, 2),
-            Code::PageUp => { file.vertical(-page, shift, tab); file.top = file.top.saturating_sub(page as usize); }
-            Code::PageDown => { file.vertical(page, shift, tab); file.top += page as usize; }
-            Code::Home if ctrl => file.move_to(0, shift),
-            Code::End if ctrl => { let len = file.buffer.len(); file.move_to(len, shift); }
-            Code::Home => { let at = file.home(); file.move_to(at, shift); }
-            Code::End => { let at = file.buffer.line_end(file.line()); file.move_to(at, shift); }
+            Code::PageUp => { file.each(&mut |file| file.vertical(-page, shift, tab)); file.top = file.top.saturating_sub(page as usize); }
+            Code::PageDown => { file.each(&mut |file| file.vertical(page, shift, tab)); file.top += page as usize; }
+            Code::Home if ctrl => file.each(&mut |file| file.move_to(0, shift)),
+            Code::End if ctrl => file.each(&mut |file| { let len = file.buffer.len(); file.move_to(len, shift); }),
+            Code::Home => file.each(&mut |file| { let at = file.home(); file.move_to(at, shift); }),
+            Code::End => file.each(&mut |file| { let at = file.buffer.line_end(file.line()); file.move_to(at, shift); }),
             Code::Enter => changed = file.newline(),
             Code::Backspace if alt => changed = file.undo(false),
             Code::Backspace => changed = file.backspace(),
             Code::Delete => changed = file.delete(),
             // Selected lines get deeper; within a line a tab takes the selection's place.
             Code::Tab if shift => return self.command(2, 1),
-            Code::Tab if file.selection().is_some_and(|(start, end)| file.buffer.line_of(start) != file.buffer.line_of(end)) => return self.command(2, 0),
+            Code::Tab if file.over_lines() => return self.command(2, 0),
             Code::Tab => changed = file.tab(overwrite, tab),
             Code::Insert => self.overwrite = !self.overwrite,
+            Code::Esc if file.several() => file.alone(),
             Code::Esc if file.anchor.is_some() => file.anchor = None,
             Code::Esc | Code::F(10) => return self.quit(),
             Code::F(1) => self.dialog = Some(Dialog::Help),
@@ -781,6 +846,8 @@ impl Editor {
                 Some('k') => return self.command(2, 4),
                 Some('j') => return self.command(2, 7),
                 Some(']') => return self.command(3, 7),
+                Some('n') => return self.command(1, 8),
+                Some('l') => return self.command(1, 10),
                 _ => return Outcome::Ignored,
             },
             Code::Char => match key.text() { Some(c) => { let mut b = [0u8; 4]; changed = file.type_text(c.encode_utf8(&mut b), overwrite); } None => return Outcome::Ignored },
@@ -821,7 +888,7 @@ impl Editor {
     fn draw_status(&self, grid: &mut Grid, theme: &Theme) {
         let (w, file) = (grid.cols, self.file());
         grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
-        let state = format!("{}Ln {} Col {}{}{}{}{}  UTF-8 {}", if file.read_only { "READ-ONLY  " } else { "" }, file.line() + 1, file.column_of(file.cursor, self.tab) + 1, if file.buffer.modified() { "  *" } else { "" },
+        let state = format!("{}{}Ln {} Col {}{}{}{}{}  UTF-8 {}", if file.read_only { "READ-ONLY  " } else { "" }, if file.several() { format!("{} cursors  ", file.more.len() + 1) } else { String::new() }, file.line() + 1, file.column_of(file.cursor, self.tab) + 1, if file.buffer.modified() { "  *" } else { "" },
                             if self.overwrite { "  OVR" } else { "  INS" }, if self.tab == 8 { "  TAB 8" } else { "" }, file.syntax.filter(|_| self.colours).map_or(String::new(), |l| format!("  {}", l.name)),
                             if file.buffer.crlf() { "CRLF" } else { "LF" });
         let state_width = state.chars().count() + 1;
@@ -944,6 +1011,7 @@ impl Editor {
         let mut status = format!("LINE={} COL={} BYTES={} LINES={} MODIFIED={} DIALOG={} MENU={}", file.line() + 1, file.column_of(file.cursor, self.tab) + 1, file.buffer.len(), file.buffer.line_count(),
                                  file.buffer.modified() as u8, dialog, self.menu.open as u8);
         if let (Some(Dialog::Found), Some(across)) = (&self.dialog, &self.across) { status += &format!(" PLACE={}/{} SEARCHED={} STATE={}", (across.list.selected + 1).min(across.places.len()), across.places.len(), across.searched, match across.state { State::Running => "RUNNING", State::Done => "DONE", State::Stopped => "STOPPED", State::Full => "FULL" }); }
+        if file.several() { status += &format!(" CURSORS={}", file.more.len() + 1); }
         if self.files.len() > 1 { status += &format!(" FILE={}/{}", self.panes[self.active] + 1, self.files.len()); }
         if self.split != Split::None { status += &format!(" PANE={} {}", self.active + 1, if self.split == Split::Beside { "BESIDE" } else { "BELOW" }); }
         status

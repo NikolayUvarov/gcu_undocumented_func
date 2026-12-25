@@ -35,7 +35,17 @@ struct Change { at: usize, old: Vec<Piece>, new: Vec<Piece> }
 
 /// A group of changes undone together, with the cursor before and after.
 #[derive(Clone, Debug, Default)]
-struct Group { changes: Vec<Change>, before: usize, after: usize, typing: bool }
+struct Group { changes: Vec<Change>, before: Vec<Spot>, after: Vec<Spot>, typing: bool }
+
+/// A cursor: its place, the other end of its selection, the display column that going up and down keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spot { pub cursor: usize, pub anchor: Option<usize>, pub goal: Option<usize> }
+
+impl Spot {
+    pub fn at(cursor: usize) -> Self { Self { cursor, anchor: None, goal: None } }
+    /// What is selected at it, from where to where.
+    pub fn range(&self) -> (usize, usize) { let anchor = self.anchor.unwrap_or(self.cursor); (anchor.min(self.cursor), anchor.max(self.cursor)) }
+}
 
 pub struct Buffer {
     original: Vec<u8>,
@@ -54,6 +64,32 @@ pub struct Buffer {
 
 fn length(pieces: &[Piece]) -> usize { pieces.iter().map(|piece| piece.len as usize).sum() }
 fn newlines(bytes: &[u8]) -> usize { bytes.iter().filter(|&&b| b == b'\n').count() }
+
+// The pieces of `start..end` of the text that `pieces` make.
+fn part(pieces: &[Piece], start: usize, end: usize) -> impl Iterator<Item = Piece> + '_ {
+    let mut offset = 0;
+    pieces.iter().map_while(move |&piece| {
+        let (a, b) = (offset, offset + piece.len as usize);
+        offset = b;
+        if a >= end { return None; }
+        let (from, to) = (start.clamp(a, b), end.min(b));
+        Some(Piece { start: piece.start + (from - a) as u32, len: to.saturating_sub(from) as u32 })
+    }).filter(|piece| piece.len > 0)
+}
+// One more piece at the end; what follows the last one in its store lengthens it, as a letter typed after another does.
+fn push(pieces: &mut Vec<Piece>, piece: Piece) {
+    match pieces.last_mut() { Some(last) if last.start + last.len == piece.start => last.len += piece.len, _ => if piece.len > 0 { pieces.push(piece); } }
+}
+
+// Two changes made one after the other as one, if their places meet.
+fn merged(one: &Change, two: &Change) -> Option<Change> {
+    let (end, gone) = (one.at + length(&one.new), two.at + length(&two.old));
+    if two.at > end || gone < one.at { return None; }
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    part(&two.old, 0, one.at.saturating_sub(two.at)).chain(one.old.iter().copied()).chain(part(&two.old, end - two.at, usize::MAX)).for_each(|piece| push(&mut old, piece));
+    part(&one.new, 0, two.at.saturating_sub(one.at)).chain(two.new.iter().copied()).chain(part(&one.new, gone - one.at, usize::MAX)).for_each(|piece| push(&mut new, piece));
+    Some(Change { at: one.at.min(two.at), old, new })
+}
 
 // Room for `more` in `list`, and some to spare; false when there is none.
 fn room<T>(list: &mut Vec<T>, more: usize) -> bool {
@@ -105,16 +141,7 @@ impl Buffer {
     }
 
     // The pieces of `start..end`, each with its place in the text.
-    fn between(&self, start: usize, end: usize) -> impl Iterator<Item = Piece> + '_ {
-        let mut offset = 0;
-        self.pieces.iter().map_while(move |&piece| {
-            let (a, b) = (offset, offset + piece.len as usize);
-            offset = b;
-            if a >= end { return None; }
-            let (from, to) = (start.clamp(a, b), end.min(b));
-            Some(Piece { start: piece.start + (from - a) as u32, len: to.saturating_sub(from) as u32 })
-        }).filter(|piece| piece.len > 0)
-    }
+    fn between(&self, start: usize, end: usize) -> impl Iterator<Item = Piece> + '_ { part(&self.pieces, start, end) }
 
     /// Bytes `start..end` copied out.
     pub fn bytes(&self, start: usize, end: usize) -> Vec<u8> {
@@ -226,20 +253,17 @@ impl Buffer {
         if !self.prepared(1, newlines(data)) { return Err(Refused::NoMemory); }
         let new = if data.is_empty() { Vec::new() } else { vec![self.append(data).ok_or(Refused::NoMemory)?] };
         let old = self.swap(start, end, &new);
-        self.record(Change { at: start, old, new }, cursor, typing);
+        self.record(Change { at: start, old, new }, cursor.map(|at| vec![Spot::at(at)]), typing);
         Ok(())
     }
 
-    fn record(&mut self, change: Change, [before, after]: [usize; 2], typing: bool) {
+    fn record(&mut self, change: Change, [before, after]: [Vec<Spot>; 2], typing: bool) {
         self.redo.clear();
         match self.undo.last_mut().filter(|group| typing && self.open_group && group.typing) {
             Some(group) => {
                 group.after = after;
-                // A letter after a letter: one longer change.
-                match (group.changes.last_mut(), &change.new[..]) {
-                    (Some(Change { at, old, new }), [piece]) if old.is_empty() && change.old.is_empty() && new.len() == 1 && *at + new[0].len as usize == change.at && new[0].start + new[0].len == piece.start => new[0].len += piece.len,
-                    _ => group.changes.push(change),
-                }
+                // A letter after a letter, at one cursor or at several: one longer change.
+                match group.changes.last_mut() { Some(last) => match merged(last, &change) { Some(one) => *last = one, None => group.changes.push(change) }, None => group.changes.push(change) }
             }
             None => {
                 if self.saved > self.undo.len() { self.saved = usize::MAX; }
@@ -249,8 +273,8 @@ impl Buffer {
         self.open_group = typing;
     }
 
-    /// Where the cursor goes when the last change is undone, and when it is made again.
-    pub fn undone_at(&mut self, before: usize, after: usize) { if let Some(group) = self.undo.last_mut() { (group.before, group.after) = (before, after); } }
+    /// Where the cursors go when the last change is undone, and when it is made again.
+    pub fn undone_at(&mut self, before: Vec<Spot>, after: Vec<Spot>) { if let Some(group) = self.undo.last_mut() { (group.before, group.after) = (before, after); } }
 
     /// Ends the current typing group: the next change is undone separately.
     pub fn close_group(&mut self) { self.open_group = false; }
@@ -280,13 +304,19 @@ impl Buffer {
     /// `base` that holds them all; `next` gives the bytes of one place after another, in increasing order, and appends to its
     /// argument what comes there instead.
     pub fn replace_all(&mut self, text: &[u8], base: usize, next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>) -> Result<usize, Refused> {
+        self.replace_places(text, base, next, [Vec::new(), Vec::new()], false)
+    }
+
+    /// The same, with where the cursors stand before and after (at the first place if that is not said); with `typing` it
+    /// joins the changes of the keys before it (257-APP-0308).
+    pub fn replace_places(&mut self, text: &[u8], base: usize, next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>, spots: [Vec<Spot>; 2], typing: bool) -> Result<usize, Refused> {
         let begun = self.added.len();
-        let result = self.replaced(text, base, next);
+        let result = self.replaced(text, base, next, spots, typing);
         if result.is_err() { self.added.truncate(begun); }
         result
     }
 
-    fn replaced(&mut self, text: &[u8], base: usize, next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>) -> Result<usize, Refused> {
+    fn replaced(&mut self, text: &[u8], base: usize, next: &mut dyn FnMut(&mut Vec<u8>) -> Result<Option<(usize, usize)>, Refused>, spots: [Vec<Spot>; 2], typing: bool) -> Result<usize, Refused> {
         let mut places: Vec<(usize, usize, Piece)> = Vec::new(); // the first ones, and what came to each
         let mut whole: Option<u32> = None; // where the new stretch begins, once there are too many places for a piece each
         let (mut count, mut first, mut last, mut len) = (0, 0, 0, self.len);
@@ -334,16 +364,19 @@ impl Buffer {
             Some(begin) => pieces.extend(Some(Piece { start: begin, len: (self.added.len() as u32 | ADDED) - begin }).filter(|piece| piece.len > 0)),
             None => {
                 let mut done = first;
-                for &(start, end, piece) in &places { pieces.extend(self.between(done, start)); if piece.len > 0 { pieces.push(piece); } done = end; }
+                for &(start, end, piece) in &places {
+                    self.between(done, start).chain([piece]).for_each(|piece| push(&mut pieces, piece));
+                    done = end;
+                }
             }
         }
-        let lines = pieces.iter().map(|&piece| newlines(self.slice(piece))).sum();
+        let lines = pieces.iter().map(|&piece| newlines(self.slice(piece))).sum::<usize>().saturating_sub(self.line_of(last) - self.line_of(first));
         if !self.prepared(pieces.len(), lines) { return Err(Refused::NoMemory); }
-        self.close_group();
+        if !typing { self.close_group(); }
         let moved = len as isize - self.len as isize;
         let old = self.swap(first, last, &pieces);
         for (mark, (was, now)) in self.marks.iter_mut().zip(marks) { *mark = now.unwrap_or((was as isize + moved) as usize); }
-        self.record(Change { at: first, old, new: pieces }, [first, first], false);
+        self.record(Change { at: first, old, new: pieces }, spots.map(|spots| if spots.is_empty() { vec![Spot::at(first)] } else { spots }), typing);
         Ok(count)
     }
 
@@ -360,23 +393,23 @@ impl Buffer {
     /// Whether there is a group to undo, or with `forward` to make again.
     pub fn undoable(&self, forward: bool) -> bool { !if forward { &self.redo } else { &self.undo }.is_empty() }
 
-    /// Undoes the last group; returns where the cursor goes.
-    pub fn undo(&mut self) -> Option<usize> {
+    /// Undoes the last group; returns where the cursors go.
+    pub fn undo(&mut self) -> Option<Vec<Spot>> {
         self.close_group();
         let group = self.undo.pop()?;
         if !self.apply(&group, false) { self.undo.push(group); return None; }
-        let cursor = group.before;
+        let cursors = group.before.clone();
         self.redo.push(group);
-        Some(cursor)
+        Some(cursors)
     }
 
-    /// Redoes the last undone group; returns where the cursor goes.
-    pub fn redo(&mut self) -> Option<usize> {
+    /// Redoes the last undone group; returns where the cursors go.
+    pub fn redo(&mut self) -> Option<Vec<Spot>> {
         let group = self.redo.pop()?;
         if !self.apply(&group, true) { self.redo.push(group); return None; }
-        let cursor = group.after;
+        let cursors = group.after.clone();
         self.undo.push(group);
-        Some(cursor)
+        Some(cursors)
     }
 
     /// Gives up what could be undone, for its memory; false when there is none even for that.

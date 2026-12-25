@@ -8,6 +8,7 @@ pub use mind::{abi, chooser, keys, pattern, regex, tui};
 
 pub mod across;
 pub mod buffer;
+pub mod cursors;
 pub mod document;
 pub mod editor;
 pub mod find;
