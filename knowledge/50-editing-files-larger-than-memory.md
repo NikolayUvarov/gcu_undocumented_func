@@ -15,7 +15,8 @@ What [257-APP-0309](../issues-done/257-APP-0309-large-files-in-edit.done) learne
 
 Read in `vfs_server/src/fat.rs` and seen in QEMU:
 
-- **An open file can be removed or replaced by another program,** and the handle does not say so. `vfs_server` frees the clusters at once, and a read through the old handle gives whatever is written there next. `stat` on the handle gives what the handle remembers. So the path is asked for its size and time, not the handle.
+- **An open file can be removed or replaced by another program,** and the handle does not say so. `vfs_server` closes the handle on its side when the file is removed and gives its number to the next file that is opened. A read through the old handle answers `invalid`, or gives bytes of that next file when the same program opened it. So the path is asked for its size and time, not the handle.
+- **Let go of a file before replacing it.** `edit` held the old file while it opened the new one: the new file got the old one's number, and dropping the old `File` closed the new one. Every read after that answered `invalid`, and the text was taken for lost (QEMU, x86-64, `main` 6530d3767, 3 of 3 runs; the runs of the hours before had passed, probably because another number was free). A count of uses in the number is asked of the kernel track.
 - **FAT keeps the time in steps of two seconds:** a change in the same two seconds that leaves the size as it was is not seen.
 - **Saving replaces the file one is reading from.** What undo needs and the text no longer has must be read into memory first. After that the text is all in the new file, and the pieces of the history are given new offsets, as each stretch of the old file that is in the text is at a known place in the new one.
 - **If the rename fails after the old file was removed,** the text is under the temporary name, and the editor goes on from that file.

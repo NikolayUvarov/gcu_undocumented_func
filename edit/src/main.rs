@@ -13,8 +13,9 @@ use alloc::vec::Vec;
 use edit::across::Files;
 use edit::buffer::{Buffer, LIMIT};
 use edit::chooser::{parent, Entry};
-use edit::disk::{Lying, Progress};
+use edit::disk::{self, Lying, Progress};
 use edit::editor::{Editor, Outcome};
+use edit::kept::Kept;
 use mind::abi::*;
 use mind::fs::{self, Error, File};
 use mind::input::KeyOrPointer;
@@ -24,7 +25,7 @@ use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
 
 // The open files with what can be undone in them (64 MiB, `Editor::spare`), and what is taken from them or read beside them.
-mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD, memory: 96);
+mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD | REQUEST_OWN, memory: 96);
 mind::entry!(main);
 
 // The program's screen, open once there is something to show, and how far long work is on it.
@@ -79,6 +80,23 @@ impl Files for Disk {
     fn open(&mut self, path: &str) -> Result<Box<dyn Source>, String> { File::open(path).map(|file| Box::new(Reading(file)) as Box<dyn Source>).map_err(describe) }
 }
 
+// What other programs did with the files, and a little of what is to be kept for a crash.
+fn keep(editor: &mut Editor, own: &mut Option<disk::Kept>) -> Kept {
+    let now = mind::time::uptime_ms();
+    let mut kept = editor.watch(now, &mut disk::stamp);
+    if let Some(own) = own { kept = kept.and(editor.keep(now, own)); }
+    for told in &kept.told { mind::println!("[EDIT] {}", told); }
+    if kept.shown { mind::println!("[EDIT] {}", editor.status()); }
+    kept
+}
+
+fn open(path: &str, editor: &mut Editor, shown: &mut Shown) {
+    match load(path, shown) {
+        Ok((text, read_only)) => { mind::println!("[EDIT] OPENED {} BYTES OF {} RO={}", text.len(), path, read_only as u8); editor.open(text, path, read_only); }
+        Err(error) => { mind::println!("[EDIT] CANNOT OPEN {}", error); editor.refused(error); }
+    }
+}
+
 // A part at a time: no second copy of a large text is held. What stayed in the old file is then read from the new one.
 fn save(path: &str, text: &mut Buffer, shown: &mut Shown) -> Result<usize, String> {
     let mut ends = None;
@@ -94,7 +112,7 @@ fn save(path: &str, text: &mut Buffer, shown: &mut Shown) -> Result<usize, Strin
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 2 GiB, several at once; one over 8 MiB is read from the disk as it is needed.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, Shift+F4 the bytes in hex or the text, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
+    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 2 GiB, several at once; one over 8 MiB is read from the disk as it is needed.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, Shift+F4 the bytes in hex or the text, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. A text not saved is kept in the editor's own directory and offered when its file is opened again. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
@@ -112,10 +130,26 @@ fn main(info: &'static mind::BootInfo) {
     if named.ends_with('/') { match list(root) { Ok(entries) => editor.listed(root, entries), Err(error) => editor.refused(error) } }
     // The system clipboard where the shell lent it (000-APP-0032); else the editor keeps its own copy, as before.
     editor.system = mind::clipboard::client().is_some();
+    // What is typed and not saved is kept in the editor's own directory, and offered when it is opened again (257-APP-0311).
+    let mut own = disk::Kept::open();
+    editor.keeps_as(disk::Kept::writer());
     mind::println!("[EDIT] READY {} RO={}", editor.status(), read_only as u8);
+    keep(&mut editor, &mut own);
     // The mouse: the key bar's buttons, the menu, the text, the wheel (issue u013).
     mind::input::pointer(true);
     loop {
+        // Another program changed it, or the user asked for it.
+        while let Some(path) = editor.rereads() {
+            let (stamp, read) = (disk::stamp(&path), load(&path, &mut shown));
+            match &read { Ok((text, _)) => mind::println!("[EDIT] READ AGAIN {} BYTES OF {}", text.len(), path), Err(error) => mind::println!("[EDIT] CANNOT READ {}", error) }
+            editor.reread(&path, stamp, read);
+            mind::println!("[EDIT] {}", editor.status());
+        }
+        // Chosen among those of last time (257-APP-0313).
+        while let Some(path) = editor.opens() {
+            if disk::stamp(&path) == Some(None) { mind::println!("[EDIT] NO LONGER THERE: {}", path); editor.missing(path); } else { open(&path, &mut editor, &mut shown); }
+            mind::println!("[EDIT] {}", editor.status());
+        }
         let Some(term) = shown.term() else { return };
         term.show_pointer(true);
         editor.modifiers = mind::input::modifiers();
@@ -130,7 +164,7 @@ fn main(info: &'static mind::BootInfo) {
             mind::input::read_key().map(KeyOrPointer::Key)
         } else {
             // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-            mind::input::wait_key_pointer_or_modifiers(editor.modifiers)
+            disk::waited(editor.modifiers, || keep(&mut editor, &mut own))
         };
         let Some(input) = input else { continue };
         let outcome = match input {
@@ -155,18 +189,13 @@ fn main(info: &'static mind::BootInfo) {
                 }
                 continue;
             }
+            Outcome::Save(path) if editor.overwrites(&path, disk::stamp(&path)) => Outcome::Redraw,
             Outcome::Save(path) => {
                 let result = save(&path, &mut editor.file_mut().buffer, &mut shown);
                 match &result { Ok(bytes) => mind::println!("[EDIT] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[EDIT] NOT SAVED {}", error) }
                 editor.saved(&path, result)
             }
-            Outcome::Open(path) => {
-                match load(&path, &mut shown) {
-                    Ok((text, read_only)) => { mind::println!("[EDIT] OPENED {} BYTES OF {} RO={}", text.len(), path, read_only as u8); editor.open(text, &path, read_only); }
-                    Err(error) => { mind::println!("[EDIT] CANNOT OPEN {}", error); editor.refused(error); }
-                }
-                Outcome::Redraw
-            }
+            Outcome::Open(path) => { open(&path, &mut editor, &mut shown); Outcome::Redraw }
             Outcome::List(dir) => {
                 match list(&dir) {
                     Ok(entries) => { mind::println!("[EDIT] {} NAMES IN {}", entries.len(), dir); editor.listed(&dir, entries); }
@@ -178,6 +207,8 @@ fn main(info: &'static mind::BootInfo) {
         };
         if after == Outcome::Quit { break; }
         mind::println!("[EDIT] {}", editor.status());
+        if editor.asks_kept() { keep(&mut editor, &mut own); }
     }
+    if let Some(own) = &mut own { editor.leave(own); }
     mind::println!("[EDIT] DONE");
 }

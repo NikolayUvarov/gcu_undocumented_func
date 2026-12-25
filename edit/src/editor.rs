@@ -1,6 +1,6 @@
 //! The editor: its open files in one pane or two, keys (docs/tools §4.2), dialogs and drawing. It does no I/O: files and
 //! directories are asked of the program with an `Outcome`, which reports back with `saved`, `open`, `listed` or `refused`.
-use crate::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, MOD_ALT, MOD_CTRL, MOD_SHIFT, POINTER_LEFT};
+use crate::abi::{KEY_DELETE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, MOD_ALT, MOD_CTRL, MOD_SHIFT, POINTER_LEFT};
 use crate::buffer::{Buffer, Refused, Spot};
 use crate::cursors::MOST;
 use crate::chooser::{parent, same, Chooser, Chosen, Entry};
@@ -8,10 +8,13 @@ use crate::document::{Changed, Document};
 use crate::across::{Across, Files, State};
 use crate::find::{self, Asking, Finder, Purpose, Query, Told, ANSWERS};
 use crate::hex::Move;
+use crate::kept::{when, Answer, Keeper, Offer};
 use crate::keys::{self, Code, Key};
+use crate::places::{last_run, within, Place, Placer};
 use crate::regex::{Regex, Replacement};
-use crate::tui::widgets::{dialog, fkey_at, fkey_bar, input_dialog, message, Buttons, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
+use crate::tui::widgets::{dialog, fkey_at, fkey_bar, buttons_key, input_dialog, message, Buttons, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Rect, Style, Theme};
+use crate::watch::{Question, Stamp, Watcher};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -40,14 +43,17 @@ pub enum Outcome { Redraw, Ignored, Quit,
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then { Stay, Close, Quit }
 
-pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, Then), Unsaved(usize, Then), Help, Files(ListState), Choose(Chooser), /** The lines a search across files found. */ Found }
+pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, Then), Unsaved(usize, Then), Help, Files(ListState), Choose(Chooser), /** The lines a search across files found. */ Found,
+                  /** A text that was not saved, and the button chosen; all there are (257-APP-0311). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState),
+                  /** The files of last time (257-APP-0313). */ Places(Vec<Place>, ListState),
+                  /** Asked before a text goes (257-APP-0312): the file, how it is on the disk, and the button chosen. */ Sure(Question, String, Stamp, Then, usize) }
 
 /// How the panes lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Split { None, Beside, Below }
 
 const TITLES: [&str; 6] = ["File", "Edit", "Lines", "Search", "View", "Options"];
-const FILE_ITEMS: [&str; 6] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Open files  F4", "Close  F8", "Quit  F10"];
+const FILE_ITEMS: [&str; 9] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Read again", "Open files  F4", "Files of last time", "Texts not saved", "Close  F8", "Quit  F10"];
 const EDIT_ITEMS: [&str; 12] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Select all  Ctrl+A", "Capital letters", "Small letters",
                                 "One more place like this  Ctrl+N", "All places like this", "Each line selected apart  Ctrl+L", "Columns  Ctrl+Shift+Up / Down"];
 const LINE_ITEMS: [&str; 12] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
@@ -78,7 +84,7 @@ const HELP: [&str; 20] = [
     "Files are opened from the first one's directory and those in it.",
     "A file over 8 MiB is read from the disk as it is needed, without colours.",
     "Line endings (LF or CRLF) and invalid UTF-8 are kept as they are.",
-    "Saving writes its own name.tmp (name.tmp1, ... if taken), then renames it.",
+    "A text not saved is kept, and offered when its file is opened again (F9).",
 ];
 
 // What is said of a file that is not a text, or that is not read into memory.
@@ -153,6 +159,12 @@ pub struct Editor {
     pub colours: bool,
     // What follows the save asked for.
     then: Then,
+    /// What is kept of the texts for a crash.
+    pub(crate) keeper: Keeper,
+    /// Where the files were left.
+    pub(crate) placer: Placer,
+    /// What is done with files that other programs change.
+    pub(crate) watcher: Watcher,
 }
 
 impl Editor {
@@ -162,20 +174,23 @@ impl Editor {
         let unlike = unlike(&file);
         Self { files: alloc::vec![file], panes: [0; 2], active: 0, split: Split::None, areas: [Rect::new(0, 1, 80, 20); 2], root: String::from(parent(path)), overwrite: false, insert: false, tab: 4,
                clipboard: Vec::new(), stale: None, columns: false, system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, done: !read_only, notice: if read_only { Some(String::from(Refused::ReadOnly.text())) } else { unlike }, earlier: Vec::new(), with: String::new(), across: None, names: String::new(), within: None, going: None, stop: || false,
-               size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, from: None, colours: true, then: Then::Stay }
+               size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, from: None, colours: true, then: Then::Stay, keeper: Keeper::default(), placer: Placer::default(), watcher: Watcher::default() }
     }
 
     /// The file the keys go to.
     pub fn file(&self) -> &Document { &self.files[self.panes[self.active]] }
     pub fn file_mut(&mut self) -> &mut Document { &mut self.files[self.panes[self.active]] }
     pub fn files(&self) -> &[Document] { &self.files }
+    /// Where its text was last drawn.
+    pub(crate) fn area(&self) -> Rect { self.areas[self.active] }
+    pub(crate) fn files_mut(&mut self) -> &mut [Document] { &mut self.files }
 
-    fn say(&mut self, done: bool, text: String) { (self.notice, self.done) = (Some(text), done); }
+    pub(crate) fn say(&mut self, done: bool, text: String) { (self.notice, self.done) = (Some(text), done); }
     // What a change could not do is said.
     fn told(&mut self, changed: Changed) { if let Err(why) = changed { self.say(false, String::from(why.text())); } }
 
     // Room for `more` bytes in the files' memory: the longest histories are given up for it, and that is said.
-    fn spare(&mut self, more: usize) -> bool {
+    pub(crate) fn spare(&mut self, more: usize) -> bool {
         while self.files.iter().map(|file| file.buffer.memory()).sum::<usize>() + more > HISTORY {
             let Some(file) = self.files.iter_mut().max_by_key(|file| file.buffer.history()).filter(|file| file.buffer.history() > 0) else { return false };
             let name = String::from(file.name());
@@ -247,13 +262,14 @@ impl Editor {
         let at = self.panes[self.active];
         if self.files[at].untouched() {
             if self.shared() { self.file_mut().share(false); }
-            self.files[at] = file;
+            let before = core::mem::replace(&mut self.files[at], file);
+            self.left(before);
             if self.shared() { self.file_mut().share(true); }
         } else { self.files.push(file); self.show(self.files.len() - 1); }
         if read_only { self.told(Err(Refused::ReadOnly)); } else if new { self.say(true, format!("{}: a new or empty file", path)); } else if let Some(unlike) = unlike(self.file()) { self.say(true, unlike); }
     }
     // Shows `path` if it is open.
-    fn shown(&mut self, path: &str) -> bool {
+    pub(crate) fn shown(&mut self, path: &str) -> bool {
         let index = self.files.iter().position(|file| !file.path.is_empty() && same(&file.path, path));
         if let Some(index) = index { self.show(index); }
         index.is_some()
@@ -272,6 +288,7 @@ impl Editor {
             Ok(bytes) => {
                 let file = self.file_mut();
                 file.buffer.mark_saved(); file.read_only = false; file.renamed(path);
+                self.wrote();
                 self.say(true, format!("Saved {} bytes", bytes));
                 match then { Then::Stay => Outcome::Redraw, Then::Close => self.close(), Then::Quit => self.quit() }
             }
@@ -311,7 +328,8 @@ impl Editor {
         // Its pane goes with it; alone, it shows the file before.
         let next = if self.split != Split::None && !self.shared() { self.panes[self.active ^ 1] } else { index.checked_sub(1).unwrap_or(1) };
         self.set_split(Split::None);
-        self.files.remove(index);
+        let closed = self.files.remove(index);
+        self.left(closed);
         self.panes = [next - (next > index) as usize; 2];
         Outcome::Redraw
     }
@@ -326,6 +344,50 @@ impl Editor {
         self.dialog = Some(Dialog::Unsaved(0, Then::Quit));
         Outcome::Redraw
     }
+
+    // A text put together from what was kept of it, as a change of the file shown.
+    pub(crate) fn restored(&mut self, stretches: &[(u32, u32)], beside: &[u8], cursor: usize) -> Changed {
+        if !self.spare(beside.len() + 32 * stretches.len()) { return Err(Refused::NoMemory); }
+        self.allow();
+        let file = self.file_mut();
+        file.alone();
+        file.buffer.restore(stretches, beside)?;
+        file.go(cursor.min(file.buffer.len()));
+        if file.hex.is_none() { file.settle(); }
+        Ok(())
+    }
+
+    // The file `index` read again: as one change of its text, or, if it does not fit in memory, in its place. Whether anything is
+    // new, and whether it can be undone.
+    pub(crate) fn read_again(&mut self, index: usize, text: Buffer, read_only: bool) -> Result<Option<bool>, Refused> {
+        if !self.files[index].buffer.windowed() && !text.windowed() {
+            let text = text.taken(0, text.len())?;
+            if !self.spare(text.len()) { return Err(Refused::NoMemory); }
+            let used: usize = self.files.iter().map(|file| file.buffer.memory()).sum();
+            let file = &mut self.files[index];
+            file.buffer.spare = HISTORY.saturating_sub(used) + SLACK;
+            let new = file.reread(&text)?;
+            file.buffer.mark_saved();
+            file.read_only = read_only;
+            return Ok(new.then_some(true));
+        }
+        let shared = self.shared() && self.panes[0] == index;
+        if shared { self.files[index].share(false); }
+        let old = &self.files[index];
+        let mut new = Document::new(text, &old.path, read_only);
+        if old.hex.is_some() != new.hex.is_some() { new.show_bytes(old.hex.is_some()); }
+        new.go(old.cursor.min(new.buffer.len()));
+        (new.top, new.left) = (old.top.min(new.buffer.line_count() - 1), old.left);
+        if let (Some(hex), Some(old)) = (&mut new.hex, old.hex) { hex.top = old.top; }
+        let before = core::mem::replace(&mut self.files[index], new);
+        self.left(before);
+        if shared { self.files[index].share(true); }
+        Ok(Some(false))
+    }
+    // Nothing is asked, searched or dragged.
+    pub(crate) fn free(&self) -> bool { self.dialog.is_none() && !self.menu.open && !self.busy() && !self.dragging }
+    // What was to follow a save that is asked about first.
+    pub(crate) fn puts_off(&mut self) -> Then { core::mem::replace(&mut self.then, Then::Stay) }
 
     /// The editor's own copy pasted: without the system clipboard, or where it did not answer.
     pub fn paste(&mut self) {
@@ -466,6 +528,7 @@ impl Editor {
         let (Some((path, line)), Some(across)) = (self.going.take(), &self.across) else { return };
         let file = &mut self.files[self.panes[self.active]];
         if !same(&file.path, &path) { return; }
+        file.placed = true;
         let at = file.buffer.line_start(line.min(file.buffer.line_count() - 1));
         file.go(at);
         let mut stop = self.stop;
@@ -521,8 +584,11 @@ impl Editor {
             (0, 0) => return Outcome::List(String::from(if self.file().path.is_empty() { &self.root } else { parent(&self.file().path) })),
             (0, 1) => return self.save(Then::Stay),
             (0, 2) => self.dialog = Some(Dialog::SaveAs(set(&self.file().path), Then::Stay)),
-            (0, 3) => self.dialog = Some(Dialog::Files(ListState { selected: self.panes[self.active], top: 0 })),
-            (0, 4) => return self.close(),
+            (0, 3) => self.read_file_again(),
+            (0, 4) => self.dialog = Some(Dialog::Files(ListState { selected: self.panes[self.active], top: 0 })),
+            (0, 5) => self.placer.listing = true,
+            (0, 6) => self.keeper.listing = true,
+            (0, 7) => return self.close(),
             (0, _) => return self.quit(),
             (1, 0 | 1) => { let undone = self.file_mut().undo(item == 1); self.told(undone); }
             (1, 2) => return self.copied(true),
@@ -720,9 +786,54 @@ impl Editor {
                     _ => { across.list.key(key, across.places.len(), height); true }
                 }
             }
+            Dialog::Kept(offer, selected) => {
+                let whole = offer.whole();
+                match buttons_key(key, selected, if whole { 3 } else { 2 }) {
+                    None => true,
+                    Some(chosen) => {
+                        let answer = match chosen { Some(0) if whole => Answer::Restore, Some(at) if at == 1 + whole as usize => Answer::Drop, _ => Answer::Later };
+                        if let Dialog::Kept(offer, _) = dialog { self.answer_kept(offer, answer); }
+                        return Outcome::Redraw;
+                    }
+                }
+            }
+            Dialog::Sure(question, _, _, then, selected) => match buttons_key(key, selected, question.buttons().len()) {
+                None => true,
+                Some(chosen) => {
+                    self.stay();
+                    let (question, then) = (*question, *then);
+                    let Dialog::Sure(_, path, is, ..) = dialog else { return Outcome::Redraw };
+                    if self.sure(question, path.clone(), is, chosen) { self.then = then; return Outcome::Save(path); }
+                    return Outcome::Redraw;
+                }
+            },
+            Dialog::NotSaved(offers, list) => match key.code() {
+                Code::Esc | Code::F(10) => false,
+                Code::Enter => { let offer = offers.swap_remove(list.selected); return self.take_up(offer); }
+                _ => { list.key(key, offers.len(), height); true }
+            },
+            Dialog::Places(list, state) => match key.code() {
+                Code::Esc | Code::F(10) => false,
+                Code::Enter | Code::F(4) => { self.open_places(list, state.selected, key.code() == Code::F(4)); false }
+                Code::Delete => {
+                    self.forget_place(list.remove(state.selected).path);
+                    state.selected = state.selected.min(list.len().saturating_sub(1));
+                    !list.is_empty()
+                }
+                _ => { state.key(key, list.len(), height); true }
+            },
             Dialog::Choose(chooser) => match chooser.key(key) { Chosen::Nothing => true, Chosen::Cancel => false, chosen => return self.chosen(chosen) },
         };
         if keep && self.dialog.is_none() { self.dialog = Some(dialog); }
+        Outcome::Redraw
+    }
+
+    // A text that was not saved, chosen among all: it is offered in its file, which is opened if it is not.
+    fn take_up(&mut self, offer: Offer) -> Outcome {
+        let path = &offer.head.path;
+        if path.is_empty() { if !self.file().untouched() { self.files.push(Document::new(Vec::new(), "", false)); self.show(self.files.len() - 1); } }
+        else if !self.shown(path) { return Outcome::Open(path.clone()); }
+        self.dialog = Some(Dialog::Kept(offer, 0));
         Outcome::Redraw
     }
 
@@ -731,9 +842,10 @@ impl Editor {
         let foot = self.foot;
         match self.dialog.as_mut()? {
             Dialog::Ask(asking) => foot.choose(x, y, &mut asking.button),
-            Dialog::Unsaved(selected, _) => foot.choose(x, y, selected),
+            Dialog::Unsaved(selected, _) | Dialog::Kept(_, selected) | Dialog::Sure(.., selected) => foot.choose(x, y, selected),
             Dialog::Found if self.across.as_ref().is_some_and(|across| across.state == State::Running) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_ESC, 0), (KEY_F1 + 2, MOD_ALT)]),
             Dialog::Found => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 2, MOD_SHIFT)]),
+            Dialog::Places(..) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 3, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             // Read, and closed by a press anywhere.
             Dialog::Help => Some(Key(keys::event(KEY_ESC, 0, 0))),
             _ => foot.answer(x, y),
@@ -746,6 +858,8 @@ impl Editor {
         let (files, rows) = (self.files.len(), self.rows);
         let (list, len) = match &mut self.dialog {
             Some(Dialog::Files(list)) => (list, files),
+            Some(Dialog::NotSaved(offers, list)) => (list, offers.len()),
+            Some(Dialog::Places(places, list)) => (list, places.len()),
             Some(Dialog::Find(finder)) => return if pressed && finder.press(y) { Outcome::Redraw } else { Outcome::Ignored },
             Some(Dialog::Found) => match &mut self.across { Some(across) => { let len = across.places.len(); (&mut across.list, len) } None => return Outcome::Ignored },
             Some(Dialog::Choose(chooser)) => {
@@ -765,6 +879,8 @@ impl Editor {
         list.selected = row;
         match self.dialog.take() {
             Some(Dialog::Found) => self.go(),
+            Some(Dialog::NotSaved(mut offers, _)) => self.take_up(offers.swap_remove(row)),
+            Some(Dialog::Places(places, _)) => { self.open_places(&places, row, false); Outcome::Redraw }
             _ => { self.show(row); Outcome::Redraw }
         }
     }
@@ -937,7 +1053,7 @@ impl Editor {
             Code::F(1) => self.dialog = Some(Dialog::Help),
             Code::F(2) => return self.command(0, if shift { 2 } else { 1 }),
             Code::F(3) => return if shift { self.command(3, 5) } else if alt { self.command(3, 6) } else { self.command(0, 0) },
-            Code::F(4) => return if shift { self.command(4, 4) } else { self.command(0, 3) },
+            Code::F(4) => return if shift { self.command(4, 4) } else { self.command(0, 4) },
             Code::F(5) => return self.command(4, 0),
             Code::F(6) => return self.command(4, 1),
             Code::F(7) => return self.command(3, if ctrl { 3 } else if alt { 2 } else { shift as usize }),
@@ -998,14 +1114,15 @@ impl Editor {
     fn draw_status(&self, grid: &mut Grid, theme: &Theme) {
         let (w, file) = (grid.cols, self.file());
         grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
-        let read_only = if file.read_only { "READ-ONLY  " } else { "" };
+        // What stands out in the status line for as long as it is so.
+        let mark = if file.read_only { "READ-ONLY" } else { match file.watched.told { Some(Some(_)) => "CHANGED ON DISK", Some(None) => "NOT ON DISK", None => "" } };
+        let read_only = if mark.is_empty() { String::new() } else { format!("{}  ", mark) };
         let state = if file.hex.is_some() { format!("{}{}  of {} bytes{}  {}  HEX", read_only, file.byte_text(), file.buffer.len(), if file.buffer.modified() { "  *" } else { "" }, if self.insert { "INS" } else { "OVR" }) } else { format!("{}{}Ln {} Col {}{}{}{}{}  UTF-8 {}", read_only, if file.several() { format!("{} cursors  ", file.more.len() + 1) } else { String::new() }, file.line() + 1, file.column_of(file.cursor, self.tab) + 1, if file.buffer.modified() { "  *" } else { "" },
                             if self.overwrite { "  OVR" } else { "  INS" }, if self.tab == 8 { "  TAB 8" } else { "" }, file.syntax.filter(|_| self.colours).map_or(String::new(), |l| format!("  {}", l.name)),
                             if file.buffer.crlf() { "CRLF" } else { "LF" }) };
         let state_width = state.chars().count() + 1;
         grid.text_right(w, 0, &format!("{} ", state), theme.status);
-        // READ-ONLY stands out in the status line for as long as the file is open.
-        if file.read_only && state_width <= w { grid.text_padded(w - state_width, 0, "READ-ONLY", 9, theme.error); }
+        if state_width <= w { grid.text_padded(w - state_width, 0, mark, mark.len(), theme.error); }
         grid.text_max(1, 0, if file.path.is_empty() { "(new)" } else { &file.path }, w.saturating_sub(state_width + 2), theme.status);
     }
 
@@ -1076,6 +1193,45 @@ impl Editor {
                 self.foot = message(grid, "edit", &["The text has changed.", &question], &["Save", "Don't save", "Cancel"], *selected, theme);
                 None
             }
+            Dialog::Kept(offer, selected) => {
+                let head = &offer.head;
+                let what = format!("{}: {} bytes, {}", if path.is_empty() { "A new text" } else { &path }, head.len, when(head.at));
+                let state = if !offer.whole() { "The file has been changed since: it cannot be put together." } else if offer.changed { "The file has been changed since." } else { "It was not saved." };
+                let buttons: &[&str] = if offer.whole() { &["Restore", "Later", "Throw away"] } else { &["Later", "Throw away"] };
+                self.foot = message(grid, "A text of last time", &[&what, state], buttons, *selected, theme);
+                None
+            }
+            Dialog::Sure(question, path, _, _, selected) => {
+                let [first, second] = question.text(path);
+                self.foot = message(grid, "edit", &[&first, &second], question.buttons(), *selected, theme);
+                None
+            }
+            Dialog::NotSaved(offers, list) => {
+                let height = rows(offers.len());
+                let inner = dialog(grid, "Texts not saved", 72, height + 4, theme);
+                self.rows = Rect::new(inner.x, inner.y, inner.w, inner.h.saturating_sub(2).min(height));
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), inner.w.saturating_sub(2), &["Enter: open it", "Esc: close"], theme.dialog);
+                list.scroll(offers.len(), self.rows.h);
+                for (row, (index, offer)) in offers.iter().enumerate().skip(list.top).take(self.rows.h).enumerate() {
+                    let text = format!(" {}  {}", when(offer.head.at), if offer.head.path.is_empty() { "(new)" } else { &offer.head.path });
+                    grid.text_padded(inner.x, inner.y + row, &text, inner.w, if index == list.selected { theme.selected } else { theme.dialog });
+                }
+                None
+            }
+            Dialog::Places(places, list) => {
+                let height = rows(places.len());
+                let inner = dialog(grid, "Files of last time", 76, height + 4, theme);
+                self.rows = Rect::new(inner.x, inner.y, inner.w, inner.h.saturating_sub(2).min(height));
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), inner.w.saturating_sub(2), &["Enter: open it", "F4: all with *", "Del: forget it", "Esc: close"], theme.dialog);
+                list.scroll(places.len(), self.rows.h);
+                let run = last_run(places);
+                for (row, (index, place)) in places.iter().enumerate().skip(list.top).take(self.rows.h).enumerate() {
+                    // Those that cannot be opened from here are dim.
+                    let style = if index == list.selected { theme.selected } else if within(&self.root, &place.path) { theme.dialog } else { Style { fg: theme.dim.fg, ..theme.dialog } };
+                    grid.text_padded(inner.x, inner.y + row, &format!(" {} {}", if place.run == run { '*' } else { ' ' }, place.told()), inner.w, style);
+                }
+                None
+            }
             Dialog::Files(list) => {
                 let height = rows(self.files.len());
                 let inner = dialog(grid, "Open files", 64, height + 4, theme);
@@ -1120,7 +1276,8 @@ impl Editor {
     /// One line of state for the log after each key (tests follow it).
     pub fn status(&self) -> String {
         let dialog = match self.dialog { None => "NONE", Some(Dialog::Find(ref finder)) => match finder.purpose { Purpose::Find => "FIND", Purpose::Replace => "REPLACE", Purpose::Across => "ACROSS" }, Some(Dialog::Found) => "FOUND", Some(Dialog::Ask(_)) => "ASK", Some(Dialog::Goto(_)) => "GOTO", Some(Dialog::SaveAs(..)) => "SAVEAS",
-                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN" };
+                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED", Some(Dialog::Places(..)) => "PLACES",
+                                         Some(Dialog::Sure(Question::Changed, ..)) => "CHANGED", Some(Dialog::Sure(Question::Exists, ..)) => "EXISTS", Some(Dialog::Sure(Question::Loses, ..)) => "LOSES" };
         let file = self.file();
         let (place, lines) = match file.hex {
             Some(hex) => (format!("HEX={:X} SIDE={}{}", file.cursor, if hex.letters { "CHARS" } else { "DIGITS" }, if file.half() { " HALF=1" } else { "" }), String::new()),
@@ -1130,6 +1287,7 @@ impl Editor {
         if let (Some(Dialog::Found), Some(across)) = (&self.dialog, &self.across) { status += &format!(" PLACE={}/{} SEARCHED={} STATE={}", (across.list.selected + 1).min(across.places.len()), across.places.len(), across.searched, match across.state { State::Running => "RUNNING", State::Done => "DONE", State::Stopped => "STOPPED", State::Full => "FULL" }); }
         if file.several() { status += &format!(" CURSORS={}", file.more.len() + 1); }
         if file.buffer.windowed() { status += if file.buffer.lost() { " BY=WINDOW LOST=1" } else { " BY=WINDOW" }; }
+        if let Some(told) = file.watched.told { status += if told.is_some() { " DISK=CHANGED" } else { " DISK=GONE" }; }
         if self.files.len() > 1 { status += &format!(" FILE={}/{}", self.panes[self.active] + 1, self.files.len()); }
         if self.split != Split::None { status += &format!(" PANE={} {}", self.active + 1, if self.split == Split::Beside { "BESIDE" } else { "BELOW" }); }
         status

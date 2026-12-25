@@ -1,0 +1,38 @@
+# 257-APP-0312 — `edit` notices files that another program changed — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-12.1, MC-12.3
+
+The second part of the fourth step of [257](../issues/257-full-text-editor.md), after [257-APP-0311](257-APP-0311-texts-not-saved-come-back.done).
+
+## Problem
+
+- **A save wrote over what another program had put into the file** since it was opened, and nothing said so. The same held for a save under the name of a file that was there already.
+- **The text on the screen stayed the old one:** a log, or a file that a script or an agent writes, had to be closed and opened again.
+- **A file removed meanwhile** took its text with it when the editor was left: without changes nothing was asked.
+
+## Plan
+
+- The size and the time of the open files are looked at once a second while no key waits. The file service has no notice of changes, and the editor wakes up once a second as it is.
+- Nothing is lost by itself: what is read again is one step for undo, and nothing is put in the way of typing.
+
+## Acceptance criteria
+
+- Host tests: a file read again with the cursor kept; both changed, with each answer; a file removed and one that appeared; two files, two panes, an open dialog; a file being replaced in the usual way (removed, then renamed) causes nothing; any two texts at random.
+- In QEMU: the shell writes over and removes a file open in `edit`.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/watch.rs`** (new): what is known of each file, what is said and what is asked. A state counts once two looks in a row see it, so a file that is being written is not read half.
+- **`Document::reread`** puts in only the stretch that differs, as one change; a cursor within that stretch goes to its line's nearest place in the new text.
+- **Files over 8 MiB** are not read again by themselves, as that takes long: the menu File has `Read again`.
+- **`fm`'s editor** does the same through its own disk (`Disk::stamp`).
+- **Records of texts not saved** (257-APP-0311) take the file's state from the same place.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README.
+- **Tested here (2026-12-25, x86-64):**
+  - `tests/edit_host.rs` (85 passed, 6 new), `tests/fm_host.rs` (29, 1 new).
+  - In QEMU on one tree with 257-APP-0311, 0312, 0313 and 205-APP-0193's change of `wm`, on the kernel of round 258: `edit_others_check` and the whole suites `edit`, `tools`, `tablet` and `wm`.
+  - The question at a save looked at in a screenshot.
+  - `edit` and `fm` built for both architectures without warnings, aarch64 with 257-APP-0315 over it.
+- **Not run:** aarch64 in QEMU; a real machine.
+- **Known limits:** a change that leaves the size and the time (in steps of two seconds) as they were is not seen; files of the block store are not looked at.

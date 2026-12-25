@@ -14,6 +14,8 @@ pub trait Origin {
     fn read(&mut self, offset: u64, out: &mut [u8]) -> usize;
     /// Whether it is still the file that was opened, asked before what was read of it takes its place.
     fn same(&mut self) -> bool { true }
+    /// Lets go of the file until it is read again: it may be replaced now.
+    fn rest(&mut self) {}
 }
 
 /// How many bytes an entry of the table stands for, and the most of a store that are looked through at once.
@@ -117,10 +119,11 @@ impl Store {
         window.held.clear();
         self.ends = ends;
     }
+    pub fn rest(&self) { if let Place::File(window) = &self.place { window.borrow_mut().file.rest(); } }
     pub fn is_file(&self) -> bool { matches!(self.place, Place::File(_)) }
     /// Whether some of its bytes could not be read.
     pub fn lost(&self) -> bool { match &self.place { Place::Memory(_) => false, Place::File(window) => window.borrow().lost } }
-    pub fn lose(&mut self) { if let Place::File(window) = &mut self.place { window.get_mut().lost = true; window.get_mut().held.clear(); } }
+    pub fn lose(&mut self) { if let Place::File(window) = &mut self.place { let window = window.get_mut(); window.lost = true; window.held.clear(); window.file.rest(); } }
     /// The same, after a look at whether its file is still the one that was opened.
     pub fn gone(&self) -> bool {
         let Place::File(window) = &self.place else { return false };

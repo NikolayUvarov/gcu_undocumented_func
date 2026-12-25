@@ -10,7 +10,8 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use edit::disk::{Lying, Progress};
+use edit::disk::{self, Lying, Progress};
+use edit::kept::Kept;
 use fm::origin::Origin;
 use fm::fm::{Disk, Failure, Fm, Outcome, Place, Sink, Started, VolumeInfo};
 use fm::store::{Store, Volume, WithStore};
@@ -25,13 +26,14 @@ use mind::idl::loader;
 use mind::input::{Input, KeyOrPointer};
 use mind::ipc::Endpoint;
 use mind::keys::Key;
+use fm::watch::Stamp;
 use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
 
 // The user's files to work on; system information only to lend to the monitors it starts; the block store as the
 // volume `store:` (300-APP-0038); the shell's commands, to run a script in the shell's window (000-APP-0067).
-// Memory for the files open in its editor, as `edit` has it.
-mind::request!(REQUEST_FILES | REQUEST_SYSINFO | REQUEST_BLOCKSTORE | REQUEST_SHELL | REQUEST_CLIPBOARD, memory: 96);
+// Memory for the files open in its editor, as `edit` has it, and a directory of its own for what is typed there and not saved.
+mind::request!(REQUEST_FILES | REQUEST_SYSINFO | REQUEST_BLOCKSTORE | REQUEST_SHELL | REQUEST_CLIPBOARD | REQUEST_OWN, memory: 96);
 
 struct DiskFile(File);
 impl Source for DiskFile {
@@ -134,6 +136,7 @@ impl Store for Remote {
 }
 
 impl Disk for Vfs {
+    fn stamp(&mut self, path: &str) -> Option<Stamp> { disk::stamp(path) }
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
         let mut entries = Vec::new();
         fs::list(path, |e| entries.push(Entry { name: String::from_utf8_lossy(e.name).into(), size: e.size as u64, dir: e.is_dir, flags: e.flags, modified: e.modified }))
@@ -224,6 +227,16 @@ impl Disk for Vfs {
     }
 }
 
+// What other programs did with the editor's files, and a little of what is to be kept for a crash.
+fn keep(fm: &mut Fm, own: &mut Option<disk::Kept>, disk: &mut dyn Disk) -> Kept {
+    let now = mind::time::uptime_ms();
+    let mut kept = fm.watch(now, disk);
+    if let Some(own) = own { kept = kept.and(fm.keep(now, own)); }
+    for told in &kept.told { mind::println!("[FM] {}", told); }
+    if kept.shown { mind::println!("[FM] {}", fm.status()); }
+    kept
+}
+
 mind::entry!(main);
 fn main(info: &'static mind::BootInfo) {
     mind::about!("fm — file manager (Norton Commander keys): two panels over the boot disk (A:), the RAM disk (ram:) and, where mounted, log:, models:\nand the block store (store:: names as files, a copy there publishes one, a delete unpublishes it).\nUsage: fm [directory] (A:/data when it exists, else A:/; fm / for the root)\nEnter open, run, play a sound, read a text or a book or show a picture, F3 view, F4 edit, Shift+F4 new file, F5 copy, F6 move or rename, F7 new directory, F8 delete,\nF9 menu, F1 keys, F10 or Esc quit; Tab other panel, Ins mark, Alt+F1/F2 volume, Alt+F7 find, Ctrl+F3-F6 sort.\nTyping goes to the command line: Enter runs it (cd, edit, view, a program with arguments). Ctrl+O hides the panels,\nCtrl+F1/F2 the left/right one, Ctrl+P the other one. The mouse: a click puts the cursor on an entry, a double click\nopens it, a right click marks it, the wheel scrolls, a click on the key bar presses that key.\nIt may change ram:, log: and data/; other files open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
@@ -236,6 +249,9 @@ fn main(info: &'static mind::BootInfo) {
     let window: &'static mut [u8] = Box::leak(alloc::vec![0u8; 64 * 1024].into_boxed_slice());
     let mut fm = Fm::new(window, &mut disk);
     fm.stop = edit::escaped;
+    // What is typed in the editor and not saved is kept (257-APP-0311).
+    let mut own = disk::Kept::open();
+    if own.is_some() { fm.writer = disk::Kept::writer(); }
     // `fm <directory>` opens the left panel there (`fm /` at the boot disk's root), `fm <file>` its directory with the
     // cursor on it (000-APP-0067); `fm` alone in data/, where the user may write, when it exists (000-APP-0062).
     let args = mind::process::args_str().trim();
@@ -271,7 +287,7 @@ fn main(info: &'static mind::BootInfo) {
             }
         } else {
             // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-            match mind::input::wait_key_pointer_or_modifiers(fm.modifiers) { Some(input) => input, None => continue }
+            match disk::waited(fm.modifiers, || keep(&mut fm, &mut own, &mut disk)) { Some(input) => input, None => continue }
         };
         let outcome = match input {
             KeyOrPointer::Key(key) => fm.key(key, &mut disk),
@@ -285,6 +301,7 @@ fn main(info: &'static mind::BootInfo) {
         };
         mind::println!("[FM] {}", fm.status());
         if outcome == Outcome::Quit { break; }
+        if fm.asks_kept() { keep(&mut fm, &mut own, &mut disk); }
     }
     mind::println!("[FM] DONE");
 }
