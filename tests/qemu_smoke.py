@@ -12125,6 +12125,10 @@ def edit_suite(args):
     print("PASS: edit image: fsck.fat clean; mtools reads the saved files byte for byte; no temporary files left", flush=True)
 
 
+# How read's pages look for the checks that take its text from the screen's cells.
+READ_IN_CELLS = {"system/own/read/looks": b'{"page":0,"size":20,"paper":"cream"}\n'}
+
+
 def read_check(args):
     """266-APP-0274: read, the reader of texts, on a raw disk of its own. A long text in Windows-1251 whose lines are
     broken at 70 characters: its encoding found and its lines joined, pages turned by a key and by a press, words found,
@@ -12140,7 +12144,7 @@ def read_check(args):
     book = "\r\n\r\n".join("\r\n".join(textwrap.wrap(entry, 70, break_on_hyphens=False)) for entry in entries).encode("cp1251")
     path = "data/books/tale.txt"
     with tempfile.TemporaryDirectory(prefix="smoke-read-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/note.txt": "Коротко.\n".encode()})
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/note.txt": "Коротко.\n".encode(), **READ_IN_CELLS})
         disk, logs = image.relative_to(ROOT).as_posix(), ""
 
         def shown(vm):
@@ -12277,7 +12281,7 @@ def read_book_check(args):
             archive.writestr("Ogon.fb2", book)
         # The name as an old archiver leaves it: in CP866, with no mark of UTF-8.
         packed = packed.getvalue().replace(b"Ogon.fb2", "Огон.fb2".encode("cp866"))
-        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/zipped/light.fb2.zip": packed})
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/zipped/light.fb2.zip": packed, **READ_IN_CELLS})
         disk = image.relative_to(ROOT).as_posix()
         vm = VM(args, disk, raw=True, snapshot=False, tablet=True)
         try:
@@ -12438,7 +12442,7 @@ def read_epub_check(args):
                      "META-INF/rights.xml": "<adept:rights xmlns:adept='http://ns.adobe.com/adept'/>"})
     path = "data/books/light.epub"
     with tempfile.TemporaryDirectory(prefix="smoke-epub-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/locked.epub": locked})
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/locked.epub": locked, **READ_IN_CELLS})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
         try:
             def shown():
@@ -12573,7 +12577,7 @@ def read_docx_check(args):
     document = out.getvalue()
     path = "data/papers/plan.docx"
     with tempfile.TemporaryDirectory(prefix="smoke-docx-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/locked.docx": (ROOT / "tests/data/read/locked.docx").read_bytes()})
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/locked.docx": (ROOT / "tests/data/read/locked.docx").read_bytes(), **READ_IN_CELLS})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
         try:
             def shown():
@@ -12650,7 +12654,7 @@ def read_doc_check(args):
     # The name of the stream that has the text, changed to that of a table's.
     other = document.replace("WordDocument".encode("utf-16-le"), "Workbook\0\0\0\0".encode("utf-16-le")).replace(bytes([26, 0, 2, 1]), bytes([18, 0, 2, 1]))
     with tempfile.TemporaryDirectory(prefix="smoke-doc-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/sums.doc": other})
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: document, "data/sums.doc": other, **READ_IN_CELLS})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
         try:
             def shown():
@@ -12709,6 +12713,150 @@ def read_doc_check(args):
             (Path(tempfile.gettempdir()) / "mind-core-read-doc.log").write_text(vm.log)
         fsck_volume(image, start, sectors)
     print("PASS: read on a DOC document (266-APP-0280): its lists' numbers, its table, a note by a press, its contents, a picture of its own in its own pixels, and a spreadsheet refused by name", flush=True)
+
+
+def read_page_check(args):
+    """266-APP-0325: read's pages set in fonts, on the book tests/read_page_host.rs makes (tests/data/read/page.fb2). The
+    screen is compared dot by dot, by its SHA-256, with the pages the host painted with the same code: turned, in larger
+    letters and on other papers. The text in the screen's cells and back; the machine is cut off, and after the next boot
+    the book opens at its page as it was set. Then the mouse: a note by a press on its number, its foot, the bar and Menu."""
+    if not raw_tools():
+        print("SKIP: read's check of pages needs mkfs.fat and mtools", flush=True)
+        return
+    book, path = (ROOT / "tests/data/read/page.fb2").read_bytes(), "data/books/page.fb2"
+    sums = {words[0]: words[3] for words in map(str.split, (ROOT / "tests/data/read/pages.txt").read_text().splitlines())}
+    names = {value: name for name, value in sums.items()}
+    with tempfile.TemporaryDirectory(prefix="smoke-page-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book})
+        disk, logs = image.relative_to(ROOT).as_posix(), ""
+
+        def dots(vm):
+            shot = vm.screenshot()
+            return shot[len(shot) - 1280 * 800 * 3:]
+
+        def shows(vm, name):
+            # The page is on the screen a moment after its line in the log.
+            until = time.monotonic() + 20
+            while True:
+                time.sleep(.3)
+                screen = dots(vm)
+                found = hashlib.sha256(screen).hexdigest()
+                if found == sums[name]:
+                    return
+                if time.monotonic() > until:
+                    vm.keep(f"read-page-{name}", vm.screenshot())
+                    raise AssertionError(f"the screen is {names.get(found, 'no page known')}, not {name}")
+
+        def asked(vm, keys, line):
+            since = len(vm.log)
+            vm.send_bytes(keys)
+            vm.logged(line, since)
+            return since
+
+        vm = VM(args, disk, raw=True, snapshot=False)
+        try:
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged(f"[READ] OPEN {path}: {len(book)} BYTES, UTF-8, FB2, 6 CHAPTERS, ", since)
+            vm.logged("[READ] A PAGE IN LETTERS OF 20: 2 COLUMNS OF 551x700 PIXELS", since)
+            shows(vm, "first")
+            vm.keep("read-page", vm.screenshot())
+            asked(vm, b" ", "[READ] AT 1:")
+            # The last of it is a picture, read once the page is on the screen.
+            shows(vm, "second")
+            asked(vm, b" ", "[READ] AT 2:0, ")
+            shows(vm, "third")
+            asked(vm, b"+", "[READ] LETTERS OF 22 PIXELS")
+            # What was done is said in place of the bar until the next key: Tab shows the buttons, and hides them again.
+            vm.send_bytes(b"\t")
+            time.sleep(.3)
+            vm.send_bytes(b"\t")
+            shows(vm, "larger")
+            asked(vm, b"t", "[READ] PAPER: WHITE")
+            vm.send_bytes(b"\t")
+            time.sleep(.3)
+            vm.send_bytes(b"\t")
+            shows(vm, "white")
+            asked(vm, b"v", "[READ] IN THE SCREEN'S CELLS")
+            time.sleep(.5)
+            screen = "\n".join(screen_text(vm))
+            assert all(canon(text) in screen for text in ("Глава 2", "Туман не спрашивает, кого он прячет.", "Огонь и туман — Иван Морской")), screen
+            asked(vm, b"v", "[READ] SET IN FONTS")
+            asked(vm, b"t", "[READ] PAPER: NIGHT")
+            vm.send_bytes(b"\t")
+            time.sleep(.3)
+            vm.send_bytes(b"\t")
+            shows(vm, "night")
+            time.sleep(4)
+        finally:
+            vm.close()
+            logs += vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read-page.log").write_text(logs)
+        vm = VM(args, disk, raw=True, snapshot=False, tablet=True)
+        try:
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged("[READ] A PAGE IN LETTERS OF 22: ", since)
+            vm.logged("[READ] AT 2:0, ", since)
+            shows(vm, "night")
+            asked(vm, b"-", "[READ] LETTERS OF 20 PIXELS")
+            asked(vm, b"t", "[READ] PAPER: CREAM")
+            since = asked(vm, b"/", "")
+            time.sleep(.3)
+            asked(vm, "сказал громко\r".encode(), "[READ] FOUND AT 2:")
+            time.sleep(.5)
+            # What was found is on its ground, and the note's number a little after it, in the colour of a link.
+            screen, width = dots(vm), 1280 * 3
+            at = lambda x, y: screen[y * width + x * 3:][:3]
+            found = [(x, y) for y in range(40, 740) for x in range(0, 1280) if at(x, y) == b"\xf2\xd2\x7a"]
+            assert found, "nothing is marked"
+            top, bottom, right = min(y for _, y in found), max(y for _, y in found), max(x for x, _ in found)
+            link = [(x, y) for y in range(top, bottom + 1) for x in range(right, 1280) if at(x, y) == b"\x1e\x5a\x8a"]
+            assert link, "no link beside it"
+            x, y = (min(x for x, _ in link) + max(x for x, _ in link)) // 2, (top + bottom) // 2
+
+            def click(x, y, line=None):
+                vm.tablet_at(x, y)
+                time.sleep(.2)
+                since = len(vm.log)
+                vm.tablet_click()
+                if line:
+                    vm.logged(line, since)
+                time.sleep(.5)
+                return since
+            before = dots(vm)
+            click(x, y, "[READ] A NOTE AT 5:")
+            vm.keep("read-page-note", vm.screenshot())
+            screen = dots(vm)
+            # The note's box is of lighter paper than the page, and in the middle of it.
+            box = [(x, y) for y in range(0, 800, 4) for x in range(0, 1280, 4) if at(x, y) == b"\xfb\xf8\xf1"]
+            assert box and abs(min(x for x, _ in box) + max(x for x, _ in box) - 1280) <= 8, (len(box), box[:1], box[-1:])
+            # Its foot leads to its place in the notes.
+            click(min(x for x, _ in box) + 40, max(y for _, y in box) - 12, "[READ] AT 5:")
+            asked(vm, b"b", "[READ] AT 2:")
+            # The bar from pixel 131 to 1162, and Menu after it.
+            since = click((131 + 1162) // 2, 778, "[READ] AT ")
+            half = float(re.search(r"\[READ\] AT \d+:\d+, (\d+\.\d) %", ANSI.sub("", vm.log[since:])).group(1))
+            assert 49 <= half <= 51, half
+            click(1195, 778)
+            vm.keep("read-page-menu", vm.screenshot())
+            menu = "\n".join(screen_text(vm))
+            assert all(text in menu for text in ("/ find", "V fonts or cells", "+ larger", "T paper", "Q close")), menu
+            # A press on a button: the contents.
+            row, line = next((y, line) for y, line in enumerate(screen_text(vm)) if "C contents" in line)
+            click(line.index("C contents") * 8 + 12, row * 16 + 8)
+            vm.keep("read-page-contents", vm.screenshot())
+            assert canon("Contents") in "\n".join(screen_text(vm))
+            vm.send_bytes(b"\x1b")
+            time.sleep(.3)
+            asked(vm, b"q", "[READ] DONE")
+        finally:
+            vm.close()
+            logs += "\n=== the next boot ===\n" + vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read-page.log").write_text(logs)
+        fsck_volume(image, start, sectors)
+    print("PASS: read's pages set in fonts (266-APP-0325): six screens the same dot by dot as the host's; the size, the paper and the page kept over a cut of power; "
+          "the text in cells and back; a note by a press on its number and its foot, the bar, the menu and the contents by the mouse", flush=True)
 
 
 class Painted:
@@ -29630,7 +29778,7 @@ def wm_suite(vm):
         console_has("KILLED PID=")
 
     def run_line(command, text):
-        names = [{" ": "spc", "-": "minus", ":": "shift-semicolon", ".": "dot"}.get(c, c) for c in command]
+        names = [{" ": "spc", "-": "minus", ":": "shift-semicolon", ".": "dot", "/": "slash"}.get(c, c) for c in command]
         return keys("alt-r", *names, "ret", text=text)
 
     _, fitted = camera_window(lambda: run_line("camera -z 320x240 -r 10", "STARTED camera"), fit=True)
@@ -30021,6 +30169,59 @@ def wm_suite(vm):
               "the list opened it again, and it went with calc", flush=True)
 
     chart_window()
+
+    def read_window():
+        # 266-APP-0325: read's pages set in fonts in a pixel window of wm's: broken anew as the window's size changes, one
+        # column where two do not fit; the text in cells and back; Q closes it.
+        ink, paper = bytes.fromhex("26221c"), bytes.fromhex("f6f0e1")
+
+        def page(window, *than):
+            # The points of its ink on paper, once two looks in a row agree and they are none of `than`: a program's own
+            # lines are in its window's log, not in this one.
+            last = None
+            for _ in range(40):
+                time.sleep(.3)
+                now = colours(window, [ink, paper])
+                if now[ink] > 300 and now[paper] > 30000 and now == last and now[ink] not in than:
+                    return now[ink]
+                last = now
+            raise AssertionError((window, than, last))
+
+        run_line("read docs/notes.txt", "STARTED read")
+        pid = re.findall(r"\[WM\] STARTED read PID (\d+)", "".join(seen))[-1]
+        while not windows_of(pid):
+            wait("[WM] WINDOW", lines=0)
+        window = windows_of(pid)[0]
+        while state()[1] != window:
+            wait()
+        first = page(window)
+        keys("alt-left")
+        until(f"[WM] PIXELS {window} 624X736")
+        whole = page(window, first)
+        assert whole > first, (first, whole)
+        keys("shift-equal")
+        larger = page(window, whole)
+        keys("v")
+        for _ in range(30):
+            time.sleep(.3)
+            rows = "\n".join(inside(window))
+            if canon("Строка 1: съешь же ещё этих мягких") in rows and canon("Line 12.") in rows:
+                break
+        else:
+            raise AssertionError(rows)
+        keys("v")
+        assert page(window) == larger
+        # The way it looked at first is kept, for the checks after this one.
+        keys("minus")
+        assert page(window, larger) == whole
+        keys("q")
+        until(f"GONE {window}")
+        while window in state()[2]:
+            wait()
+        print(f"PASS: wm: read's pages set in fonts in a window (266-APP-0325): {first} points of ink, {whole} on the left half of the screen, {larger} in "
+              f"larger letters, the text in the screen's cells and back the same; closed with Q", flush=True)
+
+    read_window()
 
     def panelgrid_window():
         # 100005-APP-0213: panelgrid, one screen's whole raster for a camera (window.wit 2.1). Started from the run line, its
@@ -33719,6 +33920,7 @@ def main():
             read_epub_check(args)
             read_docx_check(args)
             read_doc_check(args)
+            read_page_check(args)
             gallery_check(args)
             gallery_film_check(args)
             camera_app_check(args)

@@ -3,13 +3,17 @@
 // read: a reader of texts (266-APP-0274). It shows a text a page at a time, its lines joined into paragraphs, in the
 // encoding it finds, and keeps the place and the marks of each text it was given. FB2 books show their titles, emphasis,
 // verse, notes, contents (266-APP-0275) and pictures (266-APP-0276), and so do EPUB books (266-APP-0278), DOCX
-// documents (266-APP-0279) and those of Word 97 to 2003 (266-APP-0280).
+// documents (266-APP-0279) and those of Word 97 to 2003 (266-APP-0280). Its pages are set in fonts (266-APP-0325).
 extern crate alloc;
 
 mod archive;
 mod book;
 #[path = "../../play/src/buttons.rs"]
 mod buttons;
+// Its bars of large buttons are the gallery's.
+#[allow(dead_code)]
+#[path = "../../gallery/src/canvas.rs"]
+mod canvas;
 mod compound;
 mod css;
 mod doc;
@@ -19,15 +23,19 @@ mod epub;
 mod fb2;
 mod find;
 mod flow;
+mod fonts;
 mod formats;
 mod hyphen;
 mod keep;
 mod layout;
+mod looks;
 mod making;
 mod numbers;
+mod page;
 mod pages;
 mod pictures;
 mod text;
+mod typeset;
 mod view;
 mod xhtml;
 
@@ -36,6 +44,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use book::{Book, Lines, Place, Target};
 use keep::{Kept, Mark};
+use looks::Looks;
 use mind::abi::BootInfo;
 use mind::charset;
 use mind::fs::{own, File};
@@ -62,7 +71,7 @@ pub fn title(path: &str) -> &str { path.rsplit(['/', ':']).next().unwrap_or(path
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
-    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip), an EPUB book without protection (.epub), a DOCX document (.docx, .docm, .dotx) or one of Word 97 to 2003 (.doc, .dot) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from, S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
+    mind::about!("read — a reader of texts and books.\nUsage: read [FILE]\nIt shows a plain text, an FB2 book (.fb2, .fb2.zip), an EPUB book without protection (.epub), a DOCX document (.docx, .docm, .dotx) or one of Word 97 to 2003 (.doc, .dot) a page at a time, and next time opens it where it was left. Alone it lists the texts read before. The encoding (UTF-8, UTF-16, Windows-1251, KOI8-R, CP866) is found from the text; E chooses another. Lines the file broke at a column are joined into paragraphs; W shows them as they are.\nSpace, PgDn or → turns the page, PgUp or ← turns it back, ↑ and ↓ move by a line, Home and End go to the start and the end. / finds words, N the next and P the ones before, G goes to a part of the way in %, M marks the page, L lists the marks, C shows the contents of a book, O opens the notes, links and pictures of the page (a press on one does too), B goes back to where such a jump was made from. + and - make the letters larger and smaller, T changes the paper (cream, white, night), V shows the text in the screen's cells and back. S lists the texts read, Q or Esc closes. Tab, or a press on Menu or in the middle of the page, shows these as buttons; a press on the right or the left of the page turns it, one on the bar goes there.");
     let path = mind::process::args_str().trim();
     let windowed = mind::windowed::requested();
     let mut opened = None;
@@ -72,7 +81,7 @@ fn main(boot: &'static BootInfo) {
             Err(why) => { mind::println!("[READ] {}: {}", path, why.to_uppercase()); if !windowed { mind::process::exit_with(1); } Some(Err(format!("{}: {}", title(path), why))) }
         };
     }
-    let Some(mut view) = View::open(boot) else { mind::println!("[READ] NO SCREEN"); return };
+    let Some(mut view) = View::open(boot, looks()) else { mind::println!("[READ] NO SCREEN"); return };
     loop {
         let closed = match opened.take() {
             Some(Ok(reading)) => read(&mut view, reading),
@@ -133,6 +142,14 @@ fn records() -> Vec<(String, Kept)> {
     all
 }
 
+// How pages look, as they were last set.
+fn looks() -> Looks {
+    let mut text = [0u8; 512];
+    if !own::given() { return Looks::default(); }
+    let Ok(size) = own::read(looks::FILE, &mut text) else { return Looks::default() };
+    Looks::read(&text[..size]).unwrap_or_else(|_| { mind::println!("[READ] {} IS DAMAGED AND LEFT OUT", looks::FILE); Looks::default() })
+}
+
 // Whether the text is worth a record: more than a page, or marked.
 fn keeps(reading: &mut Reading) -> bool {
     own::given() && (!reading.kept.marks.is_empty() || reading.pager.place() != Place::default() || reading.pager.page(&*reading.book).next.is_some())
@@ -180,11 +197,27 @@ fn read(view: &mut View, (mut reading, name): (Reading, String)) -> bool {
         view.said.clear();
         match act {
             Act::Quit | Act::Shelf => { keep(&mut reading, &name); view.title("read"); return act == Act::Quit; }
+            Act::Cells | Act::Larger | Act::Smaller | Act::Paper => { view.said = looked(view, act); view.begin(); }
             _ => view.said = asked(view, &mut reading, act, &mut words, &mut came),
         }
         if matches!(act, Act::Typed | Act::Mark | Act::Remove(_) | Act::Take(_) | Act::Lines) { keep(&mut reading, &name); }
         view.draw(&mut reading);
     }
+}
+
+// The page is set another way, and the next text too; what is said of it.
+fn looked(view: &mut View, act: Act) -> String {
+    let looks = &mut view.looks;
+    // A size or a paper is of fonts: they are shown first.
+    let said = match act {
+        Act::Cells => { looks.page = !looks.page; String::from(if looks.page { "set in fonts" } else { "in the screen's cells" }) }
+        _ if !looks.page => { looks.page = true; String::from("set in fonts") }
+        Act::Paper => { looks.paper = (looks.paper + 1) % page::PAPERS.len(); format!("paper: {}", looks.colours().name) }
+        _ => if looks.step(act == Act::Larger) { format!("letters of {} pixels", looks.size) } else { String::from(if act == Act::Larger { "there are no larger letters" } else { "there are no smaller letters" }) },
+    };
+    mind::println!("[READ] {}", said.to_uppercase());
+    if own::given() { if let Err(error) = own::write(looks::FILE, looks.text().as_bytes()) { mind::println!("[READ] HOW PAGES LOOK IS NOT KEPT: {:?}", error); } }
+    said
 }
 
 // The next key or pointer event; None after `ms` without one, or when the window has another size.
@@ -281,7 +314,7 @@ fn asked(view: &mut View, reading: &mut Reading, act: Act, words: &mut String, c
             said = String::from(match text.lines() { Lines::AsIs => "lines as the file has them", Lines::Joined => "lines joined into paragraphs", _ => "the file has a paragraph a line" });
         }
         Act::Back => match came.pop() { Some(place) => pager.go(text, place), None => said = String::from("no jump to go back from") },
-        Act::Quit | Act::Shelf => {}
+        Act::Quit | Act::Shelf | Act::Cells | Act::Larger | Act::Smaller | Act::Paper => {}
     }
     // A jump can be gone back from.
     if pager.place() != from && matches!(act, Act::Home | Act::End | Act::Go(_) | Act::Typed | Act::Again | Act::Before | Act::Take(_) | Act::Links | Act::Follow(_) | Act::There) {
