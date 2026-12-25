@@ -1,0 +1,40 @@
+# 259-APP-0306 — Lines around cells set by hand — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.5, MC-12.1, MC-12.3
+
+The fifteenth step of [259](../issues/259-spreadsheet.md), after [how cells look](259-APP-0293-how-cells-look.done) and [`calc`'s buttons](000-APP-0304-dialog-buttons-take-a-press.done).
+
+## Problem
+
+`calc` kept the borders of a file's cells but could not set or remove one. Of those it kept it drew only the ones at the left and the right of a cell, all of them alike, and told the user that the others were not shown.
+
+## Plan
+
+1. A form with the place, the line and its colour. Any table can be ruled with a few of them, one after another.
+2. A line between two cells is one line, whichever of the two a file says it of.
+3. A line below a row is drawn where the row has no signs, since a cell of the screen cannot be underlined.
+4. The values are those LibreOffice writes, so that both kinds of files have them as before.
+
+## Acceptance criteria
+
+- Each place with each line does what it says, for cells, whole rows, whole columns and the sheet, and is undone in one step.
+- What `calc` writes is the same in LibreOffice, in `.ods` and `.xlsx`.
+- Lines on all four sides are seen on the screen, as far as it has a place for them.
+
+## Resolution
+
+- `calc/src/cell_styles.rs`: `line_at` gives the line at a side of a cell from what a file says of it or of the usual cell; `set_lines` sets sides and says them as a file does, all in one if they are alike. `lines_in_words` names them in the line at the top and in the log.
+- `calc/src/work.rs`: `Work::lines` for nine places. The facing side of the cells next to the selection loses its line, so what was set last is what is there. Rows a filter hides stay as they are.
+- `calc/src/screen.rs`: "Lines around cells" in the Format menu, with a sample. Lines have their own colour and kind on the screen: `│ ┃ ║ ┊` between columns, `▁ ▂ ‗ _` below rows. Of two different lines at one place the stronger is seen.
+- **Two errors of reading found by the way,** both only where a file's usual cell has lines or a place of its own:
+  - an `.ods` style with `fo:border="none"` got the usual cell's line where that one has it at some sides only;
+  - an `.xlsx` style that says nothing of its lines, its place, its turn or its wrapping got those of the first style. It has none.
+- [docs/tools](../docs/tools/README.md) (4.22) in both languages, [knowledge/49](../knowledge/49-spreadsheets.md).
+- **Tested here (2026-12-24, x86-64):**
+  - Host tests in `tests/calc_screen_host.rs`: `lines_around_cells` (3600 random settings against a model of the edges of some 200 cells near and far, with and without lines of the usual cell, each undone) and `lines_are_drawn`. In `tests/calc_files_host.rs`: `lines_there_and_back` (all seven choices at all 15 sets of sides, in both kinds of files) and `a_look_beside_an_unusual_one`. All four of `calc`'s host files pass.
+  - LibreOffice 24.2.7 read four such files and wrote each as `.ods` and `.xlsx`: the lines of all 112 cells were the same in all eight.
+  - `calc_looks_check` in the `edit` suite, in QEMU without KVM: lines set from the menu, saved and read again.
+  - Screenshots of a ruled table and of the form looked at.
+  - `calc` builds for both architectures without warnings.
+- **Not done:** lines across a cell are kept and not shown. The line at the left of the first column on the screen has no place there. The lines below a row are broken by its text.
+- **Not run:** aarch64 in QEMU; the files in Excel itself; the form by a finger on a phone.

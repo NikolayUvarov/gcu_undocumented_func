@@ -82,7 +82,7 @@
 - **2026-12-24, [259-APP-0290](../issues-done/259-APP-0290-deflate-and-zip-written.done):** DEFLATE and a ZIP archive written (`mind::deflate`), which `.ods` needs.
 - **2026-12-24, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done):** `.ods` and CSV read and written, F3, F4 and Shift+F4, a file on the command line and from `fm`; what a file has and the book has not is told, and asked about before it is lost. Files are read in `calc` itself, not yet in a parser session (MC-11.11).
 - **2026-12-24, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done):** rows sorted by up to three columns, and filtered by ticked values or two conditions a column, kept in the `.ods` file as LibreOffice reads it; `SUBTOTAL` of the rows shown.
-- **2026-12-24, [259-APP-0293](../issues-done/259-APP-0293-how-cells-look.done):** bold, italic, places and colours of cells; fonts, borders and more of a file kept, though not shown. Borders at a cell's left and right are drawn; those above and below have no place between rows that touch.
+- **2026-12-24, [259-APP-0293](../issues-done/259-APP-0293-how-cells-look.done):** bold, italic, places and colours of cells; fonts, borders and more of a file kept, though not shown. Borders at a cell's left and right are drawn; those above and below are since 259-APP-0306.
 - **2026-12-24, [259-APP-0294](../issues-done/259-APP-0294-looks-of-whole-rows-and-columns.done):** looks and formats of whole rows and columns, to the sheet's end, kept in the `.ods` file.
 - **2026-12-24, [259-APP-0295](../issues-done/259-APP-0295-circles-and-wide-tables.done):** some circles had `calc` compute for ever; mended, and compared with every path from each cell to each. A change in a wide table of different formulas is computed again up to 300 times faster.
 - **2026-12-24, [259-APP-0296](../issues-done/259-APP-0296-formats-by-conditions.done):** formats by conditions: looks by a value, a text, a day or a formula, colours, bars and signs by a number, kept in the `.ods` file as LibreOffice has them.
@@ -94,7 +94,8 @@
 - **2026-12-24, [259-APP-0303](../issues-done/259-APP-0303-how-a-text-is-read.done):** what parts a text's cells, its encoding, its decimal sign and the order of its dates said by hand, in a dialog that shows the first rows so, or by a script.
 - **Open:** 400 000 different texts still end the program, until the heap gives small objects more (000-KRN-0444, made on KRN's branch, after round 258).
 - **2026-12-24, [000-APP-0304](../issues-done/000-APP-0304-dialog-buttons-take-a-press.done):** the dialogs are answered by a press on their buttons, of the mouse or a finger.
-- **Next:** borders set by hand.
+- **2026-12-25, [259-APP-0306](../issues-done/259-APP-0306-lines-around-cells.done):** lines around cells set by hand, and drawn on all four sides: those above and below in the blanks of the row over them.
+- **Next:** nothing of the plan above can be done before what it waits for.
 - **Waits:** files read in a worker that holds only their bytes (MC-11.11): asked of `KRN` in [requests-KRN.md](requests-KRN.md).
 
 ## Acceptance criteria
