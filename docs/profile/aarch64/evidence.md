@@ -101,3 +101,11 @@ returned to Android in an estimated 22.394 s to kernel start. This is
 consistent with the polling path for PPI 19 while interrupts are
 masked. Timing alone cannot establish interrupt vector delivery or
 the exact reset location.
+
+The physical [vector](../../boards/xiaomi-mi-max3.md#physical-vector-trial-on-nitrogen-2026-12-24-utc)
+and [shifted control](../../boards/xiaomi-mi-max3.md#shifted-vector-control-on-nitrogen-2026-12-24-utc)
+returned to Android in their respective time windows. This is indirect
+evidence for the vector path. For the [round 260 RAM task](../../boards/xiaomi-mi-max3.md#round-260-ram-init-candidate-2026-12-25-utc)
+at 87e8f5693, EL0, waits, fault paths and restart selection were
+observed only under QEMU. Disabling PPI 27 in idle prevented the timed
+restart. This configuration has no independent recovery timer.

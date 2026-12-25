@@ -2198,3 +2198,33 @@ PRT and KRN accepted this draft for development. A physical attempt
 requires main after 000-KRN-0431, then tested 000-KRN-0436, a new
 package with all controls, review of that hash and an on-screen
 confirmation. The draft has no clearance to run on the handset.
+
+### Round 260 RAM init candidate (2026-12-25 UTC)
+
+At 87e8f5693, including 2fd2bf8b1, the ordinary kernel and RAM
+task use handoff 57 and syscall ABI 57. On LEG9, packing the
+487,424-byte Android v0 image twice gave identical bytes. The
+launcher installed over v4 with the same signer is v5 from the
+draft above. The transport check ended in Android before arming a
+button. The package has no storage driver or slot confirmation.
+
+The 20 cases in `tools/nitrogen_probe/test_ram_init.py` ran on
+this exact package in QEMU with one CPU. In CASES order, the first
+five WAIT intervals were 39.015, 33.010, 45.026, 51.015 and 57.013 s.
+Forced kernel panic and an undefined instruction in EL0 took the
+short failure path. With PPI 27 disabled after the first WAIT, WFI
+still had not returned after 100.02 s. The placement, inherited CPU
+state and initrd cases passed. The package, timing and Android
+launcher suites passed 4, 6 and 13 tests respectively.
+
+| Local evidence | SHA-256 |
+|---|---|
+| Kernel ELF | `d6f7d0cf181525977ec322a3ee160d8027546cf5c4fe38e20adcbc042e886720` |
+| Android v0 package | `6dac28f41a16ce6d47dcbc017b9c706a7c8e13fce70c39efef2f58903e510bcd` |
+| Emulator logs concatenated in CASES order | `3c493d3094d71b6e29399789bf323f821ff52609551af644e5e108b043cd97a3` |
+
+PRT and KRN received the hash and the request for one RAM trial
+in 18213faf2. Keep the physical timing windows above unchanged.
+The normal return window of 42.5 to 44.9 s measures guest SENT to
+the estimated Android boot origin. A run requires both reviews and
+a fresh tap on the phone. No physical result for this package yet.
