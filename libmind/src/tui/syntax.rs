@@ -53,11 +53,13 @@ pub struct Language {
     /// `$name` and `${...}` are variables (shells).
     variables: bool,
     markdown: bool,
+    /// What a line ends with when those after it are indented deeper.
+    opens: &'static [u8],
 }
 
 const fn language(name: &'static str, extensions: &'static [&'static str]) -> Language {
     Language { name, extensions, line_comments: &[], comment_at_word: false, block: None, nested: false, quotes: b"\"", multiline: false, triple: false, raw: false,
-               chars: false, keywords: &[], types: &[], capitalized_types: false, meta: Meta::None, key: None, variables: false, markdown: false }
+               chars: false, keywords: &[], types: &[], capitalized_types: false, meta: Meta::None, key: None, variables: false, markdown: false, opens: b"{[(" }
 }
 
 const RUST: Language = Language {
@@ -82,7 +84,7 @@ const PYTHON: Language = Language {
     line_comments: &["#"], quotes: b"\"'", triple: true, capitalized_types: true, meta: Meta::Decorator,
     keywords: &["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
                 "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "None", "True", "False"],
-    types: &["int", "float", "str", "bytes", "bool", "list", "dict", "set", "tuple", "object"],
+    types: &["int", "float", "str", "bytes", "bool", "list", "dict", "set", "tuple", "object"], opens: b"{[(:",
     ..language("Python", &["py"])
 };
 
@@ -113,13 +115,13 @@ const TOML: Language = Language {
 };
 
 const INI: Language = Language {
-    line_comments: &["#", ";"], quotes: b"\"", meta: Meta::Section, key: Some(b'='), keywords: &["true", "false", "yes", "no", "on", "off"],
+    line_comments: &["#", ";"], quotes: b"\"", meta: Meta::Section, key: Some(b'='), keywords: &["true", "false", "yes", "no", "on", "off"], opens: b"",
     ..language("INI", &["ini", "cfg", "conf"])
 };
 
 const JSON: Language = Language { key: Some(b':'), keywords: &["true", "false", "null"], ..language("JSON", &["json"]) };
 
-const MARKDOWN: Language = Language { markdown: true, ..language("Markdown", &["md"]) };
+const MARKDOWN: Language = Language { markdown: true, opens: b"", ..language("Markdown", &["md"]) };
 
 const LANGUAGES: [&Language; 10] = [&RUST, &C, &PYTHON, &SHELL, &MSH, &WIT, &TOML, &INI, &JSON, &MARKDOWN];
 
@@ -140,6 +142,12 @@ fn mark(kinds: &mut [Kind], from: usize, to: usize, kind: Kind) {
 }
 
 impl Language {
+    /// What begins a comment that goes on to the end of its line (257-APP-0307).
+    pub fn comment_mark(&self) -> Option<&'static str> { self.line_comments.first().copied() }
+    /// What a line ends with when those after it are indented deeper: opening brackets, a colon; nothing in a text that is
+    /// not indented so.
+    pub fn opens(&self) -> &'static [u8] { self.opens }
+
     /// The kinds of `text`'s bytes (one line, without its ending) into `kinds` (as long as `text`), given the state the
     /// line before left; returns the state this line leaves.
     pub fn line(&self, text: &[u8], state: State, kinds: &mut [Kind]) -> State {

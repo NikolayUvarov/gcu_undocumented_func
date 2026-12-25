@@ -33,7 +33,7 @@ The fifteenth step of [259](../issues/259-spreadsheet.md), after [how cells look
 - **Tested here (2026-12-24, x86-64):**
   - Host tests in `tests/calc_screen_host.rs`: `lines_around_cells` (3600 random settings against a model of the edges of some 200 cells near and far, with and without lines of the usual cell, each undone) and `lines_are_drawn`. In `tests/calc_files_host.rs`: `lines_there_and_back` (all seven choices at all 15 sets of sides, in both kinds of files) and `a_look_beside_an_unusual_one`. All four of `calc`'s host files pass.
   - LibreOffice 24.2.7 read four such files and wrote each as `.ods` and `.xlsx`: the lines of all 112 cells were the same in all eight.
-  - `calc_looks_check` in the `edit` suite, in QEMU without KVM: lines set from the menu, saved and read again.
+  - `calc_looks_check` in the `edit` suite, in QEMU without KVM: lines set from the menu, saved and read again. The whole suite passes (10 minutes, exit 0; 2026-12-25).
   - Screenshots of a ruled table and of the form looked at.
   - `calc` builds for both architectures without warnings.
 - **Not done:** lines across a cell are kept and not shown. The line at the left of the first column on the screen has no place there. The lines below a row are broken by its text.
