@@ -1,6 +1,5 @@
-# 000-KRN-0428 — An endpoint's quota comes back when its last capability goes, not at the reaper's next pass
-
-**Type:** kernel · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-20) · **Blocked by:** — · **Roadmap:** A · **Constitution:** MC-1.7, MC-5.1, MC-12.3
+# 000-KRN-0428 — An endpoint's quota comes back when its last capability goes, not at the reaper's next pass — done
+**Type:** kernel · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** A · **Constitution:** MC-1.7, MC-5.1, MC-12.3
 
 **Found by:** KRN's review of AGT's 262-KRN-0178 (`agy/262-KRN-0178-shell-badge-and-nnd-scopes`, 050786ab93). `nnd` runs with `quota_endpoints = 1`. To work around the kernel, it retries `ENDPOINT_CREATE` 50 times, 10 ms apart (`new_notices`), after it drops the endpoint it used for a worker's notices.
 
@@ -37,6 +36,24 @@
 - **The check.** `memtest recreate 1000` in the `busy` suite, with `app2` spinning on every CPU: it fills its quota of 4, then drops and creates an endpoint 1000 times and expects no refusal. It passes on x86-64 with 4 CPUs (x32-128, 17 µs a create on average) and on aarch64 with 1, 2 and 4 CPUs; on the kernel of `main` before it, all 1000 creates were refused (aarch64, 4 CPUs). QEMU's figures, not a machine's.
 
 **Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). The `busy` suite with the check of 1000 endpoints passed there on x86-64. **Left:** the second criterion.
+
+## Resolution
+
+Landed in round 258 (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). The last criterion was met by a measurement on 2026-12-25.
+
+**A refused create leaves the tables' length unchanged.** `stat` counts the endpoints in use, not the tables' length, so a probe in the kernel printed the length at each refusal (this session's container, x86-64, 4 CPUs, QEMU 8.2.2, TCG; the probe is not in the repository):
+
+- `memtest endpoints` was started again and again, each time filling a quota of 4 and then asking three times more, until the tables were full.
+- **With this kernel:** 131 endpoints in use, a length of 131, and still 131 after three refusals in a row.
+- **With the order of before** (`new_endpoint` first, then the quota): the length was 262 after the first refusal. So the probe sees the growth when there is some.
+
+**The three criteria:**
+
+1. 1000 creates at once with every CPU busy: `memtest recreate 1000` in the `busy` suite, on both architectures, with 1 and 4 CPUs.
+2. The tables' length: above.
+3. The kernel's budget: raised in a commit of its own (ca43da4ac7, 9868 to 9889 for this, 000-KRN-0440 and 000-KRN-0443), as `scripts/kernel_budget.py` asks, not in the same commit as this issue asked.
+
+`main` has no `new_notices`: the retry loop was in AGT's branch of 262-KRN-0178, which does not need it any more.
 
 ## Related
 

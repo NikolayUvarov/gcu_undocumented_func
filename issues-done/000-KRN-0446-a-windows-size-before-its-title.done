@@ -1,6 +1,5 @@
-# 000-KRN-0446 — A window's size is written before its title
-
-**Type:** libmind, `windows` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — · **Roadmap:** G / 000 · **Constitution:** MC-2.11
+# 000-KRN-0446 — A window's size is written before its title — done
+**Type:** libmind, `windows` · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** G / 000 · **Constitution:** MC-2.11
 
 **Asked by:** APP, for 000-APP-0302
 
@@ -32,6 +31,10 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title`; the host tests of
   - Under U-Boot (`--uboot`, bochs-display) the screen is 1280 × 1024. The desk and the background pass, then the check of a shell window's size stops it: 80 × 31 cells, not 80 × 24.
 - **What this does not show:** QEMU's TCG on an x86 host does not reorder stores as an ARM processor may. The order between CPUs rests on the two fences, read in the code; no test shows it.
 
+## Resolution
+
+Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). The `windows` suite passed on both architectures and the `wm` suite on x86-64 in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](../issues/000-KRN-0452-the-secure-boot-group-kept-off-pcu.md)). APP can drop its wait for a size after a title (000-APP-0302).
+
 ## Related
 
-[000-KRN-0447](000-KRN-0447-a-program-asks-before-its-window-closes.md), on the same branch.
+[000-KRN-0447](../issues/000-KRN-0447-a-program-asks-before-its-window-closes.md), on the same branch.

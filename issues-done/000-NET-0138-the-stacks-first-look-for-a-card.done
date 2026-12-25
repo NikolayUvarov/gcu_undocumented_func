@@ -1,6 +1,5 @@
-# 000-NET-0138 — The network stack looks for its cards when it starts, not at the machine's first whole second
-
-**Type:** service (`netstack`), test · **Owner:** `NET` · **Priority:** P1 (it stopped round 259) · **Status:** in progress (2026-12-25) · **Blocked by:** — · **Roadmap:** II / 000 · **Constitution:** MC-5.2, MC-12.1
+# 000-NET-0138 — The network stack looks for its cards when it starts, not at the machine's first whole second — done
+**Type:** service (`netstack`), test · **Owner:** `NET` · **Priority:** P1 (it stopped round 259) · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** II / 000 · **Constitution:** MC-5.2, MC-12.1
 
 **Found by:** round 259's gate, "aarch64: network, TLS and Effector", twice (x32-2 and x32) at b043d09e3889
 
@@ -8,7 +7,7 @@
 
 - `socket_and_tls_reserve_check` (264-NET-0118) runs `netcheck` as its first network command and does not wait for the machine's address. In round 259 `netcheck` came before the lease and rightly said `NoNetwork`.
 - `netstack` asks an absent card once a second and counted the first second from 0, the kernel's start. So however early the stack started, it first asked a card at uptime 1.0 s.
-- [000-KRN-0445](000-KRN-0445-blocks-zeroed-under-the-lock.md) made programs start sooner, so the check came earlier and the lease did not.
+- [000-KRN-0445](000-KRN-0445-blocks-zeroed-under-the-lock.done) made programs start sooner, so the check came earlier and the lease did not.
 
 | aarch64, x32, TCG, uptime | `main` 98291a28d5 | round 259's b043d09e38 |
 |---|---|---|
@@ -46,9 +45,15 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title` (522ce4ac37): `tur
 | the communication clients and the agents, x86 and aarch64 | x32, acc2 | 559 s, 504 s |
 | aarch64: a release that loses the server, rolled back; the link; a developer's release; boot and fault containment | acc1 | 754 s, 261 s, 95 s, 174 s |
 
-- **One failure, not of this change:** "x86: network, TLS and Effector" first stopped after 118 s on x32. A command's program had not started in 8 s, while a full aarch64 build ran beside it (load 78 on 32 processors). The guest waited for its IDE disk, which gave about 90 KiB in a second (the check's own dump of the tasks and drives). It is what [000-KRN-0349](../issues-done/000-KRN-0349-a-programs-start-beside-another-gate-lane.done) describes, and a gate builds before it tests. Alone, the group passed.
+- **One failure, not of this change:** "x86: network, TLS and Effector" first stopped after 118 s on x32. A command's program had not started in 8 s, while a full aarch64 build ran beside it (load 78 on 32 processors). The guest waited for its IDE disk, which gave about 90 KiB in a second (the check's own dump of the tasks and drives). It is what [000-KRN-0349](000-KRN-0349-a-programs-start-beside-another-gate-lane.done) describes, and a gate builds before it tests. Alone, the group passed.
 - **Not measured:** a board. A machine whose boot takes longer than a second had no such wait.
+
+## Resolution
+
+Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). "aarch64: network, TLS and Effector", which stopped round 259, passed on acc1 in 2173 s in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](../issues/000-KRN-0452-the-secure-boot-group-kept-off-pcu.md)). A name whose lookup had no answer is [000-NET-0139](../issues/000-NET-0139-a-name-whose-lookup-had-no-answer.md).
+
+**Not measured:** a board.
 
 ## Related
 
-[264-NET-0118](../issues-done/264-NET-0118-socket-and-session-bounds-with-a-reserve.done), [000-KRN-0445](000-KRN-0445-blocks-zeroed-under-the-lock.md), [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done).
+[264-NET-0118](264-NET-0118-socket-and-session-bounds-with-a-reserve.done), [000-KRN-0445](000-KRN-0445-blocks-zeroed-under-the-lock.done), [000-KRN-0419](000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done).

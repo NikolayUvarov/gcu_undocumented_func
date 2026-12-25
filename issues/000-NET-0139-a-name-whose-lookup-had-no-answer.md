@@ -42,4 +42,4 @@ Made on `claude/000-NET-0139-a-lookup-without-an-answer`: `netpolicy/src/again.r
 
 ## Related
 
-[111-NET-0074](../issues-done/111-NET-0074-a-grants-host-names.done), [351-NET-0003](../issues-done/351-NET-0003-names-in-the-network-policy.done), [000-NET-0138](000-NET-0138-the-stacks-first-look-for-a-card.md).
+[111-NET-0074](../issues-done/111-NET-0074-a-grants-host-names.done), [351-NET-0003](../issues-done/351-NET-0003-names-in-the-network-policy.done), [000-NET-0138](../issues-done/000-NET-0138-the-stacks-first-look-for-a-card.done).

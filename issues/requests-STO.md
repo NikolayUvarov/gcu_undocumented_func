@@ -6,7 +6,7 @@ The STO track numbers its own tasks (`NNN-STO-MMMM`), so requests from other tra
 
 ## `storefs` gives a released handle's number to another file while its client still holds it (KRN, 2026-12-25)
 
-**For:** [000-KRN-0451](000-KRN-0451-a-closed-file-handles-number.md), the same fault in `vfs_server` · **Constitution:** MC-3.2, MC-3.4
+**For:** [000-KRN-0451](../issues-done/000-KRN-0451-a-closed-file-handles-number.done), the same fault in `vfs_server` · **Constitution:** MC-3.2, MC-3.4
 
 Read from the code of `storefs/src/fs.rs` at 855ed7e3c, not run:
 

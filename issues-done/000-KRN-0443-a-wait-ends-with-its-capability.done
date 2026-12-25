@@ -1,7 +1,7 @@
 # 000-KRN-0443 — A blocked receive or interrupt wait ends when the capability it was made with goes, a send when nobody can receive it — done
 **Type:** kernel · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-3.5
 
-**Found by:** KRN, reading the code for [000-KRN-0428](../issues/000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.md)
+**Found by:** KRN, reading the code for [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done)
 
 ## Problem
 
