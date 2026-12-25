@@ -27,7 +27,7 @@ No content and no sequence number is written.
 - [x] Host tests: repeats, waits, what is no repeat, numbers that wrap, a place used by another connection (`tests/netstack_repeats_host.rs`).
 - [x] QEMU, x86-64 (this session's container, TCG, 788fd6f65f): an upload whose frames are all lost for 5 s. `lost_frames_check` in the `netbench` suite: nothing acknowledged for 7,001 ms, repeats at 38.500, 40.501 and 44.501 s. The upload completes.
 - [ ] The network groups pass on x86-64 and aarch64.
-- [ ] On the POCO: the repeats of a stop found among the radio's frames, and a minute's repeats beside its no-ACK count. MOB's run.
+- [x] On the POCO: the repeats of a stop found among the radio's frames, and a minute's repeats beside its no-ACK count. MOB's run A138 (2026-12-25, SD56, with 788fd6f65f): posts 1.000418, 2.000530 and 4.002682 s apart, the stack's repeats within 0.5 ms of them; one minute with 34 repeats after 49,121 ms in all, beside 146 frames with an ACK and 32 without. `NET/2026-12-25T1640Z-MOB-a138-repeat-uptimes-match-wcn.md`.
 
 ## Related
 

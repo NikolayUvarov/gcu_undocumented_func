@@ -66,6 +66,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [48-regular-expressions.md](48-regular-expressions.md) | Regular expressions without backtracking (`mind::regex`): the method, two things easy to get wrong, where it differs from Python's `re` over 6000 random cases, and what replacing 165 000 matches costs |
 | [49-spreadsheets.md](49-spreadsheets.md) | Spreadsheets (`calc`): what OpenFormula settles and leaves open, three things easy to get wrong (rounding, circles, functions that stop early), and what computing 100 000 rows costs; what LibreOffice writes into an `.ods` and needs to see in one, what a million cells take, how a CSV is recognised; how LibreOffice keeps and applies filters and formats by conditions; Excel's `.xlsx`: what a reader has to expect, what LibreOffice and Excel need to see in one; a DEFLATE writer against zlib |
 | [51-cortex-a53-erratum-843419.md](51-cortex-a53-erratum-843419.md) | The Cortex-A53 erratum 843419 (the H5 and the H618): what it is, which cores have it, what Rust and the linkers do about it, how a program is checked |
+| [55-tcp-over-a-radio-that-loses-frames.md](55-tcp-over-a-radio-that-loses-frames.md) | A short TCP upload over a radio that loses frames: what smoltcp waits for, what the POCO C40 showed, and a model of what would shorten it |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
