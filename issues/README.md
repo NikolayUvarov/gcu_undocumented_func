@@ -292,11 +292,11 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0068](100005-MOB-0068-poco-touch-wcn.md) | POCO C40 enrolled SD with touch and optional WCN | `MOB` | P1 | KRN review and physical checks | H / 100005 |
 | [100005-MOB-0066](100005-MOB-0066-poco-enrolled-touch.md) | POCO C40 touch on an enrolled card | `MOB` | P1 | Physical panel and restart checks | H / 100005 |
 | [100005-MOB-0069](100005-MOB-0069-poco-panel-station.md) | POCO C40 touch and station in one signed slot | `MOB` | P1 | Wi-Fi log and USB recovery observed, same-boot touch and sustained Wi-Fi pending | H / 100005 |
-| [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) | POCO C40 WCN station endpoint and boot order | `MOB` | P1 | B135 DHCP after automatic retry, physical AP loss still open | H / 100005 |
+| [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) | POCO C40 WCN station endpoint and boot order | `MOB` | P1 | A136 DHCP on the first join, physical AP loss still open | H / 100005 |
 | [100005-MOB-0064](100005-MOB-0064-poco-enrolled-wcn.md) | POCO C40 optional WCN handoff on an enrolled card | `MOB` | P1 | Reviewed init grants and physical tests | H / 100005 |
-| [100005-MOB-0057](100005-MOB-0057-poco-station.md) | POCO C40 host-managed station behind wlanfm | `MOB` | P1 | A136 six Wi-Fi logs, AP loss and rejoin open | H / 100005 |
+| [100005-MOB-0057](100005-MOB-0057-poco-station.md) | POCO C40 host-managed station behind wlanfm | `MOB` | P1 | A136 nine Wi-Fi logs, AP loss and rejoin open | H / 100005 |
 | [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) | POCO C40 check-only discovery through Effector | `MOB` | P1 | Wi-Fi stale catalog refused, UPD refresh and restart checks pending | H / 100005 |
-| [100005-MOB-0048](100005-MOB-0048-poco-effector.md) | POCO C40 Effector startup on a Live volume and confirmation of a signed trial on persistent storage | `MOB` | P1 | B135 confirmed, Wi-Fi log and return to USB, catalog pending | H / 100005 |
+| [100005-MOB-0048](100005-MOB-0048-poco-effector.md) | POCO C40 Effector startup on a Live volume and confirmation of a signed trial on persistent storage | `MOB` | P1 | A136 confirmed, nine Wi-Fi logs and three returns to USB, catalog pending | H / 100005 |
 | [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md) | POCO C40 screen-off aquarium pause, display insets and touch checks | `MOB` | P1 | 28 confirmed, touch navigation and sleep checks pending | H / 100005 |
 | [100005-MOB-0072](100005-MOB-0072-poco-power-off.md) | POCO C40 stays off after shutdown | `MOB` | P1 | in progress, B 27 menu and long hold observed on battery and USB, production integration and DRV review open | H / 100005 |
 | [100005-MOB-0073](100005-MOB-0073-poco-gravity.md) | POCO C40 gravity for APP aquarium steering | `MOB` | P1 | 28 sensor detected, touch access and active rate pending | H / 100005 |

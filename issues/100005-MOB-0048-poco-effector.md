@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-24, B135 confirmed, Wi-Fi log and return to USB, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25, A136 confirmed, nine Wi-Fi logs and three returns to USB, catalog pending) · **Blocked by:** [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) for a fresh wireless catalog offer · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -182,3 +182,7 @@ Effector confirmed B125 with A124 as fallback. The separate reboot permission pe
 ### B133 to B135, 2026-12-24 UTC
 
 [Handset evidence](../docs/boards/poco-c40-wifi.md#b135-on-sd56-one-wait-after-m2-loss-2026-12-24-utc) and [A134 comparison](../docs/boards/poco-c40-wifi.md#a134-on-sd56-two-handovers-2026-12-24-utc). The standalone USB reboot worked on both B133 and A134. The USB update to B135 retained A134. A fresh log arrived over Wi-Fi and USB priority returned on the same boot. A fresh owner-signed catalog is still required for discovery.
+
+### A136 after standby, 2026-12-25 UTC
+
+[Third relay pause](../docs/boards/poco-c40-wifi.md#a136-third-relay-pause-after-standby-2026-12-25-utc). The retry of the same signed package confirmed A136 over USB. The first failure is under 100005-MOB-0089. No catalog was offered in this run.

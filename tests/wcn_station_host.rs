@@ -380,14 +380,14 @@ fn busy_repeats_and_latency_follow_the_descriptor_across_minutes() {
     for us in [59_999_000, 59_999_999, 60_000_000] { t.busy(us); }
     assert_eq!(std::mem::take(&mut t.sample), Sample { repeated: 1, ..Sample::default() });
     t.busy(60_000_001);
-    assert_eq!(t.completed(60_001_000, true), Some((1, 3, 2_100)));
-    assert_eq!(t.completed(60_001_010, false), None);
+    assert_eq!(t.completed(60_001_000, Some(true)), Some((1, 3, 2_100)));
+    assert_eq!(t.completed(60_001_010, Some(false)), None);
     t.posted(60_001_100);
     t.busy(60_001_101);
-    assert_eq!(t.completed(60_001_200, false), Some((2, 3, 100)));
+    assert_eq!(t.completed(60_001_200, Some(false)), Some((2, 3, 100)));
     let mut bins = [0; 26];
     bins[0] = 1;
-    assert_eq!(t.sample, Sample { repeated: 1, completed: 2, sum_us: 2_200, max_us: 2_100, ack: bins, other: bins });
+    assert_eq!(t.sample, Sample { repeated: 1, completed: 2, sum_us: 2_200, max_us: 2_100, ack: bins, other: bins, recoveries: Default::default() });
 }
 
 #[test]
@@ -396,13 +396,13 @@ fn latency_bins_split_status_at_exact_boundaries_and_count_after_twenty() {
     t.joined(1);
     for i in 0..25 {
         t.posted(1);
-        t.completed(1 + i * 20_000, true);
+        t.completed(1 + i * 20_000, Some(true));
         t.posted(1);
-        t.completed((i + 1) * 20_000, false);
+        t.completed((i + 1) * 20_000, Some(false));
     }
     for age in [500_000, 900_000] {
         t.posted(1);
-        assert_eq!(t.completed(1 + age, false), None);
+        assert_eq!(t.completed(1 + age, Some(false)), None);
     }
     let s = std::mem::take(&mut t.sample);
     assert_eq!(&s.ack[..25], &[1; 25]);
@@ -417,15 +417,66 @@ fn first_twenty_timings_restart_at_link_up_without_carrying_a_stale_post() {
     t.joined(1_000);
     for n in 1..=22 {
         t.posted(1_000 + n * 100);
-        let r = t.completed(1_020 + n * 100, true);
+        let r = t.completed(1_020 + n * 100, Some(true));
         assert_eq!(r.is_some(), n <= 20);
     }
     t.posted(3_500);
     t.busy(3_600);
     t.joined(3_650);
     t.busy(3_700);
-    assert_eq!(t.completed(3_800, false), None);
+    assert_eq!(t.completed(3_800, Some(false)), None);
     t.posted(4_000);
-    assert_eq!(t.completed(5_000, true), Some((1, 1, 1_000)));
+    assert_eq!(t.completed(5_000, Some(true)), Some((1, 1, 1_000)));
     assert_eq!((t.sample.completed, t.sample.repeated), (23, 0));
+}
+
+#[test]
+fn recovered_runs_include_the_final_ack_and_separate_idle_time_across_minutes() {
+    use station_events::{Run, Timing};
+    let mut t = Timing::default();
+    t.joined(0);
+    for i in 0..21 {
+        t.posted(i * 100);
+        t.completed(i * 100 + 50, Some(true));
+    }
+    t.posted(59_800_000);
+    t.completed(59_950_000, Some(false));
+    let previous = std::mem::take(&mut t.sample);
+    assert_eq!(previous.recoveries.count, 0);
+    assert_eq!(t.open.missing, 1);
+    t.posted(60_100_000);
+    t.completed(60_300_000, Some(false));
+    t.posted(67_000_000);
+    t.completed(67_010_000, Some(true));
+    let expected = Run { start_us: 59_800_000, end_us: 67_010_000, pending_us: 360_000, missing: 2 };
+    assert_eq!(t.open, Run::default());
+    assert_eq!(t.sample.recoveries.longest, expected);
+    t.posted(68_000_000);
+    t.completed(68_100_000, Some(false));
+    t.posted(68_200_000);
+    t.completed(68_300_000, Some(true));
+    let sample = std::mem::take(&mut t.sample);
+    assert_eq!((sample.recoveries.count, sample.recoveries.longest), (2, expected));
+    assert_eq!(t.sample.recoveries.count, 0);
+}
+
+#[test]
+fn non_ack_outcomes_and_a_new_link_do_not_create_false_recoveries() {
+    use station_events::{Run, Timing};
+    let mut t = Timing::default();
+    t.posted(10);
+    t.completed(20, Some(false));
+    t.posted(30);
+    t.completed(40, None);
+    assert_eq!(t.open, Run::default());
+    t.posted(50);
+    t.completed(60, Some(true));
+    t.posted(70);
+    t.completed(80, Some(false));
+    t.joined(90);
+    t.posted(100);
+    t.completed(110, Some(true));
+    assert_eq!(t.sample.recoveries.count, 0);
+    assert_eq!(t.sample.other[0], 3);
+    assert_eq!(t.sample.ack[0], 2);
 }

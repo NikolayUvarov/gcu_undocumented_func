@@ -2041,3 +2041,46 @@ The release SHA-256 was
 `42d3803b4847d2fead85726e7434b94d9219922a49b1f04eab6b7b109b755d0d`.
 The earlier [B119 update](#b119-confirmed-over-wi-fi-2026-12-22-utc)
 is the separate wireless installation result.
+
+### A136 third relay pause after standby (2026-12-25 UTC)
+
+SD56, same A136 boot. The cable supplied power throughout. A third
+pause of the host relay moved the default from USB to card 2 at
+1744.436 s, 1118.946 s after card 0 last became default. A pending
+heartbeat failed at 1754.090 s. TLS reconnected with the pin at
+1754.437 s. All three new rings matched their server receipts and
+extended the preceding ring. The middle operation logged a transport
+error on the acknowledgement, followed by an accepted result for
+the same operation.
+
+| Route | Ring bytes | Elapsed, including polling and retrieval (s) |
+|---|---:|---:|
+| Wi-Fi | 79736 | 15.676 |
+| Wi-Fi | 81027 | 37.808 |
+| Wi-Fi | 85205 | 19.785 |
+| USB | 88590 | 6.981 |
+| USB | 89313 | 10.914 |
+
+The default returned to card 0 at 1866.751 s. The agent renewed idle
+TLS at 1869.151 s and verified the pin at 1869.367 s. Relay reads rose
+by 132630 and 138028 bytes during the two requests. Final cumulative
+ring SHA-256 on LEG9
+`b7f7204709e4bdf03dc9288f51e703c66e2b91381ba61ec3691c36ef756c1b40`.
+
+In minutes 29 and 30 (1740 to 1860 s), netstack counted 573 frames
+taken by card 2, WLAN replied taken 573 times, WCN posted 573 and
+completed 515 ACK and 58 no ACK. No held drops or lost replies.
+The 8827 busy replies included 144 in the same millisecond. 367 of
+515 ACKs took under 20 ms, all 58 no-ACKs took at least 80 ms.
+The maximum for one completion was 228840 us. TCP reported 8009 ms
+without an acknowledgement ending at 1802.957 s. A minute histogram
+and the first burst of a session cannot attribute that gap.
+
+The next paired diagnostic records the number of recovered no-ACK
+runs per minute and the longest by elapsed time. Its bounds are the
+first observed post and the completion of the next ACK, in monotonic
+microseconds. PENDING sums post-to-completion times in that run,
+including the ACK. Neither value measures airtime. Charge a recovered
+run to its final minute. OPEN RUN covers only completed losses still
+awaiting an ACK. Discard, postpone and link replacement break a run.
+No traffic identifiers or frame contents are collected.

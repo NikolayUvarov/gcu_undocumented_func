@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-24, B135 DHCP after automatic retry, physical AP loss still open) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-25, A136 DHCP on the first join, physical AP loss still open) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -202,3 +202,7 @@ B125 got a card 2 lease at 176.620 s. Both route changes completed. No wireless 
 ### B133 to B135, 2026-12-24 UTC
 
 [Handset evidence](../docs/boards/poco-c40-wifi.md#b135-on-sd56-one-wait-after-m2-loss-2026-12-24-utc) and [A134 comparison](../docs/boards/poco-c40-wifi.md#a134-on-sd56-two-handovers-2026-12-24-utc). A134 completed four wireless log requests in two pauses. B135 received a lease at 68.346 s after a failed association. Pausing the host USB relay does not exercise loss and rejoin of the access point.
+
+### A136 after standby, 2026-12-25 UTC
+
+[Third relay pause](../docs/boards/poco-c40-wifi.md#a136-third-relay-pause-after-standby-2026-12-25-utc). After standby and a third relay pause, all 573 frames taken in minutes 29 and 30 were posted and completed. A physical AP loss is a separate check.
