@@ -13927,6 +13927,26 @@ def update_store_suite(args):
     finally:
         vm.close()
         (Path(tempfile.gettempdir()) / f"mind-core-updatestore-back-{args.cpus}cpu.log").write_text(vm.log)
+    # 801-UPD-0065: a store whose disk is read so slowly that it mounts for half a minute answers nothing meanwhile. The
+    # updater serves its clients at once, and keeps its releases as soon as the store answers.
+    used = store.stat().st_blocks * 512
+    slow = ["-drive", f"format=raw,file={store},if=none,id=store,throttling.bps-read={max(used // 30, 1 << 20)}", *disks[2:]]
+    vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, "-nic", "none", *slow])
+    try:
+        asked = time.monotonic()
+        require(vm.command("update", raw=True, timeout=120), "UPDATE: RUNNING SLOT A, VERSION 5")
+        asked = time.monotonic() - asked
+        assert "[BLOCKSTORE] READY" not in vm.command("dmesg -s blockstore", raw=True), "the store was up before the updater was asked"
+        deadline = time.monotonic() + 300
+        while "[UPDATER] STORE KEEPS VERSIONS 6, 5" not in (log := vm.command("dmesg -s updater", raw=True)):
+            assert time.monotonic() < deadline and "NO RELEASE IS KEPT THERE" not in log, log[-3000:]
+            time.sleep(1)
+        assert log.count("STORE: NOT ANSWERING YET; RELEASES ARE KEPT ONCE IT DOES") == 1, log[-3000:]
+        print(f"PASS: updatestore: while the block store mounted from a slow disk, the updater answered in {asked:.1f} s, and kept its "
+              "releases once the store was up (801-UPD-0065)", flush=True)
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-updatestore-slow-{args.cpus}cpu.log").write_text(vm.log)
     # Slot A is release 5 as published: the damaged files written back from the store.
     for name, size, digest in release_tool.manifest_files(manifest5):
         if name == "kernel.elf" or name == BOOT_EFI:

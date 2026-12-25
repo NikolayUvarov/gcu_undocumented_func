@@ -1,6 +1,6 @@
 # 801-UPD-0065 — A block store that does not answer never holds the updater
 
-**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** open (2026-12-25) · **Blocked by:** — · **Roadmap:** C / 801 · **Constitution:** MC-9.3, MC-12.3
+**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-12-25) · **Blocked by:** — · **Roadmap:** C / 801 · **Constitution:** MC-9.3, MC-12.3
 
 **Asked by:** STO, 2026-12-21, while reading how the updater uses the store for [310-STO-0064](310-STO-0064-the-index-kept-on-the-medium.md)
 
@@ -13,10 +13,10 @@
 
 ## Plan
 
-1. `Store::open` under `wire::with_timeout` of a few seconds; the other calls of `keep_store` under a limit too.
-2. A store that did not answer in time is asked again from the loop, once a minute. The log says so once: `STORE: NOT ANSWERING YET; RELEASES ARE KEPT ONCE IT DOES`.
+1. `Store::open` under `wire::with_timeout` of 3 s; every other call of the updater to the store under 60 s. After one that was not answered the others fail at once, so a stuck store costs that time once.
+2. A store that did not answer in time is asked again from the loop, every 10 s and for 0.25 s only. The log says so once: `STORE: NOT ANSWERING YET; RELEASES ARE KEPT ONCE IT DOES`.
 
 ## Acceptance criteria
 
-- [ ] A check, on the host or in QEMU: the updater answers its clients while the store does not answer, and keeps the release once it does.
+- [ ] QEMU: the updater answers its clients while the store mounts from a slow disk, and keeps the release once it answers (the `updatestore` suite).
 - [ ] The `updatestore` and `updater` suites pass.
