@@ -1,6 +1,6 @@
 # 100005-MOB-0091 — Restore retention of verified POCO releases after an incomplete pin
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** reproduced from 129 through 139 (2026-12-25) · **Blocked by:** [STO diagnosis](requests-STO.md#poco-store-at-the-128-to-129-boundary-mob-2026-12-25) and [100005-UPD-0064](100005-UPD-0064-a-kept-release-with-a-lost-file-is-put-again.md) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** A140 kept after restart, payload readback pending (2026-12-25) · **Blocked by:** [STO diagnosis](requests-STO.md#poco-store-at-the-128-to-129-boundary-mob-2026-12-25) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -31,8 +31,11 @@ cannot establish that every file of 128 is readable.
 The [host reproduction](../docs/boards/poco-c40-retention.md#host-reproduction-2026-12-25)
 reached the same refusal with a missing payload. The proposed recovery passed the
 [host and QEMU checks](../docs/boards/poco-c40-retention.md#updater-recovery-on-leg9-2026-12-25).
-UPD review requested in `4e62d5d51`. Hardware validation and the investigation
-of the original record loss remain open.
+UPD approved [100005-UPD-0064](../issues-done/100005-UPD-0064-a-kept-release-with-a-lost-file-is-put-again.done) in `9e8438f4c`.
+On [A140](../docs/boards/poco-c40-retention.md#paired-recovery-2026-12-25)
+the single reread succeeded. After a separate restart, the directory
+entries for 140 and 128 were still present. Their payloads, the B139
+fallback's current contents and the original record loss need separate checks.
 
 ## Related
 

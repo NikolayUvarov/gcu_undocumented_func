@@ -88,3 +88,32 @@ This exercises the checked staging call. It does not exercise the
 paired SD56 running slot on the handset. UPD review requested in
 `4e62d5d51` before that run. No new radio or TLS behaviour is in this
 change.
+
+## Paired recovery, 2026-12-25
+
+The paired SD56 branch applied the four-file change from `376edb801`
+as `23ef40234`. The USB Effector update from B139 to A140 used a
+42,592,855-byte package, SHA-256
+`2e24b1c6a2e4a226fcf4f9cc87fc637b339df143a69895bb1be59d0c6b913242`.
+The trial used CARD 0. At 11.968 s the updater confirmed BOOT0 sequence
+395, A, fallback B, no tries left. The manifest prefix was
+`590304283812e243`. The previous confirmation for B139 is above.
+
+The mount took 27,775 ms, reporting 3,632 blocks, CORRUPT=5 DAMAGED=9.
+Only 128 was listed. At 33.901 s the pin was incomplete after reuse.
+At 60.325 s the updater reported 141 of 141 files reread from slot A,
+42,107,648 bytes, zero reused, pin 120. The retry through the pin
+took 26.424 s, the whole keep 29,986 ms. The gateway's status call
+waited 49,975 ms including mount. Effector sent 33 heartbeats during
+the wait. At 60.415 s the store listed 140 and 128.
+
+A separate Effector reboot loaded the same confirmed A140. The next
+mount took 28,249 ms and reported 3,634 blocks and the same damage
+counters. At 30.403 s it listed 140 and 128 without a new pin attempt.
+This listing checks paths to the manifests. It does not verify every
+payload or boot the fallback. The cumulative counters have not cleared.
+
+Trial and normal boot ring SHA-256, respectively:
+
+- `9d5cd887b76c1ad552286e73c37a3fa1d88c179b7a30c8f45101f7a01a008dcd`
+- `93d713e523403396c08ebcf34d8b645d243973fe50e62d5c1f8ade2d92aead82`
