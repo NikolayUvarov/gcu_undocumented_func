@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17, W8 power comparison accepted on UZ channel 8, association pending) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and a live station exchange · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-25, paired B119 wireless install and A142 handovers verified) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and physical cable removal and reconnection · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -373,14 +373,21 @@ A57 restored the desktop by USB, confirmed at BOOT0 sequence 149.
 and [panel isolation](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/65aded51b/issues/100005-MOB-0069-poco-panel-station.md) remain
 separate from the offline checker.
 
+### Paired SD56 station, 2026-12-25 UTC
+
+The [handset observations](../docs/boards/poco-c40-station.md) cover
+the B119 signed trial over Wi-Fi and three A142 relay pauses. The
+physical cable and AP loss checks remain open. This evidence applies
+only to the named development builds.
+
 ## Acceptance criteria
 
-- [ ] On the handset, confirm the chosen country and station, both key
+- [x] On the handset, confirm the chosen country and station, both key
   installations, a DHCP lease and a successful Effector heartbeat and
   log request with the USB link absent.
 - [ ] Check that a cable has priority, disconnect and reconnect it, and
   record the active route and fresh server command results on both paths.
-- [ ] Repeat a signed update over Wi-Fi only once standalone access works.
+- [x] Repeat a signed update over Wi-Fi only once standalone access works.
   Verify the trial heartbeat and confirmed boot record independently.
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
