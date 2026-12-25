@@ -20,7 +20,7 @@ The check asks no longer for `svc`'s line. It loses nothing by it: the stub asks
   - the old check failed in 5 of 24 runs, each time as LNK saw it;
   - the new one passed in 24 of 24. In three of the last six `svc`'s line was missing.
 - [x] **The check still fails for what it is there for:** with no `reboot on` in the owner's policy, and with a driver that is not stopped.
-- [ ] The groups that run it pass in a round's gate, on x86-64 and aarch64.
+- [ ] The groups that run it pass in a round's gate, on x86-64 and aarch64. Before it, on 856bd94597: "x86: services, storage, audio" (x32-128, 1708 s) and "aarch64: the updater and the modes" (acc-2, 1357 s) passed.
 
 ## Related
 

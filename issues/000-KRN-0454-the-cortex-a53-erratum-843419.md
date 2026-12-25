@@ -29,11 +29,11 @@
 ## Acceptance criteria
 
 - [x] `parse`, built from `main` 2fd2bf8b14, holds two such places without the option and none with it (2026-12-25).
-- [ ] The host test passes, and fails without the option or the check.
-- [ ] A full aarch64 image is built with the check in place, and holds none.
-- [ ] The aarch64 groups pass in a round's gate.
-- [ ] A Cortex-A53 board runs a system built so, with its `MIDR_EL1` and `REVIDR_EL1` recorded in `hwdocs/`.
+- [x] The host test (`tests/check_a53_test.py`) passes, and fails without the shared option or without the check in the build (2026-12-25). "host tests" passed on x32-128.
+- [x] A full aarch64 image is built with the check in place, and holds none: 166 programs, the loader and the test programs included (856bd94597).
+- [ ] The aarch64 groups pass in a round's gate. Before it, on 856bd94597: "tools" and "boot and fault containment" (x32-128), "programs, shell and four CPUs", "the board from a device tree, under U-Boot" and "the updater and the modes" (acc-2) passed.
+- [ ] A Cortex-A53 board runs a system built so, with its `MIDR_EL1` and `REVIDR_EL1` recorded in `hwdocs/`. Asked of MOB for the H5 on 2026-12-25.
 
 ## Related
 
-[205](205-aarch64-boards.md), 100005-MOB-0083, [000-KRN-0436](000-KRN-0436-copied-code-visible-to-instruction-fetch.md) (what QEMU does not model either).
+[knowledge/50](../knowledge/50-cortex-a53-erratum-843419.md) (what was learned), [205](205-aarch64-boards.md), 100005-MOB-0083, [000-KRN-0436](000-KRN-0436-copied-code-visible-to-instruction-fetch.md) (what QEMU does not model either).

@@ -28,7 +28,7 @@ The first part of the third step of [257](257-full-text-editor.done); the hex mo
 - **`edit/src/disk.rs`** (new): the file in the system, whose size and time are asked for by its path, and how far a long reading or writing is.
 - **`mind::regex`** searches a text that is read a part at a time (`Text`); `mind::staged::replace` writes a new file by a function and says where the text is if the rename fails.
 - **`fm`'s editor** has all of it, and the search across files reads files up to 2 GiB.
-- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1; [knowledge/50](../knowledge/50-editing-files-larger-than-memory.md).
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1; [knowledge/54](../knowledge/54-editing-files-larger-than-memory.md).
 - **Tested here (2026-12-25, x86-64):**
   - `tests/edit_host.rs` (62 passed, 6 new), `tests/fm_host.rs` (26), `tests/regex_host.rs` (7), `tests/search_host.rs` (9), `tests/script_host.rs` (7).
   - `edit_window_check` in QEMU without KVM: 16 MiB opened in 7 s and saved in 15 s, with 1216 KiB of memory for it and another of 8 MiB beside it; with 29 MiB, 15 s and 44 s on QEMU's IDE disk, 2 s and 11 s on AHCI or NVMe.
