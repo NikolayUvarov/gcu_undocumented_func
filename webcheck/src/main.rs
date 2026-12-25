@@ -360,6 +360,7 @@ fn pushed(mut link: Timed, url: &Url, bytes: usize) {
     let started = now();
     let head = alloc::format!("POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", url.path, url.host, bytes);
     link.send(head.as_bytes()).unwrap_or_else(|e| fail(format_args!("PUSH HEAD: {:?}", e)));
+    mind::time::sleep(2000); // a check takes the network away meanwhile
     let (mut piece, mut sent) = (Vec::with_capacity(4096), 0);
     while sent < bytes {
         piece.clear();
