@@ -2,7 +2,7 @@
 
 **Type:** loader, libmind · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — · **Roadmap:** A / 259, 266, 267 · **Constitution:** MC-11.11, MC-3.11, MC-3.13
 
-**Asked by:** APP, for [259](259-spreadsheet.md) (`calc`), then [266](266-a-reader-for-texts-and-books.md) (`read`) and [267](267-camera-and-gallery.md) (`gallery`)
+**Asked by:** APP, for [259](259-spreadsheet.md) (`calc`), then [266](../issues-done/266-a-reader-for-texts-and-books.done) (`read`) and [267](267-camera-and-gallery.md) (`gallery`)
 
 ## Problem
 

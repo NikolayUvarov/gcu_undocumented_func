@@ -1,10 +1,10 @@
 # 266-APP-0274 — `read`: plain texts, a page at a time — done
 
-**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** G / [266](../issues/266-a-reader-for-texts-and-books.md) · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** G / [266](266-a-reader-for-texts-and-books.done) · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
-`view` shows a file and forgets it: it has no pages, no kept place and no marks, and a Russian text in Windows-1251 or KOI8-R shows as mojibake. [266](../issues/266-a-reader-for-texts-and-books.md) plans a reader, and its first stage is plain text.
+`view` shows a file and forgets it: it has no pages, no kept place and no marks, and a Russian text in Windows-1251 or KOI8-R shows as mojibake. [266](266-a-reader-for-texts-and-books.done) plans a reader, and its first stage is plain text.
 
 ## Plan
 
@@ -48,4 +48,4 @@ Done on 2026-12-24 on `claude/wizardly-franklin-kec1a9`. `docs/tools/README.md`,
 
 ## Related
 
-[266](../issues/266-a-reader-for-texts-and-books.md) (the main task: FB2, EPUB, DOCX, DOC, the page view, PDF), `view` (`docs/tools/README.md` section 4.3), [257](257-full-text-editor.done) (the text editor).
+[266](266-a-reader-for-texts-and-books.done) (the main task: FB2, EPUB, DOCX, DOC, the page view, PDF), `view` (`docs/tools/README.md` section 4.3), [257](257-full-text-editor.done) (the text editor).
