@@ -1,6 +1,8 @@
 //! memset, memcpy, memmove, memcmp and bcmp by words of 8 bytes, for the kernel and every program (000-KRN-0445).
 // The compiler's own use `rep` on x86, whose start alone costs more than a short copy. The writes are volatile, so that
 // the compiler does not turn a loop into a call to itself. Words are written on their boundary only.
+// A section of their own, which the kernel's linker script keeps within one page: QEMU's TCG runs a loop that crosses a
+// page's end more than ten times slower.
 use core::ffi::c_void;
 use core::ptr::{read_unaligned, read_volatile, write_volatile};
 
@@ -24,6 +26,7 @@ unsafe fn copy_words<const N: usize>(to: *mut u8, from: *const u8, at: usize) {
 }
 
 #[cfg_attr(not(test), no_mangle)]
+#[cfg_attr(not(any(test, target_arch = "wasm64")), link_section = ".text.mem_words")]
 pub unsafe extern "C" fn memset(to: *mut c_void, value: i32, n: usize) -> *mut c_void {
     let (at, byte, mut i) = (to as *mut u8, value as u8, 0);
     let word = byte as u64 * 0x0101_0101_0101_0101;
@@ -36,6 +39,7 @@ pub unsafe extern "C" fn memset(to: *mut c_void, value: i32, n: usize) -> *mut c
 
 /// Upwards; the ranges may overlap where `to` lies below `from`.
 #[cfg_attr(not(test), no_mangle)]
+#[cfg_attr(not(any(test, target_arch = "wasm64")), link_section = ".text.mem_words")]
 pub unsafe extern "C" fn memcpy(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void {
     let (d, s, mut i) = (to as *mut u8, from as *const u8, 0);
     while i < n && (d as usize + i) % WORD != 0 { copy_byte(d, s, i); i += 1; }
@@ -46,6 +50,7 @@ pub unsafe extern "C" fn memcpy(to: *mut c_void, from: *const c_void, n: usize) 
 }
 
 #[cfg_attr(not(test), no_mangle)]
+#[cfg_attr(not(any(test, target_arch = "wasm64")), link_section = ".text.mem_words")]
 pub unsafe extern "C" fn memmove(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void {
     let (d, s, mut i) = (to as *mut u8, from as *const u8, n);
     if (d as usize).wrapping_sub(s as usize) >= n { return memcpy(to, from, n); } // below, or past the end
@@ -57,6 +62,7 @@ pub unsafe extern "C" fn memmove(to: *mut c_void, from: *const c_void, n: usize)
 }
 
 #[cfg_attr(not(test), no_mangle)]
+#[cfg_attr(not(any(test, target_arch = "wasm64")), link_section = ".text.mem_words")]
 pub unsafe extern "C" fn memcmp(a: *const c_void, b: *const c_void, n: usize) -> i32 {
     let (a, b, mut i) = (a as *const u8, b as *const u8, 0);
     while i + WORD <= n && word(a.add(i)) == word(b.add(i)) { i += WORD; }
@@ -68,4 +74,5 @@ pub unsafe extern "C" fn memcmp(a: *const c_void, b: *const c_void, n: usize) ->
     0
 }
 #[cfg_attr(not(test), no_mangle)]
+#[cfg_attr(not(any(test, target_arch = "wasm64")), link_section = ".text.mem_words")]
 pub unsafe extern "C" fn bcmp(a: *const c_void, b: *const c_void, n: usize) -> i32 { memcmp(a, b, n) }
