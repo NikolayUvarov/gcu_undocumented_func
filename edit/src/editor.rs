@@ -10,6 +10,7 @@ use crate::across::{Across, Files, State};
 use crate::find::{self, Asking, Finder, Purpose, Query, Told, ANSWERS};
 use crate::hex::Move;
 use crate::macros::{self, Macros};
+use crate::outline::{Outline, To};
 use crate::kept::{when, Answer, Keeper, Offer};
 use crate::keys::{self, Code, Key};
 use crate::places::{last_run, within, Place, Placer};
@@ -53,6 +54,7 @@ pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, 
                   /** What saves wrote over in the file shown (257-APP-0315). */ Versions(Vec<Version>, ListState),
                   /** The settings, and the keys with one waited for (257-APP-0316). */ Settings(usize), Keys(ListState, bool),
                   /** How many times a macro is played, the name for it, and those that have one (257-APP-0317). */ Times(InputLine), Name(InputLine), Macros(ListState),
+                  /** The functions, types and headings of the file shown (257-APP-0319). */ Outline(Outline),
                   /** Asked before a text goes (257-APP-0312): the file, how it is on the disk, and the button chosen. */ Sure(Question, String, Stamp, Then, usize) }
 
 /// How the panes lie.
@@ -65,13 +67,14 @@ const EDIT_ITEMS: [&str; 12] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "
                                 "One more place like this  Ctrl+N", "All places like this", "Each line selected apart  Ctrl+L", "Columns  Ctrl+Shift+Up / Down"];
 const LINE_ITEMS: [&str; 12] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
                                 "Join  Ctrl+J", "Sort", "Sort backwards", "Drop repeated ones", "Drop blanks at the ends"];
-const SEARCH_ITEMS: [&str; 8] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3", "The bracket's pair  Ctrl+]"];
+const SEARCH_ITEMS: [&str; 9] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3", "The bracket's pair  Ctrl+]",
+                                  "Functions and headings  Ctrl+F8"];
 const VIEW_ITEMS: [&str; 6] = ["Two panes: beside, below, one  F5", "Other pane  F6", "Next file  Ctrl+PgDn", "Previous file  Ctrl+PgUp", "Bytes in hex / text  Shift+F4", "Long lines wrapped / cut"];
 const MACRO_ITEMS: [&str; 6] = ["Take keys down / end  Ctrl+R", "Play the last one  Ctrl+E", "Play it many times", "Play it to the end of the text", "Keep it under a name", "Macros kept"];
 const OPTION_ITEMS: [&str; 6] = ["Tab width 4 / 8", "Insert / overwrite  Ins", "Syntax colours on / off", "Settings", "Keys", "Settings as a text"];
 const ITEMS: [&[&str]; 7] = [&FILE_ITEMS, &EDIT_ITEMS, &LINE_ITEMS, &SEARCH_ITEMS, &VIEW_ITEMS, &MACRO_ITEMS, &OPTION_ITEMS];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Save", "Open", "Files", "Split", "Pane", "Search", "Close", "Menu", "Quit"], shift: ["", "Save as", "In files", "Hex", "", "", "Next", "", "", ""],
-                                         ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "Found", "", "", "", "Previous", "Go to", "", ""] };
+                                         ctrl: ["", "", "", "", "", "", "Replace", "Outline", "", ""], alt: ["", "", "Found", "", "", "", "Previous", "Go to", "", ""] };
 const HELP: [&str; 20] = [
     "Arrows, Home/End, PgUp/PgDn; Ctrl+Home/End: text; Ctrl+←/→: words",
     "Shift + movement selects; Ctrl+A: all; Ctrl+C/X/V: copy, cut, paste",
@@ -85,7 +88,7 @@ const HELP: [&str; 20] = [
     "F5: two panes beside each other, one below the other, one; F6: other pane",
     "F2: save; Shift+F2: save as; F8: close the file; F10 or Esc: quit",
     "F7: find; Shift+F7: next; Alt+F7: previous; Ctrl+F7: replace",
-    "In both: regular expressions, whole words, capitals; Alt+F8: go to line",
+    "Both: regular expressions, words, capitals; Alt+F8: line; Ctrl+F8: outline",
     "Shift+F3: find in the files of a directory; Alt+F3: the lines found",
     "Shift+F4: the bytes in hex, or the text; there Tab: digits or characters",
     "F9: menu (Options: settings, and keys of your own); F1: these keys",
@@ -552,6 +555,26 @@ impl Editor {
         if let Some(across) = self.across.as_mut().filter(|_| matches!(self.dialog, Some(Dialog::Found))) { across.step(disk, &self.files, &mut stop); }
     }
 
+    fn outline(&mut self) {
+        let file = self.file_mut();
+        if file.hex.is_some() { return self.say(false, String::from("The bytes are shown: Shift+F4 shows the text")); }
+        if file.buffer.windowed() { return self.say(false, String::from("The file is too large for a list of what is in it")); }
+        let line = file.line();
+        match file.headings() {
+            None => self.say(false, String::from("Functions and headings are not known in such a text")),
+            Some((all, _)) if all.is_empty() => self.say(true, String::from("There are no functions or headings here")),
+            Some((all, more)) => self.dialog = Some(Dialog::Outline(Outline::new(all, more, line))),
+        }
+    }
+    // The cursor to the text of a line, with some of the lines above it in sight.
+    fn go_to(&mut self, line: usize) {
+        let above = self.areas[self.active].h / 4;
+        let file = self.file_mut();
+        let start = file.buffer.line_start(line);
+        file.go(crate::lines::blanks(&file.buffer, start, file.buffer.line_end(line)));
+        (file.top, file.row) = (line.saturating_sub(above), 0);
+    }
+
     // The chosen line of the list is gone to, its file opened if it is not.
     fn go(&mut self) -> Outcome {
         let Some(across) = &self.across else { return Outcome::Redraw };
@@ -648,6 +671,7 @@ impl Editor {
             (3, 4) => self.dialog = Some(Dialog::Goto(InputLine::new())),
             (3, 6) if self.across.is_some() => self.dialog = Some(Dialog::Found),
             (3, 7) => self.bracket(),
+            (3, 8) => self.outline(),
             (3, _) => self.asks_across(),
             (4, 0) => self.set_split(match self.split { Split::None => Split::Beside, Split::Beside => Split::Below, Split::Below => Split::None }),
             (4, 1) => self.other_pane(),
@@ -918,6 +942,7 @@ impl Editor {
                 }
                 _ => { list.key(key, self.settings.macros.len(), height); true }
             },
+            Dialog::Outline(outline) => match outline.key(key, height) { To::Stay => true, To::Leave => false, To::Line(line) => { self.go_to(line); false } },
             Dialog::Choose(chooser) => match chooser.key(key) { Chosen::Nothing => true, Chosen::Cancel => false, chosen => return self.chosen(chosen) },
         };
         if keep && self.dialog.is_none() { self.dialog = Some(dialog); }
@@ -945,6 +970,7 @@ impl Editor {
             Dialog::Versions(..) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 2, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             Dialog::Keys(_, false) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             Dialog::Macros(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
+            Dialog::Outline(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_ESC, 0)]),
             Dialog::Settings(_) => foot.keyed(x, y, &[(KEY_ESC, 0), (KEY_RIGHT, 0)]),
             // Read, and closed by a press anywhere.
             Dialog::Help => Some(Key(keys::event(KEY_ESC, 0, 0))),
@@ -963,6 +989,7 @@ impl Editor {
             Some(Dialog::Versions(versions, list)) => (list, versions.len()),
             Some(Dialog::Keys(list, false)) => (list, commands::all().count() + self.settings.macros.len()),
             Some(Dialog::Macros(list)) => (list, self.settings.macros.len()),
+            Some(Dialog::Outline(outline)) => (&mut outline.list, outline.shown.len()),
             // A press on a setting turns it.
             Some(Dialog::Settings(row)) => {
                 if !pressed || !rows.contains(x, y) { return Outcome::Ignored; }
@@ -991,6 +1018,7 @@ impl Editor {
             Some(Dialog::NotSaved(mut offers, _)) => self.take_up(offers.swap_remove(row)),
             Some(Dialog::Places(places, _)) => { self.open_places(&places, row, false); Outcome::Redraw }
             Some(Dialog::Versions(mut versions, _)) => { self.wish(versions.swap_remove(row), Wish::Beside); Outcome::Redraw }
+            Some(Dialog::Outline(outline)) => { if let Some(line) = outline.line() { self.go_to(line); } Outcome::Redraw }
             Some(Dialog::Macros(_)) => { let name = self.settings.macros[row].name.clone(); self.play_named(&name); Outcome::Redraw }
             _ => { self.show(row); Outcome::Redraw }
         }
@@ -1183,7 +1211,7 @@ impl Editor {
             Code::F(5) => return self.command(4, 0),
             Code::F(6) => return self.command(4, 1),
             Code::F(7) => return self.command(3, if ctrl { 3 } else if alt { 2 } else { shift as usize }),
-            Code::F(8) => return if alt { self.command(3, 4) } else { self.close() },
+            Code::F(8) => return if alt { self.command(3, 4) } else if ctrl { self.command(3, 8) } else { self.close() },
             Code::F(9) => { self.menu.open = true; self.menu.menu = 0; self.menu.item = 0; }
             Code::Char if ctrl => match key.char().map(|c| c.to_ascii_lowercase()) {
                 Some('c') => return self.copied(false),
@@ -1331,6 +1359,22 @@ impl Editor {
             Dialog::Goto(line) => { let (cursor, foot) = if bytes { input_dialog(grid, "Go to offset", "In hex; +10, -10 from here; 50%:", line, 40, theme) } else { input_dialog(grid, "Go to line", "Line number:", line, 40, theme) }; self.foot = foot; Some(cursor) }
             Dialog::Times(line) => { let (cursor, foot) = input_dialog(grid, "Play the macro", "How many times:", line, 40, theme); self.foot = foot; Some(cursor) }
             Dialog::Name(line) => { let (cursor, foot) = input_dialog(grid, "Keep the macro", "Its name:", line, 50, theme); self.foot = foot; Some(cursor) }
+            Dialog::Outline(outline) => {
+                let height = rows(outline.all.len());
+                let count = outline.shown.len();
+                let title = if count == outline.all.len() && !outline.more { format!("Functions and headings: {}", count) } else { format!("Functions and headings: {} of {}{}", count, outline.all.len(), if outline.more { ", and more" } else { "" }) };
+                let inner = dialog(grid, &title, 100, height + 5, theme);
+                let column = outline.typed.draw(grid, inner.x + 1, inner.y, inner.w.saturating_sub(2), theme.input);
+                self.rows = Rect::new(inner.x, inner.y + 1, inner.w, inner.h.saturating_sub(3).min(height));
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), inner.w.saturating_sub(2), &["Enter: go there", "Esc: close", "Letters: only those with them"], theme.dialog);
+                outline.list.scroll(count, self.rows.h);
+                for row in 0..self.rows.h {
+                    let index = outline.list.top + row;
+                    let text = outline.shown.get(index).map_or(String::new(), |&one| { let one = &outline.all[one]; format!(" {:>6}  {:indent$}{}", one.line + 1, "", one.text, indent = 2 * one.level.min(20)) });
+                    grid.text_padded(inner.x, self.rows.y + row, &text, inner.w, if index == outline.list.selected && count > 0 { theme.selected } else { theme.dialog });
+                }
+                Some((column, inner.y))
+            }
             Dialog::Macros(list) => {
                 let macros = &self.settings.macros;
                 let height = rows(macros.len());
@@ -1470,7 +1514,7 @@ impl Editor {
     /// One line of state for the log after each key (tests follow it).
     pub fn status(&self) -> String {
         let dialog = match self.dialog { None => "NONE", Some(Dialog::Find(ref finder)) => match finder.purpose { Purpose::Find => "FIND", Purpose::Replace => "REPLACE", Purpose::Across => "ACROSS" }, Some(Dialog::Found) => "FOUND", Some(Dialog::Ask(_)) => "ASK", Some(Dialog::Goto(_)) => "GOTO", Some(Dialog::SaveAs(..)) => "SAVEAS",
-                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Settings(_)) => "SETTINGS", Some(Dialog::Keys(_, false)) => "KEYS", Some(Dialog::Keys(_, true)) => "NEWKEY", Some(Dialog::Times(_)) => "TIMES", Some(Dialog::Name(_)) => "NAME", Some(Dialog::Macros(_)) => "MACROS", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED", Some(Dialog::Places(..)) => "PLACES", Some(Dialog::Versions(..)) => "VERSIONS",
+                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Settings(_)) => "SETTINGS", Some(Dialog::Keys(_, false)) => "KEYS", Some(Dialog::Keys(_, true)) => "NEWKEY", Some(Dialog::Times(_)) => "TIMES", Some(Dialog::Name(_)) => "NAME", Some(Dialog::Macros(_)) => "MACROS", Some(Dialog::Outline(_)) => "OUTLINE", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED", Some(Dialog::Places(..)) => "PLACES", Some(Dialog::Versions(..)) => "VERSIONS",
                                          Some(Dialog::Sure(Question::Changed, ..)) => "CHANGED", Some(Dialog::Sure(Question::Exists, ..)) => "EXISTS", Some(Dialog::Sure(Question::Loses, ..)) => "LOSES" };
         let file = self.file();
         let (place, lines) = match file.hex {
@@ -1478,6 +1522,7 @@ impl Editor {
             None => (format!("LINE={} COL={}", file.line() + 1, file.column_of(file.cursor, self.settings.tab) + 1), format!(" LINES={}", file.buffer.line_count())),
         };
         let mut status = format!("{} BYTES={}{} MODIFIED={} DIALOG={} MENU={}", place, file.buffer.len(), lines, file.buffer.modified() as u8, dialog, self.menu.open as u8);
+        if let Some(Dialog::Outline(outline)) = &self.dialog { status += &format!(" PLACE={}/{}", (outline.list.selected + 1).min(outline.shown.len()), outline.shown.len()); }
         if let (Some(Dialog::Found), Some(across)) = (&self.dialog, &self.across) { status += &format!(" PLACE={}/{} SEARCHED={} STATE={}", (across.list.selected + 1).min(across.places.len()), across.places.len(), across.searched, match across.state { State::Running => "RUNNING", State::Done => "DONE", State::Stopped => "STOPPED", State::Full => "FULL" }); }
         if self.recording() { status += " MACRO=RECORDING"; } else if self.playing() { status += " MACRO=PLAYING"; }
         if self.settings.wrap && file.hex.is_none() { status += " WRAP=1"; }

@@ -1,0 +1,44 @@
+# 257-APP-0319 — The functions and headings of a file as a list in `edit` and `fm`'s editor — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-5.1, MC-12.3
+
+The first part of the seventh step of [257](../issues/257-full-text-editor.md): "an outline of a file's functions or headings".
+
+## Problem
+
+A function in a file of thousands of lines, or a section of a long document, could be found only by a search for its name or by paging.
+
+## Plan
+
+- What a line names is told by its first words, in each language whose colours the editor knows. A line that begins inside a comment or a string names nothing.
+- The list has each with its line and its depth, the one with the cursor chosen. Letters typed leave only those that have them.
+- The rules are checked against parsers that share nothing with them.
+
+## Acceptance criteria
+
+- Host tests of the rules of each language and of the list by keys and by the mouse.
+- The same names as Python's own parser finds in many files; the same as another way of reading Rust and Markdown finds in this repository's.
+- In QEMU: a list made, narrowed and gone to from.
+- Documentation in both languages.
+
+## Resolution
+
+- **`libmind/src/tui/names.rs`** (new, no allocation): `Names`, the rules of a language, and `Names::at`, whether a line names something. For C it is given 4 KiB from the line's start on, as a function is told from a declaration by the body that follows. `syntax.rs` says which rules a language has.
+- **`edit/src/outline.rs`** (new): `Document::headings` goes through the lines once, and only for those that name something asks how they begin. The depth comes from the indentation; a line indented less, other than a comment or one that begins with a bracket, ends what is above it. `Outline` is the list with its letters.
+- **Ctrl+F8**, the menu Search and the command `outline` for a key of the user's own; `DIALOG=OUTLINE PLACE=n/m` in the state line.
+- **Compared (2026-12-25, this container):**
+  - Python: 3670 files of this repository and of the container's Python libraries, 92 987 functions and classes: lines and depths are those of `ast` in all of them;
+  - Rust: the 1933 files of this repository, 46 278 names: the same lines as a separate lexer that blanks comments and strings, with a pattern over what is left;
+  - Markdown: 1022 files, 7670 headings: the same as a parser of fences and `#`.
+- **Two faults of the colours found by it** and mended in `syntax.rs`: `br#"…"#` was not taken for a raw string, so what followed a quote in it had the wrong colours to the file's end, and `'\''` ended a byte early.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README.
+- **Tested here (2026-12-25, x86-64):**
+  - host tests on the committed tree: `edit_host` 113 passed and one that only measures ignored, `fm_host` 32, `syntax_host` 7;
+  - `edit` and `fm` build for both architectures without warnings;
+  - QEMU (TCG, 4 CPUs), this code beside the branch's: the whole suites `edit`, with its new check `edit_outline_check`, and `tools` (54 lines `PASS`, 21 minutes);
+  - the list looked at in a screenshot of the console.
+- **Not run:** aarch64 in QEMU; a real machine. C, shells, WIT, TOML and INI were compared with nothing but the lines of the host test.
+- **Known limits:**
+  - A name on a line of its own, after its keywords or its type, is not found; for C the function's line is the one with its name.
+  - What a macro makes is not seen, nor names behind `#[cfg]` told apart.
+  - A file over 8 MiB has no list, as it has no colours.

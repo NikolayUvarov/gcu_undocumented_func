@@ -34,6 +34,8 @@ mod commands;
 mod macros;
 #[path = "../edit/src/rows.rs"]
 mod rows;
+#[path = "../edit/src/outline.rs"]
+mod outline;
 #[path = "../edit/src/settings.rs"]
 mod settings;
 #[path = "../edit/src/cursors.rs"]
@@ -5022,4 +5024,81 @@ fn columns_and_several_cursors_in_rows() {
     assert_eq!([2, 4].map(|y| cells[20 * y + 1].style), [standing; 2]);
     e.key(code(KEY_UP));
     assert_eq!(e.file().spots().iter().map(|spot| spot.cursor).collect::<Vec<_>>(), [28, 1]);
+}
+
+// 257-APP-0319: what a file names, as a list to go to one from.
+const PARTS: &str = "// fn no() {}\nmod outer {\n    pub fn first(x: usize) -> usize {\n        fn inner() {}\n        let s = \"\nfn not() {}\";\n    }\n\n    impl Thing for Vec<u8> {\n        fn second(&self) {\n        }\n    }\n}\n#[test]\nfn проверка() {\n}\n";
+
+#[test]
+fn the_outline_of_a_file() {
+    let mut e = Editor::new(PARTS.as_bytes().to_vec(), "ram:a.rs", false);
+    let (all, more) = e.file_mut().headings().unwrap();
+    assert_eq!(all.iter().map(|one| (one.line, one.level, one.text.as_str())).collect::<Vec<_>>(), [
+        (1, 0, "mod outer"), (2, 1, "pub fn first(x: usize) -> usize"), (3, 2, "fn inner() {}"), (8, 1, "impl Thing for Vec<u8>"), (9, 2, "fn second(&self)"), (14, 0, "fn проверка()")]);
+    assert!(!more);
+    // The one the cursor is in is chosen, and Esc leaves the cursor.
+    for _ in 0..10 { e.key(code(KEY_DOWN)); }
+    e.key(fmod(8, MOD_CTRL));
+    assert!(e.status().ends_with("DIALOG=OUTLINE MENU=0 PLACE=5/6"), "{}", e.status());
+    let (screen, _, cursor) = draw(&mut e, 100, 25);
+    for text in ["Functions and headings: 6", "     2  mod outer", "     4      fn inner() {}", "    15  fn проверка()"] { assert!(screen_has(&screen, text), "{text}: {screen:#?}"); }
+    assert!(cursor.is_some());
+    e.key(code(KEY_ESC));
+    assert_eq!((e.file().line(), e.status().contains("OUTLINE")), (10, false));
+    // Typed letters leave only the lines that have them, in any case; the choice goes to the next one that stays.
+    e.key(fmod(8, MOD_CTRL)); typed(&mut e, "F");
+    assert!(e.status().contains("PLACE=4/5"), "{}", e.status());
+    typed(&mut e, "N ");
+    assert!(e.status().contains("PLACE=3/4"), "{}", e.status());
+    assert!(screen_has(&draw(&mut e, 100, 25).0, "Functions and headings: 4 of 6"));
+    typed(&mut e, "ПРО");
+    assert!(e.status().contains("PLACE=1/1"), "{}", e.status());
+    e.key(enter());
+    assert_eq!((e.file().line(), e.file().cursor), (14, PARTS.find("fn проверка").unwrap()));
+    // The cursor goes past the indentation, and nothing found leads nowhere.
+    e.key(fmod(8, MOD_CTRL)); typed(&mut e, "second"); e.key(enter());
+    assert_eq!(e.file().cursor, PARTS.find("fn second").unwrap());
+    e.key(fmod(8, MOD_CTRL)); typed(&mut e, "zz"); e.key(enter());
+    assert!(e.status().ends_with("DIALOG=OUTLINE MENU=0 PLACE=0/0"), "{}", e.status());
+    draw(&mut e, 100, 25);
+    e.key(ctrl('y')); e.key(code(KEY_PAGE_UP)); e.key(code(KEY_DOWN)); e.key(enter());
+    assert_eq!(e.file().line(), 2);
+}
+
+#[test]
+fn an_outline_by_the_mouse() {
+    let mut e = Editor::new((0..100).map(|n| format!("# Part {n}\n\ntext\n\n")).collect::<String>().into_bytes(), "ram:a.md", false);
+    draw(&mut e, 80, 25);
+    e.command(3, 8);
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    let y = screen.iter().position(|row| row.contains("  Part 0 ")).unwrap();
+    let x = screen[y].chars().position(|ch| ch == 'P').unwrap();
+    e.pointer(x, y, 0, 2);
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    assert!(e.status().contains("PLACE=7/100") && screen[y + 6].contains("Part 6 "), "{} {screen:#?}", e.status());
+    e.pointer(x, y + 9, POINTER_LEFT as u8, 0); e.pointer(x, y + 9, 0, 0);
+    assert_eq!((e.file().line(), e.file().top), (36, 36 - 23 / 4), "{}", e.status());
+    // The words at its foot.
+    e.command(3, 8);
+    let (screen, _, _) = draw(&mut e, 80, 25);
+    let y = screen.iter().position(|row| row.contains("Esc: close")).unwrap();
+    e.pointer(screen[y].chars().collect::<String>().find("Esc").map(|at| screen[y][..at].chars().count()).unwrap(), y, POINTER_LEFT as u8, 0);
+    assert!(!e.status().contains("OUTLINE"));
+}
+
+#[test]
+fn texts_without_an_outline() {
+    for (name, text, says) in [("ram:a.txt", &b"fn a() {}"[..], "not known"), ("ram:a.json", b"{}", "not known"), ("ram:a.rs", b"let a = 1;", "no functions"), ("ram:a.rs", b"fn a() {}\0\0", "Shift+F4")] {
+        let mut e = Editor::new(text.to_vec(), name, false);
+        e.key(fmod(8, MOD_CTRL));
+        assert!(!e.status().contains("OUTLINE"), "{name}");
+        assert!(screen_has(&draw(&mut e, 120, 25).0, says), "{name}: {says}");
+    }
+    // At most so many are listed, which is said.
+    let mut e = Editor::new("fn a() {}\n".repeat(outline::MOST + 1).into_bytes(), "ram:a.rs", false);
+    e.key(fmod(8, MOD_CTRL));
+    assert!(screen_has(&draw(&mut e, 120, 25).0, &format!("{} of {}, and more", outline::MOST, outline::MOST)));
+    let mut e = Editor::new("fn a() {}\n".repeat(outline::MOST).into_bytes(), "ram:a.rs", false);
+    e.key(fmod(8, MOD_CTRL));
+    assert!(screen_has(&draw(&mut e, 120, 25).0, &format!("headings: {} ", outline::MOST)));
 }

@@ -11542,6 +11542,34 @@ def edit_macros_check(vm):
 
 
 
+def edit_outline_check(vm):
+    """257-APP-0319: the functions of a file as a list, narrowed by letters, gone to from it; a text that has none."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    keys(b"edit ram:parts.rs\n", "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
+    lines = ["// fn none", "mod outer", "fn first", "fn second", "struct Third"]
+    for number, line in enumerate(lines, 1):
+        keys(line.encode(), f"LINE={number} COL={len(line) + 1} ")
+        keys(b"\r", f"LINE={number + 1} COL=1 ")
+    keys(b"\x1b[19;5~", "DIALOG=OUTLINE MENU=0 PLACE=4/4")
+    time.sleep(.3)
+    screen = "\n".join(screen_text(vm))
+    vm.serial(enter=False)
+    for text in ("Functions and headings: 4", "     2  mod outer", "     5  struct Third"): assert canon(text) in screen, (text, screen)
+    assert canon("1  // fn none") not in screen, screen
+    keys(b"FN", "DIALOG=OUTLINE MENU=0 PLACE=2/2")
+    keys(b"\x1b[A", "DIALOG=OUTLINE MENU=0 PLACE=1/2")
+    keys(b"\r", "LINE=3 COL=1 ")
+    keys(b"\x1b[19;5~", "DIALOG=OUTLINE MENU=0 PLACE=2/4")
+    keys(b"\x1b", "LINE=3 COL=1 ", timeout=15)
+    keys(b"\x1bOQ", "MODIFIED=0 ")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    require(vm.command("rm ram:parts.rs"), "OK")
+    print("PASS: edit's functions and headings (257-APP-0319): those of a file as a list, narrowed by letters, and gone to")
+
 def edit_rows_check(vm):
     """257-APP-0318: a long line in as many rows as it takes, movement by rows, a cursor in two of them; the same at the next
     start, and cut again."""
@@ -12237,6 +12265,7 @@ def edit_suite(args):
             edit_settings_check(vm)
             edit_macros_check(vm)
             edit_rows_check(vm)
+            edit_outline_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)

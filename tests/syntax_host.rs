@@ -47,6 +47,12 @@ fn rust() {
         ("line\"; 0..10", "sssss..n..nn"),
         ("let r = r##\"open", "kkk.....ssssssss"),
     ], State::Quote(Close::Raw(2)));
+    check("main.rs", &[
+        ("f(br#\"a\"b\"#, cr\"c\", '\\'', '\\u{1F600}');", "..sssssssss..sssss..ssss..sssssssssss.."),
+        ("br\"open", "sssssss"),
+        ("fn no() {}", "ssssssssss"),
+        ("\"; bright", "s........"),
+    ], State::Normal);
     // A nested comment needs as many ends as it had starts.
     let (_, state) = marks("a.rs", &["/* a /* b */"]);
     assert_eq!(state, State::Comment(1));
@@ -142,5 +148,105 @@ fn any_bytes_in_any_state() {
             language.line(&line, states[round % states.len()], &mut kinds);
             assert!(kinds[line.len()..].iter().all(|&k| k == Kind::Meta), "{} {:?}", file, line);
         }
+    }
+}
+
+// 257-APP-0319: the lines that name something, `>` before each, as the language of `file` tells them.
+fn named(file: &str, text: &str) {
+    let language = for_path(file).unwrap();
+    assert!(language.has_names());
+    let plain: String = text.lines().map(|line| line.get(1..).unwrap_or("").to_owned() + "\n").collect();
+    let (mut state, mut at) = (State::Normal, 0);
+    for line in text.lines() {
+        let own = line.get(1..).unwrap_or("");
+        let seen = if file.ends_with(".c") { &plain.as_bytes()[at..] } else { own.as_bytes() };
+        let found = language.names(seen).filter(|_| state == State::Normal);
+        assert_eq!(found.is_some(), line.starts_with('>'), "{file}: {line}");
+        state = language.line(own.as_bytes(), state, &mut vec![Kind::Text; own.len()]);
+        at += own.len() + 1;
+    }
+}
+
+#[test]
+fn what_lines_name() {
+    named("a.rs", r##"
+>pub mod inner {
+ mod other;
+ pub mod other2 ; // elsewhere
+>    pub(crate) async unsafe fn run<'a>(x: &'a str) -> usize {
+         let fnord = fn_table[0]; if x { return 1; }
+>    pub(in crate::a) const fn two() {}
+>extern "C" fn called() {
+ extern "C" {
+>    fn outside(x: i32);
+ pub const LIMIT: usize = 3;
+ const { assert!(true) };
+ unsafe { fn_pointer(); }
+>impl<T> Trait for Vec<T> {
+>unsafe impl Send for A {}
+>struct Unit;
+>pub enum E { A }
+>macro_rules! many { () => {} }
+ union = 3;
+ /* a comment
+ fn not_this() {}
+ */
+ let text = "
+ fn nor_this() {}
+ ";
+ "##);
+    named("a.py", "\n>class A(B):\n>    def f(self):\n>    async def g(self):\n     define(x)\n     '''\n def no():\n '''\n def\n>def h(): pass\n async with x:\n");
+    named("a.sh", "\n>main() {\n>  run-all () {\n>function other {\n function\n echo main()\n x=$(date)\n (cd a)\n");
+    named("a.msh", "\n>fn copy(a, b) {\n let fn2 = 3\n return\n");
+    named("a.toml", "\n>[package]\n name = \"[no]\"\n>[[bin]] # one\n list = [\n [1, 2],\n [3, 4],\n ]\n>[a.b]\n");
+    named("a.ini", "\n>[one]\n ;[two]\n>[three] ; words\n [four\n");
+    named("a.wit", "\n package a:b;\n>interface files {\n>  record entry {\n     name: string,\n>  open: func(path: string) -> result;\n>  %use-it: static func();\n   use a.{b};\n>  resource r {\n>world w {\n   export files;\n");
+    named("a.md", "\n># One\n #No\n>## Two ##\n text # not\n ```\n # code\n ```\n>###### Six\n ####### seven\n");
+    // C: a body has to follow, on the lines after it too.
+    named("a.c", r#"
+ #include <a.h>
+ #define F(x) { x }
+ int declared(int a);
+ int twolines(int a,
+              int b);
+ static int
+>one_line_down(void) {
+>int main(int argc, char **argv)
+ {
+     if (argc) { return call(argc); }
+     while (1) {}
+ }
+ int numbers[] = { 1, 2 };
+ static const struct point zero = { 0, 0 };
+>struct point {
+     int x;
+ };
+ struct point later;
+>typedef enum { A, B } kind;
+ int (*pointer)(int);
+ MODULE(x);
+ EXPORT(x)
+>main() {
+ out:
+     return;
+ }
+>static struct point *find(const char *name /* { */, int n) // ;
+ {
+ extern "C" {
+ /*
+ int commented(void) {
+ */
+ "#);
+    for file in ["a.json", "a.txt"] { assert!(for_path(file).is_none_or(|language| !language.has_names()), "{file}"); }
+}
+
+#[test]
+fn names_of_any_bytes() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = move |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n as u64) as usize };
+    let parts: [&[u8]; 20] = [b"fn", b"pub", b"(", b")", b"\"", b" ", b"\t", b"[", b"]", b"{", b"}", b";", b"#", b"func", b":", b"static", b"/*", b"*/", b"\xFF", b"\n"];
+    for _ in 0..20_000 {
+        let text: Vec<u8> = (0..random(12)).flat_map(|_| parts[random(parts.len())].iter().copied()).collect();
+        for file in ["a.rs", "a.c", "a.py", "a.sh", "a.msh", "a.wit", "a.toml", "a.ini", "a.md", "a.json"] { for_path(file).unwrap().names(&text); }
     }
 }
