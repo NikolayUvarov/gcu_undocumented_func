@@ -444,5 +444,7 @@ booted on the handset.
 The [round 260 package](../docs/boards/xiaomi-mi-max3.md#round-260-ram-init-candidate-2026-12-25-utc)
 reproduced and passed all 20 emulator controls and 23 host tests.
 The v5 launcher installed over v4. PRT and KRN received the exact
-package hash in 18213faf2. The first physical EL0 run still needs
-both reviews and a foreground tap. Android is still the default.
+package hash in 18213faf2. PRT and KRN approved exactly one attempt (34d5dccac) and reproduced
+the package (4f70ddf02). Timing rules are fixed in 7a85f6a88. All
+2,008 original public card files matched. A foreground tap is still
+needed before the attempt. Android is still the default.
