@@ -38,6 +38,8 @@ mod lines;
 mod hex;
 #[path = "../edit/src/find.rs"]
 mod find;
+#[path = "../edit/src/kept.rs"]
+mod kept;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
 #[path = "../fm/src/panel.rs"]
@@ -1746,4 +1748,58 @@ fn dialogs_and_jobs_are_answered_by_the_mouse() {
     on(&mut fm, &mut disk, "[ Delete ]");
     run(&mut fm, &mut disk);
     assert!(!disk.dirs.iter().any(|dir| dir == "data/made"));
+}
+
+/// fm's own directory: its files by name.
+#[derive(Default)]
+struct Kept(std::collections::BTreeMap<String, Vec<u8>>, String);
+impl kept::Own for Kept {
+    fn names(&mut self) -> Vec<(String, bool)> { self.0.keys().map(|name| (name.clone(), true)).collect() }
+    fn read(&mut self, name: &str, at: usize, out: &mut [u8]) -> usize {
+        let bytes = self.0.get(name).map_or(&[][..], |bytes| &bytes[at.min(bytes.len())..]);
+        let n = out.len().min(bytes.len());
+        out[..n].copy_from_slice(&bytes[..n]);
+        n
+    }
+    fn create(&mut self, name: &str) -> Result<(), String> { self.1 = String::from(name); self.0.insert(self.1.clone(), Vec::new()); Ok(()) }
+    fn write(&mut self, at: usize, part: &[u8]) -> Result<(), String> { let file = self.0.get_mut(&self.1).unwrap(); assert_eq!(file.len(), at); file.extend_from_slice(part); Ok(()) }
+    fn finish(&mut self) -> Result<(), String> { Ok(()) }
+    fn remove(&mut self, name: &str) { self.0.remove(name); }
+    fn stamp(&mut self, _path: &str) -> Option<(u32, u32)> { None }
+    fn now(&mut self) -> u32 { 0 }
+}
+
+#[test]
+fn what_is_typed_in_the_editor_is_kept() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    let edited = |disk: &mut Mem, own: &mut Kept, writer: u64| {
+        let window: &'static mut [u8] = Box::leak(vec![0u8; 64 * 1024].into_boxed_slice());
+        let mut fm = Fm::new(window, disk);
+        fm.writer = writer;
+        assert!(!fm.asks_kept());
+        disk.add_file("data/kept.txt", b"kept\n");
+        fm.edit("data/kept.txt", false, disk);
+        assert!(fm.asks_kept());
+        fm.keep(0, own);
+        fm
+    };
+    let mut first = edited(&mut disk, &mut own, 1);
+    typed(&mut first, &mut disk, "typed ");
+    let passes = |fm: &mut Fm, own: &mut Kept, now: usize| while fm.keep(now, own).again == Some(0) {};
+    passes(&mut first, &mut own, 0);
+    passes(&mut first, &mut own, 2000);
+    assert_eq!(own.0.len(), 1);
+    drop(first);
+    let mut fm = edited(&mut disk, &mut own, 2);
+    assert!(fm.status().contains("DIALOG=KEPT"), "{}", fm.status());
+    fm.key(code(KEY_ENTER), &mut disk);
+    passes(&mut fm, &mut own, 0);
+    assert!(screen_has(&draw(&mut fm, 100, 30), "typed "));
+    // Left without a save: nothing stays of it.
+    fm.key(f(10), &mut disk);
+    fm.key(code(KEY_RIGHT), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.editor.is_none() && fm.asks_kept());
+    fm.keep(0, &mut own);
+    assert!(own.0.is_empty() && !fm.asks_kept());
 }

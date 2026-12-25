@@ -43,7 +43,7 @@ What a full editor has and `edit` has not:
   1. buffers and a split view; regular-expression search (a `no_std` engine, for example `regex-automata` without `std`, recorded in THIRD_PARTY.md) and replace, search across a directory through the program's VFS scope;
   2. column selection, indentation of a selection, comments, brackets, auto-indent, line operations, multiple cursors;
   3. large files by window; the hex mode;
-  4. sessions, backups and recovery (a journal of edits in `data/apps/edit/`), external changes noticed by the file's size and time;
+  4. sessions, backups and recovery (records of the changed texts in the editor's own directory), external changes noticed by the file's size and time;
   5. the system clipboard (a request to `KRN`: a clipboard service with a capability per program, text only, the user's paste explicit);
   6. settings and key bindings; macros;
   7. the outline and jumps; spell checking.
@@ -59,6 +59,7 @@ What a full editor has and `edit` has not:
 - **Step 5, the system clipboard:** done in [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done), before this issue's plan reached it.
 - **Step 3, large files by window:** done in [257-APP-0309](../issues-done/257-APP-0309-large-files-in-edit.done) (2026-12-25): a file over 8 MiB, up to 2 GiB, stays on the disk and is read as it is needed, in `edit` and in `fm`'s editor. One of 65 MiB was opened, changed and saved in QEMU.
 - **Step 3, the hex mode:** done in [257-APP-0310](../issues-done/257-APP-0310-hex-mode-in-edit.done) (2026-12-25): the bytes of a file of any size shown, typed over or inserted, searched, replaced and copied, beside its text in the other pane if wanted. That ends step 3.
+- **Step 4, texts not saved:** done in [257-APP-0311](../issues-done/257-APP-0311-texts-not-saved-come-back.done) (2026-12-25): what was typed and not saved is kept beside the typing and offered when the file is opened again, after a crash, a power cut or a window closed in haste. Left: changes by other programs noticed; the files and places of the last time, and earlier versions of a file.
 
 ## Acceptance criteria
 

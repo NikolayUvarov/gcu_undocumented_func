@@ -66,6 +66,18 @@ struct Change { at: usize, old: Vec<Piece>, new: Vec<Piece> }
 #[derive(Clone, Debug, Default)]
 struct Group { changes: Vec<Change>, before: Vec<Spot>, after: Vec<Spot>, typing: bool }
 
+/// How a text is put together at one moment (257-APP-0311), to be written out while it goes on changing.
+pub struct Moment { pieces: Vec<Piece>, stores: u32, /** What `version` was. */ pub version: u64, /** The length of the text. */ pub len: usize, /** Bytes of it that do not lie in its file. */ pub beside: usize, whole: bool }
+
+impl Moment {
+    /// How many stretches it is of. A text in memory is one, beside its file.
+    pub fn count(&self) -> usize { if self.whole { 1 } else { self.pieces.len() } }
+    /// One of them: where it begins in the file, or with the highest bit set among what lies beside it, all in order; and how
+    /// long it is.
+    pub fn stretch(&self, index: usize) -> (u32, u32) { if self.whole { (ADDED, self.len as u32) } else { (self.pieces[index].start, self.pieces[index].len) } }
+    fn lies(&self, piece: &Piece) -> bool { self.whole || piece.added() }
+}
+
 /// A cursor: its place, the other end of its selection, the display column that going up and down keeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Spot { pub cursor: usize, pub anchor: Option<usize>, pub goal: Option<usize> }
@@ -87,6 +99,8 @@ pub struct Buffer {
     redo: Vec<Group>,
     saved: usize, // undo depth at the last save (usize::MAX: never matches)
     open_group: bool,
+    version: u64, // how many changes were made to the text, undone ones too
+    stores: u32, // how many times what its pieces lie in was made anew
     changed: usize, // the first line changed since `take_changed` (usize::MAX: none)
     /// Places in the text that stay where they are in it while it changes before and after them (257-APP-0285).
     pub marks: Vec<usize>,
@@ -167,7 +181,7 @@ impl Buffer {
     }
     fn of(original: Store) -> Self {
         let (len, ends) = (original.len(), original.total());
-        let mut buffer = Self { original, added: Store::memory(Vec::new()), pieces: Vec::new(), starts: Vec::new(), len, ends, undo: Vec::new(), redo: Vec::new(), saved: 0, open_group: false, changed: usize::MAX, marks: Vec::new(), spare: usize::MAX, known: [Cell::new(UNKNOWN), Cell::new(UNKNOWN)] };
+        let mut buffer = Self { original, added: Store::memory(Vec::new()), pieces: Vec::new(), starts: Vec::new(), len, ends, undo: Vec::new(), redo: Vec::new(), saved: 0, open_group: false, version: 0, stores: 0, changed: usize::MAX, marks: Vec::new(), spare: usize::MAX, known: [Cell::new(UNKNOWN), Cell::new(UNKNOWN)] };
         buffer.begin();
         buffer
     }
@@ -255,6 +269,48 @@ impl Buffer {
         self.read(start, &mut out);
         Ok(out)
     }
+    /// How many times the text was changed since it was opened.
+    pub fn version(&self) -> u64 { self.version }
+    /// The text as it is now, for `beside`; none without memory for that.
+    pub fn moment(&self) -> Option<Moment> {
+        let mut pieces = Vec::new();
+        pieces.try_reserve_exact(self.pieces.len()).ok()?;
+        pieces.extend_from_slice(&self.pieces);
+        let whole = !self.windowed();
+        Some(Moment { pieces, stores: self.stores, version: self.version, len: self.len, beside: if whole { self.len } else { self.shown() }, whole })
+    }
+    /// Copies the next bytes of that text which do not lie in its file into `out`, from the piece and the place in it that `at`
+    /// says; returns how many, or none once they are no longer there.
+    pub fn beside(&self, moment: &Moment, at: &mut (usize, usize), out: &mut [u8]) -> Option<usize> {
+        if moment.stores != self.stores { return None; }
+        let mut done = 0;
+        while let Some(piece) = moment.pieces.get(at.0).filter(|_| done < out.len()) {
+            let now = if moment.lies(piece) { (piece.len as usize - at.1).min(out.len() - done) } else { 0 };
+            if now > 0 { self.store(*piece).read(piece.from() + at.1, &mut out[done..done + now]); }
+            done += now;
+            *at = if now == 0 || at.1 + now == piece.len as usize { (at.0 + 1, 0) } else { (at.0, at.1 + now) };
+        }
+        Some(done)
+    }
+    /// Puts a text together from `stretch`es of the file and of `beside` in place of this one, as one change for undo.
+    pub fn restore(&mut self, stretches: &[(u32, u32)], beside: &[u8]) -> Result<(), Refused> {
+        let (most, why) = self.most();
+        let begun = self.added.len();
+        let (mut pieces, mut next, mut len) = (Vec::new(), 0, 0);
+        if !room(&mut pieces, stretches.len()) || !self.prepared(stretches.len()) { return Err(Refused::NoMemory); }
+        for &(start, size) in stretches {
+            let (piece, end) = (Piece { start, len: size }, (start & !ADDED) as usize + size as usize);
+            if piece.added() { if piece.from() != next || end > beside.len() { return Err(Refused::Lost); } next = end; } else if !self.windowed() || end > self.original.len() { return Err(Refused::Lost); }
+            len += size as usize;
+            if len > most { return Err(why); }
+            push(&mut pieces, if piece.added() { Piece { start: (piece.from() + begun) as u32 | ADDED, len: size } } else { piece });
+        }
+        self.append(beside).ok_or(Refused::NoMemory)?;
+        self.close_group();
+        let old = self.swap(0, self.len, &pieces).ok_or(Refused::NoMemory)?;
+        self.record(Change { at: 0, old, new: pieces }, [vec![Spot::at(0)], vec![Spot::at(0)]], false);
+        Ok(())
+    }
     /// The whole text.
     pub fn text(&self) -> Vec<u8> { self.bytes(0, self.len) }
 
@@ -317,6 +373,7 @@ impl Buffer {
         self.ends = self.ends - (to.ends - from.ends) as usize + (next.ends - from.ends) as usize;
         self.join(first + new.len());
         self.join(first);
+        self.version += 1;
         self.changed = self.changed.min(line);
         // A character that ended just before such a place may now be another.
         for known in &self.known { if at < known.get().at + 4 { known.set(UNKNOWN); } }
@@ -500,6 +557,7 @@ impl Buffer {
 
     /// Gives up what could be undone, for its memory; false when there is none even for that.
     pub fn forget(&mut self) -> bool {
+        self.stores += 1;
         if self.windowed() {
             // Of what was added only that which is in the text stays, unless the text has some of it many times.
             let shown = self.shown();
@@ -605,6 +663,7 @@ impl Buffer {
             }
         }
         self.original.moved(file, ends);
+        self.stores += 1;
         self.begin();
     }
 
@@ -649,6 +708,8 @@ impl Buffer {
         }
         None
     }
+    /// Whether these bytes are the whole text.
+    pub fn is(&self, text: &[u8]) -> bool { self.len == text.len() && self.has(0, text) }
     // Whether the bytes at `at` are these.
     fn has(&self, mut at: usize, mut wanted: &[u8]) -> bool {
         let mut block = [0; CHUNK];

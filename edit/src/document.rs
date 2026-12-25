@@ -3,6 +3,7 @@
 use crate::buffer::{decode, Buffer, Known, Refused, Spot};
 use crate::cursors::{Block, Put};
 use crate::hex::Hex;
+use crate::kept::Keeping;
 use crate::lines::blanks;
 use crate::regex::{Regex, Replacement, Search};
 use crate::tui::syntax::{self, Kind, Language, State};
@@ -34,6 +35,8 @@ pub struct Document {
     states: Vec<State>, // the highlighter's state at the start of each line, as far as it is known
     /// Whether leaving the editor was allowed to lose its changes.
     pub given_up: bool,
+    /// What is kept of its changes for a crash (257-APP-0311).
+    pub(crate) keeping: Keeping,
     // The other pane's place while both show this file: the buffer's marks are its cursor, the other end of its selection and
     // the start of its first line; whether it has a selection, its first column, and its bytes if it shows them.
     other: Option<(bool, usize, Option<Hex>)>,
@@ -53,7 +56,7 @@ impl Document {
         let buffer = text.into();
         // The colours of a line go by all those before it: not known of a text that stays in its file.
         let syntax = syntax::for_path(path).filter(|_| !buffer.windowed());
-        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, other: None, aside: Vec::new() };
+        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), other: None, aside: Vec::new() };
         if file.binary() { file.show_bytes(true); }
         file
     }

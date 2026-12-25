@@ -1,0 +1,39 @@
+# 257-APP-0311 — Texts that were not saved come back in `edit` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
+
+The first part of the fourth step of [257](../issues/257-full-text-editor.md), after [257-APP-0310](257-APP-0310-hex-mode-in-edit.done).
+
+## Problem
+
+- **What was typed since the last save was lost** with the editor: at a crash, a power cut, `kill`, and a window closed with Alt+W, which ends its program at once.
+
+## Plan
+
+- A record of each changed text in the program's own directory (`REQUEST_OWN`), written beside the typing and never in its way.
+- A cut at any byte of it leaves a record that is whole.
+- The text is offered, never put in place by itself.
+
+## Acceptance criteria
+
+- Host tests: a record cut off after every step of its writing; typing while a record is written; a large file, whose record has only the changes; a full disk; nothing left after a save, an undo back to the file and a text given up.
+- In QEMU: the editor killed and the machine switched off with unsaved texts, both put back and saved.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/kept.rs`** (new): the records, when they are written, and what is offered. A record has the text's stretches, what of them is not in the file, the file's size and time, and a SHA-256. It is written 64 KiB at a time between the keys, from a snapshot of the piece table that stays right while typing goes on. The next record is a new file; the one before it is removed once the new one is on the disk.
+- **When:** two seconds after the last key, or 15 seconds after the first one while typing goes on; one that took long to write is not written again for 20 times as long. At most 16 MiB; a failure is said once and tried again a minute later.
+- **What is offered:** at opening a file its own record (Restore, Later, Throw away), at a start without a file a text that never had a name; `Texts not saved` in the menu File lists all. What is put back is one step for undo.
+- **`fm`'s editor** does the same in `fm`'s own directory.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1.
+- **Tested here (2026-12-25, x86-64):**
+  - `tests/edit_host.rs` (79 passed, 7 new and one for the mended save of 257-APP-0309), `tests/fm_host.rs` (28, 1 new).
+  - In QEMU on one tree with 257-APP-0311, 0312, 0313 and 205-APP-0193's change of `wm`, on the kernel of round 258: `edit_kept_check`, `edit_power_check` (QEMU ended with two texts open, one of them in a file of 9 MB, both put together at the next start), `edit_window_check`, and the whole suites `edit` and `tools` (18 minutes together), `tablet` and `wm` (26).
+  - The question for a text of last time looked at in a screenshot.
+  - `edit` and `fm` built for both architectures without warnings, aarch64 with 257-APP-0315 over it.
+- **Not run:** aarch64 in QEMU; a real machine and a real power cut (QEMU was ended, with its writes in the host's cache).
+- **Known limits:**
+  - The records are on the boot disk and not encrypted, also of a file on another volume.
+  - A program does not know which others run, so a second editor with the same file offers what the first one has not saved yet.
+  - The records of a file changed since by another program cannot be put together when the file has over 8 MiB.
