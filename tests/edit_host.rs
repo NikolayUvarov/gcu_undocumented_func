@@ -32,6 +32,8 @@ mod pattern;
 mod commands;
 #[path = "../edit/src/macros.rs"]
 mod macros;
+#[path = "../edit/src/rows.rs"]
+mod rows;
 #[path = "../edit/src/settings.rs"]
 mod settings;
 #[path = "../edit/src/cursors.rs"]
@@ -4503,7 +4505,7 @@ fn what_is_not_to_be_kept_is_not() {
     assert_eq!(own.files.len(), 1);
     assert!(e.keeps_version("data/a.txt", Some(Some((3, 7)))));
     // Turned off: what is there of this text goes, and nothing more is written.
-    for row in [6, 7, 8] { let mut settings = e.settings.clone(); settings.turn(row, false); e.settings = settings; }
+    for row in [7, 8, 9] { let mut settings = e.settings.clone(); settings.turn(row, false); e.settings = settings; }
     e.set_changed();
     typed(&mut e, "y");
     kept_now(&mut e, 6000, &mut own); kept_now(&mut e, 99_000, &mut own);
@@ -4816,4 +4818,208 @@ fn how_fast_a_macro_is() {
         e.key(ctrl('u'));
         assert!(!e.file().buffer.modified());
     }
+}
+
+fn wrapped(text: &[u8]) -> Editor {
+    let mut e = Editor::new(text.to_vec(), "ram:a.txt", false);
+    draw(&mut e, 20, 10);
+    chosen(&mut e, "Long lines wrapped / cut");
+    e
+}
+
+// 257-APP-0318: long lines in as many rows as they take, a word whole where it can be.
+#[test]
+fn long_lines_are_shown_in_rows() {
+    let mut e = wrapped(b"The quick brown fox jumps over the lazy dog.\n\nabcdefghijklmnopqrstuvwxyz\n\tone two");
+    assert!(e.settings.wrap && e.status().ends_with(" WRAP=1"), "{}", e.status());
+    let (screen, cells, cursor) = draw(&mut e, 20, 10);
+    let shown: Vec<&str> = screen[1..9].iter().map(|row| row.trim_end()).collect();
+    assert_eq!(shown, ["The quick brown fox»", "jumps over the lazy»", "dog.", "", "abcdefghijklmnopqrs»", "tuvwxyz", "    one two", ""]);
+    assert_eq!((cursor, cells[20 + 19].style), (Some((0, 1)), CLASSIC.dim));
+    // Down and up go by rows, Home and End to the ends of the line.
+    e.key(code(KEY_END));
+    assert_eq!(draw(&mut e, 20, 10).2, Some((4, 3)));
+    e.key(code(KEY_UP));
+    assert_eq!((e.file().cursor, draw(&mut e, 20, 10).2), (24, Some((4, 2))));
+    e.key(code(KEY_UP)); e.key(code(KEY_UP));
+    assert_eq!(e.file().cursor, 4);
+    for _ in 0..4 { e.key(code(KEY_DOWN)); }
+    assert_eq!((e.file().cursor, draw(&mut e, 20, 10).2), (50, Some((4, 5))));
+    e.key(code(KEY_DOWN));
+    assert_eq!(e.file().cursor, 69);
+    e.key(code(KEY_HOME));
+    assert_eq!(e.file().cursor, 46);
+    // The blank a row ends with is in its last cell; a key puts the cursor there, the next one into the next row.
+    e.file_mut().go(19);
+    assert_eq!(draw(&mut e, 20, 10).2, Some((19, 1)));
+    e.key(code(KEY_RIGHT));
+    assert_eq!(draw(&mut e, 20, 10).2, Some((0, 2)));
+    e.key(shift(KEY_LEFT));
+    let (screen, cells, _) = draw(&mut e, 20, 10);
+    assert_eq!((screen[1].chars().last(), cells[20 + 19].style), (Some('»'), CLASSIC.selected));
+    // The mouse: the row's own cells, and past its end its last character.
+    e.pointer(5, 6, POINTER_LEFT as u8, 0); e.pointer(5, 6, 0, 0);
+    assert_eq!(e.file().cursor, 46 + 19 + 5);
+    e.pointer(19, 5, POINTER_LEFT as u8, 0); e.pointer(19, 5, 0, 0);
+    assert_eq!(e.file().cursor, 46 + 18);
+    // Typed letters move the words after them on.
+    e.file_mut().go(0);
+    typed(&mut e, "See: ");
+    assert_eq!(draw(&mut e, 20, 10).0[1..4], ["See: The quick     »", "brown fox jumps    »", "over the lazy dog.  "]);
+    // Cut again: one row for a line, from the line that was the first.
+    e.key(ctrl_code(KEY_END));
+    chosen(&mut e, "Long lines wrapped / cut");
+    let (screen, _, cursor) = draw(&mut e, 20, 10);
+    assert_eq!((screen[1].trim_end(), screen[4].trim_end(), cursor), ("See: The quick brown", "    one two", Some((11, 4))));
+    assert!(!e.status().contains("WRAP"));
+}
+
+// The rows of any text: together they are the text, none is wider than the screen, none could have taken the next word too, and
+// what is drawn, where the cursor stands and where the mouse points go by them.
+#[test]
+fn the_rows_of_any_text() {
+    let mut random = dice(0x5DEE_CE66_D1CE_4E5B);
+    let parts: [&[u8]; 12] = [b"a", b"word", " слово".as_bytes(), b" ", b"  ", b"\t", b"\n", b"\r\n", b"\xD0", "🦀".as_bytes(), b"averylongwordthatisnotbroken", b" of"];
+    for round in 0..400 {
+        let text: Vec<u8> = (0..random(120)).flat_map(|_| { let part = random(parts.len()); parts[part].iter().copied() }).collect();
+        let (cols, height, tab) = (2 + random(30), 3 + random(12), [2, 4, 8][random(3)]);
+        let mut e = Editor::new(text.clone(), "ram:a.txt", false);
+        (e.settings.wrap, e.settings.tab) = (true, tab);
+        let width = cols - 1;
+        let rows = e.file().rows_from(0, usize::MAX >> 1, width, tab);
+        let cells_of = |from: usize, to: usize| { let (mut cells, mut i) = (Vec::new(), from); while i < to { let (c, n) = buffer::decode(&text[..to], i); if c == '\t' { let next = (cells.len() / tab + 1) * tab; cells.resize(next, ' '); } else { cells.push(c); } i += n; } cells };
+        let gap = |byte: u8| byte == b' ' || byte == b'\t';
+        let mut at = 0;
+        for (index, row) in rows.iter().enumerate() {
+            assert!(row.start == at && row.end >= at && (row.end > at || !row.goes_on), "round {round}: {row:?}");
+            let cells = cells_of(row.start, row.end);
+            let hangs = row.end > at && gap(text[row.end - 1]);
+            assert!(cells.len() <= width || (hangs && cells_of(row.start, row.end - 1).len() <= width), "round {round}: {row:?}");
+            at = row.end;
+            if row.goes_on {
+                // The next word, or the next character of a word that is cut.
+                let next = rows[index + 1].start;
+                let word = text[next..].iter().position(|&byte| gap(byte) || byte == b'\n' || byte == b'\r').map_or(text.len(), |len| next + len);
+                if hangs { assert!(cells_of(row.start, word.max(next + 1)).len() > width, "round {round}: {row:?}"); }
+                else { assert!(cells.len() == width && !text[row.start..row.end].iter().skip_while(|&&byte| gap(byte)).any(|&byte| gap(byte)), "round {round}: {row:?}"); }
+            } else {
+                at += text[at..].iter().position(|&byte| byte == b'\n').map_or(0, |end| end + 1);
+            }
+        }
+        assert_eq!(at, text.len());
+        assert_eq!(rows.len(), e.file().rows_from(0, rows.len() + 5, width, tab).len());
+        let at_row = |at: usize| rows.partition_point(|row| row.start <= at) - 1;
+        for step in 0..40 {
+            let before = (e.file().cursor, e.file().goal);
+            let (was, column) = (at_row(before.0), before.1.unwrap_or_else(|| cells_of(rows[at_row(before.0)].start, before.0).len()));
+            let page = height as isize - 3;
+            let lines = match random(5) { 0 => 1, 1 => -1, 2 => page.max(1), 3 => -page.max(1), _ => 0 };
+            if step == 0 || lines == 0 { let at = random(text.len() + 1); e.file_mut().go(at); e.file_mut().settle(); } else {
+                e.key(code(match lines { 1 if random(2) == 0 || page != 1 => KEY_DOWN, -1 if random(2) == 0 || page != 1 => KEY_UP, lines if lines > 0 => KEY_PAGE_DOWN, _ => KEY_PAGE_UP }));
+                let row = &rows[(was as isize + lines).clamp(0, rows.len() as isize - 1) as usize];
+                let end = if row.goes_on { e.file().buffer.previous(row.end) } else { row.end };
+                let wanted = (row.start..=end).filter(|&at| at == end || at == row.start || e.file().character(at) == at).rfind(|&at| cells_of(row.start, at).len() <= column).unwrap();
+                assert_eq!(e.file().cursor, wanted, "round {round}, step {step}: {lines} from {before:?}, {cols} by {height}, a tab of {tab}, {text:?}");
+            }
+            let (screen, _, cursor) = draw(&mut e, cols, height);
+            let first = at_row(e.file().first());
+            assert_eq!(rows[first].start, e.file().first());
+            for y in 0..height - 2 {
+                let mut wanted = rows.get(first + y).map_or(Vec::new(), |row| cells_of(row.start, row.end));
+                for c in &mut wanted { if c.is_control() { *c = '\u{FFFD}'; } }
+                wanted.resize(cols, ' ');
+                if rows.get(first + y).is_some_and(|row| row.goes_on) { wanted[cols - 1] = '»'; }
+                assert_eq!(screen[1 + y], wanted.iter().collect::<String>(), "round {round}, step {step}, row {y}");
+            }
+            let own = at_row(e.file().cursor);
+            assert_eq!(cursor, Some((cells_of(rows[own].start, e.file().cursor).len().min(cols - 1), 1 + own - first)), "round {round}, step {step}");
+            // A press on a cell puts the cursor there, or at the character that has the cell.
+            let (x, y) = (random(cols), random(height - 2));
+            let row = &rows[(first + y).min(rows.len() - 1)];
+            let end = if row.goes_on { e.file().buffer.previous(row.end) } else { row.end };
+            e.pointer(x, 1 + y, POINTER_LEFT as u8, 0); e.pointer(x, 1 + y, 0, 0);
+            let at = e.file().cursor;
+            assert!(at >= row.start && at <= end && cells_of(row.start, at).len() <= x, "round {round}, step {step}");
+            assert!(at == end || cells_of(row.start, e.file().buffer.next(at)).len() > x, "round {round}, step {step}");
+        }
+    }
+}
+
+// A line of megabytes is cut into rows in pieces: a key at its end does not go through all of it.
+#[test]
+fn the_rows_of_a_very_long_line() {
+    let mut random = dice(0x0123_4567_89AB_CDEF);
+    let text: Vec<u8> = (0..60_000).flat_map(|_| [b"a".as_slice(), b"bc ", "жук".as_bytes(), "🦀".as_bytes(), b"\t"][random(5)].iter().copied()).collect();
+    for windowed in [false, true] {
+        let mut e = if windowed { Editor::new(OnDisk::new(&text).window(), "ram:a.txt", false) } else { Editor::new(text.clone(), "ram:a.txt", false) };
+        e.settings.wrap = true;
+        let rows = e.file().rows_from(0, usize::MAX >> 1, 39, 4);
+        assert!(rows.windows(2).all(|pair| pair[0].end == pair[1].start && pair[0].goes_on) && rows.last().unwrap().end == text.len());
+        assert!(rows.iter().all(|row| e.file().character(row.start) == row.start));
+        draw(&mut e, 40, 12);
+        for _ in 0..rows.len() - 1 { e.key(code(KEY_DOWN)); }
+        assert_eq!(e.file().cursor, rows.last().unwrap().start);
+        for row in rows.iter().rev().skip(1) { e.key(code(KEY_UP)); assert_eq!(e.file().cursor, row.start); }
+        // From the end of the row above, whichever piece it is in.
+        for _ in 0..2000 {
+            let (index, count) = (random(rows.len()), random(rows.len()));
+            assert_eq!(e.file().row_from(rows[index].start, count as isize - index as isize, 39, 4), rows[count]);
+        }
+    }
+    let disk = OnDisk::new(&[b'a'; 8 << 20]);
+    let mut e = Editor::new(disk.window(), "ram:a.json", false);
+    e.settings.wrap = true;
+    draw(&mut e, 80, 25);
+    e.key(code(KEY_END));
+    draw(&mut e, 80, 25);
+    let started = std::time::Instant::now();
+    for _ in 0..100 { typed(&mut e, "b"); draw(&mut e, 80, 25); }
+    for _ in 0..50 { e.key(code(KEY_UP)); draw(&mut e, 80, 25); }
+    println!("150 keys at the end of 8 MiB in one line: {:?}", started.elapsed());
+}
+
+// Both panes show one file, each in rows of its own width and from a row of its own.
+#[test]
+fn rows_in_two_panes() {
+    let text: String = (0..400).map(|word| format!("word{word} ")).collect();
+    let mut e = wrapped(text.as_bytes());
+    e.key(f(5));
+    draw(&mut e, 61, 12);
+    e.key(code(KEY_END));
+    let (screen, _, cursor) = draw(&mut e, 61, 12);
+    // The left pane went to the end, the right one stayed at the start.
+    assert_eq!(cursor.unwrap().1, 10);
+    assert!(screen[10].contains("word399") && screen[2].chars().skip(31).collect::<String>().starts_with("word0 word1"), "{screen:?}");
+    e.key(f(6));
+    for _ in 0..12 { e.key(code(KEY_DOWN)); }
+    let (screen, _, _) = draw(&mut e, 61, 12);
+    let left = |screen: &[String]| screen.iter().map(|row| row.chars().take(30).collect::<String>()).collect::<Vec<_>>();
+    let was = left(&screen);
+    assert!(was[10].contains("word399") && !screen[2].contains("word0 "));
+    // A change above the other pane's first row keeps what that shows.
+    typed(&mut e, "x");
+    assert_eq!(left(&draw(&mut e, 61, 12).0)[2..11], was[2..11]);
+    // Bytes, and back to the row they began in.
+    e.key(fmod(4, MOD_SHIFT)); draw(&mut e, 61, 12);
+    e.key(fmod(4, MOD_SHIFT)); draw(&mut e, 61, 12);
+    assert_eq!(e.file().hex, None);
+}
+
+// Columns with the mouse go by the lines, whatever rows these are in.
+#[test]
+fn columns_and_several_cursors_in_rows() {
+    let mut e = wrapped(b"aaaa bbbb cccc dddd eeee ffff\naaaa bbbb cccc dddd eeee ffff\nend");
+    draw(&mut e, 20, 10);
+    // From the second row of the first line to the second row of the second one.
+    e.modifiers = MOD_CTRL;
+    e.pointer(0, 2, POINTER_LEFT as u8, 0); e.pointer(4, 4, POINTER_LEFT as u8, 0); e.pointer(4, 4, 0, 0);
+    e.modifiers = 0;
+    assert_eq!(e.file().spots().iter().map(|spot| spot.range()).collect::<Vec<_>>(), [(50, 54), (20, 24)]);
+    typed(&mut e, "E");
+    assert_eq!(text(&e), "aaaa bbbb cccc dddd E ffff\naaaa bbbb cccc dddd E ffff\nend");
+    let (_, cells, _) = draw(&mut e, 20, 10);
+    let standing = Style::new(CLASSIC.panel.bg, CLASSIC.panel.fg);
+    assert_eq!([2, 4].map(|y| cells[20 * y + 1].style), [standing; 2]);
+    e.key(code(KEY_UP));
+    assert_eq!(e.file().spots().iter().map(|spot| spot.cursor).collect::<Vec<_>>(), [28, 1]);
 }

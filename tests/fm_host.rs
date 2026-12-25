@@ -34,6 +34,8 @@ mod across;
 mod commands;
 #[path = "../edit/src/macros.rs"]
 mod macros;
+#[path = "../edit/src/rows.rs"]
+mod rows;
 #[path = "../edit/src/settings.rs"]
 mod settings;
 #[path = "../edit/src/cursors.rs"]

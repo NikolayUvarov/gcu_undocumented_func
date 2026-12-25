@@ -1,0 +1,41 @@
+# 257-APP-0318 — Long lines wrapped in `edit` and `fm`'s editor — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-5.1, MC-12.3
+
+The last part of the sixth step of [257](../issues/257-full-text-editor.md): its list of settings names wrapping. It is a setting of [257-APP-0316](257-APP-0316-settings-and-own-keys.done).
+
+## Problem
+
+A line longer than the screen was cut at its edge. Prose with a paragraph on one line could be read only by moving sideways, and a log or JSON of one line the same.
+
+## Plan
+
+- A line is shown in as many rows as it takes, each ending after the last word that fits. The last column is left for the mark `»`, so the end of a full line has a cell for the cursor too.
+- Up, down, a page, the wheel and the mouse go by what is shown. Home, End, the numbers in the status line and everything that works on lines stay with the lines of the text.
+- What a key costs must not grow with the length of its line: the rows of a line are found piece by piece.
+- Off at first, as it was: the menu View and the settings turn it on.
+
+## Acceptance criteria
+
+- Host tests: the rows of any text against what defines them, the screen, the cursor and the mouse against the rows, both panes, columns and several cursors, a line of 8 MiB.
+- In QEMU: a line of four rows gone through by keys, the same at the next start, cut again.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/rows.rs`** (new): `Row`, where the rows of a piece of a line begin (`breaks`), the row so many rows further (`row_from`), the rows of a screen (`rows_from`), and between a cell and a place in the text (`cell`, `in_row`).
+  - A piece is 16 KiB and begins with a whole character. No row is found by going through more than that, so nothing about rows is kept between keys.
+  - A blank that no longer fits stays in its row, under the mark. A tab counts from the start of its row.
+- **`Document`** knows how wide its rows were last drawn and where in the first line shown its first row begins. `in_sight` finds the rows to draw for both ways, and one loop draws them. The two panes of one file have rows of their own widths.
+- **The setting `long-lines`** (`cut` or `wrapped`), the command `wrap` for a key of the user's own, ` WRAP=1` in the state line.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README.
+- **Time** (this container, host build with debug assertions, one run): 150 keys at the end of a line of 8 MiB in a file read by window, each with the screen drawn, take 54 ms.
+- **Tested here (2026-12-25, x86-64):**
+  - host tests on the committed tree: `edit_host` 110 passed and one that only measures ignored, `fm_host` 32 passed;
+  - `edit` and `fm` build for both architectures without warnings;
+  - QEMU (TCG, 4 CPUs), the committed code merged into the branch: the whole suite `edit` with its new check `edit_rows_check` (36 lines `PASS`, 16 minutes);
+  - the wrapped screen looked at in a screenshot of the console.
+- **Not run:** aarch64 in QEMU; a real machine.
+- **Known limits:**
+  - The ends of rows go by blanks only: not by hyphens, and not in texts that have no blanks between words.
+  - A piece's last row may be shorter than it could be.
