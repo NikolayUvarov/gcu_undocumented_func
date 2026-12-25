@@ -10,7 +10,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use edit::disk::{self, Lying, Progress};
+use edit::disk::{self, Came, Lying, Progress};
 use edit::kept::Kept;
 use fm::origin::Origin;
 use fm::fm::{Disk, Failure, Fm, Outcome, Place, Sink, Started, VolumeInfo};
@@ -265,6 +265,9 @@ fn main(info: &'static mind::BootInfo) {
     // The mouse (issue u001): on a screen the cell under it is shown inverted; in a window wm draws the pointer.
     mind::input::pointer(true);
     term.borrow_mut().show_pointer(true);
+    // A closed window does not end it before the editor asked about what is not saved (000-APP-0323).
+    mind::windowed::closes_itself();
+    let (mut close, mut closed) = (false, false);
     loop {
         fm.modifiers = mind::input::modifiers();
         let mut term = term.borrow_mut();
@@ -274,7 +277,11 @@ fn main(info: &'static mind::BootInfo) {
         term.set_title(&alloc::format!("fm {}", panel::display(&fm.panels[fm.active].path)));
         term.present();
         drop(term);
-        let outcome = if fm.playing() && !fm.busy() {
+        let outcome = if close || mind::windowed::closing() {
+            (close, closed) = (false, true);
+            mind::println!("[FM] ITS WINDOW IS CLOSED");
+            fm.closes(&mut disk)
+        } else if fm.playing() && !fm.busy() {
             // A macro's keys, a part of them at a time (257-APP-0317): what they ask for is done as for the user's.
             if fm.wants() { keep(&mut fm, &mut own, &mut disk); }
             fm.play(&mut disk)
@@ -292,7 +299,7 @@ fn main(info: &'static mind::BootInfo) {
                 }
             } else {
                 // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-                match disk::waited(fm.modifiers, || keep(&mut fm, &mut own, &mut disk)) { Some(input) => input, None => continue }
+                match disk::waited(fm.modifiers, || keep(&mut fm, &mut own, &mut disk)) { Some(Came::Input(input)) => input, Some(Came::Close) => { close = true; continue } None => continue }
             };
             match input {
                 KeyOrPointer::Key(key) => fm.key(key, &mut disk),
@@ -306,8 +313,9 @@ fn main(info: &'static mind::BootInfo) {
             }
         };
         if !fm.playing() { mind::println!("[FM] {}", fm.status()); }
-        if outcome == Outcome::Quit { break; }
         if fm.asks_kept() { keep(&mut fm, &mut own, &mut disk); }
+        if outcome == Outcome::Quit || closed && !fm.busy_with() { break; }
+        if closed && !fm.waits() { closed = false; mind::windowed::stays(); mind::println!("[FM] STAYS"); }
     }
     mind::println!("[FM] DONE");
 }

@@ -601,6 +601,23 @@ impl<'b> Fm<'b> {
         if let Some(mut left) = self.left.take() { left.leave(own); }
         self.editor.as_mut().map_or_else(Kept::default, |editor| editor.keep(now, own))
     }
+    /// Its window was closed (000-APP-0323): asks whether to stop what is being copied, or about what the editor has not saved.
+    pub fn closes(&mut self, disk: &mut dyn Disk) -> Outcome {
+        if let Some(job) = self.job.as_mut() {
+            if job.failure.is_none() && !job.asking { (job.asking, job.choice) = (true, 1); }
+            return Outcome::Redraw;
+        }
+        if let Some(editor) = self.editor.as_mut() {
+            let outcome = editor.closes();
+            self.editor_outcome(outcome, disk);
+        }
+        if self.busy_with() { Outcome::Redraw } else { Outcome::Quit }
+    }
+    /// Whether it has something that is not to be left without a question.
+    pub fn busy_with(&self) -> bool { self.job.is_some() || self.editor.is_some() }
+    /// Whether that waits for an answer.
+    pub fn waits(&self) -> bool { self.job.as_ref().is_some_and(|job| job.asking || job.failure.is_some()) || self.editor.as_ref().is_some_and(|editor| editor.waits()) }
+
     /// Whether something was left of the file just opened is still to be seen.
     pub fn asks_kept(&self) -> bool { self.left.is_some() || self.editor.as_ref().is_some_and(|editor| editor.asks_kept()) }
 

@@ -31048,9 +31048,12 @@ def wm_suite(vm):
         keys("f11", "ret")
         again = opened(pid, {sheet, chart})
         assert drawn(again) == first
-        # The sheet's window closed, its charts go with it.
+        # The sheet's window closed, calc asks about the book first (000-APP-0323); given up, its charts go with it.
         front(sheet)
         keys("alt-w", text=f"CLOSE {sheet}")
+        until(f"[WM] ASKS {sheet}")
+        assert {sheet, again} <= set(state()[2]), state()
+        keys("right", "ret")
         until(f"GONE {again}")
         while {sheet, again} & set(state()[2]):
             wait()
@@ -31446,6 +31449,86 @@ def wm_suite(vm):
     print(f"PASS: wm: the owner's list (100005-APP-0213): with whole-screen = panelgrid in data/wm.conf, `wm panelgrid start "
           f"--screen {name}` started in the shell's window, which lent it the bench client, and was given the screen whole "
           "without the question, by its task's name; frame 0 SUBMITTED; Esc gave it back", flush=True)
+
+    def asking_programs():
+        # 000-APP-0323: edit, calc and fm ask about what is not saved before their windows close; wm waits for the answers.
+        def opened(line):
+            run_line(line, f"[WM] STARTED {line.split()[0]}")
+            pid = re.findall(rf"\[WM\] STARTED {line.split()[0]} PID (\d+)", "".join(seen))[-1]
+            while not windows_of(pid):
+                wait("[WM] WINDOW", lines=0)
+            while state()[1] != windows_of(pid)[-1]:
+                wait()
+            time.sleep(1)  # it drew itself
+            return windows_of(pid)[-1]
+
+        def comes(text, times=1):
+            while "".join(seen).count(text) < times:
+                wait(lines=0)
+            time.sleep(.5)
+            vm.collect()
+
+        def said(text):
+            return any(canon(text) in row for row in screen_text(vm))
+
+        def answered(window):
+            # The text is saved, the sheet given up; either ends its program.
+            keys(*(["ret"] if window == writer else ["right", "ret"]))
+            comes(f"[WM] GONE {window}\n")
+
+        writer = opened("edit ram:asks.txt")
+        keys("a", "b", "alt-w", text=f"[WM] CLOSE {writer}")
+        comes(f"[WM] ASKS {writer}\n")
+        assert said("The text has changed.") and said("asks before it closes"), screen_text(vm)
+        vm.serial(enter=False)
+        keys("esc")
+        comes(f"[WM] STAYS {writer}\n")
+        assert state()[1] == writer and any("ab" in row for row in inside(writer)), (state(), inside(writer))
+        # Everything closed, from fm's window: what has nothing to ask ends, the others come to the front with their questions.
+        sheet = opened("calc")
+        keys("1", "ret")
+        files = opened("fm")
+        keys("alt-x", text="[WM] CLOSE ALL: 3 WINDOWS")
+        comes("[WM] LEAVING: 2 ASK")
+        assert set(state()[2]) == {writer, sheet} and f"[WM] GONE {files}\n" in "".join(seen), state()
+        assert said("2 programs ask before they are closed"), screen_text(vm)
+        vm.serial(enter=False)
+        # Whoever stays keeps wm; closed again, one is answered, and wm left with the other asking.
+        first = state()[1]
+        other = ({writer, sheet} - {first}).pop()
+        stayed = "".join(seen).count(f"[WM] STAYS {first}\n") + 1
+        keys("esc")
+        comes(f"[WM] STAYS {first}\n", stayed)
+        assert set(state()[2]) == {writer, sheet}, state()
+        keys("alt-x")
+        comes("[WM] LEAVING: 2 ASK", 2)
+        first = state()[1]
+        other = ({writer, sheet} - {first}).pop()
+        answered(first)
+        comes("[WM] LEAVING: 1 ASK")
+        vm.hmp("sendkey alt-x"); vm.serial(enter=False)
+        require(wait("RESUMED.", lines=0).replace("\n", ""), f"STILL RUNNING: WINDOW {other} ")
+        time.sleep(.1); vm.collect(); vm.output = ""
+        # The next wm shows it with its question, whose answer ends it.
+        read[0] = len(vm.log)
+        vm.send("wm\n")
+        wait("[WM] READY", lines=0)
+        while other not in state()[2]:
+            wait()
+        time.sleep(1)
+        answered(other)
+        vm.hmp("sendkey alt-x"); vm.serial(enter=False)
+        require(wait("RESUMED.", lines=0).replace("\n", ""), "CLOSE ALL: 0 WINDOWS")
+        time.sleep(.1); vm.collect(); vm.output = ""
+        require(vm.command("cat ram:asks.txt"), "ab")
+        require(vm.command("rm ram:asks.txt"), "OK")
+        print("PASS: wm: programs that ask before their windows close (000-APP-0323): edit with a changed text asked at Alt+W and stayed at Esc; at Alt+X fm ended, "
+              "edit and calc came to the front with their questions and wm waited; one answered, Alt+X again left the other asking, which the next wm showed; "
+              "the text saved from the question is in its file", flush=True)
+
+    vm.send("wm\n")
+    wait("[WM] READY", lines=0)
+    asking_programs()
     # The shell killed while wm runs (ASR's request; the maintainer, 2026-10-22: "wm must not fall in such cases"): init
     # starts it again, and the new shell gives the wm still running the screen; wm's keys then work as before.
     seen.clear()

@@ -46,6 +46,7 @@ A program that opens its window with `mind::windowed::pixels` ends when the mana
 - When the manager closes it (Alt+W), the program drops the `Window`. Its memory is unmapped and the window is removed from the broker, which frees it once the manager has listed the windows without it.
 - The source goes on: a camera's stream stays open and its frames are still read, and the synthetic clock keeps running.
 - With `-o`, a new `Window` opens after that many seconds and shows the source as it is then. A recorder's preview would open on its control's word instead. If no manager shows the new window (`wm` ended and closed every window), `pixwin` ends rather than run unseen.
+- A program that must ask its user first keeps its window instead (`window.wit` 2.2): `mind::windowed::closes_itself()` once at the start, then `closing()` in its loop, which is true once for each close and has to be called, as the program's waits return at once until it is. The program then ends, or calls `stays()`. `edit`, `calc` and `fm` do so (000-APP-0323).
 - Esc or `q` ends the program. It removes its window and closes the camera's stream, and `wm` takes the window off the screen.
 
 ## What it logs

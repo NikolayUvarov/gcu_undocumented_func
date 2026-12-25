@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use edit::across::Files;
 use edit::buffer::{Buffer, LIMIT};
 use edit::chooser::{parent, Entry};
-use edit::disk::{self, Lying, Progress};
+use edit::disk::{self, Came, Lying, Progress};
 use edit::editor::{Editor, Outcome};
 use edit::kept::Kept;
 use mind::abi::*;
@@ -145,7 +145,11 @@ fn main(info: &'static mind::BootInfo) {
     keep(&mut editor, &mut own);
     // The mouse: the key bar's buttons, the menu, the text, the wheel (issue u013).
     mind::input::pointer(true);
+    // A closed window does not end the editor before it asked about what is not saved (000-APP-0323).
+    mind::windowed::closes_itself();
+    let (mut close, mut closed) = (false, false);
     loop {
+        if closed && !editor.waits() { closed = false; mind::windowed::stays(); mind::println!("[EDIT] STAYS"); }
         // Another program changed it, or the user asked for it.
         while let Some(path) = editor.rereads() {
             let (stamp, read) = (disk::stamp(&path), load(&path, &mut shown));
@@ -164,7 +168,11 @@ fn main(info: &'static mind::BootInfo) {
         let cursor = { let mut grid = term.grid(); editor.draw(&mut grid, &CLASSIC) };
         term.set_cursor(cursor);
         term.present();
-        let outcome = if editor.playing() && !editor.busy() {
+        let outcome = if close || mind::windowed::closing() {
+            (close, closed) = (false, true);
+            mind::println!("[EDIT] ITS WINDOW IS CLOSED");
+            editor.closes()
+        } else if editor.playing() && !editor.busy() {
             // A macro's keys, a part of them at a time (257-APP-0317): what they ask for is done as for the user's.
             if editor.wants() { keep(&mut editor, &mut own); }
             editor.play()
@@ -174,15 +182,16 @@ fn main(info: &'static mind::BootInfo) {
                 let since = mind::time::uptime_ms();
                 while editor.busy() && mind::time::uptime_ms() - since < 100 { editor.work(&mut Disk); }
                 if !editor.busy() { mind::println!("[EDIT] {}", editor.status()); }
-                mind::input::read_key().map(KeyOrPointer::Key)
+                mind::input::read_key().map(|key| Came::Input(KeyOrPointer::Key(key)))
             } else {
                 // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
                 disk::waited(editor.modifiers, || keep(&mut editor, &mut own))
             };
             let Some(input) = input else { continue };
             match input {
-                KeyOrPointer::Key(key) => editor.key(key),
-                KeyOrPointer::Pointer(p) => match editor.pointer(p.x, p.y, p.buttons, p.wheel) {
+                Came::Close => { close = true; continue }
+                Came::Input(KeyOrPointer::Key(key)) => editor.key(key),
+                Came::Input(KeyOrPointer::Pointer(p)) => match editor.pointer(p.x, p.y, p.buttons, p.wheel) {
                     Outcome::Ignored => continue, // moves of the mouse are not logged
                     outcome => { mind::println!("[EDIT] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel); outcome }
                 },

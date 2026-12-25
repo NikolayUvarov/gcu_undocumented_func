@@ -1938,3 +1938,31 @@ fn dialogs_are_answered_by_the_mouse() {
     draw(&mut s, 80, 25);
     assert_eq!(s.laid_rows(3), [0, 1, 3]);
 }
+
+#[test]
+fn a_closed_window_asks_about_a_changed_book() {
+    // Nothing to ask about: it ends, whatever is open.
+    for open in [0, 1, 3, 7, 9] { let mut s = new(); if open > 0 { press(&mut s, f(open)); } assert_eq!(s.closes(), Outcome::Quit, "F{open}"); }
+    // Changed, or a cell is being typed: the question F10 asks, over whatever was open.
+    for (text, open) in [("1\n", 0), ("1", 0), ("1\n", 1), ("1\n", 7), ("1\n", 9)] {
+        let mut s = new();
+        typed(&mut s, text);
+        if open > 0 { press(&mut s, f(open)); }
+        assert_eq!((s.closes(), s.waits()), (Outcome::Redraw, true));
+        assert!(s.status().contains("DIALOG=UNSAVED") && self::text(&s, "A1") == "1", "{}", s.status());
+        // Closed again: the same question, the answer chosen stays.
+        press(&mut s, KEY_RIGHT);
+        assert_eq!(s.closes(), Outcome::Redraw);
+        assert_eq!(enter(&mut s), Outcome::Quit);
+        let mut s = new();
+        typed(&mut s, text);
+        s.closes();
+        assert_eq!((press(&mut s, KEY_ESC), s.waits(), self::text(&s, "A1").as_str()), (Outcome::Redraw, false, "1"));
+        assert_eq!((s.closes(), s.waits()), (Outcome::Redraw, true));
+    }
+    // What was typed cannot be taken: it is shown, and the program stays.
+    let mut s = new();
+    typed(&mut s, "=1+");
+    assert_eq!(s.closes(), Outcome::Redraw);
+    assert!(!s.waits() && seen(&mut s, "=1+"));
+}
