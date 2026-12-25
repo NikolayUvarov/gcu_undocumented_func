@@ -9,6 +9,8 @@ use crate::lines::blanks;
 use crate::regex::{Regex, Replacement, Search};
 use crate::rows::Row;
 use crate::settings::{Indent, Settings};
+use crate::spell::Speller;
+use crate::spelling::{marked, prose};
 use crate::tui::syntax::{self, Kind, Language, State};
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::string::String;
@@ -484,12 +486,12 @@ impl Document {
 
     /// Draws the lines around the cursor in `area`, in the pane the keys go to (`active`) with the pair of the bracket at the
     /// cursor; returns the cell the cursor is in.
-    pub fn draw(&mut self, grid: &mut Grid, area: Rect, settings: &Settings, active: bool, theme: &Theme) -> (usize, usize) {
+    pub fn draw(&mut self, grid: &mut Grid, area: Rect, settings: &Settings, speller: Option<&Speller>, active: bool, theme: &Theme) -> (usize, usize) {
         if self.hex.is_some() { return self.draw_bytes(grid, area, active, theme); }
         let tab = settings.tab;
         let (rows, cursor) = self.in_sight(area, settings.wrap, tab);
         let (spots, several) = (self.spots(), self.several());
-        let language = self.syntax.filter(|_| settings.colours);
+        let language = self.syntax.filter(|_| settings.colours || speller.is_some());
         self.refresh();
         let bracket = self.bracket().filter(|_| active && !several && self.selection().is_none());
         let pair = bracket.and_then(|at| Some([at, self.pair(at, self.top, self.top + area.h.max(1))?]));
@@ -508,6 +510,10 @@ impl Document {
             let (begin, mut col) = (row.start, row.column);
             let bytes = self.buffer.bytes(begin, end.min(begin + 4 * (area.w + 1)));
             let mut i = 0;
+            // The word being typed is not judged yet.
+            let kind = |at: usize| coloured.as_ref().map_or(Kind::Text, |(_, kinds)| kinds.get(at - start).copied().unwrap_or(Kind::Text));
+            let mut unknown = speller.map_or(Vec::new(), |speller| self.unknown(row.line, begin, begin + bytes.len(), speller));
+            unknown.retain(|&(from, to)| prose(self.syntax, kind(from)) && !(active && self.buffer.typing() && from < self.cursor && self.cursor <= to));
             let own: Vec<(usize, usize)> = spots.iter().map(Spot::range).filter(|&(from, to)| from <= end && to >= begin).collect();
             let cursors: Vec<usize> = spots.iter().filter(|_| several).map(|spot| spot.cursor).filter(|&at| at >= begin && at <= end).collect();
             while i < bytes.len() && col < self.left + area.w {
@@ -515,7 +521,10 @@ impl Document {
                 let next = if c == '\t' { after_tab(col, tab) } else { col + 1 };
                 let selected = own.iter().any(|&(from, to)| at >= from && at < to);
                 let style = if cursors.contains(&at) { standing } else if selected { theme.selected } else if pair.is_some_and(|pair| pair.contains(&at)) { paired } else if c == '\u{FFFD}' { theme.error }
-                            else { coloured.as_ref().map_or(theme.panel, |(_, k)| syntax::style(theme, k.get(at - start).copied().unwrap_or(Kind::Text))) };
+                            else {
+                                let style = if settings.colours { syntax::style(theme, kind(at)) } else { theme.panel };
+                                if unknown.iter().any(|&(from, to)| at >= from && at < to) { marked(theme, style) } else { style }
+                            };
                 for x in col.max(self.left)..next.min(self.left + area.w) {
                     let ch = if c == '\t' || x > col { ' ' } else if c.is_control() { '\u{FFFD}' } else { c };
                     grid.put(area.x + x - self.left, y, ch, style);
