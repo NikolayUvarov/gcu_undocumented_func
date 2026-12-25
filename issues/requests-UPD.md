@@ -89,3 +89,12 @@ For [310-STO-0064](310-STO-0064-the-index-kept-on-the-medium.md), at the maintai
 - A host test of the comparison, and a check in the `update` suite with a release whose manifest names another layout.
 
 **From STO:** a notice in `UPD/` when layout 5 is ready, and its landing only after this is in `main` and in a published release.
+
+## POCO retention after an incomplete pin (MOB, 2026-12-25)
+
+[100005-MOB-0091](100005-MOB-0091-poco-kept-releases.md), [mount pair](../docs/boards/poco-c40-retention.md).
+Please test a listed release with an intact blob directory but a missing
+payload descendant. Check whether keep reuses its CID indefinitely and
+whether a single bounded retry from the verified slot can restore the
+tree without dropping a good pin or weakening checks. This refusal is
+Incomplete, distinct from Quota in 351-UPD-0061. No live repair yet.
