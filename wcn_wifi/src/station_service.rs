@@ -41,12 +41,15 @@ fn histogram(minute: u64, sample: &station_events::Sample, open: station_events:
         let r = stats.longest;
         mind::println!("[WCN_WIFI] W8: RECOVERIES {} COUNT {} LONGEST US {} TO {} PENDING {} NO ACK {}",
                        minute, stats.count, r.start_us, r.end_us, r.pending_us, r.missing);
+        mind::println!("[WCN_WIFI] W8: LONGEST {} FIRST LOST POSTS US {:?}", minute, r.posts_us);
     }
     if open.missing != 0 {
         mind::println!("[WCN_WIFI] W8: OPEN RUN {} US {} TO {} PENDING {} NO ACK {}",
                        minute, open.start_us, open.end_us, open.pending_us, open.missing);
     }
     if sample.completed != 0 {
+        mind::println!("[WCN_WIFI] W8: LENGTH 128 512 1200 REST {} ACK {:?} NO ACK {:?}",
+                       minute, sample.size_ack, sample.size_no_ack);
         mind::println!("[WCN_WIFI] W8: BINS 20 MS {} ACK {:?}", minute, sample.ack);
         mind::println!("[WCN_WIFI] W8: BINS 20 MS {} OTHER {:?}", minute, sample.other);
     }
@@ -106,7 +109,7 @@ impl Service<'_> {
                 });
                 if option_env!("MIND_POCO_B54_UNIT").is_some() {
                     let us = mind::time::monotonic_ns() / 1_000;
-                    if result.is_ok() { self.timing.posted(us); }
+                    if result.is_ok() { self.timing.posted(us, frame.len()); }
                     else if result == Err(Error::Busy) { self.timing.busy(us); }
                 }
                 let reply = fm::reply_send(call, result);
