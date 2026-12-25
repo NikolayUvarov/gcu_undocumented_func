@@ -634,6 +634,7 @@ impl<'b> Fm<'b> {
                 let new = disk.open(&path).is_none();
                 Self::opened(editor, &path, new, disk, self.stop);
             }
+            EditOutcome::Seek(places) => if let EditOutcome::Open(path) = editor.sought(places, &mut |path| disk.open(path).is_some()) { Self::opened(editor, &path, false, disk, self.stop); },
             EditOutcome::List(dir) => match disk.list(&dir) {
                 Ok(entries) => editor.listed(&dir, entries.into_iter().filter(|entry| entry.name != "..").map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()),
                 Err(why) => editor.refused(format!("{}: {}", display(&dir), why)),

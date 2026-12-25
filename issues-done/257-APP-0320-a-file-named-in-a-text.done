@@ -1,0 +1,40 @@
+# 257-APP-0320 — The file and line that a text names opened from it in `edit` and `fm`'s editor — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-3.11, MC-12.3
+
+The second part of the seventh step of [257](../issues/257-full-text-editor.md): "a jump to a line from `grep -n`'s or a compiler's output".
+
+## Problem
+
+The output of `grep -n`, a compiler or a test names files and lines. To look at one, its name had to be typed again and its line gone to by hand, and `edit` could not be started at a line.
+
+## Plan
+
+- A line gives all it may mean, the likeliest first; what of that is there is asked of the disk. So one key serves every program's way of writing, and a wrong guess costs a look at a directory.
+- The editor reads only what it was lent: a name outside that is not there for it (MC-3.11).
+- `FILE:LINE:COLUMN` on the command line, in the shell's current directory as well.
+
+## Acceptance criteria
+
+- Host tests: each way of writing, the order of the names, the places on the disk, two panes, a place past the end.
+- What real programs write is read as it was meant.
+- In QEMU: `grep`'s output followed to its file; `edit FILE:LINE:COLUMN` from three places.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/named.rs`** (new): `named`, the at most 16 names of a line with their places, and `places`, where a file of such a name may be: beside the text, then in each directory above it.
+- **The editor** asks with `Outcome::Seek`, and the program answers by `sought` with what tells whether a file is there; `edit` and `fm` both do. What is open already is shown without asking.
+- **Shift+F8**, the menu Search and the command `file-named` for a key of the user's own. Alt+F8 takes `12:5` too.
+- **`mind::path::place`** reads `a.rs:12:5`. `edit` takes the place off its argument unless there is a file of that very name. The shell resolves such a name from the current directory when there is such a file, and puts `/` before one at the disk's root, where the part before the colon would be taken for a volume.
+- **Tried on real output (2026-12-25, this container):** 30 180 lines of `grep -rn` over this repository's Rust, Markdown and Python files, and the messages of gcc, rustc and Python: the first name is the one meant in each, with its line and character.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, `edit --help`.
+- **Tested here (2026-12-25, x86-64):**
+  - host tests on the committed tree: `edit_host` 116 passed and one that only measures ignored, `fm_host` 33, `path_host` 4;
+  - `edit`, `fm` and `shell` build for both architectures without warnings;
+  - QEMU (TCG, 4 CPUs), this code beside the branch's: the whole suites `edit`, with its new check `edit_named_check`, `tools` and `shell` (79 lines `PASS`, 25 minutes).
+- **Not run:** aarch64 in QEMU; a real machine.
+- **Known limits:**
+  - Of a line whose text begins with a number, `a.rs:12:5 apples`, the number is taken for a character.
+  - Compilers that count bytes or tabs otherwise than by characters give a place a little off.
+  - `edit Makefile:12` is read as a file on a volume `Makefile`; `edit ./Makefile:12` is not.

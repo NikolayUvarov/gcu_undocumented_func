@@ -40,6 +40,21 @@ pub fn resolve(cwd: &str, path: &str) -> String {
 /// Whether `word` is a path to take from the current directory: not an option, a volume or the boot disk's root.
 pub fn relative(word: &str) -> bool { !word.is_empty() && !word.starts_with('-') && !word.starts_with('/') && split(word).0.is_empty() }
 
+/// A file with a line in it, and the character there, as `grep -n` and compilers write them (257-APP-0320): `a.rs:12`,
+/// `a.rs:12:5`; 0 where no character is said. Not a volume and a name in it, `ram:12`.
+pub fn place(word: &str) -> Option<(&str, usize, usize)> {
+    let number = |word: &'_ str| -> Option<(usize, usize)> {
+        let (file, digits) = word.rsplit_once(':')?;
+        (!file.is_empty() && !file.starts_with(':') && digits.bytes().all(|b| b.is_ascii_digit())).then_some((file.len(), digits.parse().ok()?))
+    };
+    let volume = |file: &str| !file.contains(['/', ':', '.']);
+    let (first, last) = number(word)?;
+    match number(&word[..first]).filter(|&(file, _)| !volume(&word[..file])) {
+        Some((file, line)) => Some((&word[..file], line, last)),
+        None => (!volume(&word[..first])).then_some((&word[..first], last, 0)),
+    }
+}
+
 /// The directory for `pwd`: `/` and `/diag` on the boot disk, `ram:` and `ram:notes` elsewhere.
 pub fn shown(cwd: &str) -> String {
     let (volume, dir) = split(cwd);
