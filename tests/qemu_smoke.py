@@ -11099,9 +11099,9 @@ def edit_settings_check(vm):
     vm.send_bytes(b"\x1b[C")
     status_line(vm, "[EDIT] SETTINGS WRITTEN")
     keys(b"\x1b", "DIALOG=NONE")
-    # Ctrl+G for "Duplicate", the 26th command.
+    # Ctrl+G for "Duplicate", the 27th command.
     option(4, "DIALOG=KEYS")
-    for _ in range(25): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
+    for _ in range(26): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
     keys(b"\r", "DIALOG=NEWKEY")
     keys(b"\x07", "DIALOG=KEYS")
     keys(b"\x1b", "DIALOG=NONE")
@@ -11325,6 +11325,83 @@ def edit_spelling_check(vm):
     left()
     require(vm.command("rm ram:sp.txt"), "OK")
     print("PASS: edit's spelling (257-APP-0321): Russian and English words that no dictionary has marked, changed one after another, and one kept as the user's own")
+
+def edit_encodings_check(vm):
+    """257-APP-0322: a text saved in Windows-1251, known by its words when it is opened again, its bytes, a character the encoding
+    lacks, UTF-16 with a mark, line ends, and one too short to be known read in the encoding chosen."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout, whole=True)
+    def menu(rights, item, text):
+        keys(b"\x1b[20~", "MENU=1")
+        for key in [b"\x1b[C"] * rights + [b"\x1b[B"] * item: vm.send_bytes(key); time.sleep(.1)
+        return keys(b"\r", text)
+    def encoding(down, key, text):
+        menu(0, 8, "DIALOG=ENCODING")
+        vm.send_bytes(b"\x1b[H" + b"\x1b[B" * down); time.sleep(.2)
+        return keys(key, text)
+    def left():
+        vm.send_bytes(b"\x1b[21~")
+        require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    text = "Туман над морем, маяк горит"
+    keys(b"edit ram:enc.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
+    size = len(text.encode())
+    line = keys(text.encode(), f"LINE=1 COL={len(text) + 1} BYTES={size} ")
+    assert "CHARSET" not in line, line
+    line = encoding(3, b"\x1bOQ", "DIALOG=NONE MENU=0")
+    assert " CHARSET=Windows-1251" in line and "MODIFIED=1" in line, line
+    start = len(vm.log)
+    line = keys(b"\x1bOQ", "MODIFIED=0 ")
+    assert f"SAVED {len(text)} BYTES TO ram:enc.txt" in vm.log[start:], vm.log[start:]
+    left()
+    # Known by its words; its bytes are one to a letter, and as they were after a look at them.
+    start = len(vm.log)
+    vm.send_bytes(b"edit ram:enc.txt\n")
+    line = logged(vm, start, "[EDIT] READY LINE=1 COL=1 ")
+    assert f"BYTES={size} " in line and " CHARSET=Windows-1251" in line, line
+    time.sleep(.3)
+    check_text16(vm, 8, 16, "уман над морем, маяк горит", 0x55FFFF, 0x0000AA)
+    line = keys(b"\x1b[14;2~", f"BYTES={len(text)} ")
+    assert "MODIFIED=0 " in line, line
+    time.sleep(.3)
+    vm.serial(enter=False)
+    screen = screen_text(vm)
+    assert any("F3 EC E0 ED 20" in row for row in screen), screen
+    line = keys(b"\x1b[14;2~", f"BYTES={size} ")
+    assert "MODIFIED=0 " in line, line
+    # A character it lacks is not lost: asked about, and the whole saved in UTF-8.
+    keys("漢".encode(), f"COL=2 BYTES={size + 3} ")
+    keys(b"\x1bOQ", "DIALOG=LACKING")
+    line = keys(b"\r", "MODIFIED=0 ")
+    assert "CHARSET" not in line, line
+    left()
+    require(vm.command("cat ram:enc.txt"), "漢" + text)
+    # UTF-16 has a mark when it is written; lines end in CRLF, four bytes in the file.
+    keys(b"edit ram:enc.txt\n", f"[EDIT] READY LINE=1 COL=1 BYTES={size + 3} ")
+    keys(b"\r", "LINE=2 COL=1 ")
+    menu(2, 12, "DIALOG=NONE MENU=0")
+    line = encoding(1, b"\x1bOQ", "DIALOG=NONE MENU=0")
+    assert f"BYTES={size + 5} " in line and " CHARSET=UTF-16LE+MARK" in line, line
+    start = len(vm.log)
+    keys(b"\x1bOQ", "MODIFIED=0 ")
+    assert f"SAVED {2 * (len(text) + 4)} BYTES TO ram:enc.txt" in vm.log[start:], vm.log[start:]
+    left()
+    # Too short to be sure of: read in the encoding that shows it right.
+    keys(b"edit ram:short.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
+    keys("Я".encode(), "BYTES=2 ")
+    encoding(5, b"\x1bOQ", " CHARSET=CP866")
+    keys(b"\x1bOQ", "MODIFIED=0 ")
+    left()
+    start = len(vm.log)
+    vm.send_bytes(b"edit ram:short.txt\n")
+    line = logged(vm, start, "[EDIT] READY LINE=1 COL=1 ")
+    assert "BYTES=1 " in line and "CHARSET" not in line, line
+    line = encoding(5, b"\r", " CHARSET=CP866")
+    assert "BYTES=2 " in line and "MODIFIED=0 " in line, line
+    left()
+    for name in ("enc", "short"): require(vm.command(f"rm ram:{name}.txt"), "OK")
+    print("PASS: edit's encodings (257-APP-0322): a text saved in Windows-1251 and known by its words when opened again, its bytes looked at, a character it lacks asked about, UTF-16 with a mark, line ends, and a short one read in the encoding chosen")
 
 def edit_rows_check(vm):
     """257-APP-0318: a long line in as many rows as it takes, movement by rows, a cursor in two of them; the same at the next
@@ -12024,6 +12101,7 @@ def edit_suite(args):
             edit_outline_check(vm)
             edit_named_check(vm)
             edit_spelling_check(vm)
+            edit_encodings_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)

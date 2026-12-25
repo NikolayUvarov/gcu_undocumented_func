@@ -9,6 +9,8 @@ use alloc::vec::Vec;
 
 /// Bytes at the start of a file among which a zero says that it is not a text.
 const HEAD: usize = 4 << 10;
+/// Whether the start of a file has a zero, where a text would have none.
+pub fn binary(bytes: &[u8]) -> bool { bytes[..bytes.len().min(HEAD)].contains(&0) }
 const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
 /// How a row lies: how many bytes, the digits of its offset, and the columns where its bytes and its characters begin.
@@ -46,6 +48,7 @@ pub struct Hex {
 }
 
 impl Hex {
+    pub(crate) fn new(top: usize, len: usize) -> Self { Self { top, letters: false, half: None, row: Row::new(80, len) } }
     /// The rows in sight move with the cursor.
     pub(crate) fn page(&mut self, rows: isize) { self.top = self.top.saturating_add_signed(rows * self.row.bytes as isize); }
 }
@@ -56,13 +59,12 @@ pub enum Move { Left, Right, Rows(isize), Eight(bool), Home, End }
 
 impl Document {
     /// Whether it has a zero where a text would have none.
-    pub(crate) fn binary(&self) -> bool { let mut head = [0; HEAD]; let got = self.buffer.read(0, &mut head); head[..got].contains(&0) }
+    pub(crate) fn binary(&self) -> bool { let mut head = [0; HEAD]; let got = self.buffer.read(0, &mut head); binary(&head[..got]) }
 
-    /// Shows the bytes, or the text again.
-    pub fn show_bytes(&mut self, bytes: bool) {
-        if bytes == self.hex.is_some() { return; }
+    // Shows what is edited as bytes, or as a text.
+    pub(crate) fn view_bytes(&mut self, bytes: bool) {
         self.alone();
-        if bytes { self.hex = Some(Hex { top: self.first(), letters: false, half: None, row: Row::new(80, self.buffer.len()) }); return; }
+        if bytes { self.hex = Some(Hex::new(self.first(), self.buffer.len())); return; }
         if let Some(hex) = self.hex.take() { self.show_from(hex.top.min(self.buffer.len())); self.left = 0; }
         self.settle();
     }
@@ -203,6 +205,9 @@ impl Document {
         let top = (hex.top / row.bytes * row.bytes).min(own).max((own + row.bytes).saturating_sub(area.h.max(1) * row.bytes));
         (hex.top, hex.row) = (top, row);
         let letters = hex.letters;
+        // Of a Russian code page each byte has a character.
+        let charset = self.buffer.form().charset;
+        let letter = |byte: u8| if (0x20..0x7F).contains(&byte) { byte as char } else { charset.letter(byte).filter(|ch| *ch > '\u{A0}').unwrap_or('·') };
         let mut bytes = alloc::vec![0; area.h * row.bytes];
         let got = self.buffer.read(top, &mut bytes);
         let (from, to) = self.selection().unwrap_or((0, 0));
@@ -228,7 +233,7 @@ impl Document {
                 put(x, y, DIGITS[(byte >> 4) as usize] as char, digits);
                 put(x + 1, y, DIGITS[(byte & 15) as usize] as char, digits);
                 if chosen(at) && chosen(at + 1) && index + 1 < row.bytes { for x in x + 2..row.column(index + 1) { put(x, y, ' ', theme.selected); } }
-                put(row.letters + index, y, if (0x20..0x7F).contains(&byte) { byte as char } else { '·' }, if marked && !letters { twin } else { style });
+                put(row.letters + index, y, letter(byte), if marked && !letters { twin } else { style });
             }
         }
         let index = cursor - own;

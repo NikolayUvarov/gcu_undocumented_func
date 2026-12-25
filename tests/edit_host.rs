@@ -48,6 +48,10 @@ mod cursors;
 mod lines;
 #[path = "../edit/src/hex.rs"]
 mod hex;
+#[path = "../edit/src/forms.rs"]
+mod forms;
+#[path = "../libmind/src/charset.rs"]
+mod charset;
 #[path = "../edit/src/find.rs"]
 mod find;
 #[path = "../edit/src/kept.rs"]
@@ -646,7 +650,7 @@ fn quit_from_the_menu_and_the_key_bar() {
     let row = screen.iter().position(|l| l.contains("Quit  F10")).expect("the File menu is drawn");
     let column = screen[row].find("Quit").map(|byte| screen[row][..byte].chars().count()).unwrap();
     assert_eq!(editor.pointer(column, row, 0, 0), Outcome::Redraw, "the mouse over Quit highlights it");
-    assert_eq!(editor.menu.item, 9);
+    assert_eq!(editor.menu.item, 10);
     assert_eq!(editor.pointer(column + 1, row, 0, 0), Outcome::Ignored, "moving over the same item changes nothing");
     assert_eq!(editor.pointer(column, row, POINTER_LEFT as u8, 0), Outcome::Quit, "File > Quit clicked");
     let mut editor = fresh();
@@ -1649,7 +1653,7 @@ fn chosen(e: &mut Editor, item: &str) {
     for menu in 0..6 {
         let (screen, ..) = draw(e, 80, 25);
         if screen.iter().any(|line| line.contains(item)) {
-            for _ in 0..12 {
+            for _ in 0..13 {
                 let (screen, cells, _) = draw(e, 80, 25);
                 let row = screen.iter().position(|line| line.contains(item)).unwrap();
                 let column = screen[row][..screen[row].find(item).unwrap()].chars().count();
@@ -2811,7 +2815,7 @@ fn a_file_that_is_no_longer_the_one_opened() {
 // --- bytes in hexadecimal (257-APP-0310) ----------------------------------------------------------------------------
 
 fn in_hex(bytes: &[u8]) -> Editor {
-    let mut e = Editor::new(bytes.to_vec(), "ram:a.bin", false);
+    let mut e = Editor::new(Buffer::new(bytes.to_vec()), "ram:a.bin", false);
     if e.file().hex.is_none() { e.key(fmod(4, MOD_SHIFT)); }
     draw(&mut e, 80, 25);
     e
@@ -3821,10 +3825,10 @@ fn any_text_read_again_is_the_files() {
         let (head, tail) = (text(5000), text(5000));
         let whole = |middle: &[u8]| [&head[..], middle, &tail].concat();
         let (old, new) = (whole(&old), whole(&new));
-        let mut file = document::Document::new(old.clone(), "a.txt", false);
+        let mut file = document::Document::new(Buffer::new(old.clone()), "a.txt", false);
         let at = random(old.len() + 1);
         file.move_to(at, false);
-        assert_eq!(file.reread(&new).unwrap(), old != new, "{round}");
+        assert_eq!(file.reread(&Buffer::new(new.clone())).unwrap(), old != new, "{round}");
         assert_eq!(file.buffer.text(), new);
         assert!(file.cursor <= new.len() && (at >= head.len() || file.cursor == at || !head.is_char(at)), "{round}: {at} became {}", file.cursor);
         if old != new { file.buffer.undo().unwrap(); }
@@ -4895,7 +4899,7 @@ fn the_rows_of_any_text() {
     for round in 0..400 {
         let text: Vec<u8> = (0..random(120)).flat_map(|_| { let part = random(parts.len()); parts[part].iter().copied() }).collect();
         let (cols, height, tab) = (2 + random(30), 3 + random(12), [2, 4, 8][random(3)]);
-        let mut e = Editor::new(text.clone(), "ram:a.txt", false);
+        let mut e = Editor::new(Buffer::new(text.clone()), "ram:a.txt", false);
         (e.settings.wrap, e.settings.tab) = (true, tab);
         let width = cols - 1;
         let rows = e.file().rows_from(0, usize::MAX >> 1, width, tab);
@@ -5487,4 +5491,395 @@ fn a_text_that_cannot_be_changed_and_one_without_mistakes() {
     e.key(fmod(4, MOD_SHIFT));
     e.key(fmod(1, MOD_SHIFT));
     assert!(e.status().contains("DIALOG=NONE"));
+}
+
+// ---- encodings, line ends and the byte order mark (257-APP-0322) ----
+
+use charset::Charset;
+use forms::{Form, PLAIN};
+
+const STORY: &str = "Старый смотритель поднимался на маяк каждый вечер, когда солнце касалось воды.\r\nЛестница была крутая, ступени стёрлись, и он давно знал каждую из них.\r\n\r\nНочью пришёл туман: корабль шёл из-за мыса медленно, 12 узлов. Depth 40 m.\r\n";
+
+/// The bytes of a file with this text.
+fn in_charset(text: &str, charset: Charset, mark: bool) -> Vec<u8> {
+    let coder = charset.coder();
+    let mut bytes = if mark { charset.mark().to_vec() } else { Vec::new() };
+    for ch in text.chars() { let (some, len) = coder.bytes(ch).unwrap_or_else(|| panic!("{} lacks {ch:?}", charset.name())); bytes.extend_from_slice(&some[..len]); }
+    bytes
+}
+/// What a save writes.
+fn file_of(e: &mut Editor) -> Vec<u8> {
+    let mut out = Vec::new();
+    e.file_mut().buffer.write(&mut |at, part| { assert_eq!(at, out.len()); out.extend_from_slice(part); Ok(()) }, &mut |_, _| true).unwrap();
+    assert_eq!(e.file().buffer.raw().unwrap(), out);
+    out
+}
+fn form(e: &Editor) -> Form { e.file().buffer.form() }
+fn plain_or(charset: Charset, mark: bool) -> Form { Form { charset, mark, bytes: false } }
+
+#[test]
+fn each_encoding_gives_its_bytes_back() {
+    // Every byte of a page, every character of UTF-16 and UTF-8.
+    let every: Vec<u8> = (0..=255).collect();
+    for charset in [Charset::Windows1251, Charset::Koi8R, Charset::Cp866] {
+        let text = charset.whole(&every).unwrap();
+        assert_eq!((text.chars().count(), in_charset(&text, charset, false)), (256, every.clone()), "{charset:?}");
+        assert!(charset.coder().bytes('漢').is_none() && charset.coder().bytes('\u{FFFD}').is_none());
+        for byte in 0x80..=0xFF { if let Some(ch) = charset.letter(byte) { assert_eq!(charset.coder().bytes(ch), Some(([byte, 0, 0, 0], 1))); } }
+    }
+    let all: String = ('\0'..=char::MAX).collect();
+    for charset in [Charset::Utf8, Charset::Utf16Le, Charset::Utf16Be] { assert_eq!(charset.whole(&in_charset(&all, charset, false)).as_deref(), Some(&all[..]), "{charset:?}"); }
+    // Half of a pair, half of a character, the second half first.
+    for bad in [&b"a\0b"[..], &[0x3D, 0xD8], &[0x3D, 0xD8, 0x20, 0], &[0x00, 0xDE]] { assert_eq!(Charset::Utf16Le.whole(bad), None, "{bad:?}"); }
+    assert_eq!(Charset::Utf8.whole(b"a\xD0"), None);
+}
+
+#[test]
+fn a_file_in_another_encoding_is_known_by_its_words() {
+    let known = |bytes: &[u8]| Buffer::from(bytes.to_vec());
+    for charset in charset::ALL {
+        for text in [STORY, "Привет, мир! Как дела?", "ГЛАВА ПЕРВАЯ. НАЧАЛО ПУТИ", "а) цена: 120 руб.\nб) срок: 3 дня\n", "int main() { return 0; } // точка входа\n", "Имя;Город;Год\r\nАнна;Псков;1991\r\n"] {
+            let buffer = known(&in_charset(text, charset, false));
+            assert_eq!((buffer.form(), String::from_utf8(buffer.text()).unwrap()), (plain_or(charset, false), text.into()), "{charset:?} {text}");
+            assert!(!buffer.modified());
+        }
+        // A mark says it, whatever the text; it is not a part of it.
+        if charset.mark().is_empty() { continue; }
+        for text in ["", "x", "漢字", STORY] { let buffer = known(&in_charset(text, charset, true)); assert_eq!((buffer.form(), buffer.text()), (plain_or(charset, true), text.as_bytes().to_vec()), "{charset:?} {text}"); }
+    }
+    // What is not clear stays the bytes it is: UTF-8 with damage, Western and Chinese pages, a table of numbers, a program.
+    let mut damaged = STORY.as_bytes().to_vec();
+    damaged[7] = 0xFF;
+    let numbers: Vec<u8> = (0..500u16).flat_map(|n| (n * 37 % 9000).to_le_bytes()).collect();
+    for bytes in [&damaged[..], b"", b"plain", b"\xFF", b"caf\xE9 au lait, d\xE9j\xE0 vu, no\xEBl, gar\xE7on, \xEAtre\n", b"Gr\xFC\xDFe aus M\xFCnchen, sch\xF6ne Stra\xDFe, \xC4pfel\n", b"\xC4\xE3\xBA\xC3\xA3\xAC\xCA\xC0\xBD\xE7 \xCE\xD2\xC3\xC7\xBA\xDC\xBA\xC3\n",
+                  b"\x7FELF\x02\x01\x01\0\0\0\0\0\xE0\xE1\xE2\xE3", &numbers, b"\x01\x02\xEF\xF0\xE8\xE2\xE5\xF2 \xEC\xE8\xF0"] {
+        let buffer = known(bytes);
+        assert_eq!((buffer.form(), buffer.text()), (PLAIN, bytes.to_vec()), "{bytes:02X?}");
+    }
+}
+
+#[test]
+fn any_text_in_any_encoding_is_changed_and_saved_in_it() {
+    let mut random = dice(0x2570_3220);
+    let letters: Vec<char> = "абвгдежзийклмнопрстуфхцчшщъыьэюяАБВЯёЁ abc.,\t\n№".chars().collect();
+    for round in 0..600 {
+        let (charset, mark) = (charset::ALL[random(6)], random(2) == 0);
+        let mark = mark && !charset.mark().is_empty();
+        let letters: Vec<char> = letters.iter().copied().filter(|&ch| charset.coder().bytes(ch).is_some()).chain((charset.unit() == 2 || charset == Charset::Utf8).then_some('🦀')).collect();
+        let words: Vec<&str> = STORY.split_inclusive([' ', '\n']).collect();
+        let start: String = (0..5 + random(60)).map(|_| words[random(words.len())]).collect();
+        let bytes = in_charset(&start, charset, mark);
+        let mut e = Editor::new(bytes.clone(), "a.txt", false);
+        assert_eq!((text(&e), form(&e)), (start.clone(), plain_or(charset, mark)), "round {round}");
+        assert_eq!(file_of(&mut e), bytes, "round {round}");
+        // Changed at places that are characters, looked at in hex between.
+        let mut now: Vec<char> = start.chars().collect();
+        for _ in 0..1 + random(6) {
+            let (from, count, new) = (random(now.len() + 1), random(20), { let most = 1 + random(20); (0..random(most)).map(|_| letters[random(letters.len())]).collect::<String>() });
+            let to = (from + count).min(now.len());
+            let at = |index: usize| now[..index].iter().map(|ch| ch.len_utf8()).sum::<usize>();
+            let (start, end) = (at(from), at(to));
+            e.file_mut().buffer.replace(start, end, new.as_bytes()).unwrap();
+            now.splice(from..to, new.chars());
+            if random(3) == 0 {
+                e.file_mut().move_to(start, false);
+                let (before, changed) = (text(&e), e.file().buffer.modified());
+                e.key(fmod(4, MOD_SHIFT));
+                assert_eq!((e.file().buffer.text(), e.file().hex.is_some(), form(&e)), (in_charset(&before, charset, mark), true, Form { bytes: !plain_or(charset, mark).plain(), ..plain_or(charset, mark) }), "round {round}");
+                assert_eq!(e.file().buffer.modified(), changed);
+                e.key(fmod(4, MOD_SHIFT));
+                assert_eq!((text(&e), e.file().cursor, e.file().hex.is_some(), form(&e)), (before, start, false, plain_or(charset, mark)), "round {round}");
+                assert_eq!(e.file().buffer.modified(), changed);
+            }
+        }
+        let now: String = now.into_iter().collect();
+        assert_eq!((text(&e), file_of(&mut e)), (now.clone(), in_charset(&now, charset, mark)), "round {round}");
+        check_lines(&e.file().buffer);
+        while e.file().buffer.undoable(false) { e.key(ctrl('u')); }
+        assert_eq!((text(&e), file_of(&mut e), e.file().buffer.modified()), (start, bytes, false), "round {round}");
+        while e.file().buffer.undoable(true) { e.key(ctrl('y')); }
+        assert_eq!((text(&e), form(&e)), (now, plain_or(charset, mark)), "round {round}");
+    }
+}
+
+#[test]
+fn bytes_of_an_encoded_file_changed_in_hex() {
+    let mut e = Editor::new(in_charset("Смотритель поднимался на маяк.\n", Charset::Windows1251, false), "a.txt", false);
+    draw(&mut e, 80, 25);
+    e.file_mut().move_to("Смотр".len(), false);
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!((e.file().cursor, e.file().buffer.len(), e.file().buffer.modified()), (5, 31, false));
+    // Its letters stand at the right.
+    let (screen, ..) = draw(&mut e, 100, 25);
+    assert!(screen[1].contains("D1 EC EE F2") && screen[1].contains("Смотритель·подни") || screen[1].contains("Смотритель подни"), "{}", screen[1]);
+    typed(&mut e, "c8");
+    // Among the letters one typed is the byte it has there.
+    e.key(code(KEY_TAB));
+    typed(&mut e, "Т漢");
+    assert_eq!((told(&e), e.file().cursor), ("There is no “漢” in Windows-1251", 7));
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!((text(&e), form(&e), e.file().buffer.modified()), ("СмотрИТель поднимался на маяк.\n".into(), plain_or(Charset::Windows1251, false), true));
+    // The steps are taken back one after another, each with its view.
+    e.key(ctrl('u'));
+    e.key(ctrl('u'));
+    assert!(e.file().hex.is_some() && form(&e).bytes);
+    e.key(ctrl('u'));
+    e.key(ctrl('u'));
+    assert_eq!((text(&e), e.file().hex.is_some(), e.file().buffer.modified()), ("Смотритель поднимался на маяк.\n".into(), false, false));
+    e.key(ctrl('y'));
+    assert!(e.file().hex.is_some());
+    // Two bytes to a character: without one of them it is no text any more, and its bytes are what is shown.
+    let mut e = Editor::new(in_charset("Туман над морем.\n", Charset::Utf16Le, true), "a.txt", false);
+    draw(&mut e, 80, 25);
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!(e.file().buffer.bytes(0, 4), [0xFF, 0xFE, 0x22, 0x04]);
+    e.key(code(KEY_DELETE));
+    let left = e.file().buffer.text();
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!((e.file().buffer.text(), form(&e), e.file().hex.is_some()), (left, PLAIN, false));
+    assert_eq!(e.notice.as_deref(), Some("These bytes are no longer UTF-16 LE with a BOM: they are shown as they are"));
+    e.key(ctrl('u'));
+    assert!(e.file().hex.is_some() && form(&e).bytes);
+    // A read-only file is looked at too.
+    let mut e = Editor::new(in_charset(STORY, Charset::Cp866, false), "a.txt", true);
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!(e.file().buffer.len(), STORY.chars().count());
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!((text(&e), e.file().buffer.modified()), (STORY.into(), false));
+}
+
+#[test]
+fn a_table_of_the_old_days_is_known_by_its_few_words() {
+    let line = |left: char, across: char, right: char| format!("{left}{}{right}\r\n", String::from(across).repeat(60));
+    let text = line('╔', '═', '╗') + "║ Наименование           │ Цена      │ Остаток             ║\r\n" + &line('╟', '─', '╢') + "║ Гвозди                 │ 12        │ 400                 ║\r\n"
+        + &(line('╟', '─', '╢') + "║                        │           │                     ║\r\n").repeat(10) + &line('╚', '═', '╝');
+    for charset in [Charset::Cp866, Charset::Koi8R] {
+        let bytes = in_charset(&text, charset, false);
+        let mut e = Editor::new(bytes.clone(), "a.txt", false);
+        assert_eq!((form(&e), self::text(&e) == text), (plain_or(charset, false), true), "{charset:?}");
+        assert_eq!(file_of(&mut e), bytes);
+    }
+}
+
+fn encoding(e: &mut Editor, down: usize) -> Vec<String> {
+    chosen(e, "Encoding");
+    assert!(e.status().contains("DIALOG=ENCODING"), "{}", e.status());
+    e.key(code(KEY_HOME));
+    for _ in 0..down { e.key(code(KEY_DOWN)); }
+    draw(e, 100, 30).0
+}
+fn told(e: &Editor) -> &str { e.notice.as_deref().unwrap_or("") }
+
+#[test]
+fn an_encoding_is_chosen_by_what_the_text_looks_like() {
+    // Too short to be sure of: it is opened as bytes of UTF-8 with damage.
+    let bytes = in_charset("ab\nЯ + 1\n", Charset::Cp866, false);
+    let mut e = Editor::new(bytes.clone(), "a.txt", false);
+    assert_eq!((form(&e), &e.file().buffer.text()), (PLAIN, &bytes));
+    let screen = encoding(&mut e, 5);
+    // The line with the letter, as each encoding has it.
+    for row in ["*  UTF-8         \u{FFFD} + 1", "   Windows-1251  џ + 1", "   KOI8-R        ÷ + 1", "   CP866         Я + 1"] { assert!(screen_has(&screen, row), "{row}: {screen:#?}"); }
+    e.key(enter());
+    assert_eq!((text(&e), form(&e), e.file().buffer.modified(), told(&e)), ("ab\nЯ + 1\n".into(), plain_or(Charset::Cp866, false), false, "Read as CP866; Ctrl+U takes it back"));
+    assert!(e.status().contains(" CHARSET=CP866") && draw(&mut e, 80, 25).0[0].contains("CP866 LF"), "{}", e.status());
+    assert_eq!(file_of(&mut e), bytes);
+    // Another one after it, and the first again: the bytes are the same all along.
+    encoding(&mut e, 3);
+    e.key(enter());
+    assert_eq!((text(&e), form(&e), e.file().buffer.modified()), ("ab\nџ + 1\n".into(), plain_or(Charset::Windows1251, false), false));
+    encoding(&mut e, 0);
+    e.key(enter());
+    assert_eq!((e.file().buffer.text(), form(&e)), (bytes.clone(), PLAIN));
+    encoding(&mut e, 0);
+    e.key(enter());
+    assert_eq!(told(&e), "It is read as UTF-8 already");
+    e.key(ctrl('u'));
+    e.key(ctrl('u'));
+    assert_eq!((text(&e), form(&e), e.file().buffer.modified()), ("ab\nЯ + 1\n".into(), plain_or(Charset::Cp866, false), false));
+    // Nine bytes are not pairs.
+    encoding(&mut e, 1);
+    e.key(enter());
+    assert_eq!((told(&e), form(&e)), ("It is not in UTF-16 LE: some of its bytes are no characters there", plain_or(Charset::Cp866, false)));
+    // What was typed is read with the rest.
+    typed(&mut e, "Ю");
+    encoding(&mut e, 3);
+    e.key(enter());
+    assert!(text(&e).contains('ћ') && e.file().buffer.modified(), "{}", text(&e));
+    // Esc leaves it; a click on a row reads it so.
+    encoding(&mut e, 4);
+    e.key(code(KEY_ESC));
+    assert!(e.status().contains("DIALOG=NONE") && form(&e).charset == Charset::Windows1251);
+    let screen = encoding(&mut e, 0);
+    let row = screen.iter().position(|line| line.contains(" CP866 ")).unwrap();
+    e.pointer(50, row, POINTER_LEFT as u8, 0);
+    assert_eq!(form(&e).charset, Charset::Cp866);
+}
+
+#[test]
+fn a_text_is_saved_in_another_encoding() {
+    let start = "Смотритель поднимался на маяк.\nТуман — и «Колокол».\n";
+    let mut e = Editor::new(start.as_bytes().to_vec(), "a.txt", false);
+    draw(&mut e, 80, 25);
+    let mut into = |e: &mut Editor, down: usize, key: Key| { encoding(e, down); e.key(key); (e.file().buffer.modified(), told(e).to_string()) };
+    assert_eq!(into(&mut e, 3, f(2)), (true, "F2 saves it as Windows-1251".into()));
+    assert_eq!((text(&e), file_of(&mut e)), (start.into(), in_charset(start, Charset::Windows1251, false)));
+    assert_eq!(e.key(f(2)), Outcome::Save("a.txt".into()));
+    e.saved("a.txt", Ok(10));
+    // UTF-16 with its mark, and without.
+    assert_eq!(into(&mut e, 1, f(2)), (true, "F2 saves it as UTF-16 LE with a BOM".into()));
+    assert_eq!(file_of(&mut e), in_charset(start, Charset::Utf16Le, true));
+    assert!(encoding(&mut e, 1).iter().any(|line| line.contains("*+ UTF-16 LE")));
+    e.key(code(KEY_ESC));
+    assert_eq!(into(&mut e, 0, f(3)), (true, "F2 saves it as UTF-16 LE".into()));
+    assert_eq!(file_of(&mut e), in_charset(start, Charset::Utf16Le, false));
+    assert_eq!(into(&mut e, 0, f(2)).1, "F2 saves it as UTF-8");
+    assert_eq!(into(&mut e, 0, f(3)).1, "F2 saves it as UTF-8 with a BOM");
+    assert_eq!(file_of(&mut e), in_charset(start, Charset::Utf8, true));
+    assert!(draw(&mut e, 80, 25).0[0].contains("UTF-8 BOM LF"));
+    assert_eq!(into(&mut e, 0, f(2)).1, "It is saved as UTF-8 with a BOM already");
+    // Each of them is a step of undo; the saved one is not modified.
+    for _ in 0..4 { e.key(ctrl('u')); }
+    assert_eq!((form(&e), e.file().buffer.modified()), (plain_or(Charset::Windows1251, false), false));
+    assert_eq!(into(&mut e, 0, f(3)).1, "There is no BOM in Windows-1251");
+    // Among bytes and in a file that cannot be changed it is refused.
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!(into(&mut e, 5, f(2)).1, "This is done in the text: Shift+F4 shows it");
+    let mut e = Editor::new(b"abc\n".to_vec(), "a.txt", true);
+    assert_eq!(into(&mut e, 5, f(2)).0, false);
+    assert_eq!(form(&e), PLAIN);
+}
+
+#[test]
+fn characters_that_an_encoding_lacks_are_asked_about() {
+    let start = "Смотритель поднимался на маяк.\nТуман — и «Колокол».\n";
+    let mut e = Editor::new(start.as_bytes().to_vec(), "a.txt", false);
+    draw(&mut e, 80, 25);
+    encoding(&mut e, 5);
+    e.key(f(2));
+    assert_eq!(told(&e), "CP866 lacks 3 of its characters, the first in line 2");
+    // F2 does not lose them.
+    assert_eq!(e.key(f(2)), Outcome::Redraw);
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(e.status().contains("DIALOG=LACKING") && screen_has(&screen, "Line 2 has “—” (U+2014), and 2 more.") && screen_has(&screen, "There is no such thing in CP866."), "{screen:#?}");
+    e.key(code(KEY_RIGHT));
+    e.key(enter());
+    assert_eq!((e.file().cursor, e.status().contains("DIALOG=NONE")), (start.find('—').unwrap(), true));
+    // The bytes cannot be shown either.
+    e.key(fmod(4, MOD_SHIFT));
+    assert!(e.file().hex.is_none() && told(&e).contains("lacks"), "{}", told(&e));
+    e.key(f(2));
+    e.key(code(KEY_ESC));
+    assert_eq!((form(&e).charset, e.status().contains("DIALOG=NONE")), (Charset::Cp866, true));
+    // Asked at the end too, and saved in UTF-8 before it.
+    typed(&mut e, "x");
+    e.key(f(10));
+    assert!(e.status().contains("DIALOG=UNSAVED"), "{}", e.status());
+    assert_eq!(e.key(enter()), Outcome::Redraw);
+    assert!(e.status().contains("DIALOG=LACKING"));
+    assert_eq!(e.key(enter()), Outcome::Save("a.txt".into()));
+    assert_eq!((form(&e), file_of(&mut e)), (PLAIN, start.replace('—', "x—").into_bytes()));
+    assert_eq!(e.saved("a.txt", Ok(10)), Outcome::Quit);
+    // A byte that is no character is lacked by all.
+    let mut e = Editor::new(b"ab\xFFc\n".to_vec(), "a.txt", false);
+    encoding(&mut e, 1);
+    e.key(f(2));
+    e.key(f(2));
+    assert!(screen_has(&draw(&mut e, 80, 25).0, "Line 1 has a byte that is no character."));
+}
+
+#[test]
+fn line_ends_are_turned() {
+    let mut e = Editor::new(b"one\r\ntwo\nthree\r\nfour".to_vec(), "a.txt", false);
+    draw(&mut e, 80, 25);
+    e.file_mut().move_to(6, false);
+    chosen(&mut e, "Line ends");
+    assert_eq!((text(&e).as_str(), e.file().cursor, told(&e)), ("one\ntwo\nthree\nfour", 5, "2 lines changed to LF"));
+    chosen(&mut e, "Line ends");
+    assert_eq!((text(&e).as_str(), told(&e)), ("one\r\ntwo\r\nthree\r\nfour", "3 lines changed to CRLF"));
+    e.key(ctrl('u'));
+    e.key(ctrl('u'));
+    assert_eq!((text(&e).as_str(), e.file().buffer.modified()), ("one\r\ntwo\nthree\r\nfour", false));
+    let mut e = Editor::new(b"one".to_vec(), "a.txt", false);
+    draw(&mut e, 80, 25);
+    chosen(&mut e, "Line ends");
+    assert_eq!((text(&e).as_str(), told(&e)), ("one", "There is one line, without an end"));
+    // Any text: as a plain list of lines has it.
+    let mut random = dice(0x2570_3221);
+    for round in 0..300 {
+        let start: Vec<u8> = (0..random(60)).map(|_| b"a\r\n\n\r\nb"[random(7)]).collect();
+        let mut e = Editor::new(Buffer::new(start.clone()), "a.txt", false);
+        let crlf = !start.split(|&b| b == b'\n').next().unwrap().ends_with(b"\r") || !start.contains(&b'\n');
+        let mut lines: Vec<Vec<u8>> = start.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect();
+        let last = lines.pop().unwrap();
+        let wanted: Vec<u8> = lines.into_iter().flat_map(|mut line| { if line.last() == Some(&b'\r') { line.pop(); } line.extend_from_slice(if crlf { b"\r\n" } else { b"\n" }); line }).chain(last).collect();
+        e.file_mut().turn_ends().unwrap();
+        assert_eq!(e.file().buffer.text(), wanted, "{round}: {start:?}");
+        check_lines(&e.file().buffer);
+    }
+}
+
+#[test]
+fn files_in_other_encodings_are_searched_and_kept_as_they_are() {
+    let mut disk = tree(&[("d/a.txt", "маяк\n")]);
+    disk.files.push(("d/b.txt".into(), in_charset(STORY, Charset::Windows1251, false)));
+    disk.files.push(("d/c.txt".into(), in_charset(STORY, Charset::Utf16Le, true)));
+    disk.files.push(("d/d.bin".into(), b"\x01\0\xD0\xBC\xD0\xB0\xD1\x8F\xD0\xBA".to_vec()));
+    let found = searched(&mut disk, query("маяк", false), "", "d");
+    assert_eq!(places(&found).iter().map(|place| &place[..9]).collect::<Vec<_>>(), ["d/a.txt:1", "d/b.txt:1", "d/c.txt:1"]);
+    assert_eq!(found.told(), "3 lines in 3 of 3 files; 1 not text");
+    // A text not saved comes back with its encoding.
+    let bytes = in_charset(STORY, Charset::Windows1251, false);
+    let mut own = Kept::default();
+    let mut e = run(&bytes, "data/a.txt", 1);
+    kept_now(&mut e, 0, &mut own);
+    e.file_mut().move_to(0, false);
+    typed(&mut e, "Ю");
+    encoding(&mut e, 5);
+    e.key(f(2));
+    for now in [1000, 5000, 9000, 13_000, 20_000] { for _ in 0..50 { kept_now(&mut e, now, &mut own); } }
+    assert_eq!(own.files.len(), 1);
+    let mut e = run(&bytes, "data/a.txt", 2);
+    own.fresh = false;
+    for _ in 0..3 { kept_now(&mut e, 0, &mut own); }
+    assert!(dialog_of(&e).contains("KEPT"), "{}", e.status());
+    e.key(enter());
+    kept_now(&mut e, 10, &mut own);
+    assert_eq!((form(&e), file_of(&mut e)), (plain_or(Charset::Cp866, false), in_charset(&("Ю".to_string() + STORY), Charset::Cp866, false)));
+    e.key(ctrl('u'));
+    assert_eq!((form(&e), file_of(&mut e), e.file().buffer.modified()), (plain_or(Charset::Windows1251, false), bytes, false));
+}
+
+#[test]
+fn a_file_that_changed_its_encoding_is_read_again() {
+    let mut disk = Others::default();
+    let (one, two) = (in_charset(STORY, Charset::Windows1251, false), in_charset(STORY, Charset::Koi8R, false));
+    let mut e = Editor::new(one.clone(), "a.txt", false);
+    disk.write("a.txt", &one);
+    disk.settle(&mut e, 0);
+    e.file_mut().move_to(STORY.find("Ночью").unwrap(), false);
+    let at = e.file().cursor;
+    disk.write("a.txt", &two);
+    disk.settle(&mut e, 5000);
+    assert_eq!((text(&e), form(&e), e.file().cursor, e.file().buffer.modified()), (STORY.into(), plain_or(Charset::Koi8R, false), at, false));
+    // Among its bytes, those of the new one.
+    e.key(fmod(4, MOD_SHIFT));
+    disk.write("a.txt", &one);
+    disk.settle(&mut e, 10_000);
+    assert_eq!((e.file().buffer.text(), form(&e), e.file().hex.is_some()), (one, Form { charset: Charset::Windows1251, mark: false, bytes: true }, true));
+    e.key(fmod(4, MOD_SHIFT));
+    assert_eq!((text(&e), e.file().buffer.modified()), (STORY.into(), false));
+}
+
+#[test]
+fn a_marked_text_with_broken_bytes_is_saved_as_it_was() {
+    let file = b"\xEF\xBB\xBFone \xFF\xD0 two\r\n".to_vec();
+    let mut e = Editor::new(file.clone(), "a.txt", false);
+    assert_eq!((form(&e).name(), file_of(&mut e)), (String::from("UTF-8 with a BOM"), file.clone()));
+    typed(&mut e, "Ж");
+    assert_eq!((file_of(&mut e), e.file().buffer.lacking()), ([&file[..3], "Ж".as_bytes(), &file[3..]].concat(), None));
+    // The bytes and the text again, and a mark taken away.
+    e.key(fmod(4, MOD_SHIFT));
+    e.key(fmod(4, MOD_SHIFT));
+    e.file_mut().write_as(PLAIN).unwrap();
+    assert_eq!(file_of(&mut e), ["Ж".as_bytes(), &file[3..]].concat());
 }

@@ -2,7 +2,7 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-3.11, MC-12.3
 
-The second part of the seventh step of [257](../issues/257-full-text-editor.md): "a jump to a line from `grep -n`'s or a compiler's output".
+The second part of the seventh step of [257](257-full-text-editor.done): "a jump to a line from `grep -n`'s or a compiler's output".
 
 ## Problem
 

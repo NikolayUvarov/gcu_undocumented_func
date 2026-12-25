@@ -10,9 +10,9 @@ pub type Command = (usize, usize);
 
 /// Their names in the settings, as the menus have them.
 pub const NAMES: [&[&str]; 7] = [
-    &["open", "save", "save-as", "read-again", "open-files", "last-files", "not-saved", "versions", "close", "quit"],
+    &["open", "save", "save-as", "read-again", "open-files", "last-files", "not-saved", "versions", "encoding", "close", "quit"],
     &["undo", "redo", "cut", "copy", "paste", "select-all", "capitals", "small-letters", "one-more", "all-alike", "by-lines", "columns"],
-    &["indent", "unindent", "comment", "duplicate", "delete-lines", "move-up", "move-down", "join", "sort", "sort-backwards", "unrepeat", "trim"],
+    &["indent", "unindent", "comment", "duplicate", "delete-lines", "move-up", "move-down", "join", "sort", "sort-backwards", "unrepeat", "trim", "line-ends"],
     &["find", "find-next", "find-previous", "replace", "go-to-line", "find-in-files", "lines-found", "bracket", "outline", "file-named", "check-spelling"],
     &["split", "other-pane", "next-file", "previous-file", "hex", "wrap", "mark-words"],
     &["record", "play", "play-times", "play-to-end", "keep-macro", "macros"],

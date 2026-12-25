@@ -1,5 +1,6 @@
 //! The encodings of a text (266-APP-0274): UTF-8, UTF-16, and the three code pages Russian texts were written in, guessed
-//! from the bytes and decoded. No system calls: tested on the host by tests/read_host.rs.
+//! from the bytes, decoded, and written again (257-APP-0322). No system calls: tested on the host by tests/read_host.rs and
+//! tests/edit_host.rs.
 use alloc::string::String;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,13 @@ const CP_866: &str = "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬ
 
 /// What a capital counts less than a small letter: a page's small letters are another's capitals.
 const CAPITAL: i32 = 8;
+/// What a character of a text in Russian is worth in `likeness`: 55 on average. In a hundred of them it is no less than the second
+/// number, and Hebrew, Greek or Japanese read by a Russian page gives less (knowledge/42).
+/// Any letter gives `ANY` or more in a wrong page as well.
+const LONG: usize = 100;
+const ANY: i64 = 25;
+const LIKELY: i64 = 30;
+const SURE: i64 = 42;
 /// How often each letter from а to я is met in Russian, in thousandths.
 const OFTEN: [i32; 32] = [80, 16, 45, 17, 30, 85, 9, 17, 74, 12, 35, 44, 32, 67, 110, 28, 47, 55, 63, 26, 3, 10, 5, 14, 7, 4, 1, 19, 17, 3, 6, 20];
 
@@ -58,6 +66,85 @@ impl Charset {
         if bytes.len() % 2 != 0 { text.push(LOST); }
         text
     }
+
+    /// The character of one byte from 0x80 on, in an encoding where each has its own.
+    pub fn letter(self, byte: u8) -> Option<char> {
+        let text = match self { Charset::Windows1251 => WINDOWS_1251, Charset::Koi8R => KOI8_R, Charset::Cp866 => CP_866, _ => return None };
+        text.chars().nth((byte as usize).checked_sub(0x80)?).filter(|&ch| ch != LOST)
+    }
+
+    /// The mark that a text in this encoding may begin with.
+    pub fn mark(self) -> &'static [u8] {
+        match self { Charset::Utf8 => &[0xEF, 0xBB, 0xBF], Charset::Utf16Le => &[0xFF, 0xFE], Charset::Utf16Be => &[0xFE, 0xFF], _ => &[] }
+    }
+
+    // The same with a character for each byte, so that all of them can be written back: the one that Windows-1251 leaves out is a
+    // control sign, as browsers have it.
+    fn full(self) -> Option<[char; 128]> { self.page().map(|page| page.map(|ch| if ch == LOST { '\u{98}' } else { ch })) }
+
+    /// The characters of `bytes` one after another, each with how many bytes it took; none for bytes that stand for nothing.
+    pub fn letters(self, bytes: &[u8]) -> impl Iterator<Item = (Option<char>, usize)> + '_ {
+        let (page, mut at) = (self.full(), 0);
+        core::iter::from_fn(move || {
+            let rest = bytes.get(at..).filter(|rest| !rest.is_empty())?;
+            let unit = |index: usize| rest.get(2 * index..2 * index + 2).map(|two| { let two = [two[0], two[1]]; if self == Charset::Utf16Be { u16::from_be_bytes(two) } else { u16::from_le_bytes(two) } });
+            let (ch, len) = match (&page, self) {
+                (Some(page), _) => (if rest[0] < 0x80 { Some(rest[0] as char) } else { Some(page[rest[0] as usize - 0x80]) }, 1),
+                (None, Charset::Utf8) => {
+                    let start = &rest[..rest.len().min(4)];
+                    let good = match core::str::from_utf8(start) { Ok(text) => text, Err(error) => core::str::from_utf8(&start[..error.valid_up_to()]).unwrap_or("") };
+                    good.chars().next().map_or((None, 1), |ch| (Some(ch), ch.len_utf8()))
+                }
+                _ => match (unit(0), unit(1)) {
+                    (Some(high @ 0xD800..=0xDBFF), Some(low @ 0xDC00..=0xDFFF)) => (char::from_u32(0x10000 + ((high as u32 & 0x3FF) << 10) + (low as u32 & 0x3FF)), 4),
+                    (Some(one), _) => (char::from_u32(one as u32), 2),
+                    (None, _) => (None, 1),
+                },
+            };
+            at += len;
+            Some((ch, len))
+        })
+    }
+
+    /// The text of `bytes`, if all of them stand for something, so that the text gives the same ones back; none too without
+    /// memory for it.
+    pub fn whole(self, bytes: &[u8]) -> Option<String> {
+        let mut len = 0;
+        for (ch, _) in self.letters(bytes) { len += ch?.len_utf8(); }
+        let mut text = String::new();
+        text.try_reserve_exact(len).ok()?;
+        text.extend(self.letters(bytes).filter_map(|(ch, _)| ch));
+        Some(text)
+    }
+
+    pub fn coder(self) -> Coder {
+        let mut page = [(LOST, 0); 128];
+        if let Some(chars) = self.full() { for (index, (to, ch)) in page.iter_mut().zip(chars).enumerate() { *to = (ch, 0x80 + index as u8); } }
+        page.sort_unstable();
+        Coder { charset: self, page }
+    }
+}
+
+/// Writes characters in an encoding.
+pub struct Coder { charset: Charset, page: [(char, u8); 128] }
+
+impl Coder {
+    /// The bytes of `ch` and how many they are; none if the encoding does not have it.
+    pub fn bytes(&self, ch: char) -> Option<([u8; 4], usize)> {
+        let mut out = [0; 4];
+        let len = match self.charset {
+            Charset::Utf8 => ch.encode_utf8(&mut out).len(),
+            Charset::Utf16Le | Charset::Utf16Be => {
+                let mut units = [0; 2];
+                let count = ch.encode_utf16(&mut units).len();
+                for (to, unit) in out.chunks_exact_mut(2).zip(&units[..count]) { to.copy_from_slice(&if self.charset == Charset::Utf16Le { unit.to_le_bytes() } else { unit.to_be_bytes() }); }
+                2 * count
+            }
+            _ if ch.is_ascii() => { out[0] = ch as u8; 1 }
+            _ => { out[0] = self.page[self.page.binary_search_by_key(&ch, |&(own, _)| own).ok()?].1; 1 }
+        };
+        Some((out, len))
+    }
 }
 
 /// The bytes of a mark at the start that says the encoding.
@@ -81,11 +168,48 @@ pub fn guess(bytes: &[u8]) -> Charset {
     let Some(first) = bytes.iter().position(|&b| b >= 0x80) else { return Charset::Utf8 };
     let looked = &bytes[first..bytes.len().min(first + LOOKED)];
     if is_utf8(looked) { return Charset::Utf8; }
-    PAGES.into_iter().max_by_key(|page| (page.page().map_or(i64::MIN, |chars| likeness(looked, &chars)), core::cmp::Reverse(*page as u8))).unwrap_or(Charset::Utf8)
+    PAGES.into_iter().max_by_key(|page| (page.page().map_or(i64::MIN, |chars| { let (score, counted) = likeness(looked, &chars); score - counted as i64 * ANY }), core::cmp::Reverse(*page as u8))).unwrap_or(Charset::Utf8)
+}
+
+/// The encoding of a file's bytes, the length of its mark and the text after that, if it is a text in another one than UTF-8:
+/// one with a mark, or one without that reads as words and signs. Each byte stands for something in it.
+pub fn other(bytes: &[u8]) -> Option<(Charset, usize, String)> {
+    match mark(bytes) {
+        Some((Charset::Utf8, _)) => return None,
+        Some((charset, skipped)) => return charset.whole(&bytes[skipped..]).filter(|text| !text.contains('\0')).map(|text| (charset, skipped, text)),
+        None => {}
+    }
+    let paired = bytes[..bytes.len().min(4096)].contains(&0);
+    if !paired && core::str::from_utf8(bytes).is_ok() { return None; }
+    let charset = guess(bytes);
+    if charset == Charset::Utf8 || paired != (charset.unit() == 2) { return None; }
+    // UTF-8 with some damage is not another encoding.
+    if !paired && { let (whole, broken) = sequences(bytes); whole > broken } { return None; }
+    // Of a table or a program some byte is a sign that no text has.
+    let sign = |ch: char| ch < ' ' && !matches!(ch, '\t' | '\n' | '\x0B' | '\x0C' | '\r' | '\x1A' | '\x1B') || ch == '\x7F';
+    let text = charset.whole(bytes).filter(|text| !text.contains(sign))?;
+    let sure = if paired {
+        // Numbers of two bytes give characters of every script.
+        let (known, all) = text.chars().fold((0, 0), |(known, all), ch| (known + (ch < '\u{530}' || ('\u{2000}'..'\u{2200}').contains(&ch)) as usize, all + 1));
+        all >= 8 && known * 8 >= all * 7 && text.contains([' ', '\n'])
+    } else {
+        // Western letters read by a Russian page stand among Latin ones, and Chinese ones give capitals inside of words.
+        let (mut own, mut mixed, mut longer) = (0, 0, false);
+        for word in text.split(|ch: char| !ch.is_alphabetic()).filter(|word| !word.is_ascii()) {
+            let inside = word.chars().zip(word.chars().skip(1)).any(|(one, next)| one.is_lowercase() && next.is_uppercase());
+            if !inside && word.chars().all(|ch| ('\u{400}'..'\u{500}').contains(&ch)) { own += 1; longer |= word.chars().nth(1).is_some(); } else { mixed += 1; }
+        }
+        let first = bytes.iter().position(|&byte| byte >= 0x80)?;
+        let (score, counted) = likeness(&bytes[first..bytes.len().min(first + LOOKED)], &charset.page()?);
+        longer && own > 4 * mixed && score > counted as i64 * if counted < LONG { LIKELY } else { SURE }
+    };
+    sure.then_some((charset, 0, text))
 }
 
 // UTF-8, or UTF-8 with a little damage: a code page gives next to no whole sequences.
-fn is_utf8(mut bytes: &[u8]) -> bool {
+fn is_utf8(bytes: &[u8]) -> bool { let (whole, broken) = sequences(bytes); broken == 0 || whole > broken * 10 }
+// How many characters of several bytes there are, and how many places where the bytes are none.
+fn sequences(mut bytes: &[u8]) -> (usize, usize) {
     let (mut whole, mut broken) = (0usize, 0usize);
     loop {
         let (good, next) = match core::str::from_utf8(bytes) {
@@ -97,17 +221,23 @@ fn is_utf8(mut bytes: &[u8]) -> bool {
             }
         };
         whole += good.chars().filter(|ch| !ch.is_ascii()).count();
-        let Some(next) = next else { return whole > broken * 10 };
+        let Some(next) = next else { return (whole, broken) };
         broken += 1;
         bytes = next;
     }
 }
 
-// How much `bytes` read by `page` look like Russian: its common letters, capitals only where a word begins.
-fn likeness(bytes: &[u8], page: &[char; 128]) -> i64 {
-    let (mut score, mut in_word) = (0i64, false);
-    for &byte in bytes {
-        let ch = if byte < 0x80 { byte as char } else { page[byte as usize - 0x80] };
+// How much `bytes` read by `page` look like Russian: its common letters, capitals only where a word begins. And how many
+// characters that says: those of ASCII say nothing, nor do the lines of a table.
+fn likeness(bytes: &[u8], page: &[char; 128]) -> (i64, usize) {
+    let (mut score, mut counted, mut in_word) = (0i64, 0, false);
+    let read = |byte: u8| if byte < 0x80 { byte as char } else { page[byte as usize - 0x80] };
+    for (at, &byte) in bytes.iter().enumerate() {
+        let ch = read(byte);
+        // A line drawn goes on, or has a blank beside it, and no letter.
+        let beside = [at.checked_sub(1), Some(at + 1)].map(|at| at.and_then(|at| bytes.get(at)).map_or(b' ', |&other| other));
+        let drawn = ('\u{2500}'..'\u{25A0}').contains(&ch) && !beside.iter().any(|&other| read(other).is_alphabetic()) && beside.iter().any(|&other| other <= b' ' || other == byte);
+        if drawn || at >= 2 && bytes[at - 2..at] == [byte; 2] { in_word = false; continue; }
         let worth = |of: char| OFTEN[(of as u32 - 'а' as u32) as usize];
         let (gain, letter) = match ch {
             'а'..='я' => (worth(ch), true),
@@ -118,8 +248,9 @@ fn likeness(bytes: &[u8], page: &[char; 128]) -> i64 {
             _ => (-20, false),
         };
         score += gain as i64;
+        counted += (byte >= 0x80) as usize;
         in_word = letter;
     }
-    score
+    (score, counted)
 }
 

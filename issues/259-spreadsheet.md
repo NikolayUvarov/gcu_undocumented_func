@@ -112,4 +112,4 @@
 
 ## Related
 
-[258](258-wysiwyg-document-editor.md) (a table or a sheet in a document), [257](257-full-text-editor.md) (CSV in the text editor).
+[258](258-wysiwyg-document-editor.md) (a table or a sheet in a document), [257](../issues-done/257-full-text-editor.done) (CSV in the text editor).

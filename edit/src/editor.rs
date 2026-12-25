@@ -1,13 +1,15 @@
 //! The editor: its open files in one pane or two, keys (docs/tools §4.2), dialogs and drawing. It does no I/O: files and
 //! directories are asked of the program with an `Outcome`, which reports back with `saved`, `open`, `listed` or `refused`.
 use crate::abi::{KEY_DELETE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, MOD_ALT, MOD_CTRL, MOD_SHIFT, POINTER_LEFT, KEY_RIGHT};
-use crate::buffer::{Buffer, Refused, Spot};
+use crate::buffer::{Buffer, Refused, Spot, LIMIT};
+use crate::charset::{self, Charset};
 use crate::cursors::MOST;
 use crate::chooser::{parent, same, Chooser, Chosen, Entry};
 use crate::commands::{self, Does};
 use crate::document::{Changed, Document};
 use crate::across::{Across, Files, State};
 use crate::find::{self, Asking, Finder, Purpose, Query, Told, ANSWERS};
+use crate::forms::{preview, Form, Lacking, PLAIN};
 use crate::hex::Move;
 use crate::macros::{self, Macros};
 use crate::named::{self, Named};
@@ -60,6 +62,8 @@ pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, 
                   /** How many times a macro is played, the name for it, and those that have one (257-APP-0317). */ Times(InputLine), Name(InputLine), Macros(ListState),
                   /** The functions, types and headings of the file shown (257-APP-0319). */ Outline(Outline),
                   /** A word that is not in the dictionaries (257-APP-0321). */ Spelling(Asked),
+                  /** The encodings and the text in each (257-APP-0322); a character that the file's one lacks, what is saved and then done, and the
+                  button chosen. */ Encoding(ListState, Vec<u8>), Lacking(Lacking, String, Then, usize),
                   /** Asked before a text goes (257-APP-0312): the file, how it is on the disk, and the button chosen. */ Sure(Question, String, Stamp, Then, usize) }
 
 // Where in a file: what the search across files found in a line, or a line and a character of it from 1, if they are said.
@@ -70,11 +74,11 @@ enum Goes { Found(usize), Place(Option<(usize, usize)>) }
 pub enum Split { None, Beside, Below }
 
 const TITLES: [&str; 7] = ["File", "Edit", "Lines", "Search", "View", "Macro", "Options"];
-const FILE_ITEMS: [&str; 10] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Read again", "Open files  F4", "Files of last time", "Texts not saved", "Earlier versions", "Close  F8", "Quit  F10"];
+const FILE_ITEMS: [&str; 11] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Read again", "Open files  F4", "Files of last time", "Texts not saved", "Earlier versions", "Encoding", "Close  F8", "Quit  F10"];
 const EDIT_ITEMS: [&str; 12] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Select all  Ctrl+A", "Capital letters", "Small letters",
                                 "One more place like this  Ctrl+N", "All places like this", "Each line selected apart  Ctrl+L", "Columns  Ctrl+Shift+Up / Down"];
-const LINE_ITEMS: [&str; 12] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
-                                "Join  Ctrl+J", "Sort", "Sort backwards", "Drop repeated ones", "Drop blanks at the ends"];
+const LINE_ITEMS: [&str; 13] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
+                                "Join  Ctrl+J", "Sort", "Sort backwards", "Drop repeated ones", "Drop blanks at the ends", "Line ends: CRLF / LF"];
 const SEARCH_ITEMS: [&str; 11] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3", "The bracket's pair  Ctrl+]",
                                   "Functions and headings  Ctrl+F8", "Open the file named here  Shift+F8", "Check the spelling  Shift+F1"];
 const VIEW_ITEMS: [&str; 7] = ["Two panes: beside, below, one  F5", "Other pane  F6", "Next file  Ctrl+PgDn", "Previous file  Ctrl+PgUp", "Bytes in hex / text  Shift+F4", "Long lines wrapped / cut", "Unknown words marked / not"];
@@ -102,7 +106,7 @@ const HELP: [&str; 20] = [
     "F9: menu (Options: settings, your own keys); F1: this; Shift+F1: spelling",
     "Ctrl+R: take the next keys down as a macro, end that; Ctrl+E: play it",
     "Files are opened from the first one's directory and those in it.",
-    "Line endings and invalid UTF-8 are kept; over 8 MiB a file is read in parts.",
+    "Encodings, line ends and invalid UTF-8 are kept; menus File, Lines change them.",
     "A text not saved is kept, and offered when its file is opened again (F9).",
 ];
 
@@ -110,6 +114,7 @@ const HELP: [&str; 20] = [
 fn unlike(file: &Document) -> Option<String> {
     if file.hex.is_some() { return Some(String::from("Not a text: its bytes are shown. Shift+F4 shows it as a text")); }
     let text = &file.buffer;
+    if text.form().charset != Charset::Utf8 { return Some(format!("Read as {}, and saved so: File, Encoding changes it", text.form().name())); }
     text.windowed().then(|| format!("A large file ({} MiB): read from the disk as it is needed, without colours", text.len() >> 20))
 }
 
@@ -360,6 +365,7 @@ impl Editor {
             let done = self.changed(2, |file| file.tidy(trim, end));
             self.told(done);
         }
+        if let Some(lacking) = self.file().buffer.lacking() { self.dialog = Some(Dialog::Lacking(lacking, path, self.puts_off(), 0)); return Outcome::Redraw; }
         // Its file is replaced: what can be undone must not need the old one.
         if self.file().buffer.lost() { self.stay(); self.told(Err(Refused::Lost)); return Outcome::Redraw; }
         self.allow();
@@ -394,12 +400,13 @@ impl Editor {
     }
 
     // A text put together from what was kept of it, as a change of the file shown.
-    pub(crate) fn restored(&mut self, stretches: &[(u32, u32)], beside: &[u8], cursor: usize) -> Changed {
+    pub(crate) fn restored(&mut self, stretches: &[(u32, u32)], beside: &[u8], cursor: usize, form: Form) -> Changed {
         if !self.spare(beside.len() + 32 * stretches.len()) { return Err(Refused::NoMemory); }
         self.allow();
         let file = self.file_mut();
         file.alone();
-        file.buffer.restore(stretches, beside)?;
+        file.buffer.restore(stretches, beside, form)?;
+        file.fit_views();
         file.go(cursor.min(file.buffer.len()));
         if file.hex.is_none() { file.settle(); }
         Ok(())
@@ -409,7 +416,6 @@ impl Editor {
     // new, and whether it can be undone.
     pub(crate) fn read_again(&mut self, index: usize, text: Buffer, read_only: bool) -> Result<Option<bool>, Refused> {
         if !self.files[index].buffer.windowed() && !text.windowed() {
-            let text = text.taken(0, text.len())?;
             if !self.spare(text.len()) { return Err(Refused::NoMemory); }
             let used: usize = self.files.iter().map(|file| file.buffer.memory()).sum();
             let file = &mut self.files[index];
@@ -423,7 +429,7 @@ impl Editor {
         if shared { self.files[index].share(false); }
         let old = &self.files[index];
         let mut new = Document::new(text, &old.path, read_only);
-        if old.hex.is_some() != new.hex.is_some() { new.show_bytes(old.hex.is_some()); }
+        if old.hex.is_some() != new.hex.is_some() { let _ = new.show_bytes(old.hex.is_some()); }
         new.go(old.cursor.min(new.buffer.len()));
         (new.top, new.left, new.cells, new.row) = (old.top.min(new.buffer.line_count() - 1), old.left, old.cells, old.row);
         if let (Some(hex), Some(old)) = (&mut new.hex, old.hex) { hex.top = old.top; }
@@ -701,7 +707,8 @@ impl Editor {
             (0, 5) => self.placer.listing = true,
             (0, 6) => self.keeper.listing = true,
             (0, 7) => self.versions.listing = true,
-            (0, 8) => return self.close(),
+            (0, 8) => self.encoding(),
+            (0, 9) => return self.close(),
             (0, _) => return self.quit(),
             (1, 0 | 1) => { let undone = self.file_mut().undo(item == 1); self.told(undone); }
             (1, 2) => return self.copied(true),
@@ -731,7 +738,7 @@ impl Editor {
             (4, 1) => self.other_pane(),
             (4, 2) => self.step(1),
             (4, 3) => self.step(-1),
-            (4, 4) => { let file = self.file_mut(); let bytes = file.hex.is_none(); file.show_bytes(bytes); }
+            (4, 4) => self.show_bytes(),
             (4, 5) => { self.settings.wrap = !self.settings.wrap; self.set_changed(); }
             (4, _) => { self.settings.spelling = !self.settings.spelling; self.set_changed(); }
             (5, 0) => self.record(),
@@ -751,6 +758,55 @@ impl Editor {
             _ => self.open_settings(),
         }
         Outcome::Redraw
+    }
+
+    // The text or the bytes of its file: in another encoding than UTF-8 those are put in its place.
+    fn show_bytes(&mut self) {
+        let bytes = self.file().hex.is_none();
+        if !self.spare(2 * self.file().buffer.len()) { return self.told(Err(Refused::NoMemory)); }
+        self.allow();
+        let before = self.file().buffer.form();
+        if let Err(why) = self.file_mut().show_bytes(bytes) { return self.told(Err(why)); }
+        if before.bytes && self.file().buffer.form().plain() && !before.plain() { self.say(false, format!("These bytes are no longer {}: they are shown as they are", before.name())); }
+    }
+
+    fn encoding(&mut self) {
+        if self.file().buffer.windowed() { return self.say(false, format!("A file over {} MiB is read as UTF-8 only", LIMIT >> 20)); }
+        let own = self.file().buffer.form().charset;
+        let selected = charset::ALL.iter().position(|&one| one == own).unwrap_or(0);
+        self.dialog = Some(Dialog::Encoding(ListState { selected, top: 0 }, self.file().sample()));
+    }
+    // The bytes of the file read in this encoding.
+    fn read_so(&mut self, charset: Charset) {
+        let form = self.file().buffer.form();
+        if form.charset == charset && !form.bytes { return self.say(true, format!("It is read as {} already", form.name())); }
+        if !self.spare(3 * self.file().buffer.len()) { return self.told(Err(Refused::NoMemory)); }
+        self.allow();
+        match self.file_mut().read_as(charset) {
+            Ok(true) => { let name = self.file().buffer.form().name(); self.say(true, format!("Read as {}; Ctrl+U takes it back", name)); }
+            Ok(false) => self.say(false, format!("It is not in {}: some of its bytes are no characters there", charset.name())),
+            Err(why) => self.told(Err(why)),
+        }
+    }
+    // The text saved in this encoding from now on, one of pairs of bytes with a mark, as other systems want it.
+    fn write_so(&mut self, charset: Charset) {
+        let form = self.file().buffer.form();
+        if form.charset == charset { return self.say(true, format!("It is saved as {} already", form.name())); }
+        self.written(Form { charset, mark: charset.unit() == 2, bytes: false });
+    }
+    fn turn_mark(&mut self) {
+        let form = self.file().buffer.form();
+        if form.charset.mark().is_empty() { return self.say(false, format!("There is no BOM in {}", form.charset.name())); }
+        self.written(Form { mark: !form.mark, ..form });
+    }
+    fn written(&mut self, form: Form) {
+        if self.file().hex.is_some() { return self.say(false, String::from("This is done in the text: Shift+F4 shows it")); }
+        if let Err(why) = self.file_mut().write_as(form) { return self.told(Err(why)); }
+        let name = form.name();
+        match self.file().buffer.lacking() {
+            Some(lacking) => { let line = self.file().buffer.line_of(lacking.at) + 1; self.say(false, format!("{} lacks {} of its characters, the first in line {}", name, lacking.count, line)); }
+            None => self.say(true, format!("F2 saves it as {}", name)),
+        }
     }
 
     // The menu Lines (257-APP-0307), for the lines selected or the cursor's.
@@ -775,7 +831,8 @@ impl Editor {
             7 => self.changed(more, Document::join).map(|_| None),
             8 | 9 => self.changed(more, |file| file.sort(item == 9)).map(|count| Some(said(count.unwrap_or(0), "{} sorted", "The lines are in this order"))),
             10 => self.changed(more, Document::unrepeat).map(|count| Some(said(count, "{} dropped", "No line is repeated"))),
-            _ => self.changed(0, Document::trim).map(|count| Some(said(count, "{} trimmed", "No line ends with blanks"))),
+            11 => self.changed(0, Document::trim).map(|count| Some(said(count, "{} trimmed", "No line ends with blanks"))),
+            _ => self.changed(self.file().buffer.line_count(), Document::turn_ends).map(|(crlf, count)| Some(said(count, if crlf { "{} changed to CRLF" } else { "{} changed to LF" }, "There is one line, without an end"))),
         };
         match told {
             Ok(Some((done, text))) => self.say(done, text),
@@ -938,6 +995,25 @@ impl Editor {
                     return Outcome::Redraw;
                 }
             },
+            Dialog::Encoding(list, _) => match key.code() {
+                Code::Esc | Code::F(10) => false,
+                Code::Enter => { self.read_so(charset::ALL[list.selected]); false }
+                Code::F(2) => { self.write_so(charset::ALL[list.selected]); false }
+                Code::F(3) => { self.turn_mark(); false }
+                _ => { list.key(key, charset::ALL.len(), height); true }
+            },
+            Dialog::Lacking(lacking, path, then, selected) => match buttons_key(key, selected, 3) {
+                None => true,
+                Some(chosen) => {
+                    let (at, path, then) = (lacking.at, core::mem::take(path), *then);
+                    match chosen {
+                        Some(0) => match self.file_mut().write_as(PLAIN) { Ok(()) => return self.save_as(path, then), Err(why) => { self.stay(); self.told(Err(why)); } },
+                        Some(1) => { self.stay(); self.file_mut().go(at); }
+                        _ => self.stay(),
+                    }
+                    false
+                }
+            },
             Dialog::NotSaved(offers, list) => match key.code() {
                 Code::Esc | Code::F(10) => false,
                 Code::Enter => { let offer = offers.swap_remove(list.selected); return self.take_up(offer); }
@@ -1021,11 +1097,12 @@ impl Editor {
         let foot = self.foot;
         match self.dialog.as_mut()? {
             Dialog::Ask(asking) => foot.choose(x, y, &mut asking.button),
-            Dialog::Unsaved(selected, _) | Dialog::Kept(_, selected) | Dialog::Sure(.., selected) => foot.choose(x, y, selected),
+            Dialog::Unsaved(selected, _) | Dialog::Kept(_, selected) | Dialog::Sure(.., selected) | Dialog::Lacking(.., selected) => foot.choose(x, y, selected),
             Dialog::Found if self.across.as_ref().is_some_and(|across| across.state == State::Running) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_ESC, 0), (KEY_F1 + 2, MOD_ALT)]),
             Dialog::Found => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 2, MOD_SHIFT)]),
             Dialog::Places(..) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 3, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             Dialog::Versions(..) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 2, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
+            Dialog::Encoding(..) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 1, 0), (KEY_F1 + 2, 0), (KEY_ESC, 0)]),
             Dialog::Keys(_, false) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             Dialog::Macros(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             Dialog::Outline(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_ESC, 0)]),
@@ -1046,6 +1123,7 @@ impl Editor {
             Some(Dialog::NotSaved(offers, list)) => (list, offers.len()),
             Some(Dialog::Places(places, list)) => (list, places.len()),
             Some(Dialog::Versions(versions, list)) => (list, versions.len()),
+            Some(Dialog::Encoding(list, _)) => (list, charset::ALL.len()),
             Some(Dialog::Keys(list, false)) => (list, commands::all().count() + self.settings.macros.len()),
             Some(Dialog::Macros(list)) => (list, self.settings.macros.len()),
             Some(Dialog::Outline(outline)) => (&mut outline.list, outline.shown.len()),
@@ -1079,6 +1157,7 @@ impl Editor {
             Some(Dialog::NotSaved(mut offers, _)) => self.take_up(offers.swap_remove(row)),
             Some(Dialog::Places(places, _)) => { self.open_places(&places, row, false); Outcome::Redraw }
             Some(Dialog::Versions(mut versions, _)) => { self.wish(versions.swap_remove(row), Wish::Beside); Outcome::Redraw }
+            Some(Dialog::Encoding(..)) => { self.read_so(charset::ALL[row]); Outcome::Redraw }
             Some(Dialog::Outline(outline)) => { if let Some(line) = outline.line() { self.go_to(line, 0); } Outcome::Redraw }
             Some(Dialog::Spelling(mut asked)) => { asked.take(); self.spelled(&asked, Spelled::Change); Outcome::Redraw }
             Some(Dialog::Macros(_)) => { let name = self.settings.macros[row].name.clone(); self.play_named(&name); Outcome::Redraw }
@@ -1186,7 +1265,11 @@ impl Editor {
             Code::Enter => return Some(Outcome::Ignored),
             Code::Char if !ctrl => {
                 let c = key.text()?;
-                let done = if letters { let mut b = [0; 4]; let typed = c.encode_utf8(&mut b).as_bytes(); self.changed(typed.len(), |file| file.put_bytes(typed, insert, true)) }
+                let done = if letters {
+                    let charset = self.file().buffer.form().charset;
+                    let Some((typed, len)) = charset.coder().bytes(c) else { self.say(false, format!("There is no “{}” in {}", c, charset.name())); return Some(Outcome::Redraw) };
+                    self.changed(len, |file| file.put_bytes(&typed[..len], insert, true))
+                }
                            else if let Some(digit) = digit(c) { self.changed(1, |file| file.type_digit(digit, insert)) }
                            else { self.say(false, String::from("The digits here are 0-9 and A-F: Tab goes to the characters")); return Some(Outcome::Redraw) };
                 self.told(done);
@@ -1337,9 +1420,9 @@ impl Editor {
         let mark = if self.recording() { "KEYS TAKEN DOWN" } else if file.read_only { "READ-ONLY" } else { match file.watched.told { Some(Some(_)) => "CHANGED ON DISK", Some(None) => "NOT ON DISK", None => "" } };
         let read_only = if mark.is_empty() { String::new() } else { format!("{}  ", mark) };
         let tabs = format!("  TAB {}", self.settings.tab);
-        let state = if file.hex.is_some() { format!("{}{}  of {} bytes{}  {}  HEX", read_only, file.byte_text(), file.buffer.len(), if file.buffer.modified() { "  *" } else { "" }, if self.insert { "INS" } else { "OVR" }) } else { format!("{}{}Ln {} Col {}{}{}{}{}  UTF-8 {}", read_only, if file.several() { format!("{} cursors  ", file.more.len() + 1) } else { String::new() }, file.line() + 1, file.column_of(file.cursor, self.settings.tab) + 1, if file.buffer.modified() { "  *" } else { "" },
+        let state = if file.hex.is_some() { format!("{}{}  of {} bytes{}  {}  HEX", read_only, file.byte_text(), file.buffer.len(), if file.buffer.modified() { "  *" } else { "" }, if self.insert { "INS" } else { "OVR" }) } else { format!("{}{}Ln {} Col {}{}{}{}{}  {} {}", read_only, if file.several() { format!("{} cursors  ", file.more.len() + 1) } else { String::new() }, file.line() + 1, file.column_of(file.cursor, self.settings.tab) + 1, if file.buffer.modified() { "  *" } else { "" },
                             if self.overwrite { "  OVR" } else { "  INS" }, if self.settings.tab != 4 { &tabs } else { "" }, file.syntax.filter(|_| self.settings.colours).map_or(String::new(), |l| format!("  {}", l.name)),
-                            if file.buffer.crlf() { "CRLF" } else { "LF" }) };
+                            file.buffer.form().short(), if file.buffer.crlf() { "CRLF" } else { "LF" }) };
         let state_width = state.chars().count() + 1;
         grid.text_right(w, 0, &format!("{} ", state), theme.status);
         if state_width <= w { grid.text_padded(w - state_width, 0, mark, mark.len(), theme.error); }
@@ -1405,7 +1488,8 @@ impl Editor {
 
     // The dialog, if one is open, and where the cursor is in it.
     fn draw_dialog(&mut self, grid: &mut Grid, theme: &Theme) -> Option<Option<(usize, usize)>> {
-        let (path, bytes) = (self.file().path.clone(), self.file().hex.is_some());
+        let (path, bytes, own) = (self.file().path.clone(), self.file().hex.is_some(), self.file().buffer.form());
+        let lacks = if let Some(Dialog::Lacking(lacking, ..)) = &self.dialog { self.file().buffer.line_of(lacking.at) + 1 } else { 0 };
         let rows = |of: usize| of.clamp(1, grid.rows.saturating_sub(8).max(1));
         self.foot = Buttons::default();
         let all: Vec<_> = if matches!(self.dialog, Some(Dialog::Keys(..))) { self.key_rows().iter().map(|does| { let (menu, label, key, other) = self.key_row(does); (menu, String::from(label), key, other) }).collect() } else { Vec::new() };
@@ -1483,6 +1567,23 @@ impl Editor {
             Dialog::Sure(question, path, _, _, selected) => {
                 let [first, second] = question.text(path);
                 self.foot = message(grid, "edit", &[&first, &second], question.buttons(), *selected, theme);
+                None
+            }
+            Dialog::Encoding(list, sample) => {
+                let inner = dialog(grid, "Encoding", 72, charset::ALL.len() + 4, theme);
+                self.rows = Rect::new(inner.x, inner.y, inner.w, inner.h.saturating_sub(2).min(charset::ALL.len()));
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), inner.w.saturating_sub(2), &["Enter: read it so", "F2: save it so", "F3: BOM on / off", "Esc: close"], theme.dialog);
+                list.scroll(charset::ALL.len(), self.rows.h);
+                for (row, (index, &one)) in charset::ALL.iter().enumerate().skip(list.top).take(self.rows.h).enumerate() {
+                    let mark = if one != own.charset { "  " } else if own.mark { "*+" } else { "* " };
+                    grid.text_padded(inner.x, inner.y + row, &format!(" {} {:<12}  {}", mark, one.name(), preview(sample, one)), inner.w, if index == list.selected { theme.selected } else { theme.dialog });
+                }
+                None
+            }
+            Dialog::Lacking(lacking, _, _, selected) => {
+                let what = if lacking.ch == '\u{FFFD}' { String::from("a byte that is no character") } else { format!("“{}” (U+{:04X})", lacking.ch, lacking.ch as u32) };
+                let more = if lacking.count > 1 { format!(", and {} more", lacking.count - 1) } else { String::new() };
+                self.foot = message(grid, "edit", &[&format!("Line {} has {}{}.", lacks, what, more), &format!("There is no such thing in {}.", own.charset.name())], &["Save as UTF-8", "Go there", "Cancel"], *selected, theme);
                 None
             }
             Dialog::NotSaved(offers, list) => {
@@ -1594,7 +1695,7 @@ impl Editor {
     pub fn status(&self) -> String {
         let dialog = match self.dialog { None => "NONE", Some(Dialog::Find(ref finder)) => match finder.purpose { Purpose::Find => "FIND", Purpose::Replace => "REPLACE", Purpose::Across => "ACROSS" }, Some(Dialog::Found) => "FOUND", Some(Dialog::Ask(_)) => "ASK", Some(Dialog::Goto(_)) => "GOTO", Some(Dialog::SaveAs(..)) => "SAVEAS",
                                          Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Settings(_)) => "SETTINGS", Some(Dialog::Keys(_, false)) => "KEYS", Some(Dialog::Keys(_, true)) => "NEWKEY", Some(Dialog::Times(_)) => "TIMES", Some(Dialog::Name(_)) => "NAME", Some(Dialog::Macros(_)) => "MACROS", Some(Dialog::Outline(_)) => "OUTLINE", Some(Dialog::Spelling(_)) => "SPELLING", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED", Some(Dialog::Places(..)) => "PLACES", Some(Dialog::Versions(..)) => "VERSIONS",
-                                         Some(Dialog::Sure(Question::Changed, ..)) => "CHANGED", Some(Dialog::Sure(Question::Exists, ..)) => "EXISTS", Some(Dialog::Sure(Question::Loses, ..)) => "LOSES" };
+                                         Some(Dialog::Sure(Question::Changed, ..)) => "CHANGED", Some(Dialog::Encoding(..)) => "ENCODING", Some(Dialog::Lacking(..)) => "LACKING", Some(Dialog::Sure(Question::Exists, ..)) => "EXISTS", Some(Dialog::Sure(Question::Loses, ..)) => "LOSES" };
         let file = self.file();
         let (place, lines) = match file.hex {
             Some(hex) => (format!("HEX={:X} SIDE={}{}", file.cursor, if hex.letters { "CHARS" } else { "DIGITS" }, if file.half() { " HALF=1" } else { "" }), String::new()),
@@ -1606,6 +1707,7 @@ impl Editor {
         if let (Some(Dialog::Found), Some(across)) = (&self.dialog, &self.across) { status += &format!(" PLACE={}/{} SEARCHED={} STATE={}", (across.list.selected + 1).min(across.places.len()), across.places.len(), across.searched, match across.state { State::Running => "RUNNING", State::Done => "DONE", State::Stopped => "STOPPED", State::Full => "FULL" }); }
         if self.recording() { status += " MACRO=RECORDING"; } else if self.playing() { status += " MACRO=PLAYING"; }
         if self.settings.wrap && file.hex.is_none() { status += " WRAP=1"; }
+        if file.buffer.form() != PLAIN { let form = file.buffer.form(); status += &format!(" CHARSET={}{}", form.charset.name().replace(' ', ""), if form.mark { "+MARK" } else { "" }); }
         if file.several() { status += &format!(" CURSORS={}", file.more.len() + 1); }
         if file.buffer.windowed() { status += if file.buffer.lost() { " BY=WINDOW LOST=1" } else { " BY=WINDOW" }; }
         if let Some(told) = file.watched.told { status += if told.is_some() { " DISK=CHANGED" } else { " DISK=GONE" }; }

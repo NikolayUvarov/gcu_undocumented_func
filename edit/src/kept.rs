@@ -5,6 +5,7 @@ use crate::buffer::{Buffer, Moment, Refused, LIMIT};
 use crate::chooser::same;
 use crate::document::Document;
 use crate::editor::{Dialog, Editor};
+use crate::forms::{Form, PLAIN};
 use crate::sha256::{Sha256, DIGEST};
 use crate::watch::Stamp;
 use alloc::format;
@@ -57,13 +58,13 @@ pub(crate) fn saved(own: &mut dyn Own, name: &str, out: &mut [u8]) -> usize { ma
 
 /// What a record says of its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Head { pub path: String, stretches: usize, beside: usize, /** How the file was then. */ stamp: Stamp, cursor: usize, /** When it was written. */ pub at: u32, /** The length of the text. */ pub len: usize, writer: u64, turn: u32 }
+pub struct Head { pub path: String, stretches: usize, beside: usize, /** How the file was then. */ stamp: Stamp, cursor: usize, /** When it was written. */ pub at: u32, /** The length of the text. */ pub len: usize, writer: u64, turn: u32, /** How it is written in its file (257-APP-0322). */ form: u32 }
 
 impl Head {
     fn bytes(&self) -> Vec<u8> {
         let (size, modified) = self.stamp.unwrap_or((u32::MAX, 0));
         let mut out = Vec::from(*MAGIC);
-        for word in [VERSION, self.path.len() as u32, self.stretches as u32, self.beside as u32, size, modified, self.cursor as u32, self.at, 0, self.len as u32, self.writer as u32, (self.writer >> 32) as u32, self.turn, 0] { out.extend_from_slice(&word.to_le_bytes()); }
+        for word in [VERSION, self.path.len() as u32, self.stretches as u32, self.beside as u32, size, modified, self.cursor as u32, self.at, self.form, self.len as u32, self.writer as u32, (self.writer >> 32) as u32, self.turn, 0] { out.extend_from_slice(&word.to_le_bytes()); }
         out.extend_from_slice(self.path.as_bytes());
         out
     }
@@ -75,7 +76,7 @@ impl Head {
         if word(0) != VERSION || path > PATH || stretches.saturating_mul(8).saturating_add(beside) > MOST { return None; }
         let mut name_of = vec![0; path];
         if own.read(name, HEAD, &mut name_of) < path { return None; }
-        Some(Self { path: String::from_utf8(name_of).ok()?, stretches, beside, stamp: (word(4) != u32::MAX).then(|| (word(4), word(5))), cursor: word(6) as usize, at: word(7), len: word(9) as usize, writer: word(10) as u64 | (word(11) as u64) << 32, turn: word(12) })
+        Some(Self { path: String::from_utf8(name_of).ok()?, stretches, beside, stamp: (word(4) != u32::MAX).then(|| (word(4), word(5))), cursor: word(6) as usize, at: word(7), len: word(9) as usize, writer: word(10) as u64 | (word(11) as u64) << 32, turn: word(12), form: word(8) })
     }
     /// Whether its text can only be put together with the file as it was.
     fn needs_file(&self) -> bool { self.beside < self.len }
@@ -244,7 +245,7 @@ impl Editor {
         let moment = buffer.moment().ok_or_else(|| String::from(Refused::NoMemory.text()))?;
         if file.path.len() > PATH || 8 * moment.count() + moment.beside > MOST { return Err(String::from("too many changes; F2 saves them")); }
         if buffer.lost() { return Err(String::from("its file is gone")); }
-        let head = Head { path: file.path.clone(), stretches: moment.count(), beside: moment.beside, stamp: file.watched.known.flatten(), cursor: file.cursor, at: own.now(), len: moment.len, writer, turn };
+        let head = Head { path: file.path.clone(), stretches: moment.count(), beside: moment.beside, stamp: file.watched.known.flatten(), cursor: file.cursor, at: own.now(), len: moment.len, writer, turn, form: buffer.form().number() };
         let name = format!("{:X}-{}{}", writer, turn, ENDING);
         own.create(&name)?;
         keeping.writing = Some(Writing { name, moment, head: head.bytes(), index: 0, place: (0, 0), at: 0, hash: Sha256::new(), since: now });
@@ -310,7 +311,7 @@ impl Editor {
         for offer in offers.into_iter().filter(|offer| same(&offer.head.path, &path)) {
             // One that is not whole was cut off, unless another editor is at it.
             let Some((_, beside)) = contents(own, &offer.name, &offer.head) else { if offer.old { own.remove(&offer.name); } continue };
-            if !offer.head.needs_file() && self.file().buffer.is(&beside) { own.remove(&offer.name); continue; }
+            if !offer.head.needs_file() && offer.head.form == self.file().buffer.form().number() && self.file().buffer.is(&beside) { own.remove(&offer.name); continue; }
             self.dialog = Some(Dialog::Kept(offer, 0));
             return true;
         }
@@ -327,7 +328,7 @@ impl Editor {
             Answer::Drop => { own.remove(&offer.name); self.file_mut().keeping.asked = false; done("THROWN AWAY:") }
             Answer::Restore => {
                 let Some((stretches, beside)) = contents(own, &offer.name, &offer.head) else { self.say(false, String::from("It can no longer be read")); return done("NOT READ:") };
-                if let Err(why) = self.restored(&stretches, &beside, offer.head.cursor) { self.say(false, String::from(why.text())); return done("NOT RESTORED:"); }
+                if let Err(why) = self.restored(&stretches, &beside, offer.head.cursor, Form::of(offer.head.form).unwrap_or(PLAIN)) { self.say(false, String::from(why.text())); return done("NOT RESTORED:"); }
                 let said = done("RESTORED FROM");
                 let file = self.file_mut();
                 (file.keeping.version, file.keeping.since) = (file.buffer.version(), None);

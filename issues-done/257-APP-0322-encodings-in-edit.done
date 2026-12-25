@@ -1,0 +1,41 @@
+# 257-APP-0322 — Encodings, line ends and the byte order mark in `edit` and `fm`'s editor — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-5.1, MC-11.3, MC-12.3
+
+What was left of [257](257-full-text-editor.done): "line endings and encodings converted on request, a BOM kept or dropped".
+
+## Problem
+
+`edit` knew UTF-8 alone. A Russian file of the Windows or DOS days was rows of `�`, a file in UTF-16 was shown in hex, and neither could be written. A byte order mark was a character of the first line. The ends of lines stayed as they were, and nothing changed them.
+
+## Plan
+
+- The text in the editor is UTF-8 always; how its file is written is kept beside it, and is a part of what can be undone.
+- A file is taken for one in another encoding only when that is clear, and nothing of it may be lost, whatever is guessed.
+- Nothing is saved that the encoding cannot hold, without a question.
+
+## Acceptance criteria
+
+- Host tests: each encoding there and back, every byte of it; any text changed and saved in any of them; what is not in one of them left alone; the questions; line ends of any text.
+- How often a file is taken for what it is not, measured on files in other encodings.
+- In QEMU: a file saved in Windows-1251, opened again and known, its bytes looked at.
+- Documentation in both languages.
+
+## Resolution
+
+- **`mind::charset`** writes too: `coder` gives a character's bytes, `whole` the text of bytes if all of them stand for something, `other` the encoding of a file if it is clear. `guess`, which `read` and `calc` use, no longer takes a table of the DOS days for another page.
+- **`edit/src/forms.rs`** (new): how a text is written in its file (`Form`: the encoding, the mark, whether the bytes themselves are edited), and going from one to another with the cursor kept. A change of it is a step for undo (`Buffer::turn`); one that only reads the file another way leaves the text unmodified.
+- **The editor:** `Encoding` in the menu File, a question when characters are lacking, `Line ends` in the menu Lines (the commands `encoding` and `line-ends`), the encoding in the status line, Shift+F4 for the bytes in the file's encoding. The search in files, texts not saved, earlier versions and files read again hold with it.
+- **How well it is told:** all of 73 files in the three Russian pages and of 6 in UTF-16; of 313 others 18 are taken for a Russian page, 16 of them Cyrillic of the Mac, which has nearly the same bytes. The rest is in [knowledge/42](../knowledge/42-reading-plain-texts.md).
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1 and `edit --help`.
+- **Tested here (2026-12-25, x86-64):**
+  - Host tests: `edit_host` 137, `fm_host` 35, `read_host` 42, `calc_host` 26. One of them found that a marked UTF-8 file with broken bytes could not be saved; it is now.
+  - QEMU 8.2.2, 4 CPUs: the whole suites `edit`, `tools` and `tablet`, 60 checks in 25 minutes. That fix came after them; `edit_check`, `edit_versions_check` and `edit_encodings_check` were run again with it.
+  - `edit`, `fm`, `read` and `calc` build for aarch64, and so does `clock`, which has no heap.
+- **Not run:** aarch64 in QEMU; a real machine.
+- **Known limits:**
+  - A file over 8 MiB is read as UTF-8 only.
+  - A few words are too little to tell an encoding by: such a file is opened as UTF-8, and the encoding is chosen in the menu. A line or two in Hebrew or Greek may be taken for a Russian page; its bytes are saved as they were.
+  - A search for a text among the bytes in hex looks for its UTF-8, and what is copied there from another encoding stays within the editor.
+  - A look at the bytes of a file in another encoding drops what could be made again (Ctrl+Y).
+  - Other encodings than the six are not known; `view`, `grep` and `find` know UTF-8 alone.
