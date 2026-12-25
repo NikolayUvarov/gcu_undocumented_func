@@ -29010,7 +29010,7 @@ def wm_suite(vm):
         console_has("KILLED PID=")
 
     def run_line(command, text):
-        names = [{" ": "spc", "-": "minus", ":": "shift-semicolon", ".": "dot"}.get(c, c) for c in command]
+        names = [{" ": "spc", "-": "minus", ":": "shift-semicolon", ".": "dot", "/": "slash"}.get(c, c) for c in command]
         return keys("alt-r", *names, "ret", text=text)
 
     _, fitted = camera_window(lambda: run_line("camera -z 320x240 -r 10", "STARTED camera"), fit=True)
@@ -29021,8 +29021,8 @@ def wm_suite(vm):
     def asking_window():
         # 000-KRN-0447: a program that takes the closes of its window itself stays after the first, its window open and
         # its waits whole, and ends at the second.
-        run_line("wintest ask q", "STARTED wintest")
-        pid = re.findall(r"\[WM\] STARTED wintest PID (\d+)", "".join(seen))[-1]
+        run_line("data/asker.elf ask q", "[WM] STARTED data/asker")
+        pid = re.findall(r"\[WM\] STARTED data/asker\S* PID (\d+)", "".join(seen))[-1]
         while not windows_of(pid):
             wait("[WM] WINDOW", lines=0)
         window = windows_of(pid)[-1]
@@ -29044,17 +29044,18 @@ def wm_suite(vm):
 
         for close, then in ((1, "STAYS"), (2, "ENDS")):
             keys("alt-w", text=f"[WM] CLOSE {window}")
+            if close == 2:  # before `logged`: what wm says in the background does not reach the serial line
+                until(f"GONE {window}")
+                while window in state()[2]:
+                    wait()
             logged(f"[WINTEST] q {then}")
-            told = re.search(rf"\[WINTEST\] q CLOSE {close} ASKED (\d+) MS, STATE ASKS=true", "".join(said))
-            assert told and int(told[1]) >= 500, said
+            told = re.search(rf"\[WINTEST\] q CLOSE {close} ASKED IN (\d+) WAITS, STATE ASKS=true", "".join(said))
+            assert told and int(told[1]) < 20, said  # of 100 ms in half a second, some ended by a key's release
             waits.append(int(told[1]))
             if close == 1:
                 time.sleep(1)  # a program that ends takes its window with it within half a second
                 assert any("STAYED" in row for row in inside(window)), inside(window)
-        until(f"GONE {window}")
-        while window in state()[2]:
-            wait()
-        print(f"PASS: wm: a program that takes its window's close itself (000-KRN-0447) asked for {waits[0]} ms and stayed, its window open; closed again, it asked for {waits[1]} ms and ended", flush=True)
+        print(f"PASS: wm: a program that takes its window's close itself (000-KRN-0447) asked for half a second in {waits[0]} waits and stayed, its window open; closed again, it asked in {waits[1]} and ended", flush=True)
 
     asking_window()
     run_line("console", "STARTED console")
@@ -33023,6 +33024,11 @@ def main():
                 # video/synthetic: the video gateway serves its test pattern, for camera in windows (158-APP-0043).
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/sky.bmp").write_bytes(test_bmp(64, 40, lambda x, y: 0xC08040 if x < 32 else 0x4080C0))
+                # asker: wintest without REQUEST_CONSOLE (1), so that wm starts it in a window of its own (000-KRN-0447);
+                # in data/, where wm's menu lists no program.
+                elf = bytearray((disk / "wintest.elf").read_bytes())
+                elf[elf.index(b"MINDREQ2") + 8] &= ~1
+                (disk / "data/asker.elf").write_bytes(elf)
                 for kind in ("png", "jpg"):  # the same halves (000-APP-0050)
                     shutil.copy(ROOT / f"tests/data/images/halves.{kind}", disk / f"data/sky.{kind}")
                 (disk / "video").mkdir()

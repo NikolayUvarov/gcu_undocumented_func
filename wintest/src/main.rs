@@ -42,13 +42,16 @@ fn ask(title: &str) {
     let Some(surface) = windowed::open(mind::window::Kind::Text, (24, 2), (24, 2), title) else { mind::println!("[WINTEST] NO WINDOW"); return };
     windowed::closes_itself();
     let say = |line: &str| { for (x, ch) in line.chars().chain(core::iter::repeat(' ')).take(24).enumerate() { surface.set_cell(x, 0, ch, 0xFFFFFF, 0); } surface.changed(None); };
+    // What would end a wait at once: the keys, and the size the manager asks for, which this window does not take.
+    let drain = || { while windowed::event() != 0 {} let _ = windowed::resize(); };
     say("NOTHING ASKED");
     for close in 1..=2 {
-        while !windowed::closing() { while windowed::event() != 0 {} windowed::wait(1000); }
+        while !windowed::closing() { drain(); windowed::wait(1000); }
         say("END THE PROGRAM?");
-        // The question's wait lasts: the close was told, and the state no longer ends waits.
-        let waited = windowed::wait(500);
-        mind::println!("[WINTEST] {} CLOSE {} ASKED {} MS, STATE ASKS={}", title, close, waited, surface.state() == STATE_ASKS);
+        // The question's waits last: the close was told, and the state no longer ends them; the keys' releases may.
+        let (since, mut waits) = (mind::time::uptime_ms(), 0);
+        while mind::time::uptime_ms() - since < 500 { drain(); windowed::wait(100); waits += 1; }
+        mind::println!("[WINTEST] {} CLOSE {} ASKED IN {} WAITS, STATE ASKS={}", title, close, waits, surface.state() == STATE_ASKS);
         if close == 1 { windowed::stays(); say("STAYED"); mind::println!("[WINTEST] {} STAYS", title); }
     }
     mind::println!("[WINTEST] {} ENDS", title);
