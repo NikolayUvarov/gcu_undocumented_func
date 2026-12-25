@@ -1167,3 +1167,19 @@ only a diagnostic. The `hang` control observes a stopped tick for
 100 s. Never inject a fault on the handset. Before an owner-approved
 jump, match the reviewed package and obtain a separate foreground
 confirmation for `init` in version 5. See the [run and limits](../../docs/boards/xiaomi-mi-max3.md#first-ram-task-on-the-emulated-handset-2026-12-24-utc).
+
+## Previous Android console (100005-PRT-0025)
+
+Use `python3 -B tools/nitrogen_probe/previous_console.py LOCAL.zip` only
+on an expressly authorized local report. This offline tool collects
+nothing from the phone. It reads a single standalone previous console
+when available, otherwise it looks for the inline LAST KMSG section.
+It never extracts members or prints console text. Delete the report
+and its device copy after the check. Keep only the summary.
+
+`expected_layout` means one matching attachment line and no reported
+access denial. Even a matching layout and a bootloader restart line
+need independent boot identity and timing checks before inferring
+survival over the specific RAM trial. This command authorizes no write.
+Run `python3 -B tools/nitrogen_probe/test_previous_console.py` on synthetic
+archives to check selection, limits and ambiguous evidence.
