@@ -2,7 +2,7 @@
 //! paragraph, each taken from the style itself or else from the one it is made from.
 //!
 //! What `calc` cannot show it keeps and writes again: fonts and their sizes, borders, lines under a text and more.
-use crate::face::{Face, Kept, Side};
+use crate::face::{covers, Face, Kept, Side, LINE, LINES, PARTS};
 use crate::number_styles::escape;
 use crate::rules::Paint;
 use crate::xml::{local, Tag};
@@ -21,7 +21,7 @@ enum Told { Nothing, Fonts, Borders, Lines, Wrapped, Turned, Height }
 
 /// The attributes kept, in the order they are written: one for all sides before those for one of them.
 const KEPT: [(Of, &str, Told); 63] = [
-    (Of::Cell, "fo:border", Told::Borders), (Of::Cell, "fo:border-top", Told::Borders), (Of::Cell, "fo:border-bottom", Told::Borders), (Of::Cell, "fo:border-left", Told::Nothing), (Of::Cell, "fo:border-right", Told::Nothing),
+    (Of::Cell, "fo:border", Told::Nothing), (Of::Cell, "fo:border-top", Told::Nothing), (Of::Cell, "fo:border-bottom", Told::Nothing), (Of::Cell, "fo:border-left", Told::Nothing), (Of::Cell, "fo:border-right", Told::Nothing),
     (Of::Cell, "style:border-line-width", Told::Nothing), (Of::Cell, "style:border-line-width-top", Told::Nothing), (Of::Cell, "style:border-line-width-bottom", Told::Nothing), (Of::Cell, "style:border-line-width-left", Told::Nothing), (Of::Cell, "style:border-line-width-right", Told::Nothing),
     (Of::Cell, "fo:padding", Told::Nothing), (Of::Cell, "fo:padding-top", Told::Nothing), (Of::Cell, "fo:padding-bottom", Told::Nothing), (Of::Cell, "fo:padding-left", Told::Nothing), (Of::Cell, "fo:padding-right", Told::Nothing),
     (Of::Cell, "style:diagonal-bl-tr", Told::Borders), (Of::Cell, "style:diagonal-tl-br", Told::Borders), (Of::Cell, "style:shadow", Told::Nothing),
@@ -38,8 +38,6 @@ const KEPT: [(Of, &str, Told); 63] = [
 ];
 /// Those that are shown, by their names in a style's attributes.
 const SHOWN: [(Of, &str); 7] = [(Of::Text, "font-weight"), (Of::Text, "font-style"), (Of::Text, "color"), (Of::Text, "use-window-font-color"), (Of::Cell, "background-color"), (Of::Cell, "text-align-source"), (Of::Paragraph, "text-align")];
-const LEFT: u8 = 3;
-const RIGHT: u8 = 4;
 /// A longer value is none of a look.
 const LONGEST: usize = 200;
 
@@ -111,10 +109,21 @@ impl Says {
         let mut kept = Kept::new();
         for (at, (_, name, _)) in KEPT.iter().enumerate() {
             let Some(value) = self.0.get(plain(name)) else { continue };
-            let is_usual = match usual.and_then(|usual| usual.iter().find(|(other, _)| *other as usize == at)) { Some((_, other)) => **other == **value, None => is_nothing(plain(name), value) };
+            let is_usual = match usual.and_then(|usual| usual.iter().find(|(other, _)| *other as usize == at)) {
+                Some((_, other)) => **other == **value,
+                // None at all is something where the usual cell has it at some of its sides.
+                None => is_nothing(plain(name), value) && !usual.is_some_and(|usual| usual.iter().any(|(other, _)| covers(at as u8, *other))),
+            };
             if !is_usual { kept.push((at as u8, Rc::from(value.as_str()))); }
         }
         kept
+    }
+
+    /// Has it say what it leaves unsaid but the usual cell says: that there is none of it.
+    pub fn whole(&mut self, usual: &Kept) {
+        for name in usual.iter().map(|(at, _)| plain(KEPT[*at as usize].1)) {
+            if !self.0.contains_key(name) && !self.0.contains_key(covered(name)) { if let Some(none) = nothing(name) { self.say(name, none); } }
+        }
     }
 
     pub fn face(&self, usual: &Kept) -> Face { Face { kept: self.kept(Some(usual)), ..self.paint("", None).over(&Face::default()) } }
@@ -134,6 +143,15 @@ impl Says {
     }
 }
 
+// What says that a cell has none of it.
+fn nothing(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "wrap-option" => "no-wrap", "vertical-align" => "automatic", "direction" => "ltr", "shrink-to-fit" | "repeat-content" | "text-outline" => "false", "rotation-angle" => "0", "margin-left" => "0in", "cell-protect" => "protected", "writing-mode" => "page",
+        "border" | "border-top" | "border-bottom" | "border-left" | "border-right" | "diagonal-bl-tr" | "diagonal-tl-br" | "text-underline-style" | "text-line-through-style" | "text-shadow" => "none", "text-position" => "0% 100%",
+        _ => return None,
+    })
+}
+
 // Values that say what a cell is without them.
 fn is_nothing(name: &str, value: &str) -> bool {
     match name {
@@ -148,13 +166,71 @@ fn is_nothing(name: &str, value: &str) -> bool {
 
 fn has_line(value: &str) -> bool { value != "none" && value != "hidden" && !value.starts_with("0 ") && !value.is_empty() }
 
-/// Whether the file draws a line to the left and to the right of a cell; `usual`: what is kept of the usual one.
-pub fn borders(face: &Face, usual: &Kept) -> (bool, bool) {
-    if face.kept.is_empty() && usual.is_empty() { return (false, false); }
-    let said = |at: u8| face.kept.iter().chain(usual).find(|(other, _)| *other == at).map(|(_, value)| has_line(value));
-    let all = said(0).unwrap_or(false);
-    (said(LEFT).unwrap_or(all), said(RIGHT).unwrap_or(all))
+// --- Lines around a cell (259-APP-0306) ---
+
+/// A side of a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge { Above, Below, Left, Right }
+pub const EDGES: [Edge; 4] = [Edge::Above, Edge::Below, Edge::Left, Edge::Right];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind { Broken, Thin, Thick, Double }
+/// A line as a screen of characters can show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Line { pub kind: Kind, pub colour: u32 }
+
+/// The lines offered: a name, and what a file says without the colour, as LibreOffice writes it.
+pub const LINES_OFFERED: [(&str, &str); 6] = [("thin", "0.74pt solid"), ("medium", "1.76pt solid"), ("thick", "2.49pt solid"), ("double", "1.76pt double-thin"), ("dashed", "0.74pt fine-dashed"), ("dotted", "0.74pt dotted")];
+const DOUBLE_PARTS: &str = "0.0071in 0.0102in 0.0071in";
+
+impl Line {
+    // Its width, its kind and its colour stand in any order.
+    fn of(value: &str) -> Option<Self> {
+        if !has_line(value) { return None; }
+        let mut line = Self { kind: Kind::Thin, colour: 0 };
+        for word in value.split_whitespace() {
+            if let Some(colour) = word.strip_prefix('#') { line.colour = u32::from_str_radix(colour, 16).unwrap_or(0) & 0xFF_FFFF; }
+            else if word.starts_with(|c: char| c.is_ascii_digit() || c == '.') { let width = crate::xlsx_styles::points(word).unwrap_or(0.74); if width <= 0.0 { return None; } if width >= 1.4 && line.kind == Kind::Thin { line.kind = Kind::Thick; } }
+            else { match word { "solid" | "thin" | "groove" | "ridge" | "inset" | "outset" => {} "medium" | "thick" => line.kind = Kind::Thick, word if word.contains("dash") || word.contains("dot") => line.kind = Kind::Broken, _ => line.kind = Kind::Double } }
+        }
+        Some(line)
+    }
 }
+
+// What is kept for one side, by the cell itself or else by the usual one: the line, or the width of its parts.
+fn at_edge<'a>(kept: &'a Kept, usual: &'a Kept, edge: Edge, first: u8) -> Option<&'a Rc<str>> {
+    [kept, usual].into_iter().find_map(|kept| [first + 1 + edge as u8, first].into_iter().find_map(|at| kept.iter().find(|(other, _)| *other == at)).map(|(_, value)| value))
+}
+
+/// The line at a side of a cell; `usual`: what is kept of the usual one.
+pub fn line_at(face: &Face, usual: &Kept, edge: Edge) -> Option<Line> {
+    if face.kept.is_empty() && usual.is_empty() { return None; }
+    at_edge(&face.kept, usual, edge, LINE).and_then(|value| Line::of(value))
+}
+
+/// Where a cell has lines, in words.
+pub fn lines_in_words(face: &Face, usual: &Kept) -> String {
+    let sides: Vec<&str> = EDGES.into_iter().zip(["above", "below", "left", "right"]).filter(|(edge, _)| line_at(face, usual, *edge).is_some()).map(|(_, name)| name).collect();
+    match sides.len() { 0 => String::new(), 4 => "lines around".into(), 1 => format!("a line {}", sides[0]), last => format!("lines {} and {}", sides[..last - 1].join(", "), sides[last - 1]) }
+}
+
+/// Gives sides of a cell another line, or none.
+pub fn set_lines(kept: &mut Kept, usual: &Kept, edges: &[Edge], line: Option<&str>) {
+    // Every side as it is to be, then as a file says it: all in one if they are alike.
+    let sides = EDGES.map(|edge| {
+        if edges.contains(&edge) { return line.map(|line| (Rc::from(line), line.contains("double").then(|| Rc::from(DOUBLE_PARTS)))); }
+        at_edge(kept, usual, edge, LINE).filter(|value| has_line(value)).map(|value| (value.clone(), at_edge(kept, usual, edge, PARTS).cloned()))
+    });
+    kept.retain(|(at, _)| !LINES.contains(at));
+    let had = usual.iter().any(|(at, value)| *at < PARTS && has_line(value));
+    let mut say = |at: u8, side: &Option<(Rc<str>, Option<Rc<str>>)>| match side {
+        Some((line, parts)) => { kept.push((LINE + at, line.clone())); if let Some(parts) = parts { kept.push((PARTS + at, parts.clone())); } }
+        None => if had { kept.push((LINE + at, Rc::from("none"))); },
+    };
+    if sides.iter().all(|side| *side == sides[0]) { say(0, &sides[0]); } else { for (at, side) in sides.iter().enumerate() { say(at as u8 + 1, side); } }
+    kept.sort_by_key(|(at, _)| *at);
+}
+
 
 /// What is kept of the looks and not shown, in words.
 pub fn kept_in_words<'a>(faces: impl Iterator<Item = &'a Face>) -> Vec<&'static str> {
@@ -163,7 +239,7 @@ pub fn kept_in_words<'a>(faces: impl Iterator<Item = &'a Face>) -> Vec<&'static 
         let told = KEPT[*at as usize].2;
         if told != Told::Nothing && !is_nothing(plain(KEPT[*at as usize].1), value) && (told != Told::Borders || has_line(value)) && !found.contains(&told) { found.push(told); }
     }
-    [(Told::Fonts, "fonts and sizes of letters"), (Told::Borders, "lines above, below and across cells"), (Told::Lines, "lines under, over and through texts"), (Told::Wrapped, "texts over several lines of a cell"), (Told::Turned, "turned texts"), (Told::Height, "texts high or in the middle of a row")]
+    [(Told::Fonts, "fonts and sizes of letters"), (Told::Borders, "lines across cells"), (Told::Lines, "lines under, over and through texts"), (Told::Wrapped, "texts over several lines of a cell"), (Told::Turned, "turned texts"), (Told::Height, "texts high or in the middle of a row")]
         .into_iter().filter(|(told, _)| found.contains(told)).map(|(_, words)| words).collect()
 }
 

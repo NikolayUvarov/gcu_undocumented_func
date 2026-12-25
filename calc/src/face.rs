@@ -15,6 +15,13 @@ pub enum Side { #[default] Usual, Left, Middle, Right }
 
 /// What a file says beside the rest: the attribute's number in `cell_styles::KEPT`, and its value.
 pub type Kept = Vec<(u8, Rc<str>)>;
+// Where `KEPT` has the line for all sides of a cell and the width of its parts; those for each side follow, in the order of
+// `cell_styles::Edge`.
+pub const LINE: u8 = 0;
+pub const PARTS: u8 = 5;
+pub const LINES: core::ops::Range<u8> = 0..10;
+/// Whether what a look says of `at` is in place of what another one says of `other`: one line for all sides of each.
+pub fn covers(at: u8, other: u8) -> bool { LINES.contains(&other) && other / PARTS == at / PARTS && at % PARTS == 0 && other % PARTS != 0 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Face { pub bold: bool, pub slanted: bool, pub side: Side, /** The colour of its signs, 0xRRGGBB. */ pub ink: Option<u32>, /** The colour behind them. */ pub ground: Option<u32>, pub kept: Kept }

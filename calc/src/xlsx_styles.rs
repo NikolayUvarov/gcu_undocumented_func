@@ -188,6 +188,7 @@ impl Looks {
         }).collect();
         if all.is_empty() { all.push(One { says: Says::default(), format: Some(GENERAL.into()), lost: Vec::new(), style: None }); }
         let usual = all[0].says.kept(None);
+        for one in &mut all[1..] { one.says.whole(&usual); }
         let paints = paints.into_iter().enumerate().map(|(at, (says, format))| Rc::new(says.paint(&format!("Style {}", at + 1), format))).collect();
         Self { cells: all, paints, usual }
     }
@@ -467,7 +468,7 @@ fn protection_of<'a>(said: &dyn Fn(&str) -> Option<&'a str>) -> String { protect
 pub(crate) fn places(paint: &Paint) -> bool { !alignment_of(paint.side, &|name| kept_of(&paint.kept, name)).is_empty() }
 
 /// A length such as `11pt` in points.
-fn points(text: &str) -> Option<f64> {
+pub(crate) fn points(text: &str) -> Option<f64> {
     let end = text.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(text.len());
     let number: f64 = text[..end].trim().parse().ok()?;
     Some(number * match &text[end..] { "pt" | "" => 1.0, "in" => 72.0, "cm" => 72.0 / 2.54, "mm" => 72.0 / 25.4, "pc" => 12.0, "px" => 0.75, _ => return None })

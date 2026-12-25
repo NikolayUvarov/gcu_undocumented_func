@@ -3,6 +3,7 @@
 //! A step holds what was there before; taking it back gives the step that does it again, so both ways are the same code.
 use crate::book::{Book, Cell, Content, Filter, Look, Rows, Sheet, Test, CELLS, GENERAL, SHEETS};
 use crate::dates;
+use crate::cell_styles::{line_at, set_lines, Edge, EDGES};
 use crate::face::Face;
 use crate::lines::{settle, whole, Ground};
 use crate::formula::{column_name, Area, At, Formula, Shift, Wrong, COLUMNS, ROWS};
@@ -71,6 +72,16 @@ pub struct Clip { pub area: Area, cells: Vec<(At, Cell)>, /** How places look th
 /// A column a table is put in order by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct By { pub column: u32, /** The largest first. */ pub down: bool }
+
+/// Where lines are drawn: of each of the selected cells, or of some of their edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Places { /** Around each cell. */ Each, /** Around all of them. */ Around, /** Between them, not around. */ Between, Rows, Columns, Above, Below, Left, Right }
+impl Places {
+    // Their outer edges.
+    fn outside(self) -> &'static [Edge] { match self { Places::Each | Places::Around => &EDGES, Places::Between | Places::Rows | Places::Columns => &[], Places::Above => &EDGES[..1], Places::Below => &EDGES[1..2], Places::Left => &EDGES[2..3], Places::Right => &EDGES[3..] } }
+}
+/// The places by their names.
+pub const PLACES: [(&str, Places); 9] = [("around each cell", Places::Each), ("around them all", Places::Around), ("between the cells", Places::Between), ("between the rows", Places::Rows), ("between the columns", Places::Columns), ("above", Places::Above), ("below", Places::Below), ("on the left", Places::Left), ("on the right", Places::Right)];
 
 /// What of copied cells is pasted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,7 +188,13 @@ impl Work {
     fn unfiltered(&self, area: Area) -> Done { if self.shown(area) == [area] { Ok(()) } else { Err("rows the filter hides are in the way: show all rows first") } }
     // Areas of one sheet get these cells, and places without one look as `want` has it; `after`: how the sheet lies then.
     fn change(&mut self, what: &'static str, areas: Vec<Area>, cells: impl IntoIterator<Item = (At, Cell)>, want: &Ground, after: Option<Look>) -> Done {
-        let Some(sheet) = areas.first().map(|area| area.sheet) else { return Ok(()) };
+        let parts = self.changed(areas, cells, want, after)?;
+        if !parts.is_empty() { self.did(what, parts); }
+        Ok(())
+    }
+    // The same as a part of a step.
+    fn changed(&mut self, areas: Vec<Area>, cells: impl IntoIterator<Item = (At, Cell)>, want: &Ground, after: Option<Look>) -> Done<Vec<Part>> {
+        let Some(sheet) = areas.first().map(|area| area.sheet) else { return Ok(Vec::new()) };
         let look = self.look_of(sheet);
         let cells = settle(after.as_ref().unwrap_or(&look), want, &areas, cells.into_iter().collect(), AT_ONCE as u64).ok_or(TOO_MANY)?;
         let before: Vec<_> = areas.iter().flat_map(|area| self.book.held(*area)).collect();
@@ -185,8 +202,7 @@ impl Work {
         self.book.put(&areas, cells.into_iter().collect());
         let mut parts = vec![Part::Cells(areas, before)];
         if let Some(after) = after.filter(|after| *after != look) { self.book.set_look(sheet, after); parts.push(Part::Look(sheet, look)); }
-        self.did(what, parts);
-        Ok(())
+        Ok(parts)
     }
     fn look_of(&self, sheet: u32) -> Look { self.book.sheet(sheet).map(|sheet| sheet.look.clone()).unwrap_or_default() }
     // The cells of an area, and cells for places that look as their rows and columns do.
@@ -414,10 +430,19 @@ impl Work {
     // Another style for each one of the selected cells, and for whole columns and rows as such.
     fn restyle(&mut self, what: &'static str, to: impl Fn(&mut Book, u16) -> Done<u16>) -> Done { self.restyled(what, false, to) }
     fn restyled(&mut self, what: &'static str, unruled: bool, to: impl Fn(&mut Book, u16) -> Done<u16>) -> Done {
+        let parts = self.styled(self.reached(), unruled, to)?;
+        if !parts.is_empty() { self.did(what, parts); }
+        Ok(())
+    }
+    // What is selected. Rows the filter hides stay as they are: of whole columns it is then the cells up to the last that
+    // has something.
+    fn reached(&self) -> Area {
         let mut area = self.place.area();
+        if let Some(sheet) = self.book.sheet(area.sheet).filter(|sheet| area.rows == (0, ROWS - 1) && !sheet.look.filtered.is_empty()) { area.rows.1 = sheet.used().1.max(self.place.cursor.row + 1) - 1; }
+        area
+    }
+    fn styled(&mut self, area: Area, unruled: bool, to: impl Fn(&mut Book, u16) -> Done<u16>) -> Done<Vec<Part>> {
         let mut look = self.look_of(area.sheet);
-        // Rows the filter hides stay as they are: of whole columns it is then the cells up to the last that has something.
-        if area.rows == (0, ROWS - 1) && !look.filtered.is_empty() { area.rows.1 = self.book.sheet(area.sheet).map_or(0, |sheet| sheet.used().1).max(self.place.cursor.row + 1) - 1; }
         if whole(area) == (false, false) { self.room(size(area))?; }
         let areas = self.shown(area);
         let mut cells: Vec<(At, Cell)> = areas.iter().flat_map(|area| self.book.held(*area)).collect();
@@ -428,7 +453,58 @@ impl Work {
         let want = Ground::turned(&look, area, turned);
         if let Some(why) = wrong { return Err(why); }
         for area in &areas { want.lay(&mut look, *area); if unruled { rules::clear(&mut look.rules, *area); } }
-        self.change(what, areas, cells, &want, Some(look))
+        self.changed(areas, cells, &want, Some(look))
+    }
+
+    /// Lines at the edges of the selected cells, or none there. A line between two cells is one: what the cell beside them
+    /// had there goes.
+    pub fn lines(&mut self, places: Places, line: Option<&str>) -> Done {
+        let area = self.reached();
+        let (whole_columns, whole_rows) = whole(area);
+        let shown = self.shown(area);
+        let (Some(first), Some(last)) = (shown.first().map(|area| area.rows.0), shown.last().map(|area| area.rows.1)) else { return Ok(()) };
+        let (left, right) = area.columns;
+        let part = |columns: (u32, u32), rows: (u32, u32)| Area { columns, rows, ..area };
+        let outside = places.outside();
+        let sides = [(part(area.columns, (first, first)), &EDGES[..1]), (part(area.columns, (last, last)), &EDGES[1..2]), (part((left, left), area.rows), &EDGES[2..3]), (part((right, right), area.rows), &EDGES[3..])].into_iter().filter(|(_, edge)| outside.contains(&edge[0]));
+        // Which cells get the line at which edges. Whole columns and rows have no last cell.
+        let mut todo: Vec<(Area, &[Edge])> = if places == Places::Each { vec![(area, &EDGES)] } else { sides.clone().filter(|(_, edge)| !(whole_columns && edge[0] == Edge::Below || whole_rows && edge[0] == Edge::Right)).collect() };
+        // And which have none there any more: a line between two of the cells belongs to both, but whole columns and rows, whose
+        // cells are all alike, have it on one side.
+        let mut bare: Vec<(Area, &[Edge])> = Vec::new();
+        if matches!(places, Places::Between | Places::Rows) {
+            if whole_columns { todo.push((area, &[Edge::Below])); bare.push((area, &[Edge::Above])); } else if first < last { todo.extend([(part(area.columns, (first, last - 1)), &[Edge::Below][..]), (part(area.columns, (first + 1, last)), &[Edge::Above])]); }
+        }
+        if matches!(places, Places::Between | Places::Columns) {
+            if whole_rows { todo.push((area, &[Edge::Right])); bare.push((area, &[Edge::Left])); } else if left < right { todo.extend([(part((left, right - 1), area.rows), &[Edge::Right][..]), (part((left + 1, right), area.rows), &[Edge::Left])]); }
+        }
+        if todo.is_empty() { return Err(if outside.is_empty() { "nothing is between them: select more cells" } else { "the sheet ends there" }); }
+        for (Area { columns, rows, .. }, edge) in sides {
+            bare.extend(match edge[0] {
+                Edge::Above => rows.0.checked_sub(1).map(|row| (part(columns, (row, row)), &[Edge::Below][..])),
+                Edge::Below => Some(rows.0 + 1).filter(|&row| row < ROWS).map(|row| (part(columns, (row, row)), &[Edge::Above][..])),
+                Edge::Left => columns.0.checked_sub(1).map(|column| (part((column, column), rows), &[Edge::Right][..])),
+                Edge::Right => Some(columns.0 + 1).filter(|&column| column < COLUMNS).map(|column| (part((column, column), rows), &[Edge::Left][..])),
+            });
+        }
+        let mut parts = Vec::new();
+        for (index, &(area, edges)) in todo.iter().chain(&bare).enumerate() {
+            let line = if index < todo.len() { line } else { None };
+            let done = self.styled(area, false, |book, style| {
+                let face = book.face(style);
+                if line.is_none() && edges.iter().all(|edge| line_at(face, &book.usual, *edge).is_none()) { return Ok(style); }
+                let mut face = face.clone();
+                set_lines(&mut face.kept, &book.usual, edges, line);
+                book.with_face(style, face).map_err(|_| "the cells look in too many ways")
+            });
+            match done {
+                Ok(more) => parts.extend(more),
+                // All of it or nothing.
+                Err(why) => { for part in parts.into_iter().rev() { self.turn(part); } self.book.compute(); return Err(why); }
+            }
+        }
+        if !parts.is_empty() { self.did("lines", parts); }
+        Ok(())
     }
 
     /// Text pasted from elsewhere: lines, their cells parted by tabs, each as if it were typed.

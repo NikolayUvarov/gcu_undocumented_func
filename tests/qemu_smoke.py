@@ -11258,7 +11258,10 @@ def calc_looks_check(vm):
     keys(f5 + b"c5\r", "AT=C5 SELECTED=C5 SHOWN= TYPED= UNDO=3/0 CHANGED LOOK=bold, on light yellow FILE=data/looks.ods")
     keys(b"\x15" * 2, "UNDO=1/2 CHANGED FILE=data/looks.ods SAID=Undone")
     keys(b"\x19" * 2, "UNDO=3/0 CHANGED LOOK=bold FILE=data/looks.ods SAID=Done again")
-    keys(f4, "UNDO=3/0 LOOK=bold FILE=data/looks.ods SAID=Saved")
+    # Medium blue lines around the first cells (259-APP-0306).
+    keys(f5 + b"a1:b2\r" + b"\x1b[20~" + right * 4 + down * 4 + b"\r", "DIALOG=FORM")
+    keys(b"a" + down + b"m" + down + b"bb\r", "SELECTED=A1:B2 SHOWN=Name TYPED=Name UNDO=4/0 CHANGED LOOK=bold, right, red on light yellow, lines above and left FILE=data/looks.ods")
+    keys(f5 + b"c900\r" + f4, "UNDO=4/0 LOOK=bold FILE=data/looks.ods SAID=Saved")
     vm.send_bytes(f10)
     leave()
     vm.send_bytes(b"calc data/looks.ods\n")
@@ -11266,10 +11269,10 @@ def calc_looks_check(vm):
     assert "AT=C900 SELECTED=C900 SHOWN=7 TYPED=7 UNDO=0/0 LOOK=bold FILE=data/looks.ods" in line and "SAID" not in line, line
     keys(f5 + b"c1048576\r", "AT=C1048576 SELECTED=C1048576 SHOWN= TYPED= UNDO=0/0 LOOK=bold FILE=data/looks.ods")
     keys(f5 + b"xfd5\r", "AT=XFD5 SELECTED=XFD5 SHOWN= TYPED= UNDO=0/0 LOOK=on light yellow FILE=data/looks.ods")
-    keys(f5 + b"b2\r", "SHOWN=2.5 TYPED=2.5 UNDO=0/0 LOOK=right, red on light yellow FILE=data/looks.ods")
+    keys(f5 + b"b2\r", "SHOWN=2.5 TYPED=2.5 UNDO=0/0 LOOK=right, red on light yellow, lines below and right FILE=data/looks.ods")
     vm.send_bytes(f10)
     leave()
-    print("PASS: calc's looks (259-APP-0293, 0294): bold by a key, a place and colours from the dialog with what was bold left so, a whole column and a whole row to the sheet's end, undone and done again, kept by the .ods file and read again", flush=True)
+    print("PASS: calc's looks (259-APP-0293, 0294, 0306): bold by a key, lines around cells, a place and colours from the dialog with what was bold left so, a whole column and a whole row to the sheet's end, undone and done again, kept by the .ods file and read again", flush=True)
 
 
 def calc_rules_check(vm):
@@ -11279,7 +11282,7 @@ def calc_rules_check(vm):
         vm.send_bytes(data)
         return status_line(vm, text, timeout=timeout)
     f4, f5, f10, up, down, right, home, end = b"\x1bOS", b"\x1b[15~", b"\x1b[21~", b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[H", b"\x1b[F"
-    rules = b"\x1b[20~" + right * 4 + down * 4 + b"\r"
+    rules = b"\x1b[20~" + right * 4 + down * 5 + b"\r"
     def leave():
         require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
         time.sleep(.1); vm.collect(); vm.output = ""

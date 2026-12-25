@@ -389,9 +389,10 @@ fn looks_of_libreoffice() {
         ("F2", "on light blue"), ("A8", "on light green"),
     ] { assert_eq!(book.style(at(cell)).face.in_words(), look, "{cell}"); }
     assert_eq!((book.shown(at("D2")).0.as_str(), book.face(0)), ("1234.50", &Face::default()));
-    let lines = |cell: &str| cell_styles::borders(&book.style(at(cell)).face, &book.usual);
-    assert_eq!([lines("B3"), lines("B4"), lines("B5")], [(false, false), (true, true), (true, false)]);
-    assert_eq!(cell_styles::kept_in_words(book.styles().iter().map(|style| &style.face)), ["fonts and sizes of letters", "lines above, below and across cells", "lines under, over and through texts", "texts over several lines of a cell", "turned texts", "texts high or in the middle of a row"]);
+    let lines = |cell: &str| cell_styles::lines_in_words(&book.style(at(cell)).face, &book.usual);
+    assert_eq!([lines("B3"), lines("B4"), lines("B5")], ["", "lines around", "a line left"]);
+    assert_eq!(cell_styles::line_at(&book.style(at("B5")).face, &book.usual, cell_styles::Edge::Left), Some(cell_styles::Line { kind: cell_styles::Kind::Thin, colour: 0 }));
+    assert_eq!(cell_styles::kept_in_words(book.styles().iter().map(|style| &style.face)), ["fonts and sizes of letters", "lines under, over and through texts", "texts over several lines of a cell", "turned texts", "texts high or in the middle of a row"]);
     assert!(left.is_empty() && !book.sheet(0).unwrap().look.rules.is_empty(), "{left:?}");
     // Written, it has all of it still.
     let bytes = ods::write(&book, cursor, None);
@@ -410,6 +411,65 @@ fn looks_of_libreoffice() {
     let bytes = ods::write(&book, cursor, None);
     if let Ok(directory) = std::env::var("MIND_WRITE") { std::fs::write(format!("{directory}/usual.ods"), &bytes).unwrap(); }
     same_books(&book, &ods::read(&bytes, PLAIN).unwrap().book);
+}
+
+/// Lines set by hand (259-APP-0306) at any sides of cells, in both kinds of files: the same is read again, also where the
+/// usual cell has lines of its own.
+#[test]
+fn lines_there_and_back() {
+    use cell_styles::{line_at, lines_in_words, set_lines, Edge, EDGES, LINES_OFFERED};
+    for usual in [None, Some("0.74pt solid #112233")] {
+        let mut book = Book::new("Main", PLAIN);
+        if let Some(line) = usual { let mut kept = Vec::new(); set_lines(&mut kept, &Vec::new(), &[Edge::Above, Edge::Left], Some(line)); book.set_usual(Face::default(), kept); }
+        let offered: Vec<Option<String>> = LINES_OFFERED.iter().enumerate().map(|(index, (_, line))| Some(format!("{line} #{:06x}", index * 0x1F2A3B))).chain([None]).collect();
+        for (row, line) in offered.iter().enumerate() {
+            for some in 1..16u32 {
+                let edges: Vec<Edge> = EDGES.into_iter().enumerate().filter(|(index, _)| some & 1 << index != 0).map(|(_, edge)| edge).collect();
+                let mut face = Face { bold: some == 5, ..Face::default() };
+                set_lines(&mut face.kept, &book.usual, &edges, line.as_deref());
+                // A second one over a part of the first.
+                if some % 3 == 0 { set_lines(&mut face.kept, &book.usual, &[EDGES[row % 4]], offered[(row + 1) % 7].as_deref()); }
+                if face != Face::default() { look(&mut book, At { sheet: 0, column: some, row: row as u32 }, face); }
+            }
+        }
+        book.enter(at("A1"), "3").unwrap();
+        for (write, read) in KINDS {
+            let opened = read(&write(&book, at("A1")), PLAIN).unwrap();
+            assert!(opened.left.is_empty(), "{:?}", opened.left);
+            for row in 0..7 { for column in 0..16 {
+                let cell = At { sheet: 0, column, row };
+                let seen = |book: &Book| (EDGES.map(|edge| line_at(&book.style(cell).face, &book.usual, edge)), lines_in_words(&book.style(cell).face, &book.usual));
+                assert_eq!(seen(&book), seen(&opened.book), "{usual:?} {cell:?}: {:?} {:?}", book.style(cell).face.kept, opened.book.style(cell).face.kept);
+            } }
+            if usual.is_none() { same_books(&book, &opened.book); }
+        }
+    }
+    // The words for them, and one line for all sides where they are alike.
+    let mut kept = Vec::new();
+    let mut said = |edges: &[Edge], line: Option<&str>| { set_lines(&mut kept, &Vec::new(), edges, line); (lines_in_words(&Face { kept: kept.clone(), ..Face::default() }, &Vec::new()), kept.len()) };
+    let line = Some("0.74pt solid #000000");
+    assert_eq!([said(&[Edge::Below], line), said(&[Edge::Left, Edge::Above], line), said(&[Edge::Right], line), said(&[Edge::Below], None), said(&EDGES, None)], [("a line below", 1), ("lines above, below and left", 3), ("lines around", 1), ("lines above, left and right", 3), ("", 0)].map(|(words, count)| (String::from(words), count)));
+    // What files say of a line: in any order, without a width, with other words for it.
+    for (value, line) in [("#ff0000 solid 0.06pt", Some((cell_styles::Kind::Thin, 0xFF0000))), ("thick solid #00ff00", Some((cell_styles::Kind::Thick, 0x00FF00))), ("0.035cm solid #000000", Some((cell_styles::Kind::Thin, 0))), ("0.1in double #000000", Some((cell_styles::Kind::Double, 0))), ("2pt dashed #0000ff", Some((cell_styles::Kind::Broken, 0xFF))), ("0cm solid #000000", None), ("0pt solid #000000", None), ("none", None), ("hidden", None), ("", None), ("1pt solid #zz", Some((cell_styles::Kind::Thin, 0)))] {
+        assert_eq!(line_at(&Face { kept: vec![(0, value.into())], ..Face::default() }, &Vec::new(), Edge::Below).map(|line| (line.kind, line.colour)), line, "{value}");
+    }
+}
+
+/// A workbook's cell that says nothing of its place or its lines has none, whatever the usual cell of the book has.
+#[test]
+fn a_look_beside_an_unusual_one() {
+    let styles = r#"<styleSheet><fonts><font><u/><strike/></font><font/></fonts><fills><fill/></fills><borders><border><left style="thin"/><top style="double"/></border><border/><border><bottom style="thin"/></border></borders><cellXfs><xf><alignment wrapText="1" vertical="center" textRotation="45" indent="2" shrinkToFit="1"/></xf><xf fontId="1" borderId="1"/><xf fontId="1" borderId="2"/><xf/></cellXfs></styleSheet>"#;
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"><v>1</v></c><c r="C1" s="2"><v>1</v></c><c r="D1" s="3"><v>1</v></c></row></sheetData></worksheet>"#;
+    let book = xlsx::read(&workbook(&[sheet], "<sheets/>", &[("xl/styles.xml", styles)]), PLAIN).unwrap().book;
+    let has = |name: &str| {
+        let face = &book.style(at(name)).face;
+        let of = |name: &str| cell_styles::kept_of(&face.kept, name).or_else(|| cell_styles::kept_of(&book.usual, name)).unwrap_or("").to_string();
+        (cell_styles::lines_in_words(face, &book.usual), ["wrap-option", "vertical-align", "rotation-angle", "margin-left", "shrink-to-fit", "text-underline-style", "text-line-through-style"].map(of).join(" "))
+    };
+    assert_eq!(has("A1"), ("lines above and left".into(), "wrap middle 45 0.2086in true solid solid".into()));
+    assert_eq!(has("B1"), (String::new(), "no-wrap automatic 0 0in false none none".into()));
+    assert_eq!(has("C1"), ("a line below".into(), "no-wrap automatic 0 0in false none none".into()));
+    assert_eq!(has("D1"), ("lines above and left".into(), "no-wrap automatic 0 0in false solid solid".into()));
 }
 
 /// What a style says, from the style itself or those it is made from.
