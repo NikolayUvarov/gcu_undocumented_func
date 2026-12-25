@@ -12530,7 +12530,7 @@ def write_check(vm):
     keys(b"\x1b[18;2~", "SELECTED=6:0-6:5")
     keys(home + b"\x1b[18;5~" + b"\x7f" * 20 + b"tulip" + down + b"lily" + down * 4 + b" \r", "SAID=Replaced 1")
     keys(f5, "DIALOG=HEADINGS")
-    keys(b"\r", "PARAGRAPH=1/12 AT=0 ")
+    keys(b"\r", "PARAGRAPH=1/12 AT=0/6 ")
     # Another file from the list, after the question; a link in it leads back, and what is no document is refused.
     keys(f3, "DIALOG=OPEN")
     keys(b"note\r", "DIALOG=UNSAVED")
@@ -12549,6 +12549,101 @@ def write_check(vm):
     assert shown.count("write: 1") == 1 and "[We ]{.underline color=#c00000}" in shown and "  - lilys" in shown, shown
     for name in ("note.md", "letter.md", "letter.html"): require(vm.command(f"rm data/{name}"), "OK")
     print("PASS: write (258-APP-0339): a letter with a heading, bold words, a list, a table and a note typed, saved as Markdown and read again, drawn in its looks, colours the file keeps in signs of its own, copies through the clipboard, a search and a replacement, a link to another file followed, a web page of it, an archive refused, and the shell's `write FILE TEXT` beside it", flush=True)
+
+
+def write_kept_check(args):
+    """258-APP-0340: what is typed in `write` and not saved comes back: the program killed, the machine switched off, a
+    document without a name, and one whose file cannot be opened from where `write` was started; how the user has the page
+    stays; and a save asks when another program changed the file."""
+    with tempfile.TemporaryDirectory(prefix="smoke-write-kept-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/diary.md": b"# Diary\n\nyesterday\n"})
+        right, down, home, end = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H", b"\x1b[1;5F"
+        f4, f9, f10 = b"\x1bOS", b"\x1b[20~", b"\x1b[21~"
+        def begun():
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+            def keys(data, wanted, timeout=20):
+                vm.send_bytes(data)
+                return status_line(vm, wanted, timeout=timeout)
+            return vm, keys
+        def stopped():
+            vm.send_bytes(b"\x1a")
+            pid = re.search(r"PID=(\d+) BACKGROUND", vm.expect("BACKGROUND. SHELL RESUMED."))[1]
+            time.sleep(.1); vm.collect(); vm.output = ""
+            return pid
+        def killed():
+            pid = stopped()
+            require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def left(data):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        vm, keys = begun()
+        try:
+            keys(b"write data/diary.md\n", "[WRITE] READY PARAGRAPH=1/2 ")
+            # The page as the user has it: night, and the whole width.
+            keys(f9 + right * 6 + down * 2 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(f9 + right * 6 + down * 3 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(end + b"\rtoday \x02dug", "PARAGRAPH=3/3 AT=9/9 KIND=Text LOOK=bold ")
+            status_line(vm, " BYTES OF data/diary.md IN ")
+            killed()
+            require(vm.command("ls system/own/write"), "DENIED")
+            keys(b"write data/diary.md\n", "UNDO=0/0 FILE=data/diary.md DIALOG=KEPT")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            assert any(canon("data/diary.md as it was at 20") in line for line in screen) and any(canon("[ Restore ] [ Later ] [ Throw away ]") in line for line in screen), screen
+            row = next(at for at, line in enumerate(screen) if canon("yesterday") in line)
+            assert screen[row].index(canon("yesterday")) == 5, screen[row]
+            check_text16(vm, 40, row * 16, "yesterday", 0xC9D1D9, 0x161B22)
+            vm.serial(enter=False)
+            keys(b"\r", "[WRITE] RESTORED FROM ")
+            keys(right, "PARAGRAPH=3/3 AT=9/9 KIND=Text LOOK=bold UNDO=1/0 CHANGED FILE=data/diary.md")
+            # Another program writes the file meanwhile.
+            pid = stopped()
+            require(vm.command("write data/diary.md nothing at all"), "WROTE 15 BYTES")
+            vm.send(f"fg {pid}\n")
+            time.sleep(.3)
+            keys(f4, "DIALOG=CHANGED")
+            keys(b"\x1b[D\r", "[WRITE] SAVED 34 BYTES TO data/diary.md")
+            status_line(vm, "[WRITE] NO LONGER KEPT: ")
+            # The machine goes off with more of it.
+            keys(b"\rand slept", "PARAGRAPH=4/4 AT=9/9 ")
+            status_line(vm, " BYTES OF data/diary.md IN ")
+        finally:
+            vm.close()
+        vm, keys = begun()
+        try:
+            # Without a file: the list has it, and `write` was given `ram:` only, so it goes into a new document.
+            keys(b"write\n", "SAID=A document was not saved last time: Menu, File, Not saved")
+            keys(f9 + down * 5 + b"\r", "DIALOG=NOTSAVED")
+            keys(b"\r", "DIALOG=KEPT WRONG=data/diary.md: ")
+            keys(b"\x1b", "[WRITE] LEFT ")
+            keys(b"no name", "AT=7/7 ")
+            status_line(vm, " BYTES OF A NEW DOCUMENT IN ")
+            killed()
+            keys(b"write data/diary.md\n", "PARAGRAPH=1/3 AT=0/5 KIND=Heading 1 UNDO=0/0 FILE=data/diary.md DIALOG=KEPT")
+            keys(b"\r", "[WRITE] RESTORED FROM ")
+            keys(home, "PARAGRAPH=1/4 AT=0/5 KIND=Heading 1 UNDO=1/0 CHANGED")
+            keys(f4, "[WRITE] SAVED 49 BYTES TO data/diary.md")
+            left(f10)
+            # The one without a name, thrown away; nothing of it comes back.
+            keys(b"write\n", "DIALOG=KEPT")
+            keys(right * 2 + b"\r", "[WRITE] THROWN AWAY: ")
+            left(f10)
+            began = len(vm.log)
+            keys(b"write\n", "[WRITE] READY ")
+            time.sleep(1); vm.collect()
+            assert "KEPT" not in vm.log[began:] and "last time" not in vm.log[began:], vm.log[began:]
+            left(f10)
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert read("data/diary.md") == b"# Diary\n\nyesterday\n\ntoday **dug**\n\n**and slept**\n", read("data/diary.md")
+        assert read("system/own/write/settings") == b"colours = night\nwidth = whole\ntexts = kept\n"
+        rest = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system/own/write"], env=MTOOLS_ENV, capture_output=True, text=True).stdout.split()
+        assert not [name for name in rest if name.endswith(".kept")], rest
+    print("PASS: write's documents not saved (258-APP-0340): put back after the program was killed and after the machine went off, one whose file is out of reach offered in a new document, one without a name thrown away; night colours and the whole width kept; a file changed by another program asked about before it is written over", flush=True)
 
 
 def edit_suite(args):
@@ -35415,6 +35510,7 @@ def main():
             edit_large_check(args)
             edit_window_check(args)
             edit_power_check(args)
+            write_kept_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)

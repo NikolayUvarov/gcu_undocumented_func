@@ -76,6 +76,8 @@ mod panel;
 mod fm;
 #[path = "../libmind/src/sha256.rs"]
 mod sha256;
+#[path = "../libmind/src/unsaved.rs"]
+mod unsaved;
 #[path = "../libmind/src/cid.rs"]
 mod cid;
 #[path = "../libmind/src/dag.rs"]

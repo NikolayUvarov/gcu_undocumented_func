@@ -236,6 +236,38 @@ impl Editor {
         }
     }
 
+    /// The same document as it was when it was left, not saved, in the place of what the file has: one step. A paragraph that
+    /// is as the file has it stays the file's.
+    pub fn restore(&mut self, other: Document, cursor: Place) {
+        let _ = self.step(|editor| {
+            let document = &mut editor.document;
+            let Document { mut paragraphs, mut things, last, own, .. } = other;
+            if things.starts_with(&document.things) && last >= document.last { (document.things, document.last) = (things, last); } else {
+                // Read from another state of the file: the numbers are given anew.
+                let (more, from) = (document.last, document.things.len() as Id);
+                let ids: Vec<Id> = things.iter().enumerate().map(|(nth, thing)| match thing {
+                    // A note is known by its name.
+                    Thing::Note(_) => document.things.iter().position(|one| one == thing).map_or(from + nth as Id + 1, |at| at as Id + 1),
+                    _ => from + nth as Id + 1,
+                }).collect();
+                document.things.append(&mut things);
+                document.last += last;
+                let thing = |id: &mut Id| if *id != 0 { *id = ids[*id as usize - 1]; };
+                for paragraph in &mut paragraphs {
+                    paragraph.origin = None;
+                    for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); }
+                    for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => cell.table += more, Frame::Note(id) => thing(id) } }
+                }
+            }
+            document.own |= own;
+            let all = 0..document.paragraphs.len();
+            editor.put(all, paragraphs);
+            editor.gone.clear();
+            (editor.selected, editor.typing) = (Selected { cursor, anchor: None }, None);
+            Ok(())
+        });
+    }
+
     /// How many steps can be taken back, and made again.
     pub fn steps(&self) -> (usize, usize) {
         let count = |changes: &[Change]| changes.windows(2).filter(|pair| pair[0].step != pair[1].step).count() + usize::from(!changes.is_empty());

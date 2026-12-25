@@ -1,7 +1,8 @@
 #![no_std]
 #![no_main]
 // write: an editor of documents (write::screen), in the console or in a wm window. It asks its launcher for its file
-// (`REQUEST_FILE`), as `edit` does: a client confined to the file's directory (`ram:` without a file), and for the clipboard.
+// (`REQUEST_FILE`), as `edit` does: a client confined to the file's directory (`ram:` without a file), and for the clipboard;
+// and for a directory of its own, where what was not saved is kept.
 extern crate alloc;
 use alloc::format;
 use alloc::string::String;
@@ -11,15 +12,17 @@ use mind::chooser::{parent, Entry};
 use mind::fs::{self, Error, File};
 use mind::input::{Input, Key, Pointer};
 use mind::ipc::Endpoint;
+use mind::own::{self, Directory};
 use mind::staged::{self, describe};
 use mind::tui::{Terminal, CLASSIC};
+use mind::unsaved::Kept;
 use write::doc::Document;
 use write::files;
 use write::screen::{self, Outcome, Screen};
 
 // A document takes 48 MiB at most (editing::ROOM), four times that while it is written with a copy of all of it kept, and
 // what can be undone 32 MiB.
-mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD, memory: 320);
+mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD | REQUEST_OWN, memory: 320);
 mind::entry!(main);
 
 /// A document, what is said of it, and the file it is in.
@@ -28,8 +31,9 @@ struct Opened { document: Document, file: screen::File, said: String }
 // The document in a file; one that is not there yet is a new one.
 fn load(path: &str) -> Result<Opened, String> {
     let wrong = |why: &str| format!("{}: {}", path, why);
+    let stamp = own::stamp(path);
     let file = match File::open(path) {
-        Err(Error::NotFound) => return Ok(Opened { document: Document::default(), file: screen::File { path: String::from(path), read_only: false }, said: String::from("A new file") }),
+        Err(Error::NotFound) => return Ok(Opened { document: Document::default(), file: screen::File { path: String::from(path), read_only: false, stamp }, said: String::from("A new file") }),
         file => file.map_err(|error| wrong(&describe(error)))?,
     };
     if file.size() > files::LIMIT { return Err(wrong(&format!("larger than {} MiB", files::LIMIT >> 20))); }
@@ -38,7 +42,7 @@ fn load(path: &str) -> Result<Opened, String> {
     if got != bytes.len() { return Err(wrong("read in part only")); }
     let (document, charset) = files::read(&bytes).map_err(|why| wrong(&why))?;
     let read_only = File::open_mode(path, fs::MODE_WRITE).is_err();
-    Ok(Opened { document, file: screen::File { path: String::from(path), read_only }, said: charset.map_or(String::new(), Screen::from_other) })
+    Ok(Opened { document, file: screen::File { path: String::from(path), read_only, stamp }, said: charset.map_or(String::new(), Screen::from_other) })
 }
 
 fn save(path: &str, bytes: &[u8]) -> Result<usize, String> {
@@ -55,15 +59,26 @@ fn list(dir: &str) -> Result<Vec<Entry>, String> {
 
 // What the user does next.
 enum Came { Key(Key), Pointer(Pointer), /** The window was closed (000-APP-0323). */ Close }
+// A little of what is to be kept for a crash.
+fn keep(screen: &mut Screen, own: &mut Option<Directory>) -> Kept {
+    let Some(own) = own else { return Kept::default() };
+    let kept = screen.keep(mind::time::uptime_ms(), own);
+    for told in &kept.told { mind::println!("[WRITE] {}", told); }
+    if kept.shown { mind::println!("[WRITE] {}", screen.status()); }
+    kept
+}
+
 // None: something else is to be drawn again.
-fn next(screen: &Screen) -> Option<Came> {
+fn next(screen: &mut Screen, own: &mut Option<Directory>) -> Option<Came> {
     loop {
         while let Some(input) = mind::input::read_input() {
             match input { Input::Key(event) => if let Some(key) = Key::from_event(event.to_word()) { return Some(Came::Key(key)); }, Input::Pointer(pointer) => return Some(Came::Pointer(pointer)) }
         }
         if mind::windowed::closing() { return Some(Came::Close); }
         if mind::input::modifiers() != screen.modifiers || mind::windowed::resize_pending() { return None; }
-        mind::time::sleep(1000);
+        let kept = keep(screen, own);
+        if kept.shown { return None; }
+        if kept.again != Some(0) { mind::time::sleep(kept.again.map_or(1000, |ms| ms.min(1000))); }
     }
 }
 
@@ -91,6 +106,10 @@ fn main(info: &'static mind::BootInfo) {
     if let Some(error) = refused { screen.refused(error); }
     if named.ends_with('/') { match list(root) { Ok(names) => screen.listed(root, names), Err(error) => screen.refused(error) } }
     screen.system = mind::clipboard::client().is_some();
+    let mut own = Directory::open();
+    screen.keeps_as(Directory::writer());
+    // The settings are read, and what was not saved last time is looked for.
+    keep(&mut screen, &mut own);
     mind::println!("[WRITE] READY {}", screen.status());
     mind::input::pointer(true);
     term.show_pointer(true);
@@ -104,7 +123,7 @@ fn main(info: &'static mind::BootInfo) {
         term.set_cursor(cursor);
         term.present();
         // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-        let Some(input) = next(&screen) else { continue };
+        let Some(input) = next(&mut screen, &mut own) else { continue };
         let outcome = match input {
             Came::Close => { closed = true; mind::println!("[WRITE] ITS WINDOW IS CLOSED"); screen.closes() }
             Came::Key(key) => screen.key(key),
@@ -115,7 +134,7 @@ fn main(info: &'static mind::BootInfo) {
         };
         let after = match outcome {
             Outcome::Save { path, sure } => {
-                if !sure && File::open(&path).is_ok() { screen.exists(path); Outcome::Redraw } else {
+                if screen.asks_first(&path, sure, own::stamp(&path)) { Outcome::Redraw } else {
                     let result = save(&path, screen.bytes());
                     match &result { Ok(bytes) => mind::println!("[WRITE] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[WRITE] NOT SAVED {}", error) }
                     screen.saved(result)
@@ -144,7 +163,12 @@ fn main(info: &'static mind::BootInfo) {
             },
             Outcome::Redraw | Outcome::Ignored | Outcome::Save { .. } => {}
         }
+        let file = &mut screen.file;
+        if file.stamp.is_none() && !file.path.is_empty() { file.stamp = own::stamp(&file.path); }
         mind::println!("[WRITE] {}", screen.status());
+        // A record of the document is offered before the next key.
+        if screen.asks_kept() { keep(&mut screen, &mut own); }
     }
+    if let Some(own) = &mut own { screen.leave(own); }
     mind::println!("[WRITE] DONE");
 }

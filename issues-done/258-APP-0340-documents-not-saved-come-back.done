@@ -1,0 +1,58 @@
+# 258-APP-0340 — `write`: documents not saved come back, and the page stays as the user has it — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
+
+The third part of [258](../issues/258-wysiwyg-document-editor.md), after the program itself ([258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done)).
+
+## Problem
+
+- What was typed in `write` and not saved was lost with the power or a crash. `edit` has kept such texts since [257-APP-0311](257-APP-0311-texts-not-saved-come-back.done).
+- Its colours and the page's width were chosen anew at each start.
+- A save wrote over what another program had put into the file meanwhile, without a word.
+
+## Plan
+
+- **One way for all programs:** what `edit` has in its own files (when a record is written, how it is told whole, the program's own directory) goes to `libmind`, with a keeper for a program that has one document open and packs it whole.
+- **`write` on it:** records of the document as it is in memory, offered when its file is opened again, and a list of all of them.
+- **Settings** in the same directory.
+- **A question** before a file changed by another program is written over.
+
+## Acceptance criteria
+
+- [x] The program killed, or the machine switched off: the document comes back as it was, up to the last two seconds of typing, with looks that Markdown has no signs for.
+- [x] It is one step for undo, and what was not changed in the file stays byte for byte when the document is saved.
+- [x] A cut at any moment of writing leaves a whole record: the new one or the one before.
+- [x] Nothing is left of a document that was saved or given up.
+- [x] Colours and width hold from one run to the next.
+
+## Resolution
+
+- **`libmind/src/unsaved.rs`, `own.rs`:** the common part. `edit` and `fm` use it now for the times, the names and the directory; `edit` still writes its own records, since of its large files it keeps the changes alone.
+- **`write/src/packed.rs`:** a document in bytes: its paragraphs with their looks, containers and places in the file. Markdown would lose the places, and an empty paragraph under the cursor.
+- **`write/src/kept.rs`, `settings.rs`:** when a record is looked for, offered, put back, listed, and the settings. How it is used is in [docs/tools](../docs/tools/README.md), section 4.23.
+- **`Editor::restore`:** the document in the place of the file's, as one step. If the file is another one since, everything in it is numbered anew, and the whole document is written anew.
+- **Found in `edit`:** a file closed while its record was being written left that record's file open and removed it so. It is closed first now.
+- **Found in `write_check`** of 0339: it waited for a line that the program writes in another form since that commit. The check had passed with the program before it, not with the one committed. It has the right line now.
+
+**Tested here** (2026-12-25, x86-64):
+- **On the host:**
+  - `tests/write_host.rs`: each of 20 000 random documents with random changes is packed, read again and put over its own file and over another one, saved and taken back; broken bytes are refused or read as some document, never more.
+  - `tests/write_screen_host.rs`, 16 tests, 6 of them new: a cut at ten moments of writing a record of 117 KB, each byte of a small record changed, a full disk, a record given up while it is written, the list, a file that cannot be opened, settings. 6000 rounds of random keys with the program killed now and then.
+  - `tests/edit_host.rs` (138) and `tests/fm_host.rs` (36) with the moved module.
+- **In QEMU** (TCG, 4 CPUs):
+  - `write_kept_check`, new: the program killed, the machine stopped, a document without a name, one whose file is out of reach, a file changed by the shell, the settings; the disk is checked by `fsck.fat` after that.
+  - `write_check`, `edit_power_check` and `edit_window_check` pass with these programs. The whole suite `edit` is run beside this commit; its result is added here.
+  - By hand, once: of a novel of 3.3 MB a key waits at most 0.2 s while it is kept, it is offered 4.7 s after the start and put back in 1.6 s; of 81 000 paragraphs 0.2 s, 3.3 s and 1.3 s.
+- **Built** for x86-64 and AArch64: `write`, `edit`, `fm`, and `init` and `clock`, which have no heap.
+
+**Not run:** AArch64 in QEMU; a real power cut on a real disk.
+
+**Known limits:**
+- A record is on the boot disk and not encrypted, wherever the file itself is, as `edit`'s are.
+- A document that packs to more than 16 MiB is not kept, which is said.
+- Another program's change is noticed at a save, not while one types, as `edit` does.
+- Steps back from before the crash are not kept.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done), [257-APP-0311](257-APP-0311-texts-not-saved-come-back.done)

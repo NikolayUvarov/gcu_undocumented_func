@@ -20,6 +20,7 @@ use mind::abi::*;
 use mind::fs::{self, Error, File};
 use mind::input::KeyOrPointer;
 use mind::ipc::Endpoint;
+use mind::own::{self, Directory};
 use mind::staged::{self, describe};
 use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
@@ -85,9 +86,9 @@ impl Files for Disk {
 }
 
 // What other programs did with the files, and a little of what is to be kept for a crash.
-fn keep(editor: &mut Editor, own: &mut Option<disk::Kept>) -> Kept {
+fn keep(editor: &mut Editor, own: &mut Option<Directory>) -> Kept {
     let now = mind::time::uptime_ms();
-    let mut kept = editor.watch(now, &mut disk::stamp);
+    let mut kept = editor.watch(now, &mut own::stamp);
     if let Some(own) = own { kept = kept.and(editor.keep(now, own)); }
     for told in &kept.told { mind::println!("[EDIT] {}", told); }
     if kept.shown { mind::println!("[EDIT] {}", editor.status()); }
@@ -123,7 +124,7 @@ fn main(info: &'static mind::BootInfo) {
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_scope(Endpoint(SLOT_FILE), root); }
     let path = if named.ends_with('/') { "" } else { named };
     // `edit FILE:LINE:COLUMN` (257-APP-0320), unless there is a file of that very name.
-    let place = mind::path::place(path).filter(|_| disk::stamp(path).flatten().is_none());
+    let place = mind::path::place(path).filter(|_| own::stamp(path).flatten().is_none());
     let path = place.map_or(path, |(path, ..)| path);
     let mut shown = Shown { info, term: None, progress: Progress::default() };
     let (text, read_only) = match load(path, &mut shown) {
@@ -139,8 +140,8 @@ fn main(info: &'static mind::BootInfo) {
     // The system clipboard where the shell lent it (000-APP-0032); else the editor keeps its own copy, as before.
     editor.system = mind::clipboard::client().is_some();
     // What is typed and not saved is kept in the editor's own directory, and offered when it is opened again (257-APP-0311).
-    let mut own = disk::Kept::open();
-    editor.keeps_as(disk::Kept::writer());
+    let mut own = Directory::open();
+    editor.keeps_as(Directory::writer());
     mind::println!("[EDIT] READY {} RO={}", editor.status(), read_only as u8);
     keep(&mut editor, &mut own);
     // The mouse: the key bar's buttons, the menu, the text, the wheel (issue u013).
@@ -152,14 +153,14 @@ fn main(info: &'static mind::BootInfo) {
         if closed && !editor.waits() { closed = false; mind::windowed::stays(); mind::println!("[EDIT] STAYS"); }
         // Another program changed it, or the user asked for it.
         while let Some(path) = editor.rereads() {
-            let (stamp, read) = (disk::stamp(&path), load(&path, &mut shown));
+            let (stamp, read) = (own::stamp(&path), load(&path, &mut shown));
             match &read { Ok((text, _)) => mind::println!("[EDIT] READ AGAIN {} BYTES OF {}", text.len(), path), Err(error) => mind::println!("[EDIT] CANNOT READ {}", error) }
             editor.reread(&path, stamp, read);
             mind::println!("[EDIT] {}", editor.status());
         }
         // Chosen among those of last time (257-APP-0313).
         while let Some(path) = editor.opens() {
-            if disk::stamp(&path) == Some(None) { mind::println!("[EDIT] NO LONGER THERE: {}", path); editor.missing(path); } else { open(&path, &mut editor, &mut shown); }
+            if own::stamp(&path) == Some(None) { mind::println!("[EDIT] NO LONGER THERE: {}", path); editor.missing(path); } else { open(&path, &mut editor, &mut shown); }
             mind::println!("[EDIT] {}", editor.status());
         }
         let Some(term) = shown.term() else { return };
@@ -212,10 +213,10 @@ fn main(info: &'static mind::BootInfo) {
                 }
                 continue;
             }
-            Outcome::Save(path) if editor.overwrites(&path, disk::stamp(&path)) => Outcome::Redraw,
+            Outcome::Save(path) if editor.overwrites(&path, own::stamp(&path)) => Outcome::Redraw,
             Outcome::Save(path) => {
                 // What is there now is kept as an earlier version (257-APP-0315).
-                let stamp = disk::stamp(&path);
+                let stamp = own::stamp(&path);
                 if editor.keeps_version(&path, stamp) { if let (Some(Some((_, at))), Ok(text)) = (stamp, File::open(&path).and_then(|file| whole(&file))) { editor.writes_over(&path, at, text); } }
                 let result = save(&path, &mut editor.file_mut().buffer, &mut shown);
                 match &result { Ok(bytes) => mind::println!("[EDIT] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[EDIT] NOT SAVED {}", error) }

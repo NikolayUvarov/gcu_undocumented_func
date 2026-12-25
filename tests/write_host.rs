@@ -37,6 +37,8 @@ mod hypertext;
 mod inline;
 #[path = "../write/src/layers.rs"]
 mod layers;
+#[path = "../write/src/packed.rs"]
+mod packed;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/tables.rs"]
@@ -609,6 +611,7 @@ fn any_changes_leave_a_document_whole_and_are_taken_back() {
         let written = writing::write(&one.document);
         if let Some(nth) = written.lost { panic!("seed {seed} paragraph {nth}\nWANT {:?}\nGOT  {:?}\n{}", settled::settled(&one.document).paragraphs.get(nth), settled::settled(&read(&written.text)).paragraphs.get(nth), written.text); }
         let (now, end) = (one.document.paragraphs.clone(), one.selected.cursor);
+        comes_back(&mut dice, seed, &one, &text);
         while one.undo(false) {}
         assert_eq!(one.document.paragraphs, was, "seed {seed}: not taken back");
         assert!(!one.modified());
@@ -622,6 +625,41 @@ fn any_changes_leave_a_document_whole_and_are_taken_back() {
 }
 
 /// Texts that make a careless reader go over them again and again.
+/// A changed document as it is kept for a crash (258-APP-0340): the same out of its bytes, and put over its file, or over what
+/// that has become since.
+fn comes_back(dice: &mut Dice, seed: u64, one: &Editor, text: &str) {
+    let bytes = packed::pack(&one.document, one.selected.cursor);
+    let back = || packed::unpack(&bytes).unwrap_or_else(|| panic!("seed {seed}: not read"));
+    let (kept, cursor) = back();
+    assert_eq!((&kept.paragraphs, &kept.things, kept.own, kept.last, cursor), (&one.document.paragraphs, &one.document.things, one.document.own, one.document.last, one.selected.cursor), "seed {seed}");
+    let wanted = writing::write(&one.document).text;
+    let mut same = Editor::new(read(text));
+    let was = same.document.paragraphs.clone();
+    same.restore(kept, cursor);
+    assert_eq!((&same.document.paragraphs, writing::write(&same.document).text, same.selected.cursor), (&one.document.paragraphs, wanted, cursor), "seed {seed}");
+    assert_eq!(same.modified(), one.document.paragraphs != was);
+    same.undo(false);
+    assert_eq!((&same.document.paragraphs, writing::write(&same.document).text.as_str()), (&was, text), "seed {seed}");
+    let other = format!("{}\n\n[a link](x) and a note[^n0].\n\n[^n0]: Of it.\n\n- {}", if dice.roll(2) == 0 { text } else { "---\nwrite: 1\n---\n" }, words(dice, 4).replace('\n', " "));
+    let mut changed = Editor::new(read(&other));
+    let was = changed.document.paragraphs.clone();
+    let (kept, cursor) = back();
+    changed.restore(kept, cursor);
+    if let Err(what) = sound(&changed) { panic!("seed {seed}: {what}"); }
+    assert_eq!(changed.document.differs(&one.document), None, "seed {seed}");
+    let written = writing::write(&changed.document);
+    if let Some(nth) = written.lost { panic!("seed {seed} paragraph {nth}\n{}", written.text); }
+    changed.undo(false);
+    assert_eq!(changed.document.paragraphs, was, "seed {seed}");
+    // Broken bytes are no document, or another one.
+    for _ in 0..4 {
+        let mut bytes = bytes.clone();
+        if dice.roll(3) == 0 { bytes.truncate(dice.roll(bytes.len())); assert!(packed::unpack(&bytes).is_none()); continue; }
+        for _ in 0..1 + dice.roll(3) { let at = dice.roll(bytes.len()); bytes[at] = dice.roll(256) as u8; }
+        let _ = packed::unpack(&bytes);
+    }
+}
+
 #[test]
 fn hostile_texts_are_read_in_a_time_that_grows_with_them() {
     let deep = |sign: &str, n: usize| (0..n).map(|depth| format!("{}{sign}a\n", " ".repeat(depth.min(40) * 2))).collect::<String>();

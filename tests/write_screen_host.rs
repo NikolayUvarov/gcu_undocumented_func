@@ -29,10 +29,14 @@ mod opentype;
 mod path;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
+#[path = "../libmind/src/sha256.rs"]
+mod sha256;
 #[path = "../libmind/src/shape.rs"]
 mod shape;
 #[path = "../libmind/src/tui/mod.rs"]
 mod tui;
+#[path = "../libmind/src/unsaved.rs"]
+mod unsaved;
 #[path = "../libmind/src/util.rs"]
 mod util;
 #[path = "../write/src/attributes.rs"]
@@ -55,12 +59,18 @@ mod find;
 mod hypertext;
 #[path = "../write/src/inline.rs"]
 mod inline;
+#[path = "../write/src/kept.rs"]
+mod kept;
 #[path = "../write/src/layers.rs"]
 mod layers;
+#[path = "../write/src/packed.rs"]
+mod packed;
 #[path = "../write/src/rows.rs"]
 mod rows;
 #[path = "../write/src/screen.rs"]
 mod screen;
+#[path = "../write/src/settings.rs"]
+mod settings;
 #[path = "../write/src/settled.rs"]
 mod settled;
 #[path = "../write/src/tables.rs"]
@@ -82,7 +92,7 @@ fn open(text: &str) -> Screen {
     let mut screen = Screen::new(Document::default());
     screen.root = "ram:".into();
     let (document, _) = files::read(text.as_bytes()).unwrap();
-    screen.opened(document, File { path: "ram:a.md".into(), read_only: false }, String::new());
+    screen.opened(document, File { path: "ram:a.md".into(), ..File::default() }, String::new());
     draw(&mut screen, 80, 25);
     screen
 }
@@ -522,6 +532,359 @@ fn the_mouse_puts_the_cursor_and_selects() {
     assert_eq!(s.view.top.0, 0);
 }
 
+// --- What was not saved comes back (258-APP-0340) ---
+
+/// The program's own directory in memory, and the files as the system tells of them. After `power` more steps (a byte written,
+/// a file made, flushed or removed) nothing reaches it any more; a write fails once it holds `room` bytes.
+#[derive(Clone, Default)]
+struct Disk { files: std::collections::BTreeMap<String, Vec<u8>>, open: Option<String>, stamps: std::collections::BTreeMap<String, (u32, u32)>, room: Option<usize>, power: Option<usize>, steps: usize, fresh: bool, time: u32 }
+impl Disk {
+    fn step(&mut self) -> bool { self.steps += 1; if let Some(power) = &mut self.power { if *power == 0 { return false; } *power -= 1; } true }
+    fn records(&self) -> Vec<&str> { self.files.keys().map(String::as_str).filter(|name| name.ends_with(".kept")).collect() }
+}
+impl unsaved::Own for Disk {
+    fn names(&mut self) -> Vec<(String, bool)> { self.files.keys().map(|name| (name.clone(), !self.fresh)).collect() }
+    fn read(&mut self, name: &str, at: usize, out: &mut [u8]) -> usize {
+        let Some(bytes) = self.files.get(name) else { return 0 };
+        let n = out.len().min(bytes.len().saturating_sub(at));
+        out[..n].copy_from_slice(&bytes[at.min(bytes.len())..][..n]);
+        n
+    }
+    fn create(&mut self, name: &str) -> Result<(), String> {
+        assert!(self.open.is_none() && !self.files.contains_key(name), "{name}: {:?}", self.open);
+        if self.step() { self.files.insert(name.into(), Vec::new()); }
+        self.open = Some(name.into());
+        Ok(())
+    }
+    fn write(&mut self, at: usize, part: &[u8]) -> Result<(), String> {
+        let name = self.open.clone().unwrap();
+        if self.room.is_some_and(|room| self.files.values().map(Vec::len).sum::<usize>() + part.len() > room) { return Err("the disk is full".into()); }
+        for (nth, &byte) in part.iter().enumerate() {
+            if !self.step() { continue; }
+            let file = self.files.get_mut(&name).unwrap();
+            assert_eq!(file.len(), at + nth);
+            file.push(byte);
+        }
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<(), String> { self.step(); self.open = None; Ok(()) }
+    fn remove(&mut self, name: &str) { assert_ne!(self.open.as_deref(), Some(name)); if self.step() { self.files.remove(name); } }
+    fn put(&mut self, name: &str, text: &[u8]) -> Result<(), String> {
+        if self.room == Some(0) { return Err("the disk is full".into()); }
+        if self.step() { self.files.insert(name.into(), text.to_vec()); }
+        Ok(())
+    }
+    fn stamp(&mut self, path: &str) -> Option<unsaved::Stamp> { Some(self.stamps.get(path).copied()) }
+    fn now(&mut self) -> u32 { self.time += 1; self.time }
+}
+/// All that is to be done at this moment.
+fn keep(s: &mut Screen, now: usize, own: &mut Disk) -> unsaved::Kept {
+    let mut all = unsaved::Kept::default();
+    loop {
+        let one = s.keep(now, own);
+        all = unsaved::Kept { again: one.again, shown: all.shown | one.shown, told: [all.told, one.told].concat() };
+        if all.again != Some(0) { return all; }
+    }
+}
+/// Another run of the program with a file, or without one.
+fn run(text: &str, path: &str, writer: u64) -> Screen {
+    let mut s = Screen::new(Document::default());
+    s.root = "ram:".into();
+    s.keeps_as(writer);
+    if !path.is_empty() { s.opened(files::read(text.as_bytes()).unwrap().0, File { path: path.into(), ..File::default() }, String::new()); }
+    s
+}
+fn has(screen: &mut Screen, what: &str) { let rows = draw(screen, 80, 25).0; assert!(rows.iter().any(|row| row.contains(what)), "{what}: {rows:#?}"); }
+
+#[test]
+fn what_was_not_saved_comes_back() {
+    let first = "# Head\n\nOne  paragraph with *signs*.\n\n* a\n* b\n";
+    let mut own = Disk::default();
+    let mut s = run(first, "ram:a.md", 1);
+    assert_eq!(keep(&mut s, 0, &mut own), unsaved::Kept::default());
+    // Two seconds after the last key, not before.
+    typed(&mut s, "a");
+    assert_eq!(keep(&mut s, 1000, &mut own).again, Some(2000));
+    typed(&mut s, "b");
+    assert_eq!(keep(&mut s, 2900, &mut own).again, Some(2000));
+    assert_eq!(keep(&mut s, 4899, &mut own).again, Some(1));
+    assert!(own.files.is_empty());
+    let kept = keep(&mut s, 4900, &mut own);
+    assert!(kept.again.is_none() && !kept.shown && kept.told.len() == 1 && kept.told[0].starts_with("KEPT ") && kept.told[0].ends_with(" BYTES OF ram:a.md IN 1-0.kept"), "{kept:?}");
+    // Nothing is written again while nothing changes; the next record takes the place of this one.
+    let steps = own.steps;
+    assert_eq!((keep(&mut s, 60_000, &mut own), own.steps), (unsaved::Kept::default(), steps));
+    s.key(key(KEY_END, 0));
+    s.key(letter('b', MOD_ALT));
+    typed(&mut s, " more");
+    keep(&mut s, 70_000, &mut own);
+    keep(&mut s, 72_000, &mut own);
+    assert_eq!(own.records(), ["1-1.kept"]);
+    let (wanted, written) = (s.editor.document.paragraphs.clone(), writing::write(&s.editor.document).text);
+    // The program is gone; the next one offers it before anything is typed.
+    let mut s = run(first, "ram:a.md", 2);
+    assert!(s.asks_kept() && keep(&mut s, 0, &mut own).shown && !s.asks_kept());
+    assert!(s.status().contains("DIALOG=KEPT"));
+    has(&mut s, "ram:a.md as it was at 1980-00-00 00:00");
+    has(&mut s, "[ Restore ] [ Later ] [ Throw away ]");
+    press(&mut s, KEY_ENTER);
+    let kept = keep(&mut s, 0, &mut own);
+    assert_eq!((kept.told, kept.shown), (vec!["RESTORED FROM 1-1.kept".to_string()], true));
+    assert!(s.editor.modified() && s.editor.document.paragraphs == wanted && writing::write(&s.editor.document).text == written);
+    has(&mut s, "What was not saved is back");
+    // It stays kept, under its name, until another state is.
+    assert_eq!((keep(&mut s, 60_000, &mut own), own.records()), (unsaved::Kept::default(), vec!["1-1.kept"]));
+    // Taken back the file is as it was, and nothing is kept; made again it is.
+    s.key(letter('u', MOD_CTRL));
+    assert_eq!((writing::write(&s.editor.document).text.as_str(), s.editor.modified()), (first, false));
+    assert_eq!(keep(&mut s, 60_000, &mut own).told, ["NO LONGER KEPT: 1-1.kept"]);
+    s.key(letter('y', MOD_CTRL));
+    keep(&mut s, 61_000, &mut own);
+    keep(&mut s, 63_000, &mut own);
+    assert_eq!(own.records(), ["2-0.kept"]);
+    // Saved, it is no longer needed.
+    assert!(matches!(press(&mut s, f(4)), Outcome::Save { .. }));
+    s.saved(Ok(10));
+    keep(&mut s, 63_000, &mut own);
+    assert!(own.files.is_empty());
+}
+
+#[test]
+fn what_is_kept_is_whole_whenever_the_power_goes() {
+    let text = "a few words\n\n".repeat(9000);
+    let first = |own: &mut Disk| { let mut s = run(&text, "ram:a.md", 1); keep(&mut s, 0, own); typed(&mut s, "one "); keep(&mut s, 0, own); keep(&mut s, 2000, own); s };
+    let mut own = Disk::default();
+    let mut s = first(&mut own);
+    let before = own.steps;
+    typed(&mut s, "two ");
+    keep(&mut s, 60_000, &mut own);
+    // Written in parts, between which keys are answered.
+    assert_eq!(s.keep(62_000, &mut own).again, Some(0));
+    assert_eq!(s.keep(62_000, &mut own).again, Some(0));
+    assert!(own.open.is_some());
+    typed(&mut s, "three ");
+    keep(&mut s, 62_000, &mut own);
+    let steps = own.steps - before;
+    let mut seen = [0; 2];
+    for power in [0, 1, 2, 1000, 65_536, 70_000, steps - 3, steps - 2, steps - 1, steps] {
+        let mut own = Disk::default();
+        let mut s = first(&mut own);
+        own.power = Some(power);
+        typed(&mut s, "two ");
+        keep(&mut s, 60_000, &mut own);
+        keep(&mut s, 62_000, &mut own);
+        (own.power, own.open) = (None, None);
+        // One that another run may be writing is let alone.
+        own.fresh = true;
+        let count = own.files.len();
+        keep(&mut run(&text, "ram:a.md", 2), 0, &mut own);
+        assert!(own.files.len() == count || power + 2 >= steps, "{power}");
+        own.fresh = false;
+        let mut s = run(&text, "ram:a.md", 2);
+        keep(&mut s, 0, &mut own);
+        assert!(s.status().contains("DIALOG=KEPT") && own.files.len() == 1, "{power}");
+        press(&mut s, KEY_ENTER);
+        keep(&mut s, 0, &mut own);
+        seen[match s.editor.document.paragraphs[0].text() { "one a few words" => 0, "one two a few words" => 1, other => panic!("{power}: {other}") }] += 1;
+    }
+    assert!(seen[0] > 5 && seen[1] > 0, "{seen:?}");
+    // Any byte of it changed: not offered any more, and gone unless its head names another file. One of another edition is left
+    // where it is, and told of.
+    let mut own = Disk::default();
+    let mut s = run("first", "ram:a.md", 1);
+    typed(&mut s, "x");
+    for now in [0, 2000] { keep(&mut s, now, &mut own); }
+    let bytes = own.files["1-0.kept"].clone();
+    for at in 0..bytes.len() {
+        let mut own = own.clone();
+        own.files.get_mut("1-0.kept").unwrap()[at] ^= 1;
+        let mut s = run("first", "ram:a.md", 2);
+        let kept = keep(&mut s, 0, &mut own);
+        let other = kept.told.iter().any(|told| told.starts_with("NOT READ: 1-0.kept IS OF EDITION "));
+        assert!(!s.waits() && other == (12..16).contains(&at) && (own.files.is_empty() || other || (16..20).contains(&at) || (52..60).contains(&at)), "{at}: {kept:?}");
+    }
+}
+
+#[test]
+fn nothing_is_kept_of_what_was_given_up() {
+    for way in 0..5 {
+        let mut own = Disk::default();
+        let mut s = run(&"text\n\n".repeat(20_000), "ram:a.md", 1);
+        keep(&mut s, 0, &mut own);
+        typed(&mut s, "b");
+        keep(&mut s, 0, &mut own);
+        // In two of the ways the record is not whole yet.
+        if way > 2 { s.keep(2000, &mut own); s.keep(2000, &mut own); assert!(own.open.is_some()); } else { keep(&mut s, 2000, &mut own); assert_eq!(own.records().len(), 1); }
+        match way {
+            0 | 3 => { press(&mut s, f(10)); press(&mut s, KEY_RIGHT); assert_eq!(press(&mut s, KEY_ENTER), Outcome::Quit); }
+            1 => { press(&mut s, f(10)); assert!(matches!(press(&mut s, KEY_ENTER), Outcome::Save { .. })); assert_eq!(s.saved(Ok(7)), Outcome::Quit); }
+            _ => {
+                s.key(letter('n', MOD_CTRL)); press(&mut s, KEY_RIGHT); press(&mut s, KEY_ENTER);
+                keep(&mut s, 2000, &mut own);
+                assert!(own.files.is_empty() && own.open.is_none(), "{way}");
+            }
+        }
+        s.leave(&mut own);
+        assert!(own.files.is_empty() && own.open.is_none(), "{way}");
+    }
+    // Turned off, what is kept goes, and nothing more is.
+    let mut own = Disk::default();
+    let mut s = run("text", "ram:a.md", 1);
+    typed(&mut s, "b");
+    for now in [0, 2000] { keep(&mut s, now, &mut own); }
+    menu(&mut s, "View", "Not saved");
+    has(&mut s, "no longer kept for a crash");
+    keep(&mut s, 3000, &mut own);
+    typed(&mut s, "c");
+    for now in [4000, 6000] { keep(&mut s, now, &mut own); }
+    assert_eq!(own.files.keys().collect::<Vec<_>>(), ["settings"]);
+}
+
+#[test]
+fn a_new_document_and_the_list_of_all() {
+    let mut own = Disk::default();
+    for (n, path, words) in [(1, "", "a new one"), (2, "ram:a.md", "of a"), (3, "data/b.md", "of b")] {
+        let mut s = run("", path, n);
+        keep(&mut s, 0, &mut own);
+        assert!(!s.waits());
+        typed(&mut s, words);
+        for now in [0, 2000] { keep(&mut s, now, &mut own); }
+    }
+    assert_eq!(own.files.len(), 3);
+    // Without a file the new one is offered; left there, it is in the list with the others.
+    let mut s = run("", "", 4);
+    keep(&mut s, 0, &mut own);
+    has(&mut s, "A new document as it was at");
+    press(&mut s, KEY_ESC);
+    keep(&mut s, 0, &mut own);
+    assert!(!s.waits() && own.files.len() == 3);
+    let list = |s: &mut Screen, own: &mut Disk| { menu(s, "File", "Not saved last time"); assert!(keep(s, 0, own).shown); };
+    list(&mut s, &mut own);
+    let rows = draw(&mut s, 80, 25).0;
+    let at = |text: &str| rows.iter().position(|row| row.contains(text)).unwrap_or_else(|| panic!("{text}: {rows:#?}"));
+    assert!(at("data/b.md") < at("ram:a.md") && at("ram:a.md") < at("(a new document)"));
+    // One of a file that is not open is opened, and offered there.
+    press(&mut s, KEY_DOWN);
+    assert_eq!(press(&mut s, KEY_ENTER), Outcome::Open("ram:a.md".into()));
+    s.opened(Document::default(), File { path: "ram:a.md".into(), ..File::default() }, String::new());
+    assert!(!s.asks_kept());
+    has(&mut s, "ram:a.md as it was at");
+    press(&mut s, KEY_ENTER);
+    keep(&mut s, 0, &mut own);
+    assert_eq!(s.editor.document.paragraphs[0].text(), "of a");
+    // The new one, in the place of this one, which is asked about first.
+    list(&mut s, &mut own);
+    press(&mut s, KEY_DOWN);
+    press(&mut s, KEY_ENTER);
+    assert!(s.status().contains("DIALOG=UNSAVED"));
+    press(&mut s, KEY_RIGHT);
+    press(&mut s, KEY_ENTER);
+    assert!(s.status().contains("DIALOG=KEPT") && s.file.path.is_empty(), "{}", s.status());
+    press(&mut s, KEY_ENTER);
+    keep(&mut s, 0, &mut own);
+    assert_eq!((s.editor.document.paragraphs[0].text(), own.records()), ("a new one", vec!["1-0.kept", "3-0.kept"]));
+    assert!(matches!(press(&mut s, f(4)), Outcome::Redraw));
+    press(&mut s, KEY_ENTER);
+    s.saved(Ok(10));
+    keep(&mut s, 0, &mut own);
+    // One of a file that cannot be opened is put into a new document. The mouse: a row of the list, then a button.
+    let mut s = run("", "", 5);
+    assert!(keep(&mut s, 0, &mut own).shown);
+    has(&mut s, "A document was not saved last time: Menu, File, Not saved");
+    list(&mut s, &mut own);
+    let y = draw(&mut s, 80, 25).0.iter().position(|row| row.contains("data/b.md")).unwrap();
+    assert_eq!(s.pointer(20, y, POINTER_LEFT, 0), Outcome::Open("data/b.md".into()));
+    s.pointer(20, y, 0, 0);
+    s.refused("data/b.md: denied".into());
+    assert!(s.status().contains("DIALOG=KEPT WRONG=data/b.md: denied"), "{}", s.status());
+    press(&mut s, KEY_ENTER);
+    keep(&mut s, 0, &mut own);
+    assert_eq!((s.editor.document.paragraphs[0].text(), s.file.path.as_str(), s.editor.modified()), ("of b", "", true));
+    // Thrown away, and none at all.
+    let mut s = run("", "data/b.md", 6);
+    keep(&mut s, 0, &mut own);
+    press(&mut s, KEY_LEFT);
+    press(&mut s, KEY_ENTER);
+    assert_eq!(keep(&mut s, 0, &mut own).told, ["THROWN AWAY: 3-0.kept"]);
+    assert!(own.files.is_empty() && !s.waits());
+    list(&mut s, &mut own);
+    has(&mut s, "There is no document that was not saved");
+}
+
+#[test]
+fn a_file_changed_since_is_told_of() {
+    let mut own = Disk::default();
+    own.stamps.insert("ram:a.md".into(), (5, 1));
+    let mut s = run("first", "ram:a.md", 1);
+    s.file.stamp = Some(Some((5, 1)));
+    typed(&mut s, "my ");
+    for now in [0, 2000] { keep(&mut s, now, &mut own); }
+    // A save asks before what another program wrote goes.
+    own.stamps.insert("ram:a.md".into(), (6, 2));
+    let Outcome::Save { path, sure } = press(&mut s, f(4)) else { panic!() };
+    assert!(sure && s.asks_first(&path, sure, Some(Some((6, 2)))));
+    has(&mut s, "Another program changed a.md since it was read here.");
+    press(&mut s, KEY_LEFT);
+    let Outcome::Save { path, sure } = press(&mut s, KEY_ENTER) else { panic!() };
+    assert!(sure && !s.asks_first(&path, sure, Some(Some((6, 2)))) && s.asks_first(&path, sure, Some(Some((7, 3)))));
+    press(&mut s, KEY_ENTER);
+    assert!(s.status().contains("DIALOG=SAVEAS"));
+    press(&mut s, KEY_ESC);
+    assert!(s.asks_first("ram:b.md", false, Some(Some((1, 1)))) && s.status().contains("DIALOG=OVERWRITE"));
+    press(&mut s, KEY_ESC);
+    assert!(!s.asks_first("ram:b.md", false, Some(None)) && !s.waits());
+    // What was kept goes over the file as it is now, all of it written anew.
+    let mut s = run("# other\n\nwords [with](a.link)", "ram:a.md", 2);
+    keep(&mut s, 0, &mut own);
+    has(&mut s, "The file has been changed since.");
+    press(&mut s, KEY_ENTER);
+    keep(&mut s, 0, &mut own);
+    assert_eq!(writing::write(&s.editor.document).text, "my first\n");
+    s.key(letter('u', MOD_CTRL));
+    assert_eq!(text(&s), "# other\n\nwords [with](a.link)\n");
+}
+
+#[test]
+fn how_the_user_has_it_stays() {
+    let mut own = Disk::default();
+    let mut s = run("text", "ram:a.md", 1);
+    keep(&mut s, 0, &mut own);
+    let wide = |s: &mut Screen| draw(s, 160, 25).1[160 + 10].style;
+    let paper = wide(&mut s);
+    menu(&mut s, "View", "Paper / night");
+    menu(&mut s, "View", "Narrow / whole width");
+    let night = wide(&mut s);
+    assert_ne!(paper, night);
+    assert_eq!(keep(&mut s, 0, &mut own).told, ["SETTINGS WRITTEN"]);
+    assert_eq!(own.files["settings"], b"colours = night\nwidth = whole\ntexts = kept\n");
+    let mut s = run("text", "ram:a.md", 2);
+    assert!(keep(&mut s, 0, &mut own).shown);
+    assert_eq!((wide(&mut s), &s.settings), (night, &settings::Settings { night: true, wide: true, texts: true }));
+    // Another document has them too. A line that says nothing is left out.
+    s.key(letter('n', MOD_CTRL));
+    assert_eq!(wide(&mut s), night);
+    own.files.insert("settings".into(), b"# mine\n width=whole \ncolours = pink\n".to_vec());
+    let mut s = run("text", "ram:a.md", 3);
+    assert_eq!(keep(&mut s, 0, &mut own).told, ["SETTINGS: LINE 3 LEFT OUT"]);
+    assert_eq!(s.settings, settings::Settings { night: false, wide: true, texts: true });
+    // On a full disk it holds until the program is left; that is said once.
+    own.room = Some(0);
+    for said in [true, false] {
+        menu(&mut s, "View", "Paper / night");
+        assert_eq!(keep(&mut s, 0, &mut own), unsaved::Kept { again: None, shown: said, told: vec!["SETTINGS NOT WRITTEN: the disk is full".into()] });
+        assert_eq!(s.status().contains("WRONG=This holds until write is left: the disk is full"), said);
+    }
+    // So it is with what is typed.
+    typed(&mut s, "x");
+    keep(&mut s, 0, &mut own);
+    let kept = keep(&mut s, 2000, &mut own);
+    assert_eq!((kept.told, kept.shown, kept.again), (vec!["NOT KEPT: the disk is full".to_string()], true, Some(60_000)));
+    has(&mut s, "What is typed is not kept for a crash: the disk is full");
+    assert_eq!(keep(&mut s, 62_000, &mut own), unsaved::Kept { again: Some(60_000), ..unsaved::Kept::default() });
+    own.room = None;
+    assert_eq!((keep(&mut s, 122_000, &mut own).told.len(), own.records().len()), (1, 1));
+}
+
 struct Dice(u64);
 impl Dice {
     fn roll(&mut self, sides: usize) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0 >> 11) as usize % sides }
@@ -535,6 +898,9 @@ fn any_keys_on_any_screen() {
     for seed in first..first + rounds {
         let mut dice = Dice((seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut s = open(*dice.one(&[LETTER, "", "a\n\nb"]));
+        // Now and then the program is killed, and another one opens the file.
+        let (mut own, mut now, mut writer) = (Disk::default(), 0, 1);
+        s.keeps_as(writer);
         let mut size = (80, 25);
         let mut log: Vec<String> = Vec::new();
         for _ in 0..150 {
@@ -555,6 +921,21 @@ fn any_keys_on_any_screen() {
                 Outcome::Open(_) => s.refused("not there".into()),
                 Outcome::Copy(_) | Outcome::Quit | Outcome::Redraw | Outcome::Ignored => {}
             }
+            if dice.roll(3) == 0 {
+                now += dice.roll(5000);
+                own.room = (dice.roll(8) == 0).then_some(0);
+                log.push(format!("kept at {now}"));
+                if dice.roll(3) == 0 { s.keep(now, &mut own); } else { keep(&mut s, now, &mut own); }
+                assert!(own.records().len() <= 2 + writer as usize, "seed {seed}: {:?}", own.records());
+            }
+            if dice.roll(60) == 0 {
+                log.push("killed".into());
+                writer += 1;
+                own.open = None;
+                let text = if dice.roll(2) == 0 { LETTER } else { "other" };
+                s = run(text, *dice.one(&["", "ram:a.md"]), writer);
+                keep(&mut s, now, &mut own);
+            }
             assert!(log.len() > was);
             let tell = |what: &str, s: &Screen| panic!("seed {seed} at {size:?}: {what}\n{}\n{}\n{}", log[log.len().saturating_sub(12)..].join(", "), s.status(), text(s));
             let (shown, _, cursor) = draw(&mut s, size.0, size.1);
@@ -566,6 +947,8 @@ fn any_keys_on_any_screen() {
         }
         while s.editor.undo(false) {}
         draw(&mut s, size.0, size.1);
+        s.leave(&mut own);
+        assert!(own.open.is_none());
     }
 }
 
