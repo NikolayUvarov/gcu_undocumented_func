@@ -28,6 +28,10 @@ mod across;
 mod mask;
 #[path = "../libmind/src/pattern.rs"]
 mod pattern;
+#[path = "../edit/src/commands.rs"]
+mod commands;
+#[path = "../edit/src/settings.rs"]
+mod settings;
 #[path = "../edit/src/cursors.rs"]
 mod cursors;
 #[path = "../edit/src/lines.rs"]
@@ -686,10 +690,10 @@ fn syntax_colours() {
     let toggle = |e: &mut Editor| { e.key(f(9)); e.key(code(KEY_LEFT)); e.key(code(KEY_DOWN)); e.key(code(KEY_DOWN)); e.key(enter()); };
     toggle(&mut e);
     let (screen, cells, _) = draw(&mut e, 80, 25);
-    assert!(!e.colours && !screen[0].contains("Rust"));
+    assert!(!e.settings.colours && !screen[0].contains("Rust"));
     assert_eq!(cells[80].style, CLASSIC.panel);
     toggle(&mut e);
-    assert!(e.colours);
+    assert!(e.settings.colours);
     // Every line deleted: the states left are dropped.
     e.key(ctrl('a')); e.key(code(KEY_DELETE));
     let (_, cells, _) = draw(&mut e, 80, 25);
@@ -2633,7 +2637,7 @@ fn a_very_long_line_is_walked_in_parts() {
                 let column = naive(&text, start, at, tab);
                 assert_eq!(e.file().column_of(at, tab), column, "round {round}, step {step}");
                 // The row begins in the same column that the cursor was put at.
-                e.tab = tab;
+                e.settings.tab = tab;
                 e.file_mut().go(at);
                 let (rows, _, cursor) = draw(&mut e, 40, 10);
                 let line = e.file().line() - e.file().top;
@@ -3224,14 +3228,14 @@ fn a_file_is_let_go_before_it_is_replaced() {
 /// The program's own directory in memory. After `power` more steps (a byte written, a file made, flushed or removed) nothing
 /// reaches it any more; a write fails once it holds `room` bytes.
 #[derive(Clone, Default)]
-struct Kept { places: Vec<u8>, files: std::collections::BTreeMap<String, Vec<u8>>, open: Option<String>, stamps: std::collections::BTreeMap<String, (u32, u32)>, room: Option<usize>, power: Option<usize>, steps: usize, time: u32, fresh: bool }
+struct Kept { places: Vec<u8>, settings: Vec<u8>, files: std::collections::BTreeMap<String, Vec<u8>>, open: Option<String>, stamps: std::collections::BTreeMap<String, (u32, u32)>, room: Option<usize>, power: Option<usize>, steps: usize, time: u32, fresh: bool }
 impl Kept {
     fn step(&mut self) -> bool { self.steps += 1; if let Some(power) = &mut self.power { if *power == 0 { return false; } *power -= 1; } true }
 }
 impl kept::Own for Kept {
     fn names(&mut self) -> Vec<(String, bool)> { self.files.keys().map(|name| (name.clone(), !self.fresh)).collect() }
     fn read(&mut self, name: &str, at: usize, out: &mut [u8]) -> usize {
-        let Some(bytes) = (if name == places::NAME { Some(&self.places) } else { self.files.get(name) }) else { return 0 };
+        let Some(bytes) = (match name { places::NAME => Some(&self.places), settings::NAME => Some(&self.settings), _ => self.files.get(name) }) else { return 0 };
         let n = out.len().min(bytes.len().saturating_sub(at));
         out[..n].copy_from_slice(&bytes[at.min(bytes.len())..][..n]);
         n
@@ -3255,7 +3259,11 @@ impl kept::Own for Kept {
     }
     fn finish(&mut self) -> Result<(), String> { self.step(); self.open = None; Ok(()) }
     fn remove(&mut self, name: &str) { assert_ne!(self.open.as_deref(), Some(name)); if self.step() { self.files.remove(name); } }
-    fn put(&mut self, places: &[u8]) { self.places = places.to_vec(); }
+    fn put(&mut self, name: &str, text: &[u8]) -> Result<(), String> {
+        if self.room == Some(0) { return Err(String::from("the disk is full")); }
+        *(if name == places::NAME { &mut self.places } else { assert_eq!(name, settings::NAME); &mut self.settings }) = text.to_vec();
+        Ok(())
+    }
     fn stamp(&mut self, path: &str) -> Option<watch::Stamp> { Some(self.stamps.get(path).copied()) }
     fn now(&mut self) -> u32 { self.time += 1; self.time }
 }
@@ -4208,4 +4216,296 @@ fn version_written(power: Option<usize>) -> Kept {
     (desk.own.power, desk.own.steps) = (power, 0);
     kept_now(&mut e, 0, &mut desk.own);
     desk.own
+}
+
+// --- settings and keys of the user's own (257-APP-0316) -------------------------------------------------------------
+
+fn own_run(bytes: &[u8], path: &str, own: &mut Kept) -> Editor { let mut e = run(bytes, path, 1); kept_now(&mut e, 0, own); e }
+fn settings_of(own: &Kept) -> String { String::from_utf8(own.settings.clone()).unwrap() }
+
+#[test]
+fn every_command_has_a_name_and_a_key_can_be_written() {
+    use commands::{all, name, named, parts, Chord};
+    let e = Editor::new(Vec::new(), "", false);
+    for (menu, items) in e.menu.items.iter().enumerate() { assert_eq!(items.len(), commands::NAMES[menu].len()); }
+    for command in all() {
+        assert_eq!(named(name(command)), Some(command), "{}", name(command));
+        let own = parts(e.menu.items[command.0][command.1]).1;
+        // The keys at first can be given to other commands, but for those that type, move or select.
+        let kept = own.is_empty() || Chord::read(own).is_err();
+        assert_eq!(kept, own.is_empty() || ["Tab", "Shift+Tab", "Ctrl+Shift+Up / Down"].contains(&own), "{}", own);
+    }
+    // Each key says its name, and the name is the key again.
+    let mut count = 0;
+    for mods in 0..8u8 {
+        let mods = [0, MOD_CTRL, MOD_ALT, MOD_SHIFT, MOD_CTRL | MOD_ALT, MOD_CTRL | MOD_SHIFT, MOD_ALT | MOD_SHIFT, MOD_CTRL | MOD_ALT | MOD_SHIFT][mods as usize];
+        let codes = (1..=12).map(|n| (KEY_F1 + n - 1, 0)).chain([KEY_ENTER, KEY_BACKSPACE, KEY_TAB, KEY_INSERT, KEY_DELETE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_ESC].map(|code| (code, 0))).chain((' '..='~').map(|c| (KEY_CHAR, c as u32)));
+        for (code, ch) in codes {
+            let Ok(chord) = Chord::of(Key(event(code, ch, mods))) else { assert!(mods & (MOD_CTRL | MOD_ALT) == 0 || code == KEY_ESC, "{code} {ch} {mods}"); continue };
+            assert_eq!(Chord::read(&chord.text()), Ok(chord), "{}", chord.text());
+            count += 1;
+        }
+    }
+    assert!(count > 700, "{count}");
+    assert_eq!(Chord::of(Key(event(0, 'ы' as u32, MOD_CTRL))), Chord::read("ctrl+s"));
+    assert_eq!(Chord::read(" Shift+Ctrl+f5 ").unwrap().text(), "Ctrl+Shift+F5");
+    for text in ["", "Ctrl+", "Ctrl+ab", "F13", "F0", "a", "Up", "Shift+Left", "F9", "Esc", "Ctrl+Esc", "Meta+x", "Fé"] { assert!(Chord::read(text).is_err(), "{text}"); }
+}
+
+#[test]
+fn settings_as_a_text() {
+    use commands::Chord;
+    use settings::{Indent, Settings, ROWS};
+    let first = Settings::default();
+    assert_eq!(Settings::read(&first.text()), (first.clone(), None));
+    assert_eq!(Settings::read(""), (first.clone(), None));
+    // The lines are not longer than a screen of 120 columns, and name every command.
+    assert!(first.text().lines().all(|line| line.len() <= 120));
+    for command in commands::all() { assert!(first.text().contains(commands::name(command))); }
+    // Whatever they are, their text gives them again.
+    let mut random = dice(316);
+    let all: Vec<_> = commands::all().collect();
+    for _ in 0..500 {
+        let mut some = Settings::default();
+        for _ in 0..random(12) { let (row, back) = (random(ROWS.len()), random(2) == 0); some.turn(row, back); }
+        for _ in 0..random(6) {
+            let key = Key(event(if random(2) == 0 { KEY_F1 + random(12) as u16 } else { KEY_CHAR }, (b'!' + random(94) as u8) as u32, [MOD_CTRL, MOD_ALT, MOD_CTRL | MOD_SHIFT][random(3)]));
+            some.keys.put(Chord::of(key).unwrap(), if random(5) == 0 { None } else { Some(all[random(all.len())]) });
+        }
+        assert_eq!(Settings::read(&some.text()), (some.clone(), None), "{}", some.text());
+        assert_eq!(Settings::read(&some.text().replace('\n', "\r\n")), (some, None));
+    }
+    // Every value comes round, both ways.
+    for row in 0..ROWS.len() {
+        for back in [false, true] {
+            let (mut one, mut turns) = (Settings::default(), 0);
+            loop { one.turn(row, back); turns += 1; if one == first { break; } assert!(turns < 10 && Settings::read(&one.text()) == (one.clone(), None)); }
+        }
+    }
+    // What is not understood is left out and told with its line; the rest holds.
+    let (some, wrong) = Settings::read("tab = 8\n\n  indent=2 # two\ntab = 5\nscreen = red\nkey Ctrl+S=save\nkey F8 = nothing # a = b\nkey Ctrl+= = find\nkey q = save\n");
+    assert_eq!((some.tab, some.indent, some.dark, wrong), (8, Indent::Spaces(2), false, Some((3, String::from("tab is 2, 3, 4 or 8")))));
+    assert_eq!(some.keys.iter().map(|(chord, command)| (chord.text(), command.map(commands::name))).collect::<Vec<_>>(), [(String::from("Ctrl+S"), Some("save")), (String::from("F8"), None), (String::from("Ctrl+="), Some("find"))]);
+    for (line, why) in [("tab", "a setting is given as `tab = 4`"), ("width = 4", "no setting is called width"), ("key Ctrl+S", "a key is given as `key Ctrl+S = save`"), ("key Ctrl+S = store", "no command is called store"),
+                        ("key Control-S = save", "Control-S is no key: Ctrl+S, Alt+F5 and Shift+Ins are"), ("key q = save", "This key types or moves: take it with Ctrl or Alt"), ("places = yes", "places is kept or not-kept")] {
+        assert_eq!(Settings::read(line).1, Some((0, String::from(why))), "{line}");
+    }
+    // A file of anything does no harm.
+    for _ in 0..200 { let bytes: Vec<u8> = (0..random(300)).map(|_| random(256) as u8).collect(); let _ = Settings::read(&String::from_utf8_lossy(&bytes)); }
+}
+
+#[test]
+fn settings_are_changed_and_remembered() {
+    let mut own = Kept::default();
+    let mut e = own_run(b"fn a() {\n\tb\n", "data/a.rs", &mut own);
+    assert!(own.settings.is_empty());
+    e.command(5, 3);
+    assert_eq!(dialog_of(&e), "SETTINGS");
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen.iter().any(|line| line.contains(" Width of a tab") && line.contains(" 4 ")) && screen_has(&screen, "by the language"), "{screen:#?}");
+    // To the right and back, and by a press.
+    e.key(code(KEY_RIGHT));
+    assert_eq!(e.settings.tab, 8);
+    e.key(code(KEY_LEFT)); e.key(code(KEY_LEFT));
+    assert_eq!(e.settings.tab, 3);
+    assert_eq!(on(&mut e, "Indentation of a new"), Outcome::Redraw);
+    on(&mut e, "Colours of the screen");
+    assert!(e.settings.dark && e.settings.indent == settings::Indent::Tab);
+    let (screen, cells, _) = draw(&mut e, 80, 25);
+    assert!(screen[0].contains("TAB 3") && screen_has(&screen, " dark "), "{screen:#?}");
+    assert_eq!(cells[2 * 80 + 2].style, tui::DARK.panel);
+    on(&mut e, "Esc: close");
+    assert_eq!(dialog_of(&e), "NONE");
+    // Written when the program's directory is at hand, once.
+    assert_eq!(kept_now(&mut e, 10, &mut own).told, ["SETTINGS WRITTEN"]);
+    assert!(kept_now(&mut e, 20, &mut own).told.is_empty());
+    assert!(settings_of(&own).contains("tab = 3 ") && settings_of(&own).contains("screen = dark ") && settings_of(&own).contains("indent = tab "), "{}", settings_of(&own));
+
+    // The next run has them, and a new text its indentation.
+    let mut e = run(b"fn a() {", "data/new.rs", 2);
+    assert!(kept_now(&mut e, 0, &mut own).shown);
+    assert!(e.settings.dark && e.settings.tab == 3);
+    e.key(ctrl_code(KEY_END)); typed(&mut e, "\nb");
+    assert_eq!(text(&e), "fn a() {\n\tb");
+    // Those of the menu are remembered as well.
+    e.command(5, 0); e.command(5, 2);
+    kept_now(&mut e, 10, &mut own);
+    assert!(settings_of(&own).contains("tab = 4 ") && settings_of(&own).contains("colours = off "));
+    // Leaving writes what has not been written yet.
+    e.command(5, 2);
+    e.leave(&mut own);
+    assert!(settings_of(&own).contains("colours = on "));
+
+    // Settings damaged by hand: the rest holds, the line is told.
+    own.settings = b"tab = 2\nscreen = pink\n".to_vec();
+    let mut e = run(b"a", "data/a.txt", 3);
+    let kept = kept_now(&mut e, 0, &mut own);
+    assert!(kept.shown && kept.told[0] == "SETTINGS: LINE 2 LEFT OUT: screen is blue or dark", "{:?}", kept);
+    assert_eq!((e.settings.tab, e.done), (2, false));
+    // A full disk: they hold until the editor is left, which is said once.
+    own.room = Some(0);
+    e.command(5, 0);
+    assert!(kept_now(&mut e, 10, &mut own).told[0].starts_with("SETTINGS NOT WRITTEN: the disk is full") && e.notice.as_ref().unwrap().starts_with("The settings hold until"));
+    e.notice = None;
+    e.command(5, 0);
+    kept_now(&mut e, 20, &mut own);
+    assert!(e.notice.is_none() && own.settings.starts_with(b"tab = 2"));
+}
+
+#[test]
+fn a_save_tidies_the_text_when_that_is_set() {
+    let save = |e: &mut Editor| { let Outcome::Save(path) = e.key(f(2)) else { panic!("{:?}", e.notice) }; let bytes = e.file().buffer.text(); e.saved(&path, Ok(bytes.len())); String::from_utf8(bytes).unwrap() };
+    let made = |text: &str, trim: bool, end: bool| { let mut e = Editor::new(text.as_bytes().to_vec(), "data/a.txt", false); (e.settings.trim, e.settings.end) = (trim, end); e };
+    assert_eq!(save(&mut made("a  \nb \t", false, false)), "a  \nb \t");
+    assert_eq!(save(&mut made("a  \n\t\nb \t", true, false)), "a\n\nb");
+    assert_eq!(save(&mut made("a  \nb \t", false, true)), "a  \nb \t\n");
+    assert_eq!(save(&mut made("a  \r\nb \t", true, true)), "a\r\nb\r\n");
+    for text in ["", "a\n", "\n"] { assert_eq!(save(&mut made(text, true, true)), text); }
+    // The cursor stays in its line, the change is undone as any other, and what a save did is saved.
+    let mut e = made("one  \ntwo", true, true);
+    e.key(ctrl_code(KEY_END));
+    typed(&mut e, "!");
+    assert_eq!(save(&mut e), "one\ntwo!\n");
+    assert!(e.status().starts_with("LINE=2 COL=5 ") && !e.file().buffer.modified(), "{}", e.status());
+    e.key(ctrl('u')); e.key(ctrl('u'));
+    assert_eq!(text(&e), "one  \ntwo!");
+    assert!(e.file().buffer.modified());
+    // Bytes are never touched.
+    let mut e = Editor::new(b"\0a  \nb ".to_vec(), "data/a.bin", false);
+    (e.settings.trim, e.settings.end) = (true, true);
+    assert!(e.file().hex.is_some());
+    assert_eq!(save(&mut e), "\0a  \nb ");
+}
+
+#[test]
+fn keys_of_the_users_own() {
+    let mut own = Kept::default();
+    let mut e = own_run(b"one\ntwo\n", "data/a.txt", &mut own);
+    let to = |e: &mut Editor, name: &str| { e.command(5, 4); assert_eq!(dialog_of(e), "KEYS"); for _ in 0..commands::all().position(|one| commands::name(one) == name).unwrap() { e.key(code(KEY_DOWN)); } };
+    to(&mut e, "duplicate");
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen.iter().any(|line| line.contains(" Lines   Duplicate") && line.contains("Ctrl+D  ")), "{screen:#?}");
+    // Keys that type, move, close or open the menu stay as they are.
+    for (key, why) in [(chr('q'), "This key types or moves"), (code(KEY_DOWN), "This key types or moves"), (f(9), "F9 opens the menu")] {
+        e.key(enter());
+        assert_eq!(dialog_of(&e), "NEWKEY");
+        assert!(screen_has(&draw(&mut e, 80, 25).0, "Press the key for it, or Esc"));
+        e.key(key);
+        assert!(dialog_of(&e) == "KEYS" && e.notice.as_ref().unwrap().starts_with(why) && !e.done, "{:?}", e.notice);
+    }
+    e.key(enter()); e.key(code(KEY_ESC));
+    assert!(dialog_of(&e) == "KEYS" && e.settings.keys.is_empty());
+    // Ctrl+S, pressed where the Russian layout has another letter.
+    e.key(enter()); e.key(Key(event(0, 'ы' as u32, MOD_CTRL)));
+    assert_eq!((e.notice.as_deref(), e.done), (Some("Duplicate: Ctrl+S"), true));
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen.iter().any(|line| line.contains(" Lines   Duplicate") && line.contains("Ctrl+S *")), "{screen:#?}");
+    e.key(code(KEY_ESC));
+    e.key(ctrl('s'));
+    assert_eq!(text(&e), "one\none\ntwo\n");
+    // The key it had at first goes on working, the menu shows the new one.
+    e.key(ctrl('d'));
+    assert_eq!(text(&e), "one\none\none\ntwo\n");
+    e.key(f(9)); for _ in 0..2 { e.key(code(KEY_RIGHT)); }
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, "Duplicate  Ctrl+S") && screen_has(&screen, "Delete  Ctrl+K"), "{screen:#?}");
+    on(&mut e, "Duplicate  Ctrl+S");
+    assert_eq!(text(&e), "one\none\none\none\ntwo\n");
+    // F7 for "Go to line": Find says it has none now, and the key bar what F7 does.
+    to(&mut e, "go-to-line");
+    e.key(enter()); e.key(f(7));
+    assert_eq!(e.notice.take().as_deref(), Some("Go to line: F7; Find has none now"));
+    e.key(code(KEY_ESC));
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen[24].contains("7Go to l") && !screen[24].contains("Search"), "{}", screen[24]);
+    e.key(f(7));
+    assert_eq!(dialog_of(&e), "GOTO");
+    e.key(code(KEY_ESC));
+    e.key(f(9)); for _ in 0..3 { e.key(code(KEY_RIGHT)); }
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, "Go to line  F7") && !screen_has(&screen, "Find  F7"), "{screen:#?}");
+    e.key(code(KEY_ESC));
+    // They are kept, and the next run has them.
+    kept_now(&mut e, 10, &mut own);
+    assert!(settings_of(&own).contains("\nkey Ctrl+S = duplicate\nkey F7 = go-to-line\n"), "{}", settings_of(&own));
+    let mut e = own_run(b"one\n", "data/b.txt", &mut own);
+    e.key(ctrl('s'));
+    assert_eq!(text(&e), "one\none\n");
+    // Del gives a command its own key again.
+    to(&mut e, "go-to-line");
+    e.key(code(KEY_DELETE)); e.key(code(KEY_ESC));
+    e.key(f(7));
+    assert_eq!(dialog_of(&e), "FIND");
+    e.key(code(KEY_ESC));
+    // The key given twice: only the last one has it; its own key given to a command again needs no line.
+    to(&mut e, "undo");
+    e.key(enter()); e.key(ctrl('s')); e.key(code(KEY_ESC));
+    assert_eq!(e.settings.keys.iter().count(), 1);
+    e.key(ctrl('s'));
+    assert_eq!(text(&e), "one\n");
+    to(&mut e, "undo");
+    e.key(enter()); e.key(ctrl('u')); e.key(code(KEY_ESC));
+    assert!(e.settings.keys.is_empty());
+    // The keys of a dialog and of the bytes in hex are not touched by one that is not given.
+    let mut e = in_hex(b"\0\x01");
+    e.settings.keys.put(commands::Chord::read("Ctrl+Right").unwrap(), commands::named("find"));
+    e.key(ctrl_code(KEY_RIGHT));
+    assert_eq!(dialog_of(&e), "FIND");
+}
+
+#[test]
+fn settings_opened_as_a_text() {
+    let mut own = Kept::default();
+    let mut e = own_run(b"one", "data/a.txt", &mut own);
+    e.command(5, 5);
+    assert!(e.status().contains(" FILE=2/2") && text(&e) == e.settings.text(), "{}", e.status());
+    assert!(draw(&mut e, 80, 25).0[0].contains("the settings of this editor"));
+    // It is one text however often it is asked for.
+    e.command(5, 5);
+    assert!(e.status().contains(" FILE=2/2"));
+    // A mistake: nothing is taken, and the cursor is there.
+    e.key(ctrl_code(KEY_END)); typed(&mut e, "tab = 8\nkey Ctrl+G = fly\n");
+    let at = text(&e).lines().count();
+    assert_eq!(e.key(f(2)), Outcome::Redraw);
+    assert_eq!((e.file().line() + 1, e.settings.tab, e.done), (at, 4, false));
+    assert_eq!(e.notice.as_ref().unwrap(), &format!("Not taken, line {}: no command is called fly", at));
+    // Mended, it is; the text is not kept as one nobody saved.
+    e.key(code(KEY_END)); for _ in 0..3 { e.key(code(KEY_BACKSPACE)); } typed(&mut e, "bracket");
+    kept_now(&mut e, 100, &mut own); kept_now(&mut e, 90_000, &mut own);
+    assert!(own.files.is_empty());
+    e.key(f(2));
+    assert!((e.settings.tab, e.done, e.file().buffer.modified()) == (8, true, false), "{:?}", e.notice);
+    assert_eq!(kept_now(&mut e, 90_010, &mut own).told, ["SETTINGS WRITTEN"]);
+    assert!(settings_of(&own).contains("key Ctrl+G = bracket"));
+    // Closed with a change: the question saves it, which takes them.
+    // Of two lines for one setting the last one holds.
+    e.key(ctrl_code(KEY_END)); typed(&mut e, "screen = dark\n");
+    e.key(f(8));
+    assert_eq!(dialog_of(&e), "UNSAVED");
+    e.key(enter());
+    assert!(e.settings.dark && !e.status().contains("FILE=") && text(&e) == "one", "{}", e.status());
+    // Saved under a name it is a file like others.
+    e.command(5, 5); e.key(shift(KEY_F1 + 1)); typed(&mut e, "data/mine.conf");
+    assert_eq!(e.key(enter()), Outcome::Save(String::from("data/mine.conf")));
+    e.saved("data/mine.conf", Ok(1));
+    assert_eq!(e.key(f(2)), Outcome::Save(String::from("data/mine.conf")));
+}
+
+#[test]
+fn what_is_not_to_be_kept_is_not() {
+    let mut own = Kept::default();
+    own.stamps.insert(String::from("data/a.txt"), (3, 7));
+    let mut e = own_run(b"one", "data/a.txt", &mut own);
+    typed(&mut e, "x");
+    kept_now(&mut e, 0, &mut own); kept_now(&mut e, 5000, &mut own);
+    assert_eq!(own.files.len(), 1);
+    assert!(e.keeps_version("data/a.txt", Some(Some((3, 7)))));
+    // Turned off: what is there of this text goes, and nothing more is written.
+    for row in [6, 7, 8] { let mut settings = e.settings.clone(); settings.turn(row, false); e.settings = settings; }
+    e.set_changed();
+    typed(&mut e, "y");
+    kept_now(&mut e, 6000, &mut own); kept_now(&mut e, 99_000, &mut own);
+    assert!(own.files.is_empty() && !e.keeps_version("data/a.txt", Some(Some((3, 7)))));
+    e.leave(&mut own);
+    assert!(own.places.is_empty());
 }

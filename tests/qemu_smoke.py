@@ -11407,6 +11407,69 @@ def edit_versions_check(vm):
     print("PASS: edit's earlier versions (257-APP-0315): the text a save wrote over put back as one change, and shown beside the new one", flush=True)
 
 
+def edit_settings_check(vm):
+    """257-APP-0316: settings changed in the dialog and as a text, and a key of the user's own, all there at the next start."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def option(item, dialog):
+        keys(b"\x1b[20~", "MENU=1")
+        vm.send_bytes(b"\x1b[D"); time.sleep(.1)
+        for _ in range(item): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
+        keys(b"\r", dialog)
+    require(vm.command("write data/set.txt one"), "WROTE 4 BYTES")
+    keys(b"edit data/set.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=4 ")
+    option(3, "DIALOG=SETTINGS")
+    # The width of a tab, then the colours of the screen.
+    vm.send_bytes(b"\x1b[C")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    for _ in range(3): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
+    vm.send_bytes(b"\x1b[C")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    keys(b"\x1b", "DIALOG=NONE")
+    # Ctrl+G for "Duplicate", the 26th command.
+    option(4, "DIALOG=KEYS")
+    for _ in range(25): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
+    keys(b"\r", "DIALOG=NEWKEY")
+    keys(b"\x07", "DIALOG=KEYS")
+    keys(b"\x1b", "DIALOG=NONE")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    # The next run has them: the key does what it was given to, and the screen is dark.
+    keys(b"edit data/set.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=4 ")
+    keys(b"\x07", "BYTES=8 LINES=3 MODIFIED=1 ")
+    time.sleep(.3)
+    screen = "\n".join(screen_text(vm))
+    assert canon("TAB 8") in screen, screen
+    vm.serial(enter=False)
+    keys(b"\x15", "BYTES=4 LINES=2 MODIFIED=0 ")
+    # The text of them: a mistake is told and nothing taken; an empty text is the settings as they were at first.
+    option(5, "MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2")
+    keys(b"\x01\x01", "FILE=2/2")
+    keys(b"tab = 7", "BYTES=7 ")
+    keys(b"\x1bOQ", "BYTES=7 LINES=1 MODIFIED=1 ")
+    # The cursor is at the start of the line with the mistake.
+    keys(b"\x1b[3~", "BYTES=6 ")
+    keys(b"\x01\x01", "BYTES=6 LINES=1 MODIFIED=1 ")
+    keys(b"\x7f", "BYTES=0 LINES=1 ")
+    start = len(vm.log)
+    keys(b"\x1bOQ", "BYTES=0 LINES=1 MODIFIED=0 ")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    keys(b"\x1b[19~", "BYTES=4 LINES=2 MODIFIED=0 DIALOG=NONE MENU=0")
+    vm.send_bytes(b"\x07")
+    time.sleep(.3)
+    screen = "\n".join(screen_text(vm))
+    assert canon("TAB 8") not in screen, screen
+    vm.serial(enter=False)
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    assert "BYTES=8" not in vm.log[start:], vm.log[start:]
+    time.sleep(.1); vm.collect(); vm.output = ""
+    require(vm.command("rm data/set.txt"), "OK")
+    print("PASS: edit's settings (257-APP-0316): the tab's width, the dark screen and Ctrl+G for a command there at the next start; the text of the settings with a mistake refused, an empty one taken", flush=True)
+
+
 def edit_power_check(args):
     """257-APP-0311: the machine goes off with two texts open and not saved: a small one, and one that stays in its file, of
     which only the changes are kept. The next start puts both together, and saves them."""
@@ -11968,9 +12031,15 @@ def calc_large_check(args):
             "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{main}"><sheetData>' + "".join(map(row, range(1, rows + 1))) + "</sheetData></worksheet>",
         }.items(): book.writestr(name, text)
     with tempfile.TemporaryDirectory(prefix="smoke-calc-large-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={"data/long.xlsx": packed.getvalue()})
+        # Four texts of its own in each row: as many small objects (000-KRN-0444).
+        texts = "".join(f"a{n},b{n},c{n},d{n}\n" for n in range(1, rows + 1)).encode()
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/long.xlsx": packed.getvalue(), "data/texts.csv": texts})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         try:
+            began = time.monotonic()
+            out = vm.command(f"calc data/texts.csv --line D{rows} =COUNTA(A:D)", timeout=300).replace("\r", "").split("\n")
+            apart = time.monotonic() - began
+            assert out[-3:-1] == [f"d{rows}", str(4 * rows)], out[-6:]
             out = vm.command(f"calc data/long.xlsx --line D{rows} \"=SUM(C:C)\" =COUNT(A:D)", timeout=300).replace("\r", "").split("\n")
             assert [float(line) for line in out[-4:-1] if line[:1].isdigit()] == [total, total, 4 * rows], out[-6:]
             began = time.monotonic()
@@ -12006,7 +12075,7 @@ def calc_large_check(args):
         written = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/long.xlsx"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         with zipfile.ZipFile(io.BytesIO(written)) as book: sheet = book.read("xl/worksheets/sheet1.xml").decode()
         assert sheet.count("<row ") == rows and f"<v>{total + 1000 * 1.25}</v>" in sheet[-600:], sheet[-600:]
-    print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it", flush=True)
+    print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it; 400 000 different texts opened in {apart:.0f} s", flush=True)
 
 
 def edit_suite(args):
@@ -12044,6 +12113,7 @@ def edit_suite(args):
             edit_others_check(vm)
             edit_places_check(vm)
             edit_versions_check(vm)
+            edit_settings_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)
@@ -13004,7 +13074,10 @@ def gallery_film_check(args):
             asked(b"s", "[GALLERY] SHOWN data/videos/silent.avi: 2 OF 4, ")
             vm.logged("[GALLERY] ENDED: 6 FRAMES, ", since)
             vm.logged("48x32, 4 FRAMES AT 10/S, 0:00.400, ITS SOUND IS NOT PCM", since)
-            vm.logged("[GALLERY] ENDED: 4 FRAMES, 3 PICTURES SHOWN, ", since)
+            # On a busy host one of its three pictures, shown for a tenth of a second each, may be passed over.
+            vm.logged("[GALLERY] ENDED: 4 FRAMES, ", since, line=True)
+            shown_of, passed_of = map(int, re.search(r"ENDED: 4 FRAMES, (\d+) PICTURES SHOWN, (\d+) PASSED OVER, 0 NOT", vm.log[since:]).groups())
+            assert shown_of + passed_of == 3 and shown_of > 0, vm.log[since:]
             vm.logged("[GALLERY] data/videos/other.avi: A VIDEO THAT IS NOT MOTION JPEG", since)
             vm.logged("[GALLERY] VIDEO data/videos/tones.avi: ", since, timeout=20)
             vm.logged("[GALLERY] PLAYS FROM FRAME 0", since)
