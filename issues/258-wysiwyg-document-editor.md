@@ -16,7 +16,7 @@
 
 **The program `write`** (its name is the maintainer's to change).
 
-**1. The document model and its file.**
+**1. The document model and its file.** Done as [258-APP-0338](../issues-done/258-APP-0338-a-document-and-its-file.done): Markdown, with signs of ours where it has none ([docs/write/format.md](../docs/write/format.md)). A row of paragraphs with their containers was taken in place of a tree.
 
 - **A tree of blocks:**
   - paragraphs, headings (six levels), lists (nested, numbered and not, with checkboxes);
@@ -55,6 +55,17 @@
 - Comments in the margin.
 - Tracked changes, accepted or rejected.
 - A word and character count; spell checking (shared with 257).
+
+## Progress
+
+| Task | What | State |
+|---|---|---|
+| [258-APP-0338](../issues-done/258-APP-0338-a-document-and-its-file.done) | the document, its file, a page of HTML | done (2026-12-25) |
+| 258-APP-0339 | the program with its text view: editing, looks, lists, tables, files | next |
+| — | `.odt` both ways, then `.docx`, each read by a worker with its bytes alone ([000-KRN-0448](000-KRN-0448-one-worker-for-a-program-that-asks.md)) | |
+| — | PDF with the fonts in it | |
+| — | the graphical view | |
+| — | comments, tracked changes, counts, spelling | |
 
 ## Acceptance criteria
 

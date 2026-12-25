@@ -1,0 +1,129 @@
+# The documents of `write` and their file
+
+Design page of the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with its first part
+([258-APP-0338](../../issues-done/258-APP-0338-a-document-and-its-file.done)). It says how a document is held, what its file
+looks like, and why. What is said here is what `write/src` does and `tests/write_host.rs` checks on the host; the program itself
+comes with the next parts.
+
+## 1. The file is Markdown
+
+A document is a text file in [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/), with the tables, the ticked items and the
+struck words of [GitHub Flavored Markdown](https://github.github.com/gfm/), and footnotes (`[^name]`, `[^name]: …`).
+
+**Why not a structured format of our own.** Both diff well and open in `edit`. Markdown also:
+
+- is what the texts of this project and most others' are written in already, so `write` opens and saves them as they are;
+- stays readable where nothing knows our format;
+- has a specification with 652 examples to be checked against.
+
+What it lacks (underlined words, colours, a page's break, cells of several paragraphs) has no common signs, so those are ours, and
+stand only in a file that says it is ours (section 2).
+
+**What is read otherwise than elsewhere:** nothing that the specification gives an example of. All 652 give the same page, compared
+as each character with the looks it has and the tags around it, not byte for byte. How the texts of this repository compare with
+another program's pages is in [knowledge/57](../../knowledge/57-markdown-read-and-written-back.md).
+
+- Footnotes have no specification. A note's name has no spaces; its later paragraphs are set in by four columns; the first note of
+  a name stands; a mark whose note is not in the file stays text.
+- A table's row may hold fewer cells than its head, or more, and those are left out, as GitHub does. A table has at most
+  256 columns, and a document 400 000 cells: the lines past that stay as they are, as a block of code.
+- Containers are read to a depth of 32. Deeper signs are text.
+- HTML is kept as it stands, block or tag, and is not acted on. `<br>` is a line's end.
+
+## 2. What a file of ours adds
+
+A file whose first lines are
+
+```markdown
+---
+write: 1
+---
+```
+
+may also say what is below. The number is the format's version (MC-4.1): a file with another one is refused, with a message that
+names both. Other lines may stand between the two `---` and are kept. Without `write: 1` the same signs are plain text, so a file
+of somebody else's is never read otherwise than its author meant.
+
+| What | How it is written |
+|---|---|
+| A paragraph's looks | a line of its own right before it: `{.title}`, `{align=left}`, `center`, `right`, `justify`, `{page-break}`, several in one pair of braces |
+| Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00` |
+| A picture's width | `![words](file){width=50%}`, of the text's width |
+| A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
+
+```markdown
+::: table
+::: row head
+::: cell across=2 align=center
+Both columns
+::: row
+::: cell down=2
+- a list
+- in a cell
+::: cell
+A paragraph.
+
+And another.
+::: row
+::: cell
+Below the second.
+:::
+```
+
+A line of braces that holds anything else is text, and so is one with no block on the very next line.
+
+The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's
+[bracketed spans](https://pandoc.org/MANUAL.html#divs-and-spans), and a reader without them shows them beside the words.
+
+**A document becomes one of ours by itself** when it is given a look Markdown has no signs for: `write: 1` is added at its next
+save, and what stood in it as text and would now mean something gets a `\`.
+
+## 3. A document in memory
+
+A document is a row of paragraphs, not a tree. Each paragraph has
+
+- its kind: body, title, heading of six levels, code, a rule, a block of HTML, the file's first lines;
+- the containers it stands in, the outermost first: a quote, a list's item, a table's cell, a note. Two paragraphs stand in one
+  quote or cell when the same number is there;
+- its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, a colour, a colour behind, a
+  link. A picture, a note's mark and a tag of HTML are one character each that refers to the thing.
+
+**Why not a tree.** What an editor does most is change a stretch of text that may begin in a list and end in a table. In a row that
+is a stretch of paragraphs replaced by others, and the step back is the stretch that was there. A tree would need its nodes split
+and joined for the same. The containers are found again from the row when the document is drawn or written.
+
+## 4. Saving
+
+**What was not changed stays as it was, byte for byte.** Each block of the file is known with the bytes it takes. A block whose
+paragraphs were not changed is written as it stood, with its author's signs, line ends and empty lines. Only a changed block is
+written our way: `#` for headings, `-` for lists (or `*`, where a list stands before it), `*` and `**`, ` ``` `.
+
+- A list, a quote or a table is one block: a change in one item writes the whole list anew.
+- The definitions of links (`[name]: address`) stay, wherever they stand. A changed paragraph's own links are written with their
+  addresses.
+
+**What was written is read again before it is kept**, and compared with the document. Signs of emphasis may hide one another
+(`**a**b` is strong, `**"a"**b` is not), so there are several ways to write a look, tried in turn; the last ones write the letter
+beside a sign by its number (`&#98;`). If the document cannot be said as it is even when it is written anew as a whole, the writer
+names the first paragraph that differs, and the program tells the user (MC-11.5).
+
+**What is made one way** and so may change in a paragraph that is written anew:
+
+- spaces beside a soft end of a line are one end of a line;
+- a space at the edge of strong, slanted or struck words stands outside of the signs;
+- an end of a line in a heading or in a simple table's cell is a space, as they have one line;
+- a list is loose (its items' paragraphs stand apart) wherever an empty line has to stand in it;
+- a tag that would make its line a block of HTML has a space before it;
+- a block of HTML that is not ended is ended, unless it stays as it was;
+- a link without words is written as its tags of HTML, `<a href="…"></a>`.
+
+## 5. HTML
+
+A document is written as one page with its style in it. The tags of HTML it was read with stay out, and a link that would run a
+program (`javascript:`, `vbscript:`, `data:`) has no address: a page made of somebody's text brings no programs.
+
+## 6. Time
+
+Reading, writing and the page take time in proportion to the text, on hostile texts too: 59 kinds of them (rows of brackets, stars,
+backticks, unended tags, nested quotes, names of links) are measured at two sizes by the host tests, and the larger must not
+take ten times as long for four times the text.
