@@ -1,6 +1,6 @@
 # 801-UPD-0065 — A block store that does not answer never holds the updater
 
-**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-12-25) · **Blocked by:** — · **Roadmap:** C / 801 · **Constitution:** MC-9.3, MC-12.3
+**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** every criterion met, waits for the landing round (2026-12-25) · **Blocked by:** — · **Roadmap:** C / 801 · **Constitution:** MC-9.3, MC-12.3
 
 **Asked by:** STO, 2026-12-21, while reading how the updater uses the store for [310-STO-0064](310-STO-0064-the-index-kept-on-the-medium.md)
 
@@ -20,4 +20,4 @@
 
 - [x] QEMU, x86-64 (TCG, 7d0b81da57, 2026-12-25): the updater answers its clients while the store mounts from a slow disk, in 2.9 s (acc1) and 8.0 s (x32, with 310-UPD-0066 on top), and keeps the releases once the store answers (the `updatestore` suite).
 - [x] The check fails with the updater of before: it answered only once the store was up (x32).
-- [ ] The `updatestore` and `updater` suites pass.
+- [x] The `updatestore` and `updater` suites pass (7d0b81da57, 2026-12-25, both under TCG): x86-64 in "the updater and an update through the link" (acc1, 1907 s), aarch64 in "the updater and the modes" (acc2, 1471 s), where the updater answered in 3.0 s while the store mounted.
