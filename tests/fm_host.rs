@@ -34,6 +34,8 @@ mod across;
 mod cursors;
 #[path = "../edit/src/lines.rs"]
 mod lines;
+#[path = "../edit/src/hex.rs"]
+mod hex;
 #[path = "../edit/src/find.rs"]
 mod find;
 #[path = "../libmind/src/regex.rs"]
@@ -198,7 +200,7 @@ impl Disk for Mem {
     fn store_volumes(&mut self) -> Vec<String> { self.stores.clone() }
     // A stand-in system clipboard where the test gives one (000-APP-0032).
     fn clipboard(&mut self) -> bool { self.clip.is_some() }
-    fn copy(&mut self, text: &[u8]) -> Result<(), String> { match self.clip.as_mut() { Some(clip) => { *clip = text.to_vec(); Ok(()) } None => Err("no clipboard".into()) } }
+    fn copy(&mut self, text: &[u8]) -> Result<(), String> { match self.clip.as_mut() { Some(_) if std::str::from_utf8(text).is_err() => Err("not UTF-8".into()), Some(clip) => { *clip = text.to_vec(); Ok(()) } None => Err("no clipboard".into()) } }
     fn paste(&mut self) -> Result<Vec<u8>, String> { self.clip.clone().ok_or_else(|| String::from("no clipboard")) }
     fn flush(&mut self, path: &str) -> Result<(), Failure> {
         self.flushes += 1;
@@ -1566,6 +1568,35 @@ fn the_system_clipboard_in_fms_editor_and_command_line() {
     assert!(fm.command.is_empty());
     fm.edit("ram:clip.txt", true, &mut plain);
     assert!(!fm.editor.as_ref().unwrap().system);
+}
+
+#[test]
+fn a_file_of_bytes_in_the_editor() {
+    // 257-APP-0310: fm's editor shows a file with a zero as bytes, and pastes a copy the system clipboard has no text for.
+    let mut disk = Mem::sample();
+    disk.clip = Some(b"older".to_vec());
+    disk.add_file("ram:a.bin", b"\x7FELF\0\xFF");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    draw(&mut fm, 100, 30);
+    fm.edit("ram:a.bin", false, &mut disk);
+    let screen = draw(&mut fm, 100, 30);
+    assert!(screen_has(&screen, "00000000: 7F 45 4C 46 00 FF ") && screen_has(&screen, "·ELF··") && screen_has(&screen, "Not a text"));
+    fm.key(ctrl('a'), &mut disk);
+    fm.key(ctrl('c'), &mut disk);
+    assert_eq!(disk.clip.as_deref(), Some(&b"7F 45 4C 46 00 FF"[..]));
+    fm.key(code(KEY_TAB), &mut disk);
+    fm.key(ctrl('c'), &mut disk);
+    let editor = |fm: &Fm| fm.editor.as_ref().unwrap().file().buffer.text();
+    assert!(fm.editor.as_ref().unwrap().notice.as_ref().unwrap().contains("not UTF-8"));
+    fm.key(code(KEY_RIGHT), &mut disk);
+    fm.key(ctrl('v'), &mut disk);
+    assert_eq!(editor(&fm), b"\x7FELF\0\xFF\x7FELF\0\xFF");
+    disk.clip = Some(b"new".to_vec());
+    fm.key(ctrl('v'), &mut disk);
+    assert_eq!(editor(&fm), b"\x7FELF\0\xFF\x7FELF\0\xFFnew");
+    fm.key(shift_f(4), &mut disk);
+    assert!(fm.editor.as_ref().unwrap().status().starts_with("LINE=1 "));
 }
 
 #[test]

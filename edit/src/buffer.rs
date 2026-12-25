@@ -23,7 +23,7 @@ const KEPT: usize = 16 << 20;
 
 /// Why a change was not made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused { ReadOnly, TooLarge, TooVast, TooMuch, NoMemory, Stopped, Lost }
+pub enum Refused { ReadOnly, TooLarge, TooVast, TooMuch, NoMemory, Stopped, Lost, NotBytes }
 
 impl Refused {
     pub fn text(self) -> &'static str {
@@ -34,6 +34,7 @@ impl Refused {
             Refused::TooMuch => "Too much at once: in a large file this is done with up to 8 MiB",
             Refused::NoMemory => "There is no memory for this change (F8 closes a file)",
             Refused::Stopped => "Stopped: nothing was changed",
+            Refused::NotBytes => "Not bytes in hex (4D 5A 90): among the characters, by Tab, any text goes in",
             Refused::Lost => "The file was changed by another program or cannot be read: open it again (F8, then F3)",
         }
     }
@@ -389,6 +390,9 @@ impl Buffer {
         self.close_group();
         self.change(start.min(end), end, data, [end, start + data.len()], false)
     }
+
+    /// Puts `data` in place of `start..end`, the cursor going from the one place to the other; `typing` as for `insert`.
+    pub fn put(&mut self, start: usize, end: usize, data: &[u8], cursor: [usize; 2], typing: bool) -> Result<(), Refused> { self.change(start, end, data, cursor, typing) }
 
     /// Replaces every place that `next` gives as one change for undo; returns how many. Given the text as it is, `next` says one
     /// place after another, in increasing order, and appends to its argument what comes there instead.

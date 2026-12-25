@@ -10830,6 +10830,47 @@ def edit_columns_check(vm):
     print("PASS: edit's columns and cursors (257-APP-0308): four lines typed into at once and taken back in one step, a block of columns copied and pasted under one another, a word's next place taken along and both changed, the second cursor drawn")
 
 
+def edit_hex_check(vm):
+    """257-APP-0310: a file's bytes in `edit`: digits and characters typed, two bytes copied as their digits through the system
+    clipboard, bytes found with one of them unknown; the file with a zero in it is shown so when it is opened again."""
+    def keys(data, text):
+        vm.send_bytes(data)
+        return status_line(vm, text)
+    vm.send_bytes(b"edit ram:bytes.bin\n")
+    status_line(vm, "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
+    keys(b"\x1b[14;2~", "HEX=0 SIDE=DIGITS BYTES=0 MODIFIED=0 ")
+    keys(b"4d5a00ff", "HEX=4 SIDE=DIGITS BYTES=4 MODIFIED=1 ")
+    keys(b"\t", "HEX=4 SIDE=CHARS BYTES=4 ")
+    keys(b"hi", "HEX=6 SIDE=CHARS BYTES=6 ")
+    keys(b"\t", "HEX=6 SIDE=DIGITS BYTES=6 ")
+    keys(b"\x1b[1;5H", "HEX=0 SIDE=DIGITS ")
+    keys(b"\x1b[1;2C\x1b[1;2C", "HEX=2 SIDE=DIGITS ")
+    keys(b"\x03", "[EDIT] COPIED 5 BYTES TO THE CLIPBOARD")
+    keys(b"\x1b[1;5F", "HEX=6 SIDE=DIGITS ")
+    keys(b"\x16", "[EDIT] PASTED 5 BYTES")
+    keys(b"\x1b[24~", "HEX=8 SIDE=DIGITS BYTES=8 ")  # F12 does nothing: a fresh state line
+    keys(b"\x1b[18~", "DIALOG=FIND")
+    keys(b"00 ??\r", "HEX=4 SIDE=DIGITS BYTES=8 MODIFIED=1 DIALOG=NONE")
+    keys(b"\x1bOQ", "[EDIT] SAVED 8 BYTES TO ram:bytes.bin")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    vm.send_bytes(b"edit ram:bytes.bin\n")
+    status_line(vm, "[EDIT] READY HEX=0 SIDE=DIGITS BYTES=8 MODIFIED=0 ")
+    time.sleep(.3)
+    screen = screen_text(vm)
+    row = canon("00000000: 4D 5A 00 FF 68 69 4D 5A".ljust(60) + "MZ··hiMZ")
+    # The cursor is drawn over the first digit.
+    assert screen[1][:10] == row[:10] and screen[1][11:].startswith(row[11:]) and screen[-1].startswith(canon("Not a text: its bytes are shown")), (row, screen[1], screen[-1])
+    vm.serial(enter=False)
+    # As a text it is one line of it.
+    keys(b"\x1b[14;2~", "LINE=1 COL=1 BYTES=8 LINES=1 MODIFIED=0 ")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    print("PASS: edit's bytes (257-APP-0310): digits and characters typed, two bytes copied as digits and pasted, bytes found with one unknown; opened again the file with a zero in it is shown so, and as a text by a key")
+
+
 def edit_large_check(args):
     """257-APP-0285: a text of nearly 8 MiB, one of four million empty lines beside it, and a save of the first: it
     is written a part at a time, where the editor used to run out of memory. 257-APP-0286: all its lines changed by an
@@ -11411,6 +11452,7 @@ def edit_suite(args):
             edit_across_check(vm)
             edit_lines_check(vm)
             edit_columns_check(vm)
+            edit_hex_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)

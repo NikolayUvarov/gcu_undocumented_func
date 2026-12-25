@@ -2,6 +2,7 @@
 //! shows it, with the movement and the changes made there, and its lines drawn into a part of the screen.
 use crate::buffer::{decode, Buffer, Known, Refused, Spot};
 use crate::cursors::{Block, Put};
+use crate::hex::Hex;
 use crate::lines::blanks;
 use crate::regex::{Regex, Replacement, Search};
 use crate::tui::syntax::{self, Kind, Language, State};
@@ -24,6 +25,8 @@ pub struct Document {
     pub(crate) by_word: Vec<u8>,
     pub top: usize,
     pub left: usize,
+    /// Its bytes are shown in place of the text (257-APP-0310).
+    pub hex: Option<Hex>,
     pub path: String,
     pub read_only: bool,
     /// The language the file's name gives.
@@ -32,8 +35,8 @@ pub struct Document {
     /// Whether leaving the editor was allowed to lose its changes.
     pub given_up: bool,
     // The other pane's place while both show this file: the buffer's marks are its cursor, the other end of its selection and
-    // the start of its first line; whether it has a selection, and its first column.
-    other: Option<(bool, usize)>,
+    // the start of its first line; whether it has a selection, its first column, and its bytes if it shows them.
+    other: Option<(bool, usize, Option<Hex>)>,
     // This pane's other cursors, while the other pane is drawn.
     aside: Vec<Spot>,
 }
@@ -50,7 +53,9 @@ impl Document {
         let buffer = text.into();
         // The colours of a line go by all those before it: not known of a text that stays in its file.
         let syntax = syntax::for_path(path).filter(|_| !buffer.windowed());
-        Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, other: None, aside: Vec::new() }
+        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, other: None, aside: Vec::new() };
+        if file.binary() { file.show_bytes(true); }
+        file
     }
 
     /// Its name without the directory.
@@ -67,20 +72,22 @@ impl Document {
 
     /// A second pane shows it from the same place, or no longer does.
     pub fn share(&mut self, shared: bool) {
-        self.other = shared.then_some((self.anchor.is_some(), self.left));
+        self.other = shared.then_some((self.anchor.is_some(), self.left, self.hex));
         self.aside = Vec::new();
         self.buffer.marks = if shared { self.marks() } else { Vec::new() };
     }
-    fn marks(&self) -> Vec<usize> { alloc::vec![self.cursor, self.anchor.unwrap_or(self.cursor), self.buffer.line_start(self.top)] }
+    fn marks(&self) -> Vec<usize> { alloc::vec![self.cursor, self.anchor.unwrap_or(self.cursor), self.hex.map_or_else(|| self.buffer.line_start(self.top), |hex| hex.top)] }
     /// The other pane's place in turn with this one's. That pane has one cursor.
     pub fn turn(&mut self) {
-        let Some((selecting, left)) = self.other else { return };
+        let Some((selecting, left, hex)) = self.other else { return };
         self.buffer.close_group();
-        let own = (self.anchor.is_some(), self.left);
+        let own = (self.anchor.is_some(), self.left, self.hex);
         let marks = self.marks();
         let theirs = core::mem::replace(&mut self.buffer.marks, marks);
         (self.cursor, self.anchor, self.top) = (theirs[0], selecting.then_some(theirs[1]), self.buffer.line_of(theirs[2]));
         (self.left, self.goal, self.other) = (left, None, Some(own));
+        self.hex = hex;
+        if let Some(hex) = &mut self.hex { hex.top = theirs[2]; }
         core::mem::swap(&mut self.more, &mut self.aside);
     }
 
@@ -125,7 +132,7 @@ impl Document {
         let anchor = self.anchor?;
         (anchor != self.cursor).then(|| (anchor.min(self.cursor), anchor.max(self.cursor)))
     }
-    pub fn select(&mut self, from: usize, to: usize) { self.alone(); (self.anchor, self.cursor, self.goal) = (Some(from), to, None); }
+    pub fn select(&mut self, from: usize, to: usize) { self.alone(); self.begin_byte(); (self.anchor, self.cursor, self.goal) = (Some(from), to, None); }
     /// Puts the cursor and the other end of the selection where a change left them.
     pub(crate) fn stand(&mut self, cursor: usize, anchor: Option<usize>) { (self.cursor, self.anchor, self.goal) = (cursor, anchor, None); }
     /// What a key puts in place of the selection, or at the cursor.
@@ -136,6 +143,7 @@ impl Document {
         self.goal = None;
         self.cursor = at.min(self.buffer.len());
         self.buffer.close_group();
+        self.begin_byte();
     }
 
     pub fn word_left(&self) -> usize {
@@ -301,6 +309,8 @@ impl Document {
         let spots = if forward { self.buffer.redo() } else { self.buffer.undo() }.ok_or(Refused::NoMemory)?;
         self.buffer.close_group();
         self.stand_all(&spots);
+        // What was changed among the bytes may have been in the middle of a character, and the other way round.
+        if self.hex.is_some() { self.alone(); self.begin_byte(); } else if !self.several() { self.settle(); }
         Ok(())
     }
 
@@ -371,6 +381,7 @@ impl Document {
     /// Draws the lines around the cursor in `area`, in the pane the keys go to (`active`) with the pair of the bracket at the
     /// cursor; returns the cell the cursor is in.
     pub fn draw(&mut self, grid: &mut Grid, area: Rect, tab: usize, colours: bool, active: bool, theme: &Theme) -> (usize, usize) {
+        if self.hex.is_some() { return self.draw_bytes(grid, area, active, theme); }
         let (width, height) = (area.w.max(1), area.h.max(1));
         // The cursor stays in sight.
         let line = self.line();
