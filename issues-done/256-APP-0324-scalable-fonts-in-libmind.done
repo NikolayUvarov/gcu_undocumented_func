@@ -1,0 +1,36 @@
+# 256-APP-0324 — Scalable fonts in libmind: TrueType and OpenType outlines, smooth edges, shaping — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-11.3, MC-11.11, MC-12.1, MC-12.3
+
+The first part of the text of [256](../issues/256-graphical-web-browser-current-standards-only.md), stage 1, which the page view and PDF of [266](../issues/266-a-reader-for-texts-and-books.md) and the graphical view of [258](../issues/258-wysiwyg-document-editor.md) wait for.
+
+## Problem
+
+The system has one font of 8 × 16 dots. A page of a book, a PDF or a web page needs letters of any size, each as wide as it is, with kerning and ligatures, and files bring fonts of their own.
+
+## Plan
+
+- Modules of libmind of our own, for programs that have a heap, in whole numbers only.
+- A font is a stranger's file: reads and work are bounded.
+- FreeType and HarfBuzz, run beside ours on the host, say what is right.
+- A serif for books and a font of fixed width, with Cyrillic, under a free licence.
+
+## Acceptance criteria
+
+- Host tests: glyphs and lines against the two libraries' results, outlines of both kinds by hand, broken fonts.
+- Every glyph of the fonts of a Linux system compared with FreeType, and real text in Russian and English with HarfBuzz.
+- Builds for both architectures.
+
+## Resolution
+
+- **`mind::opentype`:** files of TrueType and OpenType, collections too: characters to glyphs, widths, measures and the font's look, outlines of `glyf` with parts made of parts. **`mind::cff`:** outlines of cubic curves, the programs of `CFF ` with their parts.
+- **`mind::raster`:** outlines to masks of 256 levels, by the exact area; both rules of what is inside; `Scale::fitted` makes the small letters' height whole pixels.
+- **`mind::shape`:** a line of characters to glyphs in their places by the font's rules (GSUB, GPOS, the older `kern`), run by run of each script; a mark over the middle of its letter where the font has no place for it.
+- **Fonts:** PT Serif in four looks and PT Mono, unchanged, in [third_party/fonts](../third_party/fonts/SOURCE.md) (OFL 1.1). No program holds them yet.
+- **What was found:** [knowledge/52](../knowledge/52-scalable-fonts.md). In 117 font files no character or width differs from FreeType's; 10 497 runs of real text in 27 fonts are set as HarfBuzz sets them. The comparisons found what the tests alone did not: glyphs that stand by the measures of one of their parts, and accents that went to the letter before.
+- **Tested here (2026-12-25, x86-64):** host tests `opentype_host`, 12; two of them need `tests/data/fonts/reference.txt`, which `scripts/font_reference.py` writes. 200 000 broken fonts beside them. `fm`, which has a heap, and `clock`, which has none, build with these modules in `mind` for x86-64 and AArch64.
+- **Not run:** in the system: no program uses it yet.
+- **Known limits:**
+  - From left to right only: no Arabic, Hebrew or Indic scripts, no vertical text.
+  - Hinting is not run; a variable font has its default look; WOFF, CFF2, Type 1 and colour glyphs are not read.
+  - Several marks on a letter are taken in the order they come.

@@ -135,6 +135,14 @@ pub mod script;
 #[cfg(feature = "alloc")]
 pub mod pattern;
 #[cfg(feature = "alloc")]
+pub mod opentype; // TrueType and OpenType files: glyphs, measures and outlines, for the page view of `read` (256-APP-0324)
+#[cfg(feature = "alloc")]
+pub mod cff; // outlines of cubic curves, as OpenType's `CFF ` has them (256-APP-0324)
+#[cfg(feature = "alloc")]
+pub mod shape; // characters to glyphs in their places: ligatures, kerning, accents (256-APP-0324)
+#[cfg(feature = "alloc")]
+pub mod raster; // outlines filled with smooth edges (256-APP-0324)
+#[cfg(feature = "alloc")]
 pub mod regex; // expressions with groups, in time by the text's length (257-APP-0286)
 #[cfg(feature = "alloc")]
 pub mod path;
