@@ -513,6 +513,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     let mut document = Document { own: own.is_some(), ..Document::default() };
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
+    for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
     document.source.own = document.own;
     document.source.text = text;
     Ok(document)

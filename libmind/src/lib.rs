@@ -125,6 +125,8 @@ pub mod deflate; // DEFLATE and a ZIP archive written, for the documents `calc` 
 #[cfg(feature = "alloc")]
 pub mod chooser; // the dialog that chooses a file, for `edit`, fm's editor and `calc` (259-APP-0291)
 #[cfg(feature = "alloc")]
+pub mod form; // a dialog of lines to type in, boxes and choices, for `calc` and `write` (258-APP-0339)
+#[cfg(feature = "alloc")]
 pub mod staged; // a file written whole or not at all, for `edit` and `calc` (259-APP-0291)
 #[cfg(feature = "alloc")]
 pub mod charset; // the encodings of a text, guessed and decoded, for `read` and the tables `calc` reads (266-APP-0274)

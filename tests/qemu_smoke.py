@@ -12466,6 +12466,91 @@ def calc_large_check(args):
     print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it; 400 000 different texts opened in {apart:.0f} s; its reading " + ("was over before it could be stopped" if None in waits else f"stopped in {waits[0]:.1f} s, and over a sheet in {waits[1]:.1f} s, which stayed when its worker was killed"), flush=True)
 
 
+def write_check(vm):
+    """258-APP-0339: `write`, the editor of documents: a letter typed with its signs, looks, a list, a table and a note, saved
+    and read again, looks Markdown has no signs for, copies, a search and a replacement, files of other kinds refused, and the
+    shell's command of the same name beside it."""
+    def keys(data, text, timeout=15):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def leave():
+        require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    f2, f3, f4, f5, f7, f8, f9, f10, f11 = b"\x1bOQ", b"\x1bOR", b"\x1bOS", b"\x1b[15~", b"\x1b[18~", b"\x1b[19~", b"\x1b[20~", b"\x1b[21~", b"\x1b[23~"
+    down, right, home, end = b"\x1b[B", b"\x1b[C", b"\x1b[1;5H", b"\x1b[1;5F"
+    ctrl = lambda letter: bytes([ord(letter) & 31])
+    # With a text it is the shell's command, without one the program.
+    require(vm.command("write data/note.md see [the letter](letter.md)"), "WROTE 28 BYTES TO data/note.md")
+    vm.send_bytes(b"write data/letter.md\n")
+    line = status_line(vm, "[WRITE] READY", timeout=20, whole=True)
+    assert "PARAGRAPH=1/1 AT=0/0 KIND=Text UNDO=0/0 FILE=data/letter.md SAID=A new file" in line, line
+    keys(b"# Garden\r", "PARAGRAPH=2/2 AT=0/0 KIND=Text ")
+    keys(b"We " + ctrl("b") + b"dug", "AT=6/6 KIND=Text LOOK=bold ")
+    keys(ctrl("b") + b" and planted.\r- roses\r\ttulips\r", "PARAGRAPH=5/5 AT=0/0 KIND=Text, in a list, in a list ")
+    keys(b"\r\r", "PARAGRAPH=5/5 AT=0/0 KIND=Text UNDO=")
+    # A table from the menu; Tab goes from cell to cell.
+    keys(f9 + right * 5, "MENU=New table")
+    keys(b"\r", "DIALOG=FORM")
+    keys(b"\x7f2\r", "KIND=Text, cell A1 of 2 by 3 ")
+    keys(b"Bed\tPlants\tFirst\t12\tSecond\t7", "AT=1/1 KIND=Text, cell B3 of 2 by 3 ")
+    keys(end + b"Done.", "AT=5/5 KIND=Text UNDO=")
+    # A note by the menu, for a serial line has no Alt+N; and back to its mark.
+    keys(f9 + right * 2 + down * 3 + b"\r", ", in note 1 ")
+    keys(b"All of it.", "AT=10/10 KIND=Text, in note 1 ")
+    keys(f11, "/6 KIND=Text UNDO=")
+    text = "# Garden\n\nWe **dug** and planted.\n\n- roses\n  - tulips\n\n| Bed | Plants |\n| --- | --- |\n| First | 12 |\n| Second | 7 |\n\nDone.[^1]\n\n[^1]: All of it.\n"
+    keys(f4, f"[WRITE] SAVED {len(text)} BYTES TO data/letter.md")
+    vm.send_bytes(f10)
+    leave()
+    shown = vm.command("cat data/letter.md").replace("\r", "")
+    assert text in shown, shown
+    # Read again it is the same document, and drawn as one.
+    vm.send_bytes(b"write data/letter.md\n")
+    status_line(vm, "PARAGRAPH=1/12 AT=0/6 KIND=Heading 1 UNDO=0/0 FILE=data/letter.md", timeout=20)
+    time.sleep(.5)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    for words in ("write: letter.md", "H1  ", "arden", "We dug and planted.", " roses", " tulips", "│ First  │ 12     │", "Done.[1]", "[1] All of it."): assert any(canon(words) in line for line in screen), (words, screen)
+    row = next(at for at, line in enumerate(screen) if canon("We dug") in line)
+    x = screen[row].index(canon("We dug"))
+    check_text16(vm, x * 8, row * 16, "We ", 0x2B2B2B, 0xF7F4EA)
+    check_text16(vm, (x + 3) * 8, row * 16, "dug", 0x0B2F8F, 0xF7F4EA)
+    vm.serial(enter=False)
+    # What Markdown has no signs for: the file gets signs of `write`'s own, which is said once.
+    keys(down + b"\x1b[1;6C", "SELECTED=2:0-2:3")
+    keys(f2 + down * 2 + b" " + down * 5 + b"r\r", "LOOK=underlined, red SELECTED=2:0-2:3")
+    keys(f4, "SAID=Saved")
+    assert "with write's own signs for what Markdown has none for" in vm.log
+    # Copies with their looks, and as Markdown for others.
+    keys(ctrl("a") * 2 + ctrl("c"), "[WRITE] COPIED ")  # QEMU takes one of the two
+    keys(end + ctrl("v"), "PARAGRAPH=24/24 ")
+    keys(ctrl("u"), "PARAGRAPH=12/12 ")
+    # A search, and a replacement in all of it at once.
+    keys(home + f7 + b"plant\r", "SELECTED=2:11-2:16")
+    keys(b"\x1b[18;2~", "SELECTED=6:0-6:5")
+    keys(home + b"\x1b[18;5~" + b"\x7f" * 20 + b"tulip" + down + b"lily" + down * 4 + b" \r", "SAID=Replaced 1")
+    keys(f5, "DIALOG=HEADINGS")
+    keys(b"\r", "PARAGRAPH=1/12 AT=0 ")
+    # Another file from the list, after the question; a link in it leads back, and what is no document is refused.
+    keys(f3, "DIALOG=OPEN")
+    keys(b"note\r", "DIALOG=UNSAVED")
+    keys(b"\r", "FILE=data/note.md")
+    assert "OPENED 1 PARAGRAPHS OF data/note.md" in vm.log
+    keys(end + f11, "PARAGRAPH=1/12 AT=0/6 KIND=Heading 1 UNDO=0/0 FILE=data/letter.md")
+    keys(f3 + b"their.o\r", "WRONG=data/their.ods: this is an archive")
+    # A copy as a web page, and the way out with a change that is not wanted.
+    keys(f9 + down * 4 + b"\r\r", "FILE=data/letter.md SAID=A copy in letter.html: ")
+    keys(b"x", "CHANGED")
+    keys(f10, "DIALOG=UNSAVED")
+    vm.send_bytes(right + b"\r")
+    leave()
+    assert "roses" in vm.command("cat data/letter.html") and "SAVED" in vm.log
+    shown = vm.command("cat data/letter.md").replace("\r", "")
+    assert shown.count("write: 1") == 1 and "[We ]{.underline color=#c00000}" in shown and "  - lilys" in shown, shown
+    for name in ("note.md", "letter.md", "letter.html"): require(vm.command(f"rm data/{name}"), "OK")
+    print("PASS: write (258-APP-0339): a letter with a heading, bold words, a list, a table and a note typed, saved as Markdown and read again, drawn in its looks, colours the file keeps in signs of its own, copies through the clipboard, a search and a replacement, a link to another file followed, a web page of it, an archive refused, and the shell's `write FILE TEXT` beside it", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -12517,6 +12602,7 @@ def edit_suite(args):
             calc_xlsx_check(vm)
             calc_script_check(vm)
             calc_charts_check(vm)
+            write_check(vm)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-edit-{args.cpus}cpu.log").write_text(vm.log)

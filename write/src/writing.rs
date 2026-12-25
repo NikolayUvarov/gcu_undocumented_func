@@ -103,8 +103,6 @@ impl<'a> Writer<'a> {
         // The block of the file that may stand right after what was written last.
         let mut next = (self.keep == Keep::Blocks && stood).then_some(usize::from(matter.is_some()));
         if self.out.is_empty() && self.keep == Keep::Blocks { next = Some(0); }
-        // A document without a word is a file without a block.
-        if of.paragraphs.last().is_some_and(|p| p.kind == Kind::Body && p.text().is_empty() && p.within.is_empty() && p.origin.is_none() && p.align == Align::Own && !p.page) && blocks.len() == 1 { blocks.clear(); }
         let (mut sign, mut passed) = (0, 0);
         for (nth, block) in blocks.iter().enumerate() {
             match self.whole(&block.range) {
@@ -192,7 +190,7 @@ impl<'a> Writer<'a> {
         let all = siblings(&of.paragraphs, range, depth);
         for (nth, block) in all.iter().enumerate() {
             if nth > 0 && (loose || apart(&all[nth - 1], block)) { self.line(""); }
-            if nth == 0 && block.sort == Sort::Body { self.paragraph(block.range.start, ticked); } else { sign = self.block(block, depth, sign, 0); }
+            if nth == 0 && block.sort == Sort::Body { self.paragraph(block.range.start, ticked); sign = 0; } else { sign = self.block(block, depth, sign, 0); }
         }
     }
 

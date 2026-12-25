@@ -1,0 +1,705 @@
+//! What is done to a document (258-APP-0339): the cursor, what is selected, typing, paragraphs parted and joined, looks, and
+//! the steps back. Every change is a stretch of paragraphs in another's place. No system calls: tested on the host by
+//! tests/write_host.rs.
+use crate::containers::{adopted, begins, whole, List};
+use crate::doc::*;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::ops::Range;
+
+/// A place in the text: a paragraph, and the bytes before it there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place { pub paragraph: usize, pub at: usize }
+
+/// The cursor, and where the selection began.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Selected { pub cursor: Place, pub anchor: Option<Place> }
+
+/// A stretch of paragraphs that was replaced; `step`: what is taken back at once.
+struct Change { first: usize, was: Vec<Paragraph>, now: usize, step: u64, before: Selected, after: Selected, /** The document's states before and after it. */ states: (u64, u64) }
+
+/// What goes on as one step while nothing else comes between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How { Typing, Erasing, Other }
+
+/// Why something was not done.
+pub type Done = Result<(), &'static str>;
+
+/// The steps kept.
+pub const STEPS: usize = 1000;
+/// How much of the text they may hold.
+const WEIGHT: usize = 32 << 20;
+
+pub struct Editor {
+    pub document: Document,
+    pub selected: Selected,
+    /// The look of what is typed next, if it is not that of the text before it.
+    typing: Option<Look>,
+    done: Vec<Change>,
+    undone: Vec<Change>,
+    /// It is another one after every change.
+    pub version: u64,
+    state: u64,
+    saved: u64,
+    step: u64,
+    how: How,
+    // Where the last step left the cursor: from elsewhere typing begins another one.
+    left: Selected,
+    // Notes that the step took paragraphs of.
+    gone: Vec<Id>,
+}
+
+/// A paragraph's text that nobody types into: it is kept as it is.
+pub fn fixed(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter) }
+/// A text as lines of a program's.
+fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect() }
+/// What the paragraphs of a document may take of the memory: written, it is there three times, and once more in a copy.
+pub const ROOM: usize = 48 << 20;
+/// About how much memory paragraphs take.
+pub fn weight(paragraphs: &[Paragraph]) -> usize { paragraphs.iter().map(|p| p.rich.text.len() + p.rich.runs.len() * size_of::<Run>() + p.within.len() * size_of::<Frame>() + size_of::<Paragraph>() + 64).sum() }
+
+/// The character before a place in a text, with the marks that stand on it.
+pub fn before(text: &str, at: usize) -> usize {
+    let mut at = at;
+    loop {
+        let Some((start, c)) = text[..at].char_indices().next_back() else { return 0 };
+        at = start;
+        if !mind::shape::mark(c) { return at; }
+    }
+}
+/// The end of the character at a place.
+pub fn after(text: &str, at: usize) -> usize {
+    let mut chars = text[at..].char_indices();
+    chars.next();
+    chars.find(|(_, c)| !mind::shape::mark(*c)).map_or(text.len(), |(len, _)| at + len)
+}
+fn wordy(c: char) -> bool { c.is_alphanumeric() || c == '_' || mind::shape::mark(c) }
+/// The beginning of the word before a place.
+pub fn word_before(text: &str, at: usize) -> usize {
+    let head = text[..at].trim_end_matches(|c: char| !wordy(c) && c != OBJECT);
+    if head.is_empty() { return 0; }
+    if head.ends_with(OBJECT) { return head.len() - OBJECT.len_utf8(); }
+    head.trim_end_matches(wordy).len()
+}
+/// The beginning of the word after a place.
+pub fn word_after(text: &str, at: usize) -> usize {
+    let tail = &text[at..];
+    let rest = if let Some(rest) = tail.strip_prefix(OBJECT) { rest } else { tail.trim_start_matches(wordy) };
+    text.len() - rest.trim_start_matches(|c: char| !wordy(c) && c != OBJECT).len()
+}
+
+impl Editor {
+    pub fn new(mut document: Document) -> Self {
+        if document.paragraphs.is_empty() { document.paragraphs.push(Paragraph::default()); }
+        // What the file says of itself is not where one begins.
+        let first = usize::from(document.paragraphs[0].kind == Kind::Matter && document.paragraphs.len() > 1);
+        let selected = Selected { cursor: Place { paragraph: first, at: 0 }, anchor: None };
+        Self { document, selected, typing: None, done: Vec::new(), undone: Vec::new(), version: 0, state: 0, saved: 0, step: 0, how: How::Other, left: selected, gone: Vec::new() }
+    }
+
+    // --- Where one is ---
+
+    pub fn cursor(&self) -> Place { self.selected.cursor }
+    pub fn here(&self) -> &Paragraph { &self.document.paragraphs[self.selected.cursor.paragraph] }
+    /// The ends of what is selected, the first one first.
+    pub fn selection(&self) -> Option<(Place, Place)> {
+        let (cursor, anchor) = (self.selected.cursor, self.selected.anchor?);
+        (cursor != anchor).then(|| (cursor.min(anchor), cursor.max(anchor)))
+    }
+    /// The paragraphs that a change of paragraphs is made to.
+    pub fn lines(&self) -> Range<usize> {
+        match self.selection() {
+            Some((from, to)) => from.paragraph..to.paragraph + usize::from(to.at > 0 || to.paragraph == from.paragraph || self.document.paragraphs[to.paragraph].text().is_empty()),
+            None => self.selected.cursor.paragraph..self.selected.cursor.paragraph + 1,
+        }
+    }
+    pub fn end(&self) -> Place { let last = self.document.paragraphs.len() - 1; Place { paragraph: last, at: self.document.paragraphs[last].text().len() } }
+
+    /// The cursor goes to a place; `select`: what lies between is selected.
+    pub fn go(&mut self, to: Place, select: bool) {
+        let paragraph = to.paragraph.min(self.document.paragraphs.len() - 1);
+        let text = self.document.paragraphs[paragraph].text();
+        let mut at = to.at.min(text.len());
+        while !text.is_char_boundary(at) { at -= 1; }
+        let anchor = if select { Some(self.selected.anchor.unwrap_or(self.selected.cursor)) } else { None };
+        self.selected = Selected { cursor: Place { paragraph, at }, anchor };
+        self.typing = None;
+        self.how = How::Other;
+    }
+    pub fn select(&mut self, from: Place, to: Place) { self.go(from, false); self.go(to, true); }
+    /// All but what the file says of itself.
+    pub fn select_all(&mut self) { let (from, end) = (self.start(), self.end()); self.select(from, end); }
+    fn start(&self) -> Place { Place { paragraph: usize::from(self.document.paragraphs[0].kind == Kind::Matter && self.document.paragraphs.len() > 1), at: 0 } }
+
+    /// The place a character or a word away.
+    pub fn beside(&self, from: Place, back: bool, word: bool) -> Place {
+        let text = self.document.paragraphs[from.paragraph].text();
+        if back {
+            if from.at > 0 { return Place { at: if word { word_before(text, from.at) } else { before(text, from.at) }, ..from }; }
+            let Some(paragraph) = from.paragraph.checked_sub(1) else { return from };
+            return Place { paragraph, at: self.document.paragraphs[paragraph].text().len() };
+        }
+        if from.at < text.len() { return Place { at: if word { word_after(text, from.at) } else { after(text, from.at) }, ..from }; }
+        if from.paragraph + 1 < self.document.paragraphs.len() { Place { paragraph: from.paragraph + 1, at: 0 } } else { from }
+    }
+    /// The word at a place, or what stands there.
+    pub fn word_at(&self, place: Place) -> (Place, Place) {
+        let text = self.document.paragraphs[place.paragraph].text();
+        let from = text[..place.at].trim_end_matches(wordy).len();
+        let to = text.len() - text[place.at..].trim_start_matches(wordy).len();
+        let to = if from == to { after(text, place.at) } else { to };
+        (Place { at: from, ..place }, Place { at: to, ..place })
+    }
+
+    /// The look of what would be typed here.
+    pub fn look(&self) -> Look {
+        let (paragraph, at) = (self.here(), self.selected.cursor.at);
+        if paragraph.raw() { return Look::default(); }
+        if let Some(look) = self.typing { return look; }
+        if paragraph.text().is_empty() { return Look::default(); }
+        let next = paragraph.rich.look(at);
+        let look = if at > 0 { paragraph.rich.look(before(paragraph.text(), at)) } else { next };
+        // A link goes on only inside of itself.
+        let link = if at > 0 && at < paragraph.text().len() && look.link == next.link { look.link } else { 0 };
+        let look = if look.object != 0 { Look { marks: look.marks, ..Look::default() } } else { look };
+        Look { link, object: 0, ..look }
+    }
+
+    // --- Steps ---
+
+    fn begin(&mut self, how: How) {
+        if how == How::Other || self.how != how || self.left != self.selected || !self.undone.is_empty() { self.step += 1; }
+        self.how = how;
+    }
+    // The cursor is where the step leaves it.
+    fn finish(&mut self) {
+        // A note that is gone takes its marks along.
+        for id in core::mem::take(&mut self.gone) {
+            if self.document.paragraphs.iter().any(|p| p.within.first() == Some(&Frame::Note(id))) { continue; }
+            for nth in 0..self.document.paragraphs.len() {
+                if !self.document.paragraphs[nth].rich.runs.iter().any(|run| run.look.object == id) { continue; }
+                let (mut other, mut rich, mut selected) = (self.document.paragraphs[nth].clone(), Rich::default(), self.selected);
+                for (range, look) in other.rich.spans() {
+                    if look.object != id { rich.push(&other.rich.text[range], look); continue; }
+                    for place in core::iter::once(&mut selected.cursor).chain(selected.anchor.as_mut()) { if place.paragraph == nth && place.at > rich.text.len() { place.at -= (place.at - rich.text.len()).min(range.len()); } }
+                }
+                other.rich = rich;
+                self.put(nth..nth + 1, alloc::vec![other]);
+                self.selected = selected;
+            }
+        }
+        self.left = self.selected;
+        if let Some(change) = self.done.last_mut().filter(|change| change.step == self.step) { change.after = self.selected; }
+    }
+    pub(crate) fn put_cursor(&mut self, paragraph: usize, at: usize) { self.selected = Selected { cursor: Place { paragraph, at }, anchor: None }; }
+
+    /// One step of its own: `make` changes the document, and the cursor goes along.
+    pub(crate) fn step(&mut self, make: impl FnOnce(&mut Self) -> Done) -> Done {
+        self.begin(How::Other);
+        let done = make(self);
+        self.finish();
+        done
+    }
+
+    /// A stretch of paragraphs replaced. Those that come out other than they were are no longer the file's.
+    pub(crate) fn put(&mut self, range: Range<usize>, mut by: Vec<Paragraph>) {
+        let old = &self.document.paragraphs[range.clone()];
+        let was: BTreeMap<(usize, usize), &Paragraph> = old.iter().filter_map(|p| p.origin.map(|origin| ((origin.block, origin.nth), p))).collect();
+        for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block, origin.nth)) != Some(&&*paragraph) { paragraph.origin = None; } } }
+        let head = old.iter().zip(&by).take_while(|(a, b)| a == b).count();
+        let tail = old[head..].iter().rev().zip(by[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let range = range.start + head..range.end - tail;
+        by.truncate(by.len() - tail);
+        by.drain(..head);
+        if range.is_empty() && by.is_empty() { return; }
+        let (now, first) = (by.len(), range.start);
+        let state = self.version + 1;
+        let was: Vec<Paragraph> = self.document.paragraphs.splice(range.clone(), by).collect();
+        for paragraph in &was { if let Some(Frame::Note(id)) = paragraph.within.first() { if self.gone.last() != Some(id) { self.gone.push(*id); } } }
+        (self.version, self.undone) = (state, Vec::new());
+        let states = (self.state, state);
+        self.state = state;
+        // Within what the step has changed already, only its size is another one.
+        if let Some(change) = self.done.last_mut().filter(|change| change.step == self.step && change.first <= first && range.end <= change.first + change.now) {
+            change.now = change.now - range.len() + now;
+            change.states.1 = state;
+            return;
+        }
+        self.done.push(Change { first, was, now, step: self.step, before: self.selected, after: self.selected, states });
+        let mut all: usize = self.done.iter().map(|change| weight(&change.was)).sum();
+        let mut steps = self.steps().0;
+        while (all > WEIGHT || steps > STEPS) && self.done[0].step != self.step {
+            let step = self.done[0].step;
+            while self.done[0].step == step { all -= weight(&self.done.remove(0).was); }
+            steps -= 1;
+        }
+    }
+
+    /// How many steps can be taken back, and made again.
+    pub fn steps(&self) -> (usize, usize) {
+        let count = |changes: &[Change]| changes.windows(2).filter(|pair| pair[0].step != pair[1].step).count() + usize::from(!changes.is_empty());
+        (count(&self.done), count(&self.undone))
+    }
+    pub fn modified(&self) -> bool { self.state != self.saved }
+    pub fn is_saved(&mut self) { self.saved = self.state; }
+
+    /// A step taken back, or made again; false: there is none.
+    pub fn undo(&mut self, again: bool) -> bool {
+        let Some(step) = (if again { &self.undone } else { &self.done }).last().map(|change| change.step) else { return false };
+        while let Some(change) = (if again { &mut self.undone } else { &mut self.done }).pop_if(|change| change.step == step) {
+            let now = change.was.len();
+            let was: Vec<Paragraph> = self.document.paragraphs.splice(change.first..change.first + change.now, change.was).collect();
+            self.selected = if again { change.after } else { change.before };
+            self.state = if again { change.states.1 } else { change.states.0 };
+            (if again { &mut self.done } else { &mut self.undone }).push(Change { first: change.first, was, now, ..change });
+        }
+        self.version += 1;
+        (self.typing, self.how) = (None, How::Other);
+        true
+    }
+
+    // --- Typing ---
+
+    /// A character typed; signs at a paragraph's beginning become looks once a space follows them.
+    pub fn typed(&mut self, c: char) -> Done {
+        // A word is a step.
+        if !c.is_whitespace() && self.selection().is_none() && self.here().text()[..self.selected.cursor.at].ends_with(char::is_whitespace) { self.how = How::Other; }
+        self.begin(How::Typing);
+        let mut bytes = [0; 4];
+        let done = self.erase_selected().and_then(|_| self.text(c.encode_utf8(&mut bytes)));
+        self.finish();
+        done?;
+        if c == ' ' { self.signs() } else { Ok(()) }
+    }
+
+    /// Text put in at the cursor as it is typed: `\n` only in a program's text.
+    fn text(&mut self, text: &str) -> Done {
+        let Place { paragraph: at, .. } = self.selected.cursor;
+        if fixed(self.here()) { return Err("This is kept as the file has it"); }
+        if self.here().kind == Kind::Rule {
+            let other = Paragraph { within: self.here().within.clone(), ..Paragraph::default() };
+            self.put(at + 1..at + 1, alloc::vec![other]);
+            self.put_cursor(at + 1, 0);
+        }
+        let Place { paragraph, at } = self.selected.cursor;
+        let look = self.look();
+        let mut other = self.here().clone();
+        let mut words = Rich::default();
+        words.push(text, look);
+        other.rich.replace(at..at, &words);
+        self.put(paragraph..paragraph + 1, alloc::vec![other]);
+        self.put_cursor(paragraph, at + text.len());
+        self.typing = None;
+        Ok(())
+    }
+
+    // `# `, `- `, `1. `, `> ` and `[ ] ` at a paragraph's beginning, as Markdown has them; a step of its own.
+    fn signs(&mut self) -> Done {
+        let Place { paragraph, at } = self.selected.cursor;
+        let here = self.here();
+        if here.kind != Kind::Body || here.rich.look(0) != Look::default() { return Ok(()); }
+        let sign = here.text()[..at].trim_end();
+        let number = sign.strip_suffix(['.', ')']).and_then(|digits| digits.parse::<u32>().ok()).filter(|_| sign.len() < 11);
+        let item = matches!(here.within.last(), Some(Frame::Item(_)));
+        let ticked = match sign { "[]" | "[ ]" => Some(false), "[x]" | "[X]" => Some(true), _ => None };
+        let level = (1..=6).contains(&sign.len()) && sign.bytes().all(|byte| byte == b'#');
+        let new = !item && (matches!(sign, "-" | "*" | "+") || number.is_some());
+        if sign.len() + 1 != at || !(level || new || ticked.is_some() || sign == ">") { return Ok(()); }
+        let level = sign.len() as u8 * u8::from(level);
+        let quote = sign == ">";
+        self.step(|editor| {
+            let mut other = editor.here().clone();
+            other.rich = other.rich.part(at..other.rich.text.len());
+            if level > 0 { other.kind = Kind::Heading(level); }
+            editor.put(paragraph..paragraph + 1, alloc::vec![other]);
+            editor.put_cursor(paragraph, 0);
+            if quote { return editor.quoted(); }
+            if ticked.is_some() { editor.listed(List::Boxes, 1)?; if ticked == Some(true) { editor.tick_at(paragraph); } }
+            else if new { editor.listed(if number.is_some() { List::Numbers } else { List::Bullets }, number.unwrap_or(1))?; }
+            Ok(())
+        })
+    }
+
+    /// A line ended within a paragraph.
+    pub fn line_end(&mut self) -> Done {
+        let code = self.here().kind == Kind::Code;
+        self.step(|editor| { editor.erase_selected()?; let mut bytes = [0; 4]; editor.text(if code { "\n" } else { HARD.encode_utf8(&mut bytes) }) })
+    }
+
+    // --- Paragraphs ---
+
+    /// Enter: another paragraph, or item, or line of a program's text.
+    pub fn enter(&mut self) -> Done { self.step(|editor| { editor.erase_selected()?; editor.parted(true) }) }
+    /// Another paragraph in the same item or cell.
+    pub fn another(&mut self) -> Done { self.step(|editor| { editor.erase_selected()?; editor.parted(false) }) }
+
+    fn parted(&mut self, items: bool) -> Done {
+        let Place { paragraph: nth, at } = self.selected.cursor;
+        let here = self.here().clone();
+        let (text, depth) = (here.text(), here.within.len());
+        match here.kind {
+            Kind::Html | Kind::Matter | Kind::Rule => { self.put(nth + 1..nth + 1, alloc::vec![Paragraph { within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth + 1, 0); return Ok(()); }
+            Kind::Code if items => {
+                // An empty line at its end, and one more: it is left.
+                if at == text.len() && (text.ends_with('\n') || text.is_empty()) {
+                    let mut other = here.clone();
+                    other.rich = other.rich.part(0..at.saturating_sub(1));
+                    let next = Paragraph { within: here.within.clone(), ..Paragraph::default() };
+                    let (by, to) = if text.is_empty() { (alloc::vec![next], nth) } else { (alloc::vec![other, next], nth + 1) };
+                    self.put(nth..nth + 1, by);
+                    self.put_cursor(to, 0);
+                    return Ok(());
+                }
+                return self.text("\n");
+            }
+            _ => {}
+        }
+        // Signs of a line or of a program's text alone in their paragraph.
+        if items && here.kind == Kind::Body && at == text.len() && here.rich.look(0) == Look::default() {
+            if matches!(text, "---" | "***" | "___") { self.put(nth..nth + 1, alloc::vec![Paragraph { kind: Kind::Rule, within: here.within.clone(), ..Paragraph::default() }, Paragraph { within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth + 1, 0); return Ok(()); }
+            if let Some(info) = text.strip_prefix("```").filter(|info| !info.contains('`')) { self.put(nth..nth + 1, alloc::vec![Paragraph { kind: Kind::Code, info: String::from(info.trim()), within: here.within.clone(), ..Paragraph::default() }]); self.put_cursor(nth, 0); return Ok(()); }
+        }
+        let item = match here.within.last() { Some(Frame::Item(item)) if items && begins(&self.document.paragraphs, nth, depth - 1) => Some(*item), _ => None };
+        if text.is_empty() && items && here.kind == Kind::Body {
+            // An empty item leaves its list, an empty last paragraph of a quote the quote.
+            if item.is_some() { return self.out(); }
+            let last = |frame: &Frame| self.document.paragraphs.get(nth + 1).and_then(|next| next.within.get(depth - 1)).is_none_or(|other| !other.joins(frame));
+            if let Some(frame @ Frame::Quote(_)) = here.within.last() { if last(frame) && nth > 0 && !begins(&self.document.paragraphs, nth, depth - 1) { let mut other = here.clone(); other.within.pop(); self.put(nth..nth + 1, alloc::vec![other]); return Ok(()); } }
+        }
+        let look = self.look();
+        // Before a text an empty paragraph comes; the text stays what it was, with what stands under it.
+        let first = at == 0 && !text.is_empty();
+        let (mut head, mut tail) = (here.clone(), here.clone());
+        head.rich = here.rich.part(0..at);
+        tail.rich = here.rich.part(at..text.len());
+        tail.page = false;
+        if first { head.kind = Kind::Body; } else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { tail.kind = Kind::Body; tail.align = Align::Own; }
+        let mut by = alloc::vec![head, tail];
+        let mut to = nth + 1;
+        if let Some(item) = item {
+            let new = Item { item: self.document.number(), ticked: item.ticked.map(|_| false), ..item };
+            if first { by[0].within[depth - 1] = Frame::Item(new); } else {
+                // What stands under it in its item goes with its second half.
+                while let Some(next) = self.document.paragraphs.get(to).filter(|next| shared(&next.within, &here.within) == depth) { by.push(next.clone()); to += 1; }
+                for paragraph in &mut by[1..] { paragraph.within[depth - 1] = Frame::Item(new); }
+            }
+        }
+        self.put(nth..to, by);
+        self.put_cursor(nth + 1, 0);
+        if at == text.len() && !text.is_empty() && look != Look::default() { self.typing = Some(Look { link: 0, ..look }); }
+        Ok(())
+    }
+
+    // --- Taking away ---
+
+    /// What is selected goes; whether there was something.
+    pub fn erase_selected(&mut self) -> Result<bool, &'static str> {
+        let Some((from, to)) = self.selection() else { return Ok(false) };
+        self.erase_between(from, to);
+        Ok(true)
+    }
+
+    fn erase_between(&mut self, mut from: Place, mut to: Place) {
+        let (first, last) = (from.paragraph, to.paragraph);
+        let paragraphs = &self.document.paragraphs;
+        // What is kept as the file has it goes whole or stays.
+        if fixed(&paragraphs[first]) && (first != last || (from.at, to.at) != (0, paragraphs[first].text().len())) && first == last { return; }
+        if fixed(&paragraphs[first]) { from.at = 0; }
+        if fixed(&paragraphs[last]) { to.at = paragraphs[last].text().len(); }
+        let mut head = paragraphs[first].clone();
+        if first == last {
+            head.rich.replace(from.at..to.at, &Rich::default());
+            if fixed(&head) { head = Paragraph { within: head.within, ..Paragraph::default() }; }
+            self.put(first..first + 1, alloc::vec![head]);
+            self.put_cursor(first, from.at);
+            return;
+        }
+        let cages = |p: &Paragraph| p.within.iter().copied().enumerate().filter(|(_, frame)| matches!(frame, Frame::Cell(_) | Frame::Note(_))).collect::<Vec<_>>();
+        let (a, b) = (cages(&paragraphs[first]), cages(&paragraphs[last]));
+        let tail = paragraphs[last].rich.part(to.at..paragraphs[last].text().len());
+        if a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.1.joins(&b.1)) {
+            // The rest of the last one goes to the end of the first; a first one that is gone whole gives its place to it.
+            let mut one = head.clone();
+            if from.at == 0 && !(tail.text.is_empty() && !paragraphs[last].raw()) { one = paragraphs[last].clone(); one.within = head.within.clone(); one.page = head.page; }
+            if matches!(one.kind, Kind::Rule | Kind::Html | Kind::Matter) { one = Paragraph { within: head.within.clone(), page: head.page, ..Paragraph::default() }; }
+            one.rich = head.rich.part(0..from.at);
+            if one.kind == Kind::Code { one.rich.push(&bare(&tail.text), Look::default()); } else { one.rich.append(&tail); }
+            let mut by = alloc::vec![one];
+            let end = adopted(paragraphs, last, &head.within, &mut by);
+            let count = by.len();
+            self.put(first..end, by);
+            self.put_cursor(first, from.at);
+            self.lists_joined(first + count - 1);
+            return;
+        }
+        // From one cell or note into another: tables and notes that are not gone whole keep their cells, empty.
+        let parting = a.iter().zip(&b).take_while(|(a, b)| a.1.joins(&b.1)).count();
+        // One that the selection has whole goes with it.
+        let (start, stop) = (a.get(parting).filter(|(depth, _)| from.at == 0 && (first..last + 1).contains(&whole(paragraphs, first, *depth).end) && whole(paragraphs, first, *depth).start == first), b.get(parting).filter(|(depth, _)| to.at == paragraphs[last].text().len() && whole(paragraphs, last, *depth).end == last + 1 && whole(paragraphs, last, *depth).start > first));
+        let around: Vec<Frame> = start.or(stop).map_or(Vec::new(), |(depth, _)| paragraphs[first].within[..(*depth).min(paragraphs[first].within.len())].to_vec());
+        let (start, stop) = (start.is_some(), stop.is_some());
+        let (a, b) = (if start { &a[..parting] } else { &a[..] }, if stop { &b[..parting] } else { &b[..] });
+        // Each of them, with the containers it stands in; the innermost ones first.
+        let mut kept: Vec<(usize, Frame, &Paragraph)> = a[parting..].iter().map(|&(depth, frame)| (depth, frame, &paragraphs[first])).chain(b[parting..].iter().map(|&(depth, frame)| (depth, frame, &paragraphs[last]))).collect();
+        kept.sort_by_key(|one| core::cmp::Reverse(one.0));
+        let mut by: Vec<Paragraph> = Vec::new();
+        for (nth, paragraph) in paragraphs[first..=last].iter().enumerate() {
+            if (start && nth == 0) || (stop && first + nth == last) { continue; }
+            let mut other = paragraph.clone();
+            if first + nth == first { other.rich = other.rich.part(0..from.at); if fixed(&other) || other.kind == Kind::Rule { other = Paragraph { within: other.within, ..Paragraph::default() }; } by.push(other); continue; }
+            if first + nth == last { other.rich = other.rich.part(to.at..other.rich.text.len()); if fixed(&other) || other.kind == Kind::Rule { other = Paragraph { within: other.within, ..Paragraph::default() }; } by.push(other); continue; }
+            let Some(&(depth, ..)) = kept.iter().find(|(depth, frame, of)| paragraph.within.get(*depth).is_some_and(|other| other.akin(frame)) && shared(&paragraph.within, &of.within) >= *depth) else { continue };
+            // A cell has one empty paragraph; that of the first or the last one has its own.
+            let own = |other: &Paragraph| other.within.get(depth).is_some_and(|frame| frame.joins(&paragraph.within[depth])) && shared(&other.within, &paragraph.within) > depth;
+            if by.last().is_some_and(own) || (!stop && own(&paragraphs[last])) || (!start && own(&paragraphs[first])) { continue; }
+            by.push(Paragraph { within: paragraph.within[..=depth].to_vec(), ..Paragraph::default() });
+        }
+        if by.is_empty() { by.push(Paragraph { within: around, ..Paragraph::default() }); }
+        self.put(first..last + 1, by);
+        self.put_cursor(first, from.at);
+    }
+
+    /// Backspace (`back`) and Del, by a word with `word`.
+    pub fn erase(&mut self, back: bool, word: bool) -> Done {
+        self.begin(if word || self.selection().is_some() { How::Other } else { How::Erasing });
+        let done = self.erased(back, word);
+        self.finish();
+        done
+    }
+
+    fn erased(&mut self, back: bool, word: bool) -> Done {
+        if self.erase_selected()? { return Ok(()); }
+        let from = self.selected.cursor;
+        let to = self.beside(from, back, word);
+        if to.paragraph == from.paragraph {
+            if to != from && fixed(self.here()) { return Err("This is kept as the file has it: select it whole to take it out"); }
+            if to != from { self.erase_between(from.min(to), from.max(to)); }
+            else if back && self.here().page { let mut other = self.here().clone(); other.page = false; self.put(from.paragraph..from.paragraph + 1, alloc::vec![other]); }
+            else if back { return self.unmade(); }
+            return Ok(());
+        }
+        if back { self.unmade() } else { self.next_joined(from.paragraph) }
+    }
+
+    // Backspace at a paragraph's beginning: what sets it apart goes first, then its end of the one before.
+    fn unmade(&mut self) -> Done {
+        let nth = self.selected.cursor.paragraph;
+        let here = self.here().clone();
+        if here.page { self.put(nth..nth + 1, alloc::vec![Paragraph { page: false, ..here }]); return Ok(()); }
+        if let Some(depth) = here.within.len().checked_sub(1) {
+            if begins(&self.document.paragraphs, nth, depth) {
+                match here.within[depth] {
+                    Frame::Item(_) => return self.out(),
+                    Frame::Quote(_) => { let mut other = here; other.within.pop(); self.put(nth..nth + 1, alloc::vec![other]); return Ok(()); }
+                    _ => return if here.kind == Kind::Body { Ok(()) } else { self.kind(Kind::Body) },
+                }
+            }
+        }
+        if here.text().is_empty() && !matches!(here.kind, Kind::Body | Kind::Rule) { self.put(nth..nth + 1, alloc::vec![Paragraph { within: here.within, ..Paragraph::default() }]); return Ok(()); }
+        let Some(before) = nth.checked_sub(1) else { return Ok(()) };
+        let end = self.document.paragraphs[before].text().len();
+        if !self.together(before, nth) {
+            // After a table: an empty paragraph goes, others stay.
+            if here.text().is_empty() && self.alone(nth) { self.put(nth..nth + 1, Vec::new()); }
+            self.put_cursor(before, end);
+            return Ok(());
+        }
+        self.next_joined(before)
+    }
+
+    // Whether two paragraphs stand in the same cell or note, or both in none.
+    fn together(&self, a: usize, b: usize) -> bool {
+        let cage = |at: usize| self.document.paragraphs[at].within.iter().rposition(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))).map_or(0, |depth| depth + 1);
+        let (one, other) = (cage(a), cage(b));
+        one == other && shared(&self.document.paragraphs[a].within, &self.document.paragraphs[b].within) >= one
+    }
+    // Whether a paragraph can go without a cell or a note being left with none.
+    fn alone(&self, nth: usize) -> bool { !self.here().within.iter().any(|frame| matches!(frame, Frame::Cell(_) | Frame::Note(_))) && self.document.paragraphs.len() > 1 && nth < self.document.paragraphs.len() }
+
+    // The paragraph after this one is joined to it.
+    fn next_joined(&mut self, nth: usize) -> Done {
+        if nth + 1 >= self.document.paragraphs.len() { return Ok(()); }
+        let (one, next) = (self.document.paragraphs[nth].clone(), self.document.paragraphs[nth + 1].clone());
+        let empty = |p: &Paragraph| p.text().is_empty() && !p.raw() && p.kind != Kind::Rule;
+        if !self.together(nth, nth + 1) {
+            if empty(&one) && one.within.is_empty() { self.put(nth..nth + 1, Vec::new()); self.put_cursor(nth, 0); }
+            return Ok(());
+        }
+        if next.kind == Kind::Rule { self.put(nth + 1..nth + 2, Vec::new()); self.put_cursor(nth, one.text().len()); return Ok(()); }
+        if one.kind == Kind::Rule || (empty(&one) && one.within.len() <= next.within.len() && shared(&one.within, &next.within) == one.within.len() && !matches!(one.within.last(), Some(Frame::Item(_)))) {
+            let mut other = next;
+            other.page |= one.page;
+            self.put(nth..nth + 2, alloc::vec![other]);
+            self.put_cursor(nth, 0);
+            if let Some(before) = nth.checked_sub(1) { self.lists_joined(before); }
+            return Ok(());
+        }
+        if fixed(&one) || fixed(&next) {
+            if empty(&next) { self.put(nth + 1..nth + 2, Vec::new()); self.put_cursor(nth, one.text().len()); return Ok(()); }
+            return Err("This is kept as the file has it: select it whole to take it out");
+        }
+        self.erase_between(Place { paragraph: nth, at: one.text().len() }, Place { paragraph: nth + 1, at: 0 });
+        Ok(())
+    }
+
+    // --- Looks ---
+
+    fn dressed(&mut self, change: impl Fn(&mut Look)) {
+        let Some((from, to)) = self.selection() else { return };
+        let selected = self.selected;
+        let by = (from.paragraph..=to.paragraph).map(|nth| {
+            let mut other = self.document.paragraphs[nth].clone();
+            let end = if nth == to.paragraph { to.at } else { other.text().len() };
+            if !other.raw() { other.rich.dress(if nth == from.paragraph { from.at } else { 0 }..end, &change); }
+            other
+        }).collect();
+        self.put(from.paragraph..to.paragraph + 1, by);
+        self.selected = selected;
+    }
+    /// Whether all that is selected has a mark, or what is typed next.
+    pub fn marked(&self, mark: u8) -> bool {
+        let Some((from, to)) = self.selection() else { return self.look().marks & mark != 0 };
+        let mut any = false;
+        for nth in from.paragraph..=to.paragraph {
+            let paragraph = &self.document.paragraphs[nth];
+            let (start, end) = (if nth == from.paragraph { from.at } else { 0 }, if nth == to.paragraph { to.at } else { paragraph.text().len() });
+            for (range, look) in paragraph.rich.spans().filter(|_| !paragraph.raw()) { if range.start < end && range.end > start { any = true; if look.marks & mark == 0 { return false; } } }
+        }
+        any
+    }
+    /// A mark on what is selected or typed next, or off it.
+    pub fn mark(&mut self, mark: u8) -> Done {
+        let on = !self.marked(mark);
+        let other = match mark { RAISED => LOWERED, LOWERED => RAISED, _ => 0 };
+        self.looks(|look| look.marks = if on { look.marks & !other | mark } else { look.marks & !mark })
+    }
+    /// What is selected, or typed next, looks otherwise.
+    pub fn looks(&mut self, change: impl Fn(&mut Look)) -> Done {
+        if self.selection().is_none() {
+            if self.here().raw() { return Err("A program's text has no looks"); }
+            let mut look = self.look();
+            change(&mut look);
+            self.typing = Some(look);
+            return Ok(());
+        }
+        self.step(|editor| { editor.dressed(change); Ok(()) })
+    }
+
+    /// The paragraphs selected become of another kind, or plain ones if they are of it already.
+    pub fn kind(&mut self, kind: Kind) -> Done {
+        let range = self.lines();
+        if self.document.paragraphs[range.clone()].iter().any(fixed) { return Err("This is kept as the file has it"); }
+        let was = self.document.paragraphs[range.clone()].iter().all(|p| p.kind == kind);
+        let kind = if was { Kind::Body } else { kind };
+        let selected = self.selected;
+        self.step(|editor| {
+            if editor.document.paragraphs[range.clone()].iter().any(|p| p.kind == Kind::Code) { editor.uncoded(range.clone()); if was { return Ok(()); } }
+            let range = if editor.selected == selected { range } else { editor.lines() };
+            let by = editor.document.paragraphs[range.clone()].iter().map(|p| if p.kind == Kind::Rule { p.clone() } else { Paragraph { kind, ..p.clone() } }).collect();
+            let selected = editor.selected;
+            editor.put(range, by);
+            editor.selected = selected;
+            Ok(())
+        })
+    }
+    // Programs' texts become paragraphs, a line each.
+    fn uncoded(&mut self, range: Range<usize>) {
+        let mut by = Vec::new();
+        for paragraph in &self.document.paragraphs[range.clone()] {
+            if paragraph.kind != Kind::Code { by.push(paragraph.clone()); continue; }
+            for line in paragraph.text().split('\n') { by.push(Paragraph { within: paragraph.within.clone(), page: paragraph.page && line.as_ptr() == paragraph.text().as_ptr(), ..Paragraph::body(line) }); }
+        }
+        let last = range.start + by.len() - 1;
+        let end = by.last().map_or(0, |p| p.text().len());
+        self.put(range.clone(), by);
+        self.selected = Selected { cursor: Place { paragraph: last, at: end }, anchor: (last > range.start || end > 0).then_some(Place { paragraph: range.start, at: 0 }) };
+    }
+    /// The paragraphs selected become one program's text, a line each, or paragraphs again.
+    pub fn code(&mut self) -> Done {
+        let range = self.lines();
+        if self.document.paragraphs[range.clone()].iter().any(fixed) { return Err("This is kept as the file has it"); }
+        self.step(|editor| {
+            if editor.document.paragraphs[range.clone()].iter().all(|p| p.kind == Kind::Code) { editor.uncoded(range); return Ok(()); }
+            let first = editor.document.paragraphs[range.start].clone();
+            if editor.document.paragraphs[range.clone()].iter().any(|p| p.within.len() != first.within.len() || shared(&p.within, &first.within) != first.within.len()) { return Err("These stand in different items or cells"); }
+            let mut text = String::new();
+            for (nth, paragraph) in editor.document.paragraphs[range.clone()].iter().enumerate() {
+                if nth > 0 { text.push('\n'); }
+                text.push_str(&bare(paragraph.text()));
+            }
+            let end = text.len();
+            editor.put(range.clone(), alloc::vec![Paragraph { kind: Kind::Code, page: first.page, within: first.within, ..Paragraph::body(&text) }]);
+            editor.put_cursor(range.start, end);
+            Ok(())
+        })
+    }
+    pub fn align(&mut self, align: Align) -> Done { self.each(|p| if !matches!(p.kind, Kind::Code | Kind::Rule | Kind::Html | Kind::Matter) { p.align = align; }) }
+    /// What the program's text here is written in.
+    pub fn info(&mut self, info: &str) -> Done { self.each(|p| if p.kind == Kind::Code { p.info = String::from(info.trim()); }) }
+    pub fn page(&mut self) -> Done {
+        let nth = self.selected.cursor.paragraph;
+        if self.here().kind == Kind::Matter { return Err("This is kept as the file has it"); }
+        self.step(|editor| { let mut other = editor.document.paragraphs[nth].clone(); other.page = !other.page; let selected = editor.selected; editor.put(nth..nth + 1, alloc::vec![other]); editor.selected = selected; Ok(()) })
+    }
+    /// A page begins at the cursor.
+    pub fn new_page(&mut self) -> Done {
+        if self.selection().is_none() && self.selected.cursor.at == 0 { return self.page(); }
+        self.step(|editor| {
+            editor.erase_selected()?;
+            if editor.here().raw() { return Err("A page does not begin inside of this"); }
+            if editor.selected.cursor.at > 0 { editor.parted(true)?; }
+            let Place { paragraph, at } = editor.selected.cursor;
+            let other = Paragraph { page: true, ..editor.here().clone() };
+            editor.put(paragraph..paragraph + 1, alloc::vec![other]);
+            editor.put_cursor(paragraph, at);
+            Ok(())
+        })
+    }
+    /// Words in the place of others, all in one step; each has the look of the first one it replaces.
+    pub fn exchange(&mut self, all: &[(usize, Range<usize>, String)]) -> Done {
+        let (Some((first, ..)), Some((last, range, words))) = (all.first(), all.last()) else { return Ok(()) };
+        let (first, last) = (*first, *last);
+        let before: usize = all.iter().filter(|(nth, other, _)| *nth == last && other.start < range.start).map(|(_, other, words)| words.len() as isize - other.len() as isize).sum::<isize>().wrapping_add(range.start as isize) as usize;
+        let end = before + words.len();
+        self.step(|editor| {
+            let mut by = editor.document.paragraphs[first..=last].to_vec();
+            for (nth, range, words) in all.iter().rev() {
+                let rich = &mut by[nth - first].rich;
+                let mut other = Rich::default();
+                other.push(words, rich.look(range.start));
+                rich.replace(range.clone(), &other);
+            }
+            editor.put(first..last + 1, by);
+            editor.put_cursor(last, end);
+            Ok(())
+        })
+    }
+    fn each(&mut self, change: impl Fn(&mut Paragraph)) -> Done {
+        let (range, selected) = (self.lines(), self.selected);
+        self.step(|editor| {
+            let by = editor.document.paragraphs[range.clone()].iter().map(|p| { let mut other = p.clone(); change(&mut other); other }).collect();
+            editor.put(range, by);
+            editor.selected = selected;
+            Ok(())
+        })
+    }
+    /// A line across the page.
+    pub fn rule(&mut self) -> Done {
+        self.step(|editor| {
+            editor.erase_selected()?;
+            let Place { paragraph: nth, at } = editor.selected.cursor;
+            let here = editor.here().clone();
+            if here.raw() || here.kind == Kind::Rule { return Err("There is no place for a line inside of this"); }
+            let rule = Paragraph { kind: Kind::Rule, within: here.within.clone(), ..Paragraph::default() };
+            let (mut head, mut tail) = (here.clone(), here.clone());
+            head.rich = here.rich.part(0..at);
+            (tail.rich, tail.page) = (here.rich.part(at..here.text().len()), false);
+            let by = if at == 0 { alloc::vec![rule, here] } else { alloc::vec![head, rule, tail] };
+            let to = nth + by.len() - 1;
+            editor.put(nth..nth + 1, by);
+            editor.put_cursor(to, 0);
+            Ok(())
+        })
+    }
+}

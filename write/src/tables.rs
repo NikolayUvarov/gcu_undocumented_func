@@ -1,0 +1,242 @@
+//! Tables made and changed (258-APP-0339): their rows, columns and cells, taken apart and put together again as a whole.
+use crate::containers::{span, whole};
+use crate::doc::*;
+use crate::editing::{Done, Editor, Place};
+use alloc::collections::BTreeSet;
+use alloc::vec::Vec;
+use core::ops::Range;
+
+/// What is done to the table the cursor is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cells { Above, Below, Before, After, /** The rows selected go. */ RowsOut, ColumnsOut, /** The whole table goes. */ Out, /** The cells selected become one. */ Join, /** A cell of several becomes as many again. */ Part, /** Its first row is a head, or no more. */ Head }
+
+/// The most columns and rows of a new table.
+pub const COLUMNS: usize = 64;
+pub const ROWS: usize = 1000;
+
+/// A table taken apart: the paragraphs it takes, which of their containers its cells are, and its cells with what stands in
+/// them.
+struct Table { range: Range<usize>, depth: usize, around: Vec<Frame>, cells: Vec<(Cell, Vec<Paragraph>)> }
+
+impl Table {
+    fn size(&self) -> (u32, u16) { self.cells.iter().fold((0, 0), |(rows, columns), (cell, _)| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across))) }
+    fn heads(&self) -> u32 { (0..).take_while(|&row| self.cells.iter().any(|(cell, _)| cell.row == row && cell.head)).count() as u32 }
+    fn new(&self, row: u32, column: u16, align: Align) -> (Cell, Vec<Paragraph>) { (Cell { table: self.cells[0].0.table, row, column, down: 1, across: 1, head: false, align }, alloc::vec![Paragraph::default()]) }
+    /// How a column's words stand.
+    fn align(&self, column: u16) -> Align { self.cells.iter().rev().find(|(cell, _)| cell.column == column).map_or(Align::Own, |(cell, _)| cell.align) }
+    /// The paragraphs of all cells, one after another.
+    fn whole(mut self, heads: u32) -> Vec<Paragraph> {
+        self.cells.sort_by_key(|(cell, _)| (cell.row, cell.column));
+        let mut all = Vec::new();
+        for (cell, paragraphs) in self.cells {
+            let cell = Frame::Cell(Cell { head: cell.row < heads, ..cell });
+            all.extend(paragraphs.into_iter().map(|mut p| { p.within = self.around.iter().copied().chain([cell]).chain(p.within).collect(); p }));
+        }
+        all
+    }
+}
+
+/// Paragraphs copied out of a document, in which tables lack the cells that were not copied: rows and columns with none go,
+/// and the others get empty cells.
+pub fn filled(paragraphs: Vec<Paragraph>, depth: usize) -> Vec<Paragraph> {
+    let mut all = Vec::with_capacity(paragraphs.len());
+    let mut rest = paragraphs.into_iter().peekable();
+    while let Some(first) = rest.next() {
+        let Some(frame) = first.within.get(depth).copied() else { all.push(first); continue };
+        let mut same = alloc::vec![first];
+        while let Some(next) = rest.next_if(|next| next.within.get(depth).is_some_and(|other| if matches!(frame, Frame::Cell(_)) { other.akin(&frame) } else { other.joins(&frame) })) { same.push(next); }
+        let Frame::Cell(Cell { table, .. }) = frame else { all.extend(filled(same, depth + 1)); continue };
+        let cell = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own } };
+        let (row, column) = same.iter().map(cell).fold((u32::MAX, u16::MAX), |(row, column), cell| (row.min(cell.row), column.min(cell.column)));
+        let (mut holes, mut heads) = (BTreeSet::new(), BTreeSet::new());
+        let end = same.iter().map(cell).fold((0, 0), |(rows, columns), cell| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across)));
+        for row in row..end.0 { for column in column..end.1 { holes.insert((row, column)); } }
+        for cell in same.iter().map(cell) { for row in cell.row..cell.row + u32::from(cell.down) { for column in cell.column..cell.column + cell.across { holes.remove(&(row, column)); } } if cell.head { heads.insert(cell.row); } }
+        let around = same[0].within[..depth].to_vec();
+        same.extend(holes.into_iter().map(|(row, column)| Paragraph { within: around.iter().copied().chain([Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: heads.contains(&row), align: Align::Own })]).collect(), ..Paragraph::default() }));
+        same.sort_by_key(|p| { let cell = cell(p); (cell.row, cell.column) });
+        for paragraph in &mut same { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { (cell.row, cell.column) = (cell.row - row, cell.column - column); } }
+        // What stands within a cell, the same way.
+        let mut cells = same.into_iter().peekable();
+        while let Some(first) = cells.next() {
+            let own = first.within[depth];
+            let mut inside = alloc::vec![first];
+            while let Some(next) = cells.next_if(|next| next.within[depth].joins(&own)) { inside.push(next); }
+            all.extend(filled(inside, depth + 1));
+        }
+    }
+    all
+}
+
+impl Editor {
+    /// The cell a paragraph stands in, and which of its containers it is.
+    pub fn cell(&self, nth: usize) -> Option<(usize, Cell)> { self.document.paragraphs[nth].within.iter().copied().enumerate().rev().find_map(|(depth, frame)| if let Frame::Cell(cell) = frame { Some((depth, cell)) } else { None }) }
+    /// The paragraphs of the table whose cell at `depth` a paragraph stands in.
+    pub fn table(&self, nth: usize, depth: usize) -> Range<usize> { whole(&self.document.paragraphs, nth, depth) }
+
+    fn apart(&self) -> Option<(Table, Cell)> {
+        let nth = self.selected.cursor.paragraph;
+        let (depth, here) = self.cell(nth)?;
+        let range = self.table(nth, depth);
+        let mut cells: Vec<(Cell, Vec<Paragraph>)> = Vec::new();
+        for paragraph in &self.document.paragraphs[range.clone()] {
+            let Some(Frame::Cell(cell)) = paragraph.within.get(depth).copied() else { continue };
+            let mut other = paragraph.clone();
+            other.within.drain(..=depth);
+            match cells.last_mut() { Some((last, all)) if (last.row, last.column) == (cell.row, cell.column) => all.push(other), _ => cells.push((cell, alloc::vec![other])) }
+        }
+        Some((Table { range, depth, around: self.document.paragraphs[nth].within[..depth].to_vec(), cells }, here))
+    }
+    // The rows and columns of the cells between the ends of what is selected; whole cells of the others too.
+    fn chosen(&self, table: &Table, here: Cell) -> (Range<u32>, Range<u16>) {
+        let mut all = alloc::vec![here];
+        if let Some((from, to)) = self.selection() { for nth in [from.paragraph, to.paragraph] { if let Some(Frame::Cell(cell)) = self.document.paragraphs[nth].within.get(table.depth).filter(|_| table.range.contains(&nth)) { all.push(*cell); } } }
+        let (mut rows, mut columns) = (here.row..here.row + 1, here.column..here.column + 1);
+        for cell in all { rows = rows.start.min(cell.row)..rows.end.max(cell.row + u32::from(cell.down)); columns = columns.start.min(cell.column)..columns.end.max(cell.column + cell.across); }
+        // A cell that is partly inside belongs to it.
+        loop {
+            let was = (rows.clone(), columns.clone());
+            for (cell, _) in &table.cells {
+                let (down, across) = (cell.row..cell.row + u32::from(cell.down), cell.column..cell.column + cell.across);
+                if down.start < rows.end && down.end > rows.start && across.start < columns.end && across.end > columns.start { rows = rows.start.min(down.start)..rows.end.max(down.end); columns = columns.start.min(across.start)..columns.end.max(across.end); }
+            }
+            if was == (rows.clone(), columns.clone()) { return (rows, columns); }
+        }
+    }
+
+    /// A new table after the paragraph here, or in its place if it is empty; the cursor goes into its first cell.
+    pub fn insert_table(&mut self, rows: usize, columns: usize, head: bool) -> Done {
+        if rows == 0 || columns == 0 || rows > ROWS || columns > COLUMNS { return Err("1 to 1000 rows of 1 to 64 columns"); }
+        self.step(|editor| {
+            editor.erase_selected()?;
+            let nth = editor.selected.cursor.paragraph;
+            let here = editor.here().clone();
+            if here.kind == Kind::Matter { return Err("This is kept as the file has it"); }
+            let table = editor.document.number();
+            let mut by = Vec::new();
+            for row in 0..rows as u32 { for column in 0..columns as u16 {
+                let mut within = here.within.clone();
+                within.push(Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: head && row == 0, align: Align::Own }));
+                by.push(Paragraph { within, ..Paragraph::default() });
+            } }
+            let empty = here.text().is_empty() && here.kind == Kind::Body && !here.page;
+            // Somewhere to go on after it.
+            if editor.document.paragraphs.get(nth + 1).is_none_or(|next| shared(&next.within, &here.within) < here.within.len() || matches!(next.within.get(here.within.len()), Some(Frame::Cell(_)))) { by.push(Paragraph { within: here.within.clone(), ..Paragraph::default() }); }
+            let first = if empty { nth } else { nth + 1 };
+            editor.put(first..nth + 1, by);
+            editor.put_cursor(first, 0);
+            Ok(())
+        })
+    }
+
+    pub fn change_table(&mut self, what: Cells) -> Done {
+        let Some((mut table, here)) = self.apart() else { return Err("The cursor is in no table") };
+        let (rows, columns) = self.chosen(&table, here);
+        let ((height, width), mut heads, range) = (table.size(), table.heads(), table.range.clone());
+        let mut to = (here.row, here.column);
+        match what {
+            Cells::Above | Cells::Below => {
+                let row = if what == Cells::Above { rows.start } else { rows.end };
+                let mut covered = BTreeSet::new();
+                for (cell, _) in &mut table.cells {
+                    if cell.row >= row { cell.row += 1; } else if cell.row + u32::from(cell.down) > row { cell.down = cell.down.saturating_add(1); covered.extend(cell.column..cell.column + cell.across); }
+                }
+                for column in (0..width).filter(|column| !covered.contains(column)) { let new = table.new(row, column, table.align(column)); table.cells.push(new); }
+                to = (row, here.column);
+            }
+            Cells::Before | Cells::After => {
+                if usize::from(width) >= 256 { return Err("A table has 256 columns at most"); }
+                let column = if what == Cells::Before { columns.start } else { columns.end };
+                let mut covered = BTreeSet::new();
+                for (cell, _) in &mut table.cells {
+                    if cell.column >= column { cell.column += 1; } else if cell.column + cell.across > column { cell.across += 1; covered.extend(cell.row..cell.row + u32::from(cell.down)); }
+                }
+                for row in (0..height).filter(|row| !covered.contains(row)) { let new = table.new(row, column, Align::Own); table.cells.push(new); }
+                to = (here.row, column);
+            }
+            Cells::RowsOut => {
+                if rows == (0..height) { return self.change_table(Cells::Out); }
+                for row in rows.clone().rev() {
+                    table.cells.retain(|(cell, _)| cell.row != row || cell.down > 1);
+                    for (cell, _) in &mut table.cells { if cell.row > row { cell.row -= 1; } else if cell.row + u32::from(cell.down) > row { cell.down -= 1; } }
+                }
+                heads = heads.min(height - rows.len() as u32);
+                to = (rows.start.min(height - rows.len() as u32 - 1), here.column);
+            }
+            Cells::ColumnsOut => {
+                if columns == (0..width) { return self.change_table(Cells::Out); }
+                for column in columns.clone().rev() {
+                    table.cells.retain(|(cell, _)| cell.column != column || cell.across > 1);
+                    for (cell, _) in &mut table.cells { if cell.column > column { cell.column -= 1; } else if cell.column + cell.across > column { cell.across -= 1; } }
+                }
+                to = (here.row, columns.start.min(width - columns.len() as u16 - 1));
+            }
+            Cells::Out => {
+                let around = table.around.clone();
+                return self.step(|editor| {
+                    // Its container, if it stood alone there, keeps an empty paragraph.
+                    let alone = editor.document.paragraphs.len() == range.len() || (!around.is_empty() && span(&editor.document.paragraphs, range.start, around.len() - 1) == range);
+                    let by = if alone { alloc::vec![Paragraph { within: around, ..Paragraph::default() }] } else { Vec::new() };
+                    editor.put(range.clone(), by);
+                    let at = range.start.min(editor.document.paragraphs.len() - 1);
+                    editor.put_cursor(at, 0);
+                    Ok(())
+                });
+            }
+            Cells::Join => {
+                if table.cells.iter().filter(|(cell, _)| rows.contains(&cell.row) && columns.contains(&cell.column)).count() < 2 { return Err("Select from one cell into another one first"); }
+                if rows.len() > usize::from(u16::MAX) { return Err("These are too many rows for one cell"); }
+                let mut whole: Option<(Cell, Vec<Paragraph>)> = None;
+                table.cells.sort_by_key(|(cell, _)| (cell.row, cell.column));
+                table.cells.retain_mut(|(cell, paragraphs)| {
+                    if !rows.contains(&cell.row) || !columns.contains(&cell.column) { return true; }
+                    let filled = |p: &Paragraph| !p.text().is_empty() || p.kind != Kind::Body || !p.within.is_empty();
+                    let words: Vec<Paragraph> = paragraphs.drain(..).filter(|p| filled(p)).collect();
+                    match &mut whole { None => whole = Some((*cell, words)), Some((_, all)) => all.extend(words) }
+                    false
+                });
+                if let Some((cell, mut words)) = whole {
+                    if words.is_empty() { words.push(Paragraph::default()); }
+                    table.cells.push((Cell { row: rows.start, column: columns.start, down: rows.len() as u16, across: columns.len() as u16, ..cell }, words));
+                }
+                to = (rows.start, columns.start);
+            }
+            Cells::Part => {
+                if here.down == 1 && here.across == 1 { return Err("This is one cell"); }
+                for (cell, _) in &mut table.cells { if (cell.row, cell.column) == (here.row, here.column) { (cell.down, cell.across) = (1, 1); } }
+                for row in here.row..here.row + u32::from(here.down) { for column in here.column..here.column + here.across { if (row, column) != (here.row, here.column) { let new = table.new(row, column, here.align); table.cells.push(new); } } }
+            }
+            Cells::Head => heads = if heads > 0 { 0 } else { 1 },
+        }
+        self.built(table, heads, to)
+    }
+
+    // The table with its cells as they are now; the cursor goes into the one at a row and a column.
+    fn built(&mut self, table: Table, heads: u32, to: (u32, u16)) -> Done {
+        let (range, depth) = (table.range.clone(), table.depth);
+        let by = table.whole(heads);
+        let into = |cell: &Cell| (cell.row..cell.row + u32::from(cell.down)).contains(&to.0) && (cell.column..cell.column + cell.across).contains(&to.1);
+        let at = by.iter().position(|p| matches!(p.within.get(depth), Some(Frame::Cell(cell)) if into(cell))).unwrap_or(0);
+        self.step(|editor| { editor.put(range.clone(), by); editor.put_cursor(range.start + at, 0); Ok(()) })
+    }
+
+    /// How the words of the selected columns stand.
+    pub fn align_columns(&mut self, align: Align) -> Done {
+        let Some((mut table, here)) = self.apart() else { return Err("The cursor is in no table") };
+        let ((_, columns), heads, selected) = (self.chosen(&table, here), table.heads(), self.selected);
+        for (cell, _) in &mut table.cells { if columns.contains(&cell.column) { cell.align = align; } }
+        let (range, by) = (table.range.clone(), table.whole(heads));
+        self.step(|editor| { editor.put(range, by); editor.selected = selected; Ok(()) })
+    }
+
+    /// To the next cell of the table, or the one before; after the last one comes a new row. False: this is no table.
+    pub fn next_cell(&mut self, back: bool) -> bool {
+        let nth = self.selected.cursor.paragraph;
+        let Some((depth, _)) = self.cell(nth) else { return false };
+        let (range, here) = (self.table(nth, depth), span(&self.document.paragraphs, nth, depth));
+        if back { if here.start > range.start { let to = span(&self.document.paragraphs, here.start - 1, depth).start; self.go(Place { paragraph: to, at: 0 }, false); } return true; }
+        if here.end == range.end { self.go(Place { paragraph: here.start, at: 0 }, false); let _ = self.change_table(Cells::Below); let first = self.selected.cursor.paragraph; if let Some((depth, _)) = self.cell(first) { let table = self.table(first, depth); let row = self.cell(first).map(|(_, cell)| cell.row); let to = table.clone().find(|&at| matches!(self.document.paragraphs[at].within.get(depth), Some(Frame::Cell(cell)) if Some(cell.row) == row)).unwrap_or(first); self.put_cursor(to, 0); } return true; }
+        self.go(Place { paragraph: here.end, at: 0 }, false);
+        true
+    }
+}

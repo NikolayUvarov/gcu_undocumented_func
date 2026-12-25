@@ -1,4 +1,4 @@
-//! A dialog of a few lines to type in, boxes to tick and choices (259-APP-0289, 259-APP-0292).
+//! A dialog of a few lines to type in, boxes to tick and choices (259-APP-0289, 259-APP-0292), for `calc` and `write`.
 use crate::keys::{Code, Key};
 use crate::tui::widgets::{dialog, Buttons, Edit, InputLine};
 use crate::tui::{Grid, Rect, Style, Theme};

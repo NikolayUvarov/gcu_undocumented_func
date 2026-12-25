@@ -2,8 +2,8 @@
 
 Design page of the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with its first part
 ([258-APP-0338](../../issues-done/258-APP-0338-a-document-and-its-file.done)). It says how a document is held, what its file
-looks like, and why. What is said here is what `write/src` does and `tests/write_host.rs` checks on the host; the program itself
-comes with the next parts.
+looks like, and why. What is said here is what `write/src` does and `tests/write_host.rs` checks on the host. How the program is
+used is in [docs/tools](../tools/README.md), section 4.23.
 
 ## 1. The file is Markdown
 
@@ -115,7 +115,9 @@ names the first paragraph that differs, and the program tells the user (MC-11.5)
 - a list is loose (its items' paragraphs stand apart) wherever an empty line has to stand in it;
 - a tag that would make its line a block of HTML has a space before it;
 - a block of HTML that is not ended is ended, unless it stays as it was;
-- a link without words is written as its tags of HTML, `<a href="…"></a>`.
+- a link without words is written as its tags of HTML, `<a href="…"></a>`;
+- an empty paragraph is written as `&nbsp;`, as Markdown has no empty ones, and a paragraph with that alone is read as an empty
+  one. One at the document's very end is not written.
 
 ## 5. HTML
 

@@ -1,0 +1,237 @@
+//! What is copied and put in elsewhere, links and pictures (258-APP-0339). A copy is a document of its own, so that it can be
+//! put into another one; the system's clipboard gets its words.
+use crate::containers::{adopted, List};
+use crate::doc::*;
+use crate::editing::{weight, Done, Editor, Place, Selected, ROOM};
+use crate::tables::filled;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// The words of a document as plain text: a paragraph a line, items with their signs, a table's cells apart by tabs.
+pub fn plain(document: &Document) -> String {
+    let mut out = String::new();
+    let mut numbers: BTreeMap<Id, u32> = BTreeMap::new();
+    let paragraphs = &document.paragraphs;
+    for (nth, paragraph) in paragraphs.iter().enumerate() {
+        let before = nth.checked_sub(1).map(|at| &paragraphs[at]);
+        let known = before.map_or(0, |before| shared(&before.within, &paragraph.within));
+        // Two cells of one row stand on one line.
+        let beside = before.and_then(|before| before.within.get(known)).zip(paragraph.within.get(known)).is_some_and(|(a, b)| matches!((a, b), (Frame::Cell(a), Frame::Cell(b)) if a.table == b.table && a.row == b.row));
+        if nth > 0 { out.push(if beside { '\t' } else { '\n' }); }
+        for (depth, frame) in paragraph.within.iter().enumerate() {
+            let Frame::Item(item) = frame else { continue };
+            if depth < known { out.push_str("  "); continue; }
+            let number = numbers.entry(item.list).and_modify(|n| *n += 1).or_insert(item.from.unwrap_or(1));
+            match List::of(item) { List::Bullets => out.push_str("- "), List::Numbers => out += &format!("{number}. "), List::Boxes => out.push_str(if item.ticked == Some(true) { "[x] " } else { "[ ] " }) }
+        }
+        out.push_str(&words(document, paragraph));
+    }
+    out
+}
+/// A paragraph's words, a picture's and a note's among them.
+pub fn words(document: &Document, paragraph: &Paragraph) -> String {
+    if paragraph.raw() { return paragraph.rich.text.clone(); }
+    let mut out = String::new();
+    for (range, look) in paragraph.rich.spans() {
+        match document.get(look.object) {
+            Some(Thing::Image { words, .. }) => out.push_str(words),
+            Some(Thing::Note(name)) => out += &format!("[{name}]"),
+            Some(Thing::Tag(_)) => {}
+            _ => out.extend(paragraph.rich.text[range].chars().map(|c| match c { HARD => '\n', SOFT => ' ', c => c })),
+        }
+    }
+    out
+}
+
+/// Plain text as a document: a line a paragraph, empty lines between them left out.
+pub fn from_text(text: &str) -> Document {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let one = !text.contains('\n');
+    Document { paragraphs: text.split('\n').filter(|line| one || !line.trim().is_empty()).map(Paragraph::body).collect(), ..Document::default() }
+}
+
+impl Editor {
+    /// What is selected, as a document of its own.
+    pub fn taken(&self) -> Option<Document> {
+        let (from, to) = self.selection()?;
+        let mut paragraphs = self.document.paragraphs[from.paragraph..=to.paragraph].to_vec();
+        let common = paragraphs.windows(2).map(|pair| shared(&pair[0].within, &pair[1].within)).min().unwrap_or(paragraphs[0].within.len());
+        let (one, last) = (paragraphs.len() == 1, paragraphs.len() - 1);
+        for (nth, paragraph) in paragraphs.iter_mut().enumerate() {
+            let (start, end) = (if nth == 0 { from.at } else { 0 }, if nth == last { to.at } else { paragraph.text().len() });
+            let part = start > 0 || end < paragraph.text().len();
+            paragraph.rich = paragraph.rich.part(start..end);
+            paragraph.within.drain(..common);
+            (paragraph.origin, paragraph.page) = (None, paragraph.page && nth > 0);
+            // Words out of a heading or a block are words.
+            if one && (part || !matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Code)) { *paragraph = Paragraph { rich: core::mem::take(&mut paragraph.rich), ..Paragraph::default() }; }
+            if part && matches!(paragraph.kind, Kind::Html | Kind::Matter) { *paragraph = Paragraph { rich: Rich::plain(&paragraph.rich.text), within: core::mem::take(&mut paragraph.within), ..Paragraph::default() }; }
+        }
+        Some(Document { paragraphs: filled(paragraphs, 0), things: self.document.things.clone(), last: self.document.last, ..Document::default() })
+    }
+
+    /// A copy put in at the cursor, in the place of what is selected.
+    pub fn paste(&mut self, clip: &Document) -> Done {
+        if weight(&self.document.paragraphs) + weight(&clip.paragraphs) > ROOM { return Err("There is no room for so much text"); }
+        if clip.paragraphs.is_empty() { return Err("There is nothing to put in"); }
+        self.step(|editor| { editor.erase_selected()?; let by = editor.imported(clip); editor.pasted(by) })
+    }
+
+    // Its containers and things with numbers of this document.
+    fn imported(&mut self, clip: &Document) -> Vec<Paragraph> {
+        let (mut ids, mut things): (BTreeMap<Id, Id>, BTreeMap<Id, Id>) = (BTreeMap::new(), BTreeMap::new());
+        let mut paragraphs = clip.paragraphs.clone();
+        for paragraph in &mut paragraphs {
+            paragraph.origin = None;
+            // What a file says of itself stands at its beginning only.
+            if paragraph.kind == Kind::Matter { *paragraph = Paragraph { kind: Kind::Code, ..Paragraph::body(paragraph.text()) }; }
+            let mut rich = Rich::default();
+            for (range, look) in paragraph.rich.spans() {
+                let mut look = look;
+                for id in [&mut look.link, &mut look.object] {
+                    let Some(thing) = clip.get(*id) else { *id = 0; continue };
+                    let document = &mut self.document;
+                    *id = *things.entry(*id).or_insert_with(|| match thing {
+                        // A note's mark leads to the note of its name, if there is one here.
+                        Thing::Note(_) => document.things.iter().position(|other| other == thing).map(|at| at as Id + 1).filter(|&id| document.paragraphs.iter().any(|p| p.within.first() == Some(&Frame::Note(id)))).unwrap_or(0),
+                        _ => document.things.iter().rposition(|other| other == thing).map_or_else(|| document.thing(thing.clone()), |at| at as Id + 1),
+                    });
+                }
+                if look.object == 0 && paragraph.rich.text[range.clone()].contains(OBJECT) { continue; }
+                rich.push(&paragraph.rich.text[range], look);
+            }
+            paragraph.rich = rich;
+            let mut number = |id: Id| *ids.entry(id).or_insert_with(|| self.document.number());
+            // A note is not copied as one: its words are.
+            paragraph.within.retain(|frame| !matches!(frame, Frame::Note(_)));
+            for frame in &mut paragraph.within {
+                match frame { Frame::Quote(id) => *id = number(*id), Frame::Item(item) => (item.list, item.item) = (number(item.list), number(item.item)), Frame::Cell(cell) => cell.table = number(cell.table), Frame::Note(_) => {} }
+            }
+        }
+        paragraphs
+    }
+
+    fn pasted(&mut self, mut by: Vec<Paragraph>) -> Done {
+        let Place { paragraph: nth, at } = self.selected.cursor;
+        let here = self.here().clone();
+        let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page;
+        if matches!(here.kind, Kind::Html | Kind::Matter) { return Err("This is kept as the file has it"); }
+        if here.kind == Kind::Code {
+            let clip = Document { paragraphs: by, things: self.document.things.clone(), ..Document::default() };
+            let text = plain(&clip);
+            let mut other = here;
+            other.rich.replace(at..at, &Rich::plain(&text));
+            self.put(nth..nth + 1, alloc::vec![other]);
+            self.put_cursor(nth, at + text.len());
+            return Ok(());
+        }
+        if by.len() == 1 && bare(&by[0]) && here.kind != Kind::Rule {
+            let mut other = here;
+            other.rich.replace(at..at, &by[0].rich);
+            self.put(nth..nth + 1, alloc::vec![other]);
+            self.put_cursor(nth, at + by[0].rich.text.len());
+            return Ok(());
+        }
+        // Items put into a list become items of it; everything else stands where the cursor's paragraph does.
+        let mut around = here.within.clone();
+        if let (Some(Frame::Item(own)), Some(Frame::Item(first))) = (here.within.last().copied(), by[0].within.first().copied()) {
+            if by.iter().all(|p| matches!(p.within.first(), Some(Frame::Item(_)))) {
+                around.pop();
+                for paragraph in &mut by { if let Some(Frame::Item(item)) = paragraph.within.first_mut() { if item.list == first.list { (item.list, item.from, item.loose, item.ticked) = (own.list, own.from, own.loose, own.ticked.map(|_| item.ticked.unwrap_or(false))); } } }
+            }
+        }
+        let (mut head, mut tail) = (here.clone(), here.clone());
+        head.rich = here.rich.part(0..at);
+        tail.rich = here.rich.part(at..here.text().len());
+        tail.page = false;
+        let mut all = Vec::with_capacity(by.len() + 2);
+        // Words go on where the cursor is; anything else begins after it.
+        let mut by = by.into_iter().map(|mut p| { let plain = bare(&p); p.within = around.iter().copied().chain(p.within).collect(); (plain, p) }).collect::<Vec<_>>();
+        if here.kind == Kind::Rule { all.push(here.clone()); }
+        else if by[0].0 && !head.text().is_empty() { head.rich.append(&by.remove(0).1.rich); all.push(head); }
+        else if !head.text().is_empty() { all.push(head); }
+        else if here.page { by[0].1.page = true; }
+        let words = by.last().is_some_and(|(plain, _)| *plain);
+        all.extend(by.into_iter().map(|(_, p)| p));
+        let mut to = Place { paragraph: nth + all.len() - 1, at: all.last().map_or(0, |p| p.text().len()) };
+        if here.kind != Kind::Rule && !tail.text().is_empty() {
+            if words { if let Some(last) = all.last_mut() { last.rich.append(&tail.rich); } } else { all.push(tail); to = Place { paragraph: nth + all.len() - 1, at: 0 }; }
+        }
+        let frames = all.last().map(|p| p.within.clone()).unwrap_or_default();
+        let end = adopted(&self.document.paragraphs, nth, &frames, &mut all);
+        let count = all.len();
+        self.put(nth..end, all);
+        self.put_cursor(to.paragraph, to.at);
+        self.mend(nth..nth + count);
+        Ok(())
+    }
+
+    // --- Links and pictures ---
+
+    /// The link the cursor is in or at the end of, and the words it has.
+    pub fn link(&self) -> Option<(Id, Place, Place)> {
+        let Place { paragraph, at } = self.selection().map_or(self.selected.cursor, |(from, _)| from);
+        let rich = &self.document.paragraphs[paragraph].rich;
+        let id = [rich.look(at).link, if at > 0 { rich.look(crate::editing::before(&rich.text, at)).link } else { 0 }].into_iter().find(|&id| id != 0)?;
+        let mut spans = rich.spans().filter(|(range, look)| look.link == id && range.start <= at + OBJECT.len_utf8());
+        // The stretch of it that is here: the same link may stand elsewhere in the paragraph too.
+        let mut found = spans.next()?.0;
+        for (range, look) in rich.spans() { if look.link == id && range.start == found.end { found.end = range.end; } else if look.link == id && range.start <= at && range.start > found.end { found = range; } }
+        Some((id, Place { paragraph, at: found.start }, Place { paragraph, at: found.end }))
+    }
+    /// What is selected becomes a link, or the link here leads elsewhere; without either `to` itself is put in as one.
+    pub fn set_link(&mut self, to: &str, title: &str) -> Done {
+        let to = to.trim();
+        let (selected, link) = (self.selection(), self.link());
+        if to.is_empty() {
+            let Some((_, from, end)) = link else { return if selected.is_some() { self.looks(|look| look.link = 0) } else { Err("A link needs an address") } };
+            return self.on(from, end, |look| look.link = 0);
+        }
+        if self.here().raw() { return Err("A program's text has no links"); }
+        let id = self.document.thing(Thing::Link { to: String::from(to), title: String::from(title.trim()) });
+        if selected.is_some() { return self.looks(|look| look.link = id); }
+        if let Some((_, from, end)) = link { return self.on(from, end, |look| look.link = id); }
+        self.step(|editor| {
+            let look = Look { link: id, ..Look::default() };
+            let mut words = Rich::default();
+            words.push(to, look);
+            editor.pasted(alloc::vec![Paragraph { rich: words, ..Paragraph::default() }])
+        })
+    }
+    // Looks of a stretch, with the cursor left where it is.
+    fn on(&mut self, from: Place, to: Place, change: impl Fn(&mut Look)) -> Done {
+        let was = self.selected;
+        self.selected = Selected { cursor: to, anchor: Some(from) };
+        let done = self.looks(change);
+        self.selected = was;
+        done
+    }
+
+    /// The picture at the cursor, or before it.
+    pub fn image(&self) -> Option<(Place, Id)> {
+        let cursor = self.selection().map_or(self.selected.cursor, |(from, _)| from);
+        let near = [Some(cursor), Some(self.beside(cursor, true, false)).filter(|before| before.paragraph == cursor.paragraph)];
+        near.into_iter().flatten().find_map(|place| { let id = self.document.paragraphs[place.paragraph].rich.look(place.at).object; matches!(self.document.get(id), Some(Thing::Image { .. })).then_some((place, id)) })
+    }
+    /// A picture put in, or the one here changed.
+    pub fn set_image(&mut self, image: Thing) -> Done {
+        let old = self.image();
+        self.step(|editor| {
+            let id = editor.document.thing(image);
+            if let Some((place, _)) = old {
+                let was = editor.selected;
+                let mut other = editor.document.paragraphs[place.paragraph].clone();
+                other.rich.dress(place.at..place.at + OBJECT.len_utf8(), |look| look.object = id);
+                editor.put(place.paragraph..place.paragraph + 1, alloc::vec![other]);
+                editor.selected = was;
+                return Ok(());
+            }
+            editor.erase_selected()?;
+            if editor.here().raw() || editor.here().kind == Kind::Rule { return Err("A picture stands in a text"); }
+            editor.object(id);
+            Ok(())
+        })
+    }
+}

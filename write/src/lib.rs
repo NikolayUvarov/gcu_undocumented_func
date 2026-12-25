@@ -3,11 +3,23 @@
 #![no_std]
 extern crate alloc;
 
+/// How long a text the system's clipboard takes.
+pub const CLIPBOARD: usize = mind::clipboard::MAX;
+
 pub mod attributes;
 pub mod blocks;
+pub mod clip;
+pub mod containers;
 pub mod doc;
+pub mod editing;
+pub mod files;
+pub mod find;
 pub mod hypertext;
 pub mod inline;
 pub mod layers;
+pub mod rows;
+pub mod screen;
 pub mod settled;
+pub mod tables;
+pub mod view;
 pub mod writing;
