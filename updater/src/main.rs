@@ -69,6 +69,7 @@ const LOADER: &str = "EFI/BOOT/BOOTAA64.EFI";
 const CONFIG: &str = "update.txt";
 // The cable's directory, which link writes as rel/ (801-LNK-0044): a source always, whatever update.txt says (801-UPD-0039).
 const CABLE: &str = "data/link/rel";
+const STORE_MS: usize = 10_000; // a block store that did not answer is asked again after this (801-UPD-0065)
 const CABLE_MS: usize = 20_000; // how often its channel's timestamp is looked at
 const RECORDS: [&str; 2] = ["MIND/BOOT0", "MIND/BOOT1"];
 // The last trial init refused, and why (801-UPD-0037): in the updater's own directory, which every slot's updater reads.
@@ -359,6 +360,9 @@ struct Updater {
     cable_seen: [u8; 32],
     /// The refused version a check by itself last left alone, said once (801-UPD-0055).
     refused_said: u64,
+    /// When a block store that did not answer is asked again, and whether the log said that it did not (801-UPD-0065).
+    store_at: Option<usize>,
+    store_said: bool,
 }
 
 /// Where the channel the updater holds came from.
@@ -1308,13 +1312,17 @@ impl Updater {
         self.failure = format!("{}: {}", what.strip_prefix("refused ").unwrap_or(&what), why);
     }
 
-    /// The block store for kept releases, opened once, then the running release kept; opening waits for the store's mount (000-UPD-0054).
+    /// The block store for kept releases, opened once, then the running release kept. A store that does not answer, for one
+    /// while it mounts, is asked again from the loop every STORE_MS, and the updater serves meanwhile (801-UPD-0065).
     /// The releases it no longer keeps go first, so that their share of the quota is free for the running one (351-UPD-0061).
     fn keep_store(&mut self) {
+        // At first it may still be starting; asked again, a store that is up answers at once, and no client waits long.
+        let patience = if self.store_at.take().is_none() { 3_000 } else { 250 };
         if self.store.is_none() {
-            match Store::open() {
+            match Store::open(patience) {
                 Ok(store) => { mind::println!("[UPDATER] STORE: RELEASES ARE KEPT IN THE BLOCK STORE"); self.store = Some(store); }
-                Err(why) => mind::println!("[UPDATER] STORE: {}: NO RELEASE IS KEPT THERE", why),
+                Err(store::Closed::Silent) => return self.store_silent(),
+                Err(store::Closed::Never(why)) => mind::println!("[UPDATER] STORE: {}: NO RELEASE IS KEPT THERE", why),
             }
         }
         #[cfg(feature = "poco-readback")]
@@ -1325,6 +1333,13 @@ impl Updater {
         if !self.stored().iter().any(|r| r.2 == self.running) { self.trim(); }
         self.keep_running();
         self.trim();
+        if store::silent() { self.store_silent(); }
+    }
+
+    // The store did not answer: closed until the loop asks it again; said once until it was open again.
+    fn store_silent(&mut self) {
+        if self.store.take().is_some() || !self.store_said { mind::println!("[UPDATER] STORE: NOT ANSWERING YET; RELEASES ARE KEPT ONCE IT DOES"); }
+        (self.store_said, self.store_at) = (true, Some(mind::time::uptime_ms() + STORE_MS));
     }
 
     fn confirm(&mut self, why: &str) {
@@ -1466,7 +1481,7 @@ fn main(info: &'static BootInfo) {
     let slot = match info.boot_slot.slot { _ if live => 0, BOOT_SLOT_A => b'A', BOOT_SLOT_B => b'B', _ => 0 };
     let mut updater = Updater { config: config(), slot, trial: info.boot_slot.trial != 0, manifest: info.boot_slot.manifest, running: 0, staged: 0, minimum: 0, held: None,
                                 failure: String::new(), install: None, handles: 0, store: None, trusted: None, stamp_seen: 0,
-                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0 };
+                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0, store_at: None, store_said: false };
     // The highest timestamp version taken before (351-UPD-0028): a lower one is refused.
     updater.stamp_seen = kept_stamp(&updater.config.channel);
     // The recovery orders applied before (351-UPD-0030): one not above them is refused.
@@ -1567,7 +1582,10 @@ fn main(info: &'static BootInfo) {
             updater.cable();
             next_cable = Some(mind::time::uptime_ms() + CABLE_MS);
         }
-        let wake = [ask_at, if waiting { None } else { next_automatic }, if waiting { None } else { next_cable }].into_iter().flatten().min();
+        // A store that did not answer (801-UPD-0065), or that left a call of the last request or check unanswered.
+        if store::silent() && updater.store.is_some() { updater.store_silent(); }
+        if !waiting && updater.store_at.is_some_and(|at| now >= at) { updater.keep_store(); }
+        let wake = [ask_at, if waiting { None } else { next_automatic }, if waiting { None } else { next_cable }, if waiting { None } else { updater.store_at }].into_iter().flatten().min();
         let wait = wake.map_or(0, |at| at.saturating_sub(mind::time::uptime_ms()).clamp(1, u32::MAX as usize) as u32);
         // Requests are checked against idl/update.wit before they are served (MC-2.4).
         let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, wait) else { continue };
