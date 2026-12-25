@@ -942,7 +942,7 @@ impl Screen {
                 _ => { list.key(key, ruling::ALL.len(), height); self.dialog = Some(Dialog::Conditions(list)); }
             },
             Some(Dialog::Sieve(mut sieve)) => { let chosen = sieve.key(key); self.sieve_done(sieve, chosen); }
-            Some(Dialog::Text(mut form)) => match form.key(key) { 
+            Some(Dialog::Text(mut form)) => match form.key(key) {
                 Told::Cancel => {}
                 told => {
                     let outcome = match form.reading() { Ok(reading) if told == Told::Go => Outcome::ReadSo(reading), _ => form.next().map_or(Outcome::Redraw, Outcome::First) };
