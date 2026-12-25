@@ -33700,6 +33700,8 @@ def main():
             if suite == "wm":
                 (disk / "docs").mkdir()
                 (disk / "docs/notes.txt").write_text(NOTES, encoding="utf-8")
+                if args.latewin_elf:
+                    shutil.copyfile(args.latewin_elf, disk / "latewin.elf")
                 # video/synthetic: the video gateway serves its test pattern, for camera in windows (158-APP-0043).
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/sky.bmp").write_bytes(test_bmp(64, 40, lambda x, y: 0xC08040 if x < 32 else 0x4080C0))
@@ -33707,8 +33709,6 @@ def main():
                     shutil.copy(ROOT / f"tests/data/images/halves.{kind}", disk / f"data/sky.{kind}")
                 (disk / "video").mkdir()
                 (disk / "video/synthetic").write_text("the video gateway's test pattern stands in for a camera\n")
-                if args.latewin_elf:
-                    shutil.copyfile(args.latewin_elf, disk / "latewin.elf")
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())
