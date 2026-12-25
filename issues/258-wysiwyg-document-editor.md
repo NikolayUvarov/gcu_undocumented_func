@@ -2,7 +2,7 @@
 
 **Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** open · **Blocked by:** scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md), stage 1) for the graphical view · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-4.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
-**Recorded by:** the tools track, 2026-10-23, at the maintainer's request: the editor in two variants, a text one ([257](257-full-text-editor.md)) and a WYSIWYG one. This is the WYSIWYG one.
+**Recorded by:** the tools track, 2026-10-23, at the maintainer's request: the editor in two variants, a text one ([257](../issues-done/257-full-text-editor.done)) and a WYSIWYG one. This is the WYSIWYG one.
 
 ## Problem
 
@@ -67,4 +67,4 @@
 
 ## Related
 
-[257](257-full-text-editor.md) (the text editor: keys, search, spell checking), [256](256-graphical-web-browser-current-standards-only.md) (fonts and shaping), [259](259-spreadsheet.md) (tables, and a sheet embedded in a document).
+[257](../issues-done/257-full-text-editor.done) (the text editor: keys, search, spell checking), [256](256-graphical-web-browser-current-standards-only.md) (fonts and shaping), [259](259-spreadsheet.md) (tables, and a sheet embedded in a document).

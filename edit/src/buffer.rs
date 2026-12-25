@@ -1,7 +1,9 @@
 //! The text of the editor: a piece table over the original (never changed) and an append buffer, with what is known of the
 //! line ends before every piece, and undo/redo of grouped changes. Bytes are kept as they are: line endings (LF or CRLF)
 //! and invalid UTF-8 survive a save byte for byte. A change that memory does not allow is refused (257-APP-0286). The
-//! original is in memory, or a large one stays in its file, read a part at a time (257-APP-0309).
+//! original is in memory, or a large one stays in its file, read a part at a time (257-APP-0309). A file in another encoding
+//! is a text in UTF-8 here (257-APP-0322).
+use crate::forms::{understood, Form, PLAIN};
 use crate::origin::{counted, room, Ends, Origin, Store, CHUNK};
 use crate::regex::Text;
 use alloc::boxed::Box;
@@ -23,7 +25,7 @@ const KEPT: usize = 16 << 20;
 
 /// Why a change was not made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused { ReadOnly, TooLarge, TooVast, TooMuch, NoMemory, Stopped, Lost, NotBytes }
+pub enum Refused { ReadOnly, TooLarge, TooVast, TooMuch, NoMemory, Stopped, Lost, NotBytes, Lacking }
 
 impl Refused {
     pub fn text(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Refused {
             Refused::NoMemory => "There is no memory for this change (F8 closes a file)",
             Refused::Stopped => "Stopped: nothing was changed",
             Refused::NotBytes => "Not bytes in hex (4D 5A 90): among the characters, by Tab, any text goes in",
+            Refused::Lacking => "The text has characters that its encoding lacks: File, Encoding",
             Refused::Lost => "The file was changed by another program or cannot be read: File, Read again",
         }
     }
@@ -64,10 +67,10 @@ struct Change { at: usize, old: Vec<Piece>, new: Vec<Piece> }
 
 /// A group of changes undone together, with the cursor before and after.
 #[derive(Clone, Debug, Default)]
-struct Group { changes: Vec<Change>, before: Vec<Spot>, after: Vec<Spot>, typing: bool }
+struct Group { changes: Vec<Change>, before: Vec<Spot>, after: Vec<Spot>, typing: bool, /** How it was written before and is after. */ form: Option<[Form; 2]>, /** The bytes of its file are the same after it. */ same: bool }
 
 // How it was before changes that are to be one: the pieces, the cursors, the depth of undo and the least one since.
-struct Together { pieces: Vec<Piece>, before: Vec<Spot>, depth: usize, low: usize, stores: u32 }
+struct Together { pieces: Vec<Piece>, before: Vec<Spot>, depth: usize, low: usize, stores: u32, form: Form }
 
 /// How a text is put together at one moment (257-APP-0311), to be written out while it goes on changing.
 pub struct Moment { pieces: Vec<Piece>, stores: u32, /** What `version` was. */ pub version: u64, /** The length of the text. */ pub len: usize, /** Bytes of it that do not lie in its file. */ pub beside: usize, whole: bool }
@@ -101,6 +104,7 @@ pub struct Buffer {
     undo: Vec<Group>,
     redo: Vec<Group>,
     saved: usize, // undo depth at the last save (usize::MAX: never matches)
+    form: Form,
     open_group: bool,
     together: Option<Together>,
     version: u64, // how many changes were made to the text, undone ones too
@@ -165,7 +169,8 @@ fn merged(one: &Change, two: &Change) -> Option<Change> {
     Some(Change { at: one.at.min(two.at), old, new })
 }
 
-impl From<Vec<u8>> for Buffer { fn from(text: Vec<u8>) -> Self { Self::new(text) } }
+// The bytes of a file.
+impl From<Vec<u8>> for Buffer { fn from(bytes: Vec<u8>) -> Self { let (text, form) = understood(bytes); Self { form, ..Self::new(text) } } }
 
 // The text searched where it lies.
 impl Text for Buffer {
@@ -174,7 +179,7 @@ impl Text for Buffer {
 }
 
 impl Buffer {
-    /// A text in memory.
+    /// A text in memory, as it is.
     pub fn new(original: Vec<u8>) -> Self { Self::of(Store::memory(original)) }
     /// A text that stays in its file, read once through for its line ends; `told` hears how far that is and says whether to
     /// go on.
@@ -185,7 +190,7 @@ impl Buffer {
     }
     fn of(original: Store) -> Self {
         let (len, ends) = (original.len(), original.total());
-        let mut buffer = Self { original, added: Store::memory(Vec::new()), pieces: Vec::new(), starts: Vec::new(), len, ends, undo: Vec::new(), redo: Vec::new(), saved: 0, open_group: false, together: None, version: 0, stores: 0, changed: usize::MAX, marks: Vec::new(), spare: usize::MAX, known: [Cell::new(UNKNOWN), Cell::new(UNKNOWN)] };
+        let mut buffer = Self { original, added: Store::memory(Vec::new()), pieces: Vec::new(), starts: Vec::new(), len, ends, undo: Vec::new(), redo: Vec::new(), saved: 0, form: PLAIN, open_group: false, together: None, version: 0, stores: 0, changed: usize::MAX, marks: Vec::new(), spare: usize::MAX, known: [Cell::new(UNKNOWN), Cell::new(UNKNOWN)] };
         buffer.begin();
         buffer
     }
@@ -199,7 +204,10 @@ impl Buffer {
     /// Whether the file it stays in could not be read, so that some of the text is not known.
     pub fn lost(&self) -> bool { self.original.lost() }
     /// The largest it may become, and what is said of a change that would make it larger.
-    fn most(&self) -> (usize, Refused) { if self.windowed() { (LARGEST, Refused::TooVast) } else { (LIMIT, Refused::TooLarge) } }
+    /// A Russian letter of one byte in the file is two here.
+    fn most(&self) -> (usize, Refused) { if self.windowed() { (LARGEST, Refused::TooVast) } else { (if self.form.same() { LIMIT } else { 2 * LIMIT }, Refused::TooLarge) } }
+    /// How it is written in its file.
+    pub fn form(&self) -> Form { self.form }
 
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
@@ -267,7 +275,7 @@ impl Buffer {
     /// memory for them.
     pub fn taken(&self, start: usize, end: usize) -> Result<Vec<u8>, Refused> {
         let (mut out, len) = (Vec::new(), end.min(self.len).saturating_sub(start));
-        if len > LIMIT { return Err(Refused::TooMuch); }
+        if len > LIMIT && self.windowed() { return Err(Refused::TooMuch); }
         out.try_reserve_exact(len).map_err(|_| Refused::NoMemory)?;
         out.resize(len, 0);
         self.read(start, &mut out);
@@ -296,9 +304,10 @@ impl Buffer {
         }
         Some(done)
     }
-    /// Puts a text together from `stretch`es of the file and of `beside` in place of this one, as one change for undo.
-    pub fn restore(&mut self, stretches: &[(u32, u32)], beside: &[u8]) -> Result<(), Refused> {
-        let (most, why) = self.most();
+    /// Puts a text together from `stretch`es of the file and of `beside` in place of this one, as one change for undo; it is
+    /// written as `form` says.
+    pub fn restore(&mut self, stretches: &[(u32, u32)], beside: &[u8], form: Form) -> Result<(), Refused> {
+        let (most, why) = if self.windowed() { self.most() } else { (2 * LIMIT, Refused::TooLarge) };
         let begun = self.added.len();
         let (mut pieces, mut next, mut len) = (Vec::new(), 0, 0);
         if !room(&mut pieces, stretches.len()) || !self.prepared(stretches.len()) { return Err(Refused::NoMemory); }
@@ -313,6 +322,7 @@ impl Buffer {
         self.close_group();
         let old = self.swap(0, self.len, &pieces).ok_or(Refused::NoMemory)?;
         self.record(Change { at: 0, old, new: pieces }, [vec![Spot::at(0)], vec![Spot::at(0)]], false);
+        self.formed(form, false);
         Ok(())
     }
     /// The whole text.
@@ -409,20 +419,51 @@ impl Buffer {
         Ok(())
     }
 
-    fn record(&mut self, change: Change, [before, after]: [Vec<Spot>; 2], typing: bool) {
+    // What was undone can no longer be made again; if that is where it was saved, no undo leads back there.
+    fn onward(&mut self) {
+        if self.saved > self.undo.len() { self.saved = if self.modified() { usize::MAX } else { self.undo.len() }; }
         self.redo.clear();
+    }
+    fn record(&mut self, change: Change, [before, after]: [Vec<Spot>; 2], typing: bool) {
+        self.onward();
         match self.undo.last_mut().filter(|group| typing && self.open_group && group.typing) {
             Some(group) => {
                 group.after = after;
                 // A letter after a letter, at one cursor or at several: one longer change.
                 match group.changes.last_mut() { Some(last) => match merged(last, &change) { Some(one) => *last = one, None => group.changes.push(change) }, None => group.changes.push(change) }
             }
-            None => {
-                if self.saved > self.undo.len() { self.saved = usize::MAX; }
-                self.undo.push(Group { changes: vec![change], before, after, typing });
-            }
+            None => self.undo.push(Group { changes: vec![change], before, after, typing, form: None, same: false }),
         }
         self.open_group = typing;
+    }
+
+    // The last change made it one that is written so; `same` as `turn` has it.
+    fn formed(&mut self, form: Form, same: bool) {
+        let Some(group) = self.undo.last_mut() else { return };
+        group.same = same;
+        if form != self.form { group.form = Some([self.form, form]); (self.form, self.version) = (form, self.version + 1); }
+    }
+    /// The text is written in another way from now on, with `data` in place of `start..end` as one change with that; `same` if its
+    /// file has the same bytes after that, only read in another way: then it is not modified by it.
+    pub fn turn(&mut self, form: Form, change: Option<(usize, usize, &[u8])>, same: bool) -> Result<(), Refused> {
+        self.close_group();
+        match change {
+            Some((start, end, data)) => {
+                let before = core::mem::replace(&mut self.form, form);
+                let changed = self.change(start, end, data, [end, start + data.len()], false);
+                self.form = before;
+                changed?;
+            }
+            None => { self.onward(); self.undo.push(Group::default()); }
+        }
+        self.formed(form, same);
+        Ok(())
+    }
+    /// Undoes the last change for good if it is one that turned a text in `form` into the bytes of its file.
+    pub fn take_back(&mut self, form: Form) -> bool {
+        if !self.undo.last().is_some_and(|group| group.same && group.form == Some([form, Form { bytes: true, ..form }])) || self.undo().is_none() { return false; }
+        self.onward();
+        true
     }
 
     /// Where the cursors go when the last change is undone, and when it is made again.
@@ -547,7 +588,7 @@ impl Buffer {
         let mut pieces = Vec::new();
         self.together = pieces.try_reserve_exact(self.pieces.len()).is_ok().then(|| {
             pieces.extend_from_slice(&self.pieces);
-            Together { pieces, before: spots, depth: self.undo.len(), low: self.undo.len(), stores: self.stores }
+            Together { pieces, before: spots, depth: self.undo.len(), low: self.undo.len(), stores: self.stores, form: self.form }
         });
     }
     /// How many changes there are that `gather` makes one of.
@@ -568,10 +609,11 @@ impl Buffer {
         if change.old.try_reserve_exact(old.len()).is_err() || change.new.try_reserve_exact(new.len()).is_err() { return; }
         change.old.extend_from_slice(old);
         change.new.extend_from_slice(new);
-        let before = mark.before.clone();
+        let (before, form) = (mark.before.clone(), (mark.form != self.form).then_some([mark.form, self.form]));
+        let same = self.undo[depth..].iter().all(|group| group.same);
         if self.saved > depth { self.saved = if self.saved == self.undo.len() { depth + 1 } else { usize::MAX }; }
         self.undo.truncate(depth);
-        self.undo.push(Group { changes: vec![change], before, after: spots, typing: false });
+        self.undo.push(Group { changes: vec![change], before, after: spots, typing: false, form, same });
     }
 
     /// Whether there is a group to undo, or with `forward` to make again.
@@ -582,6 +624,7 @@ impl Buffer {
         self.close_group();
         let group = self.undo.pop()?;
         if !self.apply(&group, false) { self.undo.push(group); return None; }
+        if let Some([before, _]) = group.form { (self.form, self.version) = (before, self.version + 1); }
         let cursors = group.before.clone();
         self.redo.push(group);
         if let Some(together) = &mut self.together { together.low = together.low.min(self.undo.len()); }
@@ -592,6 +635,7 @@ impl Buffer {
     pub fn redo(&mut self) -> Option<Vec<Spot>> {
         let group = self.redo.pop()?;
         if !self.apply(&group, true) { self.redo.push(group); return None; }
+        if let Some([_, after]) = group.form { (self.form, self.version) = (after, self.version + 1); }
         let cursors = group.after.clone();
         self.undo.push(group);
         Some(cursors)
@@ -666,11 +710,16 @@ impl Buffer {
         own
     }
 
-    /// Gives the text to `put` a part at a time, to be written; returns what `written` needs of it. An error is
+    /// Gives the bytes of its file to `put` a part at a time, to be written; returns what `written` needs of them. An error is
     /// what `put` could not do, or that `told` stopped it, or that the text is `lost`.
     pub fn write(&self, put: &mut dyn FnMut(usize, &[u8]) -> Result<(), String>, told: &mut dyn FnMut(usize, usize) -> bool) -> Result<Ends, String> {
         const PART: usize = 1 << 20;
         let because = |why: Refused| String::from(why.text());
+        if !self.form.same() {
+            let mut at = 0;
+            self.encoded(&mut |part| { put(at, part)?; at += part.len(); Ok(()) }, &mut |done| self.len <= PART || told(done, self.len))?;
+            return Ok(Ends::new());
+        }
         let (mut ends, mut part) = (Ends::new(), Vec::new());
         part.try_reserve_exact(PART.min(self.len)).map_err(|_| because(Refused::NoMemory))?;
         part.resize(PART.min(self.len), 0);
@@ -710,7 +759,12 @@ impl Buffer {
     }
 
     /// The text differs from what was last saved (or loaded).
-    pub fn modified(&self) -> bool { self.saved != self.undo.len() }
+    pub fn modified(&self) -> bool {
+        if self.saved == usize::MAX { return true; }
+        let depth = self.undo.len();
+        let since = if self.saved <= depth { &self.undo[self.saved..] } else { &self.redo[(self.redo.len() + depth).saturating_sub(self.saved)..] };
+        since.iter().any(|group| !group.same)
+    }
     pub fn mark_saved(&mut self) { self.close_group(); self.saved = self.undo.len(); }
     /// Its file is gone: no undo leads back to what is saved.
     pub fn unsaved(&mut self) { self.saved = usize::MAX; }

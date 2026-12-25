@@ -103,20 +103,20 @@ fn open(path: &str, editor: &mut Editor, shown: &mut Shown) {
 
 // A part at a time: no second copy of a large text is held. What stayed in the old file is then read from the new one.
 fn save(path: &str, text: &mut Buffer, shown: &mut Shown) -> Result<usize, String> {
-    let mut ends = None;
+    let (mut ends, mut size) = (None, 0);
     let done = staged::replace(path, |file| {
-        ends = Some(text.write(&mut |at, part| file.write_at(at, part).map(drop).map_err(describe), &mut |done, all| shown.told("Saving", path, done, all))?);
+        ends = Some(text.write(&mut |at, part| { size = at + part.len(); file.write_at(at, part).map(drop).map_err(describe) }, &mut |done, all| shown.told("Saving", path, done, all))?);
         Ok(())
     });
     let place = match &done { Ok(()) => Some(path), Err((_, left)) => left.as_deref() };
     if let (true, Some(ends), Some(place)) = (text.windowed(), ends, place) {
         match Lying::open(place) { Ok(file) => text.written(Box::new(file), ends), Err(_) => text.lose() }
     }
-    done.map(|()| text.len()).map_err(|(why, _)| why)
+    done.map(|()| size).map_err(|(why, _)| why)
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 2 GiB, several at once; one over 8 MiB is read from the disk as it is needed.\nUsage: edit [file | file:line | file:line:column | directory/]   (without any: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, Ctrl+F8 the functions and headings of the file, Shift+F8 open the file named at the cursor, as grep -n and compilers write it, Shift+F4 the bytes in hex or the text, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. A text not saved is kept in the editor's own directory and offered when its file is opened again. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
+    mind::about!("edit — text editor: text in Russian and English in UTF-8, UTF-16, Windows-1251, KOI8-R or CP866, files of up to 2 GiB, several at once; one over 8 MiB is read from the disk as it is needed.\nUsage: edit [file | file:line | file:line:column | directory/]   (without any: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, Ctrl+F8 the functions and headings of the file, Shift+F8 open the file named at the cursor, as grep -n and compilers write it, Shift+F4 the bytes in hex or the text, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. A text not saved is kept in the editor's own directory and offered when its file is opened again. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };

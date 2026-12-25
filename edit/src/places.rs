@@ -95,7 +95,7 @@ impl Editor {
         for file in self.files_mut() {
             if core::mem::replace(&mut file.placed, true) || file.cursor != 0 || file.anchor.is_some() || file.buffer.modified() { continue; }
             let Some(place) = list.iter().find(|place| same(&place.path, &file.path)) else { continue };
-            if place.bytes != file.hex.is_some() { file.show_bytes(place.bytes); }
+            if place.bytes != file.hex.is_some() && file.show_bytes(place.bytes).is_err() { continue; }
             if place.bytes { file.go(place.byte.min(file.buffer.len())); continue; }
             let line = place.line.min(file.buffer.line_count() - 1);
             let start = file.buffer.line_start(line);

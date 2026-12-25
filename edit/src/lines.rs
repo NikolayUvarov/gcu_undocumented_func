@@ -358,6 +358,20 @@ impl Document {
         })))
     }
 
+    /// Makes every line end CRLF, or LF if the first one is CRLF; returns whether that is what they are now, and how many are other
+    /// than they were.
+    pub fn turn_ends(&mut self) -> Result<(bool, usize), Refused> {
+        let (crlf, mut lines) = (!self.buffer.crlf(), 0..self.buffer.line_count() - 1);
+        let turned = self.placed(&mut |text, out| Ok(lines.by_ref().find_map(|line| {
+            let end = text.line_start(line + 1) - 1;
+            let after = end > 0 && text.byte(end - 1) == Some(b'\r');
+            if after == crlf { return None; }
+            if crlf { out.push(b'\r'); }
+            Some((end - after as usize, end))
+        })))?;
+        Ok((crlf, turned))
+    }
+
     /// Writes the selections, or the words at the cursors, in capital or in small letters; false without any.
     pub fn case(&mut self, capital: bool) -> Result<bool, Refused> {
         self.writable()?;
