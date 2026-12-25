@@ -25,6 +25,12 @@ mod plan;
 mod source;
 mod bundle;
 mod kept;
+#[cfg(feature = "poco-readback")]
+mod readback;
+#[cfg(feature = "poco-readback")]
+mod paired_check;
+#[cfg(feature = "poco-readback")]
+use mind::sha256 as bench_hash;
 mod rights;
 mod store;
 mod keys { include!(concat!(env!("OUT_DIR"), "/keys.rs")); }
@@ -1310,6 +1316,11 @@ impl Updater {
                 Ok(store) => { mind::println!("[UPDATER] STORE: RELEASES ARE KEPT IN THE BLOCK STORE"); self.store = Some(store); }
                 Err(why) => mind::println!("[UPDATER] STORE: {}: NO RELEASE IS KEPT THERE", why),
             }
+        }
+        #[cfg(feature = "poco-readback")]
+        if self.trial && self.running == 141 && self.slot == b'B' && !paired_check::check(self) {
+            mind::println!("[POCO BENCH] READBACK INCOMPLETE, LEAVING THE PINS UNTOUCHED");
+            return;
         }
         if !self.stored().iter().any(|r| r.2 == self.running) { self.trim(); }
         self.keep_running();

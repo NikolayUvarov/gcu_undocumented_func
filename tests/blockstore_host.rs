@@ -4600,3 +4600,54 @@ fn retained_payload_missing_after_a_mount() {
         }
     }
 }
+
+use sha256 as bench_hash;
+#[path = "../updater/src/readback.rs"]
+mod readback;
+
+#[test]
+fn paired_readback_checks_payloads_and_refuses_damage_without_putting_or_unpinning() {
+    for len in [0, 100, dag::CHUNK * 3 + 123] {
+        let mut medium = Memory::new(4096);
+        let mut scratch = Box::new([0u8; dag::CHUNK]);
+        let mut data = Box::new([0u8; dag::CHUNK]);
+        let bytes = noise(7, len);
+        let digest = sha256::digest(&bytes);
+        let mut builder = Box::new(dag::Builder::new());
+        let (at, root, wrong_root);
+        {
+            let mut room = Room::new(256);
+            let mut store = mount(&mut medium, &mut room).unwrap();
+            at = store.stats().used;
+            builder.write(&mut store, &bytes).unwrap();
+            let (cid, size) = builder.finish(&mut store).unwrap();
+            let release = kept::Release { keys_file: b"keys", channel: "stable", channel_file: b"channel",
+                version: 128, arch: "aarch64", manifest: b"fixture", signature: &[7; 64] };
+            let blob = kept::Blob { digest, size, cid };
+            root = kept::put(&mut store, &mut builder, &release, &[blob], &mut scratch).unwrap();
+            wrong_root = kept::put(&mut store, &mut builder, &release, &[kept::Blob { digest: [7; 32], ..blob }], &mut scratch).unwrap();
+            store.pin(&root, OWNER).unwrap();
+            store.pin(&wrong_root, OWNER).unwrap();
+        }
+        {
+            let mut room = Room::new(256);
+            let mut store = mount(&mut medium, &mut room).unwrap();
+            let writes = store.device().written;
+            let size = len as u64;
+            assert_eq!(readback::check(&mut store, &root, &digest, size, &mut scratch, &mut data, || false), Ok(()));
+            assert_eq!(readback::check(&mut store, &wrong_root, &[7; 32], size, &mut scratch, &mut data, || false), Err(dag::Error::Corrupt));
+            assert_eq!(readback::check(&mut store, &root, &digest, size + 1, &mut scratch, &mut data, || false), Err(dag::Error::Shape));
+            let mut checks = 0;
+            assert_eq!(readback::check(&mut store, &root, &digest, size, &mut scratch, &mut data, || { checks += 1; checks > 1 }), Err(dag::Error::Store));
+            assert_eq!(store.device().written, writes);
+        }
+        if len > 0 {
+            medium.flip(at, 100);
+            let mut room = Room::new(256);
+            let mut store = mount(&mut medium, &mut room).unwrap();
+            let writes = store.device().written;
+            assert_eq!(readback::check(&mut store, &root, &digest, len as u64, &mut scratch, &mut data, || false), Err(dag::Error::NotFound));
+            assert_eq!(store.device().written, writes);
+        }
+    }
+}
