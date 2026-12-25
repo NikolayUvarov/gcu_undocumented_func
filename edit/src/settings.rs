@@ -27,6 +27,8 @@ pub struct Settings {
     pub indent: Indent,
     pub colours: bool,
     pub dark: bool,
+    /// Lines longer than the screen are shown in several rows (257-APP-0318).
+    pub wrap: bool,
     /// Done to a text when it is saved: blanks at the lines' ends dropped, the last line ended.
     pub trim: bool,
     pub end: bool,
@@ -39,18 +41,19 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    fn default() -> Self { Self { tab: 4, indent: Indent::Language, colours: true, dark: false, trim: false, end: false, texts: true, versions: true, places: true, keys: Keys::default(), macros: Vec::new() } }
+    fn default() -> Self { Self { tab: 4, indent: Indent::Language, colours: true, dark: false, wrap: false, trim: false, end: false, texts: true, versions: true, places: true, keys: Keys::default(), macros: Vec::new() } }
 }
 
 const TABS: [usize; 4] = [2, 3, 4, 8];
 const INDENTS: [Indent; 7] = [Indent::Language, Indent::Tab, Indent::Spaces(2), Indent::Spaces(3), Indent::Spaces(4), Indent::Spaces(6), Indent::Spaces(8)];
 
 /// The dialog's rows: the name in the text, what the dialog says, and what the text says of it.
-pub const ROWS: [(&str, &str, &str); 9] = [
+pub const ROWS: [(&str, &str, &str); 10] = [
     ("tab", "Width of a tab", "2, 3, 4 or 8"),
     ("indent", "Indentation of a new text", "by-language, tab, or a number of spaces: 2, 3, 4, 6, 8"),
     ("colours", "Colours of the languages", "on or off"),
     ("screen", "Colours of the screen", "blue or dark"),
+    ("long-lines", "Lines longer than the screen", "cut or wrapped"),
     ("trim", "Blanks at the ends of lines, at a save", "dropped or kept"),
     ("last-line", "A last line without its end, at a save", "ended or kept"),
     ("texts", "Texts not saved, for a crash", "kept or not-kept"),
@@ -67,10 +70,11 @@ impl Settings {
             1 => match self.indent { Indent::Language => String::from("by-language"), Indent::Tab => String::from("tab"), Indent::Spaces(n) => format!("{}", n) },
             2 => one(self.colours, "on", "off"),
             3 => one(self.dark, "dark", "blue"),
-            4 => one(self.trim, "dropped", "kept"),
-            5 => one(self.end, "ended", "kept"),
-            6 => one(self.texts, "kept", "not-kept"),
-            7 => one(self.versions, "kept", "not-kept"),
+            4 => one(self.wrap, "wrapped", "cut"),
+            5 => one(self.trim, "dropped", "kept"),
+            6 => one(self.end, "ended", "kept"),
+            7 => one(self.texts, "kept", "not-kept"),
+            8 => one(self.versions, "kept", "not-kept"),
             _ => one(self.places, "kept", "not-kept"),
         }
     }
@@ -89,10 +93,11 @@ impl Settings {
             1 => self.indent = match value { "by-language" => Indent::Language, "tab" => Indent::Tab, number => number.parse().ok().map(Indent::Spaces).filter(|one| INDENTS.contains(one))? },
             2 => self.colours = one("on", "off")?,
             3 => self.dark = one("dark", "blue")?,
-            4 => self.trim = one("dropped", "kept")?,
-            5 => self.end = one("ended", "kept")?,
-            6 => self.texts = one("kept", "not-kept")?,
-            7 => self.versions = one("kept", "not-kept")?,
+            4 => self.wrap = one("wrapped", "cut")?,
+            5 => self.trim = one("dropped", "kept")?,
+            6 => self.end = one("ended", "kept")?,
+            7 => self.texts = one("kept", "not-kept")?,
+            8 => self.versions = one("kept", "not-kept")?,
             _ => self.places = one("kept", "not-kept")?,
         }
         Some(())
@@ -105,10 +110,11 @@ impl Settings {
             1 => self.indent = INDENTS[next(INDENTS.iter().position(|&one| one == self.indent).unwrap_or(0), INDENTS.len())],
             2 => self.colours = !self.colours,
             3 => self.dark = !self.dark,
-            4 => self.trim = !self.trim,
-            5 => self.end = !self.end,
-            6 => self.texts = !self.texts,
-            7 => self.versions = !self.versions,
+            4 => self.wrap = !self.wrap,
+            5 => self.trim = !self.trim,
+            6 => self.end = !self.end,
+            7 => self.texts = !self.texts,
+            8 => self.versions = !self.versions,
             _ => self.places = !self.places,
         }
     }

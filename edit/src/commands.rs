@@ -14,7 +14,7 @@ pub const NAMES: [&[&str]; 7] = [
     &["undo", "redo", "cut", "copy", "paste", "select-all", "capitals", "small-letters", "one-more", "all-alike", "by-lines", "columns"],
     &["indent", "unindent", "comment", "duplicate", "delete-lines", "move-up", "move-down", "join", "sort", "sort-backwards", "unrepeat", "trim"],
     &["find", "find-next", "find-previous", "replace", "go-to-line", "find-in-files", "lines-found", "bracket"],
-    &["split", "other-pane", "next-file", "previous-file", "hex"],
+    &["split", "other-pane", "next-file", "previous-file", "hex", "wrap"],
     &["record", "play", "play-times", "play-to-end", "keep-macro", "macros"],
     &["tab-width", "overwrite", "syntax", "settings", "keys", "settings-text"],
 ];

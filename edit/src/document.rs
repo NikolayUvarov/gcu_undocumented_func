@@ -7,7 +7,8 @@ use crate::kept::Keeping;
 use crate::watch::{differs, Watched};
 use crate::lines::blanks;
 use crate::regex::{Regex, Replacement, Search};
-use crate::settings::Indent;
+use crate::rows::Row;
+use crate::settings::{Indent, Settings};
 use crate::tui::syntax::{self, Kind, Language, State};
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::string::String;
@@ -28,6 +29,10 @@ pub struct Document {
     pub(crate) by_word: Vec<u8>,
     pub top: usize,
     pub left: usize,
+    /// How many cells wide the rows are that long lines are shown in, as they were last drawn (257-APP-0318), and how far in the
+    /// first line shown its first row begins.
+    pub(crate) cells: Option<usize>,
+    pub(crate) row: usize,
     /// Its bytes are shown in place of the text (257-APP-0310).
     pub hex: Option<Hex>,
     pub path: String,
@@ -50,14 +55,14 @@ pub struct Document {
     pub(crate) settings: bool,
     pub(crate) indent: Indent,
     // The other pane's place while both show this file: the buffer's marks are its cursor, the other end of its selection and
-    // the start of its first line; whether it has a selection, its first column, and its bytes if it shows them.
-    other: Option<(bool, usize, Option<Hex>)>,
+    // the start of its first row; whether it has a selection, its first column, its bytes if it shows them, and its rows' width.
+    other: Option<(bool, usize, Option<Hex>, Option<usize>)>,
     // This pane's other cursors, while the other pane is drawn.
     aside: Vec<Spot>,
 }
 
 pub(crate) fn is_word(c: char) -> bool { c.is_alphanumeric() || c == '_' }
-fn after_tab(column: usize, tab: usize) -> usize { (column / tab + 1) * tab }
+pub(crate) fn after_tab(column: usize, tab: usize) -> usize { (column / tab + 1) * tab }
 /// Bytes of a line looked at together; in one that is longer the display column is kept from part to part.
 const BLOCK: usize = 1 << 10;
 /// What is longer than this without a break is not walked over as a word, nor kept as an indentation.
@@ -68,7 +73,7 @@ impl Document {
         let buffer = text.into();
         // The colours of a line go by all those before it: not known of a text that stays in its file.
         let syntax = syntax::for_path(path).filter(|_| !buffer.windowed());
-        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), placed: false, versioned: None, called: String::new(), settings: false, indent: Indent::Language, watched: Watched::default(), other: None, aside: Vec::new() };
+        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, cells: None, row: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), placed: false, versioned: None, called: String::new(), settings: false, indent: Indent::Language, watched: Watched::default(), other: None, aside: Vec::new() };
         if file.binary() { file.show_bytes(true); }
         file
     }
@@ -83,12 +88,12 @@ impl Document {
         let new = &text[start..text.len() - (self.buffer.len() - end)];
         // A place in what differs goes along with its line, if that is still there.
         let moved = |at: usize| if at >= end { at - end + start + new.len() } else if at < start { at } else { self.line_in(at, text, start).unwrap_or(at).min(start + new.len()) };
-        let first = self.hex.map_or_else(|| self.buffer.line_start(self.top), |hex| hex.top);
+        let first = self.hex.map_or_else(|| self.first(), |hex| hex.top);
         let (cursor, anchor, first) = (moved(self.cursor), self.anchor.map(moved), moved(first));
         self.alone();
         self.buffer.put(start, end, new, [self.cursor, cursor], false)?;
         (self.cursor, self.anchor, self.goal) = (cursor, anchor, None);
-        match &mut self.hex { Some(hex) => hex.top = first, None => { self.top = self.buffer.line_of(first); self.settle(); } }
+        match &mut self.hex { Some(hex) => hex.top = first, None => { self.show_from(first); self.settle(); } }
         Ok(true)
     }
     // Where the line that `at` is in stands in `text`, which is the same up to `same`: the nearest one of those after it.
@@ -125,21 +130,22 @@ impl Document {
 
     /// A second pane shows it from the same place, or no longer does.
     pub fn share(&mut self, shared: bool) {
-        self.other = shared.then_some((self.anchor.is_some(), self.left, self.hex));
+        self.other = shared.then_some((self.anchor.is_some(), self.left, self.hex, self.cells));
         self.aside = Vec::new();
         self.buffer.marks = if shared { self.marks() } else { Vec::new() };
     }
-    fn marks(&self) -> Vec<usize> { alloc::vec![self.cursor, self.anchor.unwrap_or(self.cursor), self.hex.map_or_else(|| self.buffer.line_start(self.top), |hex| hex.top)] }
+    fn marks(&self) -> Vec<usize> { alloc::vec![self.cursor, self.anchor.unwrap_or(self.cursor), self.hex.map_or_else(|| self.first(), |hex| hex.top)] }
     /// The other pane's place in turn with this one's. That pane has one cursor.
     pub fn turn(&mut self) {
-        let Some((selecting, left, hex)) = self.other else { return };
+        let Some((selecting, left, hex, cells)) = self.other else { return };
         self.buffer.close_group();
-        let own = (self.anchor.is_some(), self.left, self.hex);
+        let own = (self.anchor.is_some(), self.left, self.hex, self.cells);
         let marks = self.marks();
         let theirs = core::mem::replace(&mut self.buffer.marks, marks);
-        (self.cursor, self.anchor, self.top) = (theirs[0], selecting.then_some(theirs[1]), self.buffer.line_of(theirs[2]));
+        (self.cursor, self.anchor) = (theirs[0], selecting.then_some(theirs[1]));
+        self.show_from(theirs[2]);
         (self.left, self.goal, self.other) = (left, None, Some(own));
-        self.hex = hex;
+        (self.hex, self.cells) = (hex, cells);
         if let Some(hex) = &mut self.hex { hex.top = theirs[2]; }
         core::mem::swap(&mut self.more, &mut self.aside);
     }
@@ -152,7 +158,7 @@ impl Document {
     }
     // From the start of a line on to the byte `end`, or to the character that reaches past display column `column`: where that
     // is and in which column. Of a long line a place on the way is kept, one in each of two slots.
-    fn walked(&self, slot: usize, start: usize, end: usize, column: usize, tab: usize) -> (usize, usize) {
+    pub(crate) fn walked(&self, slot: usize, start: usize, end: usize, column: usize, tab: usize) -> (usize, usize) {
         let known = self.buffer.known[slot].get();
         let (mut at, mut col) = if known.start == start && known.tab == tab && known.at <= end && known.column <= column { (known.at, known.column) } else { (start, 0) };
         let mut block = [0; BLOCK + 3];
@@ -179,7 +185,17 @@ impl Document {
         self.walked(1, self.buffer.line_start(line), self.buffer.line_end(line), column, tab).0
     }
     /// The byte offset shown `x` cells across and `y` down.
-    pub fn shown_at(&self, x: usize, y: usize, tab: usize) -> usize { self.offset_at((self.top + y).min(self.buffer.line_count() - 1), self.left + x, tab) }
+    pub fn shown_at(&self, x: usize, y: usize, tab: usize) -> usize {
+        let Some(cells) = self.cells else { return self.offset_at((self.top + y).min(self.buffer.line_count() - 1), self.left + x, tab) };
+        self.in_row(&self.row_from(self.first(), y as isize, cells, tab), x, tab)
+    }
+    /// The line and the display column shown there, past the line's end too.
+    pub(crate) fn place_at(&self, x: usize, y: usize, tab: usize) -> (usize, usize) {
+        let Some(cells) = self.cells else { return ((self.top + y).min(self.buffer.line_count() - 1), self.left + x) };
+        let row = self.row_from(self.first(), y as isize, cells, tab);
+        let at = self.in_row(&row, x, tab);
+        (row.line, self.column_of(at, tab) + if row.goes_on { 0 } else { x.saturating_sub(self.cell(&row, at, tab)) })
+    }
 
     pub fn selection(&self) -> Option<(usize, usize)> {
         let anchor = self.anchor?;
@@ -215,7 +231,15 @@ impl Document {
         at
     }
 
+    /// So many lines down, or up, or rows of the screen where long lines have several.
     pub fn vertical(&mut self, lines: isize, select: bool, tab: usize) {
+        if let Some(cells) = self.cells {
+            let goal = self.goal.unwrap_or_else(|| self.cell(&self.row_from(self.cursor, 0, cells, tab), self.cursor, tab));
+            let at = self.in_row(&self.row_from(self.cursor, lines, cells, tab), goal, tab);
+            self.move_to(at, select);
+            self.goal = Some(goal);
+            return;
+        }
         let goal = self.goal.unwrap_or_else(|| self.column_of(self.cursor, tab));
         let line = (self.line() as isize + lines).clamp(0, self.buffer.line_count() as isize - 1) as usize;
         let at = self.offset_at(line, goal, tab);
@@ -431,52 +455,85 @@ impl Document {
         self.syntax.is_some_and(|language| self.state_at(language, line) != State::Normal)
     }
 
-    /// Draws the lines around the cursor in `area`, in the pane the keys go to (`active`) with the pair of the bracket at the
-    /// cursor; returns the cell the cursor is in.
-    pub fn draw(&mut self, grid: &mut Grid, area: Rect, tab: usize, colours: bool, active: bool, theme: &Theme) -> (usize, usize) {
-        if self.hex.is_some() { return self.draw_bytes(grid, area, active, theme); }
+    // The rows around the cursor, which stays in sight, and the cell it is in.
+    fn in_sight(&mut self, area: Rect, wrap: bool, tab: usize) -> (Vec<Row>, (usize, usize)) {
         let (width, height) = (area.w.max(1), area.h.max(1));
-        // The cursor stays in sight.
+        // The last column says that a line goes on.
+        self.cells = wrap.then(|| (width - 1).max(1));
+        if let Some(cells) = self.cells {
+            let own = self.row_from(self.cursor, 0, cells, tab);
+            let first = self.row_from(self.first(), 0, cells, tab).start.min(own.start).max(self.row_from(self.cursor, 1 - height as isize, cells, tab).start);
+            self.show_from(first);
+            self.left = 0;
+            let rows = self.rows_from(first, height, cells, tab);
+            let y = rows.iter().position(|row| row.start == own.start).unwrap_or(0);
+            return (rows, (self.cell(&own, self.cursor, tab).min(width - 1), y));
+        }
         let line = self.line();
-        self.top = self.top.min(line).max((line + 1).saturating_sub(height));
+        (self.top, self.row) = (self.top.min(line).max((line + 1).saturating_sub(height)), 0);
         let column = self.column_of(self.cursor, tab);
         self.left = self.left.min(column).max((column + 1).saturating_sub(width));
+        let rows = (self.top..self.buffer.line_count()).take(height).map(|line| {
+            let (start, end) = (self.buffer.line_start(line), self.buffer.line_end(line));
+            // From the first character in sight on, as many as the row can have.
+            let (start, column) = self.walked(1, start, end, self.left, tab);
+            Row { line, start, end, column, goes_on: false }
+        }).collect();
+        (rows, (column - self.left, line - self.top))
+    }
+
+    /// Draws the lines around the cursor in `area`, in the pane the keys go to (`active`) with the pair of the bracket at the
+    /// cursor; returns the cell the cursor is in.
+    pub fn draw(&mut self, grid: &mut Grid, area: Rect, settings: &Settings, active: bool, theme: &Theme) -> (usize, usize) {
+        if self.hex.is_some() { return self.draw_bytes(grid, area, active, theme); }
+        let tab = settings.tab;
+        let (rows, cursor) = self.in_sight(area, settings.wrap, tab);
         let (spots, several) = (self.spots(), self.several());
-        let language = self.syntax.filter(|_| colours);
+        let language = self.syntax.filter(|_| settings.colours);
         self.refresh();
         let bracket = self.bracket().filter(|_| active && !several && self.selection().is_none());
-        let pair = bracket.and_then(|at| Some([at, self.pair(at, self.top, self.top + height)?]));
+        let pair = bracket.and_then(|at| Some([at, self.pair(at, self.top, self.top + area.h.max(1))?]));
         let paired = Style::new(theme.panel.bg, theme.accent.fg);
         // The terminal shows one cursor: of several each is drawn.
         let standing = Style::new(theme.panel.bg, theme.panel.fg);
-        for row in 0..area.h {
-            let line = self.top + row;
-            if line >= self.buffer.line_count() { break; }
-            let (start, end) = (self.buffer.line_start(line), self.buffer.line_end(line));
-            let kinds = language.map(|l| { let whole = self.buffer.bytes(start, end); let mut kinds = alloc::vec![Kind::Text; whole.len()]; l.line(&whole, self.state_at(l, line), &mut kinds); kinds });
-            // From the first character in sight on, as many as the row can have.
-            let (begin, mut col) = self.walked(1, start, end, self.left, tab);
+        let mut coloured: Option<(usize, Vec<Kind>)> = None; // the line whose colours are known
+        for (y, row) in rows.iter().enumerate().take(area.h) {
+            let (start, end, y) = (self.buffer.line_start(row.line), row.end, area.y + y);
+            if let Some(l) = language.filter(|_| coloured.as_ref().is_none_or(|(line, _)| *line != row.line)) {
+                let whole = self.buffer.bytes(start, self.buffer.line_end(row.line));
+                let mut kinds = alloc::vec![Kind::Text; whole.len()];
+                l.line(&whole, self.state_at(l, row.line), &mut kinds);
+                coloured = Some((row.line, kinds));
+            }
+            let (begin, mut col) = (row.start, row.column);
             let bytes = self.buffer.bytes(begin, end.min(begin + 4 * (area.w + 1)));
             let mut i = 0;
-            let own: Vec<(usize, usize)> = spots.iter().map(Spot::range).filter(|&(from, to)| from <= end && to >= start).collect();
-            let cursors: Vec<usize> = spots.iter().filter(|_| several).map(|spot| spot.cursor).filter(|&at| at >= start && at <= end).collect();
+            let own: Vec<(usize, usize)> = spots.iter().map(Spot::range).filter(|&(from, to)| from <= end && to >= begin).collect();
+            let cursors: Vec<usize> = spots.iter().filter(|_| several).map(|spot| spot.cursor).filter(|&at| at >= begin && at <= end).collect();
             while i < bytes.len() && col < self.left + area.w {
                 let ((c, n), at) = (decode(&bytes, i), begin + i);
                 let next = if c == '\t' { after_tab(col, tab) } else { col + 1 };
                 let selected = own.iter().any(|&(from, to)| at >= from && at < to);
                 let style = if cursors.contains(&at) { standing } else if selected { theme.selected } else if pair.is_some_and(|pair| pair.contains(&at)) { paired } else if c == '\u{FFFD}' { theme.error }
-                            else { kinds.as_ref().map_or(theme.panel, |k| syntax::style(theme, k.get(at - start).copied().unwrap_or(Kind::Text))) };
+                            else { coloured.as_ref().map_or(theme.panel, |(_, k)| syntax::style(theme, k.get(at - start).copied().unwrap_or(Kind::Text))) };
                 for x in col.max(self.left)..next.min(self.left + area.w) {
                     let ch = if c == '\t' || x > col { ' ' } else if c.is_control() { '\u{FFFD}' } else { c };
-                    grid.put(area.x + x - self.left, area.y + row, ch, style);
+                    grid.put(area.x + x - self.left, y, ch, style);
                 }
                 (col, i) = (next, i + n);
+            }
+            if row.goes_on {
+                // A blank that hangs there is seen when it is selected or a cursor stands at it.
+                let x = area.x + area.w - 1;
+                let hung = Some(grid.get(x, y).style).filter(|style| col >= area.w && (*style == theme.selected || *style == standing));
+                if area.w > 1 { grid.put(x, y, '»', hung.unwrap_or(theme.dim)); }
+                continue;
             }
             // A selected line ending shows as one selected cell, and a cursor there as one too.
             if begin + i < end { continue; }
             let style = if cursors.contains(&end) { Some(standing) } else { own.iter().any(|&(from, to)| end >= from && end < to).then_some(theme.selected) };
-            if let Some(style) = style.filter(|_| col >= self.left && col < self.left + area.w) { grid.put(area.x + col - self.left, area.y + row, ' ', style); }
+            if let Some(style) = style.filter(|_| col >= self.left && col < self.left + area.w) { grid.put(area.x + col - self.left, y, ' ', style); }
         }
-        (area.x + column - self.left, area.y + line - self.top)
+        (area.x + cursor.0, area.y + cursor.1)
     }
 }
