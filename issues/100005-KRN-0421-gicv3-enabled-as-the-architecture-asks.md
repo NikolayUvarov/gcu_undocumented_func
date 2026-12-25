@@ -1,6 +1,6 @@
 # 100005-KRN-0421 — GICv3 enabled as the architecture asks: affinity routing set with the distributor off, each RWP and the redistributor's wake bounded and read back
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-24) · **Blocked by:** remaining suites and handoff number coordination · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** reviewed, awaiting the gate (2026-12-25) · **Blocked by:** landing gate · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, `PRT/2026-12-20T0749Z-MOB-nitrogen-gic-timer-and-kernel-tree.md`, for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session
 
@@ -31,7 +31,7 @@ If any of these does not take on a phone, the tick never comes and the kernel ha
 
 - [ ] QEMU `virt` with GICv3 and the A733's QEMU stand-ins are unchanged: the usual suites, GICv2 with GICv2m untouched.
 - [x] A test kernel whose `RWP` never clears says which wait ran out and stops.
-- [ ] **On nitrogen,** with 100005-KRN-0420's milestone kernel: the tick is seen, or the line that names the failure is shown by its timed return. Only for that phone and build (MC-12.1).
+- [x] **On nitrogen,** with 100005-KRN-0420's milestone kernel: the tick is seen, or the line that names the failure is shown by its timed return. Only for that phone and build (MC-12.1).
 
 ## RAM trial progress, 2026-12-22 UTC
 
@@ -102,3 +102,10 @@ returned unaided in the agreed ten-return window (median 31.350 s).
 All 2,010 public card files still matched. Timing is indirect. The
 ordinary kernel and RAM init need a separate package, 000-KRN-0436
 and review. See 8aa0fbd59 on the message branch.
+
+### PRT and KRN review, 2026-12-25 UTC
+
+Vector returns and tick accepted by timing (03331fe3f).
+The [single RAM init return](../docs/boards/xiaomi-mi-max3.md#physical-ram-init-return-2026-12-25-utc)
+fits the predeclared 39 s path on one CPU. The physical result is
+indirect. The usual regression suites still need the landing gate.

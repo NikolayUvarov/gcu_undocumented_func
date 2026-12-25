@@ -2290,3 +2290,9 @@ data. The ADB shell could see the fb0 symlink but access to
 not identify an inherited plane, format, stride or physical address
 at MIND entry. Do not write into the display reservation on that
 basis.
+
+PRT and KRN accepted this indirect observation in 03331fe3f.
+For subsequent trials use CLOCK_MONOTONIC_RAW as the primary
+clock and UTC as the cross-check. Keep the same delay plus
+3.5 to 5.9 s windows. The recorded 2026-12-24 and 2026-12-25
+results retain their original primary clock.

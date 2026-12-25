@@ -90,8 +90,7 @@ separate from the virtual board.
 In the [one physical pre-IRQ trial](../../boards/xiaomi-mi-max3.md#physical-return-from-the-pre-irq-package-2026-12-23-utc),
 FASTBOOT accepted a RAM boot. Android returned on a new boot, with
 16.371 s estimated to its kernel start. Both reasons were `bootloader`.
-The reset location, interrupt delivery and task execution on this phone
-remain unverified.
+That run did not establish the reset location, interrupt delivery or task execution.
 
 The [packaged timer tests](../../boards/xiaomi-mi-max3.md#handset-package-checks-2026-12-23-utc)
 at 4a4e40c56 selected the 18 s reset for a polled tick and the 30 s
@@ -106,6 +105,13 @@ The physical [vector](../../boards/xiaomi-mi-max3.md#physical-vector-trial-on-ni
 and [shifted control](../../boards/xiaomi-mi-max3.md#shifted-vector-control-on-nitrogen-2026-12-24-utc)
 returned to Android in their respective time windows. This is indirect
 evidence for the vector path. For the [round 260 RAM task](../../boards/xiaomi-mi-max3.md#round-260-ram-init-candidate-2026-12-25-utc)
-at 87e8f5693, EL0, waits, fault paths and restart selection were
-observed only under QEMU. Disabling PPI 27 in idle prevented the timed
-restart. This configuration has no independent recovery timer.
+at 87e8f5693, QEMU covered the EL0 waits and injected faults.
+Disabling PPI 27 in idle prevented the timed restart. This
+configuration has no independent recovery timer.
+
+In the [one physical RAM trial](../../boards/xiaomi-mi-max3.md#physical-ram-init-return-2026-12-25-utc)
+on nitrogen, both clocks placed Android's return in the window
+for the 39 s path. This is indirect evidence of one CPU reaching
+the EL0 task, its checked waits and restart request. Timing alone
+cannot locate the reset or rule out a different reset at the same
+delay. No claim about other CPUs, a display, storage or independent boot.

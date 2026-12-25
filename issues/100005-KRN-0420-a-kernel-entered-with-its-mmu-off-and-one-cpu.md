@@ -1,6 +1,6 @@
 # 100005-KRN-0420 — A kernel entered at EL1 with its MMU off, no more CPUs than BootInfo names, and a test kernel's timed PSCI return at a milestone
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** remaining suites and handoff number coordination · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** reviewed, awaiting the gate (2026-12-25) · **Blocked by:** landing gate · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, for 100005-MOB-0083 (see [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md)) · **Recorded:** 2026-12-20, by the kernel session
 
@@ -29,7 +29,7 @@
 - [ ] **QEMU `virt`,** entered with the MMU off (a raw loader, as `tools/nitrogen_probe/test_virt_entry.py`), reaches init. The usual suites, entered by UEFI, are unchanged.
 - [x] **CPUs:** with `cpu_count` 1 and a four-CPU tree, one CPU runs and the line says so. With `cpu_count` 4, all four run.
 - [x] **The milestone test kernel** resets by PSCI at its time on QEMU, with interrupts never enabled.
-- [ ] The kernel budget is recounted, and its entry is reviewed by KRN.
+- [x] The kernel budget is recounted, and its entry is reviewed by KRN.
 
 ## RAM trial progress, 2026-12-22 UTC
 
@@ -63,3 +63,10 @@ returned to Android. The 22.394 s median fits the polling interval for
 PPI 19. Vector delivery remains untested. All original card file hashes
 matched. Two new empty Android-directory files failed strict inventory
 equality. No flash or second timer attempt was made.
+
+### PRT and KRN review, 2026-12-25 UTC
+
+KRN accepted the 135-line budget increase (03331fe3f).
+The [single RAM init return](../docs/boards/xiaomi-mi-max3.md#physical-ram-init-return-2026-12-25-utc)
+fits the predeclared 39 s path on one CPU. The physical result is
+indirect. The usual regression suites still need the landing gate.
