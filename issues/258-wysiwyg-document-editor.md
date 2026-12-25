@@ -1,6 +1,6 @@
 # 258 — A WYSIWYG document editor
 
-**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** open · **Blocked by:** scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md), stage 1) for the graphical view · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-4.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** open · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-4.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-10-23, at the maintainer's request: the editor in two variants, a text one ([257](../issues-done/257-full-text-editor.done)) and a WYSIWYG one. This is the WYSIWYG one.
 
@@ -44,7 +44,7 @@
 
 - The page laid out with its margins, fonts and sizes.
   - Line breaking (UAX #14) and hyphenation for Russian and English.
-  - Scalable fonts and shaping, shared with 256's text stack.
+  - Scalable fonts and shaping, shared with 256's text stack: in libmind since 2026-12-25 ([256-APP-0324](../issues-done/256-APP-0324-scalable-fonts-in-libmind.done)).
 - **Views:** a zoom and a page view, a continuous view.
 - **Rulers** for indents and tab stops; the cursor and the selection in pixels; the mouse.
 - **Images** placed inline or floated, resized by their handles.
