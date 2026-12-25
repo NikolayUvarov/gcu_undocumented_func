@@ -1,6 +1,6 @@
 # 000-LNK-0064 — `linuxrt`: Rattle's Linux programs as MIND applications, translated in their own task — done
 
-**Type:** runtime, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-22) · **Blocked by:** [000-KRN-0430](000-KRN-0430-linux-programs-under-a-runtime-in-their-own-task.done) (ABI 56), [000-KRN-0431](../issues-done/000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.done) (ABI 55), 264-KRN-0358 (760b80c89) and 800-LNK-0062 (Rattle's setup script and knowledge/29), none landed yet · **Roadmap:** — (the maintainer, 2026-12-21: «начинай linuxrt») · **Constitution:** MC-1.7, MC-3.1, MC-3.3, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.9
+**Type:** runtime, tests · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-22) · **Blocked by:** [000-KRN-0430](000-KRN-0430-linux-programs-under-a-runtime-in-their-own-task.done) (ABI 56), [000-KRN-0431](../issues-done/000-KRN-0431-lazy-zero-pages-for-large-bss-and-anonymous-ranges.done) (ABI 55), 264-KRN-0358 (760b80c89) and 800-LNK-0062 (Rattle's setup script and knowledge/29), all in `main` · **Roadmap:** — (the maintainer, 2026-12-21: «начинай linuxrt») · **Constitution:** MC-1.7, MC-3.1, MC-3.3, MC-3.13, MC-12.1, MC-12.2, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -37,7 +37,7 @@ Rattle (knowledge/29) builds proved programs only as static-pie Linux x86-64 exe
 
 ## Resolution
 
-On `claude/000-LNK-0064-linuxrt`, stacked on 000-KRN-0430 and 000-KRN-0431 and merging 800-LNK-0062. None of them is landed yet, and 264-KRN-0358 (760b80c89) is under all of them.
+On `claude/000-LNK-0064-linuxrt`, on `main` e586c2da8 (round 258), which holds 000-KRN-0430, 000-KRN-0431, 264-KRN-0358, 000-KRN-0433 and 800-LNK-0062.
 
 - **Code:**
   - `linuxrt/`;
