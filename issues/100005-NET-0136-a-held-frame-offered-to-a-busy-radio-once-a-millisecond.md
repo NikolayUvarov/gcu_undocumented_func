@@ -1,6 +1,6 @@
 # 100005-NET-0136 — A held frame is offered to a busy FullMAC radio at most once a millisecond
 
-**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P2 · **Status:** host and board criteria met on the MOB branch (2026-12-24), network suites pending · **Blocked by:** 100005-NET-0135 network rerun · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
+**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P2 · **Status:** criteria met on MOB branch, awaiting landing (2026-12-25) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
 
 **Asked by:** MOB, `NET/2026-12-24T0508Z-MOB-a128-counts-on-air.md` on `internal-dev-messages`
 
@@ -56,3 +56,10 @@ There is no measured CPU or throughput gain. NET reviewed the
 implementation in 4a23d0114 and requested no further matched runs.
 See the [board evidence](../docs/boards/poco-c40-usb-relay.md#b129-retry-bound-2026-12-24).
 The outstanding long completion times belong to 100005-MOB-0057.
+
+### Network checks, 2026-12-25 UTC
+
+Both net suites passed on 938389c72. See
+[100005-NET-0135](100005-NET-0135-a-frame-a-fullmac-radio-did-not-take-is-said.md#network-checks-2026-12-25-utc)
+for the x86 Hub timeout and separate rerun. The B129 measurement
+still sets only an upper bound on saved offers.

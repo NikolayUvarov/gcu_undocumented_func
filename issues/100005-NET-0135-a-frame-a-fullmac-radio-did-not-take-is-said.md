@@ -1,6 +1,6 @@
 # 100005-NET-0135 — A frame a FullMAC radio did not take is said to the stack, and one lost while held is counted
 
-**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-24, host cases and A128 and A132 counts matched, final network suites open) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
+**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P1 · **Status:** criteria met on MOB branch, awaiting landing (2026-12-25) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
 
 **Asked by:** MOB, `NET/2026-12-24T0348Z-MOB-poco-b125-fullmac-send.md` on `internal-dev-messages`, for 100005-MOB-0065 and [100005-NET-0132](100005-NET-0132-a-lost-lease-said.md)
 
@@ -22,7 +22,7 @@
 ## Acceptance criteria
 
 - [x] `tests/wlan_fullmac_host.rs`: each answer of the radio to a frame sent at once and to a held one, a full queue, `Gone` in the middle of a flush, and no frame sent twice.
-- [ ] The `net` suite passes on x86-64 and aarch64. Its radio is a SoftMAC one, so the FullMAC path rests on the host tests and the board.
+- [x] The `net` suite passes on x86-64 and aarch64. Its radio is a SoftMAC one, so the FullMAC path rests on the host tests and the board.
 - [x] On the POCO: the stack's count of frames taken agrees with what the driver says it took over the same time, but for the held ones dropped later, which `wlan` counts.
 
 ## Related
@@ -72,3 +72,21 @@ private USB recovery log SHA-256
 
 NET confirmed the x86 late-TPM test race (internal-dev-messages
 66411bcf8, 801-NET-0137). The interrupted rerun does not count as a pass.
+
+### Network checks, 2026-12-25 UTC
+
+Tested 938389c72 after bringing in 801-NET-0137. The WLAN builds
+for both targets passed, as did 24 FullMAC, four seen and four
+auto host tests. On acc1 the AArch64 build and network, TLS and
+Effector group passed (QEMU 8.2.2, 2,549 s for the group).
+
+On LEG9 (QEMU 8.2.2, four vCPUs) the interrupted x86 group was
+started again. The rerun passed net, TLS including the late TPM
+case, and Effector. It then failed in hub_check after 2,882 s for
+the group. The new window was logged with an empty title, followed
+by TITLE 3 "improve". The check expected the title on the opening
+line. See 000-APP-0334 and LNK's 3cd8791b8. Both hub and hubupdate
+then passed separately on the same build without changes. The
+combined invocation remains a failure. The net criterion passed
+on both architectures. These guests exercise SoftMAC. A132 and
+the host fixtures above cover the FullMAC path.
