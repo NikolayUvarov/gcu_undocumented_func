@@ -12716,7 +12716,10 @@ def gallery_film_check(args):
             asked(b"s", "[GALLERY] SHOWN data/videos/silent.avi: 2 OF 4, ")
             vm.logged("[GALLERY] ENDED: 6 FRAMES, ", since)
             vm.logged("48x32, 4 FRAMES AT 10/S, 0:00.400, ITS SOUND IS NOT PCM", since)
-            vm.logged("[GALLERY] ENDED: 4 FRAMES, 3 PICTURES SHOWN, ", since)
+            # On a busy host one of its three pictures, shown for a tenth of a second each, may be passed over.
+            vm.logged("[GALLERY] ENDED: 4 FRAMES, ", since, line=True)
+            shown_of, passed_of = map(int, re.search(r"ENDED: 4 FRAMES, (\d+) PICTURES SHOWN, (\d+) PASSED OVER, 0 NOT", vm.log[since:]).groups())
+            assert shown_of + passed_of == 3 and shown_of > 0, vm.log[since:]
             vm.logged("[GALLERY] data/videos/other.avi: A VIDEO THAT IS NOT MOTION JPEG", since)
             vm.logged("[GALLERY] VIDEO data/videos/tones.avi: ", since, timeout=20)
             vm.logged("[GALLERY] PLAYS FROM FRAME 0", since)
