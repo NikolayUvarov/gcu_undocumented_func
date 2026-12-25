@@ -34,7 +34,11 @@
 /// server holds up no other session, its owner's included. `send`, `receive` and `export` answer `again` until the
 /// handshake is done. The `connect` calls of 1.x are gone: a 1.x client is refused (a client of another major).
 /// `libmind`'s `mind::tls` keeps the waiting shape for a program that wants it, on the program's side.
-package mind:tls@2.0.0;
+///
+/// 2.1 (000-NET-0142): nor does `send` wait for a peer that takes nothing. 2.0 did, for up to 5 s, all other sessions
+/// with it, and then failed. What TCP does not take at once stays in the session, up to 4 KiB and one record more, and
+/// goes out by itself; with more held, `send` answers `again`, and how long that may go on is the client's to say.
+package mind:tls@2.1.0;
 
 interface tls {
     /// Why a request failed. `certificate`: the server certificate is not valid for the name or not trusted;
@@ -57,11 +61,14 @@ interface tls {
     /// `certificate`, `handshake` and the others of 1.x when it failed. How it went is answered again until `close`;
     /// a failed session holds no connection.
     connected: func(session: u32) -> result<peer, error>;
-    /// Encrypts and sends `data`; returns how many bytes were taken.
+    /// Encrypts and sends `data`; returns how many bytes were taken: all, or `again` while the session holds more than
+    /// 4 KiB that TCP has not taken (2.1).
     send: func(session: u32, data: bytes<4096>) -> result<u32, error>;
     /// Up to `length` decrypted bytes. Error again: nothing yet; closed: the peer closed and everything was read.
     receive: func(session: u32, length: u32) -> result<bytes<4096>, error>;
-    /// Sends close_notify, closes the connection and frees the session and the lent flow.
+    /// Sends close_notify, closes the connection and frees the session and the lent flow. What the session still holds
+    /// goes out first, for 10 s at most (2.1): the answer waits for it, unless the session was accepted, and nothing
+    /// waits after a `send` answered `again`: its client gave up.
     close: func(session: u32) -> result<_, error>;
     /// The device certificate (DER), from the key service.
     certificate: func() -> result<bytes<512>, error>;

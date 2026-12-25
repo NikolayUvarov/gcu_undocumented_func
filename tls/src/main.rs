@@ -9,7 +9,8 @@
 // chain for the device key), its handshake taken as far as the peer's bytes allow at each call, so no peer is waited
 // for. 1.4 (111-NET-0073): a client session may offer one application protocol (ALPN), and any established session's
 // client may derive keying material from its exporter (`exporter.rs`). 2.0 (801-NET-0110): a client's connection is
-// started and taken a step at each `connected`, TCP included (socket.wit 2.13), so no call waits for a peer.
+// started and taken a step at each `connected`, TCP included (socket.wit 2.13), so no call waits for a peer. 2.1
+// (000-NET-0142): nor does `send`: what TCP does not take is held (`held.rs`) and given to it from the loop.
 // Random bytes come from RDRAND only: without it
 // every connection is refused. Holds: an RTC client (slot 2,
 // certificate times), a VFS client (slot 3, the root store and the server's chain), the key service's signer client (slot 4).
@@ -17,6 +18,7 @@ extern crate alloc;
 
 mod device;
 mod exporter;
+mod held;
 mod pem;
 mod pinned;
 mod provider;
@@ -50,7 +52,8 @@ const PER_CLIENT: usize = 8; // of one client (1.3)
 const SERVER_FILE: &str = "tlsserver.pem"; // the server's chain, when not the device certificate alone (1.3)
 const HANDSHAKE_MS: u64 = 10_000; // longest a served handshake takes from its accept (1.3)
 const CHUNK: usize = 4096; // largest send or receive (idl/tls.wit)
-const IDLE_MS: u64 = 5000; // longest wait for the peer in send, receive and close
+const CLOSE_MS: u64 = 10_000; // longest a closed session's last bytes wait for TCP (2.1)
+const LOOK_MS: u64 = 1000; // the loop's look at ended processes and late handshakes
 const PLAIN_MAX: usize = 64 * 1024; // decrypted bytes held for a client before the socket is read again
 
 /// The key log of one connection: its exporter secret alone (1.4).
@@ -97,17 +100,18 @@ fn broken(id: u32, failure: Failure) -> Error {
 }
 
 /// The TCP connection under a session.
-struct Link { flow: Endpoint, socket: u32, eof: bool }
+struct Link { flow: Endpoint, socket: u32, eof: bool, held: held::Held }
 
 impl Link {
-    fn transmit(&mut self, mut data: &[u8], deadline: u64) -> Result<(), Error> {
-        while !data.is_empty() {
-            let taken = flow(socket::tcp_send(self.flow, self.socket, &data[..data.len().min(CHUNK)]))? as usize;
-            data = &data[taken.min(data.len())..];
-            if taken == 0 { if now() > deadline { return Err(Error::Timeout); } mind::time::sleep(2); }
-        }
-        Ok(())
+    fn new(flow: Endpoint, socket: u32) -> Self { Self { flow, socket, eof: false, held: held::Held::new() } }
+
+    // Gives TCP what is held, as much as it takes now; whether nothing is held any more.
+    fn flush(&mut self) -> Result<bool, Error> {
+        let (endpoint, socket) = (self.flow, self.socket);
+        self.held.give(CHUNK, |piece| flow(socket::tcp_send(endpoint, socket, piece)).map(|n| n as usize))
     }
+
+    fn transmit(&mut self, sealed: &[u8]) -> Result<(), Error> { self.held.put(sealed); self.flush().map(drop) }
 
     // Appends what has arrived to `incoming`; false when nothing has.
     fn fill(&mut self, incoming: &mut Vec<u8>) -> Result<bool, Error> {
@@ -141,6 +145,10 @@ struct Listener { socket: u32, config: Arc<ServerConfig> }
 /// An accepted session's handshake (1.3): the peer, when it must be done, and how it went once it is over.
 struct Serving { address: u32, port: u16, until: u64, outcome: Option<Result<Peer, Error>> }
 
+/// A closed session whose last bytes TCP has not taken (2.1): until when they may wait, and the client's call when its
+/// answer waits for them.
+struct Closing { until: u64, call: Option<wire::Call> }
+
 /// A client connection started (2.0, 801-NET-0110): what its log line says of the server, the protocol it offers,
 /// when it must be done, whether TCP is set up, and how it went once it is over.
 struct Opening { name: String, how: &'static str, unmatched: &'static str, pinned: bool, alpn: Option<String>, until: u64, tcp: bool,
@@ -151,12 +159,13 @@ struct Session {
     conn: Option<Conn>, link: Option<Link>, device: Option<Arc<device::Device>>, secret: Option<Arc<exporter::Secret>>,
     incoming: Vec<u8>, outgoing: Vec<u8>, plain: VecDeque<u8>, peer_closed: bool,
     listener: Option<Listener>, serving: Option<Serving>, opening: Option<Opening>,
+    refused: bool, closing: Option<Closing>, // the last `send` was not taken (2.1)
 }
 
 // One state of a connection of either side handled: what it gave, whether `write` went out (once the connection can
 // take application data), and how many bytes of the records it was given are used.
 fn handle<D>(status: UnbufferedStatus<'_, '_, D>, link: &mut Link, outgoing: &mut Vec<u8>, plain: &mut VecDeque<u8>, peer_closed: &mut bool,
-             write: Option<Write>, deadline: u64) -> (Result<Step, Failure>, bool, usize) {
+             write: Option<Write>) -> (Result<Step, Failure>, bool, usize) {
     let UnbufferedStatus { mut discard, state } = status;
     let mut wrote = false;
     let result = match state {
@@ -185,7 +194,7 @@ fn handle<D>(status: UnbufferedStatus<'_, '_, D>, link: &mut Link, outgoing: &mu
             }
         }
         Ok(ConnectionState::TransmitTlsData(data)) => {
-            let sent = link.transmit(outgoing, deadline);
+            let sent = link.transmit(outgoing);
             outgoing.clear();
             data.done();
             sent.map(|()| Step::Progress).map_err(Failure::Client)
@@ -199,7 +208,7 @@ fn handle<D>(status: UnbufferedStatus<'_, '_, D>, link: &mut Link, outgoing: &mu
                 Some(Write::CloseNotify) => traffic.queue_close_notify(&mut buffer),
             };
             match encrypted {
-                Ok(n) => { wrote = write.is_some(); link.transmit(&buffer[..n], deadline).map(|()| Step::Ready).map_err(Failure::Client) }
+                Ok(n) => { wrote = write.is_some(); link.transmit(&buffer[..n]).map(|()| Step::Ready).map_err(Failure::Client) }
                 Err(_) => Err(Failure::Client(Error::Closed)),
             }
         }
@@ -211,26 +220,29 @@ fn handle<D>(status: UnbufferedStatus<'_, '_, D>, link: &mut Link, outgoing: &mu
 impl Session {
     fn new(id: u32, owner: u64, flow: usize) -> Box<Session> {
         Box::new(Session { id, owner, flow, conn: None, link: None, device: None, secret: None, incoming: Vec::new(), outgoing: Vec::new(), plain: VecDeque::new(),
-                           peer_closed: false, listener: None, serving: None, opening: None })
+                           peer_closed: false, listener: None, serving: None, opening: None, refused: false, closing: None })
     }
 
+    // Bytes sealed that TCP has not taken (2.1).
+    fn holds(&self) -> usize { self.link.as_ref().map_or(0, |l| l.held.len()) }
+
     // One state of the connection handled; `write` is done when the connection can take application data (the bool).
-    fn step(&mut self, write: Option<Write>, deadline: u64) -> Result<(Step, bool), Failure> {
+    fn step(&mut self, write: Option<Write>) -> Result<(Step, bool), Failure> {
         let (Some(conn), Some(link)) = (self.conn.as_mut(), self.link.as_mut()) else { return Err(Error::Invalid.into()) };
         let (incoming, outgoing, plain, closed) = (&mut self.incoming, &mut self.outgoing, &mut self.plain, &mut self.peer_closed);
         let (result, wrote, discard) = match conn {
-            Conn::Client(c) => handle(c.process_tls_records(&mut incoming[..]), link, outgoing, plain, closed, write, deadline),
-            Conn::Server(s) => handle(s.process_tls_records(&mut incoming[..]), link, outgoing, plain, closed, write, deadline),
+            Conn::Client(c) => handle(c.process_tls_records(&mut incoming[..]), link, outgoing, plain, closed, write),
+            Conn::Server(s) => handle(s.process_tls_records(&mut incoming[..]), link, outgoing, plain, closed, write),
         };
         incoming.drain(..discard.min(incoming.len()));
         result.map(|step| (step, wrote))
     }
 
     // Handles states until the connection waits for the peer or for application data; `write` goes out on the way.
-    fn pump(&mut self, mut write: Option<Write>, deadline: u64) -> Result<(Step, bool), Failure> {
+    fn pump(&mut self, mut write: Option<Write>) -> Result<(Step, bool), Failure> {
         let mut wrote = false;
         for _ in 0..256 {
-            let (step, done) = self.step(write, deadline)?;
+            let (step, done) = self.step(write)?;
             if done { write = None; wrote = true; }
             if step != Step::Progress { return Ok((step, wrote)); }
         }
@@ -240,20 +252,23 @@ impl Session {
     // Reads what has arrived and decrypts it into `plain`, up to PLAIN_MAX: what the client has not taken yet stays in
     // the stack's receive window, so a slow client slows the sender instead of filling this service's memory.
     fn poll(&mut self) -> Result<Step, Failure> {
-        let deadline = now() + IDLE_MS;
+        // A flow that takes nothing any more says so to `send`; what has arrived is read all the same.
+        if let Some(link) = self.link.as_mut() { let _ = link.flush(); }
         loop {
-            if self.plain.len() >= PLAIN_MAX { return Ok(Step::Progress); }
+            // Nor is a peer read further that asks for answers and takes none (2.1).
+            if self.plain.len() >= PLAIN_MAX || self.link.as_ref().is_some_and(|l| l.held.crowded()) { return Ok(Step::Progress); }
             let more = match (self.link.as_mut(), &mut self.incoming) { (Some(link), incoming) => link.fill(incoming)?, _ => return Err(Error::Invalid.into()) };
-            let (step, _) = self.pump(None, deadline)?;
+            let (step, _) = self.pump(None)?;
             if !more || step == Step::Closed { return Ok(step); }
         }
     }
 
     // An accepted session's handshake taken as far as the bytes that have arrived allow (1.3): whether it is done.
-    fn advance(&mut self, until: u64) -> Result<bool, Failure> {
+    fn advance(&mut self) -> Result<bool, Failure> {
+        if let Some(link) = self.link.as_mut() { link.flush()?; }
         loop {
             let more = match (self.link.as_mut(), &mut self.incoming) { (Some(link), incoming) => link.fill(incoming)?, _ => return Err(Error::Invalid.into()) };
-            let (step, _) = self.pump(None, until)?;
+            let (step, _) = self.pump(None)?;
             match self.conn.as_ref() { Some(conn) if !conn.state().is_handshaking() => return Ok(true), Some(_) => {}, None => return Err(Error::Invalid.into()) }
             if step == Step::Closed || self.link.as_ref().is_some_and(|l| l.eof) { return Err(Error::Closed.into()); }
             if !more { return Ok(false); }
@@ -263,9 +278,7 @@ impl Session {
     // A started client connection taken as far as the network and the peer allow (2.0): whether it is done. TCP is
     // asked, not waited for; then the handshake goes as far as the bytes that have arrived.
     fn opened(&mut self) -> Result<bool, Failure> {
-        let opening = self.opening.as_ref().ok_or(Error::Invalid)?;
-        let until = opening.until;
-        if !opening.tcp {
+        if !self.opening.as_ref().ok_or(Error::Invalid)?.tcp {
             let link = self.link.as_ref().ok_or(Error::Invalid)?;
             match flow(socket::tcp_opened(link.flow, link.socket)) {
                 Ok(()) => if let Some(opening) = self.opening.as_mut() { opening.tcp = true },
@@ -273,11 +286,11 @@ impl Session {
                 Err(error) => return Err(error.into()),
             }
         }
-        self.advance(until)
+        self.advance()
     }
 }
 
-struct Service { provider: Arc<CryptoProvider>, sessions: Vec<Box<Session>>, next: u32 }
+struct Service { provider: Arc<CryptoProvider>, sessions: Vec<Box<Session>>, next: u32, turned: u64, wait: u64 }
 
 // The suite and group a connection agreed on (IANA numbers).
 fn negotiated(conn: &Conn) -> (u16, u16) {
@@ -299,7 +312,7 @@ fn roots() -> (RootCertStore, usize) {
 
 impl Service {
     fn session(&mut self, id: u32, pid: u64) -> Result<&mut Session, Error> {
-        self.sessions.iter_mut().find(|s| s.id == id && s.owner == pid).map(|s| &mut **s).ok_or(Error::NotFound)
+        self.sessions.iter_mut().find(|s| s.id == id && s.owner == pid && s.closing.is_none()).map(|s| &mut **s).ok_or(Error::NotFound)
     }
 
     // Whether client `pid` may have one more session: 16 in all, 8 of one client.
@@ -360,7 +373,7 @@ impl Service {
                 return Err(Error::Handshake);
             }
         };
-        session.link = Some(Link { flow: endpoint, socket, eof: false });
+        session.link = Some(Link::new(endpoint, socket));
         session.conn = Some(Conn::Client(conn));
         session.device = device;
         session.secret = Some(secret);
@@ -440,7 +453,12 @@ impl Service {
         let session = self.session(id, pid)?;
         if session.conn.is_none() { return Err(Error::Invalid); }
         let _ = session.poll();
-        match session.pump(Some(Write::Data(data)), now() + IDLE_MS) {
+        // What TCP has not taken is held; with a record of it still here the client asks again (2.1), and waits as long as it wants.
+        let Some(link) = session.link.as_mut() else { return Err(Error::Invalid) };
+        link.flush()?;
+        session.refused = !link.held.room();
+        if session.refused { return Err(Error::Again); }
+        match session.pump(Some(Write::Data(data))) {
             Ok((_, true)) => Ok(data.len() as u32),
             Ok((Step::Closed, _)) => Err(Error::Closed),
             Ok(_) => Err(Error::Again),
@@ -466,16 +484,61 @@ impl Service {
         }
     }
 
-    // Frees session `index`: close_notify if it can still be sent, the TCP connection or the listening socket, the
-    // lent flow.
-    fn end(&mut self, index: usize) {
-        let mut session = self.sessions.swap_remove(index);
+    // Closes session `index`: close_notify if it can still be sent, after what TCP has not taken yet; both go out from the
+    // loop, for CLOSE_MS at most. The client's answer waits for them, as its flow may end with it. A served session's does
+    // not: its program has other peers. A client whose last `send` was not taken has given up: nothing waits.
+    fn end(&mut self, index: usize, mut call: Option<wire::Call>) {
+        let session = &mut self.sessions[index];
         // No close_notify on a connection TCP has not set up (2.0): there is nothing to send it on.
         let unopened = session.opening.as_ref().is_some_and(|o| !o.tcp);
-        if session.conn.is_some() && !unopened { let _ = session.pump(Some(Write::CloseNotify), now() + IDLE_MS); }
+        let whole = session.conn.is_some() && !unopened && !session.refused && session.pump(Some(Write::CloseNotify)).is_ok();
+        if whole && session.holds() > 0 {
+            let served = session.serving.is_some();
+            if served { if let Some(call) = call.take() { let _ = api::reply_close(call, Ok(())); } }
+            if call.as_mut().is_none_or(|c| c.defer().is_ok()) {
+                session.closing = Some(Closing { until: now() + CLOSE_MS, call });
+                return;
+            }
+        }
+        self.free(index, call);
+    }
+
+    // Frees session `index`: the TCP connection or the listening socket, the lent flow; then its client's `close` is answered.
+    fn free(&mut self, index: usize, call: Option<wire::Call>) {
+        let mut session = self.sessions.swap_remove(index);
         if let Some(link) = session.link.take() { let _ = socket::close(link.flow, link.socket); }
         if let Some(listener) = session.listener.take() { let _ = socket::close(Endpoint(session.flow), listener.socket); }
         let _ = ipc::drop_cap(session.flow);
+        if let Some(call) = call.or(session.closing.take().and_then(|c| c.call)) { let _ = api::reply_close(call, Ok(())); }
+    }
+
+    // Gives TCP what the sessions hold and frees the closed ones with nothing left or past their time (2.1). How long the
+    // loop may wait for a request: a peer that takes nothing is asked again after 2 ms at first, after 20 ms at last.
+    fn turn(&mut self) -> u64 {
+        if !self.sessions.iter().any(|s| s.holds() > 0) { self.wait = 2; return LOOK_MS; }
+        let at = now();
+        if at < self.turned + self.wait { return self.turned + self.wait - at; }
+        let (mut index, mut moved) = (0, false);
+        while let Some(session) = self.sessions.get_mut(index) {
+            let before = session.holds();
+            if before > 0 {
+                let Some(link) = session.link.as_mut() else { break };
+                // A connection that takes nothing any more: the client's next call says so.
+                if link.flush().is_err() { link.held = held::Held::new(); }
+                let after = session.holds();
+                moved |= after != before;
+                if let Some(until) = session.closing.as_ref().map(|c| c.until) {
+                    if after > 0 && at > until {
+                        mind::println!("[TLS] SESSION {} OF PID {}: CLOSED, {} BYTES NOT TAKEN BY TCP IN {} MS", session.id, session.owner, after, CLOSE_MS);
+                    }
+                    if after == 0 || at > until { self.free(index, None); continue; }
+                }
+            }
+            index += 1;
+        }
+        self.turned = at;
+        self.wait = if moved { 2 } else { (self.wait + 1).min(20) };
+        self.wait
     }
 
     // The server's chain (1.3): tlsserver.pem's certificates when the file is there, the first holding the device key;
@@ -551,7 +614,7 @@ impl Service {
         let mut session = Session::new(number, pid, child);
         session.conn = Some(Conn::Server(conn));
         session.secret = Some(secret);
-        session.link = Some(Link { flow: Endpoint(child), socket: taken.socket, eof: false });
+        session.link = Some(Link::new(Endpoint(child), taken.socket));
         session.serving = Some(Serving { address: taken.address, port: taken.port, until: now() + HANDSHAKE_MS, outcome: None });
         self.sessions.push(session);
         let _ = self.served(number, pid); // as far as the peer's bytes go now
@@ -565,7 +628,7 @@ impl Service {
         let Some(serving) = session.serving.as_ref() else { return Err(Error::Invalid) };
         if let Some(outcome) = serving.outcome { return outcome; }
         let (until, address, port) = (serving.until, serving.address, serving.port);
-        let result = match session.advance(until) {
+        let result = match session.advance() {
             Ok(true) => Ok(()),
             Ok(false) if now() > until => Err(Failure::Client(Error::Timeout)),
             Ok(false) => return Err(Error::Again),
@@ -602,17 +665,18 @@ impl Service {
         Ok(())
     }
 
-    fn close(&mut self, id: u32, pid: u64) -> Result<(), Error> {
-        let index = self.sessions.iter().position(|s| s.id == id && s.owner == pid).ok_or(Error::NotFound)?;
-        self.end(index);
-        Ok(())
+    fn close(&mut self, id: u32, pid: u64, call: wire::Call) -> mind::sys::Result<()> {
+        match self.sessions.iter().position(|s| s.id == id && s.owner == pid && s.closing.is_none()) {
+            Some(index) => { self.end(index, Some(call)); Ok(()) }
+            None => api::reply_close(call, Err(Error::NotFound)),
+        }
     }
 
     // Sessions of processes that ended; served handshakes past their time (1.3), whose sockets are freed for other peers.
     fn expire(&mut self) {
-        while let Some(index) = self.sessions.iter().position(|s| !mind::process::alive(s.owner)) {
+        while let Some(index) = self.sessions.iter().position(|s| s.closing.is_none() && !mind::process::alive(s.owner)) {
             mind::println!("[TLS] PROCESS {} ENDED: SESSION {} CLOSED", self.sessions[index].owner, self.sessions[index].id);
-            self.end(index);
+            self.end(index, None);
         }
         let late: Vec<(u32, u64)> = self.sessions.iter()
             .filter(|s| s.serving.as_ref().is_some_and(|v| v.outcome.is_none() && now() > v.until)).map(|s| (s.id, s.owner)).collect();
@@ -626,7 +690,7 @@ impl Service {
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    let mut service = Service { provider: provider::provider(), sessions: Vec::new(), next: 0 };
+    let mut service = Service { provider: provider::provider(), sessions: Vec::new(), next: 0, turned: 0, wait: 2 };
     let (entropy, outcome) = if mind::random::available() { ("RANDOM FROM ", "") } else { ("NO ", ": EVERY CONNECTION WILL BE REFUSED") };
     let (store, refused) = roots();
     let unparsed = if refused > 0 { alloc::format!(" ({} NOT PARSED)", refused) } else { alloc::string::String::new() };
@@ -636,8 +700,9 @@ fn main(_info: &'static BootInfo) {
     let mut buffer = Box::new([0u8; CHUNK]);
     let mut checked = 0u64;
     loop {
-        if now() - checked >= 1000 { checked = now(); service.expire(); }
-        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, 1000) else { continue };
+        if now() - checked >= LOOK_MS { checked = now(); service.expire(); }
+        let wait = service.turn();
+        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, wait as u32) else { continue };
         if !request.is_call { continue; }
         let (pid, badge) = (request.sender, request.badge);
         let _ = match api::decode(&request, RECEIVED, &mut scratch) {
@@ -691,7 +756,7 @@ fn main(_info: &'static BootInfo) {
                 let result = service.receive(session, pid, length, &mut buffer);
                 api::reply_receive(call, result.map(|n| &buffer[..n]))
             }
-            Ok((api::Request::Close { session }, call)) => api::reply_close(call, service.close(session, pid)),
+            Ok((api::Request::Close { session }, call)) => service.close(session, pid, call),
             Ok((api::Request::Listen { session, port, backlog }, call)) => {
                 // The server role presents the device: not for a client badged BADGE_TLS_NO_DEVICE (1.3); BADGE_TLS_LISTEN may (750-NET-0124).
                 let result = if !tls_listen(badge) {
