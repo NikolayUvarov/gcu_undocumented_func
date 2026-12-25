@@ -30605,8 +30605,8 @@ def wm_suite(vm):
     pixwin_window()
 
     def late_window():
-        # 000-APP-0302: a window whose program says its title and size 400 ms after it asked for one is placed at that
-        # size, not as large as its room; one whose program never says them comes all the same.
+        # 000-APP-0302, 0334: a window whose program says its size 300 ms after it asked for one, and its title 400 ms
+        # after that, is placed at that size and with its title; one whose program never says them comes all the same.
         if not vm.args.latewin_elf:
             print("SKIP: wm: a window whose program says its size late (000-APP-0302): no tests/latewin_stub build (scripts/x86_fixtures.sh)", flush=True)
             return
@@ -30636,8 +30636,8 @@ def wm_suite(vm):
         assert took >= 900 or late == ("160X96", f"latewin {took}", (22, 8)), (took, late)
         never = opened("latewin never")
         assert never[:2] == ("800X480", ""), never
-        print(f"PASS: wm: a window whose program said its title and size {took} ms after its start was placed at that size, 160 × 96 in "
-              f"{late[2][0]}x{late[2][1]} cells, and one whose program never said them came as large as its room (000-APP-0302)", flush=True)
+        print(f"PASS: wm: a window whose program said its title {took} ms after its start and its size before was placed with both, 160 × 96 in "
+              f"{late[2][0]}x{late[2][1]} cells, and one whose program never said them came as large as its room (000-APP-0302, 0334)", flush=True)
 
     late_window()
 
