@@ -1,6 +1,6 @@
 # 000-NET-0141 — TCP repeats a lost segment after 1 s at the soonest
 
-**Type:** `netstack` · **Owner:** `NET` · **Priority:** P2 · **Status:** open (2026-12-25) · **Blocked by:** MOB's word on how the POCO's losses follow each other · **Roadmap:** H / 100005 · **Constitution:** MC-12.1
+**Type:** `netstack` · **Owner:** `NET` · **Priority:** P2 · **Status:** open (2026-12-25) · **Blocked by:** MOB's word on a repeat in `wcn` · **Roadmap:** H / 100005 · **Constitution:** MC-12.1
 
 **Found by:** NET, while answering MOB on the POCO's 7-second gap
 
@@ -27,16 +27,16 @@ The library has no setting for it. The radio's own loss is MOB's to look at, and
 
 Two smoltcp stacks in virtual time over a radio with the POCO's losses, a 40 KB upload ([knowledge/55](../knowledge/55-tcp-over-a-radio-that-loses-frames.md)). It is a model and no evidence for a board.
 
-- The driver's repeat halves the mean time (2,930 to 1,378 ms) and the 95 % time (8,054 to 2,912 ms), and the peer gets fewer segments twice.
-- A smallest timeout of 300 ms gives 1,872 and 4,129 ms, with more segments sent twice. The probe gives less.
-- With the driver's repeat, a lower timeout makes it worse.
+- With independent losses the driver's repeat halves the mean time (2,930 to 1,378 ms) and the 95 % time (8,054 to 2,912 ms). A smallest timeout of 300 ms gives 1,872 and 4,129 ms, with more segments sent twice.
+- With losses fitted to MOB's B139 count the driver's repeat gives 2,526 instead of 4,061 ms, and for a 1 KB request 373 instead of 1,167 ms. A lower timeout gives 3,765 and 1,053 ms.
+- With the driver's repeat, a lower timeout gains nothing.
 
-**NET's proposal:** smoltcp stays as it is, and the driver's repeat is tried first, by MOB, on the POCO. The timeout comes back only if seconds remain after that. Whether a repeat helps at all depends on how the losses follow each other in time, which MOB's logs can tell.
+**NET's proposal:** smoltcp stays as it is. The driver's repeat is worth a trial, by MOB, on the POCO. The losses come in spells of seconds (B139: 40 to 48 % of the frames after a loss are lost too, at any distance), so what makes the spells matters more than any repeat.
 
 ## Acceptance criteria
 
 - [x] The wait measured on the POCO with 000-NET-0140 (A138).
-- [ ] How often a frame is lost after a loss, by the time between them (MOB's logs).
+- [x] How often a frame is lost after a loss, by the time between them: MOB's B139, `NET/2026-12-25T1708Z-MOB-b139-loss-by-spacing.md`.
 - [ ] A shape chosen, with its reason here.
 - [ ] The same transfers before and after, on the POCO and on a wired card in QEMU: their time, the segments sent again, and those a peer got twice.
 
