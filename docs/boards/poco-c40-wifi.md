@@ -2151,3 +2151,78 @@ unresolved frame. No change of transmit power or retry policy.
 
 Cumulative 626.308 s ring on LEG9, SHA-256
 `131908ae3037a17f0add614b66764b1891a5119eeeb7a8efc19c5a6cd17666db`.
+
+### A138 on SD56, timed TCP repeats and WCN completions (2026-12-25 UTC)
+
+The signed trial on the enrolled handset used 34fc4ddac, with
+8b69b6e2c for Effector and 484c555b2 for WCN. It pairs 422977b25,
+122ee97fb with 5c74a8dc0, and NET-0140 (788fd6f65, retaining the
+SD56 card retry table type and resolver layout). Only init, Effector,
+WCN and netstack changed in the volume apart from the signed
+manifest. Two packages matched byte for byte, 42,592,439 bytes,
+SHA-256 `a21c197ced6db456d658a2eb835be3079850a47cf6afe1af60664bdc03787e72`.
+On that branch 316 host cases and 88 WCN library tests passed. All
+nine modified applications were rejected even with new ZIP CRCs.
+AAVMF started A138 and returned to B137 on an unconfirmed or modified
+trial. The FAT check passed. Those two rollbacks were virtual.
+
+The handset updated over the USB relay. BOOT0 sequence 389 confirmed
+slot A, fallback B137, at 12.137 s. WCN confirmed both keys at
+17.131 s, DHCP on card 2 at 28.048 s. Same saved UZ channel 8
+profile and power policy as B137. Three times on this boot, stop
+only the PC relay after a baseline collection, fetch three new rings
+with the relay absent, restart it, then fetch two more. The cumulative
+rings extended one another. Each Wi-Fi operation had exactly one
+logged result acceptance at the recorded size. Times include polling.
+
+| Cycle | Wi-Fi requests (s) | Restored USB requests (s) | Restored relay reads (bytes) | Card 2 / card 0 default to pin check (s) |
+|---|---|---|---|---|
+| 1 | 24.339, 29.157, 29.284 | 15.370, 7.016 | 93627, 81164 | 9.604 / 1.001 |
+| 2 | 7.404, 15.541, 11.117 | 6.575, 11.372 | 94082, 102406 | 11.237 / 1.182 |
+| 3 | 19.848, 19.664, 19.859 | 11.115, 10.652 | 129168, 120643 | 1.162 / 0.505 |
+
+Across the first nine complete minute reports card 2 and WLAN each
+counted 1,403 taken. WCN posted and completed 1,403. No unanswered
+calls, held drops, discarded frames or postponements were reported.
+Of 15,999 busy replies 327 repeated in the same millisecond. There
+were 207 TCP repeats on card 2 with a summed 155,923 ms between
+sends. These intervals span several requests and include other flows.
+They cannot be treated as a single transfer time.
+
+| Ethernet bytes at wlanfm | ACK | No ACK | No ACK fraction |
+|---|---:|---:|---:|
+| up to 128 | 302 | 21 | 6.50% |
+| 129 to 512 | 174 | 26 | 13.00% |
+| 513 to 1200 | 166 | 33 | 16.58% |
+| over 1200 | 618 | 63 | 9.25% |
+
+No ACKs occurred in all four length classes. The 143/1,403 rate
+(10.19%) does not grow monotonically with length. Traffic mix and
+the short observation limit inference about changing the MTU.
+
+- The first 37,630-byte ring was ready at 87.007 s. Effector reported
+  Send TlsTimeout at 92.380 s, then an ACK POST failure. TCP at
+  92.824 s had 8,192 bytes queued and no ACK for 5,004 ms, with
+  ten repeated segments and no refusal. The next pinned connection
+  at 95.123 s yielded acceptance at 103.489 s. Five receive deadline
+  errors were on telemetry or heartbeat. The earlier B137 generic
+  failures have no corresponding phase evidence.
+- WCN recorded five lost frames spanning a minute boundary, with
+  first posts at 119.080540, 120.080958, 122.081488 and 126.084170 s.
+  The sample at 124.884 s reported TCP repeats at 120.081 and
+  122.081 s, each within 0.5 ms of a post. The intervals between
+  posts were 1.000418, 2.000530 and 4.002682 s. The run ended at
+  129.118240 s with 0.988485 s pending.
+- After acceptance of the last wireless result at 509.740 s and
+  before the default returned to USB at 524.803 s, TCP reported
+  repeats at 513.482 and 517.482 s. The longest WCN run in minute
+  eight crossed 513.481642 to 517.483114 s. One lost post, then an
+  ACK, together pending 98,905 us. Of 4.001472 s, 3.902567 s
+  elapsed outside the pending descriptors. The timing is consistent
+  with TCP back-off. It does not identify a socket by frame or
+  account for the earlier upload.
+
+Source on LEG9 is the 564.852 s cumulative ring, SHA-256
+`9634261f84986560124563ced056807d6ea023c3dbd82b5b82adb6842d336088`.
+No physical unplug, AP disappearance, rejoin or remote update over
+Wi-Fi was exercised in these cycles. No retry or timeout changed.
