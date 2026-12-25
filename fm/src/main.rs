@@ -274,32 +274,38 @@ fn main(info: &'static mind::BootInfo) {
         term.set_title(&alloc::format!("fm {}", panel::display(&fm.panels[fm.active].path)));
         term.present();
         drop(term);
-        // While a job runs, keys are only looked at between slices, and the screen is drawn about every 100 ms.
-        let input = if fm.busy() {
-            let since = mind::time::uptime_ms();
-            while fm.busy() && mind::time::uptime_ms() - since < 100 { fm.work(&mut disk); }
-            if !fm.busy() { mind::println!("[FM] {}", fm.status()); } // finished, or waiting for an answer
-            // A press stops the job as Esc does (000-APP-0304).
-            match mind::input::read_input() {
-                Some(Input::Key(event)) => match Key::from_event(event.to_word()) { Some(key) => KeyOrPointer::Key(key), None => continue },
-                Some(Input::Pointer(pointer)) => KeyOrPointer::Pointer(pointer),
-                None => continue,
-            }
+        let outcome = if fm.playing() && !fm.busy() {
+            // A macro's keys, a part of them at a time (257-APP-0317): what they ask for is done as for the user's.
+            if fm.wants() { keep(&mut fm, &mut own, &mut disk); }
+            fm.play(&mut disk)
         } else {
-            // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-            match disk::waited(fm.modifiers, || keep(&mut fm, &mut own, &mut disk)) { Some(input) => input, None => continue }
-        };
-        let outcome = match input {
-            KeyOrPointer::Key(key) => fm.key(key, &mut disk),
-            KeyOrPointer::Pointer(p) => {
-                let outcome = fm.pointer(p.x, p.y, p.buttons, p.wheel, mind::time::uptime_ms(), &mut disk);
-                // Moves of the mouse are not logged.
-                if outcome == Outcome::Ignored { continue; }
-                mind::println!("[FM] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel);
-                outcome
+            // While a job runs, keys are only looked at between slices, and the screen is drawn about every 100 ms.
+            let input = if fm.busy() {
+                let since = mind::time::uptime_ms();
+                while fm.busy() && mind::time::uptime_ms() - since < 100 { fm.work(&mut disk); }
+                if !fm.busy() { mind::println!("[FM] {}", fm.status()); } // finished, or waiting for an answer
+                // A press stops the job as Esc does (000-APP-0304).
+                match mind::input::read_input() {
+                    Some(Input::Key(event)) => match Key::from_event(event.to_word()) { Some(key) => KeyOrPointer::Key(key), None => continue },
+                    Some(Input::Pointer(pointer)) => KeyOrPointer::Pointer(pointer),
+                    None => continue,
+                }
+            } else {
+                // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
+                match disk::waited(fm.modifiers, || keep(&mut fm, &mut own, &mut disk)) { Some(input) => input, None => continue }
+            };
+            match input {
+                KeyOrPointer::Key(key) => fm.key(key, &mut disk),
+                KeyOrPointer::Pointer(p) => {
+                    let outcome = fm.pointer(p.x, p.y, p.buttons, p.wheel, mind::time::uptime_ms(), &mut disk);
+                    // Moves of the mouse are not logged.
+                    if outcome == Outcome::Ignored { continue; }
+                    mind::println!("[FM] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel);
+                    outcome
+                }
             }
         };
-        mind::println!("[FM] {}", fm.status());
+        if !fm.playing() { mind::println!("[FM] {}", fm.status()); }
         if outcome == Outcome::Quit { break; }
         if fm.asks_kept() { keep(&mut fm, &mut own, &mut disk); }
     }

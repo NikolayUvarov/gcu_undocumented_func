@@ -67,6 +67,8 @@ fn load(own: &mut dyn Own) -> Vec<Place> {
 #[derive(Default)]
 pub struct Placer { next: usize, due: Option<usize>, written: Vec<Place>, closed: Vec<Place>, forgotten: Vec<String>, /** The list is asked for. */ pub(crate) listing: bool, /** Files to be opened one after another. */ pub(crate) opening: Vec<String> }
 
+impl Placer { pub(crate) fn waits(&self) -> bool { !self.opening.is_empty() } }
+
 impl Editor {
     // Where the cursors are; the file shown comes last.
     fn here(&self) -> Vec<Place> {

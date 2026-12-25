@@ -1,10 +1,11 @@
 //! The user's settings (257-APP-0316): a text in the program's own directory, a line for each. The dialog changes most of
 //! them, `Keys` the keys; the whole text can be opened, changed and taken over to another machine or to `fm`'s editor.
-use crate::commands::{self, Chord, Command, Keys};
+use crate::commands::{self, Chord, Command, Does, Keys};
 use crate::document::Document;
 use crate::editor::{Editor, Outcome, Then};
 use crate::kept::{saved, Kept, Own};
 use crate::keys::{Code, Key};
+use crate::macros::{self, Named};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -34,10 +35,11 @@ pub struct Settings {
     pub versions: bool,
     pub places: bool,
     pub keys: Keys,
+    pub macros: Vec<Named>,
 }
 
 impl Default for Settings {
-    fn default() -> Self { Self { tab: 4, indent: Indent::Language, colours: true, dark: false, trim: false, end: false, texts: true, versions: true, places: true, keys: Keys::default() } }
+    fn default() -> Self { Self { tab: 4, indent: Indent::Language, colours: true, dark: false, trim: false, end: false, texts: true, versions: true, places: true, keys: Keys::default(), macros: Vec::new() } }
 }
 
 const TABS: [usize; 4] = [2, 3, 4, 8];
@@ -122,9 +124,19 @@ impl Settings {
         }
         text.pop();
         text += "\n";
-        for (chord, command) in self.keys.iter() { text += &format!("key {} = {}\n", chord.text(), command.map_or("nothing", commands::name)); }
+        for (chord, does) in self.keys.iter() {
+            text += &match does {
+                Does::Nothing => format!("key {} = nothing\n", chord.text()),
+                Does::Command(command) => format!("key {} = {}\n", chord.text(), commands::name(*command)),
+                Does::Macro(name) => format!("key {} = macro {}\n", chord.text(), name),
+            };
+        }
+        text += "\n# Macros: `macro semicolon = End \";\" Down`; `key Ctrl+G = macro semicolon` gives one a key.\n";
+        for one in &self.macros { text += &format!("macro {} = {}\n", one.name, macros::written(&one.keys)); }
         text
     }
+    /// Whether their text can be read again.
+    pub fn fit(&self) -> bool { self.text().len() <= READ }
 
     /// The settings a text has; those it does not name are as they are at first. Lines that are not understood are left out,
     /// and the first of them told: its number, counted from 0, and why.
@@ -143,8 +155,17 @@ impl Settings {
             let (key, name) = key.split_once(" =").or_else(|| key.rsplit_once('=')).ok_or("a key is given as `key Ctrl+S = save`")?;
             let chord = Chord::read(key).map_err(|why| if why.starts_with("is ") { format!("{} {}", key.trim(), why) } else { String::from(why) })?;
             let name = name.split('#').next().unwrap_or("").trim();
-            let command = if name == "nothing" { None } else { Some(commands::named(name).ok_or_else(|| format!("no command is called {}", name))?) };
-            self.keys.put(chord, command);
+            let does = if name == "nothing" { Does::Nothing } else if let Some(name) = name.strip_prefix("macro ") { Does::Macro(String::from(name.trim())) }
+                       else { Does::Command(commands::named(name).ok_or_else(|| format!("no command is called {}", name))?) };
+            self.keys.put(chord, does);
+            return Ok(());
+        }
+        if let Some(line) = line.strip_prefix("macro ") {
+            let (name, keys) = line.split_once('=').ok_or("a macro is given as `macro name = End \";\" Down`")?;
+            let name = name.trim();
+            if !macros::good(name) { return Err(String::from("a macro's name has letters, digits, - and _")); }
+            let keys = macros::read(keys)?;
+            match self.macros.iter_mut().find(|one| one.name == name) { Some(one) => one.keys = keys, None => self.macros.push(Named { name: String::from(name), keys }) }
             return Ok(());
         }
         let line = line.split('#').next().unwrap_or("");
@@ -198,7 +219,7 @@ impl Editor {
         self.setter.says.clear();
         for (menu, item) in commands::all() {
             let (label, own) = commands::parts(self.menu.items[menu][item]);
-            let (key, other) = self.settings.keys.of((menu, item), own);
+            let (key, other) = self.settings.keys.of(&Does::Command((menu, item)), own);
             if other { self.setter.says.push(((menu, item), if key.is_empty() { String::from(label) } else { format!("{}  {}", label, key) })); }
         }
     }
@@ -216,30 +237,36 @@ impl Editor {
         true
     }
 
-    /// What the list of keys says of a command: what it is, its key, and whether that is the user's.
-    pub(crate) fn key_row(&self, command: Command) -> (&'static str, String, bool) {
-        let (label, own) = commands::parts(self.menu.items[command.0][command.1]);
-        let (key, other) = self.settings.keys.of(command, own);
-        (label, key, other)
+    /// What can be given a key: the menus' commands, then the macros that have a name.
+    pub(crate) fn key_rows(&self) -> Vec<Does> { commands::all().map(Does::Command).chain(self.settings.macros.iter().map(|one| Does::Macro(one.name.clone()))).collect() }
+    /// What the list of keys says of one: the menu it is in, what it is, its key, and whether that is the user's.
+    pub(crate) fn key_row<'a>(&self, does: &'a Does) -> (&'static str, &'a str, String, bool) {
+        let (menu, label, own) = match does {
+            Does::Command((menu, item)) => { let (label, own) = commands::parts(self.menu.items[*menu][*item]); (self.menu.titles[*menu], label, own) }
+            Does::Macro(name) => ("Macro", name.as_str(), ""),
+            Does::Nothing => ("", "", ""),
+        };
+        let (key, other) = self.settings.keys.of(does, own);
+        (menu, label, key, other)
     }
-    // The key pressed for the command `at` of the list.
+    // The key pressed for the row `at` of the list.
     pub(crate) fn give_key(&mut self, at: usize, key: Key) {
-        let Some(command) = commands::all().nth(at) else { return };
+        let rows = self.key_rows();
+        let Some(does) = rows.get(at) else { return };
         let chord = match Chord::of(key) { Ok(chord) => chord, Err(why) => return self.say(false, String::from(why)) };
         // Whose key it was until now.
-        let before = commands::all().filter(|&one| one != command).find(|&one| { let (_, key, _) = self.key_row(one); Chord::read(&key) == Ok(chord) });
-        self.settings.keys.drop(command);
-        let (label, own) = commands::parts(self.menu.items[command.0][command.1]);
+        let before = rows.iter().filter(|&one| one != does).find(|&one| Chord::read(&self.key_row(one).2) == Ok(chord));
+        self.settings.keys.drop(does);
+        self.settings.keys.put(chord, does.clone());
         // Its own key needs no line, unless another command has it.
-        self.settings.keys.put(chord, Some(command));
-        if Chord::read(own) == Ok(chord) { self.settings.keys.drop(command); }
+        let own = match does { Does::Command((menu, item)) => commands::parts(self.menu.items[*menu][*item]).1, _ => "" };
+        if Chord::read(own) == Ok(chord) { self.settings.keys.drop(does); }
         self.set_changed();
-        let was = before.map_or(String::new(), |before| format!("; {} has none now", self.key_row(before).0));
-        self.say(true, format!("{}: {}{}", label, chord.text(), was));
+        let was = before.map_or(String::new(), |before| format!("; {} has none now", self.key_row(before).1));
+        self.say(true, format!("{}: {}{}", self.key_row(does).1, chord.text(), was));
     }
     pub(crate) fn own_key_again(&mut self, at: usize) {
-        let Some(command) = commands::all().nth(at) else { return };
-        if self.settings.keys.drop(command) { self.set_changed(); }
+        if let Some(does) = self.key_rows().get(at) { if self.settings.keys.drop(does) { self.set_changed(); } }
     }
 
     /// The settings as a text of their own, which `F2` takes over.
@@ -263,6 +290,7 @@ impl Editor {
             self.say(false, format!("Not taken, line {}: {}", line + 1, why));
             return Outcome::Redraw;
         }
+        if !settings.fit() { self.stay(); self.say(false, format!("Not taken: over {} KiB", READ >> 10)); return Outcome::Redraw; }
         self.settings = settings;
         self.file_mut().buffer.mark_saved();
         self.set_changed();

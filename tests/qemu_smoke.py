@@ -11118,6 +11118,77 @@ def edit_settings_check(vm):
     print("PASS: edit's settings (257-APP-0316): the tab's width, the dark screen and Ctrl+G for a command there at the next start; the text of the settings with a mistake refused, an empty one taken", flush=True)
 
 
+def edit_macros_check(vm):
+    """257-APP-0317: keys taken down with a copy and a paste among them, played once and to the end of the text and undone as
+    one; a save between a macro's keys; one kept under a name and played by a key of its own at the next start."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def macro(item, text):
+        # The last menu but one.
+        keys(b"\x1b[20~", "MENU=1")
+        for key in [b"\x1b[D"] * 2 + [b"\x1b[B"] * item: vm.send_bytes(key); time.sleep(.1)
+        return keys(b"\r", text)
+    keys(b"edit data/mac.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
+    keys(b"a\rb\rc\rd", "LINE=4 COL=2 BYTES=7 ")
+    keys(b"\x1b[1;5H", "LINE=1 COL=1 ")
+    keys(b"\x12", "MACRO=RECORDING")
+    # Each line twice, with = between.
+    keys(b"\x1b[1;2F", "LINE=1 COL=2 ")
+    vm.send_bytes(b"\x03")
+    status_line(vm, "[EDIT] COPIED 1 BYTES TO THE CLIPBOARD")
+    keys(b"\x1b[F", "LINE=1 COL=2 ")
+    keys(b"=", "BYTES=8 ")
+    vm.send_bytes(b"\x16")
+    status_line(vm, "[EDIT] PASTED 1 BYTES FROM THE CLIPBOARD")
+    keys(b"\x1b[B", "LINE=2 COL=2 BYTES=9 ")
+    keys(b"\x1b[H", "LINE=2 COL=1 BYTES=9 ")
+    keys(b"\x12", "BYTES=9 LINES=4 MODIFIED=1 ")
+    keys(b"\x05", "LINE=3 COL=1 BYTES=11 ")
+    start = len(vm.log)
+    macro(3, "BYTES=15 LINES=4 ")
+    # The lines c and d, each copied through the system's clipboard.
+    require_all(vm.log[start:], "COPIED 1 BYTES TO THE CLIPBOARD", "PASTED 1 BYTES FROM THE CLIPBOARD")
+    keys(b"\x15", "LINE=3 COL=1 BYTES=11 ")
+    keys(b"\x19", "BYTES=15 ")
+    # One that saves after a letter: twice.
+    keys(b"\x1b[1;5H", "LINE=1 COL=1 ")
+    keys(b"\x12", "MACRO=RECORDING")
+    keys(b"x", "BYTES=16 ")
+    keys(b"\x1bOQ", "BYTES=16 LINES=4 MODIFIED=0 ")
+    keys(b"\x12", "BYTES=16 LINES=4 MODIFIED=0 ")
+    macro(2, "DIALOG=TIMES")
+    start = len(vm.log)
+    keys(b"2\r", "LINE=1 COL=4 BYTES=18 LINES=4 MODIFIED=0 ")
+    require_all(vm.log[start:], "[EDIT] SAVED 17 BYTES TO data/mac.txt", "[EDIT] SAVED 18 BYTES TO data/mac.txt")
+    # Kept under a name, with Ctrl+G for it: the last one in the list of the keys.
+    macro(4, "DIALOG=NAME")
+    keys(b"twice\r", "DIALOG=NONE")
+    keys(b"\x1b[20~", "MENU=1")
+    for key in [b"\x1b[D"] + [b"\x1b[B"] * 4: vm.send_bytes(key); time.sleep(.1)
+    keys(b"\r", "DIALOG=KEYS")
+    vm.send_bytes(b"\x1b[F"); time.sleep(.1)
+    keys(b"\r", "DIALOG=NEWKEY")
+    keys(b"\x07", "DIALOG=KEYS")
+    keys(b"\x1b", "DIALOG=NONE")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    keys(b"edit data/mac.txt\n", "[EDIT] READY LINE=1 ")
+    keys(b"\x1b[1;5H", "LINE=1 COL=1 BYTES=18 ")
+    keys(b"\x07", "LINE=1 COL=2 BYTES=19 LINES=4 MODIFIED=0 ")
+    # Dropped again, and its key with it.
+    macro(5, "DIALOG=MACROS")
+    keys(b"\x1b[3~", "DIALOG=NONE")
+    status_line(vm, "[EDIT] SETTINGS WRITTEN")
+    vm.send_bytes(b"\x1b[21~")
+    require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    require_all(vm.command("cat data/mac.txt"), "xxxxa=a", "b=b", "c=c", "d=d")
+    require(vm.command("rm data/mac.txt"), "OK")
+    print("PASS: edit's macros (257-APP-0317): a line copied and pasted after itself in each line to the text's end and undone in one step, a save between the keys, one kept under a name played by its key at the next start", flush=True)
+
+
 def edit_power_check(args):
     """257-APP-0311: the machine goes off with two texts open and not saved: a small one, and one that stays in its file, of
     which only the changes are kept. The next start puts both together, and saves them."""
@@ -11762,6 +11833,7 @@ def edit_suite(args):
             edit_places_check(vm)
             edit_versions_check(vm)
             edit_settings_check(vm)
+            edit_macros_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)
