@@ -1,6 +1,7 @@
 //! The pages of a PDF file (ISO 32000-1, 7.7), what it tells of itself, its contents and the links on its pages (12.3, 12.5).
 use super::file::{File, Refused};
 use super::value::{Dict, Value};
+use alloc::borrow::Cow;
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -56,7 +57,7 @@ pub struct Document { pub file: File, pub pages: Vec<Page>, /** Objects of pages
 struct Above { resources: Value, media: Value, crop: Value, turned: Value }
 
 impl Document {
-    pub fn open(data: Vec<u8>, password: &[u8]) -> Result<Self, Refused> {
+    pub fn open(data: impl Into<Cow<'static, [u8]>>, password: &[u8]) -> Result<Self, Refused> {
         let file = File::open(data, password)?;
         let root = file.get(&file.trailer, "Root");
         let mut pages = Vec::new();

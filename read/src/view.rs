@@ -4,8 +4,8 @@
 //! a PDF file are drawn as it has them (266-APP-0331).
 use crate::buttons::{self, lines, place, Buttons, Press};
 use crate::book::{Block, Book, Lines, Look, Place, Tone};
-use crate::canvas::Canvas;
 use crate::charset;
+use crate::desk::{wants_text, Canvas};
 use crate::find::Hit;
 use crate::fonts::{mixed, Dots, Fonts, Way};
 use crate::keep::Kept;
@@ -23,7 +23,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::abi::{BootInfo, POINTER_LEFT};
+use mind::abi::POINTER_LEFT;
 use mind::input::{KeyOrPointer, Pointer};
 use mind::keys::{Code, Key};
 use mind::tui::widgets::{dialog, input_dialog, Buttons as Foot, Edit, InputLine, ListState};
@@ -101,10 +101,10 @@ pub struct View {
 }
 
 impl View {
-    pub fn open(info: &'static BootInfo, looks: Looks) -> Option<Self> {
-        let canvas = Canvas::open(info, ((info.width * 5 / 8).clamp(320, 1200), (info.height * 3 / 4).clamp(240, 1000)), "read")?;
+    pub fn open(looks: Looks) -> Self {
+        let canvas = Canvas::open();
         let pictures = Pictures::new(under(&looks));
-        Some(Self { canvas, over: Over::Nothing, said: String::new(), looks, shelf: ListState::default(), button: Press::default(), shown: Painted::default(), below: 0, hyphens: Hyphens::new(), pictures, foot: Foot::default(), note: Default::default(), told: None, leaves: false, flows: false, grab: None, fonts: None })
+        Self { canvas, over: Over::Nothing, said: String::new(), looks, shelf: ListState::default(), button: Press::default(), shown: Painted::default(), below: 0, hyphens: Hyphens::new(), pictures, foot: Foot::default(), note: Default::default(), told: None, leaves: false, flows: false, grab: None, fonts: None }
     }
 
     pub fn title(&mut self, title: &str) { self.canvas.title(title); }
@@ -124,7 +124,6 @@ impl View {
             grid.text_max(1, y, said, grid.cols.saturating_sub(2), theme.dialog);
         });
         self.canvas.show_all();
-        self.canvas.point();
     }
 
     /// Asks for words or a number.
@@ -286,14 +285,13 @@ impl View {
                 let read = self.pictures.read(&*reading.book, link, most, self.canvas.width * self.canvas.height);
                 let ms = (mind::time::monotonic_ns() - started) / 1_000_000;
                 match read {
-                    Ok(picture) => mind::println!("[READ] A {} OF {}x{} PIXELS SHOWN AS {}x{}, READ IN {} MS", picture.kind, picture.stored.0, picture.stored.1, picture.width, picture.height, ms),
-                    Err(why) => mind::println!("[READ] A PICTURE IS NOT SHOWN: {}", why.to_uppercase()),
+                    Ok(picture) => say!("A {} OF {}x{} PIXELS SHOWN AS {}x{}, READ IN {} MS", picture.kind, picture.stored.0, picture.stored.1, picture.width, picture.height, ms),
+                    Err(why) => say!("A PICTURE IS NOT SHOWN: {}", why.to_uppercase()),
                 }
             }
             self.compose(reading);
         }
         self.canvas.show_all();
-        self.canvas.point();
     }
 
     /// The pages of a PDF file that are in sight and what is over them. Those not drawn yet are drawn, unless a key or a press
@@ -308,7 +306,6 @@ impl View {
             if leaves.sheets.missing(false).is_some() { self.canvas.show_all(); shown = Some(()); }
         }
         self.canvas.show_all();
-        self.canvas.point();
     }
 
     /// Draws what is below the screen, until something comes.
@@ -320,7 +317,7 @@ impl View {
     pub fn fit(&mut self, leaves: &mut Leaves) {
         self.canvas.resized();
         let (width, foot) = (self.canvas.width, page::low(self.canvas.width, self.canvas.height, self.looks.size));
-        if leaves.sheets.resize((width, foot.y)) { mind::println!("[READ] PAGES AT {} % ON {}x{} DOTS", leaves.sheets.percent(), width, foot.y); }
+        if leaves.sheets.resize((width, foot.y)) { say!("PAGES AT {} % ON {}x{} DOTS", leaves.sheets.percent(), width, foot.y); }
     }
 
     fn compose_leaves(&mut self, leaves: &mut Leaves) {
@@ -334,11 +331,11 @@ impl View {
     }
 
     /// Asks what a file is locked with; `said`: what became of the last answer. None when it is given up.
-    pub fn password(&mut self, name: &str, said: &str, next: &mut dyn FnMut() -> Option<KeyOrPointer>) -> Option<String> {
+    pub fn password(&mut self, name: &str, said: &str) -> Option<String> {
         self.begin();
         (self.flows, self.said) = (false, String::from(said));
         self.ask(Act::Password, "");
-        let mut told = String::from(name);
+        let (mut told, mut inputs) = (String::from(name), Inputs::default());
         loop {
             self.canvas.resized();
             let theme = DARK;
@@ -350,8 +347,7 @@ impl View {
             self.canvas.text(CELL.0, CELL.1, width, &told, theme.accent.fg);
             self.compose_over(None);
             self.canvas.show_all();
-            self.canvas.point();
-            let act = match next() { Some(KeyOrPointer::Key(key)) => self.key(key), Some(KeyOrPointer::Pointer(p)) => self.pointer(p), None => continue };
+            let act = match inputs.next(usize::MAX) { Some(KeyOrPointer::Key(key)) => self.key(key), Some(KeyOrPointer::Pointer(p)) => self.pointer(p), None => continue };
             if act == Some(Act::Typed) { self.said.clear(); return self.done().map(|(_, typed)| typed); }
             if !matches!(self.over, Over::Asked(..)) { self.said.clear(); return None; }
         }
@@ -444,19 +440,20 @@ impl View {
         if self.told == Some(setting) { return; }
         self.told = Some(setting);
         let Setting { width, rows, columns, size } = setting;
-        if size > 0 { mind::println!("[READ] A PAGE IN LETTERS OF {}: {} COLUMNS OF {}x{} PIXELS", size, columns, width, rows); } else { mind::println!("[READ] A PAGE IN CELLS: {} COLUMNS OF {}x{}", columns, width, rows); }
+        if size > 0 { say!("A PAGE IN LETTERS OF {}: {} COLUMNS OF {}x{} PIXELS", size, columns, width, rows); } else { say!("A PAGE IN CELLS: {} COLUMNS OF {}x{}", columns, width, rows); }
     }
 
     // The pictures read, in the room left for them; what one is not shown for.
     fn pictures_in(&mut self, dim: u32) {
+        let (width, height) = (self.canvas.width, self.canvas.height);
         for one in &self.shown.drawn {
             let Area { x, y, w, h } = one.area;
             match self.pictures.get(one.link, (w, h)) {
                 Some(Ok(picture)) => {
-                    let mut to = Dots { width: self.canvas.width, height: self.canvas.height, dots: self.canvas.pixels() };
+                    let mut to = Dots { width, height, dots: self.canvas.pixels() };
                     page::picture(&mut to, picture, one);
                 }
-                Some(Err(why)) => { self.canvas.text(x, y, self.canvas.width.saturating_sub(x), &format!("[picture: {}]", why), dim); }
+                Some(Err(why)) => { self.canvas.text(x, y, width.saturating_sub(x), &format!("[picture: {}]", why), dim); }
                 None => {}
             }
         }
@@ -526,7 +523,6 @@ impl View {
             for (x, line, text, _) in place(SHELF, cols) { button(grid, x, foot + line, text, theme.panel, &theme); }
         });
         self.canvas.show_all();
-        self.canvas.point();
     }
 
     fn shelf_room(&self) -> usize { let grid = self.grid(); grid.h.saturating_sub(lines(SHELF, grid.w) + SHELF_TOP + 1) }
@@ -558,9 +554,6 @@ impl View {
         self.shelf.select(row, count, room);
         Some(Act::Take(row))
     }
-
-    /// The pointer drawn where it is now (a window's manager draws its own).
-    pub fn settle(&mut self) { self.canvas.point(); }
 }
 
 // Draws a part of a page, as long as nothing comes, and says so; whether it is there. The canvas is shown if it takes longer
@@ -571,15 +564,15 @@ fn leaf(leaves: &mut Leaves, canvas: &mut Canvas, inputs: &mut Inputs, piece: Pi
     let (there, missing) = leaves.sheets.draw(piece, &|| {
         let (canvas, inputs, until) = &mut *held.borrow_mut();
         if until.is_some_and(|until| mind::time::monotonic_ns() / 1_000_000 >= until) { canvas.show_all(); *until = None; }
-        !inputs.come(&mut || canvas.point())
+        !inputs.come()
     });
     if !there { return false; }
     let ([left, top, right, bottom], (width, height)) = (piece.area, piece.size);
     let part = if (right - left) as usize == width && (bottom - top) as usize == height { String::new() } else { format!(", {}x{} AT {}:{}", right - left, bottom - top, left, top) };
-    mind::println!("[READ] PAGE {}: {}x{} DOTS{}, DRAWN IN {} MS", piece.page + 1, width, height, part, (mind::time::monotonic_ns() - started) / 1_000_000);
+    say!("PAGE {}: {}x{} DOTS{}, DRAWN IN {} MS", piece.page + 1, width, height, part, (mind::time::monotonic_ns() - started) / 1_000_000);
     for what in missing {
         if leaves.missing.contains(&what) { continue; }
-        mind::println!("[READ] PAGE {} IS NOT SHOWN WHOLE: {}", piece.page + 1, what.to_uppercase());
+        say!("PAGE {} IS NOT SHOWN WHOLE: {}", piece.page + 1, what.to_uppercase());
         leaves.missing.push(what);
     }
     true
@@ -688,9 +681,6 @@ fn note_cells(grid: &mut Grid, blocks: &[Block], laid: &mut Option<Laid>, top: &
 const SHELF_TOP: usize = 3;
 /// The size of a question.
 const ASKED: (usize, usize) = (46, 5);
-
-// In a window: its manager may show an on-screen keyboard.
-fn wants_text(on: bool) { if let Some(surface) = mind::windowed::surface() { surface.set_wants_text(on); } }
 
 // The letter of a button, in either layout.
 fn letter(key: Key) -> Option<char> { key.latin().map(|ch| ch.to_ascii_uppercase()) }

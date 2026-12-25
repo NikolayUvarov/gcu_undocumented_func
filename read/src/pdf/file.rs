@@ -4,6 +4,7 @@ use super::crypt::Crypt;
 use mind::charset::Charset;
 use super::filter;
 use super::value::{blank, Dict, Reader, Stream, Token, Value};
+use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -25,7 +26,7 @@ const NESTED: u32 = 16;
 enum Lies { /** At a byte of the file. */ At(u32), /** In a stream of objects, the so-manieth there. */ In(u32, u32), Nowhere }
 
 pub struct File {
-    pub data: Vec<u8>,
+    pub data: Cow<'static, [u8]>,
     /// How far the offsets are from the file's first byte: some files have other bytes before the mark.
     base: usize,
     table: BTreeMap<u32, Lies>,
@@ -58,7 +59,8 @@ impl File {
     /// Whether the bytes are a PDF file's: its mark is among the first 1024.
     pub fn is(data: &[u8]) -> bool { mark(data).is_some() }
 
-    pub fn open(data: Vec<u8>, password: &[u8]) -> Result<Self, Refused> {
+    pub fn open(data: impl Into<Cow<'static, [u8]>>, password: &[u8]) -> Result<Self, Refused> {
+        let data = data.into();
         let base = mark(&data).ok_or(Refused::Damaged)?;
         let mut file = Self { data, base, table: BTreeMap::new(), trailer: Dict::default(), crypt: None, found: OnceCell::new(), held: RefCell::default(), reading: RefCell::default(), nested: Cell::new(0), searching: Cell::new(false) };
         let told = file.told() && file.lock(password).map_or_else(|why| if why == Refused::Damaged { Ok(false) } else { Err(why) }, |_| Ok(true))?;

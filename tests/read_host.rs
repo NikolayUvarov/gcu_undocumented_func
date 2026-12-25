@@ -110,8 +110,16 @@ mod text;
 #[allow(dead_code)]
 #[path = "../read/src/typeset.rs"]
 mod typeset;
+#[path = "../read/src/wire.rs"]
+mod wire;
 #[path = "../read/src/xhtml.rs"]
 mod xhtml;
+
+/// As in `mind::input`.
+pub mod input {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Pointer { pub buttons: u8, pub dx: i32, pub dy: i32, pub wheel: i32, pub across: i32, pub x: usize, pub y: usize }
+}
 
 use book::{Block, Book, Lines, Look, Place, Span, Target, Tone};
 use charset::Charset;
@@ -1677,4 +1685,33 @@ fn mended(bytes: &mut [u8]) {
         if let Some(sum) = bytes.get(from..from.saturating_add(size)).map(|bytes| zip::crc32_update(0, bytes)) { bytes[at + 16..at + 20].copy_from_slice(&sum.to_le_bytes()); }
         at += 46 + name;
     }
+}
+
+#[test]
+fn a_worker_and_its_program_understand_each_other() {
+    use wire::{Call, End, Event, What};
+    let calls = [
+        Call::Event(0), Call::Event(u32::MAX), Call::Screen, Call::Show([1, 2, 65_535, 4]), Call::Words(What::Say, 7), Call::Words(What::Title, 0), Call::Words(What::Record, 9), Call::Words(What::First, 9), Call::Words(What::Looks, 1),
+        Call::Types(true), Call::Types(false), Call::Forget(3), Call::End(End::Closed), Call::End(End::Shelf), Call::End(End::Take(5)), Call::End(End::Refused(40)),
+    ];
+    for (nth, call) in calls.into_iter().enumerate() {
+        assert_eq!(Call::of(call.words()), Some(call));
+        assert!(calls[..nth].iter().all(|other| other.words() != call.words()), "{call:?}");
+    }
+    // What is none of them is told.
+    for words in [[0, 0], [0, 11], [0, usize::MAX], [5, 4 | 5 << 8], [5, 4 | usize::MAX << 8]] { assert_eq!(Call::of(words), None, "{words:?}"); }
+    let pointer = input::Pointer { buttons: 0b101, wheel: -3, x: 1279, y: 799, ..Default::default() };
+    for event in [Event::Nothing, Event::Key(0xFFFF_0123_4567), Event::Pointer(pointer), Event::Sized(1280, 800), Event::Sized(1, 1)] { assert_eq!(Event::of(event.words()), event); }
+
+    let texts = ["", "Старый смотритель", "a\nb"];
+    let mut room = wire::packed(texts);
+    assert_eq!(wire::unpacked(&room, usize::MAX), texts);
+    for length in 0..room.len() { assert!(wire::unpacked(&room[..length], usize::MAX).len() < 3); }
+    // A room longer than what is in it; a length past its end.
+    room.resize(4096, 0);
+    assert_eq!(wire::unpacked(&room, 3), texts);
+    assert!(wire::unpacked(&[0xFF; 64], 9).is_empty());
+    // Words for the log and the title are a line, however they were written.
+    assert_eq!(wire::line("a\nb\u{1b}[2J \u{9b}в".as_bytes(), 99), "a b [2J  в");
+    assert_eq!(wire::line(b"\xFFabc", 2), "\u{FFFD}a");
 }

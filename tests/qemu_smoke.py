@@ -12662,6 +12662,107 @@ def read_check(args):
           f"after the machine was cut off the text opened at {left[1]} %, where it was left, with its mark; another encoding, the file's own lines, Enter in fm", flush=True)
 
 
+def read_worker_check(args):
+    """266-APP-0337: read's texts are read and drawn by a worker, which has the bytes of one text and nothing else. Killed
+    as a text is read, it takes nothing along: read says so over the texts read before, and the text opens where it was
+    left. A text it is long at work on says so and is stopped by Esc and by a press; the next text is read then."""
+    if not raw_tools():
+        print("SKIP: the check of read's worker needs mkfs.fat and mtools", flush=True)
+        return
+    line = "Старый смотритель поднялся на маяк, когда солнце уже касалось воды, и зажёг лампу.\r\n\r\n".encode("cp1251")
+    words = "".join(f"<p>Запись {n}-я. <emphasis>Чайка</emphasis> сидела на перилах и смотрела на <strong>море</strong>.</p>" for n in range(20))
+    large = ('<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body>' + "".join(f"<section><title><p>Глава {n}</p></title>{words}</section>" for n in range(10_700)) + "</body></FictionBook>").encode()
+    files = {"data/books/tale.txt": line * 3000, "data/books/large.txt": line * ((31 << 20) // len(line)), "data/books/large.fb2": large, **READ_IN_CELLS}
+    with tempfile.TemporaryDirectory(prefix="smoke-worker-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra=files, megabytes=256)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        try:
+            def asked(keys, *lines, timeout=60):
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                for line in lines:
+                    vm.logged(line, since, timeout=timeout)
+                return since
+
+            def shown():
+                time.sleep(.5)
+                return "\n".join(screen_text(vm))
+
+            def at(since):
+                vm.logged("[READ] AT ", since)
+                vm.logged(" %", since)
+                return re.search(r"\[READ\] AT (\d+:\d+), (\d+\.\d) %", ANSI.sub("", vm.log[since:])).groups()
+
+            asked(b"read data/books/tale.txt\n", "[READ] AT 0:0, ")
+            for _ in range(3):
+                left = at(asked(b" "))
+            time.sleep(4)  # the place is kept
+            vm.collect()
+            pid, worker = (int(re.findall(ask, vm.log)[-1]) for ask in (r"STARTED PID=(\d+) NAME=read", r"tale\.txt: READ BY PID=(\d+)"))
+            assert pid != worker
+            vm.send_bytes(b"\x1a")  # Ctrl+Z: the shell, which can kill it
+            require(vm.expect("MIND> "), "MIND> ")
+            require(vm.command(f"kill {worker}", raw=True), "KILLED PID=")
+            told = ""
+            for _ in range(60):
+                told += vm.command(f"logs {pid}", raw=True)  # each line once
+                if "[READ] 1 TEXTS READ BEFORE" in told: break
+                time.sleep(.5)
+            else: raise AssertionError(told[-2000:])
+            require(told, "[READ] data/books/tale.txt: ITS READER BROKE OFF: IT IS DAMAGED, OR TOO LARGE")
+            vm.send(f"fg {pid}\n", raw=True)
+            vm.expect("FOREGROUND PID=")
+            screen = shown()
+            vm.keep("read-worker", vm.screenshot())
+            assert canon("tale.txt: its reader broke off") in screen and re.search(r"tale\.txt +" + re.escape(left[1]) + " %", screen), screen
+            assert at(asked(b"\r", "[READ] OPEN data/books/tale.txt: ")) == left
+            asked(b"q", "[READ] DONE", "MIND> ")
+
+            # Neither the file's bytes nor what is in them holds a key up: Esc as they are read, a press as the worker has them.
+            def begun(name, after, stop):
+                # Stops it once it is said to be at work; None: it was there before that.
+                since = asked(f"read data/books/{name}\n".encode(), after)
+                until = time.monotonic() + 300
+                while not re.search(re.escape(after) + r"(?s:.*)\[READ\] (AT WORK FOR|AT 0:0)", vm.log[since:]):
+                    assert time.monotonic() < until, vm.log[since:][-2000:]
+                    time.sleep(.05)
+                    vm.collect()
+                if "[READ] AT 0:0" in vm.log[since:]:
+                    asked(b"q", "[READ] DONE", "MIND> ")
+                    return None
+                began = time.monotonic()
+                stop()
+                vm.logged("[READ] STOPPED AFTER ", since)
+                vm.logged("[READ] 1 TEXTS READ BEFORE", since)
+                took = time.monotonic() - began
+                assert canon(f"{name}: reading it was stopped") in shown()
+                assert at(asked(b"\r", "[READ] OPEN data/books/tale.txt: ")) == left
+                asked(b"q", "[READ] DONE", "MIND> ")
+                return took
+
+            def escaped():
+                time.sleep(.3)
+                vm.keep("read-at-work", vm.screenshot())
+                vm.send_bytes(b"\x1b")
+
+            def pressed():
+                vm.tablet_at(400, 790)
+                time.sleep(.1)
+                vm.tablet_click()
+
+            stops = [begun("large.txt", "read data/books/large.txt", escaped), begun("large.fb2", "large.fb2: READ BY PID=", pressed)]
+            began = time.monotonic()
+            asked(b"read data/books/large.fb2\n", f"[READ] OPEN data/books/large.fb2: {len(large)} BYTES, ", "[READ] AT 0:0, ", timeout=300)
+            opened = time.monotonic() - began
+            asked(b"q", "[READ] DONE", "MIND> ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-read-worker.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+    print(f"PASS: read reads in a worker (266-APP-0337): killed as a text was read, the text opens where it was left; a book of {len(large) >> 20} MiB opened in {opened:.1f} s; "
+          + "; ".join(f"{what} {'there too soon to be stopped' if took is None else f'stopped by {how} in {took:.1f} s'}" for what, how, took in zip(("its bytes", "its reading"), ("Esc", "a press"), stops)), flush=True)
+
+
 def read_book_check(args):
     """266-APP-0275: read on an FB2 book in Windows-1251, and in a ZIP archive under a name in CP866. Its page of the
     description, a chapter gone to by the contents, a note opened by a key and by a press on its number and gone to, a
@@ -34974,6 +35075,7 @@ def main():
             edit_power_check(args)
             calc_large_check(args)
             read_check(args)
+            read_worker_check(args)
             read_book_check(args)
             read_epub_check(args)
             read_docx_check(args)
