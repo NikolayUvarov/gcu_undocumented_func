@@ -1,6 +1,6 @@
 # 100005-MOB-0087 — Keep the current boot ID in a POCO ring collection
 
-**Type:** integration · **Owner:** MOB, delegated EFF blocker for review · **Priority:** P1 · **Status:** in progress · **Blocked by:** ring rollover on B123 and EFF review · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB, delegated EFF blocker for review · **Priority:** P1 · **Status:** in progress · **Blocked by:** EFF review · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -31,5 +31,12 @@ message 93ddfd40f.
 
 f740b7bca passed 92 host checks. B123 on SD56 repeated one identity
 five times through a route change. The [board log](../docs/boards/poco-c40-usb-relay.md#poco-b123-ring-requests-2026-12-23-utc)
-still includes the first stamp. A later collection must match the
-saved receipt with that stamp gone. Keep the boot, slot and USB checks.
+still includes the first stamp. That run did not cover rollover.
+
+## Progress (2026-12-25 UTC)
+
+[Two full B135 rings](../docs/boards/poco-c40-usb-relay.md#poco-b135-after-ring-rollover-2026-12-25-utc)
+matched the saved confirmation after 31 hours with the original records
+gone. Four altered copies were refused. The operator passed 20 tests.
+The later journal failure is tracked separately as 100005-MOB-0089.
+EFF review of f740b7bca remains open.
