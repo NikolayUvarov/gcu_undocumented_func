@@ -1,0 +1,44 @@
+# 257-APP-0321 — The spelling of Russian and English checked in `edit` and `fm`'s editor — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-3.11, MC-5.1, MC-12.3
+
+The last part of the seventh step of [257](../issues/257-full-text-editor.md): "spell checking for Russian and English".
+
+## Problem
+
+Nothing in the system told a slip of the finger from a word: a letter, a document or a comment went out as it was typed.
+
+## Plan
+
+- Dictionaries whose licences allow it, as lists of all the forms, small enough to be a part of the program: then `edit` needs no more rights to files than it has (MC-3.11), and reads nothing at its start.
+- What is looked up in a text depends on what the text is: in a program only its comments.
+- Nothing is marked until the user wants it, and a word of the trade is taken for one's own with a key.
+
+## Acceptance criteria
+
+- Host tests: right and wrong words, suggestions, what of a text is looked at, the way through a text, one's own words among the settings.
+- The decisions compared with Hunspell's on the same dictionaries, and the suggestions on lists of real mistakes.
+- What would be marked in this repository looked at.
+- In QEMU: wrong words of both languages marked, changed and taken for one's own.
+- Documentation in both languages; the sources and licences recorded.
+
+## Resolution
+
+- **`third_party/spell/`** (new): 1.44 million forms of Russian words and 128 thousand of English, American and British, 795 and 358 KB; made by `scripts/spell_words.py` from Hunspell's dictionaries by Alexander I. Lebedev and from SCOWL, with about a thousand words of our own. [SOURCE.md](../third_party/spell/SOURCE.md) has the sources, the changes and the format; `THIRD_PARTY.md` and `LICENSES/` the licences.
+- **`mind::spell`** (new, `libmind/src/spell.rs`): whether a word is known, and at most eight that may have been meant.
+- **`edit/src/spelling.rs`** (new): which words of a line are looked at, the marks, and the way through a text.
+- **The editor:** Shift+F1 and the menu Search go through the unknown words in a dialog; `Unknown words marked` in the menu View and the setting `spelling` put a ground under them; one's own words are `words = …` among the settings. The commands `check-spelling` and `mark-words` can be given keys.
+- **Compared with Hunspell 1.7** on the same dictionaries: 317 thousand words, right and spoiled, are decided alike but for 1606, nearly all on purpose. The word meant is among our first five for 93 of a hundred common English misspellings (Hunspell: 94) and 97 to 99.8 of a hundred Russian ones made up in three ways (95.6 to 98.8), in under a millisecond. The rest is in [knowledge/51](../knowledge/51-spelling-dictionaries.md).
+- **In this repository** the marks stand on 569 of the 133 610 words of the Russian documents and 2909 of the 2 054 241 in the comments of the sources, nearly all names.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1.
+- **Tested here (2026-12-25, x86-64):**
+  - Host: `spell_host` 5 tests, `edit_host` 125 and 1 ignored, `fm_host` 34.
+  - QEMU: the whole suites `edit`, `tools` and `tablet`, 59 checks in 25 minutes, with `edit's spelling` among them: unknown words of both languages marked, two changed for what is suggested, one taken for one's own. After that some 440 words of our own were added; with them `edit` and `fm` were built again and `edit_spelling_check` passed.
+  - `edit` and `fm` build for x86-64 and aarch64; `clock`, a program without a heap, too.
+  - `scripts/spell_words.py --check`: the files are what the dictionaries give.
+- **Not run:** aarch64 in QEMU; a real machine.
+- **Known limits:**
+  - Grammar and commas are not checked, nor a wrong word that is a word.
+  - Suggestions do not go by how often a word is used.
+  - A word divided between two lines is two words.
+  - `edit.elf` and `fm.elf` are 1.25 MB larger, on the disk and in memory, for each editor that runs.

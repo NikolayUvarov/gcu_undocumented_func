@@ -33,7 +33,7 @@ What a full editor has and `edit` has not:
 - **For programmers:**
   - an outline of a file's functions or headings;
   - a jump to a line from `grep -n`'s or a compiler's output;
-  - spell checking for Russian and English with dictionaries on the model disk.
+  - spell checking for Russian and English.
 
 ## Plan
 
@@ -68,6 +68,8 @@ What a full editor has and `edit` has not:
 - **Step 6, long lines wrapped:** done in [257-APP-0318](../issues-done/257-APP-0318-long-lines-in-rows.done) (2026-12-25): each in as many rows as it takes, by whole words. The sixth step is done.
 - **Step 7, the outline:** done in [257-APP-0319](../issues-done/257-APP-0319-functions-and-headings-of-a-file.done) (2026-12-25): the functions, types, sections and headings of a file as a list, narrowed by letters.
 - **Step 7, jumps:** done in [257-APP-0320](../issues-done/257-APP-0320-a-file-named-in-a-text.done) (2026-12-25): the file and line that `grep -n` or a compiler names opened from its output, and `edit FILE:LINE:COLUMN`.
+- **Step 7, spelling:** done in [257-APP-0321](../issues-done/257-APP-0321-spelling-of-russian-and-english.done) (2026-12-25): Russian and English words marked and gone through, with what may have been meant and one's own words. The seventh step is done.
+- **Left:** line endings and encodings converted on request, a BOM kept or dropped, which the plan's steps did not name.
 
 ## Acceptance criteria
 

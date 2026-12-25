@@ -62,6 +62,10 @@ mod versions;
 mod watch;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
+#[path = "../libmind/src/spell.rs"]
+mod spell;
+#[path = "../edit/src/spelling.rs"]
+mod spelling;
 #[path = "../fm/src/panel.rs"]
 mod panel;
 #[path = "../fm/src/fm.rs"]
@@ -1978,4 +1982,30 @@ fn a_file_named_in_the_editor() {
     fm.key(shift_f(8), &mut disk);
     assert_eq!(fm.editor.as_ref().unwrap().file().path, "ram:out/list.txt");
     assert!(screen_has(&draw(&mut fm, 120, 30), "No file named in this line is there: not ram:out/none.txt either"));
+}
+
+// 257-APP-0321: the spelling in fm's editor, and the words kept for the next file.
+#[test]
+fn the_spelling_in_the_editor() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    disk.dirs.push("data".into());
+    for (path, text) in [("data/a.txt", "teh qwrtz"), ("data/b.txt", "Qwrtz и ашибка")] { disk.add_file(path, text.as_bytes()); }
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.edit("data/a.txt", false, &mut disk);
+    fm.keep(0, &mut own);
+    fm.key(shift_f(1), &mut disk);
+    assert!(fm.status().contains(" WORD=teh PLACE=1/"), "{}", fm.status());
+    fm.key(code(KEY_ENTER), &mut disk);
+    // F2 is the dialog's here: the word is kept.
+    fm.key(f(2), &mut disk);
+    fm.keep(10, &mut own);
+    assert!(String::from_utf8_lossy(&own.2[settings::NAME]).contains("\nwords = qwrtz\n"));
+    fm.key(f(2), &mut disk);
+    assert_eq!(disk.file("data/a.txt").unwrap(), b"the qwrtz");
+    fm.key(f(10), &mut disk);
+    fm.edit("data/b.txt", false, &mut disk);
+    fm.keep(20, &mut own);
+    fm.key(shift_f(1), &mut disk);
+    assert!(fm.status().contains("WORD=ашибка"), "{}", fm.status());
 }
