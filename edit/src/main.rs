@@ -160,23 +160,29 @@ fn main(info: &'static mind::BootInfo) {
         let cursor = { let mut grid = term.grid(); editor.draw(&mut grid, &CLASSIC) };
         term.set_cursor(cursor);
         term.present();
-        let input = if editor.busy() {
-            // While files are searched keys are only looked at between its parts, and the screen is drawn every 100 ms.
-            let since = mind::time::uptime_ms();
-            while editor.busy() && mind::time::uptime_ms() - since < 100 { editor.work(&mut Disk); }
-            if !editor.busy() { mind::println!("[EDIT] {}", editor.status()); }
-            mind::input::read_key().map(KeyOrPointer::Key)
+        let outcome = if editor.playing() && !editor.busy() {
+            // A macro's keys, a part of them at a time (257-APP-0317): what they ask for is done as for the user's.
+            if editor.wants() { keep(&mut editor, &mut own); }
+            editor.play()
         } else {
-            // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-            disk::waited(editor.modifiers, || keep(&mut editor, &mut own))
-        };
-        let Some(input) = input else { continue };
-        let outcome = match input {
-            KeyOrPointer::Key(key) => editor.key(key),
-            KeyOrPointer::Pointer(p) => match editor.pointer(p.x, p.y, p.buttons, p.wheel) {
-                Outcome::Ignored => continue, // moves of the mouse are not logged
-                outcome => { mind::println!("[EDIT] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel); outcome }
-            },
+            let input = if editor.busy() {
+                // While files are searched keys are only looked at between its parts, and the screen is drawn every 100 ms.
+                let since = mind::time::uptime_ms();
+                while editor.busy() && mind::time::uptime_ms() - since < 100 { editor.work(&mut Disk); }
+                if !editor.busy() { mind::println!("[EDIT] {}", editor.status()); }
+                mind::input::read_key().map(KeyOrPointer::Key)
+            } else {
+                // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
+                disk::waited(editor.modifiers, || keep(&mut editor, &mut own))
+            };
+            let Some(input) = input else { continue };
+            match input {
+                KeyOrPointer::Key(key) => editor.key(key),
+                KeyOrPointer::Pointer(p) => match editor.pointer(p.x, p.y, p.buttons, p.wheel) {
+                    Outcome::Ignored => continue, // moves of the mouse are not logged
+                    outcome => { mind::println!("[EDIT] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel); outcome }
+                },
+            }
         };
         let after = match outcome {
             Outcome::Copy(text) => {
@@ -213,7 +219,7 @@ fn main(info: &'static mind::BootInfo) {
             done => done,
         };
         if after == Outcome::Quit { break; }
-        mind::println!("[EDIT] {}", editor.status());
+        if !editor.playing() { mind::println!("[EDIT] {}", editor.status()); }
         if editor.asks_kept() { keep(&mut editor, &mut own); }
     }
     if let Some(own) = &mut own { editor.leave(own); }

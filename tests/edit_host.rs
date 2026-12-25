@@ -30,6 +30,8 @@ mod mask;
 mod pattern;
 #[path = "../edit/src/commands.rs"]
 mod commands;
+#[path = "../edit/src/macros.rs"]
+mod macros;
 #[path = "../edit/src/settings.rs"]
 mod settings;
 #[path = "../edit/src/cursors.rs"]
@@ -4254,7 +4256,7 @@ fn every_command_has_a_name_and_a_key_can_be_written() {
 
 #[test]
 fn settings_as_a_text() {
-    use commands::Chord;
+    use commands::{Chord, Does};
     use settings::{Indent, Settings, ROWS};
     let first = Settings::default();
     assert_eq!(Settings::read(&first.text()), (first.clone(), None));
@@ -4270,7 +4272,7 @@ fn settings_as_a_text() {
         for _ in 0..random(12) { let (row, back) = (random(ROWS.len()), random(2) == 0); some.turn(row, back); }
         for _ in 0..random(6) {
             let key = Key(event(if random(2) == 0 { KEY_F1 + random(12) as u16 } else { KEY_CHAR }, (b'!' + random(94) as u8) as u32, [MOD_CTRL, MOD_ALT, MOD_CTRL | MOD_SHIFT][random(3)]));
-            some.keys.put(Chord::of(key).unwrap(), if random(5) == 0 { None } else { Some(all[random(all.len())]) });
+            some.keys.put(Chord::of(key).unwrap(), match random(6) { 0 => Does::Nothing, 1 => Does::Macro(format!("mine-{}", random(4))), _ => Does::Command(all[random(all.len())]) });
         }
         assert_eq!(Settings::read(&some.text()), (some.clone(), None), "{}", some.text());
         assert_eq!(Settings::read(&some.text().replace('\n', "\r\n")), (some, None));
@@ -4285,7 +4287,7 @@ fn settings_as_a_text() {
     // What is not understood is left out and told with its line; the rest holds.
     let (some, wrong) = Settings::read("tab = 8\n\n  indent=2 # two\ntab = 5\nscreen = red\nkey Ctrl+S=save\nkey F8 = nothing # a = b\nkey Ctrl+= = find\nkey q = save\n");
     assert_eq!((some.tab, some.indent, some.dark, wrong), (8, Indent::Spaces(2), false, Some((3, String::from("tab is 2, 3, 4 or 8")))));
-    assert_eq!(some.keys.iter().map(|(chord, command)| (chord.text(), command.map(commands::name))).collect::<Vec<_>>(), [(String::from("Ctrl+S"), Some("save")), (String::from("F8"), None), (String::from("Ctrl+="), Some("find"))]);
+    assert_eq!(some.keys.iter().map(|(chord, does)| (chord.text(), match does { Does::Command(command) => Some(commands::name(*command)), _ => None })).collect::<Vec<_>>(), [(String::from("Ctrl+S"), Some("save")), (String::from("F8"), None), (String::from("Ctrl+="), Some("find"))]);
     for (line, why) in [("tab", "a setting is given as `tab = 4`"), ("width = 4", "no setting is called width"), ("key Ctrl+S", "a key is given as `key Ctrl+S = save`"), ("key Ctrl+S = store", "no command is called store"),
                         ("key Control-S = save", "Control-S is no key: Ctrl+S, Alt+F5 and Shift+Ins are"), ("key q = save", "This key types or moves: take it with Ctrl or Alt"), ("places = yes", "places is kept or not-kept")] {
         assert_eq!(Settings::read(line).1, Some((0, String::from(why))), "{line}");
@@ -4299,7 +4301,7 @@ fn settings_are_changed_and_remembered() {
     let mut own = Kept::default();
     let mut e = own_run(b"fn a() {\n\tb\n", "data/a.rs", &mut own);
     assert!(own.settings.is_empty());
-    e.command(5, 3);
+    e.command(6, 3);
     assert_eq!(dialog_of(&e), "SETTINGS");
     let (screen, ..) = draw(&mut e, 80, 25);
     assert!(screen.iter().any(|line| line.contains(" Width of a tab") && line.contains(" 4 ")) && screen_has(&screen, "by the language"), "{screen:#?}");
@@ -4328,11 +4330,11 @@ fn settings_are_changed_and_remembered() {
     e.key(ctrl_code(KEY_END)); typed(&mut e, "\nb");
     assert_eq!(text(&e), "fn a() {\n\tb");
     // Those of the menu are remembered as well.
-    e.command(5, 0); e.command(5, 2);
+    e.command(6, 0); e.command(6, 2);
     kept_now(&mut e, 10, &mut own);
     assert!(settings_of(&own).contains("tab = 4 ") && settings_of(&own).contains("colours = off "));
     // Leaving writes what has not been written yet.
-    e.command(5, 2);
+    e.command(6, 2);
     e.leave(&mut own);
     assert!(settings_of(&own).contains("colours = on "));
 
@@ -4344,10 +4346,10 @@ fn settings_are_changed_and_remembered() {
     assert_eq!((e.settings.tab, e.done), (2, false));
     // A full disk: they hold until the editor is left, which is said once.
     own.room = Some(0);
-    e.command(5, 0);
+    e.command(6, 0);
     assert!(kept_now(&mut e, 10, &mut own).told[0].starts_with("SETTINGS NOT WRITTEN: the disk is full") && e.notice.as_ref().unwrap().starts_with("The settings hold until"));
     e.notice = None;
-    e.command(5, 0);
+    e.command(6, 0);
     kept_now(&mut e, 20, &mut own);
     assert!(e.notice.is_none() && own.settings.starts_with(b"tab = 2"));
 }
@@ -4381,7 +4383,7 @@ fn a_save_tidies_the_text_when_that_is_set() {
 fn keys_of_the_users_own() {
     let mut own = Kept::default();
     let mut e = own_run(b"one\ntwo\n", "data/a.txt", &mut own);
-    let to = |e: &mut Editor, name: &str| { e.command(5, 4); assert_eq!(dialog_of(e), "KEYS"); for _ in 0..commands::all().position(|one| commands::name(one) == name).unwrap() { e.key(code(KEY_DOWN)); } };
+    let to = |e: &mut Editor, name: &str| { e.command(6, 4); assert_eq!(dialog_of(e), "KEYS"); for _ in 0..commands::all().position(|one| commands::name(one) == name).unwrap() { e.key(code(KEY_DOWN)); } };
     to(&mut e, "duplicate");
     let (screen, ..) = draw(&mut e, 80, 25);
     assert!(screen.iter().any(|line| line.contains(" Lines   Duplicate") && line.contains("Ctrl+D  ")), "{screen:#?}");
@@ -4448,7 +4450,7 @@ fn keys_of_the_users_own() {
     assert!(e.settings.keys.is_empty());
     // The keys of a dialog and of the bytes in hex are not touched by one that is not given.
     let mut e = in_hex(b"\0\x01");
-    e.settings.keys.put(commands::Chord::read("Ctrl+Right").unwrap(), commands::named("find"));
+    e.settings.keys.put(commands::Chord::read("Ctrl+Right").unwrap(), commands::Does::Command(commands::named("find").unwrap()));
     e.key(ctrl_code(KEY_RIGHT));
     assert_eq!(dialog_of(&e), "FIND");
 }
@@ -4457,11 +4459,11 @@ fn keys_of_the_users_own() {
 fn settings_opened_as_a_text() {
     let mut own = Kept::default();
     let mut e = own_run(b"one", "data/a.txt", &mut own);
-    e.command(5, 5);
+    e.command(6, 5);
     assert!(e.status().contains(" FILE=2/2") && text(&e) == e.settings.text(), "{}", e.status());
     assert!(draw(&mut e, 80, 25).0[0].contains("the settings of this editor"));
     // It is one text however often it is asked for.
-    e.command(5, 5);
+    e.command(6, 5);
     assert!(e.status().contains(" FILE=2/2"));
     // A mistake: nothing is taken, and the cursor is there.
     e.key(ctrl_code(KEY_END)); typed(&mut e, "tab = 8\nkey Ctrl+G = fly\n");
@@ -4485,7 +4487,7 @@ fn settings_opened_as_a_text() {
     e.key(enter());
     assert!(e.settings.dark && !e.status().contains("FILE=") && text(&e) == "one", "{}", e.status());
     // Saved under a name it is a file like others.
-    e.command(5, 5); e.key(shift(KEY_F1 + 1)); typed(&mut e, "data/mine.conf");
+    e.command(6, 5); e.key(shift(KEY_F1 + 1)); typed(&mut e, "data/mine.conf");
     assert_eq!(e.key(enter()), Outcome::Save(String::from("data/mine.conf")));
     e.saved("data/mine.conf", Ok(1));
     assert_eq!(e.key(f(2)), Outcome::Save(String::from("data/mine.conf")));
@@ -4508,4 +4510,310 @@ fn what_is_not_to_be_kept_is_not() {
     assert!(own.files.is_empty() && !e.keeps_version("data/a.txt", Some(Some((3, 7)))));
     e.leave(&mut own);
     assert!(own.places.is_empty());
+}
+
+// A macro's keys pressed until it is over; how often the program was asked for something else than drawing.
+fn play_on(e: &mut Editor) -> usize {
+    let mut asked = 0;
+    while e.playing() { if e.play() != Outcome::Redraw { asked += 1; } }
+    asked
+}
+fn keys_of(text: &str) -> Vec<Key> { macros::read(text).unwrap() }
+
+#[test]
+fn keys_are_taken_down_and_played() {
+    let mut e = Editor::new(b"one\ntwo\nthree\n".to_vec(), "data/a.txt", false);
+    // Nothing to play yet.
+    e.key(ctrl('e'));
+    assert!(!e.playing() && !e.done && e.notice.as_ref().unwrap().starts_with("There is no macro yet"));
+    e.key(ctrl('r'));
+    assert!(e.status().contains(" MACRO=RECORDING"));
+    assert!(draw(&mut e, 80, 25).0[0].contains("KEYS TAKEN DOWN"));
+    e.key(code(KEY_END)); typed(&mut e, ";"); e.key(code(KEY_DOWN)); e.key(code(KEY_HOME));
+    // It plays nothing while it is made.
+    e.key(ctrl('e'));
+    assert!(!e.playing() && e.notice.as_ref().unwrap().starts_with("First end the one"));
+    e.key(ctrl('r'));
+    assert!(!e.status().contains("MACRO") && e.notice.as_ref().unwrap() == "A macro of 5 keys: Ctrl+E plays it" && e.done, "{:?}", e.notice);
+    e.macros.last.pop();
+    assert_eq!(macros::written(&e.macros.last), "End \";\" Down Home");
+    assert_eq!(text(&e), "one;\ntwo\nthree\n");
+    // Once: one step of undo, with the cursor where it was.
+    e.key(ctrl('e'));
+    assert!(e.playing() && e.status().contains(" MACRO=PLAYING"));
+    assert_eq!(play_on(&mut e), 0);
+    assert_eq!((text(&e).as_str(), e.file().cursor, e.notice.clone()), ("one;\ntwo;\nthree\n", 10, None));
+    e.key(ctrl('u'));
+    assert_eq!((text(&e).as_str(), e.file().cursor), ("one;\ntwo\nthree\n", 5));
+    e.key(ctrl('y'));
+    assert_eq!((text(&e).as_str(), e.file().cursor), ("one;\ntwo;\nthree\n", 10));
+    e.key(ctrl('u'));
+    // To the end: not in the empty line after the last one.
+    e.command(5, 3);
+    play_on(&mut e);
+    assert_eq!((text(&e).as_str(), e.notice.as_deref(), e.done), ("one;\ntwo;\nthree;\n", Some("Played 2 times, until: the end of the text"), true));
+    e.key(ctrl('u'));
+    assert_eq!(text(&e), "one;\ntwo\nthree\n");
+    // A text whose last line has no end: the last step leads nowhere.
+    let last = e.macros.last.clone();
+    let mut e = Editor::new(b"one\ntwo\nthree".to_vec(), "data/b.txt", false);
+    e.macros.last = last;
+    e.command(5, 3);
+    play_on(&mut e);
+    assert_eq!(text(&e), "one;\ntwo;\nthree;");
+    e.key(ctrl('u'));
+    assert_eq!((text(&e).as_str(), e.file().buffer.modified()), ("one\ntwo\nthree", false));
+    // So many times, asked for in a dialog; ended by the text before that.
+    let times = |e: &mut Editor, n: &str| { e.command(5, 2); assert_eq!(dialog_of(e), "TIMES"); typed(e, n); e.key(enter()); play_on(e); };
+    times(&mut e, "2");
+    assert_eq!((text(&e).as_str(), e.notice.as_deref(), e.done), ("one;\ntwo;\nthree", Some("Played 2 times"), true));
+    times(&mut e, "5");
+    assert_eq!((text(&e).as_str(), e.notice.as_deref(), e.done), ("one;\ntwo;\nthree;", Some("The macro stopped after 1 time: the end of the text"), false));
+    e.key(ctrl('u')); times(&mut e, "1");
+    assert_eq!((text(&e).as_str(), e.notice.clone()), ("one;\ntwo;\nthree;", None));
+    for wrong in ["0", "", "x", "1000001"] { times(&mut e, wrong); assert!(!e.done && e.notice.as_ref().unwrap().starts_with("A number, please"), "{wrong}"); }
+}
+
+#[test]
+fn a_macro_is_begun_and_ended_from_the_menu() {
+    let mut e = Editor::new(b"a\nb\nc\n".to_vec(), "data/a.txt", false);
+    draw(&mut e, 80, 25);
+    let menu = |e: &mut Editor| { e.key(f(9)); for _ in 0..5 { e.key(code(KEY_RIGHT)); } e.key(enter()); };
+    menu(&mut e);
+    assert!(e.status().contains("MACRO=RECORDING"));
+    typed(&mut e, "- "); e.key(code(KEY_HOME)); e.key(code(KEY_DOWN));
+    menu(&mut e);
+    // The menu's keys are not its own.
+    assert_eq!(macros::written(&e.macros.last), "\"- \" Home Down");
+    // Nor is the mouse, which may end it too; one of the menu's commands is.
+    e.key(ctrl('r'));
+    e.key(f(9)); e.key(code(KEY_RIGHT)); e.key(code(KEY_RIGHT)); for _ in 0..3 { e.key(code(KEY_DOWN)); } e.key(enter());
+    assert_eq!(text(&e), "- a\nb\nb\nc\n");
+    e.pointer(0, 2, 0, 1);
+    e.pointer(0, 3, POINTER_LEFT as u8, 0); e.pointer(0, 3, 0, 0);
+    e.key(f(9)); for _ in 0..5 { e.key(code(KEY_RIGHT)); }
+    on(&mut e, "Take keys down");
+    assert!(!e.status().contains("MACRO"));
+    assert_eq!(macros::written(&e.macros.last), "F9 Right Right Down Down Down Enter");
+    e.key(ctrl('e')); play_on(&mut e);
+    assert_eq!(text(&e), "- a\nb\nb\nb\nc\n");
+    // Ended before a key was pressed: the one before stays.
+    e.key(ctrl('r')); e.key(ctrl('r'));
+    assert!(!e.done && !e.macros.last.is_empty());
+    // One that is too long ends by itself.
+    e.key(ctrl('r'));
+    for _ in 0..macros::KEYS + 1 { e.key(code(KEY_LEFT)); }
+    assert!(!e.status().contains("MACRO") && e.macros.last.len() == macros::KEYS && !e.done, "{:?}", e.notice);
+}
+
+#[test]
+fn a_macro_searches_and_asks() {
+    // The dialog's keys are among them: each "x = " goes, to the last one and not round again.
+    let mut e = Editor::new(b"int x = 1;\nint y = 2;\nint x = 3;\n// x = 4\n".to_vec(), "data/a.c", false);
+    e.macros.last = keys_of("F7 Ctrl+Y \"x = \" Enter Del End Enter");
+    e.command(5, 3);
+    play_on(&mut e);
+    assert_eq!((text(&e).as_str(), e.notice.as_deref(), e.done), ("int 1;\n\nint y = 2;\nint 3;\n\n// 4\n\n", Some("Played 3 times, until: Not found: x = "), true));
+    e.key(ctrl('u'));
+    assert_eq!(text(&e), "int x = 1;\nint y = 2;\nint x = 3;\n// x = 4\n");
+    // One that goes round is stopped there, whatever is found.
+    e.macros.last = keys_of("Shift+F7 Right");
+    e.command(5, 3);
+    play_on(&mut e);
+    assert_eq!(e.notice.as_deref(), Some("Played 3 times, until: a search went on from the start"));
+    // One that comes no nearer to the end is stopped after it.
+    e.key(ctrl_code(KEY_HOME));
+    e.macros.last = keys_of("\"y\"");
+    e.command(5, 3);
+    play_on(&mut e);
+    assert_eq!((&text(&e)[..5], e.notice.as_deref()), ("yyint", Some("Played 2 times, until: the end of the text")));
+    // What a key asks of the program is done before the next one: a save in the middle.
+    let mut e = Editor::new(b"a\nb\n".to_vec(), "data/a.txt", false);
+    e.macros.last = keys_of("\"1\" F2 \"2\"");
+    e.key(ctrl('e'));
+    let Outcome::Save(path) = e.play() else { panic!("{}", e.status()) };
+    assert_eq!((path.as_str(), text(&e).as_str()), ("data/a.txt", "1a\nb\n"));
+    assert_eq!(e.saved(&path, Ok(5)), Outcome::Redraw);
+    assert_eq!(play_on(&mut e), 0);
+    assert_eq!((text(&e).as_str(), e.file().buffer.modified()), ("12a\nb\n", true));
+    e.key(ctrl('u'));
+    assert_eq!(text(&e), "a\nb\n");
+    // A save that fails ends it.
+    e.key(ctrl('e'));
+    let Outcome::Save(path) = e.play() else { panic!() };
+    e.saved(&path, Err(String::from("the disk is full")));
+    play_on(&mut e);
+    assert!(text(&e) == "1a\nb\n" && !e.done && e.notice.as_ref().unwrap().starts_with("The macro stopped at its key 2: "), "{:?}", e.notice);
+    // So does a question, which stays for the user.
+    e.macros.last = keys_of("F8 Right Enter \"never\"");
+    e.key(ctrl('e')); play_on(&mut e);
+    assert_eq!((dialog_of(&e).as_str(), text(&e).as_str()), ("UNSAVED", "1a\nb\n"));
+    e.key(code(KEY_ESC));
+    // Esc between its parts, and in a long one the program's own look for it.
+    e.macros.last = keys_of("\"z\"");
+    e.command(5, 2); typed(&mut e, "1000000"); e.key(enter());
+    assert_eq!(e.play(), Outcome::Redraw);
+    assert!(e.playing() && e.notice.as_ref().unwrap().starts_with("Played ") && e.notice.as_ref().unwrap().ends_with("; Esc stops it"));
+    assert_eq!((e.key(chr('q')), e.pointer(3, 3, POINTER_LEFT as u8, 0)), (Outcome::Ignored, Outcome::Ignored));
+    e.key(code(KEY_ESC));
+    assert!(!e.playing() && !text(&e).contains('q') && e.notice.as_ref().unwrap().ends_with(": Esc"));
+    e.command(5, 2); typed(&mut e, "1000000"); e.key(enter());
+    e.stop = || true;
+    play_on(&mut e);
+    assert!(text(&e).len() < 5000);
+    e.stop = || false;
+    e.key(ctrl('u')); e.key(ctrl('u'));
+    assert_eq!(text(&e), "1a\nb\n");
+}
+
+#[test]
+fn macros_have_names_and_keys() {
+    let mut own = Kept::default();
+    let mut e = own_run(b"one\ntwo\n", "data/a.txt", &mut own);
+    e.command(5, 4);
+    assert!(!e.done && e.notice.as_ref().unwrap().starts_with("There is no macro yet"));
+    e.command(5, 5);
+    assert_eq!(dialog_of(&e), "NONE");
+    e.macros.last = keys_of(r#"End " // \"\\жук\"" Down"#);
+    e.command(5, 4);
+    assert_eq!(dialog_of(&e), "NAME");
+    typed(&mut e, "a b"); e.key(enter());
+    assert!(!e.done && e.settings.macros.is_empty(), "{:?}", e.notice);
+    e.command(5, 4); typed(&mut e, "note"); e.key(enter());
+    assert!(e.done, "{:?}", e.notice);
+    // Its key, given in the list of keys, where it comes after the commands.
+    e.command(6, 4);
+    e.key(code(KEY_END));
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, " Macro   note"), "{screen:#?}");
+    e.key(enter()); e.key(ctrl('g'));
+    assert_eq!(e.notice.as_deref(), Some("note: Ctrl+G"));
+    e.key(code(KEY_ESC));
+    e.key(ctrl('g')); play_on(&mut e);
+    assert_eq!(text(&e), "one // \"\\жук\"\ntwo\n");
+    // A function key shows its name.
+    e.settings.keys.put(commands::Chord::read("Ctrl+F2").unwrap(), commands::Does::Macro(String::from("note")));
+    e.modifiers = MOD_CTRL;
+    assert!(draw(&mut e, 80, 25).0[24].contains("2note"));
+    e.modifiers = 0;
+    // They are there in the next run, as text too.
+    e.set_changed();
+    kept_now(&mut e, 10, &mut own);
+    assert!(settings_of(&own).ends_with("\nmacro note = End \" // \\\"\\\\жук\\\"\" Down\n"), "{}", settings_of(&own));
+    let mut e = own_run(b"one\ntwo\n", "data/b.txt", &mut own);
+    e.key(ctrl('g')); play_on(&mut e);
+    assert_eq!(text(&e), "one // \"\\жук\"\ntwo\n");
+    // It is the last one now. Another kept under the name takes its place; the list plays and drops them.
+    assert_eq!(e.macros.last, e.settings.macros[0].keys);
+    e.macros.last = keys_of("\"x\"");
+    e.command(5, 4); typed(&mut e, "ex"); e.key(enter());
+    e.command(5, 4); typed(&mut e, "note"); e.key(enter());
+    assert_eq!(e.settings.macros.iter().map(|one| (one.name.as_str(), macros::written(&one.keys))).collect::<Vec<_>>(), [("note", String::from("\"x\"")), ("ex", String::from("\"x\""))]);
+    e.command(5, 5);
+    assert_eq!(dialog_of(&e), "MACROS");
+    let (screen, ..) = draw(&mut e, 80, 25);
+    assert!(screen_has(&screen, " note             \"x\"") && screen_has(&screen, "Del: drop it"), "{screen:#?}");
+    e.key(enter()); play_on(&mut e);
+    assert!(text(&e).ends_with("\ntwox\n"));
+    e.command(5, 5); draw(&mut e, 80, 25);
+    on(&mut e, " ex "); play_on(&mut e);
+    assert!(text(&e).ends_with("\ntwoxx\n"));
+    e.command(5, 5);
+    e.key(code(KEY_DELETE));
+    assert!(e.settings.macros.len() == 1 && e.settings.keys.is_empty() && dialog_of(&e) == "MACROS");
+    e.key(code(KEY_DELETE));
+    assert!(e.settings.macros.is_empty() && dialog_of(&e) == "NONE");
+    // A macro plays no other, and one that is gone says so.
+    let (some, wrong) = settings::Settings::read("macro a = \"1\" Ctrl+B\nmacro b = \"2\"\nkey Ctrl+B = macro b\nkey Ctrl+G = macro c\nmacro d = \"3\" Ctrl+R\n");
+    assert_eq!(wrong, None);
+    e.settings = some;
+    let before = text(&e);
+    e.play_named("a"); play_on(&mut e);
+    assert!(text(&e).len() == before.len() + 1 && e.notice.as_ref().unwrap() == "The macro stopped at its key 2: A macro does not play another", "{:?}", e.notice);
+    e.play_named("d"); play_on(&mut e);
+    assert!(!e.status().contains("MACRO") && e.notice.as_ref().unwrap().ends_with(": A macro does not make another"), "{:?}", e.notice);
+    e.key(ctrl('g'));
+    assert_eq!(e.notice.as_deref(), Some("There is no macro c"));
+}
+
+#[test]
+fn a_macro_as_a_text() {
+    use macros::{read, written};
+    let mut random = dice(317);
+    let codes = [KEY_ENTER, KEY_TAB, KEY_BACKSPACE, KEY_INSERT, KEY_DELETE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_ESC, KEY_F1, KEY_F1 + 11];
+    let letters: Vec<char> = "abc \"\\#=;жЩ\u{1F980}/'".chars().collect();
+    for _ in 0..2000 {
+        let mut keys = Vec::new();
+        for _ in 0..1 + random(12) {
+            keys.push(Key(match random(3) {
+                0 => event(codes[random(codes.len())], 0, random(8) as u8 & (MOD_CTRL | MOD_ALT | MOD_SHIFT)),
+                1 => event(KEY_CHAR, letters[random(letters.len())] as u32, 0),
+                _ => event(KEY_CHAR, b"abz/] 1"[random(7)] as u32, [MOD_CTRL, MOD_ALT, MOD_CTRL | MOD_SHIFT][random(3)]),
+            }));
+        }
+        assert_eq!(read(&written(&keys)).as_ref(), Ok(&keys), "{}", written(&keys));
+        assert_eq!(read(&format!("  {}  # said of it", written(&keys))), Ok(keys));
+    }
+    for (text, why) in [("", "a macro is given as `macro name = End \";\" Down`"), ("  # none", "a macro is given as `macro name = End \";\" Down`"), ("End \"abc", "the quotes are not closed"), ("\"ab\\\"", "the quotes are not closed"),
+                        ("End Dwn", "Dwn is no key: Ctrl+S, Alt+F5 and Shift+Ins are")] { assert_eq!(read(text), Err(String::from(why)), "{text}"); }
+    assert!(read(&format!("\"{}\"", "a".repeat(macros::KEYS))).is_ok() && read(&format!("\"{}\"", "a".repeat(macros::KEYS + 1))).is_err());
+    for (line, why) in [("macro a", "a macro is given as `macro name = End \";\" Down`"), ("macro a b = End", "a macro's name has letters, digits, - and _"), ("macro a = Edn", "Edn is no key: Ctrl+S, Alt+F5 and Shift+Ins are")] {
+        assert_eq!(settings::Settings::read(line).1, Some((0, String::from(why))), "{line}");
+    }
+}
+
+// Changes made one: whatever was done, undoing gives the text before it, making again the one after it.
+#[test]
+fn many_changes_become_one() {
+    let mut random = dice(3170);
+    for round in 0..300 {
+        let first: Vec<u8> = (0..random(60)).map(|_| b"ab\n"[random(3)]).collect();
+        let mut buffer = Buffer::new(first.clone());
+        let mut change = |buffer: &mut Buffer, random: &mut dyn FnMut(usize) -> usize| {
+            let (at, len) = (random(buffer.len() + 1), buffer.len());
+            let end = (at + random(6)).min(len);
+            buffer.put(at, end, &b"wxyz\n"[..random(5)], [at, at], random(3) == 0).unwrap();
+        };
+        for _ in 0..random(4) { change(&mut buffer, &mut random); }
+        let (before, steps) = (buffer.text(), { let mut n = 0; while buffer.undo().is_some() { n += 1; } for _ in 0..n { buffer.redo(); } n });
+        if random(3) == 0 { buffer.mark_saved(); }
+        let saved = !buffer.modified();
+        buffer.together(true, vec![buffer::Spot::at(3)]);
+        let mut same = true;
+        for _ in 0..random(40) {
+            match random(12) { 0 => { buffer.undo(); same = false; } 1 => { buffer.redo(); } 2 => buffer.gather(vec![buffer::Spot::at(0)]), _ => change(&mut buffer, &mut random) }
+        }
+        buffer.together(false, vec![buffer::Spot::at(5)]);
+        assert_eq!(buffer.apart(), 0);
+        let after = buffer.text();
+        check_lines(&buffer);
+        // Undone to the first text and made again, step by step the same.
+        let mut n = 0;
+        while buffer.undo().is_some() { n += 1; }
+        assert_eq!(buffer.text(), first, "round {round}");
+        for _ in 0..n { assert!(buffer.redo().is_some()); }
+        assert_eq!(buffer.text(), after);
+        if same {
+            assert!(n <= steps + 1, "{n} {steps}");
+            if after != before { assert_eq!(buffer.undo(), Some(vec![buffer::Spot::at(3)])); assert!(buffer.text() == before && buffer.modified() != saved); assert_eq!(buffer.redo(), Some(vec![buffer::Spot::at(5)])); }
+        }
+    }
+}
+
+// The time and the memory of a macro over a long text: `cargo`-less, by hand.
+#[test]
+#[ignore]
+fn how_fast_a_macro_is() {
+    for lines in [10_000, 100_000] {
+        let mut e = Editor::new("int value = 1;\n".repeat(lines).into_bytes(), "data/a.c", false);
+        e.macros.last = keys_of("Home \"static \" End Backspace \"0;\" Down");
+        let since = std::time::Instant::now();
+        e.command(5, 3);
+        let mut most = 0;
+        while e.playing() { e.play(); most = most.max(e.file().buffer.memory()); }
+        println!("{lines} lines: {:?}, {} KiB at most, {} after it; {:?}", since.elapsed(), most >> 10, e.file().buffer.memory() >> 10, e.notice);
+        assert_eq!(text(&e), "static int value = 10;\n".repeat(lines));
+        e.key(ctrl('u'));
+        assert!(!e.file().buffer.modified());
+    }
 }

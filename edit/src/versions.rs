@@ -96,6 +96,8 @@ struct Writing { name: String, bytes: Vec<u8>, at: usize }
 #[derive(Default)]
 pub struct Versions { now: usize, before: Option<Was>, waiting: Vec<Was>, writing: Option<Writing>, failed: bool, asked: Vec<(Version, Wish)>, /** The list is asked for. */ pub(crate) listing: bool }
 
+impl Versions { pub(crate) fn waits(&self) -> bool { self.listing || !self.asked.is_empty() } }
+
 impl Editor {
     /// Whether the file `path`, which is as `stamp` says, is to be read and given to `writes_over` before the text shown is saved
     /// there. The first save since the text was opened, one after ten minutes, and one over another program's text.

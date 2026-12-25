@@ -46,6 +46,8 @@ impl Question {
 #[derive(Default)]
 pub struct Watcher { next: usize, again: Option<String>, agreed: Option<(String, Stamp)> }
 
+impl Watcher { pub(crate) fn waits(&self) -> bool { self.again.is_some() } }
+
 impl Editor {
     /// Looks at the open files, when there is no key to answer. `stamp` says how a file is, or none if that is not known.
     pub fn watch(&mut self, now: usize, stamp: &mut dyn FnMut(&str) -> Option<Stamp>) -> Kept {

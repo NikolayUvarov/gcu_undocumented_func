@@ -603,6 +603,15 @@ impl<'b> Fm<'b> {
     /// Whether something was left of the file just opened is still to be seen.
     pub fn asks_kept(&self) -> bool { self.left.is_some() || self.editor.as_ref().is_some_and(|editor| editor.asks_kept()) }
 
+    /// Whether the editor plays a macro: `play` is called then in place of waiting for a key, after `keep` if it `wants` that.
+    pub fn playing(&self) -> bool { self.editor.as_ref().is_some_and(|editor| editor.playing()) }
+    pub fn wants(&self) -> bool { self.editor.as_ref().is_some_and(|editor| editor.wants()) }
+    pub fn play(&mut self, disk: &mut dyn Disk) -> Outcome {
+        let Some(editor) = self.editor.as_mut() else { return Outcome::Ignored };
+        let outcome = editor.play();
+        self.editor_outcome(outcome, disk)
+    }
+
     fn editor_key(&mut self, key: Key, disk: &mut dyn Disk) -> Outcome {
         let Some(editor) = self.editor.as_mut() else { return Outcome::Ignored };
         match editor.key(key) { EditOutcome::Ignored => Outcome::Redraw, outcome => self.editor_outcome(outcome, disk) }
