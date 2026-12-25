@@ -39,7 +39,11 @@ impl<'a> Tiff<'a> {
 fn when(text: &str) -> Option<When> {
     let mut parts = text.split([':', ' ']).map(|part| part.parse::<u32>().ok());
     let mut next = || parts.next().flatten();
-    let (day, time) = ((next()?, next()?, next()?), (next()?, next()?, next()?));
+    moment((next()?, next()?, next()?), (next()?, next()?, next()?))
+}
+
+/// The day and the time, if there is such a one.
+pub fn moment(day: (u32, u32, u32), time: (u32, u32, u32)) -> Option<When> {
     ((1..=9999).contains(&day.0) && (1..=12).contains(&day.1) && (1..=31).contains(&day.2) && time.0 < 24 && time.1 < 60 && time.2 < 61).then_some((day, time))
 }
 

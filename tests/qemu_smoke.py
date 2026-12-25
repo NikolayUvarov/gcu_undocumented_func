@@ -13847,6 +13847,100 @@ def gallery_check(args):
 
 
 
+def gallery_reading_check(args):
+    """267-APP-0336: gallery's files are read by a worker. While a picture of 12 megapixels is read, for its thumbnail and
+    alone, the next one is shown at once; read to its end, its rows are its own. The worker killed as it reads it at its
+    full size, the picture stays as it was, and the next ones are read. A machine that has it at once is not kept waiting."""
+    if not raw_tools():
+        print("SKIP: the check of gallery's reader needs mkfs.fat and mtools", flush=True)
+        return
+
+    def png(across, down, colour):
+        # Rows of one colour each.
+        pack, body = zlib.compressobj(1), b""
+        for y in range(down): body += pack.compress(b"\0" + bytes(colour(y)) * across)
+        part = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+        return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", across, down, 8, 2, 0, 0, 0)) + part(b"IDAT", body + pack.flush()) + part(b"IEND", b"")
+
+    large = lambda y: (y * 255 // 3000, 200, 255 - y * 255 // 3000)
+    files = {"large.png": (png(4000, 3000, large), 12), "small.png": (png(60, 40, lambda y: (y * 6, 9, 9)), 11), "third.png": (png(50, 40, lambda y: (9, y * 6, 9)), 10)}
+    with tempfile.TemporaryDirectory(prefix="smoke-reading-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/keep.txt": b"kept"})
+        photos = Path(temp) / "data/photos"
+        photos.mkdir(parents=True)
+        for name, (content, hour) in files.items():
+            (photos / name).write_bytes(content)
+            seconds = calendar.timegm((2026, 12, 24, hour, 0, 0))
+            os.utime(photos / name, (seconds, seconds))
+        subprocess.run(["mcopy", "-s", "-m", "-i", f"{image}@@{start * 512}", str(photos), "::/data"], check=True, env={**MTOOLS_ENV, "TZ": "UTC"}, capture_output=True)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        try:
+            screen, waits = Painted(vm), []
+            asked, words = screen.asked, screen.words
+
+            def left_for(keys, name):
+                # The time until another picture is shown, whatever is being read.
+                began = time.monotonic()
+                asked(keys, f"[GALLERY] SHOWN data/photos/{name}: ")
+                waits.append(time.monotonic() - began)
+
+            def begun(keys):
+                # Whether the large picture is not there at once.
+                since = len(vm.log)
+                vm.send_bytes(keys)
+                vm.logged("[GALLERY] data/photos/large.png: ", since, line=True)
+                return "BEING READ BY PID=" in vm.log[since:]
+
+            since = len(vm.log)
+            vm.send("gallery\n")
+            vm.logged("[GALLERY] 3 PICTURES AND 0 VIDEOS IN ", since)
+            left_for(b"\x1b[C\r", "small.png")
+            if slow := begun(b"\x1b[D"):
+                time.sleep(.3)
+                vm.keep("gallery-reading", vm.screenshot())
+                left_for(b"\x1b[C", "small.png")
+                begun(b"\x1b[D")
+            began = time.monotonic()
+            vm.logged("[GALLERY] SHOWN data/photos/large.png: 1 OF 3, ", since, timeout=300)
+            whole = time.monotonic() - began
+            time.sleep(.3)
+            vm.collect()
+            across, down, x, y = map(int, re.search(r"SHOWN data/photos/large\.png: 1 OF 3, (\d+)x(\d+) AT (\d+),(\d+)", ANSI.sub("", vm.log[since:])).groups())
+            assert abs(across * 3 - down * 4) <= 4 and y == 0, (across, down, x, y)
+            for row, line in enumerate(screen.rows(x, 0, across, down)):
+                want = [sum(channel) / len(channel) for channel in zip(*map(large, range(-(-row * 3000 // down), max(-(-(row + 1) * 3000 // down), 1))))]
+                assert all(abs(got - want) <= 1 for got, want in zip(line[:3], want)) and line == line[:3] * across, (row, line[:6], want)
+            asked(b"1", "[GALLERY] AT 100 %: 4000x3000 FROM ")
+            if slow:
+                # The rows read before stay until there are more.
+                vm.collect()
+                assert canon("being read at this size") in words(down + 2), words(down + 2)
+                pid, worker = (int(re.findall(ask, vm.log)[-1]) for ask in (r"STARTED PID=(\d+) NAME=gallery", r"large\.png: BEING READ BY PID=(\d+)"))
+                vm.send_bytes(b"\x1a")  # Ctrl+Z: the shell, which can kill it
+                require(vm.expect("MIND> "), "MIND> ")
+                require(vm.command(f"kill {worker}", raw=True), "KILLED PID=")
+                for _ in range(60):
+                    if "[GALLERY] data/photos/large.png: ITS READER BROKE OFF: IT IS DAMAGED" in (told := vm.command(f"logs {pid}", raw=True)): break
+                    time.sleep(.5)
+                else: raise AssertionError(told[-2000:])
+                vm.send(f"fg {pid}\n", raw=True)
+                vm.expect("FOREGROUND PID=")
+                time.sleep(.5)
+                assert (told := words(down + 2)).startswith(canon("1/3   large.png   4000×3000 PNG   100 %")) and canon("not to be read at this size") in told, told
+            left_for(b" ", "small.png")  # the arrows move a picture larger than the screen
+            left_for(b" ", "third.png")
+            since = len(vm.log)
+            asked(b"g", "[GALLERY] THUMBNAILS: 3 MADE, 0 KEPT FROM BEFORE, 0 NOT TO BE READ", timeout=300)
+            asked(b"q", "[GALLERY] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-gallery-reading.log").write_text(vm.log)
+        assert not slow or max(waits) < max(whole / 2, 2), ("another picture waited for the large one", waits, whole)
+        fsck_volume(image, start, sectors)
+    print(f"PASS: gallery reads in a worker (267-APP-0336): a picture of 12 megapixels in {whole:.1f} s, each of its rows its own; "
+          + (f"left as it was read, the next one there after {max(waits):.1f} s at most; its reader killed at its full size, the picture and gallery stay" if slow else "read at once here"), flush=True)
+
+
 def flat_jpeg(greys, across):
     """A baseline JPEG of one component whose 8 by 8 blocks are each of one grey: `greys` row by row, `across` in a row."""
     out, bits, before = bytearray(), "", 0
@@ -34889,6 +34983,7 @@ def main():
             read_words_check(args)
             read_fonts_check(args)
             gallery_check(args)
+            gallery_reading_check(args)
             gallery_film_check(args)
             camera_app_check(args)
             continue

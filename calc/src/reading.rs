@@ -18,17 +18,12 @@ use mind::BootInfo;
 // How often the user is asked while a file is read.
 const TURN_MS: u32 = 50;
 
-struct Read(wire::Answer);
-impl apart::Answer for Read {
-    fn length(&self) -> usize { wire::length(&self.0) }
-    fn put(&self, out: &mut [u8]) { wire::put(&self.0, out) }
-}
-
 /// At the start of `main`: a worker lives and ends here.
 pub fn serve() {
-    apart::serve(|question, bytes| {
-        let Ask { first, locale, reading } = Ask::of_word(question);
-        Read(if first { files::first(bytes, locale, reading, SHOWN as u32) } else { files::parse(bytes, locale, reading) })
+    apart::serve(|asked| {
+        let Ask { first, locale, reading } = Ask::of_word(asked.question);
+        let answer = if first { files::first(asked.bytes, locale, reading, SHOWN as u32) } else { files::parse(asked.bytes, locale, reading) };
+        asked.answer(wire::length(&answer), |out| wire::put(&answer, out))
     })
 }
 

@@ -20,12 +20,14 @@ mod look;
 mod names;
 #[path = "../../play/src/output.rs"]
 mod output;
+mod reading;
 #[path = "../../rec/src/shelf.rs"]
 mod shelf;
 mod sound;
 mod thumbs;
 mod turn;
 mod view;
+mod wire;
 
 use album::{File, Layout, Order};
 use alloc::collections::BTreeMap;
@@ -37,7 +39,7 @@ use canvas::{foot, Canvas, BAR, BRIGHT, DIM, GROUND, LINE, TEXT, TEXT_LINE};
 use mind::abi::{BootInfo, POINTER_LEFT, POINTER_RIGHT};
 use mind::input::{Input, Pointer};
 use mind::keys::{Code, Key};
-use mind::picture;
+use mind::{movie, picture};
 use mind::tui::widgets::{input_dialog, Buttons as Foot, Edit, InputLine};
 use mind::tui::DARK;
 use film::{clock, Film};
@@ -45,8 +47,8 @@ use thumbs::{Thumb, Thumbs};
 use view::View;
 
 // A screen or a window, the user's client of the files, given up for one of the pictures' directory alone, and the
-// program's own directory for the thumbnails.
-mind::request!(REQUEST_FILES | REQUEST_OWN, memory: 224);
+// program's own directory for the thumbnails; one worker, which reads what is in the files.
+mind::request!(REQUEST_FILES | REQUEST_OWN, memory: 224, more: more::WORKER);
 
 /// A picture of the slide show stays so long.
 const SLIDE_MS: u64 = 5000;
@@ -61,6 +63,8 @@ const PLACE: usize = 16;
 const STEP: i64 = 5_000_000;
 /// The most thumbnails held; past them those far from the page go.
 const THUMBS: usize = 600;
+/// How long a file is waited for before the user is asked again.
+const TURN_MS: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act { Open, Throw, Restore, Rename, Order, Trash, Slides, Again, Previous, Next, Larger, Smaller, Fit, Full, Turn, Bars, All, Play, Back, On, FrameBack, FrameOn, Quit }
@@ -84,7 +88,7 @@ struct Gallery {
     thumbs: Vec<Thumb>, layout: Layout, chosen: usize, top: usize, making: Thumbs, told: bool,
     view: Option<View>, bars: bool,
     asked: Option<InputLine>, /** The buttons under it. */ foot: Foot, /** The file that goes for good when it is asked for once more. */ sure: Option<String>,
-    said: String, held: Option<Held>, /** When the next picture of the slide show comes; a video plays to its end first. */ slide: Option<u64>,
+    said: String, held: Option<Held>, /** A video still being read is to play. */ plays: bool, /** When the next picture of the slide show comes; a video plays to its end first. */ slide: Option<u64>,
     /// What the line under a video showed last: whether it plays, the second, and the pixel its place is at.
     at: (bool, u64, usize),
 }
@@ -93,6 +97,7 @@ fn now_ms() -> u64 { mind::time::monotonic_ns() / 1_000_000 }
 
 mind::entry!(main);
 fn main(boot: &'static BootInfo) {
+    reading::serve();
     mind::about!("gallery — the pictures and videos there are: JPEG, PNG, BMP, and Motion JPEG in AVI.\nUsage: gallery [DIRECTORY|FILE]\nIt shows those of a directory and of the directories in it, the newest first under the day they were written on or, after O, by directory; alone, those in data/photos and data/videos, where camera writes, and in data/media, where screenshot and record do. The arrows choose one, Enter or a press shows it. A picture is fitted into the window; + and - or the wheel make it larger and smaller, 1 shows it at its full size, 0 fitted; the arrows or a drag move what is seen of it, and of a fitted one go to the next and the one before, as PgDn, PgUp and a swipe do; R turns it, S shows all one after another, Tab or a press in the middle hides the buttons, G or Esc goes back to all.\nA video plays with its sound: Space or a press in the middle pauses it, the arrows go 5 s on and back, . and , a frame, a press on the line under it goes to that place.\nN renames a file. D puts it into the trash, a directory beside it, for 30 days; T shows the trash, where U puts it back and D pressed twice removes it for good. The program may write in the directory shown and nowhere else. Its thumbnails are kept in its own directory, and made again when a file changes.");
     let typed = mind::process::args_str().trim();
     // A name with a slash at its end is a directory's, whatever is there.
@@ -108,7 +113,7 @@ fn main(boot: &'static BootInfo) {
     let writes = files::confine(base);
     let Some(canvas) = Canvas::open(boot, ((boot.width * 3 / 4).clamp(320, 1100), (boot.height * 3 / 4).clamp(240, 760)), "gallery") else { mind::println!("[GALLERY] NO SCREEN"); return };
     let mut gallery = Gallery { canvas, dirs, flat: named.is_some(), single: named.is_some(), pictures: Vec::new(), trash: Vec::new(), in_trash: false, order: Order::Date, thumbs: Vec::new(), layout: Layout::default(), chosen: 0, top: 0, making: Thumbs::new(), told: false,
-        view: None, bars: true, asked: None, foot: Foot::default(), sure: None, said: String::new(), held: None, slide: None, at: Default::default() };
+        view: None, bars: true, asked: None, foot: Foot::default(), sure: None, said: String::new(), held: None, plays: false, slide: None, at: Default::default() };
     if !writes { gallery.said = String::from("this place is only read"); }
     gallery.look();
     thumbs::cut();
@@ -174,10 +179,11 @@ impl Gallery {
         self.draw();
         loop {
             // A thumbnail at a time is made while nothing is asked for.
-            let making = if self.view.is_none() && self.asked.is_none() { self.missing() } else { None };
+            let making = if self.view.is_none() && self.asked.is_none() && !self.making.busy() { self.missing() } else { None };
             if self.canvas.resized() { self.lay(); self.draw(); }
             let plays = self.on();
-            let wait = match (making, plays, self.slide) { (Some(_), ..) => 0, (_, Some(ms), _) => ms, (.., Some(at)) => at.saturating_sub(now_ms()), _ => 60_000 };
+            let reads = self.making.busy() || self.view.as_ref().is_some_and(View::busy);
+            let wait = match (making, plays, self.slide) { _ if reads => 0, (Some(_), ..) => 0, (_, Some(ms), _) => ms, (.., Some(at)) => at.saturating_sub(now_ms()), _ => 60_000 };
             match input(wait as usize) {
                 Some(Input::Key(event)) => {
                     let Some(key) = Key::from_event(event.to_word()) else { continue };
@@ -191,10 +197,22 @@ impl Gallery {
                 Some(Input::Pointer(pointer)) => { if self.pointer(pointer) { return; } }
                 None => {
                     if let Some(index) = making { self.make(index); }
+                    else if reads { self.wait(); }
                     else if plays.is_none() && self.slide.is_some_and(|at| now_ms() >= at) { self.next(1); self.slide(); self.draw(); }
                 }
             }
         }
+    }
+
+    // What is being read is waited for a while, and shown once it is there.
+    fn wait(&mut self) {
+        if let Some((file, thumb)) = self.making.wait(TURN_MS) { if let Some(index) = self.files().iter().position(|one| *one == file) { self.made(index, thumb); } }
+        let there = self.view.as_ref().is_some_and(View::there);
+        if !self.view.as_mut().is_some_and(|view| view.wait(TURN_MS)) { return; }
+        self.draw();
+        if there { return; }
+        self.shown();
+        if self.slide.is_some() { self.slide(); } else if core::mem::take(&mut self.plays) { if let Some(film) = self.film() { film.play(); } }
     }
 
     // The slide show has a picture for a while, and a video while it plays.
@@ -244,15 +262,21 @@ impl Gallery {
         if self.thumbs.iter().filter(|thumb| matches!(thumb, Thumb::Ready { .. })).count() >= THUMBS {
             for far in 0..self.thumbs.len() { if far.abs_diff(index) > THUMBS / 3 && matches!(self.thumbs[far], Thumb::Ready { .. }) { self.thumbs[far] = Thumb::Missing; } }
         }
-        self.thumbs[index] = self.making.get(if self.in_trash { &self.trash[index] } else { &self.pictures[index] });
+        if let Some(thumb) = self.making.get(if self.in_trash { &self.trash[index] } else { &self.pictures[index] }) { self.made(index, thumb); }
+    }
+
+    fn made(&mut self, index: usize, thumb: Thumb) {
+        self.thumbs[index] = thumb;
+        // The page is covered while a picture is shown alone or a name is asked for.
+        let seen = self.view.is_none() && self.asked.is_none();
         let (top, page) = (self.top, self.page());
-        if let Some((x, y)) = self.layout.place(index) {
+        if let Some((x, y)) = self.layout.place(index).filter(|_| seen) {
             if y + album::TILE.1 > top && y < top + page { self.tile(index); self.canvas.show(x.saturating_sub(4), 0, album::TILE.0 + 8, LINE + page); mind::windowed::flush(); }
         }
         if self.missing().is_none() && !core::mem::replace(&mut self.told, true) {
             mind::println!("[GALLERY] THUMBNAILS: {} MADE, {} KEPT FROM BEFORE, {} NOT TO BE READ", self.making.made, self.making.kept, self.making.bad);
         }
-        if index == self.chosen { self.foot(); self.canvas.show_all(); }
+        if seen && index == self.chosen { self.foot(); self.canvas.show_all(); }
     }
 
     // Ends the slide show; false: there is none.
@@ -266,12 +290,19 @@ impl Gallery {
     // The chosen picture is shown alone.
     fn open(&mut self) {
         let Some(file) = self.files().get(self.chosen).cloned() else { self.view = None; return };
-        // The one shown goes first: both may not fit.
+        // The one shown goes first, and what is being read: both may not fit.
         self.view = None;
-        self.sure = None;
+        self.making.stop();
+        (self.sure, self.plays) = (None, false);
         self.view = Some(View::open(&file, self.area()));
         self.canvas.title(&format!("gallery {}", names::part(&file.path).1));
         self.draw();
+        self.shown();
+    }
+
+    // It is said where the picture is, once it is there.
+    fn shown(&self) {
+        let Some(file) = self.files().get(self.chosen) else { return };
         if let Some(view) = self.view.as_ref().filter(|view| view.there()) {
             let (x, y, w, h) = view.look.part();
             mind::println!("[GALLERY] SHOWN {}: {} OF {}, {}x{} AT {},{}", file.path, self.chosen + 1, self.files().len(), w, h, x, y);
@@ -341,7 +372,7 @@ impl Gallery {
         match act {
             Act::Quit => return true,
             // One chosen in the grid plays at once; one come to from another waits.
-            Act::Open => { self.open(); if let Some(film) = self.film() { film.play(); } }
+            Act::Open => { self.open(); match self.film() { Some(film) => film.play(), None => self.plays = true } }
             Act::Previous => self.next(-1),
             Act::Next => self.next(1),
             Act::All => self.shut(),
@@ -410,7 +441,7 @@ impl Gallery {
     }
 
     // The video's file is closed before it goes elsewhere.
-    fn let_go(&mut self) { if let Some(view) = &mut self.view { view.film = None; } }
+    fn let_go(&mut self) { self.making.stop(); if let Some(view) = &mut self.view { view.let_go(); } }
     // It stayed where it was: it is opened again.
     fn kept(&mut self, said: String) { if self.view.is_some() && self.is_film() { self.open(); } self.said = said; }
 
