@@ -1,0 +1,35 @@
+# 259-APP-0327 — Short texts were packed wrong, and `calc` could save a document that does not open — done
+
+**Type:** bug · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1
+
+A mistake of [259-APP-0290](259-APP-0290-deflate-and-zip-written.done), found while fonts were packed for the tests of `read`.
+
+## Problem
+
+DEFLATE has a code of its own that both sides know, for blocks too short to bring one (RFC 1951, 3.2.6). It has 288 letters, of which the last two are never used but are counted when the codes are given out. `mind::deflate` counted 286, so the code of every byte from 144 to 255 was four too small.
+
+- A block in that code with such a byte was read back as other bytes, or refused. Almost every letter of Russian in UTF-8 has one.
+- `calc` packs the parts of an `.ods` or `.xlsx` file so. A block is in the fixed code when it is short: a part of about 100 bytes, or what is left of a longer one after its last whole block of 65 535 bytes. On the host, of tables of 1 to 3999 rows with a Russian word in each, 15 were written wrong, a table of one row among them.
+- Such a file does not match its own checksum: what opens it next finds it damaged.
+- The tests had short inputs in ASCII and long ones of any bytes, and neither has such a block.
+
+## Plan
+
+1. All 288 lengths are counted.
+2. Short inputs of any bytes are tested, and streams that zlib makes in this code are compared with ours.
+
+## Acceptance criteria
+
+- [x] What is written is read back for 20 000 short inputs of all kinds of bytes, and for a table cut at each length after a block's end.
+- [x] Two inputs give the same bytes as zlib's `Z_FIXED`.
+- [x] The test fails without the change.
+
+## Resolution
+
+One line of `libmind/src/deflate.rs`: `write_block` gives `write_tokens` the whole of the fixed code's lengths. The test is `short_inputs_of_any_bytes` in `tests/deflate_host.rs`. What was learned is in [knowledge/49-spreadsheets.md](../knowledge/49-spreadsheets.md), "A DEFLATE writer".
+
+**Tested here (2026-12-25, x86-64, the host):** `deflate_host` 5 tests pass; without the change the new one fails. The tables were counted with the writer as it was and as it is: 15 of 3999 wrong, and none.
+
+**Not run:** `calc` in QEMU on this change alone; the whole suites run with the next landing request.
+
+**Known limits.** A document saved before with this mistake is not repaired; what its parts have before the block that is wrong is whole. `calc` keeps no earlier version of a document, as `edit` does ([257-APP-0315](257-APP-0315-earlier-versions-of-a-file.done)).
