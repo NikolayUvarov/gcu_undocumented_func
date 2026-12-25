@@ -4,6 +4,7 @@
 //! rustc --edition=2021 --test tests/opentype_host.rs -o /tmp/opentype_host && /tmp/opentype_host
 #![allow(dead_code)]
 extern crate alloc;
+#[path = "../libmind/src/inflate.rs"] mod inflate;
 #[path = "../libmind/src/opentype.rs"] mod opentype;
 #[path = "../libmind/src/cff.rs"] mod cff;
 #[path = "../libmind/src/raster.rs"] mod raster;
@@ -327,7 +328,8 @@ fn small_letters_stand_on_whole_pixels() {
 fn files_that_are_no_fonts_are_told() {
     let whole = bytes("PTSerif-Regular");
     let open = |data: Vec<u8>| Font::new(data, 0).err();
-    assert_eq!((open(vec![]), open(b"plain text".to_vec()), open(b"wOF2 and more".to_vec())), (Some(Bad::NotAFont), Some(Bad::NotAFont), Some(Bad::Unknown("a font packed for the web (WOFF)"))));
+    assert_eq!((open(vec![]), open(b"plain text".to_vec())), (Some(Bad::NotAFont), Some(Bad::NotAFont)));
+    assert_eq!((open(b"wOFF and more".to_vec()), open(b"wOF2 and more".to_vec())), (Some(Bad::Unknown("a font packed for the web (WOFF)")), Some(Bad::Unknown("a font packed for the web (WOFF2)"))));
     assert_eq!((open(whole[..4].to_vec()), open(whole[..200].to_vec())), (Some(Bad::Cut("its list of tables")), Some(Bad::Cut("head"))));
     assert_eq!((Font::count(&whole), Font::new(whole, 1).err()), (1, Some(Bad::NotAFont)));
 }

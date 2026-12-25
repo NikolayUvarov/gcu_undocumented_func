@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="own"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:title>Шрифты маяка</dc:title><dc:creator>Иван Морской</dc:creator><dc:language>ru</dc:language>
+<dc:identifier id="other">978-5-00000-000-0</dc:identifier><dc:identifier id="own">urn:uuid:3f0c1a52-6b7d-4e8f-9a01-23456789abcd</dc:identifier>
+</metadata><manifest><item id="page" href="page.xhtml" media-type="application/xhtml+xml"/><item id="sheet" href="book.css" media-type="text/css"/>
+<item id="bold" href="fonts/bold.ttf" media-type="font/ttf"/><item id="slanted" href="fonts/slanted.woff" media-type="font/woff"/><item id="mono" href="fonts/mono.ttf" media-type="font/ttf"/>
+</manifest><spine><itemref idref="page"/></spine></package>

@@ -45,6 +45,22 @@ The code is the project's own, from [Microsoft's OpenType specification](https:/
 - **Words with a hyphen of their own** (`научно-техническая`) are broken elsewhere only when nothing else gives a line.
 - **Letters beside a space may stand nearer than the space is wide:** PT Serif kerns pairs with it. A line's width is that of its glyphs as set, never the sum of the letters' own.
 
+## The fonts of an EPUB book
+
+`read` sets a book in the fonts it brings (266-APP-0326, `read/src/embedded.rs`, `mind::opentype::unpacked`). Of the books at hand one has any: Wikisource's export of Gogol's "The Nose" (fetched on 2026-12-24), with four files of FreeSerif, 7.8 MB in all, for one family.
+
+- **Two ways to hide a font,** neither of them protection. Both change its first bytes by exclusive or with a key made of the book's name, and `META-INF/encryption.xml` says which files are so:
+
+  | Algorithm | Bytes changed | Key |
+  |---|---|---|
+  | `http://www.idpf.org/2008/embedding` ([EPUB 3.3, "Font obfuscation"](https://www.w3.org/TR/epub-33/#sec-font-obfuscation)) | 1040 | SHA-1 of the unique identifier without its white space, 20 bytes |
+  | `http://ns.adobe.com/pdf/enc#RC` (Adobe's, from before it) | 1024 | the identifier's UUID, 16 bytes |
+
+  - The right key is known by the font's first four bytes, so `read` tries a book's other identifiers when the unique one does not do, and takes a file that is said to be hidden and is not. No book with hidden fonts was at hand: tried on books made here, by two codes, in Rust and in Python.
+- **WOFF 1.0** ([W3C](https://www.w3.org/TR/WOFF/)) is the same tables, each packed by zlib if that makes it smaller. Sixteen files of PT Serif from npm's `@fontsource/pt-serif` 5.3.1 were unpacked and opened with their right names, weights and slants. WOFF2 packs with Brotli and writes `glyf` anew: not read.
+- **Names in a sheet** are compared without their case. `font-weight: 800` is what FreeSerif's bold calls itself there, so the nearest weight is looked for, not an equal one.
+- **Reading only what a page needs** matters: the first page of that book takes 105 ms on the host with two fonts of 5.8 MB to unpack from the archive, a page after it 3 ms, as with the reader's own fonts.
+
 ## Broken fonts
 
 A book may bring its own fonts, so they are strangers' files. 200 000 fonts, made of ten good ones by changing one to twelve bytes in each and cutting some short: 150 813 opened, 5.57 million glyphs drawn and four lines set with each, with overflow checks. Nothing panicked.
@@ -56,6 +72,6 @@ A book may bring its own fonts, so they are strangers' files. 200 000 fonts, mad
 ## Not done
 
 - **Hinting:** the instructions in `glyf` fonts and the hints of CFF are not run.
-- **Variable fonts** show only their default look; CFF2, WOFF and WOFF2 are refused by name; colour glyphs and bitmaps are not read (NotoColorEmoji has nothing else).
+- **Variable fonts** show only their default look; CFF2 and WOFF2 are refused by name; colour glyphs and bitmaps are not read (NotoColorEmoji has nothing else).
 - **Text from right to left,** Arabic joining, Indic reordering, vertical text.
 - **Type 1 fonts and CFF outside an OpenType file,** which PDF needs.
