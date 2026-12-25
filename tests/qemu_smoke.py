@@ -959,12 +959,12 @@ LXPROBE_FLAGS = ["-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector"
                  "-Wl,-z,max-page-size=4096", "-Wl,-z,noexecstack", "-Wl,--build-id=none"]
 
 
-def lxprobe():
+def lxprobe(name="lxprobe", flags=()):
     """000-LNK-0064: tests/linux/lxprobe.c built by the host's gcc as a static-pie Linux x86-64 program with no libc
     (build-essential, which scripts/setup_build_env.sh installs); a failure is a failure, never a skip."""
-    out = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "linux" / "lxprobe"
+    out = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "linux" / name
     out.parent.mkdir(parents=True, exist_ok=True)
-    done = subprocess.run(["gcc", *LXPROBE_FLAGS, "-o", str(out), str(ROOT / "tests/linux/lxprobe.c")], capture_output=True, text=True)
+    done = subprocess.run(["gcc", *LXPROBE_FLAGS, *flags, "-o", str(out), str(ROOT / "tests/linux/lxprobe.c")], capture_output=True, text=True)
     assert done.returncode == 0, f"gcc -static-pie -nostdlib could not build lxprobe (build-essential): {done.stderr[-1500:]}"
     return out
 
@@ -973,6 +973,7 @@ def linux_programs(disk):
     """000-LNK-0064: lxprobe, Rattle's programs where they were built, and their inputs under data/linux/."""
     (disk / "data/linux").mkdir(parents=True)
     shutil.copyfile(lxprobe(), disk / "data/linux/lxprobe")
+    shutil.copyfile(lxprobe("asker", ["-DWORKER_NOTE"]), disk / "data/linux/asker")
     if (out := rattle_programs()) is not None:
         for name in RATTLE_PROGRAMS:
             shutil.copyfile(out / name, disk / "data/linux" / name)
@@ -1060,6 +1061,13 @@ def linux_suite(vm):
     output = vm.command("linux --caps data/linux/lxprobe code", timeout=60)
     held = re.search(r"LINUXRT: CAPABILITIES([^\n\r]*)", output)
     assert held and set(held[1].split()) - {"12=1"} == {f"{slot}=1" for slot in (2, 3, 4, 5, 6)}, output[-1500:]
+    # asker: lxprobe with a request note for 96 MiB and one worker. Its memory quota shows that the loader read the note;
+    # it has no task to give a worker (000-KRN-0448).
+    started = re.search(r"STARTED PID=(\d+)", vm.command("linux data/linux/asker hold &", timeout=60))
+    assert started, "asker did not start"
+    quota = re.search(r"QUOTA TASKS=(\d+/\d+) ENDPOINTS=\d+/\d+ MEMORY=\d+/(\d+)", vm.command(f"stat {started[1]}"))
+    assert quota and quota[1] == "0/0" and int(quota[2]) == 96 << 20, quota and quota[0]
+    require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
     # What a translated call costs (#UD, the runtime's entry, a native call, the resume) beside kbench's native calls.
     cost = re.search(r"COST calls=100000 ns=(\d+) per_call=(\d+)", vm.command("linux data/linux/lxprobe cost", timeout=600))
     assert cost, "no COST line"
@@ -1067,7 +1075,8 @@ def linux_suite(vm):
     native = [l.strip() for l in vm.expect("MIND> ", timeout=600, after="kbench syscall --quick\n").replace("\r", "").split("\n") if re.search(r"uptime|monotonic|alive", l)]
     print(f"LINUX CALL COST (QEMU {vm.cpus} CPUs, TCG, -cpu {vm.args.cpu_model or 'qemu64'}): {cost[2]} ns a call; kbench syscall --quick: {native}", flush=True)
     print(f"PASS: lxprobe under linuxrt gave Linux's output (stack, read/write, mappings, a 64 MiB lazy .bss, four threads, the clock, seven answers to bad or empty calls) "
-          f"and exit code 42; its ud2 was named and ended as a fault of vector 6; the task held its five grants alone ({held[1].strip()}) (000-LNK-0064)", flush=True)
+          f"and exit code 42; its ud2 was named and ended as a fault of vector 6; the task held its five grants alone ({held[1].strip()}); "
+          f"one whose request note asks for 96 MiB and a worker got the memory and no worker (000-LNK-0064)", flush=True)
     rattle = rattle_programs()
     if rattle is None:
         print("SKIP: Rattle's programs (no Rattle toolchain at RATTLE_HOME; tools/rattle/setup.sh, then scripts/rattle_programs.sh); lxprobe ran", flush=True)

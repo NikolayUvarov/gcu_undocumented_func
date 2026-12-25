@@ -1,7 +1,12 @@
 // lxprobe (000-LNK-0064): a static-pie Linux x86-64 program with no libc, built by gcc, that linuxrt's suite runs on
-// every machine; its output is the same on Linux and under linuxrt. Usage: lxprobe [all|code|ud|cost] [words...]
+// every machine; its output is the same on Linux and under linuxrt. Usage: lxprobe [all|code|ud|cost|hold] [words...]
 typedef unsigned long u64;
 typedef long i64;
+
+#ifdef WORKER_NOTE
+// A MIND request note (libmind/src/elf_note.rs) that asks for 96 MiB and one worker (more::WORKER, 000-KRN-0448).
+__asm__(".pushsection .note.mind, \"a\", @note\n .balign 4\n .long 5, 20, 1\n .asciz \"MIND\"\n .balign 4\n .ascii \"MINDREQ2\"\n .long 0, 96, 4\n .popsection\n");
+#endif
 
 static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     register i64 r10 __asm__("r10") = d; register i64 r8 __asm__("r8") = e; register i64 r9 __asm__("r9") = f;
@@ -125,6 +130,7 @@ __attribute__((used)) void start(u64 *sp) {
     char *mode = argc > 1 ? ((char **)(sp + 1))[1] : "all";
     if (same(mode, "ud")) { out("UD next\n"); __asm__ volatile("ud2"); }
     if (same(mode, "code")) { out("CODE 42\n"); sys(231, 42, 0, 0); }
+    if (same(mode, "hold")) { static int cell; u64 minute[2] = {60, 0}; out("HOLD\n"); sys6(202, (i64)&cell, 0, 0, (i64)minute, 0, 0); sys(231, 0, 0, 0); }
     if (same(mode, "cost")) {  // what one translated call costs: 100 000 clock_gettime, timed by the clock itself
         u64 t[2][2], spare[2];
         sys(228, 1, t[0], 0);
