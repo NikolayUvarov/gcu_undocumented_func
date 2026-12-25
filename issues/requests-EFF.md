@@ -275,3 +275,11 @@ Please review the exact ring request marker for
 [100005-MOB-0087](100005-MOB-0087-poco-ring-identity.md). The maintainer
 delegated this single blocker. The operation still needs the normal
 gateway and an authorized log source. No policy or wire change.
+
+## POCO cable priority after Wi-Fi, requested by MOB on 2026-12-25
+
+Please review the delegated integration for
+[100005-MOB-0088](100005-MOB-0088-poco-link-return.md) at the request
+boundary in the native agent and its separate heartbeat worker. The
+server and the network grant stay unchanged. Message c6b4f5cc8 records
+the observation on B135.
