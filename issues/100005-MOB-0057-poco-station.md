@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, B139 nine Wi-Fi logs, 182 of 1444 posts without ACK, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, B139 twelve Wi-Fi logs, 247 of 2200 posts without ACK, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -709,3 +709,10 @@ same four intervals as the post-to-post series. Keep the counters
 separate across minute boundaries, unknown outcomes and new links.
 Neither counter observes an actual duplicate transmission. No change
 to frame ownership, firmware settings or retry policy.
+
+### B139 after an hour on USB
+
+[Fourth relay pause](../docs/boards/poco-c40-wifi.md#b139-after-an-hour-on-usb-2026-12-25-utc)
+on the same boot. Three fresh Wi-Fi results, two restored USB results,
+two heartbeat receive deadlines. The first Wi-Fi result and readiness
+took 65.9 s from stopping the relay. AP loss and rejoin remain open.
