@@ -18,6 +18,7 @@ pub mod kept;
 pub mod lines;
 pub mod origin;
 pub mod places;
+pub mod versions;
 pub mod watch;
 
 /// Whether Esc was pressed: a long search is given up. Other keys pressed meanwhile are dropped.

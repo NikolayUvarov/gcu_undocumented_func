@@ -41,7 +41,7 @@ impl Place {
 }
 
 // Files on these are gone with the next start.
-fn lasts(path: &str) -> bool { !path.is_empty() && !["ram:", "log:"].iter().any(|volume| path.get(..volume.len()).is_some_and(|head| same(head, volume))) }
+pub(crate) fn lasts(path: &str) -> bool { !path.is_empty() && !["ram:", "log:"].iter().any(|volume| path.get(..volume.len()).is_some_and(|head| same(head, volume))) }
 
 /// Whether the file `path` is below the directory `root`, as `parent` names one.
 pub fn within(root: &str, path: &str) -> bool {

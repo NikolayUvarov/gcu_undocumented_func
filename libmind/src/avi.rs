@@ -98,6 +98,15 @@ impl Index {
 
     /// Where `idx1` goes: after the last chunk.
     pub fn end(&self) -> usize { self.start() + self.movi as usize }
+
+    /// What makes a file of `len` bytes that ends with these chunks or goes on past them whole: where it is written, and the
+    /// index, after the padding byte of the last chunk where the file was cut before it.
+    pub fn rest(&self, len: usize) -> (usize, Vec<u8>) {
+        let mut out = alloc::vec![0; self.end().saturating_sub(len)];
+        let at = self.end() - out.len();
+        out.append(&mut self.index());
+        (at, out)
+    }
 }
 
 fn put(out: &mut Vec<u8>, words: &[u32]) { for w in words { out.extend_from_slice(&w.to_le_bytes()); } }
@@ -192,7 +201,7 @@ pub fn shape(head: &[u8]) -> Option<Shape> {
 
 /// The index of a file of `len` bytes read again from its chunks, for one cut before its index was written: every whole
 /// `00dc` and `01wb` chunk from the first on, up to the first that is cut short or is something else (the `idx1` of a
-/// whole file). `read(offset, buffer)` reads the file there and returns the bytes read.
+/// whole file). Of the last one the padding byte may be missing (`Index::rest`). `read(offset, buffer)` reads the file there and returns the bytes read.
 pub fn scan(shape: &Shape, len: usize, read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> Index {
     let mut index = Index { sound: shape.sound, ..Index::default() };
     let mut head = [0u8; 8];

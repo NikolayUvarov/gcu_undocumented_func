@@ -40,6 +40,8 @@ mod find;
 mod kept;
 #[path = "../edit/src/places.rs"]
 mod places;
+#[path = "../edit/src/versions.rs"]
+mod versions;
 #[path = "../edit/src/watch.rs"]
 mod watch;
 #[path = "../libmind/src/sha256.rs"]
@@ -626,7 +628,7 @@ fn quit_from_the_menu_and_the_key_bar() {
     let row = screen.iter().position(|l| l.contains("Quit  F10")).expect("the File menu is drawn");
     let column = screen[row].find("Quit").map(|byte| screen[row][..byte].chars().count()).unwrap();
     assert_eq!(editor.pointer(column, row, 0, 0), Outcome::Redraw, "the mouse over Quit highlights it");
-    assert_eq!(editor.menu.item, 8);
+    assert_eq!(editor.menu.item, 9);
     assert_eq!(editor.pointer(column + 1, row, 0, 0), Outcome::Ignored, "moving over the same item changes nothing");
     assert_eq!(editor.pointer(column, row, POINTER_LEFT as u8, 0), Outcome::Quit, "File > Quit clicked");
     let mut editor = fresh();
@@ -3998,4 +4000,212 @@ fn a_list_of_places_is_read_as_far_as_it_is_whole() {
     for (root, path, within) in [("", "data/a", true), ("", "ram:a", false), ("data", "data/a", true), ("data", "DATA/dir/a", true), ("data", "database/a", false), ("data", "data", false), ("ram:", "ram:a", true), ("ram:", "log:a", false), ("ram:dir", "ram:dir/a", true), ("data/я", "data/я/a", true), ("data/я", "data/x", false)] {
         assert_eq!(places::within(root, path), within, "{root} {path}");
     }
+}
+
+// --- earlier versions of a file (257-APP-0315) -----------------------------------------------------------------------
+
+/// The files as the program saves them, each with the time it was written, and the program's own directory.
+#[derive(Default)]
+struct Desk { files: std::collections::BTreeMap<String, Vec<u8>>, own: Kept, minute: u32 }
+impl Desk {
+    fn put(&mut self, path: &str, text: &[u8]) {
+        self.minute += 1;
+        self.files.insert(String::from(path), text.to_vec());
+        self.own.stamps.insert(String::from(path), (text.len() as u32, self.at()));
+    }
+    // 2026-12-25 10:00 and as many minutes.
+    fn at(&self) -> u32 { (46 << 9 | 12 << 5 | 25) << 16 | (10 + self.minute / 60) << 11 | (self.minute % 60) << 5 }
+    fn open(&mut self, path: &str) -> Editor { let mut e = run(&self.files[path], path, 1); kept_now(&mut e, 0, &mut self.own); e }
+    // F2 at this moment, as edit's main does it.
+    fn save(&mut self, e: &mut Editor, now: usize) {
+        kept_now(e, now, &mut self.own);
+        let Outcome::Save(path) = e.key(f(2)) else { panic!("{}", e.status()) };
+        self.write(e, &path);
+        kept_now(e, now, &mut self.own);
+    }
+    fn write(&mut self, e: &mut Editor, path: &str) {
+        let stamp = Some(self.own.stamps.get(path).copied());
+        if e.keeps_version(path, stamp) { e.writes_over(path, stamp.unwrap().unwrap().1, self.files[path].clone()); }
+        let text = e.file().buffer.text();
+        self.put(path, &text);
+        e.saved(path, Ok(text.len()));
+    }
+    fn versions(&self) -> Vec<String> {
+        self.own.files.iter().filter(|(name, _)| name.ends_with(".was")).map(|(_, bytes)| { let path = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize; String::from_utf8_lossy(&bytes[16 + path..bytes.len() - 32]).into_owned() }).collect()
+    }
+    fn list(&mut self, e: &mut Editor) { e.key(f(9)); for _ in 0..7 { e.key(code(KEY_DOWN)); } e.key(code(KEY_ENTER)); kept_now(e, 9_000_000, &mut self.own); }
+}
+const MINUTE: usize = 60_000;
+
+#[test]
+fn a_save_keeps_what_it_writes_over() {
+    let mut desk = Desk::default();
+    desk.put("data/a.txt", b"one\n");
+    let mut e = desk.open("data/a.txt");
+    desk.list(&mut e);
+    assert!(dialog_of(&e) == "NONE" && e.notice.as_ref().unwrap().starts_with("None yet"), "{:?}", e.notice);
+    // Without a change there is nothing to keep.
+    desk.save(&mut e, MINUTE);
+    assert!(desk.versions().is_empty());
+    typed(&mut e, "A ");
+    desk.save(&mut e, 2 * MINUTE);
+    assert_eq!(desk.versions(), ["one\n"]);
+    // What lies less than ten minutes back undo has.
+    typed(&mut e, "B ");
+    desk.save(&mut e, 5 * MINUTE);
+    typed(&mut e, "C ");
+    desk.save(&mut e, 12 * MINUTE);
+    assert_eq!(desk.versions(), ["one\n", "A B one\n"]);
+    // Another program's text is kept whenever it is written over.
+    desk.put("data/a.txt", b"theirs\n");
+    typed(&mut e, "D ");
+    assert_eq!(e.key(f(2)), Outcome::Save(String::from("data/a.txt")));
+    let is = desk.own.stamps["data/a.txt"];
+    assert!(e.overwrites("data/a.txt", Some(Some(is))));
+    assert_eq!(e.key(enter()), Outcome::Save(String::from("data/a.txt")));
+    desk.write(&mut e, "data/a.txt");
+    kept_now(&mut e, 13 * MINUTE, &mut desk.own);
+    assert_eq!(desk.versions(), ["one\n", "A B one\n", "theirs\n"]);
+    // The next one who opens the file has them, the newest first; what another file has is not among them.
+    desk.put("data/b.txt", b"b\n");
+    let mut other = desk.open("data/b.txt");
+    typed(&mut other, "b");
+    desk.save(&mut other, MINUTE);
+    let mut e = desk.open("data/a.txt");
+    desk.list(&mut e);
+    assert_eq!(dialog_of(&e), "VERSIONS");
+    let screen = screen_of(&mut e);
+    let at = |line: &str| screen.find(line).unwrap_or_else(|| panic!("{line}: {screen}"));
+    assert!(at("2026-12-25 10:06  7 bytes") < at("2026-12-25 10:04  8 bytes") && at("2026-12-25 10:04") < at("2026-12-25 10:02  4 bytes"));
+    // Put back as one change.
+    e.key(code(KEY_END));
+    e.key(enter());
+    kept_now(&mut e, 0, &mut desk.own);
+    assert!(text(&e) == "one\n" && e.file().buffer.modified() && e.notice.as_ref().unwrap().starts_with("The text of 2026-12-25 10:02"), "{:?}", e.notice);
+    e.key(ctrl('u'));
+    assert!(text(&e) == "A B C D one\n" && !e.file().buffer.modified());
+    // Beside the text, to be read only.
+    desk.list(&mut e);
+    e.key(f(3));
+    kept_now(&mut e, 0, &mut desk.own);
+    assert!(text(&e) == "theirs\n" && e.file().read_only && e.status().contains("FILE=2/2 PANE=2 BESIDE"), "{}", e.status());
+    assert!(screen_of(&mut e).contains("a.txt of 2026-12-25 10:06"));
+    e.key(f(6));
+    assert_eq!(text(&e), "A B C D one\n");
+    // Thrown away by hand.
+    desk.list(&mut e);
+    for _ in 0..3 { assert_eq!(dialog_of(&e), "VERSIONS"); e.key(code(KEY_DELETE)); }
+    kept_now(&mut e, 0, &mut desk.own);
+    assert_eq!((dialog_of(&e).as_str(), desk.versions()), ("NONE", vec![String::from("b\n")]));
+}
+
+#[test]
+fn what_is_not_kept_as_a_version() {
+    let mut desk = Desk::default();
+    // On ram:, too large, or empty before.
+    for (path, before) in [("ram:a.txt", vec![b'x'; 5]), ("data/large.txt", vec![b'x'; versions::LARGEST + 1]), ("data/empty.txt", Vec::new())] {
+        desk.put(path, &before);
+        let mut e = desk.open(path);
+        typed(&mut e, "y");
+        desk.save(&mut e, MINUTE);
+        assert!(desk.versions().is_empty(), "{path}");
+    }
+    // A save that fails keeps nothing; the next one does.
+    desk.put("data/a.txt", b"one");
+    let mut e = desk.open("data/a.txt");
+    typed(&mut e, "y");
+    let stamp = Some(desk.own.stamps.get("data/a.txt").copied());
+    assert!(e.keeps_version("data/a.txt", stamp));
+    e.writes_over("data/a.txt", 1, b"one".to_vec());
+    e.saved("data/a.txt", Err(String::from("the disk is full")));
+    kept_now(&mut e, 0, &mut desk.own);
+    assert!(desk.versions().is_empty());
+    desk.save(&mut e, 0);
+    assert_eq!(desk.versions(), ["one"]);
+    // Saved under the name of another file: that one's text.
+    desk.put("data/other.txt", b"other");
+    let other = Some(desk.own.stamps.get("data/other.txt").copied());
+    assert!(e.keeps_version("data/other.txt", other) && !e.keeps_version("data/none.txt", Some(None)) && !e.keeps_version("data/a.txt", None));
+    // Written as the editor is left; and a full disk is said once, the save stands.
+    desk.put("data/c.txt", b"c");
+    let mut e = desk.open("data/c.txt");
+    typed(&mut e, "y");
+    assert_eq!(e.key(f(2)), Outcome::Save(String::from("data/c.txt")));
+    desk.write(&mut e, "data/c.txt");
+    e.leave(&mut desk.own);
+    assert_eq!(desk.versions().len(), 2);
+    desk.own.room = Some(0);
+    desk.put("data/d.txt", b"d");
+    let mut e = desk.open("data/d.txt");
+    typed(&mut e, "y");
+    desk.save(&mut e, 0);
+    assert!(desk.versions().len() == 2 && e.notice.as_ref().unwrap().starts_with("Saved, but the version before it is not kept: the disk is full"), "{:?}", e.notice);
+    assert!(desk.own.open.is_none());
+}
+
+#[test]
+fn the_oldest_versions_make_way() {
+    let mut desk = Desk::default();
+    for n in 0..25 {
+        desk.put("data/a.txt", format!("{n}").as_bytes());
+        let mut e = desk.open("data/a.txt");
+        typed(&mut e, "x");
+        desk.save(&mut e, 0);
+    }
+    let kept = desk.versions();
+    assert_eq!((kept.len(), kept[0].as_str(), kept[versions::EACH - 1].as_str()), (versions::EACH, "5", "24"));
+    // All files together: the oldest go, whichever file they are of.
+    for n in 0..8 {
+        let path = format!("data/{n}.bin");
+        desk.put(&path, &vec![b'0' + n; versions::LARGEST]);
+        let mut e = desk.open(&path);
+        typed(&mut e, "x");
+        desk.save(&mut e, 0);
+        let size: usize = desk.versions().iter().map(String::len).sum();
+        assert!(size <= versions::MOST);
+    }
+    let kept = desk.versions();
+    assert!(kept.len() == 8 && kept.iter().all(|text| text.len() == versions::LARGEST));
+    // A version of the same minute and length as one there is takes its place if it is another text.
+    let mut desk = Desk::default();
+    for text in ["aa", "bb"] {
+        desk.minute = 0;
+        desk.put("data/a.txt", text.as_bytes());
+        let mut e = desk.open("data/a.txt");
+        typed(&mut e, "x");
+        desk.save(&mut e, 0);
+        assert_eq!(desk.versions(), [text]);
+    }
+}
+
+#[test]
+fn a_version_cut_off_is_not_put_back() {
+    let steps = version_written(None).steps;
+    for power in 0..=steps {
+        let mut own = version_written(Some(power));
+        own.power = None;
+        own.open = None;
+        let mut e = run(b"new", "data/a.txt", 2);
+        e.key(f(9));
+        for _ in 0..7 { e.key(code(KEY_DOWN)); }
+        e.key(enter());
+        kept_now(&mut e, 0, &mut own);
+        if dialog_of(&e) == "NONE" { assert_eq!(own.files.len(), 0, "{power}"); continue; }
+        e.key(enter());
+        kept_now(&mut e, 0, &mut own);
+        assert!(text(&e) == "the text before" || text(&e) == "new" && e.notice.as_deref() == Some("This version can no longer be read"), "{power}: {:?}", e.notice);
+        // Whole but for the last step, the flush.
+        assert_eq!(text(&e) == "the text before", power + 1 >= steps, "{power} of {steps}");
+    }
+}
+fn version_written(power: Option<usize>) -> Kept {
+    let mut desk = Desk::default();
+    desk.put("data/a.txt", b"the text before");
+    let mut e = desk.open("data/a.txt");
+    typed(&mut e, "x");
+    assert_eq!(e.key(f(2)), Outcome::Save(String::from("data/a.txt")));
+    desk.write(&mut e, "data/a.txt");
+    (desk.own.power, desk.own.steps) = (power, 0);
+    kept_now(&mut e, 0, &mut desk.own);
+    desk.own
 }
