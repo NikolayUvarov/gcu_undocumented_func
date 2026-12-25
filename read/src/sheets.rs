@@ -6,10 +6,13 @@ use crate::fonts::{mixed, Dots, Fonts, Way};
 use crate::page::{self, Area, Colours, Linked, Painted};
 use crate::pdf::draw::{self, Store};
 use crate::pdf::pages::{Document, Entry, Page, Spot, Target};
+use crate::reflow::{Texts, LINKS};
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 /// How large pages are shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,9 +43,8 @@ const SQUARE: usize = 1024;
 const KEPT: usize = 6 << 20;
 /// Parts of a page's height that a place counts.
 const PARTS: i64 = 10_000;
-/// Pages whose links are kept, and what a link's number has for the page.
+/// Pages whose links are kept.
 const LINKED: usize = 32;
-const LINKS: usize = 1 << 16;
 
 /// A row of the strip: its pages, and where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,8 +62,11 @@ struct Tile { piece: Piece, dots: Vec<u32>, /** When it was last in sight. */ se
 pub struct Sight { pub page: usize, pub x: i64, pub y: i64, pub size: (usize, usize) }
 
 pub struct Sheets {
-    pub book: Document,
+    pub book: Rc<Document>,
     pub contents: Vec<Entry>,
+    /// The texts of its pages, and what was found in them last: a page, and the boxes of it.
+    pub texts: Rc<Texts>,
+    pub hit: Option<(usize, Vec<[f32; 4]>)>,
     zoom: Zoom,
     turn: u8,
     /// The dots there are for pages.
@@ -74,7 +79,7 @@ pub struct Sheets {
     /// Counts what was painted and drawn, and what it was when the screen was last painted.
     clock: u64,
     painted: u64,
-    store: Store,
+    store: Rc<RefCell<Store>>,
     links: BTreeMap<usize, Vec<([f64; 4], Target)>>,
 }
 
@@ -82,7 +87,9 @@ impl Sheets {
     pub fn new(book: Document, zoom: Zoom, turn: u8) -> Self {
         let contents = book.contents();
         let zoom = if let Zoom::Percent(n) = zoom { Zoom::Percent(n.clamp(PERCENTS[0], PERCENTS[PERCENTS.len() - 1])) } else { zoom };
-        Self { book, contents, zoom, turn: turn % 4, screen: (0, 0), rows: Vec::new(), top: 0, side: 0, tiles: Vec::new(), clock: 0, painted: 0, store: Store::default(), links: BTreeMap::new() }
+        let (book, store) = (Rc::new(book), Rc::<RefCell<Store>>::default());
+        let texts = Rc::new(Texts::new(book.clone(), store.clone()));
+        Self { book, contents, texts, hit: None, zoom, turn: turn % 4, screen: (0, 0), rows: Vec::new(), top: 0, side: 0, tiles: Vec::new(), clock: 0, painted: 0, store, links: BTreeMap::new() }
     }
 
     pub fn count(&self) -> usize { self.book.pages.len() }
@@ -204,6 +211,53 @@ impl Sheets {
         self.within();
     }
 
+    // Where a box of a page's text is on the page as it is shown, in dots.
+    fn boxed(&self, page: usize, area: [f32; 4]) -> [i64; 4] {
+        let own = draw::placed(&self.book.pages[page], 1.0).back().map_or([0.0; 4], |back| back.around(area.map(f64::from)));
+        draw::placed(&self.page(page), self.scale(page, self.is_double())).around(own).map(|n| n as i64)
+    }
+    // How far down the strip a page begins.
+    fn top_of(&self, page: usize) -> i64 { let row = &self.rows[self.row_of(page)]; row.top + (row.high - self.size(page).1 as i64) / 2 }
+
+    /// The first page in sight, and whether a box of it is on the screen or below it.
+    pub fn below(&self) -> (usize, impl Fn([f32; 4]) -> bool + '_) {
+        let page = self.rows.get(self.row_at(self.top)).map_or(0, |row| row.first);
+        let from = if self.rows.is_empty() { 0 } else { self.top - self.top_of(page) };
+        (page, move |area| from <= 0 || { let area = self.boxed(page, area); (area[1] + area[3]) / 2 >= from })
+    }
+    /// Whether a box of a page is at a place or below it.
+    pub fn is_below(&self, place: Place, area: [f32; 4]) -> bool {
+        if self.rows.is_empty() || place.chapter >= self.count() { return true; }
+        let (row, area) = (&self.rows[self.row_of(place.chapter)], self.boxed(place.chapter, area));
+        self.top_of(place.chapter) + (area[1] + area[3]) / 2 >= row.top + place.at as i64 * row.high / PARTS
+    }
+
+    /// The place at the top of the screen with a box of a page, or the page, there.
+    pub fn place_of(&self, page: usize, area: Option<[f32; 4]>) -> Place {
+        let Some(area) = area.filter(|_| self.zoom != Zoom::Whole && page < self.count()) else { return Place { chapter: page, at: 0 } };
+        let high = self.rows[self.row_of(page)].high;
+        Place { chapter: page, at: ((self.boxed(page, area)[1] - ABOVE).clamp(0, high) * PARTS / high) as usize }
+    }
+
+    /// Whether some boxes of a page are all on the screen.
+    pub fn sees(&self, page: usize, areas: &[[f32; 4]]) -> bool {
+        let Some(sight) = self.sights(false).into_iter().find(|sight| sight.page == page) else { return false };
+        areas.iter().all(|&area| { let [left, top, right, bottom] = self.boxed(page, area); sight.x + left >= 0 && sight.x + right <= self.screen.0 as i64 && sight.y + top >= 0 && sight.y + bottom <= self.high() })
+    }
+    /// Moves so far that some boxes of a page are on the screen, with something above and below them.
+    pub fn show(&mut self, page: usize, areas: &[[f32; 4]]) {
+        if self.sees(page, areas) || self.rows.is_empty() || page >= self.count() { return; }
+        let all = areas.iter().map(|&area| self.boxed(page, area)).reduce(|all, one| [all[0].min(one[0]), all[1].min(one[1]), all[2].max(one[2]), all[3].max(one[3])]).unwrap_or_default();
+        self.top = if self.zoom == Zoom::Whole { self.rows[self.row_of(page)].top } else { self.top_of(page) + all[1] - self.high() / 3 };
+        self.side = 0;
+        self.within();
+        // On a page wider than the screen it is moved to the side as well.
+        if let Some(sight) = self.sights(false).into_iter().find(|sight| sight.page == page) {
+            let (left, right, wide) = (sight.x + all[0], sight.x + all[2], self.screen.0 as i64);
+            if left < 0 || right > wide { self.side = ((left + right) / 2 - wide / 2).min(left - ABOVE); self.within(); }
+        }
+    }
+
     /// The pages of the row that is in the middle of the screen.
     pub fn current(&self) -> core::ops::Range<usize> { self.rows.get(self.row_at(self.top + self.high() / 2)).map_or(0..0, |row| row.first..row.first + row.count) }
 
@@ -293,7 +347,7 @@ impl Sheets {
         let page = self.page(piece.page);
         let scale = self.scale(piece.page, self.is_double());
         let stopped = core::cell::Cell::new(false);
-        let (layer, missing) = draw::page(&self.book.file, &page, scale, piece.area, &mut self.store, &|| { let on = wanted(); if !on { stopped.set(true); } on });
+        let (layer, missing) = draw::page(&self.book.file, &page, scale, piece.area, &mut self.store.borrow_mut(), &|| { let on = wanted(); if !on { stopped.set(true); } on });
         if stopped.get() { return (false, missing); }
         self.keep(piece, layer.pixels);
         (true, missing)
@@ -342,6 +396,7 @@ impl Sheets {
                     }
                 }
             }
+            if let Some((_, areas)) = self.hit.as_ref().filter(|hit| hit.0 == sight.page) { for &area in areas { lit(to, high, sight, self.boxed(sight.page, area), colours); } }
             self.linked(sight, high, &mut painted.links);
         }
         for mark in marks {
@@ -421,6 +476,21 @@ fn lay(to: &mut Dots, high: usize, sight: &Sight, tile: &Tile, colours: &Colours
         // Most dots are like the one before.
         let mut last = (0xFFFF_FFFF, tinted(0xFF_FFFF, colours));
         if plain { for (out, dot) in out.iter_mut().zip(row) { *out = dot & 0xFF_FFFF; } } else { for (out, &dot) in out.iter_mut().zip(row) { if dot != last.0 { last = (dot, tinted(dot, colours)); } *out = last.1; } }
+    }
+}
+
+// The paper within a box of a page in the colour of what is found, and all between it and the ink so much changed.
+fn lit(to: &mut Dots, high: usize, sight: &Sight, area: [i64; 4], colours: &Colours) {
+    let of = |colour: u32, i: usize| (colour >> (16 - 8 * i) & 255) as i32;
+    let ink = if colours.paper & 0xFF > 0x80 { 0 } else { colours.ink };
+    for y in (sight.y + area[1]).max(0)..(sight.y + area[3]).min(high as i64) {
+        for x in (sight.x + area[0]).max(0)..(sight.x + area[2]).min(to.width as i64) {
+            let dot = &mut to.dots[y as usize * to.width + x as usize];
+            *dot = (0..3).fold(0, |all, i| {
+                let (paper, ink, found) = (of(colours.paper, i), of(ink, i), of(colours.found, i));
+                all << 8 | (ink + (of(*dot, i) - ink) * (found - ink) / if paper == ink { 1 } else { paper - ink }).clamp(0, 255) as u32
+            });
+        }
     }
 }
 

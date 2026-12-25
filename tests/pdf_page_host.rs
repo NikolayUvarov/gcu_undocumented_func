@@ -507,7 +507,7 @@ fn words_in_any_order_end() {
     let rounds = std::env::var("MIND_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
     let mut seed = std::env::var("MIND_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(0x9E3779B9_7F4A7C15u64);
     let mut next = |most: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 20) as usize % most };
-    let (mut painted, mut slowest) = (0, (0, String::new()));
+    let (mut painted, mut read, mut slowest) = (0, 0, (0, String::new()));
     for _ in 0..rounds {
         let mut text = String::new();
         for _ in 0..next(60) + 5 {
@@ -536,7 +536,12 @@ fn words_in_any_order_end() {
         if took > 1000 && std::env::var("MIND_SEED").is_ok() { println!("---- {took} ms\n{text}"); }
         if took > slowest.0 { slowest = (took, text); }
         painted += layer.pixels.iter().any(|&dot| dot != 0xFFFF_FFFF) as usize;
+        // Its letters make paragraphs, a box a character.
+        let paras = pdf::text::paragraphs(&pdf::draw::letters(&book.file, &book.pages[0], &mut pdf::draw::Store::default(), &|| true));
+        assert!(paras.iter().all(|para| para.boxes.len() == para.text.chars().count() && para.boxes.iter().flatten().all(|n| n.is_finite())));
+        read += !paras.is_empty() as usize;
     }
     assert!(painted * 5 > rounds, "{painted} of {rounds}");
+    assert!(read * 20 > rounds, "{read} of {rounds} have a text");
     assert!(slowest.0 < 5000, "{} ms:\n{}", slowest.0, slowest.1);
 }

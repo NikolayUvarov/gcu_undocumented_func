@@ -82,6 +82,12 @@ pub trait Book {
     /// Its title and author, if it says them.
     fn name(&self) -> String { String::new() }
     fn contents(&self) -> &[Entry] { &[] }
+    /// Where an entry of the contents leads, looked for when it is gone to.
+    fn entry(&self, nth: usize) -> Option<Place> { self.contents().get(nth).map(|entry| entry.place) }
+    /// The part of the text a place is in, for the head of its page.
+    fn part(&self, place: Place) -> String { self.contents().iter().take_while(|entry| entry.place <= place).last().map_or(String::new(), |entry| entry.title.clone()) }
+    /// What a place is called in a list, `far` thousandths through the text.
+    fn called(&self, _place: Place, far: usize) -> String { alloc::format!("{:>3}.{} %", far / 10, far % 10) }
     fn follow(&self, _link: usize) -> Target { Target::Nowhere }
     /// The file of the picture a link leads to, as it is in the book.
     fn picture(&self, _link: usize) -> Option<Vec<u8>> { None }
