@@ -1,6 +1,5 @@
-# 000-KRN-0442 — The proxy's check reads `unred`'s log to the last port it opens
-
-**Type:** test · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-24) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-12.1
+# 000-KRN-0442 — The proxy's check reads `unred`'s log to the last port it opens — done
+**Type:** test · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-12.1
 
 **Found by:** LNK, 2026-12-24 (`KRN/2026-12-24T1506Z-LNK-proxy-check-stops-reading-one-line-early.md` on `internal-dev-messages`)
 
@@ -22,6 +21,10 @@ Each wait ends with the last line that the check requires, in full. What the che
 
 - [x] `x86: network, TLS and Effector` (`proxy_check`; 2,932 s) and `x86: services, storage, audio` (`proxy_service_check`, in `modes`; 1,474 s) pass (acc2, at 7f765722a).
 
+## Resolution
+
+Landed in round 258 (`main` e586c2da8828, 2026-12-25). Both groups that read `unred`'s log passed in the landing gate `r258` of 71a9ab02d138, where all 57 groups passed. One of the two, "x86: services, storage, audio", failed once on x32-2 in a check of APP's that compares a date, and passed when run again alone.
+
 ## Related
 
-[104000-KRN-0359](../issues-done/104000-KRN-0359-the-proxy-as-a-boot-service.done)
+[104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.done)

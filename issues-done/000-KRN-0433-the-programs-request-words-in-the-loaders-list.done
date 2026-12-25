@@ -1,8 +1,7 @@
-# 000-KRN-0433 — The programs' request words in the loader's list
+# 000-KRN-0433 — The programs' request words in the loader's list — done
+**Type:** `loader`, `idl` · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** 264-KRN-0358 (`loader.wit` 1.14 and the loader's note reader), in `main` since round 257 · **Roadmap:** H / 205 · **Constitution:** MC-3.11, MC-6.3, MC-12.4
 
-**Type:** `loader`, `idl` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** 264-KRN-0358 (`loader.wit` 1.14 and the loader's note reader), in `main` since round 257 · **Roadmap:** H / 205 · **Constitution:** MC-3.11, MC-6.3, MC-12.4
-
-**Asked by:** APP, `KRN/2026-12-23T1257Z-APP-request-the-programs-request-words.md` on `internal-dev-messages`, for [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md)
+**Asked by:** APP, `KRN/2026-12-23T1257Z-APP-request-the-programs-request-words.md` on `internal-dev-messages`, for [205-APP-0193](../issues/205-APP-0193-the-pointer-ahead-of-the-background.md)
 
 ## Problem
 
@@ -86,6 +85,10 @@ Since then:
 
 **Left:** the landing, and APP's part: `wm` takes the words from `list-after`.
 
+## Resolution
+
+Landed in round 258 (`main` e586c2da8828, 2026-12-25). `loader.wit` 2.0: the listing carries every program's request words, read by the loader a program at a time beside its other work, and a launch or `inspect-requests` never answers from them. The suites that start and list programs passed on both architectures in the landing gate `r258` of 71a9ab02d138, where all 57 groups passed. Three groups ran a second time there, for causes of their own. APP's menus can take the words from the list (205-APP-0193).
+
 ## Related
 
-[000-KRN-0339](../issues-done/000-KRN-0339-the-loaders-list-holds-every-program.done) (`list-after`), [100005-KRN-0416](100005-KRN-0416-a-second-word-of-program-requests.md) (the note's second word).
+[000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.done) (`list-after`), [100005-KRN-0416](../issues/100005-KRN-0416-a-second-word-of-program-requests.md) (the note's second word).

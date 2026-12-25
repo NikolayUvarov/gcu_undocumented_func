@@ -54,6 +54,10 @@
 
 **The part on PCU** is made on `claude/000-KRN-0439-a-gate-machine-on-ubuntu-26`: `KEPT_OFF` in `scripts/land.py`, with a line in `tests/land_test.py`. The lane `dev26` itself is not on the branch.
 
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). PCU's part with it: "x86: an update from the previous release" ran on acc2, in 1,241 s.
+
+**PCU still ended the gate long after the others.** It built x86 (4,556 s) and the test programs (950 s), and ran the communication clients (804 s) and the watchdog (580 s). At 00:46 UTC it took "x86: reproducible build", which builds everything twice from nothing. The other lanes had no group left at 01:36. At 02:01, 74 minutes in, PCU was still in the first of the two builds, so the operation was cancelled and the group ran on x32, in 560 s. That group goes on PCU's `KEPT_OFF` list too.
+
 ## Related
 
 [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done) (the pool and PCU's part), [000-KRN-0435](../issues-done/000-KRN-0435-a-machine-without-java-builds-for-the-gate.done) (PCU in the pool again), [docs/effector.md](../docs/effector.md).

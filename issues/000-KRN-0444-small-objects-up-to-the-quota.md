@@ -34,6 +34,8 @@ Not in this task: arenas given back to the kernel. As before, a program keeps th
 - **Cost on the host** (`rustc -O`, 10 000 live objects of 8 to 707 bytes, 20 million pairs of freeing and allocating, three runs each): 6.1 to 7.6 ns a pair, and 6.9 to 7.4 ns before. The objects lie in 1109 pages, and in 1311 before.
 - **At 37b16beccb:** `x86: keys, shell, tools` (1068 s, acc2) and `aarch64: programs, shell and four CPUs` (638 s, acc1) pass. On the trial tree with this heap, `calc`'s table and the suites of `edit`'s large files, `read`, `gallery` and `camera` pass (QEMU x86-64, TCG).
 
+**Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). The issue waits for APP's sheet of 100 000 rows in the `edit` suite.
+
 ## Related
 
 [052](../issues-done/052-program-heap.done), [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done), [259](259-spreadsheet.md)
