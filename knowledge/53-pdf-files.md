@@ -1,6 +1,6 @@
 # PDF files: what they say, what they mean, and how other readers show them
 
-What the tools track learned while writing the PDF reader of `read` (`read/src/pdf/`; [266-APP-0328](../issues-done/266-APP-0328-pdf-files-opened.done), [0329](../issues-done/266-APP-0329-pdf-pages-drawn.done), [0330](../issues-done/266-APP-0330-pictures-and-shadings-of-pdf-pages.done), [0333](../issues-done/266-APP-0333-fax-jbig2-and-jpeg-2000.done)).
+What the tools track learned while writing the PDF reader of `read` (`read/src/pdf/`; [266-APP-0328](../issues-done/266-APP-0328-pdf-files-opened.done), [0329](../issues-done/266-APP-0329-pdf-pages-drawn.done), [0330](../issues-done/266-APP-0330-pictures-and-shadings-of-pdf-pages.done), [0331](../issues-done/266-APP-0331-read-shows-pdf-files.done), [0333](../issues-done/266-APP-0333-fax-jbig2-and-jpeg-2000.done)).
 
 **Sources:** ISO 32000-1:2008 (Adobe's free copy), ITU-T T.4, T.6, T.88 and T.800, Adobe's Type 1 Font Format and Technical Notes 5014 and 5176.
 
@@ -13,6 +13,10 @@ What the tools track learned while writing the PDF reader of `read` (`read/src/p
 - **An empty password opens most locked files.** What such a file forbids (printing, copying) is a wish and not a lock.
 - **`pdfinfo` does not count `UserUnit`:** it gives 1800 × 3600 points for a page of 18000 × 36000.
 - **A title may end in a NUL,** or be written with letters and marks apart. `pdfinfo` shows both as they are.
+
+- **The password's letters:** revisions 2 to 4 of the standard's lock take the bytes of PDFDocEncoding, which has no Cyrillic. Revisions 5 and 6 take UTF-8. What programs write instead for a Russian password was not found in a real file, so `read` tries UTF-8, Latin-1 and Windows-1251 in turn: a guess.
+- **Most titles are not titles** but the name of a file (`report.doc`), or of what made it (`Microsoft Word - …`, `untitled`). `read` shows the file's name then.
+- **Links stand in any order:** LibreOffice 24.2.7.2 writes those of one page of contents out of the order of their places. A list of them has to be sorted.
 
 ## Drawing
 
@@ -29,6 +33,9 @@ What the tools track learned while writing the PDF reader of `read` (`read/src/p
 
 - **Dashes that begin very far** (`[3 1] 99999999999999999999 d`): the place in the pattern is lost in the rounding, and a loop that takes the dashes away one by one never ends. Found by pages of words in any order.
 - **Something can be drawn within itself** (a form whose contents name it, a tile, a letter of a Type 3 font). A bound of the depth alone is not enough: with two steps at each of 24 levels a small file had 2^24 pages to draw, and one took 141 seconds. What is being drawn is kept in a list, and nothing in it is begun again.
+
+- **On a dark paper** a page can be shown by changing over the largest and the smallest part of each colour: black becomes white and red stays red. Simply taking each part from 255 makes red cyan.
+- **How long and how much** (the corpus on the host, twelve screens a file, pages kept for two screens or 6 million dots): most pages take less than 50 ms at 1280 × 800. The slowest is a picture of 9000 × 9000 dots, 1.9 s, unpacked and averaged a row at a time. A file needs up to 62 MB beside its own bytes, and 115 MB at 3840 × 2160.
 
 ## Fonts
 

@@ -4,6 +4,9 @@ extern crate alloc;
 extern crate self as mind;
 
 #[allow(dead_code)]
+#[path = "../libmind/src/charset.rs"]
+mod charset;
+#[allow(dead_code)]
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[allow(dead_code)]
@@ -294,6 +297,28 @@ fn locked_files_open_with_their_words() {
     }
     let other = made(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] >>", "<< /Type /Page >>"], "/Encrypt << /Filter /Certificates /V 9 >>");
     assert!(matches!(Document::open(other, b""), Err(Refused::Unknown(name)) if name == "Certificates"));
+}
+
+/// Locks of the first kind with a word that is not Latin's: files have its bytes of a code page.
+#[test]
+fn old_locks_take_words_of_a_code_page() {
+    const FILL: &[u8; 32] = b"\x28\xBF\x4E\x5E\x4E\x75\x8A\x41\x64\x00\x4E\x56\xFF\xFA\x01\x08\x2E\x2E\x00\xB6\xD0\x68\x3E\x80\x2F\x0C\xA9\xFE\x64\x53\x69\x7A";
+    let rc4 = |key: &[u8], data: &[u8]| -> Vec<u8> {
+        let mut state: Vec<u8> = (0..=255).collect();
+        let mut j = 0u8;
+        for i in 0..256 { j = j.wrapping_add(state[i]).wrapping_add(key[i % key.len()]); state.swap(i, j as usize); }
+        let (mut i, mut j) = (0u8, 0u8);
+        data.iter().map(|byte| { i = i.wrapping_add(1); j = j.wrapping_add(state[i as usize]); state.swap(i as usize, j as usize); byte ^ state[state[i as usize].wrapping_add(state[j as usize]) as usize] }).collect()
+    };
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    for (word, bytes) in [("тайна", &b"\xF2\xE0\xE9\xED\xE0"[..]), ("clé", b"cl\xE9"), ("тайна", "тайна".as_bytes())] {
+        let mut sum = md5::Md5::default();
+        for part in [bytes, &FILL[..32 - bytes.len()], &[7; 32], &(-4i32).to_le_bytes(), b"name"] { sum.update(part); }
+        let key = &sum.finish()[..5];
+        let file = made(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] >>", "<< /Type /Page >>"], &format!("/ID [<{0}> <{0}>] /Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <{1}> /U <{2}> >>", hex(b"name"), hex(&[7; 32]), hex(&rc4(key, FILL))));
+        assert!(Document::open(file.clone(), word.as_bytes()).is_ok(), "{word}");
+        for other in ["", "тайны", "日本"] { assert!(matches!(Document::open(file.clone(), other.as_bytes()), Err(Refused::Locked)), "{other}"); }
+    }
 }
 
 /// Files with bytes changed, cut and doubled: each is opened or refused, and none runs away.

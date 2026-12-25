@@ -449,7 +449,8 @@ fn how_pages_look_is_kept() {
     assert!(looks.page && looks.size == 20 && looks.colours().name == "cream");
     assert!(looks.step(true) && looks.size == 22 && looks.step(false) && looks.step(false) && looks.size == 18);
     (looks.page, looks.paper) = (false, 2);
-    assert_eq!(looks.text(), "{\"page\":0,\"own\":1,\"size\":18,\"paper\":\"night\"}\n");
+    assert_eq!(looks.text(), "{\"page\":0,\"own\":1,\"size\":18,\"paper\":\"night\",\"sheet\":\"white\"}\n");
+    looks.sheet = 0;
     assert_eq!(Looks::read(looks.text().as_bytes()).unwrap(), looks);
     // What it does not know is passed over; what is broken is refused.
     assert_eq!(Looks::read(b"{\"size\":19,\"paper\":\"blue\",\"more\":[1,{\"a\":2}]}").unwrap(), Looks::default());

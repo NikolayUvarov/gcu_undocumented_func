@@ -12977,6 +12977,174 @@ def read_page_check(args):
           "the text in cells and back; a note by a press on its number and its foot, the bar, the menu and the contents by the mouse", flush=True)
 
 
+def read_sheets_check(args):
+    """266-APP-0331: the pages of a PDF file on read's screen (tests/data/read/pdf/sheets.pdf). The screen is compared dot by
+    dot, by its SHA-256, with those the host painted with the same code: pages turned and gone to, a mark, papers, whole
+    pages and turned ones. The machine is cut off, and after the next boot the file opens where it was, as it was shown.
+    Then the mouse: a link, the page moved by hand, the bar, the menu; a file that wants a password, and one that is cut."""
+    if not raw_tools():
+        print("SKIP: read's check of PDF pages needs mkfs.fat and mtools", flush=True)
+        return
+    of = lambda name: (ROOT / f"tests/data/read/pdf/{name}.pdf").read_bytes()
+    book, path = of("sheets"), "data/books/sheets.pdf"
+    sums = {words[0]: words[3] for words in map(str.split, (ROOT / "tests/data/read/sheets.txt").read_text().splitlines())}
+    names = {value: name for name, value in sums.items()}
+    with tempfile.TemporaryDirectory(prefix="smoke-sheets-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={path: book, "data/books/locked.pdf": of("aes-256"), "data/books/cut.pdf": book[:300]})
+        disk, logs = image.relative_to(ROOT).as_posix(), ""
+
+        def shows(vm, name):
+            # The page is on the screen a moment after its line in the log.
+            until = time.monotonic() + 40
+            while True:
+                time.sleep(.3)
+                shot = vm.screenshot()
+                found = hashlib.sha256(shot[len(shot) - 1280 * 800 * 3:]).hexdigest()
+                if found == sums[name]:
+                    return
+                if time.monotonic() > until:
+                    vm.keep(f"read-sheets-{name}", shot)
+                    raise AssertionError(f"the screen is {names.get(found, 'no page known')}, not {name}")
+
+        def asked(vm, keys, *lines):
+            since = len(vm.log)
+            vm.send_bytes(keys)
+            for line in lines:
+                vm.logged(line, since, timeout=40)
+            return since
+
+        def bare(vm):
+            # What was done is said in place of the bar until the next key: Tab shows the buttons, and hides them again.
+            for _ in range(2):
+                vm.send_bytes(b"\t")
+                time.sleep(.4)
+
+        vm = VM(args, disk, raw=True, snapshot=False)
+        try:
+            require(vm.command("read data/books/cut.pdf"), "[READ] data/books/cut.pdf: A PDF FILE WITH NO PAGE THAT CAN BE READ")
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged(f"[READ] OPEN {path}: {len(book)} BYTES, PDF, 8 PAGES, 5 IN THE CONTENTS, 0 MARKS", since)
+            vm.logged("[READ] PAGES AT 131 % ON 1280x772 DOTS", since)
+            vm.logged("[READ] PAGE 1: 1042x1473 DOTS, DRAWN IN ", since)
+            shows(vm, "cover")
+            vm.logged("[READ] PAGE 2: 1042x1473 DOTS, DRAWN IN ", since)  # ahead, while nothing is asked for
+            asked(vm, b" ", "[READ] AT PAGE 1:4758, ")
+            asked(vm, b" ", "[READ] AT PAGE 2:0, ")
+            shows(vm, "contents")
+            vm.keep("read-sheets", vm.screenshot())
+            asked(vm, b"m", "[READ] MARKED: 1")
+            bare(vm)
+            shows(vm, "marked")
+            asked(vm, b"g4\r", "[READ] AT PAGE 4:0, ")
+            shows(vm, "chapter")
+            # The contents: the entry the page is in is chosen, and the next one is taken; back to where that was done.
+            vm.send_bytes(b"c")
+            time.sleep(.8)
+            shown = "\n".join(screen_text(vm))
+            vm.keep("read-sheets-contents", vm.screenshot())
+            assert all(canon(text) in shown for text in ("Contents", "4  What a page is made of", "5  Таблица размеров", "8  Последняя глава")), shown
+            since = asked(vm, b"\x1b[B\r", "[READ] AT PAGE 5:")
+            asked(vm, b"b", "[READ] AT PAGE 4:0, ")
+            asked(vm, b"\x1b[B", "[READ] AT PAGE 4:271, ")  # 40 dots of 1473
+            asked(vm, b"g5\r", "[READ] AT PAGE 5:0, ")
+            shows(vm, "table")
+            asked(vm, b"t", "[READ] PAPER: NIGHT")
+            bare(vm)
+            shows(vm, "night")
+            asked(vm, b"g6\r", "[READ] AT PAGE 6:0, ")
+            asked(vm, b"w", "[READ] PAGES: WHOLE PAGES, ", "[READ] PAGE 7: ")
+            bare(vm)
+            shows(vm, "whole")
+            asked(vm, b"r", "[READ] PAGES: WHOLE PAGES, ", "TURNED BY 90")
+            bare(vm)
+            shows(vm, "turned")
+            time.sleep(4)
+        finally:
+            vm.close()
+            logs += vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read-sheets.log").write_text(logs)
+        vm = VM(args, disk, raw=True, snapshot=False, tablet=True)
+        try:
+            since = len(vm.log)
+            vm.send(f"read {path}\n")
+            vm.logged("5 IN THE CONTENTS, 1 MARKS", since)
+            vm.logged("[READ] AT PAGE 6:0, ", since)
+            shows(vm, "turned")
+            for turn in (180, 270, 0):
+                asked(vm, b"r", f"TURNED BY {turn}")
+            asked(vm, b"w", "[READ] PAGES: AS WIDE AS THE SCREEN, 161 %")
+            asked(vm, b"w", "[READ] PAGES: A SIZE TO READ, 131 %")
+            asked(vm, b"tt", "[READ] PAPER: CREAM", "[READ] PAPER: WHITE")
+            asked(vm, b"g2\r", "[READ] AT PAGE 2:0, ")
+
+            def click(x, y, line):
+                vm.tablet_at(x, y)
+                time.sleep(.3)
+                since = len(vm.log)
+                vm.tablet_click()
+                if line:
+                    vm.logged(line, since, timeout=40)
+                time.sleep(.5)
+                return since
+            # The third line of the page's own contents leads to page 5; its last leads out of the file.
+            click(320, 278, "[READ] AT PAGE 5:")
+            asked(vm, b"b", "[READ] AT PAGE 2:0, ")
+            # The page goes with the pointer: 300 of its 1473 dots up, and nothing is pressed where it is let go.
+            vm.tablet_at(640, 600)
+            time.sleep(.3)
+            since = len(vm.log)
+            button = lambda down: vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+            button(True)
+            for y in range(570, 299, -30):
+                time.sleep(.05)
+                vm.tablet_at(640, y)
+            vm.logged("[READ] AT PAGE 2:2036, ", since, timeout=40)
+            button(False)
+            time.sleep(1)
+            vm.collect()
+            assert ANSI.sub("", vm.log[since:]).rstrip().rsplit("[READ] AT ", 1)[1].startswith("PAGE 2:2036, "), vm.log[since:]
+            # The bar from pixel 87 to 1205, and Menu after it; the wheel; a press at the right turns the page.
+            since = click((87 + 1205) // 2, 785, "[READ] AT ")
+            half = float(re.search(r"\[READ\] AT PAGE \d+:\d+, (\d+\.\d) %", ANSI.sub("", vm.log[since:])).group(1))
+            assert 49 <= half <= 51, half
+            asked(vm, b"g3\r", "[READ] AT PAGE 3:0, ")
+            click(1100, 400, "[READ] AT PAGE 3:4758, ")
+            click(1240, 785, None)
+            menu = "\n".join(screen_text(vm))
+            vm.keep("read-sheets-menu", vm.screenshot())
+            assert all(text in menu for text in ("G go to page", "O links", "W width or whole", "R turn", "Q close")) and "encoding" not in menu, menu
+            row, line = next((y, line) for y, line in enumerate(screen_text(vm)) if "+ larger" in line)
+            click(line.index("+ larger") * 8 + 12, row * 16 + 8, "[READ] PAGES: 150 %, TURNED BY 0")
+            asked(vm, b"q", "[READ] DONE")
+            time.sleep(.5)
+            vm.serial(enter=False)
+            # A file that wants a password: another word, then its own; neither is in the log or on the screen.
+            since = len(vm.log)
+            vm.send("read data/books/locked.pdf\n")
+            vm.logged("[READ] data/books/locked.pdf: LOCKED, A PASSWORD IS ASKED FOR", since)
+            time.sleep(1)
+            vm.send_bytes(b"lighthouse")
+            time.sleep(.5)
+            asking = "\n".join(screen_text(vm))
+            vm.keep("read-sheets-password", vm.screenshot())
+            assert "**********" in asking and "lighthouse" not in asking and "locked.pdf" in asking, asking
+            asked(vm, b"\r", "[READ] data/books/locked.pdf: LOCKED, NOT WITH THIS PASSWORD")
+            time.sleep(.5)
+            assert canon("that is not its password") in "\n".join(screen_text(vm))
+            asked(vm, b"reader\r", "BYTES, PDF, 1 PAGES, LOCKED, ", "[READ] PAGE 1: ")
+            vm.collect()
+            assert "lighthouse" not in vm.log[since:] and "reader" not in vm.log[since:]
+            asked(vm, b"q", "[READ] DONE")
+        finally:
+            vm.close()
+            logs += "\n=== the next boot ===\n" + vm.log
+            (Path(tempfile.gettempdir()) / "mind-core-read-sheets.log").write_text(logs)
+        fsck_volume(image, start, sectors)
+    print("PASS: the pages of a PDF file in read (266-APP-0331): eight screens the same dot by dot as the host's; the place, the size, the turn, the paper and a mark "
+          "kept over a cut of power; contents, a link, the page moved by hand, the bar and the menu by the mouse; a password that is neither shown nor logged; a cut file refused", flush=True)
+
+
 class Painted:
     """What a program that draws its own pixels has on a screen of 1280 by 800, and what it says for the keys it is sent."""
 
@@ -34095,6 +34263,7 @@ def main():
             read_docx_check(args)
             read_doc_check(args)
             read_page_check(args)
+            read_sheets_check(args)
             read_fonts_check(args)
             gallery_check(args)
             gallery_film_check(args)

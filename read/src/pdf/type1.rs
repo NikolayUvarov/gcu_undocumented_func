@@ -39,6 +39,8 @@ fn joined(data: &[u8]) -> Vec<u8> {
 }
 
 impl Type1 {
+    /// The bytes of its glyphs.
+    pub fn size(&self) -> usize { self.glyphs.iter().chain(&self.parts).map(Vec::len).sum() }
     pub fn new(data: &[u8]) -> Option<Self> {
         let data = joined(data);
         let mark = super::file::find(&data, b"eexec")?;
