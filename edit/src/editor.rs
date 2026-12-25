@@ -10,6 +10,7 @@ use crate::across::{Across, Files, State};
 use crate::find::{self, Asking, Finder, Purpose, Query, Told, ANSWERS};
 use crate::hex::Move;
 use crate::macros::{self, Macros};
+use crate::named::{self, Named};
 use crate::outline::{Outline, To};
 use crate::kept::{when, Answer, Keeper, Offer};
 use crate::keys::{self, Code, Key};
@@ -39,6 +40,8 @@ pub enum Outcome { Redraw, Ignored, Quit,
     Save(String),
     /// This file read and given to `open`, or the names in this directory given to `listed`.
     Open(String), List(String),
+    /// The files a line may name, the likeliest first: the program says by `sought` which one is there.
+    Seek(Vec<Named>),
     /// With the system clipboard (000-APP-0032): the text copied, for the program to give it; the editor kept it too.
     Copy(Vec<u8>),
     /// With the system clipboard: the program pastes its text with `paste_text`, or the editor's own with `paste`.
@@ -57,6 +60,9 @@ pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, 
                   /** The functions, types and headings of the file shown (257-APP-0319). */ Outline(Outline),
                   /** Asked before a text goes (257-APP-0312): the file, how it is on the disk, and the button chosen. */ Sure(Question, String, Stamp, Then, usize) }
 
+// Where in a file: what the search across files found in a line, or a line and a character of it from 1, if they are said.
+enum Goes { Found(usize), Place(Option<(usize, usize)>) }
+
 /// How the panes lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Split { None, Beside, Below }
@@ -67,13 +73,13 @@ const EDIT_ITEMS: [&str; 12] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "
                                 "One more place like this  Ctrl+N", "All places like this", "Each line selected apart  Ctrl+L", "Columns  Ctrl+Shift+Up / Down"];
 const LINE_ITEMS: [&str; 12] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
                                 "Join  Ctrl+J", "Sort", "Sort backwards", "Drop repeated ones", "Drop blanks at the ends"];
-const SEARCH_ITEMS: [&str; 9] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3", "The bracket's pair  Ctrl+]",
-                                  "Functions and headings  Ctrl+F8"];
+const SEARCH_ITEMS: [&str; 10] = ["Find  F7", "Find next  Shift+F7", "Find previous  Alt+F7", "Replace  Ctrl+F7", "Go to line  Alt+F8", "Find in files  Shift+F3", "Lines found in files  Alt+F3", "The bracket's pair  Ctrl+]",
+                                  "Functions and headings  Ctrl+F8", "Open the file named here  Shift+F8"];
 const VIEW_ITEMS: [&str; 6] = ["Two panes: beside, below, one  F5", "Other pane  F6", "Next file  Ctrl+PgDn", "Previous file  Ctrl+PgUp", "Bytes in hex / text  Shift+F4", "Long lines wrapped / cut"];
 const MACRO_ITEMS: [&str; 6] = ["Take keys down / end  Ctrl+R", "Play the last one  Ctrl+E", "Play it many times", "Play it to the end of the text", "Keep it under a name", "Macros kept"];
 const OPTION_ITEMS: [&str; 6] = ["Tab width 4 / 8", "Insert / overwrite  Ins", "Syntax colours on / off", "Settings", "Keys", "Settings as a text"];
 const ITEMS: [&[&str]; 7] = [&FILE_ITEMS, &EDIT_ITEMS, &LINE_ITEMS, &SEARCH_ITEMS, &VIEW_ITEMS, &MACRO_ITEMS, &OPTION_ITEMS];
-const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Save", "Open", "Files", "Split", "Pane", "Search", "Close", "Menu", "Quit"], shift: ["", "Save as", "In files", "Hex", "", "", "Next", "", "", ""],
+const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Save", "Open", "Files", "Split", "Pane", "Search", "Close", "Menu", "Quit"], shift: ["", "Save as", "In files", "Hex", "", "", "Next", "Named", "", ""],
                                          ctrl: ["", "", "", "", "", "", "Replace", "Outline", "", ""], alt: ["", "", "Found", "", "", "", "Previous", "Go to", "", ""] };
 const HELP: [&str; 20] = [
     "Arrows, Home/End, PgUp/PgDn; Ctrl+Home/End: text; Ctrl+←/→: words",
@@ -89,7 +95,7 @@ const HELP: [&str; 20] = [
     "F2: save; Shift+F2: save as; F8: close the file; F10 or Esc: quit",
     "F7: find; Shift+F7: next; Alt+F7: previous; Ctrl+F7: replace",
     "Both: regular expressions, words, capitals; Alt+F8: line; Ctrl+F8: outline",
-    "Shift+F3: find in the files of a directory; Alt+F3: the lines found",
+    "Shift+F3: find in files; Alt+F3: what it found; Shift+F8: open what is named",
     "Shift+F4: the bytes in hex, or the text; there Tab: digits or characters",
     "F9: menu (Options: settings, and keys of your own); F1: these keys",
     "Ctrl+R: take the next keys down as a macro, end that; Ctrl+E: play it",
@@ -155,7 +161,7 @@ pub struct Editor {
     across: Option<Across>,
     names: String,
     within: Option<String>,
-    going: Option<(String, usize)>,
+    going: Option<(String, Goes)>,
     /// Asked now and then in a long search: whether the user gave it up.
     pub stop: fn() -> bool,
     // The screen last drawn; where a dialog's list is on it; the tabs, each from a column to one before another.
@@ -566,13 +572,50 @@ impl Editor {
             Some((all, more)) => self.dialog = Some(Dialog::Outline(Outline::new(all, more, line))),
         }
     }
-    // The cursor to the text of a line, with some of the lines above it in sight.
-    fn go_to(&mut self, line: usize) {
+    // The cursor to a character of a line from 1, or to its text, with some of the lines above it in sight.
+    pub fn go_to(&mut self, line: usize, column: usize) {
         let above = self.areas[self.active].h / 4;
         let file = self.file_mut();
-        let start = file.buffer.line_start(line);
-        file.go(crate::lines::blanks(&file.buffer, start, file.buffer.line_end(line)));
+        file.placed = true;
+        if file.hex.is_some() { return; }
+        let line = line.min(file.buffer.line_count() - 1);
+        let (start, end) = (file.buffer.line_start(line), file.buffer.line_end(line));
+        let mut at = if column == 0 { crate::lines::blanks(&file.buffer, start, end) } else { start };
+        // Lines of megabytes are not gone through character by character.
+        for _ in 1..column.min(1 << 20) { if at >= end { break; } at = file.buffer.next(at); }
+        file.go(at.min(end));
         (file.top, file.row) = (line.saturating_sub(above), 0);
+    }
+
+    // What the line of the cursor names, or what is selected in it.
+    fn seek(&mut self) -> Outcome {
+        const NEAR: usize = 2048;
+        let file = self.file();
+        if file.hex.is_some() { self.say(false, String::from("The bytes are shown: Shift+F4 shows the text")); return Outcome::Redraw; }
+        let (text, cursor, line) = (&file.buffer, file.cursor, file.line());
+        let (start, end) = match file.selection() {
+            Some((start, end)) if end - start < NEAR => (start, end),
+            _ => (text.line_start(line).max(cursor.saturating_sub(NEAR)), text.line_end(line).min(cursor + NEAR)),
+        };
+        let before = String::from_utf8_lossy(&text.bytes(start, cursor)).into_owned();
+        let around = before.clone() + &String::from_utf8_lossy(&text.bytes(cursor, end));
+        let dir = String::from(if file.path.is_empty() { &self.root } else { crate::chooser::parent(&file.path) });
+        let places: Vec<Named> = named::named(&around, before.len()).iter().flat_map(|(name, at)| named::places(&dir, name).into_iter().map(|path| (path, *at))).collect();
+        if places.is_empty() { self.say(false, String::from("No file is named in this line")); return Outcome::Redraw; }
+        Outcome::Seek(places)
+    }
+
+    /// Goes to the first of the files that is there, opened if it is not: in the other pane where there is one, so that what
+    /// names it stays in sight.
+    pub fn sought(&mut self, places: Vec<Named>, there: &mut dyn FnMut(&str) -> bool) -> Outcome {
+        let first = places.first().map_or(String::new(), |(path, _)| path.clone());
+        let Some((path, at)) = places.into_iter().find(|(path, _)| self.files.iter().any(|file| !file.path.is_empty() && same(&file.path, path)) || there(path)) else {
+            self.say(false, format!("No file named in this line is there: not {} either", first));
+            return Outcome::Redraw;
+        };
+        if self.split != Split::None { self.other_pane(); }
+        self.going = Some((path.clone(), Goes::Place(at)));
+        if self.shown(&path) { self.arrive(); Outcome::Redraw } else { Outcome::Open(path) }
     }
 
     // The chosen line of the list is gone to, its file opened if it is not.
@@ -580,14 +623,20 @@ impl Editor {
         let Some(across) = &self.across else { return Outcome::Redraw };
         let Some(place) = across.places.get(across.list.selected) else { self.dialog = Some(Dialog::Found); return Outcome::Redraw };
         let path = across.paths[place.file].clone();
-        self.going = Some((path.clone(), place.line));
+        self.going = Some((path.clone(), Goes::Found(place.line)));
         if self.shown(&path) { self.arrive(); Outcome::Redraw } else { Outcome::Open(path) }
     }
     // In the file gone to: what was found in the line, or the line itself where the file has changed since.
     fn arrive(&mut self) {
-        let (Some((path, line)), Some(across)) = (self.going.take(), &self.across) else { return };
+        let Some((path, goes)) = self.going.take() else { return };
+        if !same(&self.file().path, &path) { return; }
+        let line = match goes {
+            Goes::Found(line) => line,
+            Goes::Place(Some((line, column))) => return self.go_to(line - 1, column),
+            Goes::Place(None) => return,
+        };
+        let Some(across) = &self.across else { return };
         let file = &mut self.files[self.panes[self.active]];
-        if !same(&file.path, &path) { return; }
         file.placed = true;
         let at = file.buffer.line_start(line.min(file.buffer.line_count() - 1));
         file.go(at);
@@ -672,6 +721,7 @@ impl Editor {
             (3, 6) if self.across.is_some() => self.dialog = Some(Dialog::Found),
             (3, 7) => self.bracket(),
             (3, 8) => self.outline(),
+            (3, 9) => return self.seek(),
             (3, _) => self.asks_across(),
             (4, 0) => self.set_split(match self.split { Split::None => Split::Beside, Split::Beside => Split::Below, Split::Below => Split::None }),
             (4, 1) => self.other_pane(),
@@ -811,8 +861,10 @@ impl Editor {
                     false
                 }
                 Edit::Submit => {
-                    match line.as_str().trim().parse::<usize>() {
-                        Ok(n) if n >= 1 => { let file = self.file_mut(); let at = file.buffer.line_start(n - 1); file.go(at); }
+                    // `12`, or `12:5` with a character of the line.
+                    let (line, column) = line.as_str().split_once(':').unwrap_or((line.as_str(), "1"));
+                    match (line.trim().parse::<usize>(), column.trim().parse::<usize>()) {
+                        (Ok(line), Ok(column)) if line >= 1 && column >= 1 => self.go_to(line - 1, column),
                         _ => self.say(false, String::from("A line number, please")),
                     }
                     false
@@ -942,7 +994,7 @@ impl Editor {
                 }
                 _ => { list.key(key, self.settings.macros.len(), height); true }
             },
-            Dialog::Outline(outline) => match outline.key(key, height) { To::Stay => true, To::Leave => false, To::Line(line) => { self.go_to(line); false } },
+            Dialog::Outline(outline) => match outline.key(key, height) { To::Stay => true, To::Leave => false, To::Line(line) => { self.go_to(line, 0); false } },
             Dialog::Choose(chooser) => match chooser.key(key) { Chosen::Nothing => true, Chosen::Cancel => false, chosen => return self.chosen(chosen) },
         };
         if keep && self.dialog.is_none() { self.dialog = Some(dialog); }
@@ -1018,7 +1070,7 @@ impl Editor {
             Some(Dialog::NotSaved(mut offers, _)) => self.take_up(offers.swap_remove(row)),
             Some(Dialog::Places(places, _)) => { self.open_places(&places, row, false); Outcome::Redraw }
             Some(Dialog::Versions(mut versions, _)) => { self.wish(versions.swap_remove(row), Wish::Beside); Outcome::Redraw }
-            Some(Dialog::Outline(outline)) => { if let Some(line) = outline.line() { self.go_to(line); } Outcome::Redraw }
+            Some(Dialog::Outline(outline)) => { if let Some(line) = outline.line() { self.go_to(line, 0); } Outcome::Redraw }
             Some(Dialog::Macros(_)) => { let name = self.settings.macros[row].name.clone(); self.play_named(&name); Outcome::Redraw }
             _ => { self.show(row); Outcome::Redraw }
         }
@@ -1211,7 +1263,7 @@ impl Editor {
             Code::F(5) => return self.command(4, 0),
             Code::F(6) => return self.command(4, 1),
             Code::F(7) => return self.command(3, if ctrl { 3 } else if alt { 2 } else { shift as usize }),
-            Code::F(8) => return if alt { self.command(3, 4) } else if ctrl { self.command(3, 8) } else { self.close() },
+            Code::F(8) => return if alt { self.command(3, 4) } else if ctrl { self.command(3, 8) } else if shift { self.command(3, 9) } else { self.close() },
             Code::F(9) => { self.menu.open = true; self.menu.menu = 0; self.menu.item = 0; }
             Code::Char if ctrl => match key.char().map(|c| c.to_ascii_lowercase()) {
                 Some('c') => return self.copied(false),

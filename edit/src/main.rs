@@ -116,12 +116,15 @@ fn save(path: &str, text: &mut Buffer, shown: &mut Shown) -> Result<usize, Strin
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 2 GiB, several at once; one over 8 MiB is read from the disk as it is needed.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, Shift+F4 the bytes in hex or the text, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. A text not saved is kept in the editor's own directory and offered when its file is opened again. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
+    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 2 GiB, several at once; one over 8 MiB is read from the disk as it is needed.\nUsage: edit [file | file:line | file:line:column | directory/]   (without any: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, Ctrl+F8 the functions and headings of the file, Shift+F8 open the file named at the cursor, as grep -n and compilers write it, Shift+F4 the bytes in hex or the text, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. A text not saved is kept in the editor's own directory and offered when its file is opened again. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_scope(Endpoint(SLOT_FILE), root); }
     let path = if named.ends_with('/') { "" } else { named };
+    // `edit FILE:LINE:COLUMN` (257-APP-0320), unless there is a file of that very name.
+    let place = mind::path::place(path).filter(|_| disk::stamp(path).flatten().is_none());
+    let path = place.map_or(path, |(path, ..)| path);
     let mut shown = Shown { info, term: None, progress: Progress::default() };
     let (text, read_only) = match load(path, &mut shown) {
         Ok(loaded) => loaded,
@@ -131,6 +134,7 @@ fn main(info: &'static mind::BootInfo) {
     let mut editor = Editor::new(text, path, read_only);
     editor.root = String::from(root);
     editor.stop = edit::escaped;
+    if let Some((_, line, column)) = place { editor.go_to(line.saturating_sub(1), column); }
     if named.ends_with('/') { match list(root) { Ok(entries) => editor.listed(root, entries), Err(error) => editor.refused(error) } }
     // The system clipboard where the shell lent it (000-APP-0032); else the editor keeps its own copy, as before.
     editor.system = mind::clipboard::client().is_some();
@@ -209,6 +213,10 @@ fn main(info: &'static mind::BootInfo) {
                 editor.saved(&path, result)
             }
             Outcome::Open(path) => { open(&path, &mut editor, &mut shown); Outcome::Redraw }
+            Outcome::Seek(places) => {
+                if let Outcome::Open(path) = editor.sought(places, &mut |path| File::open(path).is_ok()) { open(&path, &mut editor, &mut shown); }
+                Outcome::Redraw
+            }
             Outcome::List(dir) => {
                 match list(&dir) {
                     Ok(entries) => { mind::println!("[EDIT] {} NAMES IN {}", entries.len(), dir); editor.listed(&dir, entries); }

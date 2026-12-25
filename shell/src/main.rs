@@ -930,8 +930,11 @@ impl Shell {
 
     // A program's arguments with their paths taken from the current directory (see `start_with`).
     fn program_args(&self, args: &str, file_first: bool) -> String {
-        if self.cwd.is_empty() { return String::from(args); }
         args.split(' ').enumerate().map(|(i, word)| {
+            // `a.rs:12:5` (257-APP-0320) is no volume's when there is such a file; `/` keeps the next reader from taking it for one.
+            let placed = mind::path::place(word).filter(|&(file, ..)| i == 0 && file_first && mind::path::relative(file)).map(|(file, ..)| (self.path(file), &word[file.len()..]));
+            if let Some((file, place)) = placed.filter(|(file, _)| mind::fs::metadata(file).is_ok()) { return alloc::format!("{}{}{}", if file.contains(['/', ':']) { "" } else { "/" }, file, place); }
+            if self.cwd.is_empty() { return String::from(word); }
             if !mind::path::relative(word) { return String::from(word); }
             let full = self.path(word);
             if (i == 0 && file_first) || mind::fs::metadata(&full).is_ok() { full } else { String::from(word) }

@@ -49,3 +49,14 @@ fn tab_completes_a_name_or_lists_the_choices() {
     assert_eq!(complete("ки", &[("кирпич", false), ("кино", false)]), Completion::List(vec!["кино".into(), "кирпич".into()]), "on characters, not bytes");
     assert_eq!(complete("к", &[("кирпич", false), ("кино", false)]), Completion::Add("и".into()));
 }
+
+// 257-APP-0320: a file with a line in it.
+#[test]
+fn a_file_and_a_place_in_it() {
+    for (word, wanted) in [
+        ("a.rs:12", Some(("a.rs", 12, 0))), ("a.rs:12:5", Some(("a.rs", 12, 5))), ("data/src/a.rs:1", Some(("data/src/a.rs", 1, 0))), ("/Makefile:3", Some(("/Makefile", 3, 0))),
+        ("ram:a.txt:7", Some(("ram:a.txt", 7, 0))), ("ram:a.txt:7:9", Some(("ram:a.txt", 7, 9))), ("ram:12:5", Some(("ram:12", 5, 0))), ("ram:12:5:6", Some(("ram:12", 5, 6))),
+        ("ram:12", None), ("Makefile:3", None), ("a.rs", None), ("a.rs:", None), ("a.rs:x", None), ("a.rs:1x", None), (":12", None), (":12:5", None), ("", None), ("a.rs:99999999999999999999", None),
+        ("a.rs:-1", None), ("ram:", None), ("data/a.rs::5", Some(("data/a.rs:", 5, 0))),
+    ] { assert_eq!(path::place(word), wanted, "{word}"); }
+}
