@@ -40,6 +40,21 @@ mod picture;
 #[allow(dead_code)]
 #[path = "../libmind/src/html.rs"]
 mod html;
+#[allow(dead_code)]
+#[path = "../common/font16.rs"]
+mod font16;
+#[allow(dead_code)]
+#[path = "../libmind/src/opentype.rs"]
+mod opentype;
+#[allow(dead_code)]
+#[path = "../libmind/src/cff.rs"]
+mod cff;
+#[allow(dead_code)]
+#[path = "../libmind/src/raster.rs"]
+mod raster;
+#[allow(dead_code)]
+#[path = "../libmind/src/shape.rs"]
+mod shape;
 #[path = "../read/src/archive.rs"]
 mod archive;
 #[path = "../read/src/book.rs"]
@@ -62,6 +77,9 @@ mod epub;
 mod fb2;
 #[path = "../read/src/find.rs"]
 mod find;
+#[allow(dead_code)]
+#[path = "../read/src/fonts.rs"]
+mod fonts;
 #[path = "../read/src/flow.rs"]
 mod flow;
 #[path = "../read/src/formats.rs"]
@@ -85,6 +103,9 @@ mod pages;
 mod pictures;
 #[path = "../read/src/text.rs"]
 mod text;
+#[allow(dead_code)]
+#[path = "../read/src/typeset.rs"]
+mod typeset;
 #[path = "../read/src/xhtml.rs"]
 mod xhtml;
 
@@ -309,7 +330,7 @@ fn long() -> Text { Text::new((0..300).map(|i| format!("Абзац {}. {}", i, S
 fn pages_follow_one_another_and_go_back() {
     let book = long();
     assert!(book.chapters() > 3);
-    for setting in [Setting { width: 40, rows: 11, columns: 1 }, Setting { width: 66, rows: 20, columns: 2 }] {
+    for setting in [Setting { width: 40, rows: 11, columns: 1, size: 0 }, Setting { width: 66, rows: 20, columns: 2, size: 0 }] {
         let mut pager = Pager::new();
         pager.set(&book, setting);
         let (mut tops, mut read, mut percent) = (vec![pager.place()], String::new(), 0);
@@ -341,12 +362,12 @@ fn pages_follow_one_another_and_go_back() {
 fn a_place_is_kept_at_any_width() {
     let book = long();
     let mut pager = Pager::new();
-    pager.set(&book, Setting { width: 66, rows: 20, columns: 1 });
+    pager.set(&book, Setting { width: 66, rows: 20, columns: 1, size: 0 });
     pager.go_thousandths(&book, 374);
     let (place, near) = (pager.place(), pager.thousandths(&book));
     assert!((373..=374).contains(&near), "{}", near);
     for width in [30, 120, 66] {
-        pager.set(&book, Setting { width, rows: 9, columns: 1 });
+        pager.set(&book, Setting { width, rows: 9, columns: 1, size: 0 });
         assert_eq!(pager.place(), place);
         assert!(pager.shows(&book, place));
     }
@@ -400,7 +421,7 @@ fn words_are_found_both_ways_and_round_the_end() {
     for words in STORY.split('\n').filter(|p| !p.is_empty()) { assert!(find::find(&file, words, start, false).is_some()); }
     // The page goes to what was found, and stays when it is on it.
     let mut pager = Pager::new();
-    pager.set(&book, Setting { width: 66, rows: 20, columns: 1 });
+    pager.set(&book, Setting { width: 66, rows: 20, columns: 1, size: 0 });
     pager.show(&book, back.place);
     let place = pager.place();
     assert!(pager.shows(&book, back.place) && place < back.place);
@@ -438,7 +459,7 @@ fn any_bytes_are_a_text() {
         let bytes: Vec<u8> = (0..size).map(|_| if next() % 4 == 0 { next() as u8 } else { kinds[next() as usize % kinds.len()] }).collect();
         for charset in [None, Some(charset::ALL[round % 6])] {
             let book = Text::new(bytes.clone(), charset, round % 3 == 0);
-            let setting = Setting { width: 1 + next() as usize % 90, rows: 1 + next() as usize % 40, columns: 1 + next() as usize % 2 };
+            let setting = Setting { width: 1 + next() as usize % 90, rows: 1 + next() as usize % 40, columns: 1 + next() as usize % 2, size: 0 };
             pager.set(&book, setting);
             pager.go_thousandths(&book, next() as usize % 1001);
             for _ in 0..6 { shown(&mut pager, &book); pager.next(&book); pager.scroll(&book, 3); pager.previous(&book); pager.scroll(&book, -2); }
@@ -666,12 +687,12 @@ fn a_book_that_is_not_well_formed_is_read_as_far_as_it_goes() {
     assert_eq!(text(&deep), ["| > Text: Глубоко", "| > Text: Мелко"]);
     // An empty book has a page, and nothing on it moves.
     let (book, mut pager) = (opened(b"<FictionBook>"), Pager::new());
-    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1 });
+    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1, size: 0 });
     assert!(!pager.next(&*book) && !pager.previous(&*book) && !pager.scroll(&*book, 5) && pager.thousandths(&*book) == 1000);
     pager.end(&*book);
     // The first chapter with nothing in it is passed over.
     let book = opened(b"<FictionBook><body><title/></body><body><p>Text</p></body></FictionBook>");
-    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1 });
+    pager.set(&*book, Setting { width: 40, rows: 10, columns: 1, size: 0 });
     pager.go(&*book, Place::default());
     assert_eq!(pager.page(&*book).columns[0].len(), 1);
 }
@@ -716,7 +737,7 @@ fn a_books_pictures_are_found_and_read() {
     // The characters of a chapter are as many whether it is read or gone through: its contents are in their places.
     assert_eq!(book.contents().iter().map(|entry| (entry.title.as_str(), entry.place)).collect::<Vec<_>>(), [("Маяк", Place { chapter: 0, at: 0 }), ("Глава", Place { chapter: 1, at: 0 })]);
     // Each is read once for a size, and the oldest is let go.
-    let mut pictures = Pictures::default();
+    let mut pictures = Pictures::new(0xFF_FFFF);
     let (cover, mark) = (links[0], links[1]);
     let read = pictures.read(&*book, cover, (80, 80), 0).as_ref().unwrap();
     assert_eq!((read.kind, read.stored, (read.width, read.height), read.dots.len()), ("JPEG", (160, 96), (80, 48), 80 * 48));
@@ -768,7 +789,7 @@ fn a_picture_is_not_parted_and_nothing_is_passed_over() {
         }).collect();
         let binaries: String = sizes.iter().enumerate().map(|(i, &(w, h))| binary(&format!("p{i}"), &png_of(w, h))).collect();
         let book = opened(format!("<FictionBook><body><section>{body}</section></body>{binaries}</FictionBook>").as_bytes());
-        let setting = Setting { width: 10 + random(80), rows: 1 + random(50), columns: 1 + random(2) };
+        let setting = Setting { width: 10 + random(80), rows: 1 + random(50), columns: 1 + random(2), size: 0 };
         let mut pager = Pager::new();
         pager.set(&*book, setting);
         let (mut read, mut tops) = (Vec::new(), vec![pager.place()]);
@@ -840,8 +861,8 @@ fn mutated_books_are_read_without_a_crash() {
         fb2 += (book.format() == "FB2") as usize;
         if round % 10 == 0 {
             let mut pager = Pager::new();
-            pager.set(&*book, Setting { width: 30 + random(50), rows: 5 + random(30), columns: 1 + random(2) });
-            for link in pictures_of(&*book) { let _ = Pictures::default().read(&*book, link, (1 + random(200), 1 + random(200)), 0); }
+            pager.set(&*book, Setting { width: 30 + random(50), rows: 5 + random(30), columns: 1 + random(2), size: 0 });
+            for link in pictures_of(&*book) { let _ = Pictures::new(0xFF_FFFF).read(&*book, link, (1 + random(200), 1 + random(200)), 0); }
             let mut pages = 1;
             while pager.next(&*book) { pages += 1; assert!(pages < 20_000); }
             pager.go_thousandths(&*book, random(1001));
@@ -1087,7 +1108,7 @@ fn mutated_epubs_are_read_without_a_crash() {
         whole += (is_whole(&*book) > 0) as usize;
         if round % 10 == 0 {
             let mut pager = Pager::new();
-            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2) });
+            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2), size: 0 });
             let mut pages = 1;
             while pager.next(&*book) { pages += 1; assert!(pages < 40_000); }
             let _ = find::find(&*book, "дело", pager.place(), random(2) == 0);
@@ -1320,7 +1341,7 @@ fn mutated_documents_are_read_without_a_crash() {
         whole += (is_whole(&*book) > 0) as usize;
         if round % 10 == 0 {
             let mut pager = Pager::new();
-            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2) });
+            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2), size: 0 });
             let mut pages = 1;
             while pager.next(&*book) { pages += 1; assert!(pages < 40_000); }
         }
@@ -1622,7 +1643,7 @@ fn mutated_old_documents_are_read_without_a_crash() {
         for link in pictures_of(&*book) { let _ = book.picture(link); }
         if round % 10 == 0 {
             let mut pager = Pager::new();
-            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2) });
+            pager.set(&*book, Setting { width: 20 + random(60), rows: 4 + random(30), columns: 1 + random(2), size: 0 });
             let mut pages = 1;
             while pager.next(&*book) { pages += 1; assert!(pages < 40_000); }
         }

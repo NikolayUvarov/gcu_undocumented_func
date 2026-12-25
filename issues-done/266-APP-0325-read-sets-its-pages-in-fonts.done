@@ -1,0 +1,44 @@
+# 266-APP-0325 — `read` sets its pages in fonts — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-12.1, MC-12.3
+
+The fifth stage of [266](../issues/266-a-reader-for-texts-and-books.md), on the fonts of [256-APP-0324](256-APP-0324-scalable-fonts-in-libmind.done). A book's own fonts are a task of their own.
+
+## Problem
+
+`read` showed a book in the screen's cells: letters of one width and one size, tones told by colours, lines uneven at the right. A book is printed otherwise, and is read for hours.
+
+## Plan
+
+- **The page as dots,** in a pixel window of `wm` or on a screen of its own: PT Serif, its bold and slanted looks, PT Mono for code.
+- **Justified lines,** their ends chosen for a whole paragraph together, with the words broken that `read` knows how to break.
+- **Two pages on a wide screen,** pictures in their place, links and notes by a press.
+- **The size of the letters and the colour of the paper** by a key, kept for all texts. The text in cells stays, by a key.
+
+## Acceptance criteria
+
+- Host tests: lines reach both edges, spaces stay near their width, places are the same at any size, pages go on and back without a loss, any size of the screen will do.
+- In QEMU: pages the same dot by dot as those of the host; the size and the paper kept over a restart; a note, a link and the bar by the mouse; a window whose size changes.
+
+## Resolution
+
+- **`read/src/fonts.rs`** holds the fonts and draws them; **`typeset.rs`** makes the lines of a paragraph; **`page.rs`** paints a page: its columns, its name, how far it is, its links and the room for its pictures. **`looks.rs`** keeps the size, the paper, and whether it is fonts or cells, in `system/own/read/looks`.
+- **`view.rs`** draws on `gallery`'s canvas, as a pixel window. So a picture has its own pixels in a window too, where it had four dots in a cell. Lists, questions and buttons are in cells over the page.
+- **A place in a book is what it was:** a chapter and a character. A mark made in cells is at the same words in fonts of any size.
+- **What was learned** of justified Russian and English is in [knowledge/52](../knowledge/52-scalable-fonts.md).
+- **`read` is larger by 1.2 MB,** 1.0 of them the five fonts.
+
+**Tested here** (2026-12-25, x86-64):
+- `tests/read_page_host.rs`: 13, among them 6000 screens of random sizes and ten pages compared with `tests/data/read/pages.txt`. `tests/read_host.rs`: 42.
+- On the host 111 400 characters are set in 40 ms, the first page takes 4 ms and a page shown again 2 ms.
+- QEMU, TCG, 4 CPUs: `read_page_check` (six pages the same dot by dot as the host's), the five earlier checks of `read` with the text in cells, and `read_window` in the `wm` suite, each alone.
+- `read` builds for AArch64.
+
+**Not run:** the whole suites on this change (when it was committed), AArch64 in QEMU, a real machine, a finger on a phone.
+
+**Known limits:**
+- Long words make many broken lines: 26 of 100 in a plain Russian text, 61 in the Constitution, at a column of 440 to 560 pixels.
+- At a scale of `wm` other than 100 % a pixel window is stretched dot by dot, so letters are coarse there; `+` makes them larger, not smoother.
+- A character that neither PT font has, as Greek or Chinese, is drawn from the screen's 8 × 16 letters.
+- Nothing is spread to both edges in an epigraph or in a column narrower than 12 letters' heights.
+- A book's own fonts, sizes and colours are not taken.

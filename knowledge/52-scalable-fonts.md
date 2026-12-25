@@ -29,6 +29,22 @@ The code is the project's own, from [Microsoft's OpenType specification](https:/
 - **PT Serif has kerning and ligatures, but no places for marks** (GPOS without `mark`). Russian books put a stress mark (U+0301) after a vowel, and HarfBuzz leaves it where the pen is, beside the letter. Ours puts a mark over the middle of its letter when the font says nothing; За́мок and вокза́л look right.
 - **Time:** 1.1 to 12 times HarfBuzz's, by the font: the longest for JetBrains Mono, 1.7 times for PT Serif, whose 685 677 glyphs in 18 497 runs take 0.12 s.
 
+## Lines that reach both edges
+
+`read` sets its pages with PT Serif (266-APP-0325, `read/src/typeset.rs`). The ends of a paragraph's lines are chosen together (D. E. Knuth, M. F. Plass, "Breaking Paragraphs into Lines", 1981), in whole numbers. Measured on 2026-12-25 on the host, letters of 20 pixels, columns of 440 to 560:
+
+| Text | Lines | End in a broken word | Two such in a row | Spaces off their width by |
+|---|---|---|---|---|
+| The Constitution in Russian, 80 paragraphs | 3015 | 60.9 % | 32.0 % | 45 % |
+| "Pride and Prejudice", 100 paragraphs | 3711 | 17.2 % | 2.4 % | 29 % |
+| A made-up Russian tale | 50 | 26.0 % | 6.0 % | 41 % |
+
+- **The costs hardly matter for Russian,** the length of its words does. With the cost of a broken word at 50 or 200, of two in a row at 10 000 or 40 000 (squared badness), and lines without a broken word let twice as bad or four times, the Constitution's share stayed between 60.4 and 61.6 %. English went from 19.4 to 15.6 %.
+  - PT Serif's space is 0.243 of an em, 5 pixels here, and may grow by a half. So a line of ten words fits within some 40 pixels, while a word of the Constitution takes 81 in the middle and one of the English novel 44.
+- **A bound on how bad a line counts is a mistake.** With the badness cut off at 10 000, a line of one space grown by 58 of its widths cost no more than one grown by 2.3 of its width, and such lines came where a neighbour could have taken a word. Without the bound the worst is three widths, and a line that would need more is left unspread.
+- **Words with a hyphen of their own** (`научно-техническая`) are broken elsewhere only when nothing else gives a line.
+- **Letters beside a space may stand nearer than the space is wide:** PT Serif kerns pairs with it. A line's width is that of its glyphs as set, never the sum of the letters' own.
+
 ## Broken fonts
 
 A book may bring its own fonts, so they are strangers' files. 200 000 fonts, made of ten good ones by changing one to twelve bytes in each and cutting some short: 150 813 opened, 5.57 million glyphs drawn and four lines set with each, with overflow checks. Nothing panicked.
