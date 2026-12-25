@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, A136 nine Wi-Fi logs, AP loss and rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, B137 nine Wi-Fi logs, one 109 s delay, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -650,3 +650,13 @@ sets of counters on the paired handset and verify wired recovery.
 ### A136 after standby, 2026-12-25 UTC
 
 [Third relay pause](../docs/boards/poco-c40-wifi.md#a136-third-relay-pause-after-standby-2026-12-25-utc). Add per-minute timing of repeated no-ACK runs on the paired station. Test overlap with idle time, a minute boundary and a new link. No retransmission or power change.
+
+### B137, 2026-12-25 UTC
+
+[Three relay pauses](../docs/boards/poco-c40-wifi.md#b137-on-sd56-delays-during-log-collection-2026-12-25-utc).
+Nine wireless results and six USB results after restoration. One
+collection took 109.188 s, with three transport failures on the
+ACK request. Of 1,613 accepted frames, three held drops and 1,610
+completions. Most time in the longest recovered run was outside
+the individual post-to-completion intervals. The agent and stack
+still need to distinguish transport delay from the radio delay.

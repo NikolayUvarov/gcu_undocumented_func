@@ -293,7 +293,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0069](100005-MOB-0069-poco-panel-station.md) | POCO C40 touch and station in one signed slot | `MOB` | P1 | Wi-Fi log and USB recovery observed, same-boot touch and sustained Wi-Fi pending | H / 100005 |
 | [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) | POCO C40 WCN station endpoint and boot order | `MOB` | P1 | A136 DHCP on the first join, physical AP loss still open | H / 100005 |
 | [100005-MOB-0064](100005-MOB-0064-poco-enrolled-wcn.md) | POCO C40 optional WCN handoff on an enrolled card | `MOB` | P1 | Reviewed init grants and physical tests | H / 100005 |
-| [100005-MOB-0057](100005-MOB-0057-poco-station.md) | POCO C40 host-managed station behind wlanfm | `MOB` | P1 | A136 nine Wi-Fi logs, AP loss and rejoin open | H / 100005 |
+| [100005-MOB-0057](100005-MOB-0057-poco-station.md) | POCO C40 host-managed station behind wlanfm | `MOB` | P1 | B137 nine Wi-Fi logs, one 109 s delay, AP rejoin open | H / 100005 |
 | [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) | POCO C40 check-only discovery through Effector | `MOB` | P1 | Wi-Fi stale catalog refused, UPD refresh and restart checks pending | H / 100005 |
 | [100005-MOB-0048](100005-MOB-0048-poco-effector.md) | POCO C40 Effector startup on a Live volume and confirmation of a signed trial on persistent storage | `MOB` | P1 | A136 confirmed, nine Wi-Fi logs and three returns to USB, catalog pending | H / 100005 |
 | [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md) | POCO C40 screen-off aquarium pause, display insets and touch checks | `MOB` | P1 | 28 confirmed, touch navigation and sleep checks pending | H / 100005 |
@@ -307,7 +307,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) | POCO C40 FAT16 divergence after staging | `MOB` | P1 | Recovered, cause and cold restart pending | H / 100005 |
 | [100005-MOB-0080](100005-MOB-0080-poco-wallpaper-area.md) | Keep POCO wallpaper information above the status line | `MOB` | P1 | 31 confirmed then superseded, APP review and layout check pending | H / 100005 |
 | [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md) | Xiaomi Mi Max 3 (nitrogen) backup and removable boot assessment | `MOB` | P1 | RAM init timing matched, Android returned, 2,063 card files unchanged, direct observation open | H / 100005 |
-| [100005-MOB-0085](100005-MOB-0085-poco-wifi-input.md) | Touch selection and Wi-Fi password recovery | `MOB` | P1 | A136 saved profile and DHCP, physical touch correction pending | H / 100005 |
+| [100005-MOB-0085](100005-MOB-0085-poco-wifi-input.md) | Touch selection and Wi-Fi password recovery | `MOB` | P1 | B137 saved profile and DHCP, physical touch correction pending | H / 100005 |
 | [100005-MOB-0087](100005-MOB-0087-poco-ring-identity.md) | Boot identity on a long-running POCO ring request | `MOB` | P1 | B135 matched two rings after 31 h, EFF review pending | H / 100005 |
 | [100005-MOB-0088](100005-MOB-0088-poco-link-return.md) | Renew the POCO TLS connection after the default card changes | `MOB` | P1 | A136 confirmed, three Wi-Fi and two return USB logs, EFF review pending | H / 100005 |
 | [100005-MOB-0089](100005-MOB-0089-poco-journal.md) | POCO journal rewrite diagnostics | `MOB` | P1 | 179 host tests passed, EFF review and hardware pending | H / 100005 |
