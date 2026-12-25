@@ -139,25 +139,43 @@ fn title(surface: &Surface) -> String {
     String::from(core::str::from_utf8(&bytes[..len]).unwrap_or(""))
 }
 
-// The desktop menu's programs (issue u003): those on the boot disk that are not services, by what they ask for. The
-// loader reads each one's request from its file (about 30 ms each), so a few are looked at between events.
-struct Programs { pending: Vec<String>, found: Vec<(String, ProgramKind)>, since: usize }
+// The desktop menu's programs (issue u003): those on the boot disk that are not services, by what they ask for, as the
+// loader's list says it (loader.wit 2.0). The loader reads the programs' files one after another from its start on, and
+// the list is asked for again while some are not read; what it does not come to read is asked for by itself.
+struct Programs { unread: Vec<String>, found: Vec<(String, ProgramKind)>, since: usize, listed: Option<usize>, idle: u8 }
+
+// The loader's time for more programs between two lists, and the lists without a new one after which wm asks by itself.
+const LIST_MS: usize = 500;
+const IDLE_LISTS: u8 = 6;
 
 impl Programs {
-    fn new() -> Self {
-        let mut pending = Vec::new();
-        let _ = mind::process::each_program(Endpoint::LOADER, |p| if !p.service { pending.push(String::from(p.name.as_str())); });
-        Self { pending, found: Vec::new(), since: mind::time::uptime_ms() }
+    fn new() -> Self { Self { unread: Vec::new(), found: Vec::new(), since: mind::time::uptime_ms(), listed: None, idle: 0 } }
+    fn add(&mut self, name: String, requests: u32) {
+        let kind = if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { ProgramKind::Manager }
+                   else if requests & mind::process::REQUEST_CONSOLE != 0 { ProgramKind::Console } else { ProgramKind::Window };
+        self.found.push((name, kind));
     }
-    // Looks at up to `count` more; true when the last one was looked at.
-    fn step(&mut self, count: usize) -> bool {
-        for name in self.pending.drain(..count.min(self.pending.len())) {
-            let Ok(Ok(requests)) = loader::inspect_requests(Endpoint::LOADER, &name) else { continue };
-            let kind = if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { ProgramKind::Manager }
-                       else if requests & mind::process::REQUEST_CONSOLE != 0 { ProgramKind::Console } else { ProgramKind::Window };
-            self.found.push((name, kind));
+    // One list, or one program's request read from its file; true when every program is known.
+    fn step(&mut self) -> bool {
+        if self.idle >= IDLE_LISTS {
+            if let Some(name) = self.unread.pop() {
+                if let Ok(Ok(requests)) = loader::inspect_requests(Endpoint::LOADER, &name) { self.add(name, requests); }
+            }
+            return self.unread.is_empty();
         }
-        self.pending.is_empty()
+        let now = mind::time::uptime_ms();
+        if self.listed.is_some_and(|at| now - at < LIST_MS) { return false; }
+        let had = self.found.len();
+        self.found.clear();
+        self.unread.clear();
+        let listed = mind::process::each_program(Endpoint::LOADER, |p| match p.note {
+            loader::Note::Read => self.add(String::from(p.name.as_str()), p.requests),
+            loader::Note::Unread if !p.service => self.unread.push(String::from(p.name.as_str())),
+            _ => {}
+        });
+        self.idle = if self.found.len() > had { 0 } else { self.idle + 1 };
+        self.listed = Some(mind::time::uptime_ms());
+        listed.is_ok() && self.unread.is_empty()
     }
 }
 
@@ -1689,12 +1707,12 @@ fn main(info: &'static BootInfo) {
             }
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }
-        // The menu's programs, a few at a time while nothing else happens, and not until input has been quiet a while: a
-        // pass's two reads took 0.15 to 0.8 s in QEMU when wm woke late, and the next input waited behind them (205-APP-0193). The menu and
-        // the touch launcher are not changed while they are open, so that no entry moves under the pointer or the finger.
+        // The menu's programs, while nothing else happens and not until input has been quiet a while: the loader may be
+        // reading a program's file, 0.1 s in QEMU, and the next input waits behind it (205-APP-0193). The menu and the
+        // touch launcher are not changed while they are open, so that no entry moves under the pointer or the finger.
         if !busy && mind::time::uptime_ms().saturating_sub(input_ms) >= CATALOGUE_QUIET_MS && !matches!(manager.wm.mode, Mode::Menu(_) | Mode::Launcher(_)) {
             if let Some(p) = programs.as_mut() {
-                if p.step(2) {
+                if p.step() {
                     manager.wm.programs = menu::catalogue(&p.found);
                     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
                     mind::println!("[WM] PROGRAMS: {} IN {} CATEGORIES IN {} MS", p.found.len(), manager.wm.programs.len(), mind::time::uptime_ms() - p.since);
