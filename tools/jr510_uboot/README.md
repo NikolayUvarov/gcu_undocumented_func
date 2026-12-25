@@ -120,6 +120,13 @@ python3 -B "$tool" "$BUNDLE" --version "$VERSION" --agent "$POCO_AGENT" \
   --key "$API_KEY_FILE" --from-slot "$ACTIVE_SLOT" --apply
 ```
 
+After a verified upload with `--via wifi`, an idle handset can miss a
+heartbeat. The tool allows 75 seconds for a readiness check, polling at
+three-second intervals. After a delay it rechecks the route and confirmed
+slot from a fresh journal on the same boot. A busy agent, active operation,
+changed boot or invalid journal stops submission. This never repeats the
+upload or the update request.
+
 For a wired trial keep the paired USB Ethernet relay supervised across
 disconnect and USB enumeration. On WSL reattach the selected port after
 the reboot and verify the MIND product and the enrolled serial before
@@ -137,6 +144,21 @@ and requests a fresh ring log. It cannot install a second time. A missing
 boot record leaves verification incomplete. Inspect the journal before
 considering another update. The trial heartbeat deadline on the enrolled
 bench is 600 seconds.
+
+After `--apply` or `--resume` confirms a trial, keep the ID printed as
+`Confirmed boot ring operation` in the private bench log. It refers to
+the collection after the reboot. The update operation ID printed by
+`Following` is used only to resume tracking that update.
+
+If the initial slot messages have rolled out of the live ring during a long
+USB session, add `--boot-ring OPERATION_ID` to `--apply --via usb`. Give the
+completed Effector ring collection from the same confirmed trial boot.
+The tool checks both artifacts against their server receipts, matches the
+persistent boot ID to the endpoint, and requires the preceding version,
+confirmation and fallback. A fresh USB link-up and card 0 selection must
+both appear in the current ring. No previous route is carried forward.
+A changed boot ID, a conflicting slot record or a missing artifact stops
+the operation. Wi-Fi and post-update confirmation still require live evidence.
 
 ### Keep the cable connected across a POCO update
 
@@ -239,3 +261,37 @@ antenna geometry throughout. Record no packet payloads or addresses.
 A drop of 1.5 through 4.5 dB in the median at the lower cap returns 0,
 an out-of-tolerance difference 1 and invalid input 2. An RSSI difference
 does not establish the absolute radiated power.
+
+### Preserve the POCO link transitions across log rollover (100005-MOB-0045)
+
+With the USB relay active, run a bounded foreground observation on one boot.
+
+```sh
+python3 -B tools/jr510_uboot/poco_link.py "$PRIVATE_DIR/links.jsonl" \
+  --agent "$POCO_AGENT" --key "$API_KEY_FILE" --count 4 --interval 900
+```
+
+The enrolled agent must be ready and idle. This submits normal ring
+collections to Effector, so the server receives each full ring. Only the
+hash, covered milliseconds, overlap, gap flag and a fixed vocabulary of
+events and counts are saved locally. A gap means the earliest missing
+event cannot be dated. Records from two different boots must stay separate.
+The observer neither alters USB priority nor sends an update. It cannot
+establish the path of a given TCP session or authorize a trial.
+
+The observer keeps the combined send count when replaying A122 or B123
+evidence. With 100005-NET-0132 it records taken, refused, unanswered and
+link-down sends separately. A card2-minute row covers the last minute.
+A card2-lease-ended row covers the lifetime of the lease and includes
+the elapsed seconds and link state. It omits the address. Do not add
+overlapping counts or infer whether the server revoked the lease.
+
+For 100005-MOB-0045 each observation also counts new Effector link
+failures by direction in `effector_failures`. An `effector-failure`
+event retains only its time, direction and a known cause. This covers
+all routes. Compare with the default route events separately. Add
+counts only over continuous coverage. A gap leaves the totals unknown.
+The `wcn-minute` rows report radio outcomes and the `card2-tcp-repeat`
+rows report repeated TCP segments and the sum of idle milliseconds.
+The producers have independent minute boundaries. A radio frame with
+no observed ACK cannot establish packet loss at the peer.

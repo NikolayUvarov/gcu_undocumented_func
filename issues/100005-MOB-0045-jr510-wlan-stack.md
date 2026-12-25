@@ -380,6 +380,14 @@ the B119 signed trial over Wi-Fi and three A142 relay pauses. The
 physical cable and AP loss checks remain open. This evidence applies
 only to the named development builds.
 
+### Observing the cable and Wi-Fi trials
+
+The [operator](../tools/jr510_uboot/README.md#updating-an-enrolled-poco-through-effector-100005-mob-0081)
+checks server receipts and can use a verified boot ring after rollover on
+USB only. The [observer](../tools/jr510_uboot/README.md#preserve-the-poco-link-transitions-across-log-rollover-100005-mob-0045)
+records overlapping snapshots without saving network names or addresses.
+Keep the physical disconnect criterion open until checked on the phone.
+
 ## Acceptance criteria
 
 - [x] On the handset, confirm the chosen country and station, both key
