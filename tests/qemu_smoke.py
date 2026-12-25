@@ -10878,6 +10878,70 @@ def edit_large_check(args):
     print(f"PASS: edit's large files (257-APP-0285): 7.4 MiB and four million lines open together, every line of the first changed by an expression ({took:.0f} s), taken back, changed again and saved byte for byte", flush=True)
 
 
+def edit_window_check(args):
+    """257-APP-0309: a text of 16 MiB, twice what `edit` holds in memory: it stays on the disk, changes at both its ends
+    and in the middle are saved into a new file, and what was changed before the save is taken back after it. A text whose file
+    another program wrote over is not saved over it."""
+    with tempfile.TemporaryDirectory(prefix="smoke-edit-window-", dir=ROOT / IMAGE) as temp:
+        lines = [b"%07d what was written to the log at this time\n" % n for n in range(340_000)]
+        text, other = b"".join(lines), b"".join(lines[:180_000])
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/big.log": text, "data/other.log": other}, megabytes=150)
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        try:
+            began = time.monotonic()
+            line = keys(b"edit data/big.log\n", "[EDIT] READY", timeout=300)
+            opened = time.monotonic() - began
+            assert f"BYTES={len(text)} LINES=340001 MODIFIED=0 DIALOG=NONE MENU=0 BY=WINDOW" in line, line
+            # The other one beside it; the shell says what both take.
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"other.log\r", f"[EDIT] OPENED {len(other)} BYTES", timeout=120)
+            keys(b"\x1b[5;5~", "FILE=1/2")
+            keys(b"\x1b[1;5F", f"LINE=340001 COL=1 BYTES={len(text)} ")
+            keys(b"end", f"COL=4 BYTES={len(text) + 3} ")
+            # A line in the middle found from the end backwards, and deleted; then the first line.
+            keys(b"\x1b[18~", "DIALOG=FIND")
+            keys(b"0150000 what\r", "LINE=150001 COL=13 ", timeout=60)
+            keys(b"\x0b", f"LINE=150001 COL=13 BYTES={len(text) + 3 - len(lines[0])} ")
+            keys(b"\x1b[1;5H", "LINE=1 COL=1 ")
+            keys(b"\x0b", f"LINE=1 COL=1 BYTES={len(text) + 3 - 2 * len(lines[0])} LINES=339999 ")
+            began = time.monotonic()
+            keys(b"\x1bOQ", f"[EDIT] SAVED {len(text) + 3 - 2 * len(lines[0])} BYTES TO data/big.log", timeout=300)
+            saved = time.monotonic() - began
+            # Its old file is gone: what is taken back was kept, and the rest is read from the new one.
+            keys(b"\x15", f"BYTES={len(text) + 3 - len(lines[0])} LINES=340000 MODIFIED=1 ")
+            keys(b"\x15", f"LINE=150001 COL=13 BYTES={len(text) + 3} LINES=340001 MODIFIED=1 ")
+            keys(b"\x1bOQ", f"[EDIT] SAVED {len(text) + 3} BYTES", timeout=300)
+            # The other's file is written over by the shell: nothing of it is saved.
+            keys(b"\x1b[6;5~", "FILE=2/2")
+            keys(b"\x04", f"BYTES={len(other) + len(lines[0])} ")
+            vm.send_bytes(b"\x1a")
+            pid = re.search(r"PID=(\d+) BACKGROUND", vm.expect("BACKGROUND. SHELL RESUMED."))[1]
+            time.sleep(.1); vm.collect(); vm.output = ""
+            memory = int(re.search(r"MEMORY=(\d+)/\d+", vm.command(f"stat {pid}"))[1])
+            assert memory < 4 << 20, memory
+            require(vm.command("write data/other.log nothing of it"), "WROTE 14 BYTES TO data/other.log")
+            vm.send(f"fg {pid}\n")
+            status_line(vm, "FOREGROUND PID=")
+            keys(b"\x1b[1;5F", "BY=WINDOW LOST=1 FILE=2/2")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            assert screen[-1].startswith(canon("The file was changed by another program")), screen[-3:]
+            vm.serial(enter=False)
+            keys(b"\x1bOQ", "MODIFIED=1 DIALOG=NONE MENU=0 BY=WINDOW LOST=1 FILE=2/2")
+            keys(b"\x1b[21~", "DIALOG=UNSAVED")
+            vm.send_bytes(b"\t\r")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+        finally:
+            vm.close()
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert read("big.log") == text + b"end" and read("other.log") == b"nothing of it\n", len(read("big.log"))
+    print(f"PASS: edit's texts by window (257-APP-0309): 16 MiB opened in {opened:.0f} s and saved in {saved:.0f} s, {memory >> 10} KiB of memory with another of 8 MiB beside it; changed at its ends and in the middle, saved, taken back past the save and saved again byte for byte; one whose file was written over is not saved", flush=True)
+
+
 def calc_check(vm):
     """259-APP-0289: `calc`: a small table typed in, its sums, references that go along with a copy, a fill, dates, a second
     sheet, undo and redo, the system clipboard, and leaving a changed book only when told to."""
@@ -32977,6 +33041,7 @@ def main():
         if suite == "edit":
             edit_suite(args)
             edit_large_check(args)
+            edit_window_check(args)
             calc_large_check(args)
             read_check(args)
             read_book_check(args)

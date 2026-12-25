@@ -32,7 +32,7 @@ fn replaced(pattern: &str, with: &str, text: &str, newline: &str) -> String {
     let mut found = search.find(text.as_bytes(), 0, &mut || false).unwrap();
     while let Some((start, end)) = found {
         out.extend_from_slice(&text.as_bytes()[last..start]);
-        assert!(with.write(&search, text.as_bytes(), &mut out, 1 << 20));
+        assert!(with.write(&search, &text.as_bytes(), &mut out, 1 << 20));
         last = end;
         found = search.after(text.as_bytes(), end, &mut || false).unwrap();
     }
@@ -119,8 +119,8 @@ fn replacements() {
     // As it is written.
     let (mut search, mut out) = (Search::new(&regex), Vec::new());
     search.find(b"a", 0, &mut || false).unwrap();
-    assert!(Replacement::literal("$1\\n").write(&search, b"a", &mut out, 4) && out == b"$1\\n");
-    assert!(!Replacement::literal("x").write(&search, b"a", &mut out, 4), "over the limit");
+    assert!(Replacement::literal("$1\\n").write(&search, &b"a".as_slice(), &mut out, 4) && out == b"$1\\n");
+    assert!(!Replacement::literal("x").write(&search, &b"a".as_slice(), &mut out, 4), "over the limit");
 }
 
 #[test]

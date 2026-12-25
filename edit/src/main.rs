@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use edit::across::Files;
 use edit::buffer::{Buffer, LIMIT};
 use edit::chooser::{parent, Entry};
+use edit::disk::{Lying, Progress};
 use edit::editor::{Editor, Outcome};
 use mind::abi::*;
 use mind::fs::{self, Error, File};
@@ -22,25 +23,40 @@ use mind::staged::{self, describe};
 use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
 
-// The open files with what can be undone in them (64 MiB, `Editor::spare`), a copy of one to search in, one more while it is read.
+// The open files with what can be undone in them (64 MiB, `Editor::spare`), and what is taken from them or read beside them.
 mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD, memory: 96);
 mind::entry!(main);
 
-/// Bytes written to the disk at once.
-const PART: usize = 1 << 20;
+// The program's screen, open once there is something to show, and how far long work is on it.
+struct Shown { info: &'static mind::BootInfo, term: Option<Terminal>, progress: Progress }
+impl Shown {
+    fn term(&mut self) -> Option<&mut Terminal> {
+        if self.term.is_none() { self.term = Terminal::open(self.info, "edit"); }
+        self.term.as_mut()
+    }
+    // Whether to go on: Esc stops it.
+    fn told(&mut self, what: &str, path: &str, done: usize, all: usize) -> bool {
+        let text = format!("{} {}: {} %   Esc stops it", what, path, done as u64 * 100 / all as u64);
+        self.term();
+        if let Some(term) = &mut self.term { self.progress.show(term, &text); }
+        !edit::escaped()
+    }
+}
 
-// The file's text and whether it may be changed in place; a missing file is a new, empty one.
-fn load(path: &str) -> Result<(Vec<u8>, bool), String> {
-    if path.is_empty() { return Ok((Vec::new(), false)); }
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(Error::NotFound) => return Ok((Vec::new(), false)),
-        Err(error) => return Err(format!("{}: {}", path, describe(error))),
+// The file's text and whether it may be changed in place; a missing file is a new, empty one. A large one stays on the disk.
+fn load(path: &str, shown: &mut Shown) -> Result<(Buffer, bool), String> {
+    let new = || Ok((Buffer::from(Vec::new()), false));
+    if path.is_empty() { return new(); }
+    let because = |error| format!("{}: {}", path, describe(error));
+    let file = match File::open(path) { Ok(file) => file, Err(Error::NotFound) => return new(), Err(error) => return Err(because(error)) };
+    let text = if file.size() > LIMIT {
+        Buffer::window(Box::new(Lying::open(path).map_err(because)?), &mut |done, all| shown.told("Reading", path, done, all)).map_err(|why| format!("{}: {}", path, why.text()))?
+    } else {
+        let mut text = vec![0u8; file.size()];
+        let got = file.read_at(0, &mut text).map_err(because)?;
+        text.truncate(got);
+        Buffer::from(text)
     };
-    if file.size() > LIMIT { return Err(format!("{}: larger than {} MiB", path, LIMIT >> 20)); }
-    let mut text = vec![0u8; file.size()];
-    let got = file.read_at(0, &mut text).map_err(|error| format!("{}: {}", path, describe(error)))?;
-    text.truncate(got);
     let read_only = File::open_mode(path, fs::MODE_WRITE).is_err();
     Ok((text, read_only))
 }
@@ -63,28 +79,33 @@ impl Files for Disk {
     fn open(&mut self, path: &str) -> Result<Box<dyn Source>, String> { File::open(path).map(|file| Box::new(Reading(file)) as Box<dyn Source>).map_err(describe) }
 }
 
-fn save(path: &str, text: &Buffer) -> Result<usize, String> {
-    staged::write(path, |file| {
-        // A part at a time: no second copy of a large text is held.
-        let mut part = vec![0u8; PART.min(text.len())];
-        for at in (0..text.len()).step_by(PART) { let got = text.read(at, &mut part); file.write_at(at, &part[..got])?; }
+// A part at a time: no second copy of a large text is held. What stayed in the old file is then read from the new one.
+fn save(path: &str, text: &mut Buffer, shown: &mut Shown) -> Result<usize, String> {
+    let mut ends = None;
+    let done = staged::replace(path, |file| {
+        ends = Some(text.write(&mut |at, part| file.write_at(at, part).map(drop).map_err(describe), &mut |done, all| shown.told("Saving", path, done, all))?);
         Ok(())
-    })?;
-    Ok(text.len())
+    });
+    let place = match &done { Ok(()) => Some(path), Err((_, left)) => left.as_deref() };
+    if let (true, Some(ends), Some(place)) = (text.windowed(), ends, place) {
+        match Lying::open(place) { Ok(file) => text.written(Box::new(file), ends), Err(_) => text.lose() }
+    }
+    done.map(|()| text.len()).map_err(|(why, _)| why)
 }
 
 fn main(info: &'static mind::BootInfo) {
-    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 8 MiB, several at once.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
+    mind::about!("edit — text editor: UTF-8 text in Russian and English, files of up to 2 GiB, several at once; one over 8 MiB is read from the disk as it is needed.\nUsage: edit [file | directory/]   (without either: a new file on ram:)\nF1 keys, F2 save, Shift+F2 save as, F3 open another file, F4 the open files, F5 two panes, F6 the other pane, F7 find (a text or a regular expression), Shift+F7 next, Alt+F7 previous, Ctrl+F7 replace, F8 close, Shift+F3 find in the files of a directory, Alt+F3 the lines found, Alt+F8 go to line, F9 menu, F10 or Esc quit.\nThe other files are those of the first one's directory and the directories in it. Files on ram: and in data/ can be changed, others open read-only. Hold Shift, Ctrl or Alt to see what F1-F10 do with it.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_scope(Endpoint(SLOT_FILE), root); }
     let path = if named.ends_with('/') { "" } else { named };
-    let (text, read_only) = match load(path) {
+    let mut shown = Shown { info, term: None, progress: Progress::default() };
+    let (text, read_only) = match load(path, &mut shown) {
         Ok(loaded) => loaded,
         Err(error) => { mind::println!("[EDIT] CANNOT OPEN {}", error); return; }
     };
-    let Some(mut term) = Terminal::open(info, "edit") else { return };
+    if shown.term().is_none() { return; }
     let mut editor = Editor::new(text, path, read_only);
     editor.root = String::from(root);
     editor.stop = edit::escaped;
@@ -94,8 +115,9 @@ fn main(info: &'static mind::BootInfo) {
     mind::println!("[EDIT] READY {} RO={}", editor.status(), read_only as u8);
     // The mouse: the key bar's buttons, the menu, the text, the wheel (issue u013).
     mind::input::pointer(true);
-    term.show_pointer(true);
     loop {
+        let Some(term) = shown.term() else { return };
+        term.show_pointer(true);
         editor.modifiers = mind::input::modifiers();
         let cursor = { let mut grid = term.grid(); editor.draw(&mut grid, &CLASSIC) };
         term.set_cursor(cursor);
@@ -134,12 +156,12 @@ fn main(info: &'static mind::BootInfo) {
                 continue;
             }
             Outcome::Save(path) => {
-                let result = save(&path, &editor.file().buffer);
+                let result = save(&path, &mut editor.file_mut().buffer, &mut shown);
                 match &result { Ok(bytes) => mind::println!("[EDIT] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[EDIT] NOT SAVED {}", error) }
                 editor.saved(&path, result)
             }
             Outcome::Open(path) => {
-                match load(&path) {
+                match load(&path, &mut shown) {
                     Ok((text, read_only)) => { mind::println!("[EDIT] OPENED {} BYTES OF {} RO={}", text.len(), path, read_only as u8); editor.open(text, &path, read_only); }
                     Err(error) => { mind::println!("[EDIT] CANNOT OPEN {}", error); editor.refused(error); }
                 }

@@ -1,10 +1,10 @@
 //! A search across the files of a directory (257-APP-0287), a step at a time, so that keys are answered between them.
-use crate::buffer::LIMIT;
+use crate::buffer::LARGEST;
 use crate::chooser::{join, same, Entry};
 use crate::document::Document;
 use crate::find::Query;
 use crate::pattern::matches;
-use crate::regex::{Error, Regex, Search};
+use crate::regex::{Error, Regex, Search, Text};
 use crate::tui::viewer::Source;
 use crate::tui::widgets::ListState;
 use alloc::boxed::Box;
@@ -12,13 +12,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
 
 /// The most lines found; the search ends there.
 pub const PLACES: usize = 5000;
 /// Directories deeper in one another than this are not entered.
 const DEPTH: usize = 32;
-/// What one step reads.
-const PART: usize = 256 << 10;
+/// Bytes gone through at once for the lines of what was found.
+const BLOCK: usize = 16 << 10;
 /// The characters of a found line that are kept, and those of them before what was found.
 const SHOWN: usize = 200;
 const BEFORE: usize = 40;
@@ -36,7 +37,21 @@ pub struct Place { /** Its file, in `paths`. */ pub file: usize, pub line: usize
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State { Running, Done, Stopped, /** `PLACES` were found. */ Full }
 
-struct Reading { path: String, source: Box<dyn Source>, text: Vec<u8>, len: usize }
+// A file as it is searched, a part at a time; whether less of it was read than there should be.
+struct Reading { source: RefCell<Box<dyn Source>>, len: usize, short: Cell<bool> }
+impl Text for Reading {
+    fn len(&self) -> usize { self.len }
+    fn read(&self, at: usize, out: &mut [u8]) -> usize {
+        let wanted = out.len().min(self.len.saturating_sub(at));
+        let (mut done, mut source) = (0, self.source.borrow_mut());
+        while done < wanted {
+            let got = source.read((at + done) as u64, &mut out[done..wanted]);
+            if got == 0 { self.short.set(true); break; }
+            done += got;
+        }
+        done
+    }
+}
 
 pub struct Across {
     pub query: Query,
@@ -58,7 +73,7 @@ pub struct Across {
     // What is still to be done, the next one last.
     dirs: Vec<(String, usize)>,
     files: Vec<String>,
-    reading: Option<Reading>,
+    reading: Option<(String, Reading)>,
 }
 
 impl Across {
@@ -69,7 +84,7 @@ impl Across {
     }
 
     /// The file or directory looked at now.
-    pub fn at(&self) -> &str { self.reading.as_ref().map(|reading| &reading.path).or(self.files.last()).or(self.dirs.last().map(|(dir, _)| dir)).map_or("", |path| path) }
+    pub fn at(&self) -> &str { self.reading.as_ref().map(|(path, _)| path).or(self.files.last()).or(self.dirs.last().map(|(dir, _)| dir)).map_or("", |path| path) }
 
     /// What was looked at and found, in a line.
     pub fn told(&self) -> String {
@@ -83,33 +98,23 @@ impl Across {
 
     fn failed(&mut self, path: &str, why: String) { self.unread += 1; self.why.get_or_insert_with(|| if why.starts_with(path) { why } else { format!("{}: {}", path, why) }); }
 
-    /// Lists a directory, or reads or searches a part of a file. The texts in `open` are searched as they are in the editor.
+    /// Lists a directory, opens a file or searches one. The texts in `open` are searched as they are in the editor.
     pub fn step(&mut self, disk: &mut dyn Files, open: &[Document], stop: &mut dyn FnMut() -> bool) {
         if self.state != State::Running { return; }
-        if let Some(reading) = &mut self.reading {
-            let end = reading.text.len().min(reading.len + PART);
-            let got = if reading.len < end { reading.source.read(reading.len as u64, &mut reading.text[reading.len..end]) } else { 0 };
+        if let Some((path, file)) = self.reading.take() {
             // What is not text shows it at its start.
-            if reading.len < 4096 && reading.text[..reading.len + got].iter().take(4096).any(|&byte| byte == 0) { (self.reading, self.binary) = (None, self.binary + 1); return; }
-            reading.len += got;
-            if got > 0 && reading.len < reading.text.len() { return; }
-            let Some(mut reading) = self.reading.take() else { return };
-            if reading.len < reading.text.len() { self.failed(&reading.path, String::from("not read to its end")); }
-            reading.text.truncate(reading.len);
-            return self.scan(reading.path, &reading.text, stop);
+            let mut head = [0; 4096];
+            let got = file.read(0, &mut head);
+            if head[..got].contains(&0) { self.binary += 1; return; }
+            self.scan(path.clone(), &file, stop);
+            if file.short.get() { self.failed(&path, String::from("not read to its end")); }
+            return;
         }
         if let Some(path) = self.files.pop() {
-            if let Some(file) = open.iter().find(|file| !file.path.is_empty() && same(&file.path, &path)) {
-                return match file.buffer.copied() { Some(text) => self.scan(path, &text, stop), None => self.failed(&path, String::from("no memory")) };
-            }
+            if let Some(file) = open.iter().find(|file| !file.path.is_empty() && same(&file.path, &path)) { return self.scan(path, &file.buffer, stop); }
             return match disk.open(&path) {
-                Ok(source) if source.size() > LIMIT as u64 => self.large += 1,
-                Ok(source) => {
-                    let (size, mut text) = (source.size() as usize, Vec::new());
-                    if text.try_reserve_exact(size).is_err() { return self.failed(&path, String::from("no memory")); }
-                    text.resize(size, 0);
-                    self.reading = Some(Reading { path, source, text, len: 0 });
-                }
+                Ok(source) if source.size() > LARGEST as u64 => self.large += 1,
+                Ok(source) => self.reading = Some((path, Reading { len: source.size() as usize, source: RefCell::new(source), short: Cell::new(false) })),
                 Err(why) => self.failed(&path, why),
             };
         }
@@ -124,20 +129,38 @@ impl Across {
     }
 
     // The lines of a text that have a match.
-    fn scan(&mut self, path: String, text: &[u8], stop: &mut dyn FnMut() -> bool) {
+    fn scan(&mut self, path: String, text: &dyn Text, stop: &mut dyn FnMut() -> bool) {
         self.searched += 1;
         let mut search = Search::new(&self.regex);
+        let mut block = vec![0; BLOCK];
         // `start` is where line `line` begins.
         let (mut line, mut start, mut from, mut any) = (0, 0, 0, false);
         while from <= text.len() {
-            let (at, to) = match search.find(text, from, stop) { Ok(Some(found)) => found, Ok(None) => return, Err(_) => { self.state = State::Stopped; return; } };
-            while let Some(len) = text[start..at].iter().position(|&byte| byte == b'\n') { line += 1; start += len + 1; }
+            let (at, to) = match search.find_in(text, from, stop) { Ok(Some(found)) => found, Ok(None) => return, Err(_) => { self.state = State::Stopped; return; } };
+            let mut passed = start;
+            while passed < at {
+                let wide = BLOCK.min(at - passed);
+                let got = text.read(passed, &mut block[..wide]);
+                for (index, _) in block[..got].iter().enumerate().filter(|(_, &byte)| byte == b'\n') { line += 1; start = passed + index + 1; }
+                passed += wide;
+            }
             // After the last line's end there is no line.
             if start == text.len() { return; }
-            let end = text[at..].iter().position(|&byte| byte == b'\n').map_or(text.len(), |len| at + len);
+            let mut end = at;
+            while end < text.len() {
+                let got = text.read(end, &mut block);
+                if let Some(index) = block[..got].iter().position(|&byte| byte == b'\n') { end += index; break; }
+                if got == 0 { break; }
+                end += got;
+            }
             if self.places.len() == PLACES { self.state = State::Full; return; }
             if !any { self.paths.push(path.clone()); any = true; }
-            let (shown, found) = shown(&text[start..end], at - start, to.min(end) - start);
+            // Of a long line the part around what was found.
+            let (first, last) = (start.max(at.saturating_sub(BLOCK / 4)), to.min(at + 4 * SHOWN).min(end));
+            let mut own = vec![0; end.min(last + 4 * SHOWN) - first];
+            let got = text.read(first, &mut own);
+            own.truncate(got);
+            let (shown, found) = shown(&own, (at - first).min(got), (last - first).min(got));
             self.places.push(Place { file: self.paths.len() - 1, line, text: shown, found });
             // On from the next line, or from where a match of several lines ends.
             from = (end + 1).max(to);

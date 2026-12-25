@@ -1,8 +1,8 @@
 //! The editor's work on whole lines (257-APP-0307): their indentation and comments, their order, joined and repeated ones,
 //! and the pairs of brackets that what is typed after them goes by.
-use crate::buffer::{decode, Refused, Spot};
+use crate::buffer::{decode, Buffer, Next, Refused, Spot};
 use crate::cursors::Put;
-use crate::document::{is_word, Changed, Document};
+use crate::document::{is_word, Changed, Document, FAR};
 use crate::tui::syntax::Kind;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -102,19 +102,17 @@ impl Document {
         }
     }
 
-    // Puts what `next` gives in place of the places it names, one after another in the lines `rows`; the cursors and the other
-    // ends of their selections stay where they are in the text. Returns how many there were.
-    fn placed(&mut self, (first, last): (usize, usize), next: &mut dyn FnMut(&mut Vec<u8>) -> Option<(usize, usize)>) -> Result<usize, Refused> {
+    // Puts what `next` gives in place of the places it names, one after another; the cursors and the other ends of their
+    // selections stay where they are in the text. Returns how many there were.
+    fn placed(&mut self, next: Next) -> Result<usize, Refused> {
         self.writable()?;
-        let (from, to) = (self.buffer.line_start(first), self.after(last));
-        let text = self.buffer.taken(from, to).ok_or(Refused::NoMemory)?;
         let before = self.spots();
         // What is put in where a cursor stands goes before it.
         let mut past = alloc::vec![0; before.len()];
         let others = self.buffer.marks.len();
         self.buffer.marks.extend(before.iter().flat_map(|spot| [spot.cursor, spot.anchor.unwrap_or(spot.cursor)]));
-        let placed = self.buffer.replace_all(&text, from, &mut |out| {
-            let place = next(out);
+        let placed = self.buffer.replace_all(&mut |text, out| {
+            let place = next(text, out)?;
             for (spot, past) in before.iter().zip(&mut past) { if place == Some((spot.cursor, spot.cursor)) && spot.range().0 == spot.range().1 { *past = out.len(); } }
             Ok(place)
         });
@@ -130,21 +128,16 @@ impl Document {
         let (first, last) = self.rows();
         let unit = self.unit();
         let width = if unit == "\t" { tab } else { unit.len() };
-        let mut places = Vec::new();
-        for line in self.runs().into_iter().flat_map(|(first, last)| first..=last) {
-            let start = self.buffer.line_start(line);
-            if more {
-                if first == last || start < self.buffer.line_end(line) { places.push((start, start)); }
-            } else {
-                let mut head = [0; 8];
-                let got = self.buffer.read(start, &mut head);
-                let head = &head[..got.min(width)];
-                let gone = if head.first() == Some(&b'\t') { 1 } else { head.iter().take_while(|&&b| b == b' ').count() };
-                if gone > 0 { places.push((start, start + gone)); }
-            }
-        }
-        let mut places = places.into_iter();
-        self.placed((first, last), &mut |out| { let place = places.next()?; if more { out.extend_from_slice(unit.as_bytes()); } Some(place) }).map(drop)
+        let mut lines = self.runs().into_iter().flat_map(|(first, last)| first..=last);
+        self.placed(&mut |text, out| Ok(lines.by_ref().find_map(|line| {
+            let start = text.line_start(line);
+            if more { return (first == last || start < text.line_end(line)).then(|| { out.extend_from_slice(unit.as_bytes()); (start, start) }); }
+            let mut head = [0; 8];
+            let got = text.read(start, &mut head);
+            let head = &head[..got.min(width)];
+            let gone = if head.first() == Some(&b'\t') { 1 } else { head.iter().take_while(|&&b| b == b' ').count() };
+            (gone > 0).then_some((start, start + gone))
+        }))).map(drop)
     }
 
     /// Makes comments of the lines selected, or if they all are, lines again; false where the language has no comment that
@@ -152,7 +145,6 @@ impl Document {
     pub fn comment(&mut self) -> Result<bool, Refused> {
         self.writable()?;
         let Some(mark) = self.syntax.and_then(|language| language.comment_mark()).map(str::as_bytes) else { return Ok(false) };
-        let (first, last) = self.rows();
         let lines: Vec<(usize, Vec<u8>)> = self.runs().into_iter().flat_map(|(first, last)| first..=last).map(|line| (self.buffer.line_start(line), self.whole(line))).collect();
         let empty = |line: &[u8]| indentation(line) == line.len();
         let all_empty = lines.iter().all(|(_, line)| empty(line));
@@ -173,7 +165,7 @@ impl Document {
             places.extend(lines.iter().map(|(start, _)| (start + head, start + head)));
         }
         let mut places = places.into_iter();
-        self.placed((first, last), &mut |out| { let place = places.next()?; if !away { out.extend_from_slice(mark); out.push(b' '); } Some(place) })?;
+        self.placed(&mut |_, out| Ok(places.next().inspect(|_| if !away { out.extend_from_slice(mark); out.push(b' '); })))?;
         Ok(true)
     }
 
@@ -181,7 +173,7 @@ impl Document {
     // text's last line has none. What stood in a line stays there, in the last of its copies.
     fn arrange(&mut self, first: usize, last: usize, order: &[u32]) -> Changed {
         let (from, to) = (self.buffer.line_start(first), self.after(last));
-        let text = self.buffer.taken(from, to).ok_or(Refused::NoMemory)?;
+        let text = self.buffer.taken(from, to)?;
         let lines = cut(&text, last + 1 - first)?;
         let open = last + 1 == self.buffer.line_count();
         let usual = self.line_ending().as_bytes();
@@ -219,8 +211,9 @@ impl Document {
     pub fn duplicate(&mut self) -> Changed {
         self.writable()?;
         let (first, last) = self.rows();
-        let count = (last + 1 - first) as u32;
-        let order: Vec<u32> = (0..count).chain(0..count).collect();
+        let count = last + 1 - first;
+        let mut order = numbers(2 * count)?;
+        order.copy_within(..count, count);
         self.arrange(first, last, &order)
     }
 
@@ -228,11 +221,10 @@ impl Document {
     pub fn shift(&mut self, down: bool) -> Changed {
         self.writable()?;
         let (first, last) = self.rows();
-        let count = (last + 1 - first) as u32;
         if last > self.last() || (if down { last == self.last() } else { first == 0 }) { return Ok(()); }
         let (start, before) = (self.buffer.line_start(first), self.spots());
-        if down { self.arrange(first, last + 1, &core::iter::once(count).chain(0..count).collect::<Vec<u32>>())?; }
-        else { self.arrange(first - 1, last, &(1..=count).chain(core::iter::once(0)).collect::<Vec<u32>>())?; }
+        let mut order = numbers(last + 2 - first)?;
+        if down { order.rotate_right(1); self.arrange(first, last + 1, &order)?; } else { order.rotate_left(1); self.arrange(first - 1, last, &order)?; }
         // The selection goes with its lines, one that ends at the start of the next line too.
         let now = self.buffer.line_start(if down { first + 1 } else { first - 1 });
         let moved = |at: usize| (now + at - start).min(self.buffer.len());
@@ -257,10 +249,9 @@ impl Document {
             let (from, to) = if last + 1 == self.buffer.line_count() && first > 0 { (self.buffer.line_end(first - 1), self.buffer.len()) } else { (self.buffer.line_start(first), self.after(last)) };
             if from < to { places.push((from, to)); }
         }
-        let (Some(&(from, _)), Some(&(_, to))) = (places.first(), places.last()) else { return Ok(()) };
-        let text = self.buffer.taken(from, to).ok_or(Refused::NoMemory)?;
+        if places.is_empty() { return Ok(()); }
         let mut next = places.iter();
-        self.buffer.replace_all(&text, from, &mut |_| Ok(next.next().copied()))?;
+        self.buffer.replace_all(&mut |_, _| Ok(next.next().copied()))?;
         let mut gone = 0;
         let mut after: Vec<Spot> = Vec::new();
         for (first, last, column) in runs {
@@ -278,21 +269,21 @@ impl Document {
         self.writable()?;
         let (first, mut last) = self.rows();
         if first == last { last = (last + 1).min(self.last()); }
-        // From where to where, and whether there is something on each side of it.
-        let mut places: Vec<(usize, usize, bool, bool)> = Vec::new();
-        for line in first..last.max(first) {
-            let (one, two) = (self.whole(line), self.whole(line + 1));
-            let kept = one.iter().rposition(|&b| !blank(b)).map_or(0, |at| at + 1);
-            let start = self.buffer.line_start(line) + kept;
-            let end = self.buffer.line_start(line + 1) + indentation(&two);
+        let mut line = first;
+        self.placed(&mut |text, out| {
+            if line >= last { return Ok(None); }
+            let begin = text.line_start(line);
+            let start = kept(text, begin, text.line_end(line));
             // An empty line between two others is one place with both its ends.
-            match places.last_mut() {
-                Some(place) if kept == 0 && place.1 >= start => (place.1, place.3) = (end, indentation(&two) < two.len()),
-                _ => places.push((start, end, kept > 0, indentation(&two) < two.len())),
-            }
-        }
-        let mut places = places.into_iter();
-        self.placed((first, last), &mut |out| { let (start, end, left, right) = places.next()?; if left && right { out.push(b' '); } Some((start, end)) }).map(drop)
+            let (end, right) = loop {
+                line += 1;
+                let (next, close) = (text.line_start(line), text.line_end(line));
+                let end = blanks(text, next, close);
+                if end < close || line == last { break (end, end < close); }
+            };
+            if start > begin && right { out.push(b' '); }
+            Ok(Some((start, end)))
+        }).map(drop)
     }
 
     /// Puts the lines selected, or all, in order (`order`), or in the opposite one; returns how many there are, or none if they
@@ -301,7 +292,7 @@ impl Document {
         self.writable()?;
         let (first, last) = self.rows_or_all();
         let new = {
-            let text = self.buffer.taken(self.buffer.line_start(first), self.after(last)).ok_or(Refused::NoMemory)?;
+            let text = self.buffer.taken(self.buffer.line_start(first), self.after(last))?;
             let lines = cut(&text, last + 1 - first)?;
             let mut new = numbers(lines.len())?;
             new.sort_unstable_by(|&a, &b| {
@@ -321,7 +312,7 @@ impl Document {
         self.writable()?;
         let (first, last) = self.rows_or_all();
         let new = {
-            let text = self.buffer.taken(self.buffer.line_start(first), self.after(last)).ok_or(Refused::NoMemory)?;
+            let text = self.buffer.taken(self.buffer.line_start(first), self.after(last))?;
             let lines = cut(&text, last + 1 - first)?;
             let line = |of: u32| { let (start, end, _) = lines[of as usize]; &text[start..end] };
             let mut new = numbers(lines.len())?;
@@ -340,14 +331,12 @@ impl Document {
     pub fn trim(&mut self) -> Result<usize, Refused> {
         self.writable()?;
         let (first, last) = self.rows_or_all();
-        let from = self.buffer.line_start(first);
-        let text = self.buffer.taken(from, self.after(last)).ok_or(Refused::NoMemory)?;
-        let runs = if self.several() { self.runs() } else { alloc::vec![(first, last)] };
-        let mut lines = cut(&text, last + 1 - first)?.into_iter().zip(first..).filter(|(_, line)| runs.iter().any(|run| (run.0..=run.1).contains(line)));
-        self.placed((first, last), &mut |_| lines.by_ref().find_map(|((start, end, _), _)| {
-            let kept = start + text[start..end].iter().rposition(|&b| !blank(b)).map_or(0, |at| at + 1);
-            (kept < end).then_some((from + kept, from + end))
-        }))
+        let mut lines = if self.several() { self.runs() } else { alloc::vec![(first, last)] }.into_iter().flat_map(|(first, last)| first..=last);
+        self.placed(&mut |text, _| Ok(lines.by_ref().find_map(|line| {
+            let (start, end) = (text.line_start(line), text.line_end(line));
+            let kept = kept(text, start, end);
+            (kept < end).then_some((kept, end))
+        })))
     }
 
     /// Writes the selections, or the words at the cursors, in capital or in small letters; false without any.
@@ -378,8 +367,8 @@ impl Document {
     fn word_at(&self, at: usize) -> Option<(usize, usize)> {
         let word = |at: usize| self.buffer.char_at(at).is_some_and(|(c, _)| is_word(c));
         let (mut start, mut end) = (at, at);
-        while start > 0 && word(self.buffer.previous(start)) { start = self.buffer.previous(start); }
-        while end < self.buffer.len() && word(end) { end = self.buffer.next(end); }
+        while start > at.saturating_sub(FAR) && word(self.buffer.previous(start)) { start = self.buffer.previous(start); }
+        while end < self.buffer.len().min(at + FAR) && word(end) { end = self.buffer.next(end); }
         (start < end).then_some((start, end))
     }
 
@@ -404,6 +393,10 @@ impl Document {
     fn search(&mut self, own: u8, wanted: u8, inside: bool, at: usize, forward: bool, end: usize) -> Option<usize> {
         let (mut line, mut depth) = (self.buffer.line_of(at), 0usize);
         let end = end.min(self.buffer.line_count() - 1);
+        if self.syntax.is_none() {
+            let to = if forward { self.buffer.line_end(end) } else { self.buffer.line_start(end) };
+            return self.plain(own, wanted, at, forward, to);
+        }
         let mut range = { let own = at - self.buffer.line_start(line); if forward { own + 1..usize::MAX } else { 0..own } };
         loop {
             let (start, text) = (self.buffer.line_start(line), self.whole(line));
@@ -424,6 +417,27 @@ impl Document {
             if line == end { return None; }
             if forward { line += 1; } else { line = line.checked_sub(1)?; }
         }
+    }
+
+    // The same in a text of no known language, as far as the byte `end`: a line of it may be very long.
+    fn plain(&self, own: u8, wanted: u8, at: usize, forward: bool, end: usize) -> Option<usize> {
+        let (mut at, mut depth, mut block) = (if forward { at + 1 } else { at }, 0usize, [0; 1 << 10]);
+        let mut found = |b: u8| {
+            if b == own { depth += 1; return false; }
+            if b != wanted { return false; }
+            if depth == 0 { return true; }
+            depth -= 1;
+            false
+        };
+        while if forward { at < end } else { at > end } {
+            let from = if forward { at } else { at.saturating_sub(block.len()).max(end) };
+            let wide = if forward { block.len().min(end - at) } else { at - from };
+            let got = self.buffer.read(from, &mut block[..wide]);
+            let part = &block[..got];
+            if let Some(inside) = if forward { part.iter().position(|&b| found(b)) } else { part.iter().rposition(|&b| found(b)) } { return Some(from + inside); }
+            at = if forward { from + wide } else { from };
+        }
+        None
     }
 
     /// A closing bracket typed where only blanks stand before it in its line gets the indentation of the line its pair is in.
@@ -456,6 +470,30 @@ impl Document {
         if quoted(self.kinds(line)[last]) { return (false, false); }
         (true, other(head[last]).is_some_and(|(close, _)| self.buffer.byte(end) == Some(close)))
     }
+}
+
+// Where the blanks at the start of `start..end` end, and where those at its end begin.
+pub(crate) fn blanks(text: &Buffer, start: usize, end: usize) -> usize {
+    let (mut at, mut block) = (start, [0; 64]);
+    while at < end {
+        let wide = block.len().min(end - at);
+        let got = text.read(at, &mut block[..wide]);
+        let count = indentation(&block[..got]);
+        at += count;
+        if count < got || got == 0 { break; }
+    }
+    at
+}
+fn kept(text: &Buffer, start: usize, end: usize) -> usize {
+    let (mut at, mut block) = (end, [0; 64]);
+    while at > start {
+        let from = at.saturating_sub(block.len()).max(start);
+        let part = &mut block[..at - from];
+        text.read(from, part);
+        if let Some(last) = part.iter().rposition(|&b| !blank(b)) { return from + last + 1; }
+        at = from;
+    }
+    start
 }
 
 // `old` in capital or in small letters; what is no letter stays as it is, byte for byte.

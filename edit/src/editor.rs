@@ -1,7 +1,7 @@
 //! The editor: its open files in one pane or two, keys (docs/tools §4.2), dialogs and drawing. It does no I/O: files and
 //! directories are asked of the program with an `Outcome`, which reports back with `saved`, `open`, `listed` or `refused`.
 use crate::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, MOD_ALT, MOD_CTRL, MOD_SHIFT, POINTER_LEFT};
-use crate::buffer::{Refused, Spot};
+use crate::buffer::{Buffer, Refused, Spot};
 use crate::cursors::MOST;
 use crate::chooser::{parent, same, Chooser, Chosen, Entry};
 use crate::document::{Changed, Document};
@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 pub const TOGETHER: usize = 32 << 20;
 /// The most memory the files may take with what can be undone in them; past it the longest history is given up.
 const HISTORY: usize = 64 << 20;
+const SLACK: usize = 4 << 20;
 /// How many searches the dialog remembers.
 const EARLIER: usize = 20;
 
@@ -56,7 +57,7 @@ const OPTION_ITEMS: [&str; 3] = ["Tab width 4 / 8", "Insert / overwrite  Ins", "
 const ITEMS: [&[&str]; 6] = [&FILE_ITEMS, &EDIT_ITEMS, &LINE_ITEMS, &SEARCH_ITEMS, &VIEW_ITEMS, &OPTION_ITEMS];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Save", "Open", "Files", "Split", "Pane", "Search", "Close", "Menu", "Quit"], shift: ["", "Save as", "In files", "", "", "", "Next", "", "", ""],
                                          ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "Found", "", "", "", "Previous", "Go to", "", ""] };
-const HELP: [&str; 18] = [
+const HELP: [&str; 19] = [
     "Arrows, Home/End, PgUp/PgDn; Ctrl+Home/End: text; Ctrl+←/→: words",
     "Shift + movement selects; Ctrl+A: all; Ctrl+C/X/V: copy, cut, paste",
     "Ctrl+U or Alt+Backspace: undo; Ctrl+Y: redo; Ins: overwrite",
@@ -73,9 +74,13 @@ const HELP: [&str; 18] = [
     "Shift+F3: find in the files of a directory; Alt+F3: the lines found",
     "F9: menu (Options: tab width, overwrite, syntax colours); F1: these keys",
     "Files are opened from the first one's directory and those in it.",
+    "A file over 8 MiB is read from the disk as it is needed, without colours.",
     "Line endings (LF or CRLF) and invalid UTF-8 are kept as they are.",
     "Saving writes its own name.tmp (name.tmp1, ... if taken), then renames it.",
 ];
+
+// What is said of a file that is not read into memory.
+fn large(text: &Buffer) -> Option<String> { text.windowed().then(|| format!("A large file ({} MiB): read from the disk as it is needed, without colours", text.len() >> 20)) }
 
 pub struct Editor {
     files: Vec<Document>,
@@ -125,9 +130,11 @@ pub struct Editor {
 
 impl Editor {
     /// A read-only file says so at once (and READ-ONLY stays in the status line).
-    pub fn new(text: Vec<u8>, path: &str, read_only: bool) -> Self {
+    pub fn new(text: impl Into<Buffer>, path: &str, read_only: bool) -> Self {
+        let text = text.into();
+        let large = large(&text);
         Self { files: alloc::vec![Document::new(text, path, read_only)], panes: [0; 2], active: 0, split: Split::None, areas: [Rect::new(0, 1, 80, 20); 2], root: String::from(parent(path)), overwrite: false, tab: 4,
-               clipboard: Vec::new(), columns: false, system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, notice: read_only.then(|| String::from(Refused::ReadOnly.text())), done: false, earlier: Vec::new(), with: String::new(), across: None, names: String::new(), within: None, going: None, stop: || false,
+               clipboard: Vec::new(), columns: false, system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, done: !read_only, notice: if read_only { Some(String::from(Refused::ReadOnly.text())) } else { large }, earlier: Vec::new(), with: String::new(), across: None, names: String::new(), within: None, going: None, stop: || false,
                size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, from: None, colours: true, then: Then::Stay }
     }
 
@@ -155,15 +162,19 @@ impl Editor {
     fn changed<T>(&mut self, more: usize, mut change: impl FnMut(&mut Document) -> Result<T, Refused>) -> Result<T, Refused> {
         self.file().writable()?;
         if !self.spare(more) { return Err(Refused::NoMemory); }
+        self.allow();
         match change(self.file_mut()) {
             Err(Refused::NoMemory) if self.file_mut().buffer.forget() => {
                 let name = String::from(self.file().name());
                 self.forgotten(&name);
+                self.allow();
                 change(self.file_mut())
             }
             result => result,
         }
     }
+    // A change may take what the files' memory still has, and a little more.
+    fn allow(&mut self) { let used = self.files.iter().map(|file| file.buffer.memory()).sum(); self.file_mut().buffer.spare = HISTORY.saturating_sub(used) + SLACK; }
 
     // Whether both panes show one file: it keeps the other pane's place then.
     fn shared(&self) -> bool { self.split != Split::None && self.panes[0] == self.panes[1] }
@@ -194,11 +205,11 @@ impl Editor {
     fn step(&mut self, by: isize) { let count = self.files.len() as isize; self.show((self.panes[self.active] as isize + by).rem_euclid(count) as usize); }
 
     /// The file `path` read by the program, opened beside those open, or shown if it is one of them.
-    pub fn open(&mut self, text: Vec<u8>, path: &str, read_only: bool) {
-        self.opened(text, path, read_only);
+    pub fn open(&mut self, text: impl Into<Buffer>, path: &str, read_only: bool) {
+        self.opened(text.into(), path, read_only);
         self.arrive();
     }
-    fn opened(&mut self, text: Vec<u8>, path: &str, read_only: bool) {
+    fn opened(&mut self, text: Buffer, path: &str, read_only: bool) {
         if self.shown(path) { return; }
         let new = text.is_empty();
         let file = Document::new(text, path, read_only);
@@ -212,7 +223,7 @@ impl Editor {
             self.files[at] = file;
             if self.shared() { self.file_mut().share(true); }
         } else { self.files.push(file); self.show(self.files.len() - 1); }
-        if read_only { self.told(Err(Refused::ReadOnly)); } else if new { self.say(true, format!("{}: a new or empty file", path)); }
+        if read_only { self.told(Err(Refused::ReadOnly)); } else if new { self.say(true, format!("{}: a new or empty file", path)); } else if let Some(large) = large(&self.file().buffer) { self.say(true, large); }
     }
     // Shows `path` if it is open.
     fn shown(&mut self, path: &str) -> bool {
@@ -257,6 +268,10 @@ impl Editor {
             return Outcome::Redraw;
         }
         self.then = then;
+        // Its file is replaced: what can be undone must not need the old one.
+        if self.file().buffer.lost() { self.stay(); self.told(Err(Refused::Lost)); return Outcome::Redraw; }
+        self.allow();
+        if !self.file_mut().buffer.keep() { let name = String::from(self.file().name()); self.file_mut().buffer.forget(); self.forgotten(&name); }
         Outcome::Save(path)
     }
 
@@ -310,7 +325,7 @@ impl Editor {
     fn copied(&mut self, cut: bool) -> Outcome {
         let tab = self.tab;
         let file = self.file_mut();
-        let text = file.selected(tab);
+        let text = match file.selected(tab) { Ok(text) => text, Err(why) => { self.told(Err(why)); return Outcome::Redraw; } };
         if text.is_empty() { return Outcome::Redraw; }
         self.columns = self.file().block().is_some() && self.file().several();
         let file = self.file_mut();
@@ -338,9 +353,8 @@ impl Editor {
         let Ok(regex) = query.compile() else { return self.asks(Purpose::Find) };
         let file = self.file();
         let from = file.selection().unwrap_or((file.cursor, file.cursor));
-        let Some(text) = file.buffer.copied() else { return self.told(Err(Refused::NoMemory)) };
         let mut stop = self.stop;
-        match find::find(&regex, &text, from, back, &mut stop) {
+        match find::find(&regex, &file.buffer, from, back, &mut stop) {
             Ok(Some(((start, end), round))) => {
                 self.file_mut().select(start, end);
                 if round { self.say(true, String::from(if back { "Found by going on from the end of the text" } else { "Found by going on from the start of the text" })); }
@@ -411,13 +425,13 @@ impl Editor {
         if !same(&file.path, &path) { return; }
         let at = file.buffer.line_start(line.min(file.buffer.line_count() - 1));
         file.go(at);
-        let (Some(text), mut stop) = (file.buffer.copied(), self.stop) else { return };
-        if let Ok(Some((start, end))) = crate::regex::Search::new(&across.regex).find(&text, at, &mut stop) { if file.buffer.line_of(start) == line { file.select(start, end); } }
+        let mut stop = self.stop;
+        if let Ok(Some((start, end))) = crate::regex::Search::new(&across.regex).find_in(&file.buffer, at, &mut stop) { if file.buffer.line_of(start) == line { file.select(start, end); } }
     }
 
     fn replace_all(&mut self, regex: &Regex, with: &Replacement, from: usize, rest: usize, before: usize) {
         let mut stop = self.stop;
-        let more = self.file().buffer.len();
+        let more = if self.file().buffer.windowed() { 0 } else { self.file().buffer.len() };
         match self.changed(more, |file| file.replace_all(regex, with, from, rest, &mut stop)) {
             Ok(count) => { let also = self.notice.take().map_or(String::new(), |lost| format!(". {}", lost)); self.say(true, format!("Replaced {}{}", before + count, also)); }
             Err(why) => self.told(Err(why)),
@@ -426,9 +440,9 @@ impl Editor {
 
     // Shows the next place of a replacement that asks, from `from` on; `first` allows an empty match right there.
     fn ask(&mut self, asking: Asking, from: usize, first: bool) {
-        let Some(text) = self.file().buffer.copied() else { return self.told(Err(Refused::NoMemory)) };
+        let text = &self.file().buffer;
         let (mut search, mut stop) = (crate::regex::Search::new(&asking.regex), self.stop);
-        let found = if first { search.find(&text, from, &mut stop) } else { search.after(&text, from, &mut stop) };
+        let found = if first { search.find_in(text, from, &mut stop) } else { search.after_in(text, from, &mut stop) };
         match found {
             Ok(Some((start, end))) if end + asking.rest <= text.len() => { self.file_mut().select(start, end); self.dialog = Some(Dialog::Ask(asking)); }
             Err(_) => self.say(false, String::from("The search was stopped")),
@@ -935,7 +949,10 @@ impl Editor {
         self.draw_status(grid, theme);
         fkey_bar(grid, h - 1, KEYS.labels(self.modifiers), theme);
         // A notice covers the key bar until the next key, unless a modifier is held to see what the keys do.
-        if let Some(notice) = self.notice.as_ref().filter(|_| self.modifiers == 0) { grid.text_padded(0, h - 1, notice, w, if self.done { theme.ok } else { theme.error }); }
+        // A text that is no longer known says so as long as it is there.
+        let lost = self.file().buffer.lost();
+        if lost { grid.text_padded(0, h - 1, Refused::Lost.text(), w, theme.error); }
+        else if let Some(notice) = self.notice.as_ref().filter(|_| self.modifiers == 0) { grid.text_padded(0, h - 1, notice, w, if self.done { theme.ok } else { theme.error }); }
         if self.menu.open { self.menu.draw(grid, 0, theme); }
         self.draw_dialog(grid, theme).unwrap_or(if self.menu.open { None } else { Some(cursor) })
     }
@@ -1012,6 +1029,7 @@ impl Editor {
                                  file.buffer.modified() as u8, dialog, self.menu.open as u8);
         if let (Some(Dialog::Found), Some(across)) = (&self.dialog, &self.across) { status += &format!(" PLACE={}/{} SEARCHED={} STATE={}", (across.list.selected + 1).min(across.places.len()), across.places.len(), across.searched, match across.state { State::Running => "RUNNING", State::Done => "DONE", State::Stopped => "STOPPED", State::Full => "FULL" }); }
         if file.several() { status += &format!(" CURSORS={}", file.more.len() + 1); }
+        if file.buffer.windowed() { status += if file.buffer.lost() { " BY=WINDOW LOST=1" } else { " BY=WINDOW" }; }
         if self.files.len() > 1 { status += &format!(" FILE={}/{}", self.panes[self.active] + 1, self.files.len()); }
         if self.split != Split::None { status += &format!(" PANE={} {}", self.active + 1, if self.split == Split::Beside { "BESIDE" } else { "BELOW" }); }
         status
