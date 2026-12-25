@@ -77,6 +77,42 @@ impl Minutes {
     }
 }
 
+// Times are host observations of completed descriptors, not time on air.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Run {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub pending_us: u64,
+    pub missing: u64,
+}
+
+#[derive(Default, PartialEq, Eq, Debug)]
+pub struct Recoveries {
+    pub count: u64,
+    pub longest: Run,
+}
+
+impl Run {
+    fn observe(&mut self, posted: u64, done: u64, ack: Option<bool>, stats: &mut Recoveries) {
+        let Some(ack) = ack else { *self = Self::default(); return };
+        if self.missing == 0 {
+            if ack { return; }
+            self.start_us = posted;
+        }
+        self.end_us = done;
+        self.pending_us = self.pending_us.saturating_add(done.saturating_sub(posted));
+        if !ack {
+            self.missing = self.missing.saturating_add(1);
+            return;
+        }
+        let run = core::mem::take(self);
+        stats.count += 1;
+        if stats.count == 1 || run.end_us.saturating_sub(run.start_us) > stats.longest.end_us.saturating_sub(stats.longest.start_us) {
+            stats.longest = run;
+        }
+    }
+}
+
 // A paired station has at most one unanswered HTT data descriptor.
 #[derive(Default)]
 pub struct Timing {
@@ -85,6 +121,7 @@ pub struct Timing {
     posted_us: Option<u64>,
     busy_ms: Option<u64>,
     pub sample: Sample,
+    pub open: Run,
 }
 
 #[derive(Default, PartialEq, Eq, Debug)]
@@ -93,6 +130,7 @@ pub struct Sample {
     pub completed: u64,
     pub sum_us: u64,
     pub max_us: u64,
+    pub recoveries: Recoveries,
     // Twenty millisecond bins with an overflow bin from 500 ms, split by ACK.
     pub ack: [u32; 26],
     pub other: [u32; 26],
@@ -100,6 +138,7 @@ pub struct Sample {
 
 impl Timing {
     pub fn joined(&mut self, us: u64) {
+        self.open = Run::default();
         self.link_us = us;
         self.first = 0;
         self.posted_us = None;
@@ -116,9 +155,11 @@ impl Timing {
         self.busy_ms = None;
     }
 
-    pub fn completed(&mut self, us: u64, ack: bool) -> Option<(u8, u64, u64)> {
-        let elapsed = us.saturating_sub(self.posted_us.take()?);
-        let bins = if ack { &mut self.sample.ack } else { &mut self.sample.other };
+    pub fn completed(&mut self, us: u64, ack: Option<bool>) -> Option<(u8, u64, u64)> {
+        let posted = self.posted_us.take()?;
+        self.open.observe(posted, us, ack, &mut self.sample.recoveries);
+        let elapsed = us.saturating_sub(posted);
+        let bins = if ack == Some(true) { &mut self.sample.ack } else { &mut self.sample.other };
         bins[(elapsed / 20_000).min(25) as usize] += 1;
         self.sample.completed += 1;
         self.sample.sum_us += elapsed;
