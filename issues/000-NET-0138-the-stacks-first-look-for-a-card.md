@@ -28,8 +28,26 @@ On `main` the check passed with 36 ms to spare. On two of the host's CPUs both b
 ## Acceptance criteria
 
 - [x] A host test: an absent card is asked at once, then each second.
-- [ ] In QEMU on aarch64 the lease comes within a second of the kernel's start.
-- [ ] The network groups pass on both architectures.
+- [x] In QEMU on aarch64 the lease comes within a second of the kernel's start.
+- [x] The network groups pass on both architectures.
+
+## Progress, 2026-12-25
+
+Made on `claude/000-KRN-0446-a-windows-size-before-its-title` (522ce4ac37): `turn::look` in `netstack/src/turn.rs`, its test in `tests/network_budget_host.rs`, and the wait in the check. QEMU under TCG in every run.
+
+- **The lease** on x32, aarch64, four boots: at uptime 0.216 to 0.236 s, 15 to 18 ms after the stack starts. Before, 1.03 s.
+- **Passed at 522ce4ac37:**
+
+| Group | Machine | Time |
+|---|---|---|
+| aarch64: network, TLS and Effector | x32-2 | 1980 s |
+| aarch64: network above 4 GiB | x32-2 | 796 s |
+| x86: network, TLS and Effector | x32 | 2660 s |
+| the communication clients and the agents, x86 and aarch64 | x32, acc2 | 559 s, 504 s |
+| aarch64: a release that loses the server, rolled back; the link; a developer's release; boot and fault containment | acc1 | 754 s, 261 s, 95 s, 174 s |
+
+- **One failure, not of this change:** "x86: network, TLS and Effector" first stopped after 118 s on x32. A command's program had not started in 8 s, while a full aarch64 build ran beside it (load 78 on 32 processors). The guest waited for its IDE disk, which gave about 90 KiB in a second (the check's own dump of the tasks and drives). It is what [000-KRN-0349](../issues-done/000-KRN-0349-a-programs-start-beside-another-gate-lane.done) describes, and a gate builds before it tests. Alone, the group passed.
+- **Not measured:** a board. A machine whose boot takes longer than a second had no such wait.
 
 ## Related
 
