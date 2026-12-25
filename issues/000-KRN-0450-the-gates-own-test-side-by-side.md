@@ -19,13 +19,14 @@
 
 ## Acceptance criteria
 
-- [ ] `tests/gate_test.py` passes with the same cases as before, and still fails when a script lets a failed call pass.
-- [ ] "host tests" on x32-2 again, against the 3151 s before.
+- [x] `tests/gate_test.py` passes with the same cases as before, and still fails when a script lets a failed call pass.
+- [x] "host tests" on x32-2 again, against the 3151 s before.
 - [ ] "host tests" in the next pool gate, under 1500 s on x32.
 
 ## Progress
 
 - **A let-through failure is caught** (2026-12-25, this session's container, 4 processors): on a copy of the tree with 19 of the host test files, 95 calls, all four lines pass. With `|| true` after the first test binary's line in `scripts/host_tests.sh`, the test fails and names it: `CI: Host tests: call 2 of 95 failed, the run passed`.
+- **On x32-2** (32 processors shared with the lane x32, 16 runs at once, 2026-12-25): "host tests" at 8495c1f676 passed in **618 s**, against 3151 s at a1cde235cd an hour before. The test's four lines are there: 767 calls between the two groups, each of 767, 35 and 35 calls failing in turn.
 
 ## Related
 
