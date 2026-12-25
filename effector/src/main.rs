@@ -110,19 +110,36 @@ fn cut_short() -> bool {
     if LAST.load(Relaxed) { now() >= LAST_UNTIL.load(Relaxed) } else { workers::stop_marked().is_some() }
 }
 
+const PAIRED: bool = route::enabled(cfg!(target_arch = "aarch64"), option_env!("MIND_POCO_USB_NET"),
+                                    option_env!("MIND_POCO_WCN_STATION"), option_env!("MIND_POCO_SCAN_BENCH"));
+
+fn link_failure(direction: route::Direction, cause: route::Failure) -> http::Error {
+    if let Some((direction, cause)) = route::diagnostic(PAIRED, || LAST.load(core::sync::atomic::Ordering::Relaxed), direction, cause) {
+        mind::println!("EFFECTOR: LINK {:?} {:?}", direction, cause);
+    }
+    http::Error::Transport
+}
+
+fn check_link(direction: route::Direction, deadline: u64) -> Result<(), http::Error> {
+    route::check(now() as u64, deadline, cut_short).map_err(|cause| link_failure(direction, cause))
+}
+
 // A TLS session of the flow grant; a receive waits up to `idle_ms` for a byte, so every request is bounded.
 struct Link { session: u32, default_card: Option<u8>, limits: Rc<Cell<incoming::Limits>>, progress: Rc<Cell<usize>> }
 impl Transport for Link {
     fn send(&mut self, data: &[u8]) -> Result<(), http::Error> {
         let (mut sent, deadline) = (0, (now() as u64).saturating_add(REQUEST_MS as u64).min(self.limits.get().deadline_ms));
         while sent < data.len() {
-            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
+            check_link(route::Direction::Send, deadline)?;
             let end = data.len().min(sent + 4096);
             let n = match tls::send(TLS, self.session, &data[sent..end]) {
-                Ok(Ok(n)) => n as usize, Ok(Err(tls::Error::Again)) => 0, _ => return Err(http::Error::Transport),
+                Ok(Ok(n)) => n as usize, Ok(Err(tls::Error::Again)) => 0,
+                Ok(Err(tls::Error::Timeout)) => return Err(link_failure(route::Direction::Send, route::Failure::TlsTimeout)),
+                Ok(Err(_)) => return Err(link_failure(route::Direction::Send, route::Failure::Tls)),
+                Err(_) => return Err(link_failure(route::Direction::Send, route::Failure::Ipc)),
             };
             if n > 0 { beat::session::progress(); }
-            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
+            check_link(route::Direction::Send, deadline)?;
             if n == 0 { mind::time::sleep(2); }
             sent += n;
         }
@@ -132,19 +149,21 @@ impl Transport for Link {
         let deadline = self.limits.get().until(now() as u64);
         let length = buffer.len().min(4096);
         loop {
-            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
+            check_link(route::Direction::Receive, deadline)?;
             match tls::receive(TLS, self.session, length as u32, &mut buffer[..length]) {
                 Ok(Ok(n)) if n > 0 => {
                     self.progress.set(now());
                     beat::session::progress();
-                    if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
+                    check_link(route::Direction::Receive, deadline)?;
                     return Ok(n as usize);
                 }
                 Ok(Ok(_)) | Ok(Err(tls::Error::Again)) => {}
                 Ok(Err(tls::Error::Closed)) => return Ok(0),
-                _ => return Err(http::Error::Transport),
+                Ok(Err(tls::Error::Timeout)) => return Err(link_failure(route::Direction::Receive, route::Failure::TlsTimeout)),
+                Ok(Err(_)) => return Err(link_failure(route::Direction::Receive, route::Failure::Tls)),
+                Err(_) => return Err(link_failure(route::Direction::Receive, route::Failure::Ipc)),
             }
-            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
+            check_link(route::Direction::Receive, deadline)?;
             mind::time::sleep(2);
         }
     }
@@ -153,9 +172,7 @@ impl Drop for Link { fn drop(&mut self) { let _ = tls::close(TLS, self.session);
 
 // A TCP socket stays on its original interface. Replace it only between requests, before borrowing a body.
 fn before_request(open: &mut Option<Box<Connection<Link>>>, last: bool) -> Option<u8> {
-    const TRACK: bool = route::enabled(cfg!(target_arch = "aarch64"), option_env!("MIND_POCO_USB_NET"),
-                                       option_env!("MIND_POCO_WCN_STATION"), option_env!("MIND_POCO_SCAN_BENCH"));
-    if !route::sample(TRACK, last) { return None; }
+    if !route::sample(PAIRED, last) { return None; }
     let Ok(Ok(cards)) = socket::cards(Endpoint(SLOT_NETWORK)) else { return None };
     let current = route::selected(cards.as_slice().iter().filter(|c| c.default).map(|c| (c.card, c.present && c.up && c.configured)));
     if open.as_mut().is_some_and(|c| route::renew(c.transport().default_card, current)) {
