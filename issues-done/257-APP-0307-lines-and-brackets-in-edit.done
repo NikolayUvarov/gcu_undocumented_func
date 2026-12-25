@@ -37,7 +37,7 @@ The first part of the second step of [257](../issues/257-full-text-editor.md).
 - [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1.
 - **Tested here (2026-12-25, x86-64):**
   - `tests/edit_host.rs` (46 passed, 11 new): the examples; 20 000 random texts, selections and things done to them against a list of lines, with LF and CR LF, undone and done again with the cursor in its place; the order of lines against one that compares from the start (200 000 pairs); 8 MiB of 400 000 lines sorted in 0.3 s; the test of random keys in two panes has the new keys too. `tests/fm_host.rs` 25, `tests/tui_host.rs` 13.
-  - `edit_lines_check` in the `edit` suite, in QEMU without KVM.
+  - `edit_lines_check` in the `edit` suite, and the whole suites `edit` and `tools`, in QEMU without KVM: passed in 13.5 minutes.
   - Screenshots of the menu, the lit pair and the list of keys looked at.
   - `edit` and `fm` build for both architectures without warnings.
 - **Not done:** column selection and several cursors, the rest of 257's second step.

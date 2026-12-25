@@ -1,0 +1,40 @@
+# 257-APP-0308 — Columns and several cursors in `edit` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services: the editor) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+The rest of the second step of [257](../issues/257-full-text-editor.md); its first part was [257-APP-0307](257-APP-0307-lines-and-brackets-in-edit.done).
+
+## Problem
+
+- **A column of a table or a program** could not be selected, copied or typed into: a selection was all of the lines between its ends.
+- **The same change in several places** was made one place after another, or by a replacement written as an expression.
+
+## Plan
+
+- One thing for both: a file has several cursors, each with its selection, and a block of columns is a cursor in each of its lines. What a key does it does at each, as one change for undo.
+- Keys that neither `wm` nor a serial terminal takes for itself: Alt+Shift with the arrows, usual for columns elsewhere, is `wm`'s.
+- The editor with one cursor works as before.
+
+## Acceptance criteria
+
+- Host tests: columns with short lines, tabs and wide letters, copied and pasted; every key at several cursors against a model; all the commands at random, undone and done again.
+- In QEMU: a block of columns typed into, undone, copied, pasted; a word's next place taken along; the result saved and read back.
+- Documentation in both languages.
+
+## Resolution
+
+- **`edit/src/cursors.rs`,** used by `edit` and by `fm`'s editor:
+  - **`Document::more`** holds the cursors beside the one there always was, which the screen follows. `each` moves them all; `put_each` puts something in place of a part of the text at each of them, as one replacement; `settled` makes one of those that meet or whose selections lie over each other;
+  - **a block of columns** is where it was begun and where it goes to, in lines and columns of the screen. It stays one until something else moves the cursors or changes the text, and undo gives it back;
+  - **Ctrl+N, All places like this, Ctrl+L, a press with Ctrl,** and at most 512 cursors, which the editor says when there would be more;
+  - **copy and paste:** the lines of a block, or each selection as a line; a line for each cursor; a block under one cursor line by line.
+- **`edit/src/buffer.rs`:** a step for undo keeps all the cursors with their selections. `replace_places` replaces many places as a part of a run of typing, and changes of such a run that touch each other are kept as one (`merged`): a hundred letters typed at 512 cursors take 16 KiB more, not a table for each letter. Room is asked for the lines that come beyond those that go, not for all of a long stretch again.
+- **`edit/src/lines.rs`:** the work on whole lines goes by the lines of all the cursors.
+- **Changed for the user:** undo of a thing done to whole lines selects them again, as they were selected before it. The rest of the editor's keys do with one cursor what they did.
+- [docs/tools](../docs/tools/README.md) (4.2) in both languages, the README, the editor's F1.
+- **Tested here (2026-12-25, x86-64):**
+  - `tests/edit_host.rs` (56 passed, 10 new): the examples; 3000 random texts with up to six cursors, typed into, deleted from and moved through against letters and cursors in one list; 4000 rounds of 40 random keys, presses and commands, after each of which the cursors stand at characters and apart, and all of which is undone to the first text and made again; 512 cursors over 8 MiB, where a key takes 15 ms on this machine. `tests/fm_host.rs` 25.
+  - `edit_columns_check` in the `edit` suite, and the whole suite, in QEMU without KVM: passed in 10 minutes. After it two small things were changed (a paste too large at all cursors is refused before it is made ready; Ctrl+L begins a new step for undo), and all six of `edit`'s own checks passed again.
+  - Screenshots of a block of columns, the menu Edit and the list of keys looked at.
+  - `edit` and `fm` build for both architectures without warnings.
+- **Not run:** aarch64 in QEMU; a real machine; Ctrl with the mouse in the system (host tests only); Ctrl+Shift with the arrows on a USB keyboard.
