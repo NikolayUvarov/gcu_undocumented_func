@@ -29,8 +29,9 @@ cannot establish that every file of 128 is readable.
 ## Progress (2026-12-25)
 
 The [host reproduction](../docs/boards/poco-c40-retention.md#host-reproduction-2026-12-25)
-reached the same refusal with a missing payload. MOB is implementing
-100005-UPD-0064 for UPD review. Hardware validation and the investigation
+reached the same refusal with a missing payload. The proposed recovery passed the
+[host and QEMU checks](../docs/boards/poco-c40-retention.md#updater-recovery-on-leg9-2026-12-25).
+UPD review requested in `4e62d5d51`. Hardware validation and the investigation
 of the original record loss remain open.
 
 ## Related
