@@ -119,14 +119,13 @@ fn new_windows_take_the_quarters_then_cascade() {
     assert_eq!(rect(&small, 1), (0, 1, 40, 11));
 }
 
-// 000-APP-0302: a window just made, as large as its memory and without a title, is not placed before its program says both.
+// 000-APP-0302, 0334: a window just made is not placed before its program says its title, which it does after its size.
 #[test]
 fn a_new_window_waits_for_its_programs_title_and_size() {
-    assert!(is_unset("", true, 0));
-    assert!(is_unset("", true, UNSET_MS - 1));
-    assert!(!is_unset("", true, UNSET_MS), "a program that says neither gets its window all the same");
-    assert!(!is_unset("clock", true, 0), "a window with a title may be as large as its memory");
-    assert!(!is_unset("", false, 0), "a window of its own size may have no title");
+    assert!(is_unset("", 0));
+    assert!(is_unset("", UNSET_MS - 1));
+    assert!(!is_unset("", UNSET_MS), "a program that says none gets its window all the same");
+    assert!(!is_unset("clock", 0));
 }
 
 #[test]
