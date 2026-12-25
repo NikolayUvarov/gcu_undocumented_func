@@ -660,3 +660,14 @@ ACK request. Of 1,613 accepted frames, three held drops and 1,610
 completions. Most time in the longest recovered run was outside
 the individual post-to-completion intervals. The agent and stack
 still need to distinguish transport delay from the radio delay.
+
+### Correlation with 000-NET-0140, 2026-12-25 UTC
+
+The 7.169 s recovery in B137 could include TCP back-off (NET
+e9fc63d04). For the longest closed run ending each minute, retain
+the first four no-ACK post times in uptime microseconds. Use the
+missing count to read at most four entries. Compare with the stack's
+uptime without assigning a socket from timing alone. Count ACK and
+no ACK separately by Ethernet length at submission (through 128,
+512, 1200 and above 1200 bytes). Ignore discard, postpone, rejected
+offers and unknown completions for those counts. Record no frame data.

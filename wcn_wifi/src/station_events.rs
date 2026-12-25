@@ -84,6 +84,8 @@ pub struct Run {
     pub end_us: u64,
     pub pending_us: u64,
     pub missing: u64,
+    // First four failed posts of this run, in uptime order.
+    pub posts_us: [u64; 4],
 }
 
 #[derive(Default, PartialEq, Eq, Debug)]
@@ -102,6 +104,7 @@ impl Run {
         self.end_us = done;
         self.pending_us = self.pending_us.saturating_add(done.saturating_sub(posted));
         if !ack {
+            if let Some(next) = self.posts_us.get_mut(self.missing as usize) { *next = posted; }
             self.missing = self.missing.saturating_add(1);
             return;
         }
@@ -118,7 +121,7 @@ impl Run {
 pub struct Timing {
     link_us: u64,
     first: u8,
-    posted_us: Option<u64>,
+    pending: Option<(u64, usize)>,
     busy_ms: Option<u64>,
     pub sample: Sample,
     pub open: Run,
@@ -131,6 +134,9 @@ pub struct Sample {
     pub sum_us: u64,
     pub max_us: u64,
     pub recoveries: Recoveries,
+    // Ethernet length at wlanfm, including its header. Discard and postpone have no ACK outcome.
+    pub size_ack: [u32; 4],
+    pub size_no_ack: [u32; 4],
     // Twenty millisecond bins with an overflow bin from 500 ms, split by ACK.
     pub ack: [u32; 26],
     pub other: [u32; 26],
@@ -141,7 +147,7 @@ impl Timing {
         self.open = Run::default();
         self.link_us = us;
         self.first = 0;
-        self.posted_us = None;
+        self.pending = None;
         self.busy_ms = None;
     }
 
@@ -150,13 +156,19 @@ impl Timing {
         if self.busy_ms.replace(ms) == Some(ms) { self.sample.repeated += 1; }
     }
 
-    pub fn posted(&mut self, us: u64) {
-        self.posted_us = Some(us);
+    pub fn posted(&mut self, us: u64, len: usize) {
+        let bucket = match len { 0..=128 => 0, 129..=512 => 1, 513..=1200 => 2, _ => 3 };
+        self.pending = Some((us, bucket));
         self.busy_ms = None;
     }
 
     pub fn completed(&mut self, us: u64, ack: Option<bool>) -> Option<(u8, u64, u64)> {
-        let posted = self.posted_us.take()?;
+        let (posted, bucket) = self.pending.take()?;
+        match ack {
+            Some(true) => self.sample.size_ack[bucket] += 1,
+            Some(false) => self.sample.size_no_ack[bucket] += 1,
+            None => {}
+        }
         self.open.observe(posted, us, ack, &mut self.sample.recoveries);
         let elapsed = us.saturating_sub(posted);
         let bins = if ack == Some(true) { &mut self.sample.ack } else { &mut self.sample.other };
