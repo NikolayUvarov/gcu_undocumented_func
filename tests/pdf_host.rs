@@ -193,22 +193,22 @@ fn a_file_with_lost_tables_is_gone_through() {
     let whole = made(&BOOK, "/Info 7 0 R");
     let text = String::from_utf8(whole.clone()).unwrap();
     // The end cut off with the table; the root is found by what it is, the rest by numbers. What the trailer said is lost.
-    let cut = Document::open(text[..text.find("xref\n").unwrap()].into(), b"").unwrap();
+    let cut = Document::open(whole[..text.find("xref\n").unwrap()].to_vec(), b"").unwrap();
     assert_eq!((cut.pages.len(), cut.contents().len(), cut.told("Title")), (3, 3, String::new()));
     // The table points beside the objects.
-    look_at_the_book(&Document::open(text.replace("%PDF-1.4\n", "%PDF-1.4\n%?\n").into(), b"").unwrap());
-    look_at_the_book(&Document::open(text.replace("startxref\n", "startxref\n1").into(), b"").unwrap());
+    look_at_the_book(&Document::open(text.replace("%PDF-1.4\n", "%PDF-1.4\n%?\n").into_bytes(), b"").unwrap());
+    look_at_the_book(&Document::open(text.replace("startxref\n", "startxref\n1").into_bytes(), b"").unwrap());
     // The table of the new kind is lost: the objects are in their stream.
     let new = packed(&BOOK, "/Info 7 0 R");
     let at = new.windows(9).rposition(|w| w == b"startxref").unwrap();
-    look_at_the_book(&Document::open(new[..at].into(), b"").unwrap());
+    look_at_the_book(&Document::open(new[..at].to_vec(), b"").unwrap());
     // The later of two objects with one number counts.
     let twice = text[..text.find("xref\n").unwrap()].to_string() + "3 0 obj << /Type /Page /MediaBox [0 0 7 7] >> endobj\n";
-    assert_eq!(Document::open(twice.into(), b"").unwrap().pages[0].size(), (7.0, 7.0));
+    assert_eq!(Document::open(twice.into_bytes(), b"").unwrap().pages[0].size(), (7.0, 7.0));
     // No tree of pages at all.
     let bare = Document::open(b"%PDF-1.1\n4 0 obj << /Type /Page /MediaBox [0 0 5 6] >> endobj 2 0 obj << /Type /Page >> endobj".to_vec(), b"").unwrap();
     assert_eq!(bare.pages.iter().map(|page| page.size()).collect::<Vec<_>>(), [(612.0, 792.0), (5.0, 6.0)]);
-    for bad in [&b""[..], b"%PDF-", b"not a pdf file at all", b"%PDF-1.4\ntrailer << /Root 1 0 R >>"] { assert!(matches!(Document::open(bad.into(), b""), Err(Refused::Damaged))); }
+    for bad in [&b""[..], b"%PDF-", b"not a pdf file at all", b"%PDF-1.4\ntrailer << /Root 1 0 R >>"] { assert!(matches!(Document::open(bad, b""), Err(Refused::Damaged))); }
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn objects_that_lead_to_themselves_end() {
     assert_eq!((book.pages.len(), book.contents().len()), (2, 2));
     assert_eq!(book.file.unpacked(book.file.object(4).stream().unwrap(), 99).data, b"abc");
     let at = ring.windows(5).rposition(|w| w == b"xref\n").unwrap();
-    assert_eq!(Document::open(ring[..at - 5].into(), b"").unwrap().pages.len(), 2);
+    assert_eq!(Document::open(ring[..at - 5].to_vec(), b"").unwrap().pages.len(), 2);
 }
 
 #[test]
