@@ -39,7 +39,13 @@ r243f (candidate 70e9be57ac32, gated with that script) shows the order:
 - No suite on either lane failed while the other built.
 - "x86: services, storage, audio" passed on x32 at 13:57 (1280 s). The boot group passed on acc1 at 13:44.
 
-One gate is a sample, not a bound. Criterion 3 of 000-KRN-0397, boot passing in later gates, is still open.
+The gates of rounds 244 to 257 (2026-12-16 to 2026-12-24) ran the boot group 15 times, 8 of them on x32's lanes, and it passed each time in 1,641 to 1,776 s. No image was built beside it on its machine in 14 of them. In r250, started again under the same tag, x32 built its three images beside x32-2's boot group, which passed too. These are samples, not a bound.
+
+**The same shape beside another track's build, 2026-12-24.** 000-KRN-0397 orders the lanes of one gate; it does not see what another track runs on the machine.
+- "x86: files and block writes" (branch ca43da4ac, acc-1, no gate) failed at 16:15:40 UTC: `df` had no answer within 8 s.
+- The stuck record: the shell waited for `vfs_server`, that for `ata`, and the CPUs were halted. The IDE disk did 49 reads in two seconds of the guest's time, 5.6 ms of QEMU's device time each.
+- APP's operation had started on acc-1 at 16:14:43, a build by 16:15:43. The load average was 13.8 a minute later, against 5.5 over five minutes.
+- The group passed on x32-128 in 1,322 s, on a later state of the same branch (8b660d53f). As in section 2, this is a coincidence in time, not a measurement of the build's effect alone.
 
 ## 4. What to do with a failure of this shape
 

@@ -3,17 +3,29 @@
 /// them, see `inspect`), then commits. A client badged `BADGE_HELPERS_ONLY` (`mind::process`, 1.10) may only list,
 /// inspect and start helpers: every call that starts a program or opens a session is refused with `rights`. A caller
 /// may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
-/// at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416).
-package mind:loader@1.13.0;
+/// at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416). A
+/// running installed package may start the helper programs its signed manifest names, with only the capabilities it lends
+/// and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). The lists give
+/// each program's request word, which the loader reads between its requests (2.0, 000-KRN-0433): `program` has two more
+/// fields, so its layout and the size of a list's reply changed, and a client of 1.x is refused by its version (MC-12.4).
+package mind:loader@2.0.0;
 
 interface loader {
     /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
     enum error { not-found, invalid, no-memory, limit, busy, rights, sessions, unreadable }
-    /// A program file in the root of the boot disk.
+    /// What the loader knows of a listed program's request note (2.0): `unread`, not read yet, or not readable now: ask
+    /// again later, or `inspect-requests`; `read`, `requests` is its first word; `none`, it has no word to give: a service,
+    /// a refused note (the loader's log names the reason once), or a name the list cuts at 16 characters.
+    enum note { unread, read, none }
+    /// A program file in the root of the boot disk. `requests` (2.0, 0 unless `note` is `read`) is for a menu: it is kept
+    /// by name and size, so a file replaced by one of the same size may have another. A launcher asks `inspect-requests`,
+    /// which reads the file each time (MC-3.11).
     record program {
         name: string<16>,
         size: u64,
         service: bool,
+        note: note,
+        requests: u32,
     }
     /// What a program asks its launcher for (`mind::request!`, read from its ELF). It grants nothing.
     record needs { console: bool, sysinfo: bool, file: bool, lifecycle: bool, log: bool, files: bool }
@@ -25,7 +37,8 @@ interface loader {
     /// Starts a launch of `name` (a program on the boot disk) with `args`; returns the session (1.1).
     begin: func(name: string<64>, args: string<1024>) -> result<u32, error>;
     /// Gives the new program a copy of `cap` in its fixed slot `slot` (SLOT_FILE, SLOT_INIT for a ping/pong pair,
-    /// SLOT_SYSINFO, SLOT_LIFECYCLE, SLOT_LOG) (1.1).
+    /// SLOT_SYSINFO, SLOT_LIFECYCLE, SLOT_LOG; on a `begin-helper` session, any fixed slot 1..SLOT_DYNAMIC except
+    /// SLOT_FIRMWARE) (1.1, 1.14).
     grant: func(session: u32, slot: u8, cap: borrow<endpoint>) -> result<_, error>;
     /// Starts the program (with a screen unless it asked to be a console program); returns its PID (1.1).
     commit: func(session: u32) -> result<u64, error>;
@@ -35,12 +48,13 @@ interface loader {
     inspect: func(name: string<64>) -> result<needs, error>;
     /// The raw request flags of `name` (`mind::process::REQUEST_*`), including flags `needs` has no field for (1.2).
     inspect-requests: func(name: string<64>) -> result<u32, error>;
-    /// Gives the new program a copy of read-only memory `cap` in its fixed slot `slot`: only SLOT_DISPLAY, where a
-    /// window manager lends the surface of the window to record (issue u014); a writable one is refused (1.3).
+    /// Gives the new program a copy of memory `cap` in its fixed slot `slot`: on a `begin` session, read-only memory in
+    /// SLOT_DISPLAY alone (issue u014, 1.3); on a `begin-helper` session, any memory lease the caller holds in any fixed
+    /// slot 1..SLOT_DYNAMIC except SLOT_FIRMWARE (1.14).
     grant-memory: func(session: u32, slot: u8, cap: borrow<memory>) -> result<_, error>;
     /// `commit` in front: the caller must have the focus now; the program takes it and gives it back when it ends.
     /// `rights` when the caller is not in front: nothing starts and the session stays open for `commit`. A console
-    /// program starts as with `commit` (issue 160, 1.5).
+    /// program starts as with `commit` (issue 160, 1.5). Refused with `rights` on a `begin-helper` session (1.14).
     commit-in-front: func(session: u32) -> result<u64, error>;
     /// Gives the new program a copy of the firmware variable privilege `cap` in SLOT_FIRMWARE, where a launcher lends
     /// it with the user's consent for REQUEST_FIRMWARE (351-KRN-0027, 1.6).
@@ -49,7 +63,7 @@ interface loader {
     enum helper-kind { parse }
     /// Starts helper `which` for the caller (1.8, 109-KRN-0096). It gets nothing but a copy of `served`, an endpoint
     /// that must carry the right to receive, in its SLOT_INIT: no standard clients, no screen, no log, no tasks or
-    /// endpoints of its own, 2 MiB of memory. It serves that endpoint alone and ends when told or left idle; a caller
+    /// endpoints of its own, 5 MiB of memory. It serves that endpoint alone and ends when told or left idle; a caller
     /// may have 4 at once (`limit`). Returns its PID.
     helper: func(which: helper-kind, served: borrow<endpoint>) -> result<u64, error>;
     /// `commit`, or with `front` `commit-in-front`, the program started with a text input (1.9, 000-KRN-0094): returns
@@ -70,4 +84,16 @@ interface loader {
     /// The second word of `name`'s requests (`mind::process::more`, a `MINDREQ2` note); `invalid` for a program whose note
     /// is older or other (1.13, 100005-KRN-0416).
     inspect-more-requests: func(name: string<64>) -> result<u32, error>;
+    /// Starts a launch session for helper `helper` inside the caller's own verified installed package, listed as a
+    /// `helper` line in its signed MANIFEST (1.14, 264-KRN-0358, MC-3.11); any other caller or unlisted file gets `rights`.
+    /// The helper gets no standard clients or screen — only what the caller lends on this session (MC-3.4) — and its
+    /// memory (at most `memory-mib` MiB; 0: the helper ELF's request, 0xFFFF: the caller's quota) and CPU use are charged
+    /// to the caller's quotas (MC-3.13), ending with the caller.
+    begin-helper: func(helper: string<128>, args: string<1024>, memory-mib: u16) -> result<u32, error>;
+    /// Caps the CPU time of the helper `session` starts to `budget-us` microseconds per `period-us` (>= 10 000, or 0 for
+    /// no extra cap beyond the caller's own budget; `invalid` on a `begin` session or out-of-range period) (1.14, 264-KRN-0358).
+    limit-cpu: func(session: u32, budget-us: u32, period-us: u32) -> result<_, error>;
+    /// The verified identity of live task `pid` started by the loader: `<package>/<helper>` lowercased for an installed
+    /// package's program or helper, `<name>` lowercased for a boot-disk program, or `not-found` (1.14, 264-KRN-0358).
+    program-of: func(pid: u64) -> result<string<64>, error>;
 }

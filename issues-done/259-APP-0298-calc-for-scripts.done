@@ -1,0 +1,41 @@
+# 259-APP-0298 — `calc` for scripts, without a screen — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.5, MC-12.3
+
+The tenth step of [259](../issues/259-spreadsheet.md) and item 6 of its plan, after [Excel workbooks](259-APP-0297-excel-workbooks.done).
+
+## Problem
+
+A script could not take a number out of a table or turn one kind of file into another: `calc` had a screen and nothing else.
+
+## Plan
+
+- `calc FILE --line …` runs without a screen, as `clock --line` does: values of cells, ranges, names and formulas, the sheets' names, a sheet as CSV, the book as another kind of file.
+- An error in a cell is seen by the exit code, so that a script stops.
+- `capture` in `msh` gives a script only what the program printed.
+
+The plan of 259 had `calc --eval <file> <cell>`. The file comes first instead, since a program is lent the directory of its first word, and `--line` is the word that runs a program here without a screen.
+
+## Acceptance criteria
+
+- Values are exact and written in one way, whatever the cell's format and the user's decimal comma.
+- What cannot be done is said and gives another exit code than an error in a cell.
+- Nothing a file cannot keep is lost in silence when a book is converted.
+
+## Resolution
+
+- **The words** (`calc/src/script.rs`): cells, ranges, names and `=formulas`; `--sheet NAME`, `--sheets`, `--to csv`, `--to tsv`, `--to FILE`. Spaces go in double quotes, or in the single ones of a sheet's name.
+- **Values** are written as CSV has them, now by one function for both: all digits with a point, days as `2026-12-24`. The value of a formula is a day where the same formula typed into a cell would be shown as one.
+- **`--to FILE`** writes the kind the name says and lists what is not in it, both what the read file had and `calc` has not, and what the new kind has no place for. The file that is read is never the one written.
+- **Exit codes:** 0; 1 for an error among the values; 2 with `ERROR: …` for a file that is not there, a wrong word or a wrong formula.
+- **`capture` in `msh`** had the shell's own `STARTED PID=…` line in a program's text. It is not there now (`shell/src/main.rs`, `captured`).
+- **Found on the way, `calc`'s clock was 30 years late.** The system's clock counts days from 2000-01-01, and `calc` took them for days from 1970: `TODAY()` and `NOW()` gave a day of 1996, formats by "today" went by it, and so did the dates inside saved files. No test had looked at the day itself. `calc_script_check` now compares `TODAY()` and the date inside a saved `.ods` with the host's.
+- **Found on the way, a large sheet ends the program.** A workbook of 100 000 rows and 400 000 cells, which takes 35 MiB on the host, stops `calc` in the system with `memory allocation of 592 bytes failed`: a program's heap gives small objects 12 MiB in all, whatever memory the program asked for (`MAX_ARENAS` in `libmind/src/heap.rs`). It is not mended here; see 259's Progress.
+- **The checks of `sshc` and `telnet`** read the terminal's size before its line was whole (KRN's request of 2026-12-24): `VM.logged` waits for the end of the line when asked to.
+
+**Tests:**
+- `tests/calc_screen_host.rs`: 23 pass, one new: 25 lines of words and 14 wrong ones, values of all kinds, names, whole columns, other sheets, errors. `tests/calc_host.rs`: 25, one new. `tests/calc_files_host.rs`: 22 and one run by hand. `tests/script_host.rs`: 7, `tests/shell_host.rs`: 52. All on acc-1.
+- Both architectures build without warnings (`calc` 2 621 672 bytes on x86-64 and 2 377 728 on AArch64).
+- `calc_script_check` of the QEMU suite `edit`: cells, a range and a formula of a saved workbook, a sheet sent to a file with `>` and compared on the host byte for byte, LibreOffice's workbook made CSV with what is not in it, a workbook made `.ods` and read again, a script that takes a value with `capture`, and one stopped by an error in a cell. The suites `edit`, `shell` and `telnet` ran here whole on 2026-12-24 (x86-64, 4 CPUs, no KVM), with this `calc` and `shell` in the image of 3b8c6d65a: exit 0 each.
+
+**Not checked:** a real machine; AArch64 in QEMU; the changed wait of `sshc_first` against an SSH server, as there is none where the suites ran.

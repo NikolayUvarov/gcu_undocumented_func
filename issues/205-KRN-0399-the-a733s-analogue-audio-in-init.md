@@ -35,5 +35,5 @@ MOB's request (`KRN/2026-12-16T1230Z-MOB-a733-audio-twi7-and-i2s4-in-init.md`, f
 ## Related
 
 - 205-DRV-0156: the back end and the codec.
-- [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.md): the second `sunxi_i2c` instance.
+- [205-KRN-0389](../issues-done/205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.done): the second `sunxi_i2c` instance.
 - [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done): the lines above SPI 15, in `main` since round 246.

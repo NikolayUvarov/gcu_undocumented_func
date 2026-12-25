@@ -1,0 +1,32 @@
+# 268-APP-0266 — Chained Ogg files play to their end — done
+
+**Type:** feature · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-11.4, MC-11.11
+
+## Problem
+
+An Ogg file may hold whole streams one after another (RFC 3533 section 4, "chaining"): files put together, or a recorded radio stream with a stream for each title. `play` played the first and stopped there without a word.
+
+## Plan
+
+- **`mind::ogg`** ends a stream where the next one begins, also when both have one serial number, and finds the next one's place (`next_link`).
+- **`play`** plays all streams of the first one's rate as one file: one length, one bar, and seeking over all. One decoder is open at a time, in the same 8 MiB (MC-11.4). Vorbis and Opus may follow each other.
+- **Each stream has its own title, level and cover**, which change on the screen when it is heard.
+- **What cannot be played is counted, not passed over in silence** (MC-11.11): a stream of another rate, a damaged one, and those after the first 1000.
+
+## Acceptance criteria
+
+- `tests/play_host.rs`: chains of Vorbis, of Opus and of both give the sound of their parts one after another, sample for sample; a seek into any stream gives what that stream alone gives; each has its own title and level; a stream of another rate, a damaged one and one of an unknown codec are left out; files cut or changed anywhere do not panic.
+- In QEMU: a file of two streams plays both with no underrun.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, in `libmind/src/ogg.rs`, `vorbis.rs` and `opus_ogg.rs`, and in `play/src/source.rs` (`Chain`), `stream.rs` and `main.rs`. What FFmpeg does with such files is in [knowledge/35](../knowledge/35-vorbis-decoding.md).
+
+**The checks** (this track's container, 2026-12-23):
+- `tests/play_host.rs`, `vorbis_host.rs` and `opus_host.rs` pass.
+- `play` builds for x86-64 and AArch64 with no warnings.
+- In QEMU (TCG, x86-64, HD Audio): a file of two Ogg Vorbis streams of 1.5 s plays to 0:03 with no underrun, and the log names each stream as it is heard.
+
+**Not checked:** a real recording of a radio stream, AArch64 in QEMU, and a real machine.
+
+**Limits.** Streams of different rates in one file are not joined. N and P go to the next and the previous file, not the stream. A file whose first stream cannot be read is refused whole.

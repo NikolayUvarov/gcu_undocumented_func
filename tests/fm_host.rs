@@ -16,10 +16,22 @@ mod tui;
 mod mask;
 #[path = "../libmind/src/pattern.rs"]
 mod pattern;
+#[path = "../libmind/src/fs/volumes.rs"]
+mod fs;
+#[path = "../libmind/src/chooser.rs"]
+mod chooser;
 #[path = "../edit/src/buffer.rs"]
 mod buffer;
+#[path = "../edit/src/document.rs"]
+mod document;
 #[path = "../edit/src/editor.rs"]
 mod editor;
+#[path = "../edit/src/across.rs"]
+mod across;
+#[path = "../edit/src/find.rs"]
+mod find;
+#[path = "../libmind/src/regex.rs"]
+mod regex;
 #[path = "../fm/src/panel.rs"]
 mod panel;
 #[path = "../fm/src/fm.rs"]
@@ -336,7 +348,44 @@ fn navigation_open_run_and_view() {
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(!fm.viewing() && fm.notice.as_deref() == Some("Type msh /quick.msh in the shell"), "{:?}", fm.notice);
     disk.shell = true;
+    // A sound and a playlist are play's (268-APP-0259), a name with spaces as it is.
+    disk.runs.clear();
+    disk.args.clear();
+    for name in ["My Song.FLAC", "list.m3u8"] {
+        disk.add_file(name, b"");
+        fm.key(ctrl('r'), &mut disk);
+        fm.panels[0].arrange(Some(name));
+        fm.key(code(KEY_ENTER), &mut disk);
+        assert!(!fm.viewing(), "{}", name);
+    }
+    assert_eq!((disk.runs.as_slice(), disk.args.as_slice()), (&["play".to_string(), "play".to_string()][..], &["My Song.FLAC".to_string(), "list.m3u8".to_string()][..]));
+    assert!(fm.notice.as_deref().unwrap().contains("Started play as PID 42"), "{:?}", fm.notice);
+    // A text is read's (266-APP-0274); a file of no such kind is viewed here.
     fm.panels[0].arrange(Some("readme.txt"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!fm.viewing());
+    assert_eq!((disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (Some("read"), Some("readme.txt")));
+    for (name, is) in [("Книга.FB2", true), ("a.fb2.zip", true), ("a.fbz", true), ("a.zip", false), ("fb2.zip", false), (".txt", false)] {
+        assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_text(), is, "{}", name);
+    }
+    // A picture or a video is gallery's (267-APP-0281, 267-APP-0283).
+    disk.add_file("IMG 1.JPG", b"");
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("IMG 1.JPG"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("gallery"), Some("IMG 1.JPG")));
+    for (name, is) in [("a.jpeg", true), ("a.png", true), ("a.BMP", true), ("a.avi", true), ("a.gif", false), (".png", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_picture(), is, "{}", name); }
+    // A table is calc's (259-APP-0291).
+    disk.add_file("Costs.ODS", b"");
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("Costs.ODS"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("calc"), Some("Costs.ODS")));
+    for (name, is) in [("a.csv", true), ("a.tsv", true), ("a.xlsx", true), ("a.XLSM", true), ("a.xls", false), (".ods", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_table(), is, "{}", name); }
+    let text = disk.files.iter().find(|f| f.0 == "readme.txt").unwrap().1.borrow().clone();
+    disk.add_file("readme.md", &text);
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("readme.md"));
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(fm.viewing());
     assert!(fm.status().contains("VIEW=1 "), "{}", fm.status());
@@ -589,11 +638,11 @@ fn command_line_and_hidden_panels() {
     typed(&mut fm, &mut disk, "edit ram:new.txt");
     fm.key(code(KEY_ENTER), &mut disk);
     assert!(fm.status().starts_with("EDITOR "), "{}", fm.status());
-    assert!(!fm.editor.as_ref().unwrap().read_only);
+    assert!(!fm.editor.as_ref().unwrap().file().read_only);
     fm.key(f(10), &mut disk);
     typed(&mut fm, &mut disk, "edit readme.txt");
     fm.key(code(KEY_ENTER), &mut disk);
-    assert!(fm.editor.as_ref().unwrap().read_only, "an existing file keeps its protection");
+    assert!(fm.editor.as_ref().unwrap().file().read_only, "an existing file keeps its protection");
     fm.key(f(10), &mut disk);
     typed(&mut fm, &mut disk, "edit docs");
     fm.key(code(KEY_ENTER), &mut disk);
@@ -991,6 +1040,28 @@ fn built_in_editor() {
     assert!(fm.editor.is_none());
     assert_eq!(disk.file("ram:notes/new.txt").unwrap(), b"Hello");
     assert_eq!(fm.panels[0].current().unwrap().name, "new.txt");
+    // Another file beside the one shown, and one of another volume; saving them all on the way out (257-APP-0285).
+    fm.key(f(4), &mut disk);
+    typed(&mut fm, &mut disk, ">");
+    fm.key(f(3), &mut disk);
+    let screen = draw(&mut fm, 100, 30);
+    assert!(screen.iter().any(|l| l.contains("Open: ram:notes")) && screen.iter().any(|l| l.contains(" ../")) && screen.iter().any(|l| l.contains(" todo.txt")), "{screen:#?}");
+    typed(&mut fm, &mut disk, "todo");
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().contains("BYTES=37") && fm.status().ends_with("FILE=2/2"), "{}", fm.status());
+    typed(&mut fm, &mut disk, ">");
+    fm.key(f(3), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!draw(&mut fm, 100, 30).iter().any(|l| l.contains(" ../")), "a volume's top");
+    typed(&mut fm, &mut disk, "log:x.txt");
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().ends_with("FILE=3/3"), "{}", fm.status());
+    fm.key(f(10), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.editor.is_some(), "the other changed file is asked about");
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.editor.is_none());
+    assert_eq!((disk.file("ram:notes/new.txt").unwrap(), disk.file("ram:notes/todo.txt").unwrap()), (b">Hello".to_vec(), ">купить хлеб\nи молоко".as_bytes().to_vec()));
     // A boot file opens read-only.
     fm.load(0, "", Some("readme.txt"), &mut disk);
     fm.key(f(4), &mut disk);
@@ -1439,13 +1510,13 @@ fn the_system_clipboard_in_fms_editor_and_command_line() {
     typed(&mut fm, &mut disk, "hello");
     fm.key(ctrl('a'), &mut disk);
     fm.key(ctrl('c'), &mut disk);
-    let text = fm.editor.as_ref().unwrap().buffer.text();
+    let text = fm.editor.as_ref().unwrap().file().buffer.text();
     assert_eq!(disk.clip.as_deref(), Some(&text[..]), "copied to the clipboard");
     disk.clip = Some("Жук".as_bytes().to_vec());
     fm.key(ctrl('x'), &mut disk);
     assert_eq!(disk.clip.as_deref(), Some(&text[..]), "cut: the text to the clipboard");
     fm.key(ctrl('v'), &mut disk);
-    assert_eq!(fm.editor.as_ref().unwrap().buffer.text(), text, "pasted back from it");
+    assert_eq!(fm.editor.as_ref().unwrap().file().buffer.text(), text, "pasted back from it");
     // Without a clipboard: the editor's own copy, and nothing on the command line.
     let mut plain = Mem::sample();
     let mut window = vec![0u8; 4096];
@@ -1455,4 +1526,47 @@ fn the_system_clipboard_in_fms_editor_and_command_line() {
     assert!(fm.command.is_empty());
     fm.edit("ram:clip.txt", true, &mut plain);
     assert!(!fm.editor.as_ref().unwrap().system);
+}
+
+#[test]
+fn files_searched_from_the_editor() {
+    // 257-APP-0287: Shift+F3 in fm's editor searches the files of a directory, on every volume fm reads.
+    let mut disk = Mem::sample();
+    disk.dirs.push("ram:notes".into());
+    disk.add_file("ram:notes/a.txt", b"one\ntwo old\n");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.load(0, "docs", Some("notes.txt"), &mut disk);
+    fm.key(f(4), &mut disk);
+    fm.key(shift_f(3), &mut disk);
+    typed(&mut fm, &mut disk, "OLD");
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.busy(), "{}", fm.status());
+    run(&mut fm, &mut disk);
+    assert!(fm.status().contains("DIALOG=FOUND") && fm.status().contains("PLACE=1/1 SEARCHED=2 STATE=DONE"), "{}", fm.status());
+    assert!(screen_has(&draw(&mut fm, 100, 30), " old/notes.md:1: old"));
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert_eq!((fm.editor.as_ref().unwrap().file().path.as_str(), fm.editor.as_ref().unwrap().file().selection()), ("docs/old/notes.md", Some((0, 3))));
+    // Another volume, its directory typed; then the whole of it.
+    for (dir, place) in [("ram:notes", " a.txt:2: two old"), ("ram:", " notes/a.txt:2: two old"), ("ram:/", " notes/a.txt:2: two old"), ("A:/docs/old", " notes.md:1: old")] {
+        fm.key(shift_f(3), &mut disk);
+        fm.key(code(KEY_TAB), &mut disk);
+        fm.key(code(KEY_TAB), &mut disk);
+        clear_line(&mut fm, &mut disk);
+        typed(&mut fm, &mut disk, dir);
+        fm.key(code(KEY_ENTER), &mut disk);
+        run(&mut fm, &mut disk);
+        assert!(screen_has(&draw(&mut fm, 100, 30), place), "{}: {:#?}", dir, draw(&mut fm, 100, 30));
+        fm.key(code(KEY_ESC), &mut disk);
+    }
+    // The boot disk whole: everything fm lists there.
+    fm.key(shift_f(3), &mut disk);
+    fm.key(code(KEY_TAB), &mut disk);
+    fm.key(code(KEY_TAB), &mut disk);
+    clear_line(&mut fm, &mut disk);
+    typed(&mut fm, &mut disk, "/");
+    fm.key(code(KEY_ENTER), &mut disk);
+    run(&mut fm, &mut disk);
+    let screen = draw(&mut fm, 100, 30);
+    assert!(screen_has(&screen, " docs/old/notes.md:1: old") && screen_has(&screen, "1 line in 1 of "), "{:#?}", screen);
 }

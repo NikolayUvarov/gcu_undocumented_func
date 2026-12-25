@@ -1,0 +1,50 @@
+# 267-APP-0284 — JPEGs decoded twice as fast or more — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-11.3, MC-12.1, MC-12.2
+
+Follows [267-APP-0283](267-APP-0283-gallery-plays-videos.done), whose player passes over the frames that come due while one is decoded.
+
+## Problem
+
+A Motion JPEG frame of 1920 × 1080 took 34 ms to decode and 48 ms with its shrinking to the screen, on one core of a 2.1 GHz Xeon. At 30 frames a second there are 33 ms for each, so `gallery` passed over every other frame of a phone's or a camera's video. The decoder read its codes a bit at a time and worked out every coefficient, chroma sample and mean in full.
+
+## Plan
+
+Make `mind::jpegdec` and the shrinking in `mind::picture` faster without a change of a single pixel, and without vector code, which programs for x86-64 do not have here.
+
+## Acceptance criteria
+
+- The same pixels and the same refusals as before, on whole and damaged pictures.
+- The times before and after, with the configuration they hold for.
+- The existing tests of everything that uses the decoder pass.
+
+## Resolution
+
+**`mind::jpegdec`:**
+- 64 bits of the data are held instead of 32, taken four bytes at once where none is `0xFF`;
+- a code is looked up by its next nine bits; the few longer ones are read as before;
+- the inverse DCT passes the columns and rows that have nothing but their first coefficient;
+- a chroma sample's part of the colour is worked out once for the one or two pixels it is for.
+
+**`mind::picture`:**
+- the pixels of a dot are summed as one stretch of the row, their three channels in one word;
+- a mean is a multiplication, exact for up to 65 535 pixels a dot; above that it is a division, as before;
+- a picture that is not shrunk is copied.
+
+**Times**, medians of 12 frames of ffmpeg's `testsrc2` with noise (4:2:0), on the host, one core of a 2.1 GHz Xeon, `opt-level = 3` without vector code. Repeated runs differ by a fifth:
+
+| Frame | JPEG alone, before | now | with the shrinking to a screen, before | now |
+|---|---|---|---|---|
+| 640 × 480 | 5 ms | 2.6 ms | 7 ms | 3 ms |
+| 1280 × 720 | 16 ms | 7 ms | 21 to 24 ms | 9 to 13 ms |
+| 1920 × 1080 | 34 ms | 16 ms | 45 to 48 ms | 28 ms |
+
+**Tests:**
+- the old and the new code side by side on the host, with checks of overflow: 20 pictures and their copies damaged at random, read whole, progressive, by an eighth and shrunk to random sizes. 18 274 were decoded to the same pixels, 136 076 refused with the same words. The old code is not kept, so this comparison is not among the repository's tests;
+- a new host test in `tests/play_host.rs`: a picture 16 384 pixels wide shrunk to 1 to 16 384 dots, each against the mean of its pixels. The first draft's sums overflowed there, and the comparison above, whose pictures are narrower, had not shown it;
+- host: `image` 13, `progressive` 4, `play` 32, `gallery` 13, `movie` 5, `video` 8, `camera` 18, `wm` 95 and `read` 42 passed;
+- QEMU x86-64, with the six programs that decode JPEGs (`gallery`, `camera`, `wm`, `video_gw`, `play`, `read`) built anew: `gallery_check`, `gallery_film_check` and `camera_app_check` of the `edit` suite, and the suites `cameras`, `wm` (with the test disk of 000-KRN-0432) and `audio`. The rest of the `edit` suite, with `read`'s checks, was not run;
+- in `gallery_film_check` 4 of 16 frames were passed over; there the copy to the screen takes the time, not the decoding ([267-APP-0283](267-APP-0283-gallery-plays-videos.done));
+- the six programs build for x86-64 and AArch64.
+
+Not run: a real machine, so no times on an A733 or in the system.

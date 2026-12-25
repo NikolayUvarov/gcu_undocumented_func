@@ -1,0 +1,46 @@
+# 267-APP-0282 — `camera` as an application: photo and video modes, a shutter, a timer, JPEG photos — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-12.1, MC-12.3
+
+The second step of [267](../issues/267-camera-and-gallery.md): the camera application on the synthetic source.
+
+## Problem
+
+`camera` (158) shows the stream and takes its file names on the command line. It has no shutter, no timer, no modes for photos and videos, and no JPEG photos.
+
+## Plan
+
+- **`camera` without a file is an application:** the picture, a shutter with a self-timer, photo and video modes, the camera and its size, by keys and by presses.
+- **Files by date and time** in `data/photos` and `data/videos`, each with a `.json` beside it, and EXIF in the JPEG.
+- **Its rights:** those two directories, and no other files.
+- **A video cut before its end** is made whole at the next start.
+- The command line for scripts (`-s`, `-t`, `-f`, `-p`, `-x`) stays as it is.
+
+## Acceptance criteria
+
+- Host tests: names, the `.json`, EXIF read back, the size chosen, the picture's place, an AVI repaired.
+- In QEMU, on the synthetic source: photos taken by the keys, the timer and a press, found in `gallery` and compared with the pattern's own frame; a photo thrown away and put back with its `.json`; a video taken; one cut by the end of the program and made whole.
+- Documentation in both languages.
+
+## Resolution
+
+- **`camera/src/app.rs`** is the application. What the command line shares with it is in modules of its own: `stream.rs` (the cameras, their modes and the buffer), `recording.rs` (frames and sound into AVI files), `repair.rs`, `place.rs` (where the picture lies), and `shots.rs` (names, the size chosen, EXIF, the `.json`, the lines on the screen). The canvas is `gallery`'s, the buttons are `play`'s, the names by date are `rec`'s.
+- **What it does, its keys and its limits:** [docs/tools](../docs/tools/README.md), section 4.12.
+- **`gallery`** takes a photo's `.json` along into the trash, back, to a new name and away for good.
+- **Differences from before:**
+  - without `-m`, `-z` or `-r` it opens the largest picture the camera offers, and not 320 × 240 at 10 frames a second. A still and a recording from the command line keep that default;
+  - a frame larger than the screen shown at its own size is cut, where it was squeezed before;
+  - a frame counts as on the rate when it is within a microsecond of it: the gateway rounds its times, and at 30 frames a second no stream of more than a frame passed before;
+  - `camera` no longer opens a gateway of `video.wit` 1.0.
+- **Videos have sound**, a part of 267's fifth step: the recording of [205-APP-0196](../issues/205-APP-0196-the-recorders-media-path.md).
+- **Tests:**
+  - host: `camera` 18, `jpeg` 6, `gallery` 11 passed;
+  - QEMU x86-64: `camera_app_check` of the `edit` suite, three runs; the suites `cameras`, `vfs` and `wm`, the last two with the test disk of 000-KRN-0432 (96 MiB), which this branch gets with `main`: on the 60 MiB one `vfs` ends for lack of space before it comes to `camera`. The rest of the `edit` suite was not run;
+  - `camera`, `gallery` and `record` build for x86-64 and AArch64.
+
+**Not done, and named so** (left in 267):
+- exposure, white balance, focus and zoom: `video.wit` has no such calls;
+- playing the videos (step 3);
+- on a phone's screen the buttons are as small as on a monitor.
+
+Not run: a real camera, a machine with a microphone, a finger, a real power cut (the program was killed instead), AArch64 in QEMU.

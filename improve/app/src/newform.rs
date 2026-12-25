@@ -5,6 +5,7 @@
 use crate::form::{self, Error, Kind, Visibility};
 use crate::keys::{Code, Key};
 use crate::tui::{Grid, Rect, Theme};
+use crate::window::Target;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -115,8 +116,9 @@ impl Form {
         Ok(form)
     }
 
-    /// The form drawn in `body`; the cursor, in the title or the text being typed.
-    pub fn draw(&self, grid: &mut Grid, body: Rect, theme: &Theme) -> Option<(usize, usize)> {
+    /// The form drawn in `body`; the cursor, in the title or the text being typed. Each field's rows are a place to tap
+    /// in `targets`, and over them a choice's arrows and value, Submit and Drop (100003-APP-0202, item 3).
+    pub fn draw(&self, grid: &mut Grid, body: Rect, theme: &Theme, targets: &mut Vec<(Rect, Target)>) -> Option<(usize, usize)> {
         let (x0, w) = (body.x, body.w);
         if w < 8 || body.h < 6 { return None; }
         // A label column, or labels above their values when the window is narrow (a phone upright).
@@ -131,21 +133,31 @@ impl Form {
             grid.text_max(x0 + 1, *y, text, w.saturating_sub(1), if self.field == f { theme.header } else { theme.dim });
             if narrow { *y += 1; }
         };
-        // The kind and the visibility: a choice between arrows.
-        let choice = |grid: &mut Grid, y: usize, value: &str, f: Field| {
+        // The kind and the visibility: a choice between arrows; a tap on `<` turns it back, on the rest on.
+        let choice = |grid: &mut Grid, targets: &mut Vec<(Rect, Target)>, y: usize, value: &str, f: Field| {
             let text = format!("< {value} >");
-            grid.fill(Rect::new(value_x, y, text.chars().count().min(value_w), 1), ' ', style(f));
+            let len = text.chars().count().min(value_w);
+            grid.fill(Rect::new(value_x, y, len, 1), ' ', style(f));
             grid.text_max(value_x, y, &text, value_w, style(f));
+            targets.push((Rect::new(value_x, y, len, 1), Target::Turn(f, true)));
+            targets.push((Rect::new(value_x, y, 1, 1), Target::Turn(f, false)));
         };
+        // A field's rows, from its label to its value's last.
+        let rows = |targets: &mut Vec<(Rect, Target)>, from: usize, to: usize, f: Field| targets.push((Rect::new(x0, from, w, to + 1 - from), Target::Field(f)));
+        let from = y;
         label(grid, &mut y, "Kind", Field::Kind);
-        choice(grid, y, self.kind.name(), Field::Kind);
+        rows(targets, from, y, Field::Kind);
+        choice(grid, targets, y, self.kind.name(), Field::Kind);
         y += 1;
+        let from = y;
         label(grid, &mut y, "Title", Field::Title);
+        rows(targets, from, y, Field::Title);
         let shown: String = self.title.chars().skip(self.title.chars().count().saturating_sub(value_w - 1)).collect();
         grid.fill(Rect::new(value_x, y, value_w, 1), ' ', if self.field == Field::Title { theme.input } else { theme.status });
         let end = grid.text_max(value_x, y, &shown, value_w, if self.field == Field::Title { theme.input } else { theme.status });
         if self.field == Field::Title { cursor = Some((value_x + end.min(value_w - 1), y)); }
         y += 1;
+        let from = y;
         label(grid, &mut y, "Text", Field::Text);
         // The text's last lines that fit, wrapped to the value's width.
         let rows_left = (body.y + body.h).saturating_sub(y + if narrow { 4 } else { 3 }).max(1);
@@ -159,13 +171,18 @@ impl Form {
             if self.field == Field::Text && first + i == wrapped.len() - 1 { cursor = Some((value_x + end.min(value_w - 1), y + i)); }
         }
         y += rows_left;
+        rows(targets, from, y - 1, Field::Text);
+        let from = y;
         label(grid, &mut y, "Visibility", Field::Visibility);
-        choice(grid, y, self.visibility.name(), Field::Visibility);
+        rows(targets, from, y, Field::Visibility);
+        choice(grid, targets, y, self.visibility.name(), Field::Visibility);
         y += 1;
         if y < body.y + body.h {
-            let submit = "[ Submit ]";
+            let (submit, drop) = ("[ Submit ]", "[ Drop ]");
             grid.text_max(value_x, y, submit, value_w, style(Field::Submit));
-            grid.text_max(value_x + submit.len() + 2, y, "[ Drop ]", value_w.saturating_sub(submit.len() + 2), style(Field::Drop));
+            grid.text_max(value_x + submit.len() + 2, y, drop, value_w.saturating_sub(submit.len() + 2), style(Field::Drop));
+            targets.push((Rect::new(value_x, y, submit.len(), 1), Target::Field(Field::Submit)));
+            targets.push((Rect::new(value_x + submit.len() + 2, y, drop.len(), 1), Target::Field(Field::Drop)));
         }
         cursor
     }

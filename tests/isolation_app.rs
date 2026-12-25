@@ -34,20 +34,20 @@ unsafe fn sleep(mb: *mut SyscallMailbox, ms: usize) {
 }
 const SECONDS: usize = 1000 << abi::IPC_TIMEOUT_SHIFT; // a timeout in IPC's arg2 (issue 172)
 // Starts a copy of this program through loader with `endpoint` (write/grant) in its INIT slot: a launch session of
-// idl/loader.wit 1.1, encoded by hand (begin(name, args) in a buffer, grant(session, slot, cap), commit(session)).
+// idl/loader.wit 2.0, encoded by hand (begin(name, args) in a buffer, grant(session, slot, cap), commit(session)).
 unsafe fn spawn_child(mb: *mut SyscallMailbox, endpoint: usize) {
     let page = call(mb, abi::SYSCALL_ALLOC, 4096, 0);
     core::ptr::write_volatile(page as *mut [u8; 8], [4, 0, b'a', b'p', b'p', b'2', 0, 0]);
     let shared = call(mb, abi::SYSCALL_MEM_SHARE, page, 0);
-    let begun = ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [shared, 0, 3 | 1 << 8 | 8 << 16, 0]) == 0 && (*mb).msg[2] == 4 << 16;
+    let begun = ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [shared, 0, 3 | 2 << 8 | 8 << 16, 0]) == 0 && (*mb).msg[2] == 4 << 16;
     call(mb, abi::SYSCALL_CAP_REVOKE, shared, 0); call(mb, abi::SYSCALL_CAP_DROP, shared, 0);
     let session = core::ptr::read_volatile(page as *const u32) as usize;
     call(mb, abi::SYSCALL_FREE, page, 0);
     if !begun { fail(); }
     let rights = (abi::CAP_WRITE | abi::CAP_GRANT) as usize;
-    if ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [endpoint, rights, 4 | 1 << 8 | session << 16 | abi::SLOT_INIT << 48, 0]) != 0
+    if ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [endpoint, rights, 4 | 2 << 8 | session << 16 | abi::SLOT_INIT << 48, 0]) != 0
         || (*mb).msg[2] != 0 { fail(); }
-    if ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [0, 0, 5 | 1 << 8 | session << 16, 0]) != 0 || (*mb).msg[2] & 0xFF != 0 { fail(); }
+    if ipc(mb, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0, [0, 0, 5 | 2 << 8 | session << 16, 0]) != 0 || (*mb).msg[2] & 0xFF != 0 { fail(); }
 }
 // A child's first call: its reply carries the mode (and maybe a capability, received in slot 2).
 unsafe fn child(mb: *mut SyscallMailbox) {
@@ -131,9 +131,15 @@ unsafe fn print_number(mb: *mut SyscallMailbox, mut value: usize) {
 
 // The request note `mind::request!` writes: a block store client that may only get (REQUEST_BLOCKSTORE_READ, 300-KRN-0024)
 // and the shell's lifecycle client (REQUEST_LIFECYCLE), which may not restart the machine (351-KRN-0022).
+#[repr(C, align(4))]
+struct Note([u8; 40]);
 #[used]
 #[link_section = ".mind_request"]
-static MIND_REQUEST: [u8; 20] = [b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'2', 8, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+static MIND_REQUEST: Note = Note([
+    5, 0, 0, 0, 20, 0, 0, 0, 1, 0, 0, 0,
+    b'M', b'I', b'N', b'D', 0, 0, 0, 0,
+    b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'2', 8, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]);
 
 #[no_mangle]
 #[link_section = ".text._start"]
@@ -339,11 +345,12 @@ pub extern "sysv64" fn _start(info: &abi::BootInfo, mb: *mut SyscallMailbox) {
                     asm!("ud2", options(noreturn));
                 }
                 // MIND IDL v0.2: loader rejects buffer calls with a length past the bound or the buffer, or without a buffer.
-                let page = call(mb, abi::SYSCALL_ALLOC, 4096, 0);
+                // A client of loader.wit 1.x is told so by its version (2.0, 000-KRN-0433).
+                let page = call(mb, abi::SYSCALL_ALLOC, 8192, 0);
                 let buffer = call(mb, abi::SYSCALL_MEM_SHARE, page, 0);
                 core::ptr::write_volatile(page as *mut [u8; 4], [0x88, 0x13, b'a', b'b']); // a name of 5000 bytes
                 let loader = |word: usize, cap: usize| { let raw = mb; (*raw).msg = [cap, 0, word, 0]; if call(raw, abi::SYSCALL_IPC_CALL, abi::SLOT_LOADER, 0) != 0 { usize::MAX } else { (*raw).msg[2] & 0xFF } };
-                if loader(2 | 1 << 8 | 10 << 16, buffer) != 0x80 || loader(1 | 1 << 8 | 8192 << 16, buffer) != 0x80 || loader(1 | 1 << 8, 0) != 0x80 || loader(1 | 1 << 8, buffer) != 0 {
+                if loader(2 | 2 << 8 | 10 << 16, buffer) != 0x80 || loader(1 | 2 << 8 | 16384 << 16, buffer) != 0x80 || loader(1 | 2 << 8, 0) != 0x80 || loader(1 | 1 << 8, buffer) != 0x81 || loader(1 | 2 << 8, buffer) != 0 {
                     fail();
                 }
                 call(mb, abi::SYSCALL_CAP_DROP, buffer, 0); call(mb, abi::SYSCALL_FREE, page, 0);

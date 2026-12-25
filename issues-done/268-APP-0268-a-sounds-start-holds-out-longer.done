@@ -1,0 +1,37 @@
+# 268-APP-0268 — A sound's start holds out against a late turn — done
+
+**Type:** fault · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-11.4, MC-12.1
+
+## Problem
+
+On 2026-12-23 one run of the `audio` suite failed: `play` counted 2 underruns in a file of 0.6 s (HD Audio, QEMU TCG), and three runs after it counted none. `play` made four buffers (85 ms) before the first write and filled the queue to 400 ms after it. A machine that is busy gives the program its next turn later than that. After an underrun it was worse: one buffer (21 ms) was enough for the next write, so a second underrun followed easily.
+
+## Plan
+
+- Eight buffers (171 ms) are made and written at once whenever nothing is queued: at a start, after a seek or a pause, and after an underrun.
+- The same file is played many times in QEMU with the container's processors kept busy, by the program before the change and by the one after it.
+
+## Acceptance criteria
+
+- The failure is reproduced before the change, and does not come back after it under the same load.
+- The player's check in the `audio` suite passes with its criteria unchanged.
+
+## Resolution
+
+Done on 2026-12-23 on `claude/wizardly-franklin-kec1a9`, in `play/src/main.rs` (`PRIME`, `Output::write`).
+
+**Measured** in this track's container (4 processors, QEMU TCG with 4 CPUs, HD Audio): the 0.6 s file played 20 times in a boot, while Python loops kept the container busy.
+
+| Loops | Before the change: runs with an underrun | After it |
+|---|---|---|
+| none | 0 of 20 | 0 of 5 |
+| 4 | 2 of 20 | 0 of 20 |
+| 8 | 5 of 40, two of them with 2 underruns | 0 of 60 |
+
+Boots with 12 loops, and one with 8, did not finish in the 150 s they were given, with either program, and are not counted. Under load it is 7 of 60 runs before and 0 of 80 after.
+
+**Not checked:** a real machine, and AArch64. A turn later than 171 ms still leaves a gap, and `play` still counts it.
+
+## Related
+
+[268-APP-0255](268-APP-0255-play-wav-and-flac.done) (the first write's four buffers), [knowledge/33](../knowledge/33-playing-music.md)

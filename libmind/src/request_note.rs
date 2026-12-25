@@ -25,6 +25,11 @@ pub mod more {
     use super::More;
     /// A copy of the shell's `effector_gw` client badged `BADGE_BENCH` in SLOT_BENCH: Effector's bench lines (100005-KRN-0416, for 100005-APP-0213).
     pub const BENCH: More = More(1);
+    // Bit 1 is 205-KRN-0429's microphone.
+    /// One worker of itself (`process::start_worker`), from the loader, out of the program's own memory quota and with what
+    /// the program hands it alone: for the parsing of what comes from outside (000-KRN-0448). The owner's line in
+    /// data/memory.conf gives one per CPU instead.
+    pub const WORKER: More = More(4);
 }
 
 /// Contents of the `.mind_request` section: magic, flags, memory quota, the second word (`REQUEST_NOTE` bytes).

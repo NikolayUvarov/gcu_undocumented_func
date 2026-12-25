@@ -1,0 +1,62 @@
+# 268-APP-0253 — `mind::flac`: a FLAC decoder of our own, bounded and checked — done
+
+**Type:** tools (`libmind`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-23) · **Blocked by:** — · **Roadmap:** G / [268](../issues/268-an-audio-player.md) · **Constitution:** MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.2
+
+## Problem
+
+[268](../issues/268-an-audio-player.md)'s first step plays WAV and FLAC. MIND Core has no FLAC decoder.
+
+The plan's rules for a decoder:
+- it is our own `no_std` code;
+- it gets the bytes of one file and a memory quota, and nothing else;
+- malformed frames are skipped and counted, never crash or overrun the quota.
+
+## Plan
+
+1. **`libmind/src/flac.rs`** (`mind::flac`, with `alloc`): RFC 9639, from bytes in memory.
+   - **The metadata:** STREAMINFO (it must come first), the Vorbis comments (`comment(name)`) and the picture (`picture()`: the front cover, type 3, when there is one). An ID3v2 tag before `fLaC` is passed.
+   - **The frames:**
+     - headers with every block-size and rate code, and the UTF-8-like frame or sample number;
+     - constant, verbatim, fixed (orders 0–4) and LPC (orders 1–32) subframes, with wasted bits;
+     - Rice partitions with 4- and 5-bit parameters and escapes;
+     - independent channels (1 to 8), and left/side, side/right and mid/side stereo;
+     - 4 to 32 bits a sample.
+   - **The memory:** the caller's quota. `memory(info)`, the working and output samples of STREAMINFO's longest block, is refused (`TooLarge`) above it. A frame longer than STREAMINFO's longest block, or with another number of channels, is a damaged frame.
+   - **A frame is used only when all its checks pass:**
+     - its header's CRC-8;
+     - every field in range;
+     - every predicted sample within its subframe's width, so that no later prediction can overflow;
+     - its CRC-16.
+
+     Otherwise it is skipped, counted in `skipped`, and the decoder looks for the next sync code. Bytes that begin no frame are counted in `junk`.
+   - **Seeking:** `seek(sample)` bisects the bytes by the frames' own sample numbers, then goes frame by frame to the frame that holds the sample.
+2. **Host tests,** `tests/flac_host.rs`, on a corpus made by FFmpeg 6.1.1's encoder (`tests/data/flac/make.sh`). Each file's STREAMINFO holds the MD5 of the encoder's input. The corpus:
+   - mono and stereo at 16 bits; all four stereo modes; fixed predictors only and no prediction;
+   - 24 bits at 96 kHz with LPC of order 32 and Rice partitions up to order 8;
+   - 32 bits; six channels; wasted bits (8-bit samples in 16);
+   - the rates 8, 11.025 and 12 kHz, and blocks of 192, 256 and 1000 samples;
+   - tags in Cyrillic and a front cover.
+
+## Acceptance criteria
+
+- Every file of the corpus decodes to the samples whose MD5 its STREAMINFO holds, with nothing skipped.
+- Tags and the cover are read; an ID3v2 tag before the stream is passed.
+- `seek` lands on the frame that holds a sample, and the samples from there on equal a whole decode's.
+- One damaged byte loses one frame, counted, and every other frame's samples are unchanged.
+- Malformed metadata and a quota too small are refused by name. Every truncation of a file, and random damage to five files (1500 streams), end without a panic, with the debug assertions (overflow checks) on.
+
+## Resolution
+
+`libmind/src/flac.rs` decodes FLAC as the plan says, and `tests/flac_host.rs` checks it on the corpus in `tests/data/flac/`. Run in this track's container (x86-64), 2026-12-23:
+- **Host tests:** 10 of 10 pass with the debug assertions on.
+- **The target build:** `shell` built for the OS's x86-64 target with `libmind`'s `alloc` feature, which compiles the module, with no warning.
+- **FFmpeg's decoder agrees:** for five 16-bit files of the corpus, `ffmpeg -f md5` of its decode equals STREAMINFO's MD5.
+- **Speed:** a minute of 16-bit stereo at 44.1 kHz decoded in 0.110 s on the host.
+
+Nothing was run on a board. What was learned about the format and about FFmpeg's encoder is in [knowledge/31](../knowledge/31-flac-decoding.md).
+
+## Related
+
+- [268](../issues/268-an-audio-player.md): the player, whose next steps are the resampler to 48 kHz and `play` itself.
+- [269](../issues/269-a-voice-recorder.md): the recorder's FLAC files, once an encoder is written beside this decoder.
+- RFC 9639, *Free Lossless Audio Codec (FLAC)*, 2024.

@@ -1,0 +1,42 @@
+# 266-APP-0280 — `read` shows DOC documents of Word 97 to 2003 — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-11.3, MC-11.4, MC-11.5, MC-12.1, MC-12.3
+
+The second half of the fourth stage of [266](../issues/266-a-reader-for-texts-and-books.md), after DOCX ([266-APP-0279](266-APP-0279-read-shows-docx-documents.done)).
+
+## Problem
+
+Twenty years of letters and papers are DOC files, a binary format of its own, and MIND Core has no program that shows one.
+
+## Plan
+
+- **The compound file:** its sectors, its directory and its streams.
+- **An adapter for DOC** that gives the same `Book`: the text from the table of pieces, the properties of paragraphs and characters, styles, lists, tables, notes, fields and pictures, written by the code that DOCX uses.
+- **Fields, macros and objects are named and never run** (MC-11.5). What cannot be read is refused by name.
+
+## Acceptance criteria
+
+- Host tests: styles, lists, tables, notes, links, fields, forms, drawings, sections, the pieces of a text, what is refused, random damage.
+- LibreOffice's test documents read, and their text compared with its own, with what is kept and what is lost named.
+- In QEMU: a document opened from `fm`, its lists, its table, a note, its contents, a picture, and an office file that is no text refused.
+
+## Resolution
+
+- **`read/src/compound.rs`** finds the streams of a compound file. A stream is a list of places in the file, so nothing is copied.
+- **`read/src/doc.rs`** goes through the text once, by its pieces, and says what each paragraph and run is. `making.rs`, `numbers.rs` and `documents.rs` do the rest, as for DOCX.
+- **What is not shown is said** in the bottom line and in the log, as for DOCX.
+- **Mended in DOCX on the way:**
+  - whether a page ends after a section is now taken from the next section, as ECMA-376 has it (17.6.22), and not from the one that ends;
+  - an encrypted document of Word 2007 is called encrypted, and not damaged.
+- **What was learned** is in [knowledge/47](../knowledge/47-doc-files.md); [knowledge/46](../knowledge/46-docx-files.md) is corrected.
+- **Tests:**
+  - `tests/read_host.rs`: 42, of them 6 new, on documents that `tests/word97.rs` writes; 5000 made or damaged at random in each run, 200 000 of another seed once, and 127 200 damaged copies of real ones once.
+  - All 338 files `.doc` and `.dot` of LibreOffice 24.2.7.2's tests: 291 read, 47 refused with a reason, none with a crash. Of the 291, 250 are of Word 97 to 2003, one is a DOCX, and 40 are shown as plain texts (39 of these are kept scrambled there, one is empty). Of 82 030 words of LibreOffice's own text 755 are not in `read`'s, and knowledge/47 says which. The files are not in the repository.
+  - `read_doc_check` in the `edit` suite, with `read`'s other four checks (QEMU x86-64, TCG); five real documents looked at there.
+  - `read` and `fm` build for AArch64.
+
+**Not done, and named so:**
+- What [266-APP-0279](266-APP-0279-read-shows-docx-documents.done) leaves out is left out here too: headers and footers, the words of comments, what was deleted, EMF and WMF pictures, and the indents of paragraphs.
+- Lists in the manner of Word 6, which some files of Word 97 kept, have no numbers.
+- Documents of Word 6, 95 and earlier are refused by name, and encrypted ones too.
+- Not run: AArch64 in QEMU, a real machine, a finger on a phone, the rest of the `edit` suite and the `wm`, `tablet` and `normal` suites on this image; the tests of SSH against OpenSSH in `scripts/host_tests.sh`, which need an `sshd` that this machine does not have, and those of its tests that come after them.

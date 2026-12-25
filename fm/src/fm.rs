@@ -2,6 +2,8 @@
 //! information, find, copy/move/mkdir/delete with progress, the menu and the key bar (docs/tools §4.1). The disk is
 //! reached through `Disk` (vfs_server in the system, memory in tests).
 use crate::panel::{VFS_ENTRY_ARCHIVE, VFS_ENTRY_HIDDEN, VFS_ENTRY_READ_ONLY, VFS_ENTRY_SYSTEM};
+use crate::buffer::Buffer;
+use crate::chooser::Entry as EditEntry;
 use crate::editor::{Editor, Outcome as EditOutcome};
 use crate::abi::{KEY_DOWN, KEY_F1, KEY_UP, POINTER_LEFT, POINTER_RIGHT};
 use crate::keys::{self, Code, Key};
@@ -110,6 +112,13 @@ impl Started {
     }
 }
 
+// What the editor's search across files reads (257-APP-0287).
+struct Searched<'a>(&'a mut dyn Disk);
+impl crate::across::Files for Searched<'_> {
+    fn list(&mut self, dir: &str) -> Result<Vec<EditEntry>, String> { Ok(self.0.list(dir)?.into_iter().map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()) }
+    fn open(&mut self, path: &str) -> Result<Box<dyn Source>, String> { self.0.open(path).ok_or_else(|| String::from("cannot be opened")) }
+}
+
 /// A boxed source as a `Source`.
 pub struct Boxed(pub Box<dyn Source>);
 impl Source for Boxed {
@@ -173,7 +182,7 @@ const HELP: [&str; 19] = [
     "  a program with arguments; Esc clears it; Alt+Enter adds the name under the cursor",
     "Ctrl+O — hide or show the panels; Ctrl+F1 / Ctrl+F2 — the left / right panel;",
     "  Ctrl+P — the other panel",
-    "Tab — other panel; Enter — open a directory, run a program, view a file",
+    "Tab — other panel; Enter — open a directory, run a program, play a sound, read a text",
     "Backspace — parent directory; ↑ ↓ PgUp PgDn Home End (← → in brief mode)",
     "F3 — view; F4 — edit (Shift+F4: a new file); F9 — menu; F10 or Esc — quit",
     "F5 — copy, F6 — move or rename, F7 — make a directory, F8 — delete:",
@@ -355,6 +364,8 @@ pub struct Fm<'b> {
     volumes: [String; 2], // the volume line of each panel for the information panel
     /// The modifiers held (MOD_*, `mind::input::modifiers`): the key bars show what the keys do with them.
     pub modifiers: u8,
+    /// Whether the user gave up a long search in the editor.
+    pub stop: fn() -> bool,
     /// The command line under the panels: typed text goes there, Enter runs it.
     pub command: InputLine,
     /// Panels hidden with Ctrl+O, Ctrl+F1, Ctrl+F2 or Ctrl+P: their place shows what the command line did.
@@ -376,7 +387,7 @@ impl<'b> Fm<'b> {
     pub fn new(window: &'b mut [u8], disk: &mut dyn Disk) -> Self {
         let mut fm = Self { panels: [Panel::new(Mode::Full), Panel::new(Mode::Brief)], active: 0, menu: MenuBar::new(&MENU_TITLES, &MENU_ITEMS), dialog: None, notice: None,
                             job: None, editor: None, viewer: None, window: Some(window), quick: vec![0; PREVIEW], preview: None, volumes: [String::new(), String::new()],
-                            modifiers: 0, command: InputLine::new(), hidden: [false; 2], output: Vec::new(), size: (0, 0), buttons: 0, click: None };
+                            modifiers: 0, stop: || false, command: InputLine::new(), hidden: [false; 2], output: Vec::new(), size: (0, 0), buttons: 0, click: None };
         fm.load(0, "", None, disk);
         fm.load(1, "", None, disk);
         fm
@@ -385,7 +396,7 @@ impl<'b> Fm<'b> {
     pub fn viewing(&self) -> bool { self.viewer.is_some() }
 
     /// A job runs and needs `work` to be called (it is not waiting for an answer).
-    pub fn busy(&self) -> bool { self.job.as_ref().is_some_and(|job| job.failure.is_none() && !job.asking) }
+    pub fn busy(&self) -> bool { self.editor.as_ref().is_some_and(|editor| editor.busy()) || self.job.as_ref().is_some_and(|job| job.failure.is_none() && !job.asking) }
 
     fn volume_line(path: &str, disk: &mut dyn Disk) -> String {
         let (volume, _) = panel::volume(path);
@@ -450,24 +461,32 @@ impl<'b> Fm<'b> {
         self.viewer = Some(Viewer::new(Boxed(source), window, &display(path)));
     }
 
-    /// Opens `path` in the editor (a missing file when `new`).
-    pub fn edit(&mut self, path: &str, new: bool, disk: &mut dyn Disk) {
+    // The text of `path` for the editor (none of a missing file when `new`), and whether it may not be changed.
+    fn text(path: &str, new: bool, disk: &mut dyn Disk) -> Result<(Vec<u8>, bool), String> {
         let text = match disk.open(path) {
             Some(mut source) => {
                 let size = source.size();
-                if size > crate::buffer::LIMIT as u64 { self.notice = Some(format!("{} is larger than 8 MiB", display(path))); return; }
+                if size > crate::buffer::LIMIT as u64 { return Err(format!("{} is larger than 8 MiB", display(path))); }
                 let mut text = vec![0u8; size as usize];
                 let mut at = 0;
                 while at < text.len() { let n = source.read(at as u64, &mut text[at..]); if n == 0 { break; } at += n; }
                 text.truncate(at);
                 text
             }
-            None if new => Vec::new(),
-            None => { self.notice = Some(format!("Cannot open {}", display(path))); return; }
+            None if new => return Ok((Vec::new(), false)),
+            None => return Err(format!("Cannot open {}", display(path))),
         };
-        let read_only = !new && !disk.writable(path);
+        Ok((text, !new && !disk.writable(path)))
+    }
+
+    /// Opens `path` in the editor (a missing file when `new`).
+    pub fn edit(&mut self, path: &str, new: bool, disk: &mut dyn Disk) {
+        let (text, read_only) = match Self::text(path, new, disk) { Ok(read) => read, Err(why) => { self.notice = Some(why); return; } };
         let mut editor = Editor::new(text, path, read_only);
         editor.system = disk.clipboard();
+        editor.stop = self.stop;
+        // fm lends its editor every volume: another file may be opened anywhere (257-APP-0285).
+        editor.root = String::from(&path[..path.find(':').map_or(0, |at| at + 1)]);
         // Where the user may write: ram:, log: and data/ on the boot disk.
         if read_only { editor.notice = Some(String::from("READ-ONLY: on the boot disk only data/ may be changed, and ram: and log: (Shift+F2 saves a copy)")); }
         self.editor = Some(editor);
@@ -476,7 +495,7 @@ impl<'b> Fm<'b> {
     // Saves the editor's text through a staging file of its own (`name.tmp`, else `name.tmp1`, … never one that exists,
     // 175-APP-0035), flushed to its medium before the old file goes (175-APP-0036); then it replaces the file (best effort
     // on FAT).
-    fn save(path: &str, text: &[u8], disk: &mut dyn Disk) -> Result<usize, String> {
+    fn save(path: &str, text: &Buffer, disk: &mut dyn Disk) -> Result<usize, String> {
         let mut staged = None;
         for n in 0..100 {
             let name = if n == 0 { format!("{}.tmp", path) } else { format!("{}.tmp{}", path, n) };
@@ -488,7 +507,8 @@ impl<'b> Fm<'b> {
         }
         let Some((mut sink, temporary)) = staged else { return Err(format!("{}.tmp to {}.tmp99 all exist", display(path), display(path))) };
         let written = (|| -> Result<(), Failure> {
-            for chunk in text.chunks(SLICE) { sink.write(chunk)?; }
+            let mut part = vec![0u8; SLICE.min(text.len())];
+            for at in (0..text.len()).step_by(SLICE) { let got = text.read(at, &mut part); sink.write(&part[..got])?; }
             sink.finish()
         })();
         drop(sink);
@@ -505,7 +525,7 @@ impl<'b> Fm<'b> {
 
     fn close_editor(&mut self, disk: &mut dyn Disk) {
         let Some(editor) = self.editor.take() else { return };
-        let (dir, name) = parent(&editor.path);
+        let (dir, name) = parent(&editor.file().path);
         for side in 0..2 {
             let focus = (self.panels[side].path.eq_ignore_ascii_case(&dir) && side == self.active).then_some(name.as_str());
             let path = self.panels[side].path.clone();
@@ -518,29 +538,29 @@ impl<'b> Fm<'b> {
         match editor.key(key) { EditOutcome::Ignored => Outcome::Redraw, outcome => self.editor_outcome(outcome, disk) }
     }
 
-    // What the editor asked for with a key or the mouse: it is saved, or closed.
+    // What the editor asked for with a key or the mouse: a file saved or read, a directory listed, or its end.
     fn editor_outcome(&mut self, outcome: EditOutcome, disk: &mut dyn Disk) -> Outcome {
         let Some(editor) = self.editor.as_mut() else { return Outcome::Ignored };
-        let (path, quit) = match outcome {
-            EditOutcome::Quit => { self.close_editor(disk); return Outcome::Redraw; }
-            EditOutcome::Save(path) => (path, false),
-            EditOutcome::SaveAndQuit(path) => (path, true),
-            EditOutcome::Redraw => return Outcome::Redraw,
+        match outcome {
+            EditOutcome::Quit => self.close_editor(disk),
+            EditOutcome::Save(path) => {
+                let result = Self::save(&path, &editor.file().buffer, disk);
+                if editor.saved(&path, result) == EditOutcome::Quit { self.close_editor(disk); }
+            }
+            EditOutcome::Open(path) => {
+                let new = disk.open(&path).is_none();
+                match Self::text(&path, new, disk) { Ok((text, read_only)) => editor.open(text, &path, read_only), Err(why) => editor.refused(why) }
+            }
+            EditOutcome::List(dir) => match disk.list(&dir) {
+                Ok(entries) => editor.listed(&dir, entries.into_iter().filter(|entry| entry.name != "..").map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()),
+                Err(why) => editor.refused(format!("{}: {}", display(&dir), why)),
+            },
+            EditOutcome::Redraw => {}
             EditOutcome::Ignored => return Outcome::Ignored,
             // Through the system clipboard (000-APP-0032); the editor's own copy where it does not answer.
-            EditOutcome::Copy(text) => {
-                if let Err(why) = disk.copy(&text) { editor.notice = Some(format!("Copied here only: {}", why)); }
-                return Outcome::Redraw;
-            }
-            EditOutcome::Paste => {
-                match disk.paste() { Ok(text) => editor.paste_text(&text), Err(_) => editor.paste() }
-                return Outcome::Redraw;
-            }
-        };
-        let result = Self::save(&path, &editor.buffer.text(), disk);
-        let saved = result.is_ok();
-        editor.saved(&path, result);
-        if quit && saved { self.close_editor(disk); }
+            EditOutcome::Copy(text) => if let Err(why) = disk.copy(&text) { editor.refused(format!("Copied here only: {}", why)); },
+            EditOutcome::Paste => match disk.paste() { Ok(text) => editor.paste_text(&text), Err(_) => editor.paste() },
+        }
         Outcome::Redraw
     }
 
@@ -551,7 +571,9 @@ impl<'b> Fm<'b> {
         self.load(side, &up, Some(&name), disk);
     }
 
-    /// Enter: a directory is opened, a program started, a script run by the shell, any other file viewed.
+    /// Enter: a directory is opened, a program started, a script run by the shell, a sound or a playlist played by
+    /// `play` (268-APP-0259), a text, a picture and a table shown by `read`, `gallery` and `calc`, any other file viewed.
+    /// A file of the block store is viewed: `play` gets no client of it.
     fn open(&mut self, disk: &mut dyn Disk) {
         let Some((path, entry)) = self.current_path() else { return };
         if entry.is_up() { self.up(disk); }
@@ -569,7 +591,19 @@ impl<'b> Fm<'b> {
                 },
                 Err(why) => why,
             });
+        } else if (entry.is_sound() || entry.is_text() || entry.is_picture() || entry.is_table()) && !Self::in_store(&path, disk) {
+            let program = if entry.is_sound() { "play" } else if entry.is_picture() { "gallery" } else if entry.is_table() { "calc" } else { "read" };
+            self.notice = Some(match disk.run(program, &path) {
+                Ok(started) => started.text(program),
+                Err(error) => format!("Cannot start {}: {}", program, error),
+            });
         } else { self.view(&path, disk); }
+    }
+
+    // On `store:` or a volume storefs serves, which programs fm starts get no client of.
+    fn in_store(path: &str, disk: &mut dyn Disk) -> bool {
+        let volume = panel::volume(path).0;
+        volume.eq_ignore_ascii_case("store:") || disk.store_volumes().iter().any(|store| store.eq_ignore_ascii_case(volume))
     }
 
     // Recursive search from `path` for names matching `mask`.
@@ -657,6 +691,7 @@ impl<'b> Fm<'b> {
     /// Does a slice of the running job (a step, or up to `SLICE` bytes of a copy); the caller serves keys and the
     /// screen between calls.
     pub fn work(&mut self, disk: &mut dyn Disk) {
+        if let Some(editor) = self.editor.as_mut().filter(|editor| editor.busy()) { return editor.work(&mut Searched(disk)); }
         if !self.busy() { return; }
         let job = self.job.as_mut().unwrap();
         if job.index < job.steps.len() {
@@ -1136,6 +1171,10 @@ impl<'b> Fm<'b> {
             if !attributes.is_empty() { lines.push((format!("  {}", attributes.join(", ")), false)); }
             if entry.is_program() { lines.push((String::from("  a program: Enter starts it"), false)); }
             if entry.is_script() { lines.push((String::from("  a script: Enter runs it in the shell's window, asked there"), false)); }
+            if entry.is_sound() { lines.push((String::from("  a sound: Enter plays it"), false)); }
+            if entry.is_text() { lines.push((String::from("  a text or a book: Enter opens it in read"), false)); }
+            if entry.is_picture() { lines.push((String::from("  a picture or a video: Enter shows it in gallery"), false)); }
+            if entry.is_table() { lines.push((String::from("  a table: Enter opens it in calc"), false)); }
         }
         for (i, (text, head)) in lines.iter().enumerate().take(inner.h) {
             grid.text_max(inner.x + 1, inner.y + i, text, inner.w.saturating_sub(2), if *head { theme.header } else { theme.panel });

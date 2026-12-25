@@ -161,9 +161,10 @@ pub fn header(width: u32, height: u32, fps: u32, index: &Index, indexed: bool) -
     out
 }
 
-/// What a file's header says: the frames' size and rate, and its sound stream. Only this writer's layout is read.
+/// What a file's header says: the frames' size and rate, its sound stream, and whether its index was written, as the last
+/// thing a writer does. Only this writer's layout is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shape { pub width: u32, pub height: u32, pub fps: u32, pub sound: Option<Sound> }
+pub struct Shape { pub width: u32, pub height: u32, pub fps: u32, pub sound: Option<Sound>, pub indexed: bool }
 
 /// The shape of the file whose first bytes are `head` (at least `header_len(Some(..))`, or the whole file if shorter);
 /// None for a file this writer did not write.
@@ -186,7 +187,7 @@ pub fn shape(head: &[u8]) -> Option<Shape> {
         _ => return None,
     };
     let start = header_len(sound);
-    (head.get(start - 12..start - 8)? == b"LIST" && head.get(start - 4..start)? == b"movi" && fps > 0).then_some(Shape { width, height, fps, sound })
+    (head.get(start - 12..start - 8)? == b"LIST" && head.get(start - 4..start)? == b"movi" && fps > 0).then_some(Shape { width, height, fps, sound, indexed: word(44)? & 0x10 != 0 })
 }
 
 /// The index of a file of `len` bytes read again from its chunks, for one cut before its index was written: every whole

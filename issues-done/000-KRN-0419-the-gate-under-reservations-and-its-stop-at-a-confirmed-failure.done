@@ -77,4 +77,4 @@ Landed in round 251 (`main` ffb2d11175ec). The first two gates with it were r251
 
 ## Related
 
-[000-KRN-0210](../issues-done/000-KRN-0210-the-updater-group-ran-past-its-limit-once.done) (the group's own limit), [000-KRN-0331](../issues-done/000-KRN-0331-the-links-aarch64-update-kept-off-pcu.done), [000-KRN-0397](../issues/000-KRN-0397-the-lanes-of-one-machine-build-before-their-suites.md), [000-KRN-0418](../issues/000-KRN-0418-a-gate-started-again-gives-back-an-off-lanes-groups.md).
+[000-KRN-0210](../issues-done/000-KRN-0210-the-updater-group-ran-past-its-limit-once.done) (the group's own limit), [000-KRN-0331](../issues-done/000-KRN-0331-the-links-aarch64-update-kept-off-pcu.done), [000-KRN-0397](000-KRN-0397-the-lanes-of-one-machine-build-before-their-suites.done), [000-KRN-0418](../issues/000-KRN-0418-a-gate-started-again-gives-back-an-off-lanes-groups.md).
