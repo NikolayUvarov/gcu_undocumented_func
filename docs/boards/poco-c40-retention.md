@@ -1,6 +1,6 @@
 # POCO C40 release retention on the paired microSD
 
-[100005-MOB-0091](../../issues/100005-MOB-0091-poco-kept-releases.md), 2026-12-25 UTC.
+[100005-MOB-0091](../../issues-done/100005-MOB-0091-poco-kept-releases.done), 2026-12-25 UTC.
 Read-only comparison of private Effector boot rings from the enrolled
 POCO. Select the BLOCKSTORE READY, UPDATER STORE, pin and confirmed
 boot record lines in each ring. The two A128 rings span the same boot.
@@ -117,3 +117,55 @@ Trial and normal boot ring SHA-256, respectively:
 
 - `9d5cd887b76c1ad552286e73c37a3fa1d88c179b7a30c8f45101f7a01a008dcd`
 - `93d713e523403396c08ebcf34d8b645d243973fe50e62d5c1f8ade2d92aead82`
+
+## Full readback on B141, 2026-12-25
+
+UPD review `0ef0e3283`. This is a paired SD56 bench observation
+(`8ab829443`), separate from the updater change for landing.
+Only init and updater changed from A140 besides the signed manifest
+and signature. The `poco-readback` feature was enabled for the bench
+updater only. It runs on the B141 trial after confirmation, before
+retention and trim, with a 90 s budget checked between reads. The
+ordinary updater has no such startup work.
+
+The paired host groups passed 182 Effector, 131 radio, 88 WCN library,
+5 repeat, 25 updater and 109 block store cases plus the 3 GiB case.
+The new test covers empty, small, and multi-chunk objects, wrong sizes
+and digests, missing records and interruption without writes. Both
+packagings matched. Ten modified packages were rejected after recomputing
+ZIP CRCs. AAVMF fell back to A140 in separate unconfirmed and damaged
+updater trials, then fsck passed. These are emulator results.
+
+On USB the server accepted the heartbeat. At 12.131 s the updater
+confirmed B on disk. Mount at 31.276 s found 3,688 blocks, CORRUPT=5
+DAMAGED=9. The bench parsed BOOT0 (397, B, A fallback, unconfirmed,
+zero tries) and BOOT1 (398, B, A fallback, confirmed, zero tries).
+Both records were unchanged across the readback.
+
+| Source | Manifest SHA-256 prefix | Slot files | Bytes | Time |
+|---|---|---:|---:|---:|
+| Original pin 119, version 128 | `d3291b8979dc0fe9` | 141 | 42,087,664 | 18,192 ms |
+| Original pin 120, version 140 | `590304283812e243` | 141 | 42,107,648 | 18,177 ms |
+| Slot A, version 140, direct | `590304283812e243` | 141 | 42,107,648 | included below |
+
+Match each `[POCO BENCH] PIN` root and manifest prefix to the original
+pin log and manifest digest. The retained key files matched the trusted
+key file. The probe checked the channel signatures, the full manifest
+digests and boot signatures and streamed each signed slot file by
+length and SHA-256. The fallback check read its own keys, manifest,
+channel and files directly. These checks do not cover shared files
+outside the signed slot list. The complete bench check took 54,702 ms.
+Updater status took 79,843 ms including mount and readback. The worker
+sent 40 heartbeats. The server briefly reported the endpoint offline
+before returning a completed operation.
+
+Only after this check did normal retention let go of pin 119 at
+86.417 s. B141 kept 139 files by reuse and 1,233,864 new bytes,
+pin 121 at 90.395 s, first attempt in 2,938 ms. Versions 141 and 140
+were listed. No scrub, formatting or rollback of the handset occurred.
+The cause of the earlier record loss remains unknown.
+
+- Signed B141 package, 42,614,383 bytes, SHA-256
+  `4b13dfc00d589d7201ca4bdb1d98928d2cecbccf58932a94deee2334273ed0ee`
+- Private trial ring SHA-256
+  `f0cd10e40f65279bf2862c0426c709eacc33a8a1d9d34e2e35a746bf130fc6c8`

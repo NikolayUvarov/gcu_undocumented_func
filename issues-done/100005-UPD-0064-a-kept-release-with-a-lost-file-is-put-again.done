@@ -2,7 +2,7 @@
 
 **Type:** `updater` · **Owner:** `UPD`; MOB makes it, UPD reviews · **Priority:** P1 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-9.3, MC-12.3
 
-**Asked by:** MOB, for [100005-MOB-0091](../issues/100005-MOB-0091-poco-kept-releases.md)
+**Asked by:** MOB, for [100005-MOB-0091](100005-MOB-0091-poco-kept-releases.done)
 
 ## Problem
 
@@ -43,4 +43,6 @@ UPD accepted the change in `9e8438f4c`. The paired application of the
 patch in `23ef40234` recovered version 140 on the POCO. An ordinary
 restart mounted the store and listed 140 and 128. See the
 [paired measurements](../docs/boards/poco-c40-retention.md#paired-recovery-2026-12-25).
-Content readback and the origin of the damage remain with MOB-0091 and STO.
+The A140 retry finished at 60.325 s after 26.424 s of reread through
+pin, 29,986 ms for the entire keep. MOB-0091 then verified the retained
+payloads on B141. STO still has the original damage investigation.
