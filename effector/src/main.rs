@@ -17,6 +17,7 @@ use core::cell::Cell;
 mod workers;
 mod beat;
 mod direct_op;
+mod route;
 use effector::session::{self, Accepted, Artifact, Outcome, RebootStep, Session, Time};
 use effector::{bench, config, incoming, journal, telemetry, trial_journal, update, wire};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_LIFECYCLE, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS, SLOT_VFS};
@@ -110,7 +111,7 @@ fn cut_short() -> bool {
 }
 
 // A TLS session of the flow grant; a receive waits up to `idle_ms` for a byte, so every request is bounded.
-struct Link { session: u32, limits: Rc<Cell<incoming::Limits>>, progress: Rc<Cell<usize>> }
+struct Link { session: u32, default_card: Option<u8>, limits: Rc<Cell<incoming::Limits>>, progress: Rc<Cell<usize>> }
 impl Transport for Link {
     fn send(&mut self, data: &[u8]) -> Result<(), http::Error> {
         let (mut sent, deadline) = (0, (now() as u64).saturating_add(REQUEST_MS as u64).min(self.limits.get().deadline_ms));
@@ -150,13 +151,27 @@ impl Transport for Link {
 }
 impl Drop for Link { fn drop(&mut self) { let _ = tls::close(TLS, self.session); } }
 
+// A TCP socket stays on its original interface. Replace it only between requests, before borrowing a body.
+fn before_request(open: &mut Option<Box<Connection<Link>>>, last: bool) -> Option<u8> {
+    const TRACK: bool = route::enabled(cfg!(target_arch = "aarch64"), option_env!("MIND_POCO_USB_NET"),
+                                       option_env!("MIND_POCO_WCN_STATION"), option_env!("MIND_POCO_SCAN_BENCH"));
+    if !route::sample(TRACK, last) { return None; }
+    let Ok(Ok(cards)) = socket::cards(Endpoint(SLOT_NETWORK)) else { return None };
+    let current = route::selected(cards.as_slice().iter().filter(|c| c.default).map(|c| (c.card, c.present && c.up && c.configured)));
+    if open.as_mut().is_some_and(|c| route::renew(c.transport().default_card, current)) {
+        *open = None;
+        if let Some(card) = current { mind::println!("EFFECTOR: RENEW IDLE TLS, DEFAULT CARD {}", card); }
+    }
+    current
+}
+
 /// The heartbeat worker's connection (801-EFF-0039): its own TLS session on the copy of the flow lent to it, pinned as
 /// the session's is, and its own requests; nothing else of the session's.
 mod beat_link {
     use super::*;
     pub type Open = Box<Connection<Link>>;
 
-    fn connect(s: &beat::Settings) -> Option<Open> {
+    fn connect(s: &beat::Settings, default_card: Option<u8>) -> Option<Open> {
         let session = match tls::attach(TLS, SLOT_NETWORK) { Ok(Ok(x)) => x, _ => return None };
         let mut pins = mind::idl::codec::List::<tls::Pin, 2>::default();
         for (kind, digest) in &s.pins {
@@ -165,14 +180,15 @@ mod beat_link {
             pins.push(tls::Pin { kind: if *kind == 1 { tls::PinKind::Spki } else { tls::PinKind::Leaf }, digest: d });
         }
         match tls::connect_pins(TLS, session, &s.tls_name, s.address, s.port, pins.as_slice(), CONNECT_MS) {
-            Ok(Ok(_)) => Some(Box::new(Connection::new(Link { session, limits: Rc::new(Cell::new(incoming::Limits::REQUEST)), progress: Rc::new(Cell::new(0)) }))),
+            Ok(Ok(_)) => Some(Box::new(Connection::new(Link { session, default_card, limits: Rc::new(Cell::new(incoming::Limits::REQUEST)), progress: Rc::new(Cell::new(0)) }))),
             _ => { let _ = tls::close(TLS, session); None }
         }
     }
 
     /// One heartbeat with `body`; its HTTP status, None without an answer (the connection is then dropped).
     pub fn send(open: &mut Option<Open>, s: &beat::Settings, body: &[u8]) -> Option<u16> {
-        if open.is_none() { *open = connect(s); }
+        let default_card = before_request(open, false);
+        if open.is_none() { *open = connect(s, default_card); }
         let url = Url::parse(&s.url).ok()?;
         let mut authorization = String::from("Bearer ");
         authorization.push_str(&s.token);
@@ -445,9 +461,11 @@ impl Agent {
 
     fn connect_until(&mut self, deadline_ms: u64) -> Option<&mut Connection<Link>> {
         if now() as u64 >= deadline_ms || cut_short() { return None; }
-        if self.connection.is_some() { return self.connection.as_deref_mut(); }
         let last = LAST.load(core::sync::atomic::Ordering::Relaxed);
-        if now() < self.reconnect_at && !last { return None; }
+        if self.connection.is_none() && now() < self.reconnect_at && !last { return None; }
+        let default_card = before_request(&mut self.connection, last);
+        if now() as u64 >= deadline_ms || cut_short() { return None; }
+        if self.connection.is_some() { return self.connection.as_deref_mut(); }
         // The last heartbeat's connection waits only what is left of its time.
         let connect_ms = if last { LAST_UNTIL.load(core::sync::atomic::Ordering::Relaxed).saturating_sub(now()).max(1) as u32 } else { CONNECT_MS };
         let connect_ms = (connect_ms as u64).min(deadline_ms.saturating_sub(now() as u64)) as u32;
@@ -486,7 +504,7 @@ impl Agent {
                 if now() as u64 >= deadline_ms || cut_short() { let _ = tls::close(TLS, session); return None; }
                 mind::println!("EFFECTOR: CONNECTED TO {} (PINNED)", self.config.host());
                 self.reconnect_ms = 1000;
-                self.connection = Some(Box::new(Connection::new(Link { session, limits: Rc::new(Cell::new(incoming::Limits::REQUEST)), progress: Rc::new(Cell::new(0)) })));
+                self.connection = Some(Box::new(Connection::new(Link { session, default_card, limits: Rc::new(Cell::new(incoming::Limits::REQUEST)), progress: Rc::new(Cell::new(0)) })));
                 self.connection.as_deref_mut()
             }
             Err(_) => {

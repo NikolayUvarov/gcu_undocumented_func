@@ -67,3 +67,38 @@ returned a ring through 129256.596 s with SHA-256
 The ring had no early boot record. No slot version can be inferred
 from this ring. There was no usable Wi-Fi fallback during the gap.
 A real Windows inventory timeout has not been induced on the phone.
+
+## USB priority after 30 hours on B135 (2026-12-25 UTC)
+
+SD56 B135 (75d60a9ea) confirmed with fallback A134. The enrolled device
+remained on the same boot as the saved confirmation. The USB relay alone
+stopped. At uptime 110793.553 s USB reported link down. At 110793.783 s
+the default became card 2. With the relay stopped, a fresh heartbeat and
+a complete 338420-byte ring arrived. The server accepted that log at
+110828.729 s, after a 10239 ms TCP read gap.
+
+USB link up was at 110834.204 s and the DHCP default returned to card 0
+at 110834.931 s. A 336995-byte ring was accepted at 110868.586 s after
+another 16278 ms read gap. In the minute ending near 110880 s the stack
+counted 19 frames taken on card 0 and 730 on card 2. Card 2 was still
+taking 136 frames in minute 1857. Card 0 took 144 in the next minute
+against four for card 2. These are interface totals, not per-flow counts.
+The default alone cannot establish that an upload used USB.
+
+In that revision netstack::begin selects the interface at TCP open
+(netstack/src/main.rs:1182), and Agent::connect_until reuses a cached
+connection (effector/src/main.rs:448). Neither changes the interface of
+an established socket. The paired build for 100005-MOB-0088 samples
+socket.wit cards at request boundaries with both MIND_POCO_USB_NET=1 and
+MIND_POCO_WCN_STATION=1 on AArch64 and no MIND_POCO_SCAN_BENCH. A single
+usable new default retires the idle connection before the next request.
+A failed lookup preserves it. Renewing a connection does not prove which
+route the new socket took. Check actual relay traffic during the exchange.
+B135 predates this change.
+
+Private Effector ring SHA-256 values, in order
+
+- Before pause `abbe3d14edc24e130df6b83764b750c2b8b669e23b412e0dab401fd947bced49`
+- Relay stopped `b64dd0babc11cfe839195790c67f307d89736ccd33314e9ab359aa1edc1da084`
+- New default `977d98f9fbaa2980937031bf99c0ea9fd2e7bf924e453b83bdecfd286e32f640`
+- Follow-up `cbf36c7dd326a26676c121b20f01e67ecadf93dc54425e679c98efef9abd3200`
