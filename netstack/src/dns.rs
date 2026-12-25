@@ -1,5 +1,8 @@
 //! DNS A queries and answers (RFC 1035), and the Internet checksum. Answers are untrusted input: every length is checked.
 
+/// How long a query waits for its answer before it is sent again.
+pub const RESEND_MS: u64 = 1000;
+
 /// A recursive A query for `name` with `id` into `out`; returns its length, None for an invalid name.
 pub fn query(name: &str, id: u16, out: &mut [u8; 512]) -> Option<usize> {
     let name = name.trim_end_matches('.');
@@ -13,6 +16,9 @@ pub fn query(name: &str, id: u16, out: &mut [u8; 512]) -> Option<usize> {
     out[at..at + 5].copy_from_slice(&[0, 0, 1, 0, 1]); // root, type A, class IN
     Some(at + 5)
 }
+
+/// Whether a query sent at `sent_ms` and not answered goes again: a lost datagram is not the name server's silence (000-NET-0139).
+pub fn again(sent_ms: u64, now_ms: u64) -> bool { now_ms.saturating_sub(sent_ms) >= RESEND_MS }
 
 // Skips a (possibly compressed) name; returns the offset after it.
 fn skip_name(data: &[u8], mut at: usize) -> Option<usize> {
