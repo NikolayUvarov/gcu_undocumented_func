@@ -155,3 +155,50 @@ Private Effector ring SHA-256 values, in order
 - Relay stopped `b64dd0babc11cfe839195790c67f307d89736ccd33314e9ab359aa1edc1da084`
 - New default `977d98f9fbaa2980937031bf99c0ea9fd2e7bf924e453b83bdecfd286e32f640`
 - Follow-up `cbf36c7dd326a26676c121b20f01e67ecadf93dc54425e679c98efef9abd3200`
+
+## SD56 A136 return to the cable (2026-12-25 UTC)
+
+A136 (2fa84de3b on 75d60a9ea) changed the agent, init carrying
+the build identity and the two manifest files. The kernel and Wi-Fi
+service matched B135 byte for byte. Agent patch ID 86bb1175ad8272fdb2684888bfb89f78f21e45e7
+matches the three files from 7d45d9d2d. The release was packed twice,
+SHA-256 `42d3803b4847d2fead85726e7434b94d9219922a49b1f04eab6b7b109b755d0d`.
+There were 178 Effector host tests on SD56 and 182 on the separate
+integration branch. Nine modified payloads with recomputed ZIP CRCs
+were refused. In AAVMF an unconfirmed A and an altered agent both
+returned to B. These rollback cases used an emulated disk.
+
+A first attempt failed on B135 with an unhealthy journal. After the
+recovery described in 7cdaa17a4, the same signed release installed via
+USB. The first accepted heartbeat was three seconds after ready.
+BOOT0 sequence 383 confirmed A with B as fallback. Wi-Fi keys were
+confirmed at 17.631 s. The trial ring SHA-256 was
+`26f3945275633420ed9a7732d0461572aa7fb2312c16ef2506e4de71882e093b`.
+
+With the cable in place, stop only the Windows relay and collect
+three rings, then restart that relay and collect twice more. Check
+the same boot ID and that each new ring extends the previous one.
+Check the relay process identity and the change in its Linux
+`/proc/PID/io` rchar and wchar across each operation. These counters
+include framing and other agent traffic. Times include the Effector
+queue, transfer and retrieval on LEG9.
+
+| Relay | Log bytes | Seconds | Relay reads / writes in bytes |
+|---|---:|---:|---:|
+| Before pause | 33691 | 10.740 | 66748 / 14083 |
+| Stopped | 36761 | 15.559 | absent |
+| Stopped | 39584 | 33.725 | absent |
+| Stopped | 41883 | 10.833 | absent |
+| Restored | 44859 | 11.291 | 84216 / 21099 |
+| Still on | 45602 | 15.156 | 87161 / 16554 |
+
+The default changed to card 2 at 77.424 s. The agent retired idle
+TLS at 77.706 s. The default returned to card 0 at 186.722 s and
+the renewal marker followed at 187.391 s. The server verified both
+post-return artifacts while the local relay carried the exchanges.
+The final cumulative ring SHA-256 was
+`182de550d3376ccde6b23529ef2fb89d54321f6e5bc448e8cf00a32eb91c17ea`.
+The last radio sample had 44 data completions without ACK out of
+256. TCP logged receive gaps of 8362 and 5001 ms. A short trial of
+relay withdrawal does not establish physical connector behavior or
+sustained Wi-Fi throughput.
