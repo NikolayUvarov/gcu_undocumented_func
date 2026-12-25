@@ -66,6 +66,7 @@ What a full editor has and `edit` has not:
 - **Step 6, settings and own keys:** done in [257-APP-0316](../issues-done/257-APP-0316-settings-and-own-keys.done) (2026-12-25): a dialog for the settings, one that gives any command of the menus another key, and all of it as a text.
 - **Step 6, macros:** done in [257-APP-0317](../issues-done/257-APP-0317-macros.done) (2026-12-25): keys taken down and played once, many times or to the end of the text, kept under names and given keys.
 - **Step 6, long lines wrapped:** done in [257-APP-0318](../issues-done/257-APP-0318-long-lines-in-rows.done) (2026-12-25): each in as many rows as it takes, by whole words. The sixth step is done.
+- **Step 7, the outline:** done in [257-APP-0319](../issues-done/257-APP-0319-functions-and-headings-of-a-file.done) (2026-12-25): the functions, types, sections and headings of a file as a list, narrowed by letters.
 
 ## Acceptance criteria
 

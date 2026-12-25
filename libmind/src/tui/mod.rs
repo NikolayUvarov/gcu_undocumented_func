@@ -3,6 +3,7 @@
 //! and redraws only cells that changed.
 pub mod digits;
 pub mod ended;
+pub mod names;
 pub mod syntax;
 pub mod viewer;
 pub mod widgets;
