@@ -28,6 +28,8 @@ When the manager closes a window (Alt+W, `[x]`, Alt+X), `mind::windowed` ends th
 
 Made on `claude/000-KRN-0446-a-windows-size-before-its-title`; the host test passes, and the whole `wm` suite on x86-64 (QEMU 8.2.2, 4 CPUs, 25 checks): `wintest ask` in a window of its own stayed after Alt+W, with half a second of waits in 6 of 100 ms, and ended at the second.
 
+**Not run on aarch64:** `wintest ask`, as the `wm` suite does not run there ([000-KRN-0446](000-KRN-0446-a-windows-size-before-its-title.md)).
+
 **For APP:** `wm` still says "Closing …: its program is asked to end" when the program stays, and Alt+X ends `wm` after 3 s whatever a program asks. A program can write the state as every byte of its header, so `asks` must not keep the user from ending it.
 
 ## Related

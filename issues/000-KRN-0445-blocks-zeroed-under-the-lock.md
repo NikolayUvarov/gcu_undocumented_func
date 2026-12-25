@@ -33,7 +33,7 @@
 
 - [x] Behind `memtest fill` the shell answers sooner than with the kernel before, by the same measurement on the same machine.
 - [x] The word functions agree with the byte ones for every alignment and length, overlaps included (`tests/mem_words_host.rs`).
-- [ ] The kernel builds on x86, aarch64 and wasm64 within its budget, and the kernel's groups pass on both architectures.
+- [ ] The kernel builds on x86, aarch64 and wasm64 within its budget, and the kernel's groups pass on both architectures (the next round's gate).
 - [x] `docs/profile/clocks.md` and `docs/api` name the new boundary.
 
 ## Progress, 2026-12-24
@@ -61,7 +61,17 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title` (on round 258's ca
 
 **In `main` meanwhile:** round 258's kernel has the slow loop, so under QEMU "x86: RAM above 4 GiB" may fail there, and any large block takes about 17 s a GiB. This change ends it.
 
-**Left:** the groups on the gate's machines and on aarch64, a board's figure.
+## Progress, 2026-12-25: on the gate's machines, at a1cde235cd (QEMU, TCG)
+
+| Machine | Group | Result |
+|---|---|---|
+| x32 | x86: RAM above 4 GiB | PASS, 1570 s; behind the fills the shell waited at most 0.2 and 0.24 s |
+| acc2 | x86: files and block writes | PASS, 1829 s |
+| acc1 | aarch64: programs, shell and four CPUs | PASS, 634 s |
+| acc1 | aarch64: RAM, ACPI and PCI above 4 GiB | PASS, 236 s; the shell waited at most 0.2 and 0.23 s |
+| x32-2 | host tests | PASS, 3151 s ([000-KRN-0450](000-KRN-0450-the-gates-own-test-side-by-side.md)) |
+
+**Left:** the other groups, in the next round's gate; a board's figure.
 
 ## Related
 
