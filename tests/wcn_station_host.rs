@@ -388,7 +388,7 @@ fn busy_repeats_and_latency_follow_the_descriptor_across_minutes() {
     let mut bins = [0; 26];
     bins[0] = 1;
     assert_eq!(t.sample, Sample { repeated: 1, completed: 2, sum_us: 2_200, max_us: 2_100, ack: bins, other: bins, size_ack: [1, 0, 0, 0],
-                                 size_no_ack: [1, 0, 0, 0], recoveries: Default::default() });
+                                 size_no_ack: [1, 0, 0, 0], next_ack: [0; 4], next_no_ack: [0; 4], recoveries: Default::default() });
 }
 
 #[test]
@@ -523,4 +523,52 @@ fn loss_trace_is_bounded_and_preserves_the_oldest_posts_across_a_roll() {
     assert_eq!((run.posts_us, run.missing), ([10, 20, 30, 40], 6));
     assert_eq!(t.sample.size_no_ack, [0, 0, 4, 0]);
     assert_eq!(t.sample.size_ack, [1, 0, 0, 0]);
+}
+
+#[test]
+fn after_loss_uses_adjacent_posts_not_time_after_completion() {
+    use station_events::Timing;
+    for (delay, bin) in [(0, 0), (49_999, 0), (50_000, 1), (499_999, 1), (500_000, 2),
+                         (1_500_000, 2), (1_500_001, 3), (9_000_000, 3)] {
+        for success in [true, false] {
+            let mut t = Timing::default();
+            t.posted(100, 64);
+            t.completed(100 + delay, Some(false));
+            t.busy(100 + delay);
+            t.posted(100 + delay, 1500);
+            t.completed(200 + delay, Some(success));
+            let mut expected = [0; 4];
+            expected[bin] = 1;
+            assert_eq!(t.sample.next_ack, if success { expected } else { [0; 4] });
+            assert_eq!(t.sample.next_no_ack, if success { [0; 4] } else { expected });
+        }
+    }
+}
+
+#[test]
+fn after_loss_crosses_minutes_but_breaks_on_rejoin_or_unknown_outcome() {
+    use station_events::Timing;
+    let mut t = Timing::default();
+    t.posted(59_700_000, 64);
+    t.completed(59_900_000, Some(false));
+    t.posted(59_999_900, 64);
+    let old = std::mem::take(&mut t.sample);
+    assert_eq!(old.next_no_ack, [0; 4]);
+    t.completed(60_110_000, Some(false));
+    t.completed(60_111_000, Some(true));
+    t.posted(61_000_000, 64);
+    t.completed(61_001_000, Some(true));
+    for start in [62_000_000, 63_000_000, 64_000_000] {
+        t.posted(start, 128);
+        t.completed(start + 1, Some(false));
+        let time = match start {
+            62_000_000 => { t.joined(start + 2); start + 3 }
+            63_000_000 => { t.posted(start + 2, 128); t.completed(start + 3, None); start + 4 }
+            _ => start - 1,
+        };
+        t.posted(time, 128);
+        t.completed(time + 1, Some(true));
+    }
+    assert_eq!(t.sample.next_no_ack, [0, 1, 0, 0]);
+    assert_eq!(t.sample.next_ack, [0, 0, 1, 0]);
 }

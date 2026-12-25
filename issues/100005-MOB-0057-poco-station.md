@@ -681,3 +681,13 @@ boot. The agent recovered from one timed-out result send. Observed
 two WCN post times to within 0.5 ms. Sent e03ee2205 and 6961811f0 to
 NET for 000-NET-0141, cb0267826 to EFF. Radio losses and AP rejoin
 remain open.
+
+### Next outcome after a no-ACK, 2026-12-25 UTC
+
+NET requested four counts in d556c4890. On A138, 97 recovered runs
+and 143 losses imply 46 losses followed by a loss on the same link.
+The longest runs alone cannot estimate the short intervals. Count the
+next ACK and no-ACK by spacing of the two accepted posts, in ms:
+[0,50), [50,500), [500,1500] and over 1500. Carry the previous
+loss across the minute boundary but not across an unknown outcome
+or a new link. Leave retry policy untouched until this is measured.
