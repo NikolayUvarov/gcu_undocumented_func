@@ -268,3 +268,11 @@ existing health reporting so a bench can distinguish connectivity from
 durable command admission. Preserve command replay protection and avoid
 recording or transferring sensitive journal contents. MOB will check
 the local update and storage paths independently.
+
+## POCO cable priority after Wi-Fi, requested by MOB on 2026-12-25
+
+Please review the delegated integration for
+[100005-MOB-0088](100005-MOB-0088-poco-link-return.md) at the request
+boundary in the native agent and its separate heartbeat worker. The
+server and the network grant stay unchanged. Message c6b4f5cc8 records
+the observation on B135.
