@@ -2290,3 +2290,33 @@ for both the CE4 copy and the matching HTT report and clears the
 payload at retirement. Sending another Ethernet frame on status 2
 would lack evidence that the AP discarded the first copy. Keep power,
 radio retries and TCP settings unchanged for these measurements.
+
+### B139 after an hour on USB (2026-12-25 UTC)
+
+Fourth pause on the same boot, using the method above. With USB
+preferred, WLAN still counted three received frames in the minute
+ending at 3555.327 s. The 125,001-byte USB baseline at 3658.288 s
+preceded three Wi-Fi results (130,656, 134,502 and 138,311 bytes).
+All three extended the earlier log and each operation had one matching
+acceptance. Eight USB follow-ups and twelve Wi-Fi results now passed
+across the four pauses. The phone remained on external power throughout.
+
+| Measurement on pause 4 | Seconds |
+|---|---:|
+| Wi-Fi request durations with server polling | 16.537, 24.790, 25.930 |
+| Pause to first returned log and readiness | 65.9 |
+| Card 2 default at 3667.579 to first logged pinned connection | 20.709 |
+| Card 0 default at 3813.874 to first logged pinned connection | 0.334 |
+| Restored USB requests | 15.846, 6.877 |
+
+Two receive deadlines on heartbeat requests at 3676.901 and 3698.955 s
+preceded the first result. In W8 minutes 61 through 63, 691 ACKs and
+65 no-ACK completions covered 756 new posts. Across all four pauses,
+1,953 ACKs and 247 no-ACK completions covered 2,200 posts. Of those
+247, 114 preceded another missing ACK and 133 preceded an ACK.
+A missing radio ACK does not establish that the peer missed the frame.
+The default route changed, the AP stayed present. This does not test
+reassociation after losing the AP or installing a release over Wi-Fi.
+
+Private Effector ring through 3855.339 s, 143,939 bytes, SHA-256
+`87c49d30ccd0048185e08873046c871e35a5029cd3ecdc253cf0f20d3420a2d0`.
