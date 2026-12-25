@@ -1,6 +1,6 @@
 # 100005-PRT-0024 — An Android boot image front end for the loader: Image entry with x0 FDT at EL1, BootInfo from the tree, memory only inside the payload
 
-**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** in progress (2026-12-23) · **Blocked by:** remaining suites and handoff number coordination · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
+**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** reviewed, awaiting the gate (2026-12-25) · **Blocked by:** landing gate · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
 
 **Asked by:** MOB, `PRT/2026-12-20T0043Z-MOB-nitrogen-el1-handoff.md` and its two follow-ups, and `requests-PRT.md` ("Mi Max 3 RAM handoff review"), for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session, which keeps the porting track
 
@@ -37,7 +37,7 @@
   - the map holds only the payload;
   - one CPU;
   - a malformed or truncated tree is refused.
-- [ ] **On nitrogen,** with MOB's harness: the kernel's milestone and its timed PSCI return (100005-KRN-0420) are seen. Only for that phone and build, as timing evidence (MC-12.1).
+- [x] **On nitrogen,** with MOB's harness: the kernel's milestone and its timed PSCI return (100005-KRN-0420) are seen. Only for that phone and build, as timing evidence (MC-12.1).
 - [x] `docs/profile` and the board note say what this path does not give: no firmware variables, no EFI RTC, no screen, one CPU, and memory only inside the payload.
 
 ## RAM trial progress, 2026-12-22 UTC
@@ -85,3 +85,10 @@ returned to Android. The 22.394 s median fits the polling interval for
 PPI 19. Vector delivery remains untested. All original card file hashes
 matched. Two new empty Android-directory files failed strict inventory
 equality. No flash or second timer attempt was made.
+
+### PRT and KRN review, 2026-12-25 UTC
+
+Handset timing accepted for the RAM loader (03331fe3f).
+The [single RAM init return](../docs/boards/xiaomi-mi-max3.md#physical-ram-init-return-2026-12-25-utc)
+fits the predeclared 39 s path on one CPU. The physical result is
+indirect. The usual regression suites still need the landing gate.
