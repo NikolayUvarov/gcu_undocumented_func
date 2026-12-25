@@ -50,6 +50,8 @@ fn histogram(minute: u64, sample: &station_events::Sample, open: station_events:
     if sample.completed != 0 {
         mind::println!("[WCN_WIFI] W8: AFTER LOSS {} POST MS <50 <500 <=1500 REST ACK {:?} NO ACK {:?}",
                        minute, sample.next_ack, sample.next_no_ack);
+        mind::println!("[WCN_WIFI] W8: AFTER REPORT {} GAP MS <50 <500 <=1500 REST ACK {:?} NO ACK {:?}",
+                       minute, sample.gap_ack, sample.gap_no_ack);
         mind::println!("[WCN_WIFI] W8: LENGTH 128 512 1200 REST {} ACK {:?} NO ACK {:?}",
                        minute, sample.size_ack, sample.size_no_ack);
         mind::println!("[WCN_WIFI] W8: BINS 20 MS {} ACK {:?}", minute, sample.ack);
