@@ -13044,11 +13044,12 @@ def updater_parser_check(vm, https):
     print("PASS: update: a check's channel parsed in a helper of its own that holds only its endpoint (stat caps), gone with the check", flush=True)
 
 
-def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, period5=None, period6=None):
+def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, period5=None, period6=None, store6=None):
     """The build as release 5 and the same files signed again with other build inputs as release 6, both published into
     TEMP/server as the release tool lays a server out; application `changed`, if named, differs in release 6, and so does
     the loader, so that slot B boots through its own (351-UPD-0010); `gateway`, if named, is both releases' effector_gw;
-    `period5` and `period6`, if given, the period.txt each release carries (351-UPD-0036).
+    `period5` and `period6`, if given, the period.txt each release carries (351-UPD-0036); `store6`, if given, the block
+    store's layout release 6's manifest names (310-UPD-0066).
     Returns the volumes, the server, release 5's channel, release 6's and that one with its signature changed, release
     6's manifest, its boot files (name, digest) with the loader's last, and a channel maker."""
     volume = temp / "release5"
@@ -13071,7 +13072,7 @@ def update_releases(temp, arch, changed=None, minimum6=None, gateway=None, perio
     with open(newer / BOOT_EFI, "ab") as loader:  # bytes past the PE's sections: another file, loaded the same
         loader.write(b"release 6's loader\0")
     commit, toolchain, locks = sign_manifest.build_inputs()
-    sign_manifest.sign_volume(newer, inputs=("release-6-of-the-update-suite", toolchain, locks), version=6)
+    sign_manifest.sign_volume(newer, inputs=("release-6-of-the-update-suite", toolchain, locks), version=6, store=store6)
     server = temp / "server"
     release_tool.publish(release_tool.stage(5, temp / "staged5", {arch: volume}), server)
     kept = (server / "channels/stable").read_bytes()
@@ -13760,7 +13761,7 @@ def update_recovery_suite(args):
 def update_store_suite(args):
     """351-UPD-0033 (MC-9.3): the updater keeps its releases in the block store. A raw image with release 5 in slot A,
     confirmed, a blank disk for the store, and update.txt naming the test release server, which offers release 6 (one
-    application and the loader changed), with nothing automatic. At its start the updater keeps release 5 in the store,
+    application and the loader changed). At its start the updater keeps release 5 in the store,
     pinned by its own owner; `update fetch` stages release 6 and keeps it too, putting only the two files it changes and
     taking the others from release 5's tree; the store logs each pin with the updater's badge (0x17, 351-KRN-0218).
     Applied and confirmed, the store keeps both: the shell's client is refused
@@ -13774,7 +13775,10 @@ def update_store_suite(args):
         return
     temp = Path(tempfile.mkdtemp(prefix="mind-updatestore-"))
     arch = args.arch
-    volume, newer, server, kept, good, _, manifest6, _, _ = update_releases(temp, arch, changed="uptime.elf")
+    # 310-UPD-0066: release 6 says that its programs read the next layout of the store.
+    layout5 = sign_manifest.store_layout()
+    changes = f"[UPDATER] RELEASE 6 READS STORE LAYOUT {layout5 + 1}, THE RUNNING ONE {layout5}: "
+    volume, newer, server, kept, good, _, manifest6, _, _ = update_releases(temp, arch, changed="uptime.elf", store6=layout5 + 1)
     manifest5 = (volume / "MANIFEST").read_bytes()
     certificates = temp / "tls"
     certificates.mkdir()
@@ -13788,7 +13792,7 @@ def update_store_suite(args):
     (layout / "MIND/A/KEYS").write_bytes((server / "keys/current").read_bytes())  # the key file beside it (351-UPD-0026)
     (layout / "netpolicy.txt").write_text(f"# the updater may reach the release server\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
     (layout / "update.txt").write_text(f"# the test release server (351-UPD-0033)\nsource https://10.0.2.2:{port}\npin {_spki_pin(certificates / 'server.pem')}\n"
-                                       "channel stable\nautomatic none\n")
+                                       "channel stable\nautomatic apply\nevery 30\n")
     image = boot_slots.Image.create(temp / "updatestore.img", layout)
     # What a kept tree holds: the blobs of the files a slot holds, each digest once, the channel, the manifest and its
     # signature.
@@ -13841,7 +13845,11 @@ def update_store_suite(args):
         require(log, "[UPDATER] STORE: RELEASES ARE KEPT IN THE BLOCK STORE")
         pin5, root5, files5, put5, slot5, taken5 = pinned(log, 5)
         assert (slot5, taken5) == ("A", 0), log
-        kept_releases(vm, [(5, pin5, root5)])
+        # update.txt says `automatic apply`: release 6 is staged by itself, and not applied, since it reads the store in
+        # another layout (310-UPD-0066).
+        logged(vm, changes + "NOT APPLIED UNATTENDED; THE STORE WOULD BE WRITTEN AGAIN BY HAND", 1500)
+        log = logged(vm, "[UPDATER] APPLY: REFUSED: Denied", 60)
+        assert "[UPDATER] APPLY: VERSION" not in log, log[-3000:]
         out = vm.command("update fetch", raw=True, timeout=1500)
         require(out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT")
         log = logged(vm, "[UPDATER] STORE KEEPS VERSIONS 6, 5", 60)
@@ -13870,6 +13878,14 @@ def update_store_suite(args):
     try:
         log = logged(vm, "[UPDATER] STORE KEEPS VERSIONS 6, 5", 300)
         require(log, "[UPDATER] SLOT A, VERSION 5")
+        # 310-UPD-0066: a person's first word is not enough for a release of another store layout; `update` says why, and
+        # the second one within 10 minutes is.
+        vm.send("update apply 3\n")
+        vm.expect("(Y/N)", timeout=60)
+        vm.send_bytes(b"y")
+        vm.expect("MIND> ", timeout=600)
+        require(vm.command("dmesg -s updater", raw=True), changes + "NOT APPLIED AT FIRST")
+        require(" ".join(vm.command("update", raw=True).split()), "again within 10 min applies it all the same")
         vm.collect(); vm.output = ""
         since = len(vm.log)
         vm.send("update apply 3\n")
@@ -13960,7 +13976,8 @@ def update_store_suite(args):
           "read back whole; slot A's kernel and loader damaged on the disk, `update rollback` writes release 5 back from "
           "the store and slot A boots on trial and is confirmed, as published (351-UPD-0033); slot B's staged kernel "
           "damaged before the apply, `update apply` with no network writes release 6 back from the store, and slot B boots "
-          "on trial and is confirmed, its kernel as published (351-UPD-0034)", flush=True)
+          "on trial and is confirmed, its kernel as published (351-UPD-0034); release 6 reads another layout of the store, so "
+          "`automatic apply` staged it and did not apply it, and a person's apply counted the second time (310-UPD-0066)", flush=True)
 
 
 def install_suite(args, stub_elf):

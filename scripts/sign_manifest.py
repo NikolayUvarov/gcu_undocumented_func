@@ -19,6 +19,7 @@ checked for accidental change, not for an attacker. A release key is a file outs
 """
 import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -226,7 +227,12 @@ def build_inputs():
     return commit, toolchain, locks.hexdigest()
 
 
-def manifest(volume, public, inputs=None, version=None):
+def store_layout():
+    """The block store's layout this tree's programs read (blockstore/src/store.rs `LAYOUT`)."""
+    return int(re.search(r"^pub const LAYOUT: u16 = (\d+);", (ROOT / "blockstore/src/store.rs").read_text(), re.M)[1])
+
+
+def manifest(volume, public, inputs=None, version=None, store=None):
     commit, toolchain, locks = inputs or build_inputs()
     lines = [f"MIND-MANIFEST {FORMAT}", f"key {hashlib.sha256(public).hexdigest()[:16]}", f"commit {commit}", f"toolchain {toolchain}", f"inputs {locks}"]
     # The release's version under the boot key, for the bootloader's version floor (351-UPD-0024); none is version 0.
@@ -234,6 +240,8 @@ def manifest(volume, public, inputs=None, version=None):
         if not 1 <= version < 2**64:
             raise ValueError("a version is 1 to 2^64-1")
         lines.append(f"version {version}")
+    # The store's layout, for the updater: a release that reads another one is not applied unattended (310-UPD-0066).
+    lines.append(f"store {store_layout() if store is None else store}")
     for name in shipped(volume):
         data = (volume / name).read_bytes()
         flags, memory = requests(data)
@@ -264,11 +272,11 @@ def boot_keys(keys_file):
     return k["roles"]["boot"][0]
 
 
-def sign_volume(volume, seed=None, inputs=None, version=None):
+def sign_volume(volume, seed=None, inputs=None, version=None, store=None):
     """Writes the volume's manifest, its signature and its key files; returns the manifest."""
     volume = Path(volume)
     seed = seed or signing_seed()
-    text = manifest(volume, public_key(seed), inputs, version)
+    text = manifest(volume, public_key(seed), inputs, version, store)
     (volume / "MANIFEST").write_bytes(text)
     (volume / "MANIFEST.SIG").write_bytes(sign(seed, text))
     write_keys(volume)

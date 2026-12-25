@@ -164,6 +164,9 @@ tries 3                                   # tries of a trial boot for an automat
   - **The channel** is `update.txt`'s (`stable` without it). The timestamp's and the recovery orders' records are kept by channel, so the cable and the network source of one channel share them, and a newer release from either wins.
   - **The log** names it once at the start: `[UPDATER] SOURCE data/link/rel (THE CABLE'S, 801-LNK-0044): ALWAYS, AUTOMATIC APPLY`. An `update.txt` that names the directory as its `source` leaves it to this path.
 - **The automatic run** starts once the trial (if any) is confirmed. When the source does not answer, it is tried again after 30 s.
+- **Not by itself: a release of another store layout** (310-UPD-0066). Each manifest names the layout of the block store its programs read (`store <n>`). A release of another layout refuses the store as it is, and a person has to write it again, with what it keeps lost.
+  - An automatic run, the cable and the Effector stage such a release and do not apply it: `[UPDATER] RELEASE 7 READS STORE LAYOUT 5, THE RUNNING ONE 4: NOT APPLIED UNATTENDED; THE STORE WOULD BE WRITTEN AGAIN BY HAND`, `denied`. A manifest without the line counts as another layout.
+  - A person's `update apply` at the shell is refused the same way at first, and `update` says why. The same request within 10 minutes applies the release.
 - **The source** may be an HTTPS server or a directory with the layout of `scripts/release.py`. Both go through the same checks.
 - **HTTPS** runs over the flow grant the network policy gives `updater`, so `netpolicy.txt` must name the server.
 
@@ -208,7 +211,7 @@ tries 3                                   # tries of a trial boot for an automat
   - The log names the channel held (351-UPD-0025): slot A's at start, current, then the source's, expired.
   - Booted back in slot A with the clock 60 days on, past the expiry of the channel kept there, and no network, the updater says that channel has expired, and the system runs on: `uptime` runs.
 - **The `linkupdate` suite** (351-KRN-0141; x86, aarch64) refuses an expired channel from a directory, as over HTTPS, with no boot record written.
-- **The `updatestore` suite** (351-UPD-0033; x86, aarch64; run with `updater`) uses a blank store disk, and `update.txt` asks nothing automatic.
+- **The `updatestore` suite** (351-UPD-0033; x86, aarch64; run with `updater`) uses a blank store disk. `update.txt` says `automatic apply`, but release 6 names another store layout, so it is staged and waits for a person's second word (310-UPD-0066).
   - At its start the updater keeps release 5 in the store.
   - `update fetch` stages release 6 and keeps it. It puts only the two files release 6 changes (`uptime.elf` and the loader) and takes the others from release 5's tree.
   - The store logs both pins with the updater's badge, 23. The shell's client holds no pins and is refused the updater's (`Rights`).

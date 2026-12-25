@@ -354,6 +354,9 @@ struct Updater {
     cable_seen: [u8; 32],
     /// The refused version a check by itself last left alone, said once (801-UPD-0055).
     refused_said: u64,
+    /// The last apply a person asked for and got refused, since the release reads another store layout: its version and
+    /// when (310-UPD-0066).
+    layout_asked: Option<(u64, usize)>,
     /// When a block store that did not answer is asked again, and whether the log said that it did not (801-UPD-0065).
     store_at: Option<usize>,
     store_said: bool,
@@ -924,7 +927,26 @@ impl Updater {
         match init::reboot(Endpoint(SLOT_LIFECYCLE)) { Ok(Ok(())) => Ok(()), _ => Err(Error::Denied) }
     }
 
-    fn apply(&mut self, tries: u8) -> Result<(), Error> {
+    /// The store layout slot `slot`'s manifest names (310-UPD-0066).
+    fn slot_layout(&self, slot: &str) -> Option<u16> { slot_file(slot, "MANIFEST", MANIFEST_MAX).and_then(|text| plan::manifest_store(&text)) }
+
+    // Whether the staged release `version` may be applied though its programs read another store layout than the running
+    // ones, or the refusal said in the log and in the state's failure.
+    fn layout_allows(&mut self, version: u64, asker: plan::Asker) -> Result<(), String> {
+        let (running, staged, now) = (self.slot_layout(slot_name(self.slot)), self.slot_layout(self.other()), mind::time::uptime_ms());
+        let named = |layout: Option<u16>| layout.map_or(String::from("NOT NAMED"), |l| format!("{}", l));
+        let change = format!("RELEASE {} READS STORE LAYOUT {}, THE RUNNING ONE {}", version, named(staged), named(running));
+        if plan::layout_allows(running, staged, asker, self.layout_asked, version, now) {
+            if running != staged { mind::println!("[UPDATER] {}: APPLIED ALL THE SAME, ASKED AGAIN AT THE SHELL", change); }
+            return Ok(());
+        }
+        mind::println!("[UPDATER] {}: NOT APPLIED {}; THE STORE WOULD BE WRITTEN AGAIN BY HAND", change, if asker == plan::Asker::Person { "AT FIRST" } else { "UNATTENDED" });
+        if asker == plan::Asker::Person { self.layout_asked = Some((version, now)); }
+        Err(format!("apply: {}: the store would have to be written again by hand and what it keeps lost; `update apply` at the shell again within 10 min applies it all the same", change))
+    }
+
+    fn apply(&mut self, tries: u8, asker: plan::Asker) -> Result<(), Error> {
+        let mut layout = None;
         let result = (|| {
             if !(1..=TRIES_MAX).contains(&tries) { return Err(Error::NotStaged); }
             self.may_stage()?;
@@ -936,12 +958,17 @@ impl Updater {
             // waits for a current one (351-UPD-0025); a rollback does not.
             let stamped = self.held.is_some_and(|(c, from)| matches!(from, Held::Source | Held::Bundle) && c.version == version && expired(&c));
             if expired(&channel) || stamped { return Err(Error::Expired); }
+            if let Err(why) = self.layout_allows(version, asker) { layout = Some(why); return Err(Error::Denied); }
             let write = plan::trial_of_other(self.records(), self.slot, tries).ok_or(Error::Write)?;
             mind::println!("[UPDATER] APPLY: VERSION {} IN SLOT {} ON TRIAL WITH {} TRIES, FALLING BACK TO {}", version, self.other(), tries, slot_name(self.slot));
             self.write_record(write)?;
             self.restart()
         })();
-        result.or_else(|error| self.fail("apply", error))
+        result.or_else(|error| {
+            let failed = self.fail("apply", error);
+            if let Some(why) = layout { self.failure = why; }
+            failed
+        })
     }
 
     fn rollback(&mut self) -> Result<(), Error> {
@@ -1399,7 +1426,7 @@ impl Updater {
         let fetched = self.fetch().map(drop);
         if fetched.is_err() || what == Automatic::Fetch { return unanswered(fetched); }
         let tries = self.config.tries;
-        let _ = self.apply(tries);
+        let _ = self.apply(tries, plan::Asker::Unattended);
         false
     }
 
@@ -1420,7 +1447,7 @@ impl Updater {
         let staged = match self.check() { Ok(offer) if self.refused_again(offer.version) => Err(Error::Older), Ok(_) => self.fetch(), Err(error) => Err(error) };
         self.config.source = own;
         match staged {
-            Ok(_) => { let tries = self.config.tries; let _ = self.apply(tries); }
+            Ok(_) => { let tries = self.config.tries; let _ = self.apply(tries, plan::Asker::Unattended); }
             // A release still being put (a file missing or short) is looked at again at the next turn.
             Err(Error::Missing | Error::Digest | Error::Network) => self.cable_seen = [0; 32],
             Err(_) => {}
@@ -1435,7 +1462,7 @@ fn main(info: &'static BootInfo) {
     let slot = match info.boot_slot.slot { _ if live => 0, BOOT_SLOT_A => b'A', BOOT_SLOT_B => b'B', _ => 0 };
     let mut updater = Updater { config: config(), slot, trial: info.boot_slot.trial != 0, manifest: info.boot_slot.manifest, running: 0, staged: 0, minimum: 0, held: None,
                                 failure: String::new(), install: None, handles: 0, store: None, trusted: None, stamp_seen: 0,
-                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0, store_at: None, store_said: false };
+                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0, layout_asked: None, store_at: None, store_said: false };
     // The highest timestamp version taken before (351-UPD-0028): a lower one is refused.
     updater.stamp_seen = kept_stamp(&updater.config.channel);
     // The recovery orders applied before (351-UPD-0030): one not above them is refused.
@@ -1567,7 +1594,7 @@ fn main(info: &'static BootInfo) {
         let _ = match api::decode(&request, RECEIVED, &mut scratch) {
             Ok((api::Request::Check, call)) => { let offer = may(Check, "CHECK").and_then(|()| updater.check()); api::reply_check(call, offer.as_ref().map_err(|e| *e)) }
             Ok((api::Request::Fetch, call)) => api::reply_fetch(call, may(Change, "FETCH").and_then(|()| updater.fetch())),
-            Ok((api::Request::Apply { tries }, call)) => api::reply_apply(call, may(Change, "APPLY").and_then(|()| updater.apply(tries))),
+            Ok((api::Request::Apply { tries }, call)) => api::reply_apply(call, may(Change, "APPLY").and_then(|()| updater.apply(tries, if request.badge == 0 { plan::Asker::Person } else { plan::Asker::Unattended }))),
             Ok((api::Request::Rollback, call)) => api::reply_rollback(call, may(Change, "ROLLBACK").and_then(|()| updater.rollback())),
             Ok((api::Request::Status, call)) => api::reply_status(call, &updater.state()),
             Ok((api::Request::Metadata, call)) => api::reply_metadata(call, &updater.metadata()),

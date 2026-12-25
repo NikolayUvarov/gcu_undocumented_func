@@ -143,6 +143,29 @@ pub fn manifest_version(text: &[u8]) -> u64 {
     line.and_then(|l| core::str::from_utf8(&l[8..]).ok()).and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
+/// The block store's layout a manifest's `store` line names (310-UPD-0066), none without one.
+pub fn manifest_store(text: &[u8]) -> Option<u16> {
+    let line = text.split(|&b| b == b'\n').take_while(|l| !l.starts_with(b"file ")).find(|l| l.starts_with(b"store "))?;
+    core::str::from_utf8(&line[6..]).ok()?.parse().ok()
+}
+
+/// How long after a refusal a person's second request applies a release that reads another store layout.
+pub const ASK_AGAIN_MS: usize = 600_000;
+
+/// Who asks for a release to be applied: the updater by itself, the cable or the Effector (nobody is there to write the
+/// store again), or a person at the shell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Asker { Unattended, Person }
+
+/// Whether release `version` may be applied, given the store layouts the running and the staged manifest name
+/// (310-UPD-0066). Another layout, or one not named, means that the store has to be written again by hand and that what
+/// it keeps is lost: then only a person's second request within ASK_AGAIN_MS counts. `asked`: the last such request
+/// refused, its version and time.
+pub fn layout_allows(running: Option<u16>, staged: Option<u16>, asker: Asker, asked: Option<(u64, usize)>, version: u64, now: usize) -> bool {
+    (running.is_some() && running == staged)
+        || asker == Asker::Person && asked.is_some_and(|(v, at)| v == version && now.saturating_sub(at) <= ASK_AGAIN_MS)
+}
+
 /// Pauses in ms before each new try of a write the store refused (801-UPD-0051): a drive's USB bridge refused one for a
 /// while on the Ryzen, and its driver's own tries take about 180 ms.
 pub const WRITE_AGAIN_MS: [u32; 3] = [200, 500, 1000];

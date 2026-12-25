@@ -1,6 +1,6 @@
 # 310-UPD-0066 — No unattended update that changes the store's layout
 
-**Type:** `updater`, `scripts/release.py` · **Owner:** `UPD` · **Priority:** P2 · **Status:** open (2026-12-25) · **Blocked by:** — · **Roadmap:** C / 310 · **Constitution:** MC-9.3, MC-12.4
+**Type:** `updater`, `scripts/release.py` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-12-25) · **Blocked by:** — · **Roadmap:** C / 310 · **Constitution:** MC-9.3, MC-12.4
 
 **Asked by:** STO, 2026-12-21, for [310-STO-0064](310-STO-0064-the-index-kept-on-the-medium.md), at the maintainer's decision of that day (option A)
 
@@ -12,12 +12,13 @@
 
 ## Plan
 
-1. `scripts/release.py` writes the store's layout into each manifest, read from `blockstore/src/store.rs` (`pub const LAYOUT: u16 = N;`). The manifest is signed, so the line is too.
-2. The updater compares the staged release's line with the running slot's manifest. If they differ, an automatic apply, the cable's and one asked through the Effector are refused in one line that names both layouts. A manifest without the line counts as different.
-3. A person's own `update apply` goes on after a question that names what is lost.
+1. `scripts/sign_manifest.py` writes the store's layout into each manifest (`store 4`), read from `blockstore/src/store.rs` (`pub const LAYOUT: u16 = N;`). The manifest is signed, so the line is too.
+2. The updater compares the staged release's line with the running slot's manifest. If they differ, an automatic apply, the cable's and the Effector's are refused (`denied`) in one line that names both layouts. A manifest without the line counts as different.
+3. A person's `update apply` at the shell is refused at first as well, and the updater's state says why. The same request within 10 minutes applies it. So nothing changes in `update.wit`, and nobody loses a store by one key press.
 
 ## Acceptance criteria
 
-- [ ] A host test of the comparison, a manifest without the line among the cases.
-- [ ] The `update` suite: a release whose manifest names another layout is staged and not applied by itself; the shell's `update apply` asks first.
+- [x] A host test of the comparison, a manifest without the line among the cases (`tests/updater_host.rs`, `tests/manifest_test.py`).
+- [ ] The `updatestore` suite: a release whose manifest names another layout is staged and not applied by itself; a person's `update apply` counts the second time.
+- [ ] The suites that apply a release of the same layout pass as before (the updater, the modes, an update through the link and through the Effector).
 - [ ] STO told when it is in `main` and in a published release.

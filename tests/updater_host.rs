@@ -35,7 +35,7 @@ mod kept;
 #[path = "../updater/src/rights.rs"]
 mod rights;
 
-use plan::{confirm, expired, floor, in_slot, keeps, keys, last_good, manifest_version, kind, may_stage, newest, other, period, raise, recover, spend, trial_of_other, Kind};
+use plan::{confirm, expired, floor, in_slot, keeps, keys, last_good, layout_allows, manifest_store, manifest_version, kind, may_stage, newest, other, period, raise, recover, spend, trial_of_other, Asker, Kind, ASK_AGAIN_MS};
 use slots::{Record, SEQUENCE_LAST};
 
 fn rec(sequence: u64, slot: u8, fallback: u8, tries: u8, confirmed: bool) -> Record {
@@ -249,6 +249,24 @@ fn a_manifests_version_is_its_header_line() {
     assert_eq!(manifest_version(b"MIND-MANIFEST 1\nkey ab\nversion 6\nfile kernel.elf 1 aa 0 0\n"), 6);
     assert_eq!(manifest_version(b"MIND-MANIFEST 1\nkey ab\nfile kernel.elf 1 aa 0 0\n"), 0, "none: version 0");
     assert_eq!(manifest_version(b"MIND-MANIFEST 1\nfile version 9 aa 0 0\nversion 6\n"), 0, "not after a file line");
+}
+
+#[test]
+fn a_release_of_another_store_layout_waits_for_a_persons_second_word() {
+    assert_eq!(manifest_store(b"MIND-MANIFEST 1\nkey ab\nversion 6\nstore 5\nfile kernel.elf 1 aa 0 0\n"), Some(5));
+    assert_eq!(manifest_store(b"MIND-MANIFEST 1\nkey ab\nfile store 5 aa 0 0\nstore 5\n"), None, "not after a file line");
+    assert_eq!(manifest_store(b"MIND-MANIFEST 1\nstore five\n"), None);
+    let (four, five) = (Some(4), Some(5));
+    for asker in [Asker::Unattended, Asker::Person] {
+        assert!(layout_allows(four, four, asker, None, 7, 0));
+        // Another layout, or one either manifest does not name.
+        for (running, staged) in [(four, five), (five, four), (None, four), (four, None), (None, None)] { assert!(!layout_allows(running, staged, asker, None, 7, 0)); }
+    }
+    let asked = Some((7, 1000));
+    assert!(layout_allows(four, five, Asker::Person, asked, 7, 1000 + ASK_AGAIN_MS));
+    assert!(!layout_allows(four, five, Asker::Person, asked, 7, 1001 + ASK_AGAIN_MS), "too late");
+    assert!(!layout_allows(four, five, Asker::Person, asked, 8, 2000), "another release");
+    assert!(!layout_allows(four, five, Asker::Unattended, asked, 7, 2000), "a person's word does not count for the updater itself");
 }
 
 // Bundles (751-UPD-0032): one release.py makes of a published release, and hostile ones Python's zipfile makes, in `dir`.

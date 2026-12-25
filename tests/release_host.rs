@@ -124,6 +124,9 @@ fn expiry_in_seconds_since_1970() {
     }
 }
 
+// The header lines a built manifest without a version has: the format, key, commit, toolchain, inputs and store (310-UPD-0066).
+const HEADS: usize = 6;
+
 // A signed manifest as the build writes it, of a volume with these files.
 fn manifest_of(files: &[(&str, &[u8])]) -> Vec<u8> {
     let list: Vec<String> = files.iter().map(|(p, d)| format!("({:?}, bytes({:?}))", p, d)).collect();
@@ -147,9 +150,10 @@ fn a_built_manifest_reads_and_encodes_to_its_text() {
     let elf = b"\x7fELF and more";
     let text = manifest_of(&[("kernel.elf", elf), ("EFI/BOOT/BOOTX64.EFI", b"MZ"), ("LICENSES/LICENSE-MIT", b""), ("rtc.elf", b"\x7fELF")]);
     let manifest = Manifest::parse(&text).unwrap();
-    assert_eq!((manifest.headers(), manifest.files()), (5, 4));
+    assert_eq!((manifest.headers(), manifest.files()), (HEADS, 4));
     assert_eq!(manifest.header(0), Some(&b"MIND-MANIFEST 1"[..]));
     assert_eq!(manifest.header(2), Some(&b"commit cccccccccccccccccccccccccccccccccccccccc"[..]));
+    assert!(manifest.header(HEADS - 1).unwrap().starts_with(b"store "));
     let kernel = (0..manifest.files()).map(|i| manifest.file(i).unwrap()).find(|f| f.path.as_str() == "kernel.elf").unwrap();
     assert_eq!(kernel.size, elf.len() as u64);
     assert_eq!(manifest.file(4), None);
@@ -197,11 +201,13 @@ fn other_forms_of_a_manifest_are_refused() {
     assert!(voice.find(dir) < voice.find(elf));
     assert!(Manifest::parse(voice.as_bytes()).is_ok());
     assert!(Manifest::parse(voice.replacen(&format!("{}\n{}", dir, elf), &format!("{}\n{}", elf, dir), 1).as_bytes()).is_err());
-    // A header line the format may gain later is kept as text; nine are too many.
+    // A header line the format may gain later is kept as text; eight are taken and nine are too many.
     let more = changed("toolchain nightly-x\n", "toolchain nightly-x\nbranch claude/x\n");
     let manifest = Manifest::parse(&more).unwrap();
-    assert_eq!((manifest.headers(), encode_again(&manifest)), (6, more.clone()));
-    let nine = changed("toolchain nightly-x\n", "toolchain nightly-x\na 1\nb 2\nc 3\nd 4\n");
+    assert_eq!((manifest.headers(), encode_again(&manifest)), (HEADS + 1, more.clone()));
+    let eight = changed("toolchain nightly-x\n", "toolchain nightly-x\na 1\nb 2\n");
+    assert_eq!(Manifest::parse(&eight).unwrap().headers(), 8);
+    let nine = changed("toolchain nightly-x\n", "toolchain nightly-x\na 1\nb 2\nc 3\n");
     assert!(Manifest::parse(&nine).is_err());
 }
 
@@ -239,15 +245,15 @@ fn a_parser_that_lies_is_caught() {
         for f in files { r.file(f); }
         r.done()
     };
-    assert!(rebuild(5, &files));
-    assert!(!rebuild(4, &files), "a header line left out");
-    assert!(!rebuild(5, &files[..2]), "a file left out");
+    assert!(rebuild(HEADS, &files));
+    assert!(!rebuild(HEADS - 1, &files), "a header line left out");
+    assert!(!rebuild(HEADS, &files[..2]), "a file left out");
     let mut bigger = files.clone();
     bigger[1].size += 1;
-    assert!(!rebuild(5, &bigger), "a size changed");
+    assert!(!rebuild(HEADS, &bigger), "a size changed");
     let mut swapped = files.clone();
     swapped.swap(0, 1);
-    assert!(!rebuild(5, &swapped), "files reordered");
+    assert!(!rebuild(HEADS, &swapped), "files reordered");
 }
 
 // A key file as `release.py keys` makes it: the test roles, signed by the test root keys `roots` (indices of

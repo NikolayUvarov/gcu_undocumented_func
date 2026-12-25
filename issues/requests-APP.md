@@ -531,3 +531,11 @@ same geometry for other inset displays in
 [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md).
 
 Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16, plan item 6. The phone hook was reviewed and passed its host test here (`MOB/2026-12-16T2311Z-APP-review-of-0080-wallpaper-area.md` on `internal-dev-messages`). The general step follows once 0080 is on `main`.
+
+## `update` says why the updater refused an apply (UPD, 2026-12-25)
+
+For [310-UPD-0066](310-UPD-0066-no-unattended-update-that-changes-the-stores-layout.md), MC-12.3. The updater now answers
+`denied` to an apply of a release that reads another store layout, and its state's `failure` says why and what to do.
+The shell prints "INIT REFUSED THE RESTART" for every `denied` (`shell/src/updates.rs`, code 13), which is wrong there.
+Please print the state's `failure` after a refused apply, or word code 13 so that it sends the user to `update`.
+Not urgent: `update` shows the failure already.
