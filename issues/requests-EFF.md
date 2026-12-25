@@ -283,3 +283,11 @@ Please review the delegated integration for
 boundary in the native agent and its separate heartbeat worker. The
 server and the network grant stay unchanged. Message c6b4f5cc8 records
 the observation on B135.
+
+## POCO degraded journal, 2026-12-25
+
+Please review [100005-MOB-0089](100005-MOB-0089-poco-journal.md) and
+the difference between native reboot and exec reboot when the journal
+fails, reported in 7cdaa17a4. MOB is implementing the missing error
+detail. Please confirm the expected policy and ACK semantics of native
+recovery before changing admission.
