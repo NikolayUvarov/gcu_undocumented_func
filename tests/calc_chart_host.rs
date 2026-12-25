@@ -633,7 +633,7 @@ fn charts_as_excel_writes_them() {
     // Titles, of a cell too: it stays one as long as the chart's cells do.
     let titled = bars("", "").replace("<c:plotArea>", "<c:title><c:tx><c:strRef><c:f>Sheet1!$A$1</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>From a cell</c:v></c:pt></c:strCache></c:strRef></c:tx></c:title><c:plotArea>");
     let chart = read(&titled).unwrap().unwrap().0;
-    assert_eq!((chart.title.as_str(), &chart.kept.as_ref().unwrap().more[..], chart.kept.as_ref().unwrap().every), ("From a cell", &["a title taken from a cell: it is a text here"][..], false));
+    assert_eq!((chart.title.as_str(), &chart.kept.as_ref().unwrap().more[..], chart.kept.as_ref().unwrap().every), ("From a cell", &["a title taken from a cell: it is a text here".into()][..], false));
     assert_eq!(xlsx_charts::write(&chart, &book, &book).unwrap().len(), 2);
     let parts = xlsx_charts::write(&chart.moved(area("A1:D6"), At { sheet: 0, column: 2, row: 9 }), &book, &book).unwrap();
     assert!(parts.len() == 1 && String::from_utf8_lossy(&parts[0].1).contains("<a:t>From a cell</a:t>"), "moved, it is one of ours");

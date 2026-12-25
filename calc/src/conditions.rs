@@ -133,7 +133,7 @@ pub fn read(reader: &mut Reader, sheet: u32, book: &Book, paint: &mut dyn FnMut(
     (rules, lost)
 }
 // Of a bar, not shown here.
-const KEPT: [&str; 2] = ["gradient", "axis-color"];
+pub(crate) const KEPT: [&str; 2] = ["gradient", "axis-color"];
 
 // --- Writing ---
 

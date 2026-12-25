@@ -77,6 +77,7 @@ Every memory capability a service hands to another task, and its mode (MC-2.6). 
 | `window.surface` (`windows` → a program and its window manager, issue 157) | **SHARE_RW** adapter, memory of the broker | the program draws and queues nothing but its content and title; the manager copies the content out (after `mind::window::Surface::check`: kind and size within the memory) and writes only the requested size, the state and input events; neither can revoke the other's lease, since both come from separate children of the broker's capability | the window's end (`CAP_REVOKE` of the whole surface); the manager's lease also when it detaches or ends |
 | `ping` → `pong` (demo) | LEASE, read-only | `pong` reads the text | `CAP_REVOKE` after the reply |
 | A program → its workers (`WORKER_START`, 262-KRN-0163) | **SHARE_RW** within one program | the program and its workers run the same code and trust each other as one program; they share what it lends them, by offsets, and no other task takes part | the program's end, which ends its workers |
+| A program → its worker that reads a file (`mind::apart`: `calc`, 259-APP-0335) | LEASE, read-only for the file's bytes, read-write for the room of the answer | the worker has these two and an endpoint to the program, and no other capability; the program reads the answer only after the worker's exit notice, and checks it as data from outside | the worker's end; a stopped one is killed and waited for |
 | `SPAWN` image (`loader`) | not transferred | the kernel copies the image during the call | the capability is dropped after `SPAWN` |
 | Driver DMA regions (`init` → drivers) | owned by the driver | `PLATFORM_CAP` DMA region, cleared by `init` before a restart | the driver's exit |
 
@@ -87,4 +88,4 @@ Every memory capability a service hands to another task, and its mode (MC-2.6). 
 - A borrower with no room in its quota, a device mapping and an ended task lose the mapping instead, and the next access faults.
 - Evidence: the `isolation` cases `v`, `l` and `x`; the host test `a_revoked_lease_leaves_a_zeroed_page_of_the_borrowers_own`.
 
-`SHARE_RW` is used only by the four adapters above, and between a program and its own workers. Not claimed: the end of a lease bounds the receiver's access through its mappings, not what it copied while it held them.
+`SHARE_RW` is used only by the four adapters above, and between a program and its own workers (not one that reads a file for it). Not claimed: the end of a lease bounds the receiver's access through its mappings, not what it copied while it held them.

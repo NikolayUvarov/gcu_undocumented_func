@@ -1,7 +1,8 @@
 //! The dialog that says how a text file is read (259-APP-0303): what parts its cells, its encoding, its decimal sign and
 //! the order of its dates; under them its first rows as they come out.
 use crate::charset::{self, Charset};
-use crate::csv::{self, Opened, Reading, SEPARATORS};
+use crate::csv::{self, Reading, SEPARATORS};
+use crate::files::Parsed;
 use crate::form::{Form, Told};
 use crate::formula::At;
 use crate::keys::Key;
@@ -12,18 +13,19 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The rows that are shown.
-const SHOWN: usize = 10;
+pub const SHOWN: usize = 10;
 const WIDE: usize = 76;
 /// The widest a column is shown.
 const COLUMN: usize = 24;
 
-pub struct TextForm { pub bytes: Vec<u8>, form: Form, locale: Locale, /** The first rows as they are read so. */ first: Option<Opened> }
+pub struct TextForm { form: Form, /** The first rows as they are read so. */ first: Option<Parsed>, /** The way they were asked for. */ tried: Option<Reading> }
 
 impl TextForm {
-    /// `reading`: how the file was read; what it does not say is looked for.
-    pub fn new(bytes: Vec<u8>, reading: Reading, locale: Locale) -> Self {
-        let first = csv::first(&bytes, locale, reading, SHOWN as u32).ok();
-        let (separator, charset, comma) = first.as_ref().map_or((',', Charset::Utf8, locale.comma), |first| (first.manner.separator, first.charset, first.manner.comma));
+    /// `reading`: how the file was read, and `first` its first rows; what it does not say was looked for in them.
+    pub fn new(first: Result<Parsed, String>, reading: Reading, locale: Locale) -> Self {
+        let first = first.ok();
+        let found = first.as_ref().map_or(reading, |first| first.reading);
+        let (separator, charset, comma) = (found.separator.unwrap_or(','), found.charset.unwrap_or(Charset::Utf8), found.comma.unwrap_or(locale.comma));
         let known = SEPARATORS.iter().position(|&sign| sign == separator);
         let mut typed = String::new();
         if known.is_none() { typed.push(separator); }
@@ -33,7 +35,9 @@ impl TextForm {
             .pick("Encoding", charset::ALL.iter().map(|charset| String::from(charset.name())).collect(), charset::ALL.iter().position(|&one| one == charset).unwrap_or(0))
             .pick("Numbers", ["1.5", "1,5"].map(String::from).to_vec(), comma as usize)
             .pick("Dates", ["12/24/2026", "24/12/2026"].map(String::from).to_vec(), reading.day_first.unwrap_or(locale.russian) as usize);
-        Self { bytes, form, locale, first }
+        let mut form = Self { form, first, tried: None };
+        form.tried = form.reading().ok();
+        form
     }
 
     /// The way the dialog says.
@@ -45,28 +49,27 @@ impl TextForm {
         Ok(Reading { separator: Some(separator), charset: Some(charset::ALL[self.form.picked(2)]), comma: Some(self.form.picked(3) == 1), day_first: Some(self.form.picked(4) == 1) })
     }
     /// The file cannot be read so.
-    pub fn refuse(&mut self, why: &str) { self.form.wrong = Some(String::from(why)); }
+    pub fn refuse(&mut self, why: String) { self.form.wrong = Some(why); }
 
-    fn look(&mut self) {
-        let first = self.reading().and_then(|reading| csv::first(&self.bytes, self.locale, reading, SHOWN as u32));
-        self.form.wrong = first.as_ref().err().map(|why| String::from(*why));
-        self.first = first.ok();
+    /// The way to read it that is asked for now, if it is another one than that of the rows shown.
+    pub fn next(&mut self) -> Option<Reading> {
+        match self.reading() {
+            Ok(reading) => { let new = self.tried != Some(reading); self.tried = Some(reading); new.then_some(reading) }
+            Err(why) => { (self.first, self.tried) = (None, None); self.refuse(String::from(why)); None }
+        }
     }
+    /// The rows read that way.
+    pub fn show(&mut self, first: Result<Parsed, String>) { (self.first, self.form.wrong) = match first { Ok(first) => (Some(first), None), Err(why) => (None, Some(why)) }; }
 
     pub fn key(&mut self, key: Key) -> Told {
         let typed = String::from(self.form.typed(1));
         let told = self.form.key(key);
         // A sign that is typed is the one.
         if self.form.typed(1) != typed { self.form.choose(0, SEPARATORS.len()); }
-        if told == Told::Nothing { self.look(); }
         told
     }
     /// A press of the mouse; false: nothing came of it.
-    pub fn press(&mut self, x: usize, y: usize) -> bool {
-        let pressed = self.form.press(x, y);
-        if pressed { self.look(); }
-        pressed
-    }
+    pub fn press(&mut self, x: usize, y: usize) -> bool { self.form.press(x, y) }
 
     /// Draws it; returns where the cursor is, and the buttons.
     pub fn draw(&mut self, grid: &mut Grid, theme: &Theme) -> (Option<(usize, usize)>, Buttons) {
@@ -82,7 +85,7 @@ impl TextForm {
 }
 
 // The cells as the sheet has them: numbers and dates at the right, texts at the left.
-fn table(first: &Opened, grid: &mut Grid, area: Rect, theme: &Theme) {
+fn table(first: &Parsed, grid: &mut Grid, area: Rect, theme: &Theme) {
     let book = &first.book;
     let sheet = book.sheets()[0];
     let (columns, rows) = book.sheet(sheet).map_or((0, 0), |held| held.used());

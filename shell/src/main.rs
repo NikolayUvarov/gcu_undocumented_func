@@ -1179,7 +1179,8 @@ impl Shell {
         };
         if let Some((badge, copy)) = nn { self.nn.lent(badge, pid, copy); }
         if let Some(badge) = network { net::bind(badge, pid); }
-        if more != 0 {
+        // A worker of its own it has from the loader (more::WORKER, 000-KRN-0448): nothing is lent for it.
+        if more & !mind::process::more::WORKER.0 != 0 {
             let said = if bench_asked { bench_refused.unwrap_or("BENCH CLIENT LENT") } else { "NOTHING KNOWN HERE" };
             self.note(format_args!("{} PID {} ASKS IN ITS SECOND WORD {:#x}: {}", name.to_ascii_uppercase(), pid, more, said));
         }

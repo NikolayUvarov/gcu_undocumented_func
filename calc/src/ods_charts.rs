@@ -152,7 +152,7 @@ pub(crate) fn read(document: &[u8], styles: Option<Vec<u8>>, framed: &Framed, bo
     let mut left: Vec<&String> = addresses.iter().collect();
     each_address(&content, &mut |address, _| { left.retain(|other| **other != address); None });
     if left.is_empty() && content.len() + styles.len() <= KEPT {
-        chart.kept = Some(Rc::new(Kept { office: false, every: true, parts: [("content.xml", content), ("styles.xml", styles)].into_iter().filter(|(_, bytes)| !bytes.is_empty()).collect(), addresses, more }));
+        chart.kept = Some(Rc::new(Kept { office: false, every: true, parts: [("content.xml", content), ("styles.xml", styles)].into_iter().filter(|(_, bytes)| !bytes.is_empty()).collect(), addresses, more: more.into_iter().map(Into::into).collect() }));
         return Some(Ok((chart, Vec::new())));
     }
     more.push(TOO_LONG);

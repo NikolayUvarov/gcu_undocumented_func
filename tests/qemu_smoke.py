@@ -12415,13 +12415,54 @@ def calc_large_check(args):
             status_line(vm, "FOREGROUND PID=")
             vm.send_bytes(b"\x1b[21~")
             require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
+            # The worker that reads a file is stopped, before there is a sheet and over one (259-APP-0335). A fast machine
+            # may have the file before anything is said of it.
+            def stopped(keys, read, text):
+                vm.collect(); vm.output = ""
+                vm.send_bytes(keys)
+                line = status_line(vm, read, timeout=300)
+                if "READING" not in line: return None
+                assert line.startswith("[CALC] READING long.xlsx FOR "), line
+                began = time.monotonic()
+                vm.send_bytes(b"\x1b")
+                status_line(vm, text, timeout=60)
+                return time.monotonic() - began
+            waits = [stopped(b"calc data/long.xlsx\n", "[CALC] READ", "[CALC] CANNOT OPEN data/long.xlsx: reading it was stopped")]
+            vm.send_bytes(b"\x1b[21~" if waits[0] is None else b"\n")
+            vm.expect("MIND> ")
+            vm.send_bytes(b"calc data/\n")
+            status_line(vm, "DIALOG=OPEN", timeout=20)
+            waits.append(stopped(b"long\r", "[CALC] READING" if waits[0] is not None else "[CALC] OPENED", "WRONG=data/long.xlsx: reading it was stopped"))
+            if waits[1] is not None:
+                # There is a place for another worker at once. One that is lost leaves calc as it was.
+                vm.send_bytes(b"\x1bOR")
+                status_line(vm, "DIALOG=OPEN", timeout=20)
+                vm.send_bytes(b"long\r")
+                status_line(vm, "[CALC] READING long.xlsx FOR ", timeout=60)
+                pid, worker = (int(re.findall(ask, vm.log)[-1]) for ask in (r"STARTED PID=(\d+) NAME=calc", r"READING long.xlsx FOR \d+ S BY PID=(\d+)"))
+                vm.send_bytes(b"\x1a")
+                require(vm.expect("MIND> "), "MIND> ")
+                require(vm.command(f"kill {worker}", raw=True), "KILLED PID=")
+                # In the background calc says it in its own log.
+                for _ in range(60):
+                    if "WRONG=data/long.xlsx: its reader broke off: it is damaged, or too large" in (told := vm.command(f"logs {pid}", raw=True)): break
+                    time.sleep(.5)
+                else: raise AssertionError(told[-2000:])
+                vm.send(f"fg {pid}\n", raw=True)
+                status_line(vm, "FOREGROUND PID=")
+                vm.send_bytes(b"\x1bOR")
+                status_line(vm, "DIALOG=OPEN", timeout=20)
+                vm.send_bytes(b"long\r")
+                status_line(vm, f"[CALC] OPENED {4 * rows} CELLS OF data/long.xlsx", timeout=300)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[CALC] DONE")
         finally:
             vm.close()
         fsck_volume(image, start, sectors)
         written = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/long.xlsx"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         with zipfile.ZipFile(io.BytesIO(written)) as book: sheet = book.read("xl/worksheets/sheet1.xml").decode()
         assert sheet.count("<row ") == rows and f"<v>{total + 1000 * 1.25}</v>" in sheet[-600:], sheet[-600:]
-    print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it; 400 000 different texts opened in {apart:.0f} s", flush=True)
+    print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it; 400 000 different texts opened in {apart:.0f} s; its reading " + ("was over before it could be stopped" if None in waits else f"stopped in {waits[0]:.1f} s, and over a sheet in {waits[1]:.1f} s, which stayed when its worker was killed"), flush=True)
 
 
 def edit_suite(args):
@@ -31534,7 +31575,9 @@ def wm_suite(vm):
         comes(f"[WM] STAYS {writer}\n")
         assert state()[1] == writer and any("ab" in row for row in inside(writer)), (state(), inside(writer))
         # Everything closed, from fm's window: what has nothing to ask ends, the others come to the front with their questions.
-        sheet = opened("calc")
+        # calc given what is no table keeps its window and says so in it (259-APP-0335).
+        sheet = opened("calc init.elf")
+        assert any("this is neither a spreadsheet nor a text" in row for row in inside(sheet)), inside(sheet)
         keys("1", "ret")
         files = opened("fm")
         keys("alt-x", text="[WM] CLOSE ALL: 3 WINDOWS")

@@ -2,7 +2,7 @@
 
 **Type:** library (`libmind`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-24) · **Blocked by:** — · **Roadmap:** track G · **Constitution:** MC-3.13, MC-5.1
 
-**Asked by:** APP, 2026-12-24 (`issues/requests-KRN.md`), for [259](259-spreadsheet.md).
+**Asked by:** APP, 2026-12-24 (`issues/requests-KRN.md`), for [259](../issues-done/259-spreadsheet.done).
 
 ## Problem
 
@@ -38,4 +38,4 @@ Not in this task: arenas given back to the kernel. As before, a program keeps th
 
 ## Related
 
-[052](../issues-done/052-program-heap.done), [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done), [259](259-spreadsheet.md)
+[052](../issues-done/052-program-heap.done), [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done), [259](../issues-done/259-spreadsheet.done)

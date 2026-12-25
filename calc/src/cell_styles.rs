@@ -42,6 +42,8 @@ const SHOWN: [(Of, &str); 7] = [(Of::Text, "font-weight"), (Of::Text, "font-styl
 const LONGEST: usize = 200;
 
 fn plain(name: &str) -> &str { name.split_once(':').map_or(name, |(_, name)| name) }
+/// Whether a look may have what this number stands for.
+pub(crate) fn is_kept(at: u8) -> bool { (at as usize) < KEPT.len() }
 fn number(of: Of, name: &str) -> Option<u8> { KEPT.iter().position(|(other, kept, _)| *other == of && plain(kept) == name).map(|at| at as u8) }
 
 /// What a style says itself, by an attribute's name without its prefix.

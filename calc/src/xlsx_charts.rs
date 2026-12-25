@@ -290,7 +290,7 @@ pub(crate) fn read(document: &[u8], beside: Vec<(&'static str, Vec<u8>)>, framed
     let content = without_numbers(document);
     if whole && content.len() + beside.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() <= KEPT {
         let every = formulas.iter().all(|formula| addresses.contains(formula));
-        chart.kept = Some(Rc::new(Kept { office: true, every, parts: [("chart", content)].into_iter().chain(beside).collect(), addresses, more }));
+        chart.kept = Some(Rc::new(Kept { office: true, every, parts: [("chart", content)].into_iter().chain(beside).collect(), addresses, more: more.into_iter().map(Into::into).collect() }));
         return Some(Ok((chart, Vec::new())));
     }
     more.push(if whole { TOO_LONG } else { "pictures and shapes in charts" });

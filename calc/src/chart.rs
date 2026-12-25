@@ -5,6 +5,7 @@ use crate::format::Format;
 use crate::formula::{Area, At, Shift};
 use crate::maths;
 use crate::value::{general, Locale, Value};
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -42,7 +43,7 @@ pub struct Series { pub name: Named, pub values: Area, /** Its own x, where it h
 
 /// A chart's document as its file has it: it is written again as long as the chart is not changed here.
 #[derive(Debug, PartialEq)]
-pub struct Kept { /** It is a workbook's, not that of an `.ods` file. */ pub office: bool, pub parts: Vec<(&'static str, Vec<u8>)>, /** Its addresses in the order [`Chart::cells`] gives them. */ pub addresses: Vec<String>, /** There are no others in it. */ pub every: bool, /** What of it is not shown. */ pub more: Vec<&'static str> }
+pub struct Kept { /** It is a workbook's, not that of an `.ods` file. */ pub office: bool, pub parts: Vec<(&'static str, Vec<u8>)>, /** Its addresses in the order [`Chart::cells`] gives them. */ pub addresses: Vec<String>, /** There are no others in it. */ pub every: bool, /** What of it is not shown. */ pub more: Vec<Cow<'static, str>> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chart {

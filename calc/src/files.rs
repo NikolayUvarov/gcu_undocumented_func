@@ -45,46 +45,67 @@ impl File {
     pub fn new(path: &str, locale: Locale) -> Self { Self { path: String::from(path), kind: kind_of(path, locale).unwrap_or(Kind::Ods), left: Left::new(), read_only: false, agreed: 0, reading: Reading::default() } }
 
     /// What the file has and the book has not, in words.
-    pub fn left_in_words(&self) -> Vec<String> { self.left.iter().map(|(what, count)| if *count > 1 { format!("{} ({})", what, count) } else { String::from(*what) }).collect() }
+    pub fn left_in_words(&self) -> Vec<String> { self.left.iter().map(|(what, count)| if *count > 1 { format!("{} ({})", what, count) } else { String::from(&**what) }).collect() }
 }
 
-/// The book in a file's bytes; what `reading` says is for a text only.
-pub fn open(bytes: &[u8], path: &str, read_only: bool, locale: Locale, reading: Reading) -> Result<Opened, &'static str> {
+/// What a file's bytes are, whatever its name.
+pub struct Parsed { pub book: Book, pub at: At, pub kind: Kind, pub left: Left, /** How a text was read, all of it said. */ pub reading: Reading }
+
+/// Reads a file's bytes; what `reading` says is for a text only. In the system a worker does it, which holds the bytes and
+/// nothing else (259-APP-0335).
+pub fn parse(bytes: &[u8], locale: Locale, reading: Reading) -> Result<Parsed, &'static str> {
     if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         // A workbook with a password is within a file like the old ones, under this name.
         let is_locked = bytes.windows(32).any(|part| part.iter().step_by(2).eq(b"EncryptedPackage") && part.iter().skip(1).step_by(2).all(|&b| b == 0));
         return Err(if is_locked { "the file is locked with a password" } else { "an old Excel file, .xls: calc reads .xlsx, .ods, .csv and .tsv" });
     }
-    let file = |kind, left, reading| File { path: String::from(path), kind, left, read_only, agreed: 0, reading };
     if package::is(bytes) {
         if reading != Reading::default() { return Err("this is a workbook and no text: it says itself what is in its cells"); }
         let is_xlsx = xlsx::is(bytes);
-        let opened = if is_xlsx { xlsx::read(bytes, locale)? } else { ods::read(bytes, locale)? };
-        // Under a wrong name it is still what it is.
-        let kind = if is_xlsx { kind_of(path, locale).filter(|kind| matches!(kind, Kind::Xlsx(_))).unwrap_or(Kind::Xlsx(xlsx::Sort::default())) } else { Kind::Ods };
-        let file = file(kind, opened.left, reading);
-        let charts = charts(&opened.book).count();
-        let said = if file.left.is_empty() { match charts { 0 => String::new(), 1 => String::from("With a chart: F11 on its sheet"), _ => format!("With {} charts: F11 on their sheet", charts) } } else { format!("Not shown, and lost if it is saved here: {}", file.left_in_words().join(", ")) };
-        return Ok(Opened { book: opened.book, at: opened.at, file, said });
+        let package::Opened { book, left, at } = if is_xlsx { xlsx::read(bytes, locale)? } else { ods::read(bytes, locale)? };
+        return Ok(Parsed { book, at, kind: if is_xlsx { Kind::Xlsx(xlsx::Sort::default()) } else { Kind::Ods }, left, reading });
     }
     // A picture or a program has signs no text has.
     let (charset, skipped) = charset::mark(bytes).unwrap_or_else(|| (charset::guess(bytes), 0));
     let charset = reading.charset.unwrap_or(charset);
     if charset.decode(&bytes[skipped..bytes.len().min(skipped + LOOKED)]).contains(|c: char| c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0C' | '\x1A')) { return Err("this is neither a spreadsheet nor a text"); }
-    let opened = csv::read(bytes, "Sheet1", locale, reading)?;
-    let at = At { sheet: opened.book.sheets()[0], column: 0, row: 0 };
-    let said = format!("Text parted by {}, in {}. Another way: File, How the text is read", csv::parted_by(opened.manner.separator), opened.charset.name());
-    let reading = Reading { separator: Some(opened.manner.separator), charset: Some(opened.charset), comma: Some(opened.manner.comma), day_first: Some(reading.day_first.unwrap_or(locale.russian)) };
-    // It is written in UTF-8.
-    let left = match opened.charset {
-        Charset::Utf8 => Left::new(),
-        Charset::Utf16Le | Charset::Utf16Be => Left::from([("the encoding UTF-16: UTF-8 is written", 1)]),
-        Charset::Windows1251 => Left::from([("the encoding Windows-1251: UTF-8 is written", 1)]),
-        Charset::Koi8R => Left::from([("the encoding KOI8-R: UTF-8 is written", 1)]),
-        Charset::Cp866 => Left::from([("the encoding CP866: UTF-8 is written", 1)]),
-    };
-    Ok(Opened { book: opened.book, at, file: file(Kind::Text(opened.manner), left, reading), said })
+    Ok(text(csv::read(bytes, "Sheet1", locale, reading)?, locale, reading))
 }
+/// The first rows of a text as this way to read it gives them.
+pub fn first(bytes: &[u8], locale: Locale, reading: Reading, rows: u32) -> Result<Parsed, &'static str> { csv::first(bytes, locale, reading, rows).map(|opened| text(opened, locale, reading)) }
+
+fn text(opened: csv::Opened, locale: Locale, reading: Reading) -> Parsed {
+    let csv::Opened { book, manner, charset } = opened;
+    // It is written in UTF-8.
+    let left = match charset {
+        Charset::Utf8 => Left::new(),
+        Charset::Utf16Le | Charset::Utf16Be => Left::from([("the encoding UTF-16: UTF-8 is written".into(), 1)]),
+        Charset::Windows1251 => Left::from([("the encoding Windows-1251: UTF-8 is written".into(), 1)]),
+        Charset::Koi8R => Left::from([("the encoding KOI8-R: UTF-8 is written".into(), 1)]),
+        Charset::Cp866 => Left::from([("the encoding CP866: UTF-8 is written".into(), 1)]),
+    };
+    let at = At { sheet: book.sheets()[0], column: 0, row: 0 };
+    Parsed { book, at, kind: Kind::Text(manner), left, reading: Reading { separator: Some(manner.separator), charset: Some(charset), comma: Some(manner.comma), day_first: Some(reading.day_first.unwrap_or(locale.russian)) } }
+}
+
+impl Parsed {
+    /// The file it is of.
+    pub fn of(self, path: &str, read_only: bool) -> Opened {
+        let Self { book, at, kind, left, reading } = self;
+        // Under a wrong name it is still what it is.
+        let kind = if let Kind::Xlsx(_) = kind { kind_of(path, book.locale).filter(|kind| matches!(kind, Kind::Xlsx(_))).unwrap_or(kind) } else { kind };
+        let file = File { path: String::from(path), kind, left, read_only, agreed: 0, reading };
+        let said = match (kind, reading.charset) {
+            (Kind::Text(manner), Some(charset)) => format!("Text parted by {}, in {}. Another way: File, How the text is read", csv::parted_by(manner.separator), charset.name()),
+            _ if !file.left.is_empty() => format!("Not shown, and lost if it is saved here: {}", file.left_in_words().join(", ")),
+            _ => match charts(&book).count() { 0 => String::new(), 1 => String::from("With a chart: F11 on its sheet"), charts => format!("With {} charts: F11 on their sheet", charts) },
+        };
+        Opened { book, at, file, said }
+    }
+}
+
+/// The book in a file's bytes.
+pub fn open(bytes: &[u8], path: &str, read_only: bool, locale: Locale, reading: Reading) -> Result<Opened, &'static str> { parse(bytes, locale, reading).map(|parsed| parsed.of(path, read_only)) }
 
 fn charts(book: &Book) -> impl Iterator<Item = &Rc<Chart>> { book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)).flat_map(|sheet| &sheet.look.charts) }
 
@@ -97,7 +118,7 @@ pub fn lost(book: &Book, sheet: u32, kind: Kind) -> Vec<String> {
     if without > 0 { lost.push(if without == 1 { format!("a chart{}", end) } else { format!("{} charts{}", without, end) }); }
     // What is kept of a chart is for files of its own kind.
     let mut more: Vec<&str> = Vec::new();
-    for chart in charts(book).filter(|_| holds) { for what in chart.kept.as_ref().filter(|kept| kept.office != matches!(kind, Kind::Xlsx(_))).map_or(&[][..], |kept| &kept.more) { if !more.contains(what) { more.push(what); } } }
+    for chart in charts(book).filter(|_| holds) { for what in chart.kept.as_ref().filter(|kept| kept.office != matches!(kind, Kind::Xlsx(_))).map_or(&[][..], |kept| &kept.more) { let what: &str = what; if !more.contains(&what) { more.push(what); } } }
     if !more.is_empty() { lost.push(format!("of charts: {}", more.join(", "))); }
     if kind == Kind::Ods {
         if book.sheets().iter().filter_map(|&sheet| book.sheet(sheet)?.look.filter.as_ref()).any(|filter| !crate::filters::fits(filter)) { lost.push(String::from("a filter with two conditions in more than ten columns: the rows it shows are written")); }
