@@ -2,6 +2,7 @@
 //! for the next one (a block comment, a string or a fenced block still open). Byte-based: text other than ASCII is
 //! plain text, or part of a word, a string or a comment. No allocation. Host tests include this file through
 //! tui/mod.rs.
+use super::names::{Named, Names};
 use super::{Style, Theme};
 
 /// What a byte is.
@@ -55,11 +56,13 @@ pub struct Language {
     markdown: bool,
     /// What a line ends with when those after it are indented deeper.
     opens: &'static [u8],
+    /// What the lines are that name something (257-APP-0319).
+    names: Names,
 }
 
 const fn language(name: &'static str, extensions: &'static [&'static str]) -> Language {
     Language { name, extensions, line_comments: &[], comment_at_word: false, block: None, nested: false, quotes: b"\"", multiline: false, triple: false, raw: false,
-               chars: false, keywords: &[], types: &[], capitalized_types: false, meta: Meta::None, key: None, variables: false, markdown: false, opens: b"{[(" }
+               chars: false, keywords: &[], types: &[], capitalized_types: false, meta: Meta::None, key: None, variables: false, markdown: false, opens: b"{[(", names: Names::None }
 }
 
 const RUST: Language = Language {
@@ -68,6 +71,7 @@ const RUST: Language = Language {
                 "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "union", "unsafe", "use",
                 "where", "while"],
     types: &["bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64"],
+    names: Names::Words(&["fn", "struct", "enum", "union", "trait", "impl", "mod", "macro_rules"], &["pub", "const", "async", "unsafe", "extern", "default"]),
     ..language("Rust", &["rs"])
 };
 
@@ -77,6 +81,7 @@ const C: Language = Language {
                 "sizeof", "static", "struct", "switch", "typedef", "union", "volatile", "while", "true", "false", "NULL"],
     types: &["char", "double", "float", "int", "long", "short", "signed", "unsigned", "void", "bool", "size_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
              "int8_t", "int16_t", "int32_t", "int64_t", "uintptr_t"],
+    names: Names::C,
     ..language("C", &["c", "h"])
 };
 
@@ -85,6 +90,7 @@ const PYTHON: Language = Language {
     keywords: &["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
                 "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "None", "True", "False"],
     types: &["int", "float", "str", "bytes", "bool", "list", "dict", "set", "tuple", "object"], opens: b"{[(:",
+    names: Names::Words(&["def", "class"], &["async"]),
     ..language("Python", &["py"])
 };
 
@@ -92,12 +98,14 @@ const SHELL: Language = Language {
     line_comments: &["#"], comment_at_word: true, quotes: b"\"'", variables: true,
     keywords: &["if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "until", "case", "esac", "function", "return", "local", "export", "set",
                 "source", "exit"],
+    names: Names::Shell,
     ..language("shell", &["sh", "bash"])
 };
 
 const MSH: Language = Language {
     line_comments: &["#"], comment_at_word: true, quotes: b"\"",
     keywords: &["let", "if", "else", "while", "for", "in", "fn", "return", "break", "continue", "try", "catch", "true", "false", "nil", "or", "requires"],
+    names: Names::Words(&["fn"], &[]),
     ..language("msh", &["msh"])
 };
 
@@ -106,22 +114,25 @@ const WIT: Language = Language {
     keywords: &["package", "interface", "world", "use", "type", "record", "enum", "variant", "flags", "resource", "func", "import", "export", "constructor", "static"],
     types: &["u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64", "f32", "f64", "bool", "char", "string", "bytes", "list", "option", "result", "tuple", "borrow",
              "own", "endpoint", "memory"],
+    names: Names::Wit(&["interface", "world", "record", "enum", "variant", "flags", "resource"]),
     ..language("WIT", &["wit"])
 };
 
 const TOML: Language = Language {
     line_comments: &["#"], quotes: b"\"'", triple: true, meta: Meta::Section, key: Some(b'='), keywords: &["true", "false"],
+    names: Names::Sections,
     ..language("TOML", &["toml"])
 };
 
 const INI: Language = Language {
     line_comments: &["#", ";"], quotes: b"\"", meta: Meta::Section, key: Some(b'='), keywords: &["true", "false", "yes", "no", "on", "off"], opens: b"",
+    names: Names::Sections,
     ..language("INI", &["ini", "cfg", "conf"])
 };
 
 const JSON: Language = Language { key: Some(b':'), keywords: &["true", "false", "null"], ..language("JSON", &["json"]) };
 
-const MARKDOWN: Language = Language { markdown: true, opens: b"", ..language("Markdown", &["md"]) };
+const MARKDOWN: Language = Language { markdown: true, opens: b"", names: Names::Hashes, ..language("Markdown", &["md"]) };
 
 const LANGUAGES: [&Language; 10] = [&RUST, &C, &PYTHON, &SHELL, &MSH, &WIT, &TOML, &INI, &JSON, &MARKDOWN];
 
@@ -147,6 +158,10 @@ impl Language {
     /// What a line ends with when those after it are indented deeper: opening brackets, a colon; nothing in a text that is
     /// not indented so.
     pub fn opens(&self) -> &'static [u8] { self.opens }
+
+    /// Whether something begins at a line that begins in the `Normal` state (`Names::at`), and whether that can be told at all.
+    pub fn names(&self, line: &[u8]) -> Option<Named> { self.names.at(line) }
+    pub fn has_names(&self) -> bool { self.names != Names::None }
 
     /// The kinds of `text`'s bytes (one line, without its ending) into `kinds` (as long as `text`), given the state the
     /// line before left; returns the state this line leaves.
@@ -199,11 +214,13 @@ impl Language {
                 at = end;
                 continue;
             }
-            if self.raw && word_start && b == b'r' {
-                let hashes = text[at + 1..].iter().take_while(|&&c| c == b'#').count();
-                if text.get(at + 1 + hashes) == Some(&b'"') {
+            // r"..", br"..", cr"..".
+            let raw = at + matches!(b, b'b' | b'c') as usize;
+            if self.raw && word_start && text.get(raw) == Some(&b'r') {
+                let hashes = text[raw + 1..].iter().take_while(|&&c| c == b'#').count();
+                if text.get(raw + 1 + hashes) == Some(&b'"') {
                     let open = at;
-                    (at, state) = self.quote(text, at + 2 + hashes, Close::Raw(hashes as u8), kinds);
+                    (at, state) = self.quote(text, raw + 2 + hashes, Close::Raw(hashes as u8), kinds);
                     mark(kinds, open, at, Kind::String);
                     continue;
                 }
@@ -340,7 +357,8 @@ fn single(text: &[u8], mut at: usize, q: u8) -> usize {
 fn character(text: &[u8], at: usize) -> Option<usize> {
     let rest = &text[at + 1..];
     let len = match *rest.first()? {
-        b'\\' => 1 + rest[1..].iter().position(|&c| c == b'\'')?,
+        // The byte after the backslash is not the end: '\''.
+        b'\\' => 2 + rest.get(2..)?.iter().position(|&c| c == b'\'')?,
         b'\'' => return None,
         b if b < 0x80 => 1,
         b if b >= 0xF0 => 4,

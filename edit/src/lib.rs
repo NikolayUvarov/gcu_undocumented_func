@@ -19,6 +19,7 @@ pub mod kept;
 pub mod macros;
 pub mod lines;
 pub mod origin;
+pub mod outline;
 pub mod places;
 pub mod rows;
 pub mod settings;
