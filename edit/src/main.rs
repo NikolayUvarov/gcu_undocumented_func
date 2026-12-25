@@ -80,10 +80,11 @@ impl Files for Disk {
     fn open(&mut self, path: &str) -> Result<Box<dyn Source>, String> { File::open(path).map(|file| Box::new(Reading(file)) as Box<dyn Source>).map_err(describe) }
 }
 
-// A little of what is to be kept for a crash.
+// What other programs did with the files, and a little of what is to be kept for a crash.
 fn keep(editor: &mut Editor, own: &mut Option<disk::Kept>) -> Kept {
-    let Some(own) = own else { return Kept::default() };
-    let kept = editor.keep(mind::time::uptime_ms(), own);
+    let now = mind::time::uptime_ms();
+    let mut kept = editor.watch(now, &mut disk::stamp);
+    if let Some(own) = own { kept = kept.and(editor.keep(now, own)); }
     for told in &kept.told { mind::println!("[EDIT] {}", told); }
     if kept.shown { mind::println!("[EDIT] {}", editor.status()); }
     kept
@@ -126,10 +127,17 @@ fn main(info: &'static mind::BootInfo) {
     let mut own = disk::Kept::open();
     editor.keeps_as(disk::Kept::writer());
     mind::println!("[EDIT] READY {} RO={}", editor.status(), read_only as u8);
-    if own.is_some() { keep(&mut editor, &mut own); }
+    keep(&mut editor, &mut own);
     // The mouse: the key bar's buttons, the menu, the text, the wheel (issue u013).
     mind::input::pointer(true);
     loop {
+        // Another program changed it, or the user asked for it.
+        while let Some(path) = editor.rereads() {
+            let (stamp, read) = (disk::stamp(&path), load(&path, &mut shown));
+            match &read { Ok((text, _)) => mind::println!("[EDIT] READ AGAIN {} BYTES OF {}", text.len(), path), Err(error) => mind::println!("[EDIT] CANNOT READ {}", error) }
+            editor.reread(&path, stamp, read);
+            mind::println!("[EDIT] {}", editor.status());
+        }
         let Some(term) = shown.term() else { return };
         term.show_pointer(true);
         editor.modifiers = mind::input::modifiers();
@@ -169,6 +177,7 @@ fn main(info: &'static mind::BootInfo) {
                 }
                 continue;
             }
+            Outcome::Save(path) if editor.overwrites(&path, disk::stamp(&path)) => Outcome::Redraw,
             Outcome::Save(path) => {
                 let result = save(&path, &mut editor.file_mut().buffer, &mut shown);
                 match &result { Ok(bytes) => mind::println!("[EDIT] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[EDIT] NOT SAVED {}", error) }

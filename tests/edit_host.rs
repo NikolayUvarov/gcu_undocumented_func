@@ -38,6 +38,8 @@ mod hex;
 mod find;
 #[path = "../edit/src/kept.rs"]
 mod kept;
+#[path = "../edit/src/watch.rs"]
+mod watch;
 #[path = "../libmind/src/sha256.rs"]
 mod sha256;
 #[path = "../libmind/src/regex.rs"]
@@ -622,7 +624,7 @@ fn quit_from_the_menu_and_the_key_bar() {
     let row = screen.iter().position(|l| l.contains("Quit  F10")).expect("the File menu is drawn");
     let column = screen[row].find("Quit").map(|byte| screen[row][..byte].chars().count()).unwrap();
     assert_eq!(editor.pointer(column, row, 0, 0), Outcome::Redraw, "the mouse over Quit highlights it");
-    assert_eq!(editor.menu.item, 6);
+    assert_eq!(editor.menu.item, 7);
     assert_eq!(editor.pointer(column + 1, row, 0, 0), Outcome::Ignored, "moving over the same item changes nothing");
     assert_eq!(editor.pointer(column, row, POINTER_LEFT as u8, 0), Outcome::Quit, "File > Quit clicked");
     let mut editor = fresh();
@@ -3249,7 +3251,7 @@ impl kept::Own for Kept {
     }
     fn finish(&mut self) -> Result<(), String> { self.step(); self.open = None; Ok(()) }
     fn remove(&mut self, name: &str) { assert_ne!(self.open.as_deref(), Some(name)); if self.step() { self.files.remove(name); } }
-    fn stamp(&mut self, path: &str) -> Option<(u32, u32)> { self.stamps.get(path).copied() }
+    fn stamp(&mut self, path: &str) -> Option<watch::Stamp> { Some(self.stamps.get(path).copied()) }
     fn now(&mut self) -> u32 { self.time += 1; self.time }
 }
 /// All that is to be done at this moment.
@@ -3568,4 +3570,270 @@ fn a_full_disk_is_said_once() {
     assert_eq!(kept_now(&mut e, 121_999, &mut own).again, Some(1));
     assert_eq!(kept_now(&mut e, 122_000, &mut own).told.len(), 1);
     assert_eq!(own.files.len(), 1);
+}
+
+/// The disk as other programs leave it: each file's text and the time of its last change.
+#[derive(Default)]
+struct Others { files: std::collections::BTreeMap<String, (Vec<u8>, u32)>, looks: usize }
+impl Others {
+    fn with(path: &str, text: &[u8]) -> Self { let mut others = Self::default(); others.write(path, text); others }
+    fn write(&mut self, path: &str, text: &[u8]) { let time = self.files.values().map(|file| file.1).max().unwrap_or(0) + 1; self.files.insert(String::from(path), (Vec::from(text), time)); }
+    fn stamp(&self, path: &str) -> Option<watch::Stamp> { Some(self.files.get(path).map(|(text, time)| (text.len() as u32, *time))) }
+    /// What the program does at `now`, and what it says of it.
+    fn look(&mut self, e: &mut Editor, now: usize) -> Vec<String> {
+        let told = e.watch(now, &mut |path| { self.looks += 1; self.stamp(path) }).told;
+        self.reread(e);
+        told
+    }
+    fn reread(&mut self, e: &mut Editor) {
+        while let Some(path) = e.rereads() {
+            let read = self.files.get(&path).map(|(text, _)| (Buffer::from(text.clone()), false)).ok_or(String::from("not found"));
+            e.reread(&path, self.stamp(&path), read);
+        }
+    }
+    /// Until a change that is there was seen: twice, and once if nothing was looked at before.
+    fn settle(&mut self, e: &mut Editor, from: usize) -> Vec<String> { (0..3).flat_map(|n| self.look(e, from + 1000 * n)).collect() }
+    /// F2: whether it was written, and what is asked if not.
+    fn save(&mut self, e: &mut Editor, outcome: Outcome) -> bool {
+        let Outcome::Save(path) = outcome else { panic!("{outcome:?}") };
+        if e.overwrites(&path, self.stamp(&path)) { return false; }
+        let text = e.file().buffer.text();
+        self.write(&path, &text);
+        e.saved(&path, Ok(text.len()));
+        true
+    }
+}
+
+#[test]
+fn a_file_another_program_changed_is_read_again() {
+    let mut disk = Others::with("a.txt", b"one\ntwo\nthree\nfour\n");
+    let mut e = Editor::new(disk.files["a.txt"].0.clone(), "a.txt", false);
+    draw(&mut e, 80, 25);
+    assert!(disk.settle(&mut e, 0).is_empty());
+    e.file_mut().move_to(15, false); // in "four"
+    // A line put in before it and the end cut off: the cursor stays in its word.
+    disk.write("a.txt", b"one\ntwo\nnew\nthree\nfour");
+    assert!(disk.look(&mut e, 3000).is_empty(), "seen once: it may still be written to");
+    assert_eq!(disk.look(&mut e, 4000), ["CHANGED BY ANOTHER PROGRAM: a.txt"]);
+    assert_eq!((e.file().buffer.text(), e.file().cursor, e.file().buffer.modified()), (b"one\ntwo\nnew\nthree\nfour".to_vec(), 19, false));
+    assert!(e.notice.as_ref().is_some_and(|said| said.contains("read again; Ctrl+U shows it as it was")), "{:?}", e.notice);
+    // Not again until it changes once more; one step back is the text before.
+    assert!(disk.settle(&mut e, 5000).is_empty());
+    e.key(ctrl('u'));
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"one\ntwo\nthree\nfour\n".to_vec(), true));
+    e.key(ctrl('y'));
+    assert!(!e.file().buffer.modified());
+    // The same bytes with another time are nothing new.
+    let same = disk.files["a.txt"].0.clone();
+    disk.write("a.txt", &same);
+    e.notice = None;
+    disk.settle(&mut e, 8000);
+    assert!(e.notice.is_none() && !e.file().buffer.modified());
+    assert!(disk.save(&mut e, Outcome::Save("a.txt".into())), "nothing to ask");
+    // Between two looks the disk is left alone; a file whose state is not known is not touched.
+    disk.settle(&mut e, 12_000);
+    let looks = disk.looks;
+    for now in 14_001..14_900 { disk.look(&mut e, now); }
+    assert_eq!(disk.looks, looks);
+    let before = e.file().buffer.text();
+    for n in 0..4 { assert!(e.watch(20_000 + 1000 * n, &mut |_| None).told.is_empty()); }
+    assert_eq!(e.file().buffer.text(), before);
+}
+
+#[test]
+fn both_changed_and_the_save_asks() {
+    let start = |disk: &mut Others| {
+        let mut e = Editor::new(disk.files["a.txt"].0.clone(), "a.txt", false);
+        draw(&mut e, 80, 25);
+        disk.settle(&mut e, 0);
+        e.key(chr('m'));
+        disk.write("a.txt", b"theirs\n");
+        assert_eq!(disk.settle(&mut e, 5000), ["CHANGED BY ANOTHER PROGRAM: a.txt"]);
+        assert!(e.dialog.is_none() && e.file().buffer.text() == b"mold\n" && e.status().contains(" DISK=CHANGED"), "nothing is put in the way of the typing: {}", e.status());
+        assert!(draw(&mut e, 80, 25).0[0].contains("CHANGED ON DISK"));
+        let outcome = e.key(f(2));
+        assert!(!disk.save(&mut e, outcome) && e.status().contains("DIALOG=CHANGED"), "{}", e.status());
+        let screen = draw(&mut e, 80, 25).0;
+        assert!(screen_has(&screen, "was changed by another program since") && screen_has(&screen, "[ Write over it ] [ Read it again ] [ Cancel ]"), "{screen:#?}");
+        e
+    };
+    // Written over it.
+    let mut disk = Others::with("a.txt", b"old\n");
+    let mut e = start(&mut disk);
+    let outcome = e.key(enter());
+    assert!(disk.save(&mut e, outcome));
+    assert_eq!(disk.files["a.txt"].0, b"mold\n");
+    assert!(disk.settle(&mut e, 9000).is_empty() && !e.status().contains("DISK="), "its own save is not another program's");
+    // Read again: what was typed is one step back.
+    let mut disk = Others::with("a.txt", b"old\n");
+    let mut e = start(&mut disk);
+    e.key(code(KEY_RIGHT));
+    assert_eq!(e.key(enter()), Outcome::Redraw);
+    disk.reread(&mut e);
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"theirs\n".to_vec(), false));
+    assert!(e.notice.as_ref().unwrap().contains("Ctrl+U brings back what was typed"));
+    e.key(ctrl('u'));
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"mold\n".to_vec(), true));
+    let outcome = e.key(f(2));
+    assert!(disk.save(&mut e, outcome), "both were seen");
+    // Neither; and once it changes again after the answer, it is asked again.
+    let mut disk = Others::with("a.txt", b"old\n");
+    let mut e = start(&mut disk);
+    e.key(code(KEY_ESC));
+    assert!(e.dialog.is_none() && e.file().buffer.text() == b"mold\n");
+    let outcome = e.key(f(2));
+    assert!(!disk.save(&mut e, outcome));
+    let outcome = e.key(enter());
+    disk.write("a.txt", b"theirs again\n");
+    assert!(!disk.save(&mut e, outcome) && e.status().contains("DIALOG=CHANGED"));
+    // At the end: F10, Save, written over, and the editor is left; put off, it stays.
+    e.key(code(KEY_ESC));
+    e.key(f(10));
+    let outcome = e.key(enter());
+    assert!(!disk.save(&mut e, outcome));
+    e.key(code(KEY_ESC));
+    e.key(f(10));
+    let outcome = e.key(enter());
+    assert!(!disk.save(&mut e, outcome));
+    let Outcome::Save(path) = e.key(enter()) else { panic!() };
+    assert!(!e.overwrites(&path, disk.stamp(&path)));
+    assert_eq!(e.saved(&path, Ok(5)), Outcome::Quit);
+}
+
+#[test]
+fn a_file_that_is_gone_and_one_that_is_there_already() {
+    let mut disk = Others::with("dir/a.txt", b"text\n");
+    let mut e = Editor::new(b"text\n".to_vec(), "dir/a.txt", false);
+    draw(&mut e, 80, 25);
+    disk.settle(&mut e, 0);
+    // A program that saves as this one does takes it away for a moment.
+    let file = disk.files.remove("dir/a.txt").unwrap();
+    assert!(disk.look(&mut e, 5000).is_empty());
+    disk.files.insert("dir/a.txt".into(), file);
+    assert!(disk.settle(&mut e, 6000).is_empty() && !e.file().buffer.modified());
+    disk.files.clear();
+    assert_eq!(disk.settle(&mut e, 9000), ["GONE: dir/a.txt"]);
+    assert!(e.status().contains("MODIFIED=1") && e.status().contains("DISK=GONE") && e.notice.as_ref().unwrap().contains("F2 writes it again"), "{}", e.status());
+    assert_ne!(e.key(f(10)), Outcome::Quit, "the text is only here");
+    e.key(code(KEY_ESC));
+    let outcome = e.key(f(2));
+    assert!(disk.save(&mut e, outcome) && !e.file().buffer.modified());
+    disk.settle(&mut e, 20_000);
+    assert!(!e.status().contains("DISK="));
+    // Under another name: a file that is there is not written over without asking.
+    disk.write("dir/b.txt", b"other\n");
+    let other = |e: &mut Editor| { e.key(shift(KEY_F1 + 1)); e.key(ctrl('y')); typed(e, "dir/b.txt"); e.key(enter()) };
+    let outcome = other(&mut e);
+    assert!(!disk.save(&mut e, outcome) && e.status().contains("DIALOG=EXISTS"), "{}", e.status());
+    assert!(screen_has(&draw(&mut e, 80, 25).0, "[ Write over it ] [ Cancel ]"));
+    e.key(code(KEY_ESC));
+    assert_eq!((disk.files["dir/b.txt"].0.as_slice(), e.file().path.as_str()), (&b"other\n"[..], "dir/a.txt"));
+    let outcome = other(&mut e);
+    assert!(!disk.save(&mut e, outcome));
+    let outcome = e.key(enter());
+    assert!(disk.save(&mut e, outcome));
+    assert_eq!((disk.files["dir/b.txt"].0.as_slice(), e.file().path.as_str()), (&b"text\n"[..], "dir/b.txt"));
+    // A new file that another program made meanwhile.
+    let mut e = Editor::new(Vec::new(), "dir/new.txt", false);
+    disk.settle(&mut e, 0);
+    disk.write("dir/new.txt", b"made\n");
+    disk.settle(&mut e, 5000);
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"made\n".to_vec(), false));
+}
+
+#[test]
+fn files_not_shown_and_open_dialogs() {
+    let mut disk = Others::with("a.txt", b"a\n");
+    disk.write("b.txt", b"b\n");
+    let mut e = Editor::new(b"a\n".to_vec(), "a.txt", false);
+    e.open(b"b\n".to_vec(), "b.txt", false);
+    draw(&mut e, 80, 25);
+    disk.settle(&mut e, 0);
+    // Nothing changes under a dialog; it is caught up with once that is closed.
+    e.key(f(7));
+    disk.write("a.txt", b"a and more\n");
+    disk.write("b.txt", b"b and more\n");
+    assert!(disk.settle(&mut e, 5000).is_empty());
+    e.key(code(KEY_ESC));
+    disk.settle(&mut e, 9000);
+    assert_eq!([e.files()[0].buffer.text(), e.files()[1].buffer.text()], [b"a and more\n".to_vec(), b"b and more\n".to_vec()]);
+    // Asked for in the menu.
+    disk.write("b.txt", b"other\n");
+    e.key(chr('x'));
+    e.key(f(9));
+    for _ in 0..3 { e.key(code(KEY_DOWN)); }
+    assert_eq!(e.key(enter()), Outcome::Redraw);
+    disk.reread(&mut e);
+    assert_eq!((e.file().buffer.text(), e.file().buffer.modified()), (b"other\n".to_vec(), false));
+    e.key(ctrl('u'));
+    assert_eq!(e.file().buffer.text(), b"xb and more\n");
+    // Two panes on one file: both keep their places.
+    let mut e = Editor::new(b"1\n2\n3\n4\n5\n".to_vec(), "c.txt", false);
+    disk.write("c.txt", b"1\n2\n3\n4\n5\n");
+    disk.settle(&mut e, 0);
+    draw(&mut e, 80, 25);
+    e.key(f(5));
+    e.file_mut().move_to(8, false);
+    e.key(f(6));
+    e.file_mut().move_to(2, false);
+    disk.write("c.txt", b"1\n2\n3\n3a\n4\n5\n");
+    disk.settle(&mut e, 5000);
+    assert_eq!(e.file().cursor, 2);
+    e.key(f(6));
+    assert_eq!(e.file().buffer.text()[e.file().cursor..], *b"5\n");
+}
+
+#[test]
+fn any_text_read_again_is_the_files() {
+    let mut seed = 0x2570_3120u64;
+    let mut random = move |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 20) as usize % n };
+    for round in 0..400 {
+        let mut text = |most: usize| { let count = random(most); (0..count).map(|_| b"ab\r\n\xD0\xB6"[random(6)]).collect::<Vec<u8>>() };
+        let (old, new) = (text(60), text(60));
+        // Alike at both ends as a rule.
+        let (head, tail) = (text(5000), text(5000));
+        let whole = |middle: &[u8]| [&head[..], middle, &tail].concat();
+        let (old, new) = (whole(&old), whole(&new));
+        let mut file = document::Document::new(old.clone(), "a.txt", false);
+        let at = random(old.len() + 1);
+        file.move_to(at, false);
+        assert_eq!(file.reread(&new).unwrap(), old != new, "{round}");
+        assert_eq!(file.buffer.text(), new);
+        assert!(file.cursor <= new.len() && (at >= head.len() || file.cursor == at || !head.is_char(at)), "{round}: {at} became {}", file.cursor);
+        if old != new { file.buffer.undo().unwrap(); }
+        assert_eq!(file.buffer.text(), old);
+    }
+}
+trait CharAt { fn is_char(&self, at: usize) -> bool; }
+impl CharAt for Vec<u8> { fn is_char(&self, at: usize) -> bool { let byte = |at: usize| self.get(at).copied(); !(byte(at) == Some(0xB6) || at > 0 && byte(at - 1) == Some(b'\r') && byte(at) == Some(b'\n') || at == self.len()) } }
+
+#[test]
+fn a_large_file_is_read_again_in_place() {
+    let line = b"what was written to the log at this time\n";
+    let text: Vec<u8> = line.iter().copied().cycle().take(buffer::LIMIT + 100 * line.len()).collect();
+    let window = |text: &[u8]| OnDisk::new(text).window();
+    let mut e = Editor::new(window(&text), "big.log", false);
+    draw(&mut e, 80, 25);
+    let known = Some(Some((text.len() as u32, 1)));
+    e.watch(0, &mut |_| known);
+    e.file_mut().move_to(5_000_000, false);
+    let longer = [&text[..], b"one more\n"].concat();
+    let now = Some(Some((longer.len() as u32, 2)));
+    for n in 1..4 { e.watch(1000 * n, &mut |_| now); }
+    assert!(e.rereads().is_none() && e.status().contains("LOST=1 DISK=CHANGED"), "not by itself: it takes long. {}", e.status());
+    e.key(f(9));
+    for _ in 0..3 { e.key(code(KEY_DOWN)); }
+    e.key(enter());
+    assert_eq!(e.rereads().as_deref(), Some("big.log"));
+    e.reread("big.log", now, Ok((window(&longer), false)));
+    assert_eq!((e.file().buffer.len(), e.file().cursor, e.file().buffer.modified()), (longer.len(), 5_000_000, false));
+    assert!(!e.status().contains("LOST") && !e.status().contains("DISK="), "{}", e.status());
+    // With changes it is asked first: they cannot be brought back.
+    e.key(chr('x'));
+    e.key(f(9));
+    for _ in 0..3 { e.key(code(KEY_DOWN)); }
+    e.key(enter());
+    assert!(e.rereads().is_none() && e.status().contains("DIALOG=LOSES"));
+    e.key(enter()); // Cancel is chosen at first
+    assert!(e.rereads().is_none() && e.file().buffer.modified());
 }

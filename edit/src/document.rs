@@ -4,6 +4,7 @@ use crate::buffer::{decode, Buffer, Known, Refused, Spot};
 use crate::cursors::{Block, Put};
 use crate::hex::Hex;
 use crate::kept::Keeping;
+use crate::watch::{differs, Watched};
 use crate::lines::blanks;
 use crate::regex::{Regex, Replacement, Search};
 use crate::tui::syntax::{self, Kind, Language, State};
@@ -37,6 +38,8 @@ pub struct Document {
     pub given_up: bool,
     /// What is kept of its changes for a crash (257-APP-0311).
     pub(crate) keeping: Keeping,
+    /// How its file was when it was read, and as another program left it (257-APP-0312).
+    pub(crate) watched: Watched,
     // The other pane's place while both show this file: the buffer's marks are its cursor, the other end of its selection and
     // the start of its first line; whether it has a selection, its first column, and its bytes if it shows them.
     other: Option<(bool, usize, Option<Hex>)>,
@@ -56,9 +59,42 @@ impl Document {
         let buffer = text.into();
         // The colours of a line go by all those before it: not known of a text that stays in its file.
         let syntax = syntax::for_path(path).filter(|_| !buffer.windowed());
-        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), other: None, aside: Vec::new() };
+        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), watched: Watched::default(), other: None, aside: Vec::new() };
         if file.binary() { file.show_bytes(true); }
         file
+    }
+
+    /// Puts the file's text as it is now in place of this one: only what differs, as one change for undo, so that the cursors and
+    /// the first line shown stay where they are. Whether there was a difference.
+    pub(crate) fn reread(&mut self, text: &[u8]) -> Result<bool, Refused> {
+        let Some((start, end)) = differs(&self.buffer, text)? else { return Ok(false) };
+        let new = &text[start..text.len() - (self.buffer.len() - end)];
+        // A place in what differs goes along with its line, if that is still there.
+        let moved = |at: usize| if at >= end { at - end + start + new.len() } else if at < start { at } else { self.line_in(at, text, start).unwrap_or(at).min(start + new.len()) };
+        let first = self.hex.map_or_else(|| self.buffer.line_start(self.top), |hex| hex.top);
+        let (cursor, anchor, first) = (moved(self.cursor), self.anchor.map(moved), moved(first));
+        self.alone();
+        self.buffer.put(start, end, new, [self.cursor, cursor], false)?;
+        (self.cursor, self.anchor, self.goal) = (cursor, anchor, None);
+        match &mut self.hex { Some(hex) => hex.top = first, None => { self.top = self.buffer.line_of(first); self.settle(); } }
+        Ok(true)
+    }
+    // Where the line that `at` is in stands in `text`, which is the same up to `same`: the nearest one of those after it.
+    fn line_in(&self, at: usize, text: &[u8], same: usize) -> Option<usize> {
+        let line = self.buffer.line_of(at);
+        let (from, to) = (self.buffer.line_start(line), self.buffer.line_end(line));
+        if to == from || to - from > FAR { return None; }
+        let (wanted, mut begin) = (self.buffer.bytes(from, to), text[..same].iter().rposition(|&byte| byte == b'\n').map_or(0, |end| end + 1));
+        let (mut number, mut nearest) = (self.buffer.line_of(begin), None);
+        while begin < text.len() {
+            let end = text[begin..].iter().position(|&byte| byte == b'\n').map_or(text.len(), |len| begin + len);
+            let far = number.abs_diff(line);
+            // Further on they are only further away.
+            if nearest.is_some_and(|(least, _)| number > line && far >= least) { break; }
+            if text[begin..end].strip_suffix(b"\r").unwrap_or(&text[begin..end]) == &wanted[..] && nearest.is_none_or(|(least, _)| far < least) { nearest = Some((far, begin)); }
+            (begin, number) = (end + 1, number + 1);
+        }
+        nearest.map(|(_, begin)| begin + at - from)
     }
 
     /// Its name without the directory.

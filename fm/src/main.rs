@@ -26,6 +26,7 @@ use mind::idl::loader;
 use mind::input::{Input, KeyOrPointer};
 use mind::ipc::Endpoint;
 use mind::keys::Key;
+use fm::watch::Stamp;
 use mind::tui::viewer::Source;
 use mind::tui::{Terminal, CLASSIC};
 
@@ -135,6 +136,7 @@ impl Store for Remote {
 }
 
 impl Disk for Vfs {
+    fn stamp(&mut self, path: &str) -> Option<Stamp> { disk::stamp(path) }
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
         let mut entries = Vec::new();
         fs::list(path, |e| entries.push(Entry { name: String::from_utf8_lossy(e.name).into(), size: e.size as u64, dir: e.is_dir, flags: e.flags, modified: e.modified }))
@@ -225,10 +227,11 @@ impl Disk for Vfs {
     }
 }
 
-// A little of what is to be kept for a crash.
-fn keep(fm: &mut Fm, own: &mut Option<disk::Kept>) -> Kept {
-    let Some(own) = own else { return Kept::default() };
-    let kept = fm.keep(mind::time::uptime_ms(), own);
+// What other programs did with the editor's files, and a little of what is to be kept for a crash.
+fn keep(fm: &mut Fm, own: &mut Option<disk::Kept>, disk: &mut dyn Disk) -> Kept {
+    let now = mind::time::uptime_ms();
+    let mut kept = fm.watch(now, disk);
+    if let Some(own) = own { kept = kept.and(fm.keep(now, own)); }
     for told in &kept.told { mind::println!("[FM] {}", told); }
     if kept.shown { mind::println!("[FM] {}", fm.status()); }
     kept
@@ -284,7 +287,7 @@ fn main(info: &'static mind::BootInfo) {
             }
         } else {
             // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-            match disk::waited(fm.modifiers, || keep(&mut fm, &mut own)) { Some(input) => input, None => continue }
+            match disk::waited(fm.modifiers, || keep(&mut fm, &mut own, &mut disk)) { Some(input) => input, None => continue }
         };
         let outcome = match input {
             KeyOrPointer::Key(key) => fm.key(key, &mut disk),
@@ -298,7 +301,7 @@ fn main(info: &'static mind::BootInfo) {
         };
         mind::println!("[FM] {}", fm.status());
         if outcome == Outcome::Quit { break; }
-        if fm.asks_kept() { keep(&mut fm, &mut own); }
+        if fm.asks_kept() { keep(&mut fm, &mut own, &mut disk); }
     }
     mind::println!("[FM] DONE");
 }

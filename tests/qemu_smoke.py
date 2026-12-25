@@ -10928,6 +10928,53 @@ def edit_kept_check(vm):
     print("PASS: edit's texts not saved (257-APP-0311): kept two seconds after the last key, offered and put back once the editor was killed, gone from its directory after a save and after \"Don't save\", a text without a name offered to the next editor and thrown away", flush=True)
 
 
+def edit_others_check(vm):
+    """257-APP-0312: files that another program (the shell) changes while they are open in `edit`: one without changes here is
+    read again; of one with changes a save asks, and either text can stay; one that was removed is written anew."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def meanwhile(command, answer):
+        vm.send_bytes(b"\x1a")
+        pid = re.search(r"PID=(\d+) BACKGROUND", vm.expect("BACKGROUND. SHELL RESUMED."))[1]
+        time.sleep(.1); vm.collect(); vm.output = ""
+        require(vm.command(command), answer)
+        vm.send(f"fg {pid}\n")
+        status_line(vm, "FOREGROUND PID=")
+    keys(b"edit ram:both.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
+    keys(b"one\rtwo", "LINE=2 COL=4 BYTES=7 ")
+    keys(b"\x1bOQ", "[EDIT] SAVED 7 BYTES TO ram:both.txt")
+    meanwhile("write ram:both.txt from the shell", "WROTE 15 BYTES")
+    status_line(vm, "[EDIT] CHANGED BY ANOTHER PROGRAM: ram:both.txt")
+    status_line(vm, "[EDIT] READ AGAIN 15 BYTES OF ram:both.txt")
+    status_line(vm, "BYTES=15 LINES=2 MODIFIED=0 ")
+    keys(b"\x15", "BYTES=7 LINES=2 MODIFIED=1 ")
+    keys(b"\x19", "BYTES=15 LINES=2 MODIFIED=0 ")
+    # Both have changes: nothing happens by itself, and the save asks.
+    keys(b"\x1b[1;5Hmy ", "COL=4 BYTES=18 ")
+    meanwhile("write ram:both.txt once more", "WROTE 10 BYTES")
+    status_line(vm, "BYTES=18 LINES=2 MODIFIED=1 DIALOG=NONE MENU=0 DISK=CHANGED")
+    time.sleep(.3)
+    screen = screen_text(vm)
+    assert canon("CHANGED ON DISK") in screen[0] and canon("F2 asks which of the two stays") in screen[-1], (screen[0], screen[-1])
+    vm.serial(enter=False)
+    keys(b"\x1bOQ", "DIALOG=CHANGED")
+    keys(b"\x1b[C\r", "[EDIT] READ AGAIN 10 BYTES OF ram:both.txt")
+    status_line(vm, "BYTES=10 LINES=2 MODIFIED=0 ")
+    keys(b"\x15", "BYTES=18 LINES=2 MODIFIED=1 ")
+    keys(b"\x1bOQ", "[EDIT] SAVED 18 BYTES TO ram:both.txt")
+    # Taken away: the text is only here, and leaving asks.
+    meanwhile("rm ram:both.txt", "OK")
+    status_line(vm, "[EDIT] GONE: ram:both.txt")
+    keys(b"\x1b[21~", "DIALOG=UNSAVED")
+    vm.send_bytes(b"\r")
+    out = vm.expect("EXITED. SHELL RESUMED.")
+    require(out, "[EDIT] SAVED 18 BYTES TO ram:both.txt")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    require(vm.command("cat ram:both.txt"), "my from the shell")
+    print("PASS: edit's files changed by the shell (257-APP-0312): read again with one step back to the text before, asked about at a save when both have changes, written anew once removed", flush=True)
+
+
 def edit_power_check(args):
     """257-APP-0311: the machine goes off with two texts open and not saved: a small one, and one that stays in its file, of
     which only the changes are kept. The next start puts both together, and saves them."""
@@ -11074,12 +11121,12 @@ def edit_window_check(args):
             require(vm.command("write data/other.log nothing of it"), "WROTE 14 BYTES TO data/other.log")
             vm.send(f"fg {pid}\n")
             status_line(vm, "FOREGROUND PID=")
-            keys(b"\x1b[1;5F", "BY=WINDOW LOST=1 FILE=2/2")
+            keys(b"\x1b[1;5F", "BY=WINDOW LOST=1 ")
             time.sleep(.3)
             screen = screen_text(vm)
             assert screen[-1].startswith(canon("The file was changed by another program")), screen[-3:]
             vm.serial(enter=False)
-            keys(b"\x1bOQ", "MODIFIED=1 DIALOG=NONE MENU=0 BY=WINDOW LOST=1 FILE=2/2")
+            keys(b"\x1bOQ", "MODIFIED=1 DIALOG=NONE MENU=0 BY=WINDOW LOST=1 ")
             keys(b"\x1b[21~", "DIALOG=UNSAVED")
             vm.send_bytes(b"\t\r")
             require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
@@ -11562,6 +11609,7 @@ def edit_suite(args):
             edit_columns_check(vm)
             edit_hex_check(vm)
             edit_kept_check(vm)
+            edit_others_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)
@@ -30200,14 +30248,14 @@ def tablet_suite(vm, wav):
     require(click(159, 49, "[FM] DONE"), "[FM] POINTER 159,49 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
     # Quit in a program's menu and key bar (issue u013): edit's File > Quit clicked (F9 opens the menu: File's
-    # seventh item is on row 8); view's 10 Quit clicked.
+    # eighth item is on row 9); view's 10 Quit clicked.
     vm.send("edit ram:quit.txt\n")
     vm.expect("[EDIT] READY")
     time.sleep(.3)
     vm.hmp("sendkey f9")
     vm.serial(enter=False)
     time.sleep(.3)
-    require(click(5, 8, "[EDIT] DONE"), "[EDIT] POINTER 5,8 BUTTONS=1 WHEEL=0")
+    require(click(5, 9, "[EDIT] DONE"), "[EDIT] POINTER 5,9 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
     vm.send("view kernel.elf\n")
     vm.expect("[VIEW] OPEN")

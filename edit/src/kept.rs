@@ -6,6 +6,7 @@ use crate::chooser::same;
 use crate::document::Document;
 use crate::editor::{Dialog, Editor};
 use crate::sha256::{Sha256, DIGEST};
+use crate::watch::Stamp;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -42,15 +43,15 @@ pub trait Own {
     /// All of it is on the disk after this.
     fn finish(&mut self) -> Result<(), String>;
     fn remove(&mut self, name: &str);
-    /// The size and the time of a file; none if there is no such file.
-    fn stamp(&mut self, path: &str) -> Option<(u32, u32)>;
+    /// How a file is on the disk, or none if that is not known.
+    fn stamp(&mut self, path: &str) -> Option<Stamp>;
     /// The local time as a file's is told: a FAT date and time; 0 if it is not known.
     fn now(&mut self) -> u32;
 }
 
 /// What a record says of its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Head { pub path: String, stretches: usize, beside: usize, /** The file's size and time then. */ stamp: Option<(u32, u32)>, cursor: usize, /** When it was written. */ pub at: u32, /** The length of the text. */ pub len: usize, writer: u64, turn: u32 }
+pub struct Head { pub path: String, stretches: usize, beside: usize, /** How the file was then. */ stamp: Stamp, cursor: usize, /** When it was written. */ pub at: u32, /** The length of the text. */ pub len: usize, writer: u64, turn: u32 }
 
 impl Head {
     fn bytes(&self) -> Vec<u8> {
@@ -133,8 +134,6 @@ pub struct Keeping {
     writing: Option<Writing>,
     failed: bool, // the last one could not be written, and that was said
     asked: bool, // a record of it was looked for since it was opened
-    /// Its file's size and time, once they were asked for.
-    stamp: Option<Option<(u32, u32)>>,
 }
 
 /// What `Editor::keep` did: in how many milliseconds it has more to do, whether there is something new to show, and what is
@@ -143,7 +142,14 @@ pub struct Keeping {
 pub struct Kept { pub again: Option<usize>, pub shown: bool, pub told: Vec<String> }
 
 impl Kept {
-    fn sooner(&mut self, ms: usize) { self.again = Some(self.again.map_or(ms, |again| again.min(ms))); }
+    /// This and what `other` says.
+    pub fn and(mut self, other: Self) -> Self {
+        if let Some(ms) = other.again { self.sooner(ms); }
+        self.shown |= other.shown;
+        self.told.extend(other.told);
+        self
+    }
+    pub(crate) fn sooner(&mut self, ms: usize) { self.again = Some(self.again.map_or(ms, |again| again.min(ms))); }
 }
 
 /// A record that is offered.
@@ -170,7 +176,7 @@ impl Editor {
         for name in core::mem::take(&mut self.keeper.gone) { own.remove(&name); }
         for (offer, answer) in core::mem::take(&mut self.keeper.answers) { kept.told.push(self.answered(offer, answer, own)); kept.shown = true; }
         if core::mem::take(&mut self.keeper.listing) { self.list_kept(own); kept.shown = true; }
-        for file in self.files_mut() { if file.keeping.stamp.is_none() { file.keeping.stamp = Some(own.stamp(&file.path)); } }
+        for file in self.files_mut() { if file.watched.known.is_none() && !file.path.is_empty() { file.watched.known = own.stamp(&file.path); } }
         if self.asks_kept() { kept.shown |= self.look(own); }
         // The one that is being written goes first: a file is written to at a time.
         let first = self.files().iter().position(|file| file.keeping.writing.is_some()).unwrap_or(0);
@@ -227,7 +233,7 @@ impl Editor {
         let moment = buffer.moment().ok_or_else(|| String::from(Refused::NoMemory.text()))?;
         if file.path.len() > PATH || 8 * moment.count() + moment.beside > MOST { return Err(String::from("too many changes; F2 saves them")); }
         if buffer.lost() { return Err(String::from("its file is gone")); }
-        let head = Head { path: file.path.clone(), stretches: moment.count(), beside: moment.beside, stamp: keeping.stamp.flatten(), cursor: file.cursor, at: own.now(), len: moment.len, writer, turn };
+        let head = Head { path: file.path.clone(), stretches: moment.count(), beside: moment.beside, stamp: file.watched.known.flatten(), cursor: file.cursor, at: own.now(), len: moment.len, writer, turn };
         let name = format!("{:X}-{}{}", writer, turn, ENDING);
         own.create(&name)?;
         keeping.writing = Some(Writing { name, moment, head: head.bytes(), index: 0, place: (0, 0), at: 0, hash: Sha256::new(), since: now });
@@ -269,7 +275,7 @@ impl Editor {
                 let cut = offers.remove(index);
                 if cut.old { own.remove(&cut.name); }
             }
-            let changed = own.stamp(&head.path) != head.stamp;
+            let changed = !head.path.is_empty() && own.stamp(&head.path).flatten() != head.stamp;
             offers.push(Offer { name, head, old, changed });
         }
         offers
@@ -327,6 +333,4 @@ impl Editor {
 impl Keeping {
     fn names(&mut self) -> impl Iterator<Item = String> { self.name.take().into_iter().chain(self.writing.take().map(|writing| writing.name)) }
     fn has(&self, name: &str) -> bool { self.name.as_deref() == Some(name) || self.writing.as_ref().is_some_and(|writing| writing.name == name) }
-    /// The file was written: its size and time are to be asked for again.
-    pub(crate) fn saved(&mut self) { self.stamp = None; }
 }

@@ -59,7 +59,8 @@ What a full editor has and `edit` has not:
 - **Step 5, the system clipboard:** done in [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done), before this issue's plan reached it.
 - **Step 3, large files by window:** done in [257-APP-0309](../issues-done/257-APP-0309-large-files-in-edit.done) (2026-12-25): a file over 8 MiB, up to 2 GiB, stays on the disk and is read as it is needed, in `edit` and in `fm`'s editor. One of 65 MiB was opened, changed and saved in QEMU.
 - **Step 3, the hex mode:** done in [257-APP-0310](../issues-done/257-APP-0310-hex-mode-in-edit.done) (2026-12-25): the bytes of a file of any size shown, typed over or inserted, searched, replaced and copied, beside its text in the other pane if wanted. That ends step 3.
-- **Step 4, texts not saved:** done in [257-APP-0311](../issues-done/257-APP-0311-texts-not-saved-come-back.done) (2026-12-25): what was typed and not saved is kept beside the typing and offered when the file is opened again, after a crash, a power cut or a window closed in haste. Left: changes by other programs noticed; the files and places of the last time, and earlier versions of a file.
+- **Step 4, texts not saved:** done in [257-APP-0311](../issues-done/257-APP-0311-texts-not-saved-come-back.done) (2026-12-25): what was typed and not saved is kept beside the typing and offered when the file is opened again, after a crash, a power cut or a window closed in haste.
+- **Step 4, changes by other programs:** done in [257-APP-0312](../issues-done/257-APP-0312-files-changed-by-another-program.done) (2026-12-25): noticed by the file's size and time; read again when there are no changes here, asked about at a save when there are. Left: the files and places of the last time, and earlier versions of a file.
 
 ## Acceptance criteria
 

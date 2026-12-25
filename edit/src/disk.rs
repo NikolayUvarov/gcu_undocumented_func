@@ -2,6 +2,7 @@
 //! and for the editor in `fm`.
 use crate::kept::{Kept as Keeps, Own};
 use crate::origin::Origin;
+use crate::watch::Stamp;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::abi::SLOT_OWN;
@@ -61,6 +62,9 @@ impl Progress {
         term.present();
     }
 }
+
+/// How a file is on the disk (257-APP-0312); none if the system does not say.
+pub fn stamp(path: &str) -> Option<Stamp> { match fs::metadata(path) { Ok(file) => Some(Some((file.size, file.modified))), Err(Error::NotFound) => Some(None), Err(_) => None } }
 
 /// The program's own directory (`system/own/<name>/`, `REQUEST_OWN`), where what is typed and not saved is kept (257-APP-0311).
 pub struct Kept { root: Option<u32>, file: Option<u32> }
@@ -122,7 +126,7 @@ impl Own for Kept {
         done
     }
     fn remove(&mut self, name: &str) { if let Ok(root) = self.root() { let _ = vfs::remove(OWN, root, name); } }
-    fn stamp(&mut self, path: &str) -> Option<(u32, u32)> { if path.is_empty() { return None; } fs::metadata(path).ok().map(|file| (file.size, file.modified)) }
+    fn stamp(&mut self, path: &str) -> Option<Stamp> { stamp(path) }
     fn now(&mut self) -> u32 {
         let Some(((year, month, day), seconds)) = mind::rtc::local_date_time() else { return 0 };
         (year.saturating_sub(1980) << 9 | month << 5 | day) << 16 | (seconds / 3600) << 11 | (seconds / 60 % 60) << 5 | seconds % 60 / 2

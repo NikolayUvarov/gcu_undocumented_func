@@ -35,7 +35,7 @@ impl Refused {
             Refused::NoMemory => "There is no memory for this change (F8 closes a file)",
             Refused::Stopped => "Stopped: nothing was changed",
             Refused::NotBytes => "Not bytes in hex (4D 5A 90): among the characters, by Tab, any text goes in",
-            Refused::Lost => "The file was changed by another program or cannot be read: open it again (F8, then F3)",
+            Refused::Lost => "The file was changed by another program or cannot be read: File, Read again",
         }
     }
 }
@@ -670,6 +670,8 @@ impl Buffer {
     /// The text differs from what was last saved (or loaded).
     pub fn modified(&self) -> bool { self.saved != self.undo.len() }
     pub fn mark_saved(&mut self) { self.close_group(); self.saved = self.undo.len(); }
+    /// Its file is gone: no undo leads back to what is saved.
+    pub fn unsaved(&mut self) { self.saved = usize::MAX; }
 
     /// The line ending the text uses: CRLF if its first line ends so.
     pub fn crlf(&self) -> bool { self.ends > 0 && self.line_start(1) >= 2 && self.byte(self.line_start(1) - 2) == Some(b'\r') }

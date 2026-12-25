@@ -13,6 +13,7 @@ use crate::panel::{self, display, inside, is_root, join, matches, parent, resolv
 use crate::tui::viewer::{Action, Source, Viewer};
 use crate::tui::widgets::{buttons_key, dialog, fkey_at, fkey_bar, input_dialog, message, progress, Buttons, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Line, Rect, Theme};
+use crate::watch::Stamp;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -78,6 +79,8 @@ pub trait Disk {
     fn flush(&mut self, path: &str) -> Result<(), Failure>;
     /// The store volumes `storefs` serves (311-APP-0135), each as `notes:`; none without its client.
     fn store_volumes(&mut self) -> Vec<String> { Vec::new() }
+    /// How a file is on the disk (257-APP-0312), or none if that is not known.
+    fn stamp(&mut self, _path: &str) -> Option<Stamp> { None }
     /// Whether fm holds the system clipboard (000-APP-0032); without it the editor keeps its own copy.
     fn clipboard(&mut self) -> bool { false }
     /// A text to the system clipboard: why not, when it did not take it.
@@ -572,6 +575,21 @@ impl<'b> Fm<'b> {
         }
     }
 
+    /// Looks whether other programs changed the editor's files, and reads those again that they did (257-APP-0312).
+    pub fn watch(&mut self, now: usize, disk: &mut dyn Disk) -> Kept {
+        let kept = self.editor.as_mut().map_or_else(Kept::default, |editor| editor.watch(now, &mut |path| disk.stamp(path)));
+        self.read_again(disk);
+        kept
+    }
+    fn read_again(&mut self, disk: &mut dyn Disk) {
+        let Some(editor) = self.editor.as_mut() else { return };
+        while let Some(path) = editor.rereads() {
+            let stamp = disk.stamp(&path);
+            let read = Self::text(&path, false, disk, self.stop);
+            editor.reread(&path, stamp, read);
+        }
+    }
+
     /// What is typed in the editor and not saved is kept for a crash, a part at a time (257-APP-0311).
     pub fn keep(&mut self, now: usize, own: &mut dyn Own) -> Kept {
         if let Some(mut left) = self.left.take() { left.leave(own); }
@@ -590,6 +608,7 @@ impl<'b> Fm<'b> {
         let Some(editor) = self.editor.as_mut() else { return Outcome::Ignored };
         match outcome {
             EditOutcome::Quit => self.close_editor(disk),
+            EditOutcome::Save(path) if editor.overwrites(&path, disk.stamp(&path)) => {}
             EditOutcome::Save(path) => {
                 let result = Self::save(&path, &mut editor.file_mut().buffer, disk, self.stop);
                 if editor.saved(&path, result) == EditOutcome::Quit { self.close_editor(disk); }
@@ -602,7 +621,8 @@ impl<'b> Fm<'b> {
                 Ok(entries) => editor.listed(&dir, entries.into_iter().filter(|entry| entry.name != "..").map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()),
                 Err(why) => editor.refused(format!("{}: {}", display(&dir), why)),
             },
-            EditOutcome::Redraw => {}
+            // The menu may have asked for a file to be read again.
+            EditOutcome::Redraw => self.read_again(disk),
             EditOutcome::Ignored => return Outcome::Ignored,
             // Through the system clipboard (000-APP-0032); the editor's own copy where it does not answer.
             EditOutcome::Copy(text) => if let Err(why) = disk.copy(&text) { editor.copied_here(format!("Copied here only: {}", why), disk.paste().ok()); },

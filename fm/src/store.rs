@@ -9,6 +9,7 @@ use crate::fm::{Disk, Failure, Sink, Started, Still, VolumeInfo};
 use crate::origin::Origin;
 use crate::panel::{self, Entry, VFS_ENTRY_READ_ONLY};
 use crate::tui::viewer::Source;
+use crate::watch::Stamp;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -249,6 +250,7 @@ impl<D: Disk, S: Store + 'static> Disk for WithStore<D, S> {
     // The store volumes storefs serves are the disk's (311-APP-0135), as is the system clipboard (000-APP-0032).
     fn store_volumes(&mut self) -> Vec<String> { self.disk.store_volumes() }
     fn clipboard(&mut self) -> bool { self.disk.clipboard() }
+    fn stamp(&mut self, path: &str) -> Option<Stamp> { if on_store(path).is_some() { None } else { self.disk.stamp(path) } }
     fn copy(&mut self, text: &[u8]) -> Result<(), String> { self.disk.copy(text) }
     fn paste(&mut self) -> Result<Vec<u8>, String> { self.disk.paste() }
 }
