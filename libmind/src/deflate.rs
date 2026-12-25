@@ -159,7 +159,7 @@ impl Deflate {
             self.write_tokens(&letter_sizes, &distance_sizes, out);
         } else {
             self.put(1, 2, out);
-            self.write_tokens(&fixed_letters[..286], &fixed_distances, out);
+            self.write_tokens(&fixed_letters, &fixed_distances, out);
         }
     }
 

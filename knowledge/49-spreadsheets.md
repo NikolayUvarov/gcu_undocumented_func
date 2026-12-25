@@ -292,3 +292,5 @@ From ECMA-376, part 4 (DrawingML, charts) and its transitional schemas; from the
 | 200 000 letters, seven kinds by chance | 81 624 | 80 628 |
 | 12 000 cells of a table in XML | 64 783 | 64 993 |
 | bytes as often as Fibonacci's numbers | 29 774 | 29 384 |
+
+**The fixed code has 288 letters, not 286** (RFC 1951, 3.2.6). The last two are never used, but they are counted when the codes are given out: all the codes of nine bits, those of the bytes from 144 on, are after them. Our writer counted 286 until [259-APP-0327](../issues-done/259-APP-0327-short-texts-packed-wrong.done), so that a block in the fixed code was read back as other bytes, or not at all, when it had a letter of a language other than English. A block is in that code only when it is short, about 100 bytes of text, and a file's last block may be: of tables of 1 to 3999 rows with Russian words, 15 were written wrong (counted on the host, 2026-12-25). Tests in ASCII alone, or with much data alone, do not find it. A stream to compare with is zlib's own with `strategy=Z_FIXED`.
