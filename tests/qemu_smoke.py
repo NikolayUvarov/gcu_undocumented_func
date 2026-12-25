@@ -11679,9 +11679,15 @@ def calc_large_check(args):
             "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{main}"><sheetData>' + "".join(map(row, range(1, rows + 1))) + "</sheetData></worksheet>",
         }.items(): book.writestr(name, text)
     with tempfile.TemporaryDirectory(prefix="smoke-calc-large-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={"data/long.xlsx": packed.getvalue()})
+        # Four texts of its own in each row: as many small objects (000-KRN-0444).
+        texts = "".join(f"a{n},b{n},c{n},d{n}\n" for n in range(1, rows + 1)).encode()
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/long.xlsx": packed.getvalue(), "data/texts.csv": texts})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         try:
+            began = time.monotonic()
+            out = vm.command(f"calc data/texts.csv --line D{rows} =COUNTA(A:D)", timeout=300).replace("\r", "").split("\n")
+            apart = time.monotonic() - began
+            assert out[-3:-1] == [f"d{rows}", str(4 * rows)], out[-6:]
             out = vm.command(f"calc data/long.xlsx --line D{rows} \"=SUM(C:C)\" =COUNT(A:D)", timeout=300).replace("\r", "").split("\n")
             assert [float(line) for line in out[-4:-1] if line[:1].isdigit()] == [total, total, 4 * rows], out[-6:]
             began = time.monotonic()
@@ -11717,7 +11723,7 @@ def calc_large_check(args):
         written = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/long.xlsx"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         with zipfile.ZipFile(io.BytesIO(written)) as book: sheet = book.read("xl/worksheets/sheet1.xml").decode()
         assert sheet.count("<row ") == rows and f"<v>{total + 1000 * 1.25}</v>" in sheet[-600:], sheet[-600:]
-    print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it", flush=True)
+    print(f"PASS: calc's long sheet (259): 100 000 rows with 200 000 formulas opened in {opened:.0f} s and computed again after a change in {changed:.1f} s, saved in {saved:.0f} s, {held} MiB held after it; 400 000 different texts opened in {apart:.0f} s", flush=True)
 
 
 def edit_suite(args):
