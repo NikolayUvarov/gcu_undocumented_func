@@ -1,5 +1,6 @@
 //! Earlier versions of a file (257-APP-0315): what a save writes over is kept in the program's own directory, a part at a time,
 //! and is put back or shown beside the text from the menu.
+use crate::buffer::Buffer;
 use crate::chooser::same;
 use crate::editor::{Dialog, Editor};
 use crate::kept::{when, Kept, Own};
@@ -204,8 +205,8 @@ impl Editor {
             return format!("VERSION NOT READ: {}", version.name);
         };
         if wish == Wish::Beside { self.beside(text, &path, &version); return format!("VERSION OPENED: {}", version.name); }
-        let len = text.len();
-        match self.changed(len, |file| file.reread(&text)) {
+        let text = Buffer::from(text);
+        match self.changed(text.len(), |file| file.reread(&text)) {
             Ok(true) => self.say(true, format!("The text of {}; Ctrl+U takes it back, F2 saves it", when(version.at))),
             Ok(false) => self.say(true, format!("The text is the same as that of {}", when(version.at))),
             Err(why) => { self.say(false, String::from(why.text())); return format!("VERSION NOT PUT BACK: {}", version.name); }

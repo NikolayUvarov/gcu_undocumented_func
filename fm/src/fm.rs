@@ -545,7 +545,8 @@ impl<'b> Fm<'b> {
             }
         }
         let Some((mut sink, temporary)) = staged else { return Err(format!("{}.tmp to {}.tmp99 all exist", display(path), display(path))) };
-        let written = text.write(&mut |_, part| sink.write(part).map_err(|failure| failure.text()), &mut |done, all| { disk.tell(&told("Saving", path, done, all)); !stop() })
+        let mut size = 0;
+        let written = text.write(&mut |_, part| { size += part.len(); sink.write(part).map_err(|failure| failure.text()) }, &mut |done, all| { disk.tell(&told("Saving", path, done, all)); !stop() })
             .and_then(|ends| sink.finish().map(|()| ends).map_err(|failure| failure.text()));
         drop(sink);
         let ends = match written { Ok(ends) => ends, Err(why) => { let _ = disk.remove(&temporary); return Err(why); } };
@@ -561,7 +562,7 @@ impl<'b> Fm<'b> {
         }
         renamed.map_err(|f| format!("{} (the text is in {})", f.text(), display(&temporary)))?;
         disk.flush(path).map_err(|f| format!("not written to disk: {}", f.text()))?;
-        Ok(text.len())
+        Ok(size)
     }
 
     fn close_editor(&mut self, disk: &mut dyn Disk) {
@@ -626,7 +627,7 @@ impl<'b> Fm<'b> {
             EditOutcome::Save(path) => {
                 // What is there now is kept as an earlier version (257-APP-0315).
                 let stamp = disk.stamp(&path);
-                if editor.keeps_version(&path, stamp) { if let (Some(Some((_, at))), Ok((text, _))) = (stamp, Self::text(&path, false, disk, self.stop)) { editor.writes_over(&path, at, text.bytes(0, text.len())); } }
+                if editor.keeps_version(&path, stamp) { if let (Some(Some((_, at))), Ok((text, _))) = (stamp, Self::text(&path, false, disk, self.stop)) { if let Ok(text) = text.raw() { editor.writes_over(&path, at, text); } } }
                 let result = Self::save(&path, &mut editor.file_mut().buffer, disk, self.stop);
                 if editor.saved(&path, result) == EditOutcome::Quit { self.close_editor(disk); }
             }

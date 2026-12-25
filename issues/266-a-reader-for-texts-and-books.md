@@ -98,4 +98,4 @@ MIND Core can show a file, but it cannot read a book.
 
 ## Related
 
-[256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md) (scalable fonts and shaping), [257](257-full-text-editor.md) (the text editor), [255](../issues-done/255-text-web-browser.done) (`www`, `html`'s reducer), `view` (`docs/tools/README.md` section 4.3).
+[256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md) (scalable fonts and shaping), [257](../issues-done/257-full-text-editor.done) (the text editor), [255](../issues-done/255-text-web-browser.done) (`www`, `html`'s reducer), `view` (`docs/tools/README.md` section 4.3).

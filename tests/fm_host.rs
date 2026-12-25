@@ -50,6 +50,10 @@ mod cursors;
 mod lines;
 #[path = "../edit/src/hex.rs"]
 mod hex;
+#[path = "../edit/src/forms.rs"]
+mod forms;
+#[path = "../libmind/src/charset.rs"]
+mod charset;
 #[path = "../edit/src/find.rs"]
 mod find;
 #[path = "../edit/src/kept.rs"]
@@ -2008,4 +2012,27 @@ fn the_spelling_in_the_editor() {
     fm.keep(20, &mut own);
     fm.key(shift_f(1), &mut disk);
     assert!(fm.status().contains("WORD=ашибка"), "{}", fm.status());
+}
+
+// 257-APP-0322: a file in another encoding is saved in it, and its earlier version is the bytes it had.
+#[test]
+fn a_file_in_another_encoding_in_the_editor() {
+    let coder = charset::Charset::Koi8R.coder();
+    let koi = |text: &str| -> Vec<u8> { text.chars().map(|ch| coder.bytes(ch).unwrap().0[0]).collect() };
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    disk.dirs.push("data".into());
+    disk.add_file("data/a.txt", &koi("Туман над морем, маяк горит.\n"));
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.writer = 1;
+    fm.edit("data/a.txt", false, &mut disk);
+    fm.watch(0, &mut disk);
+    fm.keep(0, &mut own);
+    assert!(fm.status().contains(" CHARSET=KOI8-R"), "{}", fm.status());
+    fm.key(chr('Э'), &mut disk);
+    fm.key(f(2), &mut disk);
+    assert_eq!(disk.file("data/a.txt").unwrap(), koi("ЭТуман над морем, маяк горит.\n"));
+    while fm.keep(100, &mut own).again == Some(0) {}
+    let was = koi("Туман над морем, маяк горит.\n");
+    assert!(own.0.iter().any(|(name, kept)| name.ends_with(".was") && kept.windows(was.len()).any(|part| part == was)), "the version has the file's bytes: {:?}", own.0.keys());
 }

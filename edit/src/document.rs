@@ -2,6 +2,7 @@
 //! shows it, with the movement and the changes made there, and its lines drawn into a part of the screen.
 use crate::buffer::{decode, Buffer, Known, Refused, Spot};
 use crate::cursors::{Block, Put};
+use crate::forms::{Form, PLAIN};
 use crate::hex::Hex;
 use crate::kept::Keeping;
 use crate::watch::{differs, Watched};
@@ -76,7 +77,7 @@ impl Document {
         // The colours of a line go by all those before it: not known of a text that stays in its file.
         let syntax = syntax::for_path(path).filter(|_| !buffer.windowed());
         let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, cells: None, row: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), placed: false, versioned: None, called: String::new(), settings: false, indent: Indent::Language, watched: Watched::default(), other: None, aside: Vec::new() };
-        if file.binary() { file.show_bytes(true); }
+        if file.binary() { file.view_bytes(true); }
         file
     }
 
@@ -85,16 +86,29 @@ impl Document {
 
     /// Puts the file's text as it is now in place of this one: only what differs, as one change for undo, so that the cursors and
     /// the first line shown stay where they are. Whether there was a difference.
-    pub(crate) fn reread(&mut self, text: &[u8]) -> Result<bool, Refused> {
-        let Some((start, end)) = differs(&self.buffer, text)? else { return Ok(false) };
+    pub(crate) fn reread(&mut self, new: &Buffer) -> Result<bool, Refused> {
+        // Bytes go in place of bytes.
+        let bytes = self.hex.is_some() && !new.form().plain();
+        let (text, form) = if bytes { (new.raw()?, Form { bytes, ..new.form() }) } else { (new.taken(0, new.len())?, new.form()) };
+        let text = &text[..];
+        let Some((start, end)) = differs(&self.buffer, text)? else {
+            if form == self.buffer.form() { return Ok(false); }
+            let spots = self.spots();
+            self.buffer.turn(form, None, false)?;
+            self.buffer.undone_at(spots.clone(), spots);
+            self.fit_views();
+            return Ok(true);
+        };
         let new = &text[start..text.len() - (self.buffer.len() - end)];
         // A place in what differs goes along with its line, if that is still there.
         let moved = |at: usize| if at >= end { at - end + start + new.len() } else if at < start { at } else { self.line_in(at, text, start).unwrap_or(at).min(start + new.len()) };
         let first = self.hex.map_or_else(|| self.first(), |hex| hex.top);
         let (cursor, anchor, first) = (moved(self.cursor), self.anchor.map(moved), moved(first));
         self.alone();
-        self.buffer.put(start, end, new, [self.cursor, cursor], false)?;
+        self.buffer.turn(form, Some((start, end, new)), false)?;
+        self.buffer.undone_at(alloc::vec![Spot::at(self.cursor)], alloc::vec![Spot::at(cursor)]);
         (self.cursor, self.anchor, self.goal) = (cursor, anchor, None);
+        self.fit_views();
         match &mut self.hex { Some(hex) => hex.top = first, None => { self.show_from(first); self.settle(); } }
         Ok(true)
     }
@@ -150,6 +164,15 @@ impl Document {
         (self.hex, self.cells) = (hex, cells);
         if let Some(hex) = &mut self.hex { hex.top = theirs[2]; }
         core::mem::swap(&mut self.more, &mut self.aside);
+    }
+
+    /// Both panes show the bytes of a file in another encoding as bytes, and their text as a text.
+    pub(crate) fn fit_views(&mut self) {
+        let (form, len) = (self.buffer.form(), self.buffer.len());
+        if form == PLAIN { return; }
+        if form.bytes != self.hex.is_some() { self.view_bytes(form.bytes); }
+        let top = self.buffer.marks.get(2).copied().unwrap_or(0);
+        if let Some((_, left, hex, _)) = &mut self.other { if form.bytes != hex.is_some() { (*hex, *left) = (form.bytes.then(|| Hex::new(top, len)), 0); } }
     }
 
     pub fn line(&self) -> usize { self.buffer.line_of(self.cursor) }
@@ -387,6 +410,7 @@ impl Document {
         if !self.buffer.undoable(forward) { return Ok(()); }
         let spots = if forward { self.buffer.redo() } else { self.buffer.undo() }.ok_or(Refused::NoMemory)?;
         self.buffer.close_group();
+        self.fit_views();
         self.stand_all(&spots);
         // What was changed among the bytes may have been in the middle of a character, and the other way round.
         if self.hex.is_some() { self.alone(); self.begin_byte(); } else if !self.several() { self.settle(); }

@@ -1,5 +1,5 @@
 //! A search across the files of a directory (257-APP-0287), a step at a time, so that keys are answered between them.
-use crate::buffer::LARGEST;
+use crate::buffer::{Buffer, LARGEST, LIMIT};
 use crate::chooser::{join, same, Entry};
 use crate::document::Document;
 use crate::find::Query;
@@ -20,6 +20,8 @@ pub const PLACES: usize = 5000;
 const DEPTH: usize = 32;
 /// Bytes gone through at once for the lines of what was found.
 const BLOCK: usize = 16 << 10;
+/// Bytes of a file read into memory in one step.
+const PART: usize = 256 << 10;
 /// The characters of a found line that are kept, and those of them before what was found.
 const SHOWN: usize = 200;
 const BEFORE: usize = 40;
@@ -38,7 +40,7 @@ pub struct Place { /** Its file, in `paths`. */ pub file: usize, pub line: usize
 pub enum State { Running, Done, Stopped, /** `PLACES` were found. */ Full }
 
 // A file as it is searched, a part at a time; whether less of it was read than there should be.
-struct Reading { source: RefCell<Box<dyn Source>>, len: usize, short: Cell<bool> }
+struct Reading { source: RefCell<Box<dyn Source>>, len: usize, short: Cell<bool>, /** Of one that fits in memory what is there. */ whole: Option<Vec<u8>> }
 impl Text for Reading {
     fn len(&self) -> usize { self.len }
     fn read(&self, at: usize, out: &mut [u8]) -> usize {
@@ -101,12 +103,23 @@ impl Across {
     /// Lists a directory, opens a file or searches one. The texts in `open` are searched as they are in the editor.
     pub fn step(&mut self, disk: &mut dyn Files, open: &[Document], stop: &mut dyn FnMut() -> bool) {
         if self.state != State::Running { return; }
-        if let Some((path, file)) = self.reading.take() {
+        if let Some((path, mut file)) = self.reading.take() {
+            // One that fits in memory is read there, and out of its encoding (257-APP-0322).
+            let mut text = None;
+            if let Some(mut whole) = file.whole.take() {
+                let at = whole.len();
+                whole.resize(file.len.min(at + PART), 0);
+                let got = file.read(at, &mut whole[at..]);
+                whole.truncate(at + got);
+                if whole.len() < file.len && got > 0 { file.whole = Some(whole); self.reading = Some((path, file)); return; }
+                text = Some(Buffer::from(whole));
+            }
+            let text: &dyn Text = match &text { Some(text) => text, None => &file };
             // What is not text shows it at its start.
             let mut head = [0; 4096];
-            let got = file.read(0, &mut head);
+            let got = text.read(0, &mut head);
             if head[..got].contains(&0) { self.binary += 1; return; }
-            self.scan(path.clone(), &file, stop);
+            self.scan(path.clone(), text, stop);
             if file.short.get() { self.failed(&path, String::from("not read to its end")); }
             return;
         }
@@ -114,7 +127,11 @@ impl Across {
             if let Some(file) = open.iter().find(|file| !file.path.is_empty() && same(&file.path, &path)) { return self.scan(path, &file.buffer, stop); }
             return match disk.open(&path) {
                 Ok(source) if source.size() > LARGEST as u64 => self.large += 1,
-                Ok(source) => self.reading = Some((path, Reading { len: source.size() as usize, source: RefCell::new(source), short: Cell::new(false) })),
+                Ok(source) => {
+                    let (len, mut whole) = (source.size() as usize, Vec::new());
+                    let whole = (len <= LIMIT && whole.try_reserve_exact(len).is_ok()).then_some(whole);
+                    self.reading = Some((path, Reading { len, source: RefCell::new(source), short: Cell::new(false), whole }));
+                }
                 Err(why) => self.failed(&path, why),
             };
         }
