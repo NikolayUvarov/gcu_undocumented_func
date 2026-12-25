@@ -42,6 +42,9 @@ pub struct Document {
     pub(crate) watched: Watched,
     /// Whether it was put where it was left the last time (257-APP-0313).
     pub(crate) placed: bool,
+    /// The time in milliseconds of its last save that kept what it wrote over (257-APP-0315).
+    pub(crate) versioned: Option<usize>,
+    called: String, // what a text without a path is called: a version of a file
     // The other pane's place while both show this file: the buffer's marks are its cursor, the other end of its selection and
     // the start of its first line; whether it has a selection, its first column, and its bytes if it shows them.
     other: Option<(bool, usize, Option<Hex>)>,
@@ -61,10 +64,13 @@ impl Document {
         let buffer = text.into();
         // The colours of a line go by all those before it: not known of a text that stays in its file.
         let syntax = syntax::for_path(path).filter(|_| !buffer.windowed());
-        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), placed: false, watched: Watched::default(), other: None, aside: Vec::new() };
+        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), placed: false, versioned: None, called: String::new(), watched: Watched::default(), other: None, aside: Vec::new() };
         if file.binary() { file.show_bytes(true); }
         file
     }
+
+    /// For a text without a name: what it is called, and the colours of the file it is a version of.
+    pub(crate) fn version_of(&mut self, path: &str, called: String) { self.syntax = syntax::for_path(path); self.called = called; }
 
     /// Puts the file's text as it is now in place of this one: only what differs, as one change for undo, so that the cursors and
     /// the first line shown stay where they are. Whether there was a difference.
@@ -100,7 +106,9 @@ impl Document {
     }
 
     /// Its name without the directory.
-    pub fn name(&self) -> &str { if self.path.is_empty() { "(new)" } else { self.path.rsplit(['/', ':']).next().unwrap_or("") } }
+    pub fn name(&self) -> &str { if self.path.is_empty() { self.whole_name() } else { self.path.rsplit(['/', ':']).next().unwrap_or("") } }
+    /// Its name with the directory, or what a text without one is called.
+    pub fn whole_name(&self) -> &str { if !self.path.is_empty() { &self.path } else if !self.called.is_empty() { &self.called } else { "(new)" } }
     /// A new text nobody has typed in.
     pub fn untouched(&self) -> bool { self.path.is_empty() && self.buffer.is_empty() && !self.buffer.modified() }
 
