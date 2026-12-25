@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-25, A136 DHCP on the first join, physical AP loss still open) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-25, A142 DHCP on first join, three returns to USB, physical AP loss open) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for loss and rejoin · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -206,3 +206,7 @@ B125 got a card 2 lease at 176.620 s. Both route changes completed. No wireless 
 ### A136 after standby, 2026-12-25 UTC
 
 [Third relay pause](../docs/boards/poco-c40-wifi.md#a136-third-relay-pause-after-standby-2026-12-25-utc). After standby and a third relay pause, all 573 frames taken in minutes 29 and 30 were posted and completed. A physical AP loss is a separate check.
+
+### A142 on SD56, 2026-12-25 UTC
+
+[Paired TLS handovers](../docs/boards/poco-c40-wifi.md#b141-and-a142-on-sd56-paired-tls-handovers-2026-12-25-utc). The redacted observer separates send and receive failures, WCN outcomes and repeated card 2 TCP segments across snapshots. No change to the device protocol.

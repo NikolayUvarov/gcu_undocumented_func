@@ -17,6 +17,45 @@ BOOT = "mind-boot-7"
 
 
 class LinkTests(unittest.TestCase):
+    def test_count_each_new_failure_once_in_its_direction(self):
+        t = Timeline()
+        send = row(1, "effector(36) EFFECTOR: LINK Send TlsTimeout")
+        receive = row(2, "effector(36) EFFECTOR: LINK Receive Deadline")
+        first = t.add(UP + send + receive)
+        self.assertEqual(first["effector_failures"], {"send": 1, "receive": 1})
+        self.assertEqual(first["events"][-2], dict(ms=1000, event="effector-failure",
+                                                   direction="send", cause="TlsTimeout"))
+        again = t.add(send + receive + receive)
+        self.assertEqual(again["overlap"], 2)
+        self.assertEqual(again["effector_failures"], {"send": 0, "receive": 1})
+        self.assertEqual(t.add(send + receive + receive)["effector_failures"], {"send": 0, "receive": 0})
+
+    def test_radio_completions_and_tcp_repeats_are_separate(self):
+        radio = row(60, "wcn_wifi(13) [WCN_WIFI] W8: MINUTE 0 TX OK 162 NO ACK 26 BUSY 2693 OTHER 1 "
+                        "LOST REPLIES 2 POSTED 188 DROP 4 POSTPONE 3")
+        repeat = row(60, "netstack(19) [NETSTACK] CARD 2 IN THE LAST MINUTE: "
+                         "34 TCP SEGMENTS SENT AGAIN, AFTER 31215 MS WITH NOTHING SENT")
+        events = Timeline().add(radio + repeat)["events"]
+        self.assertEqual(events, [
+            dict(event="wcn-minute", ms=60000, minute=0, ack=162, no_ack=26, busy=2693, other=1,
+                 lost_replies=2, posted=188, dropped=4, postponed=3),
+            dict(event="card2-tcp-repeat", ms=60000, segments=34, idle_ms=31215)])
+        for bad in (radio.replace(b"wcn_wifi", b"shell"), repeat.replace(b"CARD 2", b"CARD 0"),
+                    radio.replace(b"POSTED 188", b"POSTED " + b"9" * 32), repeat.replace(b" MS", b" US")):
+            self.assertEqual(Timeline().add(bad)["events"], [])
+
+    def test_refuse_untrusted_failure_text_and_do_not_bridge_a_gap(self):
+        t = Timeline()
+        t.add(UP)
+        bad = row(3, "shell(36) EFFECTOR: LINK Send TlsTimeout")
+        bad += row(4, "effector(36) EFFECTOR: LINK Send Tls private")
+        bad += row(4, "effector(36) EFFECTOR: LINK Receive private")
+        record = t.add(bad)
+        self.assertTrue(record["gap"])
+        self.assertEqual(record["events"], [])
+        self.assertNotIn("private", json.dumps(record))
+        self.assertEqual(record["effector_failures"], {"send": 0, "receive": 0})
+
     def test_rollover_and_duplicate_time(self):
         t = Timeline()
         self.assertEqual(len(t.add(UP + LOST)["events"]), 2)

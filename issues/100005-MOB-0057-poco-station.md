@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, B139 twelve Wi-Fi logs, 247 of 2200 posts without ACK, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress (2026-12-25, A142 nine Wi-Fi logs, 79 of 1245 posts without ACK, AP rejoin open) · **Blocked by:** radio loss and rejoin, data no-ACK under sustained traffic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -714,3 +714,7 @@ to frame ownership, firmware settings or retry policy.
 on the same boot. Three fresh Wi-Fi results, two restored USB results,
 two heartbeat receive deadlines. The first Wi-Fi result and readiness
 took 65.9 s from stopping the relay. AP loss and rejoin remain open.
+
+### A142 on SD56, 2026-12-25 UTC
+
+[Paired TLS handovers](../docs/boards/poco-c40-wifi.md#b141-and-a142-on-sd56-paired-tls-handovers-2026-12-25-utc). The AP stayed available. Radio completions and TCP repeats differ from B141. The three relay pauses did not exercise rejoin.
