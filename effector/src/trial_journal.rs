@@ -12,7 +12,10 @@ impl Name {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error { Io, Bounds, Journal(session::Error), Held }
+pub enum Step { OpenNew, WriteNew, ShortWrite, FlushNew, RemoveOld, Promote }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error { Io, Bounds, Journal(session::Error), Held, Replace(Step, mind::fs::Error) }
 
 /// Missing is only NotFound; write_new must write the whole bounded file and flush before returning success.
 pub trait Files {

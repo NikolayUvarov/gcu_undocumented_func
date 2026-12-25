@@ -784,7 +784,10 @@ impl Agent {
     /// The journal written again whole (a record was dropped to make room): to `journal.new`, then put in its place.
     #[inline(never)]
     fn rewrite_journal(&mut self, session: &Session) -> bool {
-        self.journal_gate.rewrite(&mut JournalFiles { dir: &self.dir }, session).is_ok()
+        match self.journal_gate.rewrite(&mut JournalFiles { dir: &self.dir }, session) {
+            Ok(()) => true,
+            Err(e) => { self.journal_problem = alloc::format!("REWRITE: {:?}", e); false }
+        }
     }
 
     /// One more command answered: the session's count and the total kept across restarts (`executed`).
@@ -1619,18 +1622,23 @@ impl trial_journal::Files for JournalFiles<'_> {
         Ok(Some(bytes))
     }
     fn write_new(&mut self, bytes: &[u8]) -> Result<(), trial_journal::Error> {
-        use trial_journal::{Error, Name};
-        let mut file = File::open_mode(&self.path(Name::New), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).map_err(|_| Error::Io)?;
-        if file.write_at(0, bytes).map_err(|_| Error::Io)? != bytes.len() { return Err(Error::Io); }
-        file.flush().map_err(|_| Error::Io)
+        use trial_journal::{Error::Replace, Name, Step};
+        let mut file = File::open_mode(&self.path(Name::New), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE)
+            .map_err(|e| Replace(Step::OpenNew, e))?;
+        let n = file.write_at(0, bytes).map_err(|e| Replace(Step::WriteNew, e))?;
+        if n != bytes.len() { return Err(Replace(Step::ShortWrite, fs::Error::Io)); }
+        file.flush().map_err(|e| Replace(Step::FlushNew, e))
     }
     fn remove_journal(&mut self) -> Result<(), trial_journal::Error> {
-        match fs::remove(&self.path(trial_journal::Name::Journal)) {
-            Ok(()) | Err(fs::Error::NotFound) => Ok(()), _ => Err(trial_journal::Error::Io),
+        use trial_journal::{Error::Replace, Name, Step};
+        match fs::remove(&self.path(Name::Journal)) {
+            Ok(()) | Err(fs::Error::NotFound) => Ok(()),
+            Err(e) => Err(Replace(Step::RemoveOld, e)),
         }
     }
     fn promote(&mut self) -> Result<(), trial_journal::Error> {
-        fs::rename(&self.path(trial_journal::Name::New), &self.path(trial_journal::Name::Journal)).map_err(|_| trial_journal::Error::Io)
+        use trial_journal::{Error::Replace, Name, Step};
+        fs::rename(&self.path(Name::New), &self.path(Name::Journal)).map_err(|e| Replace(Step::Promote, e))
     }
 }
 

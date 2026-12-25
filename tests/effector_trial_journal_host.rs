@@ -1,17 +1,33 @@
 //! Actual trial recovery and session admission against a faulting file adapter (801-EFF-0038).
 #![allow(dead_code)]
 extern crate alloc;
+extern crate self as mind;
+pub mod fs {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Error { Io, NoSpace, Handles, ReadOnly, Conflict }
+}
 #[path = "../libmind/src/sha256.rs"] mod sha256;
 #[path = "../effector/src/session.rs"] mod session;
 #[path = "../effector/src/journal.rs"] mod journal;
 #[path = "../effector/src/update.rs"] mod update;
 #[path = "../effector/src/trial_journal.rs"] mod trial_journal;
 use session::{Accepted, Command, Final, Outcome, Session, Time};
-use trial_journal::{Error, Files, Gate, Name};
+use trial_journal::{Error, Files, Gate, Name, Step};
 use update::Trial;
 
 #[derive(Clone, Default)]
 struct Disk { journal: Option<Vec<u8>>, new: Option<Vec<u8>>, operations: Vec<&'static str>, fault: Option<&'static str> }
+fn replace_fault(fault: &str) -> Error {
+    match fault {
+        "open" => Error::Replace(Step::OpenNew, fs::Error::Handles),
+        "write" => Error::Replace(Step::WriteNew, fs::Error::NoSpace),
+        "short" => Error::Replace(Step::ShortWrite, fs::Error::Io),
+        "flush" => Error::Replace(Step::FlushNew, fs::Error::Io),
+        "remove" => Error::Replace(Step::RemoveOld, fs::Error::ReadOnly),
+        "promote" => Error::Replace(Step::Promote, fs::Error::Conflict),
+        _ => panic!("unknown fault"),
+    }
+}
 impl Files for Disk {
     fn read(&mut self, name: Name, _: usize) -> Result<Option<Vec<u8>>, Error> {
         self.operations.push(if name == Name::Journal { "read-journal" } else { "read-new" });
@@ -20,20 +36,22 @@ impl Files for Disk {
     }
     fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.operations.push("write-new");
+        if self.fault == Some("open") { return Err(replace_fault("open")); }
         self.new = Some(bytes.to_vec());
-        if self.fault == Some("write") { self.new.as_mut().unwrap().truncate(bytes.len() / 2); return Err(Error::Io); }
-        if self.fault == Some("flush") { return Err(Error::Io); }
+        if self.fault == Some("short") { self.new.as_mut().unwrap().pop(); return Err(replace_fault("short")); }
+        if self.fault == Some("write") { self.new.as_mut().unwrap().truncate(bytes.len() / 2); return Err(replace_fault("write")); }
+        if self.fault == Some("flush") { return Err(replace_fault("flush")); }
         Ok(())
     }
     fn remove_journal(&mut self) -> Result<(), Error> {
         self.operations.push("remove-journal");
-        if self.fault == Some("remove") { return Err(Error::Io); }
+        if self.fault == Some("remove") { return Err(replace_fault("remove")); }
         self.journal = None;
         Ok(())
     }
     fn promote(&mut self) -> Result<(), Error> {
         self.operations.push("promote");
-        if self.fault == Some("promote") { return Err(Error::Io); }
+        if self.fault == Some("promote") { return Err(replace_fault("promote")); }
         self.journal = Some(self.new.take().ok_or(Error::Io)?);
         Ok(())
     }
@@ -174,7 +192,7 @@ fn failed_confirmation_maintenance_keeps_admission_held_and_history_recoverable(
         let mut gate = Gate::new(true);
         let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
         disk.fault = Some(fault);
-        assert_eq!(gate.observe(Some(Trial::Confirmed), &mut disk, &mut s), Err(Error::Io));
+        assert_eq!(gate.observe(Some(Trial::Confirmed), &mut disk, &mut s), Err(replace_fault(fault)));
         assert!(gate.held() && s.journal_held());
         assert_eq!(s.receive(command("new"), time(1)), Err(session::Error::Busy));
         disk.fault = None;
@@ -219,7 +237,7 @@ fn ordinary_boot_maintenance_failure_preserves_heartbeat_and_degraded_command_pa
         let mut gate = Gate::new(false);
         disk.fault = Some(fault);
         let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
-        assert_eq!(gate.failure(), Some(Error::Io));
+        assert_eq!(gate.failure(), Some(replace_fault(fault)));
         assert!(!gate.held() && !gate.writable());
         assert!(s.journal_failed() && !s.journal_held());
         accepted(&mut s, 0);
@@ -259,4 +277,36 @@ fn failed_accepted_notice_is_retried_until_init_acknowledges_it() {
     assert!(trial_journal::notice(&mut last, "accepted", || { attempts += 1; true }));
     assert!(trial_journal::notice(&mut last, "accepted", || { attempts += 1; panic!("already acknowledged") }));
     assert_eq!((last, attempts), (Some("accepted"), 2));
+}
+
+#[test]
+fn full_runtime_rewrite_retains_the_step_and_recovers_a_complete_history() {
+    for fault in ["open", "write", "short", "flush", "remove", "promote"] {
+        let mut disk = saved(session::RECORDS_MAX, true);
+        let mut gate = Gate::new(false);
+        let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+        let old = disk.journal.clone().unwrap();
+        let now = Time { monotonic_ms: 1, unix_seconds: Some(200) };
+        let cmd = Command { expires_unix: Some(300), ..command("private-command") };
+        let Accepted::Store(store) = s.receive_with(cmd, now, Final::Completed).unwrap() else { panic!() };
+        assert!(store.rewrite);
+        let new = encoded(&s);
+        assert_ne!(old, new);
+        disk.fault = Some(fault);
+        let err = gate.rewrite(&mut disk, &s).unwrap_err();
+        assert_eq!(err, replace_fault(fault));
+        assert!(!format!("{err:?}").contains("private-command"));
+        assert_eq!(gate.failure(), Some(err));
+        assert!(!gate.writable());
+        let steps = disk.operations.len();
+        assert_eq!(gate.rewrite(&mut disk, &s), Err(err));
+        assert_eq!(disk.operations.len(), steps);
+        assert_eq!(s.stored(store, false), Err(session::Error::Journal));
+        assert_eq!(s.receive(command("later"), now), Err(session::Error::Journal));
+        assert_eq!(s.record_count(), session::RECORDS_MAX - 1);
+        disk.fault = None;
+        let recovered = Gate::new(false).restore(&mut disk, "mind-test", 0).unwrap();
+        assert_eq!(recovered.record_count(), session::RECORDS_MAX);
+        assert_eq!(encoded(&recovered), if fault == "promote" { new } else { old });
+    }
 }
