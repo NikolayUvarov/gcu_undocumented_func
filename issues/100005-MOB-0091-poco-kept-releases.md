@@ -26,6 +26,13 @@ cannot establish that every file of 128 is readable.
   and check their contents against signed manifests. Check the active
   and fallback boot records independently.
 
+## Progress (2026-12-25)
+
+The [host reproduction](../docs/boards/poco-c40-retention.md#host-reproduction-2026-12-25)
+reached the same refusal with a missing payload. MOB is implementing
+100005-UPD-0064 for UPD review. Hardware validation and the investigation
+of the original record loss remain open.
+
 ## Related
 
 [Bench observations](../docs/boards/poco-c40-retention.md),
