@@ -1,6 +1,6 @@
 # 100005-MOB-0091 — Restore retention of verified POCO releases after an incomplete pin
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** reproduced from 129 through 139 (2026-12-25) · **Blocked by:** [STO diagnosis](requests-STO.md#poco-store-at-the-128-to-129-boundary-mob-2026-12-25) and [UPD recovery](requests-UPD.md#poco-retention-after-an-incomplete-pin-mob-2026-12-25) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** reproduced from 129 through 139 (2026-12-25) · **Blocked by:** [STO diagnosis](requests-STO.md#poco-store-at-the-128-to-129-boundary-mob-2026-12-25) and [100005-UPD-0064](100005-UPD-0064-a-kept-release-with-a-lost-file-is-put-again.md) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
