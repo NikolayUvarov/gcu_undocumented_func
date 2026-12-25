@@ -4,7 +4,7 @@
 #![no_std]
 extern crate alloc;
 
-pub use mind::{abi, chooser, keys, pattern, regex, sha256, tui};
+pub use mind::{abi, chooser, keys, path, pattern, regex, sha256, tui};
 
 pub mod across;
 pub mod buffer;
@@ -16,8 +16,9 @@ pub mod editor;
 pub mod find;
 pub mod hex;
 pub mod kept;
-pub mod macros;
 pub mod lines;
+pub mod macros;
+pub mod named;
 pub mod origin;
 pub mod outline;
 pub mod places;

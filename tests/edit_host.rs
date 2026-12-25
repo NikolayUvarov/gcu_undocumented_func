@@ -36,6 +36,10 @@ mod macros;
 mod rows;
 #[path = "../edit/src/outline.rs"]
 mod outline;
+#[path = "../edit/src/named.rs"]
+mod named;
+#[path = "../libmind/src/path.rs"]
+mod path;
 #[path = "../edit/src/settings.rs"]
 mod settings;
 #[path = "../edit/src/cursors.rs"]
@@ -5101,4 +5105,124 @@ fn texts_without_an_outline() {
     let mut e = Editor::new("fn a() {}\n".repeat(outline::MOST).into_bytes(), "ram:a.rs", false);
     e.key(fmod(8, MOD_CTRL));
     assert!(screen_has(&draw(&mut e, 120, 25).0, &format!("headings: {} ", outline::MOST)));
+}
+
+// 257-APP-0320: what a line names, in the ways programs write it.
+#[test]
+fn files_named_in_a_line() {
+    // The first name for the cursor at `^`.
+    let first = |line: &str| { let at = line.find('^').unwrap_or(0); named::named(&line.replacen('^', "", 1), at).into_iter().next().map(|(path, place)| (path, place.unwrap_or((0, 0)))) };
+    for (line, path, line_, column) in [
+        ("^src/a.rs:10:fn main() {", "src/a.rs", 10, 0),
+        ("  --> ^src/x.rs:10:5", "src/x.rs", 10, 5),
+        ("^src/x.c:10:5: error: expected ';' before 'b.h:3'", "src/x.c", 10, 5),
+        ("src/x.c:10:5: note: in ex^pansion of b.h:3", "expansion", 0, 0),
+        ("src/x.c:10:5: note: in expansion of ^b.h:3", "b.h", 3, 0),
+        ("^a.cs(12,7): warning CS0168", "a.cs", 12, 7),
+        ("^a.ts(12): x", "a.ts", 12, 0),
+        ("  File \"tools/^run.py\", line 42, in <module>", "tools/run.py", 42, 0),
+        ("  File \"my tools/^run.py\", line 42, in <module>", "my tools/run.py", 42, 0),
+        ("^ram:a.txt:3:text", "ram:a.txt", 3, 0),
+        ("^ram:12:5:text", "ram", 12, 5),
+        ("See [the issue](../issues/^257-x.md).", "../issues/257-x.md", 0, 0),
+        ("see `docs/a^.md`, and more", "docs/a.md", 0, 0),
+        ("^Makefile", "Makefile", 0, 0),
+        ("^a.rs:use core::fmt;", "a.rs:use", 0, 0),
+        ("^a.rs:12", "a.rs", 12, 0),
+        ("thread 'main' panicked at src/^main.rs:4:5:", "src/main.rs", 4, 5),
+        ("«docs/^читай.md:7»", "docs/читай.md", 7, 0),
+    ] { assert_eq!(first(line), Some((String::from(path), (line_, column))), "{line}"); }
+    // All that a line may mean, and each once.
+    let all = |line: &str| named::named(line, 0).into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+    assert_eq!(all("a.rs:use core::fmt;"), ["a.rs:use", "a.rs", "a.rs:use core::fmt;", "core::fmt", "core"]);
+    assert!(all("+++ b/src/x.rs").contains(&String::from("src/x.rs")));
+    assert!(all("My files/a b.txt:12:some text").starts_with(&[String::from("My"), String::from("My files/a b.txt")]));
+    assert!(all("").is_empty() && all("  \t ").is_empty());
+    assert!(named::named(&"a.b ".repeat(500), 3).len() <= 16);
+    // Beside the text, then above it.
+    assert_eq!(named::places("data/out/log", "src/a.rs"), ["data/out/log/src/a.rs", "data/out/src/a.rs", "data/src/a.rs", "src/a.rs"]);
+    assert_eq!(named::places("ram:out", "../a.rs"), ["ram:a.rs", "../a.rs"]);
+    assert_eq!(named::places("data", "ram:a.rs"), ["ram:a.rs"]);
+    assert_eq!(named::places("data", "/a.rs"), ["a.rs"]);
+    let mut random = dice(0xA0761D6478BD642F);
+    let parts = ["a", "/", ":", "12", "(", ")", "\"", ", line ", " ", ".", "--> ", "ж", "b/", ",", "\t", "0"];
+    for _ in 0..20_000 {
+        let line: String = (0..random(14)).map(|_| parts[random(parts.len())]).collect();
+        let at = (0..=line.len()).filter(|&at| line.is_char_boundary(at)).nth(random(line.chars().count() + 1)).unwrap();
+        for (path, place) in named::named(&line, at) { assert!(!path.is_empty() && place.is_none_or(|(line, _)| line > 0), "{line}"); }
+    }
+}
+
+// What the program does with a line's names: `there` are the files on the disk.
+fn sought(e: &mut Editor, there: &[&str]) -> Outcome {
+    match e.key(fmod(8, MOD_SHIFT)) { Outcome::Seek(places) => e.sought(places, &mut |path| there.contains(&path)), other => other }
+}
+
+#[test]
+fn a_named_file_is_opened_at_its_line() {
+    let list = "src/a.rs:3:  let x\nsrc/b.rs:2:4: error\nno.rs:1:gone\nplain words\n";
+    let there = ["data/src/a.rs", "data/src/b.rs"];
+    let (a, b) = ("fn one() {}\nfn two() {\n    let x = 1;\n}\n", "first\n    second жук\n");
+    let mut e = Editor::new(list.as_bytes().to_vec(), "data/out/list.txt", false);
+    draw(&mut e, 100, 25);
+    assert_eq!(sought(&mut e, &there), Outcome::Open("data/src/a.rs".into()));
+    e.open(a.as_bytes().to_vec(), "data/src/a.rs", false);
+    // No character was said: the line's text.
+    assert_eq!((e.file().path.as_str(), e.file().line(), e.file().cursor), ("data/src/a.rs", 2, a.find("let").unwrap()));
+    // The place kept from last time does not take the cursor away.
+    assert!(e.file().placed);
+    // In two panes the list stays in sight: the file goes to the other one.
+    e.key(fmod(4, 0)); e.key(code(KEY_ESC));
+    let mut e = Editor::new(list.as_bytes().to_vec(), "data/out/list.txt", false);
+    e.key(f(5)); draw(&mut e, 100, 25);
+    assert_eq!(sought(&mut e, &there), Outcome::Open("data/src/a.rs".into()));
+    e.open(a.as_bytes().to_vec(), "data/src/a.rs", false);
+    let (screen, _, _) = draw(&mut e, 100, 25);
+    assert!(screen_has(&screen, "src/b.rs:2:4: error") && screen_has(&screen, "fn two() {"));
+    e.key(f(6)); e.key(code(KEY_DOWN));
+    assert_eq!(sought(&mut e, &there), Outcome::Open("data/src/b.rs".into()));
+    e.open(b.as_bytes().to_vec(), "data/src/b.rs", false);
+    assert_eq!((e.file().line(), e.file().cursor), (1, b.find(" second").unwrap()));
+    // One that is open is shown, also when the disk does not have it, and the cursor goes to the place.
+    e.key(ctrl_code(KEY_HOME)); e.key(f(6));
+    assert_eq!(e.file().path, "data/out/list.txt");
+    assert_eq!(sought(&mut e, &[]), Outcome::Redraw);
+    assert_eq!((e.file().path.as_str(), e.file().line()), ("data/src/b.rs", 1));
+    e.key(f(6)); e.key(code(KEY_DOWN));
+    assert_eq!(sought(&mut e, &there), Outcome::Redraw);
+    assert_eq!(e.file().path, "data/out/list.txt");
+    assert!(screen_has(&draw(&mut e, 120, 25).0, "No file named in this line is there"));
+    e.key(code(KEY_DOWN)); e.key(code(KEY_DOWN));
+    assert_eq!(sought(&mut e, &there), Outcome::Redraw);
+    assert!(screen_has(&draw(&mut e, 120, 25).0, "No file is named in this line"));
+    // A place past the end, and one past its line's end.
+    for (at, cursor) in [("src/a.rs:99", a.len()), ("src/a.rs:1:99", "fn one() {}".len()), ("src/b.rs:2:13", b.find("ук").unwrap())] {
+        let (path, text) = if at.contains("a.rs") { ("data/src/a.rs", a) } else { ("data/src/b.rs", b) };
+        let mut e = Editor::new(at.as_bytes().to_vec(), "data/x", false);
+        assert_eq!(sought(&mut e, &there), Outcome::Open(path.into()));
+        e.open(text.as_bytes().to_vec(), path, false);
+        assert_eq!(e.file().cursor, cursor, "{at}");
+    }
+    // What is selected is the name, a text without a name looks in the editor's directory, and bytes name nothing.
+    let mut e = Editor::new(b"in src/a.rs here".to_vec(), "", false);
+    e.root = "data".into();
+    e.file_mut().select(3, 11);
+    assert_eq!(sought(&mut e, &there), Outcome::Open("data/src/a.rs".into()));
+    let mut e = Editor::new(b"src/a.rs\0".to_vec(), "data/x", false);
+    assert_eq!(e.key(fmod(8, MOD_SHIFT)), Outcome::Redraw);
+}
+
+#[test]
+fn a_line_and_a_character_to_go_to() {
+    let text = "one\n  two three\nжук\n".repeat(30);
+    let mut e = Editor::new(text.as_bytes().to_vec(), "ram:a.txt", false);
+    draw(&mut e, 80, 25);
+    for (typed_, line, column) in [("5", 4, 1), ("5:7", 4, 7), ("6:2", 5, 2), (" 6 : 99 ", 5, 4), ("999", 90, 1), ("1:1", 0, 1)] {
+        e.key(fmod(8, MOD_ALT)); typed(&mut e, typed_); e.key(enter());
+        assert!(e.status().starts_with(&format!("LINE={} COL={column} ", line + 1)), "{typed_}: {}", e.status());
+    }
+    for typed_ in ["0", "x", "5:", "5:0", ":5", "5:x", ""] {
+        e.key(fmod(8, MOD_ALT)); typed(&mut e, typed_); e.key(enter());
+        assert!(e.status().starts_with("LINE=1 COL=1 ") && screen_has(&draw(&mut e, 80, 25).0, "A line number, please"), "{typed_}");
+    }
 }

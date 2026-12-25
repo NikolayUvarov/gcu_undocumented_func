@@ -11570,6 +11570,45 @@ def edit_outline_check(vm):
     require(vm.command("rm ram:parts.rs"), "OK")
     print("PASS: edit's functions and headings (257-APP-0319): those of a file as a list, narrowed by letters, and gone to")
 
+def edit_named_check(vm):
+    """257-APP-0320: a line of grep's opens the file it names at its line, in the other pane; `edit FILE:LINE:COLUMN` from the
+    file's directory and from elsewhere."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def left():
+        vm.send_bytes(b"\x1b[21~")
+        require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    require(vm.command("mkdir ram:src"), "OK")
+    keys(b"edit ram:src/a.rs\n", "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
+    keys(b"fn one", "LINE=1 COL=7 "); keys(b"\r  fn two", "LINE=2 COL=9 "); keys(b"\r", "LINE=3 COL=3 ")
+    keys(b"let x", "LINE=3 COL=8 "); keys(b"\x1bOQ", "MODIFIED=0 ")
+    left()
+    vm.command("grep -r -n fn ram:src > ram:found.txt")
+    require_all(vm.command("cat ram:found.txt"), "ram:src/a.rs:1:fn one", "ram:src/a.rs:2:  fn two")
+    keys(b"edit ram:found.txt\n", "[EDIT] READY LINE=1 COL=1 ")
+    keys(b"\x1b[15~", "LINE=1 COL=1 ")
+    keys(b"\x1b[B", "LINE=2 COL=1 ")
+    keys(b"\x1b[19;2~", "LINE=2 COL=3 BYTES=23 ", timeout=15)
+    time.sleep(.3)
+    screen = screen_text(vm)
+    vm.serial(enter=False)
+    assert any(canon("ram:src/a.rs:2:  fn two") in row and canon("fn one") in row or canon("ram:src/a.rs:1:fn one") in row for row in screen) and any(row.rstrip().endswith(canon("let x")) for row in screen), screen[:8]
+    left()
+    keys(b"edit ram:src/a.rs:3:5\n", "[EDIT] READY LINE=3 COL=5 ", timeout=15)
+    left()
+    vm.send_bytes(b"cd ram:src\n"); vm.expect("MIND ram:src> ")
+    time.sleep(.1); vm.collect(); vm.output = ""
+    keys(b"edit a.rs:2\n", "[EDIT] READY LINE=2 COL=3 ", timeout=15)
+    left()
+    vm.command("cd /")
+    # At the boot disk's root the name before the colon is no volume's.
+    keys(b"edit readme.txt:2\n", "[EDIT] READY LINE=2 COL=1 ", timeout=15)
+    left()
+    for name in ("ram:src/a.rs", "ram:src", "ram:found.txt"): require(vm.command(f"rm {name}"), "OK")
+    print("PASS: edit's named files (257-APP-0320): the file and line that grep's output names opened in the other pane; edit FILE:LINE:COLUMN, also from the file's directory")
+
 def edit_rows_check(vm):
     """257-APP-0318: a long line in as many rows as it takes, movement by rows, a cursor in two of them; the same at the next
     start, and cut again."""
@@ -12266,6 +12305,7 @@ def edit_suite(args):
             edit_macros_check(vm)
             edit_rows_check(vm)
             edit_outline_check(vm)
+            edit_named_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)

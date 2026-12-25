@@ -38,6 +38,10 @@ mod macros;
 mod rows;
 #[path = "../edit/src/outline.rs"]
 mod outline;
+#[path = "../edit/src/named.rs"]
+mod named;
+#[path = "../libmind/src/path.rs"]
+mod path;
 #[path = "../edit/src/settings.rs"]
 mod settings;
 #[path = "../edit/src/cursors.rs"]
@@ -1951,4 +1955,27 @@ fn the_editors_settings_hold_for_the_next_file() {
     assert!(fm.playing() && !fm.wants());
     while fm.playing() { assert_eq!(fm.play(&mut disk), Outcome::Redraw); }
     assert_eq!(disk.file("data/b.txt").unwrap(), b"xytwo\n");
+}
+
+// 257-APP-0320: Shift+F8 in fm's editor opens the file that a line names, on any volume.
+#[test]
+fn a_file_named_in_the_editor() {
+    let mut disk = Mem::sample();
+    disk.dirs.push("ram:out".into());
+    disk.add_file("ram:out/list.txt", b"A:docs/old/notes.md\n../b.txt:2:3: here\nnone.txt:1\n");
+    disk.add_file("ram:b.txt", b"one\ntwo\n");
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.load(0, "ram:out", Some("list.txt"), &mut disk);
+    fm.key(f(4), &mut disk);
+    fm.key(code(KEY_DOWN), &mut disk);
+    fm.key(shift_f(8), &mut disk);
+    let file = fm.editor.as_ref().unwrap().file();
+    assert_eq!((file.path.as_str(), file.cursor), ("ram:b.txt", 6));
+    // Back to the list, and a name of no file.
+    fm.key(Key(event(KEY_PAGE_UP, 0, MOD_CTRL)), &mut disk);
+    fm.key(code(KEY_DOWN), &mut disk);
+    fm.key(shift_f(8), &mut disk);
+    assert_eq!(fm.editor.as_ref().unwrap().file().path, "ram:out/list.txt");
+    assert!(screen_has(&draw(&mut fm, 120, 30), "No file named in this line is there: not ram:out/none.txt either"));
 }
