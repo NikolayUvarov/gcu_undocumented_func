@@ -44,3 +44,29 @@ fn once_in_each_direction_and_once_after_an_unknown_open() {
     }
     assert_eq!(changed, [0, 3, 6]);
 }
+
+#[test]
+fn io_expiry_precedes_the_stop_query() {
+    for at in [10, 11, u64::MAX] {
+        assert_eq!(check(at, 10, || panic!("already expired")), Err(Failure::Deadline));
+    }
+    assert_eq!(check(u64::MAX, u64::MAX, || false), Err(Failure::Deadline));
+}
+
+#[test]
+fn live_io_keeps_the_existing_stop_decision() {
+    assert_eq!(check(9, 10, || true), Err(Failure::Stopped));
+    assert_eq!(check(9, 10, || false), Ok(()));
+    assert_eq!(check(0, u64::MAX, || false), Ok(()));
+}
+
+#[test]
+fn report_only_the_direction_and_reason_on_a_paired_link() {
+    for direction in [Direction::Send, Direction::Receive] {
+        for cause in [Failure::Ipc, Failure::Tls, Failure::TlsTimeout, Failure::Deadline, Failure::Stopped] {
+            assert_eq!(diagnostic(true, || false, direction, cause), Some((direction, cause)));
+            assert_eq!(diagnostic(true, || true, direction, cause), None);
+            assert_eq!(diagnostic(false, || panic!("ordinary agent"), direction, cause), None);
+        }
+    }
+}
