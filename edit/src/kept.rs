@@ -43,6 +43,8 @@ pub trait Own {
     /// All of it is on the disk after this.
     fn finish(&mut self) -> Result<(), String>;
     fn remove(&mut self, name: &str);
+    /// The list of the files' places (257-APP-0313) in place of the one before.
+    fn put(&mut self, places: &[u8]);
     /// How a file is on the disk, or none if that is not known.
     fn stamp(&mut self, path: &str) -> Option<Stamp>;
     /// The local time as a file's is told: a FAT date and time; 0 if it is not known.
@@ -167,7 +169,7 @@ pub enum Answer { Restore, Later, Drop }
 
 /// The editor's part in it: who writes its records, and what is to be done when the program's directory is at hand.
 #[derive(Default)]
-pub struct Keeper { writer: u64, turn: u32, gone: Vec<String>, answers: Vec<(Offer, Answer)>, /** All the records are asked for. */ pub(crate) listing: bool }
+pub struct Keeper { pub(crate) writer: u64, turn: u32, gone: Vec<String>, answers: Vec<(Offer, Answer)>, /** All the records are asked for. */ pub(crate) listing: bool }
 
 impl Editor {
     /// Keeps what was typed and not saved, a part at a time: called whenever there is no key to answer.
@@ -177,6 +179,7 @@ impl Editor {
         for (offer, answer) in core::mem::take(&mut self.keeper.answers) { kept.told.push(self.answered(offer, answer, own)); kept.shown = true; }
         if core::mem::take(&mut self.keeper.listing) { self.list_kept(own); kept.shown = true; }
         for file in self.files_mut() { if file.watched.known.is_none() && !file.path.is_empty() { file.watched.known = own.stamp(&file.path); } }
+        self.keep_places(now, own, &mut kept);
         if self.asks_kept() { kept.shown |= self.look(own); }
         // The one that is being written goes first: a file is written to at a time.
         let first = self.files().iter().position(|file| file.keeping.writing.is_some()).unwrap_or(0);
@@ -254,9 +257,13 @@ impl Editor {
         for file in self.files_mut() { gone.extend(file.keeping.names()); }
         if !gone.is_empty() { let _ = own.finish(); }
         for name in gone { own.remove(&name); }
+        self.write_places(own);
     }
     /// A file is closed, its changes saved or given up.
-    pub(crate) fn left(&mut self, mut file: Document) { self.keeper.gone.extend(file.keeping.names()); }
+    pub(crate) fn left(&mut self, mut file: Document) {
+        self.place_of(&file);
+        self.keeper.gone.extend(file.keeping.names());
+    }
 
     // The records there are but for those of the files open here, the newest first. Of two that one run of the program left of
     // one file the older one counts only if the newer one was cut off; what is no record goes, unless it was just written to.

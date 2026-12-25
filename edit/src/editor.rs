@@ -1,6 +1,6 @@
 //! The editor: its open files in one pane or two, keys (docs/tools §4.2), dialogs and drawing. It does no I/O: files and
 //! directories are asked of the program with an `Outcome`, which reports back with `saved`, `open`, `listed` or `refused`.
-use crate::abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, MOD_ALT, MOD_CTRL, MOD_SHIFT, POINTER_LEFT};
+use crate::abi::{KEY_DELETE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP, MOD_ALT, MOD_CTRL, MOD_SHIFT, POINTER_LEFT};
 use crate::buffer::{Buffer, Refused, Spot};
 use crate::cursors::MOST;
 use crate::chooser::{parent, same, Chooser, Chosen, Entry};
@@ -10,6 +10,7 @@ use crate::find::{self, Asking, Finder, Purpose, Query, Told, ANSWERS};
 use crate::hex::Move;
 use crate::kept::{when, Answer, Keeper, Offer};
 use crate::keys::{self, Code, Key};
+use crate::places::{last_run, within, Place, Placer};
 use crate::regex::{Regex, Replacement};
 use crate::tui::widgets::{dialog, fkey_at, fkey_bar, buttons_key, input_dialog, message, Buttons, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Rect, Style, Theme};
@@ -44,6 +45,7 @@ pub enum Then { Stay, Close, Quit }
 
 pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, Then), Unsaved(usize, Then), Help, Files(ListState), Choose(Chooser), /** The lines a search across files found. */ Found,
                   /** A text that was not saved, and the button chosen; all there are (257-APP-0311). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState),
+                  /** The files of last time (257-APP-0313). */ Places(Vec<Place>, ListState),
                   /** Asked before a text goes (257-APP-0312): the file, how it is on the disk, and the button chosen. */ Sure(Question, String, Stamp, Then, usize) }
 
 /// How the panes lie.
@@ -51,7 +53,7 @@ pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, 
 pub enum Split { None, Beside, Below }
 
 const TITLES: [&str; 6] = ["File", "Edit", "Lines", "Search", "View", "Options"];
-const FILE_ITEMS: [&str; 8] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Read again", "Open files  F4", "Texts not saved", "Close  F8", "Quit  F10"];
+const FILE_ITEMS: [&str; 9] = ["Open  F3", "Save  F2", "Save as  Shift+F2", "Read again", "Open files  F4", "Files of last time", "Texts not saved", "Close  F8", "Quit  F10"];
 const EDIT_ITEMS: [&str; 12] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Select all  Ctrl+A", "Capital letters", "Small letters",
                                 "One more place like this  Ctrl+N", "All places like this", "Each line selected apart  Ctrl+L", "Columns  Ctrl+Shift+Up / Down"];
 const LINE_ITEMS: [&str; 12] = ["Indent  Tab", "Take indentation away  Shift+Tab", "Comment / no comment  Ctrl+/", "Duplicate  Ctrl+D", "Delete  Ctrl+K", "Move up  Ctrl+Up", "Move down  Ctrl+Down",
@@ -159,6 +161,8 @@ pub struct Editor {
     then: Then,
     /// What is kept of the texts for a crash.
     pub(crate) keeper: Keeper,
+    /// Where the files were left.
+    pub(crate) placer: Placer,
     /// What is done with files that other programs change.
     pub(crate) watcher: Watcher,
 }
@@ -170,13 +174,15 @@ impl Editor {
         let unlike = unlike(&file);
         Self { files: alloc::vec![file], panes: [0; 2], active: 0, split: Split::None, areas: [Rect::new(0, 1, 80, 20); 2], root: String::from(parent(path)), overwrite: false, insert: false, tab: 4,
                clipboard: Vec::new(), stale: None, columns: false, system: false, menu: MenuBar::new(&TITLES, &ITEMS), dialog: None, done: !read_only, notice: if read_only { Some(String::from(Refused::ReadOnly.text())) } else { unlike }, earlier: Vec::new(), with: String::new(), across: None, names: String::new(), within: None, going: None, stop: || false,
-               size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, from: None, colours: true, then: Then::Stay, keeper: Keeper::default(), watcher: Watcher::default() }
+               size: (80, 22), rows: Rect::default(), foot: Buttons::default(), tabs: Vec::new(), modifiers: 0, buttons: 0, dragging: false, from: None, colours: true, then: Then::Stay, keeper: Keeper::default(), placer: Placer::default(), watcher: Watcher::default() }
     }
 
     /// The file the keys go to.
     pub fn file(&self) -> &Document { &self.files[self.panes[self.active]] }
     pub fn file_mut(&mut self) -> &mut Document { &mut self.files[self.panes[self.active]] }
     pub fn files(&self) -> &[Document] { &self.files }
+    /// Where its text was last drawn.
+    pub(crate) fn area(&self) -> Rect { self.areas[self.active] }
     pub(crate) fn files_mut(&mut self) -> &mut [Document] { &mut self.files }
 
     pub(crate) fn say(&mut self, done: bool, text: String) { (self.notice, self.done) = (Some(text), done); }
@@ -263,7 +269,7 @@ impl Editor {
         if read_only { self.told(Err(Refused::ReadOnly)); } else if new { self.say(true, format!("{}: a new or empty file", path)); } else if let Some(unlike) = unlike(self.file()) { self.say(true, unlike); }
     }
     // Shows `path` if it is open.
-    fn shown(&mut self, path: &str) -> bool {
+    pub(crate) fn shown(&mut self, path: &str) -> bool {
         let index = self.files.iter().position(|file| !file.path.is_empty() && same(&file.path, path));
         if let Some(index) = index { self.show(index); }
         index.is_some()
@@ -522,6 +528,7 @@ impl Editor {
         let (Some((path, line)), Some(across)) = (self.going.take(), &self.across) else { return };
         let file = &mut self.files[self.panes[self.active]];
         if !same(&file.path, &path) { return; }
+        file.placed = true;
         let at = file.buffer.line_start(line.min(file.buffer.line_count() - 1));
         file.go(at);
         let mut stop = self.stop;
@@ -579,8 +586,9 @@ impl Editor {
             (0, 2) => self.dialog = Some(Dialog::SaveAs(set(&self.file().path), Then::Stay)),
             (0, 3) => self.read_file_again(),
             (0, 4) => self.dialog = Some(Dialog::Files(ListState { selected: self.panes[self.active], top: 0 })),
-            (0, 5) => self.keeper.listing = true,
-            (0, 6) => return self.close(),
+            (0, 5) => self.placer.listing = true,
+            (0, 6) => self.keeper.listing = true,
+            (0, 7) => return self.close(),
             (0, _) => return self.quit(),
             (1, 0 | 1) => { let undone = self.file_mut().undo(item == 1); self.told(undone); }
             (1, 2) => return self.copied(true),
@@ -804,6 +812,16 @@ impl Editor {
                 Code::Enter => { let offer = offers.swap_remove(list.selected); return self.take_up(offer); }
                 _ => { list.key(key, offers.len(), height); true }
             },
+            Dialog::Places(list, state) => match key.code() {
+                Code::Esc | Code::F(10) => false,
+                Code::Enter | Code::F(4) => { self.open_places(list, state.selected, key.code() == Code::F(4)); false }
+                Code::Delete => {
+                    self.forget_place(list.remove(state.selected).path);
+                    state.selected = state.selected.min(list.len().saturating_sub(1));
+                    !list.is_empty()
+                }
+                _ => { state.key(key, list.len(), height); true }
+            },
             Dialog::Choose(chooser) => match chooser.key(key) { Chosen::Nothing => true, Chosen::Cancel => false, chosen => return self.chosen(chosen) },
         };
         if keep && self.dialog.is_none() { self.dialog = Some(dialog); }
@@ -827,6 +845,7 @@ impl Editor {
             Dialog::Unsaved(selected, _) | Dialog::Kept(_, selected) | Dialog::Sure(.., selected) => foot.choose(x, y, selected),
             Dialog::Found if self.across.as_ref().is_some_and(|across| across.state == State::Running) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_ESC, 0), (KEY_F1 + 2, MOD_ALT)]),
             Dialog::Found => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 2, MOD_SHIFT)]),
+            Dialog::Places(..) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 3, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             // Read, and closed by a press anywhere.
             Dialog::Help => Some(Key(keys::event(KEY_ESC, 0, 0))),
             _ => foot.answer(x, y),
@@ -840,6 +859,7 @@ impl Editor {
         let (list, len) = match &mut self.dialog {
             Some(Dialog::Files(list)) => (list, files),
             Some(Dialog::NotSaved(offers, list)) => (list, offers.len()),
+            Some(Dialog::Places(places, list)) => (list, places.len()),
             Some(Dialog::Find(finder)) => return if pressed && finder.press(y) { Outcome::Redraw } else { Outcome::Ignored },
             Some(Dialog::Found) => match &mut self.across { Some(across) => { let len = across.places.len(); (&mut across.list, len) } None => return Outcome::Ignored },
             Some(Dialog::Choose(chooser)) => {
@@ -860,6 +880,7 @@ impl Editor {
         match self.dialog.take() {
             Some(Dialog::Found) => self.go(),
             Some(Dialog::NotSaved(mut offers, _)) => self.take_up(offers.swap_remove(row)),
+            Some(Dialog::Places(places, _)) => { self.open_places(&places, row, false); Outcome::Redraw }
             _ => { self.show(row); Outcome::Redraw }
         }
     }
@@ -1197,6 +1218,20 @@ impl Editor {
                 }
                 None
             }
+            Dialog::Places(places, list) => {
+                let height = rows(places.len());
+                let inner = dialog(grid, "Files of last time", 76, height + 4, theme);
+                self.rows = Rect::new(inner.x, inner.y, inner.w, inner.h.saturating_sub(2).min(height));
+                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), inner.w.saturating_sub(2), &["Enter: open it", "F4: all with *", "Del: forget it", "Esc: close"], theme.dialog);
+                list.scroll(places.len(), self.rows.h);
+                let run = last_run(places);
+                for (row, (index, place)) in places.iter().enumerate().skip(list.top).take(self.rows.h).enumerate() {
+                    // Those that cannot be opened from here are dim.
+                    let style = if index == list.selected { theme.selected } else if within(&self.root, &place.path) { theme.dialog } else { Style { fg: theme.dim.fg, ..theme.dialog } };
+                    grid.text_padded(inner.x, inner.y + row, &format!(" {} {}", if place.run == run { '*' } else { ' ' }, place.told()), inner.w, style);
+                }
+                None
+            }
             Dialog::Files(list) => {
                 let height = rows(self.files.len());
                 let inner = dialog(grid, "Open files", 64, height + 4, theme);
@@ -1241,7 +1276,7 @@ impl Editor {
     /// One line of state for the log after each key (tests follow it).
     pub fn status(&self) -> String {
         let dialog = match self.dialog { None => "NONE", Some(Dialog::Find(ref finder)) => match finder.purpose { Purpose::Find => "FIND", Purpose::Replace => "REPLACE", Purpose::Across => "ACROSS" }, Some(Dialog::Found) => "FOUND", Some(Dialog::Ask(_)) => "ASK", Some(Dialog::Goto(_)) => "GOTO", Some(Dialog::SaveAs(..)) => "SAVEAS",
-                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED",
+                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED", Some(Dialog::Places(..)) => "PLACES",
                                          Some(Dialog::Sure(Question::Changed, ..)) => "CHANGED", Some(Dialog::Sure(Question::Exists, ..)) => "EXISTS", Some(Dialog::Sure(Question::Loses, ..)) => "LOSES" };
         let file = self.file();
         let (place, lines) = match file.hex {

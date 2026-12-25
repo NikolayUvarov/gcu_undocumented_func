@@ -40,6 +40,8 @@ mod hex;
 mod find;
 #[path = "../edit/src/kept.rs"]
 mod kept;
+#[path = "../edit/src/places.rs"]
+mod places;
 #[path = "../edit/src/watch.rs"]
 mod watch;
 #[path = "../libmind/src/regex.rs"]
@@ -1755,11 +1757,11 @@ fn dialogs_and_jobs_are_answered_by_the_mouse() {
 
 /// fm's own directory: its files by name.
 #[derive(Default)]
-struct Kept(std::collections::BTreeMap<String, Vec<u8>>, String);
+struct Kept(std::collections::BTreeMap<String, Vec<u8>>, String, Vec<u8>);
 impl kept::Own for Kept {
     fn names(&mut self) -> Vec<(String, bool)> { self.0.keys().map(|name| (name.clone(), true)).collect() }
     fn read(&mut self, name: &str, at: usize, out: &mut [u8]) -> usize {
-        let bytes = self.0.get(name).map_or(&[][..], |bytes| &bytes[at.min(bytes.len())..]);
+        let bytes = (if name == places::NAME { Some(&self.2) } else { self.0.get(name) }).map_or(&[][..], |bytes| &bytes[at.min(bytes.len())..]);
         let n = out.len().min(bytes.len());
         out[..n].copy_from_slice(&bytes[..n]);
         n
@@ -1768,6 +1770,7 @@ impl kept::Own for Kept {
     fn write(&mut self, at: usize, part: &[u8]) -> Result<(), String> { let file = self.0.get_mut(&self.1).unwrap(); assert_eq!(file.len(), at); file.extend_from_slice(part); Ok(()) }
     fn finish(&mut self) -> Result<(), String> { Ok(()) }
     fn remove(&mut self, name: &str) { self.0.remove(name); }
+    fn put(&mut self, places: &[u8]) { self.2 = places.to_vec(); }
     fn stamp(&mut self, _path: &str) -> Option<watch::Stamp> { None }
     fn now(&mut self) -> u32 { 0 }
 }
@@ -1842,4 +1845,35 @@ fn a_file_changed_under_the_editor() {
     assert!(fm.status().contains("DIALOG=EXISTS") && disk.file("data/other.txt").unwrap() == b"other\n", "{}", fm.status());
     fm.key(code(KEY_ENTER), &mut disk);
     assert_eq!(disk.file("data/other.txt").unwrap(), b"my one\ntwo\n");
+}
+
+#[test]
+fn the_editor_goes_where_a_file_was_left() {
+    let (mut disk, mut own) = (Mem::sample(), Kept::default());
+    for (path, text) in [("data/a.txt", &b"1\n2\n3\n4\n"[..]), ("data/b.txt", b"b\n")] { disk.add_file(path, text); }
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    fm.writer = 1;
+    fm.edit("data/a.txt", false, &mut disk);
+    fm.keep(0, &mut own);
+    for _ in 0..2 { fm.key(code(KEY_DOWN), &mut disk); }
+    fm.key(f(10), &mut disk);
+    fm.keep(100, &mut own);
+    fm.edit("data/b.txt", false, &mut disk);
+    fm.keep(200, &mut own);
+    fm.key(f(10), &mut disk);
+    fm.keep(300, &mut own);
+    // One after the other: only the last one was open last.
+    assert_eq!(String::from_utf8(own.2.clone()).unwrap(), "00000000\t1\t1\t0\tT\tdata/b.txt\n00000000\t0\t3\t0\tT\tdata/a.txt\n");
+    fm.edit("data/a.txt", false, &mut disk);
+    assert!(fm.keep(400, &mut own).shown);
+    assert!(fm.status().contains("LINE=3 COL=1"), "{}", fm.status());
+    // The other one from the list.
+    fm.key(f(9), &mut disk);
+    for _ in 0..5 { fm.key(code(KEY_DOWN), &mut disk); }
+    fm.key(code(KEY_ENTER), &mut disk);
+    fm.keep(500, &mut own);
+    assert!(fm.status().contains("DIALOG=PLACES"), "{}", fm.status());
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(fm.status().contains("BYTES=2 LINES=2 MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2"), "{}", fm.status());
 }

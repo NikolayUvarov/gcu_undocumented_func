@@ -2,6 +2,7 @@
 //! and for the editor in `fm`.
 use crate::kept::{Kept as Keeps, Own};
 use crate::origin::Origin;
+use crate::places::{NAME, NEW};
 use crate::watch::Stamp;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -126,6 +127,14 @@ impl Own for Kept {
         done
     }
     fn remove(&mut self, name: &str) { if let Ok(root) = self.root() { let _ = vfs::remove(OWN, root, name); } }
+    fn put(&mut self, places: &[u8]) {
+        let Ok(root) = self.root() else { return };
+        // One of the two is whole whenever the power goes.
+        if fs::own::write(NEW, places).is_err() { let _ = vfs::remove(OWN, root, NEW); return; }
+        let _ = vfs::remove(OWN, root, NAME);
+        let _ = vfs::rename(OWN, root, NEW, root, NAME);
+        let _ = vfs::flush(OWN, root);
+    }
     fn stamp(&mut self, path: &str) -> Option<Stamp> { stamp(path) }
     fn now(&mut self) -> u32 {
         let Some(((year, month, day), seconds)) = mind::rtc::local_date_time() else { return 0 };

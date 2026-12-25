@@ -581,6 +581,10 @@ impl<'b> Fm<'b> {
         self.read_again(disk);
         kept
     }
+    fn opened(editor: &mut Editor, path: &str, new: bool, disk: &mut dyn Disk, stop: fn() -> bool) {
+        match Self::text(path, new, disk, stop) { Ok((text, read_only)) => editor.open(text, path, read_only), Err(why) => editor.refused(why) }
+    }
+    // The files read again, and those chosen among the ones of last time (257-APP-0313).
     fn read_again(&mut self, disk: &mut dyn Disk) {
         let Some(editor) = self.editor.as_mut() else { return };
         while let Some(path) = editor.rereads() {
@@ -588,6 +592,7 @@ impl<'b> Fm<'b> {
             let read = Self::text(&path, false, disk, self.stop);
             editor.reread(&path, stamp, read);
         }
+        while let Some(path) = editor.opens() { if disk.open(&path).is_none() { editor.missing(path); } else { Self::opened(editor, &path, false, disk, self.stop); } }
     }
 
     /// What is typed in the editor and not saved is kept for a crash, a part at a time (257-APP-0311).
@@ -615,7 +620,7 @@ impl<'b> Fm<'b> {
             }
             EditOutcome::Open(path) => {
                 let new = disk.open(&path).is_none();
-                match Self::text(&path, new, disk, self.stop) { Ok((text, read_only)) => editor.open(text, &path, read_only), Err(why) => editor.refused(why) }
+                Self::opened(editor, &path, new, disk, self.stop);
             }
             EditOutcome::List(dir) => match disk.list(&dir) {
                 Ok(entries) => editor.listed(&dir, entries.into_iter().filter(|entry| entry.name != "..").map(|entry| EditEntry { name: entry.name, dir: entry.dir }).collect()),

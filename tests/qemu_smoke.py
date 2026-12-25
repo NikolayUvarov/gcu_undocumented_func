@@ -10939,15 +10939,15 @@ def edit_others_check(vm):
         pid = re.search(r"PID=(\d+) BACKGROUND", vm.expect("BACKGROUND. SHELL RESUMED."))[1]
         time.sleep(.1); vm.collect(); vm.output = ""
         require(vm.command(command), answer)
+        start = len(vm.log)
         vm.send(f"fg {pid}\n")
-        status_line(vm, "FOREGROUND PID=")
+        return start
     keys(b"edit ram:both.txt\n", "[EDIT] READY LINE=1 COL=1 BYTES=0 ")
     keys(b"one\rtwo", "LINE=2 COL=4 BYTES=7 ")
     keys(b"\x1bOQ", "[EDIT] SAVED 7 BYTES TO ram:both.txt")
-    meanwhile("write ram:both.txt from the shell", "WROTE 15 BYTES")
-    status_line(vm, "[EDIT] CHANGED BY ANOTHER PROGRAM: ram:both.txt")
-    status_line(vm, "[EDIT] READ AGAIN 15 BYTES OF ram:both.txt")
+    start = meanwhile("write ram:both.txt from the shell", "WROTE 15 BYTES")
     status_line(vm, "BYTES=15 LINES=2 MODIFIED=0 ")
+    require_all(vm.log[start:], "[EDIT] CHANGED BY ANOTHER PROGRAM: ram:both.txt", "[EDIT] READ AGAIN 15 BYTES OF ram:both.txt")
     keys(b"\x15", "BYTES=7 LINES=2 MODIFIED=1 ")
     keys(b"\x19", "BYTES=15 LINES=2 MODIFIED=0 ")
     # Both have changes: nothing happens by itself, and the save asks.
@@ -10959,13 +10959,14 @@ def edit_others_check(vm):
     assert canon("CHANGED ON DISK") in screen[0] and canon("F2 asks which of the two stays") in screen[-1], (screen[0], screen[-1])
     vm.serial(enter=False)
     keys(b"\x1bOQ", "DIALOG=CHANGED")
-    keys(b"\x1b[C\r", "[EDIT] READ AGAIN 10 BYTES OF ram:both.txt")
-    status_line(vm, "BYTES=10 LINES=2 MODIFIED=0 ")
+    keys(b"\x1b[C\r", "BYTES=10 LINES=2 MODIFIED=0 ")
+    require(vm.log[start:], "[EDIT] READ AGAIN 10 BYTES OF ram:both.txt")
     keys(b"\x15", "BYTES=18 LINES=2 MODIFIED=1 ")
     keys(b"\x1bOQ", "[EDIT] SAVED 18 BYTES TO ram:both.txt")
     # Taken away: the text is only here, and leaving asks.
-    meanwhile("rm ram:both.txt", "OK")
-    status_line(vm, "[EDIT] GONE: ram:both.txt")
+    start = meanwhile("rm ram:both.txt", "OK")
+    status_line(vm, "DISK=GONE")
+    require(vm.log[start:], "[EDIT] GONE: ram:both.txt")
     keys(b"\x1b[21~", "DIALOG=UNSAVED")
     vm.send_bytes(b"\r")
     out = vm.expect("EXITED. SHELL RESUMED.")
@@ -10973,6 +10974,48 @@ def edit_others_check(vm):
     time.sleep(.1); vm.collect(); vm.output = ""
     require(vm.command("cat ram:both.txt"), "my from the shell")
     print("PASS: edit's files changed by the shell (257-APP-0312): read again with one step back to the text before, asked about at a save when both have changes, written anew once removed", flush=True)
+
+
+def edit_places_check(vm):
+    """257-APP-0313: two files left at some lines are shown there again, and both are opened from the list of last time."""
+    def keys(data, text, timeout=8):
+        vm.send_bytes(data)
+        return status_line(vm, text, timeout=timeout)
+    def left():
+        vm.send_bytes(b"\x1b[21~")
+        require(vm.expect("EXITED. SHELL RESUMED."), "[EDIT] DONE")
+        time.sleep(.1); vm.collect(); vm.output = ""
+    require(vm.command("mkdir data/places"), "OK")
+    for name in ("one", "two"):
+        vm.send_bytes(f"edit data/places/{name}.txt\n".encode())
+        status_line(vm, "[EDIT] READY ")
+        keys(b"a\rb\rc\rd", "LINE=4 COL=2 BYTES=7 ")
+        keys(b"\x1bOQ", f"[EDIT] SAVED 7 BYTES TO data/places/{name}.txt")
+        if name == "one": left()
+    # The second one stays open, the first one beside it, each at a line of its own.
+    keys(b"\x1b[A", "LINE=3 COL=2 ")
+    keys(b"\x1bOR", "DIALOG=OPEN")
+    keys(b"one.txt\r", "LINE=4 COL=2 BYTES=7 LINES=4 MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2")
+    keys(b"\x1b[A\x1b[A", "LINE=2 COL=2 ")
+    left()
+    keys(b"edit data/places/two.txt\n", "LINE=3 COL=2 BYTES=7 LINES=4 MODIFIED=0 ")
+    time.sleep(.3)
+    screen = screen_text(vm)
+    assert canon("Line 3, where it was left") in screen[-1], screen[-1]
+    vm.serial(enter=False)
+    # Both by the list.
+    keys(b"\x1b[20~", "MENU=1")
+    for _ in range(5): vm.send_bytes(b"\x1b[B"); time.sleep(.1)
+    keys(b"\r", "DIALOG=PLACES")
+    time.sleep(.3)
+    screen = "\n".join(screen_text(vm))
+    assert canon("data/places/one.txt:2") in screen and canon("data/places/two.txt:3") in screen, screen
+    vm.serial(enter=False)
+    keys(b"\x1bOS", "LINE=2 COL=2 BYTES=7 LINES=4 MODIFIED=0 DIALOG=NONE MENU=0 FILE=2/2")
+    left()
+    for name in ("one", "two"): require(vm.command(f"rm data/places/{name}.txt"), "OK")
+    require(vm.command("rm data/places"), "OK")
+    print("PASS: edit's places (257-APP-0313): a file opened again at the line it was left at, and both files of last time from the list", flush=True)
 
 
 def edit_power_check(args):
@@ -11610,6 +11653,7 @@ def edit_suite(args):
             edit_hex_check(vm)
             edit_kept_check(vm)
             edit_others_check(vm)
+            edit_places_check(vm)
             calc_check(vm)
             calc_files_check(vm)
             calc_text_check(vm)
@@ -30248,14 +30292,14 @@ def tablet_suite(vm, wav):
     require(click(159, 49, "[FM] DONE"), "[FM] POINTER 159,49 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
     # Quit in a program's menu and key bar (issue u013): edit's File > Quit clicked (F9 opens the menu: File's
-    # eighth item is on row 9); view's 10 Quit clicked.
+    # ninth item is on row 10); view's 10 Quit clicked.
     vm.send("edit ram:quit.txt\n")
     vm.expect("[EDIT] READY")
     time.sleep(.3)
     vm.hmp("sendkey f9")
     vm.serial(enter=False)
     time.sleep(.3)
-    require(click(5, 9, "[EDIT] DONE"), "[EDIT] POINTER 5,9 BUTTONS=1 WHEEL=0")
+    require(click(5, 10, "[EDIT] DONE"), "[EDIT] POINTER 5,10 BUTTONS=1 WHEEL=0")
     vm.expect("SHELL RESUMED.")
     vm.send("view kernel.elf\n")
     vm.expect("[VIEW] OPEN")

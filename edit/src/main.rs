@@ -90,6 +90,13 @@ fn keep(editor: &mut Editor, own: &mut Option<disk::Kept>) -> Kept {
     kept
 }
 
+fn open(path: &str, editor: &mut Editor, shown: &mut Shown) {
+    match load(path, shown) {
+        Ok((text, read_only)) => { mind::println!("[EDIT] OPENED {} BYTES OF {} RO={}", text.len(), path, read_only as u8); editor.open(text, path, read_only); }
+        Err(error) => { mind::println!("[EDIT] CANNOT OPEN {}", error); editor.refused(error); }
+    }
+}
+
 // A part at a time: no second copy of a large text is held. What stayed in the old file is then read from the new one.
 fn save(path: &str, text: &mut Buffer, shown: &mut Shown) -> Result<usize, String> {
     let mut ends = None;
@@ -138,6 +145,11 @@ fn main(info: &'static mind::BootInfo) {
             editor.reread(&path, stamp, read);
             mind::println!("[EDIT] {}", editor.status());
         }
+        // Chosen among those of last time (257-APP-0313).
+        while let Some(path) = editor.opens() {
+            if disk::stamp(&path) == Some(None) { mind::println!("[EDIT] NO LONGER THERE: {}", path); editor.missing(path); } else { open(&path, &mut editor, &mut shown); }
+            mind::println!("[EDIT] {}", editor.status());
+        }
         let Some(term) = shown.term() else { return };
         term.show_pointer(true);
         editor.modifiers = mind::input::modifiers();
@@ -183,13 +195,7 @@ fn main(info: &'static mind::BootInfo) {
                 match &result { Ok(bytes) => mind::println!("[EDIT] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[EDIT] NOT SAVED {}", error) }
                 editor.saved(&path, result)
             }
-            Outcome::Open(path) => {
-                match load(&path, &mut shown) {
-                    Ok((text, read_only)) => { mind::println!("[EDIT] OPENED {} BYTES OF {} RO={}", text.len(), path, read_only as u8); editor.open(text, &path, read_only); }
-                    Err(error) => { mind::println!("[EDIT] CANNOT OPEN {}", error); editor.refused(error); }
-                }
-                Outcome::Redraw
-            }
+            Outcome::Open(path) => { open(&path, &mut editor, &mut shown); Outcome::Redraw }
             Outcome::List(dir) => {
                 match list(&dir) {
                     Ok(entries) => { mind::println!("[EDIT] {} NAMES IN {}", entries.len(), dir); editor.listed(&dir, entries); }

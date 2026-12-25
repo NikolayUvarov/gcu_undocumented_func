@@ -40,6 +40,8 @@ pub struct Document {
     pub(crate) keeping: Keeping,
     /// How its file was when it was read, and as another program left it (257-APP-0312).
     pub(crate) watched: Watched,
+    /// Whether it was put where it was left the last time (257-APP-0313).
+    pub(crate) placed: bool,
     // The other pane's place while both show this file: the buffer's marks are its cursor, the other end of its selection and
     // the start of its first line; whether it has a selection, its first column, and its bytes if it shows them.
     other: Option<(bool, usize, Option<Hex>)>,
@@ -59,7 +61,7 @@ impl Document {
         let buffer = text.into();
         // The colours of a line go by all those before it: not known of a text that stays in its file.
         let syntax = syntax::for_path(path).filter(|_| !buffer.windowed());
-        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), watched: Watched::default(), other: None, aside: Vec::new() };
+        let mut file = Self { buffer, cursor: 0, anchor: None, goal: None, more: Vec::new(), block: None, by_word: Vec::new(), top: 0, left: 0, hex: None, path: String::from(path), read_only, syntax, states: alloc::vec![State::Normal], given_up: false, keeping: Keeping::default(), placed: false, watched: Watched::default(), other: None, aside: Vec::new() };
         if file.binary() { file.show_bytes(true); }
         file
     }
