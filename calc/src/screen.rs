@@ -737,6 +737,18 @@ impl Screen {
         self.dialog = Some(Dialog::Unsaved(0));
         Outcome::Redraw
     }
+    /// Its window was closed (000-APP-0323): as F10, once what is open is put away. The question about a changed book stays.
+    pub fn closes(&mut self) -> Outcome {
+        if matches!((&self.dialog, &self.then), (Some(Dialog::Unsaved(_)), Then::Quit)) { return Outcome::Redraw; }
+        // A list in a list goes with the second one.
+        for _ in 0..8 { if self.waits() || self.menu.open { self.key(Key(keys::event(KEY_ESC, 0, 0))); } }
+        (self.dialog, self.menu.open) = (None, false);
+        // The cell takes what was typed first.
+        if self.entry.is_some() && !self.commit(false) { return Outcome::Redraw; }
+        self.then(Then::Quit)
+    }
+    /// Whether it waits for an answer.
+    pub fn waits(&self) -> bool { self.dialog.is_some() }
     fn go_on(&mut self, then: Then) -> Outcome {
         match then {
             Then::Stay => {}

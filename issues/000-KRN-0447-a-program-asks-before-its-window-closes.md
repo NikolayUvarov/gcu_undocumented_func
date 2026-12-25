@@ -22,7 +22,7 @@ When the manager closes a window (Alt+W, `[x]`, Alt+X), `mind::windowed` ends th
 
 - [x] A program that takes its closes stays after the first, with its window open and its waits whole, and ends at the second (`wintest ask`, the `wm` suite).
 - [x] Nothing but a close can be answered (`tests/window_host.rs`).
-- [ ] `edit` and `calc` ask before they close with unsaved changes (APP's part).
+- [x] `edit` and `calc` ask before they close with unsaved changes (APP's part): [000-APP-0323](../issues-done/000-APP-0323-programs-ask-before-their-window-closes.done).
 
 ## Progress, 2026-12-24
 

@@ -665,7 +665,7 @@ pub const HELP: [&str; 21] = [
     "Alt+0 or a double click on the title — the frame back to its content's first size (a camera's picture pixel for pixel)",
     "Alt+L — the list of windows: arrows and Enter or a click bring one to the front, Alt+W closes it",
     "Alt+M — move and resize: arrows move, Shift+arrows resize, Enter ends (at an edge it snaps), Esc goes back",
-    "Alt+W or Alt+F4 — close the window (its program ends)",
+    "Alt+W or Alt+F4 — close the window (its program ends, or asks first about what is not saved)",
     "Alt+R — run a program in a new window: fm, top, clock, dzen-clock, edit <file>, …",
     "Alt+P or a right click on the desktop — the programs by category: a click or Enter starts one",
     "Alt+Q — leave wm: the programs keep running, the next wm shows them where they were",

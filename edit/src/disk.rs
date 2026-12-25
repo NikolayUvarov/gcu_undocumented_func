@@ -142,16 +142,20 @@ impl Own for Kept {
     }
 }
 
-/// Waits for a key or the mouse while what was typed is kept: `None` once there is something else to draw, a modifier went
-/// down or up, or the window is to have another size.
-pub fn waited(shown: u8, mut keep: impl FnMut() -> Keeps) -> Option<KeyOrPointer> {
+/// What came from outside: a key or the mouse, or the window was closed (000-APP-0323).
+pub enum Came { Input(KeyOrPointer), Close }
+
+/// Waits for one of them while what was typed is kept: `None` once there is something else to draw, a modifier went down or
+/// up, or the window is to have another size.
+pub fn waited(shown: u8, mut keep: impl FnMut() -> Keeps) -> Option<Came> {
     loop {
         // The keys come first.
         match mind::input::read_input() {
-            Some(Input::Key(event)) => match Key::from_event(event.to_word()) { Some(key) => return Some(KeyOrPointer::Key(key)), None => continue },
-            Some(Input::Pointer(pointer)) => return Some(KeyOrPointer::Pointer(pointer)),
+            Some(Input::Key(event)) => match Key::from_event(event.to_word()) { Some(key) => return Some(Came::Input(KeyOrPointer::Key(key))), None => continue },
+            Some(Input::Pointer(pointer)) => return Some(Came::Input(KeyOrPointer::Pointer(pointer))),
             None => {}
         }
+        if mind::windowed::closing() { return Some(Came::Close); }
         if mind::input::modifiers() != shown || mind::windowed::resize_pending() { return None; }
         let kept = keep();
         if kept.shown { return None; }

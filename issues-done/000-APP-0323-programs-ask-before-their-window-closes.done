@@ -1,0 +1,36 @@
+# 000-APP-0323 — `edit`, `calc` and `fm` ask before their window closes — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-2.10, MC-11.5, MC-12.1, MC-12.3
+
+APP's part of [000-KRN-0447](../issues/000-KRN-0447-a-program-asks-before-its-window-closes.md), asked for by [257](257-full-text-editor.done) and [259](../issues/259-spreadsheet.md).
+
+## Problem
+
+Closing a window (Alt+W, the `[×]`, Alt+X in `wm`) ended `edit`, `calc` and `fm`'s editor at their next look at the keys: what was not saved was gone without a question, while F10 asked. `window.wit` 2.2 lets a program take the close and ask first. The programs did not use it, and `wm` said "its program is asked to end" while a program asked, and left 3 s after Alt+X whatever was asked.
+
+## Plan
+
+1. `edit`, `calc` and `fm` take the close as F10: what is open (a menu, a dialog, a macro that plays) is put away, and the question F10 has comes. With nothing to ask they end at once.
+2. `fm` asks as well whether to stop what it copies.
+3. `wm` follows the state in the window's surface: a program that asks is brought to the front and the status line says so.
+4. Alt+X waits for the answers; the user is never kept by a program.
+
+## Acceptance criteria
+
+- What was typed is not lost by closing a window, one or all of them.
+- A program that has nothing to ask ends as before.
+- A program cannot keep the user in `wm` by asking, nor come to the front without a close.
+
+## Resolution
+
+- **The programs.** `Editor::closes`, `Fm::closes` and `Screen::closes` do what F10 does, whatever is open, and `waits` tells whether a question stands. The main loops take the close with `mind::windowed::closing` in the wait of their own, and say `stays` when the question is gone and the program is not. A second close while a question stands leaves it as it is, with the answer chosen.
+- **`calc`** waits in a loop of its own now also without chart windows, since the shared one returns at once until a close is taken. A cell being typed is taken into the book first; one that cannot be taken is shown, and `calc` stays.
+- **`wm`** (`wm/src/closing.rs`): each window is not closing, told, or asking. The state in the surface's header is the program's to write, so it is believed only after `wm`'s own close: a program that writes `asks` by itself changes nothing.
+- **Alt+X** ends what has nothing to ask, brings the others to the front and says how many ask. `wm` goes once they have ended, stays when one stays or a new window opens, and goes at once at a second Alt+X: those still asking run hidden, as after Alt+Q, and the next `wm` shows them with their questions.
+- **Tested here (2026-12-25, x86-64, on this change merged with the candidate of round 260):** host tests `edit_host` (138), `fm_host` (36), `calc_screen_host` (29) and `wm_host`'s `a_program_may_ask_before_its_window_closes`; in QEMU with 4 CPUs without KVM the whole suites `wm`, `edit` and `tablet`: 72 checks pass, `asking_programs` (new) among them. `edit`, `fm`, `calc` and `wm` build for AArch64.
+- **Not run:** AArch64 in QEMU; a finger on a phone.
+
+## Known limits
+
+- A program that neither ends nor asks is still ended only by `kill` in the shell or in a monitor.
+- `read`, `gallery`, `play`, `rec` and the other programs end at a close as before: they have nothing that is not on its medium but `rec`'s last second.

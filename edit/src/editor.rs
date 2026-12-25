@@ -399,6 +399,19 @@ impl Editor {
         Outcome::Redraw
     }
 
+    /// Its window was closed (000-APP-0323): as F10, once what is open is put away. A question about what is not saved stays.
+    pub fn closes(&mut self) -> Outcome {
+        let esc = Key(keys::event(KEY_ESC, 0, 0));
+        if self.playing() { self.key(esc); }
+        if matches!(self.dialog, Some(Dialog::Unsaved(_, Then::Quit))) { return Outcome::Redraw; }
+        // A list in a list goes with the second one.
+        for _ in 0..8 { if self.waits() || self.menu.open { self.press(esc, false); } }
+        (self.dialog, self.menu.open) = (None, false);
+        self.quit()
+    }
+    /// Whether it waits for an answer.
+    pub fn waits(&self) -> bool { self.dialog.is_some() }
+
     // A text put together from what was kept of it, as a change of the file shown.
     pub(crate) fn restored(&mut self, stretches: &[(u32, u32)], beside: &[u8], cursor: usize, form: Form) -> Changed {
         if !self.spare(beside.len() + 32 * stretches.len()) { return Err(Refused::NoMemory); }

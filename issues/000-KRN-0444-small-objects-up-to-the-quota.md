@@ -24,7 +24,7 @@ Not in this task: arenas given back to the kernel. As before, a program keeps th
 - [x] `tests/heap_host.rs`: small objects go on past the first arenas until the source refuses, none overlaps another or is overwritten, and a freed one is used again; runs in 300 arenas are found, freed and found again; every size up to 2048 at every alignment keeps the alignment.
 - [x] `calc` opens a table of 100 000 rows and 400 000 cells in QEMU, and it fails without the change.
 - [x] The groups that run many programs pass on both architectures.
-- [ ] APP adds a sheet of 100 000 rows to the `edit` suite.
+- [x] APP adds a sheet of 100 000 rows to the `edit` suite: `calc_large_check` opens one with 400 000 different texts (APP's 6ad493e31).
 
 ## Progress
 

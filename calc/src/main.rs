@@ -21,7 +21,7 @@ use calc::value::Locale;
 use calc::work::Work;
 use mind::abi::*;
 use mind::fs::{self, Error, File};
-use mind::input::{Input, Key, KeyOrPointer};
+use mind::input::{Input, Key, Pointer};
 use mind::ipc::Endpoint;
 use mind::staged::{self, describe};
 use mind::tui::{Terminal, CLASSIC};
@@ -105,16 +105,19 @@ fn without_screen(job: Job) -> Result<u32, String> {
     Ok(0)
 }
 
-// What the user does next; None: something else is to be drawn again. With charts beside it their windows are looked at too.
-fn next(screen: &Screen, charts: &mut windows::Windows) -> Option<KeyOrPointer> {
-    if charts.is_empty() { return mind::input::wait_key_pointer_or_modifiers(screen.modifiers); }
+// What the user does next.
+enum Came { Key(Key), Pointer(Pointer), /** The window was closed (000-APP-0323). */ Close }
+// None: something else is to be drawn again. With charts beside it their windows are looked at too.
+fn next(screen: &Screen, charts: &mut windows::Windows) -> Option<Came> {
+    let alone = charts.is_empty();
     loop {
-        charts.turn(screen);
+        if !alone { charts.turn(screen); }
         while let Some(input) = mind::input::read_input() {
-            match input { Input::Key(event) => if let Some(key) = Key::from_event(event.to_word()) { return Some(KeyOrPointer::Key(key)); }, Input::Pointer(pointer) => return Some(KeyOrPointer::Pointer(pointer)) }
+            match input { Input::Key(event) => if let Some(key) = Key::from_event(event.to_word()) { return Some(Came::Key(key)); }, Input::Pointer(pointer) => return Some(Came::Pointer(pointer)) }
         }
-        if charts.is_empty() || mind::input::modifiers() != screen.modifiers || mind::windowed::resize_pending() { return None; }
-        mind::time::sleep(charts.pause());
+        if mind::windowed::closing() { return Some(Came::Close); }
+        if charts.is_empty() != alone || mind::input::modifiers() != screen.modifiers || mind::windowed::resize_pending() { return None; }
+        mind::time::sleep(if alone { 1000 } else { charts.pause() });
     }
 }
 
@@ -143,7 +146,11 @@ fn main(info: &'static mind::BootInfo) {
     mind::input::pointer(true);
     term.show_pointer(true);
     let mut charts = windows::Windows::new((info.width, info.height));
+    // A closed window does not end it before it asked about a changed book.
+    mind::windowed::closes_itself();
+    let mut closed = false;
     loop {
+        if closed && !screen.waits() { closed = false; mind::windowed::stays(); mind::println!("[CALC] STAYS"); }
         screen.modifiers = mind::input::modifiers();
         if screen.ask_time { screen.time(now()); }
         let cursor = { let mut grid = term.grid(); screen.draw(&mut grid, &CLASSIC) };
@@ -152,8 +159,9 @@ fn main(info: &'static mind::BootInfo) {
         // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
         let Some(input) = next(&screen, &mut charts) else { continue };
         let outcome = match input {
-            KeyOrPointer::Key(key) => screen.key(key),
-            KeyOrPointer::Pointer(p) => match screen.pointer(p.x, p.y, p.buttons, p.wheel, p.across) {
+            Came::Close => { closed = true; mind::println!("[CALC] ITS WINDOW IS CLOSED"); screen.closes() }
+            Came::Key(key) => screen.key(key),
+            Came::Pointer(p) => match screen.pointer(p.x, p.y, p.buttons, p.wheel, p.across) {
                 Outcome::Ignored => continue, // moves of the mouse are not logged
                 outcome => { mind::println!("[CALC] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel); outcome }
             },

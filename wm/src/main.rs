@@ -23,6 +23,7 @@ use mind::mem::{Mapping, Pages};
 use mind::tui::{Rect, Terminal, DARK};
 use mind::window::{Grant, Kind, Surface, LAYOUT, STATE_CLOSE, TITLE};
 use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
+use wm::closing::{Closing, Turn};
 use wm::damage::{Damage, Px};
 use wm::desk::{is_unset, Action, Content, Mode, WholeNews, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
@@ -74,7 +75,7 @@ const FRESH_MS: usize = 120_000;
 // A window wm shows: its lease of the surface, the program's wake endpoint, what was last drawn; the count of its
 // asks for a whole screen and the version of the screens its header has, as wm last saw them (window.wit 2.1).
 // `handed`: the count of changes whose frame was last handed on whole (window.wit 2.1): a frame is counted once.
-struct Live { id: u32, lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8, asks: u32, screens: u32, handed: u32 }
+struct Live { id: u32, lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8, asks: u32, screens: u32, handed: u32, closing: Closing }
 
 impl Live {
     fn wake(&self) { if let Some(waker) = self.waker { let _ = Endpoint(waker).send_timeout(&Message::new(0, 0), 2); } }
@@ -114,7 +115,7 @@ fn adopt(id: u32) -> Option<Live> {
     let _ = ipc::drop_cap(RECEIVE); // the mapping keeps the memory
     let lease = lease?;
     let surface = unsafe { Surface::new(lease.as_ptr::<u8>(), lease.len()) };
-    Some(Live { id, lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0, asks: 0, screens: 0, handed: 0 })
+    Some(Live { id, lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0, asks: 0, screens: 0, handed: 0, closing: Closing::No })
 }
 
 fn waker(id: u32) -> Option<usize> {
@@ -327,8 +328,13 @@ fn recording_ms(command: &str) -> usize {
 
 // `recordings`: windows lent to a recorder — window, the recorder's process, until when (uptime ms). `screens`: the
 // screens a program may name, the desk's generation and their version, written into each window's header (window.wit
-// 2.1, 100005-KRN-0413). `unset`: new windows whose programs have not said their size yet, and since when.
-struct Manager { wm: Wm, lives: Vec<Live>, generation: u64, saved: Vec<(u32, Rect, usize)>, recordings: Vec<(u32, u64, usize)>, screens: (Vec<mind::window::Screen>, u32, u32), unset: Vec<(u32, usize)> }
+// 2.1, 100005-KRN-0413). `unset`: new windows whose programs have not said their size yet, and since when. `leaving`: Alt+X
+// waits for programs that ask first, so many of them (000-APP-0323).
+struct Manager { wm: Wm, lives: Vec<Live>, generation: u64, saved: Vec<(u32, Rect, usize)>, recordings: Vec<(u32, u64, usize)>, screens: (Vec<mind::window::Screen>, u32, u32), unset: Vec<(u32, usize)>, leaving: Option<usize> }
+
+// What the status line says of a window that is being closed.
+fn closes(name: &str) -> String { format!("Closing \"{}\": its program is asked to end", name) }
+fn asks(name: &str) -> String { format!("\"{}\" asks before it closes", name) }
 
 impl Manager {
     fn live(&self, id: u32) -> Option<&Live> { self.lives.iter().find(|l| l.id == id) }
@@ -372,6 +378,7 @@ impl Manager {
         let gone: Vec<u32> = self.lives.iter().map(|l| l.id).filter(|id| !infos.iter().any(|i| i.id == *id)).collect();
         for id in gone {
             mind::println!("[WM] GONE {}", id);
+            self.unsay(id);
             self.wm.remove(id);
             self.lives.retain(|l| l.id != id);
         }
@@ -409,6 +416,7 @@ impl Manager {
             mind::println!("[WM] WINDOW {} PID {} {} {}X{} \"{}\" AT {},{} {}X{}", info.id, info.owner, if content == Content::Pixels { "PIXELS" } else { "TEXT" },
                            size.0, size.1, name, r.x, r.y, r.w, r.h);
             self.lives.push(live);
+            self.leaving = None;
         }
         self.unset.retain(|u| infos.iter().any(|i| i.id == u.0) && !self.lives.iter().any(|l| l.id == u.0));
         true
@@ -530,22 +538,66 @@ impl Manager {
     }
 
     fn close(&mut self, id: u32) {
-        if let Some(live) = self.live(id) {
+        if let Some(live) = self.lives.iter_mut().find(|l| l.id == id) {
+            live.closing = Closing::Told;
             live.surface.set_state(STATE_CLOSE);
             live.wake();
-            let name = self.wm.desk.get(id).map_or(String::new(), |w| w.title.clone());
             mind::println!("[WM] CLOSE {}", id);
-            self.wm.notice = Some(format!("Closing \"{}\": its program is asked to end", name));
+            self.wm.notice = Some(closes(&self.name(id)));
         }
     }
+    fn name(&self, id: u32) -> String { self.wm.desk.get(id).map_or(String::new(), |w| w.title.clone()) }
+    // The status line no longer says that window `id` is being closed.
+    fn unsay(&mut self, id: u32) {
+        let name = self.name(id);
+        if self.wm.notice.as_ref().is_some_and(|said| *said == closes(&name) || *said == asks(&name)) { self.wm.notice = None; }
+    }
 
-    // Alt+X: every program is asked to end; those still running after 3 s are named.
-    fn close_all(&mut self) {
-        let asked = api::close_all(BROKER).ok().and_then(Result::ok).unwrap_or(0);
-        mind::println!("[WM] CLOSE ALL: {} WINDOWS", asked);
-        let start = mind::time::uptime_ms();
-        while mind::time::uptime_ms() - start < 3000 && !self.lives.is_empty() { mind::time::sleep(100); self.sync(); }
+    // What the programs answer to a close (000-APP-0323): the window of one that asks its user comes to the front. Returns
+    // whether there is something to draw.
+    fn answers(&mut self) -> bool {
+        let (now, desk) = (mind::time::uptime_ms(), &self.wm.desk);
+        let turns: Vec<(u32, Turn)> = self.lives.iter_mut().filter(|l| l.closing != Closing::No).filter_map(|l| {
+            let runs = desk.get(l.id).is_some_and(|w| mind::process::alive(w.owner));
+            l.closing.step(l.surface.state(), now, runs).map(|turn| (l.id, turn))
+        }).collect();
+        for &(id, turn) in &turns {
+            mind::println!("[WM] {} {}", if turn == Turn::Asks { "ASKS" } else { "STAYS" }, id);
+            self.unsay(id);
+            // Whoever stays, the user stays with it.
+            if turn == Turn::Stays { self.leaving = None; continue; }
+            self.wm.desk.raise(id);
+            self.wm.notice = Some(asks(&self.name(id)));
+        }
+        !turns.is_empty()
+    }
+    fn asking(&self) -> usize { self.lives.iter().filter(|l| l.closing == Closing::Asks).count() }
+
+    // Alt+X: every program is asked to end. False: some ask their user first, and wm goes once they have ended, or when it is
+    // pressed again; those still running then, or after 3 s, are named.
+    fn close_all(&mut self) -> bool {
+        if self.leaving.is_none() {
+            let asked = api::close_all(BROKER).ok().and_then(Result::ok).unwrap_or(0);
+            mind::println!("[WM] CLOSE ALL: {} WINDOWS", asked);
+            for live in self.lives.iter_mut() { live.closing = Closing::Told; }
+            let start = mind::time::uptime_ms();
+            while mind::time::uptime_ms() - start < 3000 && self.lives.iter().any(|l| l.closing != Closing::Asks) { mind::time::sleep(100); self.sync(); self.answers(); }
+            self.leaving = Some(0);
+            if !self.leaves() { return false; }
+        }
         for live in &self.lives { mind::println!("[WM] STILL RUNNING: WINDOW {} PID {}", live.id, self.wm.desk.get(live.id).map_or(0, |w| w.owner)); }
+        true
+    }
+    // Whether no program asks any more after Alt+X; how many do is said each time it is another number.
+    fn leaves(&mut self) -> bool {
+        let (Some(said), asking) = (self.leaving, self.asking()) else { return false };
+        if asking > 0 && asking != said {
+            self.leaving = Some(asking);
+            mind::println!("[WM] LEAVING: {} ASK", asking);
+            self.wm.notice = Some(format!("{} before {} closed; Alt+X again leaves now and keeps {} hidden", if asking == 1 { String::from("A program asks") } else { format!("{} programs ask", asking) },
+                                          if asking == 1 { "it is" } else { "they are" }, if asking == 1 { "it" } else { "them" }));
+        }
+        asking == 0
     }
 }
 
@@ -1215,7 +1267,7 @@ fn main(info: &'static BootInfo) {
     // The aquarium's seed when wm.conf says `random`: a new reef at each start, logged (000-APP-0171).
     backdrop.seed = mind::random::u64().unwrap_or_else(|| mind::time::uptime_ms() as u64) as u32;
     let problem = place_reef(&mut backdrop, &term, cell).or(problem);
-    let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new(), screens: (Vec::new(), 0, 0), unset: Vec::new() };
+    let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new(), screens: (Vec::new(), 0, 0), unset: Vec::new(), leaving: None };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
     // The safe area from data/wm.conf (100005-APP-0198); the board's comes with display.wit 1.8's `safe-area`, not read yet.
@@ -1530,8 +1582,7 @@ fn main(info: &'static BootInfo) {
                     mind::println!("[WM] DONE");
                     return;
                 }
-                Action::CloseAll => {
-                    manager.close_all();
+                Action::CloseAll => if manager.close_all() {
                     if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
                     mind::println!("[WM] DONE");
                     return;
@@ -1750,6 +1801,14 @@ fn main(info: &'static BootInfo) {
             shell_window = None;
             relayout = true;
             mind::println!("[WM] {}", manager.wm.status());
+        }
+        let answered = manager.answers();
+        if answered { relayout = true; mind::println!("[WM] {}", manager.wm.status()); }
+        if manager.leaves() {
+            manager.close_all();
+            if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
+            mind::println!("[WM] DONE");
+            return;
         }
         let (changed, mut pixels) = manager.follow();
         // What wm answered a program's ask for a whole screen (100005-APP-0213), in its header's copy of the grant.

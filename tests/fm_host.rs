@@ -2036,3 +2036,46 @@ fn a_file_in_another_encoding_in_the_editor() {
     let was = koi("Туман над морем, маяк горит.\n");
     assert!(own.0.iter().any(|(name, kept)| name.ends_with(".was") && kept.windows(was.len()).any(|part| part == was)), "the version has the file's bytes: {:?}", own.0.keys());
 }
+
+#[test]
+fn a_closed_window_asks_before_fm_ends() {
+    let mut disk = Mem::sample();
+    let mut window = vec![0u8; 4096];
+    let mut fm = Fm::new(&mut window, &mut disk);
+    // Nothing goes on: it ends, a dialog open or not.
+    assert_eq!((fm.closes(&mut disk), fm.waits()), (Outcome::Quit, false));
+    fm.key(f(7), &mut disk);
+    assert_eq!(fm.closes(&mut disk), Outcome::Quit);
+    fm.key(code(KEY_ESC), &mut disk);
+    // A copy goes on until the user says to stop it.
+    ram_panel(&mut fm, &mut disk);
+    fm.panels[0].arrange(Some("big.bin"));
+    fm.key(f(5), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    fm.work(&mut disk);
+    for _ in 0..2 { assert_eq!((fm.closes(&mut disk), fm.waits(), fm.busy_with()), (Outcome::Redraw, true, true)); }
+    fm.key(code(KEY_ENTER), &mut disk); // Continue
+    assert!(fm.busy() && !fm.waits());
+    fm.closes(&mut disk);
+    fm.key(code(KEY_LEFT), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk); // Stop
+    assert!(!fm.busy_with());
+    // The editor asks about a changed text; an unchanged one is closed.
+    fm.panels[0].arrange(Some("readme.txt"));
+    fm.key(f(4), &mut disk);
+    assert!(fm.busy_with());
+    assert_eq!((fm.closes(&mut disk), fm.busy_with()), (Outcome::Quit, false));
+    fm.key(code(KEY_TAB), &mut disk);
+    fm.key(shift_f(4), &mut disk);
+    typed(&mut fm, &mut disk, "new.txt");
+    fm.key(code(KEY_ENTER), &mut disk);
+    typed(&mut fm, &mut disk, "x");
+    assert_eq!((fm.closes(&mut disk), fm.waits()), (Outcome::Redraw, true));
+    assert!(fm.status().contains("DIALOG=UNSAVED"));
+    fm.key(code(KEY_ESC), &mut disk);
+    assert!(fm.busy_with() && !fm.waits());
+    fm.closes(&mut disk);
+    fm.key(code(KEY_RIGHT), &mut disk);
+    fm.key(code(KEY_ENTER), &mut disk);
+    assert!(!fm.busy_with());
+}

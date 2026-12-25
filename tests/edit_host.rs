@@ -5883,3 +5883,30 @@ fn a_marked_text_with_broken_bytes_is_saved_as_it_was() {
     e.file_mut().write_as(PLAIN).unwrap();
     assert_eq!(file_of(&mut e), ["Ж".as_bytes(), &file[3..]].concat());
 }
+
+#[test]
+fn a_closed_window_asks_about_what_is_not_saved() {
+    // Nothing to ask about: it ends, whatever is open.
+    let open = |keys: &[Key]| { let mut e = Editor::new(b"one two\n".to_vec(), "data/a.txt", false); for &key in keys { e.key(key); } e };
+    for keys in [&[][..], &[f(7)], &[f(9)], &[f(1)], &[f(4)], &[ctrl('r')], &[fmod(8, MOD_SHIFT)]] { assert_eq!(open(keys).closes(), Outcome::Quit); }
+    // Changed: the question F10 asks, once, over whatever was open, and the answers it has there.
+    for keys in [&[][..], &[f(7)], &[f(9)], &[f(8)], &[fmod(2, MOD_SHIFT)]] {
+        let asked = || { let mut e = open(&[]); typed(&mut e, "x"); for &key in keys { e.key(key); } assert_eq!((e.closes(), e.waits(), dialog_of(&e)), (Outcome::Redraw, true, String::from("UNSAVED"))); e };
+        let mut e = asked();
+        assert_eq!((e.key(enter()), e.saved("data/a.txt", Ok(9))), (Outcome::Save(String::from("data/a.txt")), Outcome::Quit));
+        let mut e = asked();
+        e.key(code(KEY_RIGHT));
+        // Closed again while it asks: the same question, the answer chosen stays.
+        assert_eq!((e.closes(), e.key(enter())), (Outcome::Redraw, Outcome::Quit));
+        let mut e = asked();
+        assert_eq!((e.key(code(KEY_ESC)), e.waits(), text(&e).as_str()), (Outcome::Redraw, false, "xone two\n"));
+        // A save that failed keeps it open.
+        let mut e = asked();
+        e.key(enter());
+        assert_eq!((e.saved("data/a.txt", Err(String::from("the disk is full"))), e.waits()), (Outcome::Redraw, false));
+    }
+    // A macro that plays is ended.
+    let mut e = open(&[ctrl('r'), chr('x'), ctrl('r'), ctrl('e')]);
+    assert!(e.playing());
+    assert_eq!((e.closes(), e.playing(), dialog_of(&e)), (Outcome::Redraw, false, String::from("UNSAVED")));
+}
