@@ -1,0 +1,34 @@
+# 266-APP-0330 — Pictures, shadings and patterns on the pages of PDF files — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The third part of the sixth stage of [266](../issues/266-a-reader-for-texts-and-books.md), committed together with [266-APP-0329](266-APP-0329-pdf-pages-drawn.done), which it is drawn by.
+
+## Problem
+
+Scanned books are pictures alone, many of them larger than `read`'s memory. Pages of others have grounds that go over from colour to colour, and tiles.
+
+## Plan
+
+- **Pictures** of 1 to 16 bits a colour in any colour space, with masks, soft masks and colours left out, plain, by Flate or as JPEG.
+- **A large picture is made smaller while it is read,** to the size it is shown at.
+- **Shadings** of all seven kinds, tiles, soft masks by light or by what they cover.
+
+## Acceptance criteria
+
+- [x] Host tests: a file of 50 pictures packed in every way against the same pictures counted again in the test; each kind of shading, tiles, groups and masks.
+- [x] A picture shown as it is comes out dot by dot the same.
+
+## Resolution
+
+- **`read/src/pdf/picture.rs`** reads pictures row by row and averages them to the size on the page; **`shade.rs`** paints shadings; tiles and masks are in `draw.rs`.
+- **`mind::jpegdec`** gives the plain inks of a JPEG, of 1, 3 or 4 colours (`inks`), for the colour spaces of a page.
+- **`tests/data/read/pdf/pictures.pdf`** has our own pictures only; `scripts/pdf_pictures.py` makes it with libtiff, OpenJPEG and a JBIG2 packer of our own.
+
+**Tested here** (2026-12-25, on the host, x86-64):
+- `pdf_page_host` 14 passed. Poppler 24.02 reads 46 of the 50 pages of `pictures.pdf` as their sources are; the other 4 are explained in [knowledge/53](../knowledge/53-pdf-files.md).
+- `image_host` 13, `progressive_host` 4, `camera_host` 18, `video_host` 8 pass with the changed `jpegdec`.
+
+**Not run:** QEMU, a real machine.
+
+**Known limits:** a picture that is not read by rows (LZW, run lengths) is refused past 48 MB.

@@ -67,6 +67,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [50-editing-files-larger-than-memory.md](50-editing-files-larger-than-memory.md) | Editing a file larger than memory (`edit`): a piece table over the disk, lines counted for every 2 KiB, long lines, searching backwards; what happens to an open file that another program replaces, and to the one a save replaces; what reads that do not begin at a sector cost |
 | [51-spelling-dictionaries.md](51-spelling-dictionaries.md) | Spelling of Russian and English (`mind::spell`): Hunspell's dictionaries written out as automata of 0.8 and 0.4 MB, decisions and suggestions compared with Hunspell on 317 000 words and 15 900 mistakes, and what of a technical text is worth looking at |
 | [52-scalable-fonts.md](52-scalable-fonts.md) | Scalable fonts (`mind::opentype`, `raster`, `shape`): 813 000 glyphs of 117 font files compared with FreeType and 10 497 runs of text with HarfBuzz, where a glyph stands, what pair kerning leaves unsaid, stress marks in fonts without places for them, the fonts an EPUB book brings (hidden, or packed as WOFF), broken fonts |
+| [53-pdf-files.md](53-pdf-files.md) | PDF files: wrong tables, locks, what thin lines, empty cuts, links and CMYK look like, fonts that a file lacks, pictures made smaller, fax, JBIG2 and JPEG 2000 beside poppler, libtiff and OpenJPEG, how such a reader is tested |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
