@@ -17,7 +17,7 @@ elif [[ -n ${!MIND_POCO_@} ]]; then
     echo "MIND_POCO_* requires the private --poco-bench build" >&2; exit 2
 fi
 TARGET=aarch64-unknown-none-softfloat
-X86_ONLY=" ata ps2_kbd bcm_wifi rtl8168 rtw89_wifi " # crate directories: port I/O (docs/legacy.md); bcm_wifi: no aarch64 target has the chip
+X86_ONLY=" ata ps2_kbd bcm_wifi rtl8168 rtw89_wifi linuxrt " # crate directories: port I/O (docs/legacy.md); bcm_wifi: no aarch64 target has the chip; linuxrt: x86-64 Linux programs (000-KRN-0430)
 mapfile -t CRATES < <(sed -n '/^USER_CRATES=(/,/^)/{s/^ *"\([^"]*\)"$/\1/p}' "$ROOT/02_build.sh")
 [[ ${#CRATES[@]} -gt 20 ]] || { echo "USER_CRATES not found in 02_build.sh" >&2; exit 1; }
 if [[ ${1:-} != --poco-bench ]]; then rm -rf "$OUT"; fi

@@ -8,7 +8,9 @@
 /// and within its own memory and CPU quotas, and `program-of` names what a task runs (1.14, 264-KRN-0358). The lists give
 /// each program's request word, which the loader reads between its requests (2.0, 000-KRN-0433): `program` has two more
 /// fields, so its layout and the size of a list's reply changed, and a client of 1.x is refused by its version (MC-12.4).
-package mind:loader@2.0.0;
+/// `linux` runs a session's program, a static-pie Linux x86_64 ELF, under the runtime `linuxrt` in its own task (2.1,
+/// 000-LNK-0064).
+package mind:loader@2.1.0;
 
 interface loader {
     /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
@@ -96,4 +98,10 @@ interface loader {
     /// The verified identity of live task `pid` started by the loader: `<package>/<helper>` lowercased for an installed
     /// package's program or helper, `<name>` lowercased for a boot-disk program, or `not-found` (1.14, 264-KRN-0358).
     program-of: func(pid: u64) -> result<string<64>, error>;
+    /// The session's program is a static-pie Linux x86_64 ELF: it starts under `linuxrt`, the boot disk's runtime, as a
+    /// console program with no workers; with `list-capabilities` the runtime first lists what the task holds. `invalid`
+    /// where the kernel has no runtimes (aarch64), on a helper's session, and where the runtime's own words (`--caps`, the
+    /// name) and the arguments together pass the 1024 bytes a task takes: nothing is cut. `not-found` for an unknown session,
+    /// and where the disk has no `linuxrt`: the session stays, so `abort` tells the two apart (2.1, 000-LNK-0064).
+    linux: func(session: u32, list-capabilities: bool) -> result<_, error>;
 }

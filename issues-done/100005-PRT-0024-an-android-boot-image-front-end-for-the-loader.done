@@ -1,6 +1,5 @@
-# 100005-PRT-0024 — An Android boot image front end for the loader: Image entry with x0 FDT at EL1, BootInfo from the tree, memory only inside the payload
-
-**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** reviewed, awaiting the gate (2026-12-25) · **Blocked by:** landing gate · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
+# 100005-PRT-0024 — An Android boot image front end for the loader: Image entry with x0 FDT at EL1, BootInfo from the tree, memory only inside the payload — done
+**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
 
 **Asked by:** MOB, `PRT/2026-12-20T0043Z-MOB-nitrogen-el1-handoff.md` and its two follow-ups, and `requests-PRT.md` ("Mi Max 3 RAM handoff review"), for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session, which keeps the porting track
 
@@ -59,9 +58,15 @@ All ten [QEMU cases](../docs/boards/xiaomi-mi-max3.md#simulated-firmware-ramdisk
 and four host package tests passed on 21c2057b7. This changes only the
 test harness and does not change the package under review.
 
+## Resolution
+
+Landed in round 261 (`main` 57ff620b6262, 2026-12-26). Made by MOB, reviewed by PRT and KRN. The usual suites passed in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
+**What the phone showed** is timing only (the board note): it came back to Android by itself from each RAM boot. The times fit the paths but for the first vector trial's, outside its window and unexplained ([100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.done)). No line of MIND's log was read there; that is [100005-PRT-0025](../issues/100005-PRT-0025-a-log-that-outlives-the-restart-on-nitrogen.md).
+
 ## Related
 
-[100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), [205-PRT-0022](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md).
+[100005-MOB-0083](../issues/100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.done), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.done), [205-PRT-0022](../issues/205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md).
 
 ## Review follow-up, 2026-12-23
 

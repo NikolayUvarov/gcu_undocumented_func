@@ -63,7 +63,7 @@
 | [258-APP-0338](../issues-done/258-APP-0338-a-document-and-its-file.done) | the document, its file, a page of HTML | done (2026-12-25) |
 | [258-APP-0339](../issues-done/258-APP-0339-write-a-program-with-its-text-view.done) | the program with its text view: editing, looks, lists, tables, files | done (2026-12-25) |
 | [258-APP-0340](../issues-done/258-APP-0340-documents-not-saved-come-back.done) | text that was not saved comes back, and the page's colours and width are kept | done (2026-12-25) |
-| [258-APP-0341](../issues-done/258-APP-0341-opendocument-texts-both-ways.done) | `.odt` both ways, files read by a worker with their bytes alone ([000-KRN-0448](000-KRN-0448-one-worker-for-a-program-that-asks.md)) | done (2026-12-26) |
+| [258-APP-0341](../issues-done/258-APP-0341-opendocument-texts-both-ways.done) | `.odt` both ways, files read by a worker with their bytes alone ([000-KRN-0448](../issues-done/000-KRN-0448-one-worker-for-a-program-that-asks.done)) | done (2026-12-26) |
 | [258-APP-0342](../issues-done/258-APP-0342-word-texts-both-ways.done) | `.docx` both ways, and F4 on a document in `fm` | done (2026-12-26) |
 | [258-APP-0343](../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done) | a document as pages, and PDF with its fonts in it | done (2026-12-26) |
 | [258-APP-0344](../issues-done/258-APP-0344-the-pages-on-the-screen.done) | the graphical view: the PDF's pages on the screen, edited there, with sizes and pictures drawn larger (no rulers: there are no indents to move) | done (2026-12-26) |

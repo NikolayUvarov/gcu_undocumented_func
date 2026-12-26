@@ -1,6 +1,5 @@
-# 000-NET-0140 — `netstack` says which TCP segments it sent again, and when
-
-**Type:** `netstack` · **Owner:** `NET` · **Priority:** P2 · **Status:** ready, waits for the round of 2026-12-26 · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+# 000-NET-0140 — `netstack` says which TCP segments it sent again, and when — done
+**Type:** `netstack` · **Owner:** `NET` · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 **Asked by:** MOB, `NET/2026-12-25T1608Z-MOB-poco-b137-seven-second-gap.md`, for 100005-MOB-0057
 
@@ -10,7 +9,7 @@
 - **The time fits our TCP's own waiting.** smoltcp 0.14 repeats an unacknowledged segment after 1 s at least and doubles that timeout each time. Three losses in a row give 1 + 2 + 4 = 7 s. MOB's two other runs fit 2 + 4 = 6 s (6.018 and 6.032 s).
 - The stack's log could not show it: it counted segments, not repeats.
 - Two faults found on the way:
-  - the counts of [801-NET-0093](801-NET-0093-a-send-that-stops-says-which-side-holds-it.md) were kept for a local port, which several connections to one listening port share;
+  - the counts of [801-NET-0093](../issues/801-NET-0093-a-send-that-stops-says-which-side-holds-it.md) were kept for a local port, which several connections to one listening port share;
   - the line of a stop was longer than the 200 bytes a record of `logd` keeps, so the peer's window was cut off wherever the log is read from the ring.
 
 ## Plan
@@ -29,6 +28,12 @@ No content and no sequence number is written.
 - [x] The network groups pass on x86-64 and aarch64 (788fd6f65f, 2026-12-25, QEMU, TCG): "network benchmark" on pcu, "network, TLS and Effector" on x32 (x86-64, 2,626 s) and on acc2 (aarch64, 2,157 s).
 - [x] On the POCO: the repeats of a stop found among the radio's frames, and a minute's repeats beside its no-ACK count. MOB's run A138 (2026-12-25, SD56, with 788fd6f65f): posts 1.000418, 2.000530 and 4.002682 s apart, the stack's repeats within 0.5 ms of them; one minute with 34 repeats after 49,121 ms in all, beside 146 frames with an ACK and 32 without. `NET/2026-12-25T1640Z-MOB-a138-repeat-uptimes-match-wcn.md`.
 
+## Resolution
+
+Landed in round 261 (`main` 57ff620b6262, 2026-12-26). "network, TLS and Effector" passed on x86-64 (acc2, 2825 s) and aarch64 (x32, 2037 s) in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
+The POCO's stops are TCP's own back-off after frames the radio lost. What to do about them was decided in [000-NET-0141](000-NET-0141-tcps-smallest-timeout.done): TCP stays as it is.
+
 ## Related
 
-[000-NET-0141](../issues-done/000-NET-0141-tcps-smallest-timeout.done) (the wait itself), [100005-NET-0132](100005-NET-0132-a-lost-lease-said.md) (what became of a card's frames).
+[000-NET-0141](000-NET-0141-tcps-smallest-timeout.done) (the wait itself), [100005-NET-0132](../issues/100005-NET-0132-a-lost-lease-said.md) (what became of a card's frames).

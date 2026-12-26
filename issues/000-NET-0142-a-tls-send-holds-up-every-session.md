@@ -32,6 +32,8 @@ No program changes: all 20 clients handle `again`.
 - [ ] On the POCO: a stop longer than 5 s no longer ends a send. MOB's run.
   - Seen so far (MOB's B141 and A142, 2026-12-25): with the old service one more `Send TlsTimeout`, with this one none, nine of nine collections over Wi-Fi accepted. The radio differed between the runs. The one stop of more than 5 s in A142 (6,010 ms) had 1,115 bytes queued, so TCP's buffer was not full and the old service would have passed it too (`NET/2026-12-25T1916Z-MOB-0142-a142-6010ms-before-log-read.md`).
 
+**Landed in round 261** (`main` 57ff620b6262, 2026-12-26; "network, TLS and Effector" passed on both architectures in the gate `r261b`). The issue waits for a stop of more than 5 s in a send on the POCO.
+
 ## Related
 
-[000-NET-0140](000-NET-0140-what-tcp-sent-again.md), [801-NET-0110](../issues-done/801-NET-0110-a-client-handshake-stepped-as-a-served-one.done), 100005-MOB-0090.
+[000-NET-0140](../issues-done/000-NET-0140-what-tcp-sent-again.done), [801-NET-0110](../issues-done/801-NET-0110-a-client-handshake-stepped-as-a-served-one.done), 100005-MOB-0090.

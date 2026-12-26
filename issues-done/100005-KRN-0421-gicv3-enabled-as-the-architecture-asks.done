@@ -1,6 +1,5 @@
-# 100005-KRN-0421 — GICv3 enabled as the architecture asks: affinity routing set with the distributor off, each RWP and the redistributor's wake bounded and read back
-
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** reviewed, awaiting the gate (2026-12-25) · **Blocked by:** landing gate · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+# 100005-KRN-0421 — GICv3 enabled as the architecture asks: affinity routing set with the distributor off, each RWP and the redistributor's wake bounded and read back — done
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, `PRT/2026-12-20T0749Z-MOB-nitrogen-gic-timer-and-kernel-tree.md`, for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session
 
@@ -29,7 +28,7 @@ If any of these does not take on a phone, the tick never comes and the kernel ha
 
 ## Acceptance criteria
 
-- [ ] QEMU `virt` with GICv3 and the A733's QEMU stand-ins are unchanged: the usual suites, GICv2 with GICv2m untouched.
+- [x] QEMU `virt` with GICv3 and the A733's QEMU stand-ins are unchanged: the usual suites, GICv2 with GICv2m untouched (gate `r261b`; "aarch64: GICv2 with GICv2m": acc2, 1071 s).
 - [x] A test kernel whose `RWP` never clears says which wait ran out and stops.
 - [x] **On nitrogen,** with 100005-KRN-0420's milestone kernel: the tick is seen, or the line that names the failure is shown by its timed return. Only for that phone and build (MC-12.1).
 
@@ -39,9 +38,15 @@ The distributor keeps ARE_NS if already set and disables groups before changing 
 
 See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc) at 085f09c2a.
 
+## Resolution
+
+Landed in round 261 (`main` 57ff620b6262, 2026-12-26). Made by MOB, reviewed by KRN. The usual suites passed in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
+**On the phone** the result is timing only (the board note). **Not run since the change:** the A733 board itself.
+
 ## Related
 
-[100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md).
+[100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.done), [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done).
 
 ## Review follow-up, 2026-12-23
 

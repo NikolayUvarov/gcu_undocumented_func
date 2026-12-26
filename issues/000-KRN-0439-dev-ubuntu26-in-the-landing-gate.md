@@ -58,7 +58,7 @@
 
 **PCU still ended the gate long after the others.** It built x86 (4,556 s) and the test programs (950 s), and ran the communication clients (804 s) and the watchdog (580 s). At 00:46 UTC it took "x86: reproducible build", which builds everything twice from nothing. The other lanes had no group left at 01:36. At 02:01, 74 minutes in, PCU was still in the first of the two builds, so the operation was cancelled and the group ran on x32, in 560 s. That group goes on PCU's `KEPT_OFF` list too.
 
-**In round 260** (`main` ba5a39fcfcda, 2026-12-25; gate `r260`) PCU ran 16 groups in 85 minutes and was the first lane with nothing left: its last group ended at 09:07 UTC, the gate at 10:14. One more group had to go on its list, the Secure Boot group, for a package PCU does not have ([000-KRN-0452](000-KRN-0452-the-secure-boot-group-kept-off-pcu.md)).
+**In round 260** (`main` ba5a39fcfcda, 2026-12-25; gate `r260`) PCU ran 16 groups in 85 minutes and was the first lane with nothing left: its last group ended at 09:07 UTC, the gate at 10:14. One more group had to go on its list, the Secure Boot group, for a package PCU does not have ([000-KRN-0452](../issues-done/000-KRN-0452-the-secure-boot-group-kept-off-pcu.done)).
 
 ## Related
 

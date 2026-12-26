@@ -1,6 +1,5 @@
-# 100005-NET-0136 — A held frame is offered to a busy FullMAC radio at most once a millisecond
-
-**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P2 · **Status:** criteria met on MOB branch, awaiting landing (2026-12-25) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
+# 100005-NET-0136 — A held frame is offered to a busy FullMAC radio at most once a millisecond — done
+**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
 
 **Asked by:** MOB, `NET/2026-12-24T0508Z-MOB-a128-counts-on-air.md` on `internal-dev-messages`
 
@@ -21,16 +20,22 @@
    - the second try at once of a frame sent with nothing held.
 3. The mark goes with the radio: `leave`, `gone` and `radio_lost` clear it.
 
-The rest is the interface's: a radio that says when it has room again needs no such offers. That is item 6 of [100005-NET-0130](100005-NET-0130-the-radios-own-limits-in-wlanfm.md).
+The rest is the interface's: a radio that says when it has room again needs no such offers. That is item 6 of [100005-NET-0130](../issues/100005-NET-0130-the-radios-own-limits-in-wlanfm.md).
 
 ## Acceptance criteria
 
 - [x] `tests/wlan_fullmac_host.rs`: two turns within one millisecond make one call after a `busy`; the next millisecond makes another; frames keep their order; one past its time and those of a lost link are dropped without a call; a new link does not wait for the old one's mark.
 - [x] Bound the fraction of busy replies eligible for suppression in a full wireless minute on the POCO. Report completions and missing stack replies for that same minute. NET accepted this criterion in place of the matched runs on 2026-12-24 (internal-dev-messages 4a23d0114, before closing the task).
 
+## Resolution
+
+Landed in round 261 (`main` 57ff620b6262, 2026-12-26). Made by MOB, reviewed by NET. "network, TLS and Effector" passed on x86-64 (acc2, 2825 s) and aarch64 (x32, 2037 s) in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
+The gain is small: 0.872 % of the busy replies in the minute measured on the POCO at most.
+
 ## Related
 
-[801-NET-0095](801-NET-0095-a-busy-radio-loses-no-frame.md) (the hold queue), [801-NET-0094](801-NET-0094-wlan-picks-up-the-radios-frames-without-its-idle-wait.md) (the loop's wait), [100005-NET-0135](100005-NET-0135-a-frame-a-fullmac-radio-did-not-take-is-said.md).
+[801-NET-0095](../issues/801-NET-0095-a-busy-radio-loses-no-frame.md) (the hold queue), [801-NET-0094](../issues/801-NET-0094-wlan-picks-up-the-radios-frames-without-its-idle-wait.md) (the loop's wait), [100005-NET-0135](100005-NET-0135-a-frame-a-fullmac-radio-did-not-take-is-said.done).
 
 ## Progress, 2026-12-24
 
@@ -60,6 +65,6 @@ The outstanding long completion times belong to 100005-MOB-0057.
 ### Network checks, 2026-12-25 UTC
 
 Both net suites passed on 938389c72. See
-[100005-NET-0135](100005-NET-0135-a-frame-a-fullmac-radio-did-not-take-is-said.md#network-checks-2026-12-25-utc)
+[100005-NET-0135](100005-NET-0135-a-frame-a-fullmac-radio-did-not-take-is-said.done#network-checks-2026-12-25-utc)
 for the x86 Hub timeout and separate rerun. The B129 measurement
 still sets only an upper bound on saved offers.

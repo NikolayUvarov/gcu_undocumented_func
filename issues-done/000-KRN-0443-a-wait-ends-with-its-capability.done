@@ -36,4 +36,4 @@ Landed in round 258 (`main` e586c2da8828, 2026-12-25). The capability checks of 
 
 ## Related
 
-[000-KRN-0440](../issues/000-KRN-0440-a-dead-tasks-memory-goes-though-cpu-0-is-busy.md), on the same branch: the sweep runs within a bound though CPU 0 is busy.
+[000-KRN-0440](000-KRN-0440-a-dead-tasks-memory-goes-though-cpu-0-is-busy.done), on the same branch: the sweep runs within a bound though CPU 0 is busy.

@@ -1,6 +1,5 @@
-# 000-KRN-0440 — A dead task's memory is revoked and freed within a bound, though CPU 0 is never idle
-
-**Type:** kernel · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-24) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-3.5, MC-3.6, MC-3.13, MC-6.5
+# 000-KRN-0440 — A dead task's memory is revoked and freed within a bound, though CPU 0 is never idle — done
+**Type:** kernel · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** A / 000 · **Constitution:** MC-3.5, MC-3.6, MC-3.13, MC-6.5
 
 **Found by:** APP's question of 2026-12-24 (`KRN/2026-12-24T1138Z-APP-a-lease-gone-shortly-after-peer.md` on `internal-dev-messages`), for 205-APP-0195's `lend_check`
 
@@ -10,7 +9,7 @@ Read in the code of `main` 13f6ae31f, and measured in QEMU (below):
 
 - **Two moments.** `terminate` marks a task `Exited` and answers its callers with `Peer` at once. What the task lent is revoked later, in `reap` (`revoke_lent`, 205-KRN-0396). Its frames, screen and image go there too.
 - **Who reaps.** On x86-64 and aarch64 only CPU 0's idle loop calls `reap` (`kernel/src/main.rs`). `select` takes the idle loop only when CPU 0 has no ready task.
-- **So there is no bound.** While a program keeps CPU 0 busy, a dead task's leases stay: a borrower goes on reading the dead owner's bytes, and the frames do not return to the pool. With one CPU, any program that never waits is enough. [000-KRN-0428](../issues-done/000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done) met the same gap for an endpoint's quota.
+- **So there is no bound.** While a program keeps CPU 0 busy, a dead task's leases stay: a borrower goes on reading the dead owner's bytes, and the frames do not return to the pool. With one CPU, any program that never waits is enough. [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done) met the same gap for an endpoint's quota.
 - **What was seen.** APP: one run of the `shell` suite (x86-64, QEMU without KVM, 4 CPUs) in which the borrower had its `Peer` and still held the lease; the next run had 0 ms between the two.
 
 `docs/api` promised the revocation and said nothing of its moment. It says now that it comes after the end is told, with no bound yet.
@@ -65,6 +64,12 @@ Read in the code of `main` 13f6ae31f, and measured in QEMU (below):
 
   A pass with no dead task took 124 and 141 µs on average with nothing ready on CPU 0, 132 and 174 µs with a task ready there. The longest were 358 and 923 µs, and 1144 and 1231 µs; these two came before `app2` ran, while the programs started. The pass is the same function in every case, so what differs is the host's own work in between: read the averages. A board's figures are not measured.
 
+## Resolution
+
+Landed in round 261 (`main` 57ff620b6262, 2026-12-26). The kernel's part landed in round 258; this round brings the check of a killed owner's lease under a busy CPU 0, and the measurements above. The `busy` suite passed on both architectures in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
+**Not measured:** a board.
+
 ## Related
 
-[205-KRN-0396](../issues-done/205-KRN-0396-memory-lent-by-a-task-that-dies.done) (the rule), [000-KRN-0428](../issues-done/000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done), [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).
+[205-KRN-0396](205-KRN-0396-memory-lent-by-a-task-that-dies.done) (the rule), [000-KRN-0428](000-KRN-0428-an-endpoints-quota-back-when-its-last-capability-goes.done), [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md).

@@ -1,8 +1,7 @@
-# 000-KRN-0448 — One worker for a program that asks for it
+# 000-KRN-0448 — One worker for a program that asks for it — done
+**Type:** loader, libmind · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** A / 259, 266, 267 · **Constitution:** MC-11.11, MC-3.11, MC-3.13
 
-**Type:** loader, libmind · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-24) · **Blocked by:** — · **Roadmap:** A / 259, 266, 267 · **Constitution:** MC-11.11, MC-3.11, MC-3.13
-
-**Asked by:** APP, for [259](../issues-done/259-spreadsheet.done) (`calc`), then [266](../issues-done/266-a-reader-for-texts-and-books.done) (`read`) and [267](267-camera-and-gallery.md) (`gallery`)
+**Asked by:** APP, for [259](259-spreadsheet.done) (`calc`), then [266](266-a-reader-for-texts-and-books.done) (`read`) and [267](../issues/267-camera-and-gallery.md) (`gallery`)
 
 ## Problem
 
@@ -20,7 +19,7 @@
 - [x] A program with the note and without the owner's line starts one worker and is refused a second at the same time, on both architectures.
 - [x] A program without the note is refused, as before.
 - [x] `docs/api`, the profile and the README say it.
-- [x] `calc` parses files from outside in a worker (APP's part, [259-APP-0335](../issues-done/259-APP-0335-files-read-in-a-worker.done)).
+- [x] `calc` parses files from outside in a worker (APP's part, [259-APP-0335](259-APP-0335-files-read-in-a-worker.done)).
 
 ## Progress, 2026-12-24
 
@@ -33,6 +32,10 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title`. The kernel and th
 
 **Landed in round 260** (`main` ba5a39fcfcda, 2026-12-25; gate `r260`). APP's part, `calc`'s worker, is 259-APP-0335 (2026-12-25), on APP's branch until it lands.
 
+## Resolution
+
+The grant landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). `calc`'s worker ([259-APP-0335](259-APP-0335-files-read-in-a-worker.done)) landed in round 261 (`main` 57ff620b6262, 2026-12-26), with those of `gallery` and `read`, in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
 ## Related
 
-[262-KRN-0163](../issues-done/262-KRN-0163-workers-on-several-cpus.done), [100005-KRN-0416](100005-KRN-0416-a-second-word-of-program-requests.md).
+[262-KRN-0163](262-KRN-0163-workers-on-several-cpus.done), [100005-KRN-0416](../issues/100005-KRN-0416-a-second-word-of-program-requests.md).

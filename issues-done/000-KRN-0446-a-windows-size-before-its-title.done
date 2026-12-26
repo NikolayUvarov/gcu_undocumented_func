@@ -33,8 +33,8 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title`; the host tests of
 
 ## Resolution
 
-Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). The `windows` suite passed on both architectures and the `wm` suite on x86-64 in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](../issues/000-KRN-0452-the-secure-boot-group-kept-off-pcu.md)). APP can drop its wait for a size after a title (000-APP-0302).
+Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). The `windows` suite passed on both architectures and the `wm` suite on x86-64 in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](000-KRN-0452-the-secure-boot-group-kept-off-pcu.done)). APP can drop its wait for a size after a title (000-APP-0302).
 
 ## Related
 
-[000-KRN-0447](../issues/000-KRN-0447-a-program-asks-before-its-window-closes.md), on the same branch.
+[000-KRN-0447](000-KRN-0447-a-program-asks-before-its-window-closes.done), on the same branch.
