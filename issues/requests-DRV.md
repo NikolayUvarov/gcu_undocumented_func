@@ -410,3 +410,11 @@ Asked of DRV:
 3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
 
 APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).
+
+## POCO C40 SDHCI stop
+
+For [100005-MOB-0093](100005-MOB-0093-poco-sdhci-stop.md), please
+review the stop precondition shared by the JLQ and PCI SDHCI hosts.
+MOB is taking this blocker at the owner's request. The model keeps
+DATA_INHIBIT set until CMD12 even across a command and data line reset
+after a CRC fault. The original I/O fault must still reach the caller.
