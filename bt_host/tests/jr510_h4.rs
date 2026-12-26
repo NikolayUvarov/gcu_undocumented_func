@@ -18,7 +18,7 @@ fn model() -> Model {
 impl Uart for &mut Model {
     fn read32(&mut self, offset: usize) -> u32 {
         match offset {
-            0 => { self.ready_at = self.now + 1; self.rx.pop_front().unwrap() }
+            0 => { self.ready_at = self.now + 1; u32::from(self.rx.pop_front().unwrap()) }
             4 => 0, 12 => self.line, 16 => self.control,
             20 => 0x20 | self.fault | u32::from(!self.rx.is_empty() && self.now >= self.ready_at),
             24 => if self.now >= self.cts_at { 0x10 } else { 0 },
