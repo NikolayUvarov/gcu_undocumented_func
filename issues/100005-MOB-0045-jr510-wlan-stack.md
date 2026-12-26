@@ -468,6 +468,15 @@ USB only. The [observer](../tools/jr510_uboot/README.md#preserve-the-poco-link-t
 records overlapping snapshots without saving network names or addresses.
 Keep the physical disconnect criterion open until checked on the phone.
 
+### Route checks before installation, 2026-12-26
+
+The host can now check the proposed slot transition and route without a
+bundle using `--preflight`. An explicit path is checked again between upload
+and submission, even with uninterrupted heartbeats. After a card withdrawal,
+lease expiry or reconnect the previous route cannot authorize installation.
+The [paired observations](../docs/boards/poco-c40-station.md) remain limited
+to the named builds. Physical removal and AP loss still need separate trials.
+
 ## Acceptance criteria
 
 - [x] On the handset, confirm the chosen country and station, both key
