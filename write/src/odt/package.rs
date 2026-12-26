@@ -1,113 +1,14 @@
 //! The archive around an OpenDocument text: its other parts carried over, and what they say of the text put right.
 use super::{blank, DOCUMENT};
+use crate::office::xml::{added, find};
+use crate::office::GENERATOR;
 use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ops::Range;
 use mind::deflate::Archive;
 use mind::package::{owned, Files};
 use mind::xml::{local, Event, Reader};
-
-/// What writes the files, as they say it.
-const GENERATOR: &str = "MIND Core write";
-
-/// A text as XML has it in an element or in an attribute.
-pub fn escaped(text: &str) -> String { let mut out = String::with_capacity(text.len()); escape(text, &mut out); out }
-pub fn escape(text: &str, out: &mut String) {
-    for c in text.chars() { match c { '&' => out.push_str("&amp;"), '<' => out.push_str("&lt;"), '>' => out.push_str("&gt;"), '"' => out.push_str("&quot;"), '\n' => out.push_str("&#10;"), '\t' => out.push_str("&#9;"), '\r' => out.push_str("&#13;"), c => out.push(c) } }
-}
-
-/// The first element of a name: its first tag, what is in it, and all of it.
-pub struct Found { pub tag: Range<usize>, pub inside: Range<usize>, pub whole: Range<usize>, pub empty: bool }
-pub fn find(xml: &str, name: &str) -> Option<Found> {
-    let mut reader = Reader::new(xml.as_bytes());
-    let mut found: Option<(Range<usize>, usize)> = None;
-    while let Some(event) = reader.next() {
-        match (event, &mut found) {
-            (Event::Start(tag), None) if tag.name == name.as_bytes() => {
-                let tag_at = reader.start..reader.at();
-                if tag.empty { return Some(Found { inside: tag_at.end..tag_at.end, whole: tag_at.clone(), tag: tag_at, empty: true }); }
-                found = Some((tag_at, 1));
-            }
-            (Event::Start(tag), Some((_, depth))) if tag.name == name.as_bytes() && !tag.empty => *depth += 1,
-            (Event::End(end), Some((tag, depth))) if end == name.as_bytes() => { *depth -= 1; if *depth == 0 { return Some(Found { inside: tag.end..reader.start, whole: tag.start..reader.at(), tag: tag.clone(), empty: false }); } }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// The document with more put at the end of one of its elements; without one it goes before `next`.
-pub fn added(xml: &str, name: &str, next: &str, more: &str) -> String {
-    if more.is_empty() { return xml.into(); }
-    match find(xml, name) {
-        Some(found) if found.empty => { let tag = xml[found.tag.clone()].trim_end_matches('>').trim_end_matches('/'); [&xml[..found.tag.start], tag, ">", more, "</", name, ">", &xml[found.tag.end..]].concat() }
-        Some(found) => [&xml[..found.inside.end], more, &xml[found.inside.end..]].concat(),
-        None => { let at = find(xml, next).map_or(xml.len(), |found| found.whole.start); [&xml[..at], "<", name, ">", more, "</", name, ">", &xml[at..]].concat() }
-    }
-}
-
-/// The document with the names it needs said at its beginning.
-pub fn spaced(xml: String) -> String {
-    let mut reader = Reader::new(xml.as_bytes());
-    let Some(tag) = core::iter::from_fn(|| reader.next()).find_map(|event| if let Event::Start(tag) = event { Some(tag) } else { None }) else { return xml };
-    let known: Vec<&[u8]> = tag.attributes().map(|(name, _)| name).collect();
-    let more: String = blank::SPACES.iter().filter(|(name, _)| !known.contains(&format!("xmlns:{name}").as_bytes())).map(|(name, of)| format!(" xmlns:{name}=\"{of}\"")).collect();
-    if more.is_empty() { return xml; }
-    let at = reader.start + 1 + tag.name.len();
-    [&xml[..at], &more, &xml[at..]].concat()
-}
-
-/// The document with the names everybody uses for its spaces of names, `office:` and others, if it has some of its own.
-pub fn usual(xml: String) -> String {
-    let mut reader = Reader::new(xml.as_bytes());
-    let Some(root) = core::iter::from_fn(|| reader.next()).find_map(|event| if let Event::Start(tag) = event { Some(tag) } else { None }) else { return xml };
-    // What a name begins with there, and here.
-    let mut other: Vec<(&str, &str)> = Vec::new();
-    for (name, value) in root.attributes() {
-        let (Ok(name), Ok(value)) = (core::str::from_utf8(name), core::str::from_utf8(value)) else { continue };
-        let Some(name) = name.strip_prefix("xmlns").map(|name| name.trim_start_matches(':')) else { continue };
-        if let Some((usual, _)) = blank::SPACES.iter().find(|(_, of)| *of == value) { if *usual != name { other.push((name, usual)); } }
-    }
-    if other.is_empty() { return xml; }
-    // What is said of a name twice would be no XML.
-    let said = |usual: &str| root.attributes().any(|(name, _)| name.strip_prefix(b"xmlns:") == Some(usual.as_bytes()));
-    let known = |name: &str| -> Option<(&str, usize)> { let (begins, rest) = name.split_once(':').unwrap_or(("", name)); other.iter().find(|(there, _)| *there == begins).map(|(_, usual)| (*usual, name.len() - rest.len())) };
-    let (mut out, mut from) = (String::with_capacity(xml.len() + xml.len() / 8), 0);
-    let mut reader = Reader::new(xml.as_bytes());
-    while let Some(event) = reader.next() {
-        let (name, attributes) = match event { Event::Start(tag) => (tag.name, true), Event::End(name) => (name, false), _ => continue };
-        let at = reader.start + if attributes { 1 } else { 2 };
-        let Ok(name) = core::str::from_utf8(name) else { return xml };
-        out.push_str(&xml[from..at]);
-        from = at;
-        if let Some((usual, skipped)) = known(name) { out.extend([usual, ":"]); from += skipped; }
-        if !attributes { continue; }
-        // Each name before a `=`, outside of what stands in quotes.
-        let (mut quote, mut begins) = (None, None);
-        for (here, c) in xml[at + name.len()..reader.at()].bytes().enumerate().map(|(nth, c)| (at + name.len() + nth, c)) {
-            match (quote, c) {
-                (Some(open), c) => if open == c { quote = None; },
-                (None, b'"' | b'\'') => quote = Some(c),
-                (None, b' ' | b'\t' | b'\n' | b'\r') => begins = Some(here + 1),
-                (None, b'=') => if let Some(begins) = begins.take() {
-                    let name = &xml[begins..here];
-                    let usual = match name.strip_prefix("xmlns:") {
-                        Some(name) => other.iter().find(|(there, _)| *there == name).map(|(there, usual)| (*usual, 6, there.len())).filter(|(usual, ..)| !said(usual)),
-                        None if name == "xmlns" => other.iter().find(|(there, _)| there.is_empty()).map(|(_, usual)| (*usual, 5, 0)).filter(|(usual, ..)| !said(usual)),
-                        None if name.contains(':') => known(name).map(|(usual, skipped)| (usual, 0, skipped - 1)),
-                        None => None,
-                    };
-                    if let Some((usual, skipped, long)) = usual { out.push_str(&xml[from..begins + skipped]); if skipped == 5 { out.push(':'); } out.push_str(usual); from = begins + skipped + long; }
-                },
-                _ => {}
-            }
-        }
-    }
-    out.push_str(&xml[from..]);
-    out
-}
 
 /// Parts that say of the text what is no longer so: the picture of its first page, and who signed it.
 fn stale(name: &str) -> bool { name.starts_with("Thumbnails/") || name == "META-INF/documentsignatures.xml" || name == "META-INF/macrosignatures.xml" || name == "layout-cache" }

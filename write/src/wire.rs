@@ -47,7 +47,7 @@ pub fn take(bytes: &[u8]) -> Result<Read, String> {
 }
 
 fn document(from: &mut Reader) -> Option<Read> {
-    let format = match from.byte()? { 0 => Format::Markdown, 1 => Format::Odt, _ => return None };
+    let format = match from.byte()? { 0 => Format::Markdown, 1 => Format::Odt, 2 => Format::Docx, _ => return None };
     let own = from.byte()? != 0;
     let charset = match from.byte()? { 0 => None, nth => Some(*ALL.get(usize::from(nth) - 1)?) };
     let text = from.text()?;

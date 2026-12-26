@@ -12734,6 +12734,98 @@ def write_odt_check(args):
         + ("was over before it could be stopped" if stopped is None else f"stopped in {stopped:.1f} s" + (" and its killed worker told of" if lost else "") + ", with the document as it was") + f"; one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
 
 
+def write_docx_check(args):
+    """258-APP-0342: `write`, started by `fm`'s F4, opens a Word text that LibreOffice wrote, read by a worker, changes a
+    paragraph of it and saves it with everything else as it was, as `calc` saves a table fm opened; a new one has a picture as large as its file is, and the
+    same document is saved as `.odt`; a large one is changed and saved."""
+    theirs = (ROOT / "tests/data/write/libreoffice.docx").read_bytes()
+    before = zipfile.ZipFile(io.BytesIO(theirs))
+    count, old = 110_000, before.read("word/document.xml").decode()
+    def book(body):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+            for name in before.namelist():
+                if name != "word/document.xml": out.writestr(name, before.read(name))
+            out.writestr("word/document.xml", old[:old.index("<w:body>") + 8] + body + old[old.rindex("<w:sectPr>"):])
+        return packed.getvalue()
+    large = book("".join(f'<w:p><w:pPr><w:pStyle w:val="BodyText"/></w:pPr><w:r><w:t>a{n}</w:t></w:r></w:p>' for n in range(count)))
+    def chunk(kind, data): return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    picture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 192, 96, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + b"\x80" * 192) * 96)) + chunk(b"IEND", b"")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-docx-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/word/their.docx": theirs, "data/word/a table.csv": b"1,2\r\n", "data/large.docx": large, "data/pic.png": picture, "data/new.md": b"# Ours\n\n- one\n\n![A square](pic.png) and **more**\n"})
+        down, end = b"\x1b[B", b"\x1b[1;5F"
+        f3, f4, f10 = b"\x1bOR", b"\x1bOS", b"\x1b[21~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data, program="WRITE"):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            # What fm starts on a file may change what is in its directory: calc by Enter, write by F4. fm then has the screen again.
+            vm.send("fm data/word\n")
+            require(vm.expect("[FM] READY"), "[FM] READY")
+            time.sleep(.5)
+            keys(down + b"\r", "[CALC] READY ", timeout=40)
+            keys(b"7\r", "UNDO=1/0 CHANGED FILE=data/word/a table.csv")
+            keys(f4, "FILE=data/word/a table.csv SAID=Saved")
+            keys(f10, "[CALC] DONE")
+            time.sleep(.5)
+            said = keys(down + f4, "[WRITE] READY ", timeout=40)
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title, middle UNDO=0/0 FILE=data/word/their.docx SAID=Kept, not shown: headers and footers of pages" in said, said
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: their.docx", " sample", "The first part", "bold ones", "a link", "[comment: ", "In the middle", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/21 ")
+            assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
+            keys(f4, "FILE=data/word/their.docx SAID=Saved ")
+            keys(f10, "[WRITE] DONE")
+            time.sleep(.3)
+            left(f10, "FM")
+            # A new one, with a picture that is measured; and the same as an OpenDocument text.
+            keys(b"write data/new.md\n", "[WRITE] READY ")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"new.docx\r", "FILE=data/new.docx SAID=Saved ")
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"new.odt\r", "FILE=data/new.odt SAID=Saved ")
+            keys(f3, "DIALOG=OPEN")
+            keys(b"large\r", f"[WRITE] OPENED {count} PARAGRAPHS OF data/large.docx", timeout=120)
+            began = time.monotonic()
+            keys(end + b"!", f"PARAGRAPH={count}/{count} ")
+            keys(f4, "[WRITE] SAVED ", timeout=120)
+            saved = time.monotonic() - began
+            left(f10)
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-docx.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        part = lambda name: zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        assert subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/word/a table.csv"], env=MTOOLS_ENV, check=True, capture_output=True).stdout == b"7,2\r\n"
+        after = part("word/their.docx")
+        assert after.testzip() is None and sorted(after.namelist()) == sorted(before.namelist()), after.namelist()
+        for name in before.namelist():
+            if name != "word/document.xml" and not name.startswith("docProps/"): assert after.read(name) == before.read(name), name
+        # One paragraph is another one, and what stands around it is byte for byte what it was.
+        old, new = (text[text.index("<w:body>"):] for text in (old, after.read("word/document.xml").decode()))
+        head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
+        assert "The first part<" in new[:head] and new[-tail:].count("In the middle<") == 1 and "Ours " in new[head:-tail] and len(new) - head - tail < 1500, new[head:-tail]
+        with zipfile.ZipFile(io.BytesIO(large)) as were: were = were.read("word/document.xml").decode()
+        now = part("large.docx").read("word/document.xml").decode()
+        assert now[now.index("<w:body>"):] == were[were.index("<w:body>"):].replace(f"a{count - 1}<", f"a{count - 1}!<"), now[-900:]
+        ours = part("new.docx")
+        text, leads = (ours.read(name).decode() for name in ("word/document.xml", "word/_rels/document.xml.rels"))
+        assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and "<w:b/></w:rPr><w:t>more</w:t>" in text and 'cx="1828800" cy="914400"' in text and 'Target="pic.png" TargetMode="External"' in leads, (text, leads)
+        assert ">more</text:span>" in part("new.odt").read("content.xml").decode()
+    print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text with a picture of its own size saved as .docx and as .odt; "
+        f"one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
+
+
 def edit_suite(args):
     """The editor on a raw FAT disk; the host then checks the image with fsck.fat and reads the files with mtools."""
     if not raw_tools():
@@ -35370,6 +35462,7 @@ def main():
             edit_power_check(args)
             write_kept_check(args)
             write_odt_check(args)
+            write_docx_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)

@@ -103,15 +103,15 @@ pub struct Block { pub bytes: Range<usize>, /** With the empty lines and the def
 
 /// What a document's file is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Format { #[default] Markdown, /** OpenDocument text, `.odt`. */ Odt }
+pub enum Format { #[default] Markdown, /** OpenDocument text, `.odt`. */ Odt, /** Office Open XML, `.docx`. */ Docx }
 
 /// What something has not that something else has: what, and how much of it.
 pub type Left = Vec<(String, usize)>;
 pub fn leave(left: &mut Left, what: &str) { match left.iter_mut().find(|(other, _)| other == what) { Some((_, count)) => *count += 1, None => left.push((what.into(), 1)) } }
 
-/// The file a document was read from, for what of it stays as it was. In an archive `text` is the document in it.
+/// The file a document was read from, for what of it stays as it was. In an archive `text` is the document in it, or several, one after another.
 #[derive(Clone, Debug, Default)]
-pub struct Source { pub format: Format, /** The archive. */ pub package: Vec<u8>, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that come before all blocks. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition> }
+pub struct Source { pub format: Format, /** The archive. */ pub package: Vec<u8>, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition> }
 
 #[derive(Clone, Debug, Default)]
 pub struct Document {
@@ -288,6 +288,13 @@ impl Document {
         let mut pairs = Pairs::default();
         let count = self.paragraphs.len().max(other.paragraphs.len());
         (0..count).find(|&at| match (self.paragraphs.get(at), other.paragraphs.get(at)) { (Some(a), Some(b)) => !self.alike(a, other, b, &mut pairs), _ => true })
+    }
+
+    /// All paragraphs another document has otherwise; if it has not as many, only the first.
+    pub fn unlike(&self, other: &Document) -> Vec<usize> {
+        if self.paragraphs.len() != other.paragraphs.len() { return self.differs(other).into_iter().collect(); }
+        let mut pairs = Pairs::default();
+        self.paragraphs.iter().zip(&other.paragraphs).enumerate().filter(|(_, (a, b))| !self.alike(a, other, b, &mut pairs)).map(|(at, _)| at).collect()
     }
 
     fn alike(&self, a: &Paragraph, other: &Document, b: &Paragraph, pairs: &mut Pairs) -> bool {

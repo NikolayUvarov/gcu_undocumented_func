@@ -1,11 +1,13 @@
 //! A document written as an OpenDocument text: the blocks nobody changed are the file's own, byte for byte, and the others are
 //! written anew with the styles they have there. What was written is read again and compared; a block that says something
 //! else then is written with less of the file's own.
-use super::fitting::{fitted, heads, Fitted};
-use super::package::{added, escape, escaped, find, packed, spaced, usual};
-use super::styles::{attributes, put, text as written, value, Attributes, Dress, Family, Level, Parts, Says, Styles};
-use super::{blank, placed, reading, spoken, Has, LARGEST};
+use super::blank::{self, SPACES};
+use super::package::packed;
+use super::styles::{Dress, Family, Level, Parts, Styles};
+use super::{fitted, placed, reading};
 use crate::doc::*;
+use crate::office::xml::{added, attributes, escape, escaped, find, put, spaced, text as written, usual, value, Attributes};
+use crate::office::{heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -14,9 +16,6 @@ use core::fmt::Write;
 use core::ops::Range;
 use mind::package::Files;
 use mind::xml::{Event, Reader};
-
-/// `left`: what the file has not of the document; `lost`: the first paragraph of the document that would be read otherwise.
-pub struct Written { pub bytes: Vec<u8>, pub left: Left, pub lost: Option<usize> }
 
 /// How a block is written: as the file has it, anew with its styles, or with styles that say all themselves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,7 +31,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
     let ours = document.source.format == Format::Odt && !document.source.package.is_empty();
     let old = if ours { Some(Files::open(&document.source.package, LARGEST, "the file it was read from is damaged")?) } else { None };
     let (content, named) = match &old {
-        Some(old) => (document.source.text.as_str(), old.read("styles.xml")?.and_then(|bytes| String::from_utf8(bytes).ok()).map(usual).unwrap_or_else(|| blank::STYLES.into())),
+        Some(old) => (document.source.text.as_str(), old.read("styles.xml")?.and_then(|bytes| String::from_utf8(bytes).ok()).map(|text| usual(text, &SPACES)).unwrap_or_else(|| blank::STYLES.into())),
         None => (blank::CONTENT, blank::STYLES.into()),
     };
     let manifest = old.as_ref().map(|old| old.read("META-INF/manifest.xml")).transpose()?.flatten().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default();
@@ -47,7 +46,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
         let mut writer = Writer::new(document, &fitted, &styles, &has);
         // A text nobody changed is the file's own as a whole.
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty();
-        let (text, styled) = if same { (String::from(content), named.clone()) } else { let text = writer.whole(content, &groups); (text, writer.named(&spaced(named.clone()))) };
+        let (text, styled) = if same { (String::from(content), named.clone()) } else { let text = writer.whole(content, &groups); (text, writer.named(&spaced(named.clone(), &SPACES))) };
         let again = reading::parsed(text, &styled, &manifest, &has);
         // What cannot even be read is written anew whole.
         let differs = match &again { Ok(again) => fitted.document.differs(again), Err(_) => Some(usize::MAX) };
@@ -63,6 +62,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
         }
     };
     let mut left = fitted.left;
+    if text.len() > LARGEST { leave(&mut left, LONG); }
     if ours {
         let raw: BTreeSet<usize> = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).collect();
         let there: BTreeSet<usize> = document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| origin.block)).collect();
@@ -179,7 +179,7 @@ impl<'a> Writer<'a> {
         let head = [&content[..inside.start], if body.empty { ">" } else { "" }].concat();
         // Put before what is there: a large text is held once only.
         let mut text = core::mem::take(&mut self.out);
-        text.insert_str(0, &spaced(added(&head, "office:automatic-styles", "office:body", &self.more)));
+        text.insert_str(0, &spaced(added(&head, "office:automatic-styles", "office:body", &self.more), &SPACES));
         if body.empty { text.push_str("</office:text>"); }
         text.push_str(&content[inside.end..]);
         text
@@ -243,7 +243,7 @@ impl<'a> Writer<'a> {
         let heading = if let Kind::Heading(level) = here.kind { Some(level) } else { None };
         self.open(&style, heading);
         self.gap = true;
-        if let Some(Frame::Item(Item { ticked: Some(ticked), .. })) = around { if spoken(here, depth - 1) && (at == 0 || !joined(&self.paragraph(at - 1).within, &here.within, depth)) { self.out.push_str(if *ticked { super::BOXES[1].trim_end() } else { super::BOXES[0].trim_end() }); self.gap = false; self.say(" ", here.text().is_empty()); } }
+        if let Some(Frame::Item(Item { ticked: Some(ticked), .. })) = around { if spoken(here, depth - 1) && (at == 0 || !joined(&self.paragraph(at - 1).within, &here.within, depth)) { self.out.push_str(if *ticked { BOXES[1].trim_end() } else { BOXES[0].trim_end() }); self.gap = false; self.say(" ", here.text().is_empty()); } }
         self.rich(&here.rich, says);
         self.out.push_str(if heading.is_some() { "</text:h>" } else { "</text:p>" });
     }

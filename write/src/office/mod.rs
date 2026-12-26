@@ -1,0 +1,120 @@
+//! What the documents of office programs have in common, `.odt` and `.docx` (258-APP-0341, 258-APP-0342): how lists, cells and
+//! boxes are told there. No system calls: tested on the host by tests/write_odt_host.rs and tests/write_docx_host.rs.
+mod fitting;
+pub mod xml;
+
+pub use fitting::{beginning, ending, fitted, heads, without, Fitted};
+
+use crate::doc::*;
+use alloc::vec::Vec;
+
+/// The longest document inside a file that is read, and the longest file.
+pub const LARGEST: usize = 32 << 20;
+pub const LIMIT: usize = 48 << 20;
+/// What is said of a file that is longer than what `write` opens.
+pub const LONG: &str = "so long a text: other programs will open it, `write` will not";
+
+/// What writes the files, as they say it.
+pub const GENERATOR: &str = "MIND Core write";
+
+/// Whether the package has a part of this name.
+pub type Has<'a> = &'a dyn Fn(&str) -> bool;
+
+/// What is said of how words look; `off`: marks that they do not have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Says { pub on: u8, pub off: u8, pub colour: Option<Option<[u8; 3]>>, pub behind: Option<Option<[u8; 3]>> }
+impl Says {
+    /// With what another one says over it.
+    pub fn with(self, over: Says) -> Says { Says { on: self.on & !over.off | over.on, off: self.off & !over.on | over.off, colour: over.colour.or(self.colour), behind: over.behind.or(self.behind) } }
+}
+
+const MONO: [&str; 9] = ["courier", "mono", "consolas", "menlo", "typewriter", "terminal", "fixed", "lucida console", "inconsolata"];
+/// Whether a font's letters are all of one width, by its name.
+pub fn mono(name: &str) -> bool { let name = name.to_ascii_lowercase(); !name.contains("monotype") && MONO.iter().any(|one| name.contains(one)) }
+
+pub fn colour(text: &str) -> Option<[u8; 3]> {
+    let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6 && hex.is_ascii())?;
+    let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// Whether an address says where it leads from anywhere.
+pub fn whole(to: &str) -> bool {
+    let scheme = to.split(':').next().filter(|scheme| scheme.len() < to.len()).is_some_and(|scheme| scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-')));
+    to.is_empty() || to.starts_with(['#', '/']) || scheme
+}
+
+/// Whether something that a `.docx` file has stands among the runs of a paragraph, not in one of them.
+pub fn among(file: &str) -> bool {
+    let Some(tag) = xml::first(file) else { return false };
+    match tag.name {
+        // It is what stands in it.
+        b"mc:AlternateContent" => { let inner = file.find("<mc:Choice").and_then(|at| file[at + 1..].find('<').map(|next| at + 1 + next)); inner.is_some_and(|at| file[at..].starts_with("<w:r>") || file[at..].starts_with("<w:r ")) }
+        b"w:drawing" | b"w:pict" | b"w:object" | b"w:sym" | b"w:br" | b"w:cr" | b"w:t" | b"w:tab" | b"w:ptab" | b"w:ruby" | b"w:commentReference" | b"w:footnoteReference" | b"w:endnoteReference" | b"w:fldChar" | b"w:instrText" | b"w:delText" | b"w:delInstrText" | b"w:pgNum" | b"w:noBreakHyphen" | b"w:softHyphen" | b"w:contentPart" => false,
+        name => !(name.starts_with(b"w:day") || name.starts_with(b"w:month") || name.starts_with(b"w:year")),
+    }
+}
+
+/// Whether something a `.docx` file has stands beside its words without a look of its own.
+pub fn unlooked(kept: &Kept) -> bool { kept.stands != Stands::Block && (kept.what == "section" || among(&kept.file)) }
+
+/// `left`: what the file has not of the document; `lost`: the first paragraph of the document that would be read otherwise.
+pub struct Written { pub bytes: Vec<u8>, pub left: Left, pub lost: Option<usize> }
+
+/// Whether a paragraph's words stand as its cell says if it does not say it itself.
+pub fn stands(paragraph: &Paragraph, depth: usize) -> bool { paragraph.within.len() == depth + 1 && !matches!(paragraph.kind, Kind::Code | Kind::Rule) }
+
+/// How the paragraphs of a cell stand is said of the cell if all of them do so. All paragraphs are of tables at `depth`.
+pub fn narrowed(paragraphs: &mut [Paragraph], depth: usize) {
+    let mut at = 0;
+    while at < paragraphs.len() {
+        let Some(frame) = paragraphs[at].within.get(depth).copied() else { at += 1; continue };
+        let end = at + paragraphs[at..].iter().take_while(|p| p.within.get(depth).is_some_and(|other| other.joins(&frame))).count();
+        let cell = &mut paragraphs[at..end];
+        let mut aligns = cell.iter().filter(|p| stands(p, depth)).map(|p| p.align);
+        let first = aligns.next().unwrap_or_default();
+        if first != Align::Own && aligns.all(|align| align == first) {
+            for paragraph in cell {
+                if stands(paragraph, depth) { paragraph.align = Align::Own; }
+                if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { cell.align = first; }
+            }
+        }
+        at = end;
+    }
+}
+
+/// Whether a list's items stand apart is said by the room after their paragraphs; that after the last one is the list's.
+pub fn spaced(paragraphs: &mut [Paragraph], depth: usize, apart: impl Fn(&Paragraph) -> bool) {
+    let list = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Item(item)) => Some(item.list), _ => None };
+    let mut at = 0;
+    while at < paragraphs.len() {
+        let Some(id) = list(&paragraphs[at]) else { at += 1; continue };
+        let end = at + paragraphs[at..].iter().take_while(|p| list(p) == Some(id)).count();
+        let (mut count, mut open, mut last) = (0, 0, false);
+        for paragraph in paragraphs[at..end].iter().filter(|p| spoken(p, depth)) { last = apart(paragraph); count += 1; open += usize::from(last); }
+        let loose = count > 0 && if count == 1 { last } else { open - usize::from(last) == count - 1 };
+        for paragraph in &mut paragraphs[at..end] { if let Some(Frame::Item(item)) = paragraph.within.get_mut(depth) { item.loose = loose; } }
+        at = end;
+    }
+}
+/// Whether a paragraph says so of the list at `depth`.
+pub fn spoken(paragraph: &Paragraph, depth: usize) -> bool { paragraph.within.len() == depth + 1 && paragraph.kind == Kind::Body }
+
+/// The boxes items are written with, not ticked and ticked; the last one is read as ticked too.
+pub const BOXES: [&str; 3] = ["☐ ", "☒ ", "☑ "];
+
+/// An item whose words begin with a box is one that is ticked, or not yet.
+pub fn boxed(paragraphs: &mut [Paragraph], depth: usize) {
+    let mut at = 0;
+    while at < paragraphs.len() {
+        let Some(Frame::Item(item)) = paragraphs[at].within.get(depth).copied() else { at += 1; continue };
+        let end = at + paragraphs[at..].iter().take_while(|p| p.within.get(depth).is_some_and(|other| other.joins(&Frame::Item(item)))).count();
+        let first = &mut paragraphs[at];
+        let sign = BOXES.iter().position(|sign| first.text().starts_with(sign)).filter(|_| item.ticked.is_none() && spoken(first, depth) && first.rich.look(0).link == 0);
+        if let Some(sign) = sign {
+            first.rich = first.rich.part(BOXES[sign].len()..first.rich.text.len());
+            for paragraph in &mut paragraphs[at..end] { if let Some(Frame::Item(item)) = paragraph.within.get_mut(depth) { item.ticked = Some(sign > 0); } }
+        }
+        at = end;
+    }
+}

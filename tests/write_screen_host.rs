@@ -25,6 +25,8 @@ mod html;
 mod inflate;
 #[path = "../libmind/src/keys.rs"]
 mod keys;
+#[path = "../libmind/src/numbers.rs"]
+mod numbers;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
 #[path = "../libmind/src/package.rs"]
@@ -57,6 +59,8 @@ mod clip;
 mod containers;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/docx/mod.rs"]
+mod docx;
 #[path = "../write/src/editing.rs"]
 mod editing;
 #[path = "../write/src/files.rs"]
@@ -74,6 +78,9 @@ mod layers;
 #[path = "../write/src/odt/mod.rs"]
 #[allow(unused_imports)]
 mod odt;
+#[path = "../write/src/office/mod.rs"]
+#[allow(unused_imports)]
+mod office;
 #[path = "../write/src/packed.rs"]
 mod packed;
 #[path = "../write/src/rows.rs"]
@@ -984,7 +991,7 @@ fn what_a_file_does_not_hold_is_told_of() {
     assert!(s.status().contains("DIALOG=UNSAVED"));
     press(&mut s, KEY_ESC);
     // Kinds of files that are not written.
-    for (name, why) in [("c.docx", "write saves .md and .odt files"), ("c.html", "a web page is made with")] { assert_eq!(named(&mut s, name), Outcome::Redraw); has(&mut s, why); press(&mut s, KEY_ESC); }
+    for (name, why) in [("c.rtf", "write saves .docx, .odt and .md files"), ("c.html", "a web page is made with")] { assert_eq!(named(&mut s, name), Outcome::Redraw); has(&mut s, why); press(&mut s, KEY_ESC); }
     // A Markdown file goes whole into an .odt file, which is the document's from then on.
     let mut s = open("# H\n\n- one\n- *two*\n\n| a | b |\n|---|---|\n| c | d |\n");
     assert_eq!(named(&mut s, "b.odt"), Outcome::Save { path: "ram:b.odt".into(), sure: false });
@@ -1026,8 +1033,8 @@ fn what_a_file_does_not_hold_is_told_of() {
     assert_eq!(kinds, [Format::Odt, Format::Odt, Format::Markdown, Format::Markdown, Format::Markdown, Format::Markdown]);
     // Other archives are named, and none of them ends the program.
     let archive = |name: &str| { let mut out = deflate::Archive::new(None); out.file(name, true); out.write(b"<a/>"); out.finish() };
-    assert_eq!(files::read(&archive("word/document.xml")).err().unwrap(), "this is a .docx file: `read` shows those");
-    assert_eq!(files::read(&archive("other")).err().unwrap(), "this is an archive and no .odt file");
+    assert_eq!(files::read(&archive("word/document.xml")).err().unwrap(), "this is an archive and no .odt or .docx file");
+    assert_eq!(files::read(&archive("other")).err().unwrap(), "this is an archive and no .odt or .docx file");
     assert_eq!(files::read(b"PK\x03\x04 broken").err().unwrap(), "this is an archive that is not whole");
 }
 
@@ -1091,7 +1098,7 @@ fn any_keys_on_any_screen() {
             // Where nothing lies over the page and it goes along, the cursor is seen.
             if s.view.follow && !s.waits() && !s.menu.open && !s.status().contains("DIALOG=") && size.1 > 4 && size.0 > 12 && cursor.is_none() { tell("the cursor is not seen", &s); }
             if writing::write(&s.editor.document).lost.is_some() { tell("something is lost", &s); }
-            if step % each == 0 && files::written(&s.editor.document, Format::Odt, None).unwrap().lost.is_some() { tell("something is lost in an .odt file", &s); }
+            if step % each == 0 && [Format::Odt, Format::Docx].iter().any(|format| files::written(&s.editor.document, *format, None, &|_| None).unwrap().lost.is_some()) { tell("something is lost in an .odt or .docx file", &s); }
         }
         while s.editor.undo(false) {}
         draw(&mut s, size.0, size.1);

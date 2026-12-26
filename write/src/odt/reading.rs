@@ -1,9 +1,11 @@
 //! An OpenDocument text read (258-APP-0341). What a document here has no place for is kept as the file has it, or is told of
 //! the block it stands in: that block stays as it is while nobody changes it.
-use super::package::usual;
-use super::styles::{attributes, put, text as written, value, Dress, Family, Styles};
-use super::{address, boxed, narrowed, Has, DOCUMENT, LARGEST};
+use super::blank::SPACES;
+use super::styles::{Dress, Family, Styles};
+use super::{address, DOCUMENT};
 use crate::doc::*;
+use crate::office::xml::{attributes, put, text as written, usual, value};
+use crate::office::{boxed, narrowed, spaced, Has, Says, LARGEST};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -28,8 +30,8 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     }
     let manifest = text(files.read("META-INF/manifest.xml")?.unwrap_or_default())?;
     if manifest.contains("encryption-data") { return Err("the file is locked with a password"); }
-    let content = usual(text(files.read("content.xml")?.ok_or("this is no .odt file")?)?);
-    let named = usual(text(files.read("styles.xml")?.unwrap_or_default())?);
+    let content = usual(text(files.read("content.xml")?.ok_or("this is no .odt file")?)?, &SPACES);
+    let named = usual(text(files.read("styles.xml")?.unwrap_or_default())?, &SPACES);
     let mut document = parsed(content, &named, &manifest, &|name| files.has(name))?;
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
@@ -81,7 +83,7 @@ fn beside(named: &str, mut left: Left) -> Left {
 
 /// How words look where the reader is: `names` are the styles around them.
 #[derive(Clone, Default)]
-struct Pen { says: super::styles::Says, names: String, link: Id }
+struct Pen { says: Says, names: String, link: Id }
 
 struct Reader<'a> {
     xml: Xml<'a>,
@@ -350,7 +352,7 @@ impl<'a> Reader<'a> {
         let table = &self.dresses;
         let apart = |p: &Paragraph| (p.face as usize).checked_sub(1).and_then(|at| things.get(at)).and_then(|thing| match thing { Thing::Style(name) => table.get(name), _ => None }).is_some_and(|dress| dress.apart);
         let read = if self.note { &mut self.notes } else { &mut self.document.paragraphs };
-        super::spaced(&mut read[first..], depth, apart);
+        spaced(&mut read[first..], depth, apart);
         boxed(&mut read[first..], depth);
         Ok(())
     }

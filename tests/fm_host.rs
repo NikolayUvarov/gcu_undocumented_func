@@ -431,6 +431,15 @@ fn navigation_open_run_and_view() {
     fm.key(code(KEY_ENTER), &mut disk);
     assert_eq!((fm.viewing(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, Some("write"), Some("Letter.ODT")));
     for (name, is) in [("a.ott", true), ("a.md", false), ("a.odtx", false), (".odt", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_document(), is, "{}", name); }
+    // One of Word's is shown by read and edited by write (258-APP-0342).
+    disk.add_file("Bill.Docx", b"PK");
+    fm.key(ctrl('r'), &mut disk);
+    fm.panels[0].arrange(Some("Bill.Docx"));
+    for (key, program) in [(code(KEY_ENTER), "read"), (f(4), "write")] {
+        fm.key(key, &mut disk);
+        assert_eq!((fm.viewing(), fm.editor.is_none(), disk.runs.last().map(String::as_str), disk.args.last().map(String::as_str)), (false, true, Some(program), Some("Bill.Docx")));
+    }
+    for (name, is) in [("a.dotm", true), ("a.odt", true), ("a.doc", false), ("a.txt", false)] { assert_eq!(panel::Entry { name: String::from(name), ..Default::default() }.is_edited(), is, "{}", name); }
     let text = disk.files.iter().find(|f| f.0 == "readme.txt").unwrap().1.borrow().clone();
     disk.add_file("readme.md", &text);
     fm.key(ctrl('r'), &mut disk);

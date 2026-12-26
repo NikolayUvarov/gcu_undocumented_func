@@ -12,7 +12,7 @@ use crate::tables::Cells;
 use crate::view::View;
 use crate::kept::Keeping;
 use crate::settings::Settings;
-use crate::{blocks, hypertext, odt, writing};
+use crate::{blocks, hypertext, office, writing};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -68,9 +68,9 @@ const HELP: [&str; 20] = [
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
     "The mouse: a press puts the cursor, a drag selects, one more press on the same",
     "place takes the word, then the paragraph; a press on a box ticks it",
-    "Files are .odt, as LibreOffice has them, or Markdown, .md. What Markdown has no",
+    "Files are .docx, as Word has them, .odt, or Markdown, .md. What Markdown has no",
     "signs for (underlined, colours, joined cells) is written in write's own signs.",
-    "What is grey in an .odt file is kept as it is; F9, View, About says what it is",
+    "What is grey in such a file is kept as it is; F9, View, About says what it is",
     "Esc closes this.",
 ];
 const KINDS: [(&str, Kind); 9] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Code, line by line", Kind::Code)];
@@ -117,6 +117,8 @@ pub struct Screen {
     agreed: Vec<String>,
     /// The time files are written with.
     pub now: When,
+    /// How large the picture in a file is.
+    pub pictures: fn(&str) -> Option<(u32, u32)>,
     pub settings: Settings,
     pub(crate) keeping: Keeping,
     pub modifiers: u8,
@@ -145,7 +147,7 @@ impl Screen {
     pub fn new(document: Document) -> Self {
         let editor = Editor::new(document);
         let view = View::new(&editor.document, &INKS[0]);
-        Self { view, editor, file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: Vec::new(), leaves: Left::new(), agreed: Vec::new(), now: None, settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
+        Self { view, editor, file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: Vec::new(), leaves: Left::new(), agreed: Vec::new(), now: None, pictures: |_| None, settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
     }
 
     pub(crate) fn say(&mut self, good: bool, what: impl Into<String>) { self.notice = Some((good, what.into())); }
@@ -429,15 +431,16 @@ impl Screen {
         let (file, part) = to.split_once('#').map_or((to.as_str(), ""), |(file, part)| (file, part));
         if file.is_empty() {
             // A name the file gives a place, or the words of a heading.
-            let named = format!(" text:name=\"{}\"", odt::package::escaped(part));
-            let place = self.editor.document.paragraphs.iter().enumerate().find_map(|(paragraph, p)| p.rich.spans().find(|(_, look)| matches!(self.editor.document.get(look.object), Some(Thing::Kept(kept)) if kept.what == "place" && kept.file.contains(&named))).map(|(range, _)| Place { paragraph, at: range.start }));
+            let named = office::xml::escaped(part);
+            let named = [format!(" text:name=\"{named}\""), format!(" w:name=\"{named}\"")];
+            let place = self.editor.document.paragraphs.iter().enumerate().find_map(|(paragraph, p)| p.rich.spans().find(|(_, look)| matches!(self.editor.document.get(look.object), Some(Thing::Kept(kept)) if kept.what == "place" && named.iter().any(|named| kept.file.contains(named)))).map(|(range, _)| Place { paragraph, at: range.start }));
             if let Some(place) = place { return self.go(place, false); }
             // LibreOffice's own way to name a heading: its number and its words.
             let part = part.replace("%20", " ");
             let wanted = part.strip_suffix("|outline").map_or_else(|| part.to_lowercase(), |words| slug(words.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')));
             return match rows::outline(&self.editor.document).into_iter().find(|(_, words, _)| slug(words) == wanted) { Some((.., paragraph)) => self.go(Place { paragraph, at: 0 }, false), None => { self.say(false, "There is no such heading here"); Outcome::Redraw } };
         }
-        if !file.contains(':') && [".md", ".markdown", ".txt", ".odt"].iter().any(|end| file.to_lowercase().ends_with(end)) {
+        if !file.contains(':') && [".md", ".markdown", ".txt", ".odt", ".docx"].iter().any(|end| file.to_lowercase().ends_with(end)) {
             let path = path::resolve(parent(&self.file.path), &file.replace("%20", " "));
             return self.then(Then::Open(path));
         }
@@ -449,7 +452,7 @@ impl Screen {
         let editor = &self.editor;
         let own = |end: &str| { let path = &self.file.path; if path.is_empty() { join(&self.root, &format!("document{end}")) } else { let from = path.len() - name_of(path).len(); format!("{}{end}", path[from..].rfind('.').filter(|&at| at > 0).map_or(path.as_str(), |at| &path[..from + at])) } };
         let form = match asked {
-            Asked::SaveAs => Form::new("Save as").text("The file, .odt or .md:", &if self.file.path.is_empty() { own(".md") } else if files::template(&self.file.path) { own(".odt") } else { self.file.path.clone() }),
+            Asked::SaveAs => Form::new("Save as").text("The file, .docx, .odt or .md:", &if self.file.path.is_empty() || files::template(&self.file.path) { own(files::end(self.file.format)) } else { self.file.path.clone() }),
             Asked::WebPage => Form::new("A copy as a web page").text("The file, .html:", &own(".html")),
             Asked::Link => {
                 let (to, title) = editor.link().and_then(|(id, ..)| match editor.document.get(id) { Some(Thing::Link { to, title }) => Some((to.clone(), title.clone())), _ => None }).unwrap_or_default();
@@ -567,7 +570,7 @@ impl Screen {
             self.saving = Some(Saving { path: path.clone(), format, copy: true });
             return Outcome::Save { path, sure };
         };
-        let written = match files::written(&self.editor.document, as_file, self.now) { Ok(written) => written, Err(why) => { self.gives_up(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; } };
+        let written = match files::written(&self.editor.document, as_file, self.now, &|from| (self.pictures)(&path::resolve(parent(&self.file.path), from))) { Ok(written) => written, Err(why) => { self.gives_up(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; } };
         self.saving = Some(Saving { path: path.clone(), format, copy: !sure && !self.without_file() && !written.left.is_empty() });
         (self.written, self.leaves) = (written.bytes, written.left);
         if sure { let agreed = &self.agreed; self.leaves.retain(|(what, _)| !agreed.contains(what)); }
@@ -586,9 +589,8 @@ impl Screen {
         let dir = if self.file.path.is_empty() { &self.root } else { parent(&self.file.path) };
         let mut path = if typed.contains([':', '/']) { String::from(typed) } else { join(dir, typed) };
         let name = name_of(&path);
-        let odt = self.file.format == Format::Odt;
         if name.is_empty() { form.wrong = Some(String::from("the file needs a name")); self.dialog = Some(Dialog::Form(if page { Asked::WebPage } else { Asked::SaveAs }, form)); return Outcome::Redraw; }
-        if !name.contains('.') { path.push_str(if page { ".html" } else if odt { ".odt" } else { ".md" }); }
+        if !name.contains('.') { path.push_str(if page { ".html" } else { files::end(self.file.format) }); }
         let own = !self.file.path.is_empty() && same(&path, &self.file.path);
         if page && own { form.wrong = Some(String::from("the document itself is in that file")); self.dialog = Some(Dialog::Form(Asked::WebPage, form)); return Outcome::Redraw; }
         // Under a wrong name it is still what it is.

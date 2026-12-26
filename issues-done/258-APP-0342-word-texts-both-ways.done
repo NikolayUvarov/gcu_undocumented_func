@@ -1,0 +1,64 @@
+# 258-APP-0342 — `write`: Word's texts, `.docx`, both ways — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-3.4, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The fifth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done).
+
+## Problem
+
+- Most of the documents people send are `.docx` files. `write` refused them; `read` shows them, but nothing changed them.
+- Such a file holds far more than `write` shows, and may hold programs and signatures.
+
+## Plan
+
+- **The rules of `.odt` files hold:** what nobody changed stays byte for byte, what is not edited is kept in the text as a thing, what a file has no place for is told first, what was written is read again and compared, and a worker reads the file.
+- **What both formats need** goes to a part of its own, `write/src/office`.
+- **The lists' numbers** are counted as `read` counts them, by the same code.
+- **Programs are left out,** and a document that had some gets another name.
+
+## Acceptance criteria
+
+- [x] A file of another program's opened and saved is the same but for the date and the program's name; with one paragraph changed everything around it is the same byte for byte, the notes too.
+- [x] LibreOffice opens what is written, and finds the same text in it.
+- [x] What is written obeys the schema of ECMA-376.
+- [x] What is lost on a save is listed first, and can be refused.
+- [x] Damaged files and damaged answers of the worker leave the document that was open.
+
+## Resolution
+
+- **`write/src/docx/`:** the format. How it is read, changed and written is in [docs/write/docx.md](../docs/write/docx.md).
+- **`write/src/office/`:** what `.docx` and `.odt` files share: the document made to fit a file, the looking through XML, bounds.
+- **`libmind/src/numbers.rs`:** the counting of lists' numbers, which was `read`'s own.
+- **`write`:** files are told by what is in them, not by their names; a picture beside the document is as large in the file as its first bytes say. Files with a password, `.doc`, `.rtf`, workbooks and presentations are refused by their names.
+- **A text too long to be opened again** (more than 32 MiB in its part, or 8 MiB of Markdown) was written without a word, for `.odt` and Markdown too. The list before a save says it now.
+- **`.odt`:** a paragraph that followed a table within an item became an item with a number of its own. It stays without one now, in both formats.
+- **`fm`:** F4 on `.docx`, `.docm`, `.dotx`, `.dotm`, `.odt` and `.ott` opens `write`; Enter on a `.docx` file still opens `read`, which shows its pictures.
+- **`fm` lends the file's directory.** It gave a program that asks for a file (`REQUEST_FILE`) nothing at all, so `calc`, started by Enter since [259-APP-0291](259-APP-0291-calc-opens-and-saves-files.done), and `write` since 0341 opened every file read only. It now makes a client confined to the directory, as the shell and `wm` do (260-APP-0185), and takes a file's whole name, with spaces in it.
+- What was learned about the format, LibreOffice and pandoc: [knowledge/59](../knowledge/59-docx-files-changed-in-place.md).
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:**
+  - `tests/write_docx_host.rs`, new, 12 tests: any document written and read again (20 000 random ones, and as many as `.odt`), changes to a file of LibreOffice's, files of the strict form, with programs and signatures, damaged files and answers of the worker, what is refused.
+  - 1986 test documents of LibreOffice's, not in the repository: 1971 are read; 1969 of them were saved without a loss after random changes (six rounds, 11 814 changes), and written anew as a whole. The two others have a damaged part and are refused when they are saved.
+  - LibreOffice 24.2.7 opens all of those written anew and finds the same text in them; where it differs is explained in the knowledge page.
+  - All of them but one, whose fault is its author's, and 400 random documents obey the transitional schema.
+  - pandoc 3.1.3 finds the same words in 150 Markdown files of the repository turned into `.docx`.
+  - `tests/write_screen_host.rs` (18), with random keys that save as `.docx` too; `write_host` 18, `write_odt_host` 8, `fm_host` 36, `read_host` 43, `read_page_host` 15, `read_sheets_host` 13.
+- **In QEMU** (TCG, 4 CPUs):
+  - `write_docx_check`, new: `fm` opens a table in `calc` and a document in `write`, both are changed and saved, and the document is looked at on the host; a Markdown text with a picture saved as `.docx` and `.odt`; one of 110 000 paragraphs changed and saved.
+  - `write_check`, `write_odt_check`, and `read`'s checks of `.docx` and `.doc` pass with these programs.
+  - By hand, once: 28 MB of text in 9000 paragraphs opens in 4.4 s, and is saved in 8.9 s with all of it made bold, on a machine of 1 GiB.
+- **Built** for x86-64 and AArch64: `write`, `read`, `fm`, and `init` and `clock`, which have no heap.
+
+**Not run:** AArch64 in QEMU; the files in Word; a real machine.
+
+**Known limits:**
+- What is kept (comments, fields, frames, shapes, formulas) is not opened or changed.
+- Fonts, sizes and margins of a style are not shown.
+- Pictures are not put into a file: it leads to them beside it.
+- A program that `fm` starts gets no client of the system's clipboard, for `fm` has only its own: `write` started from it copies within itself.
+- Writing is done in `write` itself, not in a worker.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [266-APP-0279](266-APP-0279-read-shows-docx-documents.done), [260-APP-0185](260-APP-0185-a-directory-lent-as-itself-and-agent-in-wms-menu.done)

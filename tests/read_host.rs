@@ -98,7 +98,8 @@ mod keep;
 mod layout;
 #[path = "../read/src/making.rs"]
 mod making;
-#[path = "../read/src/numbers.rs"]
+#[allow(dead_code)]
+#[path = "../libmind/src/numbers.rs"]
 mod numbers;
 #[allow(dead_code)]
 #[path = "../read/src/pages.rs"]

@@ -12,6 +12,8 @@ mod deflate;
 mod html;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
+#[path = "../libmind/src/numbers.rs"]
+mod numbers;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
 #[path = "../libmind/src/cff.rs"]
@@ -34,6 +36,8 @@ mod clip;
 mod containers;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/docx/mod.rs"]
+mod docx;
 #[path = "../write/src/editing.rs"]
 mod editing;
 #[path = "../write/src/files.rs"]
@@ -46,6 +50,8 @@ mod inline;
 mod layers;
 #[path = "../write/src/odt/mod.rs"]
 mod odt;
+#[path = "../write/src/office/mod.rs"]
+mod office;
 #[path = "../write/src/packed.rs"]
 mod packed;
 #[path = "write_random.rs"]
@@ -69,18 +75,6 @@ fn opened(bytes: &[u8]) -> Result<Document, &'static str> { let mut document = o
 /// The parts of a file, by their names.
 fn part(bytes: &[u8], name: &str) -> String { String::from_utf8(package::Files::open(bytes, 1 << 26, "broken").unwrap().read(name).unwrap().unwrap()).unwrap() }
 
-/// A document of dice, with what only such files have.
-fn any(seed: u64) -> Document {
-    let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let own = seed % 4 != 0;
-    let mut document = Document { own, ..Document::default() };
-    let notes: Vec<Id> = (0..dice.roll(3)).map(|nth| document.thing(Thing::Note(format!("n{nth}")))).collect();
-    grown(&mut dice, &mut document, &[], own, &notes, 0);
-    for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], own, &notes, 1); }
-    if own { for paragraph in &mut document.paragraphs { match dice.roll(12) { 0 => paragraph.align = Align::Both, 1 => paragraph.page = true, _ => {} } } }
-    document
-}
-
 /// A file with some of its parts said otherwise.
 fn with(bytes: &[u8], parts: &[(&str, &str)]) -> Vec<u8> {
     let files = package::Files::open(bytes, 1 << 26, "broken").unwrap();
@@ -96,8 +90,6 @@ fn holding(body: &str) -> Vec<u8> {
     let at = content.find("<office:text>").unwrap() + 13;
     with(&empty, &[("content.xml", &[&content[..at], body, &content[content.find("</office:text>").unwrap()..]].concat())])
 }
-/// The paragraphs of a document in few words each.
-fn all(document: &Document) -> Vec<String> { (0..document.paragraphs.len()).map(|nth| said(document, nth)).collect() }
 
 /// Made by LibreOffice 24.2.7 of tests/data/write/libreoffice.fodt.
 const SAMPLE: &str = "tests/data/write/libreoffice.odt";
@@ -248,7 +240,7 @@ fn a_reader_is_not_trusted() {
         let Ok((mut document, _)) = wire::take(&answer) else { continue };
         good += 1;
         if document.source.format == Format::Odt { document.source.package = bytes; }
-        for format in [Format::Odt, Format::Markdown] { let _ = files::written(&document, format, None); }
+        for format in [Format::Odt, Format::Docx, Format::Markdown] { let _ = files::written(&document, format, None, &|_| None); }
         let mut editor = Editor::new(document);
         for _ in 0..20 {
             let paragraph = dice.roll(editor.document.paragraphs.len());
@@ -256,7 +248,7 @@ fn a_reader_is_not_trusted() {
             let _ = match dice.roll(8) { 0 => editor.typed('a'), 1 => editor.enter(), 2 => editor.erase(false, false), 3 => editor.change_table(tables::Cells::Below), 4 => editor.quote(), 5 => editor.list(containers::List::Boxes), 6 => editor.indent(true), _ => editor.erase(true, false) };
         }
         while editor.undo(false) {}
-        let _ = files::written(&editor.document, Format::Odt, None);
+        let _ = files::written(&editor.document, Format::Odt, None, &|_| None);
     }
     assert!(good > 20, "{good}");
 }
@@ -268,24 +260,7 @@ fn broken_files_end_nothing() {
     let mut good = 0;
     for seed in 1..=rounds(400) {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let mut broken = |text: &str| {
-            let mut text = text.to_string();
-            for _ in 0..1 + dice.roll(3) {
-                // Whole tags, mostly: other things end the reading at once.
-                let tags: Vec<(usize, usize)> = text.match_indices('<').filter_map(|(at, _)| text[at..].find('>').map(|end| (at, at + end + 1))).collect();
-                let ((a, b), (c, d)) = (tags[dice.roll(tags.len())], tags[dice.roll(tags.len())]);
-                match dice.roll(6) {
-                    0 => text.replace_range(a..b, ""),
-                    1 => { let tag = text[c..d].to_string(); text.insert_str(a, &tag); }
-                    2 => { let tag = text[c..d].to_string(); text.replace_range(a..b, &tag); }
-                    3 if b <= c => { let more = text[a..d].to_string(); text.insert_str(d, &more); }
-                    4 => { let tag = text[a..b].replace(|c: char| c.is_ascii_digit(), ["9999999999", "-1", "0", "x"][dice.roll(4)]); text.replace_range(a..b, &tag); }
-                    _ => { let tag = text[a..b].replace("=\"", ["=\"&#0;", "='", " \"", "=\"&lt;"][dice.roll(4)]); text.replace_range(a..b, &tag); }
-                }
-                if text.len() > 200_000 { break; }
-            }
-            text
-        };
+        let mut broken = |text: &str| broken(&mut dice, text);
         let bytes = if seed % 3 == 0 { with(&sample, &[("styles.xml", &broken(&styles))]) } else { with(&sample, &[("content.xml", &broken(&content))]) };
         let Ok(document) = opened(&bytes) else { continue };
         good += 1;
@@ -307,6 +282,8 @@ fn a_large_one() {
     let begun = std::time::Instant::now();
     let written = odt::write(&document, None).unwrap();
     timed("written", begun);
+    assert_eq!(written.left.iter().any(|(what, _)| what == office::LONG), odt::read(&written.bytes).is_err());
+    if !written.left.is_empty() { return; }
     println!("{} paragraphs, {} bytes, content {} bytes, lost {:?}", document.paragraphs.len(), written.bytes.len(), part(&written.bytes, "content.xml").len(), written.lost);
     let begun = std::time::Instant::now();
     let mut again = opened(&written.bytes).unwrap();
@@ -320,18 +297,6 @@ fn a_large_one() {
     let begun = std::time::Instant::now();
     assert!(odt::write(&again, None).unwrap().lost.is_none());
     timed("one word more", begun);
-}
-
-/// The fewest paragraphs that still lose something say more.
-fn least(mut document: Document, bad: impl Fn(&Document) -> bool) -> Document {
-    let mut nth = 0;
-    while nth < document.paragraphs.len() {
-        let mut less = document.clone();
-        less.paragraphs.remove(nth);
-        less.paragraphs = tables::filled(less.paragraphs, 0);
-        if less.paragraphs.len() < document.paragraphs.len() && !less.paragraphs.is_empty() && bad(&less) { document = less; } else { nth += 1; }
-    }
-    document
 }
 
 #[test]
@@ -363,25 +328,6 @@ fn any_document_is_written_and_read_again() {
         assert!(anew.lost.is_none(), "seed {seed}");
     }
     assert_eq!(bad, 0, "documents that lost something");
-}
-
-/// Changes of dice in a document: words added, paragraphs taken away, put twice or elsewhere.
-fn changed(document: &mut Document, dice: &mut Dice) {
-    for _ in 0..1 + dice.roll(4) {
-        let at = dice.roll(document.paragraphs.len());
-        let fixed = document.alone(&document.paragraphs[at]).is_some();
-        match dice.roll(6) {
-            0..=2 if !fixed => { let p = &mut document.paragraphs[at]; if p.kind != Kind::Rule { let look = p.rich.runs.last().map_or(Look::default(), |run| Look { object: 0, ..run.look }); p.rich.push(" new", look); p.origin = None; } }
-            3 if document.paragraphs.len() > 1 => { document.paragraphs.remove(at); }
-            4 => { let mut copy = document.paragraphs[at].clone(); copy.origin = None; document.paragraphs.insert(at + 1, copy); }
-            5 => { let to = dice.roll(document.paragraphs.len()); document.paragraphs.swap(at, to); }
-            _ => {}
-        }
-    }
-    // As the editor keeps it.
-    let (mut paragraphs, mut last) = (core::mem::take(&mut document.paragraphs), document.last);
-    containers::mended(&mut paragraphs, &mut last, &mut document.containers);
-    (document.paragraphs, document.last) = (tables::filled(paragraphs, 0), last);
 }
 
 /// What was changed is there, and the blocks nobody touched are the file's own; a section without its other end goes, of two signs of one note one, a program's text beside another says where it ends, and the second part of a list where it goes on.
@@ -442,14 +388,6 @@ fn files_are_left_as_they_were_and_written_anew() {
     }
     for (kind, count) in kinds { println!("{count:6} {kind}"); }
     println!("{good} of {all} written anew without a loss");
-}
-
-/// A paragraph in a few words.
-fn said(document: &Document, nth: usize) -> String {
-    let Some(p) = document.paragraphs.get(nth) else { return "nothing".into() };
-    let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}", c.row, c.column, c.table, c.down, c.across, c.head, c.align) }).collect();
-    let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}", &p.rich.text[range], if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
-    format!("{:?} {:?} page {} [{}] {}", p.kind, p.align, p.page, within.join(", "), words.join(" | "))
 }
 
 /// MIND_LIST: lines of two files each, of which the second was made of the first by another program. What differs is printed.

@@ -47,6 +47,7 @@ The fourth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-A
   - `write_odt_check`, new: LibreOffice's file opened, shown, changed and saved, looked at on the host; the list of losses and a copy as Markdown; a new file; the reading of a long one stopped, and its worker killed from the shell; one of 110 000 paragraphs changed and saved.
   - `write_check`, `write_kept_check` and `calc_large_check` pass with these programs.
   - By hand, once: 28 MB of text in 9000 paragraphs opens in 3 s; with all of it made bold it is saved in 6.5 s on a machine of 1 GiB, and refused for want of memory on one of 512 MiB.
+  - The whole suites `edit`, `wm` and `tablet` pass on the full image of this commit (9e1ccb966): 81 checks, none failed.
 - **Built** for x86-64 and AArch64: `write`, `calc`, `fm`, `edit`, and `init` and `clock`, which have no heap.
 
 **Not run:** AArch64 in QEMU; the files in Word or OpenOffice; a real machine.

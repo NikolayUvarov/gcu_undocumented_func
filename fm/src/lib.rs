@@ -10,3 +10,6 @@ pub use mind::{abi, chooser, cid, dag, keys, pattern, regex, tui};
 pub mod panel;
 pub mod fm;
 pub mod store;
+/// The directory lent to a program that asks for a file, as the shell chooses it (260-APP-0185).
+#[path = "../../shell/src/scope.rs"]
+pub mod scope;

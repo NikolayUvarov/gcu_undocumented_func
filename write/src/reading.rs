@@ -23,6 +23,6 @@ pub fn document(bytes: Bytes, path: &str, seen: Seen) -> Result<wire::Read, Stri
     let (mut document, charset) = wire::take(answer.as_slice())?;
     drop(answer);
     // What is saved later carries the archive's other parts.
-    if document.source.format == Format::Odt { document.source.package = bytes.as_slice().into(); }
+    if document.source.format != Format::Markdown { document.source.package = bytes.as_slice().into(); }
     Ok((document, charset))
 }
