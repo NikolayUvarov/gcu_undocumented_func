@@ -1,4 +1,4 @@
-# LEG9's clock: slow by about 5 %, and stepped every half minute
+# LEG9's clock: slow by about 5 %, and stepped every half minute, with a pause after Windows' clock was set
 
 Measured on 2026-12-25 on LEG9 (WSL2, Linux 6.6.87.2-microsoft-standard-WSL2, clocksource `tsc`), by LNK, for 000-LNK-0064. All commands only read. Nothing on the machine was changed.
 
@@ -22,7 +22,19 @@ Measured on 2026-12-25 on LEG9 (WSL2, Linux 6.6.87.2-microsoft-standard-WSL2, cl
 
 - **What writes the `tick`.** Inferred, not seen: two sources disagree. `systemd-timesyncd` steps Linux to internet time, and a second program pulls it back towards Windows' clock, through `/dev/ptp_hyperv`. No such program is in the distribution's process list. It may run in WSL's own system distribution, which could not be looked into: `wsl --system` is refused there, as GUI applications are disabled (WSL 2.6.1).
 - **Why a step is 1.6 s** when Windows is only 0.88 s behind.
-- **Whether the steps stop once Windows' clock is right.** Not tried.
+- **Who set Windows' clock on 2026-12-25** (below): a person or Windows itself.
+
+## The steps stopped after Windows' clock was set, and came back
+
+- **16:51:41 UTC:** Windows' System log (Kernel-General, event 1) has the clock set by `svchost.exe` as LOCAL SERVICE, the account its time service uses.
+- **17:01:03 UTC:** the last step in the Linux journal, about nine minutes later. Until then there was one every 33 to 35 s.
+- **19:21 UTC:** over 60 s `REALTIME`, `MONOTONIC` and `MONOTONIC_RAW` agreed to 0.1 ms; one reading of `tick` gave 9999.
+- **19:22 UTC:** Windows was 0.06 to 0.07 s behind internet time (three samples of the coordinating session), against 0.88 s in the morning.
+- **2026-12-26, 04:18 UTC:** the steps came back, 11 hours after the last one. At first there were two in an hour; from 06:00 UTC there were 106 to 110 an hour, one every 33 s.
+- **09:10 UTC that day:** over 105.0 s by `MONOTONIC_RAW`, `MONOTONIC` counted 103.0 s (1.9 % slow), and the wall clock stepped four times by 0.58 to 0.65 s. So both faults were about a third of the size measured on the 25th.
+- `w32time` was stopped again on the 25th, so Windows' clock could drift. Faults that stop when it is set, come back later and start small fit the inferred cause. They do not show it: what writes the `tick` has still not been seen, and Windows' offset was not measured on the 26th.
+- To notice the steps: `journalctl | grep 'Clock change detected'`. **Look there on the day of a measurement;** the size of the fault changes from day to day.
+- What was measured on LEG9 before 17:01 UTC on the 25th keeps the error described above.
 
 ## What it does to tests and figures
 
