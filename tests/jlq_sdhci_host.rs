@@ -49,6 +49,7 @@ struct Faults {
     // A data CRC error on this block.
     crc_at: Option<u64>,
     hold_dat_until_stop: bool,
+    hold_command: bool,
     busy_forever: bool,
     reset_stuck: bool,
     clock_unstable: bool,
@@ -252,7 +253,7 @@ impl Model {
 
     fn present(&mut self) -> u32 {
         let mut p = self.present_busy & (READ_ENABLE | WRITE_ENABLE);
-        if self.command_reads > 0 { p |= COMMAND_INHIBIT; }
+        if self.faults.hold_command || self.command_reads > 0 { p |= COMMAND_INHIBIT; }
         if self.awaiting_stop || !matches!(self.transfer, Transfer::None) || self.busy_reads > 0 { p |= DATA_INHIBIT; }
         if self.busy_reads == 0 { p |= DAT0; }
         p | 1 << 16 | 0xE << 20
@@ -542,7 +543,8 @@ fn cmd12_respects_command_inhibit_and_select_still_requires_free_dat() {
     for (index, inhibit) in [(12, COMMAND_INHIBIT), (7, DATA_INHIBIT)] {
         let (mut host, _) = ready(Kind::Sdhc, Faults::default());
         let start = host.bus.seen.len();
-        if inhibit == COMMAND_INHIBIT { host.bus.command_reads = 1; } else { host.bus.awaiting_stop = true; }
+        host.bus.faults.hold_command = inhibit == COMMAND_INHIBIT;
+        host.bus.awaiting_stop = inhibit == DATA_INHIBIT;
         let command = host::Command::new(index, 0, host::Response::Busy);
         let fault = host.send(&command, host::Data::None).unwrap_err();
         assert_eq!((fault.index, fault.what), (index, What::Deadline(Stage::Command)));
