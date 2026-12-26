@@ -259,8 +259,9 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
         };
         let blocks = bytes / block.max(1);
         let busy = command.response == Response::Busy;
-        // The lines the command needs free: the command line, and the data lines for data or a busy response.
-        let inhibit = COMMAND_INHIBIT | if blocks > 0 || busy { DATA_INHIBIT } else { 0 };
+        // CMD12 can be the command that releases DAT after a multi-block transfer.
+        let stop = command.index == 12 && matches!(data, Data::None);
+        let inhibit = COMMAND_INHIBIT | if blocks > 0 || (busy && !stop) { DATA_INHIBIT } else { 0 };
         if self.poll(host::COMMAND_NS, |bus| (bus.read32(PRESENT_STATE) & inhibit == 0).then_some(())).is_none() {
             return Err(self.fault(What::Deadline(Stage::Command), command.index, command.arg));
         }
