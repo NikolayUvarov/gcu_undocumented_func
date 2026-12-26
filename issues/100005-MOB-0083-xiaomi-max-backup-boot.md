@@ -457,3 +457,12 @@ provides indirect evidence of the EL0 task. Android stays the
 default. No second jump, desktop or autonomous boot. Reported to
 PRT and KRN in c416003b6. Direct observation and a removable
 boot path remain open.
+
+### Future return observations, 2026-12-25 UTC
+
+Following 03331fe3f, the host observer v2 records a raw monotonic
+send bracket before the return. Both clocks now use the same seven
+Android readings. The [protocol](../tools/nitrogen_probe/README.md#read-the-android-return-time)
+rejects a different host boot, mixed device boots or a different log
+prefix. Previous physical results and approved windows stand. No
+new device trial authorized by this change.

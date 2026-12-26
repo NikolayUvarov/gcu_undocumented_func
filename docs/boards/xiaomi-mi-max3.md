@@ -2296,3 +2296,97 @@ For subsequent trials use CLOCK_MONOTONIC_RAW as the primary
 clock and UTC as the cross-check. Keep the same delay plus
 3.5 to 5.9 s windows. The recorded 2026-12-24 and 2026-12-25
 results retain their original primary clock.
+
+The [v2 host observer](../../tools/nitrogen_probe/README.md#read-the-android-return-time)
+pairs seven uptime readings across both clocks. A synthetic 1.4 s
+wall-clock shift between send and return gives a raw median of
+43.395 s and UTC 44.800 s with a 5 ms polling bracket
+(`python3 -B tools/nitrogen_probe/test_return_timing.py`). This is a
+host fixture for the next observation, not another handset run.
+
+### Previous console on stock Android, 2026-12-25
+
+[100005-PRT-0025](../../issues/100005-PRT-0025-a-log-that-outlives-the-restart-on-nitrogen.md).
+On the same nitrogen V12.0.1.0.QEDMIXM boot that followed the 39 s
+trial, ADB shell returned the following without elevated privileges.
+
+| Check | Observation |
+|---|---|
+| `ls -1 /proc/device-tree/reserved-memory` | 14 names as in the selected tree above (SHA-256 `549885ab…`). No ramoops node. The 1 MiB `buffer_region@94e00000` is a removed DMA pool, not evidence for the console. |
+| `ls -l /sys/bus/platform/drivers/ramoops/ramoops.0` | Bound to `devices/platform/ramoops.0`, no `of_node` there. |
+| `grep pstore /proc/mounts` and `ls /sys/fs/pstore` | Mounted, listing denied. `/proc/last_kmsg` was absent. |
+| `cat /proc/cmdline` and `cat /sys/module/ramoops/parameters/mem_size` | Neither readable by this shell. |
+
+The stock boot image (SHA-256
+`12430f5771edfc9c9bc89ee84e53db6ff1cd56fac7f6be8c782e996d37430f14`)
+does not name ramoops in its Android header. Inflate the first kernel
+gzip member (Image SHA-256
+`ec11d9330ada208038d4682063ae23900b049f47ad10bd5e69cb8f3dd0d8034c`,
+Linux 4.4.192-perf-g6859189), then the gzip data between the IKCONFIG
+markers `IKCFG_ST` and `IKCFG_ED`. The embedded command line has
+`ramoops_memreserve=4M` with `CONFIG_CMDLINE_EXTEND=y`. PSTORE,
+PSTORE_CONSOLE, PSTORE_PMSG and PSTORE_RAM are built in.
+
+The [MiCode implementation](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dc8e417a8d54d8c0893f19b97fb448d2a72b058d/fs/pstore/ram.c#L781-L822)
+(Linux, GPL-2.0) registers a platform device in code. Its parameter
+handler would reserve 4 MiB at 0xb0000000, split equally between the
+console and pmsg at 0xb0200000, with zero ECC. This explains how a
+bound driver could coexist with no node. It does not establish the
+address on the running handset or survival over a reset.
+
+The owner allowed one local `adb -s "$serial" bugreport "$private/one.zip"`
+at 17:12 UTC. Comparing the hash of `/proc/sys/kernel/random/boot_id`
+before and after matched the saved Android return. There was no
+LAST KMSG section heading in the main text in the checked formats.
+The ZIP directory contained exactly one separate previous-console
+name matching last_kmsg or console-ramoops with an optional numeric
+suffix. The checker missed the standalone member, and both the local
+copy and the handset's matching archive and dumpstate log were deleted
+without reading its contents. File metadata alone cannot establish
+that the console has bytes, which boot they belong to, or the physical
+layout. Do not infer that RAM was cleared. A later check must handle
+a standalone member before looking for an inline section. No private
+report or console bytes are retained. No address is enabled for writing.
+
+For a future authorized console, compare the early reservation with
+the driver attachment in the same member. The cited Xiaomi source at
+lines 781–813 logs the base and total size, then the record and ftrace
+sizes. Its static platform data leaves those two sizes zero. The
+attachment at lines 694–696 supplies the ECC values. The offline
+reader records whether these observations agree in order. Missing
+early text, duplicate records and conflicting values cannot establish
+agreement. These are source expectations and synthetic cases only.
+
+### Boot display cross-check, 2026-12-25
+
+On the stock nitrogen tree at index 56 (SHA-256 `549885ab…` above),
+use `fdtget -tx selected.dtb NODE PROPERTY`. Paths starting with
+`MDP` below are relative to `/soc/qcom,mdss_mdp@c900000`.
+
+| Node | Property | Hex cells |
+|---|---|---|
+| `/soc/qcom,mdss_dsi@0/qcom,mdss_dsi_ctrl0@c994000` | `qcom,dsi-pref-prim-pan` | 281 |
+| `MDP/qcom,mdss_dsi_tianma_fhd_ili7807d_video` | `phandle` | 281 |
+| Same panel | `qcom,mdss-dsi-panel-width`, `-height`, `-framerate` and `qcom,mdss-dsi-bpp` | 438, 870, 3c, 18 |
+| `MDP/qcom,mdss_fb_primary/qcom,cont-splash-memory` | `linux,contiguous-region` | 266 |
+| `/reserved-memory/splash_region@9d400000` | `phandle`, `reg` | 266, 0 9d400000 0 23ff000 |
+| MDP | `reg` | c900000 90000 c9b0000 1040 |
+| MDP | `qcom,mdss-pipe-vig-off`, `qcom,mdss-pipe-dma-off` | 5000 7000, 25000 27000 29000 |
+
+`fdtget -l selected.dtb /chosen` returned no children. The only
+properties listed by `-p` were `stdout-path` and `bootargs`.
+The preferred mode matches the Android dimensions and refresh rate.
+The panel's 24 bits per pixel do not specify the boot buffer's
+storage format, pitch, active pipe, clock state or address translation.
+
+In the same Android boot after the 39 s trial, read-only shell tests
+saw the controller, splash and continuous-memory directories under
+`/proc/device-tree`. Reads of the twelve properties above were
+unavailable. Even `stat` returned permission denied for the preferred
+panel and splash range, and for `stride`, `bits_per_pixel` and
+`virtual_size` under `/sys/class/graphics/fb0`. The local aggregate
+comparison has SHA-256
+`aaf1ce7e008d3b2648988f539feace52d3fd80e29b1c38fb744c41704ffc7e57`.
+No MMIO, display memory write, reboot or new Android report was used.
+A future probe needs evidence from the live handoff before using a
+plane. Keep the clock and overlap checks in 100005-PRT-0025.

@@ -1,9 +1,10 @@
 """Read-only timing of the return to Android after one Mi Max 3 RAM trial."""
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import statistics
@@ -28,8 +29,13 @@ def sent_time(log, day):
 
 def read_sample(query, wall=time.time, monotonic=time.monotonic):
     t0, m0 = wall(), monotonic()
-    rows = query().splitlines()
+    data = query()
     m1, t1 = monotonic(), wall()
+    return decode_sample(data, t0, t1, m1 - m0)
+
+
+def decode_sample(data, t0, t1, duration):
+    rows = data.splitlines()
     if len(rows) != 8 or rows[:3] != [DEVICE, BUILD, "1"]:
         raise ValueError("expected the enrolled MIUI build with completed Android boot")
     if rows[3] != rows[7] or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", rows[3]):
@@ -37,7 +43,7 @@ def read_sample(query, wall=time.time, monotonic=time.monotonic):
     if not re.fullmatch(r"\d+\.\d+ +\d+\.\d+", rows[4]):
         raise ValueError("unexpected uptime")
     elapsed = t1 - t0
-    if not 0 <= elapsed < 1 or not 0 <= m1 - m0 < 1 or abs(elapsed - (m1 - m0)) > 0.05:
+    if not 0 <= elapsed < 1 or not 0 <= duration < 1 or abs(elapsed - duration) > 0.05:
         raise ValueError("slow ADB reading or clock jump")
     uptime = float(rows[4].split()[0])
     if not math.isfinite(uptime) or uptime <= 0:
@@ -49,7 +55,10 @@ def read_sample(query, wall=time.time, monotonic=time.monotonic):
 
 
 def measure(query, sent, previous, sample=read_sample):
-    readings = [sample(query) for _ in range(7)]
+    return summarize([sample(query) for _ in range(7)], sent, previous)
+
+
+def summarize(readings, sent, previous):
     boots = {b for b, _, _, _ in readings}
     if len(boots) != 1 or previous in boots:
         raise ValueError("Android did not return on one new boot")
@@ -66,16 +75,99 @@ def measure(query, sent, previous, sample=read_sample):
                 firmware_reason=firmware or None, android_reason=android or None)
 
 
+def raw_seconds():
+    if not hasattr(time, "CLOCK_MONOTONIC_RAW"):
+        raise ValueError("CLOCK_MONOTONIC_RAW is required")
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW) / 1e9
+
+
+def host_epoch():
+    return hashlib.sha256(Path("/proc/sys/kernel/random/boot_id").read_bytes()).hexdigest()
+
+
+def marker(log, previous, seen, utc):
+    # Resolve midnight from the UTC observation, never from a later Android query.
+    if not 0 <= previous <= seen or not 0 <= utc < 253402214400:
+        raise ValueError("invalid observation epoch")
+    day = datetime.fromtimestamp(utc, timezone.utc).date()
+    candidates = [sent_time(log, (day + timedelta(days=d)).isoformat()) for d in (-1, 0, 1)]
+    sent = min(candidates, key=lambda x: abs(utc - x))
+    if not 0 <= seen - previous < 0.1 or not -0.01 < utc - sent < 0.1:
+        raise ValueError("late observation or stepped clock at GUEST SENT")
+    prefix = re.search(r"^.* GUEST SENT\r?$", log, re.M)
+    digest = hashlib.sha256(log[:prefix.end()].replace("\r\n", "\n").rstrip("\r").encode()).hexdigest()
+    return dict(version=2, host=host_epoch(), prefix=digest, previous=previous, raw=seen, utc=utc, sent=sent)
+
+
+def watch(log, stamp, raw=raw_seconds, wall=time.time, sleep=time.sleep):
+    if log.exists() or stamp.exists() or log == stamp:
+        raise ValueError("start with separate unused log and marker paths")
+    previous = raw()
+    deadline = previous + 240
+    print("Waiting for GUEST SENT", flush=True)
+    while (start := raw()) < deadline:
+        try:
+            data = log.read_bytes()
+        except FileNotFoundError:
+            data = b""
+        if re.search(rb"(?m)^.* GUEST SENT\r?\n", data):
+            ref = marker(data.decode(), previous, raw(), wall())
+            with open(stamp, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
+                json.dump(ref, out)
+            return
+        previous = start
+        sleep(0.005)
+    raise ValueError("no GUEST SENT within 240 s")
+
+
+def observe(query, log, ref, previous, raw=raw_seconds, wall=time.time):
+    if not isinstance(ref, dict) or ref.get("version") != 2 or ref.get("host") != host_epoch():
+        raise ValueError("need a v2 marker from this host boot")
+    if not all(type(ref.get(k)) in (float, int) and 0 <= ref[k] < 1e12 for k in ("previous", "raw", "utc", "sent")):
+        raise ValueError("invalid observer timestamps")
+    if marker(log, ref["previous"], ref["raw"], ref["utc"]) != ref:
+        raise ValueError("marker does not match this trial")
+    primary, cross, drift = [], [], []
+    last = ref["raw"]
+    for _ in range(7):
+        r0, w0 = raw(), wall()
+        if r0 < last:
+            raise ValueError("observation predates the marker or previous sample")
+        data = query()
+        w1, r1 = wall(), raw()
+        last = r1
+        # One ADB transaction supplies both midpoints and the same uptime.
+        primary.append(decode_sample(data, r0, r1, r1 - r0))
+        cross.append(decode_sample(data, w0, w1, r1 - r0))
+        drift.append((w1 - ref["utc"]) - (r1 - ref["raw"]))
+
+    return dict(primary="CLOCK_MONOTONIC_RAW", raw=summarize(primary, ref["raw"], previous),
+                utc=summarize(cross, ref["sent"], previous), drift_s=[round(min(drift), 3), round(max(drift), 3)],
+                marker_ms=round((ref["raw"] - ref["previous"]) * 1000, 3))
+
+
 def main():
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", default="adb")
-    parser.add_argument("--serial", required=True)
-    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--serial")
+    parser.add_argument("--baseline", type=Path)
     parser.add_argument("--log", type=Path)
-    parser.add_argument("--date", help="UTC date of GUEST SENT (YYYY-MM-DD)")
+    parser.add_argument("--marker", type=Path)
+    parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--date", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if bool(args.log) != bool(args.date):
-        parser.error("supply both --log and --date for a return, neither for a baseline")
+    if args.date is not None:
+        parser.error("UTC-only v1 observation retired. Start --watch with a fresh --log and --marker before the trial.")
+    if bool(args.log) != bool(args.marker):
+        parser.error("supply --log and --marker together")
+    if args.watch:
+        if not args.log or args.serial or args.baseline:
+            parser.error("--watch takes a fresh --log and --marker only")
+        watch(args.log, args.marker)
+        return
+    if not args.baseline or not args.serial:
+        parser.error("need --baseline and --serial for Android")
 
     def query():
         return subprocess.check_output([args.adb, "-s", args.serial, "shell", QUERY], text=True,
@@ -90,13 +182,13 @@ def main():
     previous = args.baseline.read_bytes()
     if len(previous) != 32:
         raise ValueError("invalid baseline")
-    sent = sent_time(args.log.read_text(), args.date)
-    print(json.dumps(measure(query, sent, previous), sort_keys=True))
+    report = observe(query, args.log.read_text(), json.loads(args.marker.read_text()), previous)
+    print(json.dumps(report, sort_keys=True))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, subprocess.SubprocessError) as error:
+    except (ValueError, OSError, OverflowError, subprocess.SubprocessError) as error:
         print(str(error) if isinstance(error, ValueError) else "Local file or ADB read failed.", file=sys.stderr)
         sys.exit(1)

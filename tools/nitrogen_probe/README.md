@@ -1064,16 +1064,32 @@ does not issue a reboot, authorize a request or send an image.
 ```sh
 umask 077
 python3 -B tools/nitrogen_probe/return_timing.py --serial "$serial" --baseline "$baseline"
-# After the separate approved trial, wait for Android to finish starting.
+# In a separate terminal, before the guest creates its log, wait for the ready message.
+python3 -B tools/nitrogen_probe/return_timing.py --watch --log "$guest_log" --marker "$marker"
+# After an independently approved trial, wait for the watcher and a complete Android boot.
 python3 -B tools/nitrogen_probe/return_timing.py --serial "$serial" --baseline "$baseline" \
-  --log "$guest_log" --date "$utc_date_of_guest_sent"
+  --log "$guest_log" --marker "$marker"
 python3 -B tools/nitrogen_probe/test_return_timing.py
 ```
 
-The guest log must have one `HH:MM:SS.sss GUEST SENT` line timed
-by the host in UTC. Record the date at send time. The result is the
-median host midpoint minus Android uptime minus send time in seconds,
-with the range and maximum ADB round trip over seven samples. Use it
+Observer v2 replaces UTC-only v1. It rejects the old `--date` option.
+Keep the baseline, log and marker private. Use new paths in the same
+WSL boot. Start the guest only after the watcher prints
+`Waiting for GUEST SENT`. It waits up to 240 s for one complete
+`HH:MM:SS.sss GUEST SENT` line in UTC. The marker binds the prefix
+through that line and resolves the date nearest to the host observation,
+including across midnight. The observed raw bracket must be under 100 ms
+and the host UTC stamp within 100 ms after the log time (less than 10 ms
+early is tolerated for clock resolution). If the marker is missing or
+stale, leave the observation open. Do not reconstruct it from file times.
+
+Each of seven ADB calls supplies one uptime for both clocks. Report the
+median midpoint minus uptime minus the reference in seconds, the range
+and maximum round trip. The primary origin is CLOCK_MONOTONIC_RAW on
+observing the line. The UTC cross-check starts at the logged send time.
+`marker_ms` is the polling bracket and `drift_s` is the range of wall
+minus raw elapsed time since observation, sampled at the end of each call.
+Keep the agreed timing windows unchanged and report both results. Use it
 only with the same phone, hub and independent observation of the trial.
 A new Android boot alone cannot distinguish a milestone from an early
 reset, a power cycle or a manual restart. A slow or inconsistent
@@ -1151,3 +1167,23 @@ only a diagnostic. The `hang` control observes a stopped tick for
 100 s. Never inject a fault on the handset. Before an owner-approved
 jump, match the reviewed package and obtain a separate foreground
 confirmation for `init` in version 5. See the [run and limits](../../docs/boards/xiaomi-mi-max3.md#first-ram-task-on-the-emulated-handset-2026-12-24-utc).
+
+## Previous Android console (100005-PRT-0025)
+
+Use `python3 -B tools/nitrogen_probe/previous_console.py LOCAL.zip` only
+on an expressly authorized local report. This offline tool collects
+nothing from the phone. It reads a single standalone previous console
+when available, otherwise it looks for the inline LAST KMSG section.
+It never extracts members or prints console text. Delete the report
+and its device copy after the check. Keep only the summary.
+
+`expected_layout` means one matching attachment line and no reported
+access denial. `reservation_lines` counts Xiaomi's early reservation
+messages in the same console. `reservation_agrees` also requires a
+unique address and size line followed by zero record and ftrace sizes
+before the attachment. A missing early line leaves this check unresolved.
+Even a matching layout and a bootloader restart line
+need independent boot identity and timing checks before inferring
+survival over the specific RAM trial. This command authorizes no write.
+Run `python3 -B tools/nitrogen_probe/test_previous_console.py` on synthetic
+archives to check selection, limits and ambiguous evidence.
