@@ -64,10 +64,10 @@ impl Easel<'_, '_> {
         for word in wrong { self.wave(word); }
         if let Some(y) = page.line { self.thin(sheet.left, sheet.top + y, sheet.wide() / 3, POINT / 2, self.paper.colour(BAR, None)); }
         if let Some(down) = sheet.number().filter(|_| numbered) {
-            let way = Way { size: NUMBER, ..Way::default() };
+            let way = Way { size: NUMBER, ..Style::body(self.set.document).way() };
             let chars: Vec<char> = format!("{}", page.number).chars().collect();
             let wide = self.fonts.set(&chars, &|_| way).1;
-            self.words(&chars, way, (sheet.width - wide) / 2, down);
+            self.words(&chars, way, (sheet.width - wide) / 2, down, INK);
         }
     }
 
@@ -84,7 +84,7 @@ impl Easel<'_, '_> {
         // Nothing of it is seen.
         if self.top + self.scale.px(y + piece.high) < 0 || self.top + self.scale.px(y) >= self.to.height as i32 { return; }
         if under { for side in &piece.sides { self.fill(left + side.x, y, side.wide, piece.high, self.paper.colour(side.colour, None)); } } else {
-            let line = match &piece.what { What::Line { text, nth, .. } => text.lines[*nth].up, _ => lead(Style::of(Kind::Body, false).size).0 };
+            let line = match &piece.what { What::Line { text, nth, .. } => text.lines[*nth].up, _ => Style::body(self.set.document).up };
             for sign in &piece.signs { self.sign(left, y + line, sign); }
         }
         match &piece.what {
@@ -105,7 +105,8 @@ impl Easel<'_, '_> {
     }
 
     fn sign(&mut self, left: i32, y: i32, sign: &Signed) {
-        let mut way = Way { size: Style::of(Kind::Body, false).size, ..Way::default() };
+        let body = Style::body(self.set.document);
+        let mut way = body.way();
         let mut up = 0;
         let chars: Vec<char> = match &sign.sign {
             Sign::Bullet(ch) => alloc::vec![*ch],
@@ -113,11 +114,11 @@ impl Easel<'_, '_> {
             Sign::Number(text) => text.chars().collect(),
             Sign::Note(text) => { (way.size, up) = (way.size * 5 / 8, way.size as i32 * PIXEL * 27 / 100); text.chars().collect() }
         };
-        self.words(&chars, way, left + sign.x, y - up);
+        self.words(&chars, way, left + sign.x, y - up, body.ink);
     }
     // Some words by themselves.
-    fn words(&mut self, chars: &[char], way: Way, x: i32, y: i32) {
-        let ink = self.paper.colour(INK, None);
+    fn words(&mut self, chars: &[char], way: Way, x: i32, y: i32, ink: u32) {
+        let ink = self.paper.colour(ink, None);
         for set in self.fonts.set(chars, &|_| way).0 { self.glyph(&set, x + set.x, y - set.up, ink); }
     }
     fn glyph(&mut self, set: &Set, x: i32, y: i32, ink: u32) {

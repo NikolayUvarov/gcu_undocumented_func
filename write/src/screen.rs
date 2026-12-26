@@ -20,7 +20,8 @@ use crate::pictures::{carried, led, Album, Part, Pictures};
 use crate::review::{Saying, Talk, Talks, REVIEW};
 use crate::settings::Settings;
 use crate::spelling::Spelling;
-use crate::{blocks, hypertext, office, pdf, writing};
+use crate::styles::{sort, SORTS};
+use crate::{blocks, hypertext, office, pdf, restyling, writing};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -55,12 +56,12 @@ const FILE: [&str; 8] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+
 const EDIT: [&str; 15] = ["Undo  Ctrl+U", "Redo  Ctrl+Y", "Cut  Ctrl+X", "Copy  Ctrl+C", "Paste  Ctrl+V", "Paste the words only", "Copy as Markdown", "Paste as Markdown", "Select all  Ctrl+A", "Find  F7", "Find next  Shift+F7", "Find before  Alt+F7", "Replace  Ctrl+F7", "Count words", "Check the spelling  Shift+F1"];
 const INSERT: [&str; 7] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  Alt+N", "Line across the page", "New page  Ctrl+Enter", "Line end  Shift+Enter"];
 const WORDS: [&str; 10] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours", "All looks  F2", "Plain again  Ctrl+Space"];
-const PARAGRAPH: [&str; 15] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Begins a page", "What the code is in"];
+const PARAGRAPH: [&str; 16] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Begins a page", "What the code is in", "How each kind looks  Shift+F2"];
 const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual"];
 const VIEW: [&str; 15] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
-const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "", "", "Save as", "Comment", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 26] = [
+const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "Styles", "", "Save as", "Comment", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
+const HELP: [&str; 27] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -69,6 +70,7 @@ const HELP: [&str; 26] = [
     "Shift+movement selects. Ctrl+Left, Right: a word. Ctrl+Home, End: the document",
     "Ctrl+B bold  Ctrl+I italic  Alt+U underlined  Alt+S struck  Alt+C code",
     "Ctrl+0 text  Ctrl+1 to Ctrl+6 headings  Ctrl+T title  F6: all kinds",
+    "Shift+F2: how all headings, quotes, code or the text itself look, changed in one place",
     "Ctrl+L bullets  Alt+L numbers  Alt+B boxes  Alt+X tick  Alt+Q quote",
     "F2: all looks and colours. Ctrl+Space: plain again",
     "Ctrl+C, Ctrl+X, Ctrl+V: copy, cut, paste. Ctrl+U undo, Ctrl+Y redo",
@@ -90,12 +92,12 @@ const HELP: [&str; 26] = [
 ];
 const KINDS: [(&str, Kind); 9] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Code, line by line", Kind::Code)];
 const MARKS: [(&str, u8); 7] = [("Bold", STRONG), ("Italic", EMPHASIS), ("Underlined", UNDERLINE), ("Struck", STRUCK), ("Code", CODE), ("Raised", RAISED), ("Lowered", LOWERED)];
-const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x80, 0x80]), ("Red", [0xC0, 0, 0]), ("Orange", [0xD0, 0x60, 0]), ("Green", [0, 0x80, 0]), ("Blue", [0, 0x40, 0xC0]), ("Violet", [0x80, 0, 0xA0]), ("Yellow", [0xFF, 0xF0, 0x60]), ("White", [0xFF, 0xFF, 0xFF])];
+pub(crate) const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x80, 0x80]), ("Red", [0xC0, 0, 0]), ("Orange", [0xD0, 0x60, 0]), ("Green", [0, 0x80, 0]), ("Blue", [0, 0x40, 0xC0]), ("Violet", [0x80, 0, 0xA0]), ("Yellow", [0xFF, 0xF0, 0x60]), ("White", [0xFF, 0xFF, 0xFF])];
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, Link, Image, Table, Looks, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
-pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, Link, Image, Table, Looks, /** How all of a kind look (258-APP-0355). */ Style(usize), Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** The kinds, and how each looks (258-APP-0355). */ Styles(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
 
@@ -190,6 +192,13 @@ struct Saving { path: String, shape: As, /** It is no file of the document's own
 enum How { Looks, Words, Markdown }
 
 fn colour_name(colour: [u8; 3]) -> String { COLOURS.iter().find(|(_, known)| *known == colour).map_or_else(|| format!("#{:02x}{:02x}{:02x}", colour[0], colour[1], colour[2]), |(name, _)| name.to_lowercase()) }
+/// The colours to choose from after `none`, and the one chosen; one without a name is the last.
+pub(crate) fn colours(colour: Option<[u8; 3]>, none: &str) -> (Vec<String>, usize) {
+    let mut names: Vec<String> = core::iter::once(none).chain(COLOURS.iter().map(|(name, _)| *name)).map(String::from).collect();
+    let at = colour.map_or(0, |colour| COLOURS.iter().position(|(_, known)| *known == colour).map_or(names.len(), |at| at + 1));
+    if at == names.len() { names.extend(colour.map(colour_name)); }
+    (names, at)
+}
 fn single(text: &str) -> String { text.chars().map(|c| if c.is_control() || c == HARD { ' ' } else { c }).collect() }
 fn letters(mut column: usize) -> String { let mut name = String::new(); loop { name.insert(0, (b'A' + (column % 26) as u8) as char); if column < 26 { return name; } column = column / 26 - 1; } }
 
@@ -280,9 +289,11 @@ impl Screen {
         out += &page;
         out += &self.talks_in_words();
         if self.editor.document.paper != Paper::default() { out += &format!(" PAPER={} MARGINS={}", self.editor.document.paper.size("x"), self.editor.document.paper.sides(",")); }
+        let changed = self.editor.document.styles.changed().count();
+        if changed > 0 { out += &format!(" STYLES={changed}"); }
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
         if self.menu.open { out += &format!(" MENU={}", ITEMS[self.menu.menu][self.menu.item]); }
-        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Talk(_) => " DIALOG=COMMENT", Dialog::Comments(..) => " DIALOG=COMMENTS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Left(..) => " DIALOG=LEFT", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED", Dialog::Spelling(..) => " DIALOG=SPELLING" }; }
+        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Styles(_) => " DIALOG=STYLES", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Talk(_) => " DIALOG=COMMENT", Dialog::Comments(..) => " DIALOG=COMMENTS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Left(..) => " DIALOG=LEFT", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED", Dialog::Spelling(..) => " DIALOG=SPELLING" }; }
         if let Some(Dialog::Spelling(asked, _)) = &self.dialog { out += &format!(" {}", asked.status()); }
         if self.asking.is_some() { out += " DIALOG=REPLACE"; }
         if let Some((good, notice)) = &self.notice { out += &format!(" {}={}", if *good { "SAID" } else { "WRONG" }, notice); }
@@ -460,7 +471,8 @@ impl Screen {
             (4, 7) => editor.indent(true),
             (4, 8..=12) => editor.align(ALIGNS[item - 8]),
             (4, 13) => editor.page(),
-            (4, _) => return self.ask(Asked::Info),
+            (4, 14) => return self.ask(Asked::Info),
+            (4, _) => { let selected = sort(editor.here()); self.dialog = Some(Dialog::Styles(ListState { selected, top: 0 })); return Outcome::Redraw; }
             (5, 1..=10) => editor.change_table([Cells::Above, Cells::Below, Cells::Before, Cells::After, Cells::RowsOut, Cells::ColumnsOut, Cells::Out, Cells::Join, Cells::Part, Cells::Head][item - 1]),
             (5, _) => editor.align_columns([Align::Left, Align::Centre, Align::Right, Align::Own][item - 11]),
             (6, 0) => { self.heads(); return Outcome::Redraw; }
@@ -482,7 +494,7 @@ impl Screen {
             (6, 12) => { self.dialog = Some(Dialog::Help); return Outcome::Redraw; }
             (6, 14) => return self.ask(Asked::Sheet),
             (7, item) => return self.review(item),
-            _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } lines.push(format!("Paper: {}", self.editor.document.paper.told())); self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
+            _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } let styles = &self.editor.document.styles; let sort = sort(self.editor.here()); lines.push(format!("{}: {}", SORTS[sort].0, styles.of(sort).told(colour_name))); lines.push(format!("Paper: {}", self.editor.document.paper.told())); self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
         };
         self.told(done)
     }
@@ -554,15 +566,10 @@ impl Screen {
                 let look = editor.look();
                 let mut form = Form::new("Looks");
                 for (name, mark) in MARKS { form = form.tick(name, editor.marked(mark)); }
-                let pick = |colour: Option<[u8; 3]>, none: &str| {
-                    let mut names: Vec<String> = core::iter::once(none).chain(COLOURS.iter().map(|(name, _)| *name)).map(String::from).collect();
-                    let at = colour.map_or(0, |colour| COLOURS.iter().position(|(_, known)| *known == colour).map_or(names.len(), |at| at + 1));
-                    if at == names.len() { names.extend(colour.map(colour_name)); }
-                    (names, at)
-                };
-                let ((inks, ink), (grounds, ground)) = (pick(look.colour, "As usual"), pick(look.behind, "None"));
+                let ((inks, ink), (grounds, ground)) = (colours(look.colour, "As usual"), colours(look.behind, "None"));
                 form.pick("Colour", inks, ink).pick("Behind it", grounds, ground)
             }
+            Asked::Style(sort) => restyling::form(&editor.document.styles, sort),
             Asked::Info => { if editor.here().kind != Kind::Code { self.say(false, "This is no code: F6 makes it so"); return Outcome::Redraw; } Form::new("Code").text("What it is written in, as rust or sh:", &editor.here().info) }
             Asked::Find | Asked::Replace => { self.asks_find(asked == Asked::Replace); return Outcome::Redraw; }
             Asked::Words(_) | Asked::Name => return Outcome::Ignored,
@@ -605,6 +612,13 @@ impl Screen {
                 })
             }
             Asked::Info => self.editor.info(form.typed(0)),
+            Asked::Style(sort) => {
+                let was = self.editor.document.styles;
+                let styles = match restyling::answered(&form, &was, sort) { Ok(styles) => styles, Err(why) => wrong!(why) };
+                let done = self.editor.restyled(styles);
+                if styles != was { self.say(true, format!("{}: {}", SORTS[sort].0, styles.of(sort).told(colour_name))); }
+                done
+            }
             Asked::Sheet => {
                 let was = self.editor.document.paper;
                 let mut paper = was;
@@ -901,7 +915,7 @@ impl Screen {
             Code::Delete => self.editor.erase(false, ctrl),
             Code::Esc => { self.editor.go(cursor, false); return Outcome::Redraw; }
             Code::F(1) => return if shift { self.command(1, 14) } else { self.command(6, 12) },
-            Code::F(2) => return self.command(3, 8),
+            Code::F(2) => return if shift { self.command(4, 15) } else { self.command(3, 8) },
             Code::F(3) => return self.command(0, 1),
             Code::F(4) => return self.command(0, if shift { 3 } else { 2 }),
             Code::F(5) => return if shift { self.command(7, 7) } else { self.command(6, if ctrl { 2 } else { 0 }) },
@@ -964,6 +978,11 @@ impl Screen {
                 Code::Enter => { let done = match KINDS[list.selected].1 { Kind::Code => self.editor.code(), kind if kind == self.editor.here().kind => Ok(()), kind => self.editor.kind(kind) }; return self.told(done); }
                 _ if closes => {}
                 _ => { list.key(key, KINDS.len(), height); self.dialog = Some(Dialog::Kinds(list)); }
+            },
+            Some(Dialog::Styles(mut list)) => match key.code() {
+                Code::Enter => return self.ask(Asked::Style(list.selected)),
+                _ if closes => {}
+                _ => { list.key(key, SORTS.len(), height); self.dialog = Some(Dialog::Styles(list)); }
             },
             Some(Dialog::Heads(heads, mut list)) => match key.code() {
                 Code::Enter => return self.go(Place { paragraph: heads[list.selected].2, at: 0 }, false),
@@ -1112,6 +1131,7 @@ impl Screen {
                 return Outcome::Redraw;
             }
             Some(Dialog::Kinds(list)) => (list, KINDS.len()),
+            Some(Dialog::Styles(list)) => (list, SORTS.len()),
             Some(Dialog::Heads(heads, list)) => (list, heads.len()),
             Some(Dialog::Comments(all, list)) => (list, all.len()),
             Some(Dialog::NotSaved(offers, list)) => (list, offers.len()),
@@ -1260,6 +1280,16 @@ impl Screen {
                 list.scroll(KINDS.len(), rows);
                 self.list = Rect::new(inner.x, inner.y, inner.w, rows);
                 for (row, (name, _)) in KINDS.iter().enumerate().skip(list.top).take(rows) { grid.text_padded(inner.x, inner.y + row - list.top, &format!(" {name}"), inner.w, if row == list.selected { theme.selected } else { theme.dialog }); }
+                None
+            }
+            Dialog::Styles(list) => {
+                let lines = restyling::list(&self.editor.document.styles, colour_name);
+                let rows = rows(lines.len(), 7);
+                let inner = dialog(grid, "How each kind looks", 90, rows + 4, theme);
+                self.foot = Buttons::foot(grid, inner, &["Change", "Close"], theme);
+                list.scroll(lines.len(), rows);
+                self.list = Rect::new(inner.x, inner.y, inner.w, rows);
+                for (row, line) in lines.iter().enumerate().skip(list.top).take(rows) { grid.text_padded(inner.x, inner.y + row - list.top, line, inner.w, if row == list.selected { theme.selected } else { theme.dialog }); }
                 None
             }
             Dialog::Heads(heads, list) => {

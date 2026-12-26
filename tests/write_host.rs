@@ -57,6 +57,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/styles.rs"]
+mod styles;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]
@@ -565,13 +567,13 @@ fn comes_back(dice: &mut Dice, seed: u64, one: &Editor, text: &str) {
     let bytes = packed::pack(&one.document, one.selected.cursor);
     let back = || packed::unpack(&bytes).unwrap_or_else(|| panic!("seed {seed}: not read"));
     let (kept, cursor) = back();
-    assert_eq!((&kept.paragraphs, &kept.things, &kept.comments, (kept.own, kept.paper), kept.last, cursor), (&one.document.paragraphs, &one.document.things, &one.document.comments, (one.document.own, one.document.paper), one.document.last, one.selected.cursor), "seed {seed}");
+    assert_eq!((&kept.paragraphs, &kept.things, &kept.comments, (kept.own, kept.paper, kept.styles), kept.last, cursor), (&one.document.paragraphs, &one.document.things, &one.document.comments, (one.document.own, one.document.paper, one.document.styles), one.document.last, one.selected.cursor), "seed {seed}");
     let wanted = writing::write(&one.document).text;
     let mut same = Editor::new(read(text));
-    let (was, said, paper) = (same.document.paragraphs.clone(), same.document.comments.clone(), same.document.paper);
+    let (was, said, paper, styles) = (same.document.paragraphs.clone(), same.document.comments.clone(), same.document.paper, same.document.styles);
     same.restore(kept, cursor);
     assert_eq!((&same.document.paragraphs, writing::write(&same.document).text, same.selected.cursor), (&one.document.paragraphs, wanted, cursor), "seed {seed}");
-    assert_eq!(same.modified(), one.document.paragraphs != was || one.document.comments != said || one.document.paper != paper, "seed {seed}");
+    assert_eq!(same.modified(), one.document.paragraphs != was || one.document.comments != said || one.document.paper != paper || one.document.styles != styles, "seed {seed}");
     same.undo(false);
     assert_eq!((&same.document.paragraphs, writing::write(&same.document).text.as_str()), (&was, text), "seed {seed}");
     let other = format!("{}\n\n[a link](x) and a note[^n0].\n\n[^n0]: Of it.\n\n- {}", if dice.roll(2) == 0 { text } else { "---\nwrite: 2\n---\n" }, words(dice, 4).replace('\n', " "));
@@ -580,7 +582,7 @@ fn comes_back(dice: &mut Dice, seed: u64, one: &Editor, text: &str) {
     let (kept, cursor) = back();
     changed.restore(kept, cursor);
     if let Err(what) = sound(&changed) { panic!("seed {seed}: {what}"); }
-    assert_eq!((changed.document.differs(&one.document), changed.document.paper), (None, one.document.paper), "seed {seed}");
+    assert_eq!((changed.document.differs(&one.document), changed.document.paper, changed.document.styles), (None, one.document.paper, one.document.styles), "seed {seed}");
     let written = writing::write(&changed.document);
     if let Some(nth) = written.lost { panic!("seed {seed} paragraph {nth}\n{}", written.text); }
     changed.undo(false);

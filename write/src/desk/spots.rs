@@ -111,9 +111,12 @@ impl Spot {
         Place { paragraph: self.paragraph, at }
     }
 
-    // How far from the line's beginning the character `at` of the paragraph is.
-    fn far(&self, text: &Text, line: &Line, sets: &[Set], at: usize, fonts: &mut Fonts) -> i32 {
+    // How far from the line's beginning the character `at` of the paragraph is; a letter that is wider than the line ends with it.
+    fn far(&self, text: &Text, line: &Line, sets: &[Set], at: usize, fonts: &mut Fonts) -> i32 { self.along(text, line, sets, at, fonts).min((self.to - self.x - line.x).max(0)) }
+    fn along(&self, text: &Text, line: &Line, sets: &[Set], at: usize, fonts: &mut Fonts) -> i32 {
         let end = |sets: &[Set]| sets.last().map_or(0, |set| set.x + set.advance);
+        // Between a letter and its accent, where something unseen is, it is after both.
+        let at = if at > line.from && at < line.to { (at..line.to).find(|&at| !mark(text.chars[at])).unwrap_or(line.to) } else { at };
         if at >= line.to {
             // The hyphen is no letter of the text, and the spaces at a line's end are not on it.
             let own = &sets[..sets.partition_point(|set| set.at < line.to - line.from)];

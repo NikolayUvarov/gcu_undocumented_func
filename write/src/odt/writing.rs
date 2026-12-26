@@ -12,7 +12,7 @@ use crate::changes::{any, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, first, put, spaced, text as written, usual, value, Attributes};
-use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG};
+use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG, UNSTYLED};
 use crate::paper::Paper;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -100,6 +100,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let mut left = fitted.left;
     if text.len() > LARGEST { leave(&mut left, LONG); }
     if let Some(what) = missing { leave(&mut left, what); }
+    if document.styles != crate::styles::Styles::default() { leave(&mut left, UNSTYLED); }
     if ours {
         let raw: BTreeSet<usize> = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).collect();
         let there: BTreeSet<usize> = document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| origin.block)).collect();

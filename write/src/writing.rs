@@ -1,7 +1,7 @@
 //! A document written as Markdown (258-APP-0338). A block that was not changed is written as it stood in the file; the others
 //! one way. What was written is read again, and told where it does not say what the document does.
 use crate::attributes::{self, Attributes};
-use crate::blocks::{self, FORMAT};
+use crate::blocks::{self, FORMAT, LOOKS};
 use crate::changes;
 use crate::comments::{braces, into_markdown, COMMENT};
 use crate::doc::*;
@@ -101,9 +101,10 @@ impl<'a> Writer<'a> {
         let mut blocks = siblings(&of.paragraphs, 0..of.paragraphs.len(), 0);
         let matter = blocks.first().filter(|_| of.paragraphs[0].kind == Kind::Matter).cloned();
         if matter.is_some() { blocks.remove(0); }
-        let stays = of.own == self.source.own && of.recording == self.source.recording && of.paper == self.source.paper;
+        let stays = of.own == self.source.own && of.recording == self.source.recording && of.paper == self.source.paper && of.styles == self.source.styles;
         let mut ours = format!("write: {FORMAT}{}", if of.recording { " recording" } else { "" });
         if of.paper != Paper::default() { ours.push(' '); ours.push_str(&of.paper.said()); }
+        for (name, words) in of.styles.said() { ours.push_str(&format!("\n{LOOKS}{name}: {words}")); }
         let begins = self.source.blocks.first().map_or(0, |block| block.whole.start);
         for block in &blocks { if let Some(at) = self.whole(&block.range) { let nths = self.defined(&self.source.blocks[at].whole); self.said[nths].fill(true); } }
         match &matter {
@@ -111,7 +112,7 @@ impl<'a> Writer<'a> {
             Some(block) => {
                 let lines: Vec<&str> = of.paragraphs[block.range.start].text().lines().collect();
                 self.line("---");
-                if of.own { self.line(&ours); }
+                if of.own { for line in ours.split('\n') { self.line(line); } }
                 for line in lines.iter().skip(1).take(lines.len().saturating_sub(2)) { self.line(line); }
                 self.line("---");
             }

@@ -56,6 +56,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | The end of a paragraph that somebody put in or took out | `[]{.paragraph-insertion …}`, `[]{.paragraph-deletion …}`, the last thing in the paragraph |
 | What is done from now on is recorded as changes | `write: 2 recording` in the first lines |
 | The paper | `write: 2 paper=Letter margins=25.4` in the first lines |
+| How a kind of paragraphs looks | `write-heading-1: size=24pt color=#c00000`, a line of its own among the first lines |
 
 ```markdown
 ::: table
@@ -97,8 +98,8 @@ and which row a table has are not recorded: a heading whose end is taken out tak
   out again it reads that they were put in.
 - A program's text and HTML have no recorded changes: their letters stand for themselves. A line across the page has no place for
   the mark of its end either: one that was put in is an ordinary line once the file is saved.
-- `recording` after the version (258-APP-0348) is `write`'s own word. Any other word there makes the version one that `write` does not
-  know, and the file is refused.
+- `recording` after the version (258-APP-0348) is `write`'s own word. A file with a word there that `write` does not know is read as
+  Markdown of another program: its first lines stay as they are, and its signs are plain text.
 
 **The paper** (258-APP-0354). A document that says nothing of it is on A4, with 25 mm at the left and 20 mm at the other sides.
 
@@ -106,12 +107,42 @@ and which row a table has are not recorded: a heading whose end is taken out tak
   the width and the height in millimetres: `paper=100x150`.
 - `margins=` is one number for all sides, or four of them: above, right, below, left, as in CSS. They are millimetres, to a tenth.
 - They stand after the version, `recording` before them. Only what is not as in a new document is written. A paper that leaves less than
-  25.4 mm for the text either way, or has a side of more than 1200 mm, is none, and the file is refused as one of a version not known.
+  25.4 mm for the text either way, or has a side of more than 1200 mm, is a word that `write` does not know.
+
+**How the kinds of paragraphs look** (258-APP-0355). There are ten kinds: `body`, `title`, `heading-1` to `heading-6`, `quote` and `code`.
+A line `write-KIND:` says how all paragraphs of one look, wherever they stand. A kind that is as in a new document has no line.
+
+```markdown
+---
+write: 2
+write-body: font=sans size=12pt align=justify first=12.5mm
+write-heading-1: size=24pt color=#c00000 new-page=yes
+---
+```
+
+| Word | Values | In a new document |
+|---|---|---|
+| `font` | `serif`, `sans`, `mono`: PT Serif, Arimo, PT Mono | `serif`; `mono` for code |
+| `size` | 2 to 200 `pt` | body 11, title 28, headings 18, 15, 13, 12, 11 and 11, code 9.5 |
+| `bold`, `italic` | `yes`, `no` | headings 1 to 5 are bold, 4 and 6 slanted |
+| `color` | `#rrggbb` | black |
+| `align` | `left`, `center`, `right`, `justify` | `left` |
+| `above`, `below` | room in `pt`, to 500 | 0 and 8; headings 18 and 6, 14 and 5, 12 and 4, 10 and 3, 8 and 3, 8 and 3 |
+| `line` | a part of what the letters need (`120%`), `14pt` exactly, or `14pt+` for no less | `108%` |
+| `left`, `right`, `first` | how far the lines, and the first one more, are set in, in `mm`: to 300, and 100 for the first, which may stand out (`first=-5mm`) | 0 |
+| `new-page` | `yes`, `no`: each begins a page | `no` |
+
+- **What a kind does not say is as the body has it.** In a new document that is all of a quote; of the title and the headings the font,
+  the colour and the line, and the size of headings 5 and 6; the colour of code. So another font of the body is that of the headings too, until they say
+  their own. A kind that has something of its own in a new document says `body` as the value to have the body's: `size=body`.
+- How a heading, the title or code stands and how far it is set in is its own, whatever the body's is.
+- What a paragraph or its words say themselves comes first: `{align=left}`, a word's colour.
+- A line with a kind, a word or a value that `write` does not know makes the file one of another program, as above.
 
 The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's
 [bracketed spans](https://pandoc.org/MANUAL.html#divs-and-spans), and a reader without them shows them beside the words.
 
-**A document becomes one of ours by itself** when it is given a look Markdown has no signs for, or another paper: `write: 2` is added at its next
+**A document becomes one of ours by itself** when it is given a look Markdown has no signs for, another paper, or a kind of paragraphs that looks otherwise: `write: 2` is added at its next
 save, and what stood in it as text and would now mean something gets a `\`.
 
 ## 3. A document in memory

@@ -26,12 +26,14 @@ const OWN: usize = 16 << 20;
 pub struct Typeface { pub family: u32, pub weight: u16, pub slanted: bool }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Face { #[default] Plain, Italic, Bold, BoldItalic, Mono }
+pub enum Face { #[default] Plain, Italic, Bold, BoldItalic, Mono, /** Letters without serifs. */ Sans, SansItalic, SansBold, SansBoldItalic }
 
 impl Face {
-    pub fn bold(self) -> Self { match self { Face::Plain => Face::Bold, Face::Italic => Face::BoldItalic, other => other } }
+    pub fn bold(self) -> Self { match self { Face::Plain => Face::Bold, Face::Italic => Face::BoldItalic, Face::Sans => Face::SansBold, Face::SansItalic => Face::SansBoldItalic, other => other } }
     /// Slanted, or upright among what is slanted.
-    pub fn slanted(self) -> Self { match self { Face::Plain => Face::Italic, Face::Italic => Face::Plain, Face::Bold => Face::BoldItalic, Face::BoldItalic => Face::Bold, Face::Mono => Face::Mono } }
+    pub fn slanted(self) -> Self { match self { Face::Plain => Face::Italic, Face::Italic => Face::Plain, Face::Bold => Face::BoldItalic, Face::BoldItalic => Face::Bold, Face::Mono => Face::Mono, Face::Sans => Face::SansItalic, Face::SansItalic => Face::Sans, Face::SansBold => Face::SansBoldItalic, Face::SansBoldItalic => Face::SansBold } }
+    fn is_bold(self) -> bool { matches!(self, Face::Bold | Face::BoldItalic | Face::SansBold | Face::SansBoldItalic) }
+    fn is_slanted(self) -> bool { matches!(self, Face::Italic | Face::BoldItalic | Face::SansItalic | Face::SansBoldItalic) }
 }
 
 /// How a character is set: its font, and the height of an em in pixels.
@@ -41,7 +43,10 @@ pub struct Way { pub face: Face, pub size: u16, /** Of the book's own fonts, 0 f
 /// Letters: those of a font by its number, ours before the book's; made slanted or bold where the font has none that are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Letters { pub font: u8, pub leant: bool, pub heavy: bool }
-impl Letters { fn ours(face: Face) -> Self { Self { font: face as u8, leant: false, heavy: false } } }
+impl Letters {
+    // Arimo has no slanted letters here: they are leant.
+    fn ours(face: Face) -> Self { if face as u8 >= SANS { Self { font: SANS + u8::from(face.is_bold()), leant: face.is_slanted(), heavy: false } } else { Self { font: face as u8, leant: false, heavy: false } } }
+}
 /// Arimo's number, the bold one's after it.
 const SANS: u8 = Face::Mono as u8 + 1;
 
@@ -118,7 +123,7 @@ impl Fonts {
         self.files = all.iter().map(|&face| (face, State::Unread)).collect();
         for one in all {
             for face in [Face::Plain, Face::Italic, Face::Bold, Face::BoldItalic, Face::Mono] {
-                let (slanted, bold) = (matches!(face, Face::Italic | Face::BoldItalic), matches!(face, Face::Bold | Face::BoldItalic));
+                let (slanted, bold) = (face.is_slanted(), face.is_bold());
                 let mut order: Vec<usize> = (0..all.len()).filter(|&nth| all[nth].family == one.family).collect();
                 order.sort_by_key(|&nth| (all[nth].slanted != slanted, far(all[nth].weight, bold)));
                 self.order.insert((one.family, face), order.into_iter().map(|nth| (nth, slanted && !all[nth].slanted, bold && all[nth].weight < 600)).collect());
@@ -168,13 +173,13 @@ impl Fonts {
             let ch = if ch == '\u{A0}' && !has(ch) { ' ' } else { ch };
             if has(ch) || unseen(ch) { return Some((Letters { font, leant, heavy: heavy && !way.title }, ch)); }
         }
-        (self.has(way.face as u8, ch) || unseen(ch)).then(|| (Letters::ours(way.face), ch))
+        let ours = Letters::ours(way.face);
+        (self.has(ours.font, ch) || unseen(ch)).then_some((ours, ch))
     }
 
     // The letters of what the face has not: those of a program, or of Arimo, which has Greek and Hebrew.
     fn other(&self, ch: char, face: Face) -> Option<Letters> {
-        let bold = matches!(face, Face::Bold | Face::BoldItalic) as u8;
-        let leant = matches!(face, Face::Italic | Face::BoldItalic);
+        let (bold, leant) = (u8::from(face.is_bold()), face.is_slanted());
         [(Face::Mono as u8, false), (SANS + bold, leant), (SANS, leant)].into_iter().find(|&(font, _)| self.has(font, ch)).map(|(font, leant)| Letters { font, leant, heavy: false })
     }
 

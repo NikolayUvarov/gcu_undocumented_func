@@ -3,12 +3,13 @@
 use crate::doc::*;
 use crate::editing::Place;
 use crate::paper::Paper;
+use crate::styles::{Font, Line, Says, Styles, FONTS, SORTS};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 6;
+pub const FORM: u32 = 7;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -17,12 +18,23 @@ fn align(align: Align) -> u8 { match align { Align::Own => 0, Align::Left => 1, 
 fn aligned(n: u8) -> Option<Align> { [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both].get(usize::from(n)).copied() }
 
 pub(crate) fn papered(out: &mut Vec<u8>, paper: &Paper) { for n in [paper.wide, paper.high].into_iter().chain(paper.margins) { number(out, u64::from(n)); } }
+/// What each kind says: the fields there are, and then what they say.
+pub(crate) fn styled(out: &mut Vec<u8>, styles: &Styles) {
+    let signed = |n: i16| (i32::from(n) + 32_768) as u32;
+    for says in &styles.all {
+        let line = says.line.map(|line| match line { Line::Part(n) => u32::from(n) * 3, Line::Least(n) => u32::from(n) * 3 + 1, Line::Exact(n) => u32::from(n) * 3 + 2 });
+        let all: [Option<u32>; 13] = [says.font.map(|font| font as u32), says.size.map(u32::from), says.bold.map(u32::from), says.italic.map(u32::from), says.colour.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])), says.align.map(|one| u32::from(align(one))), says.above.map(u32::from), says.below.map(u32::from), line, says.left.map(signed), says.right.map(signed), says.first.map(signed), says.page.map(u32::from)];
+        number(out, all.iter().enumerate().fold(0, |there, (nth, one)| there | u64::from(one.is_some()) << nth));
+        for one in all.into_iter().flatten() { number(out, u64::from(one)); }
+    }
+}
 
 /// The document and where the cursor is.
 pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
     let mut out = Vec::with_capacity(document.paragraphs.iter().map(|p| p.rich.text.len() + 24).sum());
     out.push(u8::from(document.own) | u8::from(document.recording) << 1);
     papered(&mut out, &document.paper);
+    styled(&mut out, &document.styles);
     for n in [document.last as usize, cursor.paragraph, cursor.at, document.things.len()] { number(&mut out, n as u64); }
     for thing in &document.things {
         match thing {
@@ -96,6 +108,21 @@ impl<'a> Reader<'a> {
     // How many of something there are, of which each takes so many bytes at least.
     pub fn count(&mut self, bytes: usize) -> Option<usize> { self.small().filter(|count| *count <= self.bytes.len() / bytes) }
     pub fn paper(&mut self) -> Option<Paper> { Paper { wide: self.small()?, high: self.small()?, margins: [self.small()?, self.small()?, self.small()?, self.small()?] }.sound() }
+    pub fn styles(&mut self) -> Option<Styles> {
+        let mut styles = Styles::default();
+        for says in styles.all.iter_mut().take(SORTS.len()) {
+            let there = self.number().filter(|there| there >> 13 == 0)?;
+            let mut all = [None; 13];
+            for (nth, one) in all.iter_mut().enumerate() { if there >> nth & 1 > 0 { *one = Some(self.small::<u32>()?); } }
+            fn put<T>(one: Option<u32>, made: impl Fn(u32) -> Option<T>) -> Option<Option<T>> { Some(match one { Some(n) => Some(made(n)?), None => None }) }
+            let (yes, short) = (|n: u32| (n < 2).then_some(n == 1), |n: u32| u16::try_from(n).ok());
+            let signed = |n: u32| i16::try_from(i64::from(n) - 32_768).ok();
+            let line = |n: u32| { let high = short(n / 3)?; Some([Line::Part(high), Line::Least(high), Line::Exact(high)][n as usize % 3]) };
+            let [font, size, bold, italic, colour, align, above, below, high, left, right, first, page] = all;
+            *says = Says { font: put(font, |n| FONTS.get(n as usize).map(|(font, ..)| *font as Font))?, size: put(size, short)?, bold: put(bold, yes)?, italic: put(italic, yes)?, colour: put(colour, |n| match n.to_be_bytes() { [0, r, g, b] => Some([r, g, b]), _ => None })?, align: put(align, |n| aligned(u8::try_from(n).ok()?))?, above: put(above, short)?, below: put(below, short)?, line: put(high, line)?, left: put(left, signed)?, right: put(right, signed)?, first: put(first, signed)?, page: put(page, yes)? };
+        }
+        styles.sound()
+    }
     pub fn text(&mut self) -> Option<String> {
         let len = self.count(1)?;
         let (text, rest) = self.bytes.split_at(len);
@@ -111,7 +138,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     let mut from = Reader { bytes };
     let first = from.byte().filter(|&first| first < 4)?;
     let (own, recording) = (first & 1 > 0, first & 2 > 0);
-    let paper = from.paper()?;
+    let (paper, styles) = (from.paper()?, from.styles()?);
     let (last, cursor, count) = (from.small()?, Place { paragraph: from.small()?, at: from.small()? }, from.count(2)?);
     let mut things = Vec::with_capacity(count);
     for _ in 0..count {
@@ -179,5 +206,5 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
         paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, info, origin, face, end });
     }
     if !from.bytes.is_empty() || !paragraphs.get(cursor.paragraph).is_some_and(|p: &Paragraph| p.text().is_char_boundary(cursor.at)) { return None; }
-    Some((Document { paragraphs, things, own, recording, paper, last, containers, originals, comments, ..Document::default() }, cursor))
+    Some((Document { paragraphs, things, own, recording, paper, styles, last, containers, originals, comments, ..Document::default() }, cursor))
 }

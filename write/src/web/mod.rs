@@ -73,7 +73,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     for paragraph in &mut paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); }
     document.paragraphs = paragraphs;
     document.source.page = true;
-    if walk.exact { document.paper = crate::hypertext::paper(text).unwrap_or_default(); }
+    if walk.exact { (document.paper, document.styles) = (crate::hypertext::paper(text).unwrap_or_default(), crate::hypertext::styles(text)); }
 
     // Pictures within the page get names as those of another document have.
     let mut met: BTreeSet<String> = document.things.iter().filter_map(|thing| match thing { Thing::Image { from, .. } => Some(from.to_ascii_lowercase()), _ => None }).collect();

@@ -93,7 +93,8 @@ The rules are those of `.odt` files:
 A new file has the document's paper, Calibri at 11 points, and styles under the names Word gives its own.
 
 A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
-opened.
+opened. How a kind of paragraphs was made to look in `write` (258-APP-0355) is not written into the file yet, which is told before the
+save.
 
 ## 3. Saving
 

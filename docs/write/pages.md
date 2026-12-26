@@ -15,6 +15,9 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   them to where the cells are left clear. Nothing is drawn while nothing changed.
 - **The sheets are as large as the document says** (258-APP-0354): the size, the orientation and the four margins are its own. In the
   menu View, "The paper and its margins" changes them.
+- **How each kind of paragraphs looks** (258-APP-0355) is the document's own too: letters, size, colour, lines and the room around
+  them, for the body, the title, six headings, quotes and code. In the menu Paragraph, "How each kind looks" changes one of
+  them, and all pages are set anew ([format.md](format.md), section 2).
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
 - **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.
@@ -57,14 +60,15 @@ A long document has thousands of pages, and a key may change where each of them 
 
 ## 5. What it does not have
 
-- **Rulers.** The document has no indents and no tab stops of its own, so there is nothing a ruler could move.
+- **Rulers.** How far a kind of paragraphs is set in is a number in its dialog. A single paragraph has no indents and no tab stops of
+  its own, so there is nothing a ruler could move.
 - **An endless sheet** without pages. The text view is one.
-- Pictures beside the text, fonts to choose, sheets of two sizes in one document: the pages have none of them.
+- Pictures beside the text, a font or a size for single words, sheets of two sizes in one document: the pages have none of them.
 
 ## 6. How it is checked
 
 - **On the host,** with documents of dice:
-  - the cursor is where a press on it puts it;
+  - the cursor is where a press on it puts it, with letters of any kind's size, larger than the page too;
   - moves go over all lines, down and up;
   - the line under an unknown word is as wide as the word;
   - pages made after changes are those of a document set anew;
