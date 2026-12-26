@@ -1,0 +1,167 @@
+//! Retry real VFS cache writes with a failing block device, including the drive's own flush (100005-MOB-0094).
+#![allow(dead_code)]
+extern crate alloc;
+extern crate self as mind;
+
+#[path = "../libmind/src/sha256.rs"] mod sha256;
+#[path = "../vfs_server/src/fat.rs"] mod fat;
+#[path = "../vfs_server/src/disk.rs"] mod disk;
+use disk::{Disk, Io};
+use fat::{Sectors, SECTOR};
+use std::{cell::RefCell, rc::Rc};
+
+mod abi { pub const BLOCK_MAX_SECTORS: usize = 128; }
+mod idl { pub mod codec { #[derive(Default)] pub struct Text<const N: usize>; } }
+mod sys {
+    #[derive(Debug, PartialEq)] pub enum Error { Invalid, NotFound, Peer }
+    pub type Result<T> = core::result::Result<T, Error>;
+}
+mod mem {
+    pub struct Pages(Vec<u8>);
+    impl Pages {
+        pub fn new(size: usize) -> Option<Self> { Some(Self(vec![0; size])) }
+        pub fn as_slice(&self) -> &[u8] { &self.0 }
+        pub fn as_mut_slice(&mut self) -> &mut [u8] { &mut self.0 }
+    }
+}
+mod time {
+    use std::cell::Cell;
+    thread_local! { static NOW: Cell<usize> = const { Cell::new(1) }; }
+    pub fn uptime_ms() -> usize { NOW.get() }
+    pub fn sleep(ms: usize) { NOW.set(NOW.get() + ms); }
+}
+pub use std::println;
+fn device_name(_: usize) -> &'static str { "test" }
+
+#[derive(Default)]
+struct Trace {
+    writes: Vec<(u64, Vec<u8>)>,
+    flushes: usize,
+    fail_write: Option<u64>,
+    slow: bool,
+    fail_flush: bool,
+    changed: bool,
+}
+
+mod block {
+    use super::{Rc, RefCell, Trace, SECTOR, sys::{Error, Result}, idl::codec::Text};
+    pub const MODEL_MAX: usize = 40;
+    pub struct Device(pub Rc<RefCell<Trace>>, pub Vec<u8>);
+    impl Device {
+        pub fn check_returns(&mut self) {}
+        pub fn returned(&self) -> bool { false }
+        pub fn reattach(&mut self) -> Result<()> { Ok(()) }
+        pub fn kind(&self) -> usize { 1 }
+        pub fn model(&self) -> Text<MODEL_MAX> { Text }
+        pub fn read_only(&self) -> bool { false }
+        pub fn sectors(&self) -> u64 { (self.1.len() / SECTOR) as u64 }
+        pub fn read(&mut self, at: u64, n: usize) -> Result<&[u8]> {
+            if self.0.borrow().changed { self.1[0] = 1; }
+            self.1.get(at as usize * SECTOR..(at as usize + n) * SECTOR).ok_or(Error::Invalid)
+        }
+        pub fn write(&mut self, at: u64, data: &[u8]) -> Result<usize> {
+            let mut trace = self.0.borrow_mut();
+            if trace.fail_write == Some(at) {
+                if trace.slow { crate::time::sleep(1_100); }
+                return Err(Error::Peer);
+            }
+            let start = at as usize * SECTOR;
+            let n = data.len().min(self.1.len().saturating_sub(start));
+            if n == 0 { return Err(Error::Invalid); }
+            self.1[start..start + n].copy_from_slice(&data[..n]);
+            trace.writes.push((at, data[..n].to_vec()));
+            Ok(n / SECTOR)
+        }
+        pub fn flush(&mut self) -> Result<()> {
+            let mut trace = self.0.borrow_mut();
+            trace.flushes += 1;
+            if trace.fail_flush { Err(Error::Peer) } else { Ok(()) }
+        }
+    }
+}
+
+fn full() -> (Disk, Rc<RefCell<Trace>>) {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let dev = block::Device(trace.clone(), vec![0; 256 * SECTOR]);
+    let mut disk = Disk::new(Io::Whole(dev)).unwrap();
+    disk.mounted();
+    for n in 1..=64 { assert!(disk.write(n, &[n as u8; SECTOR])); }
+    trace.borrow_mut().fail_write = Some(1);
+    (disk, trace)
+}
+
+#[test]
+fn failed_eviction_keeps_the_old_line_and_the_first_good_flush_reaches_the_drive() {
+    let (mut disk, trace) = full();
+    let next = [65; SECTOR];
+    assert!(!disk.write(65, &next));
+    assert!(!disk.flush());
+    assert_eq!(trace.borrow().flushes, 0);
+    let mut old = [0; SECTOR];
+    assert!(disk.read(1, &mut old));
+    assert_eq!(old, [1; SECTOR]);
+    trace.borrow_mut().fail_write = None;
+    assert!(disk.flush());
+    assert_eq!(trace.borrow().flushes, 1);
+    let original: Vec<u8> = (1..=64).flat_map(|n| [n; SECTOR]).collect();
+    assert_eq!(trace.borrow().writes, [(1, original)]);
+    assert!(disk.write(65, &next));
+    assert!(disk.flush());
+    assert_eq!(trace.borrow().writes[1], (65, next.to_vec()));
+}
+
+#[test]
+fn read_miss_does_not_poison_the_next_flush_after_a_quiet_interval() {
+    let (mut disk, trace) = full();
+    trace.borrow_mut().slow = true;
+    assert!(!disk.read(100, &mut [0; SECTOR]));
+    trace.borrow_mut().fail_write = None;
+    assert!(!disk.flush());
+    assert!(trace.borrow().writes.is_empty());
+    time::sleep(10_001);
+    assert!(disk.flush());
+    assert_eq!(trace.borrow().flushes, 1);
+    assert_eq!(trace.borrow().writes[0].1.len(), 64 * SECTOR);
+}
+
+#[test]
+fn a_new_medium_never_receives_retained_lines() {
+    let (mut disk, trace) = full();
+    trace.borrow_mut().slow = true;
+    assert!(!disk.write(65, &[65; SECTOR]));
+    trace.borrow_mut().fail_write = None;
+    trace.borrow_mut().changed = true;
+    time::sleep(10_001);
+    assert!(!disk.flush());
+    assert!(!disk.flush());
+    assert!(trace.borrow().writes.is_empty());
+    assert!(!disk.write(66, &[66; SECTOR]));
+}
+
+#[test]
+fn a_new_device_flush_error_is_observed_without_rewriting_the_run() {
+    let (mut disk, trace) = full();
+    assert!(!disk.write(65, &[65; SECTOR]));
+    trace.borrow_mut().fail_write = None;
+    trace.borrow_mut().fail_flush = true;
+    assert!(!disk.flush());
+    assert_eq!(trace.borrow().flushes, 1);
+    trace.borrow_mut().fail_flush = false;
+    assert!(disk.flush());
+    assert_eq!(trace.borrow().flushes, 2);
+    assert_eq!(trace.borrow().writes.len(), 1);
+}
+
+#[test]
+fn a_truly_lost_sector_still_fails_the_next_flush() {
+    for lba in [256, 257] {
+        let (mut disk, trace) = full();
+        trace.borrow_mut().fail_write = None;
+        assert!(disk.flush());
+        assert!(disk.write(255, &[42; SECTOR]));
+        assert!(disk.write(lba, &[43; SECTOR]));
+        assert!(!disk.flush());
+        assert!(disk.flush());
+        assert_eq!(trace.borrow().writes.last(), Some(&(255, vec![42; SECTOR])));
+    }
+}
