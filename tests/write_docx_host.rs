@@ -58,6 +58,8 @@ mod clip;
 mod comments;
 #[path = "../write/src/containers.rs"]
 mod containers;
+#[path = "../write/src/paper.rs"]
+mod paper;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]
@@ -312,7 +314,7 @@ fn a_picture_is_as_large_as_it_is() {
     let xml = part(&written.bytes, "word/document.xml");
     // An inch, half of the text's 6.496 inches, and four inches.
     let sizes: Vec<&str> = xml.match_indices("<wp:extent ").map(|(at, _)| { let tag = &xml[at + 11..]; &tag[..tag.find("/>").unwrap()] }).collect();
-    assert_eq!(sizes, ["cx=\"914400\" cy=\"457200\"", "cx=\"2969895\" cy=\"1484947\"", "cx=\"3657600\" cy=\"2743200\""]);
+    assert_eq!(sizes, ["cx=\"914400\" cy=\"457200\"", "cx=\"2970000\" cy=\"1485000\"", "cx=\"3657600\" cy=\"2743200\""]);
     assert!(written.lost.is_none());
 }
 

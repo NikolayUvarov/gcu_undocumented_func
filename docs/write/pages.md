@@ -13,6 +13,8 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
   (this is how it begins), the sheet as wide as the screen, or a whole sheet.
 - **Menus, dialogs and the lines above and below stay cells** of the screen's font. The program draws the pages into memory and copies
   them to where the cells are left clear. Nothing is drawn while nothing changed.
+- **The sheets are as large as the document says** (258-APP-0354): the size, the orientation and the four margins are its own. In the
+  menu View, "The paper and its margins" changes them.
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
 - **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.
@@ -57,7 +59,7 @@ A long document has thousands of pages, and a key may change where each of them 
 
 - **Rulers.** The document has no indents and no tab stops of its own, so there is nothing a ruler could move.
 - **An endless sheet** without pages. The text view is one.
-- Pictures beside the text, the document's own sheet and margins, fonts to choose: the pages have none of them.
+- Pictures beside the text, fonts to choose, sheets of two sizes in one document: the pages have none of them.
 
 ## 6. How it is checked
 

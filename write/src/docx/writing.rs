@@ -10,6 +10,7 @@ use crate::comments::{gathered, COMMENT};
 use crate::doc::*;
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
 use crate::office::{among, fitted_beside, heads, spoken, Fitted, Written, BOXES, LARGEST, LONG};
+use crate::paper::Paper;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -83,7 +84,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let pictures = Pictures::of(document, Format::Docx, &folder, &texts.all, &|id, from| document.originals.get(&id).is_some_and(|raw| around.relations.iter().any(|part| matches!(image(raw, part), Some(Thing::Image { from: old, .. }) if old == from))), load);
     if !pictures.fits() { return Err(ROOMLESS); }
     let heads = Heads::new(old.as_ref());
-    let sizes = Sizes { put: &pictures, heads: &heads, load, text: texts.width as f32 / 1440.0 };
+    let sizes = Sizes { put: &pictures, heads: &heads, load, text: document.paper.text(), turned: document.paper.text() != document.source.paper.text() };
     let mut fitted = fitted_beside(document, Format::Docx, &around.comments, &pictures.names);
     let mut leads = Leads::new(&around.relations, texts.strict);
     carried(&mut fitted, &around, &mut leads);
@@ -102,7 +103,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let (content, parts, leads, styled, numbered, lost) = loop {
         let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, part: 0, way: Way::Kept, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0 };
         // A text nobody changed is the file's own as a whole.
-        let same = ours && groups.iter().all(|group| group.way == Way::Raw) && {
+        let same = ours && document.paper == document.source.paper && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
             let mut blocks: Vec<usize> = groups.iter().map(|group| group.block).collect();
             blocks[groups.iter().take_while(|group| group.note == 0).count()..].sort_unstable();
@@ -293,6 +294,8 @@ impl<'a> Writer<'a> {
         let source = &document.source;
         let ours = !texts.all.is_empty();
         let (head, tail) = if ours { (&source.text[source.ahead[0].clone()], &source.text[source.ahead[1].clone()]) } else { (blank::HEAD, blank::TAIL) };
+        let papered = super::section::papered(tail, &if ours { source.paper } else { Paper::default() }, &document.paper);
+        let tail = papered.as_deref().unwrap_or(tail);
         let spaces = spaces(texts.strict);
         // What the file has keeps the names it has: more of them are for what is written anew.
         let anew = |part: usize| !ours || groups.iter().any(|group| group.way != Way::Raw && if group.note == 0 { part == 0 } else { part != 0 });
@@ -576,7 +579,7 @@ impl<'a> Writer<'a> {
         let wide: Vec<u32> = children(grid).iter().filter(|(name, _)| *name == "w:gridCol").map(|(_, whole)| first(whole).and_then(|tag| said(&tag, "w")?.parse().ok()).unwrap_or(0)).collect();
         let same = wide.len() == usize::from(columns);
         if same { let _ = write!(self.out, "<w:tblGrid>{grid}</w:tblGrid>"); } else {
-            let whole = Some(wide.iter().fold(0u32, |all, one| all.saturating_add(*one))).filter(|whole| (500..=100_000).contains(whole)).unwrap_or(self.texts.width);
+            let whole = Some(wide.iter().fold(0u32, |all, one| all.saturating_add(*one))).filter(|whole| (500..=100_000).contains(whole)).unwrap_or((self.document.paper.text() * 1440.0) as u32);
             self.out.push_str("<w:tblGrid>");
             for _ in 0..columns { let _ = write!(self.out, "<w:gridCol w:w=\"{}\"/>", (whole / u32::from(columns)).max(1)); }
             self.out.push_str("</w:tblGrid>");

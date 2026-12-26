@@ -55,6 +55,7 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | Words that somebody put in or took out | `[words]{.insertion author="Ann" date="2026-12-26T10:00:00"}`, `[words]{.deletion …}`, one within the other for both |
 | The end of a paragraph that somebody put in or took out | `[]{.paragraph-insertion …}`, `[]{.paragraph-deletion …}`, the last thing in the paragraph |
 | What is done from now on is recorded as changes | `write: 2 recording` in the first lines |
+| The paper | `write: 2 paper=Letter margins=25.4` in the first lines |
 
 ```markdown
 ::: table
@@ -99,10 +100,18 @@ and which row a table has are not recorded: a heading whose end is taken out tak
 - `recording` after the version (258-APP-0348) is `write`'s own word. Any other word there makes the version one that `write` does not
   know, and the file is refused.
 
+**The paper** (258-APP-0354). A document that says nothing of it is on A4, with 25 mm at the left and 20 mm at the other sides.
+
+- `paper=` is a name (`A3`, `A4`, `A5`, `A6`, `B5`, `Letter`, `Legal`, `Tabloid`), with `-landscape` after it for one on its side, or
+  the width and the height in millimetres: `paper=100x150`.
+- `margins=` is one number for all sides, or four of them: above, right, below, left, as in CSS. They are millimetres, to a tenth.
+- They stand after the version, `recording` before them. Only what is not as in a new document is written. A paper that leaves less than
+  25.4 mm for the text either way, or has a side of more than 1200 mm, is none, and the file is refused as one of a version not known.
+
 The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's
 [bracketed spans](https://pandoc.org/MANUAL.html#divs-and-spans), and a reader without them shows them beside the words.
 
-**A document becomes one of ours by itself** when it is given a look Markdown has no signs for: `write: 2` is added at its next
+**A document becomes one of ours by itself** when it is given a look Markdown has no signs for, or another paper: `write: 2` is added at its next
 save, and what stood in it as text and would now mean something gets a `\`.
 
 ## 3. A document in memory

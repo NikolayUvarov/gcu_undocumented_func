@@ -76,6 +76,18 @@ Made and looked at with LibreOffice 24.2.7, turned into PDF (2026-12-26, [258-AP
 - **TIFF, WebP, SVG and BMP** in `Pictures/`, named in the manifest with their kinds, are shown like PNG, JPEG and GIF.
 - **A file's name with a link and one with a picture inside look alike:** `xlink:href="Pictures/a.png"` is a part of the archive, `../a.png` a file beside it.
 
+## The sheet and its margins
+
+Measured on the 362 sample files and with LibreOffice 24.2.7, whose PDF files were measured by `pdfinfo` and `pdftotext -bbox` (2026-12-26, [258-APP-0354](../issues-done/258-APP-0354-the-documents-own-paper.done)):
+
+- **Where it is said:** a paragraph's style names a kind of pages (`style:master-page-name`), that names a layout (`style:page-layout-name`), and the layout has the size and the margins. A text that names none is on the first `style:master-page`, which is `Standard` in 361 files. 338 files have one kind of pages; in 116 a style names one.
+- **Two kinds of pages may share a layout,** and only one of them have a footer (docutils writes so). So the same margins leave another room for the text on each.
+- **Sizes and margins met:** A4 as 20.999 × 29.699 cm in 177 files, Letter in 113, A4 as 21 × 29.7 cm in 46. Margins of 2 cm on all sides in 310. 32 files have a header, 38 a footer, one has columns.
+- **A header takes room within the margins.** With a margin of 20 mm above, the text begins at 20.2 mm without a header; at 30.0 mm with one of a line of 12 points and `fo:min-height="0cm"`, `fo:margin-bottom="0.499cm"` (the line is 4.9 mm high); at 34.9 mm with two lines; at 25.2 mm if the header says neither.
+- **`fo:min-height` includes the space beside the text:** with 3 cm and 0.499 cm it begins at 50.2 mm, 30 mm below the margin. `svg:height` does the same.
+- **`fo:margin` beside `fo:margin-left`:** of `fo:margin="30mm" fo:margin-left="10mm"` LibreOffice takes 30 mm at the left, and nothing of it above.
+- **Checked:** the size that `write` reads is that of LibreOffice's pages for all 31 papers that the files have (one file gave no PDF). 181 files whose paper `write` changed to 200 × 260 mm have such pages in 178 of LibreOffice's PDF files; two have a page of another kind besides, and one gives none.
+
 ## Pandoc
 
 - It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.

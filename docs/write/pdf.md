@@ -13,8 +13,8 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 `write/src/pages` knows nothing of PDF: it puts a document on sheets, in parts of a point. The screen shows the same pages
 ([pages.md](pages.md)).
 
-- **The sheet** is A4 with the margins of a new `.docx` file: 25 mm at the left, 20 mm at the other sides. A document's own sheet and
-  margins are not taken yet.
+- **The sheet** is the document's own (258-APP-0354), with its margins. If the document says none, it is A4 with 25 mm at the left and 20 mm at
+  the other sides, as a new `.docx` file has.
 - **The fonts** are PT Serif at 11 points for the text and PT Mono at 9.5 for programs. Letters they do not have come from Arimo, and
   the rest from the screen's font.
 - **Lines** go on until a word has no room (`mind::breaking`). In a paragraph whose both sides are even, they are chosen for the
@@ -23,7 +23,10 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
   that is higher than a third of a page is parted. The table's head stands on each of its pages.
 - **Notes** stand at the foot of the page that names them first, under a short line. A long one goes on over leaf.
 - **What stands together:** a heading with what follows it, and the first two and the last two lines of a paragraph.
-- **A page's number** is at its foot, if there are two pages or more.
+- **A page's number** is at its foot, if there are two pages or more, in the middle of the margin there. A margin below of less than 18
+  points (6.4 mm) has no room for it, and there is none.
+- **What no page has room for** does not run off it: a table's head is left out on a page where the row after it would find no room, and
+  a row in a note may take the whole page.
 
 ## 2. What is in the file
 

@@ -2,6 +2,7 @@
 use crate::changes::clean;
 use crate::doc::*;
 use crate::layers::{steps, Layer, Step};
+use crate::paper::{numbers, Paper};
 use alloc::format;
 use crate::pictures::within;
 use alloc::string::String;
@@ -223,13 +224,24 @@ fn side(align: Align) -> Option<&'static str> { match align { Align::Own => None
 
 const STYLE: &str = "body{max-width:46em;margin:2em auto;padding:0 1em;font-family:serif;line-height:1.5}h1,h2,h3,h4,h5,h6{line-height:1.2}.title{font-size:2.2em;text-align:center}pre,code{font-family:monospace}pre{overflow-x:auto;background:#f4f4f4;padding:.6em}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.9em}";
 
+/// Where a page says how it looks, and the paper it is for if that is not the usual one.
+const SHEET: &str = "<style>";
+const PAPER: &str = "@page{size:";
+/// The paper that a page written here is for.
+pub fn paper(page: &str) -> Option<Paper> {
+    let said = page.split(SHEET).nth(1)?.strip_prefix(PAPER)?.split('}').next()?;
+    let (size, margins) = said.split_once(";margin:")?;
+    let [wide, high] = numbers(size)?[..] else { return None };
+    Paper { wide, high, margins: numbers(margins)?.try_into().ok()? }.sound()
+}
+
 /// The document as a page of its own, its changes accepted. Tags of HTML it was read with stay out: they could bring a program or another's page.
 pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     let document = &*clean(document);
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
     let Page { mut text, left } = Html { leads: Some(leads), ..Html::new(document, false) }.whole();
-    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n", escaped(title.trim())));
+    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{SHEET}{}{STYLE}</style>\n</head>\n<body>\n", escaped(title.trim()), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }));
     text.push_str("</body>\n</html>\n");
     Page { text, left }
 }

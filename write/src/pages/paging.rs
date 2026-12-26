@@ -69,15 +69,16 @@ impl Pager {
         self.flow.ends(set.document.paragraphs.len());
         let mut page = Page { number: self.number + 1, ..Page::default() };
         let mut over = false;
-        // Notes that go on take half of the page at most while there is text.
+        // Notes that go on take half of the page at most while there is text, but for a row that needs more.
         let first = self.pull(set, fonts);
         let mut notes: Vec<Piece> = Vec::new();
-        let most = if first.is_some() { room / 2 } else { room };
+        let mut most = if first.is_some() { room / 2 } else { room };
         while let Some(mut next) = self.owed.pop_front() {
             let left = most - foot(&notes) - if notes.is_empty() { APART } else { 0 };
             if next.high > left {
                 let rest = if next.high > room / 3 { next.part(left) } else { None };
                 if rest.is_none() && !notes.is_empty() { self.owed.push_front(next); break; }
+                if rest.is_none() && most < room { most = room; self.owed.push_front(next); continue; }
                 if let Some(rest) = rest { if let Some(rest) = rest { self.owed.push_front(rest); } notes.push(next); break; }
             }
             notes.push(next);
@@ -85,11 +86,12 @@ impl Pager {
         if let Some(first) = first { self.held.push_front(first); }
         // The pieces, and how much of the notes was there before each.
         let (mut pieces, mut before, mut used, mut full): (Vec<Piece>, Vec<(usize, usize)>, i32, bool) = (Vec::new(), Vec::new(), 0, false);
+        let mut bare = false;
         while let Some(mut piece) = self.pull(set, fonts) {
             let begun = pieces.len() > page.again;
             match piece.what { What::Page => { if begun { break; } continue; } What::Space if !begun => continue, _ => {} }
             // A page of a table begins with its head.
-            if let (What::Rows(band), true) = (&piece.what, pieces.is_empty()) {
+            if let (What::Rows(band), true) = (&piece.what, pieces.is_empty() && !bare) {
                 if let Some(heads) = band.heads.as_ref().filter(|heads| high(heads) < room / 2) {
                     for head in heads.iter() { used += head.high; before.push((notes.len(), self.told.len())); pieces.push(head.clone()); }
                     page.again = pieces.len();
@@ -135,6 +137,14 @@ impl Pager {
                     pieces.push(piece);
                     break;
                 }
+            }
+            // A row that has no room below the table's head does without it.
+            if !begun && page.again > 0 {
+                (bare, used, full, page.again) = (true, 0, false, 0);
+                pieces.clear();
+                before.clear();
+                self.held.push_front(piece);
+                continue;
             }
             // Nothing is too high for a page of its own, or for one after that of the notes that go on.
             if !begun && notes.is_empty() { used += piece.high; before.push(had); pieces.push(piece); self.takes(more, room - used, &mut notes); self.tells(ids); over = true; } else { self.held.push_front(piece); }

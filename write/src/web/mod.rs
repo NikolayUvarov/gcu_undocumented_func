@@ -73,6 +73,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     for paragraph in &mut paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); }
     document.paragraphs = paragraphs;
     document.source.page = true;
+    if walk.exact { document.paper = crate::hypertext::paper(text).unwrap_or_default(); }
 
     // Pictures within the page get names as those of another document have.
     let mut met: BTreeSet<String> = document.things.iter().filter_map(|thing| match thing { Thing::Image { from, .. } => Some(from.to_ascii_lowercase()), _ => None }).collect();
@@ -90,16 +91,15 @@ pub fn read(text: &str) -> Result<Document, String> {
 /// How much of a picture's file is looked at first: most say there how large they are.
 const LITTLE: usize = 8 << 10;
 
-/// How wide the text of a new sheet is, in inches (`pages::Sheet`).
-pub const TEXT: f32 = 9354.0 / 1440.0;
 /// The pictures of a page that was read get the widths it says; `load`: gives those beside it.
 pub fn sized(document: &mut Document, load: Load) {
+    let text = document.paper.text();
     let mut known: BTreeMap<String, Option<(u32, u32)>> = BTreeMap::new();
     for (id, said) in core::mem::take(&mut document.originals) {
         let (Ok(inches), Some(Thing::Image { from, .. })) = (said.parse(), document.get(id)) else { continue };
         let from = from.clone();
         let own = || *known.entry(from).or_insert_with_key(|from| [LITTLE, pictures::HEAD].into_iter().find_map(|most| pictures::size(&document.source.picture(from, most).or_else(|| if pictures::away(from) { None } else { load(from, most) })?)));
-        let part = pictures::part(Some(Wide::Of(inches)), TEXT, own);
+        let part = pictures::part(Some(Wide::Of(inches)), text, own);
         if let Some(Thing::Image { width, .. }) = document.things.get_mut(id as usize - 1) { *width = part; }
     }
 }

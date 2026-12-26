@@ -185,7 +185,8 @@ impl Editor {
         let akin = |a: usize, b: usize| paragraphs[a].within.first().zip(paragraphs[b].within.first()).is_some_and(|(a, b)| a.akin(b));
         let (mut from, mut to) = (range.start, range.end);
         while from > 0 && akin(from - 1, from) { from -= 1; }
-        while to < paragraphs.len() && akin(to - 1, to) { to += 1; }
+        // A list goes on after another one that was put into it.
+        while to < paragraphs.len() && (akin(to - 1, to) || (from..to).any(|one| akin(one, to))) { to += 1; }
         from..to
     }
 

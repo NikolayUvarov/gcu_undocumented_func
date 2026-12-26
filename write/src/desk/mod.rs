@@ -101,8 +101,9 @@ impl Desk {
         let document = &editor.document;
         let known = Known::new(document);
         let shelf = Shelf::new(load, dir);
-        let main = { let size = shelf.sizes(document); Run::new(&Setting::of(document, Sheet::default(), &size, known.clone()), 0) };
-        Self { zoom: Zoom::Text, scale: Scale(100), size: (640, 400), sheet: Sheet::default(), known, version: editor.version, main, near: None, top: (0, -GAP), aside: None, follow: true, wished: None, fonts: Fonts::new(), shelf, sizing: None, drawn: None }
+        let sheet = Sheet::of(&document.paper);
+        let main = { let size = shelf.sizes(document); Run::new(&Setting::of(document, sheet, &size, known.clone()), 0) };
+        Self { zoom: Zoom::Text, scale: Scale(100), size: (640, 400), sheet, known, version: editor.version, main, near: None, top: (0, -GAP), aside: None, follow: true, wished: None, fonts: Fonts::new(), shelf, sizing: None, drawn: None }
     }
 
     // The document as it is set, for as long as `make` needs it.
@@ -169,6 +170,13 @@ impl Desk {
             others.extend(more);
         }
         let another = |id: Id| others.contains(&id);
+        // Other paper has all its pages anew.
+        let sheet = Sheet::of(&document.paper);
+        if sheet != self.sheet {
+            (self.sheet, self.near, self.aside, self.sizing, self.drawn) = (sheet, None, None, None, None);
+            self.main = self.with(document, |_, set| Run::new(set, 0));
+            return;
+        }
         self.with(document, |desk, set| {
             desk.main.changed(first, &another, moved, set);
             let Some(near) = &mut desk.near else { return };

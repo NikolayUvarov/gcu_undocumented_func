@@ -2,6 +2,7 @@
 use crate::containers::List;
 use crate::doc::*;
 use crate::editing::{Done, Editor, Place};
+use crate::paper::Paper;
 use crate::random::{remark, Dice};
 use crate::tables::Cells;
 
@@ -9,7 +10,7 @@ pub fn types(editor: &mut Editor, text: &str) -> Done { for c in text.chars() { 
 
 pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'static str {
     if dice.roll(3) == 0 { let paragraph = dice.roll(e.document.paragraphs.len()); let at = dice.roll(e.document.paragraphs[paragraph].text().len() + 1); let select = dice.roll(2) == 0; e.go(Place { paragraph, at }, select); }
-    let _ = match dice.roll(44) {
+    let _ = match dice.roll(45) {
         0..=4 => { let _ = types(e, dice.one(&["word", " ", "- ", "# ", "1. ", "> ", "[ ] ", "[x] ", "a\nb", "---\n", "```\n", "\n"])); return "type"; }
         5 | 6 => { let _ = e.enter(); return "enter"; }
         7 => { let _ = e.another(); return "another"; }
@@ -45,6 +46,7 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
                 _ => { let done = !e.document.comments[&id].done; let _ = e.settle(id, done); return "settle"; }
             }
         },
+        43 => { let paper = Paper { wide: 900 + dice.roll(300) as u16, high: 500 + dice.roll(300) as u16, margins: [dice.roll(100) as u16; 4] }; if e.document.paper != paper { let _ = e.turned(paper, &|_| None); return "paper"; } }
         _ => { if dice.roll(2) == 0 { let _ = e.set_link("/u", ""); } else { let _ = e.set_image(Thing::Image { from: "p".into(), words: "w".into(), title: String::new(), width: 0 }); } return "link"; }
     };
     "nothing"
