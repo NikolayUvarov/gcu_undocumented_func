@@ -47,6 +47,10 @@ passed 244 tests. This does not establish why the physical lookup failed.
 passed after local card recovery. This was ordinary service. A temporary
 failure and recovery on one live handset boot remain unobserved.
 
+[Local replay of the restored layout](../docs/boards/poco-c40-recovery.md#replay-on-the-restored-volume-2026-12-26)
+passed 12 recoverable cases and two changed-medium controls. USB health
+passed three times on the same B145 boot through 1,530 s.
+
 ## Related
 
 [0089](100005-MOB-0089-poco-journal.md), [0079](100005-MOB-0079-poco-card-recovery.md),
