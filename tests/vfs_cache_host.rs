@@ -82,7 +82,8 @@ mod block {
 
 fn full() -> (Disk, Rc<RefCell<Trace>>) {
     let trace = Rc::new(RefCell::new(Trace::default()));
-    let dev = block::Device(trace.clone(), vec![0; 256 * SECTOR]);
+    let mut dev = block::Device(trace.clone(), vec![0; 256 * SECTOR]);
+    dev.1[100 * SECTOR..101 * SECTOR].fill(0x5a);
     let mut disk = Disk::new(Io::Whole(dev)).unwrap();
     disk.mounted();
     for n in 1..=64 { assert!(disk.write(n, &[n as u8; SECTOR])); }
@@ -114,7 +115,9 @@ fn failed_eviction_keeps_the_old_line_and_the_first_good_flush_reaches_the_drive
 fn read_miss_does_not_poison_the_next_flush_after_a_quiet_interval() {
     let (mut disk, trace) = full();
     trace.borrow_mut().slow = true;
-    assert!(!disk.read(100, &mut [0; SECTOR]));
+    let mut out = [0; SECTOR];
+    assert!(disk.read(100, &mut out));
+    assert_eq!(out, [0x5a; SECTOR]);
     trace.borrow_mut().fail_write = None;
     assert!(!disk.flush());
     assert!(trace.borrow().writes.is_empty());
@@ -161,7 +164,35 @@ fn a_truly_lost_sector_still_fails_the_next_flush() {
         assert!(disk.write(255, &[42; SECTOR]));
         assert!(disk.write(lba, &[43; SECTOR]));
         assert!(!disk.flush());
+        assert_eq!(trace.borrow().flushes, 2);
         assert!(disk.flush());
+        assert_eq!(trace.borrow().flushes, 3);
         assert_eq!(trace.borrow().writes.last(), Some(&(255, vec![42; SECTOR])));
     }
+}
+
+#[test]
+fn one_transient_eviction_failure_does_not_need_a_second_flush() {
+    let (mut disk, trace) = full();
+    assert!(!disk.write(65, &[65; SECTOR]));
+    trace.borrow_mut().fail_write = None;
+    assert!(disk.flush());
+    assert_eq!(trace.borrow().flushes, 1);
+    let original: Vec<u8> = (1..=64).flat_map(|n| [n; SECTOR]).collect();
+    assert_eq!(trace.borrow().writes, [(1, original)]);
+}
+
+#[test]
+fn clipping_during_eviction_reports_the_loss_but_flushes_the_rest() {
+    let (mut disk, trace) = full();
+    trace.borrow_mut().fail_write = None;
+    assert!(disk.flush());
+    for n in 193..=256 { assert!(disk.write(n, &[9; SECTOR])); }
+    assert!(disk.write(80, &[8; SECTOR]));
+    assert!(!disk.flush());
+    assert_eq!(trace.borrow().flushes, 2);
+    assert!(disk.flush());
+    assert_eq!(trace.borrow().flushes, 3);
+    assert_eq!(trace.borrow().writes[1], (193, vec![9; 63 * SECTOR]));
+    assert_eq!(trace.borrow().writes[2], (80, vec![8; SECTOR]));
 }
