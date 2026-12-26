@@ -80,6 +80,8 @@ impl Pager {
                 if rest.is_none() && !notes.is_empty() { self.owed.push_front(next); break; }
                 if rest.is_none() && most < room { most = room; self.owed.push_front(next); continue; }
                 if let Some(rest) = rest { if let Some(rest) = rest { self.owed.push_front(rest); } notes.push(next); break; }
+                let least = next.least();
+                if let Some(Some(rest)) = next.part(least) { self.owed.push_front(rest); notes.push(next); break; }
             }
             notes.push(next);
         }
@@ -97,7 +99,7 @@ impl Pager {
                     page.again = pieces.len();
                 }
             }
-            let (mut more, ids) = self.notes(set, &piece, fonts);
+            let (mut more, mut ids) = self.notes(set, &piece, fonts);
             let had = (notes.len(), self.told.len());
             let left = room - used - foot(&notes);
             let apart = if notes.is_empty() && !more.is_empty() { APART } else { 0 };
@@ -147,7 +149,17 @@ impl Pager {
                 continue;
             }
             // Nothing is too high for a page of its own, or for one after that of the notes that go on.
-            if !begun && notes.is_empty() { used += piece.high; before.push(had); pieces.push(piece); self.takes(more, room - used, &mut notes); self.tells(ids); over = true; } else { self.held.push_front(piece); }
+            if !begun && notes.is_empty() {
+                // Of rows whose lines are higher than the page it has one.
+                let least = piece.least();
+                if let Some(Some(rest)) = piece.part(least) { self.held.push_front(rest); (more, ids) = self.notes(set, &piece, fonts); }
+                used += piece.high;
+                before.push(had);
+                pieces.push(piece);
+                self.takes(more, room - used, &mut notes);
+                self.tells(ids);
+                over = true;
+            } else { self.held.push_front(piece); }
             break;
         }
         // What must stand with the next piece goes over leaf with it, unless that is all there is.

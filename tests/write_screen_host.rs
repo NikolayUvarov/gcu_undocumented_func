@@ -104,6 +104,8 @@ mod containers;
 mod desk;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/styles.rs"]
+mod styles;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]
@@ -140,6 +142,8 @@ mod paged;
 mod pages;
 #[path = "../write/src/pdf/mod.rs"]
 mod pdf;
+#[path = "../write/src/restyling.rs"]
+mod restyling;
 #[path = "../write/src/review.rs"]
 mod review;
 #[path = "../write/src/rows.rs"]
@@ -164,6 +168,8 @@ mod reviews;
 mod pictured;
 #[path = "write_papers.rs"]
 mod papers;
+#[path = "write_styles.rs"]
+mod restyled;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]

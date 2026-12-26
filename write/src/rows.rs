@@ -5,6 +5,7 @@ use crate::changes::{Hands, HUES};
 use crate::containers::{begins, List, Numbers};
 use crate::doc::*;
 use crate::settled::parts;
+use crate::styles::sort;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -118,9 +119,12 @@ impl Sheet<'_> {
     // A paragraph's characters, `\n` where a line ends.
     fn glyphs(&self, paragraph: &Paragraph) -> Vec<Glyph> {
         let (inks, base) = (self.inks, self.base(paragraph));
+        // The colour of its kind, where nothing else gives its words one.
+        let own = if paragraph.raw() && paragraph.kind != Kind::Code { None } else { self.document.styles.of(sort(paragraph)).colour }.map(|[r, g, b]| readable(u32::from_be_bytes([0, r, g, b]), base.bg, base.fg));
         let mut all = Vec::with_capacity(paragraph.text().len());
         for (range, look) in paragraph.rich.spans() {
-            let style = self.style(base, look);
+            let mut style = self.style(base, look);
+            if let Some(own) = own.filter(|_| look.colour.is_none() && style == base) { style.fg = own; }
             let shown = |all: &mut Vec<Glyph>, text: &str, own: Style, at: usize| { let style = self.changed(look.change).unwrap_or(own); all.extend(text.chars().map(|c| Glyph { ch: if c.is_control() { ' ' } else { c }, style, at: at as u32 })); };
             match self.document.get(look.object) {
                 Some(Thing::Image { words, from, .. }) => { shown(&mut all, &format!("[image: {}]", if words.is_empty() { from } else { words }), Style::new(inks.link, inks.code_paper), range.start); continue; }
@@ -194,13 +198,19 @@ impl Sheet<'_> {
             // Spaces over the edge are not seen.
             cells.truncate(width);
             let seen = cells.iter().rposition(|glyph| glyph.ch != ' ').map_or(0, |at| at + 1);
-            let before = match paragraph.align { Align::Centre => width.saturating_sub(seen) / 2, Align::Right => width.saturating_sub(seen), _ => 0 };
+            let before = match self.stands(paragraph) { Align::Centre => width.saturating_sub(seen) / 2, Align::Right => width.saturating_sub(seen), _ => 0 };
             cells.truncate(width - before);
             let part = Part { paragraph: nth, from, to, x: 0, count: cells.len(), room: Range2 { from: 0, to: width - before }, end, below: false };
             let mut row = Row { cells, parts: alloc::vec![part] }.shifted(&alloc::vec![Glyph { ch: ' ', style: self.base(paragraph), at: NOWHERE }; before]);
             row.parts[0].room.from = 0;
             row
         }).collect()
+    }
+
+    // How its lines stand; in a cell that says it itself, the cell sees to that.
+    fn stands(&self, paragraph: &Paragraph) -> Align {
+        let told = paragraph.within.iter().rev().find_map(|frame| if let Frame::Cell(cell) = frame { Some(cell.align != Align::Own) } else { None });
+        if paragraph.align == Align::Own && (told == Some(true) || matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept)) { Align::Own } else { self.document.styles.align(paragraph) }
     }
 
     // What the containers put before a paragraph's first row and before its others.

@@ -15,8 +15,15 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 
 - **The sheet** is the document's own (258-APP-0354), with its margins. If the document says none, it is A4 with 25 mm at the left and 20 mm at
   the other sides, as a new `.docx` file has.
-- **The fonts** are PT Serif at 11 points for the text and PT Mono at 9.5 for programs. Letters they do not have come from Arimo, and
-  the rest from the screen's font.
+- **The fonts** are PT Serif at 11 points for the text and PT Mono at 9.5 for programs, unless the document says otherwise of a kind of its
+  paragraphs (258-APP-0355, [format.md](format.md), section 2). Letters they do not have come from Arimo, and the rest from the screen's font.
+  Letters without serifs are Arimo's; it has no slanted ones here, so they are leant.
+- **A line's height** is told as a part of what the letters need: 1.375 of their size for PT Serif and PT Mono, 1.242 for Arimo, both at
+  108 %. A height of its own (`14pt`) has four fifths above where the letters stand.
+- **Room between two paragraphs** is the larger of what the one has below and the other above. LibreOffice adds them
+  ([knowledge/58](../../knowledge/58-opendocument-texts-changed-in-place.md)).
+- **What is set in** (`left`, `right`, `first`): in the text and in quotes. An item, a note or a cell has a place of its own. The first line
+  of what stands in the middle or at the right, of code, and of a picture is not set in more.
 - **Lines** go on until a word has no room (`mind::breaking`). In a paragraph whose both sides are even, they are chosen for the
   paragraph as a whole, and Russian and English words are broken with hyphens, as in `read`.
 - **Tables** get columns as wide as their words need, within the page. A row that a page has no room for goes to the next one. One
@@ -26,7 +33,7 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 - **A page's number** is at its foot, if there are two pages or more, in the middle of the margin there. A margin below of less than 18
   points (6.4 mm) has no room for it, and there is none.
 - **What no page has room for** does not run off it: a table's head is left out on a page where the row after it would find no room, and
-  a row in a note may take the whole page.
+  a row in a note may take the whole page. If a line is higher than the page, each page has one, in a row of a table as well.
 
 ## 2. What is in the file
 

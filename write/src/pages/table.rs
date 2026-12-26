@@ -103,6 +103,12 @@ fn parted(pieces: &mut Vec<Piece>, room: i32) -> Vec<Piece> {
 }
 
 impl Piece {
+    /// How high a page must be at the least to have a line of this one: of rows, the first that a cell has.
+    pub fn least(&self) -> i32 {
+        let What::Rows(band) = &self.what else { return self.high };
+        let line = |pieces: &[Piece]| { let at = pieces.iter().position(|piece| !matches!(piece.what, What::Space))?; Some(pieces[..at].iter().map(|piece| piece.high).sum::<i32>() + pieces[at].least()) };
+        band.cells.iter().filter_map(|cell| Some(band.rows[..cell.row].iter().sum::<i32>() + 2 * ABOVE + line(&cell.pieces)?)).min().unwrap_or(self.high)
+    }
     /// Parts a table's rows where `room` ends, if some of them can stand there: gives what goes over leaf, if there is any.
     pub fn part(&mut self, room: i32) -> Option<Option<Piece>> {
         let What::Rows(band) = &mut self.what else { return None };

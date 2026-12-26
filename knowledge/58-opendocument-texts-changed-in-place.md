@@ -88,6 +88,14 @@ Measured on the 362 sample files and with LibreOffice 24.2.7, whose PDF files we
 - **`fo:margin` beside `fo:margin-left`:** of `fo:margin="30mm" fo:margin-left="10mm"` LibreOffice takes 30 mm at the left, and nothing of it above.
 - **Checked:** the size that `write` reads is that of LibreOffice's pages for all 31 papers that the files have (one file gave no PDF). 181 files whose paper `write` changed to 200 × 260 mm have such pages in 178 of LibreOffice's PDF files; two have a page of another kind besides, and one gives none.
 
+## Room between paragraphs and the height of lines
+
+Measured with LibreOffice 24.2.7 on two small files of Liberation Serif at 12 points, a `.docx` and a flat `.fodt`, whose PDF files were read by `pdftotext -bbox` (2026-12-26, [258-APP-0355](../issues-done/258-APP-0355-how-each-kind-looks.done)). Both kinds of files give the same places.
+
+- **The room below a paragraph and that above the next one are added:** 20 and 30 points make 50. Pages of `write` have the larger of the two.
+- **A line of 200 %** is 27.6 points high where one of 100 % has 13.8. The first line of such a paragraph stands as if it were of 100 %.
+- **Exactly 30 points** are 30.0. **At least 30 points** are 30.0 too for letters that need less, and what is more than they need is above them.
+
 ## Pandoc
 
 - It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.

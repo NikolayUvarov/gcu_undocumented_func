@@ -13258,6 +13258,76 @@ def write_paper_check(args):
     print("PASS: write's documents have their own paper: that of a .docx and an .odt file changed with the rest as it was, a size of its own in a Markdown text, on the screen's pages and in a PDF file")
 
 
+def write_styles_check(args):
+    """258-APP-0355: how a kind of paragraphs looks is changed in one place in `write`, and all of that kind follow: on the
+    pages, in the file, which says it in its first lines and is opened with it again, in a web page and in a PDF file. A copy
+    as `.docx` tells that it is not in it yet."""
+    if not raw_tools():
+        print("SKIP: write's check of the kinds' looks needs mkfs.fat and mtools", flush=True)
+        return
+    text = b"# One\n\nSome words.\n\n# Two\n\nMore words.\n\n> Somebody's words.\n"
+    says = b"---\nwrite: 2\nwrite-heading-1: size=24pt color=#c00000\nwrite-quote: font=sans\n---\n\n"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-styles-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.md": text})
+        down, right, copy, looks, over = b"\x1b[B", b"\x1b[C", b"\x1b[14;2~", b"\x1b[12;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        # The rows of the sheet that have red letters, as bands from a row to a row.
+        def red():
+            rows = seen.rows(0, 16, 1272, 752)
+            marked = [y for y, row in enumerate(rows) if any(row[x] > 170 and row[x + 1] < 90 and row[x + 2] < 90 for x in range(0, len(row), 3))]
+            return [(y, next(end for end in range(y, 753) if end not in marked)) for y in marked if y - 1 not in marked]
+        try:
+            keys(b"write data/a.md\n", "PARAGRAPH=1/5 ", timeout=40)
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/1")
+            assert red() == []
+            # The cursor is in a heading, whose kind is chosen in the list: the third colour, and 24 points.
+            keys(looks, "DIALOG=STYLES")
+            keys(b"\r", "DIALOG=FORM")
+            keys(down + right * 3 + down * 4 + over + b"24\r", "CHANGED VIEW=PAGES ZOOM=100 PAGE=1/1 STYLES=1 FILE=data/a.md SAID=Heading 1: Serif 24, bold, red, ")
+            bands = red()
+            vm.keep("write-styles", vm.screenshot())
+            assert len(bands) == 2 and all(18 <= end - begins <= 30 for begins, end in bands), f"both headings are red and larger: {bands}"
+            # Undone and done again in one step.
+            keys(b"\x15", "UNDO=0/1 VIEW=PAGES")
+            assert red() == []
+            keys(b"\x19", "UNDO=1/0 CHANGED VIEW=PAGES")
+            assert red() == bands
+            keys(looks, "DIALOG=STYLES")
+            keys(down * 6 + b"\r", "DIALOG=FORM")
+            keys(right + right + b"\r", "STYLES=2 FILE=data/a.md SAID=Quote: Sans 11, ")
+            keys(b"\x1bOS", "SAID=Saved ")
+            for name in ("a.html", "a.pdf"):
+                keys(copy, "DIALOG=SAVEAS")
+                keys(over + name.encode() + b"\r", f"SAID=A copy in {name}: ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"a.docx\r", "DIALOG=LEFT")
+            told = screen_text(vm)
+            assert any(canon("how its kinds of paragraphs look") in line for line in told), told
+            vm.serial(enter=False)
+            vm.send_bytes(b"\x1b")
+            time.sleep(.5)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            keys(b"write data/a.md\n", "STYLES=2 FILE=data/a.md", timeout=40)
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-styles.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert raw("a.md") == says + text, raw("a.md")
+        page = raw("a.html").decode()
+        assert re.search(r"h1\{[^}]*font-size:24pt[^}]*color:#c00000", page) and re.search(r"blockquote p\{font-family:Arimo", page), page[:2000]
+        drawn = b"".join(zlib.decompressobj().decompress(body[1]) for body in re.finditer(rb"stream\r?\n(\x78.*?)\s*endstream", raw("a.pdf"), re.S))
+        assert len(re.findall(rb" 24 Tf\n\.753 0 0 rg\n", drawn)) == 2, "both headings in the PDF file"
+    print("PASS: write's kinds of paragraphs look as is said in one place: both headings red and larger on the pages, undone in one step, in the text's first lines, in a web page and a PDF file, and as before when it is opened again")
+
+
 def write_pdf_check(args):
     """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
     photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
@@ -36724,6 +36794,7 @@ def main():
             write_docx_check(args)
             write_web_check(args)
             write_paper_check(args)
+            write_styles_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)

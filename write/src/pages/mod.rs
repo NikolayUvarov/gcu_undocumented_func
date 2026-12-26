@@ -10,10 +10,11 @@ use crate::changes::Hands;
 use crate::doc::*;
 use crate::containers::Numbers;
 use crate::paper::Paper;
+use crate::styles::{Font, Line, Styles, BODY};
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use core::ops::Range;
-use mind::faces::{Face, PIXEL};
+use mind::faces::{Face, Way, PIXEL};
 use mind::hyphen::Hyphens;
 
 /// The parts of a point, of which 72 are an inch. A letter's size is told in 16ths of a point, which is a pixel of `faces`.
@@ -49,30 +50,42 @@ pub const BAR: u32 = 0xA0_A0A0;
 /// The size of a page's number.
 pub const NUMBER: u16 = 9 * 16;
 
-/// How a paragraph is set: the size of its letters (16ths of a point), its face, and the room above and below.
+/// How a paragraph is set: the size of its letters (16ths of a point), its face and ink, the room above and below, how far
+/// its lines go up and down from where the letters stand, and how far it is set in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Style { pub size: u16, pub face: Face, pub before: i32, pub after: i32 }
+pub struct Style { pub size: u16, pub face: Face, pub ink: u32, pub before: i32, pub after: i32, pub up: i32, pub down: i32, pub align: Align, pub left: i32, pub right: i32, pub first: i32, pub page: bool }
 
 impl Style {
-    /// `small`: in a note.
-    pub fn of(kind: Kind, small: bool) -> Self {
-        let (size, face, before, after) = match kind {
-            Kind::Title => (28 * 16, Face::Plain, 0, 8),
-            Kind::Heading(..=1) => (18 * 16, Face::Bold, 18, 6),
-            Kind::Heading(2) => (15 * 16, Face::Bold, 14, 5),
-            Kind::Heading(3) => (13 * 16, Face::Bold, 12, 4),
-            Kind::Heading(4) => (12 * 16, Face::BoldItalic, 10, 3),
-            Kind::Heading(5) => (11 * 16, Face::Bold, 8, 3),
-            Kind::Heading(_) => (11 * 16, Face::Italic, 8, 3),
-            // 80 of its letters are as wide as the text of an A4 sheet.
-            Kind::Code => (19 * 8, Face::Mono, 0, 8),
-            _ => (11 * 16, Face::Plain, 0, 8),
+    /// Of a kind of paragraphs in a document; `small`: in a note.
+    pub fn of(styles: &Styles, sort: usize, small: bool) -> Self {
+        let manner = styles.of(sort);
+        let part = |n: i32| if small { n * 9 / 11 } else { n };
+        let size = part(i32::from(manner.size) * 4 / 5).max(1);
+        let face = match manner.font { Font::Serif => Face::Plain, Font::Sans => Face::Sans, Font::Mono => Face::Mono };
+        let face = if manner.bold { face.bold() } else { face };
+        let face = if manner.italic { face.slanted() } else { face };
+        let (before, after) = (twips(manner.above.into()), twips(manner.below.into()));
+        let own = [1064, 311, 1013, 229];
+        let own = if manner.font == Font::Sans { &own[2..] } else { &own[..2] };
+        let em = i64::from(size * PIXEL);
+        let of = |hundredths: u16| [0, 1].map(|nth| (em * own[nth] * i64::from(hundredths) / 108_000) as i32);
+        let [up, down] = match manner.line {
+            Line::Part(hundredths) => of(hundredths),
+            // What it is higher than its letters need is above them.
+            Line::Least(high) => { let [up, down] = of(100); [up.max(part(twips(high.into())) - down), down] }
+            Line::Exact(high) => { let high = part(twips(high.into())); [high * 4 / 5, high - high * 4 / 5] }
         };
-        if small { Self { size: size * 9 / 11, face, before: before * POINT / 2, after: after * POINT / 4 } } else { Self { size, face, before: before * POINT, after: after * POINT } }
+        let aside = |tenths: i16| (i64::from(tenths) * 72 * i64::from(POINT) / 254) as i32;
+        let ink = manner.colour.map_or(INK, |[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+        Self { size: size as u16, face, ink, before: if small { before / 2 } else { before }, after: if small { after / 4 } else { after }, up, down, align: manner.align, left: aside(manner.left), right: aside(manner.right), first: aside(manner.first), page: manner.page }
     }
+    /// The body's, which signs before items and notes are set in.
+    pub fn body(document: &Document) -> Self { Self::of(&document.styles, BODY, false) }
+    pub fn way(&self) -> Way { Way { face: self.face, size: self.size, ..Way::default() } }
 }
 
 /// How far a line of letters of a size goes up and down from where they stand: PT Serif's own measures, and a little more.
+/// What lies behind words is as high as that, whatever their line is.
 pub fn lead(size: u16) -> (i32, i32) { let em = size as i32 * PIXEL; (em * 1064 / 1000, em * 311 / 1000) }
 
 /// How large a picture is, by the address the document has.

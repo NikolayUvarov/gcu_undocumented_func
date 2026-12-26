@@ -67,7 +67,8 @@ struct Inner { x: i32, wide: i32, sides: Vec<Side>, signs: Vec<Signed>, /** Whic
 fn step(set: &Setting, item: &Item, small: bool) -> i32 {
     let digits = if List::of(item) == List::Numbers { set.numbers.widest(item.list) } else { 1 };
     // A figure is 0.57 of an em wide, and a point and a space follow; a quarter is before them.
-    let own = (digits as i32 * 9 + 10) * POINT;
+    let size = Style::body(set.document).size.max(11 * 16);
+    let own = (digits as i32 * 9 + 10) * POINT * i32::from(size) / (11 * 16);
     if small { own.max(ITEM) * 3 / 4 } else { own.max(ITEM) }
 }
 
@@ -95,6 +96,8 @@ fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
             Frame::Note(id) => { if begins { inner.signs.push(Signed { x: inner.x, sign: Sign::Note(format!("{}", set.notes.get(id).map_or(0, |note| note.0))), of: Of::Note(*id) }); } NOTE }
             Frame::Cell(_) => { inner.cell = Some(depth); break; }
         };
+        // In a narrow place the words are left what they need at the least, or half of it.
+        let step = step.min((inner.wide - 12 * POINT).max(inner.wide / 2));
         inner.x += step;
         inner.wide = (inner.wide - step).max(12 * POINT);
     }
@@ -103,6 +106,14 @@ fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
 
 /// What of a paragraph's kind is not on paper.
 pub fn unseen(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
+
+/// How far a paragraph is set in: from the left, the right, and its first line. What stands in a list, a note or a table has a
+/// place of its own; and neither a picture nor what is in the middle goes aside.
+fn aside(set: &Setting, paragraph: &Paragraph, style: &Style, align: Align) -> [i32; 3] {
+    if paragraph.within.iter().any(|frame| !matches!(frame, Frame::Quote(_))) { return [0; 3]; }
+    let picture = paragraph.rich.runs.first().is_some_and(|run| matches!(set.document.get(run.look.object), Some(Thing::Image { .. })));
+    [style.left, style.right, if picture || paragraph.kind == Kind::Code || matches!(align, Align::Centre | Align::Right) { 0 } else { style.first.max(-style.left) }]
+}
 
 impl Flow {
     pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, ready: VecDeque::new(), signs: Vec::new() } }
@@ -161,7 +172,8 @@ impl Flow {
         if !self.place.small && set.is_note(nth) { self.at += 1; return; }
         let mut inner = inner(set, nth, &self.place);
         self.signs.append(&mut inner.signs);
-        let page = |all: &mut VecDeque<Piece>| if paragraph.page { all.push_back(Piece { what: What::Page, ..Piece::space(0, Vec::new(), false) }) };
+        let style = Style::of(&set.document.styles, crate::styles::sort(paragraph), self.place.small);
+        let page = |all: &mut VecDeque<Piece>| if paragraph.page || style.page && inner.cell.is_none() && paragraph.kind != Kind::Rule { all.push_back(Piece { what: What::Page, ..Piece::space(0, Vec::new(), false) }) };
         if let Some(depth) = inner.cell {
             page(&mut self.ready);
             self.space(set, nth, 0, &inner);
@@ -171,22 +183,23 @@ impl Flow {
         self.at += 1;
         if unseen(paragraph) { return; }
         page(&mut self.ready);
-        let style = Style::of(paragraph.kind, self.place.small);
         self.space(set, nth, style.before, &inner);
         let heading = matches!(paragraph.kind, Kind::Heading(_));
         self.before = Some((nth, style.after, heading));
         let Inner { x, wide, sides, .. } = inner;
         let mut signs = core::mem::take(&mut self.signs);
         if paragraph.kind == Kind::Rule {
-            let (up, down) = lead(style.size);
-            self.ready.push_back(Piece { high: up + down, what: What::Rule { nth, x, wide }, sides, signs, holds: false, notes: Vec::new() });
+            self.ready.push_back(Piece { high: style.up + style.down, what: What::Rule { nth, x, wide }, sides, signs, holds: false, notes: Vec::new() });
             return;
         }
-        let align = if paragraph.align == Align::Own { self.place.align } else { paragraph.align };
+        let align = [paragraph.align, self.place.align].into_iter().find(|align| *align != Align::Own).unwrap_or(style.align);
+        let [left, right, first] = aside(set, paragraph, &style, align);
+        let (x, wide) = (x + left, (wide - left - right).max(12 * POINT));
+        let first = first.min(wide / 2);
         let mut shaded = sides.clone();
         let (left, room) = if paragraph.kind == Kind::Code { shaded.push(Side { x, wide, colour: SHADE }); (x + PAD, (wide - 2 * PAD).max(POINT)) } else { (x, wide) };
         let mut text = Text::new(set, nth, self.place.small, room);
-        text.lay(set, room, align, fonts);
+        text.lay(set, room, first, align, fonts);
         let text = Rc::new(text);
         let count = text.lines.len();
         if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded.clone(), true)); }
@@ -194,7 +207,7 @@ impl Flow {
             // Neither the first line nor the last one stands alone on a page.
             let holds = heading || count > 1 && (nth == 0 || nth + 2 == count);
             let notes = text.notes.iter().filter(|note| (line.from..line.to).contains(&note.0)).map(|note| note.1).collect();
-            self.ready.push_back(Piece { high: line.up + line.down, what: What::Line { text: text.clone(), nth, x: left }, sides: shaded.clone(), signs: core::mem::take(&mut signs), holds, notes });
+            self.ready.push_back(Piece { high: line.up + line.down, what: What::Line { text: text.clone(), nth, x: if nth == 0 { left + first } else { left } }, sides: shaded.clone(), signs: core::mem::take(&mut signs), holds, notes });
         }
         if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded, false)); }
     }

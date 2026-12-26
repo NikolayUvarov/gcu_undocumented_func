@@ -5,6 +5,7 @@ use crate::layers::{steps, Layer, Step};
 use crate::paper::{numbers, Paper};
 use alloc::format;
 use crate::pictures::within;
+use crate::styles::{self as looks, millimetres, points, Font, Line, Manner, Styles, BODY, HEADING, QUOTE, TITLE};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -235,13 +236,52 @@ pub fn paper(page: &str) -> Option<Paper> {
     Paper { wide, high, margins: numbers(margins)?.try_into().ok()? }.sound()
 }
 
+/// What the line of a page's head that says how a kind of paragraphs looks begins with; the same words are in a file of Markdown.
+const LOOKS: &str = "<meta name=\"write-";
+/// How the kinds of paragraphs look in a page written here.
+pub fn styles(page: &str) -> Styles {
+    let mut styles = Styles::default();
+    for line in page.split("<body>").next().unwrap_or("").split(LOOKS).skip(1) {
+        let Some((name, words)) = line.split('>').next().and_then(|line| line.strip_suffix("\" /")).and_then(|line| line.split_once("\" content=\"")) else { continue };
+        let was = styles;
+        if styles.takes(name, words).is_none() { styles = was; }
+    }
+    styles
+}
+// The same for a browser: what a kind has of its own is said of its tag, and nothing goes aside in lists, tables and notes.
+fn sheet(styles: &Styles) -> String {
+    let letters = |manner: &Manner| {
+        let (face, need) = match manner.font { Font::Serif => ("\"PT Serif\",serif", 1375), Font::Sans => ("Arimo,Arial,sans-serif", 1242), Font::Mono => ("monospace", 1375) };
+        let part = |hundredths: u16| need * u32::from(hundredths) / 108;
+        let line = match manner.line {
+            Line::Part(hundredths) => { let line = part(hundredths); format!("{}.{:03}", line / 1000, line % 1000) }
+            Line::Least(high) if u32::from(high) * 1000 <= u32::from(manner.size) * part(100) => { let line = part(100); format!("{}.{:03}", line / 1000, line % 1000) }
+            Line::Least(high) | Line::Exact(high) => points(high) + "pt",
+        };
+        let colour = manner.colour.map_or(String::new(), |[r, g, b]| format!(";color:#{r:02x}{g:02x}{b:02x}"));
+        format!("font-family:{face};font-size:{}pt;font-weight:{};font-style:{};line-height:{line}{colour};text-align:{}", points(manner.size), if manner.bold { "bold" } else { "normal" }, if manner.italic { "italic" } else { "normal" }, side(manner.align).unwrap_or("left"))
+    };
+    let block = |manner: &Manner| {
+        let mut out = format!("margin:{}pt {}mm {}pt {}mm;text-indent:{}mm", points(manner.above), millimetres(manner.right), points(manner.below), millimetres(manner.left), millimetres(manner.first.max(-manner.left)));
+        if manner.page { out.push_str(";break-before:page"); }
+        out
+    };
+    let body = styles.of(BODY);
+    let mut out = format!("body{{max-width:46em;margin:2em auto;padding:0 1em;{}}}p{{{}}}", letters(&body), block(&body));
+    for (sort, tag) in [(HEADING, "h1"), (HEADING + 1, "h2"), (HEADING + 2, "h3"), (HEADING + 3, "h4"), (HEADING + 4, "h5"), (HEADING + 5, "h6"), (QUOTE, "blockquote p"), (looks::CODE, "pre"), (TITLE, ".title")] {
+        let manner = styles.of(sort);
+        out.push_str(&format!("{tag}{{{};{}}}", letters(&manner), block(&manner)));
+    }
+    out + "li p,td p,th p{margin-left:0;margin-right:0;text-indent:0}code{font-family:monospace}pre code{font:inherit}pre{overflow-x:auto;background:#f4f4f4;padding:5pt;text-indent:0}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.82em}"
+}
+
 /// The document as a page of its own, its changes accepted. Tags of HTML it was read with stay out: they could bring a program or another's page.
 pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     let document = &*clean(document);
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
     let Page { mut text, left } = Html { leads: Some(leads), ..Html::new(document, false) }.whole();
-    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{SHEET}{}{STYLE}</style>\n</head>\n<body>\n", escaped(title.trim()), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }));
+    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n{}{SHEET}{}{}</style>\n</head>\n<body>\n", escaped(title.trim()), document.styles.said().iter().map(|(name, words)| format!("{LOOKS}{name}\" content=\"{words}\" />\n")).collect::<String>(), if document.paper == Paper::default() { String::new() } else { format!("{PAPER}{};margin:{}}}", document.paper.size("mm ") + "mm", document.paper.sides("mm ") + "mm") }, if document.styles == Styles::default() { String::from(STYLE) } else { sheet(&document.styles) }));
     text.push_str("</body>\n</html>\n");
     Page { text, left }
 }

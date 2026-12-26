@@ -81,6 +81,8 @@ mod comments;
 mod containers;
 #[path = "../write/src/paper.rs"]
 mod paper;
+#[path = "../write/src/styles.rs"]
+mod styles;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]
@@ -333,7 +335,11 @@ fn moves_go_over_all_lines() {
                     desk.follow = true;
                     desk.fit(&editor, size);
                     let cursor = editor.cursor();
-                    let seen = desk.with(&editor.document, |desk, set| desk.caret(set, cursor)).map(|(page, caret)| (page as i32 - desk.top.0 as i32) * desk.step() - desk.top.1 + desk.scale.px((caret.top + caret.bottom) / 2));
+                    // The middle of it, or its top if it is as high as most of the screen.
+                    let seen = desk.with(&editor.document, |desk, set| desk.caret(set, cursor)).map(|(page, caret)| {
+                        let [top, bottom] = [caret.top, caret.bottom].map(|y| (page as i32 - desk.top.0 as i32) * desk.step() - desk.top.1 + desk.scale.px(y));
+                        if bottom - top > size.1 as i32 / 2 { top } else { (top + bottom) / 2 }
+                    });
                     assert!(seen.is_some_and(|y| (0..size.1 as i32).contains(&y)), "seed {seed}: {cursor:?} is seen at {seen:?}");
                     let next = if by_screens { desk.turned(&editor, down) } else { desk.along(&editor, down) };
                     if next == cursor { break; }

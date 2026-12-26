@@ -46,6 +46,7 @@ pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'s
                 _ => { let done = !e.document.comments[&id].done; let _ = e.settle(id, done); return "settle"; }
             }
         },
+        43 if dice.roll(2) == 0 => { let styles = if dice.roll(4) == 0 { Default::default() } else { crate::random::looked(dice.roll(1 << 20) as u64) }; if e.document.styles != styles { let _ = e.restyled(styles); return "styles"; } }
         43 => { let paper = Paper { wide: 900 + dice.roll(300) as u16, high: 500 + dice.roll(300) as u16, margins: [dice.roll(100) as u16; 4] }; if e.document.paper != paper { let _ = e.turned(paper, &|_| None); return "paper"; } }
         _ => { if dice.roll(2) == 0 { let _ = e.set_link("/u", ""); } else { let _ = e.set_image(Thing::Image { from: "p".into(), words: "w".into(), title: String::new(), width: 0 }); } return "link"; }
     };

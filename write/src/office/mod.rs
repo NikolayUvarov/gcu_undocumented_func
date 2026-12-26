@@ -11,6 +11,8 @@ use crate::pictures::Album;
 pub use crate::pictures::{LARGEST, LIMIT};
 use alloc::vec::Vec;
 
+/// Until these files keep it too (258-APP-0356).
+pub const UNSTYLED: &str = "how its kinds of paragraphs look";
 /// What is said of a file that is longer than what `write` opens.
 pub const LONG: &str = "so long a text: other programs will open it, `write` will not";
 

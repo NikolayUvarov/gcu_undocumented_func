@@ -35,7 +35,7 @@ impl Text {
     /// `room`: how wide it may be, which a picture is made to fit in.
     pub fn new(set: &Setting, nth: usize, small: bool, room: i32) -> Self {
         let paragraph = &set.document.paragraphs[nth];
-        let style = Style::of(paragraph.kind, small);
+        let style = Style::of(&set.document.styles, crate::styles::sort(paragraph), small);
         let count = paragraph.text().len();
         let mut text = Self { paragraph: nth, bytes: count, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), begins: Vec::new(), after: 0, dresses: Vec::new(), pictures: Vec::new(), notes: Vec::new(), lines: Vec::new(), sets: Vec::new() };
         let mut tags = 0;
@@ -89,7 +89,7 @@ impl Text {
         if has(EMPHASIS) { face = face.slanted(); }
         let mut size = self.style.size;
         if has(CODE) { (face, size) = (Face::Mono, size * 7 / 8); }
-        let ink = look.colour.map_or(if look.link != 0 { LINK } else { INK }, rgb);
+        let ink = look.colour.map_or(if look.link != 0 { LINK } else { self.style.ink }, rgb);
         let dress = Dress { way: Way { face, size, ..Way::default() }, up: 0, ink, behind: look.behind.map(rgb), under: has(UNDERLINE) || look.link != 0, struck: has(STRUCK), link: look.link };
         if has(RAISED) { self.raised(dress) } else if has(LOWERED) { Dress { up: -(self.style.size as i32 * PIXEL * 14 / 100), ..self.raised(dress) } } else { dress }
     }
@@ -156,7 +156,7 @@ impl Text {
         let mut from = 0;
         self.chars.split(|&c| c == '\n').map(move |part| { let own = from..from + part.len(); from = own.end + 1; own })
     }
-    fn plain(&self) -> Way { Way { face: self.style.face, size: self.style.size, ..Way::default() } }
+    fn plain(&self) -> Way { self.style.way() }
     fn measured(&self, range: Range<usize>, fonts: &mut Fonts) -> (Measured, Vec<Set>) {
         let sets = self.set(range.clone(), fonts).0;
         (Measured::new(&self.chars[range], &sets, fonts.width(' ', self.plain()), fonts.width('-', self.plain())), sets)
@@ -180,9 +180,10 @@ impl Text {
         (least, most)
     }
 
-    /// Makes its lines, `room` wide.
-    pub fn lay(&mut self, set: &Setting, room: i32, align: Align, fonts: &mut Fonts) {
-        let (up, down) = lead(self.style.size);
+    /// Makes its lines, `room` wide, the first one narrower by `aside`: it stands so much farther in.
+    pub fn lay(&mut self, set: &Setting, room: i32, aside: i32, align: Align, fonts: &mut Fonts) {
+        let Style { up, down, .. } = self.style;
+        let whole = room;
         let (mut lines, mut kept) = (Vec::new(), Vec::new());
         for part in self.parts() {
             if self.fixed {
@@ -205,7 +206,7 @@ impl Text {
             loop {
                 let (m, sets) = self.measured(range.clone(), fonts);
                 kept.extend(sets.into_iter().map(|set| Set { at: range.start + set.at, ..set }));
-                let (chars, of) = (&self.chars[range.clone()], Room { first: room, other: room });
+                let (chars, of) = (&self.chars[range.clone()], Room { first: if range.start == 0 { whole - aside } else { whole }, other: whole });
                 let made = match align {
                     Align::Both => spread(chars, &set.hyphens, &m, of),
                     Align::Centre => even(&sure(chars, cuts(chars, &set.hyphens, Words::Whole), &m, of), &m, of),
@@ -213,7 +214,8 @@ impl Text {
                 };
                 let (mut from, count) = (0, made.len());
                 for (nth, cut) in made.into_iter().enumerate() {
-                    let used = m.width(from, cut);
+                    let aside = if range.start + from == 0 { aside } else { 0 };
+                    let (room, used) = (whole - aside, m.width(from, cut));
                     let gaps = (m.spaces[cut.end] - m.spaces[from]) as i64;
                     let both = align == Align::Both && (nth + 1 < count && (room - used) as i64 <= gaps * m.space as i64 * SPREAD || used > room);
                     let x = match align { Align::Centre => (room - used).max(0) / 2, Align::Right => (room - used).max(0), _ => 0 };

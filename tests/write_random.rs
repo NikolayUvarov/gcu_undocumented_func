@@ -1,6 +1,7 @@
 //! Documents made of dice, and what the host tests of `write` ask of documents (tests/write_host.rs, write_odt_host.rs, write_docx_host.rs).
 use crate::doc::*;
 use crate::paper::{Paper, NAMED};
+use crate::styles::{Font, Line, Styles};
 
 /// Numbers that come out the same each time.
 pub struct Dice(pub u64);
@@ -161,11 +162,41 @@ pub fn sheet(seed: u64) -> Paper {
 }
 
 /// A document of dice, with what only such files have.
+/// How the kinds of paragraphs may look, some of them otherwise than in a new document.
+pub fn looked(seed: u64) -> Styles {
+    let mut dice = Dice(seed.wrapping_mul(0xA076_1D64_78BD_642F) | 1);
+    let mut styles = Styles::default();
+    for _ in 0..1 + dice.roll(4) {
+        let at = dice.roll(styles.all.len());
+        let (new, says) = (Styles::default().all[0], &mut styles.all[at]);
+        for _ in 0..1 + dice.roll(4) {
+            let none = dice.roll(6) == 0;
+            macro_rules! put { ($field:ident, $made:expr) => { says.$field = if none { if at == 0 { new.$field } else { None } } else { Some($made) } } }
+            match dice.roll(13) {
+                0 => put!(font, [Font::Serif, Font::Sans, Font::Mono][dice.roll(3)]),
+                1 => put!(size, if dice.roll(8) == 0 { 40 + dice.roll(3961) as u16 } else { 120 + dice.roll(400) as u16 }),
+                2 => put!(bold, dice.roll(2) == 0),
+                3 => put!(italic, dice.roll(2) == 0),
+                4 => says.colour = (!none).then(|| [0; 3].map(|_: u8| dice.roll(256) as u8)),
+                5 => put!(align, [Align::Left, Align::Centre, Align::Right, Align::Both][dice.roll(4)]),
+                6 => put!(above, dice.roll(600) as u16),
+                7 => put!(below, dice.roll(600) as u16),
+                8 => put!(line, match dice.roll(4) { 0 => Line::Least(20 + dice.roll(700) as u16), 1 => Line::Exact(20 + dice.roll(700) as u16), _ => Line::Part(50 + dice.roll(451) as u16) }),
+                9 => put!(left, dice.roll(500) as i16),
+                10 => put!(right, dice.roll(500) as i16),
+                11 => put!(first, dice.roll(600) as i16 - 200),
+                _ => if at > 0 { put!(page, dice.roll(2) == 0) },
+            }
+        }
+    }
+    styles.sound().unwrap()
+}
 pub fn any(seed: u64) -> Document {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let own = seed % 4 != 0;
     let mut document = Document { own, recording: seed % 5 == 0, ..Document::default() };
     if own && seed % 7 == 0 { document.paper = sheet(seed); }
+    if own && seed % 6 == 1 { document.styles = looked(seed); }
     let notes: Vec<Id> = (0..dice.roll(3)).map(|nth| document.thing(Thing::Note(format!("n{nth}")))).collect();
     grown(&mut dice, &mut document, &[], own, &notes, 0);
     for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], own, &notes, 1); }

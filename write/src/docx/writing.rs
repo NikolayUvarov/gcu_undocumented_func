@@ -9,7 +9,7 @@ use super::{numbering, remarks, Around};
 use crate::comments::{gathered, COMMENT};
 use crate::doc::*;
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
-use crate::office::{among, fitted_beside, heads, spoken, Fitted, Written, BOXES, LARGEST, LONG};
+use crate::office::{among, fitted_beside, heads, spoken, Fitted, Written, BOXES, LARGEST, LONG, UNSTYLED};
 use crate::paper::Paper;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -144,6 +144,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
+    if document.styles != crate::styles::Styles::default() { leave(&mut left, UNSTYLED); }
     let settings = texts.told(document.recording);
     if settings.is_none() && document.recording != texts.recording() { leave(&mut left, "whether changes are recorded"); }
     let settings = settings.unwrap_or_else(|| if ours { String::new() } else { texts.settings.clone() });

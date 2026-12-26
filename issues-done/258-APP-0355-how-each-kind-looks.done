@@ -1,0 +1,63 @@
+# 258-APP-0355 — How each kind of paragraphs looks, changed in one place in `write` — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-12.1
+
+Part of [258](../issues/258-wysiwyg-document-editor.md): its plan has named styles (title, headings, body, quote, code) that blocks refer to, so that a document's look changes in one place.
+
+## Problem
+
+All documents of `write` looked alike: one font, one size of the text, black headings. A heading could be made red only word by word, and in each place anew.
+
+## Plan
+
+- A document has a table of ten kinds: body, title, headings 1 to 6, quote, code. Each says how its paragraphs look, or has it from the body.
+- One dialog changes a kind, in one step that can be taken back. The pages, the PDF and a web page follow.
+- Markdown keeps it in the file's first lines. What a file cannot take is told before the save (MC-11.5).
+- `.docx` and `.odt` files have styles of their own, which are to be read into this table and written from it: the next part, 258-APP-0356.
+
+## Acceptance criteria
+
+- A document that says nothing looks as it did before.
+- Any table of looks goes through Markdown, a web page of `write`'s own, undo and what is kept unsaved, and comes back the same.
+- Whatever is chosen, letters larger than the page too, every word is on the pages once and in its order, and the cursor is where a press puts it.
+- QEMU: a heading's kind changed in the dialog, seen on the pages, saved, opened again, and in a web page and a PDF.
+
+## Resolution
+
+**In the program** (`write/src/styles.rs`, `restyling.rs`, `screen.rs`):
+
+- Shift+F2, "How each kind looks" in the menu Paragraph: a list of the kinds with their looks in words, and a dialog for one of them. Letters (Serif, Sans, Mono), size, bold, slanted, colour, alignment, line, room above and below, how far it is set in, and whether each begins a page. Only what was touched is said of the kind, and an emptied field gives it back to the body.
+- The status line has `STYLES=n`, how many kinds are not as in a new document.
+- With recording on, it is no change that is recorded, and the line says so.
+
+**On the pages** (`write/src/pages`): the letters, their ink, lines, room and indents are the kind's. A page's number and the signs of lists are in the body's letters. Sans letters are Arimo's (`mind::faces` has four faces more); there is no slanted Arimo here, so it is leant.
+
+**In files:** Markdown has a line for each kind among its first ones, `write-heading-1: size=24pt color=#c00000` ([docs/write/format.md](../docs/write/format.md)). A web page has a style sheet, and lines for `write` itself. Saving as `.docx` or `.odt` tells that the looks are left out.
+
+**Found and mended on the way:**
+
+- A row of a table, or of a note, whose lines are higher than the page stood on one page as a whole and ran off it. Now each page has a line of it.
+- A list, a quote or a note in a very narrow cell set its words in farther than the cell is wide. They are left 12 points, or half of the cell.
+- The cursor between a letter and its accent, with something unseen between them, was drawn in the middle of the letter, and a press there went elsewhere.
+
+**Tested here** (2026-12-26, x86-64):
+
+- **Host tests** as CI compiles them: `write_screen_host` 87 (9 of kinds' looks, `tests/write_styles.rs`), `write_desk_host` 9, `write_pdf_host` 6, `write_host` 20, `write_changes_host` 17, `write_comments_host` 7, `write_odt_host` 16, `write_docx_host` 18, `write_web_host` 11, and those of `read`, whose letters come from the same module. The documents of dice have tables of any looks now.
+- **More rounds:** 9 000 seeds of all nine tests of `write_desk_host` (cursor, presses, moves, pages after changes, drawing), 3 000 documents made into PDF.
+- **Real files:** 507 documents (Markdown, `.docx`, `.odt`) made into PDF by the program before and by this one: 503 are the same byte for byte. Of the four others two were looked at: a word of a list in a narrow cell stood outside of its cell and is within it now.
+- **QEMU** (TCG, 4 CPUs): `write_styles_check` (new, in the suite `edit`).
+- **Built** for x86-64 and AArch64, 0 warnings.
+
+**Not run** with this commit: the whole suites and "host tests"; AArch64 in QEMU; a real machine. The page of HTML was not looked at in a browser.
+
+**Known limits:**
+
+- `.docx` and `.odt` files: their own styles are not shown, and looks chosen here are not written into them (258-APP-0356).
+- Three fonts, and none for single words. A single paragraph has no indents of its own.
+- The room between two paragraphs is the larger of the two; LibreOffice adds them.
+- In a list, a note or a table the indents of a kind do not count: those have places of their own.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done), [258-APP-0354](258-APP-0354-the-documents-own-paper.done)
+- [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md)

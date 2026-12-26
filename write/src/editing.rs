@@ -5,6 +5,8 @@ use crate::changes::plain;
 use crate::containers::{adopted, begins, whole, List};
 use crate::doc::*;
 use crate::paper::Paper;
+use crate::styles::Styles;
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -20,8 +22,8 @@ pub struct Selected { pub cursor: Place, pub anchor: Option<Place> }
 
 /// A stretch of paragraphs that was replaced; `step`: what is taken back at once.
 struct Change { first: usize, was: Vec<Paragraph>, now: usize, step: u64, before: Selected, after: Selected, /** The document's states before and after it. */ states: (u64, u64), /** What was another one instead of paragraphs. */ other: Option<Other> }
-/// A comment, or that there was none; whether changes are recorded; the paper.
-enum Other { Said(Id, Option<Comment>), Recording(bool), Paper(Paper) }
+/// A comment, or that there was none; whether changes are recorded; the paper; how the kinds of paragraphs look.
+enum Other { Said(Id, Option<Comment>), Recording(bool), Paper(Paper), Styles(Box<Styles>) }
 
 /// What goes on as one step while nothing else comes between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,6 +306,18 @@ impl Editor {
             Ok(())
         })
     }
+    pub(crate) fn told_styles(&mut self, styles: Styles) {
+        let was = core::mem::replace(&mut self.document.styles, styles);
+        if was != styles { self.other(Other::Styles(Box::new(was))); }
+    }
+    /// The kinds of paragraphs look so from now on, all over the document.
+    pub fn restyled(&mut self, styles: Styles) -> Done {
+        self.step(|editor| {
+            editor.missed |= editor.document.recording && editor.document.styles != styles;
+            editor.told_styles(styles);
+            Ok(())
+        })
+    }
     fn other(&mut self, was: Other) {
         let states = (self.state, self.version + 1);
         (self.version, self.undone, self.state) = (states.1, Vec::new(), states.1);
@@ -318,7 +332,7 @@ impl Editor {
             let document = &mut editor.document;
             // From another state of the file its styles may be others.
             let same = other.things.starts_with(&document.things) && other.last >= document.last;
-            let Document { mut paragraphs, mut things, last, own, recording, paper, mut containers, mut originals, mut comments, .. } = if same { other } else { other.loosened(true) };
+            let Document { mut paragraphs, mut things, last, own, recording, paper, styles, mut containers, mut originals, mut comments, .. } = if same { other } else { other.loosened(true) };
             if same { (document.things, document.last) = (things, last); document.containers.append(&mut containers); document.originals.append(&mut originals); } else {
                 // The numbers are given anew.
                 let (more, from) = (document.last, document.things.len() as Id);
@@ -346,6 +360,7 @@ impl Editor {
             for (id, comment) in comments { editor.tell(id, Some(comment)); }
             editor.told_to_record(recording);
             editor.told_paper(paper);
+            editor.told_styles(styles);
             editor.gone.clear();
             (editor.selected, editor.typing) = (Selected { cursor, anchor: None }, None);
             Ok(())
@@ -378,6 +393,7 @@ impl Editor {
                 Other::Said(id, comment) => Other::Said(id, match comment { Some(comment) => self.document.comments.insert(id, comment), None => self.document.comments.remove(&id) }),
                 Other::Recording(on) => Other::Recording(core::mem::replace(&mut self.document.recording, on)),
                 Other::Paper(paper) => Other::Paper(core::mem::replace(&mut self.document.paper, paper)),
+                Other::Styles(styles) => Other::Styles(Box::new(core::mem::replace(&mut self.document.styles, *styles))),
             });
             let was: Vec<Paragraph> = self.document.paragraphs.splice(change.first..change.first + change.now, change.was).collect();
             self.notes_change(self.version + 1, change.first, change.now, now);

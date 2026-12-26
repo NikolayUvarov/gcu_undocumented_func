@@ -75,7 +75,8 @@ counted, so `write` does not show it either: what is in it belongs to the item b
   them gets the element with nothing in it.
 
 A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
-opened. The style stays with the paragraph.
+opened. The style stays with the paragraph. How a kind of paragraphs was made to look in `write` (258-APP-0355) is not written into the
+file yet, which is told before the save.
 
 **The paper** (258-APP-0354) is that of the kind of pages (`style:master-page`) that the first paragraph is on, by its style or as `Standard`:
 the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)

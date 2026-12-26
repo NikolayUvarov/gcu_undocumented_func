@@ -4,6 +4,7 @@ use crate::attributes::{self, Attributes};
 use crate::doc::*;
 use crate::inline::{self, blank, folded, Context};
 use crate::paper::Paper;
+use crate::styles::Styles;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -471,9 +472,13 @@ fn columns(line: &str) -> Option<Vec<Align>> {
     }).collect()
 }
 
-/// What a file of our own format says of itself: its version, whether changes are recorded, and its paper.
+/// What the name of a line begins with that says how a kind of paragraphs looks.
+pub const LOOKS: &str = "write-";
+
+/// What a file of our own format says of itself: its version, whether changes are recorded, its paper, and how its
+/// paragraphs look.
 #[derive(Clone, Copy, Default)]
-struct Own { version: u32, recording: bool, paper: Paper }
+struct Own { version: u32, recording: bool, paper: Paper, styles: Styles }
 fn own(line: &str) -> Option<Own> {
     let mut words = line.split_ascii_whitespace();
     let mut own = Own { version: words.next()?.parse().ok()?, ..Own::default() };
@@ -495,16 +500,17 @@ fn matter(text: &str) -> Option<(usize, Option<Own>)> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
     if first.trim_end() != "---" { return None; }
-    let (mut at, mut ours, mut said) = (first.len(), None, false);
+    let (mut at, mut ours, mut said, mut styles) = (first.len(), None, false, Some(Styles::default()));
     for line in lines {
         at += line.len();
         let words = line.trim_end();
-        if words == "---" || words == "..." { return said.then_some((at, ours)); }
+        if words == "---" || words == "..." { return said.then_some((at, ours.and_then(|own| Some(Own { styles: styles?, ..own })))); }
         if words.starts_with([' ', '\t', '#', '-']) || words.is_empty() { if words.is_empty() && !said { return None; } continue; }
         let (name, value) = words.split_once(':')?;
         if name.is_empty() || name.contains([' ', '\t', '*', '[', '`']) || !(value.is_empty() || value.starts_with(' ')) { return None; }
         said = true;
         if name == "write" { ours = own(value); }
+        if let Some(kind) = name.strip_prefix(LOOKS) { styles = styles.and_then(|mut styles| styles.takes(kind, value).map(|()| styles)); }
     }
     None
 }
@@ -530,13 +536,13 @@ pub fn read(text: &str) -> Result<Document, String> {
     reader.number += 1;
     while reader.tip != 0 { let tip = reader.tip; reader.finish(tip, reader.number - 1); }
     starts.push(text.len());
-    let mut document = Document { own: own.is_some(), recording: own.is_some_and(|own| own.recording), paper: own.map_or(Paper::default(), |own| own.paper), ..Document::default() };
+    let mut document = Document { own: own.is_some(), recording: own.is_some_and(|own| own.recording), paper: own.map_or(Paper::default(), |own| own.paper), styles: own.map_or(Styles::default(), |own| own.styles), ..Document::default() };
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
     crate::comments::from_markdown(&mut document);
     crate::changes::from_markdown(&mut document);
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
     for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
-    (document.source.own, document.source.recording, document.source.paper) = (document.own, document.recording, document.paper);
+    (document.source.own, document.source.recording, document.source.paper, document.source.styles) = (document.own, document.recording, document.paper, document.styles);
     document.source.text = text;
     Ok(document)
 }
@@ -561,7 +567,7 @@ impl<'a, 'b> Flat<'a, 'b> {
         let blocks = &self.nodes[0].children;
         let ends;
         // What says that the file is of our own format is not shown: the document knows.
-        let lines: Vec<&str> = matter.lines().filter(|line| !(self.document.own && line.starts_with("write:"))).collect();
+        let lines: Vec<&str> = matter.lines().filter(|line| !(self.document.own && (line.starts_with("write:") || line.starts_with(LOOKS)))).collect();
         if lines.len() <= 2 { ends = matter.len(); } else {
             self.document.paragraphs.push(Paragraph { kind: Kind::Matter, rich: Rich::plain(&lines.join("\n")), origin: Some(Origin { block: 0, nth: 0 }), ..Paragraph::default() });
             ends = matter.len();
