@@ -163,9 +163,16 @@ fn main(_info: &'static BootInfo) {
                 mind::println!("{} PANEL ENP ENN RESET (BITS 0..2) DIR {} OUT {} PIN {}", TAG, dir, out, pin);
             }
         }
-        if let Some(observer) = observer.as_mut() {
-            if let Some(level) = observer.sample(mind::time::uptime_ms(), &mut nvt.spi.0.bus) {
-                mind::println!("{} PASSIVE GPIO61 {:?} (USB ROLE UNCHANGED)", TAG, level);
+        if matches!(option_env!("MIND_POCO_USB_ID"), Some("gpio61")) {
+            if let Some(observer) = observer.as_mut() {
+                let now = mind::time::uptime_ms();
+                if let Some(level) = observer.sample(now, &mut nvt.spi.0.bus) {
+                    mind::println!("{} PASSIVE GPIO61 {:?} (USB ROLE UNCHANGED)", TAG, level);
+                }
+                if let Some(s) = observer.summary(now) {
+                    mind::println!("{} PASSIVE GPIO61 {} {} MS LOW {} HIGH {} OUTPUT {} UNSTABLE {} GAPS {}",
+                        TAG, if s.finished { "END" } else { "WINDOW" }, s.elapsed_ms, s.low, s.high, s.output, s.unstable, s.gaps);
+                }
             }
         }
         if let Err(e) = nvt.read_here(map.event_buf, &mut buffer) {
