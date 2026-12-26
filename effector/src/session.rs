@@ -179,6 +179,7 @@ pub enum RebootStep { Normal, AckOnly, Shutdown }
 
 pub struct Session {
     agent: Id, records: [Option<Saved>; RECORDS_MAX], pending: Option<Pending>, saving: Option<Store>,
+    evicted: Option<(usize, Saved)>,
     store_sequence: u64, journal_failed: bool, journal_held: bool, registered: bool, stopping: bool,
     wake_pending: bool, shutdown_attempt: Option<Attempt>, shutdown_done: bool,
     heartbeat: Lane, poll: Lane, ack: Lane,
@@ -192,7 +193,7 @@ impl Session {
         if recovered.len() > RECORDS_MAX { return Err(Error::Full); }
         let mut session = Self {
             agent: Id::new(agent_id)?, records: [None; RECORDS_MAX], pending: None, saving: None,
-            store_sequence: 0, journal_failed: false, journal_held: false, registered: false, stopping: false,
+            evicted: None, store_sequence: 0, journal_failed: false, journal_held: false, registered: false, stopping: false,
             wake_pending: false, shutdown_attempt: None, shutdown_done: false,
             heartbeat: Lane::new(now_ms), poll: Lane::new(now_ms), ack: Lane::new(now_ms),
         };
@@ -216,11 +217,37 @@ impl Session {
     /// What the journal holds, oldest first: each record (with the one being saved) and whether it needs no more ACK.
     /// Records are copied one at a time (the program stack is 64 KiB).
     pub fn journal(&self) -> impl Iterator<Item = (Record, bool)> + '_ {
+        self.ordered(None)
+    }
+
+    fn ordered(&self, previous: Option<(usize, Saved)>) -> impl Iterator<Item = (Record, bool)> + '_ {
+        let entry = move |i| match previous { Some((slot, old)) if slot == i => Some(old), _ => self.records[i] };
         let mut order = [(u64::MAX, 0u8); RECORDS_MAX];
         let mut n = 0;
-        for (slot, saved) in self.records.iter().enumerate() { if let Some(s) = saved { order[n] = (s.sequence, slot as u8); n += 1; } }
+        for slot in 0..RECORDS_MAX { if let Some(s) = entry(slot) { order[n] = (s.sequence, slot as u8); n += 1; } }
         order[..n].sort_unstable();
-        (0..n).map(move |i| { let s = self.records[order[i].1 as usize].unwrap(); (s.record, s.done) })
+        (0..n).map(move |i| { let s = entry(order[i].1 as usize).unwrap(); (s.record, s.done) })
+    }
+
+    // Only a failed runtime replacement has an evicted slot and a single non-durable result.
+    pub(crate) fn replacement_slot(&self) -> Option<usize> {
+        let (slot, old) = self.evicted?;
+        let current = self.records[slot]?;
+        (self.journal_failed && !self.journal_held && !self.stopping && self.saving.is_none()
+            && old.durable && old.done && !current.durable && current.sequence == self.store_sequence).then_some(slot)
+    }
+
+    pub(crate) fn previous_journal(&self) -> impl Iterator<Item = (Record, bool)> + '_ {
+        self.ordered(self.evicted)
+    }
+
+    // Called only after the gate has verified the flushed replacement under its final name.
+    pub(crate) fn recovered(&mut self, slot: usize) -> Result<(), Error> {
+        if self.replacement_slot() != Some(slot) { return Err(Error::Stale); }
+        self.records[slot].as_mut().ok_or(Error::Journal)?.durable = true;
+        self.evicted = None;
+        self.journal_failed = false;
+        Ok(())
     }
 
     // The gateway sleeps between admitting a reboot and asking init. Even a connection report would wait behind it.
@@ -280,7 +307,7 @@ impl Session {
     /// Whether an action may run for `command` now: the agent free, the command new and not expired, and room for its
     /// answer in the journal. An action never runs when its answer could not be kept.
     pub fn runnable(&self, command: &Command<'_>, now: Time) -> bool {
-        !self.journal_held && !self.busy() && !self.stopping && self.fresh(command) == Ok(true) && self.room(now).is_some()
+        !self.journal_failed && !self.journal_held && !self.busy() && !self.stopping && self.fresh(command) == Ok(true) && self.room(now).is_some()
             && deadline(command.expires_unix, now).is_ok_and(|d| d.map_or(true, |d| d > now.monotonic_ms))
     }
 
@@ -334,6 +361,7 @@ impl Session {
             let record = Record { agent: self.agent, id, identity, result: if expired { Final::Expired } else { done }, expires_unix: command.expires_unix };
             self.store_sequence = self.store_sequence.checked_add(1).ok_or(Error::Sequence)?;
             let store = Store { sequence: self.store_sequence, slot, record, rewrite };
+            self.evicted = self.records[slot].map(|old| (slot, old));
             self.records[slot] = Some(Saved { record, durable: false, done: false, sequence: self.store_sequence });
             self.pending = Some(Pending { slot });
             self.saving = Some(store); self.ack.reset(now.monotonic_ms);
@@ -345,6 +373,7 @@ impl Session {
         self.saving = None;
         if !durable { self.journal_failed = true; return Err(Error::Journal); }
         self.records[store.slot].as_mut().ok_or(Error::Journal)?.durable = true;
+        self.evicted = None;
         Ok(())
     }
     /// The next answer to send. With the journal failed, the answer it could not keep is sent too (801-EFF-0032): its

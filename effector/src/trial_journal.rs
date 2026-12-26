@@ -108,16 +108,47 @@ impl Gate {
         Ok(())
     }
 
-    fn compact(&mut self, files: &mut impl Files, session: &Session) -> Result<(), Error> {
+    // The VFS gives a slow drive ten seconds of quiet. The caller checks its PID again on each attempt.
+    #[inline(never)]
+    pub fn recover_open(&mut self, files: &mut impl Files, session: &mut Session, initial_pid: u64, pid: u64) -> Result<bool, Error> {
+        if self.held || initial_pid == 0 || initial_pid != pid
+            || self.failure != Some(Error::Replace(Step::OpenNew, mind::fs::Error::Io)) { return Ok(false); }
+        let Some(slot) = session.replacement_slot() else { return Ok(false); };
+        let Some(old) = files.read(Name::Journal, MAX_BYTES)? else { return Err(Error::Io); };
+        if old.len() > MAX_BYTES || !old.ends_with(b"\n") { return Err(Error::Bounds); }
+        let (records, done) = decode(&old, session.agent_id())?;
+        if !session.previous_journal().eq(records.into_iter().zip(done)) { return Err(Error::Journal(session::Error::Conflict)); }
+        drop(old);
+        let bytes = Self::encode(session)?;
+        if let Err(e) = self.replace(files, &bytes, true) {
+            self.failure = Some(e);
+            return Err(e);
+        }
+        session.recovered(slot).map_err(Error::Journal)?;
+        self.failure = None;
+        Ok(true)
+    }
+
+    fn encode(session: &Session) -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::new();
         if !journal::write_all(session.journal(), &mut |b| {
             if b.len() > MAX_BYTES.saturating_sub(bytes.len()) { return false; }
             bytes.extend_from_slice(b); true
         }) { return Err(Error::Bounds); }
-        files.write_new(&bytes)?;
+        Ok(bytes)
+    }
+
+    fn compact(&mut self, files: &mut impl Files, session: &Session) -> Result<(), Error> {
+        self.replace(files, &Self::encode(session)?, false)
+    }
+
+    fn replace(&mut self, files: &mut impl Files, bytes: &[u8], verify: bool) -> Result<(), Error> {
+        files.write_new(bytes)?;
+        if verify && files.read(Name::New, MAX_BYTES)?.as_deref() != Some(bytes) { return Err(Error::Io); }
         files.remove_journal()?;
         self.source = Some(Name::New);
         files.promote()?;
+        if verify && files.read(Name::Journal, MAX_BYTES)?.as_deref() != Some(bytes) { return Err(Error::Io); }
         self.source = Some(Name::Journal);
         Ok(())
     }

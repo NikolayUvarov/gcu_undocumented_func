@@ -19,6 +19,7 @@ use update::Trial;
 struct Disk { journal: Option<Vec<u8>>, new: Option<Vec<u8>>, operations: Vec<&'static str>, fault: Option<&'static str> }
 fn replace_fault(fault: &str) -> Error {
     match fault {
+        "open-io" => Error::Replace(Step::OpenNew, fs::Error::Io),
         "open" => Error::Replace(Step::OpenNew, fs::Error::Handles),
         "write" => Error::Replace(Step::WriteNew, fs::Error::NoSpace),
         "short" => Error::Replace(Step::ShortWrite, fs::Error::Io),
@@ -36,8 +37,9 @@ impl Files for Disk {
     }
     fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.operations.push("write-new");
-        if self.fault == Some("open") { return Err(replace_fault("open")); }
+        if let Some(fault @ ("open" | "open-io")) = self.fault { return Err(replace_fault(fault)); }
         self.new = Some(bytes.to_vec());
+        if self.fault == Some("bad-new") { self.new.as_mut().unwrap().pop(); }
         if self.fault == Some("short") { self.new.as_mut().unwrap().pop(); return Err(replace_fault("short")); }
         if self.fault == Some("write") { self.new.as_mut().unwrap().truncate(bytes.len() / 2); return Err(replace_fault("write")); }
         if self.fault == Some("flush") { return Err(replace_fault("flush")); }
@@ -53,6 +55,7 @@ impl Files for Disk {
         self.operations.push("promote");
         if self.fault == Some("promote") { return Err(replace_fault("promote")); }
         self.journal = Some(self.new.take().ok_or(Error::Io)?);
+        if self.fault == Some("bad-final") { self.journal.as_mut().unwrap().pop(); }
         Ok(())
     }
 }
@@ -308,5 +311,115 @@ fn full_runtime_rewrite_retains_the_step_and_recovers_a_complete_history() {
         let recovered = Gate::new(false).restore(&mut disk, "mind-test", 0).unwrap();
         assert_eq!(recovered.record_count(), session::RECORDS_MAX);
         assert_eq!(encoded(&recovered), if fault == "promote" { new } else { old });
+    }
+}
+
+fn failed_open() -> (Disk, Gate, Box<Session>, session::Store) {
+    let mut disk = saved(session::RECORDS_MAX, true);
+    let mut gate = Gate::new(false);
+    let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+    accepted(&mut s, 0);
+    let now = Time { monotonic_ms: 1, unix_seconds: Some(200) };
+    let cmd = Command { expires_unix: Some(300), ..command("run-once") };
+    let Accepted::Store(store) = s.dispatch(cmd, now, |_| Some(Final::Completed)).unwrap() else { panic!() };
+    assert!(store.rewrite);
+    disk.fault = Some("open-io");
+    assert_eq!(gate.rewrite(&mut disk, &s), Err(replace_fault("open-io")));
+    assert_eq!(s.stored(store, false), Err(session::Error::Journal));
+    disk.operations.clear();
+    disk.fault = None;
+    (disk, gate, s, store)
+}
+
+#[test]
+fn a142_resume_before_or_after_ack_without_dispatching_twice() {
+    for ack in [None, Some(Outcome::Accepted), Some(Outcome::Permanent), Some(Outcome::Retry)] {
+        let (mut disk, mut gate, mut s, store) = failed_open();
+        let t = Time { monotonic_ms: 20_000, unix_seconds: Some(201) };
+        if let Some(outcome) = ack {
+            let a = s.next_ack(time(2)).unwrap().unwrap();
+            assert_eq!(a.record, store.record);
+            s.ack_done(a, outcome, 3, 0).unwrap();
+        }
+        let done = matches!(ack, Some(Outcome::Accepted | Outcome::Permanent));
+        let next = Command { expires_unix: Some(300), ..command("later") };
+        assert_eq!(s.dispatch(next, t, |_| panic!("admitted under failure")), Err(session::Error::Journal));
+        disk.fault = Some("open-io");
+        assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Err(replace_fault("open-io")));
+        assert!(!gate.writable() && s.journal_failed());
+        disk.fault = None;
+        disk.operations.clear();
+        assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(true));
+        assert_eq!(disk.operations, ["read-journal", "write-new", "read-new", "remove-journal", "promote", "read-journal"]);
+        assert!(gate.writable() && !s.journal_failed());
+        assert_eq!(s.record_count(), session::RECORDS_MAX);
+        assert_eq!(s.answered(store.record.id), done);
+        assert_eq!(s.busy(), !done);
+        assert_eq!(s.runnable(&next, t), done);
+        assert_eq!(s.stored(store, true), Err(session::Error::Stale));
+        disk.operations.clear();
+        assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(false));
+        assert!(disk.operations.is_empty());
+        let restart = Gate::new(true).restore(&mut disk, "mind-test", 0).unwrap();
+        assert_eq!(encoded(&restart), encoded(&s));
+        assert_eq!(restart.answered(store.record.id), done);
+        let cmd = Command { expires_unix: Some(300), ..command("run-once") };
+        assert_eq!(s.dispatch(cmd, t, |_| panic!("dispatched twice")).unwrap(),
+                   if done { Accepted::Replay } else { Accepted::InProgress });
+        assert_eq!(s.next_ack(t).unwrap().unwrap().record, store.record);
+    }
+}
+
+#[test]
+fn changed_or_unavailable_source_never_gets_replaced() {
+    for case in ["missing", "unreadable", "truncated", "other", "changed-ack", "tail"] {
+        let (mut disk, mut gate, mut s, _) = failed_open();
+        match case {
+            "missing" => disk.journal = None,
+            "unreadable" => disk.fault = Some("read"),
+            "truncated" => { disk.journal.as_mut().unwrap().pop(); }
+            "other" => disk.journal = saved(session::RECORDS_MAX - 1, true).journal,
+            "changed-ack" => disk.journal = saved(session::RECORDS_MAX, false).journal,
+            _ => disk.journal.as_mut().unwrap().extend_from_slice(b"torn tail"),
+        }
+        let before = disk.journal.clone();
+        assert!(gate.recover_open(&mut disk, &mut s, 8, 8).is_err(), "{case}");
+        assert!(s.journal_failed() && !gate.writable());
+        assert_eq!(disk.journal, before);
+        read_only(&disk);
+    }
+}
+
+#[test]
+fn no_open_retry_on_unknown_or_changed_vfs_shutdown_trial_or_startup() {
+    let (mut disk, mut gate, mut s, _) = failed_open();
+    for (initial, pid) in [(0,0),(0,8),(8,0),(8,9)] {
+        assert_eq!(gate.recover_open(&mut disk, &mut s, initial, pid), Ok(false));
+    }
+    assert_eq!(Gate::new(true).recover_open(&mut disk, &mut s, 8, 8), Ok(false));
+    s.stop(10);
+    assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(false));
+    assert!(disk.operations.is_empty());
+    disk.fault = Some("open-io");
+    let mut gate = Gate::new(false);
+    let mut startup = gate.restore(&mut disk, "mind-test", 0).unwrap();
+    assert!(startup.journal_failed());
+    disk.operations.clear();
+    assert_eq!(gate.recover_open(&mut disk, &mut startup, 8, 8), Ok(false));
+    assert!(disk.operations.is_empty());
+}
+
+#[test]
+fn once_replacement_is_uncertain_do_not_start_over() {
+    for fault in ["open", "write", "short", "flush", "bad-new", "remove", "promote", "bad-final"] {
+        let (mut disk, mut gate, mut s, _) = failed_open();
+        disk.fault = Some(fault);
+        assert!(gate.recover_open(&mut disk, &mut s, 8, 8).is_err(), "{fault}");
+        if fault == "bad-new" { assert!(!disk.operations.contains(&"remove-journal")); }
+        disk.operations.clear();
+        disk.fault = None;
+        assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(false));
+        assert!(disk.operations.is_empty());
+        assert!(s.journal_failed() && !gate.writable());
     }
 }

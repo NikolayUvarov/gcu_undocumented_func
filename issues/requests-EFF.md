@@ -296,3 +296,10 @@ the difference between native reboot and exec reboot when the journal
 fails, reported in 7cdaa17a4. On A142 health identified the open of
 `journal.new` in a failed rewrite (06163d102). Please confirm the expected policy and ACK semantics of native
 recovery before changing admission.
+
+## POCO rewrite recovery, 2026-12-26
+
+Please review [100005-MOB-0092](100005-MOB-0092-poco-journal-recovery.md)
+on the delegated MOB branch. Limit recovery to a failed open before
+replacement on the same service instance, verify both histories and
+retain the existing ACK rules for degraded operation.

@@ -110,7 +110,7 @@ impl Files for Card {
 
     fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.opened = false;
-        let mut node = self.create_new().map_err(|_| Error::Io)?;
+        let mut node = self.create_new().map_err(|e| Error::Replace(trial_journal::Step::OpenNew, e))?;
         self.opened = true;
         if self.v.write(&mut node, 0, bytes, 0) != Ok(bytes.len()) { return Err(Error::Io); }
         self.v.flush().map_err(|_| Error::Io)
@@ -189,7 +189,7 @@ fn open_new_io_preserves_the_confirmed_history() {
         let before = encoded(&s);
         let store = next(&mut s);
         card.v.disk.fault = Some(fault);
-        assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Io), "{fault:?}");
+        assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fat::Error::Io)), "{fault:?}");
         assert_eq!(card.v.disk.fault, None);
         assert!(!card.opened && !gate.writable());
         assert_eq!(s.stored(store, false), Err(session::Error::Journal));
@@ -207,5 +207,29 @@ fn open_new_io_preserves_the_confirmed_history() {
         assert_eq!(encoded(&read), before);
         assert!(read.journal().all(|(_, done)| done));
         assert!(card.v.check().unwrap().clean());
+    }
+}
+
+#[test]
+fn same_boot_recovers_all_five_temporary_open_faults() {
+    let mut card = full();
+    let (first, second) = card.v.disk.copies();
+    let dir = card.v.find(&card.dir, "journal").unwrap().node.entry.unwrap().lba;
+    for fault in [Fault::Read(dir), Fault::Write(dir), Fault::Write(first), Fault::Write(second), Fault::Flush] {
+        let mut card = full();
+        let mut gate = Gate::new(false);
+        let mut s = gate.restore(&mut card, "bench", 0).unwrap();
+        let store = next(&mut s);
+        card.v.disk.fault = Some(fault);
+        assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fat::Error::Io)));
+        assert_eq!(s.stored(store, false), Err(session::Error::Journal));
+        assert_eq!(gate.recover_open(&mut card, &mut s, 8, 8), Ok(true), "{fault:?}");
+        assert!(card.v.disk.differences().is_empty());
+        let mut remount = Card::mount(card.v.disk);
+        assert!(remount.v.check().unwrap().clean());
+        let recovered = Gate::new(true).restore(&mut remount, "bench", 0).unwrap();
+        assert_eq!(encoded(&recovered), encoded(&s));
+        assert_eq!(recovered.journal().filter(|(_, done)| *done).count(), 63);
+        assert_eq!(recovered.journal().last(), Some((store.record, false)));
     }
 }

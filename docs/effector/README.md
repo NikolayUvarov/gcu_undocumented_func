@@ -207,7 +207,10 @@ is not in CI.
   On an ordinary boot, a readable journal whose maintenance fails still supplies
   its saved answers. Heartbeat and the existing unjournaled command/refusal/reboot
   path continue; appends, done lines and artifact removal stay disabled until
-  recovery on another start. This preserves the degraded behavior of 801-EFF-0032.
+  recovery on another start. For a runtime I/O failure opening `journal.new`
+  during eviction, a [verified retry on the same boot](protocol.md) can
+  restore command handling (100005-MOB-0092). The command itself never
+  runs again during this retry.
 
 **As boot services** (2026-10-22; `init` starts them since 750-KRN-0119): `init`
 starts both with `--service` in the development or maintenance mode
