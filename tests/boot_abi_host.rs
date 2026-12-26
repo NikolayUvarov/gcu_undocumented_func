@@ -59,7 +59,8 @@ fn version_read_needs_only_the_old_record() {
 // (110-NET-0070).
 #[test]
 fn the_handoff_takes_only_its_own_loader() {
-    assert_eq!(BOOT_HANDOFF_VERSION, 56);
+    // Handoff 57 gives AArch64 cpu_count its upper-bound meaning without changing the layout (100005-KRN-0420).
+    assert_eq!(BOOT_HANDOFF_VERSION, 57);
     // A handoff is numbered above every ABI when it changes; an ABI change alone leaves it (ABI 26, 750-KRN-0192; ABI 29,
     // 100000-KRN-0222). It stays above every ABI a loader wrote in its place before the handoff existed (ABI 18 and older,
     // 351-KRN-0166). Handoffs 33, 34 and 35 came at ABI 32 (110-NET-0070, 112-NET-0072, 000-KRN-0235), as handoff 30 at ABI 29 (100000-KRN-0221), and ABIs 33 (801-KRN-0246), 34 (000-KRN-0217) and 35 (801-KRN-0261) left it. Handoff 36 came at ABI 35, with ABI 36

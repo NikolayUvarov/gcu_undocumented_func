@@ -980,3 +980,174 @@ Stop at the return instruction's target. Check the parser result
 and kernel variables before controller initialization. This uses
 GDB on the emulator only. It neither emulates Qualcomm peripherals
 nor tests a full boot using the handset tree.
+
+## RAM-only kernel checks
+
+Run from the repository root on a host with the pinned Rust toolchain,
+aarch64-unknown-none-softfloat, dtc, GNU AArch64 binutils, QEMU and
+gdb-multiarch. These checks never contact a phone. Use a fresh private
+output directory. The timer and stuck-register kernels are diagnostics.
+
+```bash
+set -eu
+out=$(mktemp -d)
+target=aarch64-unknown-none-softfloat
+for test in android_info fdt boot_abi; do
+  rustc --edition=2021 --test "tests/${test}_host.rs" -o "$out/$test"
+  "$out/$test"
+done
+build_ram_kernel() {
+  local name=$1
+  shift
+  (cd kernel && cargo build --release --locked --offline --target "$target" --target-dir "$out/build" "$@")
+  cp "$out/build/$target/release/kernel" "$out/$name.elf"
+}
+build_ram_kernel normal
+build_ram_kernel map --features milestone-reset
+build_ram_kernel timer --features milestone-gic
+build_ram_kernel stuck --features gic-rwp-test
+build_ram_kernel stuck-return --features milestone-gic,gic-rwp-test
+probe=tools/nitrogen_probe
+python3 -B "$probe/test_virt_entry.py" "$out/normal.elf"
+python3 -B "$probe/test_ram_image.py" --normal "$out/normal.elf" --map "$out/map.elf" \
+  --timer "$out/timer.elf" --stuck "$out/stuck.elf" --stuck-return "$out/stuck-return.elf"
+python3 -B "$probe/test_ram_handset.py" "$out/map.elf"
+```
+
+The virt control and raw Image paths use different entry conditions.
+Only the last command uses the handset SMC front end and its board
+description. It stops **before** the reset SMC and checks the DAIF mask.
+Besides QEMU's usual load address it moves the Image to 0x80080000 and
+0x80201000 and the tree to 0x84000000 using GDB before the first
+instruction. These are relocation tests, not observed ABL addresses.
+For offline packaging,
+use `ram_image.prepare(kernel, directory, virt=False)` with the absolute
+path to map.elf and a fresh directory, then `build.wrap(image.read_bytes(), True)`.
+Keep the result local. To check the file intended for the phone, pass
+`--package "$out/milestone.img"` to `test_ram_handset.py` alongside
+the milestone ELF. The test compares every byte to a fresh local
+wrapper, extracts the Image and appended board tree, checks each and
+uses both in the three QEMU runs. This requires the same compiler,
+device tree compiler and gzip implementation as the original build.
+It does not run ABL or test its choice of patches to the tree.
+
+When the supplied tree has initrd bounds in `/chosen`, the RAM
+loader checks both 32-bit and 64-bit pairs before exposing a frame
+pool. The end is exclusive. A missing partner, invalid size or order,
+duplicate chosen node or overlap with the Image refuses the handoff.
+No initrd address is dereferenced or made available to the allocator.
+
+The default virt build, SMP override and injected
+failure images are never candidates for a handset boot. Review and
+[Android confirmation](once/README.md) are separate steps.
+
+Add `--guard` to the packaged handset check to place the end of the
+Image first at the start of the WLAN reservation (0x85600000), then
+one page inside it. The first run must reach the kernel reset call.
+In the second, GDB stops at whichever comes first, loader reset or
+kernel entry. Only the former passes. These placements are synthetic.
+
+Add `--initrd-guard` for five synthetic firmware edits with `fdtput`.
+The harness verifies the original package first when given `--package`.
+It then edits only the temporary FDT that the simulated firmware
+passes to the loader. A 32-bit or 64-bit pair starting at the exclusive
+end of the Image must reach the milestone. Starting one byte earlier
+or omitting the end must stop at loader reset before kernel entry.
+These cases say nothing about the address used by a particular ABL.
+
+### Read the Android return time
+
+For the paired MIUI build, keep a fresh private baseline for each
+trial. Select the same verified ADB device both times. The observer
+does not issue a reboot, authorize a request or send an image.
+
+```sh
+umask 077
+python3 -B tools/nitrogen_probe/return_timing.py --serial "$serial" --baseline "$baseline"
+# After the separate approved trial, wait for Android to finish starting.
+python3 -B tools/nitrogen_probe/return_timing.py --serial "$serial" --baseline "$baseline" \
+  --log "$guest_log" --date "$utc_date_of_guest_sent"
+python3 -B tools/nitrogen_probe/test_return_timing.py
+```
+
+The guest log must have one `HH:MM:SS.sss GUEST SENT` line timed
+by the host in UTC. Record the date at send time. The result is the
+median host midpoint minus Android uptime minus send time in seconds,
+with the range and maximum ADB round trip over seven samples. Use it
+only with the same phone, hub and independent observation of the trial.
+A new Android boot alone cannot distinguish a milestone from an early
+reset, a power cycle or a manual restart. A slow or inconsistent
+reading leaves the result open. See the board note for timing controls.
+
+For the reviewed pre-IRQ trial, keep both `firmware_reason` (ro.boot.bootreason)
+and `android_reason` (sys.boot.reason) from the new Android boot.
+A missing property is null. The values must agree across the seven samples,
+but a reason such as bootloader does not identify a kernel milestone.
+
+### Check the timer package before the single authorized nitrogen trial
+
+Pass `--timer --package "$out/timer.img" --guard --initrd-guard` to
+`test_ram_handset.py` with the matching timer ELF. The harness verifies
+the complete Android image and original handset tree. It checks the
+parsed handset registers before redirecting GICD, GICR and the PPI in
+guest memory at controller entry to QEMU virt's addresses and INTID 27.
+A separate run points the first distributor wait at a constant RWP bit
+in unused virtual machine RAM. The test checks the tick counter, the
+selected delay and the masked PSCI call. Neither edit touches the package.
+Neither run tests the phone's actual registers or INTID 19.
+
+### Timer IRQs before scheduling (100005-KRN-0421)
+
+Use the same build function with `build_ram_kernel vector --features milestone-vector`.
+Wrap the vector ELF as above. Run
+`python3 -B "$probe/test_ram_handset.py" "$out/vector.elf" --vector --package "$out/vector.img" --guard --initrd-guard`.
+The test routes only the emulated interrupt controller and virtual timer
+to virt. It observes the original board values first. All controls use
+the same input bytes. The debugger disables the timer PPI before IRQ
+unmasking or after the first EOI. It can also inject an undefined
+instruction before unmasking or hold the first RWP high.
+
+Only IRQ is unmasked for up to one second. The scheduler does not exist
+yet. A timer delivery counts once even if multiple intervals elapsed.
+The interrupted loop must resume ten times to select the 27 s reset.
+One to nine returns select 21 s, zero select 24 s, all measured from
+the beginning of the observation window. A synchronous exception,
+FIQ or SError takes a separate 66 s return on the exception stack.
+The earlier 30 to 60 s controller waits retain their meanings.
+The test does not start secondary CPUs, user processes or storage.
+
+The vector command also repeats three inherited states separately.
+It selects SP_EL0 before Image entry, enables split EOI at the GIC
+initialization breakpoint or leaves a live physical timer on PPI 30
+there. For each injected state the harness executes instructions in
+the guest, checks the result and restores the original text and scratch
+registers. The GIC initialization breakpoint must be one-shot before
+single-stepping. None of these three controls changes a handset.
+See [the comparison and test hashes](../../docs/boards/xiaomi-mi-max3.md#firmware-state-and-the-first-irq-vector-on-nitrogen-2026-12-24-utc).
+
+### First EL0 task on nitrogen (100005-MOB-0083)
+
+Use the normal one-CPU kernel from the build function above. This
+image is a volatile trial. It has no storage driver, confirmation
+call, device enrollment or desktop. Build outside the tree.
+
+```sh
+python3 -B - "$probe" "$out" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import build, ram_image
+out = Path(sys.argv[2]).resolve()
+image = ram_image.prepare(out / 'normal.elf', out, virt=False, ram_init=True)
+with (out / 'trial.img').open('xb') as dest:
+    dest.write(build.wrap(image.read_bytes(), True))
+PY
+python3 -B "$probe/test_ram_init.py" "$out/normal.elf" --package "$out/trial.img"
+```
+
+The harness rebuilds the payload once and rejects a mismatch.
+Run all cases after every kernel change. A selected `--case` is
+only a diagnostic. The `hang` control observes a stopped tick for
+100 s. Never inject a fault on the handset. Before an owner-approved
+jump, match the reviewed package and obtain a separate foreground
+confirmation for `init` in version 5. See the [run and limits](../../docs/boards/xiaomi-mi-max3.md#first-ram-task-on-the-emulated-handset-2026-12-24-utc).
