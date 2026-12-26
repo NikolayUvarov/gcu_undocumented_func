@@ -4,7 +4,7 @@ extern crate alloc;
 extern crate self as mind;
 pub mod fs {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Error { Io, NoSpace, Handles, ReadOnly, Conflict }
+    pub enum Error { Io, NotFound, NoSpace, Handles, ReadOnly, Conflict }
 }
 #[path = "../libmind/src/sha256.rs"] mod sha256;
 #[path = "../effector/src/session.rs"] mod session;
@@ -19,6 +19,7 @@ use update::Trial;
 struct Disk { journal: Option<Vec<u8>>, new: Option<Vec<u8>>, operations: Vec<&'static str>, fault: Option<&'static str> }
 fn replace_fault(fault: &str) -> Error {
     match fault {
+        "open-missing" => Error::Replace(Step::OpenNew, fs::Error::NotFound),
         "open-io" => Error::Replace(Step::OpenNew, fs::Error::Io),
         "open" => Error::Replace(Step::OpenNew, fs::Error::Handles),
         "write" => Error::Replace(Step::WriteNew, fs::Error::NoSpace),
@@ -37,7 +38,7 @@ impl Files for Disk {
     }
     fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.operations.push("write-new");
-        if let Some(fault @ ("open" | "open-io")) = self.fault { return Err(replace_fault(fault)); }
+        if let Some(fault @ ("open" | "open-io" | "open-missing")) = self.fault { return Err(replace_fault(fault)); }
         self.new = Some(bytes.to_vec());
         if self.fault == Some("bad-new") { self.new.as_mut().unwrap().pop(); }
         if self.fault == Some("short") { self.new.as_mut().unwrap().pop(); return Err(replace_fault("short")); }
@@ -314,7 +315,9 @@ fn full_runtime_rewrite_retains_the_step_and_recovers_a_complete_history() {
     }
 }
 
-fn failed_open() -> (Disk, Gate, Box<Session>, session::Store) {
+fn failed_open() -> (Disk, Gate, Box<Session>, session::Store) { failed_with("open-io") }
+
+fn failed_with(fault: &'static str) -> (Disk, Gate, Box<Session>, session::Store) {
     let mut disk = saved(session::RECORDS_MAX, true);
     let mut gate = Gate::new(false);
     let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
@@ -323,8 +326,8 @@ fn failed_open() -> (Disk, Gate, Box<Session>, session::Store) {
     let cmd = Command { expires_unix: Some(300), ..command("run-once") };
     let Accepted::Store(store) = s.dispatch(cmd, now, |_| Some(Final::Completed)).unwrap() else { panic!() };
     assert!(store.rewrite);
-    disk.fault = Some("open-io");
-    assert_eq!(gate.rewrite(&mut disk, &s), Err(replace_fault("open-io")));
+    disk.fault = Some(fault);
+    assert_eq!(gate.rewrite(&mut disk, &s), Err(replace_fault(fault)));
     assert_eq!(s.stored(store, false), Err(session::Error::Journal));
     disk.operations.clear();
     disk.fault = None;
@@ -368,6 +371,31 @@ fn a142_resume_before_or_after_ack_without_dispatching_twice() {
                    if done { Accepted::Replay } else { Accepted::InProgress });
         assert_eq!(s.next_ack(t).unwrap().unwrap().record, store.record);
     }
+}
+
+#[test]
+fn a142_missing_parent_waits_for_exact_history_before_resuming() {
+    let (mut disk, mut gate, mut s, store) = failed_with("open-missing");
+    let saved = disk.journal.take().unwrap();
+    assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Err(Error::Io));
+    assert_eq!(disk.operations, ["read-journal"]);
+    let mut different = saved.clone();
+    different.extend_from_slice(b"truncated");
+    disk.journal = Some(different);
+    assert!(gate.recover_open(&mut disk, &mut s, 8, 8).is_err());
+    assert_eq!(disk.operations, ["read-journal", "read-journal"]);
+    assert!(s.journal_failed() && !gate.writable());
+    disk.journal = Some(saved);
+    disk.fault = Some("open-missing");
+    assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Err(replace_fault("open-missing")));
+    assert!(s.journal_failed() && !gate.writable());
+    assert!(disk.new.is_none());
+    disk.fault = None;
+    assert_eq!(gate.recover_open(&mut disk, &mut s, 8, 8), Ok(true));
+    assert!(gate.writable() && !s.journal_failed());
+    let restored = Gate::new(true).restore(&mut disk, "mind-test", 0).unwrap();
+    assert_eq!(encoded(&restored), encoded(&s));
+    assert_eq!(s.next_ack(time(20_000)).unwrap().unwrap().record, store.record);
 }
 
 #[test]

@@ -111,8 +111,10 @@ impl Gate {
     // The VFS gives a slow drive ten seconds of quiet. The caller checks its PID again on each attempt.
     #[inline(never)]
     pub fn recover_open(&mut self, files: &mut impl Files, session: &mut Session, initial_pid: u64, pid: u64) -> Result<bool, Error> {
-        if self.held || initial_pid == 0 || initial_pid != pid
-            || self.failure != Some(Error::Replace(Step::OpenNew, mind::fs::Error::Io)) { return Ok(false); }
+        use mind::fs::Error::{Io, NotFound};
+        if self.held || initial_pid == 0 || initial_pid != pid { return Ok(false); }
+        // An absent parent can return NotFound even with MODE_CREATE. Never create a missing history.
+        if !matches!(self.failure, Some(Error::Replace(Step::OpenNew, Io | NotFound))) { return Ok(false); }
         let Some(slot) = session.replacement_slot() else { return Ok(false); };
         let Some(old) = files.read(Name::Journal, MAX_BYTES)? else { return Err(Error::Io); };
         if old.len() > MAX_BYTES || !old.ends_with(b"\n") { return Err(Error::Bounds); }
