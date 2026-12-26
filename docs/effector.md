@@ -236,6 +236,7 @@ Machines join, leave and change: the maintainer adds them and may move an agent 
 6. **Retry without duplicating.**
    - A call that was cut off may still have queued its operation. Before you submit again, list the active operations and wait for yours if it is there.
    - When you resubmit an uncertain submission, reuse its `idempotency_key`.
+   - A repeat may be refused with HTTP 500, `failed to queue operation`, though the operation is there (2026-12-26, 000-KRN-0455). Then find it with `GET /api/v1/operations?agent_id=…&limit=300` by its `idempotency_key` and command, and read it by its ID. `scripts/land.py` does so.
 7. **Cancel only your own operation, by its ID**: `POST /api/v1/operations/cancel` with `operation_id`, an `idempotency_key` of its own and a `reason`; without the last two the request is refused (HTTP 400). Queued and running operations can be cancelled. Never cancel by `agent_id`: that cancels every agent's queued work on the machine.
 8. **Work as `un`.**
    - The root account (`run_as` `service`) is for a change to the machine that the maintainer asked for. Record such a change in section 6 in the same commit as the work that needed it.

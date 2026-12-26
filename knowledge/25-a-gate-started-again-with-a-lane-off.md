@@ -1,6 +1,6 @@
 # 25 — A gate started again on the same candidate, with a lane's machine off
 
-**Revision:** 2026-12-17, `main` after round 250 (section 5 added). **Track:** `KRN` (the landing queue's integrator). **Why:** round 249's second gate ran one group alone, after every lane had finished. This file records why, so that the next integrator neither waits on such a group blind nor takes it for a hang.
+**Revision:** 2026-12-26, `main` after round 261 (section 6 added). **Track:** `KRN` (the landing queue's integrator). **Why:** round 249's second gate ran one group alone, after every lane had finished. This file records why, so that the next integrator neither waits on such a group blind nor takes it for a hang.
 
 **Configuration:**
 - **Gates.** `scripts/land.py gate --preset pool --lanes acc1,acc2,pcu,x32,x32-2 --rerun-lane x32`, run from the integrator's cloud container through Effector.
@@ -50,3 +50,15 @@ From the two gates' logs (`r249.nohup`, `r249b.nohup` in the integrator's scratc
 - After a container restart, read a running gate's log. `Connection refused` on every poll means the process lost its proxy. It is not a sign that the machines are off.
 - Stop that process and start the gate again **under the same tag**, from a new shell. Do not cancel its operations: their results are what the new run reads. A new tag makes new keys, and every group runs again.
 - A process started before the restart keeps the old proxy. So does a watcher that checks Effector.
+
+## 6. Repeats refused by Effector (round 261)
+
+**What happened** (gate r261b, candidate 57ff620b6262, three container restarts, from `r261b.nohup`):
+- **07:44.** Started again under the same tag, the gate got its finished results from Effector on acc1, acc2, x32 and x32-2. PCU's first repeat, its tree, ended in an error after two minutes. PCU's 17 groups had passed, but stayed in the record as PCU's. After the pool they began to run again on x32, one at a time.
+- **09:01.** Started once more, the gate had every lane's first repeat refused. A repeat sent by hand got HTTP 500, `{"error":"failed to queue operation"}`, on acc1, acc2, pcu and x32. The operations repeated had finished between 05:51 and 05:52, and those of the earlier gate r261 were refused too.
+- **Meanwhile** new operations were taken as usual. `GET /api/v1/operations?agent_id=…&limit=300` listed the finished ones, with `idempotency_key`, `parameters.command` and `result`, and `?id=` gave each whole.
+- **09:06.** A wrapper of the candidate's `land.py` read the 74 operations by their IDs and sent none. The gate was green, and round 261 landed.
+
+**Not known:** why Effector refuses a repeat, and since when. The repeats of 04:13 (r261) and most of 07:44 worked.
+
+**The fix** (000-KRN-0455): `land.py` looks for its operation by key and command before it sends one, and again when the sending is refused. A lane without its tree gives its groups back to the pool. Started on r261b again at 09:12, it followed the 74 operations in 2.5 minutes.
