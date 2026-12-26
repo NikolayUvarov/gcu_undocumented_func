@@ -176,7 +176,8 @@ impl Disk {
     // A line to fill: the next one round robin; a changed one is written out first, with every other changed line.
     fn victim(&mut self) -> Option<usize> {
         let index = self.next; self.next = (self.next + 1) % LINES;
-        if self.dirty[index] && !self.write_dirty() { self.failed = true; return None; }
+        // No line is reused on failure. Only write_dirty knows whether a sector was actually lost.
+        if self.dirty[index] && !self.write_dirty() { return None; }
         Some(index)
     }
 
