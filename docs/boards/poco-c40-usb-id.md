@@ -106,3 +106,28 @@ A constant level or missing output is inconclusive. A transition alone
 cannot verify bias, mux, charge state or permission to source VBUS.
 The loader monitor above samples additional conditions separately.
 No live transition has been measured with this driver yet.
+
+### Distinguishing a steady level from silence
+
+At 977a1d3ce the diagnostic logs `PASSIVE GPIO61 WINDOW` for each
+30-second observation interval and `PASSIVE GPIO61 END` once at
+either bound. Use elapsed milliseconds to place each interval on the
+same boot. LOW, HIGH, OUTPUT and UNSTABLE count the raw samples,
+including those too brief to pass debounce. GAPS counts polling
+interruptions of at least one additional sample period. It does not
+count the number of missed samples. The summaries add no GPIO reads.
+
+An interval containing only HIGH samples confirms that polling took
+place. A missing interval, a gap overlapping an attachment, an output
+direction or an unstable read cannot establish a stable input across
+that attachment. A change still needs comparison against external
+power indications before drawing any conclusion about the USB role.
+
+On LEG9, `rustc --edition=2021 --test tests/nvt_ts_host.rs` and
+the adjacent JR510 accelerometer, USB role and node suites passed
+62 tests. The offline OTG tool passed 10 more. In the first build
+(fc0d38fb9) the inactive diagnostic strings remained in a normal
+release. With the explicit build guard at 977a1d3ce, the marker
+`PASSIVE GPIO61` is absent from both standard releases and present
+in both opt-in releases (aarch64-unknown-none-softfloat and
+x86_64-unknown-none). The traces in these tests are synthetic.
