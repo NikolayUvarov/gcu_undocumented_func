@@ -72,8 +72,8 @@
 | [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done) | tracked changes in all three kinds of files: seen, accepted, taken back | done (2026-12-26) |
 | [258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done) | what is done here recorded as a change, with a switch that all three kinds of files keep | done (2026-12-26) |
 | [258-APP-0349](../issues-done/258-APP-0349-inner-lists-of-odt-files-that-go-on.done) | the numbers of inner lists that go on in `.odt` files | done (2026-12-26) |
-| [258-APP-0350](258-APP-0350-pictures-go-into-the-files.md) | pictures inside the `.odt` and `.docx` files that are saved, and along from one kind into the other | done but for its check in QEMU |
-| [258-APP-0351](258-APP-0351-pictures-go-along.md) | pictures along in a copy into another document, and beside a Markdown text | done but for its check in QEMU |
+| [258-APP-0350](../issues-done/258-APP-0350-pictures-go-into-the-files.done) | pictures inside the `.odt` and `.docx` files that are saved, and along from one kind into the other | done (2026-12-26) |
+| [258-APP-0351](../issues-done/258-APP-0351-pictures-go-along.done) | pictures along in a copy into another document, and beside a Markdown text | done (2026-12-26) |
 | [258-APP-0352](../issues-done/258-APP-0352-pictures-as-large-as-their-file-says.done) | pictures as large as their file says | done (2026-12-26) |
 
 ## Acceptance criteria

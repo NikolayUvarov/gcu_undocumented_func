@@ -1,8 +1,8 @@
-# 258-APP-0351 — `write`: pictures go along into another document and out of a file
+# 258-APP-0351 — `write`: pictures go along into another document and out of a file — done
 
-**Type:** defect, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.5
+**Type:** defect, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.5
 
-Part of [258](258-wysiwyg-document-editor.md); found while [258-APP-0350](258-APP-0350-pictures-go-into-the-files.md) was written.
+Part of [258](../issues/258-wysiwyg-document-editor.md); found while [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done) was written.
 
 ## Problem
 
@@ -22,7 +22,7 @@ Part of [258](258-wysiwyg-document-editor.md); found while [258-APP-0350](258-AP
 - [x] A document with pictures inside its file, saved as Markdown and opened again, shows them.
 - [x] Files that were beside the text before are not written over.
 - [x] Host tests.
-- [ ] A check in QEMU.
+- [x] A check in QEMU.
 
 ## Resolution
 
@@ -37,9 +37,10 @@ Part of [258](258-wysiwyg-document-editor.md); found while [258-APP-0350](258-AP
 **Tested here** (2026-12-26, x86-64):
 - **On the host:** `tests/write_pictured.rs` has three tests more. In one, what is copied from each of the three kinds of files goes into each, where another picture has the same name, and is saved in all three kinds and read again. The others are of the files beside a text (written once, not over another one, not after a save that was given up) and of the ways from one directory into another. All tests of `write_odt_host`, `write_docx_host`, `write_host`, `write_changes_host`, `write_comments_host`, `write_pdf_host`, `write_desk_host` and `write_screen_host` pass.
 - **Real files:** 153 `.docx` and 8 `.odt` files that show 427 pictures of their own were made into Markdown. 425 were there byte for byte and in the same order; the other two lead to parts that are no pictures, which is told. pandoc 3.1.3 finds a file for each of the 425.
+- **QEMU** (TCG, 4 CPUs): `write_docx_check`: a `.docx` file with a picture saved as Markdown leaves the picture in `NAME-pictures/` beside it. The first run failed: a second save under another name did not say that the picture went along, though it was in the file. That was mended with [258-APP-0352](258-APP-0352-pictures-as-large-as-their-file-says.done), with whose program all checks of `write` pass.
 - **Built** for x86-64 and AArch64.
 
-**Not run:** the check in QEMU (`write_docx_check` has the pictures beside a Markdown text now); the whole suites with this commit; a real machine.
+**Not run:** the whole suites with this commit; a real machine.
 
 **Known limits:**
 - A picture that came from another document and was not saved before a crash is missing in what is kept of the text: its words stay.
@@ -48,4 +49,4 @@ Part of [258](258-wysiwyg-document-editor.md); found while [258-APP-0350](258-AP
 
 ## Related
 
-- [258](258-wysiwyg-document-editor.md), [258-APP-0350](258-APP-0350-pictures-go-into-the-files.md)
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done)
