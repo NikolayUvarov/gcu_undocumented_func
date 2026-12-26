@@ -92,6 +92,29 @@ A successful heartbeat registers the session before ACK processing.
   A redelivery returned the saved result without invoking the action.
   With the changed medium the gate stayed closed and no write reached it.
 
+## Reproducing a missing parent with the real FAT lookup
+
+At 858975595, run the FAT test above on LEG9. All seven journal cases
+passed, including `cached_journal_waits_for_the_original_parent_and_history`.
+The 23 host suites passed 244 tests. The file adapter now resolves the
+parent from the FAT root on each operation. The earlier adapter held a
+directory node throughout the test and could not exercise this case.
+
+The test renames the parent on an in-memory FAT16 volume after restoring
+64 records. Opening the replacement returns `OpenNew, NotFound`. The
+recovery attempt issues no block writes and leaves the parent absent.
+A different directory with a well-formed journal that differs only in
+the displaced record's identity is refused as a conflict. No writes
+reach it. Returning the original directory permits recovery on the
+same session, both before and after the ACK. After discarding the entire
+sector cache and mounting again, the journal matches all 64 expected
+records and ACK flags. Redelivery returns a saved result without
+calling the action.
+
+This models the error through real directory lookup. It does not show
+that a directory was renamed on A142. No directory on the handset
+was moved. This change affects only the host test.
+
 ## B145 for the SD56 bench
 
 The paired branch at 074a188af adds the reviewed disk code from daa5a9cc4
