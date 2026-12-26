@@ -33,13 +33,19 @@ Both open errors are covered at af9da52a2. Tests at 873303b4a exercise
 the real cache and FAT16 together across twelve combinations of failure
 and ACK state. The paired 074a188af package (B145) passed host and
 emulator checks. A142 still reported the same boot after two accepted
-delayed restarts. Verification on the physical handset remains open.
+delayed restarts. The subsequent manual reboot exposed damaged FATs.
 
 At 858975595 the FAT fixture resolves the parent on every file operation.
 [The missing directory and changed first record](../docs/boards/poco-c40-recovery.md#reproducing-a-missing-parent-with-the-real-fat-lookup)
 both leave storage untouched. Restoring the original directory recovers
 the same session before or after acknowledgement. The 23 host suites
 passed 244 tests. This does not establish why the physical lookup failed.
+
+## B145 on the handset
+
+[USB trial and journal checks](../docs/boards/poco-c40-journal.md#restored-sd56-trial)
+passed after local card recovery. This was ordinary service. A temporary
+failure and recovery on one live handset boot remain unobserved.
 
 ## Related
 

@@ -50,3 +50,75 @@ earlier in [100005-MOB-0079](../../issues/100005-MOB-0079-poco-card-recovery.md)
 The physical cause remains open. No handset storage was written by this
 test. See [801-EFF-0048](../../issues/801-EFF-0048-health-says-the-journal-cannot-be-written.md)
 for reporting when the agent cannot write the journal.
+
+## Read-only check after the A142 reboot
+
+The enrolled JR510 SD56 bench returned to FASTBOOT instead of starting
+MIND on 2026-12-26. The private LOG volume passed `fsck.fat -n`.
+`boot0189.log` (SHA-256
+`5ca949c6333add5c466faca3d1249856037e52879cbd55e3bf67cfcf84172807`)
+reports 515 files, 37 directories, no lost clusters, cross-links,
+bad chains, bad entries or size errors on the dirty partition at LBA 63
+at 0.668 s. This mount check does not establish that the mirrors agreed.
+At 5479.220 s the agent reported `Replace(OpenNew, NotFound)` on
+the same VFS PID during the attempted B143 transfer. The later
+directory entry for the incomplete inactive bundle had length 29,474,816.
+BOOT0 was still sequence 401, A confirmed, B fallback.
+
+The diagnostic U-Boot read the removable card via `mmc read` and
+Fastboot upload. Two complete reads of LBA 63 through 1032191 in
+16,384-sector requests (short last request) differed in just two
+sectors, absolute LBAs **3484 and 3485**. Their FAT16 cluster is 182.
+One read reconstructed the exact SHA-256 of all five enrolled firmware
+files in `tools/jr510_uboot/touch_files.py`. The other had 72 extra
+one bits in a zero region of the modem file. The FATs themselves
+were stable across the reads but differed from each other at 23,199
+entries. With no intervening write, ten repetitions in the order below
+gave these differences against the verified copy.
+
+| First LBA | Sectors per read | Different reads out of 10 |
+| ---: | ---: | ---: |
+| 3480 | 16 | 4 |
+| 64 | 504 | 0 |
+| 3484 | 2 | 7 |
+| 63 | 4096 | 3 |
+
+Read instability therefore occurs outside the running MIND system as
+well. It does not establish that those two sectors caused the earlier
+FAT divergence. Repeat on a different card and reader before trusting
+the medium or assigning this to one driver. Do not clear a failed
+journal or retry mutating operations on a different history.
+
+## Restored SD56 trial
+
+The enrolled card was recovered locally over USB. The diagnostic build
+could read the partition but refused a write. Readback still showed an
+empty destination. The removable-only trial build then wrote the new
+files in the verified free range starting at cluster 48639. One cluster
+from the verified modem file moved there and cluster 182 was marked
+bad in both copies. No read result was substituted for either table.
+The reconstruction used the original file locations for the private
+state, 64 paired records and acknowledgements, and 1,558 complete audit
+lines. Both slots came from checked signed packages. The uncompleted
+inactive transfer was excluded. The log and store were not rewritten.
+
+The local candidate passed `fsck.fat -n` (555 files, 22,131 allocated
+or excluded clusters). All 458 slot and local release files compared
+byte for byte. All 251,760 sectors in the new range were read back,
+including after a controller rescan, before the FATs and the two
+directory sectors were switched. The two FATs were equal after rescan.
+U-Boot read the EFI root and 12 files per slot, including both manifests,
+the kernel, VFS, SD driver and agent. The check compared the hexadecimal
+file size as a string and all file bytes. A decimal shell comparison
+against zero had rejected a valid hexadecimal size.
+
+BOOT1 sequence 402 requested one B145 trial with A142 as fallback.
+The normal paired loader was restored. At 14:05 UTC the agent rejoined
+via USB. Ring SHA-256
+`2c407e16553f3a06538d45479ba17efbbc1b0bc0ec0367e90073cd0a5813caf6`
+passed `effector_update.check_boot` and `check_route` for B145, A fallback
+and USB. The server heartbeat was accepted at 12.659 s. The agent
+reported journal compaction at 14.341 s and the updater confirmed B on
+disk at 15.566 s. A ring collection and health check both completed.
+This used local staging, not an Effector update. It establishes neither
+a transient fault during B145 nor a durable repair of this card.

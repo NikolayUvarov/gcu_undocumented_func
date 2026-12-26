@@ -1,6 +1,6 @@
 # 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
 
-**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** card recovered, five host faults isolated, physical cause open (2026-12-26) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** B145 recovered, two sectors unstable, second card pending (2026-12-26) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -89,6 +89,14 @@ of five injected failures, a fresh mount recovered all 64 previous records
 and acknowledgements. Only a failed second dirty mark left the FATs
 different, by one bit. This leaves the earlier 22,918 differences
 unexplained. The second card and cold restart checks are still open.
+
+## A142 and the local B145 trial, 2026-12-26
+
+[Two complete reads and ten short comparisons](../docs/boards/poco-c40-journal.md#read-only-check-after-the-a142-reboot)
+found repeatable FAT damage and separate intermittent bit errors outside
+MIND. Both FATs were reconstructed. The USB heartbeat, persisted
+confirmation, ring and health check passed after the local B145 trial.
+Do not count this as a successful remote update or a cold power cycle.
 
 ## Related
 
