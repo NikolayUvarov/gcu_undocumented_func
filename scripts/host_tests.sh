@@ -98,6 +98,7 @@ rustc --edition=2021 -O -C debug-assertions=on --test tests/vector_host.rs -o "$
 rustc --edition=2021 -O --test tests/voice_host.rs -o "$OUT/voice-tests"
 "$OUT/voice-tests"
 python3 tests/idl_test.py
+python3 tests/check_a53_test.py # the Cortex-A53 erratum 843419 found in an aarch64 program, and the option that parts it (000-KRN-0454)
 python3 tests/land_test.py # the landing queue's requests, plan and candidate (AGENTS.md, section 4)
 python3 tests/link_update_test.py # an update through the link: what goes over the cable, the log followed (351-KRN-0141)
 python3 tests/kernel_budget_test.py

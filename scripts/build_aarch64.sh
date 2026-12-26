@@ -54,14 +54,14 @@ if [[ "${1:-}" == --fixtures ]]; then
     for case in kernel_read text_write stack_exec undefined; do
         rustc --edition=2021 --target "$TARGET" --crate-type bin -C opt-level=2 -C panic=abort -C relocation-model=pic \
             -C link-arg=-T"$ROOT/app/linker.ld" -C link-arg=-pie -C link-arg=-zmax-page-size=4096 \
-            -C link-arg=--no-dynamic-linker -C link-arg=-znotext --cfg "case=\"$case\"" \
+            -C link-arg=--no-dynamic-linker -C link-arg=-znotext -C link-arg=--fix-cortex-a53-843419 --cfg "case=\"$case\"" \
             --check-cfg 'cfg(case, values("kernel_read","text_write","stack_exec","undefined"))' \
             "$ROOT/tests/aarch64_fault.rs" -o "$OUT/fault-$case.elf"
     done
     # The busy fixture of the busy and smp suites (issue 203): a loop that never yields.
     rustc --edition=2021 --target "$TARGET" --crate-type bin -C opt-level=2 -C panic=abort -C relocation-model=pic \
         -C link-arg=-T"$ROOT/app/linker.ld" -C link-arg=-pie -C link-arg=-zmax-page-size=4096 \
-        -C link-arg=--no-dynamic-linker -C link-arg=-znotext "$ROOT/tests/busy_app.rs" -o "$OUT/fixture-busy_app.elf"
+        -C link-arg=--no-dynamic-linker -C link-arg=-znotext -C link-arg=--fix-cortex-a53-843419 "$ROOT/tests/busy_app.rs" -o "$OUT/fixture-busy_app.elf"
     # The updater's stand-in for the updater suite (351-KRN-0022).
     (cd "$ROOT/tests/updater_stub" && cargo build --release --target "$TARGET")
     cp "$ROOT/tests/updater_stub/target/$TARGET/release/updater_stub" "$OUT/fixture-updater.elf"
@@ -87,6 +87,9 @@ if [[ "${1:-}" == --fixtures ]]; then
     (cd "$ROOT/virtio_blk" && cargo build --release --target "$TARGET" --features refuse-flush-test --target-dir "$ROOT/virtio_blk/target/refuse-flush")
     cp "$ROOT/virtio_blk/target/refuse-flush/$TARGET/release/virtio_blk" "$OUT/fixture-virtio-refuse.elf"
 fi
+# No program, nor the loader, holds the instructions of the Cortex-A53 erratum 843419: .cargo/config.toml's option parts them,
+# and the loader's linker (PE) has no such option (000-KRN-0454).
+python3 "$ROOT/scripts/check_a53.py" "$OUT"
 # The bootloader signed for Secure Boot if $MIND_SECURE_BOOT_KEYS names the keys (351-UPD-0012), then the boot
 # manifest and its signature over everything staged (350-UPD-0002).
 if [[ -n "${MIND_SECURE_BOOT_KEYS:-}" ]]; then
