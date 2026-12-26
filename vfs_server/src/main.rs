@@ -493,8 +493,22 @@ fn entry(name: &str, node: &Node) -> vfs::Entry {
 // This boot's log file on the log volume, when vfs_server may read the system log (init gives it logd's read badge).
 // A volume its last writer left dirty is checked before anything is written to it; one with damage a write could
 // spread is held, every write refused, and the log says why (000-KRN-0215).
-fn checked_if_dirty(volume: &mut Volume<Shared>) {
-    if !volume.left_dirty() { return; }
+fn checked_if_dirty(volume: &mut Volume<Shared>, boot: bool) {
+    if boot && volume.disk.kind() == BLOCK_KIND_MMC {
+        match volume.check_mmc_copies() {
+            fat::BootFats::Mismatch(entry) => {
+                mind::println!("[VFS] FAT16 AT LBA {} IS HELD READ-ONLY: COPIES DIFFER AT ENTRY {}", volume.start(), entry);
+                return;
+            }
+            fat::BootFats::Unreadable => {
+                mind::println!("[VFS] FAT16 AT LBA {} IS HELD READ-ONLY: COPY CHECK INCOMPLETE", volume.start());
+                return;
+            }
+            fat::BootFats::Clean => return,
+            fat::BootFats::Dirty => {}
+            fat::BootFats::Ordinary => if !volume.left_dirty() { return; },
+        }
+    } else if !volume.left_dirty() { return; }
     let (bits, start) = (volume.bits(), volume.start());
     mind::println!("[VFS] FAT{} AT LBA {} WAS LEFT DIRTY: CHECKING", bits, start);
     match volume.check_at_mount() {
@@ -629,7 +643,7 @@ fn main(info: &'static BootInfo) {
             // What was read so far, the manifest's sectors among them, tells this medium from another (000-KRN-0079).
             found.disk.mounted();
             // Checked after that: what a check reads is no part of the medium's identity.
-            for m in volumes.iter_mut() { checked_if_dirty(&mut m.volume); }
+            for m in volumes.iter_mut() { checked_if_dirty(&mut m.volume, m.name.is_empty()); }
             boot_disk = Some(index);
             break 'disks;
         }
@@ -657,7 +671,7 @@ fn main(info: &'static BootInfo) {
             };
             let Some(mut volume) = mounted else { continue };
             volume.disk.mounted();
-            checked_if_dirty(&mut volume);
+            checked_if_dirty(&mut volume, false);
             mind::println!("[VFS] MOUNTED FAT{} FROM {} AS APPS: ({} MB){}", volume.bits(), device_name(volume.disk.kind()), volume.total_bytes() >> 20,
                            if volume.writable() { "" } else { " (READ-ONLY DEVICE)" });
             volumes.push(Mounted { name: "apps", volume });
