@@ -48,6 +48,8 @@ struct Faults {
     never_ready: bool,
     // A data CRC error on this block.
     crc_at: Option<u64>,
+    hold_dat_until_stop: bool,
+    hold_command: bool,
     busy_forever: bool,
     reset_stuck: bool,
     clock_unstable: bool,
@@ -89,6 +91,7 @@ struct Model {
     regs: Vec<u8>,
     int: u32,
     present_busy: u32,
+    awaiting_stop: bool,
     resetting: u8, reset_reads: u32,
     stable_reads: u32,
     command_reads: u32, pending_complete: u32,
@@ -120,7 +123,7 @@ impl Model {
         put(CLOCK_CONTROL, (INTERNAL_ENABLE | INTERNAL_STABLE | CARD_ENABLE) as u32, 2);
         let csd = if kind == Kind::Sdhc { CSD_SDHC } else { CSD_SDSC };
         let card = SdCard { kind, state: State::Tran, app: false, tries: 0, ready_after: 3, hs: true, four: true, storage: Storage::default(), csd };
-        Model { regs, int: 0, present_busy: 0, resetting: 0, reset_reads: 0, stable_reads: 0, command_reads: 0, pending_complete: 0, crg, base: 25_000_000, card, faults, seen: vec![],
+        Model { regs, int: 0, present_busy: 0, awaiting_stop: false, resetting: 0, reset_reads: 0, stable_reads: 0, command_reads: 0, pending_complete: 0, crg, base: 25_000_000, card, faults, seen: vec![],
                 transfer: Transfer::None, busy_reads: 0, done_after_busy: false, writes: vec![] }
     }
     fn get(&self, at: usize, n: usize) -> u32 { (0..n).fold(0, |v, k| v | (self.regs[at + k] as u32) << (8 * k)) }
@@ -167,6 +170,9 @@ impl Model {
         // A long response as the controller keeps it: bits 127:8 in RESPONSE, shifted down by the CRC's byte.
         let long = |m: &mut Model, r: u128| { let v = r >> 8; respond(m, [v as u32, (v >> 32) as u32, (v >> 64) as u32, (v >> 96) as u32]); };
         let card_rca = (arg >> 16) as u16;
+        // A host line reset after a CRC fault does not send a stop to the card.
+        if self.faults.hold_dat_until_stop && matches!(index, 18 | 25) { self.awaiting_stop = true; }
+        if index == 12 { self.awaiting_stop = false; }
         match (index, app) {
             (8, _) if self.card.kind == Kind::SdscV1 => self.pending_complete = COMMAND_TIMEOUT,
             (8, _) => short(self, arg & 0xFFF),
@@ -247,8 +253,8 @@ impl Model {
 
     fn present(&mut self) -> u32 {
         let mut p = self.present_busy & (READ_ENABLE | WRITE_ENABLE);
-        if self.command_reads > 0 { p |= COMMAND_INHIBIT; }
-        if !matches!(self.transfer, Transfer::None) || self.busy_reads > 0 { p |= DATA_INHIBIT; }
+        if self.faults.hold_command || self.command_reads > 0 { p |= COMMAND_INHIBIT; }
+        if self.awaiting_stop || !matches!(self.transfer, Transfer::None) || self.busy_reads > 0 { p |= DATA_INHIBIT; }
         if self.busy_reads == 0 { p |= DAT0; }
         p | 1 << 16 | 0xE << 20
     }
@@ -503,6 +509,60 @@ fn a_data_crc_error_is_answered_and_the_next_read_works() {
     assert_eq!(tail, [12, 18]);
     host.bus.faults.crc_at = None;
     card::read(&mut host, &card, 200, 8, &mut out).expect("a read after the error");
+}
+
+#[test]
+fn cmd12_stops_multi_block_writes_and_reads_while_dat_is_inhibited() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults { hold_dat_until_stop: true, ..Faults::default() });
+    let start = host.bus.seen.len();
+    let data = [0x35; 1024];
+    let mut out = [0; 1024];
+    card::write(&mut host, &card, 120, 2, &data).unwrap();
+    card::read(&mut host, &card, 120, 2, &mut out).unwrap();
+    assert_eq!(out, data);
+    assert_eq!(indices(&host.bus.seen[start..]), [25, 12, 18, 12]);
+    assert_eq!(host.bus.present() & DATA_INHIBIT, 0);
+}
+
+#[test]
+fn cmd12_after_crc_releases_dat_and_preserves_the_first_fault() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults { hold_dat_until_stop: true, ..Faults::default() });
+    let start = host.bus.seen.len();
+    host.bus.faults.crc_at = Some(121);
+    let mut out = [0; 1024];
+    let Err(card::Error::Fault(fault)) = card::read(&mut host, &card, 120, 2, &mut out) else { panic!("expected data CRC"); };
+    assert_eq!((fault.index, fault.what, fault.rint), (18, What::Errors, host::DATA_CRC));
+    assert_eq!(indices(&host.bus.seen[start..]), [18, 12]);
+    host.bus.faults.crc_at = None;
+    card::read(&mut host, &card, 120, 2, &mut out).unwrap();
+    assert_eq!(indices(&host.bus.seen[start..]), [18, 12, 18, 12]);
+}
+
+#[test]
+fn cmd12_respects_command_inhibit_and_select_still_requires_free_dat() {
+    for (index, inhibit) in [(12, COMMAND_INHIBIT), (7, DATA_INHIBIT)] {
+        let (mut host, _) = ready(Kind::Sdhc, Faults::default());
+        let start = host.bus.seen.len();
+        host.bus.faults.hold_command = inhibit == COMMAND_INHIBIT;
+        host.bus.awaiting_stop = inhibit == DATA_INHIBIT;
+        let command = host::Command::new(index, 0, host::Response::Busy);
+        let fault = host.send(&command, host::Data::None).unwrap_err();
+        assert_eq!((fault.index, fault.what), (index, What::Deadline(Stage::Command)));
+        assert_ne!(fault.status & inhibit, 0);
+        assert_eq!(host.bus.seen.len(), start);
+    }
+}
+
+#[test]
+fn cmd12_still_times_out_if_the_card_never_finishes_the_stop() {
+    let (mut host, _) = ready(Kind::Sdhc, Faults::default());
+    let start = host.bus.seen.len();
+    host.bus.awaiting_stop = true;
+    host.bus.faults.busy_forever = true;
+    let command = host::Command::new(12, 0, host::Response::Busy);
+    let fault = host.send(&command, host::Data::None).unwrap_err();
+    assert_eq!((fault.index, fault.what), (12, What::Deadline(Stage::Busy)));
+    assert_eq!(indices(&host.bus.seen[start..]), [12]);
 }
 
 #[test]
