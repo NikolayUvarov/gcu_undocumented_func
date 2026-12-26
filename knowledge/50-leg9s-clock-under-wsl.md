@@ -26,13 +26,15 @@ Measured on 2026-12-25 on LEG9 (WSL2, Linux 6.6.87.2-microsoft-standard-WSL2, cl
 
 ## The steps stopped after Windows' clock was set, and came back
 
-- **16:51:41 UTC:** Windows' System log (Kernel-General, event 1) has the clock set by `svchost.exe` as LOCAL SERVICE, the account its time service uses.
+- **2026-12-25, 16:51:41 UTC:** Windows' System log (Kernel-General, event 1) has the clock set by `svchost.exe` as LOCAL SERVICE, the account its time service uses.
 - **17:01:03 UTC:** the last step in the Linux journal, about nine minutes later. Until then there was one every 33 to 35 s.
 - **19:21 UTC:** over 60 s `REALTIME`, `MONOTONIC` and `MONOTONIC_RAW` agreed to 0.1 ms; one reading of `tick` gave 9999.
 - **19:22 UTC:** Windows was 0.06 to 0.07 s behind internet time (three samples of the coordinating session), against 0.88 s in the morning.
 - **2026-12-26, 04:18 UTC:** the steps came back, 11 hours after the last one. At first there were two in an hour; from 06:00 UTC there were 106 to 110 an hour, one every 33 s.
 - **09:10 UTC that day:** over 105.0 s by `MONOTONIC_RAW`, `MONOTONIC` counted 103.0 s (1.9 % slow), and the wall clock stepped four times by 0.58 to 0.65 s. So both faults were about a third of the size measured on the 25th.
-- `w32time` was stopped again on the 25th, so Windows' clock could drift. Faults that stop when it is set, come back later and start small fit the inferred cause. They do not show it: what writes the `tick` has still not been seen, and Windows' offset was not measured on the 26th.
+- **09:12 UTC that day** (the coordinating session, reading only): Windows was 0.37 to 0.38 s behind internet time. `w32time` was stopped, and `systemd-timesyncd` polled every 32 s with an offset of +0.64 s.
+- **So setting Windows' clock once held for about half a day.** With `w32time` stopped it drifts again.
+- This fits the inferred cause: the fault stops when Windows is right and grows as it falls behind. It does not show it: what writes the `tick` has still not been seen.
 - To notice the steps: `journalctl | grep 'Clock change detected'`. **Look there on the day of a measurement;** the size of the fault changes from day to day.
 - What was measured on LEG9 before 17:01 UTC on the 25th keeps the error described above.
 
