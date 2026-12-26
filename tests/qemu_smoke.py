@@ -3803,6 +3803,8 @@ def busy_suite(vm):
     out = vm.expect("MIND> ", timeout=120, after="memtest recreate 1000\n")
     require(out, "[MEMTEST] RECREATED 1000 TIMES, QUOTA=4 REFUSED=0 ")
     print(re.search(r"\[MEMTEST\] RECREATED.*", out)[0].strip())
+    # Memory a killed owner lent goes from its borrower too, though app2 keeps CPU 0 from idling (000-KRN-0440).
+    lend_check(vm)
     for spinner in spinners:
         require(vm.command(f"kill {spinner}"), f"KILLED PID={spinner}")
     # Scheduling budget (C7): 20 ms per 100 ms keeps the busy loop near 20 % of its CPU (enforced at the 10 ms tick).
