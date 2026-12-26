@@ -8,19 +8,23 @@ const REPLY: [u8; 15] = [4,14,12,1,1,16,0,9,0x34,0x12,9,0x56,0,0x78,0x56];
 struct Model {
     now: u64, tx: Vec<u8>, rx: VecDeque<u8>, response: Vec<u8>,
     ready_at: u64, cts_at: u64, line: u32, control: u32, fault: u32, frozen: bool,
+    burst: bool, divisor_after_tx: bool, modem_down: bool,
 }
 
 fn model() -> Model {
     Model { now: 0, tx: vec![], rx: VecDeque::new(), response: REPLY.to_vec(),
-        ready_at: 0, cts_at: 0, line: 3, control: 0x22, fault: 0, frozen: false }
+        ready_at: 0, cts_at: 0, line: 3, control: 0x22, fault: 0, frozen: false,
+        burst: false, divisor_after_tx: false, modem_down: false }
 }
 
 impl Uart for &mut Model {
     fn read32(&mut self, offset: usize) -> u32 {
         match offset {
-            0 => { self.ready_at = self.now + 1; u32::from(self.rx.pop_front().unwrap()) }
-            4 => 0, 12 => self.line, 16 => self.control,
+            0 => { self.ready_at = self.now + u64::from(!self.burst); u32::from(self.rx.pop_front().unwrap()) }
+            4 => 0, 12 if self.divisor_after_tx && self.tx.len() == 4 => 0x83,
+            12 => self.line, 16 => self.control,
             20 => 0x20 | self.fault | u32::from(!self.rx.is_empty() && self.now >= self.ready_at),
+            24 if self.modem_down => u32::MAX,
             24 => if self.now >= self.cts_at { 0x10 } else { 0 },
             _ => panic!("unexpected register {offset}"),
         }
@@ -71,4 +75,37 @@ fn finite_wait_for_a_silent_controller_even_without_clock_progress() {
     let mut m = Model { frozen: true, response: vec![], ..model() };
     assert_eq!(version(&mut m).unwrap_err(), Error::Timeout);
     assert_eq!(m.tx, [1,1,16,0]);
+}
+
+#[test]
+fn bytes_arriving_while_cts_is_low_cannot_answer_an_unsent_request() {
+    let mut m = Model { cts_at: 7, rx: REPLY.into(), ready_at: 3, response: vec![], ..model() };
+    assert_eq!(version(&mut m).unwrap_err(), Error::Line);
+    assert!(m.tx.is_empty());
+    assert_eq!(m.rx.len(), REPLY.len());
+}
+
+#[test]
+fn an_unreadable_modem_register_never_counts_as_cts() {
+    let mut m = Model { modem_down: true, ..model() };
+    assert_eq!(version(&mut m).unwrap_err(), Error::Line);
+    assert!(m.tx.is_empty());
+}
+
+#[test]
+fn refuse_the_divisor_bank_before_reading_a_reply() {
+    let mut m = Model { divisor_after_tx: true, ..model() };
+    assert_eq!(version(&mut m).unwrap_err(), Error::Line);
+    assert_eq!(m.rx.len(), REPLY.len());
+}
+
+#[test]
+fn exactly_one_complete_reply_even_at_the_fifo_boundary() {
+    let mut m = Model { burst: true, ..model() };
+    assert_eq!(version(&mut m).unwrap().hci_rev, 0x1234);
+    for extra in [&[4][..], &[2, 1], &REPLY, &[0]] {
+        let mut m = Model { burst: true, ..model() };
+        m.response.extend_from_slice(extra);
+        assert_eq!(version(&mut m).unwrap_err(), Error::Reply, "{extra:?}");
+    }
 }

@@ -37,7 +37,14 @@ impl<U: Uart> Channel for Pio<U> {
         for &byte in bytes {
             loop {
                 if self.0.read32(LCR) != 3 { return Err(PortError::Failed); }
-                if self.status()? & EMPTY != 0 && self.0.read32(MSR) & CTS != 0 { break; }
+                // The reply cannot start before the last byte of this one command leaves the host.
+                let status = self.status()?;
+                if status & READY != 0 { return Err(PortError::Failed); }
+                if status & EMPTY != 0 {
+                    let modem = self.0.read32(MSR);
+                    if modem == u32::MAX { return Err(PortError::Failed); }
+                    if modem & CTS != 0 { break; }
+                }
                 if remaining == 0 || self.0.now().saturating_sub(since) >= 100 { return Err(PortError::Failed); }
                 remaining -= 1;
                 self.0.wait_ms(1);
@@ -50,6 +57,8 @@ impl<U: Uart> Channel for Pio<U> {
         let mut count = 0;
         for byte in out.iter_mut().take(16) {
             if self.status()? & READY == 0 { break; }
+            // With DLAB set, DATA would read the divisor instead of the receive FIFO.
+            if self.0.read32(LCR) != 3 { return Err(PortError::Failed); }
             *byte = self.0.read32(DATA) as u8;
             count += 1;
         }
@@ -85,7 +94,10 @@ pub fn version(mut uart: impl Uart) -> Result<hci::Version, Error> {
             });
         }).map_err(|_| Error::Line)?;
         if port.losses() != (0, 0, 0, 0) || !port.acl.is_empty() { return Err(Error::Reply); }
-        if let Some(result) = answer { return result; }
+        if let Some(result) = answer {
+            if port.deframer.open() || port.channel.status().map_err(|_| Error::Line)? & READY != 0 { return Err(Error::Reply); }
+            return result;
+        }
         if port.now().saturating_sub(start) >= 2_000 { break; }
         port.sleep(1);
     }
