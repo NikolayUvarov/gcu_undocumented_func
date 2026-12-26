@@ -82,7 +82,7 @@ class Update(unittest.TestCase):
     @patch.object(ota.time, "sleep")
     def test_delayed_wifi_heartbeat_revalidates_without_reposting(self, sleep):
         client = Mock(agent="poco")
-        client.ready.side_effect = ["boot1", ota.PhoneNotReady(), "boot1", "boot1"]
+        client.ready.side_effect = ["boot1", "boot1", ota.PhoneNotReady(), "boot1", "boot1"]
         client.ring.return_value = OLD + b"\n" + WIFI
         art = dict(id="file", sha256="a"*64, size=4, metadata={"truncated": False})
         client.call.side_effect = [{"available_bytes": 4}, art, "accepted"]
@@ -200,6 +200,83 @@ class Update(unittest.TestCase):
         with self.assertRaises(ValueError):
             ota.check_route(log, "usb")
 
+    def test_wireless_route_expires_before_the_next_default_is_logged(self):
+        keys, lease, route = WIFI.splitlines()[2:5]
+        for event in (b"netstack(19) [NETSTACK] CARD 2 LEASE OF 192.0.2.2 ENDED AFTER 20 S, ITS LINK UP",
+                      b"netstack(19) [NETSTACK] CARD 2 OUT OF USE BY OPERATOR",
+                      b"netstack(19) [NETSTACK] EVERY CARD OUT OF USE BY POLICY",
+                      b"netstack(19) [NETSTACK] CARD 2 LINK DOWN AGAIN, STILL HELD",
+                      b"wlan(3) [WLAN] LINK DOWN: LOST", b"wlan(3) [WLAN] THE RADIO HAS NOT ANSWERED FOR 8 S",
+                      b"init(1) [INIT] WCN STOPPED (REASON 3)", b"wcn_wifi(13) [WCN_WIFI] W8: AUTHENTICATION"):
+            with self.subTest(event=event):
+                stale = WIFI + b"\n[ 16.000] " + event
+                for tail in ([], [route], [keys, lease], [keys, route, lease]):
+                    with self.assertRaises(ValueError):
+                        ota.check_route(b"\n".join([stale] + tail), "wifi")
+                ota.check_route(b"\n".join([stale, keys, lease, route]), "wifi")
+        ota.check_route(WIFI + b"\n[ 16.000] netstack(19) [NETSTACK] CARD 0 LEASE OF 192.0.2.3 ENDED", "wifi")
+
+    def test_usb_reconnect_needs_another_route_selection(self):
+        header = WIFI.splitlines()[0]
+        up = b"[ 2.803] usb_serial(9) [USB_NET] LINK true TX=0 RX=0 DROP=0"
+        route = b"[ 3.059] netstack(17) [NETSTACK] DEFAULT ROUTE: CARD 0"
+        for stop in (b"usb_serial(9) [USB_NET] LINK false TX=1 RX=1 DROP=0",
+                     b"netstack(17) [NETSTACK] CARD 0 LINK DOWN: ADDRESS DROPPED",
+                     b"netstack(17) [NETSTACK] CARD 0 LEASE OF 192.0.2.2 ENDED",
+                     b"netstack(17) [NETSTACK] CARD 0 OUT OF USE BY POLICY"):
+            stale = b"\n".join([header, up, route, b"[ 4.001] " + stop])
+            for tail in ([], [up], [route, up]):
+                with self.assertRaises(ValueError):
+                    ota.check_route(b"\n".join([stale] + tail), "usb")
+            ota.check_route(b"\n".join([stale, up, route]), "usb")
+        with self.assertRaises(ValueError):
+            ota.check_route(b"\n".join([header, up.split(b" TX")[0], route]), "usb")
+
+    def test_route_changed_during_upload_without_losing_the_heartbeat(self):
+        good = OLD + b"\n" + WIFI
+        for end in (good + b"\n[ 20.000] usb_serial(9) [USB_NET] LINK true TX=1 RX=1 DROP=0",
+                    good + b"\n[ 20.000] netstack(19) [NETSTACK] CARD 2 OUT OF USE BY OPERATOR",
+                    good.replace(b"SLOT B", b"SLOT A")):
+            client = Mock(agent="bench")
+            client.ready.return_value = "boot1"
+            client.ring.side_effect = [good, end]
+            client.call.side_effect = [dict(available_bytes=4), dict(id="file", size=4, sha256="a"*64, metadata={"truncated": False})]
+            with self.assertRaises(ValueError):
+                ota.submit(client, b"test", 31, "B", "a"*64, "wifi")
+            self.assertEqual([c.args[0].split("?")[0] for c in client.call.call_args_list], ["artifacts", "files"])
+
+    def test_preflight_no_bundle_no_upload(self):
+        args = ["effector_update.py", "--preflight", "--agent", "bench", "--key", "unused", "--version", "31",
+                "--via", "wifi", "--from-slot", "B"]
+        with patch.object(ota, "Client") as factory, patch.object(ota.sys, "argv", args), patch("builtins.print") as output:
+            client = factory.return_value
+            client.ready.return_value = "boot1"
+            client.ring.return_value = OLD + b"\n" + WIFI
+            ota.main()
+            client.ring.assert_called_once()
+            client.call.assert_not_called()
+            self.assertIn("No upload", output.call_args.args[0])
+            client.ready.side_effect = ["boot1", "boot2"]
+            with self.assertRaisesRegex(ValueError, "boot changed"):
+                ota.main()
+            client.call.assert_not_called()
+
+    def test_usb_preflight_checks_a_saved_receipt_and_a_live_route(self):
+        early, live = self.usb_pair()
+        client = Mock()
+        client.ready.return_value = "mind-boot-7"
+        client.ring.return_value = live
+        client.ring_bytes.return_value = early
+        with self.assertRaisesRegex(ValueError, "--boot-ring"):
+            ota.preflight(client, 32, "A", "usb")
+        client.call.assert_not_called()
+        self.assertEqual(ota.preflight(client, 32, "A", "usb", "receipt"), "mind-boot-7")
+        client.call.assert_called_once_with("operations?id=receipt")
+        client.ring.return_value = live + b"[10.000] netstack(5) [NETSTACK] DEFAULT ROUTE: CARD 2"
+        with self.assertRaisesRegex(ValueError, "no renewed live USB"):
+            ota.after_upload(client, "mind-boot-7", 32, "A", "usb", "receipt")
+        self.assertEqual(client.ring_bytes.call_count, 2)
+
     def test_wireless_route_cannot_outlive_the_driver_or_a_new_attempt(self):
         relay = b"[ 0.12] usb_serial(9) [USB_NET] JR510 ACM ETHERNET V1\n"
         relay += b"[ 0.14] usb_serial(9) [USB_NET] LINK false TX=0 RX=0 DROP=0\n"
@@ -232,6 +309,7 @@ class Update(unittest.TestCase):
         log += b"\n[ 340.999] netstack(17) [NETSTACK] DEFAULT ROUTE: CARD 0"
         ota.check_route(log, "usb", trial=True)
         client = Mock()
+        client.ready.return_value = "boot1"
         client.ring.return_value = OLD+b"\n"+log
         with self.assertRaises(ValueError):
             ota.submit(client, b"test", 31, "B", "a"*64, "wifi")
@@ -250,6 +328,10 @@ class Update(unittest.TestCase):
     def test_rollover_uses_the_same_boot_and_fresh_cable_events(self):
         early, live = self.usb_pair()
         ota.check_usb_continuity(early, live, "mind-boot-7", "A", 32)
+        for loss in (b"LEASE OF 192.0.2.2 ENDED", b"OUT OF USE BY OPERATOR", b"HAS NO LEASE OF ITS ADDRESS"):
+            with self.assertRaises(ValueError):
+                ota.check_usb_continuity(early, live + b"[10.000] netstack(5) [NETSTACK] CARD 0 " + loss,
+                                         "mind-boot-7", "A", 32)
         for stale in (early.replace(b"boot-7", b"boot-9"), early.replace(b"updater(2)", b"shell(2)"),
                       early.replace(b"VERSION 31", b"VERSION 30"), early.replace(b"FALLBACK B", b"FALLBACK A"),
                       early.replace(b"ON THE DISK", b"NOT ON DISK"), early + early):
