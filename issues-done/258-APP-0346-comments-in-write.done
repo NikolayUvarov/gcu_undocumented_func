@@ -1,0 +1,64 @@
+# 258-APP-0346 — `write`: comments — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The ninth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0345](258-APP-0345-spelling-in-write.done): the first half of its section 4, "Comments in the margin".
+
+## Problem
+
+- Nothing could be said of a text in `write` without writing it into the text.
+- Comments that others made in a `.docx` or `.odt` file were grey words, `[comment: …]`: they could be deleted, but not answered or changed. A Markdown copy lost them.
+
+## Plan
+
+- **A comment is a part of the look of its words,** as a link is. So editing, moving, undoing and copying the words need no rules of their own for it.
+- **Comments with answers,** who said each and when, and whether the matter is settled, as Word and LibreOffice have them.
+- **All three kinds of files keep them,** each in the form that other programs read.
+- **Beside the text** where there is room, in both views.
+
+## Acceptance criteria
+
+- [x] A comment is made on selected words, answered, changed, settled, opened again and taken out; each is one step that can be undone.
+- [x] Comments in any document come back from a file of each of the three kinds, and a file of somebody else's stays as it was but for the comment that was changed.
+- [x] LibreOffice reads the comments of our files, with their answers and names.
+- [x] They are seen beside the text and beside the pages, and told where there is no room.
+- [x] Nothing of a comment goes in silence.
+
+## Resolution
+
+- **`write/src/comments.rs`:** the comments of a document and what can be done with them. The words have the numbers of their comments in their look. Marks of where a comment begins and ends are in files alone: they are gathered out of a document that was read and put into one that is written.
+- **Files:**
+  - Markdown has Pandoc's signs, with two attributes of our own for answers and for what is settled. The format is therefore version 2 ([docs/write/format.md](../docs/write/format.md)); a file that says `write: 1` is refused with a message.
+  - `.docx`: `docx/remarks.rs`, with `comments.xml` and `commentsExtended.xml`. `.odt`: `odt/remarks.rs`. What was not changed keeps its bytes. The rules are in [docx.md](../docs/write/docx.md) and [odt.md](../docs/write/odt.md).
+- **On the screen** (`cards.rs`, `review.rs`): cards at the right from 92 columns on, in both views, one colour for each name. The comment at the cursor is shown whole and has a line to its words; settled ones are one line. Below 92 columns the line below the page has the comment's beginning.
+- **The menu Review:** Alt+K a comment or all that is said in it, Alt+A an answer, Alt+D settled or open, Alt+J and Alt+Shift+J the next and the one before, Shift+F5 all of them; other words, take out one or all, cards shown or not. The name and the last are in the settings.
+- **`mind::form`** has a field of several lines (`Field::Lines`).
+- **PDF and web pages** have no comments, and say so.
+- **Mended on the way:** a paragraph of a `.docx` file with a note whose sign is its own and no ASCII letter, such as `†`, ended the program when it was written anew (`docx/writing.rs`, seen in one of 1986 files).
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:**
+  - `tests/write_comments_host.rs`, new, 7: comments through every kind of edit, taken back and done again; their signs in Markdown; any comments in any document written and read again (30 000 in a longer run);
+  - `tests/write_docx_host.rs` 15 and `tests/write_odt_host.rs` 11: files of LibreOffice, answers, ranges over blocks, damaged parts, comments of dice (15 000 documents in a longer run);
+  - `tests/write_screen_host.rs` 41, twelve of them new (`tests/write_talks.rs`): cards, dialogs, the list, presses, both views, all three kinds of files; random keys with comments among them on screens up to 170 columns;
+  - `tests/write_desk_host.rs` 8, `write_pdf_host` 6, `write_host` 18 and the 652 examples of CommonMark, `calc_screen_host` 30, `edit_host` 138, `fm_host` 36.
+- **Real files:**
+  - of 1986 `.docx` files 1971 open. 5907 of 5913 random changes were saved without a loss; the other six are two files with a damaged part, refused as before. 1969 of 1971 were written anew as a whole without a loss, and the comments of all were the same after it;
+  - 362 `.odt` files: all written anew and all 1086 changes saved without a loss, comments the same.
+- **LibreOffice 24.2.7:** 200 random documents with 360 comments, as `.odt` and as `.docx`: names, dates, words, answers and what is settled are the same, but for the ranges named below. The `.docx` parts are valid by ECMA-376's schema, but for `w14:paraId`, which Word's own have too.
+- **In QEMU** (TCG, 4 CPUs): `write_comments_check`, new: a comment from the menu and one by a key, an answer, the cards beside the text and the pages, a settled one, a press on a card, all that is said, the list, and the file as it was saved. `write_check`, `write_desk_check`, `write_kept_check`, `write_pdf_check`, `write_odt_check`, `write_docx_check` and `write_spelling_check` pass with the new program.
+- **Built** for x86-64 and AArch64.
+
+**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; our files in Word; a real machine.
+
+**Known limits:**
+- A comment from one cell of a table to another, or out of the table, loses its range in LibreOffice, and may be lost there from a `.docx` file. `write` itself reads it back.
+- In a `.docx` file a comment on words of a note stands at the note's sign, which the list before the save says.
+- What is said is plain words. Bold ones, lists and links of other programs stay in the file until that comment's words are changed.
+- Search does not look into comments.
+- `write` does not know who the user is: the name is typed once and may be anything.
+- What it learned of files with comments: knowledge [57](../knowledge/57-markdown-read-and-written-back.md), [58](../knowledge/58-opendocument-texts-changed-in-place.md), [59](../knowledge/59-docx-files-changed-in-place.md).
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0344](258-APP-0344-the-pages-on-the-screen.done)

@@ -2,6 +2,7 @@
 //! one way. What was written is read again, and told where it does not say what the document does.
 use crate::attributes::{self, Attributes};
 use crate::blocks::{self, FORMAT};
+use crate::comments::{braces, into_markdown, COMMENT};
 use crate::doc::*;
 use crate::inline::{self, address, entity, Context};
 use crate::layers::{parted, steps, Layer, Step};
@@ -21,13 +22,15 @@ enum Keep { /** Blocks that were not changed, with what stands between them. */ 
 
 pub fn write(document: &Document) -> Written {
     let wanted = settled(document);
+    let marked = comments(document, &wanted);
+    let of = marked.as_ref().unwrap_or(&wanted);
     let mut last = Written { text: String::new(), lost: None };
     // Another file's blocks are no Markdown.
     let none = Source::default();
     let source = if document.source.format == Format::Markdown { &document.source } else { &none };
     for keep in [Keep::Blocks, Keep::Apart, Keep::Nothing] {
         if keep != Keep::Nothing && source.blocks.is_empty() { continue; }
-        let text = Writer::new(source, &wanted, keep).all();
+        let text = Writer::new(source, of, keep).all();
         let lost = match blocks::read(&text) { Ok(again) => wanted.differs(&settled(&again)), Err(_) => Some(0) };
         if lost.is_none() { return Written { text, lost }; }
         last = Written { text, lost };
@@ -36,7 +39,16 @@ pub fn write(document: &Document) -> Written {
 }
 
 /// A stretch of blocks as Markdown of its own, for the clipboard.
-pub fn piece(document: &Document) -> String { let wanted = settled(document); Writer::new(&Source::default(), &wanted, Keep::Nothing).all() }
+pub fn piece(document: &Document) -> String { let wanted = settled(document); Writer::new(&Source::default(), comments(document, &wanted).as_ref().unwrap_or(&wanted), Keep::Nothing).all() }
+
+/// The document with its comments as marks among its words, if there are any or were.
+fn comments(document: &Document, wanted: &Document) -> Option<Document> {
+    if wanted.comments.is_empty() && document.source.marks.is_empty() { return None; }
+    let mut other = wanted.clone();
+    into_markdown(&mut Document { source: Source { format: document.source.format, marks: document.source.marks.clone(), stood: document.source.stood.clone(), ..Source::default() }, paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, comments: document.comments.clone(), ..Document::default() }, &mut other);
+    Some(other)
+}
+
 
 struct Writer<'a> {
     source: &'a Source,
@@ -498,6 +510,16 @@ impl<'a> Emit<'a> {
             }
             Some(Thing::Note(name)) => format!("[^{name}]"),
             Some(Thing::Tag(tag)) => if cell { tag.replace('|', "\\|") } else { tag.clone() },
+            // As the file had it, or its words written anew.
+            Some(Thing::Kept(kept)) if kept.what == COMMENT => {
+                if kept.file.starts_with('[') && !(cell && kept.file.contains(['|', '\n']) || kept.file.contains('\n') && self.place != Place::Body) { kept.file.clone() } else {
+                    let mut inner = Emit { of: self.of, place: self.place, way: WAYS[0], out: String::new(), opened: None, closed: None, signs: Vec::new(), brackets: 1, picture: false, tags: Vec::new() };
+                    inner.words(&kept.words.replace('\n', "\u{2028}"), Look::default(), true, true);
+                    // Else it would be the sign of a note.
+                    if inner.out.starts_with('^') { inner.out.insert(0, '\\'); }
+                    format!("[{}]{}", inner.out, &kept.file[braces(&kept.file).map_or(0, |(_, at)| at)..])
+                }
+            }
             _ => OBJECT.to_string(),
         };
         self.put(&text);

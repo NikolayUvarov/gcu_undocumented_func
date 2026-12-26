@@ -16,9 +16,12 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
   until it can be read.
 - **Words that no dictionary has** are underlined with a red wavy line (258-APP-0345), which paper does not have.
-- **What paper does not have is not seen here either:** comments, shapes, marks, HTML, what the file says of itself. The line below the
+- **Comments** (258-APP-0346) stand on cards beside the pages, which are cells of the screen. The words they are on have a yellow
+  ground, darker for the one at the cursor, whose card a line leads to. A comment on a place has a small sign above it. Those that are
+  settled have neither.
+- **What paper does not have is not seen here either:** shapes, marks, HTML, what the file says of itself. The line below the
   page names what is at the cursor. If a key takes such a thing out, alone or with what is selected, `write` says so: it would go in
-  silence otherwise. The text view shows them as grey words, such as `[comment: …]`.
+  silence otherwise. The text view shows them as grey words, such as `[frame: …]`.
 
 ## 2. Which pages are made
 

@@ -50,7 +50,9 @@ The seventh part of [258](../issues/258-wysiwyg-document-editor.md), after [258-
   - The programs whose modules changed: `read_check`, `read_worker_check`, `read_book_check`, `read_epub_check`, `read_docx_check`, `read_fonts_check`, `read_page_check`, `read_sheets_check`, `read_words_check`, `gallery_check`, `gallery_reading_check`, `gallery_film_check`, `camera_app_check`. All passed; the last two not at first, while long tests on the host had all four CPUs (the sound and the pictures apart by 61 frames; a photo that was still there when it was looked for), and again without these.
 - **Built** for x86-64 and AArch64: `write`, `read`, `gallery`, `camera`, `wm`, and `init` and `clock`, which have no heap.
 
-**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; a real machine, a mouse or a finger on one.
+**The whole suites** `edit`, `wm` and `tablet` at 40657c9ec, which has [258-APP-0345](258-APP-0345-spelling-in-write.done), passed later that day: 85 checks (QEMU TCG, 4 CPUs).
+
+**Not run:** "host tests" with this commit; AArch64 in QEMU; a real machine, a mouse or a finger on one.
 
 **Known limits:**
 - A window that `wm` opens takes a free quarter of the screen, whatever size it asks for: on 1280 × 800 the pages begin small there, and Alt+Enter makes it as large as the screen.

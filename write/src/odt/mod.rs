@@ -3,6 +3,7 @@
 mod blank;
 pub mod package;
 mod reading;
+pub mod remarks;
 mod styles;
 mod writing;
 

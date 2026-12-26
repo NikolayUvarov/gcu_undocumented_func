@@ -67,6 +67,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/clip.rs"]
 mod clip;
+#[path = "../write/src/comments.rs"]
+mod comments;
 #[path = "../write/src/containers.rs"]
 mod containers;
 #[path = "../write/src/doc.rs"]
@@ -134,7 +136,7 @@ fn drawn(desk: &mut Desk, editor: &Editor, size: (usize, usize), paper: desk::dr
 fn marked(desk: &mut Desk, editor: &Editor, (width, height): (usize, usize), paper: desk::drawing::Paper, words: Option<&mut spelling::Spelling>) -> Vec<u32> {
     let mut dots = vec![0; width * height];
     desk.fit(editor, (width, height));
-    desk.draw(editor, &mut Dots { dots: &mut dots, width, height }, paper, true, words);
+    desk.draw(editor, &mut Dots { dots: &mut dots, width, height }, paper, true, words, &desk::Talks::default());
     dots
 }
 fn saved(path: &str, dots: &[u32], width: usize) {
@@ -489,7 +491,7 @@ fn plain(from: &str, most: usize) -> Option<Vec<u8>> {
 #[test]
 fn pictures_are_drawn_and_sized() {
     let (red, green) = (0xC8141E, 0x00A000);
-    let document = files::read(b"---\nwrite: 1\n---\n\nBefore.\n\n![words](p.bmp){width=50%}\n\nAfter it. ![none](q.bmp)\n").unwrap().0;
+    let document = files::read(b"---\nwrite: 2\n---\n\nBefore.\n\n![words](p.bmp){width=50%}\n\nAfter it. ![none](q.bmp)\n").unwrap().0;
     let mut editor = Editor::new(document);
     let mut desk = Desk::new(&editor, plain, "docs".into());
     let size = (900, 700);
@@ -575,17 +577,18 @@ fn unknown_words_have_a_line_under_them() {
         }
         // The picture is another one when a word is known, and when one that is typed is left.
         desk.fit(&e, size);
-        desk.changed(&e, false, true, Some(&words));
-        assert!(!desk.changed(&e, false, true, Some(&words)));
-        assert!(desk.changed(&e, false, true, None) && desk.changed(&e, false, true, Some(&words)));
+        let none = desk::Talks::default();
+        desk.changed(&e, false, true, Some(&words), &none);
+        assert!(!desk.changed(&e, false, true, Some(&words), &none));
+        assert!(desk.changed(&e, false, true, None, &none) && desk.changed(&e, false, true, Some(&words), &none));
         words.own(&["wrod".to_string()]);
-        assert!(desk.changed(&e, false, true, Some(&words)));
+        assert!(desk.changed(&e, false, true, Some(&words), &none));
         assert_eq!(words.marked(&e, 0, 0, usize::MAX).len(), 1);
         e.typed('x').unwrap();
-        assert!(desk.changed(&e, false, true, Some(&words)));
+        assert!(desk.changed(&e, false, true, Some(&words), &none));
         assert_eq!(words.marked(&e, 0, 0, usize::MAX).len(), 1);
         e.go(Place { paragraph: 0, at: 9 }, false);
-        assert!(desk.changed(&e, false, true, Some(&words)));
+        assert!(desk.changed(&e, false, true, Some(&words), &none));
         assert_eq!(words.marked(&e, 0, 0, usize::MAX).len(), 2);
     }
 }

@@ -22,7 +22,7 @@ An `.odt` file says far more than `write` can show. So the file is not turned in
 - **What would no longer be true goes:** the picture of the first page, signatures, the counts of words and pages. `meta.xml` gets
   the date and the program's name.
 
-**What `write` does not edit is kept as a thing in the text:** a comment, a field, a frame, a formula, a table of contents, a mark of
+**What `write` does not edit is kept as a thing in the text:** a field, a frame, a formula, a table of contents, a mark of
 a tracked change. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
 character, or as one paragraph where it stands between paragraphs, like the two ends of a section.
 
@@ -40,6 +40,11 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | a loose list | room below its paragraphs |
 | a table's head | `table:table-header-rows` |
 | a link's title | `office:name`: LibreOffice keeps no other |
+| a comment | `office:annotation` with a name, and `office:annotation-end` with the same one after the words; without an end it is on the place |
+| an answer | an annotation with `loext:parent-name`, on the same words |
+| a settled comment | `loext:resolved="true"` |
+
+The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unless it was changed (258-APP-0346).
 
 A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
 opened. The style stays with the paragraph.

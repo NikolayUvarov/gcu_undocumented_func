@@ -21,7 +21,7 @@ The rules are those of `.odt` files:
   (`w:rPr`). Only what has to be different is put in, in the order the schema asks for.
 - **All other parts stay as they are:** the styles, with at most the missing ones added; the lists, with new ones added; pictures,
   headers and footers, settings, themes.
-- **What `write` does not edit is kept as a thing in the text** and shown as grey words: comments, fields, frames, shapes, charts,
+- **What `write` does not edit is kept as a thing in the text** and shown as grey words: fields, frames, shapes, charts,
   formulas, controls, breaks of pages and columns within a paragraph, the ends of sections, tables of contents.
 
 **What goes, whatever was changed:**
@@ -48,6 +48,18 @@ The rules are those of `.odt` files:
 | a link's title | `w:tooltip` |
 | a picture | `w:drawing` that points at the file beside the document, as large as its first bytes say |
 | a note | a footnote; an endnote stays one |
+| a comment | `w:comment` in `comments.xml`, with `w:commentRangeStart`, `w:commentRangeEnd` and `w:commentReference` in the text |
+| an answer, a settled comment | `w15:paraIdParent` and `w15:done` in `commentsExtended.xml`, which names a comment by the `w14:paraId` of its last paragraph |
+
+**Comments** (258-APP-0346):
+
+- The comments' parts are written anew only when a comment was changed, and then only that one: the others keep their bytes. Lists,
+  tables and looks inside of a comment stay until its words are changed.
+- One that no mark in the text names is not shown and stays in the file.
+- An answer that has no marks of its own is shown with the comment it answers.
+- A comment on words of a footnote gets its mark at the note's sign in the text: LibreOffice 24.2 does not open a file with a
+  `w:commentRangeStart` in a footnote. The list before the save says so.
+- A comment on a place that has answers is written as a range with nothing in it, or LibreOffice would lose the answers.
 
 A new file has A4 pages, Calibri at 11 points, and styles under the names Word gives its own.
 

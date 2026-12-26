@@ -26,6 +26,18 @@ What [258-APP-0341](../issues-done/258-APP-0341-opendocument-texts-both-ways.don
 - **Its links to headings** are `#1.The words|outline`, with the heading's number in front.
 - **One of 1000 random documents ended it** (a fault of its layout). It also stops after about 250 files in one run of `soffice --convert-to`: 40 at a time went through.
 
+## Comments
+
+In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done)):
+
+- **In the files:** 139 of the 362 have 433 comments, and none has an end: all are on a place. 301 say nothing of themselves, 132 have `loext:resolved`. Eight have a list in them.
+- **What LibreOffice writes:** a comment on words gets a name (`office:name="__Annotation__1_…"`), one on a place none. `loext:resolved` stands on each. The date has no zone, and there are initials (`meta:creator-initials`).
+- **An answer** has `loext:parent-name`, the name of the comment it answers, so a chain of answers stays a chain. The comment on a place has no name, and so its answers come loose when such a file is saved. A place with answers has to be a range with nothing in it.
+- **Order:** the beginnings of ranges are written in the reverse order of their ends. Loading and saving keeps that order. Comments on places keep theirs.
+- **A comment over two paragraphs, or in a footnote,** is read and written.
+- **Ranges that begin in one cell and end in another, or outside of the table,** lose their range: the comment is on a place after that.
+- **A comment without a date** gets `0000-00-00T00:00:00` when it is written as `.docx`.
+
 ## Pandoc
 
 - It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.
@@ -34,7 +46,7 @@ What [258-APP-0341](../issues-done/258-APP-0341-opendocument-texts-both-ways.don
 ## Changing a file without spoiling it
 
 - **Keep the bytes, not the document.** Each block of `content.xml` is known by its range, and an unchanged one is written as that range. Of 362 files opened and saved, 362 are the same in every part but the date and the program's name.
-- **What cannot be edited is a thing with its XML in it.** Comments, fields, frames and marks of changes stand in the text as one character each. Tracked changes work so without being understood: the marks go along with the words, and the list at the text's beginning stays.
+- **What cannot be edited is a thing with its XML in it.** Fields, frames and marks of changes stand in the text as one character each. Tracked changes work so without being understood: the marks go along with the words, and the list at the text's beginning stays.
 - **Write, read again, compare.** What a style says of a paragraph depends on its parents, the list, the cell and the paragraph beside it, so whether a block says what is meant is only known when it is read. A block that says something else is written with less of the file's own. This found nearly all mistakes of the writer: 60 000 random changes of random documents, and three changes in each of the 362 files, all without a loss now.
 - **The same text in another program:** LibreOffice's plain text of the files written anew as a whole is that of the originals in 352 of 357. Of the others, one has the time of day in a field, one has a number of its own for a heading (which `write` tells is not kept), two have a row without cells, and one LibreOffice opens only as written anew.
 

@@ -26,7 +26,7 @@ pub const OBJECT: char = '\u{FFFC}';
 
 /// How a stretch of text looks, and what it belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id }
+pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run { pub len: usize, pub look: Look }
@@ -40,7 +40,20 @@ pub enum Thing {
     /** A tag of HTML, kept as it is. */ Tag(String),
     /** Styles of the file by their names there, the outermost first: what of a look has no place here. */ Style(String),
     /** What the file has and a document here has not, kept as it is. */ Kept(Kept),
+    /** The comments a stretch of the text has, by their numbers. */ Said(Vec<Id>),
+    /** The place of a comment that no words have. */ Spot(Id),
 }
+
+/// What somebody said: `when` as `2026-12-26T10:00:00`, or nothing; `words`: `\n` between their paragraphs. `name` and `file`: how the file it was read from calls it and has it, while nobody changed it.
+#[derive(Clone, Debug, Default)]
+pub struct Remark { pub who: String, pub when: String, pub words: String, pub name: String, pub file: String }
+impl PartialEq for Remark { fn eq(&self, other: &Remark) -> bool { (&self.who, &self.when, &self.words) == (&other.who, &other.when, &other.words) } }
+impl Eq for Remark {}
+impl Remark { pub fn new(who: &str, when: &str, words: &str) -> Remark { Remark { who: who.into(), when: when.into(), words: words.into(), ..Remark::default() } } }
+
+/// A comment with the answers to it; `done`: it is settled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Comment { pub said: Vec<Remark>, pub done: bool }
 
 /// How something kept stands in the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,9 +122,16 @@ pub enum Format { #[default] Markdown, /** OpenDocument text, `.odt`. */ Odt, /*
 pub type Left = Vec<(String, usize)>;
 pub fn leave(left: &mut Left, what: &str) { match left.iter_mut().find(|(other, _)| other == what) { Some((_, count)) => *count += 1, None => left.push((what.into(), 1)) } }
 
+/// What a mark of a comment is: where its words begin, where they end, or where it stands without any, or beside their end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn { Begins, Ends, Stands }
+/// A mark of a comment in the file: the paragraph and the place it was at, whose remark's it is, and its look with the `Thing::Kept` it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marked { pub origin: Origin, pub at: usize, pub comment: Id, pub name: String, pub turn: Turn, pub look: Look }
+
 /// The file a document was read from, for what of it stays as it was. In an archive `text` is the document in it, or several, one after another.
 #[derive(Clone, Debug, Default)]
-pub struct Source { pub format: Format, /** The archive. */ pub package: Vec<u8>, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition> }
+pub struct Source { pub format: Format, /** The archive. */ pub package: Vec<u8>, /** What the file has beside its text. */ pub beside: Left, /** Parts of `text` that are no blocks: those before all of them in an `.odt` file; in a `.docx` file what stands before and after the text, and the footnotes and the endnotes, which are parts of their own there. */ pub ahead: Vec<Range<usize>>, /** What a block has that would be lost if it was written anew. */ pub fragile: Vec<(usize, String)>, pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition>, /** The marks of its comments, in its order. */ pub marks: Vec<Marked>, /** Where the words of each comment began and ended when it was read. */ pub stood: BTreeMap<Id, [(Origin, usize); 2]> }
 
 #[derive(Clone, Debug, Default)]
 pub struct Document {
@@ -126,11 +146,15 @@ pub struct Document {
     pub containers: BTreeMap<Id, String>,
     /// How the file has a picture or a note, by the number of the thing.
     pub originals: BTreeMap<Id, String>,
+    /// The comments, by numbers of the same row as the containers'. One that no text has any more stays, for the steps back.
+    pub comments: BTreeMap<Id, Comment>,
 }
 
 impl Look {
-    /// Whether it is that of plain text, whatever style the file gives it.
-    pub fn plain(&self) -> bool { Look { face: 0, ..*self } == Look::default() }
+    /// Whether it is that of plain text, whatever style the file gives it and whatever is said of it.
+    pub fn plain(&self) -> bool { Look { face: 0, said: 0, ..*self } == Look::default() }
+    /// One with nothing but what the text has of its place: its link, the object it is, and what is said of it.
+    pub fn bare(&self) -> Look { Look { link: self.link, object: self.object, said: self.said, ..Look::default() } }
 }
 
 impl Rich {
@@ -246,8 +270,9 @@ impl Document {
     pub fn unsaid(&self, paragraph: &Paragraph) -> bool {
         paragraph.within.is_empty() && !paragraph.rich.runs.is_empty() && paragraph.rich.runs.iter().all(|run| matches!(self.get(run.look.object), Some(Thing::Kept(kept)) if kept.stands != Stands::Words || kept.words.is_empty()))
     }
-    /// The same without the marks of places and changes, of which a file has one each.
+    /// The same without the marks of places and changes, of which a file has one each, and without what is said of it.
     pub fn unmarked(mut self) -> Document {
+        self.comments.clear();
         let things = &self.things;
         let mark = |id: Id| matches!((id as usize).checked_sub(1).and_then(|at| things.get(at)), Some(Thing::Kept(kept)) if kept.stands == Stands::Mark);
         for paragraph in &mut self.paragraphs {
@@ -298,7 +323,7 @@ impl Document {
 
     /// The first paragraph another document has otherwise.
     pub fn differs(&self, other: &Document) -> Option<usize> {
-        let mut pairs = Pairs::default();
+        let mut pairs = Pairs::of(self, other);
         let count = self.paragraphs.len().max(other.paragraphs.len());
         (0..count).find(|&at| match (self.paragraphs.get(at), other.paragraphs.get(at)) { (Some(a), Some(b)) => !self.alike(a, other, b, &mut pairs), _ => true })
     }
@@ -306,7 +331,7 @@ impl Document {
     /// All paragraphs another document has otherwise; if it has not as many, only the first.
     pub fn unlike(&self, other: &Document) -> Vec<usize> {
         if self.paragraphs.len() != other.paragraphs.len() { return self.differs(other).into_iter().collect(); }
-        let mut pairs = Pairs::default();
+        let mut pairs = Pairs::of(self, other);
         self.paragraphs.iter().zip(&other.paragraphs).enumerate().filter(|(_, (a, b))| !self.alike(a, other, b, &mut pairs)).map(|(at, _)| at).collect()
     }
 
@@ -318,8 +343,28 @@ impl Document {
             (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, ..a } == Cell { table: 0, face: 0, ..b },
             _ => false,
         });
-        frames && (a.kind, a.align, a.page, &a.info, &a.rich.text) == (b.kind, b.align, b.page, &b.info, &b.rich.text) && self.dressed(&a.rich).eq(other.dressed(&b.rich))
+        frames && (a.kind, a.align, a.page, &a.info, &a.rich.text) == (b.kind, b.align, b.page, &b.info, &b.rich.text) && self.dressed(&a.rich).eq(other.dressed(&b.rich)) && self.said_alike(&a.rich, other, &b.rich, pairs)
     }
+
+    /// Whether two texts have the same comments at the same places.
+    fn said_alike(&self, a: &Rich, other: &Document, b: &Rich, pairs: &mut Pairs) -> bool {
+        if a.runs.iter().chain(&b.runs).all(|run| run.look.said == 0) { return true; }
+        let (mine, theirs) = (self.said_in(a, &pairs.ranks[0]), other.said_in(b, &pairs.ranks[1]));
+        mine.len() == theirs.len() && mine.iter().zip(&theirs).all(|((to, mine), (end, theirs))| to == end && mine.len() == theirs.len()
+            && mine.iter().zip(theirs).all(|(a, b)| pairs.met(*a, *b) && self.comments.get(a) == other.comments.get(b)))
+    }
+    // The comments of each stretch of a text that has the same ones, with where it ends; those that begin first come first.
+    fn said_in(&self, rich: &Rich, ranks: &BTreeMap<Id, usize>) -> Vec<(usize, Vec<Id>)> {
+        let mut all: Vec<(usize, Vec<Id>)> = Vec::new();
+        for (range, look) in rich.spans() {
+            let mut said: Vec<Id> = self.said(look.said).iter().copied().filter(|id| self.comments.contains_key(id)).collect();
+            said.sort_by_key(|id| ranks.get(id).copied());
+            match all.last_mut() { Some(last) if last.1 == said => last.0 = range.end, _ => all.push((range.end, said)) }
+        }
+        all
+    }
+    /// The comments that a look's `said` stands for.
+    pub fn said(&self, id: Id) -> &[Id] { match self.get(id) { Some(Thing::Said(said)) => said, _ => &[] } }
 
     /// A text's looks with the things themselves; what is not seen on a space is left out.
     fn dressed<'a>(&'a self, rich: &'a Rich) -> impl Iterator<Item = (char, Look, Option<&'a Thing>, Option<&'a Thing>)> + 'a {
@@ -327,16 +372,20 @@ impl Document {
             let (link, object) = (self.get(look.link), self.get(look.object));
             rich.text[range].chars().map(move |c| {
                 let unseen = if c.is_whitespace() && look.marks & CODE == 0 { STRONG | EMPHASIS } else { 0 };
-                (c, Look { marks: look.marks & !unseen, link: 0, object: 0, face: 0, ..look }, link, object)
+                (c, Look { marks: look.marks & !unseen, link: 0, object: 0, face: 0, said: 0, ..look }, link, object.map(spotless))
             })
         })
     }
 }
 
-/// Numbers of one document met in another.
+/// Which comment a place is of is told by what is said there.
+fn spotless(thing: &Thing) -> &Thing { const NONE: &Thing = &Thing::Spot(0); if let Thing::Spot(_) = thing { NONE } else { thing } }
+
+/// Numbers of one document met in another; `ranks`: of the comments of each, by where they stand.
 #[derive(Default)]
-struct Pairs { there: BTreeMap<Id, Id>, here: BTreeMap<Id, Id> }
+struct Pairs { there: BTreeMap<Id, Id>, here: BTreeMap<Id, Id>, ranks: [BTreeMap<Id, usize>; 2] }
 
 impl Pairs {
+    fn of(a: &Document, b: &Document) -> Pairs { let ranks = |of: &Document| crate::comments::standing(of).into_iter().enumerate().map(|(nth, (id, _))| (id, nth)).collect(); Pairs { ranks: [ranks(a), ranks(b)], ..Pairs::default() } }
     fn met(&mut self, a: Id, b: Id) -> bool { *self.there.entry(a).or_insert(b) == b && *self.here.entry(b).or_insert(a) == a }
 }

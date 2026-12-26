@@ -2,6 +2,7 @@
 //! has it stays so; the numbers of notes and of quotes side by side may change there too.
 use super::xml::{closing, escaped, first};
 use super::{boxed, narrowed, spoken, stands, unlooked};
+use crate::comments::{self, date, gathered, marked, storied, tidy, Told};
 use crate::containers::mended;
 use crate::doc::*;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -10,7 +11,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use mind::package::{owned, said};
 
-pub struct Fitted { pub document: Document, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are. */ pub widths: BTreeMap<Id, u8> }
+/// `document`: with its comments as marks among the words, and `told`: what the file says of them.
+pub struct Fitted { pub document: Document, pub told: Vec<Told>, pub to: Format, pub left: Left, /** The blocks of its file that are as they were. */ pub intact: BTreeSet<usize>, /** Where the notes begin, and the paragraphs of each by the number of its thing. */ pub body: usize, pub notes: BTreeMap<Id, core::ops::Range<usize>>, /** How wide pictures are to be, in hundredths of the text's width, where the file says only how large they are. */ pub widths: BTreeMap<Id, u8> }
 
 /// Whether XML can say a character.
 fn sayable(c: char) -> bool { !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}') }
@@ -55,20 +57,32 @@ fn intact(all: &[Paragraph], blocks: &[Block], to: Format) -> BTreeSet<usize> {
     out
 }
 
+impl Fitted {
+    /// The document as it is to be read again.
+    pub fn wanted(&self) -> Document {
+        let mut document = self.document.clone();
+        match self.to { Format::Odt => crate::odt::remarks::gather(&mut document), _ => gathered(&mut document, self.told.clone(), |_, kept| crate::docx::remarks::sign(kept)) }
+        document
+    }
+}
+
 /// What is told of only once for each container.
 #[derive(Default)]
-struct Told { to: Format, left: Left, met: BTreeSet<(&'static str, Id)>, widths: BTreeMap<Id, u8> }
-impl Told { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
+struct Tells { to: Format, left: Left, met: BTreeSet<(&'static str, Id)>, widths: BTreeMap<Id, u8> }
+impl Tells { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
 
 /// `to`: the kind of file.
-pub fn fitted(document: &Document, to: Format) -> Fitted {
-    let mut told = Told { to, ..Told::default() };
+pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(document, to, &BTreeSet::new()) }
+/// `taken`: the names of all comments the file has.
+pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>) -> Fitted {
+    let mut told = Tells { to, ..Tells::default() };
     let ours = document.source.format == to;
-    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), ..Document::default() };
+    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), ..Document::default() };
     if !ours {
         other = other.loosened(false);
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }
     }
+    let said = remarks(document, &mut other, &mut told, taken);
     // What the file itself has without its end stays so while nobody changes it.
     let along = |pair: &[Option<(usize, usize)>]| matches!(pair, [Some(a), Some(b)] if a < b);
     let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block, origin.nth))).collect::<Vec<_>>().windows(2).all(along) && intact(&other.paragraphs, &document.source.blocks, to).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
@@ -101,11 +115,37 @@ pub fn fitted(document: &Document, to: Format) -> Fitted {
     }
     mended(&mut paragraphs, &mut other.last, &mut other.containers);
     other.paragraphs = paragraphs;
-    Fitted { document: other, left: told.left, intact, body: count, notes: stretches, widths: told.widths }
+    Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, widths: told.widths }
+}
+
+/// The comments become marks among the words, as the kind of file has them; what it is to say of each.
+fn remarks(document: &Document, other: &mut Document, told: &mut Tells, taken: &BTreeSet<String>) -> Vec<Told> {
+    let source = &document.source;
+    let ours = source.format == told.to;
+    if other.comments.is_empty() && !(ours && !source.marks.is_empty()) { return Vec::new(); }
+    for remark in other.comments.values_mut().flat_map(|comment| &mut comment.said) {
+        (remark.who, remark.when) = (tidy(&remark.who).replace(['\n', '\t'], " "), date(&remark.when));
+        let words = tidy(&remark.words);
+        if words != remark.words || !ours { (remark.words, remark.file) = (words, String::new()); }
+        if !ours { remark.name.clear(); }
+    }
+    // LibreOffice opens no .docx file with a comment in a note.
+    let own: BTreeSet<Id> = source.marks.iter().filter(|_| ours).map(|mark| mark.comment).collect();
+    for _ in 0..storied(other, |id| told.to == Format::Docx && !own.contains(&id)) { leave(&mut told.left, "places of comments in notes: they stand at the notes' signs"); }
+    comments::mended(other);
+    if ours { (other.source.marks, other.source.stood) = (source.marks.clone(), source.stood.clone()); }
+    let said;
+    if told.to == Format::Odt { said = crate::odt::remarks::put(other); } else {
+        let names = crate::docx::remarks::naming(other, ours, taken);
+        said = comments::telling(other, &names);
+        marked(other, [false; 3], |id, _, place| crate::docx::remarks::signs(&names[&id], place));
+    }
+    (other.comments, other.source) = (BTreeMap::new(), Source::default());
+    said
 }
 
 /// Where a section begins or ends without the other end of it, that goes.
-fn sections(document: &mut Document, told: &mut Told) {
+fn sections(document: &mut Document, told: &mut Tells) {
     let mut open: Vec<usize> = Vec::new();
     let mut out: BTreeSet<usize> = BTreeSet::new();
     for (at, paragraph) in document.paragraphs.iter().enumerate() {
@@ -177,7 +217,7 @@ fn pages(document: &mut Document) {
 }
 
 /// Where a field begins without its end, or ends without a beginning, that goes.
-fn fields(document: &mut Document, told: &mut Told) {
+fn fields(document: &mut Document, told: &mut Tells) {
     // How many fields something kept begins and ends, in that order.
     let turns = |id: Id| match document.get(id) { Some(Thing::Kept(kept)) if kept.what == "field" && kept.stands == Stands::Mark => (kept.file.matches("\"begin\"").count(), kept.file.matches("\"end\"").count(), kept.file.contains("\"separate\"")), _ => (0, 0, false) };
     let mut open: Vec<Id> = Vec::new();
@@ -246,7 +286,7 @@ fn places(document: &mut Document, to: Format) {
 }
 
 /// A paragraph's words and what it is; false: nothing of it stays.
-fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Told) -> bool {
+fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Tells) -> bool {
     match paragraph.kind {
         Kind::Matter => { leave(&mut told.left, "what the file says of itself at its beginning"); return false; }
         Kind::Html => { leave(&mut told.left, "blocks of HTML, which become a program's text"); paragraph.kind = Kind::Code; }
@@ -271,7 +311,7 @@ fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Told) -
     true
 }
 
-fn rich(document: &mut Document, from: &Rich, told: &mut Told) -> Rich {
+fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
     let docx = told.to == Format::Docx;
     let mut all: Vec<(char, Look)> = Vec::with_capacity(from.text.len());
     // Where a section ends is said of a paragraph, and once.
@@ -345,7 +385,7 @@ fn like(document: &mut Document, thing: Thing, old: Option<Id>) -> Id {
 }
 
 /// The notes a paragraph refers to get their numbers as they are met, and their paragraphs their place.
-fn referred(document: &mut Document, paragraph: &mut Paragraph, notes: &mut BTreeMap<Id, Vec<Paragraph>>, given: &mut BTreeMap<Id, Id>, all: &mut Vec<(Id, Vec<Paragraph>)>, told: &mut Told, kept: &impl Fn(&Paragraph) -> bool) {
+fn referred(document: &mut Document, paragraph: &mut Paragraph, notes: &mut BTreeMap<Id, Vec<Paragraph>>, given: &mut BTreeMap<Id, Id>, all: &mut Vec<(Id, Vec<Paragraph>)>, told: &mut Tells, kept: &impl Fn(&Paragraph) -> bool) {
     if !paragraph.rich.runs.iter().any(|run| matches!(document.get(run.look.object), Some(Thing::Note(_)))) { return; }
     let mut rich = Rich::default();
     for (range, look) in paragraph.rich.spans() {
@@ -377,7 +417,7 @@ fn referred(document: &mut Document, paragraph: &mut Paragraph, notes: &mut BTre
 }
 
 /// A note in a note: its words stand after those of the one it is in.
-fn within(document: &mut Document, of: &mut Vec<Paragraph>, notes: &mut BTreeMap<Id, Vec<Paragraph>>, told: &mut Told, deep: usize) {
+fn within(document: &mut Document, of: &mut Vec<Paragraph>, notes: &mut BTreeMap<Id, Vec<Paragraph>>, told: &mut Tells, deep: usize) {
     let mut more = Vec::new();
     for paragraph in of.iter_mut() {
         if !paragraph.rich.runs.iter().any(|run| matches!(document.get(run.look.object), Some(Thing::Note(_)))) { continue; }
@@ -403,7 +443,7 @@ fn within(document: &mut Document, of: &mut Vec<Paragraph>, notes: &mut BTreeMap
 }
 
 /// Containers as they can stand in each other there, and what is said of cells and items. The notes' own one is the first.
-fn level(mut paragraphs: Vec<Paragraph>, to: Format, told: &mut Told, kept: &impl Fn(&Paragraph) -> bool) -> Vec<Paragraph> {
+fn level(mut paragraphs: Vec<Paragraph>, to: Format, told: &mut Tells, kept: &impl Fn(&Paragraph) -> bool) -> Vec<Paragraph> {
     // Items with words before a table that is taken out of them: what they have after it is no other item.
     let (mut begun, mut ended) = (BTreeSet::new(), BTreeSet::new());
     for paragraph in &mut paragraphs {
@@ -505,7 +545,7 @@ fn items(of: &mut [Paragraph], depth: usize) {
     if !of.iter().any(|p| spoken(p, depth)) { for paragraph in of { if let Frame::Item(item) = &mut paragraph.within[depth] { item.loose = false; } } }
 }
 
-fn cells(of: &mut [Paragraph], depth: usize, to: Format, told: &mut Told) {
+fn cells(of: &mut [Paragraph], depth: usize, to: Format, told: &mut Tells) {
     for paragraph in of.iter_mut() {
         let plain = stands(paragraph, depth);
         if let Frame::Cell(cell) = &mut paragraph.within[depth] { if plain && paragraph.align == Align::Own { paragraph.align = cell.align; } cell.align = Align::Own; }

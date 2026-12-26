@@ -8,8 +8,10 @@ pub const CLIPBOARD: usize = mind::clipboard::MAX;
 
 pub mod attributes;
 pub mod blocks;
+pub mod cards;
 pub mod checking;
 pub mod clip;
+pub mod comments;
 pub mod containers;
 pub mod desk;
 pub mod doc;
@@ -27,6 +29,7 @@ pub mod packed;
 pub mod paged;
 pub mod pages;
 pub mod pdf;
+pub mod review;
 pub mod rows;
 pub mod screen;
 pub mod settings;

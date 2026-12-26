@@ -7,12 +7,13 @@ pub mod leaves;
 pub mod pictures;
 pub mod spots;
 
+use crate::comments::{self, Extent};
 use crate::doc::*;
 use crate::editing::{Editor, Place};
 use crate::pages::flow::unseen;
 use crate::pages::{Known, Setting, Sheet, POINT};
 use crate::spelling::Spelling;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -85,7 +86,12 @@ pub struct Desk {
 
 // All that makes one picture of a desk another one than the last.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Drawn { version: u64, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, numbered: bool, night: bool, caret: bool, words: Option<(u32, Option<Place>)> }
+struct Drawn { version: u64, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, numbered: bool, night: bool, caret: bool, words: Option<(u32, Option<Place>)>, talks: (usize, Option<(usize, u32)>) }
+
+/// What the comments show on the pages: where they are and whether it is the one at the cursor, and how far down the line to its
+/// card is.
+#[derive(Default)]
+pub struct Talks { pub tints: Vec<(Id, Extent, bool)>, pub thread: Option<(usize, u32)> }
 
 /// A page on the screen: which one, and where its sheet's upper left corner is.
 pub(crate) struct Seen { pub(crate) nth: usize, pub(crate) x: i32, pub(crate) y: i32, pub(crate) leaf: Rc<Leaf> }
@@ -554,18 +560,32 @@ impl Desk {
         ((wide as i64 * 100 + self.sheet.wide() as i64 / 2) / self.sheet.wide() as i64).clamp(1, 100) as u8
     }
 
+    /// How far down the screen the middle of the first line is that some of these words are on, for each of which one is seen.
+    pub fn lines_of(&mut self, editor: &Editor, all: &[(Id, Extent)]) -> Vec<(Id, i32)> {
+        let (scale, height) = (self.scale, self.size.1);
+        self.on(editor, |desk, set| {
+            let mut found: BTreeMap<Id, i32> = BTreeMap::new();
+            for seen in desk.seen(set) { for spot in &seen.leaf.spots {
+                let (from, to) = (seen.y + scale.px(spot.y), seen.y + scale.px(spot.y + spot.high));
+                if to <= 0 || from >= height { continue; }
+                for (id, _) in all.iter().filter(|(_, extent)| spot.has(extent.from, extent.to)) { found.entry(*id).or_insert(((from + to) / 2).clamp(0, height - 1)); }
+            } }
+            found.into_iter().collect()
+        })
+    }
+
     // --- Drawing ---
 
     fn numbered(&self) -> bool { self.near.is_none() && self.main.count() > 1 }
     /// Whether it is to be drawn again: something is another one than at the last call.
-    pub fn changed(&mut self, editor: &Editor, night: bool, caret: bool, words: Option<&Spelling>) -> bool {
+    pub fn changed(&mut self, editor: &Editor, night: bool, caret: bool, words: Option<&Spelling>, talks: &Talks) -> bool {
         let words = words.map(|words| (words.stamp, editor.typing_at()));
-        let now = Some(Drawn { version: editor.version, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, numbered: self.numbered(), night, caret, words });
+        let now = Some(Drawn { version: editor.version, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, numbered: self.numbered(), night, caret, words, talks: (talks.tints.len(), talks.thread) });
         core::mem::replace(&mut self.drawn, now) != now
     }
     /// Draws what is seen. `cursor`: whether it is to be seen too; `words`: what is known of the words, if those that are not
     /// known are marked.
-    pub fn draw(&mut self, editor: &Editor, to: &mut Dots, paper: Paper, cursor: bool, mut words: Option<&mut Spelling>) {
+    pub fn draw(&mut self, editor: &Editor, to: &mut Dots, paper: Paper, cursor: bool, mut words: Option<&mut Spelling>, talks: &Talks) {
         to.dots.fill(paper.ground);
         let selection = editor.selection();
         let chosen = self.chosen(editor);
@@ -573,9 +593,16 @@ impl Desk {
             let caret = if cursor && chosen.is_none() { desk.caret(set, editor.cursor()) } else { None };
             let numbered = desk.numbered();
             for seen in desk.seen(set) {
-                let mut marks = Vec::new();
+                let (mut grounds, mut spots) = (Vec::new(), Vec::new());
+                // That of the comment at the cursor lies over the others.
+                for over in [false, true] { for &(_, Extent { from, to }, _) in talks.tints.iter().filter(|tint| tint.2 == over) {
+                    for spot in seen.leaf.spots.iter().filter(|spot| spot.has(from, to)) {
+                        if comments::spot(&editor.document, editor.document.paragraphs[from.paragraph].rich.look(from.at).object).is_some() && to.paragraph == from.paragraph && to.at == from.at + OBJECT.len_utf8() { spots.push(spot.caret(from.at, &mut desk.fonts)); continue; }
+                        if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { grounds.push(([left, spot.y, right - left, spot.high], if over { paper.saying } else { paper.said })); }
+                    }
+                } }
                 if let (Some((from, to)), None) = (selection, chosen) {
-                    for spot in &seen.leaf.spots { if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { marks.push((left, spot.y, right - left, spot.high)); } }
+                    for spot in &seen.leaf.spots { if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { grounds.push(([left, spot.y, right - left, spot.high], paper.selected)); } }
                 }
                 let mut wrong = Vec::new();
                 if let Some(words) = &mut words {
@@ -587,7 +614,9 @@ impl Desk {
                     }
                 }
                 let mut easel = Easel { to: &mut *to, fonts: &mut desk.fonts, shelf: &mut desk.shelf, set, scale: desk.scale, paper, left: seen.x, top: seen.y };
-                easel.page(&seen.leaf.page, &marks, &wrong, numbered);
+                easel.page(&seen.leaf.page, &grounds, &wrong, numbered);
+                for spot in spots { easel.spot(spot); }
+                if let Some((y, colour)) = talks.thread.filter(|&(y, _)| (seen.y..seen.y + desk.scale.px(desk.sheet.height)).contains(&(y as i32))) { easel.thread(y as i32, colour); }
                 if let Some((_, caret)) = caret.filter(|(page, _)| *page == seen.nth) { easel.cursor(caret); }
                 if let Some(chosen) = chosen.filter(|chosen| chosen.page == seen.nth) {
                     let [x, y, wide, high] = chosen.frame;

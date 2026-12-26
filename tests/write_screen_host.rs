@@ -83,8 +83,12 @@ mod zip;
 mod attributes;
 #[path = "../write/src/blocks.rs"]
 mod blocks;
+#[path = "../write/src/cards.rs"]
+mod cards;
 #[path = "../write/src/clip.rs"]
 mod clip;
+#[path = "../write/src/comments.rs"]
+mod comments;
 #[path = "../write/src/containers.rs"]
 mod containers;
 #[path = "../write/src/desk/mod.rs"]
@@ -122,6 +126,8 @@ mod paged;
 mod pages;
 #[path = "../write/src/pdf/mod.rs"]
 mod pdf;
+#[path = "../write/src/review.rs"]
+mod review;
 #[path = "../write/src/rows.rs"]
 mod rows;
 #[path = "../write/src/screen.rs"]
@@ -136,6 +142,8 @@ mod spelling;
 mod checking;
 #[path = "write_acts.rs"]
 mod acts;
+#[path = "write_talks.rs"]
+mod talks;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]
@@ -203,7 +211,7 @@ fn named(s: &mut Screen, name: &str) -> Outcome { press(s, f(9)); press(s, KEY_E
 /// The rows of the page without what is beside it.
 fn page(screen: &mut Screen, cols: usize, rows: usize) -> Vec<String> { draw(screen, cols, rows).0[1..rows - 2].iter().map(|row| row.trim_end().to_string()).collect() }
 
-const LETTER: &str = "---\nwrite: 1\n---\n{.title}\nA letter\n\n# What was done\n\nThis is a **bold** word and *a slanted one*, `some code`, ~~gone~~ and [a link](https://example.org). A paragraph long enough to go on for a while.\n\n- first\n  - nested\n    1. one\n    2. two\n- [ ] to do\n- [x] done\n\n> A quote of a few words,\n> on two lines.\n>\n> - with a list\n\n```rust\nfn main() {\n\n    println!();\n}\n```\n\n| Name | Price |\n|---|---:|\n| Tea | 2.50 |\n| Milk from far away | 1.20 |\n\n::: table\n::: row head\n::: cell across=2 align=center\nBoth\n::: row\n::: cell down=2\n- a list\n- in a cell\n::: cell\nA paragraph.\n\nAnd another.\n::: row\n::: cell\nBelow.\n:::\n\n---\n\n![a cat](cat.png) and a note[^1].\n\n{align=right page-break}\nTo the right.\n\n[^1]: The words of the note.\n";
+const LETTER: &str = "---\nwrite: 2\n---\n{.title}\nA letter\n\n# What was done\n\nThis is a **bold** word and *a slanted one*, `some code`, ~~gone~~ and [a link](https://example.org). A paragraph long enough to go on for a while.\n\n- first\n  - nested\n    1. one\n    2. two\n- [ ] to do\n- [x] done\n\n> A quote of a few words,\n> on two lines.\n>\n> - with a list\n\n```rust\nfn main() {\n\n    println!();\n}\n```\n\n| Name | Price |\n|---|---:|\n| Tea | 2.50 |\n| Milk from far away | 1.20 |\n\n::: table\n::: row head\n::: cell across=2 align=center\nBoth\n::: row\n::: cell down=2\n- a list\n- in a cell\n::: cell\nA paragraph.\n\nAnd another.\n::: row\n::: cell\nBelow.\n:::\n\n---\n\n![a cat](cat.png) and a note[^1].\n\n{align=right page-break}\nTo the right.\n\n[^1]: The words of the note.\n";
 
 #[test]
 fn a_document_is_drawn_as_a_page() {
@@ -264,7 +272,7 @@ fn a_document_is_drawn_as_a_page() {
     let got = page(&mut s, 64, 60).join("\n");
     assert!(got.trim_end().starts_with(wanted.trim_start_matches('\n')), "{got}");
     // Looks are told by colours: a word that is bold has another one, and a chosen one its own.
-    let mut s = open("---\nwrite: 1\n---\na **b** [c]{color=#c00000} [d]{background=#ffff00} e");
+    let mut s = open("---\nwrite: 2\n---\na **b** [c]{color=#c00000} [d]{background=#ffff00} e");
     let (_, cells, cursor) = draw(&mut s, 80, 25);
     let row = &cells[80..160];
     let of = |c: char| row.iter().find(|cell| cell.ch == c).unwrap().style;
@@ -529,7 +537,7 @@ fn files_are_opened_saved_and_asked_about() {
     s.editor.select_all();
     s.key(letter('u', MOD_ALT));
     assert_eq!(press(&mut s, f(4)), Outcome::Save { path: "ram:docs/letter.md".into(), sure: true });
-    assert_eq!(std::str::from_utf8(s.bytes()).unwrap(), "---\nwrite: 1\n---\n\n[Hello]{.underline}\n");
+    assert_eq!(std::str::from_utf8(s.bytes()).unwrap(), "---\nwrite: 2\n---\n\n[Hello]{.underline}\n");
     s.saved(Ok(40));
     assert!(s.status().contains("write's own signs"), "{}", s.status());
     // Leaving a changed document asks; saving goes on with it.
@@ -659,7 +667,7 @@ fn sheets(s: &mut Screen, cols: usize, rows: usize) -> (Vec<u32>, usize, bool) {
 fn caret(s: &mut Screen) -> Option<(usize, usize)> {
     let (_, _, w, h) = { draw(s, 100, 40); s.area_dots() };
     let desk = s.desk.as_mut().unwrap();
-    let mut make = |cursor| { let mut dots = vec![0; w * h]; desk.draw(&s.editor, &mut faces::Dots { dots: &mut dots, width: w, height: h }, desk::drawing::DAY, cursor, None); dots };
+    let mut make = |cursor| { let mut dots = vec![0; w * h]; desk.draw(&s.editor, &mut faces::Dots { dots: &mut dots, width: w, height: h }, desk::drawing::DAY, cursor, None, &desk::Talks::default()); dots };
     let (with, without) = (make(true), make(false));
     let at: Vec<usize> = (0..w * h).filter(|&at| with[at] != without[at]).collect();
     Some((at.first()? % w, at[at.len() / 2] / w))
@@ -768,7 +776,7 @@ fn what_is_not_seen_is_told_when_it_goes() {
     (s.canvas, s.window) = (true, true);
     let begins = |s: &mut Screen| {
         opens(s, b"One<!-- more --> two\n\n<div>\n\nthree\n", "ram:a.md");
-        let note = s.editor.document.thing(Thing::Kept(Kept { what: "comment".into(), words: "why".into(), file: "<w:commentReference/>".into(), stands: Stands::Object }));
+        let note = s.editor.document.thing(Thing::Kept(Kept { what: "shape".into(), words: "why".into(), file: "<v:shape/>".into(), stands: Stands::Object }));
         let last = s.editor.document.paragraphs.last_mut().unwrap();
         last.rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object: note, ..Look::default() });
     };
@@ -776,7 +784,7 @@ fn what_is_not_seen_is_told_when_it_goes() {
     begins(&mut s);
     s.key(key(KEY_END, MOD_CTRL));
     press(&mut s, KEY_BACKSPACE);
-    assert_eq!((gone(&mut s), s.editor.here().text()), (Some("comment".into()), "three"));
+    assert_eq!((gone(&mut s), s.editor.here().text()), (Some("shape".into()), "three"));
     // A letter is seen, and so is what the next key takes.
     press(&mut s, KEY_BACKSPACE);
     assert_eq!((gone(&mut s), s.editor.here().text()), (None, "thre"));
@@ -786,7 +794,7 @@ fn what_is_not_seen_is_told_when_it_goes() {
         begins(&mut s);
         s.key(letter('a', MOD_CTRL));
         match how { 0 => { s.key(letter('x', 0)); } 1 => { s.key(letter('x', MOD_CTRL)); } _ => { press(&mut s, KEY_ENTER); } }
-        assert_eq!(gone(&mut s).as_deref(), Some("HTML, comment"), "{how}");
+        assert_eq!(gone(&mut s).as_deref(), Some("HTML, shape"), "{how}");
     }
     // In the text they are seen.
     s.key(letter('p', MOD_CTRL));
@@ -819,7 +827,7 @@ fn a_picture_is_drawn_larger() {
     fn cat(path: &str, most: usize) -> Option<Vec<u8>> { (path == "ram:cat.png" && most > CAT.len()).then(|| CAT.to_vec()) }
     let mut s = Screen::new(Document::default());
     (s.load, s.canvas, s.window, s.root) = (cat, true, true, "ram:".into());
-    opens(&mut s, b"---\nwrite: 1\n---\n\nwords ![](cat.png){width=50%} more\n", "ram:a.md");
+    opens(&mut s, b"---\nwrite: 2\n---\n\nwords ![](cat.png){width=50%} more\n", "ram:a.md");
     sheets(&mut s, 100, 50);
     let (_, top, wide, _) = s.area_dots();
     // The picture is where a press takes it alone.
@@ -1415,7 +1423,7 @@ fn how_the_user_has_it_stays() {
     let night = wide(&mut s);
     assert_ne!(paper, night);
     assert_eq!(keep(&mut s, 0, &mut own).told, ["SETTINGS WRITTEN"]);
-    assert_eq!(own.files["settings"], b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\n");
+    assert_eq!(own.files["settings"], b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\ncomments = shown\n");
     let mut s = run("text", "ram:a.md", 2);
     assert!(keep(&mut s, 0, &mut own).shown);
     assert_eq!((wide(&mut s), &s.settings), (night, &settings::Settings { night: true, wide: true, texts: true, ..Default::default() }));
@@ -1468,10 +1476,8 @@ fn files_of_libreoffice_are_changed_and_saved() {
     // The words of a comment are told, but not in the log.
     let at = place(&s, "In the middle");
     s.editor.go(Place { at: 13, ..at }, false);
-    assert!(s.status().contains("comment") && !s.status().contains("Is it?"));
-    menu(&mut s, "View", "About");
-    has(&mut s, "comment: A: Is it?");
-    press(&mut s, KEY_ESC);
+    assert!(s.status().contains(" COMMENT=") && !s.status().contains("Is it?"), "{}", s.status());
+    has(&mut s, "Is it?");
     // A place that a link names is gone to; a copy of it is no second one.
     let last = s.editor.document.paragraphs.len() - 2;
     s.editor.go(Place { paragraph: last, at: 0 }, false);
@@ -1507,11 +1513,11 @@ fn what_a_file_does_not_hold_is_told_of() {
     typed(&mut s, "New ");
     assert_eq!(named(&mut s, "b.md"), Outcome::Redraw);
     let shown = draw(&mut s, 100, 30).0.join("\n");
-    for line in ["b.md has no place for:", "tracked changes", "headers and footers of pages", "fields, which become their words (2)", "comments", "frames", "sections, whose paragraphs stay"] { assert!(shown.contains(line), "{line}\n{shown}"); }
+    for line in ["b.md has no place for:", "tracked changes", "headers and footers of pages", "fields, which become their words (2)", "frames", "sections, whose paragraphs stay"] { assert!(shown.contains(line), "{line}\n{shown}"); }
     assert!(s.status().contains("DIALOG=LEFT"));
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:b.md".into(), sure: false });
     let text = std::str::from_utf8(s.bytes()).unwrap().to_string();
-    assert!(text.starts_with("---\nwrite: 1\n---\n\n{.title}\nA sample\n\n# The first part\n\nNew Words, "), "{text}");
+    assert!(text.starts_with("---\nwrite: 2\n---\n\n{.title}\nA sample\n\n# The first part\n\nNew Words, "), "{text}");
     assert!(text.contains("and a field: 1/2/26.") && !text.contains(OBJECT));
     s.saved(Ok(text.len()));
     assert!(s.status().ends_with(&format!("FILE=ram:a.odt SAID=A copy in b.md: {} bytes. The document itself is in a.odt", text.len())), "{}", s.status());
@@ -1592,13 +1598,14 @@ fn any_keys_on_any_screen() {
         let mut log: Vec<String> = Vec::new();
         for step in 0..150 {
             (s.canvas, s.window) = (pages, pages);
-            if dice.roll(12) == 0 { size = (1 + dice.roll(120), 1 + dice.roll(50)); }
+            if dice.roll(12) == 0 { size = (1 + dice.roll(170), 1 + dice.roll(50)); }
             let was = log.len();
-            let outcome = match dice.roll(14) {
+            let outcome = match dice.roll(15) {
                 0..=4 => { let c = *dice.one(&['a', ' ', 'я', '#', '-', '1', '.', '>', '[', ']', '*', 'e', '\u{301}', '.']); log.push(format!("{c:?}")); s.key(letter(c, 0)) }
-                5 => { let (c, mods) = (*dice.one(&['b', 'i', 'u', 'y', 'x', 'c', 'v', 'a', 'k', 'l', 't', 'n', 's', '0', '2', ' ', 'q', 'f', 'o', 'p', '=', '-']), *dice.one(&[MOD_CTRL, MOD_ALT])); log.push(format!("{c:?}+{mods}")); s.key(letter(c, mods)) }
+                5 => { let (c, mods) = (*dice.one(&['b', 'i', 'u', 'y', 'x', 'c', 'v', 'a', 'k', 'd', 'j', 'l', 't', 'n', 's', '0', '2', ' ', 'q', 'f', 'o', 'p', '=', '-']), *dice.one(&[MOD_CTRL, MOD_ALT])); log.push(format!("{c:?}+{mods}")); s.key(letter(c, mods)) }
                 6..=10 => { let (code, mods) = (KEY_ENTER + dice.roll(26) as u16, *dice.one(&[0, 0, 0, MOD_SHIFT, MOD_CTRL, MOD_ALT, MOD_SHIFT | MOD_CTRL])); log.push(format!("key {code}+{mods}")); s.key(key(code, mods)) }
-                11 => { let (menu, y) = (dice.roll(7), dice.roll(18)); log.push(format!("menu {menu} {y}")); s.menu.open = true; s.menu.menu = menu; s.menu.item = y % s.menu.items[menu].len(); press(&mut s, KEY_ENTER) }
+                11 => { let (menu, y) = (dice.roll(8), dice.roll(18)); log.push(format!("menu {menu} {y}")); s.menu.open = true; s.menu.menu = menu; s.menu.item = y % s.menu.items[menu].len(); press(&mut s, KEY_ENTER) }
+                12 => { let item = dice.roll(3); log.push(format!("comment {item}")); s.review(item); typed(&mut s, *dice.one(&["why", "a longer one, of more words than a card is wide", ""])); s.key(key(KEY_ENTER, 0)) }
                 _ => { let (x, y, buttons, wheel) = (dice.roll(size.0 + 2), dice.roll(size.1 + 2), dice.roll(2) as u8, if dice.roll(5) == 0 { dice.roll(7) as i32 - 3 } else { 0 }); log.push(format!("mouse {x},{y} {buttons} {wheel}")); s.pointer(x, y, buttons, wheel) }
             };
             // What the program does with it.

@@ -46,7 +46,9 @@ The eighth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-A
 - **In QEMU** (TCG, 4 CPUs): `write_spelling_check`, new: the words marked in a text with a German line, gone through by keys and the mouse, one made the user's own and known at the next start, the line on the page as a word is left, the marks switched off and on, the file as it was saved. `write`'s other checks, `write_check`, `write_desk_check`, `write_kept_check`, `write_pdf_check`, `write_odt_check` and `write_docx_check`, and `edit_spelling_check` pass with the new programs.
 - **Built** for x86-64 and AArch64: `write`, `edit`, `fm`, and `init` and `clock`, which have no heap. `write.elf` is 6.4 MB, 1.3 MB of them the dictionaries.
 
-**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; a real machine.
+**The whole suites** `edit`, `wm` and `tablet` with this commit (40657c9ec) passed later that day: 85 checks (QEMU TCG, 4 CPUs).
+
+**Not run:** "host tests" with this commit; AArch64 in QEMU; a real machine.
 
 **Known limits:**
 - A text with two wrong words of five is taken for another language, and nothing is marked in it. Scots and Nigerian Pidgin are not told from English.

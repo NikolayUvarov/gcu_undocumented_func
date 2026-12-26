@@ -1,6 +1,7 @@
 //! The words of a block of Markdown read into text with looks, as CommonMark 0.31.2 says (258-APP-0338): each step goes
 //! forward, so that no text takes longer than its length allows.
 use crate::attributes;
+use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::hypertext;
 use alloc::collections::BTreeMap;
@@ -50,6 +51,17 @@ pub fn unescaped(text: &str) -> String {
         at += c.len_utf8();
     }
     out
+}
+
+/// A text with only its `&…;` read.
+pub fn decoded(text: &str) -> String {
+    let (mut out, mut from) = (String::with_capacity(text.len()), 0);
+    while let Some(at) = text[from..].find('&').map(|at| from + at) {
+        out.push_str(&text[from..at]);
+        from = at;
+        match entity(&text[at..]) { Some((meant, length)) => { out.push_str(&meant); from += length; } None => { out.push('&'); from += 1; } }
+    }
+    out + &text[from..]
 }
 
 /// Past spaces and at most one line's end.
@@ -430,6 +442,13 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         if found.is_none() && !bracket.image && context.own {
+            if let Some((given, used)) = attributes::mark(&text[end..]) {
+                self.match_signs(bracket.signs);
+                let words = if given.ends { String::new() } else { self.plain(bracket.piece + 1).replace(SOFT, " ").replace(HARD, "\n") };
+                self.cut(&bracket);
+                self.object(Thing::Kept(Kept { what: COMMENT.into(), words, file: text[bracket.at - 1..end + used].into(), stands: Stands::Mark }));
+                return 1 + used;
+            }
             if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || given.colour.is_some() || given.behind.is_some()) {
                 self.match_signs(bracket.signs);
                 self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
@@ -443,7 +462,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         if bracket.image {
             let mut width = 0;
             if context.own { if let Some((given, used)) = attributes::read(&text[after..]).filter(|(given, _)| given.width > 0) { width = given.width; after += used; } }
-            let words = self.plain(bracket.piece + 1);
+            let words = self.plain(bracket.piece + 1).replace([SOFT, HARD], " ");
             self.cut(&bracket);
             self.object(Thing::Image { from: to, words, title, width });
         } else if self.pieces[bracket.piece + 1..].iter().all(|piece| piece.from == piece.to && piece.signs == 0) {
@@ -480,7 +499,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             for _ in 0..piece.signs { out.push(piece.sign as char); }
             match self.document.get(piece.object) { Some(Thing::Image { words, .. }) => out.push_str(words), Some(_) => {} None => out.push_str(&self.out[piece.from..piece.to]) }
         }
-        out.replace([SOFT, HARD], " ")
+        out
     }
 
     fn angle(&mut self, rest: &str) -> usize {

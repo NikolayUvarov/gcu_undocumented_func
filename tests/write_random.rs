@@ -69,6 +69,63 @@ pub fn grown(dice: &mut Dice, document: &mut Document, within: &[Frame], own: bo
     }
 }
 
+/// A document without its comments.
+pub fn bare(mut document: Document) -> Document {
+    let spots: Vec<Id> = (1..=document.things.len() as Id).filter(|&id| matches!(document.get(id), Some(Thing::Spot(_)))).collect();
+    for p in &mut document.paragraphs {
+        let mut rich = Rich::default();
+        for (range, look) in p.rich.spans().filter(|(_, look)| !spots.contains(&look.object)) { rich.push(&p.rich.text[range], Look { said: 0, ..look }); }
+        p.rich = rich;
+    }
+    document.comments.clear();
+    document
+}
+
+/// The comments of a document, each with the words it is on.
+pub fn talks(document: &Document) -> Vec<String> {
+    let of = |id: Id| {
+        let words = |rich: &Rich| rich.spans().filter(|(_, look)| document.said(look.said).contains(&id)).map(|(range, _)| &rich.text[range]).collect::<String>();
+        document.paragraphs.iter().map(|p| words(&p.rich)).filter(|words| !words.is_empty()).collect::<Vec<_>>().join("/")
+    };
+    let mut ids: Vec<Id> = crate::comments::standing(document).into_iter().map(|(id, _)| id).collect();
+    ids.dedup();
+    ids.into_iter().map(|id| { let one = &document.comments[&id]; format!("{:?}{} {}", of(id), if one.done { " settled" } else { "" }, one.said.iter().map(|r| format!("[{} {} {:?}]", r.who, r.when, r.words)).collect::<Vec<_>>().join("")) }).collect()
+}
+
+/// Remarks of dice.
+pub fn remark(dice: &mut Dice) -> Remark { Remark::new(*dice.one(&["Ann", "", "Анна \"А\" & |Б|", "x\\", "&amp; </b>", "'"]), *dice.one(&["", "2026-12-26T10:00:00", "1999-01-02T03:04:05"]), &words(dice, 5).replace('\t', "\n")) }
+
+/// Comments of dice over the words of a document, and at places among them.
+pub fn commented(dice: &mut Dice, document: &mut Document) {
+    for _ in 0..dice.roll(5) {
+        let open = |document: &Document, nth: usize| { let p = &document.paragraphs[nth]; !p.raw() && p.kind != Kind::Rule && document.alone(p).is_none() };
+        let first = dice.roll(document.paragraphs.len());
+        let last = (first + dice.roll(3) * dice.roll(3)).min(document.paragraphs.len() - 1);
+        if !open(document, first) || !open(document, last) { continue; }
+        let mut place = |document: &Document, nth: usize| { let text = document.paragraphs[nth].text(); let mut at = dice.roll(text.len() + 1); while !text.is_char_boundary(at) { at -= 1; } at };
+        let (mut from, mut to) = (place(document, first), place(document, last));
+        if first == last && from > to { core::mem::swap(&mut from, &mut to); }
+        let comment = Comment { said: (0..1 + dice.roll(3)).map(|_| remark(dice)).collect(), done: dice.roll(4) == 0 };
+        let id = document.number();
+        document.comments.insert(id, comment);
+        if first == last && from == to {
+            let (object, said) = (document.thing(Thing::Spot(id)), document.say(vec![id]));
+            let mut sign = Rich::default();
+            sign.push("\u{FFFC}", Look { object, said, ..Look::default() });
+            document.paragraphs[first].rich.replace(from..from, &sign);
+            continue;
+        }
+        for nth in (first..=last).filter(|&nth| open(document, nth)).collect::<Vec<_>>() {
+            let was = std::mem::take(&mut document.paragraphs[nth].rich);
+            let (start, end) = (if nth == first { from } else { 0 }, if nth == last { to } else { was.text.len() });
+            let mut now = was.part(0..start);
+            for (range, look) in was.part(start..end).spans() { let mut ids = document.said(look.said).to_vec(); ids.push(id); let said = document.say(ids); now.push(&was.text[start..][range], Look { said, ..look }); }
+            now.append(&was.part(end..was.text.len()));
+            document.paragraphs[nth].rich = now;
+        }
+    }
+}
+
 /// A document of dice, with what only such files have.
 pub fn any(seed: u64) -> Document {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -83,6 +140,7 @@ pub fn any(seed: u64) -> Document {
     if !heads.is_empty() { for thing in &mut document.things { if let Thing::Link { to, .. } = thing { if to == "#sec|t" && dice.roll(3) > 0 { *to = format!("#{}", dice.one(&heads)); } } } }
     // Things in the letters of programs, which Markdown has no signs for.
     for run in document.paragraphs.iter_mut().flat_map(|p| &mut p.rich.runs) { if run.look.object != 0 && dice.roll(5) == 0 { run.look.marks |= CODE; } }
+    if own { commented(&mut dice, &mut document); }
     document
 }
 
@@ -92,7 +150,7 @@ pub fn rounds(few: u64) -> u64 { std::env::var("MIND_ROUNDS").ok().and_then(|rou
 pub fn said(document: &Document, nth: usize) -> String {
     let Some(p) = document.paragraphs.get(nth) else { return "nothing".into() };
     let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}", c.row, c.column, c.table, c.down, c.across, c.head, c.align) }).collect();
-    let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}", &p.rich.text[range], if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
+    let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}{}", &p.rich.text[range], if look.said != 0 { format!(" said {:?}", document.said(look.said).iter().map(|id| document.comments.get(id).map(|c| c.said.iter().map(|r| r.words.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>()) } else { String::new() }, if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
     format!("{:?} {:?} page {} [{}] {}", p.kind, p.align, p.page, within.join(", "), words.join(" | "))
 }
 

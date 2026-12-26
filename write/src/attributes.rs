@@ -43,6 +43,62 @@ pub fn read(text: &str) -> Option<(Attributes, usize)> {
     any.then_some((found, end + 1))
 }
 
+/// What a mark of a comment says, as Pandoc has it: `{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` after the
+/// comment's words in brackets, and `{.comment-end id="1"}`. `.done` says that it is settled, `parent` which one it answers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mark { pub ends: bool, pub id: String, pub author: String, pub date: String, pub parent: String, pub done: bool }
+
+/// The longest braces of a mark.
+const FAR: usize = 4096;
+
+/// The mark a text begins with, and the bytes it takes.
+pub fn mark(text: &str) -> Option<(Mark, usize)> {
+    let mut found = Mark::default();
+    let mut said = None;
+    let mut at = text.strip_prefix("{").map(|_| 1)?;
+    loop {
+        at += text[at..].len() - text[at..].trim_start_matches([' ', '\t', '\n', '\r']).len();
+        let rest = &text[at..];
+        if at > FAR { return None; }
+        if rest.starts_with('}') { found.ends = said?; return Some((found, at + 1)); }
+        let end = rest.find([' ', '\t', '\n', '\r', '}', '='])?;
+        at += end;
+        match &rest[..end] { ".comment-start" => { said = Some(false); continue; } ".comment-end" => { said = Some(true); continue; } ".done" => { found.done = true; continue; } _ => {} }
+        let to = match &rest[..end] { "id" => &mut found.id, "author" => &mut found.author, "date" => &mut found.date, "parent" => &mut found.parent, _ => return None };
+        let value = text[at..].strip_prefix('=')?;
+        at += 1;
+        if let Some(value) = value.strip_prefix('"') {
+            let (mut raw, mut chars) = (String::new(), value.char_indices());
+            let used = loop {
+                match chars.next()? { (nth, '"') => break nth, (_, '\\') => { let (_, c) = chars.next()?; if !matches!(c, '"' | '\\') { raw.push('\\'); } raw.push(c); } (_, '\n' | '\r') => raw.push(' '), (nth, c) => { if nth > FAR { return None; } raw.push(c); } }
+            };
+            *to = crate::inline::decoded(&raw);
+            at += used + 2;
+        } else {
+            let end = value.find([' ', '\t', '\n', '\r', '}'])?;
+            *to = String::from(&value[..end]);
+            at += end;
+        }
+    }
+}
+/// The mark as it is written.
+pub fn marking(mark: &Mark) -> String {
+    let mut out = String::from(if mark.ends { "{.comment-end" } else { "{.comment-start" });
+    if mark.done { out.push_str(" .done"); }
+    for (name, value) in [("id", &mark.id), ("parent", &mark.parent), ("author", &mark.author), ("date", &mark.date)] {
+        if value.is_empty() { continue; }
+        out.push(' ');
+        out.push_str(name);
+        out.push_str("=\"");
+        for (at, c) in value.char_indices() {
+            match c { '"' | '\\' => { out.push('\\'); out.push(c); } '&' if crate::inline::entity(&value[at..]).is_some() => out.push_str("&amp;"), '|' => out.push_str("&#124;"), c if c.is_control() => out.push(' '), c => out.push(c) }
+        }
+        out.push('"');
+    }
+    out.push('}');
+    out
+}
+
 /// Attributes as they are written, without the braces; empty: there are none.
 pub fn written(attributes: &Attributes) -> String {
     let mut words: Vec<String> = Vec::new();

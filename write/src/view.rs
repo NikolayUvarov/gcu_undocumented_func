@@ -13,6 +13,8 @@ pub type At = (usize, usize);
 
 pub struct View {
     pub inks: &'static Inks,
+    /// Words with a comment have a ground of their own.
+    pub talks: bool,
     pub width: usize,
     pub height: usize,
     pub top: At,
@@ -28,7 +30,7 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(document: &Document, inks: &'static Inks) -> Self { Self { inks, width: 80, height: 1, top: (0, 0), follow: true, version: 0, numbers: Numbers::new(document), blocks: BTreeMap::new(), wished: None, shift: (0, 0) } }
+    pub fn new(document: &Document, inks: &'static Inks) -> Self { Self { inks, talks: true, width: 80, height: 1, top: (0, 0), follow: true, version: 0, numbers: Numbers::new(document), blocks: BTreeMap::new(), wished: None, shift: (0, 0) } }
 
     /// What is laid out is of another size or in other colours, or the document has changed.
     pub fn fit(&mut self, editor: &Editor, width: usize, height: usize) {
@@ -42,11 +44,11 @@ impl View {
         // What was laid out far from here is not kept.
         if self.blocks.len() > 400 + 2 * self.height { let near = self.top.0.saturating_sub(100)..self.top.0 + self.height + 100; self.blocks.retain(|nth, _| near.contains(nth)); }
     }
-    pub fn recolour(&mut self, inks: &'static Inks) { self.inks = inks; self.blocks.clear(); }
+    pub fn recolour(&mut self, inks: &'static Inks, talks: bool) { (self.inks, self.talks) = (inks, talks); self.blocks.clear(); }
 
     pub fn block(&mut self, document: &Document, nth: usize) -> Rc<Laid> {
         if let Some(laid) = self.blocks.get(&nth) { return laid.clone(); }
-        let mut laid = Sheet { document, numbers: &self.numbers, inks: self.inks }.block(nth, 0, self.width);
+        let mut laid = Sheet { document, numbers: &self.numbers, inks: self.inks, talks: self.talks }.block(nth, 0, self.width);
         if laid.rows.is_empty() { laid.rows.push(Default::default()); }
         let laid = Rc::new(laid);
         self.blocks.insert(nth, laid.clone());
