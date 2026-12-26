@@ -37,3 +37,20 @@ following read. The model cannot establish that the phone showed this
 condition. The A142 Effector failure identified an I/O error opening
 `journal.new`. Correlating it with this wait requires the card driver's
 fault record with command index, interrupt and present state.
+
+## Model results on LEG9, 2026-12-26
+
+The driver at 327fdf7d5 built in release mode for AArch64 and x86-64.
+In the first test version the fault snapshot itself read INT_STATUS and
+cleared the simulated command inhibit. The model at 1d2329105 holds
+that input independently. With this model and the old driver at
+15bbc5a0f, three of the four new cases failed. The normal transfer hit
+the CMD12 command deadline, CRC recovery did not send the stop, and
+a permanently busy card timed out before the stop was issued.
+The command inhibition and CMD7 guard case passed on both drivers.
+
+With the fix at 1d2329105 all 18 JLQ tests passed. Other host suites
+passed too (31 sunxi_mmc, 13 sunxi_emmc, 20 sunxi_sdio, 5 a733_mmc,
+11 block and 21 FAT). The original SDHCI source on the paired branch
+at 709ef2324 matched 15bbc5a0f (Git blob 2edfdfd07921711e5396f1d29aca8e0d3f08a8b0).
+No handset or QEMU run is claimed here.

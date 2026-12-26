@@ -1,6 +1,6 @@
 # 100005-MOB-0093 — Send the POCO microSD stop command while DAT is inhibited
 
-**Type:** driver recovery · **Owner:** MOB, delegated DRV blocker · **Priority:** P1 · **Status:** in progress (2026-12-26) · **Blocked by:** [DRV review](requests-DRV.md#poco-c40-sdhci-stop) and board evidence · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** driver recovery · **Owner:** MOB, delegated DRV blocker · **Priority:** P1 · **Status:** model checks passed, hardware pending (2026-12-26) · **Blocked by:** [DRV review](requests-DRV.md#poco-c40-sdhci-stop) and board evidence · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -19,9 +19,9 @@ error. There is no evidence yet that it caused the handset failure.
 
 ## Acceptance criteria
 
-- [ ] With DAT inhibited until CMD12, multi-block transfers complete,
+- [x] On the JLQ model with DAT inhibited until CMD12, multi-block transfers complete,
   a failed read reports the original CRC fault and the next read works.
-- [ ] A busy command line still blocks CMD12. Other busy responses
+- [x] On the model a busy command line still blocks CMD12. Other busy responses
   still require a free DAT line. The stop still waits for completion.
 - [ ] DRV reviews the shared host change. Check the paired handset
   separately, with the cable available for recovery.
