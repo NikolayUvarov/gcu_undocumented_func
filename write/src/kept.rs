@@ -35,6 +35,7 @@ impl Screen {
         if let Some((offer, answer)) = self.keeping.answer.take() { let told = self.answered(offer, answer, own); kept.told.push(told); kept.shown = true; }
         if core::mem::take(&mut self.keeping.listing) { self.list_kept(own, &mut kept); kept.shown = true; }
         if self.asks_kept() { kept.shown |= self.look_kept(own, &mut kept); }
+        kept.shown |= self.asks_name();
         let whole = || pack(&self.editor.document, self.editor.cursor());
         let version = (self.settings.texts && self.editor.modified()).then_some(self.editor.version);
         let document = Now { path: &self.file.path, stamp: self.file.stamp.flatten(), version, whole: &whole };

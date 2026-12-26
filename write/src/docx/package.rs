@@ -24,15 +24,15 @@ pub const SPACES: [(&str, &str); 15] = [
 /// Those a new part or a changed one needs.
 pub fn spaces(strict: bool) -> &'static Spaces { if strict { &SPACES[9..14] } else { &SPACES[..5] } }
 
-/// The names of the parts: the text, its styles and its lists, the notes, and those with comments.
+/// The names of the parts: the text, its styles, its lists and its settings, the notes, and those with comments.
 #[derive(Clone, Debug, Default)]
-pub struct Names { pub main: String, pub styles: String, pub numbering: String, pub notes: [String; 2], pub remarks: [String; 4] }
+pub struct Names { pub main: String, pub styles: String, pub numbering: String, pub settings: String, pub notes: [String; 2], pub remarks: [String; 4] }
 
 /// The parts beside the text; one that is not there is empty. `parts`: where the text, its footnotes and its endnotes are, which
 /// stand one after another; `strict`: the names are those of the standard's strict form; `width`: that of the text, in twentieths
 /// of a point; `all`: the names of all parts.
 #[derive(Clone, Debug, Default)]
-pub struct Texts { pub names: Names, pub parts: [Range<usize>; 3], pub styles: String, pub numbering: String, pub relations: [String; 3], pub remarks: Parts, pub strict: bool, pub width: u32, pub all: BTreeSet<String> }
+pub struct Texts { pub names: Names, pub parts: [Range<usize>; 3], pub styles: String, pub numbering: String, pub settings: String, pub relations: [String; 3], pub remarks: Parts, pub strict: bool, pub width: u32, pub all: BTreeSet<String> }
 
 /// Programs a file has of its own.
 pub fn program(name: &str) -> bool { let name = name.rsplit('/').next().unwrap_or(name); name.starts_with("vba") && (name.ends_with(".bin") || name.ends_with(".xml")) }
@@ -104,7 +104,7 @@ impl Texts {
     /// What a new file has.
     pub fn blank() -> Texts {
         let of = |name: &str| format!("word/{name}.xml");
-        Texts { names: Names { main: of("document"), styles: of("styles"), ..Names::default() }, styles: blank::STYLES.into(), relations: [blank::RELATIONS.into(), String::new(), String::new()], width: width(blank::TAIL), ..Texts::default() }
+        Texts { names: Names { main: of("document"), styles: of("styles"), settings: of("settings"), ..Names::default() }, styles: blank::STYLES.into(), settings: blank::SETTINGS.into(), relations: [blank::RELATIONS.into(), String::new(), String::new()], width: width(blank::TAIL), ..Texts::default() }
     }
     fn named(files: &Files) -> Result<Names, &'static str> {
         let root = relations(&part(files, "_rels/.rels")?, "");
@@ -113,7 +113,7 @@ impl Texts {
         let mut kinds: BTreeMap<String, String> = BTreeMap::new();
         for relation in relations(&part(files, &related(&names.main))?, &names.main).into_values().filter(|one| !one.outside) { kinds.entry(relation.kind).or_insert(relation.to); }
         let mut of = |kind: &str| kinds.remove(kind).filter(|name| files.has(name)).unwrap_or_default();
-        (names.styles, names.numbering, names.notes, names.remarks) = (of("styles"), of("numbering"), [of("footnotes"), of("endnotes")], ["comments", "commentsExtended", "commentsIds", "commentsExtensible"].map(&mut of));
+        (names.styles, names.numbering, names.settings, names.notes, names.remarks) = (of("styles"), of("numbering"), of("settings"), [of("footnotes"), of("endnotes")], ["comments", "commentsExtended", "commentsIds", "commentsExtensible"].map(&mut of));
         Ok(names)
     }
     fn around_it(files: &Files, names: Names, content: &str, parts: [Range<usize>; 3]) -> Result<Texts, &'static str> {
@@ -121,7 +121,32 @@ impl Texts {
         let of = |name: &str| if name.is_empty() { Ok(String::new()) } else { part(files, &related(name)) };
         let relations = [of(&names.main)?, of(&names.notes[0])?, of(&names.notes[1])?];
         let read = |name: &str| part(files, name).map(|text| usual(text, &SPACES));
-        Ok(Texts { styles: read(&names.styles)?, numbering: read(&names.numbering)?, remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, width: width(&content[parts[0].clone()]), all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
+        Ok(Texts { styles: read(&names.styles)?, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, width: width(&content[parts[0].clone()]), all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
+    }
+
+    /// Whether changes are to be recorded.
+    pub fn recording(&self) -> bool {
+        let mut reader = Reader::new(self.settings.as_bytes());
+        while let Some(event) = reader.next() { if let Event::Start(tag) = event { if tag.name == b"w:trackRevisions" { return !matches!(owned(&tag, "val").as_str(), "0" | "false" | "off"); } } }
+        false
+    }
+    /// The settings that say so, or that they are not; none if the file says that already, or has some that cannot be read.
+    pub fn told(&self, recording: bool) -> Option<String> {
+        if recording == self.recording() || self.settings.is_empty() && !self.names.settings.is_empty() { return None; }
+        let old = if first(&self.settings).is_none_or(|root| root.empty) { format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"{}\"></w:settings>", spaces(self.strict)[0].1) } else { sifted(&self.settings, b"trackRevisions", |_, _| Some(String::new())) };
+        if !recording { return Some(old); }
+        // It stands after all of these.
+        let mut reader = Reader::new(old.as_bytes());
+        let (mut at, mut deep) = (None, 0usize);
+        while let Some(event) = reader.next() {
+            match event {
+                Event::Start(tag) if tag.empty => if deep == 1 && BEFORE.contains(&local(tag.name)) { at = Some(reader.at()); },
+                Event::Start(_) => { deep += 1; if deep == 1 { at = Some(reader.at()); } }
+                Event::End(name) => { deep = deep.saturating_sub(1); if deep == 1 && BEFORE.contains(&local(name)) { at = Some(reader.at()); } }
+                _ => {}
+            }
+        }
+        at.map(|at| [&old[..at], "<w:trackRevisions/>", &old[at..]].concat())
     }
 
     /// What they say of the text.
@@ -130,6 +155,14 @@ impl Texts {
         Around { styles: Styles::read(&self.styles), numbers: numbering::read(&self.numbering), relations: [of(0, &self.names.main), of(1, &self.names.notes[0]), of(2, &self.names.notes[1])], comments: super::remarks::names(&self.remarks) }
     }
 }
+
+/// The settings that stand before that of recorded changes (ECMA-376-1, 17.15.1.78 CT_Settings).
+const BEFORE: [&[u8]; 31] = [
+    b"writeProtection", b"view", b"zoom", b"removePersonalInformation", b"removeDateAndTime", b"doNotDisplayPageBoundaries", b"displayBackgroundShape", b"printPostScriptOverText", b"printFractionalCharacterWidth",
+    b"printFormsData", b"embedTrueTypeFonts", b"embedSystemFonts", b"saveSubsetFonts", b"saveFormsData", b"mirrorMargins", b"alignBordersAndEdges", b"bordersDoNotSurroundHeader", b"bordersDoNotSurroundFooter",
+    b"gutterAtTop", b"hideSpellingErrors", b"hideGrammaticalErrors", b"activeWritingStyle", b"proofState", b"formsDesign", b"attachedTemplate", b"linkStyles", b"stylePaneFormatFilter", b"stylePaneSortMethod",
+    b"documentType", b"mailMerge", b"revisionView",
+];
 
 const KINDS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
@@ -206,9 +239,9 @@ fn core(old: &str, when: Option<((u32, u32, u32), u32)>, new: bool) -> String {
     longer(&out, |_| [if new { said("created") } else { String::new() }, said("modified")].concat())
 }
 
-/// The archive: `old` with another text, or a new one.
+/// The archive: `old` with another text, or a new one. `settings`: empty if they are as they were.
 #[allow(clippy::too_many_arguments)]
-pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<usize>; 3], styles: &str, numbering: &str, remarks: &Parts, leads: &Leads, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
+pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<usize>; 3], styles: &str, numbering: &str, settings: &str, remarks: &Parts, leads: &Leads, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
     let of = |name: &str, blank: &str| -> Result<String, &'static str> { match old { Some(old) => part(old, name), None => Ok(blank.into()) } };
     let folder = texts.names.main.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"));
     // The names of parts the file has not yet.
@@ -217,6 +250,7 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
     let mut give = |name: &mut String, kind: &'static str, there: bool| if name.is_empty() && there { *name = core::iter::once(format!("{folder}{kind}.xml")).chain((2..).map(|nth| format!("{folder}{kind}{nth}.xml"))).find(|name| !texts.all.contains(name)).unwrap_or_default(); new.push((kind, name.clone())); };
     give(&mut names.styles, "styles", !styles.is_empty());
     give(&mut names.numbering, "numbering", !numbering.is_empty());
+    give(&mut names.settings, "settings", !settings.is_empty());
     give(&mut names.notes[0], "footnotes", !parts[1].is_empty());
     give(&mut names.notes[1], "endnotes", !parts[2].is_empty());
     give(&mut names.remarks[0], "comments", !remarks.comments.is_empty());
@@ -260,11 +294,10 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
     let mut texts_there: Vec<(String, String)> = alloc::vec![("[Content_Types].xml".into(), types), ("_rels/.rels".into(), root)];
     if let Some(name) = found("core-properties") { let text = core(&of(&name, blank::CORE)?, when, old.is_none()); texts_there.push((name, text)); }
     if let Some(name) = found("extended-properties") { let text = app(&of(&name, blank::APP).unwrap_or_else(|_| blank::APP.into())); texts_there.push((name, text)); }
-    if old.is_none() { texts_there.push((format!("{folder}settings.xml"), blank::SETTINGS.into())); }
     texts_there.extend(related_ones);
     let mut out = Archive::new(when);
     let mut met: BTreeSet<String> = gone;
-    let long = [(&names.styles, styles), (&names.numbering, numbering), (&names.main, &content[parts[0].clone()]), (&names.notes[0], &content[parts[1].clone()]), (&names.notes[1], &content[parts[2].clone()]), (&names.remarks[0], &remarks.comments), (&names.remarks[1], &remarks.extended), (&names.remarks[2], &remarks.ids), (&names.remarks[3], &remarks.extensible)];
+    let long = [(&names.styles, styles), (&names.numbering, numbering), (&names.settings, settings), (&names.main, &content[parts[0].clone()]), (&names.notes[0], &content[parts[1].clone()]), (&names.notes[1], &content[parts[2].clone()]), (&names.remarks[0], &remarks.comments), (&names.remarks[1], &remarks.extended), (&names.remarks[2], &remarks.ids), (&names.remarks[3], &remarks.extensible)];
     for (name, text) in texts_there.iter().map(|(name, text)| (name, text.as_str())).chain(long) {
         if name.is_empty() || text.is_empty() || !met.insert(name.clone()) { continue; }
         out.file(name, true);

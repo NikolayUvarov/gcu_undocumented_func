@@ -48,7 +48,8 @@ In LibreOffice 24.2.7 (2026-12-26, [258-APP-0347](../issues-done/258-APP-0347-tr
 - **Words put in and taken out again** are one region with a `text:deletion` and a `text:insertion`.
 - **A list from the region to the text** goes on with its numbers only if its parts are tied: the first one gets an `xml:id`, the others name it in `text:continue-list`. Without that the numbers begin again after the mark.
 - **Numbers that go on after a plain paragraph** are written by LibreOffice as a list with an outer item that has nothing but the inner list, and `text:continue-numbering`. `write` takes that outer item for one of its own and shows its number. That is a fault of its own, not of changes: 258-APP-0349.
-- **`text:track-changes`** says whether changes are recorded from now on; without it they are.
+- **`text:track-changes`** says whether changes are recorded from now on; without it they are. LibreOffice turned a text with a bare `<text:tracked-changes>` into a `.docx` file with `w:trackRevisions`. It took the element with nothing in it as well: of 100 documents of `write` it had the switch as the file says in all, 18 of them without any change (2026-12-26, [258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done)).
+- **Text that was taken out has fields of its own.** A `text:date` or `text:creator` within a region's paragraph is not that of the change: only those within `office:change-info` are. `write` had taken them for it until 258-APP-0348.
 - **Moved words** get `loext:move-id`, which nothing here reads.
 - **Checked:** the 80 files, written anew by `write` and read by LibreOffice, have the words of its own files, with all accepted and with all taken back, in 160 of 160 comparisons. In 6 the numbers of lists differ, for the reason above or because a list is broken off by a paragraph that was taken out.
 

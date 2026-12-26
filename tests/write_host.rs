@@ -25,6 +25,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/changes.rs"]
 mod changes;
+#[path = "../write/src/recording.rs"]
+mod recording;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]
@@ -166,6 +168,30 @@ fn another_version_is_refused_by_its_number() {
     for version in [1, 3] { assert_eq!(blocks::read(&format!("---\nwrite: {version}\n---\n\na\n")).err(), Some(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT 2"))); }
     // Not a head at all, or one that says nothing of us.
     for text in ["---\n\nwrite: 2\n---\n", "a\n\n---\nwrite: 2\n---\n", "---\ntitle: write\n---\na\n"] { assert!(!read(text).own, "{text:?}"); }
+}
+
+#[test]
+fn our_own_format_says_whether_changes_are_recorded() {
+    let on = read("---\nwrite: 2 recording\nauthor: A\n---\n\na\n");
+    assert!(on.own && on.recording && on.paragraphs[0].kind == Kind::Matter && on.paragraphs[0].text() == "---\nauthor: A\n---");
+    assert_eq!(writing::write(&on).text, "---\nwrite: 2 recording\nauthor: A\n---\n\na\n");
+    let turned = |text: &str, on: bool| { let mut document = read(text); document.recording = on; let written = writing::write(&document); assert!(written.lost.is_none() && read(&written.text).recording == on); written.text };
+    for (text, on, wanted) in [("---\nwrite: 2 recording\nauthor: A\n---\n\n*  a\n", false, "---\nwrite: 2\nauthor: A\n---\n\n*  a\n"), ("---\nwrite: 2\n---\n*  a\n", true, "---\nwrite: 2 recording\n---\n\n*  a\n"), ("*  a\n", true, "---\nwrite: 2 recording\n---\n\n*  a\n")] { assert_eq!(turned(text, on), wanted); }
+    assert!(!read("---\nwrite: 2 recorded\n---\n\na\n").own);
+}
+
+/// Words like a note's name in a link, in looks and in what was put in are no sign of that note.
+#[test]
+fn words_like_a_notes_name_are_words() {
+    let mut document = read("---\nwrite: 2\n---\n\nx^1^1^1^1[^1]\n\n[^1]: Said.\n");
+    let change = document.thing(Thing::Change(Change { came: Some(Hand { who: "A".into(), ..Hand::default() }), gone: None }));
+    let link = document.thing(Thing::Link { to: "/u".into(), title: String::new() });
+    let rich = &mut document.paragraphs[0].rich;
+    rich.dress(1..3, |look| look.link = link);
+    rich.dress(3..5, |look| look.marks |= RAISED);
+    rich.dress(5..7, |look| look.change = change);
+    let written = writing::write(&document);
+    assert_eq!((written.text.as_str(), written.lost), ("---\nwrite: 2\n---\n\nx[\\^1](/u)[\\^1]{.super}[\\^1]{.insertion author=\"A\"}^1[^1]\n\n[^1]: Said.\n", None));
 }
 
 #[test]

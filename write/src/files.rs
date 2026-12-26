@@ -73,7 +73,8 @@ fn document(bytes: &[u8]) -> Result<(Document, Option<Charset>), String> {
 pub fn told(document: &Document, charset: Option<Charset>) -> String {
     let changes = match crate::changes::stretches(document).len() { 0 => None, 1 => Some(String::from("A change was recorded in it: Alt+G shows it")), count => Some(format!("{count} changes were recorded in it: Alt+G goes to the first")) };
     let read = match charset { Some(charset) => Some(format!("Read as {}; it is saved in UTF-8", charset.name())), None if document.source.beside.is_empty() => None, None => Some(format!("Kept, not shown: {}", in_words(&document.source.beside).join(", "))) };
-    [changes, read].into_iter().flatten().collect::<Vec<_>>().join(". ")
+    let recording = document.recording.then(|| String::from("What you do is recorded as changes"));
+    [changes, recording, read].into_iter().flatten().collect::<Vec<_>>().join(". ")
 }
 pub fn in_words(left: &Left) -> Vec<String> { left.iter().map(|(what, count)| if *count > 1 { format!("{what} ({count})") } else { what.clone() }).collect() }
 

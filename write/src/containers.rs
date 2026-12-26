@@ -211,7 +211,7 @@ impl Editor {
         let (mut by, mut last, selected) = (self.document.paragraphs[region.clone()].to_vec(), self.document.last, self.selected);
         mended(&mut by, &mut last, &mut self.document.containers);
         self.document.last = last;
-        self.put(region, by);
+        self.lay(region, by);
         self.selected = selected;
     }
 
@@ -289,7 +289,7 @@ impl Editor {
         let mut by: Vec<Paragraph> = paragraphs[nth + 1..].iter().take_while(|p| of(p)).cloned().collect();
         for paragraph in &mut by { if let Frame::Item(item) = &mut paragraph.within[depth] { (item.list, item.from, item.loose) = (a.list, a.from, a.loose); } }
         let selected = self.selected;
-        self.put(nth + 1..nth + 1 + by.len(), by);
+        self.lay(nth + 1..nth + 1 + by.len(), by);
         self.selected = selected;
     }
 
@@ -358,7 +358,7 @@ impl Editor {
             let id = editor.document.thing(Thing::Note(name));
             editor.object(id);
             let end = editor.document.paragraphs.len();
-            editor.put(end..end, alloc::vec![Paragraph { within: alloc::vec![Frame::Note(id)], ..Paragraph::default() }]);
+            editor.lay(end..end, alloc::vec![Paragraph { within: alloc::vec![Frame::Note(id)], ..Paragraph::default() }]);
             editor.put_cursor(end, 0);
             Ok(())
         })
@@ -369,9 +369,9 @@ impl Editor {
         let mut mark = Rich::default();
         let mut bytes = [0; 4];
         let around = self.document.around(self.selected.cursor);
-        mark.push(OBJECT.encode_utf8(&mut bytes), Look { object: id, said: self.document.say(around), ..Look::default() });
+        mark.push(OBJECT.encode_utf8(&mut bytes), Look { object: id, said: self.document.say(around), change: self.mine(), ..Look::default() });
         other.rich.replace(at..at, &mark);
-        self.put(paragraph..paragraph + 1, alloc::vec![other]);
+        self.lay(paragraph..paragraph + 1, alloc::vec![other]);
         self.put_cursor(paragraph, at + OBJECT.len_utf8());
     }
 

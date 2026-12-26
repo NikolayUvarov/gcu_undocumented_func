@@ -154,3 +154,141 @@ fn words_beside_what_was_taken_out_are_spelled() {
     assert_eq!(of("Some [blaack]{.deletion author=\"Bob\"}[white]{.insertion author=\"Ann\"} [whitte]{.insertion author=\"Ann\"}[black]{.deletion author=\"Bob\"} paper"), ["whitte"]);
     assert_eq!(of("A wo[r]{.deletion author=\"Bob\"}rd in two halves and qwertz"), ["qwertz"]);
 }
+
+// --- What is recorded (258-APP-0348) ---
+
+/// A name typed into the form that is open.
+fn called(s: &mut Screen, name: &str) { typed(s, name); press(s, KEY_ENTER); }
+/// Who put in and took out the words of a paragraph.
+fn hands(s: &Screen, nth: usize) -> Vec<String> {
+    let of = &s.editor.document;
+    of.paragraphs[nth].rich.spans().map(|(range, look)| {
+        let (text, change) = (&of.paragraphs[nth].text()[range], of.change(look.change).cloned().unwrap_or_default());
+        format!("{text}{}{}", change.came.map_or(String::new(), |hand| format!(" +{} {}", hand.who, hand.when)), change.gone.map_or(String::new(), |hand| format!(" -{} {}", hand.who, hand.when)))
+    }).collect()
+}
+
+#[test]
+fn changes_are_recorded_from_the_screen() {
+    let mut s = open("One two.\n");
+    s.now = NOW;
+    s.settings.name.clear();
+    typed(&mut s, "a");
+    assert!(!s.status().contains("RECORDING") && !draw(&mut s, 80, 25).0[0].contains("recorded"));
+    // The first time it is asked who makes them.
+    alt(&mut s, 'e');
+    assert!(s.status().contains(" RECORDING ") && s.status().contains("DIALOG=FORM SAID=What you do from now on is recorded as changes"), "{}", s.status());
+    called(&mut s, " Eve ");
+    assert!(s.settings.name == "Eve" && s.status().ends_with("SAID=Your changes and comments are Eve's from now on"), "{}", s.status());
+    assert!(draw(&mut s, 80, 25).0[0].contains(" * · changes recorded"), "{}", draw(&mut s, 80, 25).0[0]);
+    typed(&mut s, "b");
+    press(&mut s, KEY_DELETE);
+    assert_eq!(hands(&s, 0), ["a", "b +Eve 2026-12-26T10:00:00", "O -Eve 2026-12-26T10:00:00", "ne two."]);
+    assert!(s.status().contains(" CHANGES=2 ") && !s.status().contains("SAID"), "{}", s.status());
+    // How words look is not recorded, and that is said; with nothing done nothing is.
+    s.key(key(KEY_END, MOD_SHIFT));
+    s.key(letter('b', MOD_CTRL));
+    assert!(s.status().ends_with("SAID=Not recorded as a change"), "{}", s.status());
+    press(&mut s, KEY_LEFT);
+    assert!(!s.status().contains("SAID"), "{}", s.status());
+    // Words of the clipboard are recorded as well.
+    s.pasted(Some("xyz"));
+    assert!(hands(&s, 0).iter().any(|one| one == "xyz +Eve 2026-12-26T10:00:00") && !s.status().contains("Not recorded"), "{:?} {}", hands(&s, 0), s.status());
+    // It is a step as any other, and once more nobody is asked.
+    menu(&mut s, "Review", "Changes: recorded / not");
+    assert!(!s.status().contains("RECORDING") && s.status().ends_with("SAID=Changes are no longer recorded. Those that were stay"), "{}", s.status());
+    typed(&mut s, "!");
+    assert!(hands(&s, 0).iter().any(|one| one.contains('!') && !one.contains('+')) || hands(&s, 0).iter().any(|one| one == "!"), "{:?}", hands(&s, 0));
+    s.key(letter('u', MOD_CTRL));
+    s.key(letter('u', MOD_CTRL));
+    assert!(s.status().contains("RECORDING"), "{}", s.status());
+    alt(&mut s, 'e');
+    alt(&mut s, 'e');
+    assert!(s.dialog.is_none() && s.status().contains("RECORDING"));
+    // Another name.
+    menu(&mut s, "Review", "Your name");
+    for _ in 0..3 { press(&mut s, KEY_BACKSPACE); }
+    called(&mut s, "Tom");
+    press(&mut s, KEY_END);
+    typed(&mut s, "?");
+    assert!(hands(&s, 0).iter().any(|one| one == "? +Tom 2026-12-26T10:00:00"), "{:?}", hands(&s, 0));
+}
+
+#[test]
+fn a_file_says_that_changes_are_recorded() {
+    let mut s = open("One.\n");
+    s.now = NOW;
+    let recording = |text: &str| blocks::read(text).unwrap();
+    let ours = "---\nwrite: 2 recording\n---\n\nOne[ two]{.insertion author=\"Ann\"}.\n";
+    let file = || File { path: "/data/a.md".into(), ..File::default() };
+    // Who makes them is asked only if it is not known, and nothing can be done to a file that is only read.
+    for (name, read_only, asked) in [("Eve", false, false), ("", true, false), ("", false, true)] {
+        s.settings.name = name.into();
+        let document = recording(ours);
+        let said = files::told(&document, None);
+        assert_eq!(said, "A change was recorded in it: Alt+G shows it. What you do is recorded as changes");
+        s.opened(document, File { read_only, ..file() }, said);
+        assert!(s.dialog.is_none());
+        assert_eq!((s.asks_name(), s.dialog.is_some(), s.asks_name()), (asked, asked, false), "{name} {read_only}");
+        assert!(s.status().contains("CHANGES=1 RECORDING"), "{}", s.status());
+    }
+    // Without a name it goes on too.
+    press(&mut s, KEY_ENTER);
+    assert!(s.status().ends_with("SAID=Your changes and comments have no name"), "{}", s.status());
+    typed(&mut s, "ab");
+    press(&mut s, KEY_BACKSPACE);
+    assert_eq!(hands(&s, 0), ["a + 2026-12-26T10:00:00", "One", " two +Ann ", "."]);
+}
+
+#[test]
+fn comments_stay_on_words_that_are_taken_out() {
+    let mut s = open("---\nwrite: 2 recording\n---\n\nOne [two]{.comment-start id=\"1\" author=\"Ann\"}more[]{.comment-end id=\"1\"} end.\n");
+    s.now = NOW;
+    s.settings.name = "Eve".into();
+    let over = |s: &mut Screen| { s.editor.go(Place { paragraph: 0, at: 4 }, false); for _ in 0..4 { s.key(key(KEY_RIGHT, MOD_SHIFT)); } };
+    over(&mut s);
+    press(&mut s, KEY_DELETE);
+    assert!(s.status().contains(" COMMENTS=1 ") && hands(&s, 0) == ["One ", "more -Eve 2026-12-26T10:00:00", " end."] && !s.status().contains("SAID"), "{} {:?}", s.status(), hands(&s, 0));
+    // But not on those that Eve had put in.
+    s.editor.go(Place::default(), false);
+    typed(&mut s, "abcd");
+    s.editor.select(Place::default(), Place { paragraph: 0, at: 4 });
+    alt(&mut s, 'k');
+    called(&mut s, "why");
+    assert!(s.status().contains(" COMMENTS=2 "), "{}", s.status());
+    s.editor.select(Place::default(), Place { paragraph: 0, at: 4 });
+    press(&mut s, KEY_DELETE);
+    assert!(s.status().contains(" COMMENTS=1 ") && s.status().ends_with("SAID=Its comment is taken out too. Ctrl+U brings it back"), "{}", s.status());
+    s.key(letter('u', MOD_CTRL));
+    assert!(s.status().contains(" COMMENTS=2 ") && !s.status().contains("SAID"), "{}", s.status());
+    s.key(letter('y', MOD_CTRL));
+    assert!(s.status().contains(" COMMENTS=1 ") && !s.status().contains("SAID"), "{}", s.status());
+}
+
+/// Whose changes are recorded is asked once the settings were read, and after what else is asked.
+#[test]
+fn a_name_said_once_is_known() {
+    let mut own = Disk::default();
+    let ours = "---\nwrite: 2 recording\n---\n\nOne.\n";
+    let mut s = run(ours, "/data/a.md", 1);
+    assert!(s.dialog.is_none() && keep(&mut s, 0, &mut own).shown && s.status().contains("DIALOG=FORM"), "{}", s.status());
+    typed(&mut s, "Eve");
+    press(&mut s, KEY_ENTER);
+    s.now = NOW;
+    typed(&mut s, "x");
+    for now in [60_000, 62_000] { keep(&mut s, now, &mut own); }
+    assert_eq!(own.records().len(), 1);
+    // Another run knows it, and has only the record to ask about.
+    let mut s = run(ours, "/data/a.md", 2);
+    assert!(keep(&mut s, 0, &mut own).shown && s.status().contains("DIALOG=KEPT"), "{}", s.status());
+    press(&mut s, KEY_ENTER);
+    keep(&mut s, 1000, &mut own);
+    assert!(s.dialog.is_none() && s.editor.document.recording && s.settings.name == "Eve", "{}", s.status());
+    assert_eq!(hands(&s, 0), ["x +Eve 2026-12-26T10:00:00", "One."]);
+    // Without the settings both are asked, one after the other.
+    own.files.retain(|name, _| name.ends_with(".kept"));
+    let mut s = run(ours, "/data/a.md", 3);
+    keep(&mut s, 0, &mut own);
+    if s.status().contains("DIALOG=KEPT") { press(&mut s, KEY_ENTER); assert!(keep(&mut s, 1000, &mut own).shown); }
+    assert!(s.status().contains("DIALOG=FORM"), "{}", s.status());
+}

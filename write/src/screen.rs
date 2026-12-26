@@ -58,7 +58,7 @@ const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before
 const VIEW: [&str; 14] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "", "", "Save as", "Comment", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 24] = [
+const HELP: [&str; 25] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -75,6 +75,7 @@ const HELP: [&str; 24] = [
     "Shift+F1: goes through the words that no dictionary has; F9, View: marks them",
     "Alt+K: a comment, or all that is said in the one here. Alt+A answers, Alt+J: the next",
     "Alt+G: the next change that was recorded. Alt+Y accepts it, Alt+Z takes it back",
+    "Alt+E: what you do is recorded as changes, or no longer",
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
     "Ctrl+P: the pages as on paper, or the text. Ctrl and +, -, the wheel: their size",
     "A picture on its page is taken by a press and made larger by its corners",
@@ -90,7 +91,7 @@ const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x8
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, Link, Image, Table, Looks, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying) }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, Link, Image, Table, Looks, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -298,6 +299,7 @@ impl Screen {
     fn asks_paste(&mut self, how: How) -> Outcome { self.paste = how; if self.system { Outcome::Paste } else { self.pasted(None); Outcome::Redraw } }
     /// The clipboard's text; none where it did not answer. The copy made here, if it is its words.
     pub fn pasted(&mut self, text: Option<&str>) {
+        self.by_hand();
         let how = core::mem::replace(&mut self.paste, How::Looks);
         let own = self.clip.is_some() && (text.is_none() || self.clip_text.is_none() || text == self.clip_text.as_deref());
         let clip = match (how, text.or(self.clip_text.as_deref())) {
@@ -314,6 +316,7 @@ impl Screen {
         if let (Some(unseen), Ok(())) = (unseen, done) { self.say(true, unseen); }
         if own && done.is_ok() { self.clip = self.clip.take().map(Document::unmarked); }
         self.told(done);
+        self.unrecorded();
     }
 
     // --- Search ---
@@ -413,7 +416,8 @@ impl Screen {
             (0, 6) => { self.lists_kept(); return Outcome::Redraw; }
             (0, _) => return self.then(Then::Quit),
             (1, 0) => { if !editor.undo(false) { self.say(false, "There is nothing to undo"); } Ok(()) }
-            (1, 1) => { if !editor.undo(true) { self.say(false, "There is nothing to do again"); } Ok(()) }
+            // Comments that go again with their words were told of already.
+            (1, 1) => { let done = editor.undo(true); self.talks.before.0 = 0; if !done { self.say(false, "There is nothing to do again"); } Ok(()) }
             (1, 2) => return self.copy(true, false),
             (1, 3) => return self.copy(false, false),
             (1, 4) => return self.asks_paste(How::Looks),
@@ -545,7 +549,7 @@ impl Screen {
             }
             Asked::Info => { if editor.here().kind != Kind::Code { self.say(false, "This is no code: F6 makes it so"); return Outcome::Redraw; } Form::new("Code").text("What it is written in, as rust or sh:", &editor.here().info) }
             Asked::Find | Asked::Replace => { self.asks_find(asked == Asked::Replace); return Outcome::Redraw; }
-            Asked::Words(_) => return Outcome::Ignored,
+            Asked::Words(_) | Asked::Name => return Outcome::Ignored,
         };
         self.dialog = Some(Dialog::Form(asked, form));
         Outcome::Redraw
@@ -556,6 +560,7 @@ impl Screen {
         let done = match asked {
             Asked::SaveAs | Asked::WebPage | Asked::Paper => return self.save_as(asked, form),
             Asked::Words(saying) => return self.takes_words(saying, form),
+            Asked::Name => return self.takes_name(&form),
             Asked::Link => self.editor.set_link(form.typed(0), form.typed(1)),
             Asked::Image => {
                 let from = form.typed(0).trim();
@@ -754,6 +759,7 @@ impl Screen {
         (self.dialog, self.notice, self.asking, self.then, self.saving, self.drag) = (None, None, None, Then::Stay, None, Drag::No);
         self.begins_keeping();
         if !said.is_empty() { self.say(true, said); }
+        self.talks.unasked = self.editor.document.recording && !self.file.read_only;
     }
     /// It could not be done, and why.
     pub fn refused(&mut self, why: String) { (self.dialog, self.then) = (None, Then::Stay); self.takes_without_file(); self.say(false, why); }
@@ -761,6 +767,12 @@ impl Screen {
     // --- Keys ---
 
     pub fn key(&mut self, key: Key) -> Outcome {
+        self.by_hand();
+        let outcome = self.keyed(key);
+        self.unrecorded();
+        outcome
+    }
+    fn keyed(&mut self, key: Key) -> Outcome {
         self.presses.0 = 0;
         // A key while a picture's handle is held leaves the picture as it was.
         if self.held.is_some() { self.drag = Drag::No; self.leaves_handle(false); }
@@ -842,7 +854,7 @@ impl Screen {
                 return self.command(menu, item);
             }
             Code::Char if alt => {
-                let (menu, item) = match key.letter() { Some('u') => (3, 2), Some('s') => (3, 3), Some('c') => (3, 4), Some('n') => (2, 3), Some('l') => (4, 2), Some('b') => (4, 3), Some('x') => (4, 4), Some('q') => (4, 5), Some('k') => (7, 0), Some('a') => (7, 1), Some('d') => (7, 3), Some('j') => (7, if shift { 6 } else { 5 }), Some('g') => (7, if shift { 11 } else { 10 }), Some('y') => (7, 12), Some('z') => (7, 13), _ => return Outcome::Ignored };
+                let (menu, item) = match key.letter() { Some('u') => (3, 2), Some('s') => (3, 3), Some('c') => (3, 4), Some('n') => (2, 3), Some('l') => (4, 2), Some('b') => (4, 3), Some('x') => (4, 4), Some('q') => (4, 5), Some('k') => (7, 0), Some('a') => (7, 1), Some('d') => (7, 3), Some('e') => (7, 16), Some('j') => (7, if shift { 6 } else { 5 }), Some('g') => (7, if shift { 11 } else { 10 }), Some('y') => (7, 12), Some('z') => (7, 13), _ => return Outcome::Ignored };
                 return self.command(menu, item);
             }
             Code::Char => match key.text() { Some(c) => self.editor.typed(c), None => return Outcome::Ignored },
@@ -933,6 +945,12 @@ impl Screen {
     /// The mouse at a cell with these buttons down, and how far its wheel turned.
     pub fn pointer(&mut self, x: usize, y: usize, buttons: u8, wheel: i32) -> Outcome { self.pointer_dot((x * CELL.0 + CELL.0 / 2, y * CELL.1 + CELL.1 / 2), buttons, wheel, 0) }
     pub(crate) fn points(&mut self, x: usize, y: usize, buttons: u8, wheel: i32, across: i32) -> Outcome {
+        self.by_hand();
+        let outcome = self.pointed(x, y, buttons, wheel, across);
+        self.unrecorded();
+        outcome
+    }
+    fn pointed(&mut self, x: usize, y: usize, buttons: u8, wheel: i32, across: i32) -> Outcome {
         let held = buttons & POINTER_LEFT != 0;
         let pressed = held && self.buttons & POINTER_LEFT == 0;
         self.buttons = buttons;
@@ -1124,7 +1142,7 @@ impl Screen {
     fn draw_top(&mut self, grid: &mut Grid, theme: &Theme) {
         let w = grid.cols;
         grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
-        let used = grid.text_max(1, 0, &format!("write: {}{}{}", self.title(), if self.editor.modified() { " *" } else { "" }, if self.file.read_only { " (read only)" } else { "" }), w.saturating_sub(2), theme.status);
+        let used = grid.text_max(1, 0, &format!("write: {}{}{}{}", self.title(), if self.editor.modified() { " *" } else { "" }, if self.file.read_only { " (read only)" } else { "" }, if self.editor.document.recording { " · changes recorded" } else { "" }), w.saturating_sub(2), theme.status);
         let state = if self.pages() { self.page_in_words(false) } else { format!("{} of {} ", self.editor.cursor().paragraph + 1, self.editor.document.paragraphs.len()) };
         if state.len() + used + 4 <= w { grid.text_right(w, 0, &state, theme.status); }
     }

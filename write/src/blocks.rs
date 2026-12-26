@@ -470,8 +470,9 @@ fn columns(line: &str) -> Option<Vec<Align>> {
     }).collect()
 }
 
-/// The lines a file begins with that say what it is, and what follows them; the version, if they are of our own format.
-fn matter(text: &str) -> Option<(usize, Option<u32>)> {
+/// The lines a file begins with that say what it is, and what follows them; the version, if they are of our own format, and
+/// whether changes are recorded.
+fn matter(text: &str) -> Option<(usize, Option<(u32, bool)>)> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
     if first.trim_end() != "---" { return None; }
@@ -484,7 +485,7 @@ fn matter(text: &str) -> Option<(usize, Option<u32>)> {
         let (name, value) = words.split_once(':')?;
         if name.is_empty() || name.contains([' ', '\t', '*', '[', '`']) || !(value.is_empty() || value.starts_with(' ')) { return None; }
         said = true;
-        if name == "write" { own = value.trim().parse().ok(); }
+        if name == "write" { let (version, more) = value.trim().split_once(' ').unwrap_or((value.trim(), "")); own = version.parse().ok().filter(|_| matches!(more, "" | "recording")).map(|version| (version, !more.is_empty())); }
     }
     None
 }
@@ -494,7 +495,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     let text = if text.contains('\0') { text.replace('\0', "\u{FFFD}") } else { text.to_string() };
     let head = matter(&text);
     let own = head.and_then(|(_, own)| own);
-    if let Some(version) = own.filter(|&version| version != FORMAT) { return Err(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT {FORMAT}")); }
+    if let Some(version) = own.map(|(version, _)| version).filter(|&version| version != FORMAT) { return Err(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT {FORMAT}")); }
     let begins = head.map_or(0, |(end, _)| end);
     let mut reader = Reader::new(own.is_some());
     // Where each line begins; a line ends with LF, CR LF or CR.
@@ -510,13 +511,13 @@ pub fn read(text: &str) -> Result<Document, String> {
     reader.number += 1;
     while reader.tip != 0 { let tip = reader.tip; reader.finish(tip, reader.number - 1); }
     starts.push(text.len());
-    let mut document = Document { own: own.is_some(), ..Document::default() };
+    let mut document = Document { own: own.is_some(), recording: own.is_some_and(|(_, recording)| recording), ..Document::default() };
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
     crate::comments::from_markdown(&mut document);
     crate::changes::from_markdown(&mut document);
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
     for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
-    document.source.own = document.own;
+    (document.source.own, document.source.recording) = (document.own, document.recording);
     document.source.text = text;
     Ok(document)
 }

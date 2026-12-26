@@ -32,6 +32,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/changes.rs"]
 mod changes;
+#[path = "../write/src/recording.rs"]
+mod recording;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]
@@ -362,6 +364,9 @@ fn changes_are_read_and_written() {
         region("d", &gone("Eve", "<text:p/><text:p/>")), region("e", &format!("<text:format-change>{}</text:format-change>", hand("Eve"))),
         "</text:tracked-changes>".into(),
     ].concat();
+    // A field in what was taken out says nothing of who did it.
+    let fields = opened(&holding(&["<text:tracked-changes>", &region("a", &gone("Bob", "<text:p>x<text:creator>Tom</text:creator><text:date>1/2/26</text:date></text:p>")), "</text:tracked-changes><text:p>a", &mark("change", "a"), "</text:p>"].concat())).unwrap();
+    assert_eq!(fields.paragraphs[0].rich.spans().last().and_then(|(_, look)| fields.change(look.change)?.gone.clone()), Some(Hand { who: "Bob".into(), when: "2026-12-26T10:00:00".into(), moved: false }));
     let blocks = [
         ["<text:p>One", &mark("change-start", "b"), "two</text:p>"].concat(), ["<text:p>more", &mark("change-end", "b"), " and ", &mark("change", "a"), "four</text:p>"].concat(),
         ["<text:p>x", &mark("change", "c"), "y</text:p>"].concat(), "<text:p>Nothing</text:p>".into(), ["<text:p>f", &mark("change", "d"), "g", &mark("change-start", "e"), "h", &mark("change-end", "e"), "</text:p>"].concat(),
@@ -431,6 +436,46 @@ fn files_are_settled() {
     }
 }
 
+/// What is done to a file where changes are recorded, each step of it written and read again.
+#[test]
+fn what_is_recorded_is_written() {
+    let bytes = std::fs::read(SAMPLE).unwrap();
+    let count = opened(&bytes).unwrap().paragraphs.len();
+    for nth in 0..count {
+        for way in 0..6 {
+            let mut editor = Editor::new(opened(&bytes).unwrap());
+            assert!(editor.document.recording);
+            editor.hand = Hand { who: ["Eve", ""][nth % 2].into(), when: ["2026-12-26T11:00:00", ""][nth % 2].into(), moved: false };
+            let end = Place { paragraph: nth, at: editor.document.paragraphs[nth].text().len() };
+            // The paragraph, with its end, or with some of those after it, and a letter in its place.
+            let to = (nth + [0, 1, 0, 1, 2, 3][way]).min(count - 1);
+            let half = editor.document.paragraphs[to].text().char_indices().nth(3).map_or(0, |one| one.0);
+            editor.select(Place { at: 0, ..end }, if to == nth { end } else { Place { paragraph: to, at: if way == 1 { 0 } else { half } } });
+            let _ = if way % 2 == 0 { editor.typed('x') } else { editor.erase(true, false) };
+            if let Err(why) = kept(&editor.document) { panic!("paragraph {nth} way {way}: {why}\n{}", part(&odt::write(&editor.document, None).unwrap().bytes, "content.xml").split("<text:tracked-changes").nth(1).unwrap().split("<text:sequence-decls").next().unwrap()); }
+        }
+    }
+}
+
+/// MIND_FILES, MIND_TO: each file once changes are recorded in it, or no longer: nothing else of it is another one.
+#[test]
+#[ignore]
+fn files_are_switched() {
+    let (mut all, mut on) = (0, 0);
+    for (nth, path) in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines().enumerate() {
+        let Ok(mut document) = opened(&std::fs::read(path).unwrap()) else { continue };
+        document.recording = !document.recording;
+        let written = odt::write(&document, None).unwrap();
+        all += 1;
+        on += usize::from(!document.recording);
+        let again = opened(&written.bytes);
+        let told = again.as_ref().is_ok_and(|again| again.recording == document.recording && again.same(&document));
+        if !told || written.lost.is_some() || !written.left.is_empty() { println!("{path}: lost {:?} left {:?} {}", written.lost, written.left, again.err().unwrap_or("")); }
+        if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/{nth:04}.odt"), &written.bytes).unwrap(); }
+    }
+    println!("{all} files, {on} of them recorded changes");
+}
+
 /// Over blocks and cells, in a note, and names that two of them have.
 #[test]
 fn comments_stand_where_they_stood() {
@@ -473,6 +518,7 @@ fn any_document_is_written_and_read_again() {
         let again = opened(&written.bytes).unwrap();
         let more = odt::write(&again, None).unwrap();
         assert!(more.lost.is_none() && more.left.is_empty(), "seed {seed} {:?}", more.left);
+        assert_eq!(again.recording, document.recording, "seed {seed}");
         the_same(&part(&more.bytes, "content.xml"), &part(&written.bytes, "content.xml"), seed);
         the_same(&part(&more.bytes, "styles.xml"), &part(&written.bytes, "styles.xml"), seed);
         // The same without what the file has of it.

@@ -169,6 +169,8 @@ impl<'a> Reader<'a> {
                     b"soft-page-break" => { self.skip(tag)?; continue; }
                     b"forms" | b"tracked-changes" | b"variable-decls" | b"sequence-decls" | b"user-field-decls" | b"dde-connection-decls" | b"calculation-settings" | b"content-validations" | b"label-ranges" | b"named-expressions" | b"database-ranges" | b"alphabetical-index-auto-mark-file" => {
                         let changes = local(tag.name) == b"tracked-changes";
+                        // They are recorded unless the file says that they are not.
+                        if changes { let on = owned(&tag, "track-changes") != "false"; (self.document.recording, self.document.source.recording) = (on, on); }
                         let range = self.skip(tag)?;
                         if changes {
                             self.regions = regions(self.text, range.clone());

@@ -23,6 +23,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/changes.rs"]
 mod changes;
+#[path = "../write/src/recording.rs"]
+mod recording;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]
@@ -51,6 +53,9 @@ mod settled;
 mod tables;
 #[path = "../write/src/writing.rs"]
 mod writing;
+
+#[path = "write_recorded.rs"]
+mod recorded;
 
 use changes::*;
 use doc::*;
@@ -240,7 +245,7 @@ fn any_changes_are_written_and_settled() {
             if accept { let other = accepted(document.clone()); if let Some(nth) = e.document.differs(&other) { panic!("seed {seed}: {nth} {:?}\nOR {:?}\nOF {} {}", e.document.paragraphs.get(nth), other.paragraphs.get(nth), document.paragraphs.len(), shown_as(&document, None)); } }
             let mut other = e.document.clone();
             containers::mended(&mut other.paragraphs, &mut other.last, &mut other.containers);
-            assert!(other.same(&e.document), "seed {seed}: frames");
+            assert!(other.same(&e.document), "seed {seed}: frames {accept}\n  {}\nWAS\n  {}\nNOW\n  {}", all(&document).join("\n  "), all(&e.document).join("\n  "), all(&other).join("\n  "));
             while e.undo(false) {}
             assert!(e.document.paragraphs == was, "seed {seed}: undone");
             // One after another, from both ends.

@@ -60,6 +60,9 @@ The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unle
   were taken out before a table, contents or a program's text, and items of lists that go on after such an end. That words were
   moved is not kept.
 - Changes of looks (`text:format-change`) are kept as they are and are not shown. They go when all changes are accepted.
+- **Whether changes are recorded** (258-APP-0348) is `text:track-changes` of `text:tracked-changes`. Where that element has no such
+  attribute they are recorded, as in LibreOffice; where there is no element they are not. A text without changes that is to record
+  them gets the element with nothing in it.
 
 A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
 opened. The style stays with the paragraph.

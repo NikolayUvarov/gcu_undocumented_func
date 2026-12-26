@@ -52,8 +52,9 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
 | A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
-| Words that somebody put in or took out | `[words]{.insertion author="Ann" date="2026-12-26T10:00:00Z"}`, `[words]{.deletion …}`, one within the other for both |
+| Words that somebody put in or took out | `[words]{.insertion author="Ann" date="2026-12-26T10:00:00"}`, `[words]{.deletion …}`, one within the other for both |
 | The end of a paragraph that somebody put in or took out | `[]{.paragraph-insertion …}`, `[]{.paragraph-deletion …}`, the last thing in the paragraph |
+| What is done from now on is recorded as changes | `write: 2 recording` in the first lines |
 
 ```markdown
 ::: table
@@ -93,7 +94,10 @@ and which row a table has are not recorded: a heading whose end is taken out tak
 
 - Pandoc 3.1.3 reads the marks of paragraphs' ends and does not write them into a `.docx` file. Of words that were put in and taken
   out again it reads that they were put in.
-- A program's text and HTML have no recorded changes: their letters stand for themselves.
+- A program's text and HTML have no recorded changes: their letters stand for themselves. A line across the page has no place for
+  the mark of its end either: one that was put in is an ordinary line once the file is saved.
+- `recording` after the version (258-APP-0348) is `write`'s own word. Any other word there makes the version one that `write` does not
+  know, and the file is refused.
 
 The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's
 [bracketed spans](https://pandoc.org/MANUAL.html#divs-and-spans), and a reader without them shows them beside the words.

@@ -136,7 +136,10 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, size: Si
     }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
-    Ok(Written { bytes: packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &remarks, &leads, when)?, left, lost })
+    let settings = texts.told(document.recording);
+    if settings.is_none() && document.recording != texts.recording() { leave(&mut left, "whether changes are recorded"); }
+    let settings = settings.unwrap_or_else(|| if ours { String::new() } else { texts.settings.clone() });
+    Ok(Written { bytes: packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &settings, &remarks, &leads, when)?, left, lost })
 }
 
 /// The group a paragraph is in is written in another way, or the numbers of its lists are said anew; false: neither can be.
@@ -582,6 +585,11 @@ impl<'a> Writer<'a> {
             let mut more = String::new();
             for (name, whole) in children(own) { if name == "w:trPr" { more.push_str(inside(whole)); } else { self.out.push_str(whole); } }
             if row < heads { more.insert_str(0, "<w:tblHeader/>"); }
+            if let Some((what, hand)) = cells[nth..end].first().and_then(|first| self.told_of(first.1.start..cells[end - 1].1.end)).filter(|(what, _)| !more.contains(&format!("<w:{what} "))) {
+                self.turns += 1;
+                let says = self::hand(what, &hand);
+                more.insert_str(more.find("<w:trPrChange").unwrap_or(more.len()), &format!("<w:{what} w:id=\"{}\"{}/>", TURNS + self.turns, says[3 + what.len()..].trim_end_matches('>')));
+            }
             self.out.push_str(&around("w:trPr", &more));
             let mut column = 0u16;
             while column < columns {
@@ -614,6 +622,20 @@ impl<'a> Writer<'a> {
             self.out.push_str("</w:tr>");
         }
         self.out.push_str("</w:tbl>");
+    }
+    // Whether all that a row has was put in by one hand, or taken out: so was the row itself.
+    fn told_of(&self, range: Range<usize>) -> Option<(&'static str, Hand)> {
+        let of = &self.of.document;
+        let mut first: Option<(bool, &Hand)> = None;
+        for p in &of.paragraphs[range] {
+            let words = p.rich.spans().filter(|(_, look)| !matches!(of.get(look.object), Some(Thing::Spot(_))) && !crate::changes::unseen(of, *look)).map(|(_, look)| look.change);
+            for id in words.chain([p.end]) {
+                let change = of.change(id)?;
+                let (gone, hand) = match (&change.gone, &change.came) { (Some(hand), _) => (true, hand), (None, Some(hand)) => (false, hand), _ => return None };
+                match first { Some((other, who)) if other != gone || who.who != hand.who => return None, Some(_) => {} None => first = Some((gone, hand)) }
+            }
+        }
+        first.map(|(gone, hand)| (if gone { "del" } else { "ins" }, Hand { moved: false, ..hand.clone() }))
     }
     // A cell begins. `down`: it begins or goes on through several rows; `same`: the columns are as they were.
     fn cell(&mut self, face: Id, across: u16, down: Option<bool>, same: bool, new: bool, head: bool) {

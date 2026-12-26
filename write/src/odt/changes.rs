@@ -29,16 +29,17 @@ pub struct Region { pub came: Option<Hand>, pub gone: Option<Hand>, /** Words ha
 pub fn regions(text: &str, range: Range<usize>) -> BTreeMap<String, Region> {
     let (mut all, mut xml) = (BTreeMap::new(), Xml::within(text.as_bytes(), range.start, range.end));
     let (mut name, mut one, mut depth) = (String::new(), Region::default(), 0);
-    // Who and when, and which of them is being read.
-    let (mut who, mut when, mut inside) = (String::new(), String::new(), 0u8);
+    // Who and when, and which of them is being read; what was taken out may have fields that are called the same.
+    let (mut who, mut when, mut inside, mut info) = (String::new(), String::new(), 0u8, false);
     while let Some(event) = xml.next() {
         match event {
             Event::Start(tag) => {
                 match (depth, local(tag.name)) {
                     (1, b"changed-region") => (name, one) = (owned(&tag, "id"), Region { whole: xml.start..xml.at(), ..Region::default() }),
                     (2, _) => { (who, when) = (String::new(), String::new()); one.bytes = if one.gone.is_none() { xml.at()..xml.at() } else { one.bytes }; }
-                    (4, b"creator") if !tag.empty => inside = 1,
-                    (4, b"date") if !tag.empty => inside = 2,
+                    (3, what) => info = what == b"change-info",
+                    (4, b"creator") if info && !tag.empty => inside = 1,
+                    (4, b"date") if info && !tag.empty => inside = 2,
                     _ => {}
                 }
                 depth += usize::from(!tag.empty);

@@ -142,6 +142,10 @@ impl Editor {
         // What is put in the midst of a comment's words is one of them.
         let around = self.document.around(self.selected.cursor);
         for paragraph in by.iter_mut().filter(|p| !p.raw() && !fixed(p)) { self.document.said_too(&mut paragraph.rich, &around); }
+        // Programs' texts and what is kept as a file has it have no changes.
+        let mine = if self.document.recording && !by.iter().any(|p| p.raw() || fixed(p)) { self.mine() } else { 0 };
+        if mine != 0 { for paragraph in &mut by { let end = paragraph.rich.text.len(); paragraph.rich.dress(0..end, |look| look.change = mine); paragraph.end = mine; } }
+        let lay = |editor: &mut Self, range: core::ops::Range<usize>, by: Vec<Paragraph>| if mine != 0 { editor.lay(range, by) } else { editor.put(range, by) };
         if here.kind == Kind::Code {
             let clip = Document { paragraphs: by, things: self.document.things.clone(), ..Document::default() };
             let text = plain(&clip);
@@ -154,7 +158,7 @@ impl Editor {
         if by.len() == 1 && bare(&by[0]) && here.kind != Kind::Rule {
             let mut other = here;
             other.rich.replace(at..at, &by[0].rich);
-            self.put(nth..nth + 1, alloc::vec![other]);
+            lay(self, nth..nth + 1, alloc::vec![other]);
             self.put_cursor(nth, at + by[0].rich.text.len());
             return Ok(());
         }
@@ -167,7 +171,7 @@ impl Editor {
             }
         }
         let (mut head, mut tail) = (here.clone(), here.clone());
-        (head.rich, head.end) = (here.rich.part(0..at), 0);
+        (head.rich, head.end) = (here.rich.part(0..at), mine);
         tail.rich = here.rich.part(at..here.text().len());
         tail.page = false;
         let mut all = Vec::with_capacity(by.len() + 2);
@@ -180,13 +184,15 @@ impl Editor {
         let words = by.last().is_some_and(|(plain, _)| *plain);
         all.extend(by.into_iter().map(|(_, p)| p));
         let mut to = Place { paragraph: nth + all.len() - 1, at: all.last().map_or(0, |p| p.text().len()) };
-        if here.kind != Kind::Rule && !tail.text().is_empty() {
+        // The end that was here is that of what stands last now, or of an empty paragraph after a table or a line across the page.
+        let ends = all.last().is_some_and(|last| (mine == 0 || last.kind != Kind::Rule) && crate::changes::caged(last) == crate::changes::caged(&here));
+        if here.kind != Kind::Rule && (!tail.text().is_empty() || mine != 0 && !ends) {
             if words { if let Some(last) = all.last_mut() { last.rich.append(&tail.rich); last.end = tail.end; } } else { all.push(tail); to = Place { paragraph: nth + all.len() - 1, at: 0 }; }
-        }
+        } else if here.kind != Kind::Rule && ends { if let Some(last) = all.last_mut() { last.end = here.end; } }
         let frames = all.last().map(|p| p.within.clone()).unwrap_or_default();
         let end = adopted(&self.document.paragraphs, nth, &frames, &mut all);
         let count = all.len();
-        self.put(nth..end, all);
+        lay(self, nth..end, all);
         self.put_cursor(to.paragraph, to.at);
         self.mend(nth..nth + count);
         Ok(())

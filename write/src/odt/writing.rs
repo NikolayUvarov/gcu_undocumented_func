@@ -10,7 +10,7 @@ use super::{fitted, placed, reading};
 use crate::changes::{any, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
-use crate::office::xml::{added, attributes, escape, escaped, find, put, spaced, text as written, usual, value, Attributes};
+use crate::office::xml::{added, attributes, escape, escaped, find, first, put, spaced, text as written, usual, value, Attributes};
 use crate::office::{heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -56,7 +56,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
         let mut writer = Writer::new(document, of, &styles, &has);
         if let Some(folded) = &folded { writer.beside = folded.lists.clone(); }
         // A text nobody changed is the file's own as a whole.
-        let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty();
+        let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty() && document.recording == document.source.recording;
         let (text, styled) = if same { (String::from(content), named.clone()) } else { let text = writer.whole(content, all, taken); (text, writer.named(&spaced(named.clone(), &SPACES))) };
         let again = reading::parsed(text, &styled, &manifest, &has).map(|mut again| { gather(&mut again); again });
         // What cannot even be read is written anew whole.
@@ -124,6 +124,7 @@ enum Place { Body, Cell, Note }
 
 struct Writer<'a> {
     source: &'a Source,
+    recording: bool,
     /// Whether paragraphs of the file's own are among them.
     ours: bool,
     of: &'a Fitted,
@@ -173,7 +174,7 @@ fn told(raw: &str) -> Attributes {
 
 impl<'a> Writer<'a> {
     fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, has: Has<'a>) -> Self {
-        Self { source: &document.source, ours: document.source.format == Format::Odt, of, styles, has, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
+        Self { source: &document.source, recording: document.recording, ours: document.source.format == Format::Odt, of, styles, has, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
 
@@ -218,15 +219,19 @@ impl<'a> Writer<'a> {
     // What stands before all blocks, with what was done to the text as it is now.
     fn ahead(&mut self, content: &str, text: &str, taken: &[Taken]) -> String {
         const DONE: &str = "<text:tracked-changes";
+        let recording = self.recording;
+        // An element of its own says that changes are recorded, though there are none yet.
+        let new = !taken.is_empty() || recording;
         let (mut out, mut there) = (String::new(), false);
         let done = |out: &mut String, writer: &mut Self, old: Option<&str>| {
-            let begins = old.map_or("<text:tracked-changes text:track-changes=\"false\">".into(), |old| format!("{}>", old[..old.find('>').unwrap_or(old.len())].trim_end_matches('/')));
+            let mut says = old.and_then(first).map(|tag| attributes(&tag)).unwrap_or_default();
+            if old.is_none() || recording != writer.source.recording { put(&mut says, "text:track-changes", if recording { "true" } else { "false" }); }
             let was = old.map(|old| regions(old, 0..old.len())).unwrap_or_default();
             // Of what the file has that stays whose marks are still there.
             let mut kept: BTreeSet<&str> = BTreeSet::new();
             let mut next: Vec<&str> = names_in(text, "<text:change").collect();
             while let (Some(name), Some(old)) = (next.pop(), old) { if let Some(region) = was.get(name).filter(|_| kept.insert(name)) { next.extend(names_in(&old[region.whole.clone()], "<text:change")); } }
-            out.push_str(&begins);
+            let _ = write!(out, "{DONE}{}>", written(&says));
             if let Some(old) = old { let mut all: Vec<_> = was.iter().filter(|(name, _)| kept.contains(name.as_str())).map(|(_, region)| region.whole.clone()).collect(); all.sort_by_key(|range| range.start); for range in all { out.push_str(&old[range]); } }
             for one in taken { writer.taken(one, out); }
             out.push_str("</text:tracked-changes>");
@@ -234,9 +239,9 @@ impl<'a> Writer<'a> {
         for range in &self.source.ahead {
             if !self.ours { break; }
             let raw = &content[range.clone()];
-            if raw.starts_with(DONE) { there = true; done(&mut out, self, Some(raw)); } else { if !there && !taken.is_empty() && !raw.starts_with("<office:forms") && !self.source.ahead.iter().any(|range| content[range.clone()].starts_with(DONE)) { there = true; done(&mut out, self, None); } out.push_str(raw); }
+            if raw.starts_with(DONE) { there = true; done(&mut out, self, Some(raw)); } else { if !there && new && !raw.starts_with("<office:forms") && !self.source.ahead.iter().any(|range| content[range.clone()].starts_with(DONE)) { there = true; done(&mut out, self, None); } out.push_str(raw); }
         }
-        if !there && !taken.is_empty() { done(&mut out, self, None); }
+        if !there && new { done(&mut out, self, None); }
         out
     }
     fn taken(&mut self, one: &Taken, out: &mut String) {

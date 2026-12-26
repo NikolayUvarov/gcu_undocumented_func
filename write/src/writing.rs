@@ -100,22 +100,24 @@ impl<'a> Writer<'a> {
         let mut blocks = siblings(&of.paragraphs, 0..of.paragraphs.len(), 0);
         let matter = blocks.first().filter(|_| of.paragraphs[0].kind == Kind::Matter).cloned();
         if matter.is_some() { blocks.remove(0); }
+        let stays = of.own == self.source.own && of.recording == self.source.recording;
+        let ours = format!("write: {FORMAT}{}", if of.recording { " recording" } else { "" });
         let begins = self.source.blocks.first().map_or(0, |block| block.whole.start);
         for block in &blocks { if let Some(at) = self.whole(&block.range) { let nths = self.defined(&self.source.blocks[at].whole); self.said[nths].fill(true); } }
         match &matter {
-            Some(block) if of.own == self.source.own && self.whole(&block.range).is_some() => { let whole = self.source.blocks[0].whole.clone(); self.out.push_str(&self.source.text[whole]); }
+            Some(block) if stays && self.whole(&block.range).is_some() => { let whole = self.source.blocks[0].whole.clone(); self.out.push_str(&self.source.text[whole]); }
             Some(block) => {
                 let lines: Vec<&str> = of.paragraphs[block.range.start].text().lines().collect();
                 self.line("---");
-                if of.own { self.line(&format!("write: {FORMAT}")); }
+                if of.own { self.line(&ours); }
                 for line in lines.iter().skip(1).take(lines.len().saturating_sub(2)) { self.line(line); }
                 self.line("---");
             }
-            None if of.own && self.source.own && self.keep != Keep::Nothing && begins > 0 => { self.out.push_str(&self.source.text[..begins]); let nths = self.defined(&(0..begins)); self.said[nths].fill(true); }
-            None if of.own => self.out.push_str(&format!("---\nwrite: {FORMAT}\n---\n")),
+            None if of.own && stays && self.keep != Keep::Nothing && begins > 0 => { self.out.push_str(&self.source.text[..begins]); let nths = self.defined(&(0..begins)); self.said[nths].fill(true); }
+            None if of.own => self.out.push_str(&format!("---\n{ours}\n---\n")),
             None => {}
         }
-        let stood = !self.out.is_empty() && of.own == self.source.own;
+        let stood = !self.out.is_empty() && stays;
         // The block of the file that may stand right after what was written last.
         let mut next = (self.keep == Keep::Blocks && stood).then_some(usize::from(matter.is_some()));
         if self.out.is_empty() && self.keep == Keep::Blocks { next = Some(0); }
@@ -125,8 +127,9 @@ impl<'a> Writer<'a> {
                 Some(at) => {
                     let block = self.source.blocks[at].clone();
                     if self.definitions(passed..block.whole.start, ends) { next = None; }
-                    if next != Some(at) { self.part(ends); }
-                    self.out.push_str(&self.source.text[block.whole.clone()]);
+                    let mut raw = &self.source.text[block.whole.clone()];
+                    if next != Some(at) { self.part(ends); if !self.out.is_empty() { raw = raw.trim_start_matches(['\n', '\r']); } }
+                    self.out.push_str(raw);
                     if !self.out.ends_with(['\n', '\r']) { self.out.push_str(ends); }
                     passed = passed.max(block.whole.end);
                     (sign, next) = (block.bullet, (self.keep == Keep::Blocks).then_some(at + 1));
@@ -507,6 +510,8 @@ impl<'a> Emit<'a> {
                 ']' if self.brackets > 0 => out.push_str("\\]"),
                 '<' if after.is_none_or(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) => out.push_str("\\<"),
                 '&' if entity(&text[at..]).is_some() => out.push_str("&amp;"),
+                // Right after a bracket it would be a note's sign.
+                '^' if nth == 0 && self.brackets > 0 && self.out.ends_with('[') => out.push_str("\\^"),
                 '{' if nth == 0 && self.picture && self.of.own => out.push_str("\\{"),
                 '|' if cell => out.push_str("\\|"),
                 _ => out.push(c),
