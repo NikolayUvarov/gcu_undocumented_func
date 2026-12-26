@@ -1,6 +1,6 @@
 # 000-UPD-0067 — The image packer holds a program to the bootloader's 4 MiB, which is not the program's limit
 
-**Type:** tools, tests · **Owner:** `UPD` · **Priority:** P1 · **Status:** in progress (2026-12-26) · **Blocked by:** — · **Roadmap:** track A (the gate) · **Constitution:** MC-12.3
+**Type:** tools, tests · **Owner:** `UPD` · **Priority:** P1 · **Status:** waits for the gate (2026-12-26) · **Blocked by:** — · **Roadmap:** track A (the gate) · **Constitution:** MC-12.3
 
 **Found by:** the landing gate `r261` (2026-12-26), stopped red by it
 
@@ -18,7 +18,7 @@
 ## Acceptance criteria
 
 - [x] `tests/usb_image_test.py` passes, and fails with the packer of before (2026-12-26, this session's container).
-- [ ] The `iso` suite and the group "x86: USB image" pass with a `read.elf` above 4 MiB.
+- [x] The `iso` suite and the group "x86: USB image" pass with a `read.elf` above 4 MiB: on the candidate 0626fededfb2 with this change (4,293,728 bytes; 2026-12-26, this session's container, x86-64, QEMU 8.2.2 under TCG).
 - [ ] The groups that pack an image pass in a round's gate, on x86-64 and aarch64.
 
 ## Related
