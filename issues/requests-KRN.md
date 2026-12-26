@@ -37,3 +37,9 @@ BAR/start control, Realtek boot grants and the ABI 11 transition. This is the
 bounded integration dependency of DRV-0031/0032, not ownership of the remaining
 kernel backlog. No change is sent to the kernel owner's branch. Physical
 MacBook/Ryzen evidence and the deferred ARM gate remain open.
+
+## POCO FAT16 mirrors, 2026-12-26
+
+Please review [100005-MOB-0095](100005-MOB-0095-poco-fat-mirrors.md) when
+reviews resume. The delegated blocker is limited to writable FAT16 boot
+volumes on MMC. The separate log path is unchanged. No ABI change.
