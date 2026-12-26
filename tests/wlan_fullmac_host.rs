@@ -83,6 +83,8 @@ struct Fake {
     sent: Vec<Vec<u8>>,
     // Sends answered busy before the radio takes one again.
     busy: usize,
+    send_fault: Option<Fault>,
+    attempted: usize,
 }
 
 impl Radio for Fake {
@@ -103,7 +105,9 @@ impl Radio for Fake {
     }
     fn leave(&mut self) -> Result<(), Fault> { self.leaves += 1; Ok(()) }
     fn send(&mut self, frame: &[u8]) -> Result<(), Fault> {
+        self.attempted += 1;
         if self.busy > 0 { self.busy -= 1; return Err(Fault::Busy); }
+        if let Some(fault) = self.send_fault.take() { return Err(fault); }
         self.sent.push(frame.to_vec());
         Ok(())
     }
@@ -586,7 +590,8 @@ fn frames_go_both_ways_and_busy_ones_are_held_in_order() {
     assert_ne!(radio.sent.last().unwrap(), &ethernet(OWN, 60, 6));
     // At most HELD_FRAMES are held.
     radio.busy = 1000;
-    for n in 0..HELD_FRAMES + 1 { s.send(&ethernet(OWN, 60, n as u8), 4000, &mut radio).unwrap(); }
+    for n in 0..HELD_FRAMES { s.send(&ethernet(OWN, 60, n as u8), 4000, &mut radio).unwrap(); }
+    assert_eq!(s.send(&ethernet(OWN, 60, HELD_FRAMES as u8), 4000, &mut radio), Err(Error::Busy));
     assert_eq!((s.holding(), s.dropped()), (HELD_FRAMES, 2));
     // The link down: those held are dropped, none sent.
     radio.busy = 0;
@@ -600,6 +605,72 @@ fn frames_go_both_ways_and_busy_ones_are_held_in_order() {
     assert!(s.deliver(&ethernet([7; 6], 60, 1)));
     assert!(s.deliver(&vec![0; 14]) && s.deliver(&vec![0; 1514]));
     assert!(!s.deliver(&vec![0; 13]) && !s.deliver(&vec![0; 1515]));
+}
+
+#[test]
+fn fullmac_refusal_is_not_acceptance_or_permission_to_replay() {
+    for fault in [Fault::Failed, Fault::Invalid, Fault::Empty, Fault::Unsupported, Fault::NoDevice, Fault::Gone] {
+        let mut radio = Fake::default();
+        let mut s = scanned(&mut radio, vec![heard(1, b"HOME", 6, 50, wpa2())]);
+        s.join_avoiding(b"HOME", Some(Secret::Kept), &[], 100, &mut radio, &mut keys(&[b"HOME"])).unwrap();
+        s.event(&event(Happened::LinkUp, ap(1), 6, Cause::None, 0), 200, &mut radio);
+        let error = if matches!(fault, Fault::NoDevice | Fault::Gone) { Error::NoDevice } else { Error::Invalid };
+        for busy in [0, 1] {
+            radio.busy = busy;
+            radio.send_fault = Some(fault);
+            let start = radio.attempted;
+            assert_eq!(s.send(&ethernet(OWN, 60, 1), 210, &mut radio), Err(error));
+            assert_eq!((radio.attempted - start, s.holding(), radio.sent.len()), (busy + 1, 0, 0));
+        }
+        radio.busy = 3;
+        s.send(&ethernet(OWN, 60, 2), 220, &mut radio).unwrap();
+        s.send(&ethernet(OWN, 60, 3), 221, &mut radio).unwrap();
+        assert_eq!(s.holding(), 2);
+        radio.send_fault = Some(fault);
+        assert_eq!(s.flush(222, &mut radio), fault == Fault::Gone);
+        assert_eq!(s.holding(), usize::from(fault == Fault::Gone));
+        assert!(!s.flush(223, &mut radio));
+        assert_eq!((s.holding(), s.dropped()), (0, 1));
+        assert_eq!(radio.sent, vec![ethernet(OWN, 60, 3)]);
+        s.send(&ethernet(OWN, 60, 4), 224, &mut radio).unwrap();
+        assert_eq!(radio.sent, vec![ethernet(OWN, 60, 3), ethernet(OWN, 60, 4)]);
+    }
+}
+
+#[test]
+fn unanswered_held_send_ends_this_turn_without_replaying_the_frame() {
+    let mut radio = Fake::default();
+    let mut s = scanned(&mut radio, vec![heard(1, b"HOME", 6, 50, wpa2())]);
+    s.join_avoiding(b"HOME", Some(Secret::Kept), &[], 100, &mut radio, &mut keys(&[b"HOME"])).unwrap();
+    s.event(&event(Happened::LinkUp, ap(1), 6, Cause::None, 0), 200, &mut radio);
+    radio.busy = HELD_FRAMES + 1;
+    let before = radio.attempted;
+    for n in 0..HELD_FRAMES { s.send(&ethernet(OWN, 60, n as u8), 210, &mut radio).unwrap(); }
+    assert_eq!(radio.attempted - before, 2, "only the empty queue has an immediate retry");
+    radio.busy = 0;
+    radio.send_fault = Some(Fault::Gone);
+    let attempts = radio.attempted;
+    assert_eq!(s.send(&ethernet(OWN, 60, 99), 211, &mut radio), Err(Error::NoDevice));
+    assert_eq!((radio.attempted - attempts, s.holding(), s.dropped()), (1, HELD_FRAMES - 1, 1));
+    assert!(!s.flush(212, &mut radio));
+    assert_eq!(radio.sent, (1..HELD_FRAMES).map(|n| ethernet(OWN, 60, n as u8)).collect::<Vec<_>>());
+}
+
+#[test]
+fn fullmac_reply_loss_keeps_the_original_send_outcome() {
+    let mut m = fullmac::SendMinutes::default();
+    assert_eq!(m.advance(59_999), None);
+    m.replies.record(true, true);
+    m.replies.record(true, false);
+    m.replies.record(false, false);
+    m.replies.record(false, false);
+    assert_eq!(m.advance(60_000), Some((0, fullmac::SendReplies {
+        taken: 1, refused: 0, lost_taken: 1, lost_refused: 2,
+    })));
+    m.replies.record(false, true);
+    assert_eq!(m.advance(60_001), None);
+    assert_eq!(m.advance(120_004), Some((1, fullmac::SendReplies { refused: 1, ..Default::default() })));
+    assert_eq!(m.advance(240_000), None);
 }
 
 #[test]
@@ -656,4 +727,64 @@ fn a_gone_radio_withdraws_the_link_a_join_and_a_scan_without_calling_it() {
     assert_eq!(s.tick(SCAN_MS + 1, &mut radio, &mut k), Note::None);
     // Nothing under way: nothing to withdraw.
     assert_eq!(station(&mut radio).gone(), None);
+}
+
+#[test]
+fn busy_head_waits_for_the_next_millisecond_even_with_new_sends() {
+    let mut radio = Fake::default();
+    let mut s = joined(&mut radio, &mut keys(&[b"HOME"]));
+    radio.busy = 3;
+    let frame = |tag| ethernet(OWN, 60, tag);
+    s.send(&frame(1), 300, &mut radio).unwrap();
+    assert!(!s.flush(300, &mut radio));
+    s.send(&frame(2), 300, &mut radio).unwrap();
+    assert_eq!((radio.attempted, s.holding()), (2, 2));
+    assert!(!s.flush(301, &mut radio));
+    assert!(!s.flush(301, &mut radio));
+    s.send(&frame(3), 301, &mut radio).unwrap();
+    assert_eq!((radio.attempted, s.holding()), (3, 3));
+    assert!(!s.flush(302, &mut radio));
+    assert_eq!(radio.sent, vec![frame(1), frame(2), frame(3)]);
+    assert_eq!((radio.attempted, s.holding(), s.dropped()), (6, 0, 0));
+}
+
+#[test]
+fn age_and_link_checks_precede_a_busy_head_retry() {
+    let mut radio = Fake::default();
+    let mut s = joined(&mut radio, &mut keys(&[b"HOME"]));
+    radio.busy = 5;
+    s.send(&ethernet(OWN, 60, 1), 300, &mut radio).unwrap();
+    let limit = 300 + HOLD_MS;
+    assert!(!s.flush(limit, &mut radio));
+    s.send(&ethernet(OWN, 60, 2), limit, &mut radio).unwrap();
+    assert_eq!((radio.attempted, s.holding(), s.dropped()), (3, 2, 0));
+    assert!(!s.flush(limit + 1, &mut radio));
+    assert_eq!((radio.attempted, s.holding(), s.dropped()), (4, 1, 1));
+    s.event(&event(Happened::LinkDown, ap(1), 6, Cause::Lost, 0), limit + 1, &mut radio);
+    assert!(!s.flush(limit + 1, &mut radio));
+    assert_eq!((radio.attempted, s.holding(), s.dropped()), (4, 0, 2));
+    assert!(radio.sent.is_empty());
+}
+
+#[test]
+fn an_old_busy_mark_cannot_delay_a_fresh_link_or_a_new_radio() {
+    for gone in [true, false] {
+        let mut radio = Fake::default();
+        let mut k = keys(&[b"HOME"]);
+        let mut s = joined(&mut radio, &mut k);
+        radio.busy = 2;
+        s.send(&ethernet(OWN, 60, 1), 300, &mut radio).unwrap();
+        if gone { assert_eq!(s.gone(), Some(State::Joined)); } else { s.leave(&mut radio); }
+        assert_eq!((s.holding(), s.dropped()), (0, 1));
+        s.join_avoiding(b"HOME", Some(Secret::Kept), &[], 300, &mut radio, &mut k).unwrap();
+        s.event(&event(Happened::LinkUp, ap(1), 6, Cause::None, 0), 300, &mut radio);
+        s.send(&ethernet(OWN, 60, 2), 300, &mut radio).unwrap();
+        assert_eq!(radio.sent, vec![ethernet(OWN, 60, 2)]);
+        radio.busy = 2;
+        s.send(&ethernet(OWN, 60, 3), 301, &mut radio).unwrap();
+        s.radio_lost();
+        assert!(!s.flush(301, &mut radio));
+        assert_eq!(radio.sent.last(), Some(&ethernet(OWN, 60, 3)));
+        assert_eq!(s.holding(), 0);
+    }
 }

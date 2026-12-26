@@ -1,0 +1,36 @@
+# 000-APP-0305 — The monitors take the mouse and a finger — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+Left over from [000-APP-0304](000-APP-0304-dialog-buttons-take-a-press.done).
+
+## Problem
+
+`top`, `memmap`, `load`, `hw`, `ipc` and `caps` read keys only. In a window of `wm` and on a phone they could be looked at and closed by the window's ×, but nothing on their screens answered a press: no task could be opened or stopped, no other view shown, no list moved. On a narrow screen the words at the foot that name the keys were cut as well.
+
+## Plan
+
+1. One module that notes where each thing was drawn and the key it stands for, so that a press does what that key does and nothing is written twice.
+2. Lines of a list are gone to by a press and taken by another; the wheel and a drag move the list.
+3. The words at the foot go on further lines where there is no room.
+
+## Acceptance criteria
+
+- Everything a monitor does by keys can be done by presses alone, on a desk's screen and at a phone's size.
+- A press on a window over the screen does not reach what is under it.
+- A list that changes between a press and its end does not open another task than the one pressed.
+- The keys do what they did.
+
+## Resolution
+
+- `monitor/src/touch.rs`: `Places`, filled while the screen is drawn: words and titles with their keys, the lines of the list, a question's buttons, and a window that any press closes. A press on a word or a button answers at once; the chosen line is taken when the press ends, unless it was a drag.
+- `monitor/src/model.rs`: `Tool::pointer`, one for all six; a tool gives its list and says what follows from a line chosen (`memmap` loads that task's regions).
+- `top` has a new key, `o`: the next order. On a phone the table has no room for all the titles, so the word `o sort` goes through CPU, memory, PID and time, and the column the table is sorted by is never dropped.
+- `monitor/src/app.rs` reads the pointer beside the keys. While `sysmon` does not answer, the message has no button any more: it had `[ OK ]`, which did nothing.
+- [docs/tools](../docs/tools/README.md) 4.4 in both languages.
+- **Tested here (2026-12-24 and 25, x86-64):**
+  - `tests/monitor_host.rs`: all six used by presses found by their words, at 120 × 30 and at 45 × 51 (a phone at 200 %); a program stopped by `[ Stop ]` after `[ Cancel ]`; the wheel and a drag, also past both ends; a task that ends while another is pressed; the words at the foot at every width from 32 to 99. All 26 tests pass.
+  - The `tablet` suite, in QEMU without KVM, by a VirtIO tablet: `top` sorted by a title, services hidden and shown, `init` gone to, opened and closed, quit; `memmap`'s quotas shown by their title. The `tools` suite, which works all six by keys. Both whole suites pass (6 minutes, exit 0).
+  - The six programs build for x86-64 and aarch64 without warnings.
+- **Not run:** aarch64 in QEMU; a finger on a phone. In `wm` a finger's press reaches a program as the mouse's does.
+- **Not done:** the graphs of `load` answer nothing under a press.

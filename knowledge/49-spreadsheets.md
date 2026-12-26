@@ -1,6 +1,6 @@
 # Spreadsheets: what OpenFormula settles, what it leaves open, and how a book is computed
 
-What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done) with filters, and [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done) with Excel's workbooks. Figures were measured on 2026-12-24 with the code of those tasks.
+What [259-APP-0288](../issues-done/259-APP-0288-the-core-of-a-spreadsheet.done) learned while writing the core of `calc`, [259-APP-0291](../issues-done/259-APP-0291-calc-opens-and-saves-files.done) while giving it files, [259-APP-0292](../issues-done/259-APP-0292-sorting-and-filters.done) with filters, [259-APP-0297](../issues-done/259-APP-0297-excel-workbooks.done) with Excel's workbooks, and [259-APP-0300](../issues-done/259-APP-0300-charts.done) and [259-APP-0301](../issues-done/259-APP-0301-charts-in-workbooks.done) with charts. Figures were measured on 2026-12-24 with the code of those tasks.
 
 ## The standard
 
@@ -73,7 +73,22 @@ Checked with LibreOffice 24.2.7 on Linux: files it wrote from a workbook of ours
 | More while an `.ods` is read | 2 to 5 MiB |
 | More while an `.ods` is written | 6 to 22 MiB, the file among them |
 
-**These numbers are of a host and do not hold in the system.** A program's heap there gives small objects (up to 256 KiB) 12 MiB in all, in sizes of powers of two (`libmind/src/heap.rs`), and a `BTreeMap` node of 592 bytes takes 1024. A workbook of 100 000 rows and 400 000 cells, 35 MiB on the host, ended `calc` with `memory allocation of 592 bytes failed` in QEMU (x86-64, 512 MiB, a quota of 320 MiB; 2026-12-24, 259-APP-0298). By the heap's sizes, counted on acc-1, 160 000 cells take 14.9 MiB with numbers and 19.8 MiB with short texts, so about 120 000 and 95 000 of them fit. A program that keeps very many small objects has to be tried in the system.
+**These numbers are of a host and did not hold in the system.** A program's heap there gave small objects (up to 256 KiB) 12 MiB in all until 000-KRN-0444, in sizes of powers of two (`libmind/src/heap.rs`), and a `BTreeMap` node of 592 bytes takes 1024. A workbook of 100 000 rows and 400 000 cells, 35 MiB on the host, ended `calc` with `memory allocation of 592 bytes failed` in QEMU (x86-64, 512 MiB, a quota of 320 MiB; 2026-12-24, 259-APP-0298). By the heap's sizes, counted on acc-1, 160 000 cells take 14.9 MiB with numbers and 19.8 MiB with short texts, so about 120 000 and 95 000 of them fit. A program that keeps very many small objects has to be tried in the system.
+
+**Since 000-KRN-0444** (`main` e586c2da8, 2026-12-25) small objects may use a program's whole quota. Measured with `calc FILE --line A100000 =COUNTA(A:D)` in QEMU (x86-64, TCG, 4 CPUs, 512 MiB, a quota of 320 MiB), from the command to its end: a CSV with a million numbers in 250 000 rows 9.2 s; in rows of two different short texts 400 000 texts 5.8 s, 600 000 7.4 s, a million 11.1 s. The bound is the 1 000 000 cells that `calc` takes, not the heap.
+
+**Cells in large parts** (259-APP-0299): the cells of a column lie in vectors of up to 8192, 320 KiB each, which the heap takes from the kernel as blocks of their own; the row numbers lie beside them. Against a `BTreeMap` by row on the same book, in small objects by the heap's sizes: a million numbers 3.9 MiB in place of 93, a million texts 34 MiB in place of 124. Times on the host (this container, one run each, 300 000 rows):
+
+| | `BTreeMap` | Parts |
+|---|---|---|
+| 900 000 cells laid | 156 ms | 50 ms |
+| A column of 300 000 cleared, copied back | 46 + 78 ms | 36 + 36 ms |
+| 200 000 in its middle cleared, copied back | 33 + 52 ms | 49 + 31 ms |
+| 30 single rows put in or taken out | 2904 ms | 116 ms |
+| 100 000 cells at random places | 32 ms | 268 ms |
+| 300 000 cells of three columns read 20 times | 1279 ms | 726 ms |
+
+Where a new part begins decides the time. A gap filled from its top took 367 ms while the rows went into the front of the part below; with a part of its own for them it takes 31.
 
 100 000 rows of 5 cells on acc-1: the `.ods` written in 0.92 s and read in 1.29 s; as CSV written in 58 ms and read in 0.20 s (before the reading in parts).
 
@@ -82,6 +97,8 @@ Checked with LibreOffice 24.2.7 on Linux: files it wrote from a workbook of ours
 - The separator is the one with which the most rows have as many cells as the first. Where two do as well, the comma comes last: in `1,5;2,5` it is in the numbers.
 - A picture of a few kilobytes can pass for UTF-16 when the encoding is guessed. A text has no control characters but line ends, tabs, a form feed and `1A`; anything else is refused before it is taken for a table.
 - `007`, `+7 999 …` and numbers of more than 15 digits are codes, not amounts: read as numbers they come back changed.
+- `3/4/2026` says nothing of its order; only a number over 12 does. A file of one country read by the rule of another gets wrong days without an error, and the days over the 12th stay texts, which is how to see it. `calc` lets the order be said (259-APP-0303).
+- Where the comma is both the separator and the decimal sign, the numbers are in quotes (`"1,5","2,25"`). With the comma as the separator `calc` takes no comma for a decimal sign by itself; it has to be said.
 
 ## Filters in an `.ods`
 
@@ -107,6 +124,9 @@ Found with LibreOffice 24.2.7 on Linux, by files it wrote from cells given their
 - **A cell's style is made from another by name,** and says only what differs: `ce2` from `Default`, `Default` from `style:default-style` of the family `table-cell`. The usual font stands only in the last, so a reader that stops at `Default` loses it.
 - **A heading may take back what its parent has:** `fo:font-weight="normal"`, `fo:wrap-option="no-wrap"`, `style:use-window-font-color="true"` in place of a colour. These say something only where the parent says otherwise.
 - **`fo:border` and `fo:border-left`:** LibreOffice writes the first when all four sides are alike, else all four, `none` among them. A child's `fo:border` is in place of a parent's single sides.
+  - So `fo:border="none"` says something where the usual cell has a line at one side only. `calc` dropped it there until 259-APP-0306, and the cell got the line.
+  - **A line between two cells is said by both,** or by one of them. Programs differ in what they show if the two say different lines; `calc` shows the stronger one (double, thick, thin, broken), and takes the other away when a line is set by hand.
+  - Lines set by hand in `calc` (seven choices, all 15 sets of sides, with a usual cell that has lines and with one that has none) were read by LibreOffice and written again as `.ods` and as `.xlsx`: the lines of all 112 cells were the same in each of the eight files (259-APP-0306, 2026-12-24).
 - **The place in a column takes two attributes:** `style:text-align-source="fix"` of the cell and `fo:text-align="start|center|end"` of the paragraph. With `value-type` the value's own place holds, whatever the second says (ODF 1.3 part 3, 20.364).
 - **A font is named by `style:font-name`,** the name of a `style:font-face` in the same document; `content.xml` and `styles.xml` each have their own list. `fo:font-family` in the style itself, with no list, is read as well.
 - **Whole rows and columns:** a coloured column is `table:default-cell-style-name` of its `table:table-column`; a coloured row is one cell repeated to the last column.
@@ -152,6 +172,32 @@ From files LibreOffice 24.2.7 wrote (one from a workbook with every kind Excel h
 
 **Of 302 400 cells** 199 were different in the first 30 books, 129 in the next 20 and 51 in the last 40, which had fewer of the known cases in them. For this run empty cells were counted as LibreOffice does. Those looked at, the most frequent in each run, are all in the table above. Of the scales and bars 75 cells were different: 74 in one book where the values, their least and their greatest were all 0, and one bar shorter than a point of the picture. Not compared: formats of numbers from a condition; other programs; Excel itself.
 
+## Charts in an `.ods`
+
+From nine charts LibreOffice 24.2.7 made over UNO ([tests/data/calc/charts.ods](../tests/data/calc/charts.ods)), from [OpenDocument 1.3, part 3](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html), and from 360 random charts of ours in 60 books, which LibreOffice opened and wrote again without a screen ([259-APP-0300](../issues-done/259-APP-0300-charts.done)).
+
+**Where a chart stands:**
+
+- A `draw:frame` with a `draw:object`, in the cell it is tied to or in the table's `table:shapes`. The object is a document of its own in the same archive, `Object 1/content.xml`, with `Object 1/styles.xml` or without.
+- The manifest names the directory `Object 1/` with the type `application/vnd.oasis.opendocument.chart`, and its files.
+- LibreOffice needs no picture of the chart beside it (`draw:image`), nor the numbers in the chart's own table: it draws a chart from its cells.
+
+**What a chart says:** `chart:chart` has the kind (`chart:bar`, `line`, `area`, `circle`, `scatter`, …), each `chart:series` may have another. The names of places are the `chart:categories` of the axis x; the x of points are a `chart:domain`, in LibreOffice's files in the first series only, for all of them. Nearly all else is in styles of the family `chart`.
+
+**What is easy to get wrong:**
+
+| What | How it is |
+|---|---|
+| `chart:include-hidden-cells` missing | The hidden cells are in the chart (20.26, and LibreOffice). LibreOffice writes only `false`. Read the other way round, a chart lost its hidden rows and nothing told of it; the round trip through our own reader and writer passed, since both had the same mistake |
+| Lying bars | `chart:vertical="true"` of the plot's style. The first place is lowest then, unless the axis has `chart:reverse-direction="true"` |
+| A series named by a text, not by a cell | `loext:label-string`, no attribute of ODF, and the text stands in quotes as in a formula: `"&quot;North&quot;"`. Without the quotes LibreOffice drops the name |
+| A wall and a legend without a style | LibreOffice draws the wall grey and the legend with a frame. A style with `draw:fill="none"` and `draw:stroke="none"` is needed for a plain one |
+| A frame over the sheet without a graphic style | It has a border |
+
+**Of the 360 charts** all came back with the same kinds, cells, names, titles, scales, colours, places and sizes. The random ones had found the first and the third line of the table: 117 and 71 charts were different before.
+
+**Not tried:** other programs; how a chart looks in LibreOffice beyond nine of ours looked at in a PDF; charts with several areas in one series, which `calc` does not show.
+
 ## Excel's `.xlsx`
 
 **Sources and samples:**
@@ -169,6 +215,7 @@ From files LibreOffice 24.2.7 wrote (one from a workbook with every kind Excel h
 - **Two `workbookPr`** may be there, the second in an extension; only the first says from which year days are counted (`date1904`).
 - **The first two fills of a file are "none" and "gray125" whatever stands there.** So it is believed of Excel, and `calc` does so. Four of the workbooks have solid black as the first, and LibreOffice shows their plain cells black on black.
 - **A style's colour** may be a number of the theme with a tint. The theme's order is light 1, dark 1, light 2, dark 2, then the accents, not that of its document. `indexed` 64 and 65 are the screen's own two.
+- **A style (`xf`) says all of itself.** One without `alignment`, or with a border that has no lines, has none, also where the usual style (the first) has them. In an `.ods` such a style has what its parent has. `calc` took it that way for both until 259-APP-0306. None of the 142 workbooks showed it: found by a file of our own.
 - **Shared formulas** stand once; the others name its number, and their references go along.
 - **A formula over the sheet's edge.** In a rule for the whole of column A the cell above is `A1048576`: a sheet goes on at its other side. `calc` reads such a reference as the nearer way, and writes it so.
 - **Of a filter's rows** nothing says which were hidden by the filter and which by hand.
@@ -201,6 +248,40 @@ From files LibreOffice 24.2.7 wrote (one from a workbook with every kind Excel h
 - **Random rules:** of 160 books of two sheets with one rule each, written by `calc` and read by LibreOffice, what is left different is LibreOffice's own: quotes in a text lost in its `.ods`, a bar whose least and greatest are both "the largest", a set of signs the other way round.
 - **Time,** on the host: 500 000 cells written in 0.57 s and read in 0.52 s (`.ods`: 0.88 s and 2.08 s). A million coloured rows are written one by one, as the format has no way to say "to the end": 0.52 s and 2.5 MB, where an `.ods` takes a line.
 
+## Charts in an `.xlsx`
+
+From ECMA-376, part 4 (DrawingML, charts) and its transitional schemas; from the 433 charts `calc` read in 420 workbooks, 414 of them out of the tests of [Excel::Writer::XLSX 1.16](https://metacpan.org/dist/Excel-Writer-XLSX) (CPAN; they name Excel 12, that is 2007, as their maker) and the rest from packages named above; and from 360 random charts of ours, which LibreOffice 24.2.7 opened and wrote again ([259-APP-0301](../issues-done/259-APP-0301-charts-in-workbooks.done)). The workbooks stay out of the repository. **Excel itself was not at hand.**
+
+**Where a chart stands:** the sheet's `drawing` names `xl/drawings/drawingN.xml`, and this in a `graphicFrame` names `xl/charts/chartN.xml`, each through the relations of its own part.
+
+- A place is from cell to cell (`twoCellAnchor`), from a cell with a size (`oneCellAnchor`), or from the sheet's corner (`absoluteAnchor`). Lengths are in 914 400ths of an inch and whole: cut off instead of rounded, a chart moved a little with each saving.
+- Between two cells the frame's own size is usually 0, so it is found from the widths and heights of what is between them. Hidden columns count for nothing in `calc`; LibreOffice made five of the 424 charts compared an inch or two wider, two of them beside a hidden column or set widths.
+- What goes with a chart by its own relations: the styles Excel has written since 2013 (`chartStyle`, `chartColorStyle`), a theme of its own, and pictures and shapes in it.
+
+**What is easy to get wrong:**
+
+| What | How it is |
+|---|---|
+| The order of elements | The schema's, everywhere. Excel is believed to refuse a file with another; LibreOffice takes it |
+| `plotVisOnly` missing | LibreOffice shows the hidden cells then if the file is of Excel 2007 (`AppVersion` 12), and leaves them out for one of version 16: tried with one workbook and that number alone exchanged. `calc` shows them, as nearly all files that say nothing are of the first kind |
+| `roundedCorners` missing | Rounded by the schema's default, so a plain chart has to say 0 |
+| Bars that lie | The first place is lowest, as in an `.ods`. With `maxMin` the axis of values goes to the top, and needs `crosses` `max` to stay below |
+| Points | Each series has its own `xVal`: no x is taken from the first |
+| The order of series | `order`, not their order in the file. LibreOffice exchanges the first two of a chart of prices (11 of 11) |
+| Colours | None said: the accents of the theme in turn. A colour may be an accent with `lumMod`, `lumOff`, `tint` or `shade` |
+| The numbers beside a formula (`numCache`) | Not needed: LibreOffice and openpyxl do without them, openpyxl writes none |
+| A series named by a text | `<c:tx><c:v>`, the plain text. LibreOffice loses a name with a quotation mark in it when it writes its `.ods`: `With "quotes"` was gone, `Doubled ""quotes""` was there |
+
+**What came out:**
+
+| Compared | Result |
+|---|---|
+| 424 charts of the workbooks, against what `calc` reads in the `.ods` LibreOffice made of them | The same kinds, stacks, titles, scales, legends and colours. Different: the first two series of prices (11 charts), x said once or twice (1), "Chart Title" for a title without a text (1), widths (5), and what is only told: LibreOffice drops the links of titles to cells, the numbers and error bars at some lines, and the lines between series |
+| Our own of each of them, made anew, by ECMA's schema | No error in 2647 parts. Of those kept as they were two errors, both in one file that has them from its maker |
+| 360 random ones of ours, by the schema and through LibreOffice | No error in 780 parts. Different: names of a series with quotes in them (71), and the list of names asked for with one series (60), which `calc` neither shows nor writes |
+
+**Not tried:** Excel itself; how a chart looks in another program beyond nine of ours in a PDF of LibreOffice's; charts since Excel 2016 (`chartEx`: waterfalls, trees, maps), which are told and not read.
+
 ## A DEFLATE writer
 
 `mind::deflate` ([259-APP-0290](../issues-done/259-APP-0290-deflate-and-zip-written.done)) against zlib 1.2.11 at its level 6, bytes:
@@ -211,3 +292,5 @@ From files LibreOffice 24.2.7 wrote (one from a workbook with every kind Excel h
 | 200 000 letters, seven kinds by chance | 81 624 | 80 628 |
 | 12 000 cells of a table in XML | 64 783 | 64 993 |
 | bytes as often as Fibonacci's numbers | 29 774 | 29 384 |
+
+**The fixed code has 288 letters, not 286** (RFC 1951, 3.2.6). The last two are never used, but they are counted when the codes are given out: all the codes of nine bits, those of the bytes from 144 on, are after them. Our writer counted 286 until [259-APP-0327](../issues-done/259-APP-0327-short-texts-packed-wrong.done), so that a block in the fixed code was read back as other bytes, or not at all, when it had a letter of a language other than English. A block is in that code only when it is short, about 100 bytes of text, and a file's last block may be: of tables of 1 to 3999 rows with Russian words, 15 were written wrong (counted on the host, 2026-12-25). Tests in ASCII alone, or with much data alone, do not find it. A stream to compare with is zlib's own with `strategy=Z_FIXED`.

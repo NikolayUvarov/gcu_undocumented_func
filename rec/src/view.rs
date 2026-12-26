@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use mind::abi::BootInfo;
 use mind::input::Pointer;
 use mind::keys::{Code, Key};
-use mind::tui::widgets::{input_dialog, Edit, InputLine, ListState};
+use mind::tui::widgets::{input_dialog, Buttons as Foot, Edit, InputLine, ListState};
 use mind::tui::{Line, Rect, Style, Terminal, DARK};
 
 /// What a key or a press on the screen asks for.
@@ -74,13 +74,15 @@ pub struct View {
     /// The new name being typed.
     pub naming: Option<InputLine>,
     list: ListState, frame: usize, cols: usize, room: usize, button: Press, moved: bool,
+    /// The buttons under the new name.
+    foot: Foot,
 }
 
 impl View {
     pub fn open(info: &BootInfo) -> Self {
         let mut term = Terminal::open(info, "rec");
         if let Some(term) = term.as_mut() { mind::input::pointer(true); term.show_pointer(true); }
-        Self { term, now: Now::default(), kept: Vec::new(), said: String::new(), records: String::new(), naming: None, list: ListState::default(), frame: 0, cols: 0, room: 0, button: Press::default(), moved: false }
+        Self { term, now: Now::default(), kept: Vec::new(), said: String::new(), records: String::new(), naming: None, list: ListState::default(), frame: 0, cols: 0, room: 0, button: Press::default(), moved: false, foot: Foot::default() }
     }
 
     /// Whether there is a screen, and so keys to be told by.
@@ -142,7 +144,7 @@ impl View {
         }
         if !press { return None; }
         if p.y >= self.frame { return buttons::at(self.buttons(), self.cols, p.x, p.y - self.frame); }
-        if self.naming.is_some() { return None; }
+        if self.naming.is_some() { return self.foot.answer(p.x, p.y).and_then(|key| self.key(key)); }
         let (row, x, beside) = BAR;
         let of = self.cols.saturating_sub(beside);
         if self.now.doing.plays() && p.y == row && (x..x + of).contains(&p.x) { return Some(Act::Seek { cell: p.x - x, of }); }
@@ -224,7 +226,7 @@ impl View {
         }
         for line in frame..rows { grid.text_padded(0, line, "", cols, theme.status); }
         for (x, line, text, _) in place(buttons, cols) { if frame + line < rows { grid.text(x, frame + line, text, theme.status); } }
-        let cursor = self.naming.as_mut().map(|line| input_dialog(&mut grid, "rename", "A new name:", line, cols.min(64), &theme));
+        let cursor = self.naming.as_mut().map(|line| { let (at, foot) = input_dialog(&mut grid, "rename", "A new name:", line, cols.min(64), &theme); self.foot = foot; at });
         (self.frame, self.cols, self.room) = (frame, cols, room);
         term.set_cursor(cursor);
         term.present();

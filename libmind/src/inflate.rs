@@ -117,6 +117,13 @@ pub fn inflate_from(input: &mut dyn Input, sink: &mut dyn FnMut(&[u8]) -> bool) 
 // The blocks of a stream; true when it was read to its end (the sink did not stop it).
 fn deflate(bits: &mut Bits, sink: &mut dyn FnMut(&[u8]) -> bool) -> Result<bool, Error> {
     let mut out = Out { window: vec![0; WINDOW], at: 0, filled: 0, pending: Vec::with_capacity(4096), sink, stopped: false };
+    let read = blocks(bits, &mut out);
+    // What came before a damaged place is handed over too: a reader of documents shows it.
+    if !out.stopped { out.flush(); }
+    read.map(|whole| whole && !out.stopped)
+}
+
+fn blocks(bits: &mut Bits, out: &mut Out) -> Result<bool, Error> {
     loop {
         let last = bits.take(1)? == 1;
         match bits.take(2)? {
@@ -149,10 +156,8 @@ fn deflate(bits: &mut Bits, sink: &mut dyn FnMut(&[u8]) -> bool) -> Result<bool,
             _ => return Err("a block of an unknown kind"),
         }
         if out.stopped { return Ok(false); }
-        if last { break; }
+        if last { return Ok(true); }
     }
-    out.flush();
-    Ok(!out.stopped)
 }
 
 // A dynamic block's codes (RFC 1951 3.2.7).

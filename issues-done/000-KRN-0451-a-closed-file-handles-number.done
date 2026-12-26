@@ -36,7 +36,7 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title` (0dbc295cb9): `vfs
 
 ## Resolution
 
-Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). The files suites and `check files` with its row "a removed file's handle" passed on both architectures in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](../issues/000-KRN-0452-the-secure-boot-group-kept-off-pcu.md)). `storefs` has the same fault, asked of STO in [requests-STO](../issues/requests-STO.md).
+Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). The files suites and `check files` with its row "a removed file's handle" passed on both architectures in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](000-KRN-0452-the-secure-boot-group-kept-off-pcu.done)). `storefs` has the same fault, asked of STO in [requests-STO](../issues/requests-STO.md).
 
 ## Related
 

@@ -9,9 +9,13 @@ loaded Image (boot 37) and a temporary BootInfo readback with
 the EL1 MMU and cache control bits clear (boot 38). Later probes
 cover kernel placement without entry (39), a temporary identity
 map (40), timer INTID 19 via the initial distributor view (48)
-and an in-Image single-CPU device tree (49). A separate QEMU
-control reaches init. Android remains the default. There is no
-verified MIND boot on this handset.
+and an in-Image single-CPU device tree (49). The new loader and kernel
+run to the reset instruction in QEMU with the eight-CPU description.
+Version 5 of the Android helper launched the reviewed one-CPU RAM
+package through a PC. [The measured return](#physical-ram-init-return-2026-12-25-utc)
+is consistent with the ordinary MIND kernel running an EL0 task
+through its checked waits. Android remains the default. No MIND
+desktop, autonomous boot or usable dual boot has been demonstrated.
 
 ## Read-only observations, 2026-12-19
 
@@ -1575,9 +1579,9 @@ private tree and the same nine exclusions, GICv3, timer INTID 19
 and SMC conduit in both. Six handoff tests passed, including
 refusal of a re-enabled secondary, relocation to a second base,
 corrupt draft, readback and erase checks and QEMU reset at
-42.002 s with a foreign tree. This is needed because the kernel
-sets acpi::CPU_COUNT in arch/aarch64/devicetree.rs and cpu::prepare
-takes the other enabled affinities even when BootInfo.cpu_count is one.
+42.002 s with a foreign tree. The older kernel took every enabled affinity from
+acpi::CPU_COUNT regardless of BootInfo.cpu_count. The test isolated
+that behaviour. The new path limits CPU startup in the kernel.
 
 The 24 KiB image SHA-256 was
 `345437d9bc6db2237e4fa44f543a80e7ec3b0776f505ea1ed1997c95f1d3a711`.
@@ -1596,10 +1600,793 @@ under QEMU virt. GDB verified x0 = 0x48000000 and substituted the
 full or private DTB at that address. The routine returned true both
 times. In kernel RAM the readings were EL1, GIC version 3,
 GICD 0x17a00000, GICR 0x17b00000, timer 19, UART and RTC zero,
-SMC and PSCI enabled, CPU_COUNT 8 then 1. This substantiates
-the need for the private tree. Stop at the return to the caller,
+SMC and PSCI enabled, CPU_COUNT 8 then 1. That kernel needed the reduced tree to limit startup to one CPU. Stop at the return to the caller,
 before accessing those controllers. The combined host log SHA-256
 was `f47e71b5b92fe692f1284f8ef9dc9045c5fab7bd1fd3dc9788389c6459d7242e`.
 The separate full QEMU virt trial using the virtual DTB still
 reached init and reset with the same serial digest as above.
 No phone execution of the kernel is inferred from either check.
+
+## RAM-only loader and first kernel test, 2026-12-22 UTC
+
+The owner review in message 1db8208bd assigned 100005-PRT-0024 and
+100005-KRN-0420/0421 to MOB. Review c78c45b25 on 2026-12-23 allowed a
+single pre-IRQ reset after the two entry changes recorded below. Keep the default Android boot and all
+partitions intact. The first test is the **milestone-reset** kernel alone.
+It can request PSCI SYSTEM_RESET after 12 seconds once translation,
+frames and vectors are ready. There is no guarantee of return if the
+firmware refuses reset or control never reaches that point. A timed
+return would be indirect evidence. A missing return can require the
+power button. No screen, firmware variables, EFI RTC, peripheral driver
+or removable boot is provided by this trial.
+
+### What ran where
+
+- LEG9, branch code 085f09c2a, boot handoff 54, QEMU 8.2.2.
+  [Commands](../../tools/nitrogen_probe/README.md#ram-only-kernel-checks).
+  Host android_info, fdt and boot_abi reported 6, 15 and 9 passes.
+  The Image copies the validated FDT inside its own range (2 MiB cap).
+  Its two memory descriptors cover loader data and the frame pool.
+  The 16 MiB heap and 16 MiB frame pool lie wholly inside the 36,597,760
+  bytes declared in the header. No other RAM is allocated.
+- QEMU virt, EL1, MMU off at entry, HVC. With one and four CPUs in the
+  tree the RAM fixture reached init with one CPU. The explicit SMP
+  variant started four with both GICv3 and GICv2. A fixed reservation
+  intersecting the Image was refused. The pre-IRQ return took 12.20 s.
+  The separate timer build acknowledged the virtual board's PPI 27
+  and returned in 18.20 s. Forcing a stuck GICD_CTLR.RWP reported
+  0x80000050 in the disable wait. The ordinary error path stayed
+  stopped for the 4 s observation. The timed error build reset after
+  30.24 s. This does not test vector delivery or the phone's PPI 19.
+- QEMU with GDB and the unmodified nitrogen-board.dts description at
+  entry, SMC. Eight affinities parsed, one CPU online, GICD 0x17a00000,
+  GICR 0x17b00000 and UART and RTC zero. The debugger stopped before
+  SMC with SYSTEM_RESET in x0 after 12.13 s. No Qualcomm controller or
+  firmware execution is inferred. Transcript SHA-256
+  `101416af70f1583e3724dcf38306ea6f9e5f8c80c53e7af20973ed55f8e7329c`.
+  The normal serial log SHA-256 was
+  `94ab451ed0c0e415306e9fc833d11fe6fca3fdb1d6f3b08d8a930e3bc1151a3d`.
+- Two local packages of the handset SMC front end and the same ELF
+  matched. The ELF SHA-256 was
+  `e28a05256c7cd7f3b1f5f612213e7f56df4d1f6c607561e51e7e13720458207d`.
+  The 278,528-byte Android v0 package SHA-256 was
+  `6014f1b8c18aabe6e4b917fa35811f1f1529dc1d12fa35870246d23a971cd89c`.
+  Unpacked Image, appended 2,409-byte DTB, empty newc ramdisk, sizes
+  and section identifier checked locally. No boot command sent.
+- Android 34 x86_64 emulator, helper 110c07eeb. The version 1 to 2
+  upgrade, preview, distinct confirmation, cancellation and one-use
+  consumption passed. MIUI on the enrolled handset, ADB install -r of
+  the same version 2 package. dumpsys reported versionCode=2 and
+  sha256sum of the installed package matched
+  `74f6f3dde324699c6d825c51062a2fd5053253115fd0c39f5c753895f6085f32`.
+  The local identity, mounted card and USB transport preflight passed
+  while Android remained active. The helper can approve one trial to a
+  connected computer. It has no permission to reboot on its own.
+
+### What initially failed
+
+QEMU rewrote PSCI to HVC. The handset configuration checks now restore
+the exact SMC tree at entry and stop at the instruction itself, since
+the compiler can inline the reset routine. The overlap test originally
+grew the padded DTB too far and hit the size limit first. With excess
+padding removed it reaches the intended reservation refusal. The
+initial RAM fixture could not observe memory usage. It now has the
+observation capability and uses volatile mailbox writes. These changes
+affect the harness, not the permissions of the installed Android app.
+
+### Relocations and MIUI cancellation, 2026-12-22 UTC
+
+On LEG9, 1d9de8b33, the same milestone-reset ELF and QEMU above,
+`python3 -B tools/nitrogen_probe/test_ram_handset.py milestone-reset.elf`
+reported the following. These are GDB-selected test addresses. ABL
+placement on the device is still unknown.
+
+| Image | FDT | Time to SMC |
+|---|---|---|
+| 0x40080000 | 0x48000000 | 12.06 s |
+| 0x80080000 | 0x84000000 | 12.85 s |
+| 0x80201000 | 0x84000000 | 12.90 s |
+
+All three checked the ready frame pool, the single online CPU and
+the reset call with all four DAIF mask bits set. Combined log SHA-256
+`dc2fc8899e57fd953f74049f22f546493ba1472fec2f70a7a59d0941b5df8005`.
+No safe-start marker can be written on this path. At 085f09c2a the
+regular AArch64 UEFI build and the boot and fault containment group
+and programs, shell and four CPUs group passed on x32-128 via Effector
+using QEMU 8.2.2. These groups do not exercise phone hardware.
+
+On MIUI V12.0.1.0.QEDMIXM with the verified version 2 APK, the
+`content call` preview request returned armed. A different request
+identifier returned absent. The matching request stayed waiting.
+Cancel returned cancelled and the next take returned absent. No
+approval, bootloader command or storage change was needed for this test.
+
+### Checking the packaged handset trial, 2026-12-22 UTC
+
+On LEG9, 518febb0f, the 278,528-byte v0 file above matched the
+file staged in the USB transport guest. The four host cases in
+`tools/nitrogen_probe/test_ram_package.py` passed, including rejection
+of a different kernel, tree, altered header, ramdisk, padding, and
+extra or truncated bytes. With the same milestone ELF,
+`test_ram_handset.py milestone-reset.elf --package milestone54.img`
+checked the wrapper against a fresh local build and used its extracted
+Image and appended tree. QEMU stopped before SYSTEM_RESET at 12.06,
+12.79 and 12.75 seconds in the address order above. All three runs
+reported one CPU online, a ready pool, the SMC conduit and masked DAIF.
+Log SHA-256
+`e937124871a564579c4c38fb2c9c197842c6adf3b87bd6ccbeecd0ba92140047`.
+
+At 085f09c2a, x32-128 through Effector also passed the regular
+AArch64 groups for GICv2 with GICv2m, U-Boot, memory above 4 GiB,
+16 CPUs, the USB image and tools. The wrapper test did not execute
+ABL, start a second CPU on the phone or touch its card. The original
+system remains the default.
+
+### RAM placement and return controls, 2026-12-22 UTC
+
+On LEG9 at 8bfbb2339 the command above with `--guard` checked
+the same package (SHA-256 beginning 6014f1b8c18aabe6) under QEMU.
+The three previous placements reached the kernel reset instruction
+in 12.06, 12.79 and 12.77 s. With the tree at 0x80000000, an Image
+at 0x83319000 ended exactly where the first WLAN reservation starts
+(0x85600000). The kernel reached the reset instruction in 12.93 s.
+Moving the start to 0x8331a000 made the last 4 KiB overlap the
+reservation. Of the two GDB breakpoints at kernel entry and loader
+reset, the latter fired first. No physical addresses were chosen
+on the phone. Log SHA-256
+`734ba17888fec3ad5618e6b0a801c76f42d7e51ddb18bb16ab87925079d270c2`.
+
+At 6e713a560 all five host tests of
+[the return observer](../../tools/nitrogen_probe/README.md#read-the-android-return-time)
+passed. On the connected MIUI V12.0.1.0.QEDMIXM device the reader
+took a baseline over ADB. A synthetic send event followed by seven
+samples from the same running Android produced the expected refusal
+`Android did not return on one new boot` (log SHA-256
+`e9e96c059eab37d680686943ec53ef8fd76e313f7e87b321c88508924e8d86c7`).
+No guest was sent in this check. A future new boot and a plausible
+delay still require independent observation of the trial.
+
+The ordinary AArch64 files and block store group at 085f09c2a
+also completed successfully on x32-128 via Effector. It did not
+exercise the phone's microSD controller.
+
+### Initrd bounds on the RAM path, 2026-12-22 UTC
+
+The earlier scratch probe checked `linux,initrd-start` and
+`linux,initrd-end` separately from fixed reservations. The first
+RAM front end only checked reservations. The v0 wrapper declares
+a ramdisk address of 0x1000000 and the uncompressed test Image
+is 36,597,760 bytes. These fields do not establish the addresses
+used by ABL. No actual overlap on the handset was observed.
+
+At 88a2c8349 the loader checks both endpoints in the supplied
+tree before publishing the two-descriptor map. Either both are
+absent or they must form a same-width pair of four- or eight-byte
+addresses with the end strictly above the start. A half-open
+range touching either boundary is allowed. Intersecting even
+the final byte of the Image is refused. Nothing accesses the
+ramdisk via the supplied addresses. Firmware placement of the
+Image and initial entry stack remains a trust assumption.
+
+On LEG9, eight android_info host cases (including the final byte,
+partial bounds and duplicate chosen node), 15 FDT and nine boot ABI
+cases passed. The four wrapper tests and two independent builds
+passed. The new staged v0 file is 278,528 bytes, SHA-256
+`1a17fd0e7be17582f20e754181ea1e5b6620eb66aa547f86a3d30f78294b3cf8`.
+The earlier 6014f1b8 package was superseded before any handset launch.
+The USB guest selected that hash for the handoff 54 checks. The transport
+preflight returned `MILESTONE package and transport verified, Android active`.
+No user approval was consumed and no restart was requested.
+
+The same [QEMU commands](../../tools/nitrogen_probe/README.md#ram-only-kernel-checks)
+with the new loader passed all nine raw cases including HVC return
+at 12.08 s, tick acknowledgement at 18.10 s and forced timeout
+return at 30.12 s (serial log SHA-256
+`71a82f671f556ba18628e261edec56764d7a30a072726b8a38af0da2c312b9af`).
+The packaged SMC check with `--guard` reached the pre-SMC breakpoint
+at the four safe placements above in 12.06, 12.81, 12.77 and 12.80 s.
+A one-page overlap stopped at loader reset again (GDB log SHA-256
+`3ac9ab5acd6486eb94b67886e9670634566f86b897849f6e0222196c73d195c8`).
+These are virtual tests. The review request for the new package is
+786caa524 on internal-dev-messages.
+
+### Card check before the first kernel jump, 2026-12-22 UTC
+
+At 12:49:41, with MIUI V12.0.1.0.QEDMIXM still running, ADB
+reported the same public microSD volume identifier as the backup.
+Running `find . -type f -exec sha256sum {} +` at its mount returned
+1,999 paths. Comparing the entire path-to-digest map with the record
+after RAM probe 49 on 2026-12-20 at 07:45:05 gave zero new, missing
+or changed paths. The local summary SHA-256 is
+`68bb59512ac6306b035e2af64f534e10525382346dd6cb2d56b1fa3a4c77c4b2`.
+The observation covers files accessible on that volume through ADB.
+It says nothing about deleted data or private Android app storage.
+No reboot or partition write was requested.
+
+### Simulated firmware ramdisk placement, 2026-12-22 UTC
+
+On 21c2057b7, the command below ran ten QEMU cases on the same
+`1a17fd0e…` package as the USB guest. The command compares the
+original image and tree before editing only a disposable copy of
+the tree passed in x0.
+
+```sh
+python3 -B tools/nitrogen_probe/test_ram_handset.py "$out/milestone-reset.elf" \
+  --package "$out/bounds/milestone54.img" --guard --initrd-guard
+```
+
+The three original placements and the two WLAN boundary checks
+passed. In the five new cases the Image was at 0x80201000. With
+the 4 KiB ramdisk just beyond the Image, both 32-bit and 64-bit
+bounds reached the pre-IRQ milestone, stopping before SMC at
+13.56 and 13.00 seconds of host time respectively. Starting the
+ramdisk one byte earlier in either encoding reached loader reset
+before kernel entry. So did omitting the 64-bit end. The log SHA-256
+is `225108ea289f132d3faadb9eb83f794dd3c82a5ff85bdc75cdbdb540082f8fda`.
+All four package tests passed. These synthetic inputs do not establish
+the device's actual placement or its ability to return from MIND.
+
+### Handoff 55 before interrupts, 2026-12-23 UTC
+
+PRT/KRN review c78c45b25 identified two gaps in the earlier test.
+An exclusive operation on an allocator lock could run before Normal
+memory was established on the phone. Uncached writes by the loader
+could also leave a stale cache line visible after the transition.
+Neither failure was observed on hardware. On the branch at f1475f617
+the entry code establishes the early map before taking kernel locks,
+invalidates the Image after relocation and fills every BootInfo field.
+The Image must arrive clean to the point of coherency. This does not
+authorize the interrupt test on the handset.
+
+On LEG9, offline inspection with `dtc -I dtb -O dts` and a count of
+`reg` tuples by the parent cell widths found no raw interval intersecting
+[0x40000000, 0x80000000) in the selected MIUI tree (662 tuples, SHA-256
+`549885ab06856cd63c4717b85f77bf08eab1544f6898924a158905ebd273a9ad`)
+or the minimal appended tree (20 tuples, SHA-256
+`e740b8293726e9db0111502b36b45633c26479ed23fb456b65047c6ef304d805`).
+The counts include non-device nodes. The Android shell could not read
+the live FDT. This inventory cannot exclude undocumented mappings.
+
+The nine boot ABI, nine android_info and fifteen FDT host cases passed,
+as did the six return observer and four packaging tests. Two builds
+produced the same 278,528-byte Android v0 payload, SHA-256
+`f952b03b005b5880da4fd4d38c5fc2df8a71f331df007a15dab1853bd174fd09`.
+The [RAM tests](../../tools/nitrogen_probe/README.md#ram-only-kernel-checks)
+on LEG9 QEMU 8.2.2 gave these results.
+
+- All nine raw cases passed. The pre-IRQ, timer and stuck-return paths
+  took 12.64, 18.85 and 30.44 seconds of host time. The forced ordinary
+  GIC timeout reached panic and PSCI fallback in 0.83 s. An initial
+  check wrongly treated `INIT STARTED` as execution. The kernel queues
+  init before controller setup. The corrected check requires the panic
+  and forbids the RAM task's own marker. Log SHA-256
+  `001f47831952a594fa4d13cd48df309d917baf259a741ec7c53faa8ad5089986`.
+- With `--package`, `--guard` and `--initrd-guard`, six safe cases
+  reached the breakpoint before SMC. The WLAN overlap, both one-byte
+  initrd overlaps and the missing end triggered reset before entry.
+  Log SHA-256
+  `0494a57721b52c9b7ad0acbb24666f259ce62db0acf0814adf4545441a96c774`.
+- The virt entry control reached trial expiry and PSCI reset. Log SHA-256
+  `2328178f16130e0cb02e2739835d0ef08096a316b3cd7f327e78dad9f25fd436`.
+  These virtual runs cannot establish physical cache behaviour.
+
+The handset preflight compared each mounted public microSD file by
+relative path and SHA-256. All 1,999 previous files matched. Nine new
+Android/data files (1,210,328 bytes) were copied and checked separately.
+The resulting 2,008-file comparison summary has SHA-256
+`eea574a62fec6fd23a913712e1c7b8423c720e0283c5dd3870647b2bf1fbc2fe`.
+The first application request timed out while Android showed the lock
+screen. No bootloader command followed that request.
+
+### Physical return from the pre-IRQ package, 2026-12-23 UTC
+
+On the same MIUI handset and USB 2 hub, the unlocked MIND Core
+launcher at 18:33 UTC requested one operation. The operator confirmed
+it locally. The host window check at edb5abda8 had rejected the
+keyguard. The nine host launcher tests passed. The isolated FASTBOOT
+guest identified nitrogen, sent the 278,528-byte package above with
+`fastboot boot` and received OKAY for both transfer and boot. Its
+`GUEST SENT` time was 18:34:10.242 UTC. Guest log SHA-256
+`fd92d86f506b28377343fef6e2f0815cd6548cb2a2a08d30273e407540aea404`.
+
+MIUI appeared on the external camera. Android returned automatically
+on one new boot. The [observer](../../tools/nitrogen_probe/README.md#read-the-android-return-time)
+measured a median 16.371 s to the estimated Android kernel start
+(16.346–16.411 s over seven samples, maximum ADB round trip 0.410 s).
+Both boot reason properties read `bootloader`. Result SHA-256
+`498d691ff328cb7c4f0e46847b39a2c686b380bf5f5ef5f314502e6feb534077`.
+
+This interval is consistent with the 12 s pre-IRQ delay plus a
+firmware restart. The camera saw MIUI after the return. No trace
+identifies the instruction that reset the device. An intervening
+watchdog or another path with similar timing cannot be excluded.
+This trial provides no evidence of GIC setup, timer delivery, init
+execution, a MIND desktop or native microSD access on nitrogen.
+
+After Android remounted its public card volume, the same ADB
+`find . -type f -exec sha256sum {} +` comparison found 2,008 files,
+zero added, missing or changed. Summary SHA-256
+`a672ec2f463266b9f8466ddd8151b2ddbfccac8b40681b017e4aab65e64d2775`.
+The comparison covers accessible file contents and paths only.
+No partition was flashed. Android remains the default. The next step was separately reviewed in c24efa98e.
+
+### Timer return criteria recorded before the physical trial, 2026-12-23 UTC
+
+PRT and KRN reviewed the first return in c24efa98e and allowed one
+RAM-only timer run. The kernel at f1475f617 with `milestone-gic` and the
+unchanged SMC front end produced two identical Android v0 packages,
+278,528 bytes, SHA-256
+`34d953a1bb9f3efb792e88fedc69964975fe8111b89192a00f191d1a555e88f1`.
+The competing explanations below use the same GUEST SENT to Android
+kernel start observer. Earlier 24 s and 18 s controls returned in
+28.143 s and 22.527 s. Allow 4.1–4.6 s for firmware.
+
+| Kernel delay | Observed path if timing agrees | Expected interval in seconds |
+|---|---|---|
+| 18 s | Timer PPI acknowledged by polling | 22.1–22.6 |
+| 24 s | No tick in 100 ms | 28.1–28.6 |
+| 30 s | GICD disable wait | 34.1–34.6 |
+| 36 s | GICD ARE_NS RWP wait | 40.1–40.6 |
+| 42 s | GICD ARE_NS readback | 46.1–46.6 |
+| 48 s | GICD group enable wait | 52.1–52.6 |
+| 54 s | GICR_WAKER | 58.1–58.6 |
+| 60 s | GICR_ISENABLER0 readback | 64.1–64.6 |
+
+Another return near 16.4 s calls the pre-IRQ timing inference into
+question. Keep any other result unexplained. Never round to the nearest
+interval. After 90 s without a return, record a hang and recover with
+Power. No retry. The CPU polls while interrupts are masked. This cannot
+establish vector delivery, execution of init or operation of another CPU.
+
+### Handset package checks, 2026-12-23 UTC
+
+The APK from 82159feb8 (version 3, SHA-256
+`af38d2990d7e0a0e2641e2c83a9967bf940e5b7498438fa8169b523edd950478`)
+was installed through ADB. All 11 cases in
+`tools/nitrogen_probe/once/test_confirm.py` passed. Only a phone
+confirmation for the chosen mode admits that trial. The renewed card
+inventory still matched all 2,008 public files.
+
+On LEG9 the packaged pre-IRQ and timer Images were checked with
+`test_ram_handset.py --package IMAGE --guard --initrd-guard`, adding
+`--timer` only to the second run. Test cec45967c wrongly read x0
+as an argument on the single-delay build. At offset 0x46c5c its ELF
+loads 12 into w8 directly. The observed x0 value 80 was unrelated.
+At 4a4e40c56 both runs time the actual interval between reaching the
+milestone function and reaching the reset instruction. The timer
+test also checks the delay argument and the tick counter.
+
+- Pre-IRQ, 10 cases, log SHA-256
+  `c52e9f62351f1cef2d89985c828fa646e9d3f088a41c57e0bfaf5283b1150eb8`.
+- Timer, 11 cases, log SHA-256
+  `e5342350ebe57518dc35bf3c5297331da8252ee4613bac6f29a7e17aece1d2b9`.
+  Six admitted cases waited 18.003–18.011 s. One wait with RWP held
+  high selected 30 s with no tick. Four invalid layouts stopped at
+  the loader before kernel entry.
+
+At the start of interrupt setup GDB replaces the verified board's
+distributor and redistributor addresses and PPI 19 with virt's
+addresses and PPI 27. The negative case substitutes a fixed busy
+bit in guest RAM for the first distributor read. No evidence of
+a physical timer acknowledgement follows from this simulation.
+
+### Physical timer return on nitrogen, 2026-12-23 UTC
+
+On LEG9 the USB/IP list in the transport preflight initially returned
+`no exportable devices found`. The unrelated POCO was unplugged and
+the Mi Max 3 was still in Android, with only its FASTBOOT identity
+bound. A valid empty list is possible. The check accepted the exact
+empty-list response from the configured server as well as an export
+listing. A timeout or an error still stops the run. The actual attach,
+serial, product, unlock, package and owner checks were unchanged.
+
+The owner confirmed the timer action in the Android app. The USB 2.0
+hub and guest matched the bound FASTBOOT device on 11-4. The guest
+reported `nitrogen`, unlocked, and one successful RAM boot. The
+278,528-byte image matched the preflight digest above. No partition
+was flashed. GUEST SENT was at 20:12:11.047 UTC. The camera saw MIUI
+at about +38 s. Android reported a new boot and `sys.boot_completed=1`
+by 20:13:05 UTC. Both Android and firmware reasons read `bootloader`.
+
+Seven observations estimated Android kernel start **22.394 s** after
+GUEST SENT (range 22.376–22.432 s, maximum round trip 0.412 s).
+This falls within the predeclared 22.1–22.6 s interval for the
+polling path that acknowledges PPI 19 with interrupts masked. The
+other paths and the 16.371 s pre-IRQ return have different timings.
+This is indirect evidence. No register trace identified the reset
+site. Vector delivery, a second CPU, a task, the display and native
+microSD access were outside this test.
+
+Two post-return ADB inventories of the public card found all 2,008
+original paths with matching SHA-256. Both strict comparisons failed
+on additions only. Two new files under `Android/` with suffix `.temp`
+had the SHA-256 of zero bytes. Their writer was not established. They
+were left in place. The comparison does not cover other partitions.
+
+| Private evidence on LEG9 | SHA-256 |
+|---|---|
+| Guest timer log | `c4b25b23f09e57f02b8e9aef37cf65f46edd41009e689a473b0756550c2a93a1` |
+| Observer summary | `6512417e79f32392161de3b768812dac521a0ae376c33156ca933d4f195bf38d` |
+| Each public-file count summary | `47fdc5c493a6732c06b316f9670a74e4f64545a380b18595bd59dc34c5cb2202` |
+
+### Firmware state and the first IRQ vector on nitrogen, 2026-12-24 UTC
+
+This is a RAM trial before scheduling. The earlier phone return timed
+a polled interrupt. It did not exercise exception entry or a second
+acknowledgement. PRT and KRN reviewed the vector probe in 271ce9704.
+A loader can leave the EL1 stack selector, the GICv3 end-of-interrupt
+mode or other private enables in a state the normal QEMU boot does
+not exercise.
+
+On LEG9, build the normal and milestone-vector targets as in
+[the probe instructions](../../tools/nitrogen_probe/README.md#timer-irqs-before-scheduling-100005-krn-0421).
+Both wrapped images below contain the original handset tree. The test
+checks those bytes before relocating the load in the VM. At controller
+entry it checks GICv3, GICD 0x17a00000, GICR 0x17b00000 and INTID 19
+before substituting virt's addresses and INTID 27. One CPU runs. The
+guest stops before the reset SMC. These runs do not exercise the actual
+handset interrupt controller.
+
+- The original package at 415093434 passed 14 QEMU checks with ordinary
+  firmware state. SHA-256 of package and test log, respectively,
+  `5b6ddad9ac4edb8da31f4b3ebd4d66acb6140ea001cd6b6ce5f57114daf0ec80`
+  and `1dab2a9bbd02031eda842a2778c01eda2022846950bfcba4f8420cf53551cc80`.
+- At d32731168, entry from EL1 preserves the caller's SP while selecting
+  SP_EL1. GICv3 masks private interrupts other than the required SGIs
+  and timer, waits on GICR_CTLR.RWP before writing IGROUPR0 and selects
+  combined priority drop and deactivation. The budget recount at
+  3ef362aba adds six privileged lines. Two local wraps of the revised
+  kernel produced the same 172032 bytes from the 36368384-byte Image.
+- The early debugger control using a register write did not reliably
+  stop the timer. Step guest instructions, check their effect, restore
+  the original instruction, PC and scratch registers. A persistent
+  breakpoint at interrupts::init stopped two controls again before
+  the guest initialized its GIC. The one-shot breakpoint at 57057e574
+  replaces it. The comparison below uses only the corrected harness.
+
+| State injected separately with IRQs masked | Old package | Corrected package |
+|---|---|---|
+| SP_EL0 selected at Image entry | No return within 38 s | 15.006 s |
+| ICC_CTLR_EL1.EOImode set before init | 21.007 s, partial return branch | 15.006 s |
+| PPI 30 enabled and physical timer already expired | No return within 38 s | 15.006 s |
+
+Both timeouts reached the vector probe. Their end state beyond the
+deadline is unknown. A delay of 15 s requires ten separate observations
+by the resumed loop. All 17 checks passed on the corrected package
+with `--vector --guard --initrd-guard`. They include three placements,
+the three inherited states, a stalled distributor (30.003 s), no tick
+(24.019 s), a single tick (21.024 s), an undefined instruction
+(66.006 s), both sides of the WLAN bound and five initrd bounds.
+All four invalid placements reset before entering the kernel.
+The valid paths stopped with DAIF masked. SHA-256 on LEG9
+
+- New v0 package `b1ec184f0c2a15f273fd99c9eb68fae9788661f1cdb19e60cc434f9f887d7b15`
+- Test log `f680e262c1b1f2832c7250976b5fdcf394676e2ac63b1823324720bf343df953`
+- Installed Android launcher v4 `512d066ebe26134241360fec8aa6424df9134ada6e614624046c076e3199b650`
+
+PRT and KRN agreed in 666fc950b to one owner-confirmed RAM run of
+the new hash. The v4 application requires the distinct vector action
+in the foreground. The checked bench transport still starts in Android.
+No flash or change to its default boot is part of the trial.
+
+Before the physical run, compare seven samples of Android return time
+against the following fixed windows. All times are seconds after the
+guest reports SENT, with the same indirect timing method as above.
+Windows in the GIC row apply individually to the six delays, not to
+the gaps between them. An out-of-window result is unexplained.
+
+| Return | Interpretation |
+|---|---|
+| 19.1–19.6 | Ten returns through the vector |
+| 25.1–25.6 | One to nine returns |
+| 28.1–28.6 | No returns |
+| 30, 36, 42, 48, 54 or 60 plus 4.1–4.6 | GIC wait, including redistributor disable RWP at 60 |
+| 70.1–71.6 | Other exception, timed from the exception itself |
+| None in 100 s | Recover with Power, no second attempt |
+
+### Physical vector trial on nitrogen, 2026-12-24 UTC
+
+The owner confirmed the v4 launcher in the foreground. The guest sent
+the reviewed b1ec184f image at 04:26:12.449 UTC. Android returned on
+its own and reported a new boot ID and completion by 04:27:11 UTC.
+Both boot reasons were `bootloader`. The seven samples from
+`return_timing.py` gave a median of 19.611 s, range 19.582 to 19.632,
+maximum ADB round trip 0.437 s. The median exceeded 19.6 by 0.011 s.
+This result is **unexplained** under the original windows. Even though
+the other programmed delays are at least 21 s, there is no measured
+reset site. An independent reset cannot be ruled out.
+
+An initial comparison against the older 1,999-file list found 11
+additional files, none missing or changed. A second full read used
+the latest pre-trial inventory of 2,008 files and the two previously
+observed empty temporary files. The names and SHA-256 of all 2,010
+public card files matched exactly. This says nothing about raw sectors
+or private Android storage. No card write or flash command was issued.
+
+| Private evidence on LEG9 | SHA-256 |
+|---|---|
+| Guest boot log | `4a30dbc587b2319b924115fe6485d20160e6158b656e0e825241192983c6dcc9` |
+| Timing summary | `d8b082a57e617682f80e224cc4ee95fab5f4633b8c9e42120772897e2f60aab6` |
+| File counts against the timer inventory | `5ddb277e8a4e1ecea2355cc80d3c2bf1df108c00f1630b032f1fa1b1a62a00fc` |
+
+### Shifted vector control, fixed before a second package
+
+In 193046cdc, PRT and KRN reported restart offsets from 3.611 to
+5.816 s over 25 earlier observations. Some include time spent by
+the probe before starting its delay. The new check changes only
+the ten-return delay from 15 to 27 s. Match the median of seven
+samples to these windows in seconds after SENT for this new image.
+
+| Window | Interpretation |
+|---|---|
+| 24.5–26.9 | One to nine returns |
+| 27.5–29.9 | Zero returns |
+| 30.5–32.9 | Ten returns |
+| 33.5–35.9 plus 0, 6, 12, 18, 24 or 30 | GIC wait |
+| 69.5–72.9 | Other exception |
+| Near 19.6 | Earlier than every programmed delay, investigate an independent reset |
+| Other | Unexplained |
+| No return within 100 s | Power recovery, no repeat |
+
+One foreground-confirmed RAM run requires the exact wrapped package
+to pass all 17 checks, the one-line kernel diff against 57057e574
+and publication of the two hashes to PRT and KRN first.
+
+### Shifted vector control on nitrogen (2026-12-24 UTC)
+
+On 7e161518c the guest sent the RAM image once at 04:41:33.092 UTC,
+after the maintainer confirmed in Android. The earlier unconfirmed
+window expired without a jump. The same package passed all 17 QEMU
+cases. Hashes were sent before the run in 8e7ed6040, reviewed in
+a670c20a4. The handset returned without assistance. ADB reported a
+new boot ID and both boot reasons were `bootloader`.
+
+Seven estimates from `return_timing.py` gave **31.350 s** (31.321 to
+31.362 s, maximum round trip 0.437 s). The median lies in the agreed
+30.5 to 32.9 s window. Moving the ten-return delay by 12 s moved
+the median by 11.739 s. This is indirect evidence of ten timer
+interrupts and returns on this payload. The first result remains
+outside its original window. No EL0 task, storage or display was
+tested by this probe. Android remains the default. Rechecking the
+public card inventory by path and SHA-256 found all 2,010 files,
+zero added, missing or changed.
+
+SHA-256 for this run, reported to PRT and KRN in 8aa0fbd59
+
+- Package `ad1e9e25b4115cdd0a54d1b1ea3c21307f884fe6fce55c74650ad29ae95226ab`
+- QEMU cases `70dc6081d015e7ff447025687d22a8b2ce49f9b4fe25e0f873322ef6b140d02d`
+- Transport `27b0996c7f699bf05beaf3a368c620e5c55d5174accd75586e6a2e71a092507b`
+- Timing `bcd8cda62b24b7b6fd0e9758f65259abab359fcd61867a6c8a113b4d7276235e`
+
+### First RAM task on the emulated handset (2026-12-24 UTC)
+
+On LEG9 the 425,984-byte Android v0 package from ada7e1ae8
+reproduced byte for byte. The [RAM controls](../../tools/nitrogen_probe/README.md#first-el0-task-on-nitrogen-100005-mob-0083)
+used this package in QEMU. They stopped before the reset SMC.
+Twenty cases passed in three batches, including placement, both
+initrd cell widths, boundary rejection and inherited CPU state.
+One CPU entered EL0. The task read STAT, checked the two 16 MiB
+regions and a growing tick, then checked 100 waits of 100 ms and
+the remaining waits against CLOCK and the raw counter. No persistent
+slot was written. The trial deadline was 57 s.
+
+The fixed windows below are seconds measured from guest SENT to
+the estimated Android boot origin on the handset, per PRT and KRN
+a670c20a4 and 5b7fee913. They are distinct from the emulator's
+debugger measurements. Other results are unexplained. Never adjust
+a window after a run.
+
+| Condition | Draft QEMU seconds | Fixed handset window |
+|---|---:|---:|
+| Forced GIC wait failure or EL0 undefined instruction | 0.015 or 0.009 | 3.5 to 8 |
+| Invalid STAT memory figure | 33.022 | 36.5 to 38.9 |
+| Checked waits through restart request | 39.030 | 42.5 to 44.9 |
+| No tick before the first sleep | 45.060 | 48.5 to 50.9 |
+| WAIT shortened to 1 ms | 51.026 | 54.5 to 56.9 |
+| REBOOT refused, trial restart | 57.024 | 60.5 to 62.9 |
+| Timer PPI disabled after the first WAIT | Still in idle at 100.10 | Power recovery at 100 |
+
+The last control demonstrates a limit of the timer-backed restart.
+After PPI 27 was disabled with readback, execution reached a second
+WAIT and an unmasked EL1 WFI. Neither the wake breakpoint nor the
+reset breakpoints fired. There is no independent watchdog here.
+
+SHA-256 for the draft
+
+- Package `e01bc6a8e777261eadde883593ed1d7303a3b6e5f6d04b5a7fd2fbbb0c79a38f`
+- QEMU logs `d783d56be719771dd4d3481eb591f45aa9560cbec01c7ed4d950a4b56d1a163f`
+- Launcher v5 at 29734baeb `3fc7d7e48f7d988bfbaf2986c18d9c8fe658582041d392e0d2535c86a566e3c5`
+
+PRT and KRN accepted this draft for development. A physical attempt
+requires main after 000-KRN-0431, then tested 000-KRN-0436, a new
+package with all controls, review of that hash and an on-screen
+confirmation. The draft has no clearance to run on the handset.
+
+### Round 260 RAM init candidate (2026-12-25 UTC)
+
+At 87e8f5693, including 2fd2bf8b1, the ordinary kernel and RAM
+task use handoff 57 and syscall ABI 57. On LEG9, packing the
+487,424-byte Android v0 image twice gave identical bytes. The
+launcher installed over v4 with the same signer is v5 from the
+draft above. The transport check ended in Android before arming a
+button. The package has no storage driver or slot confirmation.
+
+The 20 cases in `tools/nitrogen_probe/test_ram_init.py` ran on
+this exact package in QEMU with one CPU. In CASES order, the first
+five WAIT intervals were 39.015, 33.010, 45.026, 51.015 and 57.013 s.
+Forced kernel panic and an undefined instruction in EL0 took the
+short failure path. With PPI 27 disabled after the first WAIT, WFI
+still had not returned after 100.02 s. The placement, inherited CPU
+state and initrd cases passed. The package, timing and Android
+launcher suites passed 4, 6 and 13 tests respectively.
+
+| Local evidence | SHA-256 |
+|---|---|
+| Kernel ELF | `d6f7d0cf181525977ec322a3ee160d8027546cf5c4fe38e20adcbc042e886720` |
+| Android v0 package | `6dac28f41a16ce6d47dcbc017b9c706a7c8e13fce70c39efef2f58903e510bcd` |
+| Emulator logs concatenated in CASES order | `3c493d3094d71b6e29399789bf323f821ff52609551af644e5e108b043cd97a3` |
+
+PRT and KRN authorized one attempt for exactly this package in
+34d5dccac and reproduced it byte for byte in 4f70ddf02. The absolute
+path compiled into the Image matters. The LEG9 build used
+`$HOME/mind-wt/mi-vector27/tools/nitrogen_probe/ram_init.rs`.
+A build in a different directory matched the kernel ELF and the
+package size but its package digest differed.
+
+Before the run (7a85f6a88), retain the original UTC timing windows.
+The primary observation uses the median of seven host UTC midpoints
+minus Android uptime minus the UTC guest SENT time. The normal return
+window is 42.5 to 44.9 s. Separately record CLOCK_MONOTONIC_RAW when
+the single SENT line appears and around the same seven queries. Keep
+the polling interval and both results. Reject a late or duplicated
+SENT marker, a host reboot or inconsistent samples. A disagreement
+across a window boundary is unexplained. Do not assign a result from
+the secondary clock. See LNK 964eec5f9 on clock steps on LEG9.
+
+The preflight matched all 2,008 original public card files by path
+and SHA-256. Relative to the preceding 2,010-file inventory, two
+empty Android temporary files were gone and 55 Android files had
+appeared before this trial. No changed hash among common names.
+The new 2,063-file inventory stays private.
+
+### Physical RAM init return (2026-12-25 UTC)
+
+The owner tapped the v5 foreground prompt. The guest reported one
+SENT at 15:44:58.073 UTC for the 6dac28f4 package above. Android
+V12.0.1.0.QEDMIXM came back by 15:46:21 UTC. Seven consecutive
+`return_timing.py` queries reported one new boot ID, completed boot
+and `bootloader` for both reasons. No power recovery or second attempt.
+
+| Reference | Median (s) | Range (s) | Largest query RTT (s) |
+|---|---:|---:|---:|
+| Guest SENT, host UTC | 44.808 | 44.780–44.869 | 0.393 |
+| SENT observation, host CLOCK_MONOTONIC_RAW | 43.406 | 43.374–43.444 | 0.409 |
+
+The two measures used the same samples. The observation bracket
+was 5.538 ms. Elapsed UTC minus raw time varied from 1.355 to
+1.443 s. The UTC median is only 92 ms below the predeclared upper
+bound. Both clocks fall inside the original 42.5–44.9 s interval.
+The result is consistent with a one-CPU MIND kernel entering EL0,
+checking the timer across 39 s of waits and requesting restart.
+This is a timing inference. A different reset with the same delay
+cannot be excluded. There was no display trace or storage driver
+in this image. No conclusion for other CPUs or for autonomous boot.
+
+Android mounted the same public volume. A repeat of the read-only
+`find . -type f -exec sha256sum {} +` inventory on the card found
+all 2,063 paths and hashes unchanged, including the original 2,008.
+The Android installation remained bootable. No MIND image was
+written to internal storage or the card in this trial.
+
+- Private guest log SHA-256 `51eec03e58af9fce5a53c59e57193cb6abbc18254c2f12212383e57012b48da8`
+- Paired timing JSON SHA-256 `3c95f8ad67bf401da4d799efa1331899932dc3330ed4f57e12f5f1df3b389212`
+- Report to PRT and KRN on internal-dev-messages, c416003b6.
+
+After return, `wm size`, `wm density` and `dumpsys display`
+reported 1080 × 2160, 440 dpi and one 60 Hz mode in Android.
+`dumpsys SurfaceFlinger --display-id` returned no identification
+data. The ADB shell could see the fb0 symlink but access to
+`/sys/class/graphics/fb0/name` was denied. These observations do
+not identify an inherited plane, format, stride or physical address
+at MIND entry. Do not write into the display reservation on that
+basis.
+
+PRT and KRN accepted this indirect observation in 03331fe3f.
+For subsequent trials use CLOCK_MONOTONIC_RAW as the primary
+clock and UTC as the cross-check. Keep the same delay plus
+3.5 to 5.9 s windows. The recorded 2026-12-24 and 2026-12-25
+results retain their original primary clock.
+
+The [v2 host observer](../../tools/nitrogen_probe/README.md#read-the-android-return-time)
+pairs seven uptime readings across both clocks. A synthetic 1.4 s
+wall-clock shift between send and return gives a raw median of
+43.395 s and UTC 44.800 s with a 5 ms polling bracket
+(`python3 -B tools/nitrogen_probe/test_return_timing.py`). This is a
+host fixture for the next observation, not another handset run.
+
+### Previous console on stock Android, 2026-12-25
+
+[100005-PRT-0025](../../issues/100005-PRT-0025-a-log-that-outlives-the-restart-on-nitrogen.md).
+On the same nitrogen V12.0.1.0.QEDMIXM boot that followed the 39 s
+trial, ADB shell returned the following without elevated privileges.
+
+| Check | Observation |
+|---|---|
+| `ls -1 /proc/device-tree/reserved-memory` | 14 names as in the selected tree above (SHA-256 `549885ab…`). No ramoops node. The 1 MiB `buffer_region@94e00000` is a removed DMA pool, not evidence for the console. |
+| `ls -l /sys/bus/platform/drivers/ramoops/ramoops.0` | Bound to `devices/platform/ramoops.0`, no `of_node` there. |
+| `grep pstore /proc/mounts` and `ls /sys/fs/pstore` | Mounted, listing denied. `/proc/last_kmsg` was absent. |
+| `cat /proc/cmdline` and `cat /sys/module/ramoops/parameters/mem_size` | Neither readable by this shell. |
+
+The stock boot image (SHA-256
+`12430f5771edfc9c9bc89ee84e53db6ff1cd56fac7f6be8c782e996d37430f14`)
+does not name ramoops in its Android header. Inflate the first kernel
+gzip member (Image SHA-256
+`ec11d9330ada208038d4682063ae23900b049f47ad10bd5e69cb8f3dd0d8034c`,
+Linux 4.4.192-perf-g6859189), then the gzip data between the IKCONFIG
+markers `IKCFG_ST` and `IKCFG_ED`. The embedded command line has
+`ramoops_memreserve=4M` with `CONFIG_CMDLINE_EXTEND=y`. PSTORE,
+PSTORE_CONSOLE, PSTORE_PMSG and PSTORE_RAM are built in.
+
+The [MiCode implementation](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dc8e417a8d54d8c0893f19b97fb448d2a72b058d/fs/pstore/ram.c#L781-L822)
+(Linux, GPL-2.0) registers a platform device in code. Its parameter
+handler would reserve 4 MiB at 0xb0000000, split equally between the
+console and pmsg at 0xb0200000, with zero ECC. This explains how a
+bound driver could coexist with no node. It does not establish the
+address on the running handset or survival over a reset.
+
+The owner allowed one local `adb -s "$serial" bugreport "$private/one.zip"`
+at 17:12 UTC. Comparing the hash of `/proc/sys/kernel/random/boot_id`
+before and after matched the saved Android return. There was no
+LAST KMSG section heading in the main text in the checked formats.
+The ZIP directory contained exactly one separate previous-console
+name matching last_kmsg or console-ramoops with an optional numeric
+suffix. The checker missed the standalone member, and both the local
+copy and the handset's matching archive and dumpstate log were deleted
+without reading its contents. File metadata alone cannot establish
+that the console has bytes, which boot they belong to, or the physical
+layout. Do not infer that RAM was cleared. A later check must handle
+a standalone member before looking for an inline section. No private
+report or console bytes are retained. No address is enabled for writing.
+
+For a future authorized console, compare the early reservation with
+the driver attachment in the same member. The cited Xiaomi source at
+lines 781–813 logs the base and total size, then the record and ftrace
+sizes. Its static platform data leaves those two sizes zero. The
+attachment at lines 694–696 supplies the ECC values. The offline
+reader records whether these observations agree in order. Missing
+early text, duplicate records and conflicting values cannot establish
+agreement. These are source expectations and synthetic cases only.
+
+### Boot display cross-check, 2026-12-25
+
+On the stock nitrogen tree at index 56 (SHA-256 `549885ab…` above),
+use `fdtget -tx selected.dtb NODE PROPERTY`. Paths starting with
+`MDP` below are relative to `/soc/qcom,mdss_mdp@c900000`.
+
+| Node | Property | Hex cells |
+|---|---|---|
+| `/soc/qcom,mdss_dsi@0/qcom,mdss_dsi_ctrl0@c994000` | `qcom,dsi-pref-prim-pan` | 281 |
+| `MDP/qcom,mdss_dsi_tianma_fhd_ili7807d_video` | `phandle` | 281 |
+| Same panel | `qcom,mdss-dsi-panel-width`, `-height`, `-framerate` and `qcom,mdss-dsi-bpp` | 438, 870, 3c, 18 |
+| `MDP/qcom,mdss_fb_primary/qcom,cont-splash-memory` | `linux,contiguous-region` | 266 |
+| `/reserved-memory/splash_region@9d400000` | `phandle`, `reg` | 266, 0 9d400000 0 23ff000 |
+| MDP | `reg` | c900000 90000 c9b0000 1040 |
+| MDP | `qcom,mdss-pipe-vig-off`, `qcom,mdss-pipe-dma-off` | 5000 7000, 25000 27000 29000 |
+
+`fdtget -l selected.dtb /chosen` returned no children. The only
+properties listed by `-p` were `stdout-path` and `bootargs`.
+The preferred mode matches the Android dimensions and refresh rate.
+The panel's 24 bits per pixel do not specify the boot buffer's
+storage format, pitch, active pipe, clock state or address translation.
+
+In the same Android boot after the 39 s trial, read-only shell tests
+saw the controller, splash and continuous-memory directories under
+`/proc/device-tree`. Reads of the twelve properties above were
+unavailable. Even `stat` returned permission denied for the preferred
+panel and splash range, and for `stride`, `bits_per_pixel` and
+`virtual_size` under `/sys/class/graphics/fb0`. The local aggregate
+comparison has SHA-256
+`aaf1ce7e008d3b2648988f539feace52d3fd80e29b1c38fb744c41704ffc7e57`.
+No MMIO, display memory write, reboot or new Android report was used.
+A future probe needs evidence from the live handoff before using a
+plane. Keep the clock and overlap checks in 100005-PRT-0025.

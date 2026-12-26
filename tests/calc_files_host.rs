@@ -5,6 +5,10 @@
 extern crate alloc;
 #[path = "../calc/src/book.rs"]
 mod book;
+#[path = "../calc/src/column.rs"]
+mod column;
+#[path = "../calc/src/chart.rs"]
+mod chart;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../calc/src/csv.rs"]
@@ -21,6 +25,8 @@ mod dates;
 mod deflate;
 #[path = "../calc/src/eval.rs"]
 mod eval;
+#[path = "../calc/src/files.rs"]
+mod files;
 #[path = "../calc/src/filters.rs"]
 mod filters;
 #[path = "../calc/src/format.rs"]
@@ -41,10 +47,14 @@ mod inflate;
 mod number_styles;
 #[path = "../calc/src/ods.rs"]
 mod ods;
+#[path = "../calc/src/ods_charts.rs"]
+mod ods_charts;
 #[path = "../calc/src/package.rs"]
 mod package;
 #[path = "../calc/src/xlsx.rs"]
 mod xlsx;
+#[path = "../calc/src/xlsx_charts.rs"]
+mod xlsx_charts;
 #[path = "../calc/src/xlsx_filters.rs"]
 mod xlsx_filters;
 #[path = "../calc/src/xlsx_rules.rs"]
@@ -55,6 +65,8 @@ mod xlsx_styles;
 mod xlsx_tables;
 #[path = "../calc/src/value.rs"]
 mod value;
+#[path = "../calc/src/wire.rs"]
+mod wire;
 #[path = "../libmind/src/xml.rs"]
 mod xml;
 #[path = "../libmind/src/zip.rs"]
@@ -181,10 +193,14 @@ fn a_file_of_libreoffice() {
     let look = &book.sheet(0).unwrap().look;
     assert_eq!((look.width(0), look.width(2), look.hidden.iter().copied().collect::<Vec<_>>()), (22, 0, vec![6]));
     assert_eq!(book.named("total"), Ok(Area { sheet: 0, columns: (3, 3), rows: (1, 2) }));
+    let charts = &book.sheet(0).unwrap().look.charts;
+    assert_eq!(charts.iter().map(|chart| (chart.kind, chart.table().map(|table| table.cells))).collect::<Vec<_>>(), [(chart::Kind::Columns, Some(Area { sheet: 0, columns: (1, 1), rows: (0, 2) }))]);
     // Said, not passed over.
-    for what in ["notes", "merged cells", "charts, pictures and shapes", "formulas calc cannot read, kept as their values", "values of formulas with functions calc has not"] { assert!(left.iter().any(|(other, _)| *other == what), "{what}: {left:?}"); }
+    for what in ["notes", "merged cells", "formulas calc cannot read, kept as their values", "values of formulas with functions calc has not"] { assert!(left.iter().any(|(other, _)| other == what), "{what}: {left:?}"); }
     book.compute();
 }
+
+fn told(left: &package::Left) -> Vec<(&str, usize)> { left.iter().map(|(what, count)| (&**what, *count)).collect() }
 
 fn sample(locale: Locale) -> Book {
     let mut book = Book::new("Main", locale);
@@ -255,7 +271,7 @@ fn our_workbook_is_read_as_the_same_book() {
         if let Ok(directory) = std::env::var("MIND_WRITE") { std::fs::write(format!("{directory}/ours-{}.xlsx", locale.russian), &bytes).unwrap(); }
         assert!(xlsx::is(&bytes) && !xlsx::is(&ods::write(&book, at("A1"), None)));
         let opened = xlsx::read(&bytes, locale).unwrap();
-        assert_eq!(opened.left, [("values of formulas with functions calc has not", 1)]);
+        assert_eq!(told(&opened.left), [("values of formulas with functions calc has not", 1)]);
         assert_eq!(opened.at, on(1, "C7"));
         same_books(&book, &opened.book);
         let again = xlsx::write(&opened.book, opened.at, Default::default(), Some(((2026, 12, 24), 47_000)));
@@ -292,7 +308,7 @@ fn our_file_is_read_as_the_same_book() {
         assert_eq!(&bytes[30..38], b"mimetype");
         assert_eq!(&bytes[38..38 + ods::KIND.len()], ods::KIND.as_bytes());
         let opened = ods::read(&bytes, locale).unwrap();
-        assert_eq!(opened.left, [("values of formulas with functions calc has not", 1)]);
+        assert_eq!(told(&opened.left), [("values of formulas with functions calc has not", 1)]);
         assert_eq!(opened.at, on(1, "C7"));
         same_books(&book, &opened.book);
         // Written and read again, it is the same file but for its styles' numbers, which are given as they are met.
@@ -364,7 +380,7 @@ fn looks_of_lines_there_and_back() {
     for (before, columns, rows, cells, lined) in [(1, 30, 300, 9000, 0), (1, 30, 400, 0, 0), (1, COLUMNS - 1, 100, 100, 100), (1, COLUMNS - 1, 9000, 9000, 9000), (1, COLUMNS - 1, 20_000, 0, 0), (0, COLUMNS, ROWS, 0, ROWS), (5000, 2, 20_000, 0, 0)] {
         let opened = ods::read(&sheet(before, columns, rows), PLAIN).unwrap();
         assert_eq!((opened.book.cells(), opened.book.sheet(0).unwrap().look.rows.used()), (cells, lined), "{before} {columns} {rows}");
-        assert_eq!(opened.left, if cells == 0 && lined == 0 { vec![("looks of many empty cells", 1)] } else { vec![] }, "{before} {columns} {rows}");
+        assert_eq!(told(&opened.left), if cells == 0 && lined == 0 { vec![("looks of many empty cells", 1)] } else { vec![] }, "{before} {columns} {rows}");
         let ground = |at: At| opened.book.style(at).face.ground;
         if lined > 0 || cells > 0 { assert_eq!((ground(at("AC2")), ground(At { sheet: 0, column: 0, row: 1 })), (Some(0xFFFF00), (before == 0).then_some(0xFFFF00))); }
     }
@@ -379,9 +395,10 @@ fn looks_of_libreoffice() {
         ("F2", "on light blue"), ("A8", "on light green"),
     ] { assert_eq!(book.style(at(cell)).face.in_words(), look, "{cell}"); }
     assert_eq!((book.shown(at("D2")).0.as_str(), book.face(0)), ("1234.50", &Face::default()));
-    let lines = |cell: &str| cell_styles::borders(&book.style(at(cell)).face, &book.usual);
-    assert_eq!([lines("B3"), lines("B4"), lines("B5")], [(false, false), (true, true), (true, false)]);
-    assert_eq!(cell_styles::kept_in_words(book.styles().iter().map(|style| &style.face)), ["fonts and sizes of letters", "lines above, below and across cells", "lines under, over and through texts", "texts over several lines of a cell", "turned texts", "texts high or in the middle of a row"]);
+    let lines = |cell: &str| cell_styles::lines_in_words(&book.style(at(cell)).face, &book.usual);
+    assert_eq!([lines("B3"), lines("B4"), lines("B5")], ["", "lines around", "a line left"]);
+    assert_eq!(cell_styles::line_at(&book.style(at("B5")).face, &book.usual, cell_styles::Edge::Left), Some(cell_styles::Line { kind: cell_styles::Kind::Thin, colour: 0 }));
+    assert_eq!(cell_styles::kept_in_words(book.styles().iter().map(|style| &style.face)), ["fonts and sizes of letters", "lines under, over and through texts", "texts over several lines of a cell", "turned texts", "texts high or in the middle of a row"]);
     assert!(left.is_empty() && !book.sheet(0).unwrap().look.rules.is_empty(), "{left:?}");
     // Written, it has all of it still.
     let bytes = ods::write(&book, cursor, None);
@@ -400,6 +417,65 @@ fn looks_of_libreoffice() {
     let bytes = ods::write(&book, cursor, None);
     if let Ok(directory) = std::env::var("MIND_WRITE") { std::fs::write(format!("{directory}/usual.ods"), &bytes).unwrap(); }
     same_books(&book, &ods::read(&bytes, PLAIN).unwrap().book);
+}
+
+/// Lines set by hand (259-APP-0306) at any sides of cells, in both kinds of files: the same is read again, also where the
+/// usual cell has lines of its own.
+#[test]
+fn lines_there_and_back() {
+    use cell_styles::{line_at, lines_in_words, set_lines, Edge, EDGES, LINES_OFFERED};
+    for usual in [None, Some("0.74pt solid #112233")] {
+        let mut book = Book::new("Main", PLAIN);
+        if let Some(line) = usual { let mut kept = Vec::new(); set_lines(&mut kept, &Vec::new(), &[Edge::Above, Edge::Left], Some(line)); book.set_usual(Face::default(), kept); }
+        let offered: Vec<Option<String>> = LINES_OFFERED.iter().enumerate().map(|(index, (_, line))| Some(format!("{line} #{:06x}", index * 0x1F2A3B))).chain([None]).collect();
+        for (row, line) in offered.iter().enumerate() {
+            for some in 1..16u32 {
+                let edges: Vec<Edge> = EDGES.into_iter().enumerate().filter(|(index, _)| some & 1 << index != 0).map(|(_, edge)| edge).collect();
+                let mut face = Face { bold: some == 5, ..Face::default() };
+                set_lines(&mut face.kept, &book.usual, &edges, line.as_deref());
+                // A second one over a part of the first.
+                if some % 3 == 0 { set_lines(&mut face.kept, &book.usual, &[EDGES[row % 4]], offered[(row + 1) % 7].as_deref()); }
+                if face != Face::default() { look(&mut book, At { sheet: 0, column: some, row: row as u32 }, face); }
+            }
+        }
+        book.enter(at("A1"), "3").unwrap();
+        for (write, read) in KINDS {
+            let opened = read(&write(&book, at("A1")), PLAIN).unwrap();
+            assert!(opened.left.is_empty(), "{:?}", opened.left);
+            for row in 0..7 { for column in 0..16 {
+                let cell = At { sheet: 0, column, row };
+                let seen = |book: &Book| (EDGES.map(|edge| line_at(&book.style(cell).face, &book.usual, edge)), lines_in_words(&book.style(cell).face, &book.usual));
+                assert_eq!(seen(&book), seen(&opened.book), "{usual:?} {cell:?}: {:?} {:?}", book.style(cell).face.kept, opened.book.style(cell).face.kept);
+            } }
+            if usual.is_none() { same_books(&book, &opened.book); }
+        }
+    }
+    // The words for them, and one line for all sides where they are alike.
+    let mut kept = Vec::new();
+    let mut said = |edges: &[Edge], line: Option<&str>| { set_lines(&mut kept, &Vec::new(), edges, line); (lines_in_words(&Face { kept: kept.clone(), ..Face::default() }, &Vec::new()), kept.len()) };
+    let line = Some("0.74pt solid #000000");
+    assert_eq!([said(&[Edge::Below], line), said(&[Edge::Left, Edge::Above], line), said(&[Edge::Right], line), said(&[Edge::Below], None), said(&EDGES, None)], [("a line below", 1), ("lines above, below and left", 3), ("lines around", 1), ("lines above, left and right", 3), ("", 0)].map(|(words, count)| (String::from(words), count)));
+    // What files say of a line: in any order, without a width, with other words for it.
+    for (value, line) in [("#ff0000 solid 0.06pt", Some((cell_styles::Kind::Thin, 0xFF0000))), ("thick solid #00ff00", Some((cell_styles::Kind::Thick, 0x00FF00))), ("0.035cm solid #000000", Some((cell_styles::Kind::Thin, 0))), ("0.1in double #000000", Some((cell_styles::Kind::Double, 0))), ("2pt dashed #0000ff", Some((cell_styles::Kind::Broken, 0xFF))), ("0cm solid #000000", None), ("0pt solid #000000", None), ("none", None), ("hidden", None), ("", None), ("1pt solid #zz", Some((cell_styles::Kind::Thin, 0)))] {
+        assert_eq!(line_at(&Face { kept: vec![(0, value.into())], ..Face::default() }, &Vec::new(), Edge::Below).map(|line| (line.kind, line.colour)), line, "{value}");
+    }
+}
+
+/// A workbook's cell that says nothing of its place or its lines has none, whatever the usual cell of the book has.
+#[test]
+fn a_look_beside_an_unusual_one() {
+    let styles = r#"<styleSheet><fonts><font><u/><strike/></font><font/></fonts><fills><fill/></fills><borders><border><left style="thin"/><top style="double"/></border><border/><border><bottom style="thin"/></border></borders><cellXfs><xf><alignment wrapText="1" vertical="center" textRotation="45" indent="2" shrinkToFit="1"/></xf><xf fontId="1" borderId="1"/><xf fontId="1" borderId="2"/><xf/></cellXfs></styleSheet>"#;
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"><v>1</v></c><c r="C1" s="2"><v>1</v></c><c r="D1" s="3"><v>1</v></c></row></sheetData></worksheet>"#;
+    let book = xlsx::read(&workbook(&[sheet], "<sheets/>", &[("xl/styles.xml", styles)]), PLAIN).unwrap().book;
+    let has = |name: &str| {
+        let face = &book.style(at(name)).face;
+        let of = |name: &str| cell_styles::kept_of(&face.kept, name).or_else(|| cell_styles::kept_of(&book.usual, name)).unwrap_or("").to_string();
+        (cell_styles::lines_in_words(face, &book.usual), ["wrap-option", "vertical-align", "rotation-angle", "margin-left", "shrink-to-fit", "text-underline-style", "text-line-through-style"].map(of).join(" "))
+    };
+    assert_eq!(has("A1"), ("lines above and left".into(), "wrap middle 45 0.2086in true solid solid".into()));
+    assert_eq!(has("B1"), (String::new(), "no-wrap automatic 0 0in false none none".into()));
+    assert_eq!(has("C1"), ("a line below".into(), "no-wrap automatic 0 0in false none none".into()));
+    assert_eq!(has("D1"), ("lines above and left".into(), "no-wrap automatic 0 0in false solid solid".into()));
 }
 
 /// What a style says, from the style itself or those it is made from.
@@ -620,7 +696,7 @@ fn conditions_by_their_words() {
         ("cell-content-is-not-between(1;2,3)", rules::Test::Between(false, f("1"), f("3"))), ("is-true-formula(MOD([.A1];2)=1)", rules::Test::Formula(f("MOD([.A1];2)=1"))),
     ] {
         let (rules, left) = read(&map(words, " style:base-cell-address=\"a.A1\""), "");
-        if words.contains("1;2") { assert!(rules.is_empty() && left == [("formats by conditions", 1)], "{words} {rules:?} {left:?}"); continue; }
+        if words.contains("1;2") { assert!(rules.is_empty() && told(&left) == [("formats by conditions", 1)], "{words} {rules:?} {left:?}"); continue; }
         assert_eq!((rules, left), (vec![(places.clone(), test, Face { ink: Some(0xC00000), ..Face::default() })], vec![]), "{words}");
     }
     // Where LibreOffice's own are there too, these are what goes.
@@ -631,10 +707,10 @@ fn conditions_by_their_words() {
     let odd = ["<calcext:condition calcext:apply-style-name=\"red_one\" calcext:value=\"smells-of(1)\"/>", "<calcext:date-is calcext:style=\"red_one\" calcext:date=\"some-day\"/>", "<calcext:color-scale/>", "<calcext:color-scale><calcext:color-scale-entry calcext:type=\"minimum\"/></calcext:color-scale>",
         "<calcext:data-bar><calcext:formatting-entry calcext:type=\"number\" calcext:value=\"many\"/><calcext:formatting-entry calcext:type=\"maximum\"/></calcext:data-bar>", "<calcext:icon-set/>", "<calcext:condition calcext:apply-style-name=\"red_one\" calcext:value=\"&gt;1+\"/>"];
     let (rules, left) = read("", &own(&(odd.concat() + "<calcext:condition calcext:apply-style-name=\"nowhere\" calcext:value=\"duplicate\"/>")));
-    assert_eq!((rules, left), (vec![(vec![Area { sheet: 0, columns: (1, 2), rows: (1, 2) }], rules::Test::Repeated(true), Face::default())], vec![("formats by conditions", odd.len())]));
+    assert_eq!((rules, told(&left)), (vec![(vec![Area { sheet: 0, columns: (1, 2), rows: (1, 2) }], rules::Test::Repeated(true), Face::default())], vec![("formats by conditions", odd.len())]));
     for address in ["b.A1", "a.A1:b.C3", "", "nowhere.A1", "a.A0", "a.A1 b.A1"] {
         let (rules, left) = read("", &own("<calcext:condition calcext:apply-style-name=\"red_one\" calcext:value=\"duplicate\"/>").replace("a.B2:a.C3", address));
-        assert!(rules.is_empty() && left == [("formats by conditions", 1)], "{address} {rules:?} {left:?}");
+        assert!(rules.is_empty() && told(&left) == [("formats by conditions", 1)], "{address} {rules:?} {left:?}");
     }
 }
 
@@ -682,7 +758,7 @@ fn filters_in_files() {
             book.sheet_mut(0).unwrap().look.hidden.insert(9);
             for (write, read) in KINDS {
                 let opened = read(&write(&book, at("A1")), locale).unwrap();
-                assert_eq!(opened.left, []);
+                assert_eq!(told(&opened.left), []);
                 same_books(&book, &opened.book);
             }
         }
@@ -719,7 +795,7 @@ fn filters_in_files() {
         (String::new(), vec![], vec![]),
     ] {
         let opened = read("table:display-filter-buttons=\"true\"", &inner, &rows);
-        assert_eq!(opened.left, [("areas of data", 1)], "{inner}");
+        assert_eq!(told(&opened.left), [("areas of data", 1)], "{inner}");
         let look = &opened.book.sheet(0).unwrap().look;
         assert_eq!(look.filter, Some(Filter { columns: (0, 1), rows: (0, 4), tests: tests.into_iter().collect() }), "{inner}");
         // Applied here it hides the same rows.
@@ -742,7 +818,7 @@ fn filters_in_files() {
         ("table:contains-header=\"false\"", and(&one("table:value=\"Tea\" table:operator=\"=\""))),
     ] {
         let opened = read(attributes, &inner, &[2, 3]);
-        assert!(opened.left.contains(&("filters of other kinds: the rows they hide are hidden", 1)), "{inner}: {:?}", opened.left);
+        assert!(told(&opened.left).contains(&("filters of other kinds: the rows they hide are hidden", 1)), "{inner}: {:?}", opened.left);
         let look = &opened.book.sheet(0).unwrap().look;
         assert_eq!((look.filter.is_none(), look.filtered.is_empty(), &look.hidden), (true, true, &[2, 3].into()), "{inner}");
     }
@@ -753,7 +829,7 @@ fn filters_in_files() {
 fn filters_of_libreoffice() {
     let mut opened = ods::read(&std::fs::read("tests/data/calc/filters.ods").unwrap(), PLAIN).unwrap();
     // The last one has conditions that would need more than two in a column.
-    assert_eq!(opened.left, [("filters of other kinds: the rows they hide are hidden", 1)]);
+    assert_eq!(told(&opened.left), [("filters of other kinds: the rows they hide are hidden", 1)]);
     for (sheet, tests, rows) in [
         (0, vec![(0, Test::Among(["Tea", "Milk"].map(String::from).into()))], vec![(3, 3), (5, 5)]),
         (1, vec![(1, Test::Where { tests: vec![">2".into(), "<=4".into()], any: false })], vec![(1, 1), (5, 5)]),
@@ -818,7 +894,7 @@ fn cells_in_every_way() {
     assert_eq!((book.sheet(1).unwrap().look.frozen, opened.at), ((1, 2), on(1, "C4")));
     assert_eq!(book.names().map(|(name, _)| name.to_string()).collect::<Vec<_>>(), ["part"]);
     let left = [("texts of several looks", 1), ("values of formulas with functions calc has not", 1), ("formulas calc cannot read, kept as their values", 2), ("formulas over several cells", 1), ("merged cells", 2), ("names of what is no area of cells", 1), ("areas to print", 1)];
-    assert_eq!(opened.left, left);
+    assert_eq!(told(&opened.left), left);
     // Days counted from 1904: only those are numbers of other days.
     let dates = r#"<worksheet><sheetData><row r="1"><c r="A1" s="1"><v>44918</v></c><c r="B1"><v>44918</v></c></row></sheetData></worksheet>"#;
     let opened = xlsx::read(&workbook(&[dates], "<workbookPr date1904=\"1\"/><sheets/>", &[("xl/styles.xml", styles)]), PLAIN).unwrap();
@@ -923,7 +999,20 @@ fn a_long_document_is_read_in_parts() {
         }
         assert_eq!(cell(0, ROWS as u32), Value::Empty);
     }
-    assert!(opened.left.contains(&("tables in cells", 90)), "{:?}", opened.left);
+    assert!(told(&opened.left).contains(&("tables in cells", 90)), "{:?}", opened.left);
+}
+
+/// A document of a version nobody has written yet is read as far as it is known, and that is said.
+#[test]
+fn an_unknown_version_is_named() {
+    let of = |version: &str| {
+        let content = format!("<office:document-content{version}><office:body><office:spreadsheet><table:table table:name=\"One\"><table:table-row><table:table-cell office:value-type=\"float\" office:value=\"7\"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>");
+        let opened = ods::read(&archive(&content), PLAIN).unwrap();
+        assert_eq!(*opened.book.value(at("A1")), Value::Number(7.0), "{version}");
+        told(&opened.left).iter().map(|(what, _)| what.to_string()).collect::<Vec<_>>()
+    };
+    for known in ["", " office:version=\"1.0\"", " office:version=\"1.2\"", " office:version=\"1.4\""] { assert!(of(known).is_empty(), "{known}"); }
+    for other in ["2.0", "10.1", ""] { assert_eq!(of(&format!(" office:version=\"{other}\"")), ["what is new in its version of OpenDocument"], "{other}"); }
 }
 
 #[test]
@@ -955,7 +1044,7 @@ fn damaged(whole: &[u8]) {
 fn damaged_workbooks_do_no_harm() {
     let ours = xlsx::write(&sample(PLAIN), at("A1"), Default::default(), None);
     let mut lot = Lot(11);
-    for whole in [std::fs::read("tests/data/calc/libreoffice.xlsx").unwrap(), std::fs::read("tests/data/calc/rules.xlsx").unwrap(), ours] {
+    for whole in [std::fs::read("tests/data/calc/libreoffice.xlsx").unwrap(), std::fs::read("tests/data/calc/rules.xlsx").unwrap(), std::fs::read("tests/data/calc/charts.xlsx").unwrap(), ours] {
         for cut in (0..whole.len()).step_by(997) { assert!(xlsx::read(&whole[..cut], PLAIN).is_err()); }
         let parts: Vec<(String, String)> = { let archive = zip::Archive::open(&whole, zip::Limits::PACKAGE).unwrap(); archive.entries().map(|entry| (entry.name.to_string(), part_of(&whole, entry.name))).collect() };
         for at in 0..parts.len() {
@@ -968,7 +1057,7 @@ fn damaged_workbooks_do_no_harm() {
                 let mut damaged = parts.clone();
                 damaged[at].1 = String::from_utf8(bytes).unwrap();
                 let list: Vec<(&str, &str)> = damaged.iter().map(|(name, content)| (name.as_str(), content.as_str())).collect();
-                if let Ok(opened) = xlsx::read(&package(&list), PLAIN) { let _ = xlsx::write(&opened.book, opened.at, Default::default(), None); }
+                if let Ok(opened) = xlsx::read(&package(&list), PLAIN) { xlsx::read(&xlsx::write(&opened.book, opened.at, Default::default(), None), PLAIN).unwrap(); }
             }
         }
     }
@@ -993,7 +1082,7 @@ fn files_that_are_none() {
 
 #[test]
 fn tables_in_plain_text() {
-    let read = |text: &str, locale| csv::read(text.as_bytes(), "t", locale).unwrap();
+    let read = |text: &str, locale| csv::read(text.as_bytes(), "t", locale, Default::default()).unwrap();
     let row = |book: &Book, row: u32| (0..6).map(|column| book.typed_text(At { sheet: 0, column, row })).collect::<Vec<_>>();
     let opened = read("Name,Price,Code\r\n\"Tea, green\",2.5,007\r\n\"two \"\"quotes\"\"\nand a line\",-1e3,+79990001122\r\n=1+1,12%,2026-12-24\r\n", PLAIN);
     assert_eq!(opened.manner, csv::Manner { separator: ',', comma: false, mark: false, returns: true });
@@ -1004,11 +1093,11 @@ fn tables_in_plain_text() {
     // Written again it has the same, but for how a number is written.
     let again = csv::write(&opened.book, 0, opened.manner);
     assert_eq!(String::from_utf8(again.clone()).unwrap(), "Name,Price,Code\r\n\"Tea, green\",2.5,007\r\n\"two \"\"quotes\"\"\nand a line\",-1000,+79990001122\r\n=1+1,0.12,2026-12-24\r\n");
-    same_books_but_formats(&opened.book, &csv::read(&again, "t", PLAIN).unwrap().book);
+    same_books_but_formats(&opened.book, &csv::read(&again, "t", PLAIN, Default::default()).unwrap().book);
 
     // Excel in Russian: Windows-1251, semicolons, commas in numbers.
     let bytes: Vec<u8> = "Имя;Цена;Когда\r\nЧай;2,5;24.12.2026\r\nКофе;1 250,75;01.02.2027 10:30\r\n".chars().map(|c| match c { 'А'..='я' => (c as u32 - 0x410 + 0xC0) as u8, c => c as u8 }).collect();
-    let opened = csv::read(&bytes, "t", COMMA).unwrap();
+    let opened = csv::read(&bytes, "t", COMMA, Default::default()).unwrap();
     assert_eq!((opened.manner.separator, opened.manner.comma, opened.charset), (';', true, charset::Charset::Windows1251));
     assert_eq!(row(&opened.book, 1)[..3], ["Чай", "2,5", "24.12.2026"]);
     assert_eq!(*opened.book.value(at("B3")), Value::Number(1250.75));
@@ -1028,14 +1117,186 @@ fn tables_in_plain_text() {
     let named = read("sep=;\r\na,b;c\r\n", PLAIN);
     assert_eq!((named.manner.separator, row(&named.book, 0)[..2].to_vec()), (';', vec!["a,b".to_string(), "c".to_string()]));
     let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("Чай;1\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
-    assert_eq!(csv::read(&utf16, "t", PLAIN).unwrap().book.typed_text(at("A1")), "Чай");
+    assert_eq!(csv::read(&utf16, "t", PLAIN, Default::default()).unwrap().book.typed_text(at("A1")), "Чай");
     for odd in ["", "\n", "\"", "\"a", "\"a\"b\n", ",", "\r", "a,\"b\"\"", "sep="] { let _ = read(odd, PLAIN); }
     assert_eq!(row(&read("\"a\"b,c", PLAIN).book, 0)[..2], ["ab", "c"]);
     // An error, a truth, a long number, a time.
     let kinds = read("#N/A,true,12345678901234567890,18:30:05,1.5e3,-,- 5\n", PLAIN);
     assert_eq!((0..6).map(|column| kinds.book.value(At { sheet: 0, column, row: 0 }).clone()).collect::<Vec<_>>(), [Value::Error(Error::NA), Value::Logical(true), Value::text("12345678901234567890"), Value::Number((18.0 * 3600.0 + 30.0 * 60.0 + 5.0) / 86400.0), Value::Number(1500.0), Value::text("-")]);
 }
+
+#[test]
+fn a_text_read_as_it_is_said() {
+    use csv::Reading;
+    let row = |book: &Book, row: u32| (0..4).map(|column| book.typed_text(At { sheet: 0, column, row })).collect::<Vec<_>>();
+    let read = |bytes: &[u8], reading| csv::read(bytes, "t", PLAIN, reading).unwrap();
+    // Semicolons that part more rows alike than the commas do.
+    let text = "a;b,c;d\n1;2,3;4\n";
+    assert_eq!(row(&read(text.as_bytes(), Reading::default()).book, 1), ["1", "2.3", "4", ""]);
+    let commas = read(text.as_bytes(), Reading { separator: Some(','), ..Reading::default() });
+    assert_eq!((row(&commas.book, 0)[..2].to_vec(), commas.manner.separator), (vec!["a;b".to_string(), "c;d".to_string()], ','));
+    // Any sign may be one, and what is written has it.
+    let signs = read("a~1,5\nb~2\n".as_bytes(), Reading { separator: Some('~'), comma: Some(true), ..Reading::default() });
+    assert_eq!((row(&signs.book, 0)[1].as_str(), csv::parted_by(signs.manner.separator).as_str()), ("1.5", "the sign ~"));
+    assert_eq!(String::from_utf8(csv::write(&signs.book, 0, signs.manner)).unwrap(), "a~1,5\nb~2\n");
+    // Commas in numbers and between cells: the numbers are in quotes, and are written so.
+    let both = read(b"a,b\n\"1,5\",\"2,25\"\n", Reading { comma: Some(true), ..Reading::default() });
+    assert_eq!(*both.book.value(at("B2")), Value::Number(2.25));
+    assert_eq!(csv::write(&both.book, 0, both.manner), b"a,b\n\"1,5\",\"2,25\"\n");
+    assert_eq!(*read(b"a,b\n\"1,5\",\"2,25\"\n", Reading::default()).book.value(at("B2")), Value::text("2,25"));
+    // Excel's own line is no row, whatever is said.
+    let named = read(b"sep=;\r\na,b;c\r\n", Reading { separator: Some(','), ..Reading::default() });
+    assert_eq!(row(&named.book, 0)[..2], ["a", "b;c"]);
+    // The same bytes in three encodings, and a mark that is no mark where another one is said.
+    let bytes = [0xCA, 0xEE, 0xF4, 0xE5, b';', b'1', b'\n'];
+    for (charset, says) in [(charset::Charset::Windows1251, "Кофе"), (charset::Charset::Koi8R, "йНТЕ"), (charset::Charset::Cp866, "╩юЇх")] { let opened = read(&bytes, Reading { charset: Some(charset), ..Reading::default() }); assert_eq!((opened.book.typed_text(at("A1")).as_str(), opened.charset), (says, charset)); }
+    let marked = read("\u{FEFF}Чай;1\n".as_bytes(), Reading { charset: Some(charset::Charset::Utf8), ..Reading::default() });
+    assert_eq!((marked.book.typed_text(at("A1")).as_str(), marked.manner.mark), ("Чай", true));
+    let other = read("\u{FEFF}a;1\n".as_bytes(), Reading { charset: Some(charset::Charset::Windows1251), ..Reading::default() });
+    assert_eq!((other.book.typed_text(at("A1")).as_str(), other.manner.mark), ("п»їa", false));
+    // Which of a date's numbers is the month.
+    let dates = |day_first| { let opened = read(b"3/4/2026,24/12/2026\n", Reading { day_first, ..Reading::default() }); row(&opened.book, 0)[..2].to_vec() };
+    assert_eq!((dates(None), dates(Some(false)), dates(Some(true))), (vec!["2026-03-04".to_string(), "24/12/2026".into()], vec!["2026-03-04".to_string(), "24/12/2026".into()], vec!["2026-04-03".to_string(), "2026-12-24".into()]));
+    // The first rows alone, as the whole has them.
+    let long: String = (0..90_000).map(|row| format!("Кофе {row};{row},5\n")).collect();
+    let (first, whole) = (csv::first(long.as_bytes(), PLAIN, Reading::default(), 10).unwrap(), read(long.as_bytes(), Reading::default()));
+    assert_eq!((first.manner, first.charset, first.book.cells(), whole.book.cells()), (whole.manner, whole.charset, 20, 180_000));
+    assert_eq!((row(&first.book, 9), row(&first.book, 10)[0].as_str()), (row(&whole.book, 9), ""));
+}
 fn same_books_but_formats(a: &Book, b: &Book) { for (cell, held) in a.held(book::all_of(0)) { assert_eq!(&held.value, b.value(cell), "{cell:?}"); } }
+
+// --- From the worker to the program (259-APP-0335) ---
+
+fn wired(answer: &wire::Answer) -> Vec<u8> {
+    let mut bytes = vec![0xA5; wire::length(answer)];
+    wire::put(answer, &mut bytes);
+    bytes
+}
+// The same to the last bit, the numbers of its styles too.
+fn same_whole(a: &Book, b: &Book) {
+    let styles = |book: &Book| book.styles().iter().map(|style| (style.format.clone(), style.face.clone())).collect::<Vec<_>>();
+    assert_eq!((styles(a), &a.usual, a.locale, a.sheets(), a.cells()), (styles(b), &b.usual, b.locale, b.sheets(), b.cells()));
+    let names = |book: &Book| book.names().map(|(name, area)| (name.to_string(), area)).collect::<Vec<_>>();
+    assert_eq!(names(a), names(b));
+    for &sheet in a.sheets() {
+        let look = |book: &Book| { let mut look = book.sheet(sheet).unwrap().look.clone(); for chart in &mut look.charts { Rc::make_mut(chart).id = 0; } look };
+        assert_eq!((&a.sheet(sheet).unwrap().name, look(a)), (&b.sheet(sheet).unwrap().name, look(b)));
+        let (one, other) = (a.held(book::all_of(sheet)), b.held(book::all_of(sheet)));
+        assert_eq!(one.len(), other.len());
+        for ((place, cell), (at, held)) in one.iter().zip(&other) {
+            assert_eq!((place, &cell.value, cell.style, cell.formula.is_some()), (at, &held.value, held.style, held.formula.is_some()));
+            if let (Value::Number(number), Value::Number(other)) = (&cell.value, &held.value) { assert_eq!(number.to_bits(), other.to_bits()); }
+            if cell.formula.is_some() { assert_eq!(a.typed_text(*place), b.typed_text(*at)); }
+        }
+    }
+}
+fn goes_over(parsed: files::Parsed) -> files::Parsed {
+    let locale = parsed.book.locale;
+    let answer = Ok(parsed);
+    let came = wire::take(&wired(&answer), locale).unwrap_or_else(|why| panic!("{why}"));
+    let parsed = answer.unwrap_or_else(|why| panic!("{why}"));
+    same_whole(&parsed.book, &came.book);
+    assert_eq!((parsed.at, parsed.kind, &parsed.left, parsed.reading), (came.at, came.kind, &came.left, came.reading));
+    came
+}
+
+/// A book of every kind of file comes over as it was read, and is computed as before from then on.
+#[test]
+fn a_book_comes_from_the_worker_as_it_was_read() {
+    let mut files: Vec<Vec<u8>> = ["libreoffice.ods", "looks.ods", "rules.ods", "charts.ods", "libreoffice.xlsx", "rules.xlsx", "charts.xlsx"].iter().map(|name| std::fs::read(format!("tests/data/calc/{name}")).unwrap()).collect();
+    for locale in [PLAIN, COMMA] { files.push(ods::write(&sample(locale), on(1, "C7"), None)); files.push(xlsx::write(&sample(locale), on(1, "C7"), Default::default(), None)); }
+    files.push("имя;1,5;2026-12-24\nдва;=A1;ИСТИНА\n\"a;b\nc\";;-1e-7\n".into());
+    for bytes in &files {
+        for locale in [PLAIN, COMMA] {
+            let parsed = files::parse(bytes, locale, Default::default()).unwrap();
+            let same = files::parse(bytes, locale, Default::default()).unwrap();
+            let mut came = goes_over(parsed);
+            let mut book = same.book;
+            for book in [&mut book, &mut came.book] { book.enter(at("A1"), "77").unwrap(); book.refresh(46_400.25); book.compute(); }
+            same_whole(&book, &came.book);
+            assert!(ods::write(&book, at("A1"), None) == ods::write(&came.book, at("A1"), None));
+            assert!(xlsx::write(&book, at("A1"), Default::default(), None) == xlsx::write(&came.book, at("A1"), Default::default(), None));
+        }
+    }
+    for why in ["the file has no sheets", ""] { assert_eq!(wire::take(&wired(&Err(why)), PLAIN).err(), Some(why.to_string())); }
+}
+
+/// Any rules at all, and numbers no whole one stands for.
+#[test]
+fn any_rules_and_numbers_come_over() {
+    let mut lot = Lot(0x2545F4914F6CDD1D);
+    for _ in 0..200 {
+        let mut book = Book::new("Main", PLAIN);
+        book.add_sheet("Лист, (№ 2)").unwrap();
+        for sheet in 0..2 { let all = (0..lot.next(7)).map(|_| Rc::new(any_rule(&mut lot, sheet, &book))).collect(); book.set_look(sheet, book::Look { rules: all, ..Default::default() }); }
+        let mut row = 0;
+        for number in [0.0, -0.0, 1.0, -1.0, 0.1, 1e300, -5e-324, 281_474_976_710_655.0, 281_474_976_710_656.0, -281_474_976_710_656.0, f64::MAX, f64::from_bits(lot.0 & !(1 << 62))] {
+            book.put(&[], vec![(At { sheet: 0, column: 3, row }, book::Cell { value: Value::Number(number), formula: None, style: 0, state: book::State::Done })]);
+            row += 1 + lot.next(300) as u32;
+        }
+        book.compute();
+        goes_over(files::Parsed { book, at: at("B2"), kind: files::Kind::Ods, left: vec![("notes".into(), 3)], reading: Default::default() });
+    }
+}
+
+/// What a worker is asked goes in one word.
+#[test]
+fn what_is_asked_goes_in_a_word() {
+    let mut lot = Lot(99);
+    for _ in 0..5000 {
+        let some = |lot: &mut Lot| lot.of(&[None, Some(false), Some(true)]);
+        let reading = csv::Reading { separator: lot.of(&[None, Some(','), Some('\0'), Some('\t'), Some('\u{10FFFF}'), Some('Ж')]), charset: if lot.next(3) == 0 { None } else { Some(lot.of(&charset::ALL)) }, comma: some(&mut lot), day_first: some(&mut lot) };
+        let ask = wire::Ask { first: lot.next(2) == 0, locale: lot.of(&[PLAIN, COMMA, Locale { comma: true, russian: false }]), reading };
+        assert_eq!(wire::Ask::of_word(ask.word()), ask);
+    }
+}
+
+/// What a worker that went wrong might answer: no book, or one that can be used as any other.
+#[test]
+fn a_damaged_answer_does_no_harm() {
+    let mut lot = Lot(0xA0761D6478BD642F);
+    let (mut books, mut refused) = (0, 0);
+    let mut answers: Vec<Vec<u8>> = ["looks.ods", "rules.ods", "charts.ods", "charts.xlsx"].iter().map(|name| wired(&files::parse(&std::fs::read(format!("tests/data/calc/{name}")).unwrap(), PLAIN, Default::default()))).collect();
+    answers.push(wired(&files::parse(&ods::write(&sample(PLAIN), at("A1"), None), PLAIN, Default::default())));
+    for whole in &answers {
+        for cut in (0..whole.len()).step_by(whole.len() / 400 + 1) { assert!(wire::take(&whole[..cut], PLAIN).is_err()); }
+        assert!(wire::take(&[&whole[..], &[0]].concat(), PLAIN).is_err());
+        for _ in 0..1500 {
+            let mut bytes = whole.clone();
+            for _ in 0..1 + lot.next(4) { let at = lot.next(bytes.len()); bytes[at] = match lot.next(4) { 0 => 0, 1 => 0xFF, 2 => bytes[at] ^ 1 << lot.next(8), _ => lot.next(256) as u8 }; }
+            match wire::take(&bytes, PLAIN) {
+                Err(_) => refused += 1,
+                Ok(came) => {
+                    books += 1;
+                    let mut book = came.book;
+                    book.refresh(46_400.25);
+                    book.compute();
+                    let _ = (ods::write(&book, came.at, None), xlsx::write(&book, came.at, Default::default(), None));
+                }
+            }
+        }
+    }
+    assert!(books > 500 && refused > 500, "{books} books, {refused} refused");
+    // Bytes of no answer.
+    for _ in 0..20_000 { let bytes: Vec<u8> = [1].into_iter().chain((0..lot.next(300)).map(|_| if lot.next(2) == 0 { lot.next(9) as u8 } else { lot.next(256) as u8 })).collect(); let _ = wire::take(&bytes, PLAIN); }
+}
+
+/// The deepest formula that can be typed comes over; one that is deeper is refused, whatever the stack.
+#[test]
+fn the_deepest_formula_comes_over() {
+    let deep = |levels: usize| format!("={}1{}", "(1=2&3+4*5^".repeat(levels), "%%%%)".repeat(levels));
+    let mut book = Book::new("Main", PLAIN);
+    assert!(book.enter(at("A1"), &deep(formula::DEPTH + 1)).is_err());
+    book.enter(at("A1"), &deep(formula::DEPTH)).unwrap();
+    book.enter(at("A2"), &format!("={}1", "-".repeat(formula::DEPTH))).unwrap();
+    for text in ["=1%%%%%", "=1% % % %%"] { assert!(book.enter(at("A3"), text).is_err()); }
+    book.compute();
+    let came = goes_over(files::Parsed { book, at: at("A1"), kind: files::Kind::Ods, left: Vec::new(), reading: Default::default() });
+    // One in place of the number within: too deep, and no harm to the stack.
+    let bytes = wired(&Ok(came));
+    let within = bytes.windows(2).position(|pair| pair == [11, 11]).unwrap();
+    for more in [600, 1_000_000] { assert!(wire::take(&[&bytes[..within], &vec![11; more], &bytes[within..]].concat(), PLAIN).is_err()); }
+}
 
 /// How long a large file takes: `cargo test`'s `--ignored --nocapture`.
 #[test]
@@ -1057,6 +1318,6 @@ fn how_fast() {
     let text = csv::write(&book, 0, csv::Manner::of(PLAIN));
     println!("csv written: {} bytes in {:?}", text.len(), clock.elapsed());
     let clock = std::time::Instant::now();
-    let opened = csv::read(&text, "t", PLAIN).unwrap();
+    let opened = csv::read(&text, "t", PLAIN, Default::default()).unwrap();
     println!("csv read: {} cells in {:?}", opened.book.cells(), clock.elapsed());
 }

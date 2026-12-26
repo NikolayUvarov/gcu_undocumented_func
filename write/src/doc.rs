@@ -1,0 +1,241 @@
+//! A document as `write` holds it (258-APP-0338): paragraphs in a row, each with the containers it stands in and its text in
+//! runs of one look. Whatever a change does is a stretch of paragraphs replaced by another, so that undo needs nothing else.
+//! No system calls: tested on the host by tests/write_host.rs.
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::ops::Range;
+
+/// The number of a container or of a thing; 0 is none.
+pub type Id = u32;
+
+pub const STRONG: u8 = 1;
+pub const EMPHASIS: u8 = 2;
+pub const CODE: u8 = 4;
+pub const STRUCK: u8 = 8;
+pub const UNDERLINE: u8 = 16;
+pub const RAISED: u8 = 32;
+pub const LOWERED: u8 = 64;
+
+/// A line's end in the file that is no more than a space to the reader.
+pub const SOFT: char = '\n';
+/// A line ended by the writer within a paragraph.
+pub const HARD: char = '\u{2028}';
+/// The character an object stands at.
+pub const OBJECT: char = '\u{FFFC}';
+
+/// How a stretch of text looks, and what it belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run { pub len: usize, pub look: Look }
+
+/// What a text points to: a link, or an object in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Thing {
+    Link { to: String, title: String },
+    /** `width`: hundredths of the text's width; 0: its own. */ Image { from: String, words: String, title: String, width: u8 },
+    /** A footnote by its name: its paragraphs stand in `Frame::Note` of the same number. */ Note(String),
+    /** A tag of HTML, kept as it is. */ Tag(String),
+}
+
+/// Text with its looks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rich { pub text: String, pub runs: Vec<Run> }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Align { #[default] Own, Left, Centre, Right, Both }
+
+/// An item of a list, with what is said of the whole list in each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Item { pub list: Id, pub item: Id, /** The number of the list's first item; none: a list with bullets. */ pub from: Option<u32>, /** Its items stand apart. */ pub loose: bool, /** A box, ticked or not. */ pub ticked: Option<bool> }
+
+/// A cell of a table; `down` and `across`: how many rows and columns it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell { pub table: Id, pub row: u32, pub column: u16, pub down: u16, pub across: u16, pub head: bool, pub align: Align }
+
+/// A container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frame { Quote(Id), Item(Item), Cell(Cell), Note(Id) }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind { #[default] Body, Title, Heading(u8), /** Lines as they are, `SOFT` between them. */ Code, Rule, /** A block of HTML, kept as it is. */ Html, /** What a file says of itself at its start, kept as it is. */ Matter }
+
+/// Where a paragraph was read: the block of the file, and which of the block's paragraphs it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Origin { pub block: usize, pub nth: usize }
+
+#[derive(Clone, Debug, Default)]
+pub struct Paragraph {
+    pub kind: Kind,
+    pub rich: Rich,
+    /// The containers it stands in, the outermost first.
+    pub within: Vec<Frame>,
+    pub align: Align,
+    /// It begins a page.
+    pub page: bool,
+    /// What a program's text is said to be written in.
+    pub info: String,
+    /// None once it was changed: it is then written anew.
+    pub origin: Option<Origin>,
+}
+
+/// A name for links written once in the file: `[name]: to "title"`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Definition { pub name: String, pub to: String, pub title: String, /** The lines of the file it stands in. */ pub bytes: Range<usize> }
+
+/// A block of the file: its bytes, and the paragraphs it was read as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block { pub bytes: Range<usize>, /** With the empty lines and the definitions after it. */ pub whole: Range<usize>, pub paragraphs: usize, /** The character a list's items begin with. */ pub bullet: u8 }
+
+/// The file a document was read from, for what of it stays as it was.
+#[derive(Clone, Debug, Default)]
+pub struct Source { pub text: String, /** It said it was of our own format. */ pub own: bool, pub blocks: Vec<Block>, pub definitions: Vec<Definition> }
+
+#[derive(Clone, Debug, Default)]
+pub struct Document {
+    pub paragraphs: Vec<Paragraph>,
+    pub things: Vec<Thing>,
+    /// The file is of `write`'s own format, with what Markdown has no words for.
+    pub own: bool,
+    pub source: Source,
+    /// The last number given to a container.
+    pub last: Id,
+}
+
+impl Rich {
+    pub fn plain(text: &str) -> Self { let mut rich = Self::default(); rich.push(text, Look::default()); rich }
+
+    pub fn push(&mut self, text: &str, look: Look) {
+        if text.is_empty() { return; }
+        self.text.push_str(text);
+        match self.runs.last_mut() { Some(run) if run.look == look => run.len += text.len(), _ => self.runs.push(Run { len: text.len(), look }) }
+    }
+
+    /// The runs with the bytes each takes.
+    pub fn spans(&self) -> impl Iterator<Item = (Range<usize>, Look)> + '_ {
+        let mut at = 0;
+        self.runs.iter().map(move |run| { let from = at; at += run.len; (from..at, run.look) })
+    }
+
+    /// The look of the character that begins at `at`.
+    pub fn look(&self, at: usize) -> Look { self.spans().find(|(range, _)| range.contains(&at)).map_or(Look::default(), |(_, look)| look) }
+
+    /// A stretch of it.
+    pub fn part(&self, range: Range<usize>) -> Rich {
+        let mut part = Rich::default();
+        for (of, look) in self.spans() {
+            let (from, to) = (of.start.max(range.start), of.end.min(range.end));
+            if from < to { part.push(&self.text[from..to], look); }
+        }
+        part
+    }
+
+    pub fn append(&mut self, other: &Rich) { for (range, look) in other.spans() { self.push(&other.text[range], look); } }
+
+    /// A stretch of it replaced by another text.
+    pub fn replace(&mut self, range: Range<usize>, by: &Rich) {
+        let mut whole = self.part(0..range.start);
+        whole.append(by);
+        whole.append(&self.part(range.end..self.text.len()));
+        *self = whole;
+    }
+
+    /// The look of a stretch changed; an object stays one.
+    pub fn dress(&mut self, range: Range<usize>, change: impl Fn(&mut Look)) {
+        let mut whole = Rich::default();
+        for (of, look) in self.spans() {
+            let (from, to) = (of.start.max(range.start).min(of.end), of.end.min(range.end).max(of.start));
+            if from >= to { whole.push(&self.text[of], look); continue; }
+            let mut other = look;
+            change(&mut other);
+            whole.push(&self.text[of.start..from], look);
+            whole.push(&self.text[from..to], other);
+            whole.push(&self.text[to..of.end], look);
+        }
+        *self = whole;
+    }
+}
+
+impl Frame {
+    /// Whether two paragraphs with these stand in one container.
+    pub fn joins(&self, other: &Frame) -> bool {
+        match (self, other) {
+            (Frame::Quote(a), Frame::Quote(b)) | (Frame::Note(a), Frame::Note(b)) => a == b,
+            (Frame::Item(a), Frame::Item(b)) => a.item == b.item,
+            (Frame::Cell(a), Frame::Cell(b)) => (a.table, a.row, a.column) == (b.table, b.row, b.column),
+            _ => false,
+        }
+    }
+
+    /// Whether they stand in one list or table, or one container of the others.
+    pub fn akin(&self, other: &Frame) -> bool {
+        match (self, other) { (Frame::Item(a), Frame::Item(b)) => a.list == b.list, (Frame::Cell(a), Frame::Cell(b)) => a.table == b.table, _ => self.joins(other) }
+    }
+}
+
+/// How many of the outermost containers two paragraphs share.
+pub fn shared(a: &[Frame], b: &[Frame]) -> usize { a.iter().zip(b).take_while(|(a, b)| a.joins(b)).count() }
+
+impl Paragraph {
+    pub fn body(text: &str) -> Self { Self { rich: Rich::plain(text), ..Self::default() } }
+    /// Whether its text is lines as they are, without looks.
+    pub fn raw(&self) -> bool { matches!(self.kind, Kind::Code | Kind::Html | Kind::Matter) }
+    pub fn text(&self) -> &str { &self.rich.text }
+}
+
+impl Document {
+    /// A number no container has yet.
+    pub fn number(&mut self) -> Id { self.last += 1; self.last }
+
+    /// A thing kept, and its number.
+    pub fn thing(&mut self, thing: Thing) -> Id { self.things.push(thing); self.things.len() as Id }
+    pub fn get(&self, id: Id) -> Option<&Thing> { (id as usize).checked_sub(1).and_then(|at| self.things.get(at)) }
+
+    /// The paragraphs that stand together at the top: those of one outermost container, or one alone.
+    pub fn group(&self, first: usize) -> Range<usize> {
+        let Some(frame) = self.paragraphs[first].within.first() else { return first..first + 1 };
+        let more = self.paragraphs[first + 1..].iter().take_while(|p| p.within.first().is_some_and(|other| other.akin(frame))).count();
+        first..first + 1 + more
+    }
+
+    /// Whether another has the same paragraphs, whatever its numbers are.
+    pub fn same(&self, other: &Document) -> bool { self.differs(other).is_none() }
+
+    /// The first paragraph another document has otherwise.
+    pub fn differs(&self, other: &Document) -> Option<usize> {
+        let mut pairs = Pairs::default();
+        let count = self.paragraphs.len().max(other.paragraphs.len());
+        (0..count).find(|&at| match (self.paragraphs.get(at), other.paragraphs.get(at)) { (Some(a), Some(b)) => !self.alike(a, other, b, &mut pairs), _ => true })
+    }
+
+    fn alike(&self, a: &Paragraph, other: &Document, b: &Paragraph, pairs: &mut Pairs) -> bool {
+        let frames = a.within.len() == b.within.len() && a.within.iter().zip(&b.within).all(|(a, b)| match (*a, *b) {
+            (Frame::Quote(a), Frame::Quote(b)) => pairs.met(a, b),
+            (Frame::Note(a), Frame::Note(b)) => self.get(a) == other.get(b),
+            (Frame::Item(a), Frame::Item(b)) => pairs.met(a.list, b.list) && pairs.met(a.item, b.item) && (a.from, a.loose, a.ticked) == (b.from, b.loose, b.ticked),
+            (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, ..a } == Cell { table: 0, ..b },
+            _ => false,
+        });
+        frames && (a.kind, a.align, a.page, &a.info, &a.rich.text) == (b.kind, b.align, b.page, &b.info, &b.rich.text) && self.dressed(&a.rich).eq(other.dressed(&b.rich))
+    }
+
+    /// A text's looks with the things themselves; what is not seen on a space is left out.
+    fn dressed<'a>(&'a self, rich: &'a Rich) -> impl Iterator<Item = (char, Look, Option<&'a Thing>, Option<&'a Thing>)> + 'a {
+        rich.spans().flat_map(move |(range, look)| {
+            let (link, object) = (self.get(look.link), self.get(look.object));
+            rich.text[range].chars().map(move |c| {
+                let unseen = if c.is_whitespace() && look.marks & CODE == 0 { STRONG | EMPHASIS } else { 0 };
+                (c, Look { marks: look.marks & !unseen, link: 0, object: 0, ..look }, link, object)
+            })
+        })
+    }
+}
+
+/// Numbers of one document met in another.
+#[derive(Default)]
+struct Pairs { there: alloc::collections::BTreeMap<Id, Id>, here: alloc::collections::BTreeMap<Id, Id> }
+
+impl Pairs {
+    fn met(&mut self, a: Id, b: Id) -> bool { *self.there.entry(a).or_insert(b) == b && *self.here.entry(b).or_insert(a) == a }
+}

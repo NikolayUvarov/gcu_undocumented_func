@@ -1,20 +1,15 @@
 //! A video alone (267-APP-0283): its file, the frame that is due, and the sound that goes with it. Frames that come due while
 //! one is decoded are passed over, so that picture and sound stay together.
-use crate::canvas::GROUND;
 use crate::clock::Clock;
+use crate::reading::{Frames, Picture};
 use crate::sound::{Heard, Sound};
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 use mind::fs::File;
 use mind::movie::Movie;
-use mind::picture::Picture;
-
-/// The largest frame read: a picture of 24 megapixels takes less.
-const LARGEST: usize = 24 << 20;
 
 pub struct Film {
-    file: File, pub movie: Movie, sound: Option<Sound>, clock: Clock, data: Vec<u8>,
+    file: File, pub movie: Movie, sound: Option<Sound>, clock: Clock, frames: Frames,
     /// The frame whose picture is held. How many were shown since it began to play, were passed over and could not be read.
     held: Option<usize>, shown: u32, passed: u32, bad: u32,
     /// It came to its end, and that is to be said once the last picture is there.
@@ -23,31 +18,14 @@ pub struct Film {
 
 fn now() -> u64 { mind::time::monotonic_ns() }
 
-/// Opens a video's file.
-pub fn open(path: &str) -> Result<(File, Movie), String> {
-    let file = File::open(path).map_err(|error| match error { mind::fs::Error::NotFound => String::from("no such file"), error => format!("{:?}", error) })?;
-    let mut failed = None;
-    let movie = Movie::open(file.size(), &mut |at, buffer| file.read_at(at, buffer).unwrap_or_else(|error| { failed = Some(error); 0 }));
-    match failed { Some(error) => Err(format!("{:?}", error)), None => Ok((file, movie?)) }
-}
-
-/// Decodes the picture of a frame, shrunk to fit in `to`; `data` is lent for its bytes.
-pub fn picture(file: &File, movie: &Movie, frame: usize, to: (usize, usize), data: &mut Vec<u8>) -> Result<Picture, String> {
-    let piece = movie.frames[frame];
-    if piece.len as usize > LARGEST { return Err(format!("frame {} is larger than {} MB", frame, LARGEST >> 20)); }
-    data.resize(piece.len as usize, 0);
-    if file.read_at(piece.at as usize, data).map_err(|error| format!("{:?}", error))? < data.len() { return Err(format!("frame {} is cut short", frame)); }
-    Picture::decode(data, GROUND, to, &mut || {}).map_err(|why| format!("frame {}: {}", frame, why))
-}
-
 impl Film {
-    pub fn open(path: &str) -> Result<Self, String> {
-        let (file, mut movie) = open(path)?;
+    /// The video at `path`, whose index was read, with the worker that reads its frames.
+    pub fn new(path: &str, file: File, mut movie: Movie, frames: Frames) -> Self {
         let sound = match movie.sound.as_ref().map(Sound::new) { Some(Ok(sound)) => Some(sound), Some(Err(why)) => { mind::println!("[GALLERY] NO SOUND: {}", why.to_uppercase()); movie.mute = Some("no sound here"); None } None => None };
         let (seconds, of) = (movie.length() / 1_000_000, movie.length() / 1000 % 1000);
         let told = match (&movie.sound, movie.mute) { (Some(track), _) => format!("SOUND {} HZ, {} CHANNELS, {} BITS", track.rate, track.channels, track.bits), (None, Some(why)) => why.to_uppercase(), _ => String::from("NO SOUND") };
         mind::println!("[GALLERY] VIDEO {}: {}x{}, {} FRAMES AT {}, {}:{:02}.{:03}, {}{}", path, movie.width, movie.height, movie.frames.len(), rate(&movie).to_uppercase(), seconds / 60, seconds % 60, of, told, if movie.whole { "" } else { ", CUT BEFORE ITS END" });
-        Ok(Self { file, movie, sound, clock: Clock::default(), data: Vec::new(), held: None, shown: 0, passed: 0, bad: 0, ended: false })
+        Self { file, movie, sound, clock: Clock::default(), frames, held: None, shown: 0, passed: 0, bad: 0, ended: false }
     }
 
     pub fn plays(&self) -> bool { self.clock.goes() }
@@ -118,7 +96,7 @@ impl Film {
     pub fn take(&mut self, frame: usize, to: (usize, usize)) -> Result<Picture, String> {
         if let Some(held) = self.held.filter(|&held| held < frame) { self.passed += self.movie.frames[held + 1..frame].iter().filter(|frame| frame.len > 0).count() as u32; }
         self.held = Some(frame);
-        let picture = picture(&self.file, &self.movie, frame, to, &mut self.data);
+        let picture = self.frames.picture(&self.file, &self.movie, frame, to);
         match picture { Ok(_) => self.shown += 1, Err(_) => self.bad += 1 }
         self.told();
         picture
@@ -130,6 +108,9 @@ impl Film {
     }
 
     pub fn rate(&self) -> String { rate(&self.movie) }
+
+    /// A picture shown no longer.
+    pub fn done(&mut self, picture: Option<Picture>) { self.frames.done(picture); }
 
     /// The frame held is asked for again: in another size.
     pub fn again(&mut self) { self.held = None; }

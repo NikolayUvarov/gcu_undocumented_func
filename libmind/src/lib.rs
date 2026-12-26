@@ -16,6 +16,7 @@ pub mod glyph_scale;
 #[path = "../../common/nodes.rs"]
 pub mod nodes; // the platform's nodes as PLATFORM_NODES hands them out (100000-KRN-0171)
 
+pub mod apart; // a file read by a worker that has nothing but its bytes (259-APP-0335)
 pub mod assertion;
 pub mod audio;
 pub mod battery;
@@ -137,6 +138,14 @@ pub mod script;
 #[cfg(feature = "alloc")]
 pub mod pattern;
 #[cfg(feature = "alloc")]
+pub mod opentype; // TrueType and OpenType files: glyphs, measures and outlines, for the page view of `read` (256-APP-0324)
+#[cfg(feature = "alloc")]
+pub mod cff; // outlines of cubic curves, as OpenType's `CFF ` has them (256-APP-0324)
+#[cfg(feature = "alloc")]
+pub mod shape; // characters to glyphs in their places: ligatures, kerning, accents (256-APP-0324)
+#[cfg(feature = "alloc")]
+pub mod raster; // outlines filled with smooth edges (256-APP-0324)
+#[cfg(feature = "alloc")]
 pub mod regex; // expressions with groups, in time by the text's length (257-APP-0286)
 #[cfg(feature = "alloc")]
 pub mod path;
@@ -175,6 +184,8 @@ pub mod alac; // Apple Lossless decoded from an MP4 file in memory for the audio
 pub mod xml; // a bounded reader of XML for the books `read` shows (266-APP-0275)
 #[cfg(feature = "alloc")]
 pub mod picture; // a JPEG or PNG shrunk and drawn in cells, for play's covers and read's books (268-APP-0264, 266-APP-0276)
+#[cfg(feature = "alloc")]
+pub mod spell; // Russian and English words, and what may have been meant by one that is not known (257-APP-0321)
 #[cfg(feature = "alloc")]
 pub mod html; // safe HTML-to-text reducer and link extractor for mail and www (261-COM-0004)
 #[cfg(feature = "alloc")]

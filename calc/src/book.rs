@@ -3,6 +3,7 @@
 //! A change marks the formulas it reaches, and only those are computed again. Cells that wait for others are kept in a
 //! list, not on the stack, so a column of a hundred thousand sums, each on the one before, is no trouble. Cells that need
 //! one another in a circle are found there and are `#CIRC!`.
+use crate::column::Column;
 use crate::dates::{self, Kind};
 use crate::eval::{Criterion, Eval, Stop, TEXT};
 use crate::face::{Face, Kept};
@@ -11,6 +12,7 @@ use crate::formula::{exact, read_range, Area, At, Expression, Formula, Names, Op
 use crate::functions::{self, Shown};
 use crate::lines::Lines;
 use crate::readers::{look, Readers, LOOKS};
+use crate::chart::{self, Charts};
 use crate::rules::{Rule, Rules};
 use crate::value::{general, general_within, read, Error, Locale, Value};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -25,8 +27,6 @@ pub enum State { Done, /** Its value is to be computed again. */ Waiting, /** It
 #[derive(Clone, Debug)]
 pub struct Cell { pub value: Value, pub formula: Option<Rc<Formula>>, /** Its number in the book's styles. */ pub style: u16, pub state: State }
 
-pub type Column = BTreeMap<u32, Cell>;
-
 /// Cells one under another with the same formula: what depends on what is looked up for all of them at once.
 struct Run { last: u32, formula: Rc<Formula> }
 
@@ -35,7 +35,7 @@ struct Run { last: u32, formula: Rc<Formula> }
 pub struct Look { /** Columns that are not [`WIDTH`] wide; 0: hidden. */ pub widths: BTreeMap<u32, u16>, /** Rows the user hid. */ pub hidden: BTreeSet<u32>, /** How many of the first columns and rows stay on the screen. */ pub frozen: (u32, u32),
     pub filter: Option<Filter>, /** Rows the filter left out when it was last applied. */ pub filtered: Rows,
     /** How whole columns look, and whole rows, which go before them. */ pub columns: Lines, pub rows: Lines,
-    /** Formats by conditions. */ pub rules: Rules }
+    /** Formats by conditions. */ pub rules: Rules, pub charts: Charts }
 
 /// Which rows of a table are shown (259-APP-0292).
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +76,7 @@ pub const WIDTH: u16 = 10;
 pub const CELLS: usize = 1_000_000;
 pub const SHEETS: usize = 1000;
 impl Look {
-    pub const NONE: Self = Self { widths: BTreeMap::new(), hidden: BTreeSet::new(), frozen: (0, 0), filter: None, filtered: Rows::NONE, columns: Lines::NONE, rows: Lines::NONE, rules: Rules::new() };
+    pub const NONE: Self = Self { widths: BTreeMap::new(), hidden: BTreeSet::new(), frozen: (0, 0), filter: None, filtered: Rows::NONE, columns: Lines::NONE, rows: Lines::NONE, rules: Rules::new(), charts: Charts::new() };
     pub fn width(&self, column: u32) -> u16 { self.widths.get(&column).copied().unwrap_or(WIDTH) }
     /// Whether a row is not shown, by the user or the filter.
     pub fn hides(&self, row: u32) -> bool { self.hidden.contains(&row) || self.filtered.has(row) }
@@ -88,9 +88,15 @@ impl Sheet {
     fn new(name: &str) -> Self { Self { name: name.into(), columns: Vec::new(), runs: BTreeMap::new(), look: Look::default() } }
     pub fn columns_in(&self, (first, last): (u32, u32)) -> impl Iterator<Item = (u32, &Column)> { (first..).zip(self.columns.iter().skip(first as usize).take((last - first) as usize + 1)) }
     /// How many columns and rows from the first have something.
-    pub fn used(&self) -> (u32, u32) { (self.columns.iter().rposition(|column| !column.is_empty()).map_or(0, |last| last as u32 + 1), self.columns.iter().filter_map(|column| column.last_key_value()).map(|(row, _)| row + 1).max().unwrap_or(0)) }
-    fn cell(&self, column: u32, row: u32) -> Option<&Cell> { self.columns.get(column as usize)?.get(&row) }
-    fn cell_mut(&mut self, column: u32, row: u32) -> Option<&mut Cell> { self.columns.get_mut(column as usize)?.get_mut(&row) }
+    pub fn used(&self) -> (u32, u32) { (self.columns.iter().rposition(|column| !column.is_empty()).map_or(0, |last| last as u32 + 1), self.columns.iter().filter_map(Column::last).map(|row| row + 1).max().unwrap_or(0)) }
+    fn cell(&self, column: u32, row: u32) -> Option<&Cell> { self.columns.get(column as usize)?.get(row) }
+    /// A column's cells as another book had them, their values with them; it has none here yet.
+    pub(crate) fn lay(&mut self, column: u32, cells: Column) {
+        for (&row, cell) in cells.iter() { if let Some(formula) = &cell.formula { self.run(column, row, formula); } }
+        if self.columns.len() <= column as usize { self.columns.resize_with(column as usize + 1, Column::new); }
+        self.columns[column as usize] = cells;
+    }
+    fn cell_mut(&mut self, column: u32, row: u32) -> Option<&mut Cell> { self.columns.get_mut(column as usize)?.get_mut(row) }
 
     fn unrun(&mut self, column: u32, row: u32) {
         let Some((&(_, first), _)) = self.runs.range(..=(column, row)).next_back().filter(|((at, _), run)| *at == column && run.last >= row) else { return };
@@ -164,6 +170,8 @@ impl Book {
     pub(crate) fn sheet_mut(&mut self, sheet: u32) -> Option<&mut Sheet> { self.sheets.get_mut(sheet as usize)?.as_mut() }
     /// The sheets' numbers in their order.
     pub fn sheets(&self) -> &[u32] { &self.order }
+    /// A chart by its number, and the sheet it is on.
+    pub fn chart(&self, id: u32) -> Option<(u32, &Rc<chart::Chart>)> { self.order.iter().find_map(|&sheet| Some((sheet, self.sheet(sheet)?.look.charts.iter().find(|chart| chart.id == id)?))) }
 
     // Whether a sheet may be named so, but for `except` that has the name.
     fn may_name(&self, name: &str, except: Option<u32>) -> Result<(), &'static str> {
@@ -243,7 +251,7 @@ impl Book {
     fn take(&mut self, at: At) {
         let Some(sheet) = self.sheet_mut(at.sheet) else { return };
         if sheet.cell(at.column, at.row).is_some_and(|cell| cell.formula.is_some()) { sheet.unrun(at.column, at.row); }
-        if let Some(column) = sheet.columns.get_mut(at.column as usize) { column.remove(&at.row); }
+        if let Some(column) = sheet.columns.get_mut(at.column as usize) { column.remove(at.row); }
     }
     // It has this cell, as it is; a formula is to be computed.
     fn place(&mut self, at: At, cell: Cell) {
@@ -270,7 +278,8 @@ impl Book {
     }
     /// These areas get these cells as they are, and have nothing else.
     pub fn put(&mut self, areas: &[Area], cells: Vec<(At, Cell)>) {
-        for area in areas { for (at, _) in self.held(*area) { self.take(at); } }
+        // From the last on: a cell at the end goes without the others moving up.
+        for area in areas { for (at, _) in self.held(*area).into_iter().rev() { self.take(at); } }
         for (at, cell) in cells { self.place(at, cell); }
         // Many places changed at once: looking up what depends on each would take longer than computing all.
         if areas.len() > 64 { self.all_wait(); } else { self.changed(areas.to_vec()); }
@@ -313,7 +322,7 @@ impl Book {
         let Some(sheet) = self.sheet_mut(at.sheet).filter(|_| at.column < COLUMNS && at.row < ROWS) else { return };
         let usual = sheet.look.style(at.column, at.row);
         match sheet.cell_mut(at.column, at.row) {
-            Some(cell) => { cell.style = style; if style == usual && cell.value == Value::Empty && cell.formula.is_none() { sheet.columns[at.column as usize].remove(&at.row); } }
+            Some(cell) => { cell.style = style; if style == usual && cell.value == Value::Empty && cell.formula.is_none() { sheet.columns[at.column as usize].remove(at.row); } }
             None if style != usual => {
                 if sheet.columns.len() <= at.column as usize { sheet.columns.resize_with(at.column as usize + 1, Column::new); }
                 sheet.columns[at.column as usize].insert(at.row, Cell { value: Value::Empty, formula: None, style, state: State::Done });
@@ -493,11 +502,7 @@ impl Book {
                 sheet.look.rows = sheet.look.rows.shifted(shift);
             } else { sheet.look.columns = sheet.look.columns.shifted(shift); sheet.look.widths = sheet.look.widths.iter().filter_map(|(&column, &width)| Some((shift.place(column)?, width))).collect(); }
             if shift.rows {
-                for column in &mut sheet.columns {
-                    let mut after = column.split_off(&at);
-                    if shift.count < 0 { after = after.split_off(&at.saturating_add(count)); }
-                    column.extend(after.into_iter().map(|(row, cell)| (if shift.count < 0 { row - count } else { row + count }, cell)));
-                }
+                for column in &mut sheet.columns { column.shift(at, shift.count); }
             } else {
                 let columns = sheet.columns.len();
                 if shift.count < 0 { sheet.columns.drain((at as usize).min(columns)..(at.saturating_add(count) as usize).min(columns)); }
@@ -522,8 +527,9 @@ impl Book {
             let span = if shift.rows { &mut old.rows } else { &mut old.columns };
             match shift.span(*span) { Some(moved) => *span = moved, None => *area = Err(Error::Ref) }
         }
-        // The rules of all sheets may ask for its cells.
-        for sheet in self.sheets.iter_mut().flatten() {
+        // The rules and charts of all sheets may ask for its cells.
+        for (number, sheet) in (0..).zip(&mut self.sheets).filter_map(|(number, sheet)| Some((number, sheet.as_mut()?))) {
+            chart::changed(&mut sheet.look, |chart| chart.shifted(shift, number));
             if !sheet.look.rules.is_empty() { sheet.look.rules = sheet.look.rules.iter().filter_map(|rule| Rule::shifted(rule, shift).map(Rc::new)).collect(); }
         }
         // A column that had a test is gone, and its test with it.
@@ -540,7 +546,7 @@ impl Book {
             let Sheet { columns, runs, .. } = sheet;
             for (column, held) in columns.iter().enumerate() {
                 let mut run: Option<(u32, Run)> = None;
-                for (&row, cell) in held {
+                for (&row, cell) in held.iter() {
                     let Some(formula) = &cell.formula else { continue };
                     match &mut run {
                         Some((_, run)) if run.last + 1 == row && Rc::ptr_eq(&run.formula, formula) => run.last = row,

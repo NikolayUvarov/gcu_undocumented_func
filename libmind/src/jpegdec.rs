@@ -1,8 +1,8 @@
 //! JPEG pictures (000-APP-0050's backgrounds, a camera's Motion JPEG frames, 158-DRV-0084) decoded a row of blocks at a
 //! time: 8-bit greyscale or YCbCr, any sampling factors, Huffman coding with restart markers. Rows go to a sink as
 //! `0x00RRGGBB` pixels as each row of blocks is done, so a large photo is never held whole. `decode` reads baseline ones,
-//! `progressive` progressive ones (266-APP-0277) and `preview` an eighth of their size (268-APP-0265); 12-bit pictures are
-//! refused. A baseline picture without Huffman tables takes the standard ones (JPEG Annex K.3), as a UVC camera's frames
+//! `progressive` progressive ones (266-APP-0277), `preview` an eighth of their size (268-APP-0265) and `inks` those of four
+//! inks too, as PDF files have them (266-APP-0330); 12-bit pictures are refused. A baseline picture without Huffman tables takes the standard ones (JPEG Annex K.3), as a UVC camera's frames
 //! may (USB Video Class, Motion-JPEG payload). The input may be a device's: every length and value is bounded, and a
 //! picture whose coded data runs out is refused (`CUT_SHORT`), never padded out. No system calls: host-tested and fuzzed in tests/image_host.rs. The inverse DCT is
 //! rewritten after the Independent JPEG Group's libjpeg 6b (`jidctint.c`): this software is based in part on the work of
@@ -209,10 +209,10 @@ pub fn size(data: &[u8]) -> Option<(usize, usize)> {
 }
 
 // What the segments before a scan say: the tables, the frame's size and its components.
-struct Headers { quant: [[i32; 64]; 4], dc: Vec<Option<Table>>, ac: Vec<Option<Table>>, components: Vec<Component>, width: usize, height: usize, interval: usize, progressive: bool }
+struct Headers { quant: [[i32; 64]; 4], dc: Vec<Option<Table>>, ac: Vec<Option<Table>>, components: Vec<Component>, width: usize, height: usize, interval: usize, progressive: bool, /** Whether four inks are read too, and colours that are not YCbCr. */ inks: bool, /** What is said of the colours beside the picture. */ turned: Option<bool>, /** What Adobe's segment says of them: 0 for not turned. */ adobe: Option<u8> }
 
 impl Headers {
-    fn new() -> Self { Self { quant: [[0; 64]; 4], dc: vec![None; 4], ac: vec![None; 4], components: Vec::new(), width: 0, height: 0, interval: 0, progressive: false } }
+    fn new() -> Self { Self { quant: [[0; 64]; 4], dc: vec![None; 4], ac: vec![None; 4], components: Vec::new(), width: 0, height: 0, interval: 0, progressive: false, inks: false, turned: None, adobe: None } }
 
     // Reads a segment; the ones that say nothing of these are passed.
     fn read(&mut self, marker: u8, body: &[u8]) -> Result<(), Error> {
@@ -247,7 +247,7 @@ impl Headers {
                 self.height = u16::from_be_bytes([body[1], body[2]]) as usize;
                 self.width = u16::from_be_bytes([body[3], body[4]]) as usize;
                 let count = body[5] as usize;
-                if count != 1 && count != 3 { return Err("a JPEG that is neither greyscale nor YCbCr"); }
+                if count != 1 && count != 3 && !(count == 4 && self.inks) { return Err("a JPEG that is neither greyscale nor YCbCr"); }
                 for i in 0..count {
                     let c = body.get(6 + i * 3..9 + i * 3).ok_or("a short frame header")?;
                     let (h, v) = ((c[1] >> 4) as usize, (c[1] & 15) as usize);
@@ -258,6 +258,7 @@ impl Headers {
                 }
             }
             0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return Err("a JPEG that is neither baseline nor progressive"),
+            0xEE if self.inks && body.starts_with(b"Adobe") => self.adobe = body.get(11).copied(),
             0xDD => self.interval = u16::from_be_bytes([*body.first().ok_or("a short restart interval")?, *body.get(1).ok_or("a short restart interval")?]) as usize,
             _ => {}
         }
@@ -278,6 +279,12 @@ impl Headers {
         }).collect()
     }
 
+    // Whether its colours are YCbCr: three are unless something says they are not, four are not unless something says so.
+    fn turned(&self) -> bool {
+        if !self.inks { return true; }
+        let (count, names) = (self.components.len(), self.components.iter().map(|c| c.id));
+        self.adobe.map(|kind| kind != 0).or(self.turned).unwrap_or(count == 3 && !names.eq(*b"RGB"))
+    }
     fn largest(&self) -> (usize, usize) { (self.components.iter().map(|c| c.h).max().unwrap_or(1), self.components.iter().map(|c| c.v).max().unwrap_or(1)) }
     // The MCUs of all components across and down.
     fn mcus(&self) -> (usize, usize) { let (h, v) = self.largest(); (self.width.div_ceil(h * 8), self.height.div_ceil(v * 8)) }
@@ -294,9 +301,27 @@ fn segment(data: &[u8], mut at: usize) -> Result<(u8, &[u8], usize), Error> {
 
 /// Decodes `data`, handing each row (its number, its pixels) to `row`. Refuses pictures wider or taller than `limit`, and
 /// progressive ones with `PROGRESSIVE`, before any row.
-pub fn decode(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> {
+pub fn decode(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> { whole(data, Headers::new(), limit, row) }
+
+/// Decodes a picture of any of these kinds as PDF files have them, and tells how many colours it has: rows are pixels as
+/// `decode` gives them, or of four inks the bytes of each (cyan first), as they are written. `turned`: whether the colours
+/// are YCbCr when the picture does not say so itself.
+pub fn inks(data: &[u8], limit: usize, turned: Option<bool>, row: &mut dyn FnMut(usize, usize, &[u32])) -> Result<(usize, usize), Error> {
+    let headers = || Headers { inks: true, turned, ..Headers::new() };
+    // The frame's header tells how many colours there are before any row.
+    let mut count = 0;
+    let mut at = 2;
+    while let Ok((marker, body, next)) = segment(data, at) { at = next; if matches!(marker, 0xC0..=0xC2) { count = body.get(5).copied().unwrap_or(0) as usize; break; } if marker == 0xDA { break; } }
+    match whole(data, headers(), limit, &mut |y, pixels| row(count, y, pixels)) {
+        Err(PROGRESSIVE) => side_by_side(data, headers(), limit, 8, &mut |y, pixels| row(count, y, pixels)),
+        done => done,
+    }
+}
+
+// A baseline picture, with what is known of it before.
+fn whole(data: &[u8], mut headers: Headers, limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 { return Err("not a JPEG"); }
-    let (mut headers, mut at) = (Headers::new(), 2);
+    let mut at = 2;
     loop {
         let (marker, body, next) = segment(data, at)?;
         at = next;
@@ -313,16 +338,16 @@ pub fn decode(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> 
 
 /// Decodes a progressive JPEG as `decode` does a baseline one. Its scans are read side by side, a row of blocks of each at
 /// a time, so that the coefficients of one row are all that is held (266-APP-0277).
-pub fn progressive(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> { side_by_side(data, limit, 8, row) }
+pub fn progressive(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> { side_by_side(data, Headers::new(), limit, 8, row) }
 
 /// An eighth of a progressive JPEG on each side (rounded up), a pixel the mean of each block of 8 by 8: its first scans
 /// give those, and nothing after them is read (268-APP-0265). Rows are handed on as `decode` does. Returns the size
 /// handed on.
-pub fn preview(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> { side_by_side(data, limit, 1, row) }
+pub fn preview(data: &[u8], limit: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> { side_by_side(data, Headers::new(), limit, 1, row) }
 
 // A progressive picture with `side` pixels of a block's side: 8, or 1 for the means alone.
-fn side_by_side(data: &[u8], limit: usize, side: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> {
-    let (headers, mut scans) = scans(data, limit, side == 1)?;
+fn side_by_side(data: &[u8], headers: Headers, limit: usize, side: usize, row: &mut dyn FnMut(usize, &[u32])) -> Result<(usize, usize), Error> {
+    let (headers, mut scans) = scans(data, headers, limit, side == 1)?;
     let ((across, down), mut rows) = (headers.mcus(), Rows::new(&headers, side));
     let mut blocks: Vec<Vec<[i32; 64]>> = headers.components.iter().map(|c| vec![[0; 64]; across * c.h * c.v]).collect();
     let mut samples = [0u8; 64];
@@ -355,9 +380,9 @@ fn side_by_side(data: &[u8], limit: usize, side: usize, row: &mut dyn FnMut(usiz
 struct Scan<'a> { bits: Bits<'a>, named: Vec<usize>, tables: Vec<Table>, first: usize, last: usize, low: u32, again: bool, interval: usize, done: usize, ended: u32, pred: Vec<i32> }
 
 // The scans of a progressive picture, or only those that give the means for the first time, and its headers.
-fn scans(data: &[u8], limit: usize, means: bool) -> Result<(Headers, Vec<Scan<'_>>), Error> {
+fn scans(data: &[u8], mut headers: Headers, limit: usize, means: bool) -> Result<(Headers, Vec<Scan<'_>>), Error> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 { return Err("not a JPEG"); }
-    let (mut headers, mut at, mut scans) = (Headers::new(), 2, Vec::new());
+    let (mut at, mut scans) = (2, Vec::new());
     let all = |headers: &Headers, most: u8, coefficients: usize| headers.components.iter().all(|c| c.missing[..coefficients].iter().all(|&bits| bits <= most));
     loop {
         let (marker, body, next) = match segment(data, at) {
@@ -510,7 +535,7 @@ fn tinted<const N: usize>(pixels: &mut [u32], luma: &[u8], cb: &[u8], cr: &[u8])
 // A row of MCUs as samples, `side` of them on a block's side: each component's plane, its width, and the sample in it for
 // each pixel's column (computed once, not a division a pixel). `each`: a luma sample for every pixel, and chroma ones for so
 // many; 0: any other way.
-struct Rows { side: usize, each: usize, width: usize, height: usize, tall: usize, factors: Vec<usize>, planes: Vec<Vec<u8>>, widths: Vec<usize>, columns: Vec<Vec<usize>>, pixels: Vec<u32> }
+struct Rows { side: usize, turned: bool, each: usize, width: usize, height: usize, tall: usize, factors: Vec<usize>, planes: Vec<Vec<u8>>, widths: Vec<usize>, columns: Vec<Vec<usize>>, pixels: Vec<u32> }
 
 impl Rows {
     fn new(headers: &Headers, side: usize) -> Self {
@@ -519,7 +544,7 @@ impl Rows {
         let widths: Vec<usize> = components.iter().map(|c| across * c.h * side).collect();
         let each = match components[..] { [ref y, ref cb, ref cr] if y.h == hmax && cb.h == cr.h && hmax % cb.h == 0 => hmax / cb.h, _ => 0 };
         Self {
-            side, each, width, height, tall: vmax * side, factors: components.iter().map(|c| c.v).collect(),
+            side, turned: headers.turned(), each, width, height, tall: vmax * side, factors: components.iter().map(|c| c.v).collect(),
             planes: components.iter().zip(&widths).map(|(c, wide)| vec![0; wide * c.v * side]).collect(), widths,
             columns: components.iter().map(|c| (0..width).map(|x| x * c.h / hmax).collect()).collect(), pixels: vec![0; width],
         }
@@ -542,6 +567,17 @@ impl Rows {
             let line = |ci: usize| (&self.planes[ci][y * self.factors[ci] * self.side / self.tall * self.widths[ci]..], &self.columns[ci]);
             if self.planes.len() == 1 {
                 for (p, &l) in self.pixels.iter_mut().zip(line(0).0) { *p = l as u32 * 0x010101; }
+            } else if self.planes.len() == 4 {
+                let lines = [line(0), line(1), line(2), line(3)];
+                for (x, p) in self.pixels.iter_mut().enumerate() {
+                    let [a, b, c, k] = lines.map(|(plane, columns)| plane[columns[x]]);
+                    // Of colours that were turned the inks are what is left of red, green and blue.
+                    let three = if self.turned { !lit(a, tint(b, c)) & 0xFF_FFFF } else { (a as u32) << 16 | (b as u32) << 8 | c as u32 };
+                    *p = three << 8 | k as u32;
+                }
+            } else if !self.turned {
+                let lines = [line(0), line(1), line(2)];
+                for (x, p) in self.pixels.iter_mut().enumerate() { *p = lines.iter().fold(0, |all, (plane, columns)| all << 8 | plane[columns[x]] as u32); }
             } else {
                 let ((ly, cy), (lb, cb), (lr, cr)) = (line(0), line(1), line(2));
                 match self.each {

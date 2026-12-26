@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/aarch64_root"
 TARGET=aarch64-unknown-none-softfloat
-X86_ONLY=" ata ps2_kbd bcm_wifi rtl8168 rtw89_wifi " # crate directories: port I/O (docs/legacy.md); bcm_wifi: no aarch64 target has the chip
+X86_ONLY=" ata ps2_kbd bcm_wifi rtl8168 rtw89_wifi linuxrt " # crate directories: port I/O (docs/legacy.md); bcm_wifi: no aarch64 target has the chip; linuxrt: x86-64 Linux programs (000-KRN-0430)
 mapfile -t CRATES < <(sed -n '/^USER_CRATES=(/,/^)/{s/^ *"\([^"]*\)"$/\1/p}' "$ROOT/02_build.sh")
 [[ ${#CRATES[@]} -gt 20 ]] || { echo "USER_CRATES not found in 02_build.sh" >&2; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT/EFI/BOOT" "$OUT/LICENSES" "$OUT/voice" "$OUT/diag"
@@ -54,14 +54,14 @@ if [[ "${1:-}" == --fixtures ]]; then
     for case in kernel_read text_write stack_exec undefined; do
         rustc --edition=2021 --target "$TARGET" --crate-type bin -C opt-level=2 -C panic=abort -C relocation-model=pic \
             -C link-arg=-T"$ROOT/app/linker.ld" -C link-arg=-pie -C link-arg=-zmax-page-size=4096 \
-            -C link-arg=--no-dynamic-linker -C link-arg=-znotext --cfg "case=\"$case\"" \
+            -C link-arg=--no-dynamic-linker -C link-arg=-znotext -C link-arg=--fix-cortex-a53-843419 --cfg "case=\"$case\"" \
             --check-cfg 'cfg(case, values("kernel_read","text_write","stack_exec","undefined"))' \
             "$ROOT/tests/aarch64_fault.rs" -o "$OUT/fault-$case.elf"
     done
     # The busy fixture of the busy and smp suites (issue 203): a loop that never yields.
     rustc --edition=2021 --target "$TARGET" --crate-type bin -C opt-level=2 -C panic=abort -C relocation-model=pic \
         -C link-arg=-T"$ROOT/app/linker.ld" -C link-arg=-pie -C link-arg=-zmax-page-size=4096 \
-        -C link-arg=--no-dynamic-linker -C link-arg=-znotext "$ROOT/tests/busy_app.rs" -o "$OUT/fixture-busy_app.elf"
+        -C link-arg=--no-dynamic-linker -C link-arg=-znotext -C link-arg=--fix-cortex-a53-843419 "$ROOT/tests/busy_app.rs" -o "$OUT/fixture-busy_app.elf"
     # The updater's stand-in for the updater suite (351-KRN-0022).
     (cd "$ROOT/tests/updater_stub" && cargo build --release --target "$TARGET")
     cp "$ROOT/tests/updater_stub/target/$TARGET/release/updater_stub" "$OUT/fixture-updater.elf"
@@ -71,8 +71,9 @@ if [[ "${1:-}" == --fixtures ]]; then
     # The stand-in radio for the station (550-NET-0018).
     (cd "$ROOT/tests/wlansim" && cargo build --release --target "$TARGET")
     cp "$ROOT/tests/wlansim/target/$TARGET/release/wlansim" "$OUT/fixture-wlansim.elf"
-    # The shell suite's console programs: a secret line (000-APP-0126) and a write through a read-only store scope (311-APP-0121).
-    for stub in secret storewrite clip updread; do
+    # The shell suite's console programs: a secret line (000-APP-0126) and a write through a read-only store scope (311-APP-0121);
+    # the wm suite's window whose program says its size late (000-APP-0302).
+    for stub in secret storewrite clip updread latewin; do
         (cd "$ROOT/tests/${stub}_stub" && cargo build --release --target "$TARGET")
         cp "$ROOT/tests/${stub}_stub/target/$TARGET/release/${stub}_stub" "$OUT/fixture-$stub.elf"
     done
@@ -87,6 +88,9 @@ if [[ "${1:-}" == --fixtures ]]; then
     (cd "$ROOT/virtio_blk" && cargo build --release --target "$TARGET" --features refuse-flush-test --target-dir "$ROOT/virtio_blk/target/refuse-flush")
     cp "$ROOT/virtio_blk/target/refuse-flush/$TARGET/release/virtio_blk" "$OUT/fixture-virtio-refuse.elf"
 fi
+# No program, nor the loader, holds the instructions of the Cortex-A53 erratum 843419: .cargo/config.toml's option parts them,
+# and the loader's linker (PE) has no such option (000-KRN-0454).
+python3 "$ROOT/scripts/check_a53.py" "$OUT"
 # The bootloader signed for Secure Boot if $MIND_SECURE_BOOT_KEYS names the keys (351-UPD-0012), then the boot
 # manifest and its signature over everything staged (350-UPD-0002).
 if [[ -n "${MIND_SECURE_BOOT_KEYS:-}" ]]; then

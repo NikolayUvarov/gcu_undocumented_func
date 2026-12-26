@@ -84,6 +84,18 @@ impl Colours {
             }
         }
     }
+    /// The colour an element of a drawing names, `<a:srgbClr val="C00000"/>` or `<a:schemeClr val="accent1"/>`.
+    pub fn drawn(&self, tag: &Tag) -> Option<u32> {
+        let name = said(tag, "val")?;
+        if local(tag.name) != b"schemeClr" { return hex(said(tag, "lastClr").unwrap_or(name)); }
+        let name = match name { "tx1" => "dk1", "bg1" => "lt1", "tx2" => "dk2", "bg2" => "lt2", name => name };
+        Some(self.theme[NAMES.iter().position(|other| *other == name)?])
+    }
+    /// The colour after a change such as `<a:lumMod val="75000"/>`: `by` is 0.75 there.
+    pub fn changed(colour: u32, change: &[u8], by: f64) -> u32 {
+        let by = by.clamp(0.0, 2.0);
+        match change { b"lumMod" => lit(colour, |light| light * by), b"lumOff" => lit(colour, |light| light + by), b"shade" => lit(colour, |light| light * by), b"tint" => lit(colour, |light| 1.0 - (1.0 - light) * by), _ => colour }
+    }
     /// The colour an element such as `<fgColor theme="4" tint="0.4"/>` names; None: none.
     pub fn of(&self, tag: &Tag) -> Option<Shade> {
         let tint: f64 = said(tag, "tint").and_then(|tint| tint.parse().ok()).filter(|tint: &f64| tint.abs() <= 1.0).unwrap_or(0.0);
@@ -99,13 +111,14 @@ impl Colours {
 fn hex(text: &str) -> Option<u32> { let digits = text.get(text.len().checked_sub(6)?..)?; matches!(text.len(), 6 | 8).then(|| u32::from_str_radix(digits, 16).ok())? }
 
 // Lighter by a part of the way to white, or darker by one to black, its hue kept (18.8.19).
-fn tinted(colour: u32, tint: f64) -> u32 {
-    if tint == 0.0 { return colour; }
+fn tinted(colour: u32, tint: f64) -> u32 { if tint == 0.0 { colour } else { lit(colour, |light| if tint < 0.0 { light * (1.0 + tint) } else { light * (1.0 - tint) + tint }) } }
+// The colour as light as `to` makes it, its hue kept.
+fn lit(colour: u32, to: impl Fn(f64) -> f64) -> u32 {
     let part = |shift: u32| (colour >> shift & 0xFF) as f64 / 255.0;
     let (r, g, b) = (part(16), part(8), part(0));
     let (most, least) = (r.max(g).max(b), r.min(g).min(b));
     let light = (most + least) / 2.0;
-    let to = if tint < 0.0 { light * (1.0 + tint) } else { light * (1.0 - tint) + tint };
+    let to = to(light).clamp(0.0, 1.0);
     // The distance of each part from the middle grows with the room there is for it.
     let room = |light: f64| light.min(1.0 - light);
     let by = if room(light) > 0.0 { room(to) / room(light) } else { 0.0 };
@@ -175,6 +188,7 @@ impl Looks {
         }).collect();
         if all.is_empty() { all.push(One { says: Says::default(), format: Some(GENERAL.into()), lost: Vec::new(), style: None }); }
         let usual = all[0].says.kept(None);
+        for one in &mut all[1..] { one.says.whole(&usual); }
         let paints = paints.into_iter().enumerate().map(|(at, (says, format))| Rc::new(says.paint(&format!("Style {}", at + 1), format))).collect();
         Self { cells: all, paints, usual }
     }
@@ -454,7 +468,7 @@ fn protection_of<'a>(said: &dyn Fn(&str) -> Option<&'a str>) -> String { protect
 pub(crate) fn places(paint: &Paint) -> bool { !alignment_of(paint.side, &|name| kept_of(&paint.kept, name)).is_empty() }
 
 /// A length such as `11pt` in points.
-fn points(text: &str) -> Option<f64> {
+pub(crate) fn points(text: &str) -> Option<f64> {
     let end = text.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(text.len());
     let number: f64 = text[..end].trim().parse().ok()?;
     Some(number * match &text[end..] { "pt" | "" => 1.0, "in" => 72.0, "cm" => 72.0 / 2.54, "mm" => 72.0 / 25.4, "pc" => 12.0, "px" => 0.75, _ => return None })

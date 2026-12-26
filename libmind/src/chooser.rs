@@ -3,7 +3,7 @@
 //! with the editor (tests/edit_host.rs) and `calc` (tests/calc_screen_host.rs).
 use crate::fs::on_vfs;
 use crate::keys::{Code, Key};
-use crate::tui::widgets::{dialog, Edit, InputLine, ListState};
+use crate::tui::widgets::{dialog, Buttons, Edit, InputLine, ListState};
 use crate::tui::{Grid, Rect, Theme};
 use alloc::format;
 use alloc::string::String;
@@ -26,7 +26,7 @@ pub fn same(a: &str, b: &str) -> bool {
 pub struct Entry { pub name: String, pub dir: bool }
 
 /// The names of a directory to choose a file from, those that hold what was typed.
-pub struct Chooser { dir: String, /** The directory the program may go no higher than. */ root: String, line: InputLine, entries: Vec<Entry>, list: ListState, rows: Rect }
+pub struct Chooser { dir: String, /** The directory the program may go no higher than. */ root: String, line: InputLine, entries: Vec<Entry>, list: ListState, rows: Rect, foot: Buttons }
 
 /// What a key or a press asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ impl Chooser {
     pub fn new(dir: &str, root: &str, mut entries: Vec<Entry>) -> Self {
         entries.sort_by_key(|entry| (!entry.dir, entry.name.to_lowercase()));
         if !same(dir, root) && !dir.is_empty() && !dir.ends_with(':') { entries.insert(0, Entry { name: String::from(".."), dir: true }); }
-        Self { dir: String::from(dir), root: String::from(root), line: InputLine::new(), entries, list: ListState::default(), rows: Rect::default() }
+        Self { dir: String::from(dir), root: String::from(root), line: InputLine::new(), entries, list: ListState::default(), rows: Rect::default(), foot: Buttons::default() }
     }
 
     // The rows offered: names that begin with what was typed, then those that hold it; and what was typed as a new name.
@@ -79,8 +79,9 @@ impl Chooser {
         Chosen::Nothing
     }
 
-    /// A press takes a row, the wheel moves along them; None: neither did anything.
+    /// A press takes a row or a button, the wheel moves along the rows; None: neither did anything.
     pub fn pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32) -> Option<Chosen> {
+        if let Some(key) = if pressed { self.foot.answer(x, y) } else { None } { return Some(self.key(key)); }
         let len = self.len();
         if wheel != 0 && len > 0 {
             let to = (self.list.selected as i64 + 3 * wheel as i64).clamp(0, len as i64 - 1) as usize;
@@ -93,12 +94,14 @@ impl Chooser {
         Some(self.chosen())
     }
 
-    /// Draws it with `height` rows of names, `none` where there are none, and gives the text cursor's place.
+    /// Draws it with `height` rows of names, or as many as there is room for, `none` where there are none, and gives the
+    /// text cursor's place.
     pub fn draw(&mut self, grid: &mut Grid, height: usize, none: &str, theme: &Theme) -> (usize, usize) {
         let title = format!("Open: {}", if self.dir.is_empty() { "/" } else { &self.dir });
-        let inner = dialog(grid, &title, 64, height + 4, theme);
+        let inner = dialog(grid, &title, 64, height + 6, theme);
         let column = self.line.draw(grid, inner.x + 1, inner.y, inner.w.saturating_sub(2), theme.input);
-        self.rows = Rect::new(inner.x, inner.y + 2, inner.w, inner.h.saturating_sub(2));
+        self.rows = Rect::new(inner.x, inner.y + 2, inner.w, inner.h.saturating_sub(4));
+        self.foot = Buttons::foot(grid, inner, &["Open", "Cancel"], theme);
         let (mut list, (entries, new)) = (self.list, self.offered());
         let len = entries.len() + new.is_some() as usize;
         list.scroll(len, self.rows.h);

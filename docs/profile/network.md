@@ -46,6 +46,16 @@ number measures driver CPU time (205-NET-0120).
 Each call contributes only whole milliseconds, so `MS CARD IPC` is a
 lower bound and the remaining `MS INTERFACE` is an upper bound.
 
+**Segments sent again (000-NET-0140).** The stack counts each TCP segment that begins before the highest
+sequence number already handed to the card for its connection. When there were any:
+- the card's minute has a second line, `<n> TCP SEGMENTS SENT AGAIN, AFTER <ms> MS WITH NOTHING SENT`. The
+  milliseconds are what the connections had waited since their last segment, summed over the segments;
+- `BYTES ACKNOWLEDGED AGAIN` after a stop of 5 s names the first six repeats by uptime, to the millisecond.
+  A radio's own lines use the same clock, so a repeat can be found there. No content and no sequence number is written.
+
+smoltcp 0.14 repeats an unacknowledged segment after its timeout, 1 s at least, and doubles the timeout each
+time (`RTTE_MIN_RTO` in `src/socket/tcp.rs`). Three losses in a row therefore stop a connection for 7 s.
+
 The accounting uses elapsed whole milliseconds for complete visits. CPU work
 is also charged at that resolution; submillisecond quantization and a final
 operation's kernel scheduling/timeout or CPU overrun are outside the bound.

@@ -13,3 +13,18 @@ Read from the code of `storefs/src/fs.rs` at 855ed7e3c, not run:
 - `remove` releases every handle of the removed path, and the client is not told. A free handle's index is given to the next open, and the index is the handle's number.
 - So a program that still holds the `File` of a removed file reads and writes the file it opened next, and closes it when it drops the old one. A handle belongs to its client, so no other program's file is reached.
 - **Asked:** a number that is not given again while its client may still use it. In `vfs_server` it becomes the slot in the low byte and the count of the slot's uses above it: `vfs_server/src/handles.rs`, with host tests, on KRN's branch for the next round. The file depends on nothing else, so `storefs` may take it as it is. `vfs.wit` does not change.
+
+## POCO store at the 128 to 129 boundary (MOB, 2026-12-25)
+
+[100005-MOB-0091](../issues-done/100005-MOB-0091-poco-kept-releases.done), [mount pair](../docs/boards/poco-c40-retention.md).
+Please review the change at remount from 9676 indexed blocks to 2993
+with five mismatching records and nine nonblank sectors outside valid
+records. How can we distinguish missing descendants of pin 119 from
+a failed new write by a bounded read-only check? Please exercise the
+same near-end reuse and remount on a fixture. No live scrub or unpin.
+
+Update from MOB (2026-12-25): after the bounded recovery, B141 read
+and verified every slot file from the original pins 119 and 120. The
+[readback](../docs/boards/poco-c40-retention.md#full-readback-on-b141-2026-12-25)
+precedes ordinary retirement of 119. The open question is how the
+first loss occurred. The same two mount counters persisted.

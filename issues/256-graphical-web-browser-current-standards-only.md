@@ -81,10 +81,9 @@
 - Block, inline, flex and grid layout; scrolling, selection, links, find in page.
 - Images: PNG and JPEG from `libmind`, then WebP, AVIF and SVG.
 - **Text:**
-  - scalable fonts (an OpenType rasterizer, for example `fontdue` or `ab_glyph`, both `no_std` with `alloc`);
-  - shaping (`rustybuzz`);
+  - scalable fonts and shaping: for scripts from left to right in libmind since 2026-12-25 ([256-APP-0324](../issues-done/256-APP-0324-scalable-fonts-in-libmind.done)); left: Arabic, Hebrew and Indic scripts, variable fonts, WOFF2;
   - the bidirectional algorithm (UAX #9) and line breaking (UAX #14);
-  - fonts bundled under their licences (for example Noto) on the boot disk or the model disk.
+  - fonts bundled under their licences on the boot disk or the model disk: PT Serif and PT Mono are in the repository; other scripts need others, for example Noto.
 - *Acceptance:* the Web Platform Tests' reftests of a stated set of CSS and HTML directories, the pass count recorded; a stated set of real sites read correctly; a page's memory and time measured.
 
 **2. Scripts.**
