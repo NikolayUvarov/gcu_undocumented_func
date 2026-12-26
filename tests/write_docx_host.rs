@@ -30,6 +30,8 @@ mod zip;
 mod attributes;
 #[path = "../write/src/blocks.rs"]
 mod blocks;
+#[path = "../write/src/changes.rs"]
+mod changes;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]
@@ -107,7 +109,7 @@ fn a_file_of_libreoffice_is_read() {
     let document = opened(&std::fs::read(SAMPLE).unwrap()).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
     assert!(kept("place", "") && kept("frame", "In a frame") && kept("section", "") && kept("field", "1/2/26"));
-    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("tracked changes".into(), 1), ("paragraphs with fonts, sizes or margins of their own".into(), 16)]);
+    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("paragraphs with fonts, sizes or margins of their own".into(), 16)]);
     assert!(document.source.fragile.is_empty());
     assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);
     let plain = bare(document.loosened(false));
@@ -132,7 +134,7 @@ fn a_file_of_libreoffice_is_read() {
         "Body Left page false [] \"The end, on page 2.\"",
         "Body Left page false [note 10] \"What it says.\"",
     ].map(String::from));
-    assert_eq!(said(&plain, 2), "Body Left page false [] \"Words, \" | \"bold ones\" 1 | \", \" | \"small red ones\" ink [192, 0, 0] | \" and \" | \"a link\" Link { to: \"https://example.org/a\", title: \"\" } | \", a note\" | \"\u{fffc}\" Note(\"1\") | \", words put in later and a field: 1/2/26.\"");
+    assert_eq!(said(&plain, 2), "Body Left page false [] \"Words, \" | \"bold ones\" 1 | \", \" | \"small red ones\" ink [192, 0, 0] | \" and \" | \"a link\" Link { to: \"https://example.org/a\", title: \"\" } | \", a note\" | \"\u{fffc}\" Note(\"1\") | \", \" | \"words put in later\" +A | \" and a field: 1/2/26.\"");
 }
 
 #[test]
@@ -286,6 +288,41 @@ fn a_picture_is_as_large_as_it_is() {
     assert!(written.lost.is_none());
 }
 
+/// What was done to words and to ends of paragraphs, as Word has it.
+#[test]
+fn changes_are_read_and_written() {
+    let run = |words: &str| format!("<w:r><w:t>{words}</w:t></w:r>");
+    let gone = |words: &str| format!("<w:r><w:delText>{words}</w:delText></w:r>");
+    let hand = |what: &str, id: usize, who: &str, inside: &str| format!("<w:{what} w:id=\"{id}\" w:author=\"{who}\" w:date=\"2026-12-26T10:00:00Z\"{}", if inside.is_empty() { "/>".into() } else { format!(">{inside}</w:{what}>") });
+    let own = "<w:pPr><w:keepNext/><w:rPr><w:b/></w:rPr></w:pPr>";
+    let field = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let body = [
+        "<w:p>", &run("One"), &hand("ins", 1, "Ann", &run("two")), &hand("del", 2, "Bob", &(gone("three") + "<w:r><w:rPr><w:b/></w:rPr><w:tab/><w:delText>b</w:delText></w:r>")), "</w:p>",
+        "<w:p><w:pPr><w:keepNext/><w:rPr>", &hand("ins", 3, "Ann", ""), &hand("del", 4, "Bob", ""), "<w:b/></w:rPr></w:pPr>", &hand("ins", 5, "Ann", &(run("a") + &hand("del", 6, "Bob", &gone("b")))), "</w:p>",
+        "<w:p>", &hand("moveFrom", 7, "Ann", &gone("far")), &hand("moveTo", 8, "Ann", &run("near")), &hand("del", 9, "", &(field("begin") + "<w:r><w:delInstrText> PAGE </w:delInstrText></w:r>" + &field("separate") + &gone("7") + &field("end"))), "</w:p>",
+        "<w:p>", own, &run("end"), "</w:p>",
+    ].concat();
+    let file = holding(&body);
+    let document = opened(&file).unwrap();
+    assert!(document.source.beside.is_empty() && document.source.fragile.is_empty());
+    assert_eq!(all(&document), [
+        "Body Own page false [] \"One\" | \"two\" +Ann | \"three\" -Bob | \"\\tb\" -Bob 1",
+        "Body Own page false [] \"a\" +Ann | \"b\" +Ann -Bob end +Ann -Bob",
+        "Body Own page false [] \"far\" -Ann moved | \"near\" +Ann moved | \"\u{fffc}\" - Kept(Kept { what: \"field\", words: \"7\", file: \"<w:r><w:fldChar w:fldCharType=\\\"begin\\\"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\\\"separate\\\"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType=\\\"end\\\"/></w:r>\", stands: Words })",
+        "Body Own page false [] \"end\"",
+    ]);
+    // Written anew it is the same but for the numbers.
+    let same = |document: &Document| -> String { let written = made(document); assert!(written.lost.is_none() && written.left.is_empty(), "{:?} {:?}", written.lost, written.left); let xml = part(&written.bytes, "word/document.xml"); xml[xml.find("<w:body>").unwrap() + 8..].split("<w:sectPr").next().unwrap().into() };
+    assert_eq!(same(&document), body);
+    let mut other = document.clone();
+    for p in &mut other.paragraphs { p.origin = None; p.rich.push("!", Look::default()); }
+    let mut anew = same(&other).replace("<w:r><w:t>!</w:t></w:r></w:p>", "</w:p>");
+    for nth in 1..12 { anew = anew.replace(&format!("w:id=\"{}\"", 1_000_000 + nth), "w:id=\"N\""); }
+    let mut wanted = body.replace("<w:r><w:rPr><w:b/></w:rPr><w:tab/>", "<w:r><w:rPr><w:b/></w:rPr><w:tab/>").replace("end</w:t></w:r></w:p>", "end!</w:t></w:r></w:p>");
+    for nth in 1..12 { wanted = wanted.replace(&format!("w:id=\"{nth}\""), "w:id=\"N\""); }
+    assert_eq!(anew, wanted);
+}
+
 #[test]
 fn files_of_other_programs() {
     let run = |words: &str| format!("<w:r><w:t xml:space=\"preserve\">{words}</w:t></w:r>");
@@ -295,7 +332,7 @@ fn files_of_other_programs() {
         &field("begin"), "<w:r><w:instrText> PAGE </w:instrText></w:r>", &field("separate"), &run("12"), &field("end"), "<w:fldSimple w:instr=\"DATE\">", &run("today"), "</w:fldSimple><w:del w:id=\"5\" w:author=\"A\"><w:r><w:delText>gone</w:delText></w:r></w:del>",
         "<w:r><w:tab/><w:t>a</w:t><w:br/><w:t>b</w:t><w:noBreakHyphen/><w:t>c</w:t></w:r></w:p>"].concat();
     let document = opened(&holding(&body)).unwrap();
-    assert_eq!(all(&document.clone().loosened(false)), ["Body Own page false [] \"Word in a place 12today\\ta\\u{2028}b\u{2011}c\""]);
+    assert_eq!(all(&document.clone().loosened(false)), ["Body Own page false [] \"Word in a place 12today\" | \"gone\" -A | \"\\ta\\u{2028}b\u{2011}c\""]);
     let mut other = document;
     other.paragraphs[0].rich.push("!", Look::default());
     other.paragraphs[0].origin = None;
@@ -618,6 +655,24 @@ fn shown() {
     let document = if std::env::var("MIND_ALL").is_ok() { document } else { document.loosened(false) };
     for (nth, line) in self::all(&document).iter().enumerate() { println!("{nth:4} {line}"); }
     println!("beside {:?}\nfragile {:?}", document.source.beside, document.source.fragile);
+}
+
+/// MIND_FILES, MIND_TO: the words of each file once all changes are accepted, and once they are taken back.
+#[test]
+#[ignore]
+fn files_are_settled() {
+    let to = std::env::var("MIND_TO").unwrap();
+    for (nth, path) in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines().enumerate() {
+        let Ok(document) = opened(&std::fs::read(path).unwrap()) else { continue };
+        for (accept, name) in [(true, "accept"), (false, "reject")] {
+            let mut editor = Editor::new(document.clone());
+            let count = editor.settle_all(accept);
+            if accept { println!("{path}: {count:?}"); assert!(editor.document.same(&changes::accepted(document.clone()))); }
+            let written = docx::write(&editor.document, None, NONE).unwrap();
+            if let Some(at) = written.lost { println!("{path} {name}: paragraph {at}\n  WANT {}\n  GOT  {}", said(&office::fitted(&editor.document, Format::Docx).wanted(), at), said(&docx::read(&written.bytes).unwrap(), at)); }
+            std::fs::write(format!("{to}/{nth:04}.{name}.docx"), &written.bytes).unwrap();
+        }
+    }
 }
 
 /// MIND_FILES, MIND_TO: the words of each file as a text of its own.

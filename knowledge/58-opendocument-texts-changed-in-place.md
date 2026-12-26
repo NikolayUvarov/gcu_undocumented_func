@@ -38,6 +38,20 @@ In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-don
 - **Ranges that begin in one cell and end in another, or outside of the table,** lose their range: the comment is on a place after that.
 - **A comment without a date** gets `0000-00-00T00:00:00` when it is written as `.docx`.
 
+## Recorded changes
+
+In LibreOffice 24.2.7 (2026-12-26, [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done)). The 362 files have few: 108 regions of words put in and 2 of words taken out. So the 80 of the 1986 `.docx` test documents that have changes were turned into `.odt` by LibreOffice: 264 regions of words taken out, 256 of words put in, 4 of both, 124 of other looks, 253 of a kind ODF has no name for (`text:UnknownChange`; in the `.docx` files these are other looks of paragraphs).
+
+- **What was taken out stands beside the text,** in `text:tracked-changes` before it, with a `text:change` at its place. What was put in stands in the text between two marks. All marks stand within paragraphs, headings, links or controls, none between blocks.
+- **A region has one paragraph more than ends that were taken out.** Words alone are one `text:p` (168 of 264), words with one end two paragraphs or headings (75). Lists stand in it with their items; no region had a table.
+- **Which style the paragraph in the text has:** that of the region's first piece, if words of it are left before the mark; else that of the last one.
+- **Words put in and taken out again** are one region with a `text:deletion` and a `text:insertion`.
+- **A list from the region to the text** goes on with its numbers only if its parts are tied: the first one gets an `xml:id`, the others name it in `text:continue-list`. Without that the numbers begin again after the mark.
+- **Numbers that go on after a plain paragraph** are written by LibreOffice as a list with an outer item that has nothing but the inner list, and `text:continue-numbering`. `write` takes that outer item for one of its own and shows its number. That is a fault of its own, not of changes: 258-APP-0349.
+- **`text:track-changes`** says whether changes are recorded from now on; without it they are.
+- **Moved words** get `loext:move-id`, which nothing here reads.
+- **Checked:** the 80 files, written anew by `write` and read by LibreOffice, have the words of its own files, with all accepted and with all taken back, in 160 of 160 comparisons. In 6 the numbers of lists differ, for the reason above or because a list is broken off by a paragraph that was taken out.
+
 ## Pandoc
 
 - It reads `☐ ` and `☒ ` at an item's beginning as boxes, and writes them so, but not `☑ `.
@@ -46,7 +60,7 @@ In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-don
 ## Changing a file without spoiling it
 
 - **Keep the bytes, not the document.** Each block of `content.xml` is known by its range, and an unchanged one is written as that range. Of 362 files opened and saved, 362 are the same in every part but the date and the program's name.
-- **What cannot be edited is a thing with its XML in it.** Fields, frames and marks of changes stand in the text as one character each. Tracked changes work so without being understood: the marks go along with the words, and the list at the text's beginning stays.
+- **What cannot be edited is a thing with its XML in it.** Fields and frames stand in the text as one character each.
 - **Write, read again, compare.** What a style says of a paragraph depends on its parents, the list, the cell and the paragraph beside it, so whether a block says what is meant is only known when it is read. A block that says something else is written with less of the file's own. This found nearly all mistakes of the writer: 60 000 random changes of random documents, and three changes in each of the 362 files, all without a loss now.
 - **The same text in another program:** LibreOffice's plain text of the files written anew as a whole is that of the originals in 352 of 357. Of the others, one has the time of day in a field, one has a number of its own for a heading (which `write` tells is not kept), two have a row without cells, and one LibreOffice opens only as written anew.
 

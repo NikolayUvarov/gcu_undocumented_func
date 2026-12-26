@@ -51,41 +51,35 @@ pub struct Mark { pub ends: bool, pub id: String, pub author: String, pub date: 
 /// The longest braces of a mark.
 const FAR: usize = 4096;
 
-/// The mark a text begins with, and the bytes it takes.
-pub fn mark(text: &str) -> Option<(Mark, usize)> {
-    let mut found = Mark::default();
-    let mut said = None;
+/// The braces a text begins with, and the bytes they take: `say` is told of each word there, and of its value if it has one.
+fn told(text: &str, mut say: impl FnMut(&str, Option<String>) -> Option<()>) -> Option<usize> {
     let mut at = text.strip_prefix("{").map(|_| 1)?;
     loop {
         at += text[at..].len() - text[at..].trim_start_matches([' ', '\t', '\n', '\r']).len();
         let rest = &text[at..];
         if at > FAR { return None; }
-        if rest.starts_with('}') { found.ends = said?; return Some((found, at + 1)); }
+        if rest.starts_with('}') { return Some(at + 1); }
         let end = rest.find([' ', '\t', '\n', '\r', '}', '='])?;
         at += end;
-        match &rest[..end] { ".comment-start" => { said = Some(false); continue; } ".comment-end" => { said = Some(true); continue; } ".done" => { found.done = true; continue; } _ => {} }
-        let to = match &rest[..end] { "id" => &mut found.id, "author" => &mut found.author, "date" => &mut found.date, "parent" => &mut found.parent, _ => return None };
-        let value = text[at..].strip_prefix('=')?;
+        let Some(value) = text[at..].strip_prefix('=') else { say(&rest[..end], None)?; continue };
         at += 1;
         if let Some(value) = value.strip_prefix('"') {
             let (mut raw, mut chars) = (String::new(), value.char_indices());
             let used = loop {
                 match chars.next()? { (nth, '"') => break nth, (_, '\\') => { let (_, c) = chars.next()?; if !matches!(c, '"' | '\\') { raw.push('\\'); } raw.push(c); } (_, '\n' | '\r') => raw.push(' '), (nth, c) => { if nth > FAR { return None; } raw.push(c); } }
             };
-            *to = crate::inline::decoded(&raw);
+            say(&rest[..end], Some(crate::inline::decoded(&raw)))?;
             at += used + 2;
         } else {
-            let end = value.find([' ', '\t', '\n', '\r', '}'])?;
-            *to = String::from(&value[..end]);
-            at += end;
+            let ends = value.find([' ', '\t', '\n', '\r', '}'])?;
+            say(&rest[..end], Some(String::from(&value[..ends])))?;
+            at += ends;
         }
     }
 }
-/// The mark as it is written.
-pub fn marking(mark: &Mark) -> String {
-    let mut out = String::from(if mark.ends { "{.comment-end" } else { "{.comment-start" });
-    if mark.done { out.push_str(" .done"); }
-    for (name, value) in [("id", &mark.id), ("parent", &mark.parent), ("author", &mark.author), ("date", &mark.date)] {
+/// Names and what they are, as they are written in braces; what is empty is left out.
+fn telling(out: &mut String, all: &[(&str, &String)]) {
+    for (name, value) in all {
         if value.is_empty() { continue; }
         out.push(' ');
         out.push_str(name);
@@ -95,6 +89,65 @@ pub fn marking(mark: &Mark) -> String {
         }
         out.push('"');
     }
+}
+
+/// The mark a text begins with, and the bytes it takes.
+pub fn mark(text: &str) -> Option<(Mark, usize)> {
+    let mut found = Mark::default();
+    let mut said = None;
+    let used = told(text, |name, value| {
+        match (name, value) {
+            (".comment-start", None) => said = Some(false),
+            (".comment-end", None) => said = Some(true),
+            (".done", None) => found.done = true,
+            ("id", Some(value)) => found.id = value,
+            ("author", Some(value)) => found.author = value,
+            ("date", Some(value)) => found.date = value,
+            ("parent", Some(value)) => found.parent = value,
+            _ => return None,
+        }
+        Some(())
+    })?;
+    found.ends = said?;
+    Some((found, used))
+}
+/// The mark as it is written.
+pub fn marking(mark: &Mark) -> String {
+    let mut out = String::from(if mark.ends { "{.comment-end" } else { "{.comment-start" });
+    if mark.done { out.push_str(" .done"); }
+    telling(&mut out, &[("id", &mark.id), ("parent", &mark.parent), ("author", &mark.author), ("date", &mark.date)]);
+    out.push('}');
+    out
+}
+
+/// What was done to words, as Pandoc has it: `[words]{.insertion author="Ann" date="2026-12-26T10:00:00"}` and `.deletion`; `ends`:
+/// to the end of a paragraph, where its text has `[]{.paragraph-insertion …}` or `[]{.paragraph-deletion …}` last.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Done { pub gone: bool, pub ends: bool, pub author: String, pub date: String }
+
+/// The change a text begins with, and the bytes it takes.
+pub fn done(text: &str) -> Option<(Done, usize)> {
+    let mut found = Done::default();
+    let mut said = None;
+    let used = told(text, |name, value| {
+        match (name, value) {
+            (".insertion", None) => said = Some((false, false)),
+            (".deletion", None) => said = Some((true, false)),
+            (".paragraph-insertion", None) => said = Some((false, true)),
+            (".paragraph-deletion", None) => said = Some((true, true)),
+            ("author", Some(value)) => found.author = value,
+            ("date", Some(value)) => found.date = value,
+            _ => return None,
+        }
+        Some(())
+    })?;
+    (found.gone, found.ends) = said?;
+    Some((found, used))
+}
+/// The change as it is written.
+pub fn doing(done: &Done) -> String {
+    let mut out = String::from(match (done.ends, done.gone) { (false, false) => "{.insertion", (false, true) => "{.deletion", (true, false) => "{.paragraph-insertion", (true, true) => "{.paragraph-deletion" });
+    telling(&mut out, &[("author", &done.author), ("date", &done.date)]);
     out.push('}');
     out
 }

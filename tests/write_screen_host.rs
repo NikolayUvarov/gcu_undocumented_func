@@ -85,6 +85,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/cards.rs"]
 mod cards;
+#[path = "../write/src/changes.rs"]
+mod changes;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]
@@ -144,6 +146,8 @@ mod checking;
 mod acts;
 #[path = "write_talks.rs"]
 mod talks;
+#[path = "write_reviews.rs"]
+mod reviews;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]
@@ -1455,7 +1459,7 @@ fn how_the_user_has_it_stays() {
 #[test]
 fn files_of_libreoffice_are_changed_and_saved() {
     let mut s = sample();
-    assert!(s.status().ends_with("FILE=ram:a.odt SAID=Kept, not shown: tracked changes, headers and footers of pages, paragraphs with fonts, sizes or margins of their own"), "{}", s.status());
+    assert!(s.status().ends_with("FILE=ram:a.odt SAID=A change was recorded in it: Alt+G shows it. Kept, not shown: headers and footers of pages, paragraphs with fonts, sizes or margins of their own"), "{}", s.status());
     // What nobody changed goes back as it was.
     assert_eq!(press(&mut s, f(4)), Outcome::Save { path: "ram:a.odt".into(), sure: true });
     let same = |s: &Screen| { let again = files::read(s.bytes()).unwrap().0; assert!(again.same(&s.editor.document), "{:?}", again.differs(&s.editor.document)); again };
@@ -1513,7 +1517,7 @@ fn what_a_file_does_not_hold_is_told_of() {
     typed(&mut s, "New ");
     assert_eq!(named(&mut s, "b.md"), Outcome::Redraw);
     let shown = draw(&mut s, 100, 30).0.join("\n");
-    for line in ["b.md has no place for:", "tracked changes", "headers and footers of pages", "fields, which become their words (2)", "frames", "sections, whose paragraphs stay"] { assert!(shown.contains(line), "{line}\n{shown}"); }
+    for line in ["b.md has no place for:", "headers and footers of pages", "fields, which become their words (2)", "frames", "sections, whose paragraphs stay"] { assert!(shown.contains(line), "{line}\n{shown}"); }
     assert!(s.status().contains("DIALOG=LEFT"));
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:b.md".into(), sure: false });
     let text = std::str::from_utf8(s.bytes()).unwrap().to_string();

@@ -34,6 +34,20 @@ In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-don
 - **LibreOffice reads** the answers and what is settled, but writes no `w15:paraIdParent`. It takes a comment on a place with answers right only if it has a range with nothing in it. A range from one cell of a table to another may take the comment along with it.
 - **Checked:** 360 comments of 200 random documents were the same in LibreOffice from our `.odt` and our `.docx` files, by names, dates, words, answers and what is settled, but for the ranges between cells.
 
+## Recorded changes
+
+In the 1986 files and in LibreOffice 24.2.7 and Pandoc 3.1.3 (2026-12-26, [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done)):
+
+- **In the files:** 80 have words or ends of paragraphs that were put in, taken out or moved. `w:ins` stands around runs 189 times in 41 files, `w:del` 225 times in 39; `w:moveFrom` and `w:moveTo` about 30 times in 13. 73 files ask for changes to be recorded (`w:trackRevisions`), most without having any.
+- **Ends of paragraphs** are marked in the `w:rPr` of `w:pPr`, and more often than words: 336 taken out (27 files), 93 put in (18).
+- **One within the other:** a `w:del` within a `w:ins`, in 4 files, says that words were put in and taken out again.
+- **Rows** are told in `w:trPr`: 15 put in (6 files), 38 taken out (7). The words in them are marked besides, not always all of them. Cells of their own, `w:cellIns` and `w:cellDel`, are in 7 files.
+- **Looks that were others before:** `w:rPrChange` in 14 files, `w:pPrChange` in 20. They hold the old looks.
+- **An end that was taken out where the next paragraph stands elsewhere,** in another cell or after a table: `write` leaves it as long as anything is left in its paragraph, else that paragraph goes. In one file (`1323.docx`) LibreOffice joined such paragraphs otherwise.
+- **LibreOffice puts a zero-width joiner** (U+200D) into empty cells that were put in or taken out (`w:cellIns`, `w:cellDel`) when it saves such a file (`1423.docx`).
+- **Checked:** the 80 files, written anew by `write`, are valid by the schema where the originals are. Read by LibreOffice they have the words of the originals with all accepted and with all taken back in 157 of 160 comparisons. The other three are a table of another width (`accept` of one file) and that joiner, which it did not put into ours (both ways of `1423.docx`). Pandoc reads them as the originals in 157 of 160; the others are a file whose field differs, as it did before this, and one with other empty lines.
+- **A link whose field was partly taken out** (`1162.docx`): once that is accepted, what is left of the field is read as another link. `write` tells so before the save.
+
 ## What LibreOffice does with a file
 
 - **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:

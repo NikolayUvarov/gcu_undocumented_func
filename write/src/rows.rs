@@ -1,6 +1,7 @@
 //! A document as rows of a text screen (258-APP-0339): paragraphs wrapped, what they stand in before them, tables with their
 //! lines, and where in the text each cell of the screen is. Rows are made for what is shown. No system calls: tested on the
 //! host by tests/write_screen_host.rs.
+use crate::changes::{Hands, HUES};
 use crate::containers::{begins, List, Numbers};
 use crate::doc::*;
 use crate::settled::parts;
@@ -12,11 +13,11 @@ use mind::tui::Style;
 
 /// The colours of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Inks { pub name: &'static str, pub paper: u32, pub desk: u32, /** Behind a word that is not known. */ pub wrong: u32, pub text: u32, pub strong: u32, pub slanted: u32, pub both: u32, pub code: u32, pub code_paper: u32, pub struck: u32, pub under: u32, pub link: u32, pub title: u32, pub head: u32, pub low_head: u32, pub signs: u32, /** Behind words with a comment, and behind those of the one the cursor is at. */ pub said: u32, pub saying: u32, /** A card beside the text, and those who say something. */ pub card: u32, pub hues: [u32; 6], pub selected: Style }
+pub struct Inks { pub name: &'static str, pub paper: u32, pub desk: u32, /** Behind a word that is not known. */ pub wrong: u32, pub text: u32, pub strong: u32, pub slanted: u32, pub both: u32, pub code: u32, pub code_paper: u32, pub struck: u32, pub under: u32, pub link: u32, pub title: u32, pub head: u32, pub low_head: u32, pub signs: u32, /** Behind words with a comment, and behind those of the one the cursor is at. */ pub said: u32, pub saying: u32, /** Behind words that were put in, and behind those that were taken out. */ pub came: u32, pub gone: u32, /** Words that were taken out. */ pub away: u32, /** A card beside the text, and those who say something. */ pub card: u32, pub hues: [u32; 6], pub selected: Style }
 
 pub const INKS: [Inks; 2] = [
-    Inks { name: "Paper", paper: 0xF7F4EA, desk: 0xCFCBBE, wrong: 0xFFC4BE, text: 0x2B2B2B, strong: 0x0B2F8F, slanted: 0x7A4300, both: 0x7A005C, code: 0x1F4F2B, code_paper: 0xE4E6DA, struck: 0x8F8B80, under: 0x006670, link: 0x0060C8, title: 0x8C1010, head: 0x9A2A00, low_head: 0x7F4A10, signs: 0xA39D8C, said: 0xFBE7A8, saying: 0xFFD25A, card: 0xE9E6DA, hues: [0xA85500, 0x1D5FAD, 0x2B7A3B, 0x7A45C0, 0xB82B2B, 0x0A6E7E], selected: Style::new(0xFFFFFF, 0x2F5FAF) },
-    Inks { name: "Night", paper: 0x161B22, desk: 0x0B0E12, wrong: 0x5E2030, text: 0xC9D1D9, strong: 0xFFFFFF, slanted: 0xE3C78A, both: 0xFFB0E0, code: 0xA5D6A7, code_paper: 0x242B34, struck: 0x6E7681, under: 0x76D7E0, link: 0x79B8FF, title: 0xFF9D7A, head: 0xFFB86B, low_head: 0xE0B080, signs: 0x586270, said: 0x4A4020, saying: 0x6A551A, card: 0x12161C, hues: [0xF6AD55, 0x63B3ED, 0x68D391, 0xB794F4, 0xFC8181, 0x4FD1C5], selected: Style::new(0x0B0E12, 0x8AB4F0) },
+    Inks { name: "Paper", paper: 0xF7F4EA, desk: 0xCFCBBE, wrong: 0xFFC4BE, text: 0x2B2B2B, strong: 0x0B2F8F, slanted: 0x7A4300, both: 0x7A005C, code: 0x1F4F2B, code_paper: 0xE4E6DA, struck: 0x8F8B80, under: 0x006670, link: 0x0060C8, title: 0x8C1010, head: 0x9A2A00, low_head: 0x7F4A10, signs: 0xA39D8C, said: 0xFBE7A8, saying: 0xFFD25A, came: 0xD3EBC8, gone: 0xEBC8C1, away: 0x8A3A30, card: 0xE9E6DA, hues: HUES, selected: Style::new(0xFFFFFF, 0x2F5FAF) },
+    Inks { name: "Night", paper: 0x161B22, desk: 0x0B0E12, wrong: 0x5E2030, text: 0xC9D1D9, strong: 0xFFFFFF, slanted: 0xE3C78A, both: 0xFFB0E0, code: 0xA5D6A7, code_paper: 0x242B34, struck: 0x6E7681, under: 0x76D7E0, link: 0x79B8FF, title: 0xFF9D7A, head: 0xFFB86B, low_head: 0xE0B080, signs: 0x586270, said: 0x4A4020, saying: 0x6A551A, came: 0x17382A, gone: 0x4A222C, away: 0xD39A9A, card: 0x12161C, hues: [0xF6AD55, 0x63B3ED, 0x68D391, 0xB794F4, 0xFC8181, 0x4FD1C5], selected: Style::new(0x0B0E12, 0x8AB4F0) },
 ];
 
 /// A character on the screen; `at`: the byte of its paragraph it is, or NOWHERE for what is not text.
@@ -70,7 +71,7 @@ pub fn counted(text: &str) -> (usize, usize) {
     (words, chars)
 }
 
-pub struct Sheet<'a> { pub document: &'a Document, pub numbers: &'a Numbers, pub inks: &'a Inks, /** Words with a comment have a ground of their own. */ pub talks: bool }
+pub struct Sheet<'a> { pub document: &'a Document, pub numbers: &'a Numbers, /** Who changed something. */ pub hands: &'a Hands, pub inks: &'a Inks, /** Words with a comment have a ground of their own. */ pub talks: bool }
 
 /// A block's paragraphs, from the first one to before another, and its rows.
 pub struct Laid { pub range: Range<usize>, pub rows: Vec<Row> }
@@ -106,7 +107,12 @@ impl Sheet<'_> {
         if self.talks && look.said != 0 && look.behind.is_none() && self.document.said(look.said).iter().any(|id| self.document.comments.get(id).is_some_and(|comment| !comment.done)) { style.bg = inks.said; }
         if let Some(behind) = look.behind { style.bg = rgb(behind); style.fg = readable(style.fg, style.bg, if bright(style.bg) > 127 { 0x101010 } else { 0xF0F0F0 }); }
         if let Some(colour) = look.colour { style.fg = readable(rgb(colour), style.bg, style.fg); }
-        style
+        self.changed(look.change).unwrap_or(style)
+    }
+    // How a change looks: whose it is, and what was done; what was taken out is seen less.
+    fn changed(&self, id: Id) -> Option<Style> {
+        let (inks, change) = (self.inks, self.document.change(id)?);
+        Some(if change.gone.is_some() { Style::new(inks.away, inks.gone) } else { Style::new(inks.hues[self.hands.hue(change, inks.hues.len())], inks.came) })
     }
 
     // A paragraph's characters, `\n` where a line ends.
@@ -115,7 +121,7 @@ impl Sheet<'_> {
         let mut all = Vec::with_capacity(paragraph.text().len());
         for (range, look) in paragraph.rich.spans() {
             let style = self.style(base, look);
-            let shown = |all: &mut Vec<Glyph>, text: &str, style: Style, at: usize| all.extend(text.chars().map(|c| Glyph { ch: if c.is_control() { ' ' } else { c }, style, at: at as u32 }));
+            let shown = |all: &mut Vec<Glyph>, text: &str, own: Style, at: usize| { let style = self.changed(look.change).unwrap_or(own); all.extend(text.chars().map(|c| Glyph { ch: if c.is_control() { ' ' } else { c }, style, at: at as u32 })); };
             match self.document.get(look.object) {
                 Some(Thing::Image { words, from, .. }) => { shown(&mut all, &format!("[image: {}]", if words.is_empty() { from } else { words }), Style::new(inks.link, inks.code_paper), range.start); continue; }
                 Some(Thing::Note(name)) => { shown(&mut all, &format!("[{name}]"), Style::new(inks.link, style.bg), range.start); continue; }
@@ -153,6 +159,8 @@ impl Sheet<'_> {
                 }
             }
         }
+        // The end is a character of its own, if it was changed.
+        if let Some(style) = self.changed(paragraph.end) { all.push(Glyph { ch: '¶', style, at: paragraph.text().len() as u32 }); }
         all
     }
 

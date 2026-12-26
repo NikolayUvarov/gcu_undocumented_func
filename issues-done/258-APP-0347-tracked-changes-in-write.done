@@ -1,0 +1,67 @@
+# 258-APP-0347 — `write`: tracked changes, seen, accepted and taken back — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-4.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The tenth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0346](258-APP-0346-comments-in-write.done): "Tracked changes, accepted or rejected" in its section 4. Recording what is typed here is a task of its own, [258-APP-0348](../issues/258-APP-0348-changes-recorded-while-editing.md).
+
+## Problem
+
+- Of a `.docx` or `.odt` text in which others had recorded their changes, `write` showed what was put in as plain words and what was taken out as `[change]`, or not at all. Nobody could tell who had changed what, nor settle it.
+- A copy in Markdown, or in the other of the two kinds, lost the changes.
+
+## Plan
+
+- **What was taken out stands in the text** until that is settled, with who did it and when as a part of its look; so does what was put in, and the end of a paragraph can be either. Editing, undo, search and drawing then need few rules of their own.
+- **All three kinds of files keep the changes,** each in the form that other programs read.
+- **They are told apart in both views,** gone through one by one, accepted or taken back, alone, among what is selected, or all.
+- **What is made for others** (PDF, a web page, a copy) has the text as if all was accepted.
+
+## Acceptance criteria
+
+- [x] Changes are accepted and taken back, one, several and all: words, ends of paragraphs, rows of tables, notes; each is one step that can be undone.
+- [x] Changes in any document come back from a file of each of the three kinds, and what a file has no place for is told before it is saved.
+- [x] A file of somebody else's stays as it was where nothing was changed or settled.
+- [x] LibreOffice and Pandoc read from our files what they read from the originals, with all accepted and with all taken back.
+- [x] Changes are seen in the text and on the pages, with whose they are.
+
+## Resolution
+
+- **`write/src/changes.rs`:** what a change is, the changes of a document in their order, and what becomes of the text when they are settled. Two paragraphs whose end is gone are one, in the first one's look if anything is left of it. Rows that go close up, a cell over several rows loses those that go, and a note goes with its sign.
+- **Files:**
+  - `.docx`: `w:ins`, `w:del`, `w:moveFrom`, `w:moveTo` around words, in the marks of paragraphs' ends and of rows. Moved words are said as such as long as nobody settles them.
+  - `.odt`: `odt/changes.rs`. What was taken out stands beside the text there: it is put in its place when the file is read and folded up again when it is written. Lists that stand partly there are tied by names, so that LibreOffice counts them on.
+  - Markdown has Pandoc's signs, `{.insertion}`, `{.deletion}`, `{.paragraph-insertion}`, `{.paragraph-deletion}`. They belong to version 2 of the format, with the comments of 258-APP-0346, which had not reached `main` yet.
+  - The rules are in [docx.md](../docs/write/docx.md), [odt.md](../docs/write/odt.md) and [format.md](../docs/write/format.md).
+- **On the screen:** in the text a green ground for words put in and a red one for words taken out; on the pages a line under or through them in the colour of who did it, the same as on that person's comments; a ¶ for a changed end. The line below the page says who and when.
+- **The menu Review:** Alt+G and Alt+Shift+G the next change and the one before, Alt+Y accepts, Alt+Z takes back, and both for all changes. After one is settled the next one is selected.
+- **As if all was accepted:** PDF, web pages, copies, the list of headings, the count of words; `write` says so when a file is made. Words taken out are not looked up in the dictionaries.
+- **Mended on the way:** a paragraph turned into a program's text brought back words that had been taken out.
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:**
+  - `tests/write_changes_host.rs`, new, 8: words, ends, headings, rows, notes and a program's text, settled one by one, among what is selected and all, and undone; Pandoc's signs; any changes in any document, written and settled;
+  - `tests/write_odt_host.rs` 13 and `tests/write_docx_host.rs` 16, with changes in a third of the documents of dice (20 000 of each kind in a longer run);
+  - `tests/write_screen_host.rs` 47, six of them new (`tests/write_reviews.rs`): grounds, the sign of an end and the cursor at it, keys and the menu, what is told, copies, spelling; random keys on such documents;
+  - `tests/write_desk_host.rs` 9: lines, colours and places on the pages; `write_comments_host` 7, `write_pdf_host` 6, `write_host` 18 and the 652 examples of CommonMark, `calc_screen_host` 30, `edit_host` 138, `fm_host` 36.
+- **Real files:**
+  - 80 of 1986 `.docx` test documents have such changes: all were written anew as a whole and saved after 240 random changes without a loss; accepted and taken back as a whole, 159 of 160 files were written without a loss, and the other one is told (see below);
+  - the same 80 as `.odt` files made by LibreOffice: 80 written anew, 800 random changes, no loss;
+  - all others as before: 5907 of 5913 changes in `.docx` files and 1086 of 1086 in `.odt` files saved without a loss.
+- **LibreOffice 24.2.7 and Pandoc 3.1.3** read from the files written anew what they read from the originals, but for the cases named in knowledge [58](../knowledge/58-opendocument-texts-changed-in-place.md) and [59](../knowledge/59-docx-files-changed-in-place.md). The `.docx` parts are valid by ECMA-376's schema.
+- **Built** for x86-64 and AArch64.
+
+**Written, not run yet:** `write_changes_check` in the `edit` suite: a Word text with six changes, seen in the text and on the pages, one accepted and one taken back by keys, an end from the menu and an undo, copies in all kinds of files, all accepted, and the same changes read again from Markdown, `.odt` and `.docx`.
+
+**Not run:** the other QEMU checks, the whole suites and "host tests" with this commit; AArch64 in QEMU; our files in Word; a real machine.
+
+**Known limits:**
+- What is typed here is not recorded, even if the file asks for that (258-APP-0348).
+- Changes of looks, of margins, of joined cells, and those within contents, controls and text boxes stay in the file and are named, not shown. Those of looks go when all changes are accepted; they cannot be taken back.
+- An `.odt` file has no place for changes of the ends of cells and of whole rows, nor for an end taken out before a table; it does not say that words were moved. The list before the save names them.
+- Where part of a field that leads somewhere was taken out (`1162.docx`), what is left of it is read as another link once that is accepted: `write` goes there and asks before it saves.
+- The numbers of inner lists that go on after a paragraph in `.odt` files of LibreOffice are wrong in `write`, with changes or without them (258-APP-0349).
+- Pandoc does not make marks of paragraphs' ends in a `.docx` file from our Markdown.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0346](258-APP-0346-comments-in-write.done), [258-APP-0348](../issues/258-APP-0348-changes-recorded-while-editing.md), [258-APP-0349](../issues/258-APP-0349-inner-lists-of-odt-files-that-go-on.md)

@@ -23,6 +23,8 @@ mod json;
 mod attributes;
 #[path = "../write/src/blocks.rs"]
 mod blocks;
+#[path = "../write/src/changes.rs"]
+mod changes;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]

@@ -1,6 +1,7 @@
 //! A paragraph as lines of a width (258-APP-0343): its characters with their looks, pictures among them, where its lines end,
 //! and the glyphs of each. No system calls: tested on the host by tests/write_pdf_host.rs.
 use super::*;
+use crate::changes::HUES;
 use alloc::vec::Vec;
 use mind::breaking::{cuts, even, filled, spread, sure, wide, Cut, Measured, Room, Words};
 use mind::faces::{Fonts, Set, Shape, Way};
@@ -41,12 +42,12 @@ impl Text {
         for (range, mut look) in paragraph.rich.spans() {
             look.marks |= tags;
             let from = text.chars.len();
-            let mut dress = text.dress_of(look);
+            let mut dress = text.changed(set, look.change, text.dress_of(look));
             let at = range.start as u32;
             match set.document.get(look.object) {
                 Some(Thing::Image { from, words, width, .. }) => match (set.size)(from).filter(|&(w, h)| w > 0 && h > 0) {
                     Some(own) => text.picture(own, *width, look.object, at, set, room),
-                    None => { text.push(if words.is_empty() { from } else { words }, at); dress.ink = BAR; }
+                    None => { text.push(if words.is_empty() { from } else { words }, at); if look.change == 0 { dress.ink = BAR; } }
                 },
                 Some(Thing::Note(_)) => {
                     text.notes.push((text.chars.len(), look.object));
@@ -64,7 +65,20 @@ impl Text {
             if to > from { match text.dresses.last_mut() { Some(last) if last.1 == dress => last.0 = to, _ => text.dresses.push((to, dress)) } }
         }
         text.hole(count as u32);
+        // The end is a character of its own, if it was changed.
+        if set.document.change(paragraph.end).is_some() {
+            let dress = text.changed(set, paragraph.end, text.dress_of(Look::default()));
+            text.chars.push('¶');
+            text.at.push(count as u32);
+            text.dresses.push((text.chars.len(), dress));
+        }
         text
+    }
+
+    // Words that were put in or taken out: in the colour of who did it, a line under them or through them.
+    fn changed(&self, set: &Setting, id: Id, dress: Dress) -> Dress {
+        let Some(change) = set.document.change(id) else { return dress };
+        Dress { ink: HUES[set.hands.hue(change, HUES.len())], under: dress.under || change.came.is_some(), struck: dress.struck || change.gone.is_some(), ..dress }
     }
 
     fn dress_of(&self, look: Look) -> Dress {

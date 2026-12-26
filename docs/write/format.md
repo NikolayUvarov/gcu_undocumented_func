@@ -42,7 +42,7 @@ write: 2
 ```
 
 may also say what is below. The number is the format's version (MC-4.1): a file with another one is refused, with a message that
-names both. Version 2 added comments. Other lines may stand between the two `---` and are kept. Without `write: 2` the same signs are
+names both. Version 2 added comments and recorded changes. Other lines may stand between the two `---` and are kept. Without `write: 2` the same signs are
 plain text, so a file of somebody else's is never read otherwise than its author meant.
 
 | What | How it is written |
@@ -52,6 +52,8 @@ plain text, so a file of somebody else's is never read otherwise than its author
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
 | A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
+| Words that somebody put in or took out | `[words]{.insertion author="Ann" date="2026-12-26T10:00:00Z"}`, `[words]{.deletion …}`, one within the other for both |
+| The end of a paragraph that somebody put in or took out | `[]{.paragraph-insertion …}`, `[]{.paragraph-deletion …}`, the last thing in the paragraph |
 
 ```markdown
 ::: table
@@ -85,6 +87,14 @@ alone, and so is one that never ends. Line ends in what is said are written as i
 cell as `<br>`. An end without a beginning is not shown, and goes with the first change of its paragraph. The looks of the words said
 (bold ones, a link) stay in the file, but `write` does not show them, and they go when those words are changed.
 
+**Changes** (258-APP-0347) have Pandoc's signs as well. Without a name or a date there is no `author` or `date`. A mark of a
+paragraph's end that stands anywhere but last in its paragraph is taken for that of its end. What a paragraph is, how a list goes on
+and which row a table has are not recorded: a heading whose end is taken out takes in the words of the paragraph after it.
+
+- Pandoc 3.1.3 reads the marks of paragraphs' ends and does not write them into a `.docx` file. Of words that were put in and taken
+  out again it reads that they were put in.
+- A program's text and HTML have no recorded changes: their letters stand for themselves.
+
 The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's
 [bracketed spans](https://pandoc.org/MANUAL.html#divs-and-spans), and a reader without them shows them beside the words.
 
@@ -103,6 +113,9 @@ A document is a row of paragraphs, not a tree. Each paragraph has
 - the comments that are on a stretch, as a part of its look. So editing the words needs nothing more: what is typed among them has
   the comment, and one whose last word is taken out is gone. A comment on a place is one character of its own. A file's marks
   of where comments begin and end are taken out of the text when it is read, and put in again when it is written.
+- the change a stretch is of, put in or taken out, by whom and when, as a part of its look too; and the same for the paragraph's
+  end. Words that were taken out stand in the text until that is settled, and everything that is made of the document for
+  others (a PDF, a web page, a copy, the count of words) is made as if all changes were accepted.
 
 **Why not a tree.** What an editor does most is change a stretch of text that may begin in a list and end in a table. In a row that
 is a stretch of paragraphs replaced by others, and the step back is the stretch that was there. A tree would need its nodes split

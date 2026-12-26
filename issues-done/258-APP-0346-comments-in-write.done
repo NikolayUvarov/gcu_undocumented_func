@@ -49,7 +49,9 @@ The ninth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-AP
 - **In QEMU** (TCG, 4 CPUs): `write_comments_check`, new: a comment from the menu and one by a key, an answer, the cards beside the text and the pages, a settled one, a press on a card, all that is said, the list, and the file as it was saved. `write_check`, `write_desk_check`, `write_kept_check`, `write_pdf_check`, `write_odt_check`, `write_docx_check` and `write_spelling_check` pass with the new program.
 - **Built** for x86-64 and AArch64.
 
-**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; our files in Word; a real machine.
+**The whole suites** `edit`, `wm` and `tablet` at c6a333a9a, which is this commit with `main` of landing round 261, passed later that day: 86 checks (QEMU TCG, 4 CPUs).
+
+**Not run:** AArch64 in QEMU; our files in Word; a real machine.
 
 **Known limits:**
 - A comment from one cell of a table to another, or out of the table, loses its range in LibreOffice, and may be lost there from a `.docx` file. `write` itself reads it back.

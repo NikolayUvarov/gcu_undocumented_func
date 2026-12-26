@@ -1,5 +1,6 @@
 //! Which rows of a document are on the screen, and moves along them (258-APP-0339). Only what is seen is laid out, and once
 //! for each change. No system calls: tested on the host by tests/write_screen_host.rs.
+use crate::changes::Hands;
 use crate::doc::*;
 use crate::editing::{Editor, Place};
 use crate::containers::{first, Numbers};
@@ -22,6 +23,8 @@ pub struct View {
     pub follow: bool,
     version: u64,
     numbers: Numbers,
+    /// Who changed something.
+    pub hands: Hands,
     blocks: BTreeMap<usize, Rc<Laid>>,
     // The cell that moves up and down keep to, while the cursor is where the last one left it.
     wished: Option<(Place, usize)>,
@@ -30,7 +33,7 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(document: &Document, inks: &'static Inks) -> Self { Self { inks, talks: true, width: 80, height: 1, top: (0, 0), follow: true, version: 0, numbers: Numbers::new(document), blocks: BTreeMap::new(), wished: None, shift: (0, 0) } }
+    pub fn new(document: &Document, inks: &'static Inks) -> Self { Self { inks, talks: true, width: 80, height: 1, top: (0, 0), follow: true, version: 0, numbers: Numbers::new(document), hands: Hands::default(), blocks: BTreeMap::new(), wished: None, shift: (0, 0) } }
 
     /// What is laid out is of another size or in other colours, or the document has changed.
     pub fn fit(&mut self, editor: &Editor, width: usize, height: usize) {
@@ -48,7 +51,8 @@ impl View {
 
     pub fn block(&mut self, document: &Document, nth: usize) -> Rc<Laid> {
         if let Some(laid) = self.blocks.get(&nth) { return laid.clone(); }
-        let mut laid = Sheet { document, numbers: &self.numbers, inks: self.inks, talks: self.talks }.block(nth, 0, self.width);
+        self.hands.follow(document);
+        let mut laid = Sheet { document, numbers: &self.numbers, hands: &self.hands, inks: self.inks, talks: self.talks }.block(nth, 0, self.width);
         if laid.rows.is_empty() { laid.rows.push(Default::default()); }
         let laid = Rc::new(laid);
         self.blocks.insert(nth, laid.clone());

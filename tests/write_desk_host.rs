@@ -65,6 +65,8 @@ mod voice { pub mod math; }
 mod attributes;
 #[path = "../write/src/blocks.rs"]
 mod blocks;
+#[path = "../write/src/changes.rs"]
+mod changes;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]
@@ -591,4 +593,60 @@ fn unknown_words_have_a_line_under_them() {
         assert!(desk.changed(&e, false, true, Some(&words), &none));
         assert_eq!(words.marked(&e, 0, 0, usize::MAX).len(), 2);
     }
+}
+
+/// Words that were put in have a line under them and words that were taken out one through them, both in the colour of whose
+/// change it is; the end of a paragraph that is changed has its sign after the text. The places are those of a text without all that.
+#[test]
+fn changes_are_seen_on_pages() {
+    let own = |text: &str| Editor::new(files::read(format!("---\nwrite: 2\n---\n\n{text}\n").as_bytes()).unwrap().0);
+    let text = "Some words[ xxx]{.insertion author=\"Ann\"} between[ xxx]{.deletion author=\"Bob\"} them[ xxx[ yyy]{.deletion author=\"Bob\"}]{.insertion author=\"Ann\"} stand here.[]{.paragraph-deletion author=\"Bob\"}\n\nAnother one.";
+    let mut e = own(text);
+    let mut same = own("Some words xxx between xxx them xxx yyy stand here.\n\nAnother one.");
+    let (mut desk, mut other) = (Desk::new(&e, nothing, String::new()), Desk::new(&same, nothing, String::new()));
+    let size = (1200, 600);
+    let (with, without) = (drawn(&mut desk, &e, size, DAY), drawn(&mut other, &same, size, DAY));
+    let hues = |from: usize, to: usize, dots: &[u32]| {
+        let mut found: Vec<u32> = (0..dots.len()).filter(|&at| (from..to).contains(&(at % size.0)) && with[at] != without[at]).map(|at| dots[at] & 0xffffff).filter(|dot| changes::HUES.contains(dot)).collect();
+        found.sort(); found.dedup(); found
+    };
+    let caret = |desk: &mut Desk, editor: &Editor, at: usize| desk.with(&editor.document, |desk, set| {
+        let place = Place { paragraph: 0, at };
+        let (page, nth) = desk.main.find(place, set, &mut desk.fonts).unwrap();
+        let caret = desk.main.leaf(page, set, &mut desk.fonts).unwrap().spots[nth].caret(place.at, &mut desk.fonts);
+        (caret.x, caret.top, caret.bottom)
+    });
+    let words = e.document.paragraphs[0].text().to_string();
+    for at in 0..=words.len() { assert_eq!(caret(&mut desk, &e, at), caret(&mut other, &same, at), "{at}"); }
+    // Where the words are on the screen, and what is drawn there.
+    let mut columns = |from: usize, to: usize| {
+        e.go(Place { paragraph: 0, at: from }, false);
+        e.go(Place { paragraph: 0, at: to }, true);
+        let chosen = drawn(&mut desk, &e, size, DAY);
+        let columns: Vec<usize> = (0..chosen.len()).filter(|&at| chosen[at] == DAY.selected).map(|at| at % size.0).collect();
+        (*columns.iter().min().unwrap(), *columns.iter().max().unwrap() + 1)
+    };
+    let starts: Vec<usize> = words.match_indices(" xxx").map(|found| found.0).collect();
+    let (bob, ann) = (changes::HUES[1], changes::HUES[0]);
+    let rows = |from: usize, to: usize, hue: u32| {
+        // The rows that are of one colour from one end to the other.
+        (0..size.1).filter(|y| (from + 1..to - 1).all(|x| with[y * size.0 + x] & 0xffffff == hue)).count()
+    };
+    let mut lines = Vec::new();
+    for (start, long, hue, count) in [(starts[0], 4, ann, 1), (starts[1], 4, bob, 1), (starts[2], 4, ann, 1), (starts[2] + 4, 4, bob, 2)] {
+        let (from, to) = columns(start, start + long);
+        assert_eq!(hues(from, to, &with), [hue], "{start}");
+        lines.push((rows(from, to, hue), count));
+    }
+    assert!(lines.iter().all(|&(rows, count)| rows == lines[0].0 * count), "{lines:?}");
+    // Nothing else is another colour, but for the sign after the last word, which is Bob's.
+    let end = columns(words.len() - 1, words.len()).1;
+    assert_eq!((hues(end, size.0, &with), hues(0, size.0, &without)), (vec![bob], vec![]));
+    let plain = columns(0, starts[0]);
+    assert!((0..with.len()).filter(|at| (plain.0..plain.1).contains(&(at % size.0))).all(|at| with[at] == without[at]));
+    // A press on the sign, and beside it, is the end of the paragraph.
+    same.go(Place { paragraph: 0, at: words.len() }, false);
+    e.go(Place { paragraph: 0, at: words.len() }, false);
+    let (_, y, _, high) = { let dots = drawn(&mut desk, &e, size, DAY); let own: Vec<usize> = (0..dots.len()).filter(|&at| at % size.0 > end && dots[at] & 0xffffff == bob).collect(); (0, own[0] / size.0, 0, own[own.len() - 1] / size.0) };
+    for x in [end + 2, end + 5, end + 100] { assert_eq!(desk.place(&e, x as i32, (y + high) as i32 / 2), Some(Place { paragraph: 0, at: words.len() })); }
 }

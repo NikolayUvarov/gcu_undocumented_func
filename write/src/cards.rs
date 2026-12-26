@@ -35,6 +35,14 @@ pub fn head(remark: &Remark, now: When, long: bool) -> String {
     if when.is_empty() { shown(who) } else { format!("{}, {when}", shown(who)) }
 }
 
+/// What was done to words, by whom and when.
+pub fn did(change: &Change, now: When) -> String {
+    let one = |hand: &Hand, what: &str| { let (who, when) = (if hand.who.trim().is_empty() { "Somebody" } else { hand.who.trim() }, date(&hand.when, now, false)); if when.is_empty() { format!("{who} {what}") } else { format!("{who} {what}, {when}") } };
+    let came = change.came.as_ref().map(|hand| one(hand, if hand.moved { "moved this here" } else { "put this in" }));
+    let gone = change.gone.as_ref().map(|hand| one(hand, if hand.moved { "moved this away" } else { "took this out" }));
+    came.into_iter().chain(gone).collect::<Vec<_>>().join("; ")
+}
+
 /// Words as a screen of cells can have them: each character in one, line ends left.
 pub fn shown(words: &str) -> String { words.chars().filter(|c| !mark(*c)).map(|c| if c != '\n' && c.is_control() { ' ' } else { c }).collect() }
 

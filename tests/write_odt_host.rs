@@ -30,6 +30,8 @@ mod zip;
 mod attributes;
 #[path = "../write/src/blocks.rs"]
 mod blocks;
+#[path = "../write/src/changes.rs"]
+mod changes;
 #[path = "../write/src/clip.rs"]
 mod clip;
 #[path = "../write/src/comments.rs"]
@@ -101,8 +103,8 @@ fn a_file_of_libreoffice_is_read() {
     let bytes = std::fs::read(SAMPLE).unwrap();
     let document = opened(&bytes).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
-    assert!(kept("place", "") && kept("change", "") && kept("frame", "In a frame") && kept("section", "Columns") && kept("field", "1/2/26"));
-    assert_eq!(document.source.beside, [("tracked changes".to_string(), 1), ("headers and footers of pages".into(), 1), ("paragraphs with fonts, sizes or margins of their own".into(), 1)]);
+    assert!(kept("place", "") && !kept("change", "") && kept("frame", "In a frame") && kept("section", "Columns") && kept("field", "1/2/26"));
+    assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("paragraphs with fonts, sizes or margins of their own".into(), 1)]);
     assert!(document.source.fragile.is_empty());
     // What only such files have is left out, for the rest to be looked at.
     assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);
@@ -126,7 +128,7 @@ fn a_file_of_libreoffice_is_read() {
         "Body Own page false [] \"The end, on page 0.\"",
         "Body Own page false [note 9] \"What it says.\"",
     ].map(String::from));
-    assert_eq!(said(&plain, 2), "Body Own page false [] \"Words, \" | \"bold ones\" 1 | \", \" | \"small red ones\" ink [192, 0, 0] | \" and \" | \"a link\" Link { to: \"https://example.org/a\", title: \"\" } | \", a note\" | \"\u{fffc}\" Note(\"1\") | \", words put in later and a field: 1/2/26.\"");
+    assert_eq!(said(&plain, 2), "Body Own page false [] \"Words, \" | \"bold ones\" 1 | \", \" | \"small red ones\" ink [192, 0, 0] | \" and \" | \"a link\" Link { to: \"https://example.org/a\", title: \"\" } | \", a note\" | \"\u{fffc}\" Note(\"1\") | \", \" | \"words put in later\" +A | \" and a field: 1/2/26.\"");
     assert!(said(&plain, 3).starts_with("Body Centre page false [] \"In the middle of the page"));
 }
 
@@ -346,6 +348,89 @@ fn what_is_said_of_a_file_changes_only_there() {
     assert!(!text.contains("office:annotation"), "{text}");
 }
 
+/// What was done to words and to ends of paragraphs, as LibreOffice has it: words that were taken out stand beside the text.
+#[test]
+fn changes_are_read_and_written() {
+    let hand = |who: &str| format!("<office:change-info><dc:creator>{who}</dc:creator><dc:date>2026-12-26T10:00:00</dc:date></office:change-info>");
+    let region = |id: &str, inside: &str| format!("<text:changed-region xml:id=\"{id}\" text:id=\"{id}\">{inside}</text:changed-region>");
+    let gone = |who: &str, inside: &str| format!("<text:deletion>{}{inside}</text:deletion>", hand(who));
+    let came = |who: &str| format!("<text:insertion>{}</text:insertion>", hand(who));
+    let mark = |what: &str, id: &str| format!("<text:{what} text:change-id=\"{id}\"/>");
+    let ahead = [
+        "<text:tracked-changes text:track-changes=\"false\">".to_string(),
+        region("a", &gone("Bob", "<text:p>three</text:p>")), region("b", &came("Ann")), region("c", &(gone("Bob", "<text:h text:outline-level=\"1\">d</text:h><text:p>between</text:p><text:p>e</text:p>") + &came("Ann"))),
+        region("d", &gone("Eve", "<text:p/><text:p/>")), region("e", &format!("<text:format-change>{}</text:format-change>", hand("Eve"))),
+        "</text:tracked-changes>".into(),
+    ].concat();
+    let blocks = [
+        ["<text:p>One", &mark("change-start", "b"), "two</text:p>"].concat(), ["<text:p>more", &mark("change-end", "b"), " and ", &mark("change", "a"), "four</text:p>"].concat(),
+        ["<text:p>x", &mark("change", "c"), "y</text:p>"].concat(), "<text:p>Nothing</text:p>".into(), ["<text:p>f", &mark("change", "d"), "g", &mark("change-start", "e"), "h", &mark("change-end", "e"), "</text:p>"].concat(),
+    ];
+    let document = opened(&holding(&(ahead.clone() + &blocks.concat()))).unwrap();
+    assert!(document.source.beside.iter().any(|(what, count)| what.starts_with("changes of how words") && *count == 1) && document.source.fragile.is_empty());
+    let lines = [
+        "Body Own page false [] \"One\" | \"two\" +Ann end +Ann", "Body Own page false [] \"more\" +Ann | \" and \" | \"three\" -Bob | \"four\"",
+        "Heading(1) Own page false [] \"x\" | \"d\" +Ann -Bob end +Ann -Bob", "Body Own page false [] \"between\" +Ann -Bob end +Ann -Bob", "Body Own page false [] \"e\" +Ann -Bob | \"y\"",
+        "Body Own page false [] \"Nothing\"", "Body Own page false [] \"f\" end -Eve",
+    ];
+    // Words left before what was taken out have the paragraph's own style, which is no heading here.
+    let read = all(&bare(document.clone()));
+    for (nth, line) in lines.iter().enumerate().filter(|(nth, _)| *nth != 2) { assert_eq!(read[nth], *line); }
+    assert_eq!(read[2], lines[2].replace("Heading(1)", "Body"));
+    assert!(read[7].starts_with("Body Own page false [] \"g\" | \"\u{fffc}\" Kept("), "{}", read[7]);
+    let content = |document: &Document| { let written = odt::write(document, None).unwrap(); assert!(written.lost.is_none() && written.left.is_empty(), "{:?} {:?}", written.lost, written.left); part(&written.bytes, "content.xml") };
+    assert_eq!(content(&document), document.source.text);
+    // One block more is another one: those that what was done goes over stay, and so do all changes whose marks are there.
+    let with = |nth: usize| { let mut other = document.clone(); other.paragraphs[nth].origin = None; other.paragraphs[nth].rich.push("!", Look::default()); content(&other) };
+    let text = with(5);
+    for block in blocks.iter().filter(|block| !block.contains("Nothing")) { assert!(text.contains(block), "{block}\n{text}"); }
+    assert!(text.contains(&ahead) && text.contains(">Nothing!</text:p>"), "{text}");
+    // The two paragraphs that Ann's words go over are written together; hers have a new name, and the old one goes.
+    let text = with(1);
+    assert!(!text.contains(&region("b", &came("Ann"))) && !text.contains(&blocks[0]) && !text.contains(&region("a", &gone("Bob", "<text:p>three</text:p>"))) && text.contains(&blocks[2]) && text.contains(&blocks[4]), "{text}");
+    assert!(text.contains(&region("c", &(gone("Bob", "<text:h text:outline-level=\"1\">d</text:h><text:p>between</text:p><text:p>e</text:p>") + &came("Ann")))), "{text}");
+    let new = &text[text.find("</text:tracked-changes>").unwrap()..];
+    assert!(new.contains(">One<text:change-start text:change-id=\"ct1\"/>two</text:p>") && new.contains("<text:change-end text:change-id=\"ct1\"/> and <text:change text:change-id=\"ct2\"/>four"), "{new}");
+    // None is left once all are accepted; that of a look cannot be taken back.
+    for (accept, words) in [(true, "Onetwo/more and four/xy/Nothing/fgh"), (false, "Onemore?/ and threefour/xy/Nothing/f/gh")] {
+        let mut editor = Editor::new(document.clone());
+        editor.settle_all(accept).unwrap();
+        let text = content(&editor.document);
+        assert_eq!(text.matches("<text:changed-region").count(), usize::from(!accept), "{text}");
+        let said: Vec<String> = editor.document.paragraphs.iter().map(|p| p.rich.text.replace(OBJECT, "")).collect();
+        assert_eq!(said.join("/"), words.replace("more?/", ""), "{accept}");
+    }
+}
+
+/// Files with changes in them that are changed further, block by block.
+#[test]
+fn files_with_changes_are_changed() {
+    for seed in 1..=rounds(400) {
+        let bytes = odt::write(&any(seed), None).unwrap().bytes;
+        let mut other = opened(&bytes).unwrap();
+        changed(&mut other, &mut Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1));
+        if let Err(why) = kept(&other) { panic!("seed {seed}: {why}\n{}", part(&odt::write(&other, None).unwrap().bytes, "content.xml").split("<office:text").nth(1).unwrap()); }
+    }
+}
+
+/// MIND_FILES, MIND_TO: each file once all changes are accepted, and once they are taken back.
+#[test]
+#[ignore]
+fn files_are_settled() {
+    let to = std::env::var("MIND_TO").unwrap();
+    for (nth, path) in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines().enumerate() {
+        let Ok(document) = opened(&std::fs::read(path).unwrap()) else { continue };
+        for (accept, name) in [(true, "accept"), (false, "reject")] {
+            let mut editor = Editor::new(document.clone());
+            let _ = editor.settle_all(accept);
+            if accept { assert!(editor.document.same(&changes::accepted(document.clone()))); }
+            let written = odt::write(&editor.document, None).unwrap();
+            if let Some(at) = written.lost { println!("{path} {name}: paragraph {at}\n  WANT {}\n  GOT  {}", said(&odt::fitted(&editor.document).wanted(), at), said(&odt::read(&written.bytes).unwrap(), at)); }
+            std::fs::write(format!("{to}/{nth:04}.{name}.odt"), &written.bytes).unwrap();
+        }
+    }
+}
+
 /// Over blocks and cells, in a note, and names that two of them have.
 #[test]
 fn comments_stand_where_they_stood() {
@@ -358,6 +443,14 @@ fn comments_stand_where_they_stood() {
     let place = format!("\"\u{fffc}\" {said}");
     assert_eq!(one(&["<text:p>a", ANN, "b", ANN, "c</text:p>"].concat()), [place.clone(), place.clone()]);
     assert_eq!(one(&["<text:p>a", ANN, end, "b</text:p>"].concat()), [place]);
+}
+
+/// Says where two texts begin to differ.
+fn the_same(one: &str, other: &str, seed: u64) {
+    if one == other { return; }
+    let at = one.bytes().zip(other.bytes()).position(|(a, b)| a != b).unwrap_or(one.len().min(other.len()));
+    let near = |text: &str| -> String { String::from_utf8_lossy(&text.as_bytes()[at.saturating_sub(300)..text.len().min(at + 500)]).into() };
+    panic!("seed {seed}\n{}\n---\n{}", near(one), near(other));
 }
 
 #[test]
@@ -373,15 +466,15 @@ fn any_document_is_written_and_read_again() {
             let written = odt::write(&document, None).unwrap();
             let (wanted, nth) = (odt::fitted(&document).wanted(), written.lost.unwrap());
             let content = part(&written.bytes, "content.xml");
-            println!("SEED {seed} paragraph {nth}\n{}\nWANT {:?}\nGOT  {:?}\n", &content[content.find("<office:text").unwrap()..], wanted.paragraphs.get(nth), odt::read(&written.bytes).unwrap().paragraphs.get(nth));
+            println!("SEED {seed} paragraph {nth}\n{}\nWANT {}\nGOT  {}\n", &content[content.find("<office:text").unwrap()..content.find("</office:text").unwrap()], all(&wanted).join("\n     "), all(&odt::read(&written.bytes).unwrap()).join("\n     "));
             continue;
         }
         // What was read is left as it is.
         let again = opened(&written.bytes).unwrap();
         let more = odt::write(&again, None).unwrap();
         assert!(more.lost.is_none() && more.left.is_empty(), "seed {seed} {:?}", more.left);
-        assert_eq!(part(&more.bytes, "content.xml"), part(&written.bytes, "content.xml"), "seed {seed}");
-        assert_eq!(part(&more.bytes, "styles.xml"), part(&written.bytes, "styles.xml"), "seed {seed}");
+        the_same(&part(&more.bytes, "content.xml"), &part(&written.bytes, "content.xml"), seed);
+        the_same(&part(&more.bytes, "styles.xml"), &part(&written.bytes, "styles.xml"), seed);
         // The same without what the file has of it.
         let mut anew = again.clone();
         for paragraph in &mut anew.paragraphs { paragraph.origin = None; }

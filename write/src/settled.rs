@@ -1,5 +1,6 @@
 //! A document as its file can hold it (258-APP-0338): what no reader sees is made one way, so that a document written and
 //! read again can be compared with itself.
+use crate::changes::any;
 use crate::comments::{mended, placed, sign, standing};
 use crate::doc::*;
 use crate::inline::{html_block, html_end, html_ends};
@@ -85,7 +86,7 @@ pub fn simple(document: &Document, paragraphs: &[Paragraph], range: Range<usize>
 /// Whether a document has what only a file of our own can say.
 pub fn own(document: &Document) -> bool {
     let paragraphs = &document.paragraphs;
-    if !standing(document).is_empty() { return true; }
+    if !standing(document).is_empty() || any(document) { return true; }
     let looks = |rich: &Rich| rich.runs.iter().any(|run| run.look.marks & (UNDERLINE | RAISED | LOWERED) != 0 || run.look.colour.is_some() || run.look.behind.is_some() || matches!(document.get(run.look.object), Some(Thing::Image { width: 1.., .. })));
     paragraphs.iter().any(|p| p.kind == Kind::Title || p.align != Align::Own || p.page || (!p.raw() && looks(&p.rich))) || !tables(document, paragraphs, 0..paragraphs.len(), 0)
 }
@@ -121,7 +122,7 @@ fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
     }
     // Words in brackets at a paragraph's beginning with code that says `]:` would be a definition: a space before them too.
     if let Some((_, look)) = kept.first().filter(|_| !one) {
-        let brackets = look.link != 0 || look.colour.is_some() || look.behind.is_some() || look.marks & (UNDERLINE | RAISED | LOWERED) != 0;
+        let brackets = look.link != 0 || look.change != 0 || look.colour.is_some() || look.behind.is_some() || look.marks & (UNDERLINE | RAISED | LOWERED) != 0;
         if brackets && kept.windows(2).any(|pair| pair[0].0 == ']' && pair[1].0 == ':' && pair[0].1.marks & CODE != 0) { kept.insert(0, (' ', Look::default())); }
     }
     // A tag that would make its line a block of HTML gets a space before it.
@@ -155,6 +156,8 @@ pub fn settled(document: &Document) -> Document {
     // Markdown has no place for another file's things.
     if document.things.iter().any(|thing| matches!(thing, Thing::Style(_) | Thing::Kept(_))) { other = other.loosened(false); }
     other.own = document.own || own(&other);
+    // Nor to say that words were moved: they were put in, or taken out.
+    for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } }
     // An empty paragraph at the end, where one would go on typing, is not a part of the file.
     while other.paragraphs.last().is_some_and(|p| *p == Paragraph::default()) { other.paragraphs.pop(); }
     let count = other.paragraphs.len();
@@ -166,6 +169,7 @@ pub fn settled(document: &Document) -> Document {
             // One that is not ended would take what stands after it.
             if !paragraph.text().split('\n').any(|line| html_ends(kind, line)) { let end = html_end(kind, paragraph.text()); paragraph.rich.push(&end, Look::default()); }
         }
+        if paragraph.raw() || matches!(paragraph.kind, Kind::Rule | Kind::Kept) { paragraph.end = 0; }
         if paragraph.raw() { continue; }
         let one = one || matches!(paragraph.kind, Kind::Heading(_));
         paragraph.rich = if paragraph.kind == Kind::Rule { Rich::default() } else { rich(document, &paragraph.rich, one) };

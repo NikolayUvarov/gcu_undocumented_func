@@ -53,7 +53,7 @@ impl Counts {
 pub fn prose(paragraph: &Paragraph) -> bool { !fixed(paragraph) && !matches!(paragraph.kind, Kind::Code | Kind::Rule) }
 
 /// The words that are not known, of those beginning in one part of a paragraph.
-fn unknown(paragraph: &Paragraph, part: usize, speller: &Speller, whole: Foreign) -> Vec<Range<usize>> {
+fn unknown(document: &Document, paragraph: &Paragraph, part: usize, speller: &Speller, whole: Foreign) -> Vec<Range<usize>> {
     let text = paragraph.text();
     let (from, to) = (part * PART, (part * PART + PART).min(text.len()));
     if !prose(paragraph) || from >= to { return Vec::new(); }
@@ -61,13 +61,22 @@ fn unknown(paragraph: &Paragraph, part: usize, speller: &Speller, whole: Foreign
     let (low, high) = (bound(from.saturating_sub(NEAR)), bound(to + NEAR));
     // A line's end and a picture's sign part words as spaces do, and are as long as three.
     let near = &text[low..high];
-    let near = if near.contains([HARD, OBJECT]) { Cow::Owned(near.replace([HARD, OBJECT], "   ")) } else { Cow::Borrowed(near) };
+    let mut near = if near.contains([HARD, OBJECT]) { Cow::Owned(near.replace([HARD, OBJECT], "   ")) } else { Cow::Borrowed(near) };
+    // So does what was taken out, but where that was in the middle of a word.
+    let mut gone: Vec<Range<usize>> = Vec::new();
+    for (range, _) in paragraph.rich.spans().filter(|(_, look)| document.gone(look.change)) { match gone.last_mut() { Some(last) if last.end == range.start => last.end = range.end, _ => gone.push(range) } }
+    for gone in &gone {
+        let (first, last) = (gone.start.clamp(low, high) - low, gone.end.clamp(low, high) - low);
+        if first < last { near.to_mut().replace_range(first..last, &" ".repeat(last - first)); }
+    }
+    let letter = |c: char| c.is_alphanumeric() || mind::shape::mark(c);
+    let halved = |word: &Range<usize>| gone.iter().any(|gone| (gone.end == word.start && text[..gone.start].ends_with(letter)) || (gone.start == word.end && text[gone.end..].starts_with(letter)));
     let mut found = Vec::new();
     let code: Vec<Range<usize>> = paragraph.rich.spans().filter(|(_, look)| look.marks & CODE != 0).map(|(range, _)| range).collect();
     let mut counts = Counts::default();
     words_within(near.as_bytes(), from - low, to - low, |at, word| {
         let range = low + at..low + at + word.len();
-        if !(from..to).contains(&range.start) || code.get(code.partition_point(|code| code.end <= range.start)).is_some_and(|code| code.start < range.end) { return; }
+        if !(from..to).contains(&range.start) || code.get(code.partition_point(|code| code.end <= range.start)).is_some_and(|code| code.start < range.end) || halved(&range) { return; }
         let known = speller.knows(word);
         counts.add(word, known);
         if !known { found.push(range); }
@@ -147,7 +156,7 @@ impl Spelling {
         let typed = editor.typing_at().filter(|place| place.paragraph == nth).map(|place| place.at);
         let mut all = Vec::new();
         for part in from.saturating_sub(NEAR) / PART..=(to - 1) / PART {
-            let words = self.found.entry((nth, part)).or_insert_with(|| unknown(paragraph, part, speller, self.whole).into());
+            let words = self.found.entry((nth, part)).or_insert_with(|| unknown(&editor.document, paragraph, part, speller, self.whole).into());
             all.extend(words.iter().filter(|word| word.end > from && word.start < to && !typed.is_some_and(|at| (word.start..=word.end).contains(&at))).cloned());
         }
         all
@@ -161,7 +170,7 @@ pub fn next_unknown(document: &Document, from: Place, limit: Place, (speller, wh
         let first = if nth == from.paragraph { from.at } else { 0 };
         for part in first / PART..paragraph.text().len().div_ceil(PART) {
             if stop() { return Err(()); }
-            if let Some(word) = unknown(paragraph, part, speller, whole).into_iter().find(|word| word.start >= first) {
+            if let Some(word) = unknown(document, paragraph, part, speller, whole).into_iter().find(|word| word.start >= first) {
                 let place = Place { paragraph: nth, at: word.start };
                 return Ok((place < limit).then_some((place, word.end)));
             }

@@ -513,6 +513,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     let mut document = Document { own: own.is_some(), ..Document::default() };
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
     crate::comments::from_markdown(&mut document);
+    crate::changes::from_markdown(&mut document);
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
     for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
     document.source.own = document.own;
@@ -544,7 +545,7 @@ impl<'a, 'b> Flat<'a, 'b> {
         if lines.len() <= 2 { ends = matter.len(); } else {
             self.document.paragraphs.push(Paragraph { kind: Kind::Matter, rich: Rich::plain(&lines.join("\n")), origin: Some(Origin { block: 0, nth: 0 }), ..Paragraph::default() });
             ends = matter.len();
-            self.document.source.blocks.push(Block { bytes: 0..ends, whole: 0..ends, paragraphs: 1, bullet: 0 });
+            self.document.source.blocks.push(Block { bytes: 0..ends, whole: 0..ends, paragraphs: 1, bullet: 0, along: false, joined: false });
         }
         for (nth, &at) in blocks.iter().enumerate() {
             let first = self.document.paragraphs.len();
@@ -557,14 +558,14 @@ impl<'a, 'b> Flat<'a, 'b> {
             let paragraphs = self.document.paragraphs.len() - first;
             for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin { block, nth }); }
             let bullet = match self.nodes[at].is { Is::List(marker) => marker.sign, _ => 0 };
-            self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet });
+            self.document.source.blocks.push(Block { bytes: from..end.max(from), whole: from..next, paragraphs, bullet, along: false, joined: false });
         }
         if self.document.paragraphs.is_empty() || (self.document.paragraphs.len() == 1 && self.document.paragraphs[0].kind == Kind::Matter) { self.document.paragraphs.push(Paragraph::default()); }
     }
 
     fn add(&mut self, kind: Kind, rich: Rich, info: String, attributes: &Attributes) {
         let kind = if attributes.title && kind == Kind::Body { Kind::Title } else { kind };
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, info, origin: None, face: 0 });
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, info, origin: None, face: 0, end: 0 });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {

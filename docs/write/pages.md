@@ -19,6 +19,9 @@ How the program is used is in [docs/tools](../tools/README.md), section 4.23. Ho
 - **Comments** (258-APP-0346) stand on cards beside the pages, which are cells of the screen. The words they are on have a yellow
   ground, darker for the one at the cursor, whose card a line leads to. A comment on a place has a small sign above it. Those that are
   settled have neither.
+- **Changes that were recorded** (258-APP-0347): words that somebody put in have a line under them, words that were taken out one through them,
+  both in the colour of who did it. The end of a paragraph that was put in or taken out is a ¶ after its words. A PDF has none of
+  it: there the text is as if all was accepted. So the pages here may be others than there.
 - **What paper does not have is not seen here either:** shapes, marks, HTML, what the file says of itself. The line below the
   page names what is at the cursor. If a key takes such a thing out, alone or with what is selected, `write` says so: it would go in
   silence otherwise. The text view shows them as grey words, such as `[frame: …]`.

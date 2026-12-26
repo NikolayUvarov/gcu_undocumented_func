@@ -50,6 +50,8 @@ The rules are those of `.odt` files:
 | a note | a footnote; an endnote stays one |
 | a comment | `w:comment` in `comments.xml`, with `w:commentRangeStart`, `w:commentRangeEnd` and `w:commentReference` in the text |
 | an answer, a settled comment | `w15:paraIdParent` and `w15:done` in `commentsExtended.xml`, which names a comment by the `w14:paraId` of its last paragraph |
+| words that were put in or taken out | `w:ins` and `w:del` around them, one within the other for words that were put in and taken out again; `w:moveTo` and `w:moveFrom` for words that were moved |
+| the end of a paragraph that was put in or taken out | the same, empty, in the `w:rPr` of its `w:pPr` |
 
 **Comments** (258-APP-0346):
 
@@ -60,6 +62,19 @@ The rules are those of `.odt` files:
 - A comment on words of a footnote gets its mark at the note's sign in the text: LibreOffice 24.2 does not open a file with a
   `w:commentRangeStart` in a footnote. The list before the save says so.
 - A comment on a place that has answers is written as a range with nothing in it, or LibreOffice would lose the answers.
+
+**Changes that were recorded** (258-APP-0347), with who made them and when:
+
+- They stand in the text as words with a mark of their own, so a paragraph with changes can be edited as any other. What is accepted
+  or taken back is written that way; the others keep their names and dates.
+- A row of a table that was put in or taken out as a whole (`w:trPr`) goes with its cells, and the rows that stay close up.
+- Words that were moved are read as taken out there and put in here, each settled by itself. They stay moved words in the file as
+  long as nobody settles them.
+- **Changes of looks** (`w:rPrChange`, `w:pPrChange`), of cells and of a table's width are kept as they are and are not shown. They go
+  when all changes are accepted. `write` cannot take them back: what stood there before is not looked at.
+- Changes within contents, pictures, controls and text boxes, which are kept as things, stay with them. Those in a program's text are
+  shown as if they were accepted. The line below the page names such changes when the file is opened.
+- The setting that Word is to record changes (`w:trackRevisions`) stays in the file. What is typed in `write` is not recorded.
 
 A new file has A4 pages, Calibri at 11 points, and styles under the names Word gives its own.
 

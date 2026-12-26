@@ -1,6 +1,7 @@
 //! What is done to a document (258-APP-0339): the cursor, what is selected, typing, paragraphs parted and joined, looks, and
 //! the steps back. Every change is a stretch of paragraphs in another's place. No system calls: tested on the host by
 //! tests/write_host.rs.
+use crate::changes::plain;
 use crate::containers::{adopted, begins, whole, List};
 use crate::doc::*;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -57,12 +58,12 @@ pub struct Editor {
 /// A paragraph's text that nobody types into: it is kept as it is.
 pub fn fixed(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
 /// A text as lines of a program's.
-fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect() }
+pub(crate) fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect() }
 /// Whether two paragraphs differ in nothing but what is said of them.
 fn unspoken(a: &Paragraph, b: &Paragraph) -> bool {
     if a == b { return true; }
     let quiet = |p: &Paragraph| { let mut rich = p.rich.clone(); rich.dress(0..p.rich.text.len(), |look| look.said = 0); rich };
-    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, &a.info, a.face) == (b.kind, &b.within, b.align, b.page, &b.info, b.face)
+    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, &a.info, a.face, a.end) == (b.kind, &b.within, b.align, b.page, &b.info, b.face, b.end)
 }
 /// What the paragraphs of a document may take of the memory: written, it is there three times, and once more in a copy.
 pub const ROOM: usize = 32 << 20;
@@ -177,7 +178,8 @@ impl Editor {
         let look = if look.object != 0 { Look { marks: look.marks, face: look.face, ..Look::default() } } else { look };
         let around = self.document.around(self.selected.cursor);
         let said = if around.is_empty() { 0 } else { self.document.things.iter().position(|thing| matches!(thing, Thing::Said(said) if *said == around)).map_or(0, |at| at as Id + 1) };
-        Look { link, object: 0, said, ..look }
+        // What is typed is nobody's change, whatever was done to the words beside it.
+        Look { link, object: 0, said, change: 0, ..look }
     }
 
     // --- Steps ---
@@ -289,7 +291,8 @@ impl Editor {
                 let thing = |id: &mut Id| if *id != 0 { *id = ids[*id as usize - 1]; };
                 for paragraph in &mut paragraphs {
                     paragraph.origin = None;
-                    for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); thing(&mut run.look.said); }
+                    for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); thing(&mut run.look.said); thing(&mut run.look.change); }
+                    thing(&mut paragraph.end);
                     for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => cell.table += more, Frame::Note(id) => thing(id) } }
                 }
             }
@@ -424,7 +427,7 @@ impl Editor {
                 // An empty line at its end, and one more: it is left.
                 if at == text.len() && (text.ends_with('\n') || text.is_empty()) {
                     let mut other = here.clone();
-                    other.rich = other.rich.part(0..at.saturating_sub(1));
+                    (other.rich, other.end) = (other.rich.part(0..at.saturating_sub(1)), 0);
                     let next = Paragraph { within: here.within.clone(), ..Paragraph::default() };
                     let (by, to) = if text.is_empty() { (alloc::vec![next], nth) } else { (alloc::vec![other, next], nth + 1) };
                     self.put(nth..nth + 1, by);
@@ -451,7 +454,7 @@ impl Editor {
         // Before a text an empty paragraph comes; the text stays what it was, with what stands under it.
         let first = at == 0 && !text.is_empty();
         let (mut head, mut tail) = (here.clone(), here.clone());
-        head.rich = here.rich.part(0..at);
+        (head.rich, head.end) = (here.rich.part(0..at), 0);
         tail.rich = here.rich.part(at..text.len());
         tail.page = false;
         if first { if head.kind != Kind::Body { (head.kind, head.face) = (Kind::Body, 0); } } else if at == text.len() && matches!(here.kind, Kind::Title | Kind::Heading(_)) { (tail.kind, tail.align, tail.face) = (Kind::Body, Align::Own, 0); }
@@ -503,8 +506,8 @@ impl Editor {
             let mut one = head.clone();
             if from.at == 0 && !(tail.text.is_empty() && !paragraphs[last].raw()) { one = paragraphs[last].clone(); one.within = head.within.clone(); one.page = head.page; }
             if one.kind == Kind::Rule || fixed(&one) { one = Paragraph { within: head.within.clone(), page: head.page, ..Paragraph::default() }; }
-            one.rich = head.rich.part(0..from.at);
-            if one.kind == Kind::Code { one.rich.push(&bare(&tail.text), Look::default()); } else { one.rich.append(&tail); }
+            (one.rich, one.end) = (head.rich.part(0..from.at), paragraphs[last].end);
+            if one.kind == Kind::Code { one.rich.push(&plain(&self.document, &tail), Look::default()); } else { one.rich.append(&tail); }
             let mut by = alloc::vec![one];
             let end = adopted(paragraphs, last, &head.within, &mut by);
             let count = by.len();
@@ -705,8 +708,8 @@ impl Editor {
             if editor.document.paragraphs[range.clone()].iter().any(|p| p.within.len() != first.within.len() || shared(&p.within, &first.within) != first.within.len()) { return Err("These stand in different items or cells"); }
             let mut text = String::new();
             for (nth, paragraph) in editor.document.paragraphs[range.clone()].iter().enumerate() {
-                if nth > 0 { text.push('\n'); }
-                text.push_str(&bare(paragraph.text()));
+                if nth > 0 && !editor.document.gone(editor.document.paragraphs[range.start + nth - 1].end) { text.push('\n'); }
+                text.push_str(&if paragraph.kind == Kind::Code { String::from(paragraph.text()) } else { plain(&editor.document, &paragraph.rich) });
             }
             let end = text.len();
             editor.put(range.clone(), alloc::vec![Paragraph { kind: Kind::Code, page: first.page, within: first.within, ..Paragraph::body(&text) }]);
@@ -773,7 +776,7 @@ impl Editor {
             if here.raw() || here.kind == Kind::Rule || fixed(&here) { return Err("There is no place for a line inside of this"); }
             let rule = Paragraph { kind: Kind::Rule, within: here.within.clone(), ..Paragraph::default() };
             let (mut head, mut tail) = (here.clone(), here.clone());
-            head.rich = here.rich.part(0..at);
+            (head.rich, head.end) = (here.rich.part(0..at), 0);
             (tail.rich, tail.page) = (here.rich.part(at..here.text().len()), false);
             let by = if at == 0 { alloc::vec![rule, here] } else { alloc::vec![head, rule, tail] };
             let to = nth + by.len() - 1;
