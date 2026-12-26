@@ -1,0 +1,51 @@
+# 258-APP-0352 — `write`: pictures are as large as their file says — done
+
+**Type:** defect, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.5, MC-12.1
+
+Part of [258](../issues/258-wysiwyg-document-editor.md); a known limit of [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done).
+
+## Problem
+
+`write` showed a picture of an `.odt` or `.docx` file as large as its dots give at 96 an inch, whatever the file says. Only `style:rel-width` of `.odt` files was read. In 153 real `.docx` files and 8 `.odt` files, 290 of 427 pictures have another width. They were too large or too small on the pages and in a PDF, and went into a file of the other kind so.
+
+## Plan
+
+- The width a file says becomes the document's own: hundredths of the text's width.
+- A picture whose width is not changed stays in its file as it is.
+- Another width is written in the terms of the file, with the relation of the sides that it has there.
+- The width goes along into Markdown and into the other kind of file.
+
+## Acceptance criteria
+
+- [x] A picture is shown with the width its file says, in both kinds of files, also one of Word's older shapes.
+- [x] What nobody changed is byte for byte as it was.
+- [x] A changed width is what is read again, and a cleared one is the size of its dots.
+- [x] Real files keep the widths of their pictures as the other kind and as Markdown.
+- [x] Host tests and a check in QEMU.
+
+## Resolution
+
+- **Read** (`Document::widened` in `write/src/pictures.rs`): `svg:width` and `style:rel-width`, `wp:extent`, and the `style` of a VML shape. If that is the size its dots give, within half a hundredth of the text's width, the document says no width. The first 512 KiB of each picture are looked at for it, once, and 256 MiB of them all at most.
+- **Written** (`odt/writing.rs`, `docx/writing.rs`): the frame stays if it says the wanted width. Else both sides are changed in their relation, in a VML shape too, which kept its old size before.
+- **Compared** (`office/fitting.rs`): a file's width is told beside its text for both kinds, and pictures of different widths are different things.
+- **A picture of unknown size** is 4 by 3 inches in a `.docx` file. It was 400 by 300 dots.
+- **Found by the check in QEMU for 258-APP-0350 and 0351:** a document saved as `.docx` and then as `.odt` had its picture in both, but the second time `write` said nothing of it. Now a file of another name says what went into it, and the same file only what it had not yet.
+- What is read and written is in [odt.md](../docs/write/odt.md), section 3; what real files have, in [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md) and [59](../knowledge/59-docx-files-changed-in-place.md).
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:** `tests/write_pictured.rs` has two tests more: twelve sizes in both kinds and what becomes of them after another word, in the other kind and in Markdown; widths changed and cleared; one picture in three widths; what is said of each file. All tests of `write_screen_host`, `write_odt_host`, `write_docx_host`, `write_host`, `write_changes_host`, `write_comments_host`, `write_pdf_host` and `write_desk_host` pass.
+- **Real files:** the 161 files with 427 pictures went into the other kind and into Markdown with every width as it was read. 1969 of 1971 `.docx` files and all 362 `.odt` files that open are left as they were by a save; the two are damaged.
+- **LibreOffice 24.2.7,** the files themselves beside those made of them, as PDF: all 42 pictures of `.odt` files are as wide as they were, and 179 of 214 of `.docx` files. The other 35 are in 22 files. 19 of these were looked at: the pictures stand on sheets whose text is wider or narrower than that of the new file, or are cropped, or have so few dots that the PDF's dots an inch are too coarse a measure.
+- **QEMU** (TCG, 4 CPUs): `write_docx_check`: a picture as large as its dots and the same one half as wide as the text, from Markdown into `.docx`, into `.odt`, from that into `.docx` and into Markdown again, with the sizes meant in each.
+- **Built** for x86-64 and AArch64.
+
+**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; our files in Word; a real machine.
+
+**Known limits:**
+- The width is kept in whole hundredths of the text's width, so one that is changed or goes into another file may be half a hundredth off.
+- A cropped or stretched picture is shown whole and in its own proportions, and goes over so.
+- In the other kind of file a picture has the same part of the text's width, not the same inches.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0350](258-APP-0350-pictures-go-into-the-files.done), [258-APP-0351](258-APP-0351-pictures-go-along.done)

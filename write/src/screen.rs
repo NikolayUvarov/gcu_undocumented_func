@@ -751,8 +751,9 @@ impl Screen {
         let beside = match put.beside.as_slice() { [] => String::new(), [one, rest @ ..] => format!(", {} in {}", if rest.is_empty() { String::from("1 picture") } else { format!("{} pictures", rest.len() + 1) }, one.name.split('/').next().unwrap_or_default()) };
         if copy { return self.copied(then, format!("A copy in {}: {bytes} bytes{beside}. The document itself is in {}", name_of(&path), self.title())); }
         self.editor.is_saved();
+        let another = self.file.path != path;
         self.file = File { path, format, read_only: false, stamp: None };
-        let said = self.puts(put);
+        let said = self.puts(put, another);
         let document = &self.editor.document;
         // The first time its file gets signs that only this program knows.
         let own = format == Format::Markdown && !document.source.own && settled::own(document);
@@ -761,10 +762,10 @@ impl Screen {
         self.go_on(then)
     }
 
-    // The document has the pictures that went into its file; what is said of them.
-    fn puts(&mut self, Putting { album, outside, .. }: Putting) -> String {
+    // The document has the pictures that went into its file; what is said of them: all those in `another` file, else the ones it had not.
+    fn puts(&mut self, Putting { album, outside, .. }: Putting, another: bool) -> String {
         let source = &mut self.editor.document.source;
-        let new = if self.file.format == Format::Markdown { 0 } else { album.keys().filter(|from| source.album.get(*from).is_none_or(|taken| taken.name.is_empty())).count() };
+        let new = if self.file.format == Format::Markdown { 0 } else { album.keys().filter(|from| another || source.album.get(*from).is_none_or(|taken| taken.name.is_empty())).count() };
         let many = |count: usize| if count == 1 { String::from("1 picture") } else { format!("{count} pictures") };
         let said = match (new, outside) { (0, 0) => String::new(), (new, 0) => format!(", {} put in it", many(new)), (0, outside) => format!(", {} left beside it", many(outside)), (new, outside) => format!(", {} put in it, {outside} left beside it", many(new)) };
         let any = !album.is_empty();

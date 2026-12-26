@@ -306,9 +306,9 @@ fn a_picture_is_as_large_as_it_is() {
         Some([&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &w.to_be_bytes(), &h.to_be_bytes(), &[8, 2, 0, 0, 0]].concat())
     }).unwrap();
     let xml = part(&written.bytes, "word/document.xml");
-    // An inch, half of the text's 6.496 inches, and 400 dots.
+    // An inch, half of the text's 6.496 inches, and four inches.
     let sizes: Vec<&str> = xml.match_indices("<wp:extent ").map(|(at, _)| { let tag = &xml[at + 11..]; &tag[..tag.find("/>").unwrap()] }).collect();
-    assert_eq!(sizes, ["cx=\"914400\" cy=\"457200\"", "cx=\"2969895\" cy=\"1484947\"", "cx=\"3810000\" cy=\"2857500\""]);
+    assert_eq!(sizes, ["cx=\"914400\" cy=\"457200\"", "cx=\"2969895\" cy=\"1484947\"", "cx=\"3657600\" cy=\"2743200\""]);
     assert!(written.lost.is_none());
 }
 

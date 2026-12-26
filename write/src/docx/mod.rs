@@ -37,6 +37,7 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let (content, texts) = package::Texts::read(&files)?;
     let mut document = reading::parsed(content, &texts.parts, &texts.around())?;
     gathered(&mut document, remarks::told(&texts.remarks), |_, kept| remarks::sign(kept));
+    document.widened(&files, texts.width as f32 / 1440.0, reading::stated);
     document.recording = texts.recording();
     document.source.recording = document.recording;
     Ok(document)

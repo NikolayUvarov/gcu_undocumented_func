@@ -3,7 +3,7 @@
 //! else then is written with less of the file's own.
 use super::blank::{self, SPACES};
 use super::package::packed;
-use super::styles::{width, Dress, Family, Level, Parts, Styles};
+use super::styles::{inches, width, Dress, Family, Level, Parts, Styles};
 use super::remarks::gather;
 use super::changes::{fits, folded, linked, named as names_in, regions, Folded, Taken};
 use super::{placed, reading};
@@ -12,7 +12,7 @@ use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, first, put, spaced, text as written, usual, value, Attributes};
 use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG};
-use crate::pictures::{Load, Pictures, Size, ROOMLESS};
+use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -45,8 +45,8 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     if !pictures.fits() { return Err(ROOMLESS); }
     let mut fitted = fitted_beside(document, Format::Odt, &BTreeSet::new(), &pictures.names);
     let has = |name: &str| there.contains(name) || pictures.has(name);
-    let size = |from: &str| pictures.size(from, load);
-    let wide = width(&named);
+    let heads = Heads::new(old.as_ref());
+    let sizes = Sizes { put: &pictures, heads: &heads, load, text: width(&named) };
     let mut styles = Styles::default();
     styles.read(&named, false);
     styles.read(content, true);
@@ -60,7 +60,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         let wanted = own.as_ref().unwrap_or(&fitted.document);
         let folded = changed.then(|| folded(&fitted, &groups, content));
         let (of, all, taken) = match &folded { Some(Folded { of, groups, regions, .. }) => (of, &groups[..], &regions[..]), None => (&fitted, &groups[..], &[][..]) };
-        let mut writer = Writer::new(document, of, &styles, &has, (&size, wide));
+        let mut writer = Writer::new(document, of, &styles, &has, sizes);
         if let Some(folded) = &folded { (writer.beside, writer.taken) = (folded.lists.clone(), true); }
         // A text nobody changed is the file's own as a whole.
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty() && document.recording == document.source.recording;
@@ -138,8 +138,7 @@ struct Writer<'a> {
     of: &'a Fitted,
     styles: &'a Styles,
     has: Has<'a>,
-    /// How large pictures are, and how wide the text is, in inches.
-    size: (Size<'a>, f32),
+    sizes: Sizes<'a>,
     way: Way,
     out: String,
     /// A space here would be one with what is before it.
@@ -184,8 +183,8 @@ fn told(raw: &str) -> Attributes {
 }
 
 impl<'a> Writer<'a> {
-    fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, has: Has<'a>, size: (Size<'a>, f32)) -> Self {
-        Self { source: &document.source, recording: document.recording, ours: document.source.format == Format::Odt, of, styles, has, size, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, taken: false, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
+    fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, has: Has<'a>, sizes: Sizes<'a>) -> Self {
+        Self { source: &document.source, recording: document.recording, ours: document.source.format == Format::Odt, of, styles, has, sizes, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, taken: false, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
 
@@ -710,7 +709,7 @@ impl<'a> Writer<'a> {
         match of.document.get(id) {
             // After it a space is said in a way that no program takes for one with a space before it.
             Some(Thing::Kept(kept)) => { self.out.push_str(&kept.file); self.gap |= kept.what != COMMENT && kept.what != CHANGE; return; }
-            Some(image @ Thing::Image { .. }) => self.picture(image, raw),
+            Some(image @ Thing::Image { .. }) => self.picture(image, of.widths.get(&id).copied().unwrap_or(0), raw),
             Some(Thing::Note(name)) => {
                 match raw {
                     // Its number is the one it has now; a sign of its own stays.
@@ -726,31 +725,40 @@ impl<'a> Writer<'a> {
         self.gap = false;
     }
 
-    fn picture(&mut self, image: &Thing, raw: Option<&str>) {
-        let Thing::Image { from, words, title, width } = image else { return };
-        if let Some(raw) = raw.filter(|raw| reading::image(raw, self.has).as_ref() == Some(image)) { self.out.push_str(raw); return; }
-        let mut own = Attributes::new();
+    /// `width`: hundredths of the text's; 0: its own.
+    fn picture(&mut self, image: &Thing, width: u8, raw: Option<&str>) {
+        let Thing::Image { from, words, title, .. } = image else { return };
+        let (mut own, mut same) = (Attributes::new(), false);
         // The picture itself may be the one that was there.
         let mut inside = String::new();
         if let Some(raw) = raw {
             let frame = find(raw, "draw:frame");
             if let Some(tag) = frame { own = told(raw[tag.tag.clone()].trim_start_matches("<draw:frame").trim_end_matches('>')); }
-            if let (Some(Thing::Image { from: old, .. }), Some(found)) = (reading::image(raw, self.has), find(raw, "draw:image")) { if old == *from { inside.push_str(&raw[found.whole]); } }
+            if let (Some(old), Some(found)) = (reading::image(raw, self.has), find(raw, "draw:image")) {
+                if matches!(&old, Thing::Image { from: old, .. } if old == from) {
+                    same = self.sizes.part(reading::stated(raw), from) == width;
+                    if same && old == *image { self.out.push_str(raw); return; }
+                    inside.push_str(&raw[found.whole]);
+                }
+            }
         }
-        let anew = inside.is_empty();
-        if anew {
-            drop(&mut own, &["svg:width", "svg:height", "style:rel-width", "style:rel-height"]);
+        if inside.is_empty() {
+            drop(&mut own, &["svg:width", "svg:height"]);
             let _ = write!(inside, "<draw:image xlink:href=\"{}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>", escaped(&placed(from, self.has)));
         }
         if own.is_empty() { own.push(("text:anchor-type".into(), "as-char".into())); }
-        drop(&mut own, &["style:rel-width", "style:rel-height"]);
-        // Without a size LibreOffice shows it as a small square.
-        if let Some((w, h)) = (self.size.0)(from).filter(|_| anew || *width > 0) {
-            let wide = if *width > 0 { self.size.1 * f32::from(*width) / 100.0 } else { (w as f32 / 96.0).min(self.size.1) };
-            put(&mut own, "svg:width", &format!("{wide:.4}in"));
-            put(&mut own, "svg:height", &format!("{:.4}in", (wide * h as f32 / w as f32).max(0.01)));
+        if !same {
+            drop(&mut own, &["style:rel-width", "style:rel-height"]);
+            // As the file has its sides, if it has them.
+            let sides = (value(&own, "svg:width").map_or(0.0, inches), value(&own, "svg:height").map_or(0.0, inches));
+            let high = |wide: f32| if sides.0 > 0.0 && sides.1 > 0.0 { Some(wide * sides.1 / sides.0) } else { self.sizes.high(from, wide) };
+            // Without a size LibreOffice shows it as a small square.
+            if let Some((wide, high)) = self.sizes.wide(from, width).and_then(|wide| Some((wide, high(wide)?))) {
+                put(&mut own, "svg:width", &format!("{wide:.4}in"));
+                put(&mut own, "svg:height", &format!("{:.4}in", high.max(0.01)));
+            }
+            if width > 0 { put(&mut own, "style:rel-width", &format!("{width}%")); put(&mut own, "style:rel-height", "scale"); }
         }
-        if *width > 0 { put(&mut own, "style:rel-width", &format!("{width}%")); put(&mut own, "style:rel-height", "scale"); }
         let _ = write!(self.out, "<draw:frame{}>{inside}", written(&own));
         if !title.is_empty() { let _ = write!(self.out, "<svg:title>{}</svg:title>", escaped(title)); }
         if !title.is_empty() || !words.is_empty() { let _ = write!(self.out, "<svg:desc>{}</svg:desc>", escaped(words)); }

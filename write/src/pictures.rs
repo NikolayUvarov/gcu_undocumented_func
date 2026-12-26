@@ -7,6 +7,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use mind::exif::{self, Turn};
 use mind::jpeg::Encoder;
 use mind::package::{owned, Files};
@@ -19,10 +20,10 @@ pub type Load<'a> = &'a dyn Fn(&str, usize) -> Option<Vec<u8>>;
 /// The longest document or picture inside a file that is read, and the longest file.
 pub const LARGEST: usize = 32 << 20;
 pub const LIMIT: usize = 48 << 20;
-/// How large a picture is, by the address the document has.
-pub type Size<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
 /// How much of a picture's file says what it is.
 pub const HEAD: usize = 512 << 10;
+/// How much is unpacked of a file's pictures to know how large they are.
+const LOOKED: usize = 256 << 20;
 /// How well a photo that was turned is written again, of 100.
 const QUALITY: u8 = 95;
 /// How much is kept of pictures that the document does not show any more.
@@ -124,6 +125,63 @@ pub fn size(head: &[u8]) -> Option<(u32, u32)> {
         }
         _ => None,
     }
+}
+
+/// How wide a file shows a picture (258-APP-0352): hundredths of the text's width, or inches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wide { Part(u8), Of(f32) }
+/// The width that a document here has for it: hundredths of the text's width, `text` inches, or 0 if it is as large as its dots say.
+fn part(wide: Option<Wide>, text: f32, own: impl FnOnce() -> Option<(u32, u32)>) -> u8 {
+    let part = |wide: f32| (wide / text * 100.0).min(100.0);
+    match wide {
+        None => 0,
+        Some(Wide::Part(part)) => part,
+        // As near to its own size as to a whole hundredth is its own.
+        Some(Wide::Of(wide)) => if own().is_some_and(|(w, _)| (part(w as f32 / DOTS) - part(wide)).abs() <= 0.5) { 0 } else { (part(wide) + 0.5).max(1.0) as u8 },
+    }
+}
+/// How many dots of a picture are an inch.
+const DOTS: f32 = 96.0;
+
+/// How large the pictures inside a file are, by the first bytes of each, looked at once.
+pub struct Heads<'a> { files: Option<&'a Files<'a>>, known: RefCell<(BTreeMap<String, Option<(u32, u32)>>, usize)> }
+impl<'a> Heads<'a> {
+    pub fn new(files: Option<&'a Files<'a>>) -> Self { Self { files, known: RefCell::new((BTreeMap::new(), 0)) } }
+    fn size(&self, from: &str) -> Option<(u32, u32)> {
+        let (known, looked) = &mut *self.known.borrow_mut();
+        if let Some(size) = known.get(from) { return *size; }
+        let mut head = Vec::new();
+        if let Some((archive, entry)) = self.files.filter(|_| *looked < LOOKED).and_then(|files| Some((&files.archive, files.archive.find(from)?))) {
+            let _ = archive.read(&entry, &mut |piece| { head.extend_from_slice(&piece[..piece.len().min(HEAD - head.len())]); head.len() < HEAD });
+        }
+        *looked += head.len();
+        let size = size(&head);
+        known.insert(from.into(), size);
+        size
+    }
+}
+
+impl Document {
+    /// The pictures of a document that was read get the widths its file says; `says`: what it says of one.
+    pub fn widened(&mut self, files: &Files, text: f32, says: fn(&str) -> Option<Wide>) {
+        let heads = Heads::new(Some(files));
+        for (&id, raw) in &self.originals {
+            if let Some(Thing::Image { from, width, .. }) = self.things.get_mut((id as usize).wrapping_sub(1)) { *width = part(says(raw), text, || heads.size(from)); }
+        }
+    }
+}
+
+/// How large the pictures in a file that is written are: those that go into it, those of the file it came from, and those beside it.
+#[derive(Clone, Copy)]
+pub struct Sizes<'a> { pub put: &'a Pictures, pub heads: &'a Heads<'a>, pub load: Load<'a>, /** The text's width, in inches. */ pub text: f32 }
+impl Sizes<'_> {
+    fn of(&self, from: &str) -> Option<(u32, u32)> { self.put.sizes.get(from).copied().or_else(|| self.heads.size(from)).or_else(|| if away(from) { None } else { size(&(self.load)(from, HEAD)?) }) }
+    /// The width that a document that was read has for what its file says.
+    pub fn part(&self, wide: Option<Wide>, from: &str) -> u8 { part(wide, self.text, || self.heads.size(from)) }
+    /// How wide one is shown, in inches, but no wider than the text.
+    pub fn wide(&self, from: &str, width: u8) -> Option<f32> { if width > 0 { Some(self.text * f32::from(width) / 100.0) } else { Some((self.of(from)?.0 as f32 / DOTS).min(self.text)) } }
+    /// How high one is that is so wide.
+    pub fn high(&self, from: &str, wide: f32) -> Option<f32> { let (w, h) = self.of(from)?; Some(wide * h as f32 / w as f32) }
 }
 
 /// A picture that a file has of its own: its name there, and its bytes unless they are in the file the document came from.
@@ -315,8 +373,6 @@ impl Pictures {
     /// Whether there is the memory to write them.
     pub fn fits(&self) -> bool { Vec::<u8>::new().try_reserve_exact(3 * self.parts.iter().map(|part| part.bytes.len()).sum::<usize>()).is_ok() }
     pub fn has(&self, name: &str) -> bool { self.parts.iter().any(|part| part.name == name) }
-    /// How large a picture is, by its address in the file that is written; `load` gives those that stay beside it.
-    pub fn size(&self, from: &str, load: Load) -> Option<(u32, u32)> { self.sizes.get(from).copied().or_else(|| if away(from) { None } else { size(&load(from, HEAD)?) }) }
 }
 
 /// Whether an address leads into the net, or is no address of a file.

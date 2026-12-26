@@ -3,14 +3,14 @@
 //! with less of the file's own.
 use super::blank;
 use super::package::{packed, program, spaces, Leads, Texts};
-use super::reading::{deleted, image, noted, parsed};
+use super::reading::{deleted, image, noted, parsed, sides, stated, styled, EMUS};
 use super::styles::{inside, marker, Dress, Family, Styles};
 use super::{numbering, remarks, Around};
 use crate::comments::{gathered, COMMENT};
 use crate::doc::*;
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
 use crate::office::{among, fitted_beside, heads, spoken, Fitted, Written, BOXES, LARGEST, LONG};
-use crate::pictures::{Load, Pictures, Size, ROOMLESS};
+use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -82,7 +82,8 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let folder = format!("{}media/", texts.names.main.rfind('/').map_or("", |at| &texts.names.main[..at + 1]));
     let pictures = Pictures::of(document, Format::Docx, &folder, &texts.all, &|id, from| document.originals.get(&id).is_some_and(|raw| around.relations.iter().any(|part| matches!(image(raw, part), Some(Thing::Image { from: old, .. }) if old == from))), load);
     if !pictures.fits() { return Err(ROOMLESS); }
-    let size = |from: &str| pictures.size(from, load);
+    let heads = Heads::new(old.as_ref());
+    let sizes = Sizes { put: &pictures, heads: &heads, load, text: texts.width as f32 / 1440.0 };
     let mut fitted = fitted_beside(document, Format::Docx, &around.comments, &pictures.names);
     let mut leads = Leads::new(&around.relations, texts.strict);
     carried(&mut fitted, &around, &mut leads);
@@ -99,7 +100,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
     let (content, parts, leads, styled, numbered, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), size: &size, put: &pictures, fresh: &fresh, marks: &marks, part: 0, way: Way::Kept, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0 };
+        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), sizes, put: &pictures, fresh: &fresh, marks: &marks, part: 0, way: Way::Kept, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0 };
         // A text nobody changed is the file's own as a whole.
         let same = ours && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -220,7 +221,7 @@ struct Writer<'a> {
     /// The file's lists, and those that were added.
     numbers: Numbers,
     leads: Leads,
-    size: Size<'a>,
+    sizes: Sizes<'a>,
     /// The pictures that go into the file.
     put: &'a Pictures,
     fresh: &'a BTreeSet<Id>,
@@ -854,7 +855,8 @@ impl<'a> Writer<'a> {
 
     fn picture(&mut self, id: Id, picture: &Thing, raw: Option<&str>) -> String {
         let Thing::Image { from, words, title, .. } = picture else { return String::new() };
-        let wide = self.of.widths.get(&id).copied();
+        // Hundredths of the text's; 0: its own.
+        let width = self.of.widths.get(&id).copied().unwrap_or(0);
         if let Some(raw) = raw {
             // It may have come from another part.
             for part in 0..3 {
@@ -862,7 +864,7 @@ impl<'a> Writer<'a> {
                 if old != *from { continue; }
                 let mut out = if part == self.part { String::from(raw) } else { self.leads.moved(raw, part, self.part) };
                 if (said, called) != (words.clone(), title.clone()) { let Some(other) = titled(&out, words, title) else { continue }; out = other; }
-                if let Some(wide) = wide { out = sized(&out, self.texts.width * u32::from(wide) / 100); }
+                if self.sizes.part(stated(raw), from) != width { if let Some(wide) = self.sizes.wide(from, width) { out = sized(&out, wide); } }
                 return out;
             }
         }
@@ -870,10 +872,8 @@ impl<'a> Writer<'a> {
         let inside = self.texts.all.contains(from) || self.put.has(from);
         let link = self.leads.to(self.part, "image", from, !inside);
         // As large as it is at 96 dots an inch, but no wider than the text.
-        let whole = u64::from(self.texts.width) * 635;
-        let (w, h) = (self.size)(from).filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((400, 300));
-        let cx = match wide { Some(wide) => whole * u64::from(wide) / 100, None => (u64::from(w) * 9525).min(whole) }.max(9525);
-        let cy = (cx * u64::from(h) / u64::from(w)).clamp(9525, 60_000_000);
+        let wide = self.sizes.wide(from, width).unwrap_or(4.0);
+        let [cx, cy] = [wide, self.sizes.high(from, wide).unwrap_or(wide * 0.75)].map(|side| ((side * EMUS + 0.5) as u32).clamp(9525, 60_000_000));
         let nth = 9000 + self.pictures;
         let titled = if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) };
         let kind = if self.texts.strict { "http://purl.oclc.org/ooxml/drawingml/picture" } else { "http://schemas.openxmlformats.org/drawingml/2006/picture" };
@@ -892,10 +892,22 @@ fn titled(raw: &str, words: &str, title: &str) -> Option<String> {
     out.push_str(if found.empty { "/>" } else { ">" });
     Some([&raw[..found.tag.start], &out, &raw[found.tag.end..]].concat())
 }
-/// Something drawn as wide as is said, in twentieths of a point, and as high as it then is.
-fn sized(raw: &str, wide: u32) -> String {
+/// Something drawn as wide as is said, in inches, and as high as it then is.
+fn sized(raw: &str, wide: f32) -> String {
+    if let Some((tag, style)) = styled(raw).filter(|_| !raw.contains("<wp:extent ")) {
+        let (was, high) = sides(&style);
+        if was <= 0.0 { return raw.into(); }
+        let mut now: Vec<String> = style.split(';').filter(|one| !matches!(one.split(':').next().map(str::trim), Some("width" | "height" | "") | None)).map(String::from).collect();
+        now.push(format!("width:{:.2}pt", wide * 72.0));
+        if high > 0.0 { now.push(format!("height:{:.2}pt", high * wide / was * 72.0)); }
+        let Some(of) = first(&raw[tag.clone()]) else { return raw.into() };
+        let mut out = format!("<{}", String::from_utf8_lossy(of.name));
+        for (name, value) in of.attributes() { if name == b"style" { let _ = write!(out, " style=\"{}\"", escaped(&now.join(";"))); } else { let _ = write!(out, " {}=\"{}\"", String::from_utf8_lossy(name), String::from_utf8_lossy(value).replace('"', "&quot;")); } }
+        out.push_str(if raw[tag.clone()].ends_with("/>") { "/>" } else { ">" });
+        return [&raw[..tag.start], &out, &raw[tag.end..]].concat();
+    }
     let Some((cx, cy)) = find(raw, "wp:extent").and_then(|found| first(&raw[found.tag]).and_then(|tag| Some((said(&tag, "cx")?.parse::<u64>().ok()?, said(&tag, "cy")?.parse::<u64>().ok()?)))).filter(|(cx, cy)| *cx > 0 && *cy > 0 && *cx < 1 << 40 && *cy < 1 << 40) else { return raw.into() };
-    let to = u64::from(wide).max(1) * 635;
+    let to = ((wide * EMUS + 0.5) as u64).max(1);
     let old = [format!("cx=\"{cx}\" cy=\"{cy}\""), format!("cx='{cx}' cy='{cy}'")];
     old.iter().fold(String::from(raw), |raw, old| raw.replace(old, &format!("cx=\"{to}\" cy=\"{}\"", (cy * to / cx).max(1))))
 }

@@ -12934,8 +12934,8 @@ def write_odt_check(args):
 def write_docx_check(args):
     """258-APP-0342: `write`, started by `fm`'s F4, opens a Word text that LibreOffice wrote, read by a worker, changes a
     paragraph of it and saves it with everything else as it was, as `calc` saves a table fm opened; a new one has a picture in it, as large as
-    the picture's file is, and the same document is saved as `.odt` and that one as `.docx` (258-APP-0350)
-    and as Markdown (258-APP-0351); a large one is changed and saved."""
+    the picture's file is and half as wide as the text, and the same document is saved as `.odt` and that one as `.docx` (258-APP-0350)
+    and as Markdown (258-APP-0351), with the pictures as wide (258-APP-0352); a large one is changed and saved."""
     theirs = (ROOT / "tests/data/write/libreoffice.docx").read_bytes()
     before = zipfile.ZipFile(io.BytesIO(theirs))
     count, old = 110_000, before.read("word/document.xml").decode()
@@ -12950,7 +12950,7 @@ def write_docx_check(args):
     def chunk(kind, data): return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     picture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 192, 96, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + b"\x80" * 192) * 96)) + chunk(b"IEND", b"")
     with tempfile.TemporaryDirectory(prefix="smoke-write-docx-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={"data/word/their.docx": theirs, "data/word/a table.csv": b"1,2\r\n", "data/large.docx": large, "data/pic.png": picture, "data/new.md": b"# Ours\n\n- one\n\n![A square](pic.png) and **more**\n"})
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/word/their.docx": theirs, "data/word/a table.csv": b"1,2\r\n", "data/large.docx": large, "data/pic.png": picture, "data/new.md": b"---\nwrite: 2\n---\n\n# Ours\n\n- one\n\n![A square](pic.png) and **more**, ![half](pic.png){width=50%}\n"})
         down, end = b"\x1b[B", b"\x1b[1;5F"
         f3, f4, f10 = b"\x1bOR", b"\x1bOS", b"\x1b[21~"
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -13029,13 +13029,13 @@ def write_docx_check(args):
         for name in ("new.docx", "again.docx"):
             ours = part(name)
             text, leads = (ours.read(name).decode() for name in ("word/document.xml", "word/_rels/document.xml.rels"))
-            assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and re.search("<w:b/>.*?</w:rPr><w:t>more</w:t>", text) and 'cx="1828800" cy="914400"' in text and 'Target="/word/media/pic.png"/>' in leads and ours.read("word/media/pic.png") == picture, (name, text, leads)
+            assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and re.search("<w:b/>.*?</w:rPr><w:t>more</w:t>", text) and re.findall(r'<wp:extent cx="(\d+)" cy="(\d+)"', text) == [("1828800", "914400"), ("2969895", "1484947")] and 'Target="/word/media/pic.png"/>' in leads and ours.read("word/media/pic.png") == picture, (name, text, leads)
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
-        assert b"(plain-pictures/pic.png)" in raw("plain.md") and raw("plain-pictures/pic.png") == picture, raw("plain.md")
+        assert b"![A square](plain-pictures/pic.png) and **more**, ![half](plain-pictures/pic.png){width=50%}" in raw("plain.md") and raw("plain-pictures/pic.png") == picture, raw("plain.md")
         ours = part("new.odt")
         text = ours.read("content.xml").decode()
-        assert ">more</text:span>" in text and 'svg:width="2.0000in" svg:height="1.0000in"' in text and 'xlink:href="Pictures/pic.png"' in text and ours.read("Pictures/pic.png") == picture, text
-    print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text saved as .docx and as .odt with its picture in them, that .odt as .docx (258-APP-0350), and as Markdown with the picture beside it (258-APP-0351); "
+        assert ">more</text:span>" in text and re.findall(r'svg:width="([^"]+)" svg:height="([^"]+)"(?: style:rel-width="([^"]+)")?', text) == [("2.0000in", "1.0000in", ""), ("3.3466in", "1.6733in", "50%")] and 'xlink:href="Pictures/pic.png"' in text and ours.read("Pictures/pic.png") == picture, text
+    print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text saved as .docx and as .odt with its picture in them, that .odt as .docx (258-APP-0350), and as Markdown with the picture beside it (258-APP-0351), half as wide as the text in each where it was that (258-APP-0352); "
         f"one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
 
 
