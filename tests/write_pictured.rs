@@ -1,0 +1,339 @@
+//! Pictures that go into the files `write` saves (258-APP-0350), for tests/write_screen_host.rs: which ones and under what names,
+//! what the document has of them afterwards, and what other kinds of files have of them.
+use super::*;
+use crate::jpeg::Encoder;
+use crate::package::Files;
+use crate::pictures::{self, kind, size};
+use std::cell::Cell;
+
+thread_local! { static GONE: Cell<bool> = const { Cell::new(false) }; }
+
+const LINES: &str = "<?xml version=\"1.0\"?>\n<!-- made by hand -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2cm\" viewBox=\"0 0 40 20\"><path d=\"M0 0L40 20\"/></svg>";
+/// A photo of 32 by 16 dots, red on its left half; its camera was held so that it is to be turned clockwise.
+fn photo(orientation: u8) -> Vec<u8> {
+    let dots: Vec<u32> = (0..32 * 16).map(|at| if at % 32 < 16 { 0xE01010 } else { 0x1010E0 }).collect();
+    let mut plain = Vec::new();
+    Encoder::new(95).encode(&dots, 32, 16, 32, &mut plain);
+    let mut tiff = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    tiff.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+    [&plain[..2], &[0xFF, 0xE1, 0, tiff.len() as u8 + 2], &tiff, &plain[2..]].concat()
+}
+fn beside(path: &str, most: usize) -> Option<Vec<u8>> {
+    if GONE.with(Cell::get) { return None; }
+    let mut bytes = match path {
+        "ram:p.png" | "ram:other/P.PNG" | "ram:my cat.png" | "ram:кот.png" => CAT.to_vec(),
+        "ram:photo.jpeg" => photo(6),
+        "ram:lines.svg" => LINES.into(),
+        "ram:few.gif" => b"GIF89a\x40\0\x20\0rest".to_vec(),
+        "ram:notes.png" => b"no picture at all".to_vec(),
+        "ram:huge.png" => { let mut huge = CAT.to_vec(); huge.resize(most.min(pictures::LARGEST + 2), 0); huge }
+        _ => return None,
+    };
+    bytes.truncate(most);
+    Some(bytes)
+}
+fn begun(text: &str) -> Screen { GONE.with(|gone| gone.set(false)); let mut s = open(text); (s.load, s.root) = (beside, "ram:".into()); s }
+/// Saves it under a name; what was asked about is agreed to. Gives the file.
+fn saved(s: &mut Screen, name: &str) -> Vec<u8> {
+    let mut out = named(s, name);
+    if s.status().contains("DIALOG=LEFT") { out = press(s, KEY_ENTER); }
+    assert!(matches!(out, Outcome::Save { .. }), "{name}: {}", s.status());
+    let mut file = Vec::new();
+    let count = s.write(&mut |part| { file.extend_from_slice(part); Ok(()) }).unwrap();
+    assert_eq!(count, file.len());
+    s.saved(Ok(count));
+    file
+}
+fn again(s: &mut Screen) -> Vec<u8> { assert!(matches!(press(s, f(4)), Outcome::Save { .. }), "{}", s.status()); let file = s.bytes().to_vec(); s.saved(Ok(file.len())); file }
+fn opened(file: &[u8], path: &str) -> Screen {
+    let mut s = Screen::new(Document::default());
+    s.load = |_, _| None;
+    s.root = "ram:".into();
+    let (mut document, charset) = files::read(file).unwrap();
+    if document.source.format != Format::Markdown { document.source.package = file.to_vec(); }
+    let said = files::told(&document, charset);
+    s.opened(document.clone(), File { path: path.into(), format: document.source.format, ..File::default() }, said);
+    s
+}
+fn parts(file: &[u8]) -> Vec<String> { let files = Files::open(file, 1 << 26, "").unwrap(); files.archive.entries().map(|entry| entry.name.to_string()).filter(|name| name.contains("ictures/") || name.contains("media/")).collect() }
+fn part(file: &[u8], name: &str) -> Vec<u8> { Files::open(file, 1 << 26, "").unwrap().read(name).unwrap().unwrap_or_else(|| panic!("no {name}")) }
+fn words(file: &[u8], name: &str) -> String { String::from_utf8(part(file, name)).unwrap() }
+/// The addresses of the pictures, in the order they are shown.
+fn shown(document: &Document) -> Vec<String> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { from, .. }) => Some(from.clone()), _ => None }).collect() }
+
+const TEXT: &str = "Two ![cat](p.png) and ![the same](p.png \"Cat\").\n\n![held](photo.jpeg) and ![drawn](lines.svg)\n\nOut there ![far](https://example.org/p.png), not there ![none](none.png), and ![no picture](notes.png).\n";
+
+#[test]
+fn pictures_go_into_an_odt_file() {
+    let mut s = begun(TEXT);
+    let first = saved(&mut s, "a.odt");
+    assert!(s.status().ends_with(&format!("FILE=ram:a.odt SAID=Saved {} bytes, 3 pictures put in it, 2 left beside it", first.len())), "{}", s.status());
+    assert_eq!(parts(&first), ["Pictures/p.png", "Pictures/photo.jpg", "Pictures/lines.svg"]);
+    assert_eq!(part(&first, "Pictures/p.png"), CAT);
+    let content = words(&first, "content.xml");
+    assert_eq!(content.matches("xlink:href=\"Pictures/p.png\"").count(), 2);
+    assert!(content.contains("xlink:href=\"https://example.org/p.png\"") && content.contains("xlink:href=\"../none.png\""), "{content}");
+    // 40 by 24 dots at 96 an inch; the photo as it is seen, 16 by 32; and 2 cm by 1.
+    for size in ["svg:width=\"0.4167in\" svg:height=\"0.2500in\"", "svg:width=\"0.1667in\" svg:height=\"0.3333in\"", "svg:width=\"0.7917in\" svg:height=\"0.3958in\""] { assert!(content.contains(size), "{size}: {content}"); }
+    let manifest = words(&first, "META-INF/manifest.xml");
+    for (name, media) in [("p.png", "image/png"), ("photo.jpg", "image/jpeg"), ("lines.svg", "image/svg+xml")] { assert_eq!(manifest.matches(&format!("<manifest:file-entry manifest:full-path=\"Pictures/{name}\" manifest:media-type=\"{media}\"/>")).count(), 1, "{manifest}"); }
+    assert_eq!(shown(&files::read(&first).unwrap().0), ["Pictures/p.png", "Pictures/p.png", "Pictures/photo.jpg", "Pictures/lines.svg", "https://example.org/p.png", "none.png", "notes.png"]);
+    // The document goes on having them when the files beside it are gone.
+    GONE.with(|gone| gone.set(true));
+    typed(&mut s, "x");
+    let second = again(&mut s);
+    assert!(s.status().ends_with(&format!("SAID=Saved {} bytes, 2 pictures left beside it", second.len())), "{}", s.status());
+    assert_eq!(parts(&second), parts(&first));
+    for name in parts(&first) { assert_eq!(part(&second, &name), part(&first, &name)); }
+    assert_eq!(s.editor.document.source.picture("p.png", 8), Some(CAT[..8].to_vec()));
+    // What was not saved is of that file, whose pictures have other names.
+    let (kept, _) = crate::packed::unpack(&crate::packed::pack(&s.editor.document, s.editor.cursor())).unwrap();
+    assert!(kept.same(&files::read(&second).unwrap().0));
+}
+
+#[test]
+fn a_photo_is_turned_for_good() {
+    for orientation in 1..=8 {
+        let bytes = photo(orientation);
+        let mut document = Document::default();
+        document.paragraphs = crate::blocks::read("![a](a.jpg)\n").unwrap().paragraphs;
+        document.things = vec![Thing::Image { from: "a.jpg".into(), words: "a".into(), title: String::new(), width: 0 }];
+        let file = files::written(&document, Format::Odt, None, &|_, most| Some(bytes[..bytes.len().min(most)].to_vec())).unwrap().bytes;
+        let there = part(&file, "Pictures/a.jpg");
+        if orientation == 1 { assert_eq!(there, bytes); continue; }
+        assert_eq!(crate::exif::read(&there).turn, crate::exif::Turn::default());
+        let turn = crate::exif::Turn::of(u32::from(orientation));
+        assert_eq!(size(&there), Some(if turn.quarters & 1 == 1 { (16, 32) } else { (32, 16) }));
+        // Every dot is where the photo has it when it is shown as its camera was held.
+        let decoded = |bytes: &[u8]| crate::picture::Picture::decode(bytes, 0, (100, 100), &mut || {}).unwrap();
+        let (now, was) = (decoded(&there), decoded(&bytes));
+        let way = turn.way((32, 16));
+        for y in 0..now.height { for x in 0..now.width {
+            let (a, b) = (now.dots[y * now.width + x], was.dots[(way.first + x as isize * way.across + y as isize * way.down) as usize]);
+            // Where the colours meet they run into each other.
+            let near = |shift: u32| ((a >> shift & 255) as i32 - (b >> shift & 255) as i32).abs() < 90;
+            assert!(near(16) && near(8) && near(0), "{orientation} at {x}, {y}: {a:06x} {b:06x}");
+        } }
+    }
+}
+
+#[test]
+fn pictures_go_from_one_kind_of_file_into_the_other() {
+    let mut s = begun(TEXT);
+    let odt = saved(&mut s, "a.odt");
+    // Nothing is beside any of these.
+    let mut s = opened(&odt, "ram:a.odt");
+    assert_eq!(named(&mut s, "b.docx"), Outcome::Redraw);
+    has(&mut s, "pictures that are inside of the file");
+    let Outcome::Save { .. } = press(&mut s, KEY_ENTER) else { panic!("{}", s.status()) };
+    let docx = s.bytes().to_vec();
+    assert_eq!(parts(&docx), ["word/media/p.png", "word/media/photo.jpg"]);
+    for name in ["p.png", "photo.jpg"] { assert_eq!(part(&docx, &format!("word/media/{name}")), part(&odt, &format!("Pictures/{name}"))); }
+    let types = words(&docx, "[Content_Types].xml");
+    for (end, media) in [("png", "image/png"), ("jpg", "image/jpeg")] { assert_eq!(types.matches(&format!("<Default Extension=\"{end}\" ContentType=\"{media}\"/>")).count(), 1, "{types}"); }
+    let leads = words(&docx, "word/_rels/document.xml.rels");
+    assert_eq!((leads.matches("Target=\"/word/media/").count(), leads.matches("TargetMode=\"External\"").count()), (2, 4), "{leads}");
+    assert_eq!(words(&docx, "word/document.xml").matches("<a:blip r:embed=").count(), 3);
+    // And back, with nothing lost of what the .docx file has.
+    let mut s = opened(&docx, "ram:b.docx");
+    let back = saved(&mut s, "c.odt");
+    assert_eq!(parts(&back), ["Pictures/p.png", "Pictures/photo.jpg"]);
+    assert!(s.status().contains(", 2 pictures put in it"), "{}", s.status());
+    // Once it is that file's, what was not saved finds them there.
+    let (kept, _) = crate::packed::unpack(&crate::packed::pack(&s.editor.document, s.editor.cursor())).unwrap();
+    assert_eq!(shown(&kept)[..3], ["Pictures/p.png", "Pictures/p.png", "Pictures/photo.jpg"]);
+    // A text has no place for them.
+    assert_eq!(named(&mut s, "d.md"), Outcome::Redraw);
+    has(&mut s, "pictures that are inside of the file");
+}
+
+#[test]
+fn what_a_file_has_stays_as_it_is() {
+    // A link that the file has stays one; what is put beside it goes into the file.
+    let odt = files::written(&crate::blocks::read("Here ![a](p.png) and\n\nthere.\n").unwrap(), Format::Odt, None, &|_, _| None).unwrap().bytes;
+    let mut s = opened(&odt, "ram:a.odt");
+    s.load = beside;
+    GONE.with(|gone| gone.set(false));
+    let same = again(&mut s);
+    assert_eq!((parts(&same).len(), words(&same, "content.xml")), (0, words(&odt, "content.xml")));
+    s.key(key(KEY_END, MOD_CTRL));
+    s.editor.set_image(Thing::Image { from: "p.png".into(), words: "new".into(), title: String::new(), width: 0 }).unwrap();
+    let more = again(&mut s);
+    let content = words(&more, "content.xml");
+    assert_eq!((parts(&more), content.matches("\"../p.png\"").count(), content.matches("\"Pictures/p.png\"").count()), (vec!["Pictures/p.png".to_string()], 1, 1), "{content}");
+    // The next one has another name, whatever the letters' size, and a file that has one already keeps it.
+    let mut s = opened(&more, "ram:a.odt");
+    s.load = beside;
+    s.key(key(KEY_END, MOD_CTRL));
+    s.editor.set_image(Thing::Image { from: "other/P.PNG".into(), words: "new".into(), title: String::new(), width: 30 }).unwrap();
+    let more = again(&mut s);
+    assert_eq!(parts(&more), ["Pictures/P-2.png", "Pictures/p.png"]);
+    assert!(words(&more, "content.xml").contains("style:rel-width=\"30%\"") && s.status().contains(", 1 picture put in it"), "{}", s.status());
+    // The same in a .docx file.
+    let docx = files::written(&crate::blocks::read("Here ![a](p.png).\n").unwrap(), Format::Docx, None, &|_, _| None).unwrap().bytes;
+    let mut s = opened(&docx, "ram:a.docx");
+    s.load = beside;
+    s.key(key(KEY_END, MOD_CTRL));
+    s.editor.set_image(Thing::Image { from: "few.gif".into(), words: "new".into(), title: String::new(), width: 0 }).unwrap();
+    let more = again(&mut s);
+    let leads = words(&more, "word/_rels/document.xml.rels");
+    assert!(parts(&more) == ["word/media/few.gif"] && leads.contains("Target=\"p.png\" TargetMode=\"External\"") && leads.contains("Target=\"/word/media/few.gif\"/>"), "{leads}");
+    // 64 by 32 dots.
+    assert!(words(&more, "word/document.xml").contains("<wp:extent cx=\"609600\" cy=\"304800\"/>"));
+}
+
+#[test]
+fn names_and_kinds_are_told_by_what_a_picture_is() {
+    let mut s = begun("![a](my%20cat.png) ![b](кот.png) ![c](p.png) ![d](other/P.PNG) ![e](few.gif) ![f](huge.png)\n");
+    let file = saved(&mut s, "a.odt");
+    assert_eq!(parts(&file), ["Pictures/my-cat.png", "Pictures/picture.png", "Pictures/p-2.png", "Pictures/P-3.png", "Pictures/few.gif"].map(|name| if name.contains("p-2") { "Pictures/p.png" } else if name.contains("P-3") { "Pictures/P-2.png" } else { name }));
+    assert!(s.status().contains(", 5 pictures put in it, 1 left beside it"), "{}", s.status());
+    for (head, end, dots) in [(&b"GIF87a\x01\0\x02\0"[..], "gif", Some((1, 2))), (b"II*\0\x08\0\0\0", "tif", None), (b"MM\0*\0\0\0\x08", "tif", None), (b"RIFF\0\0\0\0WEBPVP8 ", "webp", None),
+        (b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0\x30\0\0\x9D\x01\x2A\xC8\0\x64\0", "webp", Some((200, 100))), (b"RIFF\0\0\0\0WEBPVP8X\x0A\0\0\0\0\0\0\0\xC7\0\0\x63\0\0", "webp", Some((200, 100))), (b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2F\xC7\xC0\x18\0", "webp", Some((200, 100))),
+        (b"MM\0*\0\0\0\x08\0\x02\x01\0\0\x03\0\0\0\x01\0\xC8\0\0\x01\x01\0\x04\0\0\0\x01\0\0\0\x64", "tif", Some((200, 100))),
+        (LINES.as_bytes(), "svg", Some((76, 38))), (b"<svg width='10' height='5pt'/>", "svg", Some((10, 7))), (b"<svg viewBox='0,0 30 60'/>", "svg", Some((30, 60))), (b"<svg width='100%'/>", "svg", None)] {
+        assert_eq!((kind(head).map(|kind| kind.end), size(head)), (Some(end), dots));
+    }
+    let mut wmf = vec![0xD7, 0xCD, 0xC6, 0x9A, 0, 0];
+    for n in [0i16, 0, 1440, 720, 1440] { wmf.extend(n.to_le_bytes()); }
+    assert_eq!(size(&wmf), Some((96, 48)));
+    let mut emf = vec![1, 0, 0, 0];
+    emf.resize(24, 0);
+    for n in [0i32, 0, 2540, 5080] { emf.extend(n.to_le_bytes()); }
+    emf.extend(b" EMF");
+    assert_eq!((kind(&emf).unwrap().media, size(&emf)), ("image/x-emf", Some((96, 192))));
+    for none in [&b""[..], b"<html/>", b"text", b"<", b"BM", b"\x89PNG", b"GIF"] { assert_eq!(kind(none).and_then(|_| size(none)), None); }
+}
+
+#[test]
+fn a_web_page_has_the_pictures_of_its_file() {
+    let mut s = begun(TEXT);
+    let page = String::from_utf8(saved(&mut s, "a.html")).unwrap();
+    assert!(page.contains("<img src=\"p.png\"") && !page.contains("data:"), "{page}");
+    let odt = saved(&mut s, "a.odt");
+    let mut s = opened(&odt, "ram:a.odt");
+    let page = String::from_utf8(saved(&mut s, "a.html")).unwrap();
+    assert_eq!((page.matches("<img src=\"data:image/png;base64,iVBORw0KGgo").count(), page.matches("<img src=\"data:image/jpeg;base64,/9j/").count(), page.matches("<img src=\"data:image/svg+xml;base64,").count()), (2, 1, 1));
+    assert!(page.contains("<img src=\"https://example.org/p.png\"") && page.ends_with("</body>\n</html>\n"));
+    // Those that no browser shows are told of, and their words stay.
+    let tiff: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, _| Some(b"II*\0\x08\0\0\0\0\0".to_vec());
+    let odt = files::written(&crate::blocks::read("See ![the plan](plan.tif).\n").unwrap(), Format::Odt, None, tiff).unwrap().bytes;
+    let mut s = opened(&odt, "ram:a.odt");
+    assert_eq!(named(&mut s, "a.html"), Outcome::Redraw);
+    has(&mut s, "pictures of a kind that browsers do not show, whose words stay");
+    assert!(matches!(press(&mut s, KEY_ENTER), Outcome::Save { .. }));
+    assert!(String::from_utf8(s.bytes().to_vec()).unwrap().contains("<p>See the plan.</p>"));
+}
+
+#[test]
+fn a_file_with_pictures_has_bounds() {
+    // Three of 20 MiB: two fit, and the third stays beside the file.
+    let large: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|_, most| { let mut large = CAT.to_vec(); large.resize(20 << 20, 7); large.truncate(most); Some(large) };
+    let document = crate::blocks::read("![a](a.png) ![b](b.png) ![c](c.png)\n").unwrap();
+    for (format, main) in [(Format::Odt, "content.xml"), (Format::Docx, "word/_rels/document.xml.rels")] {
+        let written = files::written(&document, format, None, large).unwrap();
+        assert!((written.album.len(), written.outside) == (2, 1) && written.bytes.len() < pictures::LIMIT && written.lost.is_none());
+        assert!(words(&written.bytes, main).contains("c.png\"") && parts(&written.bytes).len() == 2);
+        assert!(files::read(&written.bytes).is_ok());
+    }
+}
+
+#[test]
+fn parts_are_declared_as_the_file_does() {
+    // An end of a name that the file says something else of, one that it writes otherwise, and names of XML with another beginning.
+    let docx = files::written(&crate::blocks::read("a\n").unwrap(), Format::Docx, None, &|_, _| None).unwrap().bytes;
+    let odt = files::written(&crate::blocks::read("a\n").unwrap(), Format::Odt, None, &|_, _| None).unwrap().bytes;
+    let with = |file: &[u8], name: &str, change: &dyn Fn(String) -> String| {
+        let files = Files::open(file, 1 << 26, "").unwrap();
+        let mut out = crate::deflate::Archive::new(None);
+        for entry in files.archive.entries() { let bytes = files.read(entry.name).unwrap().unwrap(); out.file(entry.name, entry.name != "mimetype"); out.write(&if entry.name == name { change(String::from_utf8(bytes).unwrap()).into_bytes() } else { bytes }); }
+        out.finish()
+    };
+    let put = |file: &[u8]| {
+        let mut document = files::read(file).unwrap().0;
+        document.source.package = file.to_vec();
+        let mut editor = crate::editing::Editor::new(document);
+        editor.paste(&crate::blocks::read("![a](p.png) ![b](few.gif) ![c](photo.jpeg)\n").unwrap()).unwrap();
+        let format = editor.document.source.format;
+        GONE.with(|gone| gone.set(false));
+        files::written(&editor.document, format, None, &|from, most| beside(&format!("ram:{from}"), most)).unwrap().bytes
+    };
+    let there = with(&docx, "[Content_Types].xml", &|types| types.replacen("<Default ", "<Default Extension=\"PNG\" ContentType=\"image/png\"/><Default Extension=\"gif\" ContentType=\"image/x-other\"/><Default ", 1));
+    let types = words(&put(&there), "[Content_Types].xml");
+    assert!(!types.contains("Extension=\"png\"") && types.contains("<Override PartName=\"/word/media/few.gif\" ContentType=\"image/gif\"/>") && types.contains("<Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>"), "{types}");
+    let there = with(&odt, "META-INF/manifest.xml", &|all| all.replace("manifest:", "m:").replace("xmlns:manifest", "xmlns:m").replace("xmlns:m:1.0", "xmlns:manifest:1.0"));
+    let all = words(&put(&there), "META-INF/manifest.xml");
+    assert!(all.contains("<m:file-entry m:full-path=\"Pictures/few.gif\" m:media-type=\"image/gif\"/>") && !all.contains("<manifest:"), "{all}");
+}
+
+/// Any document goes from file to file with its pictures, and each of the files is what it is without them otherwise.
+#[test]
+fn any_document_takes_its_pictures_along() {
+    GONE.with(|gone| gone.set(false));
+    let load: &dyn Fn(&str, usize) -> Option<Vec<u8>> = &|from, most| beside(&format!("ram:{from}"), most);
+    for seed in 1..=super::random::rounds(200) {
+        let mut document = super::random::any(seed);
+        document.source = Default::default();
+        for (step, format) in [Format::Odt, Format::Docx, Format::Odt, Format::Markdown].into_iter().enumerate() {
+            let count = shown(&document).len();
+            let written = files::written(&document, format, None, if step == 0 { load } else { &|_, _| None }).unwrap();
+            let links = files::written(&document, format, None, &|_, _| None).unwrap();
+            assert!(written.lost == links.lost && written.outside == 0, "seed {seed} step {step}: {:?} {:?}", written.lost, links.lost);
+            let gone = written.left.iter().find(|(what, _)| what == "pictures that are inside of the file").map_or(0, |(_, count)| *count);
+            assert_eq!(gone, if format == Format::Markdown { count } else { 0 }, "seed {seed} step {step}");
+            if format == Format::Markdown { break; }
+            let package = written.bytes;
+            document = files::read(&package).unwrap().0;
+            document.source.package = package;
+            let there = shown(&document);
+            assert!(step > 0 || there.len() <= count);
+            assert!(there.iter().all(|from| document.source.picture(from, usize::MAX).as_deref() == Some(CAT)), "seed {seed} step {step}: {there:?}");
+        }
+    }
+}
+
+/// Writes `MIND_FILE` as `.odt` and `.docx` with what is beside it into `MIND_TO`.
+#[test]
+#[ignore]
+fn put_in() {
+    let (path, to) = (std::env::var("MIND_FILE").unwrap(), std::env::var("MIND_TO").unwrap());
+    let bytes = std::fs::read(&path).unwrap();
+    let (mut document, _) = files::read(&bytes).unwrap();
+    if document.source.format != Format::Markdown { document.source.package = bytes; }
+    let dir = std::path::Path::new(&path).parent().unwrap();
+    let name = std::path::Path::new(&path).file_stem().unwrap().to_str().unwrap();
+    for format in [Format::Odt, Format::Docx] {
+        let begun = std::time::Instant::now();
+        let written = files::written(&document, format, Some(((2026, 12, 26), 3600)), &|from, most| { let mut bytes = std::fs::read(dir.join(from.replace("%20", " "))).ok()?; bytes.truncate(most); Some(bytes) }).unwrap();
+        println!("{name}{}: {} bytes, {} pictures, {} outside, left {:?}, lost {:?}, {:?}", files::end(format), written.bytes.len(), written.album.len(), written.outside, written.left, written.lost, begun.elapsed());
+        std::fs::write(format!("{to}/{name}{}", files::end(format)), written.bytes).unwrap();
+    }
+}
+
+/// MIND_FILES, MIND_TO: each file that shows pictures of its own as one of the other kind, and that one read again.
+#[test]
+#[ignore]
+fn files_go_over() {
+    let (mut all, mut shown_in_all, mut gone) = (0, 0, 0);
+    for (nth, path) in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines().enumerate() {
+        let bytes = std::fs::read(path).unwrap();
+        let Ok((mut document, _)) = files::read(&bytes) else { continue };
+        document.source.package = bytes;
+        let of = |document: &Document| shown(document).iter().filter_map(|from| document.source.picture(from, usize::MAX)).collect::<Vec<_>>();
+        let there = of(&document);
+        if there.is_empty() { continue; }
+        let to = if document.source.format == Format::Odt { Format::Docx } else { Format::Odt };
+        let written = match files::written(&document, to, None, &|_, _| None) { Ok(written) => written, Err(why) => { println!("{path}: {why}"); continue } };
+        let mut again = files::read(&written.bytes).unwrap().0;
+        again.source.package = written.bytes.clone();
+        let here = of(&again);
+        let lost = written.left.iter().find(|(what, _)| what.starts_with("pictures that")).map_or(0, |(_, count)| *count);
+        // Those it cannot have are told of, and the others are the same in the same order.
+        let mut left = there.iter();
+        let same = here.iter().all(|one| left.any(|other| other == one));
+        (all, shown_in_all, gone) = (all + 1, shown_in_all + there.len(), gone + lost);
+        if !same || here.len() + lost != there.len() || written.lost.is_some() { println!("{path}: {} pictures, {} there, {lost} told of, lost {:?}", there.len(), here.len(), written.lost); }
+        if let Ok(dir) = std::env::var("MIND_TO") { std::fs::write(format!("{dir}/{nth:05}{}", files::end(to)), &written.bytes).unwrap(); }
+    }
+    println!("{all} files with {shown_in_all} pictures, {gone} of them not there and told of");
+}

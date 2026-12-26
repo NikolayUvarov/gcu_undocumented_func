@@ -4,6 +4,7 @@ use super::styles::Styles;
 use super::{blank, numbering, Around, Relation, Relations};
 use crate::office::xml::{added, escaped, first, past, usual, Spaces};
 use crate::office::GENERATOR;
+use crate::pictures::Part;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -239,9 +240,16 @@ fn core(old: &str, when: Option<((u32, u32, u32), u32)>, new: bool) -> String {
     longer(&out, |_| [if new { said("created") } else { String::new() }, said("modified")].concat())
 }
 
-/// The archive: `old` with another text, or a new one. `settings`: empty if they are as they were.
+/// What the ends of names say of the parts.
+fn ends(types: &str) -> BTreeMap<String, String> {
+    let (mut all, mut reader) = (BTreeMap::new(), Reader::new(types.as_bytes()));
+    while let Some(event) = reader.next() { if let Event::Start(tag) = event { if local(tag.name) == b"Default" { all.insert(owned(&tag, "Extension").to_ascii_lowercase(), owned(&tag, "ContentType")); } } }
+    all
+}
+
+/// The archive: `old` with another text, or a new one. `settings`: empty if they are as they were; `more`: the pictures it gets.
 #[allow(clippy::too_many_arguments)]
-pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<usize>; 3], styles: &str, numbering: &str, settings: &str, remarks: &Parts, leads: &Leads, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
+pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<usize>; 3], styles: &str, numbering: &str, settings: &str, remarks: &Parts, leads: &Leads, more: &[Part], when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
     let of = |name: &str, blank: &str| -> Result<String, &'static str> { match old { Some(old) => part(old, name), None => Ok(blank.into()) } };
     let folder = texts.names.main.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"));
     // The names of parts the file has not yet.
@@ -283,9 +291,19 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
         known = owned(tag, "ContentType") == MAIN;
         if known { None } else { Some(String::new()) }
     });
+    // What a name's end says holds for all parts of such a name.
+    let ends = ends(&types);
     let types = longer(&types, |space| {
         let mut out = if known { String::new() } else { format!("<{space}Override PartName=\"{}\" ContentType=\"{MAIN}\"/>", escaped(&main)) };
         for (kind, name) in &new { out += &format!("<{space}Override PartName=\"/{}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/>", escaped(name)); }
+        let mut said = BTreeSet::new();
+        for part in more {
+            match ends.get(part.kind.end) {
+                Some(media) if media != part.kind.media => out += &format!("<{space}Override PartName=\"/{}\" ContentType=\"{}\"/>", escaped(&part.name), part.kind.media),
+                None if said.insert(part.kind.end) => out += &format!("<{space}Default Extension=\"{}\" ContentType=\"{}\"/>", part.kind.end, part.kind.media),
+                _ => {}
+            }
+        }
         out
     });
     let root = clean(&root, "");
@@ -303,6 +321,7 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
         out.file(name, true);
         out.write(text.as_bytes());
     }
+    for part in more { met.insert(part.name.clone()); out.file(&part.name, part.packed()); out.write(&part.bytes); }
     if let Some(old) = old {
         for entry in old.archive.entries() {
             if entry.is_dir() || !met.insert(entry.name.into()) { continue; }

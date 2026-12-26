@@ -9,6 +9,8 @@ extern crate self as mind;
 mod abi;
 #[path = "../common/font16.rs"]
 mod font16;
+#[path = "../libmind/src/mime.rs"]
+mod mime;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
 #[path = "../libmind/src/breaking.rs"]
@@ -100,6 +102,8 @@ mod containers;
 mod desk;
 #[path = "../write/src/doc.rs"]
 mod doc;
+#[path = "../write/src/pictures.rs"]
+mod pictures;
 #[path = "../write/src/docx/mod.rs"]
 mod docx;
 #[path = "../write/src/editing.rs"]
@@ -150,6 +154,8 @@ mod acts;
 mod talks;
 #[path = "write_reviews.rs"]
 mod reviews;
+#[path = "write_pictured.rs"]
+mod pictured;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]
@@ -1654,7 +1660,7 @@ fn any_keys_on_any_screen() {
                 for _ in 0..dice.roll(3) { s.works(); }
             } else if s.view.follow && !s.waits() && !s.menu.open && !s.status().contains("DIALOG=") && size.1 > 4 && size.0 > 12 && cursor.is_none() { tell("the cursor is not seen", &mut s); }
             if writing::write(&s.editor.document).lost.is_some() { tell("something is lost", &mut s); }
-            if step % each == 0 { for format in [Format::Odt, Format::Docx] { if let Some(nth) = files::written(&s.editor.document, format, None, &|_| None).unwrap().lost { tell(&format!("paragraph {nth} is lost in an {format:?} file"), &mut s); } } }
+            if step % each == 0 { for format in [Format::Odt, Format::Docx] { if let Some(nth) = files::written(&s.editor.document, format, None, &|_, _| None).unwrap().lost { tell(&format!("paragraph {nth} is lost in an {format:?} file"), &mut s); } } }
         }
         while s.editor.undo(false) {}
         draw(&mut s, size.0, size.1);

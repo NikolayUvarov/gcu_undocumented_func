@@ -3,6 +3,7 @@ use crate::changes::clean;
 use crate::doc::*;
 use crate::layers::{steps, Layer, Step};
 use alloc::format;
+use crate::pictures::within;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -36,10 +37,10 @@ fn tag(mark: u8) -> &'static str { match mark { STRONG => "strong", EMPHASIS => 
 pub fn title(title: &str) -> String { if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escaped(title)) } }
 
 /// Writes a document; `tags`: with the tags of HTML it was read with.
-pub struct Html<'a> { document: &'a Document, tags: bool, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id> }
+pub struct Html<'a> { document: &'a Document, tags: bool, out: String, /** The footnotes in the order they are first named. */ notes: Vec<Id>, /** What the page has not. */ left: Left }
 
 impl<'a> Html<'a> {
-    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, out: String::new(), notes: Vec::new() } }
+    pub fn new(document: &'a Document, tags: bool) -> Self { Self { document, tags, out: String::new(), notes: Vec::new(), left: Left::new() } }
 
     fn words(&mut self, rich: &Rich) {
         let document = self.document;
@@ -76,7 +77,13 @@ impl<'a> Html<'a> {
         match self.document.get(id) {
             Some(Thing::Image { from, words, title: more, width }) => {
                 let width = if *width > 0 { format!(" style=\"width:{width}%\"") } else { String::new() };
-                self.out.push_str(&format!("<img src=\"{}\" alt=\"{}\"{}{width} />", address(from), escaped(words), title(more)));
+                // One that is in the document's file goes into the page.
+                let from = match within(&self.document.source, from) {
+                    None => address(from),
+                    Some(Ok(data)) if self.out.len() + data.len() <= LIMIT => data,
+                    Some(other) => { leave(&mut self.left, other.err().unwrap_or("pictures that would make it too large, whose words stay")); return self.out.push_str(&escaped(words)); }
+                };
+                self.out.push_str(&format!("<img src=\"{from}\" alt=\"{}\"{}{width} />", escaped(words), title(more)));
             }
             Some(Thing::Note(_)) => {
                 let nth = self.notes.iter().position(|&note| note == id).unwrap_or_else(|| { self.notes.push(id); self.notes.len() - 1 }) + 1;
@@ -175,9 +182,10 @@ impl<'a> Html<'a> {
     }
 
     /// What stands between the page's `<body>` tags.
-    pub fn body(mut self) -> String {
+    pub fn body(self) -> String { self.whole().text }
+    fn whole(mut self) -> Page {
         let document = self.document;
-        if document.paragraphs.len() == 1 && document.paragraphs[0].text().is_empty() && document.paragraphs[0].kind == Kind::Body && document.paragraphs[0].within.is_empty() { return self.out; }
+        if document.paragraphs.len() == 1 && document.paragraphs[0].text().is_empty() && document.paragraphs[0].kind == Kind::Body && document.paragraphs[0].within.is_empty() { return Page { text: self.out, left: self.left }; }
         let (mut from, count) = (0, document.paragraphs.len());
         let note = |paragraph: &Paragraph| match paragraph.within.first() { Some(Frame::Note(id)) => Some(*id), _ => None };
         while from < count {
@@ -194,18 +202,27 @@ impl<'a> Html<'a> {
             nth += 1;
         }
         if nth > 0 { self.out.push_str("</ol>\n"); }
-        self.out
+        Page { text: self.out, left: self.left }
     }
 }
+
+/// The longest page that is made with pictures in it.
+pub const LIMIT: usize = 64 << 20;
+
+/// A web page, and what it has not of the document.
+pub struct Page { pub text: String, pub left: Left }
 
 fn side(align: Align) -> Option<&'static str> { match align { Align::Own => None, Align::Left => Some("left"), Align::Centre => Some("center"), Align::Right => Some("right"), Align::Both => Some("justify") } }
 
 const STYLE: &str = "body{max-width:46em;margin:2em auto;padding:0 1em;font-family:serif;line-height:1.5}h1,h2,h3,h4,h5,h6{line-height:1.2}.title{font-size:2.2em;text-align:center}pre,code{font-family:monospace}pre{overflow-x:auto;background:#f4f4f4;padding:.6em}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:1em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em;vertical-align:top}img{max-width:100%}.notes{font-size:.9em}";
 
 /// The document as a page of its own, its changes accepted. Tags of HTML it was read with stay out: they could bring a program or another's page.
-pub fn page(document: &Document, name: &str) -> String {
+pub fn page(document: &Document, name: &str) -> Page {
     let document = &*clean(document);
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
-    format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n{}</body>\n</html>\n", escaped(title.trim()), Html::new(document, false).body())
+    let Page { mut text, left } = Html::new(document, false).whole();
+    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n", escaped(title.trim())));
+    text.push_str("</body>\n</html>\n");
+    Page { text, left }
 }

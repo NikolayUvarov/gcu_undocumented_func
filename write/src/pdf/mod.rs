@@ -9,7 +9,7 @@ mod tree;
 
 use crate::doc::*;
 use crate::files::When;
-use crate::office::{self, xml};
+use crate::office::xml;
 use crate::pages::paging::Pager;
 use crate::pages::{Setting, Sheet, POINT};
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -19,26 +19,21 @@ use alloc::vec::Vec;
 use drawing::{Drawing, Pictures, Spot};
 use file::{decimal, words, File, Sink};
 use mind::faces::{Fonts, Shape, Way};
-use mind::package::Files;
 use pictures::Picture;
 
-/// How much of a picture's file says what it is.
-pub const HEAD: usize = 512 << 10;
-
-/// Gives a picture by its address in the document, or so many of its first bytes.
-pub type Load<'a> = &'a dyn Fn(&str, usize) -> Option<Vec<u8>>;
+pub use crate::pictures::{Load, HEAD};
 
 /// A document, and what is known of its pictures before it is written.
-pub struct Paper<'a> { document: &'a Document, load: Load<'a>, known: BTreeMap<&'a str, Picture>, archive: Option<Files<'a>>, /** What the file will not have of the document. */ pub left: Left }
+pub struct Paper<'a> { document: &'a Document, load: Load<'a>, known: BTreeMap<&'a str, Picture>, /** What the file will not have of the document. */ pub left: Left }
 
 impl<'a> Paper<'a> {
     pub fn new(document: &'a Document, load: Load<'a>) -> Self {
-        let archive = if document.source.package.is_empty() { None } else { Files::open(&document.source.package, office::LARGEST, "").ok() };
-        let mut paper = Self { document, load, known: BTreeMap::new(), archive, left: crate::files::unshown(document) };
+        let mut paper = Self { document, load, known: BTreeMap::new(), left: crate::files::unshown(document) };
         for look in document.paragraphs.iter().filter(|p| !crate::pages::flow::unseen(p)).flat_map(|p| &p.rich.runs).map(|run| run.look) {
             let Some(Thing::Image { from, .. }) = document.get(look.object) else { continue };
             if paper.known.contains_key(from.as_str()) { continue; }
-            match paper.bytes(from, HEAD).as_deref().map(Picture::of) {
+            let head = match document.source.picture(from, HEAD) { Some(bytes) => Some(Picture::of(&bytes).map(Picture::lying)), None => load(from, HEAD).map(|bytes| Picture::of(&bytes)) };
+            match head {
                 Some(Ok(picture)) => { paper.known.insert(from, picture); }
                 Some(Err(_)) => leave(&mut paper.left, "pictures of a kind it cannot hold, whose words stay"),
                 None => leave(&mut paper.left, "pictures that were not found, whose words stay"),
@@ -51,9 +46,6 @@ impl<'a> Paper<'a> {
         if rare.iter().any(|&c| fonts.set(&[c], &|_| Way { size: 16, ..Way::default() }).0.iter().any(|set| matches!(set.shape, Shape::Cell(c) if letters::missing(c)))) { leave(&mut paper.left, "the look of letters that no font here has"); }
         paper
     }
-    fn bytes(&self, from: &str, most: usize) -> Option<Vec<u8>> {
-        match self.archive.as_ref().and_then(|files| files.read(from).ok().flatten()) { Some(mut bytes) => { bytes.truncate(most); Some(bytes) } None => (self.load)(from, most) }
-    }
 
     /// How large a picture is, by its address in the document.
     pub fn size(&self, from: &str) -> Option<(u32, u32)> { self.known.get(from).map(Picture::size) }
@@ -63,7 +55,7 @@ impl<'a> Paper<'a> {
         let document = self.document;
         let size = |from: &str| self.size(from);
         let set = Setting::new(document, Sheet::default(), &size);
-        let load = |from: &str| self.bytes(from, usize::MAX);
+        let load = |from: &str| document.source.picture(from, usize::MAX).or_else(|| (self.load)(from, usize::MAX));
         let places = places(document);
         let heads: Vec<(u8, String, usize)> = document.paragraphs.iter().enumerate().filter_map(|(nth, p)| match p.kind { Kind::Heading(level) => Some((level, crate::clip::words(document, p).replace('\n', " "), nth)), _ => None }).filter(|head| !head.1.trim().is_empty()).collect();
         let wanted: BTreeSet<usize> = places.values().copied().chain(heads.iter().map(|head| head.2)).collect();

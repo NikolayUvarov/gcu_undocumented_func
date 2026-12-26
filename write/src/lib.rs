@@ -31,6 +31,7 @@ pub mod packed;
 pub mod paged;
 pub mod pages;
 pub mod pdf;
+pub mod pictures;
 pub mod review;
 pub mod rows;
 pub mod screen;

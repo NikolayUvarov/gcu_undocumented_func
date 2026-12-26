@@ -1,16 +1,14 @@
 //! The pictures of a document on the screen (258-APP-0344): their sizes, which the pages need, and their dots at the size
 //! they are shown in, kept while there is room for them. No system calls: tested on the host by tests/write_desk_host.rs.
 use crate::doc::Document;
-use crate::office;
 use crate::pdf::pictures::Picture as Head;
-use crate::pdf::HEAD;
+use crate::pictures::HEAD;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use mind::faces::{mixed, Dots};
-use mind::package::Files;
 use mind::path;
 use mind::picture::Picture;
 
@@ -34,17 +32,18 @@ pub struct Shelf { pub load: Load, pub dir: String, heads: Rc<RefCell<BTreeMap<S
 impl Shelf {
     pub fn new(load: Load, dir: String) -> Self { Self { load, dir, heads: Rc::default(), held: BTreeMap::new(), count: 0 } }
 
-    fn bytes(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> {
-        let package = &document.source.package;
-        let within = if package.is_empty() { None } else { Files::open(package, office::LARGEST, "").ok().and_then(|files| files.read(from).ok().flatten()) };
-        match within { Some(mut bytes) => { bytes.truncate(most); Some(bytes) } None => beside(load, dir, from, most) }
+    fn bytes(load: Load, dir: &str, document: &Document, from: &str, most: usize) -> Option<Vec<u8>> { document.source.picture(from, most).or_else(|| beside(load, dir, from, most)) }
+    fn head(load: Load, dir: &str, document: &Document, from: &str) -> Option<Head> {
+        let (bytes, within) = match document.source.picture(from, HEAD) { Some(bytes) => (bytes, true), None => (beside(load, dir, from, HEAD)?, false) };
+        let head = Head::of(&bytes).ok()?;
+        Some(if within { head.lying() } else { head })
     }
     /// Tells how large a picture is, as a PDF file of the document has it.
     pub fn sizes<'d>(&self, document: &'d Document) -> impl Fn(&str) -> Option<(u32, u32)> + 'd {
         let (heads, load, dir) = (self.heads.clone(), self.load, self.dir.clone());
         move |from| {
             if let Some(known) = heads.borrow().get(from) { return known.as_ref().map(Head::size); }
-            let head = Self::bytes(load, &dir, document, from, HEAD).and_then(|bytes| Head::of(&bytes).ok());
+            let head = Self::head(load, &dir, document, from);
             heads.borrow_mut().insert(String::from(from), head);
             head.as_ref().map(Head::size)
         }
@@ -96,6 +95,8 @@ impl Shelf {
         let dots = (0..high as isize).flat_map(|y| (0..wide as isize).map(move |x| (x, y))).map(|(x, y)| picture.dots[(way.first + x * way.across + y * way.down) as usize]).collect();
         Some(Held { wide, high, dots })
     }
+    /// The document has other pictures with it.
+    pub fn renew(&mut self) { self.heads.borrow_mut().clear(); self.forget(); }
     /// The pictures are to be read again: the paper they are seen on is of another colour.
     pub fn forget(&mut self) { self.held.clear(); self.count = 0; }
 }

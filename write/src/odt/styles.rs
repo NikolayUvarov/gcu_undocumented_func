@@ -53,6 +53,26 @@ pub fn meant(name: &str) -> String {
 }
 
 /// The number a length such as `0.5in` begins with.
+/// A length in inches.
+fn inches(text: &str) -> f32 { length(text) / match text.trim().trim_start_matches(|c: char| matches!(c, '0'..='9' | '.' | '-' | '+')) { "cm" => 2.54, "mm" => 25.4, "pt" => 72.0, "pc" => 6.0, "px" => 96.0, _ => 1.0 } }
+/// How wide the text is on the file's first kind of page, in inches.
+pub fn width(xml: &str) -> f32 {
+    let (mut layouts, mut name, mut reader): (BTreeMap<String, f32>, String, Reader) = (BTreeMap::new(), String::new(), Reader::new(xml.as_bytes()));
+    while let Some(event) = reader.next() {
+        let Event::Start(tag) = event else { continue };
+        match local(tag.name) {
+            b"page-layout" => name = owned(&tag, "name"),
+            b"page-layout-properties" => {
+                let side = |side: &str| said(&tag, side).or_else(|| said(&tag, "margin")).map_or(0.0, inches);
+                if let Some(whole) = said(&tag, "page-width") { layouts.insert(core::mem::take(&mut name), inches(whole) - side("margin-left") - side("margin-right")); }
+            }
+            b"master-page" => { if let Some(width) = said(&tag, "page-layout-name").and_then(|name| layouts.get(name)) { return width.clamp(1.0, 40.0); } }
+            _ => {}
+        }
+    }
+    6.6929
+}
+
 fn length(text: &str) -> f32 { let text = text.trim(); text[..text.find(|c: char| !matches!(c, '0'..='9' | '.' | '-' | '+')).unwrap_or(text.len())].parse().unwrap_or(0.0) }
 
 impl Styles {

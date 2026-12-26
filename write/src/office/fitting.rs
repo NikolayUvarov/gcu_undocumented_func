@@ -68,14 +68,14 @@ impl Fitted {
 
 /// What is told of only once for each container.
 #[derive(Default)]
-struct Tells { to: Format, left: Left, met: BTreeSet<(&'static str, Id)>, widths: BTreeMap<Id, u8> }
-impl Tells { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
+struct Tells<'a> { to: Format, names: Option<&'a BTreeMap<Id, String>>, left: Left, met: BTreeSet<(&'static str, Id)>, widths: BTreeMap<Id, u8> }
+impl Tells<'_> { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
 
 /// `to`: the kind of file.
-pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(document, to, &BTreeSet::new()) }
-/// `taken`: the names of all comments the file has.
-pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>) -> Fitted {
-    let mut told = Tells { to, ..Tells::default() };
+pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(document, to, &BTreeSet::new(), &BTreeMap::new()) }
+/// `taken`: the names of all comments the file has; `names`: those of the pictures it gets, by the things they are.
+pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, names: &BTreeMap<Id, String>) -> Fitted {
+    let mut told = Tells { to, names: Some(names), ..Tells::default() };
     let ours = document.source.format == to;
     let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, ..Document::default() };
     if !ours {
@@ -340,10 +340,11 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                         continue;
                     }
                     Some(Thing::Image { from, words, title, width }) => {
-                        let (from, mut words, mut title, width) = (address(from), clean(words), clean(title), *width);
+                        let name = told.names.and_then(|names| names.get(&look.object));
+                        let (from, mut words, mut title, width) = (name.map_or_else(|| address(from), String::clone), clean(words), clean(title), *width);
                         // Words of a picture that has only a title are that title there.
                         if docx && words.is_empty() { core::mem::swap(&mut words, &mut title); }
-                        let image = Thing::Image { from: if docx && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: if docx { 0 } else { width } };
+                        let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: if docx { 0 } else { width } };
                         if document.get(look.object) != Some(&image) { look.object = if docx && width > 0 { own(document, image, look.object) } else { like(document, image, Some(look.object)) }; }
                         if docx && width > 0 { told.widths.insert(look.object, width); }
                     }
