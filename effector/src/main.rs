@@ -1954,11 +1954,9 @@ fn main(info: &'static BootInfo) {
         if let workers::Event::Stop(reason) = agent.pool.poll() { agent.stop_now(Some(reason)); }
         if workers::stop_marked().is_some() { agent.stop_now(None); }
         // A journal not written (801-EFF-0032). With vfs_server started again since this start, the agent's file clients
-        // answer no more: it ends, so that init starts it with new ones. With the same vfs_server the medium is gone or
-        // full, and a restart could not even read the configuration: the agent goes on, its heartbeats too, answering
-        // every command unjournaled, `reboot` alone done (MC-10.6's mode for a record that cannot be written; MC-6.6).
+        // expire. On the same VFS only a failed runtime open can retry after one quiet interval.
         if session.journal_failed() && now() >= agent.vfs_checked_at {
-            agent.vfs_checked_at = now() + 10_000;
+            agent.vfs_checked_at = now().saturating_add(10_000);
             let pid = vfs_pid();
             if SERVICE.load(core::sync::atomic::Ordering::Relaxed) && pid != 0 && agent.vfs_pid != 0 && pid != agent.vfs_pid {
                 mind::println!("EFFECTOR: THE JOURNAL WAS NOT WRITTEN ({}); vfs_server STARTED AGAIN (PID {}, NOW {}): ENDING, SO THAT init STARTS IT AGAIN WITH NEW FILE CLIENTS",
@@ -1966,8 +1964,28 @@ fn main(info: &'static BootInfo) {
                 mind::process::exit_with(0);
             }
             if !core::mem::replace(&mut agent.degraded, true) {
-                mind::println!("EFFECTOR: THE JOURNAL CANNOT BE WRITTEN ({}), vfs_server THE SAME (PID {}): EVERY COMMAND IS REFUSED UNJOURNALED, reboot ALONE IS DONE, UNTIL THE MACHINE RESTARTS",
+                mind::println!("EFFECTOR: THE JOURNAL CANNOT BE WRITTEN ({}), vfs_server PID {}: DEGRADED UNTIL VERIFIED RECOVERY",
                     agent.journal_problem, pid);
+            } else if agent.restart_at.is_none() && agent.reboot_after.is_none() && stopped_at.is_none() {
+                let mut files = JournalFiles { dir: &agent.dir };
+                match agent.journal_gate.recover_open(&mut files, &mut session, agent.vfs_pid, pid) {
+                    Ok(true) => {
+                        agent.degraded = false;
+                        agent.vfs_checked_at = 0;
+                        agent.journal_problem.clear();
+                        agent.count_executed();
+                        session.wake(now() as u64);
+                        mind::println!("EFFECTOR: JOURNAL RESTORED AND VERIFIED ON THE SAME BOOT");
+                    }
+                    Err(e) => {
+                        let problem = alloc::format!("RECOVERY: {:?}", e);
+                        if agent.journal_problem != problem {
+                            mind::println!("EFFECTOR: JOURNAL STILL UNAVAILABLE ({})", problem);
+                            agent.journal_problem = problem;
+                        }
+                    }
+                    Ok(false) => {}
+                }
             }
         }
         // Only the saved answer may use the reboot delay. Stop notices above still take priority.
