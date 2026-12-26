@@ -294,7 +294,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0076](100005-MOB-0076-poco-status.md) | POCO C40 status on both sides of the front camera | `MOB` | P1 | B30 time, USB and CPU visible, charge and turns pending | H / 100005 |
 | [100005-MOB-0077](100005-MOB-0077-panel-grid.md) | Full-screen pixel grids for the physical camera cutout and corners | `MOB` | P1 | B30 confirmed, ten pages measured, placement pending | H / 100005 |
 | [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) | Standalone panelgrid, live commands and camera measurements on phones and monitors | `MOB` | P1 | APP-0213, KRN-0413 and EFF-0049, integration pending | H / 100005, G |
-| [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) | POCO C40 FAT16 divergence after staging | `MOB` | P1 | Recovered, cause and cold restart pending | H / 100005 |
+| [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) | POCO C40 FAT16 divergence after staging | `MOB` | P1 | Recovered, five host faults checked, cause and cold restart pending | H / 100005 |
 | [100005-MOB-0080](100005-MOB-0080-poco-wallpaper-area.md) | Keep POCO wallpaper information above the status line | `MOB` | P1 | 31 confirmed then superseded, APP review and layout check pending | H / 100005 |
 | [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md) | Xiaomi Mi Max 3 (nitrogen) backup and removable boot assessment | `MOB` | P1 | RAM init landed in round 261, 2,063 card files unchanged, PRT-0025 and removable boot open | H / 100005 |
 | [100005-MOB-0085](100005-MOB-0085-poco-wifi-input.md) | Touch selection and Wi-Fi password recovery | `MOB` | P1 | B137 saved profile and DHCP, physical touch correction pending | H / 100005 |
