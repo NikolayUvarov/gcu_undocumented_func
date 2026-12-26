@@ -245,6 +245,43 @@ class Update(unittest.TestCase):
                 ota.submit(client, b"test", 31, "B", "a"*64, "wifi")
             self.assertEqual([c.args[0].split("?")[0] for c in client.call.call_args_list], ["artifacts", "files"])
 
+    def test_failed_ring_diagnoses_health_once_without_upload_or_reboot(self):
+        for why in ("io", "journal"):
+            client = object.__new__(ota.Client)
+            client.agent = "bench"
+            client.ready = Mock(return_value="boot1")
+            ring = dict(id="ring", agent_id="bench", kind="collect_logs")
+            health = dict(id="health", agent_id="bench", kind="health_check")
+            result = dict(error="journal", exit_code=1,
+                          stdout="unhealthy: private; the agent's journal cannot be written (REWRITE: Replace(OpenNew, Io)): private")
+            client.call = Mock(side_effect=[ring, dict(ring, status="failed", result=dict(error=why)), health,
+                                            dict(health, status="failed", result=result)])
+            with self.assertRaisesRegex(ota.RingFailure, "REWRITE/OpenNew") as error:
+                ota.submit(client, b"data", 31, "B", "a"*64, "usb")
+            self.assertNotIn("private", str(error.exception))
+            self.assertEqual([c.args[1]["kind"] for c in client.call.call_args_list if len(c.args) > 1],
+                             ["collect_logs", "health_check"])
+            self.assertIsNone(client.last_ring_id)
+
+    def test_failure_does_not_import_health_from_another_boot_or_endpoint(self):
+        client = object.__new__(ota.Client)
+        client.agent = "bench"
+        client.ring = Mock(side_effect=ota.RingFailure("ring failed"))
+        health = dict(id="health", agent_id="bench", kind="health_check")
+        result = dict(error="journal", exit_code=1,
+                      stdout="unhealthy: the agent's journal cannot be written (OPEN: Io)")
+        self.assertEqual(ota.journal_step(result), "OPEN")
+        for other in (dict(result, error="io"), dict(result, exit_code=0), dict(result, stdout="private")):
+            self.assertIsNone(ota.journal_step(other))
+        for before, after, agent in (("other", "other", "bench"), ("boot1", "other", "bench"), ("boot1", "boot1", "other")):
+            client.ready = Mock(side_effect=[before, after])
+            client.call = Mock(side_effect=[health, dict(health, status="failed", agent_id=agent, result=result)])
+            with self.assertRaises(ota.RingFailure) as error:
+                ota.source_ring(client, "boot1")
+            self.assertNotIn("OPEN", str(error.exception))
+            if before != "boot1":
+                client.call.assert_not_called()
+
     def test_preflight_no_bundle_no_upload(self):
         args = ["effector_update.py", "--preflight", "--agent", "bench", "--key", "unused", "--version", "31",
                 "--via", "wifi", "--from-slot", "B"]

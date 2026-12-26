@@ -136,6 +136,11 @@ card or changed link invalidates earlier route evidence. A new selection
 must follow the recovery. A refusal after upload leaves the artifact on
 the server. No update request follows that refusal.
 
+If the source ring fails with `io` or `journal`, the tool requests one
+health check on the same idle boot. It can name the failed journal step
+without copying the agent's status text. Even a healthy answer leaves
+the failed check unresolved. The tool never restarts the phone to recover.
+
 After a verified upload with `--via wifi`, an idle handset can miss a
 heartbeat. The tool allows 75 seconds for a readiness check, polling at
 three-second intervals. After a delay it rechecks the route and confirmed
