@@ -80,6 +80,16 @@ B30 to A31, A31 to B32 and B32 to A33 updates. Each returned the next
 boot record in a fresh ring. No physical FAT comparison or cold power
 cycle was done in those trials. The divergence investigation stays open.
 
+## Fault isolation on the host, 2026-12-26
+
+After the A142 journal error, exercise the actual FAT16 writer, session
+history and rewrite gate with a synthetic full command journal. Inject
+directory read and write errors, failure writing either dirty mark and
+failure flushing the marks. Check the old history after a fresh mount.
+See [the host fixture](../tests/poco_journal_fat_host.rs). The memory
+volume has synchronous sector writes. This does not cover VFS caching,
+the SD host, actual media or an interrupted power supply.
+
 ## Related
 
 [JR510 SD host](100005-DRV-0146-the-poco-c40s-microsd-host.md),
