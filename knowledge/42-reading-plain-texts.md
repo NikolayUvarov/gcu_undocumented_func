@@ -38,6 +38,7 @@ What [266-APP-0274](../issues-done/266-APP-0274-read-shows-plain-texts-by-pages.
 - **Before the bound on the letters' worth** (only more for than against) all 29 of EUC-JP, all 23 of Hebrew and all 18 of CP855 were taken for a Russian page: their bytes are read as letters too, only not as often as Russian has them.
 - **A line is not enough.** Of single lines 2865 of 2899 in the three pages are still known and two are taken for another page, but so are 1008 of 1192 lines in Hebrew, and 100 of 237 in Greek: in a line the letters' worth varies too much. A file of a line or two in such a language is shown wrongly until its encoding is chosen by hand.
 - **A mistake loses nothing.** Each byte of a page has a character of its own, so a file read in the wrong one is saved with the bytes it had. In Windows-1251 one byte, 0x98, has none; it is read as the control sign U+0098, as browsers do.
+- **Windows-1252 is only for those who name it** ([258-APP-0353](../issues-done/258-APP-0353-web-pages-opened.done)): a web page does, and a person can. The guess goes by Russian letters, and that page has none. Five of its bytes (0x81, 0x8D, 0x8F, 0x90, 0x9D) are control signs in the same way.
 
 ## Lines a file broke at a column
 

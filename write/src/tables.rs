@@ -66,14 +66,16 @@ pub fn filled(paragraphs: Vec<Paragraph>, depth: usize) -> Vec<Paragraph> {
         let Frame::Cell(Cell { table, .. }) = frame else { all.extend(filled(same, depth + 1)); continue };
         let cell = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0 } };
         let (row, column) = same.iter().map(cell).fold((u32::MAX, u16::MAX), |(row, column), cell| (row.min(cell.row), column.min(cell.column)));
-        let (mut holes, mut heads) = (BTreeSet::new(), BTreeSet::new());
+        // A row is one of the head if all that is in it is; a cell that reached down from the head may now stand in another.
+        let (mut holes, mut heads, mut plain) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let end = same.iter().map(cell).fold((0, 0), |(rows, columns), cell| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across)));
         for row in row..end.0 { for column in column..end.1 { holes.insert((row, column)); } }
-        for cell in same.iter().map(cell) { for row in cell.row..cell.row + u32::from(cell.down) { for column in cell.column..cell.column + cell.across { holes.remove(&(row, column)); } } if cell.head { heads.insert(cell.row); } }
+        for cell in same.iter().map(cell) { for row in cell.row..cell.row + u32::from(cell.down) { for column in cell.column..cell.column + cell.across { holes.remove(&(row, column)); } } if cell.head { heads.insert(cell.row); } else { plain.insert(cell.row); } }
+        heads.retain(|row| !plain.contains(row));
         let around = same[0].within[..depth].to_vec();
         same.extend(holes.into_iter().map(|(row, column)| Paragraph { within: around.iter().copied().chain([Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: heads.contains(&row), align: Align::Own, face: 0 })]).collect(), ..Paragraph::default() }));
         same.sort_by_key(|p| { let cell = cell(p); (cell.row, cell.column) });
-        for paragraph in &mut same { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { (cell.row, cell.column) = (cell.row - row, cell.column - column); } }
+        for paragraph in &mut same { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { (cell.head, cell.row, cell.column) = (heads.contains(&cell.row), cell.row - row, cell.column - column); } }
         // What stands within a cell, the same way.
         let mut cells = same.into_iter().peekable();
         while let Some(first) = cells.next() {

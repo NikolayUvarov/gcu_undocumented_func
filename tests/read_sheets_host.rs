@@ -65,7 +65,7 @@ mod book;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[allow(dead_code)]
-#[path = "../read/src/css.rs"]
+#[path = "../libmind/src/css.rs"]
 mod css;
 #[allow(dead_code)]
 #[path = "../read/src/documents.rs"]

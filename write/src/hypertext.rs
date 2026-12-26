@@ -7,6 +7,9 @@ use crate::pictures::within;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// What writes the files, as they say it.
+pub const GENERATOR: &str = "MIND Core write";
+
 /// `&`, `<`, `>` and `"` as a page has them.
 pub fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -175,7 +178,9 @@ impl<'a> Html<'a> {
             let with = |other: Option<&Paragraph>| other.is_some_and(|other| shared(&other.within, open) == open.len());
             let only = !with(nth.checked_sub(1).and_then(|nth| paragraphs.get(nth))) && !with(paragraphs.get(nth + 1));
             if only && paragraph.kind == Kind::Body && paragraph.text().is_empty() && !open.is_empty() { continue; }
-            let alone = match open.last() { Some(Frame::Item(item)) => !item.loose, Some(Frame::Cell(_)) => only, _ => false };
+            // Two of one item would run together, and an empty one would not be seen.
+            let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.kind == Kind::Body && other.within.len() == open.len() && shared(&other.within, open) == open.len());
+            let alone = match open.last() { Some(Frame::Item(item)) => !item.loose && !paragraph.text().is_empty() && !beside(nth.checked_sub(1).and_then(|nth| paragraphs.get(nth))) && !beside(paragraphs.get(nth + 1)), Some(Frame::Cell(_)) => only, _ => false };
             self.paragraph(paragraph, alone);
         }
         self.frames(open, &[]);
@@ -224,7 +229,7 @@ pub fn page(document: &Document, name: &str, leads: Leads) -> Page {
     let heading = document.paragraphs.iter().find(|p| p.kind == Kind::Title).or_else(|| document.paragraphs.iter().find(|p| matches!(p.kind, Kind::Heading(_))));
     let title = heading.map_or(name, |p| p.text()).replace(OBJECT, "").replace([SOFT, HARD], " ");
     let Page { mut text, left } = Html { leads: Some(leads), ..Html::new(document, false) }.whole();
-    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n", escaped(title.trim())));
+    text.insert_str(0, &format!("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"generator\" content=\"{GENERATOR}\" />\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n", escaped(title.trim())));
     text.push_str("</body>\n</html>\n");
     Page { text, left }
 }

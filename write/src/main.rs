@@ -44,7 +44,7 @@ fn load(path: &str, seen: Seen) -> Result<Opened, String> {
     };
     let mut head = [0; 4];
     let got = file.read_at(0, &mut head).map_err(|error| wrong(&describe(error)))?;
-    let limit = files::limit(&head[..got]);
+    let limit = files::limit(&head[..got], path);
     if file.size() > limit { return Err(wrong(&format!("larger than {} MiB", limit >> 20))); }
     let mut bytes = Bytes::new(file.size()).ok_or_else(|| wrong("there is not enough memory for it"))?;
     let got = file.read_at(0, bytes.as_mut_slice()).map_err(|error| wrong(&describe(error)))?;
@@ -125,7 +125,7 @@ fn next(screen: &mut Screen, own: &mut Option<Directory>, says: &mut Option<&'st
 
 fn main(info: &'static mind::BootInfo) {
     reading::serve();
-    mind::about!("write — an editor of documents: headings, lists, tables, notes, links and words in their looks, seen as they are and kept as .docx, as Word has them, .odt, OpenDocument, or .md, Markdown, with copies as .pdf and .html.\nUsage: write [file.docx | file.odt | file.md | directory/]   (without either: a new document on ram:)\nKeys: F1 help, F2 looks, F3 open, F4 save (Shift+F4: under another name), F5 headings, F6 kind of paragraph, F7 find, Ctrl+F7 replace, F8 link, F9 menu, F10 quit; Ctrl+B bold, Ctrl+I italic, Ctrl+L list, Ctrl+U undo.\nIn the shell `write FILE TEXT` is a command of its own: it puts a line of text in a file.");
+    mind::about!("write — an editor of documents: headings, lists, tables, notes, links and words in their looks, seen as they are and kept as .docx, as Word has them, .odt, OpenDocument, or .md, Markdown, with copies as .pdf and .html; it opens web pages, .html, too.\nUsage: write [file.docx | file.odt | file.md | file.html | directory/]   (without either: a new document on ram:)\nKeys: F1 help, F2 looks, F3 open, F4 save (Shift+F4: under another name), F5 headings, F6 kind of paragraph, F7 find, Ctrl+F7 replace, F8 link, F9 menu, F10 quit; Ctrl+B bold, Ctrl+I italic, Ctrl+L list, Ctrl+U undo.\nIn the shell `write FILE TEXT` is a command of its own: it puts a line of text in a file.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
@@ -149,10 +149,10 @@ fn main(info: &'static mind::BootInfo) {
     let mut screen = Screen::new(Document::default());
     (screen.canvas, screen.window) = (true, glass.windowed());
     screen.root = String::from(root);
+    (screen.load, screen.stop) = (picture, escaped);
     if let Some(opened) = first { screen.opened(opened.document, opened.file, opened.said); }
     if let Some(error) = refused { screen.refused(error); }
     if named.ends_with('/') { match list(root) { Ok(names) => screen.listed(root, names), Err(error) => screen.refused(error) } }
-    (screen.load, screen.stop) = (picture, escaped);
     screen.system = mind::clipboard::client().is_some();
     let mut own = Directory::open();
     screen.keeps_as(Directory::writer());

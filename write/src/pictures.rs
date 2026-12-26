@@ -131,7 +131,7 @@ pub fn size(head: &[u8]) -> Option<(u32, u32)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wide { Part(u8), Of(f32) }
 /// The width that a document here has for it: hundredths of the text's width, `text` inches, or 0 if it is as large as its dots say.
-fn part(wide: Option<Wide>, text: f32, own: impl FnOnce() -> Option<(u32, u32)>) -> u8 {
+pub fn part(wide: Option<Wide>, text: f32, own: impl FnOnce() -> Option<(u32, u32)>) -> u8 {
     let part = |wide: f32| (wide / text * 100.0).min(100.0);
     match wide {
         None => 0,
@@ -376,7 +376,7 @@ impl Pictures {
 }
 
 /// Whether an address leads into the net, or is no address of a file.
-fn away(from: &str) -> bool { ["http:", "https:", "ftp:", "data:", "mailto:", "file:", "cid:", "//", "#"].iter().any(|start| from.get(..start.len()).is_some_and(|begin| begin.eq_ignore_ascii_case(start))) }
+pub fn away(from: &str) -> bool { ["http:", "https:", "ftp:", "data:", "mailto:", "file:", "cid:", "//", "#"].iter().any(|start| from.get(..start.len()).is_some_and(|begin| begin.eq_ignore_ascii_case(start))) }
 
 /// The name of a new picture: that of its file as far as any program reads it, and one that no other part has.
 fn named(from: &str, folder: &str, end: &str, taken: &mut BTreeSet<String>) -> String {

@@ -3,11 +3,11 @@
 //! or a picture that is drawn, is passed over, and nothing is looked for outside the document. Where it is not well
 //! formed it is read as HTML would be, more or less. No system calls: tested on the host by tests/read_host.rs.
 use crate::book::{Align, Block, Look, Span, Tone};
-use crate::css::{number, Element, Raised, Says, Sheets};
 use crate::flow::{add, hidden, Flow};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use mind::css::{self, number, Element, Raised, Says, Sheets};
 use mind::html;
 use mind::xml::{local, Event, Reader, Tag};
 
@@ -231,10 +231,10 @@ impl<'a> Walk<'a> {
         set(&mut style.tones.struck, says.struck.filter(|&struck| struck));
         set(&mut style.unmarked, says.unmarked);
         if let Some(names) = says.family { style.tones.family = self.sheets.family(&names); }
-        style.align = says.align.unwrap_or(style.align);
+        style.align = says.align.map_or(style.align, |align| match align { css::Align::Middle => Align::Middle, css::Align::Right => Align::Right, css::Align::Left | css::Align::Both => Align::Own });
         style.hidden |= says.hidden == Some(true) || kind == Kind::Passed || tag.attribute("hidden").is_some() || typed(tag, &["pagebreak", "doc-pagebreak"]);
         style.silent |= kind == Kind::Drawing;
-        let kind = match (kind, says.raised) { (Kind::Inline, Some(Raised::Up)) => Kind::Raised, (Kind::Inline, Some(Raised::Down)) => Kind::Lowered, _ => kind };
+        let kind = match (kind, says.raised) { (Kind::Inline, Some(Raised::Up | Raised::High)) => Kind::Raised, (Kind::Inline, Some(Raised::Down | Raised::Low)) => Kind::Lowered, _ => kind };
         if kind.empty() {
             if !style.hidden { match kind { Kind::Break => self.end_line(), Kind::Ornament => self.ornament(), _ => self.picture(tag, at) } }
             return;
@@ -262,7 +262,7 @@ impl<'a> Walk<'a> {
             }
         }
         if self.state.open.len() >= DEEPEST { self.state.deeper += !tag.empty as usize; return; }
-        let number = match kind { Kind::Numbers => tag.attribute("start").and_then(digits).unwrap_or(1), Kind::Link => (says.raised == Some(Raised::Up) || typed(tag, &["noteref", "doc-noteref"])) as u32, _ => 0 };
+        let number = match kind { Kind::Numbers => tag.attribute("start").and_then(digits).unwrap_or(1), Kind::Link => (matches!(says.raised, Some(Raised::Up | Raised::High)) || typed(tag, &["noteref", "doc-noteref"])) as u32, _ => 0 };
         self.state.open.push(Open { kind, element, style, at: if self.flow.block.is_some() { self.flow.length as u32 } else { 0 }, tag: at as u32, number });
         if tag.empty { self.pop(); }
     }

@@ -5528,7 +5528,7 @@ fn plain_or(charset: Charset, mark: bool) -> Form { Form { charset, mark, bytes:
 fn each_encoding_gives_its_bytes_back() {
     // Every byte of a page, every character of UTF-16 and UTF-8.
     let every: Vec<u8> = (0..=255).collect();
-    for charset in [Charset::Windows1251, Charset::Koi8R, Charset::Cp866] {
+    for charset in [Charset::Windows1251, Charset::Koi8R, Charset::Cp866, Charset::Windows1252] {
         let text = charset.whole(&every).unwrap();
         assert_eq!((text.chars().count(), in_charset(&text, charset, false)), (256, every.clone()), "{charset:?}");
         assert!(charset.coder().bytes('漢').is_none() && charset.coder().bytes('\u{FFFD}').is_none());
@@ -5544,7 +5544,7 @@ fn each_encoding_gives_its_bytes_back() {
 #[test]
 fn a_file_in_another_encoding_is_known_by_its_words() {
     let known = |bytes: &[u8]| Buffer::from(bytes.to_vec());
-    for charset in charset::ALL {
+    for charset in charset::ALL.into_iter().filter(|&charset| charset != Charset::Windows1252) {
         for text in [STORY, "Привет, мир! Как дела?", "ГЛАВА ПЕРВАЯ. НАЧАЛО ПУТИ", "а) цена: 120 руб.\nб) срок: 3 дня\n", "int main() { return 0; } // точка входа\n", "Имя;Город;Год\r\nАнна;Псков;1991\r\n"] {
             let buffer = known(&in_charset(text, charset, false));
             assert_eq!((buffer.form(), String::from_utf8(buffer.text()).unwrap()), (plain_or(charset, false), text.into()), "{charset:?} {text}");

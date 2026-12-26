@@ -405,6 +405,59 @@ fn a_markdown_text_has_its_pictures_beside_it() {
     assert_eq!(s.beside().count(), 0);
 }
 
+/// A web page is opened, and what is made of it is a document of its own (258-APP-0353).
+#[test]
+fn a_page_becomes_a_document() {
+    // What it takes for the text's width is a new sheet's.
+    assert!((crate::web::TEXT - crate::pages::Sheet::default().wide() as f32 / 1024.0 / 72.0).abs() < 0.001);
+    let data = mime::base64_encode(CAT);
+    let page = format!("<!DOCTYPE html><html><head><title>t</title></head><body><h1>Кот</h1><p>One <img src=\"p.png\" width=\"312\"> two <img src=\"data:image/png;base64,{data}\" alt=\"it\"> <a href=\"b.htm#x\">b</a><form><button>c</button></form></body></html>");
+    puts("ram:w/p.png", CAT);
+    puts("ram:w/page.html", page.as_bytes());
+    puts("ram:w/b.htm", b"<title>b</title><p>B");
+    let mut s = at("ram:w/page.html");
+    assert!(s.status().ends_with("FILE=ram:w/page.html SAID=A web page, which stays as it is: F4 saves a document. Not in it: controls of forms"), "{}", s.status());
+    assert_eq!((shown(&s.editor.document), widths(&s.editor.document), seen(&s)), (vec!["p.png".to_string(), "picture-1.png".into()], vec![50, 0], vec![Some(CAT.to_vec()), Some(CAT.to_vec())]));
+    assert!(!s.editor.modified());
+    // F4 asks for a name of its own, though nothing was typed.
+    assert_eq!(press(&mut s, f(4)), Outcome::Redraw);
+    has(&mut s, "ram:w/page.md");
+    assert!(s.status().contains("DIALOG=SAVEAS"), "{}", s.status());
+    press(&mut s, KEY_ESC);
+    // A copy as a web page may go over it once that is said, and the document is still the page.
+    puts("ram:w/copy.html", page.as_bytes());
+    let mut c = at("ram:w/copy.html");
+    assert_eq!(named(&mut c, "ram:w/copy.html"), Outcome::Save { path: "ram:w/copy.html".into(), sure: false });
+    let was = names();
+    assert_eq!(stored(&mut s, "ram:w/page.md"), 1);
+    assert_eq!(names().into_iter().filter(|name| !was.contains(name)).collect::<Vec<_>>(), ["ram:w/page-pictures/picture-1.png", "ram:w/page.md"]);
+    assert_eq!(on_disk("ram:w/page.html", 1 << 20).unwrap(), page.as_bytes());
+    assert_eq!(String::from_utf8(on_disk("ram:w/page.md", 1 << 20).unwrap()).unwrap(), "---\nwrite: 2\n---\n\n# Кот\n\nOne ![](p.png){width=50%} two ![it](page-pictures/picture-1.png) [b](b.htm#x)\n");
+    // It is a text like any other from now on.
+    typed(&mut s, "x");
+    assert!(matches!(press(&mut s, f(4)), Outcome::Save { path, .. } if path == "ram:w/page.md"), "{}", s.status());
+    s.saved(Ok(1));
+    // Into another kind of file its pictures go along.
+    let mut s = at("ram:w/page.html");
+    assert_eq!(stored(&mut s, "ram:w/page.odt"), 0);
+    assert_eq!(parts(&on_disk("ram:w/page.odt", 1 << 20).unwrap()).len(), 2);
+    assert_eq!(seen(&at("ram:w/page.odt")), [Some(CAT.to_vec()), Some(CAT.to_vec())]);
+    // What is typed into it and not saved comes back over the page.
+    let mut s = at("ram:w/page.html");
+    typed(&mut s, "new ");
+    let (kept, _) = crate::packed::unpack(&crate::packed::pack(&s.editor.document, s.editor.cursor())).unwrap();
+    assert!(kept.same(&s.editor.document));
+    // One that is told by its bytes alone has a file that stays as well.
+    puts("ram:w/none", page.as_bytes());
+    let mut s = at("ram:w/none");
+    assert!(s.editor.document.source.page && press(&mut s, f(4)) == Outcome::Redraw);
+    has(&mut s, "ram:w/none.md");
+    press(&mut s, KEY_ESC);
+    // A page that a link leads to is opened here.
+    s.editor.go(Place { paragraph: 1, at: s.editor.document.paragraphs[1].text().len() - 1 }, false);
+    assert_eq!(press(&mut s, f(11)), Outcome::Open("ram:w/b.htm".into()));
+}
+
 #[test]
 fn addresses_lead_from_elsewhere() {
     for (address, was, dir, there) in [("p.png", "a", "a", "p.png"), ("p.png", "a", "b", "../a/p.png"), ("x/p.png", "a", "", "a/x/p.png"), ("../p.png", "a/b", "a", "p.png"), ("p.png", "", "a/b", "../../p.png"), ("p.png", "ram:a", "ram:a/b", "../p.png"),

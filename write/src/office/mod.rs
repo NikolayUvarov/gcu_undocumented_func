@@ -6,15 +6,13 @@ pub mod xml;
 pub use fitting::{beginning, ending, fitted, fitted_beside, heads, without, Fitted};
 
 use crate::doc::*;
+pub use crate::hypertext::GENERATOR;
 use crate::pictures::Album;
 pub use crate::pictures::{LARGEST, LIMIT};
 use alloc::vec::Vec;
 
 /// What is said of a file that is longer than what `write` opens.
 pub const LONG: &str = "so long a text: other programs will open it, `write` will not";
-
-/// What writes the files, as they say it.
-pub const GENERATOR: &str = "MIND Core write";
 
 /// Whether the package has a part of this name.
 pub type Has<'a> = &'a dyn Fn(&str) -> bool;

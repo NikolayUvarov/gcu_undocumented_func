@@ -59,7 +59,7 @@ const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before
 const VIEW: [&str; 14] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "", "", "Save as", "Comment", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 25] = [
+const HELP: [&str; 26] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -85,6 +85,7 @@ const HELP: [&str; 25] = [
     "Files are .docx, as Word has them, .odt, or Markdown, .md. What Markdown has no",
     "signs for (underlined, colours, joined cells) is written in write's own signs.",
     "What is grey in such a file is kept as it is; F9, View, About says what it is",
+    "A web page, .html, is opened too and stays as it is: F4 saves a document of it",
 ];
 const KINDS: [(&str, Kind); 9] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Code, line by line", Kind::Code)];
 const MARKS: [(&str, u8); 7] = [("Bold", STRONG), ("Italic", EMPHASIS), ("Underlined", UNDERLINE), ("Struck", STRUCK), ("Code", CODE), ("Raised", RAISED), ("Lowered", LOWERED)];
@@ -170,7 +171,7 @@ enum As { Document(Format), Page, Paper }
 impl As {
     fn named(path: &str, format: Format) -> Result<Self, &'static str> {
         let name = name_of(path).to_ascii_lowercase();
-        if [".html", ".htm", ".xhtml"].iter().any(|end| name.ends_with(end)) { return Ok(As::Page); }
+        if files::page(&name) { return Ok(As::Page); }
         if name.ends_with(".pdf") { return Ok(As::Paper); }
         if !name.contains('.') { return Ok(As::Document(format)); }
         files::kind_of(path).map(As::Document)
@@ -515,7 +516,7 @@ impl Screen {
             let wanted = part.strip_suffix("|outline").map_or_else(|| part.to_lowercase(), |words| slug(words.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')));
             return match rows::outline(&self.editor.document).into_iter().find(|(_, words, _)| slug(words) == wanted) { Some((.., paragraph)) => self.go(Place { paragraph, at: 0 }, false), None => { self.say(false, "There is no such heading here"); Outcome::Redraw } };
         }
-        if !file.contains(':') && [".md", ".markdown", ".txt", ".odt", ".docx"].iter().any(|end| file.to_lowercase().ends_with(end)) {
+        if !file.contains(':') && (files::page(file) || [".md", ".markdown", ".txt", ".odt", ".docx"].iter().any(|end| file.to_lowercase().ends_with(end))) {
             let path = path::resolve(parent(&self.file.path), &file.replace("%20", " "));
             return self.then(Then::Open(path));
         }
@@ -527,7 +528,7 @@ impl Screen {
         let editor = &self.editor;
         let own = |end: &str| { let path = &self.file.path; if path.is_empty() { join(&self.root, &format!("document{end}")) } else { let from = path.len() - name_of(path).len(); format!("{}{end}", path[from..].rfind('.').filter(|&at| at > 0).map_or(path.as_str(), |at| &path[..from + at])) } };
         let form = match asked {
-            Asked::SaveAs => Form::new("Save as").text("The file, .docx, .odt or .md; a copy, .pdf or .html:", &if self.file.path.is_empty() || files::template(&self.file.path) { own(files::end(self.file.format)) } else { self.file.path.clone() }),
+            Asked::SaveAs => Form::new("Save as").text("The file, .docx, .odt or .md; a copy, .pdf or .html:", &if self.file.path.is_empty() || self.borrowed() { own(files::end(self.file.format)) } else { self.file.path.clone() }),
             Asked::WebPage => Form::new("A copy as a web page").text("The file, .html:", &own(".html")),
             Asked::Paper => Form::new("A copy as PDF").text("The file, .pdf:", &own(".pdf")),
             Asked::Link => {
@@ -636,7 +637,9 @@ impl Screen {
     }
 
     // Whether there is no file that it can be saved to without a name.
-    fn without_file(&self) -> bool { self.file.path.is_empty() || self.file.read_only || files::template(&self.file.path) }
+    fn without_file(&self) -> bool { self.file.path.is_empty() || self.file.read_only || self.borrowed() }
+    // Whether its file is one that stays as it is, by its name or by what is in it.
+    fn borrowed(&self) -> bool { self.editor.document.source.page || files::template(&self.file.path) }
     fn save(&mut self) -> Outcome {
         if self.without_file() { return self.ask(Asked::SaveAs); }
         self.save_to(self.file.path.clone(), As::Document(self.file.format), true)
@@ -695,11 +698,11 @@ impl Screen {
         if name.is_empty() { form.wrong = Some(String::from("the file needs a name")); self.dialog = Some(Dialog::Form(asked, form)); return Outcome::Redraw; }
         if !name.contains('.') { path.push_str(page.unwrap_or(As::Document(self.file.format)).end()); }
         let own = !self.file.path.is_empty() && same(&path, &self.file.path);
-        if page.is_some() && own { form.wrong = Some(String::from("the document itself is in that file")); self.dialog = Some(Dialog::Form(asked, form)); return Outcome::Redraw; }
+        if page.is_some() && own && !self.borrowed() { form.wrong = Some(String::from("the document itself is in that file")); self.dialog = Some(Dialog::Form(asked, form)); return Outcome::Redraw; }
         // Under a wrong name it is still what it is.
-        let shape = match page { Some(shape) => Ok(shape), None if own && !files::template(&path) => Ok(As::Document(self.file.format)), None => As::named(&path, self.file.format) };
+        let shape = match page { Some(shape) => Ok(shape), None if own && !self.borrowed() => Ok(As::Document(self.file.format)), None => As::named(&path, self.file.format) };
         match shape {
-            Ok(shape) => self.save_to(path, shape, own),
+            Ok(shape) => { let sure = own && !self.borrowed(); self.save_to(path, shape, sure) }
             Err(why) => { form.wrong = Some(String::from(why)); self.dialog = Some(Dialog::Form(asked, form)); Outcome::Redraw }
         }
     }
@@ -717,7 +720,7 @@ impl Screen {
             return Ok(bytes as usize);
         }
         // A web page has its pictures in it, and is not read here.
-        let limit = if matches!(&self.saving, Some(Saving { shape: As::Page, .. })) { hypertext::LIMIT } else { files::limit(&self.written) };
+        let limit = if matches!(&self.saving, Some(Saving { shape: As::Page, .. })) { hypertext::LIMIT } else { files::limit(&self.written, "") };
         if self.written.len() > limit { return Err(format!("it would be larger than the {} MiB write reads", limit >> 20)); }
         sink(&self.written)?;
         Ok(self.written.len())
@@ -759,6 +762,7 @@ impl Screen {
         let own = format == Format::Markdown && !document.source.own && settled::own(document);
         self.say(true, format!("Saved {bytes} bytes{said}{beside}{}", if own { ", with write's own signs for what Markdown has none for" } else { "" }));
         self.editor.document.source.own |= own;
+        self.editor.document.source.page = false;
         self.go_on(then)
     }
 
@@ -781,7 +785,8 @@ impl Screen {
     pub fn listed(&mut self, dir: &str, names: Vec<Entry>) { self.dialog = Some(Dialog::Choose(Chooser::new(dir, &self.root, names))); }
     fn chosen(&mut self, chosen: Chosen) -> Outcome { match chosen { Chosen::List(dir) => Outcome::List(dir), Chosen::Open(path) => self.then(Then::Open(path)), Chosen::Nothing | Chosen::Cancel => Outcome::Redraw } }
     /// Another document is shown, with nothing to undo.
-    pub fn opened(&mut self, document: Document, file: File, said: String) {
+    pub fn opened(&mut self, mut document: Document, file: File, said: String) {
+        if document.source.page { let load = self.load; crate::web::sized(&mut document, &|from, most| crate::desk::pictures::beside(load, parent(&file.path), from, most)); }
         // What was copied brings its pictures along.
         self.clip = self.clip.take().map(|clip| carried(clip, &self.editor.document.source, (&self.file.path, self.file.format), &file.path));
         self.editor = Editor::new(document);

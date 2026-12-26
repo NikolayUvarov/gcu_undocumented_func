@@ -22,6 +22,8 @@ mod picture;
 mod png;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
+#[path = "../libmind/src/css.rs"]
+mod css;
 #[path = "../libmind/src/deflate.rs"]
 mod deflate;
 #[path = "../libmind/src/html.rs"]
@@ -66,6 +68,8 @@ mod docx;
 mod editing;
 #[path = "../write/src/files.rs"]
 mod files;
+#[path = "../write/src/web/mod.rs"]
+mod web;
 #[path = "../write/src/hypertext.rs"]
 mod hypertext;
 #[path = "../write/src/inline.rs"]

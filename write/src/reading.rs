@@ -11,14 +11,14 @@ const WRITE: Program = Program { name: "write", log: "WRITE" };
 /// At the start of `main`: a worker lives and ends here.
 pub fn serve() {
     apart::serve(|asked| {
-        let answer = wire::put(&files::read(asked.bytes));
+        let answer = wire::put(&files::read_named(asked.bytes, files::Named::from(asked.question)));
         asked.answer(answer.len(), |out| out.copy_from_slice(&answer))
     })
 }
 
 /// The document in a file's bytes.
 pub fn document(bytes: Bytes, path: &str, seen: Seen) -> Result<wire::Read, String> {
-    let reader = Reader::start(&bytes, 0).map_err(|lost| WRITE.why(lost))?;
+    let reader = Reader::start(&bytes, files::Named::of(path) as u64).map_err(|lost| WRITE.why(lost))?;
     let answer = WRITE.answer(reader, path, seen)?;
     let (mut document, charset) = wire::take(answer.as_slice())?;
     drop(answer);

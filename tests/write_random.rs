@@ -220,6 +220,7 @@ pub fn broken(dice: &mut Dice, text: &str) -> String {
     for _ in 0..1 + dice.roll(3) {
         // Whole tags, mostly: other things end the reading at once.
         let tags: Vec<(usize, usize)> = text.match_indices('<').filter_map(|(at, _)| text[at..].find('>').map(|end| (at, at + end + 1))).collect();
+        if tags.is_empty() { break; }
         let ((a, b), (c, d)) = (tags[dice.roll(tags.len())], tags[dice.roll(tags.len())]);
         match dice.roll(6) {
             0 => text.replace_range(a..b, ""),
@@ -232,4 +233,59 @@ pub fn broken(dice: &mut Dice, text: &str) -> String {
         if text.len() > 200_000 { break; }
     }
     text
+}
+
+/// A page as what its characters stand in: the tags of blocks, and each character with the looks it has.
+pub fn flat(page: &str) -> Vec<String> {
+    const INLINE: [&str; 7] = ["em", "strong", "code", "a", "del", "sup", "span"];
+    let (mut out, mut open, mut at, mut pre) = (Vec::<String>::new(), Vec::<(String, String)>::new(), 0, 0);
+    let mut space = false;
+    while at < page.len() {
+        let rest = &page[at..];
+        if let Some(end) = rest.find('>').map(|end| end + 1).filter(|_| rest.starts_with('<')) {
+            let tag = &rest[..end];
+            let name: String = tag[1..].trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            at += end;
+            if INLINE.contains(&name.as_str()) && !(name == "code" && pre > 0) {
+                if tag.starts_with("</") { if let Some(nth) = open.iter().rposition(|(other, _)| *other == name) { open.remove(nth); } } else { open.push((name, tag.to_string())); }
+                continue;
+            }
+            if name == "pre" { if tag.starts_with("</") { pre -= i32::from(pre > 0); } else { pre += 1; } }
+            space = false;
+            if name == "img" { let mut looks: Vec<String> = open.iter().map(|(_, tag)| tag.clone()).collect(); looks.sort(); looks.dedup(); out.push(format!("{tag} {looks:?}")); } else { while out.last().is_some_and(|last| last.starts_with(" ") && pre == 0) { out.pop(); } out.push(tag.to_string()); }
+            continue;
+        }
+        let c = rest.chars().next().unwrap();
+        at += c.len_utf8();
+        let mut looks: Vec<String> = open.iter().map(|(_, tag)| tag.clone()).collect();
+        looks.sort();
+        looks.dedup();
+        if c.is_ascii_whitespace() && pre == 0 { if !space && out.last().is_some_and(|last| !last.starts_with('<') || last.starts_with("<img")) { space = true; out.push(" ".into()); } continue; }
+        space = false;
+        out.push(format!("{c}{looks:?}"));
+    }
+    while out.last().is_some_and(|last| last.starts_with(' ')) { out.pop(); }
+    out
+}
+
+/// The examples of the CommonMark specification: the number of each, its text and its page.
+pub fn examples() -> Vec<(usize, String, String)> {
+    let text = std::fs::read_to_string(std::env::var("MIND_COMMONMARK").expect("MIND_COMMONMARK names spec.json")).unwrap();
+    // The file is a list of objects of plain members: taken apart by hand.
+    let string = |from: &str| { let mut end = 0; let bytes = from.as_bytes(); while bytes[end] != b'"' { end += 1 + usize::from(bytes[end] == b'\\'); } unquoted(&from[..end]) };
+    text.split("\"markdown\": \"").skip(1).map(|part| (part.split_once("\"example\": ").unwrap().1.split(',').next().unwrap().parse().unwrap(), string(part), string(part.split_once("\"html\": \"").unwrap().1))).collect()
+}
+fn unquoted(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    let mut high = 0;
+    while let Some(c) = chars.next() {
+        if c != '\\' { out.push(c); continue; }
+        match chars.next().unwrap() {
+            'n' => out.push('\n'), 't' => out.push('\t'), 'r' => out.push('\r'), 'b' => out.push('\u{8}'), 'f' => out.push('\u{c}'),
+            'u' => { let code = u32::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).unwrap(); if (0xD800..0xDC00).contains(&code) { high = code; } else if (0xDC00..0xE000).contains(&code) { out.push(char::from_u32(0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00)).unwrap()); } else { out.push(char::from_u32(code).unwrap()); } }
+            c => out.push(c),
+        }
+    }
+    out
 }
