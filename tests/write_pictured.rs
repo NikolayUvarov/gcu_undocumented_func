@@ -124,7 +124,7 @@ fn pictures_go_from_one_kind_of_file_into_the_other() {
     // Nothing is beside any of these.
     let mut s = opened(&odt, "ram:a.odt");
     assert_eq!(named(&mut s, "b.docx"), Outcome::Redraw);
-    has(&mut s, "pictures that are inside of the file");
+    has(&mut s, "pictures that are inside of the document");
     let Outcome::Save { .. } = press(&mut s, KEY_ENTER) else { panic!("{}", s.status()) };
     let docx = s.bytes().to_vec();
     assert_eq!(parts(&docx), ["word/media/p.png", "word/media/photo.jpg"]);
@@ -142,9 +142,6 @@ fn pictures_go_from_one_kind_of_file_into_the_other() {
     // Once it is that file's, what was not saved finds them there.
     let (kept, _) = crate::packed::unpack(&crate::packed::pack(&s.editor.document, s.editor.cursor())).unwrap();
     assert_eq!(shown(&kept)[..3], ["Pictures/p.png", "Pictures/p.png", "Pictures/photo.jpg"]);
-    // A text has no place for them.
-    assert_eq!(named(&mut s, "d.md"), Outcome::Redraw);
-    has(&mut s, "pictures that are inside of the file");
 }
 
 #[test]
@@ -197,6 +194,8 @@ fn names_and_kinds_are_told_by_what_a_picture_is() {
     let mut wmf = vec![0xD7, 0xCD, 0xC6, 0x9A, 0, 0];
     for n in [0i16, 0, 1440, 720, 1440] { wmf.extend(n.to_le_bytes()); }
     assert_eq!(size(&wmf), Some((96, 48)));
+    let bare = [1, 0, 9, 0, 0, 3, 0x7C, 0x10, 4, 0, 4, 0, 0x16, 0x10, 0, 0, 0, 0, 0x16, 0x10, 0, 0];
+    assert!(kind(&bare).is_some_and(|kind| kind.end == "wmf") && size(&bare).is_none());
     let mut emf = vec![1, 0, 0, 0];
     emf.resize(24, 0);
     for n in [0i32, 0, 2540, 5080] { emf.extend(n.to_le_bytes()); }
@@ -238,17 +237,19 @@ fn a_file_with_pictures_has_bounds() {
     }
 }
 
+/// A file with one of its parts changed.
+fn with(file: &[u8], name: &str, change: &dyn Fn(String) -> String) -> Vec<u8> {
+    let files = Files::open(file, 1 << 26, "").unwrap();
+    let mut out = crate::deflate::Archive::new(None);
+    for entry in files.archive.entries() { let bytes = files.read(entry.name).unwrap().unwrap(); out.file(entry.name, entry.name != "mimetype"); out.write(&if entry.name == name { change(String::from_utf8_lossy(&bytes).into()).into_bytes() } else { bytes }); }
+    out.finish()
+}
+
 #[test]
 fn parts_are_declared_as_the_file_does() {
     // An end of a name that the file says something else of, one that it writes otherwise, and names of XML with another beginning.
     let docx = files::written(&crate::blocks::read("a\n").unwrap(), Format::Docx, None, &|_, _| None).unwrap().bytes;
     let odt = files::written(&crate::blocks::read("a\n").unwrap(), Format::Odt, None, &|_, _| None).unwrap().bytes;
-    let with = |file: &[u8], name: &str, change: &dyn Fn(String) -> String| {
-        let files = Files::open(file, 1 << 26, "").unwrap();
-        let mut out = crate::deflate::Archive::new(None);
-        for entry in files.archive.entries() { let bytes = files.read(entry.name).unwrap().unwrap(); out.file(entry.name, entry.name != "mimetype"); out.write(&if entry.name == name { change(String::from_utf8(bytes).unwrap()).into_bytes() } else { bytes }); }
-        out.finish()
-    };
     let put = |file: &[u8]| {
         let mut document = files::read(file).unwrap().0;
         document.source.package = file.to_vec();
@@ -266,6 +267,152 @@ fn parts_are_declared_as_the_file_does() {
     assert!(all.contains("<m:file-entry m:full-path=\"Pictures/few.gif\" m:media-type=\"image/gif\"/>") && !all.contains("<manifest:"), "{all}");
 }
 
+thread_local! { static DISK: std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) }; }
+fn on_disk(path: &str, most: usize) -> Option<Vec<u8>> { DISK.with(|disk| disk.borrow().get(path).map(|bytes| bytes[..bytes.len().min(most)].to_vec())) }
+fn puts(path: &str, bytes: &[u8]) { DISK.with(|disk| disk.borrow_mut().insert(path.into(), bytes.to_vec())); }
+fn names() -> Vec<String> { DISK.with(|disk| disk.borrow().keys().cloned().collect()) }
+/// Another document in the same window.
+fn turned_to(s: &mut Screen, path: &str) {
+    let file = on_disk(path, usize::MAX).unwrap();
+    opens(s, &file, path);
+    if s.editor.document.source.format == Format::Docx { s.editor.document.source.package = file; }
+}
+/// A window over the disk with a document of it.
+fn at(path: &str) -> Screen { let mut s = Screen::new(Document::default()); (s.load, s.root) = (on_disk, "ram:".into()); turned_to(&mut s, path); s }
+/// Saves it, with all that is written beside it; gives how many pictures were.
+fn stored(s: &mut Screen, path: &str) -> usize {
+    let mut out = named(s, path);
+    while matches!(out, Outcome::Redraw) && s.waits() { assert!(!s.status().contains("DIALOG=FORM"), "{}", s.status()); out = press(s, KEY_ENTER); }
+    let Outcome::Save { path, .. } = out else { panic!("{}", s.status()) };
+    let beside: Vec<(String, Vec<u8>)> = s.beside().map(|(path, bytes)| (path, bytes.to_vec())).collect();
+    for (path, bytes) in &beside { puts(path, bytes); }
+    let mut file = Vec::new();
+    let count = s.write(&mut |part| { file.extend_from_slice(part); Ok(()) }).unwrap();
+    puts(&path, &file);
+    s.saved(Ok(count));
+    beside.len()
+}
+/// What each picture of a document shows, as the pages and the files have it.
+fn seen(s: &Screen) -> Vec<Option<Vec<u8>>> { shown(&s.editor.document).iter().map(|from| s.editor.document.source.picture(from, usize::MAX).or_else(|| s.picture(from, usize::MAX))).collect() }
+fn copied(s: &mut Screen) { s.key(letter('a', MOD_CTRL)); s.key(letter('c', MOD_CTRL)); }
+fn pasted(s: &mut Screen) { s.key(key(KEY_END, MOD_CTRL)); s.key(letter('v', MOD_CTRL)); }
+
+/// Two files with pictures of one name, `Pictures/p.png` or `word/media/p.png`.
+fn two() -> (Vec<u8>, Vec<u8>) {
+    DISK.with(|disk| disk.borrow_mut().clear());
+    let other = photo(1);
+    for (path, bytes) in [("ram:a/one", CAT), ("ram:b/two", &other)] {
+        for format in [Format::Odt, Format::Docx] {
+            let bytes = files::written(&crate::blocks::read("Look: ![it](p.png) and [there](o.md) and [here](#x).\n").unwrap(), format, None, &|_, most| Some(bytes[..bytes.len().min(most)].to_vec())).unwrap().bytes;
+            puts(&format!("{path}{}", files::end(format)), &bytes);
+        }
+        puts(&format!("{path}.md"), b"Look: ![it](p.png) and [there](o.md) and [here](#x).\n");
+        puts(&format!("{}/p.png", &path[..5]), bytes);
+    }
+    (CAT.to_vec(), other)
+}
+
+#[test]
+fn a_copy_brings_its_pictures() {
+    for from in ["odt", "docx", "md"] { for to in ["odt", "docx", "md"] {
+        let (one, two) = two();
+        let mut s = at(&format!("ram:a/one.{from}"));
+        copied(&mut s);
+        // Another document between them does not take part, though it has a picture of that name.
+        turned_to(&mut s, "ram:b/two.docx");
+        turned_to(&mut s, &format!("ram:b/two.{to}"));
+        pasted(&mut s);
+        let wanted = [Some(two), Some(one)];
+        assert!(seen(&s) == wanted, "{from} into {to}: {:?}", shown(&s.editor.document));
+        let links: Vec<&str> = s.editor.document.things.iter().filter_map(|thing| match thing { Thing::Link { to, .. } => Some(to.as_str()), _ => None }).collect();
+        assert!(links.contains(&"../a/o.md") && links.contains(&"#x"), "{links:?}");
+        // Once more: it is the same one.
+        pasted(&mut s);
+        assert!(seen(&s)[2] == wanted[1]);
+        let names = shown(&s.editor.document);
+        assert!(names[1] == names[2] && names[0] != names[1], "{names:?}");
+        // In its own kind of file, in the other ones, and read again.
+        for name in ["again.odt", "again.docx", "again.md"] {
+            stored(&mut s, name);
+            let again = at(&format!("ram:b/{name}"));
+            assert!(seen(&again)[..2] == wanted && seen(&again).len() == 3, "{from} into {to} as {name}: {:?}", shown(&again.editor.document));
+            assert!(seen(&s)[..2] == wanted);
+        }
+    } }
+}
+
+#[test]
+fn a_markdown_text_has_its_pictures_beside_it() {
+    let (one, _) = two();
+    let mut s = at("ram:a/one.odt");
+    assert_eq!(stored(&mut s, "ram:c/my text.md"), 1);
+    let text = String::from_utf8(on_disk("ram:c/my text.md", 1 << 20).unwrap()).unwrap();
+    assert_eq!(text, "Look: ![it](my-text-pictures/p.png) and [there](o.md) and [here](#x).\n");
+    assert!(on_disk("ram:c/my-text-pictures/p.png", 1 << 20) == Some(one.clone()) && s.status().ends_with(&format!("FILE=ram:c/my text.md SAID=Saved {} bytes, 1 picture in my-text-pictures", text.len())), "{}", s.status());
+    // It is that file's now, and is not written again.
+    typed(&mut s, "x");
+    assert!(seen(&s) == [Some(one.clone())]);
+    let there = names();
+    assert_eq!((stored(&mut s, "my text.md"), names()), (0, there));
+    let (kept, _) = crate::packed::unpack(&crate::packed::pack(&s.editor.document, s.editor.cursor())).unwrap();
+    assert_eq!(shown(&kept), ["my-text-pictures/p.png"]);
+    // One that was taken away is written again, and one of another content is left as it is.
+    puts("ram:c/my-text-pictures/p.png", b"\x89PNG\r\n\x1a\nanother one");
+    let mut other = at("ram:a/one.docx");
+    assert_eq!(stored(&mut other, "ram:c/my text.md"), 1);
+    assert!(String::from_utf8(on_disk("ram:c/my text.md", 1 << 20).unwrap()).unwrap().contains("(my-text-pictures/p-2.png)") && on_disk("ram:c/my-text-pictures/p-2.png", 1 << 20) == Some(one.clone()));
+    // What nobody knows as a picture has no file, which is told before.
+    puts("ram:a/odd.odt", &with(&on_disk("ram:a/one.odt", 1 << 20).unwrap(), "Pictures/p.png", &|_| "no picture".into()));
+    let mut odd = at("ram:a/odd.odt");
+    assert_eq!(named(&mut odd, "odd.md"), Outcome::Redraw);
+    has(&mut odd, "pictures that are inside of the document");
+    assert!(matches!(press(&mut odd, KEY_ENTER), Outcome::Save { .. }) && odd.beside().count() == 0 && odd.bytes().starts_with(b"Look: ![it](Pictures/p.png) and "));
+    // The same again: it is there already.
+    let mut other = at("ram:a/one.docx");
+    assert_eq!(stored(&mut other, "ram:c/my text.md"), 0);
+    // A text saved in another directory leads to its pictures from there, and one beside it as before.
+    let mut s = at("ram:a/one.md");
+    assert_eq!(stored(&mut s, "ram:a/deep/er/x.md"), 0);
+    assert!(on_disk("ram:a/deep/er/x.md", 1 << 20).unwrap().starts_with(b"Look: ![it](../../p.png) and "));
+    assert!(seen(&s) == [Some(one.clone())]);
+    assert_eq!(stored(&mut s, "ram:a/y.md"), 0);
+    assert!(on_disk("ram:a/y.md", 1 << 20).unwrap().starts_with(b"Look: ![it](p.png) and ") && seen(&s) == [Some(one.clone())]);
+    stored(&mut s, "ram:b/z.html");
+    assert!(String::from_utf8(on_disk("ram:b/z.html", 1 << 20).unwrap()).unwrap().contains("<img src=\"../a/p.png\""));
+    // What is copied from a text that was saved elsewhere leads to them too.
+    copied(&mut s);
+    stored(&mut s, "ram:a/deep/er/x.md");
+    copied(&mut s);
+    turned_to(&mut s, "ram:b/two.md");
+    pasted(&mut s);
+    assert_eq!(shown(&s.editor.document), ["p.png", "../a/p.png"]);
+    let mut s = at("ram:a/one.md");
+    // Put into an .odt file and out of it again: the file beside is the same.
+    assert_eq!((stored(&mut s, "ram:a/w.odt"), stored(&mut s, "ram:a/w.md")), (0, 0));
+    assert!(on_disk("ram:a/w.md", 1 << 20).unwrap().starts_with(b"Look: ![it](p.png) and "));
+    // One of its name in the other directory is not it.
+    assert_eq!((stored(&mut s, "ram:b/w.odt"), stored(&mut s, "ram:b/w.md")), (0, 1));
+    assert!(on_disk("ram:b/w.md", 1 << 20).unwrap().starts_with(b"Look: ![it](w-pictures/p.png) and ") && on_disk("ram:b/w-pictures/p.png", 1 << 20) == Some(one.clone()));
+    // Given up when it was asked about, its pictures are not written with the next file.
+    let both = files::written(&crate::blocks::read("![a](p.png) and ![b](q.png)\n").unwrap(), Format::Odt, None, &|from, most| { let bytes = if from == "p.png" { CAT.to_vec() } else { photo(1) }; Some(bytes[..bytes.len().min(most)].to_vec()) }).unwrap().bytes;
+    let odd = Files::open(&both, 1 << 26, "").unwrap().archive.entries().map(|entry| entry.name.to_string()).find(|name| name.starts_with("Pictures/q")).unwrap();
+    puts("ram:a/both.odt", &with(&both, &odd, &|_| "no picture".into()));
+    let mut s = at("ram:a/both.odt");
+    named(&mut s, "ram:b/v.md");
+    assert!(s.status().contains("DIALOG=LEFT") && s.beside().count() == 1, "{}", s.status());
+    press(&mut s, mind::abi::KEY_ESC);
+    named(&mut s, "ram:b/v.html");
+    assert_eq!(s.beside().count(), 0);
+}
+
+#[test]
+fn addresses_lead_from_elsewhere() {
+    for (address, was, dir, there) in [("p.png", "a", "a", "p.png"), ("p.png", "a", "b", "../a/p.png"), ("x/p.png", "a", "", "a/x/p.png"), ("../p.png", "a/b", "a", "p.png"), ("p.png", "", "a/b", "../../p.png"), ("p.png", "ram:a", "ram:a/b", "../p.png"),
+        ("p.png", "ram:a", "data", "ram:a/p.png"), ("p.png", "ram:", "ram:a", "../p.png"), ("x/p.png", "data", "ram:a", "/data/x/p.png"), ("/x/p.png", "a", "b", "/x/p.png"), ("ram:p.png", "a", "b", "ram:p.png"), ("https://e.org/p.png", "a", "b", "https://e.org/p.png"), ("#x", "a", "b", "#x"), ("", "a", "b", "")] {
+        assert_eq!(pictures::led(address, was, dir), there, "{address} from {was} to {dir}");
+    }
+}
+
 /// Any document goes from file to file with its pictures, and each of the files is what it is without them otherwise.
 #[test]
 fn any_document_takes_its_pictures_along() {
@@ -279,7 +426,7 @@ fn any_document_takes_its_pictures_along() {
             let written = files::written(&document, format, None, if step == 0 { load } else { &|_, _| None }).unwrap();
             let links = files::written(&document, format, None, &|_, _| None).unwrap();
             assert!(written.lost == links.lost && written.outside == 0, "seed {seed} step {step}: {:?} {:?}", written.lost, links.lost);
-            let gone = written.left.iter().find(|(what, _)| what == "pictures that are inside of the file").map_or(0, |(_, count)| *count);
+            let gone = written.left.iter().find(|(what, _)| what == "pictures that are inside of the document").map_or(0, |(_, count)| *count);
             assert_eq!(gone, if format == Format::Markdown { count } else { 0 }, "seed {seed} step {step}");
             if format == Format::Markdown { break; }
             let package = written.bytes;
@@ -310,7 +457,7 @@ fn put_in() {
     }
 }
 
-/// MIND_FILES, MIND_TO: each file that shows pictures of its own as one of the other kind, and that one read again.
+/// MIND_FILES, MIND_TO: each file that shows pictures of its own as one of the other kind and as Markdown, and those read again.
 #[test]
 #[ignore]
 fn files_go_over() {
@@ -334,6 +481,17 @@ fn files_go_over() {
         (all, shown_in_all, gone) = (all + 1, shown_in_all + there.len(), gone + lost);
         if !same || here.len() + lost != there.len() || written.lost.is_some() { println!("{path}: {} pictures, {} there, {lost} told of, lost {:?}", there.len(), here.len(), written.lost); }
         if let Ok(dir) = std::env::var("MIND_TO") { std::fs::write(format!("{dir}/{nth:05}{}", files::end(to)), &written.bytes).unwrap(); }
+        let name = format!("{nth:05}.md");
+        let text = files::marked(&document, pictures::Pictures::beside(&document, &name, (path, document.source.format), &|_, _| None));
+        let again = files::read(&text.bytes).unwrap().0;
+        let here: Vec<&[u8]> = shown(&again).iter().filter_map(|from| text.beside.iter().find(|part| part.name == *from).map(|part| part.bytes.as_slice())).collect();
+        let lost = text.left.iter().find(|(what, _)| what.starts_with("pictures that")).map_or(0, |(_, count)| *count);
+        let mut left = there.iter();
+        if !here.iter().all(|one| left.any(|other| other == one)) || lost > 0 || here.len() != there.len() { println!("{path} as Markdown: {} pictures, {} there, {lost} files told of", there.len(), here.len()); }
+        if let Ok(dir) = std::env::var("MIND_TO") {
+            std::fs::write(format!("{dir}/{name}"), &text.bytes).unwrap();
+            for part in &text.beside { let path = format!("{dir}/{}", part.name); std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap(); std::fs::write(path, part.bytes.as_slice()).unwrap(); }
+        }
     }
     println!("{all} files with {shown_in_all} pictures, {gone} of them not there and told of");
 }

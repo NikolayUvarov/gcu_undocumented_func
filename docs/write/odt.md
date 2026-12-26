@@ -97,6 +97,11 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   of them at most. What was not saved is kept with their names in the file, so they are found after a crash.
 - **A web page** gets the pictures that are inside the document's file as `data:` addresses, up to 64 MiB. Those that browsers do not
   show (TIFF, WMF, EMF) are told of, and their words stay. Pictures beside a document are addresses in its web page.
+- **A Markdown text** gets the pictures that only the document has as files in `NAME-pictures/` beside it (258-APP-0351), written
+  before the text. A file that is there already stays: if it is the same picture, the text leads to it, else the new one gets the
+  next number. One of no known kind, or beyond 64 MiB of them all, is told of before the save.
+- **What is copied into another document** takes its pictures along when that one is opened: those inside the first file with their
+  bytes and under an address that nothing else has there, those beside it by the way that leads to them from the other directory.
 
 ## 4. Saving
 
@@ -114,8 +119,8 @@ out of memory ends, and the document with it.
 **What an `.odt` file has no place for:** the language of a program's text, blocks and tags of HTML, a Markdown file's own first
 lines, a second mark of one note, a note that nothing points to.
 
-**What Markdown has no place for,** when such a document is saved there: everything of section 1 that is kept as a thing, pictures
-that are inside of the file, headers and footers, styles.
+**What Markdown has no place for,** when such a document is saved there: everything of section 1 that is kept as a thing, headers
+and footers, styles.
 
 ## 5. Reading apart
 

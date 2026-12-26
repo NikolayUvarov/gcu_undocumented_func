@@ -83,6 +83,7 @@ impl Editor {
         if any(clip) { return self.paste(&accepted(clip.clone())); }
         if weight(&self.document.paragraphs) + weight(&clip.paragraphs) > ROOM { return Err("There is no room for so much text"); }
         if clip.paragraphs.is_empty() { return Err("There is nothing to put in"); }
+        if !self.document.has_room(clip) { return Err("There is no room for so many pictures"); }
         self.step(|editor| { editor.erase_selected()?; let by = editor.imported(clip); editor.pasted(by) })
     }
 
@@ -107,6 +108,12 @@ impl Editor {
                 for id in [&mut look.link, &mut look.object, &mut look.face] {
                     let Some(thing) = clip.get(*id) else { *id = 0; continue };
                     let document = &mut self.document;
+                    // A picture that comes along has another address here.
+                    let mut other = None;
+                    if let Thing::Image { from, words, title, width } = thing {
+                        if let Some(taken) = clip.source.album.get(from).filter(|_| !things.contains_key(id)) { other = Some(Thing::Image { from: document.receives(from, taken), words: words.clone(), title: title.clone(), width: *width }); }
+                    }
+                    let thing = other.as_ref().unwrap_or(thing);
                     *id = *things.entry(*id).or_insert_with(|| match thing {
                         // A note's mark leads to the note of its name, if there is one here.
                         Thing::Note(_) => document.things.iter().position(|other| other == thing).map(|at| at as Id + 1).filter(|&id| document.paragraphs.iter().any(|p| p.within.first() == Some(&Frame::Note(id)))).unwrap_or(0),

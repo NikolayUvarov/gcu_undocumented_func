@@ -7,6 +7,8 @@
 extern crate alloc;
 extern crate self as mind;
 
+#[path = "../libmind/src/path.rs"]
+mod path;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
 #[path = "../libmind/src/exif.rs"]
@@ -256,7 +258,7 @@ fn what_was_not_changed_stays_byte_for_byte() {
 #[test]
 fn a_page_brings_no_programs() {
     let document = read("# A <script>alert(1)</script> & co\n\n<script>bad()</script>\n\n[go](javascript:bad()) [well](JaVa\u{200B}Script:x) ![p](\"onerror=x) `<i>`\n");
-    let page = hypertext::page(&document, "file.md").text;
+    let page = hypertext::page(&document, "file.md", &|from| from.into()).text;
     assert!(page.contains("<title>A alert(1) &amp; co</title>"), "{page}");
     assert!(!page.contains("<script") && !page.contains("javascript:") && page.contains("<a href=\"\">go</a>") && page.contains("src=\"%22onerror=x\"") && page.contains("&lt;i&gt;"), "{page}");
 }
@@ -697,7 +699,7 @@ fn hostile_texts_are_read_in_a_time_that_grows_with_them() {
         for paragraph in &mut document.paragraphs { paragraph.origin = None; }
         document.source = Source::default();
         let written = writing::write(&document);
-        let page = hypertext::page(&document, "a").text;
+        let page = hypertext::page(&document, "a", &|from| from.into()).text;
         // One paragraph changed in the middle of the file.
         let mut document = blocks::read(text).unwrap();
         let middle = document.paragraphs.len() / 2;

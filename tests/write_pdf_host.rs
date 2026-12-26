@@ -7,6 +7,8 @@ extern crate self as mind;
 
 #[path = "../common/font16.rs"]
 mod font16;
+#[path = "../libmind/src/path.rs"]
+mod path;
 #[path = "../libmind/src/mime.rs"]
 mod mime;
 #[path = "../libmind/src/bmp.rs"]

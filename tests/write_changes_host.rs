@@ -5,6 +5,8 @@
 extern crate alloc;
 extern crate self as mind;
 
+#[path = "../libmind/src/path.rs"]
+mod path;
 #[path = "../libmind/src/bmp.rs"]
 mod bmp;
 #[path = "../libmind/src/exif.rs"]

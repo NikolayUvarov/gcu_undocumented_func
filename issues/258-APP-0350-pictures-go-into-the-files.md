@@ -51,8 +51,7 @@ A picture beside a document is written into an `.odt` or `.docx` file as the add
 **Known limits:**
 - A picture of an `.odt` or `.docx` file is shown as large as its dots say, not as the file says, and goes over to the other kind so.
 - An SVG or WebP stays beside a `.docx` file: Word wants another picture for it, which `write` does not make.
-- A text saved as Markdown has the pictures that were inside a file no more, which is told before.
-- What is copied from one document into another brings a picture's address only, as before: a picture inside the first file is not found in the second one, or another one of that name is.
+- A text saved as Markdown had the pictures that were inside a file no more, and what was copied from one document into another brought a picture's address only: mended in [258-APP-0351](258-APP-0351-pictures-go-along.md).
 
 ## Related
 
