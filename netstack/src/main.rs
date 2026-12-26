@@ -15,6 +15,7 @@ mod name;
 mod policy;
 mod poll;
 mod questions;
+mod repeats;
 mod sends;
 mod turn;
 
@@ -94,41 +95,54 @@ impl CardDeadline {
 static SENDS: [sends::Counts; CARDS] = [sends::Counts::NEW; CARDS];
 static RECEIVED_FRAMES: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
 
-// For each local TCP port, the segments handed to a card, those with data and those it refused, and the peer's last
-// window field (before its scale) and when (801-NET-0093): a send that stops says which side holds it.
-struct Seen { port: AtomicU32, segments: AtomicU64, data: AtomicU64, refused: AtomicU64, window: AtomicU32, window_ms: AtomicU64 }
+// TCP segments a card was handed again, and the milliseconds their connections had sent nothing before (000-NET-0140).
+static AGAIN: [[AtomicU64; 2]; CARDS] = [const { [const { AtomicU64::new(0) }; 2] }; CARDS];
+
+// For each TCP connection, the segments handed to a card, those with data and those it refused, the peer's last window
+// field (before its scale) and when (801-NET-0093), and what was sent again (000-NET-0140): a send that stops says which
+// side holds it. `flow`: the peer's address and port and ours; 0: free.
+struct Seen { flow: AtomicU64, segments: AtomicU64, data: AtomicU64, refused: AtomicU64, window: AtomicU32, window_ms: AtomicU64, sent: repeats::Sent }
 impl Seen {
-    const NEW: Seen = Seen { port: AtomicU32::new(0), segments: AtomicU64::new(0), data: AtomicU64::new(0), refused: AtomicU64::new(0), window: AtomicU32::new(0), window_ms: AtomicU64::new(0) };
+    const NEW: Seen = Seen { flow: AtomicU64::new(0), segments: AtomicU64::new(0), data: AtomicU64::new(0), refused: AtomicU64::new(0), window: AtomicU32::new(0), window_ms: AtomicU64::new(0), sent: repeats::Sent::NEW };
     fn counts(&self) -> [u64; 3] { [self.segments.load(Ordering::Relaxed), self.data.load(Ordering::Relaxed), self.refused.load(Ordering::Relaxed)] }
 }
-const PORTS_SEEN: usize = 32;
-static SEEN: [Seen; PORTS_SEEN] = [const { Seen::NEW }; PORTS_SEEN];
+const FLOWS_SEEN: usize = 32;
+static SEEN: [Seen; FLOWS_SEEN] = [const { Seen::NEW }; FLOWS_SEEN];
 static SEEN_NEXT: AtomicUsize = AtomicUsize::new(0);
 
-fn seen(port: u16) -> Option<&'static Seen> { SEEN.iter().find(|s| s.port.load(Ordering::Relaxed) == port as u32 + 1) }
+fn flow(peer: [u8; 4], port: u16, ours: u16) -> u64 { (u32::from_be_bytes(peer) as u64) << 32 | (port as u64) << 16 | ours as u64 }
+fn seen(flow: u64) -> Option<&'static Seen> { SEEN.iter().find(|s| flow != 0 && s.flow.load(Ordering::Relaxed) == flow) }
 
-// An IPv4 TCP segment's source and destination ports, window field and payload length.
-fn tcp_of(frame: &[u8]) -> Option<(u16, u16, u16, usize)> {
+// An IPv4 TCP segment: both addresses and ports, the window field, and what of it takes sequence numbers.
+struct Tcp { from: ([u8; 4], u16), to: ([u8; 4], u16), window: u16, segment: repeats::Segment }
+fn tcp_of(frame: &[u8]) -> Option<Tcp> {
     if frame.len() < 34 || frame[12..14] != [0x08, 0x00] || frame[14] >> 4 != 4 || frame[23] != 6 { return None; }
     let ihl = (frame[14] & 0x0F) as usize * 4;
     let total = u16::from_be_bytes([frame[16], frame[17]]) as usize;
     if ihl < 20 || frame.len() < 14 + ihl + 20 { return None; }
     let tcp = &frame[14 + ihl..];
     let header = (tcp[12] >> 4) as usize * 4;
-    Some((u16::from_be_bytes([tcp[0], tcp[1]]), u16::from_be_bytes([tcp[2], tcp[3]]), u16::from_be_bytes([tcp[14], tcp[15]]), total.saturating_sub(ihl + header)))
+    let (address, port) = (|at: usize| [frame[at], frame[at + 1], frame[at + 2], frame[at + 3]], |at: usize| u16::from_be_bytes([tcp[at], tcp[at + 1]]));
+    Some(Tcp { from: (address(26), port(0)), to: (address(30), port(2)), window: port(14),
+               segment: repeats::Segment { sequence: u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]), data: total.saturating_sub(ihl + header) as u32, syn: tcp[13] & 2 != 0, fin: tcp[13] & 1 != 0 } })
 }
 
 // A frame handed to card `index`, and what became of it.
 fn note_sent(index: usize, frame: &[u8], fate: Fate) -> usize {
     SENDS[index].add(fate);
-    let Some((port, _, _, data)) = tcp_of(frame) else { return 0 };
-    let entry = seen(port).unwrap_or_else(|| {
-        let entry = &SEEN[SEEN_NEXT.fetch_add(1, Ordering::Relaxed) % PORTS_SEEN];
+    let Some(tcp) = tcp_of(frame) else { return 0 };
+    let (key, data) = (flow(tcp.to.0, tcp.to.1, tcp.from.1), tcp.segment.data as usize);
+    let entry = seen(key).unwrap_or_else(|| {
+        let entry = &SEEN[SEEN_NEXT.fetch_add(1, Ordering::Relaxed) % FLOWS_SEEN];
         for counter in [&entry.segments, &entry.data, &entry.refused, &entry.window_ms] { counter.store(0, Ordering::Relaxed); }
-        entry.port.store(port as u32 + 1, Ordering::Relaxed);
+        entry.sent.reset();
+        entry.flow.store(key, Ordering::Relaxed);
         entry
     });
     entry.segments.fetch_add(1, Ordering::Relaxed);
+    if let Some(waited) = entry.sent.note(tcp.segment, now_ms()) {
+        AGAIN[index][0].fetch_add(1, Ordering::Relaxed); AGAIN[index][1].fetch_add(waited, Ordering::Relaxed);
+    }
     if data > 0 { entry.data.fetch_add(1, Ordering::Relaxed); }
     if fate != Fate::Taken { entry.refused.fetch_add(1, Ordering::Relaxed); return 0; }
     data
@@ -136,8 +150,8 @@ fn note_sent(index: usize, frame: &[u8], fate: Fate) -> usize {
 
 // A frame received: the window field a peer gives a port we sent from.
 fn note_received(frame: &[u8]) {
-    let Some((_, port, window, _)) = tcp_of(frame) else { return };
-    if let Some(entry) = seen(port) { entry.window.store(window as u32, Ordering::Relaxed); entry.window_ms.store(now_ms(), Ordering::Relaxed); }
+    let Some(tcp) = tcp_of(frame) else { return };
+    if let Some(entry) = seen(flow(tcp.from.0, tcp.from.1, tcp.to.1)) { entry.window.store(tcp.window as u32, Ordering::Relaxed); entry.window_ms.store(now_ms(), Ordering::Relaxed); }
 }
 // A driver's frames as a smoltcp device: one IDL call per frame.
 // `offload`: the driver completes TCP and UDP checksums (it offers it and OFFLOAD is on). `ring`: the frame ring shared
@@ -377,7 +391,7 @@ fn sockets_in<'a>(links: &'a mut [Option<Link>; CARDS], lo: &'a mut Lo, link: us
 struct Stack {
     links: [Option<Link>; CARDS], tried: [Option<u64>; CARDS], turn: turn::Turn<CARDS>,
     // The minute of the cards' last counts, and each card's frames taken, refused and visits passed over then (801-NET-0093).
-    minute: u64, counted: [(Tally, [u64; 3]); CARDS],
+    minute: u64, counted: [(Tally, [u64; 5]); CARDS],
     slots: [Option<Slot>; SOCKETS], generations: [u32; SOCKETS], waiting: Vec<Waiting>, closing: Vec<(usize, SocketHandle, u64)>,
     sequence: u16, next_port: u16,
     // The card the default route goes out through, as last logged.
@@ -487,7 +501,7 @@ impl Link {
 
 impl Stack {
     fn new() -> Self {
-        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), minute: 0, counted: [(Tally::default(), [0; 3]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
+        Self { links: [const { None }; CARDS], tried: [None; CARDS], turn: turn::Turn::new(), minute: 0, counted: [(Tally::default(), [0; 5]); CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
                sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
     }
 
@@ -959,8 +973,9 @@ impl Stack {
     }
 
     // A send that stops (801-NET-0093): bytes queued and none acknowledged for STALL_MS. Named once, with the segments
-    // handed to the card for its port since the last acknowledged byte, those it refused, and the peer's last window
-    // field; and again when bytes are acknowledged. Once a minute each card's frames refused and visits passed over.
+    // handed to the card for it since the last acknowledged byte, those it refused, those sent again and when, and the
+    // peer's last window field; and again when bytes are acknowledged. Once a minute each card's frames refused, its
+    // segments sent again and what they waited (000-NET-0140), and the visits passed over.
     fn watch_sends(&mut self, now: u64) {
         for index in 0..SOCKETS {
             let Some(mut slot) = self.slots[index] else { continue };
@@ -969,10 +984,20 @@ impl Stack {
             let socket = sockets.get::<tcp::Socket>(slot.handle);
             let queued = socket.send_queue() as u64;
             let acked = slot.sent.saturating_sub(queued);
-            let entry = socket.local_endpoint().and_then(|e| seen(e.port));
+            let entry = match (socket.local_endpoint(), socket.remote_endpoint()) {
+                (Some(ours), Some(peer)) => { let IpAddress::Ipv4(address) = peer.addr; seen(flow(address.octets(), peer.port, ours.port)) }
+                _ => None,
+            };
+            let again = entry.map(|e| e.sent.read()).filter(|r| r.again > 0);
             let counts = entry.map_or([0; 3], Seen::counts);
             if acked != slot.acked || queued == 0 || slot.acked_ms == 0 {
-                if slot.quiet { mind::println!("[NETSTACK] TCP SOCKET {}: BYTES ACKNOWLEDGED AGAIN AFTER {} MS", index + 1, now - slot.acked_ms); }
+                if slot.quiet {
+                    match again {
+                        Some(again) => mind::println!("[NETSTACK] TCP SOCKET {}: BYTES ACKNOWLEDGED AGAIN AFTER {} MS; SEGMENTS {}", index + 1, now - slot.acked_ms, again),
+                        None => mind::println!("[NETSTACK] TCP SOCKET {}: BYTES ACKNOWLEDGED AGAIN AFTER {} MS", index + 1, now - slot.acked_ms),
+                    }
+                }
+                if let Some(entry) = entry { entry.sent.clear(); }
                 (slot.acked, slot.acked_ms, slot.quiet, slot.since) = (acked, now, false, counts);
             } else if !slot.quiet && now - slot.acked_ms >= STALL_MS {
                 let peer = socket.remote_endpoint().map(|e| alloc::format!("{}", e)).unwrap_or_else(|| alloc::string::String::from("?"));
@@ -980,8 +1005,11 @@ impl Stack {
                     Some((field, at)) if at != 0 => alloc::format!("{} ({} MS AGO)", field, now.saturating_sub(at)),
                     _ => alloc::string::String::from("NONE SEEN"),
                 };
-                mind::println!("[NETSTACK] TCP SOCKET {} TO {}: NOTHING ACKNOWLEDGED FOR {} MS WITH {} BYTES QUEUED ({}): SINCE THE LAST, {} SEGMENTS HANDED TO THE CARD, {} WITH DATA, {} OF THEM REFUSED; THE PEER'S LAST WINDOW FIELD {}",
-                               index + 1, peer, now - slot.acked_ms, queued, socket.state(), counts[0].saturating_sub(slot.since[0]), counts[1].saturating_sub(slot.since[1]), counts[2].saturating_sub(slot.since[2]), window);
+                // Two lines or three: a record of logd's keeps 200 bytes, and one line lost its end there (000-NET-0140).
+                mind::println!("[NETSTACK] TCP SOCKET {} TO {}: NOTHING ACKNOWLEDGED FOR {} MS WITH {} BYTES QUEUED ({})", index + 1, peer, now - slot.acked_ms, queued, socket.state());
+                mind::println!("[NETSTACK] TCP SOCKET {}: SINCE THE LAST BYTE ACKNOWLEDGED, {} SEGMENTS HANDED TO THE CARD, {} WITH DATA, {} REFUSED; THE PEER'S LAST WINDOW FIELD {}",
+                               index + 1, counts[0].saturating_sub(slot.since[0]), counts[1].saturating_sub(slot.since[1]), counts[2].saturating_sub(slot.since[2]), window);
+                if let Some(again) = again { mind::println!("[NETSTACK] TCP SOCKET {}: SEGMENTS {}", index + 1, again); }
                 slot.quiet = true;
             }
             self.slots[index] = Some(slot);
@@ -990,13 +1018,15 @@ impl Stack {
         self.minute = now / 60_000;
         for card in 0..CARDS {
             if self.links[card].is_none() { continue; }
-            let (sends, counts) = (SENDS[card].read(), [self.turn.passed[card], self.turn.charged_ms[card], IPC_MS[card].load(Ordering::Relaxed)]);
-            let (minute, [passed, charged, ipc]) = (sends.since(self.counted[card].0), [0, 1, 2].map(|i| counts[i].saturating_sub(self.counted[card].1[i])));
+            let (sends, counts) = (SENDS[card].read(), [self.turn.passed[card], self.turn.charged_ms[card], IPC_MS[card].load(Ordering::Relaxed), AGAIN[card][0].load(Ordering::Relaxed), AGAIN[card][1].load(Ordering::Relaxed)]);
+            let (minute, [passed, charged, ipc, again, waited]) = (sends.since(self.counted[card].0), [0, 1, 2, 3, 4].map(|i| counts[i].saturating_sub(self.counted[card].1[i])));
             self.counted[card] = (sends, counts);
             if minute.any() || passed > 0 {
                 mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {}, {} VISITS PASSED OVER ({} MS IN {} S), {} MS CARD IPC, {} MS INTERFACE",
                                card, minute, passed, turn::CARD_MS, turn::WINDOW_MS / 1000, ipc, charged.saturating_sub(ipc));
             }
+            // A line of its own: a record of logd's keeps 200 bytes, and the one above is near that.
+            if again > 0 { mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} TCP SEGMENTS SENT AGAIN, AFTER {} MS WITH NOTHING SENT", card, again, waited); }
         }
     }
 
