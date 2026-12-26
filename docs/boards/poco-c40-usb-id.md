@@ -83,3 +83,26 @@ yet been verified.
 3. Film one continuous 60-s countdown. Record an empty port, the passive adapter alone in each orientation, then adapter with mouse in each orientation. Return to empty between attachments. Keep each settled condition for at least five complete samples. Retain the timestamps, ID with pull-up, bias removed and pull-up restored, PON and charger registers 08 and 0A. No charger, powered hub or PC cable during this comparison.
 4. Flag a candidate signal only if both biased readings stay high when empty, both stay low with the adapter in either orientation, and removal restores high. A change confined to the unbiased sample, a constant high, or a transient is inconclusive. Repeat a positive result in an independent run. If no stable transition exists, verify the board's CC-to-ID circuit or another hardware role indication before considering host power.
 5. Physical host validation remains separate. Check direct keyboard and mouse, both through a hub, detach and recovery to USB networking. [MOB-0044](../../issues/100005-MOB-0044-poco-c40-usb-host-variants.md) recorded a high-speed hub with failed child transfers. [KRN-0406](../../issues/100005-KRN-0406-init-changes-the-pocos-usb-role-live.md) covers controller ownership and live role changes. No host or hot-plug test was performed in this review.
+
+## Passive observation from MIND, 2026-12-26
+
+A separate build of the touch driver with `MIND_POCO_USB_ID=gpio61`
+can observe a transition without changing the loader or USB ownership.
+This is optional and absent from normal builds. It requires the LV panel
+on CS 65, IRQ 9 and the existing JR510 AP GPIO mapping. The block starts
+at 0x3450d000 ([node](../../common/jr510_nodes.rs)). Direction is at
+offset 0x4c bit 13 and external level at 0x84 bit 29
+([register layout](../../nvt_ts/src/ssi.rs), paired loader 686f931bb,
+`tools/jr510_uboot/files/board/jlq/jr510/sd_otg.h`).
+
+Capture a complete boot ring over the PC cable, record the test times,
+compare an empty port to the adapter in both orientations on battery
+and reconnect the PC for the ring. Match the same boot and the
+`[NVT_TS] PASSIVE GPIO61` reports. A report needs three matching
+samples at least 100 ms apart. Missed periods drop the candidate.
+The monitor stops after 20 minutes or 32 reports. Output direction,
+an unstable direction or all-ones reads give no input evidence.
+A constant level or missing output is inconclusive. A transition alone
+cannot verify bias, mux, charge state or permission to source VBUS.
+The loader monitor above samples additional conditions separately.
+No live transition has been measured with this driver yet.
