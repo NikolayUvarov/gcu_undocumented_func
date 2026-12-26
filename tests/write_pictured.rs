@@ -366,7 +366,7 @@ fn a_markdown_text_has_its_pictures_beside_it() {
     let mut odd = at("ram:a/odd.odt");
     assert_eq!(named(&mut odd, "odd.md"), Outcome::Redraw);
     has(&mut odd, "pictures that are inside of the document");
-    assert!(matches!(press(&mut odd, KEY_ENTER), Outcome::Save { .. }) && odd.beside().count() == 0 && odd.bytes().starts_with(b"Look: ![it](Pictures/p.png) and "));
+    assert!(matches!(press(&mut odd, KEY_ENTER), Outcome::Save { .. }) && odd.beside().count() == 0 && String::from_utf8_lossy(odd.bytes()).contains("\nLook: ![it](Pictures/p.png){width=6%} and "));
     // The same again: it is there already.
     let mut other = at("ram:a/one.docx");
     assert_eq!(stored(&mut other, "ram:c/my text.md"), 0);
@@ -410,6 +410,100 @@ fn addresses_lead_from_elsewhere() {
     for (address, was, dir, there) in [("p.png", "a", "a", "p.png"), ("p.png", "a", "b", "../a/p.png"), ("x/p.png", "a", "", "a/x/p.png"), ("../p.png", "a/b", "a", "p.png"), ("p.png", "", "a/b", "../../p.png"), ("p.png", "ram:a", "ram:a/b", "../p.png"),
         ("p.png", "ram:a", "data", "ram:a/p.png"), ("p.png", "ram:", "ram:a", "../p.png"), ("x/p.png", "data", "ram:a", "/data/x/p.png"), ("/x/p.png", "a", "b", "/x/p.png"), ("ram:p.png", "a", "b", "ram:p.png"), ("https://e.org/p.png", "a", "b", "https://e.org/p.png"), ("#x", "a", "b", "#x"), ("", "a", "b", "")] {
         assert_eq!(pictures::led(address, was, dir), there, "{address} from {was} to {dir}");
+    }
+}
+
+/// The widths of the pictures, in the order they are shown.
+fn widths(document: &Document) -> Vec<u8> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { width, .. }) => Some(*width), _ => None }).collect() }
+/// What the files say of how wide and how high their pictures are, in thousandths of an inch.
+fn sides(file: &[u8]) -> Vec<(u32, u32)> {
+    let (name, tag, wide, high) = if Files::open(file, 1 << 26, "").unwrap().has("content.xml") { ("content.xml", "<draw:frame", " svg:width=\"", " svg:height=\"") } else { ("word/document.xml", "<wp:extent", " cx=\"", " cy=\"") };
+    let xml = words(file, name);
+    let side = |tag: &str, name: &str| { let from = tag.find(name).map_or(0, |at| at + name.len()); let text = tag[from..].split('"').next().unwrap(); (text.strip_suffix("in").map_or_else(|| text.parse::<f64>().unwrap_or(0.0) / 914_400.0, |inches| inches.parse().unwrap()) * 1000.0).round() as u32 };
+    xml.match_indices(tag).map(|(at, _)| { let tag = &xml[at..at + xml[at..].find('>').unwrap()]; (side(tag, wide), side(tag, high)) }).collect()
+}
+
+/// The picture has 40 by 24 dots; the text of our own files is 6.693 inches wide in .odt files and 6.496 in .docx files.
+#[test]
+fn pictures_are_as_large_as_the_file_says() {
+    let mut s = begun("One ![a](p.png) two.\n");
+    let odt = saved(&mut s, "a.odt");
+    let docx = saved(&mut s, "a.docx");
+    assert!(sides(&odt) == [(417, 250)] && sides(&docx) == [(417, 250)], "{:?} {:?}", sides(&odt), sides(&docx));
+    assert!(widths(&opened(&odt, "ram:a.odt").editor.document) == [0] && widths(&opened(&docx, "ram:a.docx").editor.document) == [0]);
+    let extent = "cx=\"381000\" cy=\"228600\"";
+    assert_eq!(words(&docx, "word/document.xml").matches(extent).count(), 2);
+    let odt_of = |sides: &str| with(&odt, "content.xml", &|text| { assert!(text.contains("svg:width=\"0.4167in\" svg:height=\"0.2500in\"")); text.replace("svg:width=\"0.4167in\" svg:height=\"0.2500in\"", sides) });
+    let docx_of = |cx: u32, cy: u32| with(&docx, "word/document.xml", &|text| text.replace(extent, &format!("cx=\"{cx}\" cy=\"{cy}\"")));
+    let shape = "<w:pict><v:shape id=\"x\" style='position:absolute;width:144pt;height:1in;z-index:1' alt=\"a\"><v:imagedata r:id=\"ID\"/></v:shape></w:pict>";
+    let old = with(&docx, "word/document.xml", &|text| {
+        let (from, to) = (text.find("<w:drawing>").unwrap(), text.find("</w:drawing>").unwrap() + 12);
+        let id = text[from..to].split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+        format!("{}{}{}", text[..from].replacen("<w:document ", "<w:document xmlns:v=\"urn:schemas-microsoft-com:vml\" ", 1), shape.replace("ID", id), &text[to..])
+    });
+    // What the file says, and what the document has for it. The part of its own is 6 in both.
+    for (file, name, width) in [(odt_of("svg:width=\"5cm\" svg:height=\"4cm\""), "a.odt", 29), (odt_of("svg:width=\"0.43in\" svg:height=\"1cm\""), "a.odt", 0), (odt_of("svg:width=\"90cm\" svg:height=\"9cm\""), "a.odt", 100), (odt_of("svg:width=\"1pt\" svg:height=\"1pt\""), "a.odt", 1),
+        (odt_of("svg:width=\"5cm\" style:rel-width=\"6%\""), "a.odt", 6), (odt_of("svg:width=\"5cm\" style:rel-width=\"scale\""), "a.odt", 29), (odt_of(""), "a.odt", 0),
+        (docx_of(1_800_000, 1_440_000), "a.docx", 30), (docx_of(390_000, 9525), "a.docx", 0), (docx_of(90_000_000, 9525), "a.docx", 100), (docx_of(0, 0), "a.docx", 0), (old.clone(), "a.docx", 31)] {
+        let mut s = opened(&file, &format!("ram:{name}"));
+        assert_eq!(widths(&s.editor.document), [width], "{name}");
+        // Another word leaves the picture as it was.
+        let inside = if name == "a.odt" { "content.xml" } else { "word/document.xml" };
+        s.key(key(KEY_END, MOD_CTRL));
+        typed(&mut s, " more");
+        let more = again(&mut s);
+        let of = |file: &[u8]| { let text = words(file, inside); let from = ["<draw:frame", "<w:drawing", "<w:pict"].iter().find_map(|tag| text.find(tag)).unwrap(); let to = ["</draw:frame>", "</w:drawing>", "</w:pict>"].iter().find_map(|tag| text.find(tag)).unwrap(); text[from..to].to_string() };
+        assert_eq!(of(&more), of(&file));
+        assert_eq!(widths(&opened(&more, &format!("ram:{name}")).editor.document), [width]);
+        // The other kind of file has it as large, and so has a Markdown text.
+        let mut s = opened(&file, &format!("ram:{name}"));
+        let other = saved(&mut s, if name == "a.odt" { "b.docx" } else { "b.odt" });
+        // A part that is as large as the picture's own size is nothing that a .docx file can say apart.
+        assert_eq!(widths(&opened(&other, "ram:b").editor.document), [if width == 6 { 0 } else { width }], "{name}: {:?}", sides(&other));
+        let mut s = opened(&file, &format!("ram:{name}"));
+        let text = String::from_utf8(saved(&mut s, "b.md")).unwrap();
+        assert!(if width > 0 { text.contains(&format!("p.png){{width={width}%}} two")) } else { text.contains("p.png) two") }, "{text}");
+    }
+    // Other words leave its size, and another width leaves the relation of its sides as the file has it.
+    let changed = |file: &[u8], name: &str, words: &str, width: u8| {
+        let mut s = opened(file, &format!("ram:{name}"));
+        let from = shown(&s.editor.document)[0].clone();
+        s.key(key(KEY_HOME, MOD_CTRL));
+        for _ in 0..4 { s.key(key(KEY_RIGHT, 0)); }
+        s.editor.set_image(Thing::Image { from, words: words.into(), title: String::new(), width }).unwrap();
+        assert_eq!(widths(&s.editor.document), [width]);
+        let file = again(&mut s);
+        assert_eq!(widths(&opened(&file, &format!("ram:{name}")).editor.document), [width], "{name} {width}: {:?}", sides(&file));
+        file
+    };
+    let (one, two) = (odt_of("svg:width=\"5cm\" svg:height=\"4cm\""), docx_of(1_800_000, 1_440_000));
+    assert!(words(&changed(&one, "a.odt", "b", 29), "content.xml").contains("svg:width=\"5cm\" svg:height=\"4cm\"><draw:image"));
+    assert!(words(&changed(&two, "a.docx", "b", 30), "word/document.xml").contains("cx=\"1800000\" cy=\"1440000\""));
+    assert_eq!(sides(&changed(&one, "a.odt", "a", 50)), [(3347, 2677)]);
+    assert_eq!(sides(&changed(&two, "a.docx", "a", 50)), [(3248, 2598)]);
+    // As large as its dots say again.
+    assert_eq!(sides(&changed(&one, "a.odt", "a", 0)), [(417, 333)]);
+    assert_eq!(sides(&changed(&two, "a.docx", "a", 0)), [(417, 333)]);
+    let half = words(&changed(&old, "a.docx", "a", 50), "word/document.xml");
+    assert!(half.contains("style=\"position:absolute;z-index:1;width:233.85pt;height:116.92pt\""), "{half}");
+    // One picture in three widths is three of them.
+    let mut s = begun("---\nwrite: 2\n---\n\n![a](p.png) ![a](p.png){width=20%} ![a](p.png){width=70%} ![a](p.png){width=20%}\n");
+    for name in ["c.odt", "c.docx", "d.odt"] {
+        let file = saved(&mut s, name);
+        assert_eq!((widths(&s.editor.document), widths(&opened(&file, &format!("ram:{name}")).editor.document), parts(&file).len()), (vec![0, 20, 70, 20], vec![0, 20, 70, 20], 1), "{name}");
+        s = opened(&file, &format!("ram:{name}"));
+    }
+}
+
+/// A file of another name says what went into it, the same one only what it had not yet.
+#[test]
+fn each_file_says_what_went_into_it() {
+    let mut s = begun("One ![a](p.png) and ![b](photo.jpeg).\n");
+    for name in ["a.docx", "a.odt", "b.docx", "b.odt", "c.odt"] {
+        let file = saved(&mut s, name);
+        assert!(s.status().ends_with(&format!("FILE=ram:{name} SAID=Saved {} bytes, 2 pictures put in it", file.len())) && parts(&file).len() == 2, "{}", s.status());
+        let file = again(&mut s);
+        assert!(s.status().ends_with(&format!("SAID=Saved {} bytes", file.len())) && parts(&file).len() == 2, "{}", s.status());
     }
 }
 
@@ -461,7 +555,7 @@ fn put_in() {
 #[test]
 #[ignore]
 fn files_go_over() {
-    let (mut all, mut shown_in_all, mut gone) = (0, 0, 0);
+    let (mut all, mut shown_in_all, mut gone, mut sized, mut other) = (0, 0, 0, 0, 0);
     for (nth, path) in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines().enumerate() {
         let bytes = std::fs::read(path).unwrap();
         let Ok((mut document, _)) = files::read(&bytes) else { continue };
@@ -475,6 +569,14 @@ fn files_go_over() {
         again.source.package = written.bytes.clone();
         let here = of(&again);
         let lost = written.left.iter().find(|(what, _)| what.starts_with("pictures that")).map_or(0, |(_, count)| *count);
+        // As large as they were; one that is about as large as its dots say may count as that in the other file.
+        let (wide, now) = (widths(&document), widths(&again));
+        if wide.len() == now.len() {
+            sized += wide.iter().filter(|wide| **wide > 0).count();
+            let far = wide.iter().zip(&now).filter(|(wide, now)| wide != now && **now > 0 && **wide > 0).count();
+            other += wide.iter().zip(&now).filter(|(wide, now)| wide != now).count();
+            if far > 0 { println!("{path}: {far} of another width: {wide:?} {now:?}"); }
+        }
         // Those it cannot have are told of, and the others are the same in the same order.
         let mut left = there.iter();
         let same = here.iter().all(|one| left.any(|other| other == one));
@@ -484,6 +586,7 @@ fn files_go_over() {
         let name = format!("{nth:05}.md");
         let text = files::marked(&document, pictures::Pictures::beside(&document, &name, (path, document.source.format), &|_, _| None));
         let again = files::read(&text.bytes).unwrap().0;
+        assert_eq!(widths(&again), wide, "{path}");
         let here: Vec<&[u8]> = shown(&again).iter().filter_map(|from| text.beside.iter().find(|part| part.name == *from).map(|part| part.bytes.as_slice())).collect();
         let lost = text.left.iter().find(|(what, _)| what.starts_with("pictures that")).map_or(0, |(_, count)| *count);
         let mut left = there.iter();
@@ -493,5 +596,5 @@ fn files_go_over() {
             for part in &text.beside { let path = format!("{dir}/{}", part.name); std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap(); std::fs::write(path, part.bytes.as_slice()).unwrap(); }
         }
     }
-    println!("{all} files with {shown_in_all} pictures, {gone} of them not there and told of");
+    println!("{all} files with {shown_in_all} pictures, {gone} of them not there and told of; {sized} of a width of their own, {other} between that and none");
 }

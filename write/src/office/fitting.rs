@@ -82,6 +82,8 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
         other = other.loosened(false);
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }
     }
+    // A picture's width is told beside it: what is read of a file's text alone has none.
+    for (nth, thing) in other.things.iter_mut().enumerate() { if let Thing::Image { width, .. } = thing { let width = core::mem::take(width); if width > 0 { told.widths.insert(nth as Id + 1, width); } } }
     // Only the file they were read from can say that words were moved.
     if to != Format::Docx || !ours { for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } } }
     let said = remarks(document, &mut other, &mut told, taken);
@@ -339,14 +341,19 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                         for c in clean(words).chars() { all.push((c, Look { object: 0, ..look })); }
                         continue;
                     }
-                    Some(Thing::Image { from, words, title, width }) => {
+                    Some(Thing::Image { from, words, title, .. }) => {
                         let name = told.names.and_then(|names| names.get(&look.object));
-                        let (from, mut words, mut title, width) = (name.map_or_else(|| address(from), String::clone), clean(words), clean(title), *width);
+                        let (from, mut words, mut title) = (name.map_or_else(|| address(from), String::clone), clean(words), clean(title));
                         // Words of a picture that has only a title are that title there.
                         if docx && words.is_empty() { core::mem::swap(&mut words, &mut title); }
-                        let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: if docx { 0 } else { width } };
-                        if document.get(look.object) != Some(&image) { look.object = if docx && width > 0 { own(document, image, look.object) } else { like(document, image, Some(look.object)) }; }
-                        if docx && width > 0 { told.widths.insert(look.object, width); }
+                        let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: 0 };
+                        if document.get(look.object) != Some(&image) {
+                            // One of another width is another one.
+                            let width = told.widths.get(&look.object).copied();
+                            let same = like(document, image.clone(), Some(look.object));
+                            look.object = if told.widths.get(&same).copied() == width { same } else { own(document, image, look.object) };
+                            if let Some(width) = width { told.widths.insert(look.object, width); }
+                        }
                     }
                     Some(Thing::Kept(kept)) if docx && kept.what == "section" => { if section.replace(look.object).is_some() { leave(&mut told.left, "sections that end where others do"); } continue; }
                     Some(Thing::Kept(kept)) if docx && unlooked(kept) => look = Look { object: look.object, link: look.link, face: look.face, change: look.change, ..Look::default() },

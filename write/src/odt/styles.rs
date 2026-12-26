@@ -54,7 +54,7 @@ pub fn meant(name: &str) -> String {
 
 /// The number a length such as `0.5in` begins with.
 /// A length in inches.
-fn inches(text: &str) -> f32 { length(text) / match text.trim().trim_start_matches(|c: char| matches!(c, '0'..='9' | '.' | '-' | '+')) { "cm" => 2.54, "mm" => 25.4, "pt" => 72.0, "pc" => 6.0, "px" => 96.0, _ => 1.0 } }
+pub fn inches(text: &str) -> f32 { length(text) / match text.trim().trim_start_matches(|c: char| matches!(c, '0'..='9' | '.' | '-' | '+')) { "cm" => 2.54, "mm" => 25.4, "pt" => 72.0, "pc" => 6.0, "px" => 96.0, _ => 1.0 } }
 /// How wide the text is on the file's first kind of page, in inches.
 pub fn width(xml: &str) -> f32 {
     let (mut layouts, mut name, mut reader): (BTreeMap<String, f32>, String, Reader) = (BTreeMap::new(), String::new(), Reader::new(xml.as_bytes()));

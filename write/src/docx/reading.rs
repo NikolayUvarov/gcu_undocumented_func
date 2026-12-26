@@ -6,8 +6,9 @@ use super::{fields, Around, Relation, Relations};
 use crate::changes::{hand, Changes};
 use crate::comments::COMMENT;
 use crate::doc::*;
-use crate::office::xml::{children, first, past};
+use crate::office::xml::{children, find, first, past};
 use crate::office::{beginning, boxed, ending, narrowed, spaced, without};
+use crate::pictures::Wide;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -944,6 +945,25 @@ pub fn image(raw: &str, relations: &Relations) -> Option<Thing> {
     if words.is_empty() { core::mem::swap(&mut words, &mut title); }
     let clean = |text: String| text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
     from.filter(|from| pictures == 1 && !from.is_empty()).map(|from| Thing::Image { from, words: clean(words), title: clean(title), width: 0 })
+}
+
+/// How wide something drawn says it is.
+pub fn stated(raw: &str) -> Option<Wide> {
+    let extent = find(raw, "wp:extent").and_then(|found| said(&first(&raw[found.tag])?, "cx")?.parse::<u64>().ok()).map(|cx| cx as f32 / EMUS);
+    extent.or_else(|| Some(sides(&styled(raw)?.1).0)).filter(|wide| *wide > 0.0).map(Wide::Of)
+}
+/// How many of the units of drawings are an inch.
+pub const EMUS: f32 = 914_400.0;
+/// Where the older way of drawing says how a shape looks, and that.
+pub fn styled(raw: &str) -> Option<(Range<usize>, String)> { ["v:shape", "v:rect"].iter().find_map(|name| { let tag = find(raw, name)?.tag; let style = owned(&first(&raw[tag.clone()])?, "style"); Some((tag, style)) }) }
+/// The width and the height said there, in inches.
+pub fn sides(style: &str) -> (f32, f32) {
+    let side = |name: &str| style.split(';').filter_map(|one| one.split_once(':')).find(|(other, _)| other.trim() == name).map_or(0.0, |(_, length)| {
+        let length = length.trim();
+        let end = length.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(length.len());
+        length[..end].parse::<f32>().unwrap_or(0.0) / match &length[end..] { "pt" => 72.0, "in" => 1.0, "cm" => 2.54, "mm" => 25.4, "pc" | "pi" => 6.0, _ => 96.0 }
+    });
+    (side("width"), side("height"))
 }
 
 /// A word for something drawn.

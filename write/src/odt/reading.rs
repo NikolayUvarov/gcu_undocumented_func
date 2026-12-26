@@ -7,8 +7,9 @@ use super::{address, DOCUMENT};
 use crate::changes::{caged, unseen, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
-use crate::office::xml::{attributes, put, text as written, usual, value, Attributes};
+use crate::office::xml::{attributes, first, put, text as written, usual, value, Attributes};
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
+use crate::pictures::Wide;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -37,6 +38,7 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let named = usual(text(files.read("styles.xml")?.unwrap_or_default())?, &SPACES);
     let mut document = parsed(content, &named, &manifest, &|name| files.has(name))?;
     super::remarks::gather(&mut document);
+    document.widened(&files, super::styles::width(&named), stated);
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
 }
@@ -1081,14 +1083,18 @@ fn within(file: &str) -> Vec<(Vec<u8>, String)> {
 
 /// The picture a frame is, if there is nothing else in it.
 pub fn image(file: &str, has: Has) -> Option<Thing> {
-    let Some(Event::Start(tag)) = Xml::new(file.as_bytes()).next() else { return None };
     let inside = within(file);
     if inside.iter().any(|(name, _)| !matches!(name.as_slice(), b"image" | b"title" | b"desc" | b"contour-polygon" | b"contour-path" | b"glue-point")) { return None; }
     let (_, from) = inside.iter().find(|(name, _)| name == b"image").filter(|(_, from)| !from.is_empty())?;
     // A title alone is the words of a picture.
     let (title, words) = match (element(file, b"title"), element(file, b"desc")) { (Some(title), Some(words)) => (title, words), (Some(title), None) => (String::new(), title), (None, words) => (String::new(), words.unwrap_or_default()) };
-    let width = said(&tag, "rel-width").and_then(|width| width.strip_suffix('%')?.trim().parse::<u8>().ok()).filter(|width| (1..=100).contains(width)).unwrap_or(0);
-    Some(Thing::Image { from: address(from, has), words, title, width })
+    Some(Thing::Image { from: address(from, has), words, title, width: 0 })
+}
+/// How wide a frame says it is.
+pub fn stated(file: &str) -> Option<Wide> {
+    let tag = first(file)?;
+    let part = said(&tag, "rel-width").and_then(|width| width.strip_suffix('%')?.trim().parse::<u8>().ok()).filter(|width| (1..=100).contains(width));
+    part.map(Wide::Part).or_else(|| said(&tag, "width").map(super::styles::inches).filter(|wide| *wide > 0.0).map(Wide::Of))
 }
 
 /// The words in something of the file: of a comment and of a frame those of all paragraphs, up to so many.
