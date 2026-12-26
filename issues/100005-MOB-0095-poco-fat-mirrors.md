@@ -1,6 +1,6 @@
 # 100005-MOB-0095 — Check the FAT16 boot copies on MMC before MIND writes
 
-**Type:** storage · **Owner:** MOB, delegated KRN blocker · **Priority:** P1 · **Status:** in progress · **Blocked by:** [KRN review](requests-KRN.md#poco-fat16-mirrors-2026-12-26) · **Roadmap:** H / 100005, 211 · **Constitution:** MC-6.6, MC-12.1, MC-12.3
+**Type:** storage · **Owner:** MOB, delegated KRN blocker · **Priority:** P1 · **Status:** both builds and host replay passed (2026-12-26) · **Blocked by:** [KRN review](requests-KRN.md#poco-fat16-mirrors-2026-12-26) · **Roadmap:** H / 100005, 211 · **Constitution:** MC-6.6, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -18,9 +18,9 @@ the independent log partition on their existing paths.
 
 ## Acceptance criteria
 
-- [ ] A change to either copy or different damage to both prevents writes.
-- [ ] Failed reads and undersized tables hold the volume. Padding is ignored.
-- [ ] A dirty flag on either copy requires the existing chain check.
+- [x] A change to either copy or different damage to both prevents writes.
+- [x] Failed reads and undersized tables hold the volume. Padding is ignored.
+- [x] A dirty flag on either copy requires the existing chain check.
 - [ ] Verify the paired VFS on a disposable card after review.
 
 ## Related
