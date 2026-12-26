@@ -54,7 +54,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
         let folded = changed.then(|| folded(&fitted, &groups, content));
         let (of, all, taken) = match &folded { Some(Folded { of, groups, regions, .. }) => (of, &groups[..], &regions[..]), None => (&fitted, &groups[..], &[][..]) };
         let mut writer = Writer::new(document, of, &styles, &has);
-        if let Some(folded) = &folded { writer.beside = folded.lists.clone(); }
+        if let Some(folded) = &folded { (writer.beside, writer.taken) = (folded.lists.clone(), true); }
         // A text nobody changed is the file's own as a whole.
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty() && document.recording == document.source.recording;
         let (text, styled) = if same { (String::from(content), named.clone()) } else { let text = writer.whole(content, all, taken); (text, writer.named(&spaced(named.clone(), &SPACES))) };
@@ -147,7 +147,8 @@ struct Writer<'a> {
     tables: usize,
     /// The last paragraph of a list, after which there is room whatever its items say.
     tail: Option<usize>,
-    /// What was taken out is being written.
+    /// Something was taken out, and that is being written.
+    taken: bool,
     away: bool,
     /// Lists that go on beside the text, and those that were named there.
     beside: BTreeMap<Id, (usize, String)>,
@@ -174,7 +175,7 @@ fn told(raw: &str) -> Attributes {
 
 impl<'a> Writer<'a> {
     fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, has: Has<'a>) -> Self {
-        Self { source: &document.source, recording: document.recording, ours: document.source.format == Format::Odt, of, styles, has, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
+        Self { source: &document.source, recording: document.recording, ours: document.source.format == Format::Odt, of, styles, has, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, taken: false, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
 
@@ -283,7 +284,7 @@ impl<'a> Writer<'a> {
                 _ => at + 1,
             };
             match here.within.get(depth) {
-                Some(Frame::Item(_)) => { let (style, level) = list.map_or((String::new(), 0), |(style, level)| (style.into(), level + 1)); self.list(at..end, depth, place, &style, level); }
+                Some(Frame::Item(_)) => { let (style, level) = list.map_or((String::new(), None), |(style, level)| (style.into(), Some(level + 1))); self.list(at..end, depth, place, &style, level); }
                 Some(Frame::Cell(_)) => self.table(at..end, depth),
                 _ => { let after = if end < range.end { Some(end) } else { next }.map(|next| self.paragraph(next)); self.one(at, depth, place, after); }
             }
@@ -344,35 +345,51 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn list(&mut self, range: Range<usize>, depth: usize, place: Place, around: &str, level: usize) {
+    // `within`: its level, if it stands in another one.
+    fn list(&mut self, range: Range<usize>, depth: usize, place: Place, around: &str, within: Option<usize>) {
         let of = self.of;
         let Some(Frame::Item(first)) = self.paragraph(range.start).within.get(depth).copied() else { return };
-        let mut own = of.document.containers.get(&first.list).map_or(Attributes::new(), |raw| told(raw));
-        let new = own.is_empty();
+        let mut said: Vec<Attributes> = of.document.containers.get(&first.list).map_or(Vec::new(), |raw| raw.split('\0').map(told).collect());
+        let mut own = said.pop().unwrap_or_default();
+        // Those around it that are only there for its level.
+        let around = String::from(said.iter().rev().find_map(|own| value(own, "text:style-name").filter(|name| !name.is_empty())).unwrap_or(around));
+        if within.is_some() || self.away {
+            if !said.is_empty() && value(&own, "text:style-name").is_none() && !around.is_empty() { put(&mut own, "text:style-name", &around); }
+            said.clear();
+        }
+        let level = within.unwrap_or(said.len());
+        for own in &mut said {
+            // A name there may be that of a list that something was taken out of; without one it says whether it goes on.
+            if self.taken || value(own, "xml:id").is_some_and(|id| !self.ids.insert(id.into())) { drop(own, &["xml:id"]); }
+            if self.taken && value(own, "text:continue-numbering").is_none() { drop(own, &["text:continue-list"]); put(own, "text:continue-numbering", "false"); }
+            let _ = write!(self.out, "<text:list{}><text:list-item>", written(own));
+        }
+        let new = own.is_empty() && said.is_empty();
         drop(&mut own, &["text:continue-numbering", "text:continue-list"]);
         if value(&own, "xml:id").is_some_and(|id| !self.ids.insert(id.into())) { drop(&mut own, &["xml:id"]); }
         // What was taken out of it stands before the text there, and has the name.
         let beside = self.beside.get(&first.list).cloned();
         if self.away { drop(&mut own, &["xml:id"]); }
         if let Some((_, name)) = &beside { put(&mut own, if self.away && self.told.insert(first.list) { "xml:id" } else { "text:continue-list" }, name); }
-        let mut style = String::from(value(&own, "text:style-name").filter(|name| !name.is_empty()).unwrap_or(around));
+        let mut style = String::from(value(&own, "text:style-name").filter(|name| !name.is_empty()).unwrap_or(&around));
         let known = |writer: &Self, style: &str| match writer.styles.list(style) { Some(levels) => levels.get(level).or(levels.last()).copied(), None => writer.lists.iter().find(|(_, name)| *name == style).map(|(&numbered, _)| Level { numbered, start: 1 }) };
         let fits = match known(self, &style) { Some(found) => found.numbered == first.from.is_some(), None => first.from.is_none() && !new };
         if !fits { style = self.listed(first.from.is_some()); put(&mut own, "text:style-name", &style); }
         let start = known(self, &style).map_or(1, |level| level.start);
         let _ = write!(self.out, "<text:list{}>", written(&own));
-        if level == 0 && !self.away { let last = range.end - 1; self.tail = Some(last).filter(|_| spoken(self.paragraph(last), depth) && (range.start..last).any(|at| spoken(self.paragraph(at), depth))); }
+        if within.is_none() && !self.away { let last = range.end - 1; self.tail = Some(last).filter(|_| spoken(self.paragraph(last), depth) && (range.start..last).any(|at| spoken(self.paragraph(at), depth))); }
         let mut at = range.start;
         while at < range.end {
             let frame = self.paragraph(at).within[depth];
             let end = at + (at..range.end).take_while(|&other| self.paragraph(other).within[depth].joins(&frame)).count();
             // LibreOffice goes on with the numbers of a list of another style around it, if nothing is said.
-            match first.from.filter(|from| at == range.start && beside.as_ref().is_none_or(|(begins, _)| range.contains(begins)) && (*from != start || level > 0 && style != around)) { Some(from) => { let _ = write!(self.out, "<text:list-item text:start-value=\"{from}\">"); } None => self.out.push_str("<text:list-item>") }
+            match first.from.filter(|from| at == range.start && beside.as_ref().is_none_or(|(begins, _)| range.contains(begins)) && (*from != start || level > 0 && (style != around || !said.is_empty()))) { Some(from) => { let _ = write!(self.out, "<text:list-item text:start-value=\"{from}\">"); } None => self.out.push_str("<text:list-item>") }
             self.blocks(at..end, depth + 1, place, Some((&style, level)), None);
             self.out.push_str("</text:list-item>");
             at = end;
         }
         self.out.push_str("</text:list>");
+        for _ in &said { self.out.push_str("</text:list-item></text:list>"); }
     }
     // The style of new lists.
     fn listed(&mut self, numbered: bool) -> String {

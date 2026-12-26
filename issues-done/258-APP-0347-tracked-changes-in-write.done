@@ -59,9 +59,9 @@ The tenth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-AP
 - Changes of looks, of margins, of joined cells, and those within contents, controls and text boxes stay in the file and are named, not shown. Those of looks go when all changes are accepted; they cannot be taken back.
 - An `.odt` file has no place for changes of the ends of cells and of whole rows, nor for an end taken out before a table; it does not say that words were moved. The list before the save names them.
 - Where part of a field that leads somewhere was taken out (`1162.docx`), what is left of it is read as another link once that is accepted: `write` goes there and asks before it saves.
-- The numbers of inner lists that go on after a paragraph in `.odt` files of LibreOffice are wrong in `write`, with changes or without them (258-APP-0349).
+- The numbers of inner lists that go on after a paragraph in `.odt` files of LibreOffice were wrong in `write`, with changes or without them, until 258-APP-0349.
 - Pandoc does not make marks of paragraphs' ends in a `.docx` file from our Markdown.
 
 ## Related
 
-- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0346](258-APP-0346-comments-in-write.done), [258-APP-0348](258-APP-0348-changes-recorded-while-editing.done), [258-APP-0349](../issues/258-APP-0349-inner-lists-of-odt-files-that-go-on.md)
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done), [258-APP-0342](258-APP-0342-word-texts-both-ways.done), [258-APP-0346](258-APP-0346-comments-in-write.done), [258-APP-0348](258-APP-0348-changes-recorded-while-editing.done), [258-APP-0349](258-APP-0349-inner-lists-of-odt-files-that-go-on.done)

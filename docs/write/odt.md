@@ -37,16 +37,25 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | code in a line | a span in the style `Source Text`, or in a font whose letters are all of one width |
 | a list with boxes | items that begin with ☐ or ☒, which is how Pandoc writes them; ☑ is read too |
 | a loose list | room below its paragraphs |
+| a list that goes on at an inner level | the outer lists around it have an item with nothing but the inner list, as LibreOffice writes them |
 | a table's head | `table:table-header-rows` |
 | a link's title | `office:name`: LibreOffice keeps no other |
 | a comment | `office:annotation` with a name, and `office:annotation-end` with the same one after the words; without an end it is on the place |
 | an answer | an annotation with `loext:parent-name`, on the same words |
 | a settled comment | `loext:resolved="true"` |
-
 | words that were put in | `text:change-start` and `text:change-end` around them, and a `text:changed-region` in `text:tracked-changes` with who and when |
 | words that were taken out | `text:change` where they were; they themselves stand in the region, with the ends of paragraphs among them |
 
 The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unless it was changed (258-APP-0346).
+
+**Items that are there for the level alone** (258-APP-0349). An item that begins with a list has no sign in LibreOffice and is not
+counted, so `write` does not show it either: what is in it belongs to the item before it, or stands in the inner list alone.
+
+- The inner list goes on with the numbers of its level, unless an item of a higher level came between.
+- What the outer lists say stays with the inner one, and they are written around it again. All inner lists of a file may keep 4 MiB
+  of that; beyond it such an item is shown like any other, or its next lists are written without the outer ones.
+- An item of another file's text that begins with a list gets an empty paragraph before it, or its sign would be lost.
+- Within what was taken out, and in a list that something was taken out of, such an item is still shown with a sign of its own.
 
 **Changes that were recorded** (258-APP-0347). An `.odt` file has what was taken out beside its text, other files have it in the text.
 `write` shows it in its place, so it is put there when the file is read and folded up again when it is written:

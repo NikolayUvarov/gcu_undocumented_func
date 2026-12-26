@@ -491,6 +491,95 @@ fn comments_stand_where_they_stood() {
 }
 
 /// Says where two texts begin to differ.
+/// A text with lists, "L" of a style with figures and "l" within another one, "+" those that go on, "I" their items.
+fn listed(short: &str) -> Vec<u8> {
+    let level = |n: usize| format!("<text:list-level-style-number text:level=\"{n}\" style:num-format=\"1\" style:num-suffix=\".\"><style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"/></text:list-level-style-number>");
+    let mut body = String::new();
+    let mut ends = Vec::new();
+    for word in short.split_whitespace() {
+        let (word, count) = (word.trim_end_matches(')'), word.len() - word.trim_end_matches(')').len());
+        let (name, start) = word.split_once('=').map_or((word, String::new()), |(name, start)| (name, format!(" text:start-value=\"{start}\"")));
+        match name {
+            "L(" => { body += "<text:list text:style-name=\"LX\">"; ends.push("</text:list>"); }
+            "L+(" => { body += "<text:list text:style-name=\"LX\" text:continue-numbering=\"true\">"; ends.push("</text:list>"); }
+            "l(" => { body += "<text:list>"; ends.push("</text:list>"); }
+            "I(" => { body += &format!("<text:list-item{start}>"); ends.push("</text:list-item>"); }
+            "" => {}
+            words => body += &format!("<text:p>{words}</text:p>"),
+        }
+        for _ in 0..count { body += ends.pop().unwrap(); }
+    }
+    assert!(ends.is_empty(), "{short}");
+    let file = holding(&body);
+    let content = part(&file, "content.xml");
+    let style = format!("<text:list-style style:name=\"LX\">{}</text:list-style>", (1..=10).map(level).collect::<String>());
+    let at = content.find("<office:body>").unwrap();
+    let head = content[..at].replace("<office:automatic-styles/>", "").replace("</office:automatic-styles>", "");
+    let open = if head.contains("<office:automatic-styles>") { "" } else { "<office:automatic-styles>" };
+    with(&file, &[("content.xml", &[&head, open, &style, "</office:automatic-styles>", &content[at..]].concat())])
+}
+/// Each paragraph with the number it shows.
+fn counted(document: &Document, between: &str) -> String {
+    let numbers = containers::Numbers::new(document);
+    let mut before: &[Frame] = &[];
+    let mut out = Vec::new();
+    for p in &document.paragraphs {
+        let signs: String = p.within[shared(before, &p.within)..].iter().filter_map(|frame| if let Frame::Item(item) = frame { numbers.of(item.item) } else { None }).map(|number| format!("{number}.")).collect();
+        out.push(signs + p.text());
+        before = &p.within;
+    }
+    out.join(between)
+}
+
+/// Lists whose items are only there for the level, with the numbers that LibreOffice 24.2.7 gives them (its text files).
+#[test]
+fn inner_lists_go_on() {
+    for (short, wanted) in [
+        ("L( I( a l( I( b) I( c)))) x L+( I( l( I( d) I( e)))) x L+( I( f))", "1.a 1.b 2.c x 3.d 4.e x 2.f"),
+        ("L( I( a l( I( b)))) x L+( I( l( I( c))) I( d)) x L+( I( e))", "1.a 1.b x 2.c 2.d x 3.e"),
+        ("x L( I( l( I( a) I( b)))) x L+( I( c))", "x 1.a 2.b x 2.c"),
+        ("x L( I( l( I( a))) I( b l( I( c)))) x", "x 1.a 2.b 1.c x"),
+        ("L( I( a l( I( b))) I( l( I( c))) I( d))", "1.a 1.b 2.c 2.d"),
+        ("L( I( a) I( l( I( b))) I( c))", "1.a 1.b 2.c"),
+        ("L( I( a l( I( b) I( c))) I( d)) x L+( I( l( I( e))))", "1.a 1.b 2.c 2.d x 1.e"),
+        ("L( I( a)) x L+( I(=5 l( I( b))) I( c))", "1.a x 1.b 2.c"),
+        ("L( I( a)) x L+( I( l( I( b)) c) I( d))", "1.a x 1.b c 2.d"),
+        ("L( I( a l( I( b l( I( c)))))) x L+( I( l( I( l( I( d))) I( e)))) x L+( I( f))", "1.a 1.b 1.c x 2.d 2.e x 2.f"),
+        ("L( I( a l( I( b) I( c)))) x L( I( l( I( d)))) x L+( I( e))", "1.a 1.b 2.c x 1.d x 2.e"),
+        ("L( I( a l( I( b)))) x L+( I( l( I( c)))) x L+( I( l( I( d))))", "1.a 1.b x 2.c x 3.d"),
+        ("L( I( a)) x L+( I( l( I( b)) l( I( c)))) x", "1.a x 1.b 1.c x"),
+        ("L( I( a l( I( b)))) x L+( I( l( I(=7 c) I( d)))) x L+( I( e))", "1.a 1.b x 7.c 8.d x 2.e"),
+        ("L( I( a)) L+( I( l( I( b)))) L+( I( c))", "1.a 1.b 2.c"),
+    ] {
+        let file = listed(short);
+        let document = opened(&file).unwrap();
+        assert_eq!(counted(&document, " "), wanted, "{short}");
+        assert_eq!(part(&odt::write(&document, None).unwrap().bytes, "content.xml"), part(&file, "content.xml"), "{short}");
+        // Each of them written anew, among those that are not, and all of them.
+        for nth in 0..=document.paragraphs.len() {
+            let mut other = document.clone();
+            for (at, p) in other.paragraphs.iter_mut().enumerate() { if at == nth || nth == document.paragraphs.len() { p.rich.push("!", Look::default()); } }
+            let written = odt::write(&other, None).unwrap();
+            assert!(written.lost.is_none(), "{short} {nth}");
+            if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/{}-{nth}.odt", wanted.replace(' ', "_")), &written.bytes).unwrap(); }
+            assert_eq!(counted(&odt::read(&written.bytes).unwrap(), " ").replace('!', ""), wanted, "{short} {nth}\n{}", part(&written.bytes, "content.xml"));
+        }
+    }
+}
+
+/// What the lists within keep of the outer one has a bound; beyond it that is an item like any other.
+#[test]
+fn much_said_of_an_outer_list_is_not_kept_by_each_inner_one() {
+    let file = listed("L( I( l( I( a)))) x");
+    let content = part(&file, "content.xml");
+    let (inner, long) = ("<text:list><text:list-item><text:p>a</text:p></text:list-item></text:list>", "z".repeat(100_000));
+    assert_eq!((content.matches(inner).count(), content.matches("<text:list text:style-name=\"LX\">").count()), (1, 1));
+    let content = content.replace(inner, &inner.repeat(10_000)).replace("<text:list text:style-name=\"LX\">", &format!("<text:list text:style-name=\"LX\" xml:id=\"{long}\">"));
+    let document = opened(&with(&file, &[("content.xml", &content)])).unwrap();
+    assert_eq!(document.paragraphs.len(), 10_001);
+    assert!(document.containers.values().map(String::len).sum::<usize>() < 5 << 20);
+}
+
 fn the_same(one: &str, other: &str, seed: u64) {
     if one == other { return; }
     let at = one.bytes().zip(other.bytes()).position(|(a, b)| a != b).unwrap_or(one.len().min(other.len()));
@@ -501,7 +590,8 @@ fn the_same(one: &str, other: &str, seed: u64) {
 #[test]
 fn any_document_is_written_and_read_again() {
     let mut bad = 0;
-    for seed in 1..=rounds(1200) {
+    // Two more: a page that begins in what is left of a table's first words, within another table.
+    for seed in (1..=rounds(1200)).chain([51357, 54225]) {
         let document = any(seed);
         let written = odt::write(&document, None).unwrap();
         if written.lost.is_some() {
@@ -524,8 +614,15 @@ fn any_document_is_written_and_read_again() {
         // The same without what the file has of it.
         let mut anew = again.clone();
         for paragraph in &mut anew.paragraphs { paragraph.origin = None; }
-        let anew = odt::write(&anew, None).unwrap();
-        assert!(anew.lost.is_none(), "seed {seed}");
+        let written = odt::write(&anew, None).unwrap();
+        assert!(written.lost.is_none(), "seed {seed}");
+        // Some of its lists within others that are there for the level alone.
+        for (nth, raw) in anew.containers.values_mut().filter(|raw| raw.contains("text:style-name=\"WL")).enumerate() { if (seed as usize + nth) % 3 > 0 { *raw = [raw.as_str(), "\0"].repeat((seed as usize + nth) % 3).concat() + raw; } }
+        let written = odt::write(&anew, None).unwrap();
+        if let Some(nth) = written.lost {
+            let content = part(&written.bytes, "content.xml");
+            panic!("SEED {seed} paragraph {nth}\n{}\nWANT {}\nGOT  {}", &content[content.find("<office:text").unwrap()..content.find("</office:text").unwrap()], all(&odt::fitted(&anew).wanted()).join("\n     "), all(&odt::read(&written.bytes).unwrap()).join("\n     "));
+        }
     }
     assert_eq!(bad, 0, "documents that lost something");
 }
@@ -649,6 +746,26 @@ fn against() {
         match one.differs(&other) { None => good += 1, Some(nth) => println!("{b}\n  paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", one.paragraphs.len(), other.paragraphs.len(), said(&one, nth), said(&other, nth)) }
     }
     println!("{good} of {all} the same");
+}
+
+/// The paragraphs of the files that MIND_FILES names, each with the number it shows, into the directory MIND_TO; written anew if MIND_ANEW is there.
+#[test]
+#[ignore]
+fn numbers_are_shown() {
+    let to = std::env::var("MIND_TO").unwrap();
+    for path in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines() {
+        let mut document = opened(&std::fs::read(path).unwrap()).unwrap();
+        let name = path.rsplit('/').next().unwrap();
+        if std::env::var("MIND_ANEW").is_ok() {
+            for p in &mut document.paragraphs { p.origin = None; }
+            let written = odt::write(&document, None).unwrap();
+            println!("{name}: lost {:?}, left {:?}", written.lost, written.left);
+            std::fs::write(format!("{to}/{name}"), &written.bytes).unwrap();
+            document = opened(&written.bytes).unwrap();
+        }
+        let body = document.paragraphs.iter().filter(|p| !matches!(p.within.first(), Some(Frame::Note(_)))).cloned().collect();
+        std::fs::write(format!("{to}/{name}.numbers"), counted(&Document { paragraphs: body, ..document }, "\n")).unwrap();
+    }
 }
 
 #[test]
