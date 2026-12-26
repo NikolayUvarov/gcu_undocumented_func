@@ -1,6 +1,6 @@
 # 100005-MOB-0089 — Identify the failed journal operation during a POCO update
 
-**Type:** diagnostic · **Owner:** MOB, delegated EFF blocker · **Priority:** P1 · **Status:** in progress · **Blocked by:** EFF review · **Roadmap:** H / 100005 · **Constitution:** MC-6.6, MC-12.1, MC-12.3
+**Type:** diagnostic · **Owner:** MOB, delegated EFF blocker · **Priority:** P1 · **Status:** observed on paired A142, awaiting review (2026-12-26) · **Blocked by:** EFF review · **Roadmap:** H / 100005 · **Constitution:** MC-6.6, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -32,5 +32,14 @@ Leave native reboot and ACK policy to EFF for review.
 [The failure and recovery](../docs/boards/poco-c40-usb-relay.md#b135-journal-failure-during-installation-2026-12-25-utc)
 are recorded. At 52f4ea627 release builds for AArch64 and x86_64 passed,
 followed by 179 tests in 17 Effector host suites including 13 journal
-gate tests. No new admission or restart authority. EFF review, the
-first I/O cause and a hardware run with diagnostics remain open.
+gate tests. No new admission or restart authority.
+
+## Paired hardware, 2026-12-26 UTC
+
+The [A142 record](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/df80d55b68b411d31386969176c0e0a95e56a8bd/docs/boards/poco-c40-station.md#a142-source-checks-and-agent-journal-failure-2026-12-26-utc)
+on the paired branch with agent 709ef2324 confirms that health named
+`REWRITE: Replace(OpenNew, Io)` after two failed ring requests.
+The agent reported the step without exposing journal records. The
+owner-enabled exec reboot restored health. This observation applies
+to the paired build. EFF review remains open. The underlying I/O
+failure is unresolved. See [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md).

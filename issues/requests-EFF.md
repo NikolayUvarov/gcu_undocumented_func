@@ -293,6 +293,6 @@ has not changed the check, nor the budget, which is KRN's.
 
 Please review [100005-MOB-0089](100005-MOB-0089-poco-journal.md) and
 the difference between native reboot and exec reboot when the journal
-fails, reported in 7cdaa17a4. MOB is implementing the missing error
-detail. Please confirm the expected policy and ACK semantics of native
+fails, reported in 7cdaa17a4. On A142 health identified the open of
+`journal.new` in a failed rewrite (06163d102). Please confirm the expected policy and ACK semantics of native
 recovery before changing admission.
