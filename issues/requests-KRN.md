@@ -37,10 +37,3 @@ BAR/start control, Realtek boot grants and the ABI 11 transition. This is the
 bounded integration dependency of DRV-0031/0032, not ownership of the remaining
 kernel backlog. No change is sent to the kernel owner's branch. Physical
 MacBook/Ryzen evidence and the deferred ARM gate remain open.
-
-## POCO cache eviction and flush, 2026-12-26
-
-Please review [100005-MOB-0094](100005-MOB-0094-poco-cache.md) in the
-delegated blocker branch. Unlike the old eviction in 211-KRN-0068, the
-current cache refuses to evict a dirty line when the device fails.
-Check the distinction between retained writes and discarded sectors.
