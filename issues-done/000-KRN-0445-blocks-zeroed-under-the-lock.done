@@ -75,7 +75,7 @@ Made on `claude/000-KRN-0446-a-windows-size-before-its-title` (on round 258's ca
 
 ## Resolution
 
-Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). The kernel's groups passed on both architectures in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](../issues/000-KRN-0452-the-secure-boot-group-kept-off-pcu.md)). "x86: RAM above 4 GiB", where the slow loop was found, took 1515 s on x32-2. The kernel also builds for wasm64 at that commit.
+Landed in round 260 (`main` ba5a39fcfcda, 2026-12-25). The kernel's groups passed on both architectures in the landing gate `r260` of ba5a39fcfcda, where all 57 groups passed. One group ran a second time there, for a package PCU does not have ([000-KRN-0452](000-KRN-0452-the-secure-boot-group-kept-off-pcu.done)). "x86: RAM above 4 GiB", where the slow loop was found, took 1515 s on x32-2. The kernel also builds for wasm64 at that commit.
 
 **Not measured:** a board. Every figure above is from QEMU under TCG or from one Xeon.
 

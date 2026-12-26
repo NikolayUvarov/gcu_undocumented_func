@@ -1,6 +1,5 @@
-# 000-NET-0139 — A host name whose lookup had no answer is asked again, not left out of a boot service's grant
-
-**Type:** service (`netpolicy`, `netstack`) · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-25) · **Blocked by:** — · **Roadmap:** II / 000 · **Constitution:** MC-11.6, MC-12.3
+# 000-NET-0139 — A host name whose lookup had no answer is asked again, not left out of a boot service's grant — done
+**Type:** service (`netpolicy`, `netstack`) · **Owner:** `NET` · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** II / 000 · **Constitution:** MC-11.6, MC-12.3
 
 **Found by:** KRN, on the way to 000-NET-0138 (2026-12-25)
 
@@ -41,6 +40,12 @@ Made on `claude/000-NET-0139-a-lookup-without-an-answer`: `netpolicy/src/again.r
 - **On aarch64,** at ccfd5f6aff (the same code with round 260's `main`), QEMU under TCG on the gate's machines: "network, TLS and Effector" passed on x32 in 2009 s, the new check among its lines; "network above 4 GiB" on acc2 in 875 s; "the communication clients and the agents" on acc1 in 464 s.
 - **When every name is silent,** `init` helped before: the grant was refused, and 24 s later `init` started `timed` again. So the fault showed only when some names had answers.
 
+## Resolution
+
+Landed in round 261 (`main` 57ff620b6262, 2026-12-26). "network, TLS and Effector" passed on x86-64 (acc2, 2825 s) and aarch64 (x32, 2037 s) in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
+**Not measured:** a board.
+
 ## Related
 
-[111-NET-0074](../issues-done/111-NET-0074-a-grants-host-names.done), [351-NET-0003](../issues-done/351-NET-0003-names-in-the-network-policy.done), [000-NET-0138](../issues-done/000-NET-0138-the-stacks-first-look-for-a-card.done).
+[111-NET-0074](111-NET-0074-a-grants-host-names.done), [351-NET-0003](351-NET-0003-names-in-the-network-policy.done), [000-NET-0138](000-NET-0138-the-stacks-first-look-for-a-card.done).

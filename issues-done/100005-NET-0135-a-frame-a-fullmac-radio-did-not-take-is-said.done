@@ -1,8 +1,7 @@
-# 100005-NET-0135 — A frame a FullMAC radio did not take is said to the stack, and one lost while held is counted
+# 100005-NET-0135 — A frame a FullMAC radio did not take is said to the stack, and one lost while held is counted — done
+**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P1 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
 
-**Type:** `wlan` · **Owner:** `NET`, made by `MOB` · **Priority:** P1 · **Status:** criteria met on MOB branch, awaiting landing (2026-12-25) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-6.3, MC-12.1
-
-**Asked by:** MOB, `NET/2026-12-24T0348Z-MOB-poco-b125-fullmac-send.md` on `internal-dev-messages`, for 100005-MOB-0065 and [100005-NET-0132](100005-NET-0132-a-lost-lease-said.md)
+**Asked by:** MOB, `NET/2026-12-24T0348Z-MOB-poco-b125-fullmac-send.md` on `internal-dev-messages`, for 100005-MOB-0065 and [100005-NET-0132](../issues/100005-NET-0132-a-lost-lease-said.md)
 
 ## Problem
 
@@ -25,9 +24,13 @@
 - [x] The `net` suite passes on x86-64 and aarch64. Its radio is a SoftMAC one, so the FullMAC path rests on the host tests and the board.
 - [x] On the POCO: the stack's count of frames taken agrees with what the driver says it took over the same time, but for the held ones dropped later, which `wlan` counts.
 
+## Resolution
+
+Landed in round 261 (`main` 57ff620b6262, 2026-12-26). Made by MOB, reviewed by NET. "network, TLS and Effector" passed on x86-64 (acc2, 2825 s) and aarch64 (x32, 2037 s) in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
 ## Related
 
-[100005-NET-0132](100005-NET-0132-a-lost-lease-said.md) (the stack's counters), [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md) (a radio that stopped answering), [801-NET-0095](801-NET-0095-a-busy-radio-loses-no-frame.md) (the hold queue).
+[100005-NET-0132](../issues/100005-NET-0132-a-lost-lease-said.md) (the stack's counters), [100005-NET-0131](../issues/100005-NET-0131-a-dead-radio-withdraws-the-link.md) (a radio that stopped answering), [801-NET-0095](../issues/801-NET-0095-a-busy-radio-loses-no-frame.md) (the hold queue).
 
 ## Progress (2026-12-24 UTC)
 

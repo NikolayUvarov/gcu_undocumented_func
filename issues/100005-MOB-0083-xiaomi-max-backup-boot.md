@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25) · **Blocked by:** [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), direct observation and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-25) · **Blocked by:** [100005-PRT-0024](../issues-done/100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done), [100005-KRN-0420](../issues-done/100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.done), [100005-KRN-0421](../issues-done/100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.done), direct observation and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 

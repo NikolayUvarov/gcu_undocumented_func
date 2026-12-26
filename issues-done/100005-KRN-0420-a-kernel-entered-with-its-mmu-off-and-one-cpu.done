@@ -1,8 +1,7 @@
-# 100005-KRN-0420 — A kernel entered at EL1 with its MMU off, no more CPUs than BootInfo names, and a test kernel's timed PSCI return at a milestone
+# 100005-KRN-0420 — A kernel entered at EL1 with its MMU off, no more CPUs than BootInfo names, and a test kernel's timed PSCI return at a milestone — done
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
 
-**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** reviewed, awaiting the gate (2026-12-25) · **Blocked by:** landing gate · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
-
-**Asked by:** MOB, for 100005-MOB-0083 (see [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md)) · **Recorded:** 2026-12-20, by the kernel session
+**Asked by:** MOB, for 100005-MOB-0083 (see [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done)) · **Recorded:** 2026-12-20, by the kernel session
 
 ## Problem
 
@@ -26,7 +25,7 @@
 
 ## Acceptance criteria
 
-- [ ] **QEMU `virt`,** entered with the MMU off (a raw loader, as `tools/nitrogen_probe/test_virt_entry.py`), reaches init. The usual suites, entered by UEFI, are unchanged.
+- [x] **QEMU `virt`,** entered with the MMU off (a raw loader, as `tools/nitrogen_probe/test_virt_entry.py`), reaches init (MOB, 2026-12-22). The usual suites, entered by UEFI, are unchanged (gate `r261b`).
 - [x] **CPUs:** with `cpu_count` 1 and a four-CPU tree, one CPU runs and the line says so. With `cpu_count` 4, all four run.
 - [x] **The milestone test kernel** resets by PSCI at its time on QEMU, with interrupts never enabled.
 - [x] The kernel budget is recounted, and its entry is reviewed by KRN.
@@ -37,9 +36,15 @@ Raw virt with four described CPUs ran one by default and four with the explicit 
 
 See the [configuration, results and negative tests](../docs/boards/xiaomi-mi-max3.md#ram-only-loader-and-first-kernel-test-2026-12-22-utc) at 085f09c2a.
 
+## Resolution
+
+Landed in round 261 (`main` 57ff620b6262, 2026-12-26). Made by MOB, reviewed by KRN. The usual suites passed on both architectures in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
+**On the phone** the result is timing only (the board note).
+
 ## Related
 
-[100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), [205-KRN-0345](205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.md).
+[100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.done), [205-KRN-0345](../issues/205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.md).
 
 ## Review follow-up, 2026-12-23
 

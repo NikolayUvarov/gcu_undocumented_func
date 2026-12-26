@@ -57,4 +57,4 @@ and fb0 pitch. No inherited framebuffer has been identified.
 
 ## Related
 
-[100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md).
+[100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-PRT-0024](../issues-done/100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.done).

@@ -62,7 +62,7 @@
 |---|---|---|
 | [258-APP-0338](../issues-done/258-APP-0338-a-document-and-its-file.done) | the document, its file, a page of HTML | done (2026-12-25) |
 | 258-APP-0339 | the program with its text view: editing, looks, lists, tables, files | next |
-| — | `.odt` both ways, then `.docx`, each read by a worker with its bytes alone ([000-KRN-0448](000-KRN-0448-one-worker-for-a-program-that-asks.md)) | |
+| — | `.odt` both ways, then `.docx`, each read by a worker with its bytes alone ([000-KRN-0448](../issues-done/000-KRN-0448-one-worker-for-a-program-that-asks.done)) | |
 | — | PDF with the fonts in it | |
 | — | the graphical view | |
 | — | comments, tracked changes, counts, spelling | |

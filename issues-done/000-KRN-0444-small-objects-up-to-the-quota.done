@@ -1,12 +1,11 @@
-# 000-KRN-0444 — Small objects of a program's heap up to its quota
+# 000-KRN-0444 — Small objects of a program's heap up to its quota — done
+**Type:** library (`libmind`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G · **Constitution:** MC-3.13, MC-5.1
 
-**Type:** library (`libmind`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-24) · **Blocked by:** — · **Roadmap:** track G · **Constitution:** MC-3.13, MC-5.1
-
-**Asked by:** APP, 2026-12-24 (`issues/requests-KRN.md`), for [259](../issues-done/259-spreadsheet.done).
+**Asked by:** APP, 2026-12-24 (`issues/requests-KRN.md`), for [259](259-spreadsheet.done).
 
 ## Problem
 
-`libmind/src/heap.rs` gives objects of up to 256 KiB at most 12 arenas of 1 MiB. The bound dates from [052](../issues-done/052-program-heap.done), when a task had 16 MiB in 32 blocks. Since then a program asks for the memory it needs (264-KRN-0357) and has up to 4096 blocks (ABI 52), so nothing but the heap holds small objects to 12 MiB.
+`libmind/src/heap.rs` gives objects of up to 256 KiB at most 12 arenas of 1 MiB. The bound dates from [052](052-program-heap.done), when a task had 16 MiB in 32 blocks. Since then a program asks for the memory it needs (264-KRN-0357) and has up to 4096 blocks (ABI 52), so nothing but the heap holds small objects to 12 MiB.
 
 - `calc`, which asks for 320 MiB, ends with `PANIC: memory allocation of 592 bytes failed` when it opens a workbook of 100 000 rows and 400 000 cells (APP: QEMU x86-64, 512 MiB, 4 CPUs; 259-APP-0298). On the host the same book takes 35 MiB.
 - The size classes are powers of two: a B-tree node of 592 bytes takes 1024.
@@ -36,6 +35,10 @@ Not in this task: arenas given back to the kernel. As before, a program keeps th
 
 **Landed in round 258** (`main` e586c2da8828, 2026-12-25; gate `r258` of 71a9ab02d138, all 57 groups). The issue waits for APP's sheet of 100 000 rows in the `edit` suite.
 
+## Resolution
+
+The heap landed in round 258 (`main` e586c2da8828, 2026-12-25). APP's check `calc_large_check`, a sheet of 100 000 rows with 400 000 different texts in the `edit` suite, landed in round 261 (`main` 57ff620b6262, 2026-12-26) and passed in the landing gate `r261b` of 57ff620b6262, where all 58 groups passed. Each passed at its first run.
+
 ## Related
 
-[052](../issues-done/052-program-heap.done), [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done), [259](../issues-done/259-spreadsheet.done)
+[052](052-program-heap.done), [264-KRN-0357](264-KRN-0357-more-mappings-private-file-mappings-and-protections.done), [259](259-spreadsheet.done)
