@@ -125,6 +125,15 @@ Since 801-NET-0110, no call into `tls` waits for a peer. Under 1.x a client's `c
   - The Effector agent can ask `connected` itself, between its heartbeats (801-EFF-0039).
 - **A 1.x client is refused**, as a client of another major version is.
 
+### A send that waits for no peer (`idl/tls.wit` 2.1)
+
+Since 000-NET-0142, a peer that takes no bytes holds up its own client alone. Under 2.0 `send` waited inside the service for up to 5 s while the stack's send buffer was full. Every other session waited with it, and then the send failed.
+
+- **`send`** seals the client's bytes, gives TCP what it takes at once and keeps the rest in the session. While more than 4 KiB is kept, it answers `again`. The client decides how long that may go on.
+- **The service's loop** gives TCP the rest: every 2 ms while it moves, up to 20 ms apart while it does not.
+- **`close`** sends the rest and the close_notify first, for 10 s at most, then logs what was not taken. Its answer waits for that, because a program's flow ends with the program. An accepted session's is answered at once: its program serves other peers.
+- **After a `send` answered `again`**, `close` drops the rest: the client gave up.
+
 ## The SSH client service (`ssh`, `idl/ssh.wit` 1.1)
 
 The service `ssh` logs in to other machines as the device, for programs (351-NET-0027; terminals 265-NET-0111). A program lends it a child of its flow (`attach`), so its own network policy applies to each connection. The server is known by the SHA-256 of its ssh-ed25519 host key blob, the client's pin, and nothing is signed for another. Each login's signature is `keystore`'s (`ssh-login`): the device key never enters the service.
