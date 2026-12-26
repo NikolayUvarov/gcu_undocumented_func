@@ -231,6 +231,7 @@ pub struct Nodes {
     pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
     pub jr510: crate::jr510_nodes::Nodes,
+    pub jr510_bt: Option<crate::jr510_bt::Uart>,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
     pub a733_twi: Option<crate::a733_twi::Binding>,
@@ -352,6 +353,7 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
+            found.jr510_bt = crate::jr510_bt::find(&t, table.1.as_slice());
             found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] I2C BUS BINDING REFUSED: {}", reason); None }
