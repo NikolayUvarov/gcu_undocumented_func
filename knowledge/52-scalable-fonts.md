@@ -31,7 +31,7 @@ The code is the project's own, from [Microsoft's OpenType specification](https:/
 
 ## Lines that reach both edges
 
-`read` sets its pages with PT Serif (266-APP-0325, `read/src/typeset.rs`). The ends of a paragraph's lines are chosen together (D. E. Knuth, M. F. Plass, "Breaking Paragraphs into Lines", 1981), in whole numbers. Measured on 2026-12-25 on the host, letters of 20 pixels, columns of 440 to 560:
+`read` sets its pages with PT Serif (266-APP-0325, `libmind/src/breaking.rs`, which `write` uses too). The ends of a paragraph's lines are chosen together (D. E. Knuth, M. F. Plass, "Breaking Paragraphs into Lines", 1981), in whole numbers. Measured on 2026-12-25 on the host, letters of 20 pixels, columns of 440 to 560:
 
 | Text | Lines | End in a broken word | Two such in a row | Spaces off their width by |
 |---|---|---|---|---|

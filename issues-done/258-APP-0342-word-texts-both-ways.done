@@ -49,6 +49,7 @@ The fifth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-AP
   - `write_check`, `write_odt_check`, and `read`'s checks of `.docx` and `.doc` pass with these programs.
   - By hand, once: 28 MB of text in 9000 paragraphs opens in 4.4 s, and is saved in 8.9 s with all of it made bold, on a machine of 1 GiB.
 - **Built** for x86-64 and AArch64: `write`, `read`, `fm`, and `init` and `clock`, which have no heap.
+- **The whole suites** `edit`, `wm` and `tablet` pass with the image of this task's commit, 95d051c48 (82 checks, 2026-12-26).
 
 **Not run:** AArch64 in QEMU; the files in Word; a real machine.
 

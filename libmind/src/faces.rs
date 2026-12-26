@@ -1,15 +1,15 @@
-//! The fonts a page is set in (266-APP-0325): PT Serif and PT Mono, a part of the program. Characters become glyphs in
-//! their places, and glyphs become dots with smooth edges. A book's own fonts come before them (266-APP-0326), each read
-//! when a text first asks for it. What no font has is taken from the system's own. No system calls: tested on the host by tests/read_page_host.rs.
-use crate::book::Typeface;
+//! The fonts a page is set in (266-APP-0325): PT Serif and PT Mono, then Arimo for what they have not, all of them a part of
+//! the program. Characters become glyphs in their places, and glyphs become dots with smooth edges. A book's own fonts come
+//! before them (266-APP-0326), each read when a text first asks for it. What no font has is taken from the system's own. For
+//! `read` and `write`. No system calls: tested on the host by tests/read_page_host.rs.
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::font16;
-use mind::opentype::{Font, Pen, UNIT};
-use mind::raster::{Mask, Raster, Rule, Scale};
-use mind::shape::{unseen, Shaper};
+use crate::font16;
+use crate::opentype::{Font, Pen, UNIT};
+use crate::raster::{Mask, Raster, Rule, Scale};
+use crate::shape::{unseen, Shaper};
 
 /// Widths are in these parts of a pixel.
 pub const PIXEL: i32 = 64;
@@ -19,6 +19,11 @@ const PLACES: i32 = 4;
 const HELD: usize = 4 << 20;
 /// The bytes of a book's own fonts, at most.
 const OWN: usize = 16 << 20;
+
+/// What a font a book brings is said to be: the number of its family's name, how bold it is (400: plain), and whether it is
+/// slanted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Typeface { pub family: u32, pub weight: u16, pub slanted: bool }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Face { #[default] Plain, Italic, Bold, BoldItalic, Mono }
@@ -35,20 +40,22 @@ pub struct Way { pub face: Face, pub size: u16, /** Of the book's own fonts, 0 f
 
 /// Letters: those of a font by its number, ours before the book's; made slanted or bold where the font has none that are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Letters { font: u8, leant: bool, heavy: bool }
+pub struct Letters { pub font: u8, pub leant: bool, pub heavy: bool }
 impl Letters { fn ours(face: Face) -> Self { Self { font: face as u8, leant: false, heavy: false } } }
+/// Arimo's number, the bold one's after it.
+const SANS: u8 = Face::Mono as u8 + 1;
 
 /// A font of the book: what became of its file.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State { Unread, /** Asked for by a text. */ Wanted, /** Its number; whether all its letters are of a width. */ Read(u8, bool), No }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Shape { Glyph(Letters, u16), /** The system's own font. */ Cell(char), Nothing }
+pub enum Shape { Glyph(Letters, u16), /** The system's own font. */ Cell(char), Nothing }
 
 /// A glyph on a line: the character it begins with, where it stands from the line's beginning, and how far it reaches;
 /// `up`: above the line (parts of a pixel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Set { pub at: usize, pub x: i32, pub advance: i32, up: i32, size: u16, shape: Shape }
+pub struct Set { pub at: usize, pub x: i32, pub advance: i32, pub up: i32, pub size: u16, pub shape: Shape }
 
 /// Dots to draw on, `width` a row.
 pub struct Dots<'a> { pub dots: &'a mut [u32], pub width: usize, pub height: usize }
@@ -99,8 +106,8 @@ enum Kind { Letters(Letters), Space(u8), Cell }
 
 impl Fonts {
     pub fn new() -> Self {
-        // The files are the program's own: they are fonts. One for each `Face`; what follows them is for PDF files.
-        let shapers = crate::letters::FILES[..=Face::Mono as usize].iter().filter_map(|&file| Font::new(file, 0).ok()).map(Shaper::new).collect();
+        // The files are the program's own: they are fonts. One for each `Face`, and then Arimo, upright and bold.
+        let shapers = crate::letters::FILES.iter().filter_map(|&file| Font::new(file, 0).ok()).map(Shaper::new).collect();
         Self { shapers, masks: BTreeMap::new(), held: 0, raster: Raster::new(Scale::new(PIXEL, 1)), own: false, files: Vec::new(), bytes: 0, order: BTreeMap::new(), said: Vec::new() }
     }
 
@@ -164,13 +171,20 @@ impl Fonts {
         (self.has(way.face as u8, ch) || unseen(ch)).then(|| (Letters::ours(way.face), ch))
     }
 
+    // The letters of what the face has not: those of a program, or of Arimo, which has Greek and Hebrew.
+    fn other(&self, ch: char, face: Face) -> Option<Letters> {
+        let bold = matches!(face, Face::Bold | Face::BoldItalic) as u8;
+        let leant = matches!(face, Face::Italic | Face::BoldItalic);
+        [(Face::Mono as u8, false), (SANS + bold, leant), (SANS, leant)].into_iter().find(|&(font, _)| self.has(font, ch)).map(|(font, leant)| Letters { font, leant, heavy: false })
+    }
+
     // How a character is set, and the character whose glyph is.
     fn choose(&mut self, ch: char, way: Way) -> (Chosen, char) {
         // Small figures are the font's own made smaller, all of one height: it has but three of them.
         let (figure, size, up) = match raised(ch) { Some(figure) => (figure, (way.size * 5 / 8).max(1), way.size as i32 * PIXEL * 21 / 64), None => (ch, way.size, 0) };
         let (kind, ch) = match self.letters(figure, way) {
             Some((letters, ch)) => (Kind::Letters(letters), ch),
-            None => (if let Some(wide) = space(ch) { Kind::Space(wide) } else if self.has(Face::Mono as u8, ch) { Kind::Letters(Letters::ours(Face::Mono)) } else { Kind::Cell }, ch),
+            None => (if let Some(wide) = space(ch) { Kind::Space(wide) } else { self.other(ch, way.face).map_or(Kind::Cell, Kind::Letters) }, ch),
         };
         (Chosen { kind, size, up }, ch)
     }
@@ -211,6 +225,9 @@ impl Fonts {
         }
         (all, x)
     }
+
+    /// A font by its number.
+    pub fn font(&self, nth: u8) -> &Font { self.shapers[nth as usize].font() }
 
     /// The width of a character alone.
     pub fn width(&mut self, ch: char, way: Way) -> i32 { self.set(&[ch], &|_| way).1 }

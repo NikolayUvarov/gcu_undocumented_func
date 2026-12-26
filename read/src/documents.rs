@@ -4,7 +4,7 @@
 //! by tests/read_host.rs.
 use crate::archive::Files;
 use crate::compound::Parts;
-use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone, Typeface};
+use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone};
 use crate::charset::{self, Charset};
 use crate::css::{Sheets, FONTS};
 use crate::embedded::{self, Hidden};
@@ -15,6 +15,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use mind::faces::Typeface;
 use mind::html;
 use mind::xml::{self, local, Event, Reader, Tag};
 

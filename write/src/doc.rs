@@ -207,6 +207,19 @@ impl Frame {
 /// How many of the outermost containers two paragraphs share.
 pub fn shared(a: &[Frame], b: &[Frame]) -> usize { a.iter().zip(b).take_while(|(a, b)| a.joins(b)).count() }
 
+/// What a tag of HTML does to the words after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does { /** Ends the line. */ Break, /** Gives them a look. */ Begins(u8), Ends(u8) }
+
+/// What a tag does, if it is one of those that a page shows.
+pub fn does(tag: &str) -> Option<Does> {
+    let inside = tag.strip_prefix('<')?.strip_suffix('>')?;
+    let (ends, inside) = inside.strip_prefix('/').map_or((false, inside), |inside| (true, inside));
+    let name = inside.trim_end_matches('/').split_ascii_whitespace().next()?.to_ascii_lowercase();
+    let mark = match name.as_str() { "br" => return Some(Does::Break), "b" | "strong" => STRONG, "i" | "em" | "cite" | "var" => EMPHASIS, "u" | "ins" => UNDERLINE, "s" | "del" | "strike" => STRUCK, "sup" => RAISED, "sub" => LOWERED, "code" | "kbd" | "samp" | "tt" => CODE, _ => return None };
+    Some(if ends { Does::Ends(mark) } else { Does::Begins(mark) })
+}
+
 /// The name that a link to a heading gives it: its words in small letters, with `-` between them.
 pub fn slug(words: &str) -> String { words.trim().chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).map(|c| if c == ' ' { '-' } else { c }).collect() }
 

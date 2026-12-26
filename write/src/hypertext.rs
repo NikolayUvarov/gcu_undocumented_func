@@ -12,19 +12,21 @@ pub fn escaped(text: &str) -> String {
     out
 }
 
-/// Where a link leads, with what an address may not have written by its bytes.
-pub fn address(to: &str) -> String {
+/// An address with what it may not have written by its bytes.
+pub fn plain(to: &str) -> String {
     let bytes = to.as_bytes();
     let mut out = String::with_capacity(to.len());
     for (at, &byte) in bytes.iter().enumerate() {
         let said = byte == b'%' && bytes.get(at + 1..at + 3).is_some_and(|two| two.iter().all(u8::is_ascii_hexdigit));
         if said || byte.is_ascii_alphanumeric() || b";/?:@&=+$,-_.!~*'()#".contains(&byte) { out.push(byte as char); } else { out.push_str(&format!("%{byte:02X}")); }
     }
-    escaped(&out)
+    out
 }
+/// Where a link leads, as a page has it.
+pub fn address(to: &str) -> String { escaped(&plain(to)) }
 
 /// Whether a link may be followed from a page: one that runs a program is written without its address.
-fn harmless(to: &str) -> bool {
+pub fn harmless(to: &str) -> bool {
     let scheme: String = to.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take_while(|&c| c != ':').collect::<String>().to_ascii_lowercase();
     !matches!(scheme.as_str(), "javascript" | "vbscript" | "data")
 }

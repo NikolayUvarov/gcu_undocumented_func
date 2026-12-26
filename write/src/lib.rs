@@ -22,6 +22,8 @@ pub mod layers;
 pub mod odt;
 pub mod office;
 pub mod packed;
+pub mod pages;
+pub mod pdf;
 pub mod rows;
 pub mod screen;
 pub mod settings;

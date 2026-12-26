@@ -1,0 +1,152 @@
+//! Pages (258-APP-0343): pieces one below another as far as a page goes, a heading with what follows it, and at the foot the
+//! notes that its text names. No system calls: tested on the host by tests/write_pdf_host.rs.
+use super::flow::{Flow, Piece, Place, What};
+use super::*;
+use alloc::boxed::Box;
+use alloc::collections::{BTreeSet, VecDeque};
+use alloc::vec::Vec;
+use mind::faces::Fonts;
+
+/// The room between the text and the notes, with the line above them.
+const APART: i32 = 12 * POINT;
+
+/// A page: what stands on it, each piece with how far it is below the top of the text's room; `again`: how many of the first
+/// ones are the head of a table that began on an earlier page.
+#[derive(Default)]
+pub struct Page { pub number: usize, pub pieces: Vec<(i32, Piece)>, pub again: usize, pub notes: Vec<(i32, Piece)>, /** Where the line above the notes is. */ pub line: Option<i32> }
+
+pub struct Pager { flow: Flow, /** What was made and is not on a page yet. */ held: VecDeque<Piece>, /** What is left of notes the page before had no room for. */ owed: VecDeque<Piece>, /** The notes that are at the foot of a page already, in their order. */ told: Vec<Id>, known: BTreeSet<Id>, number: usize }
+
+fn high(pieces: &[Piece]) -> i32 { pieces.iter().map(|piece| piece.high).sum() }
+fn foot(notes: &[Piece]) -> i32 { if notes.is_empty() { 0 } else { high(notes) + APART } }
+// What of a table's rows there is no room for, if some of it can stand here.
+fn parted(piece: &mut Piece, left: i32) -> Option<Piece> {
+    let What::Rows(band) = &mut piece.what else { return None };
+    let rest = band.part(left)?;
+    piece.high = band.high();
+    let holds = core::mem::replace(&mut piece.holds, false);
+    Some(Piece { high: rest.high(), what: What::Rows(Box::new(rest)), sides: piece.sides.clone(), signs: Vec::new(), holds, notes: Vec::new() })
+}
+
+impl Pager {
+    pub fn new(set: &Setting) -> Self {
+        let place = Place { range: 0..set.document.paragraphs.len(), depth: 0, x: 0, wide: set.sheet.wide(), small: false, align: Align::Own };
+        Self { flow: Flow::new(place), held: VecDeque::new(), owed: VecDeque::new(), told: Vec::new(), known: BTreeSet::new(), number: 0 }
+    }
+
+    fn pull(&mut self, set: &Setting, fonts: &mut Fonts) -> Option<Piece> { self.held.pop_front().or_else(|| self.flow.next(set, fonts)) }
+
+    // The notes some words name that no page has yet, those of the notes themselves after them.
+    fn notes(&self, set: &Setting, piece: &Piece, fonts: &mut Fonts) -> (Vec<Piece>, Vec<Id>) {
+        let (mut all, mut order, mut nth) = (Vec::new(), Vec::new(), 0);
+        let add = |ids: Vec<Id>, order: &mut Vec<Id>| for id in ids { if !order.contains(&id) && !self.known.contains(&id) { order.push(id); } };
+        add(piece.named(), &mut order);
+        while let Some(range) = order.get(nth).map(|id| set.notes.get(id).map_or(0..0, |note| note.1.clone())) {
+            nth += 1;
+            if range.is_empty() { continue; }
+            if !all.is_empty() { all.push(Piece::space(2 * POINT, Vec::new(), false)); }
+            let own = Flow::whole(set, Place { range, depth: 0, x: 0, wide: set.sheet.wide(), small: true, align: Align::Own }, fonts);
+            for piece in &own { add(piece.named(), &mut order); }
+            all.extend(own);
+        }
+        (all, order)
+    }
+    // The notes there is room for; the others go on over leaf.
+    fn takes(&mut self, more: Vec<Piece>, room: i32, notes: &mut Vec<Piece>) {
+        for piece in more { if self.owed.is_empty() && foot(notes) + if notes.is_empty() { APART } else { 0 } + piece.high <= room { notes.push(piece); } else { self.owed.push_back(piece); } }
+    }
+    fn tells(&mut self, ids: Vec<Id>) { self.known.extend(&ids); self.told.extend(ids); }
+    fn untells(&mut self, count: usize) { for id in self.told.drain(count.min(self.told.len())..) { self.known.remove(&id); } }
+
+    /// The next page.
+    pub fn next(&mut self, set: &Setting, fonts: &mut Fonts) -> Option<Page> {
+        let room = set.sheet.high();
+        let mut page = Page { number: self.number + 1, ..Page::default() };
+        let mut over = false;
+        // Notes that go on take half of the page at most while there is text.
+        let first = self.pull(set, fonts);
+        let mut notes: Vec<Piece> = Vec::new();
+        let most = if first.is_some() { room / 2 } else { room };
+        while let Some(mut next) = self.owed.pop_front() {
+            let left = most - foot(&notes) - if notes.is_empty() { APART } else { 0 };
+            if next.high > left {
+                let rest = if next.high > room / 3 { parted(&mut next, left) } else { None };
+                if rest.is_none() && !notes.is_empty() { self.owed.push_front(next); break; }
+                if let Some(rest) = rest { self.owed.push_front(rest); notes.push(next); break; }
+            }
+            notes.push(next);
+        }
+        if let Some(first) = first { self.held.push_front(first); }
+        // The pieces, and how much of the notes was there before each.
+        let (mut pieces, mut before, mut used, mut full): (Vec<Piece>, Vec<(usize, usize)>, i32, bool) = (Vec::new(), Vec::new(), 0, false);
+        while let Some(mut piece) = self.pull(set, fonts) {
+            let begun = pieces.len() > page.again;
+            match piece.what { What::Page => { if begun { break; } continue; } What::Space if !begun => continue, _ => {} }
+            // A page of a table begins with its head.
+            if let (What::Rows(band), true) = (&piece.what, pieces.is_empty()) {
+                if let Some(heads) = band.heads.as_ref().filter(|heads| high(heads) < room / 2) {
+                    for head in heads.iter() { used += head.high; before.push((notes.len(), self.told.len())); pieces.push(head.clone()); }
+                    page.again = pieces.len();
+                }
+            }
+            let (mut more, ids) = self.notes(set, &piece, fonts);
+            let had = (notes.len(), self.told.len());
+            let left = room - used - foot(&notes);
+            let apart = if notes.is_empty() && !more.is_empty() { APART } else { 0 };
+            if piece.high <= left && more.is_empty() || self.owed.is_empty() && piece.high + apart + high(&more) <= left {
+                used += piece.high;
+                before.push(had);
+                pieces.push(piece);
+                notes.append(&mut more);
+                self.tells(ids);
+                continue;
+            }
+            full = true;
+            // Of a long note the page has what it has room for.
+            let begins = more.first().map_or(0, |first| first.high) + more.get(1).map_or(0, |second| second.high);
+            if !more.is_empty() && self.owed.is_empty() && (high(&more) > room / 3 || !begun) && (piece.high + apart + begins <= left || !begun && piece.high <= left) {
+                used += piece.high;
+                pieces.push(piece);
+                self.tells(ids);
+                self.takes(more, room - used, &mut notes);
+                // They go on over leaf: what is there of them goes down to the page's end.
+                over = true;
+                break;
+            }
+            // Rows that are higher than a third of a page are parted, and so are those no page has room for.
+            if piece.high > room / 3 || !begun {
+                if let Some(rest) = parted(&mut piece, left) {
+                    self.held.push_front(rest);
+                    used += piece.high;
+                    let (more, ids) = self.notes(set, &piece, fonts);
+                    self.tells(ids);
+                    self.takes(more, room - used, &mut notes);
+                    before.push(had);
+                    pieces.push(piece);
+                    break;
+                }
+            }
+            // Nothing is too high for a page of its own, or for one after that of the notes that go on.
+            if !begun && notes.is_empty() { used += piece.high; before.push(had); pieces.push(piece); self.takes(more, room - used, &mut notes); self.tells(ids); over = true; } else { self.held.push_front(piece); }
+            break;
+        }
+        // What must stand with the next piece goes over leaf with it, unless that is all there is.
+        if full && !over {
+            if let Some(last) = (page.again..pieces.len()).rev().find(|&nth| !pieces[nth].holds) {
+                while pieces.len() > last + 1 { let had = before.pop().unwrap_or_default(); notes.truncate(had.0); self.untells(had.1); if let Some(piece) = pieces.pop() { self.held.push_front(piece); } }
+            }
+        }
+        while pieces.last().is_some_and(|piece| matches!(piece.what, What::Space)) { pieces.pop(); }
+        // A document without a word is one page.
+        if pieces.is_empty() && notes.is_empty() && self.number > 0 { return None; }
+        let mut y = 0;
+        page.pieces = pieces.into_iter().map(|piece| { let own = y; y += piece.high; (own, piece) }).collect();
+        if !notes.is_empty() {
+            let mut y = (room - high(&notes)).max(y);
+            page.line = Some(y - APART / 2);
+            page.notes = notes.into_iter().map(|piece| { let own = y; y += piece.high; (own, piece) }).collect();
+        }
+        self.number += 1;
+        Some(page)
+    }
+}

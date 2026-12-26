@@ -23,7 +23,7 @@ mod album;
 mod cache;
 #[path = "../gallery/src/clock.rs"]
 mod clock;
-#[path = "../gallery/src/exif.rs"]
+#[path = "../libmind/src/exif.rs"]
 mod exif;
 #[path = "../gallery/src/look.rs"]
 mod look;
@@ -31,15 +31,13 @@ mod look;
 mod names;
 #[path = "../rec/src/shelf.rs"]
 mod shelf;
-#[path = "../gallery/src/turn.rs"]
-mod turn;
 #[path = "../gallery/src/wire.rs"]
 mod wire;
 
 use album::{groups, File, Layout, Order, GAP, HEAD, TILE};
 use look::{paint, Look};
 use picture::{shrunk, Picture};
-use turn::Turn;
+use exif::Turn;
 use wire::Ask;
 
 fn data(name: &str) -> Vec<u8> { std::fs::read(format!("tests/data/images/{name}")).unwrap() }

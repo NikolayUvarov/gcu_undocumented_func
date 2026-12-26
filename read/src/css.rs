@@ -2,8 +2,9 @@
 //! raised or not shown, and where lines stand. A rule is found by the names, the classes and the id of an element and of
 //! those around it; a rule that asks for anything else is passed over, and so is every other property. The fonts a sheet
 //! brings are told too, for pages set in them (266-APP-0326). No system calls: tested on the host by tests/read_host.rs.
-use crate::book::{Align, Typeface};
+use crate::book::Align;
 use alloc::vec::Vec;
+use mind::faces::Typeface;
 
 /// Rules of all the sheets of a book, elements one of them asks for, and classes of an element, at most.
 const RULES: usize = 20_000;

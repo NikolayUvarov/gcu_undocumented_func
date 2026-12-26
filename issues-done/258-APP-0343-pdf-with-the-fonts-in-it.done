@@ -1,0 +1,62 @@
+# 258-APP-0343 — `write`: PDF with the fonts in it — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.4, MC-11.3, MC-11.5, MC-12.1, MC-12.3
+
+The sixth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0342](258-APP-0342-word-texts-both-ways.done).
+
+## Problem
+
+- A document that is to be read, sent or printed as it looks has to be a PDF file. `write` made web pages only.
+- The screen shows text in cells. There was no page: no margins, no fonts, no place where one page ends.
+
+## Plan
+
+- **Pages first, and by themselves:** a document set on sheets by code that knows nothing of PDF, so that the graphical view can use it.
+- **The file** has its fonts, of each only what is used, with the text every glyph stands for; the links, the list of headings and what each part is.
+- **Pictures** go in as their files have them where PDF allows that.
+- **What the file will not have** is told first, as for the other formats.
+- **It is written as it is made,** so that a long document needs little memory.
+
+## Acceptance criteria
+
+- [x] A file read back by `read`'s own code has the document's words in their order, every one of an element of the tree, none outside of the margins, whatever the document.
+- [x] qpdf, poppler, MuPDF and PDFium open the files and agree on their words.
+- [x] Pictures are the same dot by dot.
+- [x] What is lost is listed first, and can be refused.
+- [x] In the system a document is saved as PDF and opened in `read`, with its headings, its words and its last page.
+
+## Resolution
+
+- **`write/src/pages/`:** the page. **`write/src/pdf/`:** the file. How both work, what is in a file and what is not: [docs/write/pdf.md](../docs/write/pdf.md).
+- **`write`:** "A copy as PDF" in the menu File, and Shift+F4 with a name that ends in `.pdf`; the same now for `.html`. A copy leaves the document with its own file and its changes unsaved. The notice says how many pages there are.
+- **`libmind`** has what `read` and `gallery` had for themselves and `write` needs too: `letters`, `faces`, `hyphen`, `breaking` (setting a text in fonts) and `exif`. The glyphs of the fonts are no longer looked up twice.
+- **Two faults found by it:**
+  - `mind::png` showed the one clear colour of a grey or RGB picture (`tRNS`) as if it were not clear, so wallpapers, covers and `gallery` did;
+  - `read` compared a colour that a PDF's picture leaves out by its upper 8 bits only, when it has 16.
+- What was learned: [knowledge/60](../knowledge/60-pdf-files-written.md).
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:**
+  - `tests/write_pdf_host.rs`, new, 6 tests: sample documents; any document (400 random ones, 80 000 in a longer run), each read back; long ones; a file that cannot be written; what is told to be left out; every kind of PNG and BMP, and JPEGs with all eight turns.
+  - 4360 files made of the Markdown, `.docx` and `.odt` samples of the earlier tasks, checked with qpdf 12.4.4, poppler 24.02.0, MuPDF 1.28.7 and PDFium: no fault is left.
+  - `tests/image_host.rs` (14, one of them new), `write_screen_host` 18, `write_host` 18, `write_odt_host` 8, `write_docx_host` 12, `read_host` 43, `read_page_host` 15, `read_sheets_host` 13, `pdf_host` 8, `pdf_page_host` 14, `pdf_text_host` 5, `gallery_host` 15, `camera_host` 18, `effector_png_host` 6, `wm_host` 97, `fm_host` 36.
+- **In QEMU** (TCG, 4 CPUs):
+  - `write_pdf_check`, new: a letter with pictures, a table, a note and links saved and opened in `read`; the question about what is lost; a file that is there; a long text; then each file's list of objects checked on the host.
+  - `write`'s other checks: `write_check`, `write_kept_check`, `write_odt_check`, `write_docx_check`.
+  - The programs whose modules moved: `read_check`, `read_worker_check`, `read_book_check`, `read_epub_check`, `read_docx_check`, `read_fonts_check`, `read_page_check`, `read_sheets_check`, `read_words_check`, `gallery_check`, `gallery_reading_check`, `gallery_film_check`, `camera_app_check`. All passed.
+  - By hand, once: 3.3 MB of Markdown become 880 pages in 14 s, 28 MB of a `.docx` 6518 pages in 102 s. The same on the host: 1.1 s and 8.3 s.
+- **Built** for x86-64 and AArch64: `write`, `read`, `gallery`, `camera`, `wm`, and `init` and `clock`, which have no heap.
+
+**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; the files in Acrobat; paper; a real machine.
+
+**Known limits:**
+- The sheet is A4 with margins of our own. A document's own sheet, margins and fonts are not taken, and cannot be chosen.
+- Hebrew and Arabic words are set from left to right, which is wrong. That is told before the file is made.
+- A note's sign in the text does not lead to the note.
+- An interlaced PNG and JPEGs of more than 8 bits a colour are not put in; their words are.
+- While a long document is being saved, nothing on the screen says how far it is.
+- Not PDF/A, not PDF/UA.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [256-APP-0324](256-APP-0324-scalable-fonts-in-libmind.done), [266-APP-0325](266-APP-0325-read-sets-its-pages-in-fonts.done), [266-APP-0332](266-APP-0332-the-text-of-pdf-pages.done)

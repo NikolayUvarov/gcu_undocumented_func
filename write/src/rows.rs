@@ -1,10 +1,9 @@
 //! A document as rows of a text screen (258-APP-0339): paragraphs wrapped, what they stand in before them, tables with their
 //! lines, and where in the text each cell of the screen is. Rows are made for what is shown. No system calls: tested on the
 //! host by tests/write_screen_host.rs.
-use crate::containers::{begins, List};
+use crate::containers::{begins, List, Numbers};
 use crate::doc::*;
 use crate::settled::parts;
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -57,27 +56,6 @@ impl Row {
         let at = cells.iter().skip(x.saturating_sub(part.x)).find(|glyph| glyph.at != NOWHERE).map(|glyph| glyph.at as usize);
         Some((part.paragraph, at.unwrap_or(part.end)))
     }
-}
-
-/// The numbers of the items, which take the whole document to be known.
-#[derive(Default)]
-pub struct Numbers { items: BTreeMap<Id, u32>, /** The largest one of each list. */ lists: BTreeMap<Id, u32> }
-
-impl Numbers {
-    pub fn new(document: &Document) -> Self {
-        let mut numbers = Self::default();
-        let mut before: &[Frame] = &[];
-        for paragraph in &document.paragraphs {
-            for frame in &paragraph.within[shared(before, &paragraph.within)..] {
-                let Frame::Item(Item { list, item, from: Some(from), .. }) = frame else { continue };
-                let last = numbers.lists.entry(*list).and_modify(|last| *last = last.saturating_add(1)).or_insert(*from);
-                numbers.items.insert(*item, *last);
-            }
-            before = &paragraph.within;
-        }
-        numbers
-    }
-    pub fn of(&self, item: Id) -> Option<u32> { self.items.get(&item).copied() }
 }
 
 /// The words and the characters of a text.
@@ -226,7 +204,7 @@ impl Sheet<'_> {
                 Frame::Item(item) => (match List::of(&item) {
                     List::Bullets => String::from(["• ", "○ ", "■ "][self.document.paragraphs[nth].within[..depth].iter().filter(|frame| matches!(frame, Frame::Item(_))).count() % 3]),
                     List::Boxes => String::from(if item.ticked == Some(true) { "[x] " } else { "[ ] " }),
-                    List::Numbers => { let wide = self.numbers.lists.get(&item.list).map_or(1, |last| last.checked_ilog10().unwrap_or(0) as usize + 1); format!("{:>wide$}. ", self.numbers.of(item.item).unwrap_or(0)) }
+                    List::Numbers => { let wide = self.numbers.widest(item.list); format!("{:>wide$}. ", self.numbers.of(item.item).unwrap_or(0)) }
                 }, self.inks.head),
                 Frame::Note(id) => (match self.document.get(id) { Some(Thing::Note(name)) => format!("[{name}] "), _ => String::from("[] ") }, self.inks.link),
                 Frame::Cell(_) => continue,

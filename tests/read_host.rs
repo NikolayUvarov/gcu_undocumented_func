@@ -79,16 +79,20 @@ mod epub;
 mod fb2;
 #[path = "../read/src/find.rs"]
 mod find;
-#[path = "../read/src/letters.rs"]
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
 mod letters;
 #[allow(dead_code)]
-#[path = "../read/src/fonts.rs"]
-mod fonts;
+#[path = "../libmind/src/faces.rs"]
+mod faces;
+#[allow(dead_code)]
+#[path = "../libmind/src/breaking.rs"]
+mod breaking;
 #[path = "../read/src/flow.rs"]
 mod flow;
 #[path = "../read/src/formats.rs"]
 mod formats;
-#[path = "../read/src/hyphen.rs"]
+#[path = "../libmind/src/hyphen.rs"]
 mod hyphen;
 #[allow(dead_code)]
 #[path = "../read/src/keep.rs"]

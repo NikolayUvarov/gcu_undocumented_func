@@ -1,6 +1,6 @@
 //! How large a picture is shown and which part of it (267-APP-0281), and its pixels put there. No system calls: tested on
 //! the host by tests/gallery_host.rs.
-use crate::turn::Turn;
+use crate::exif::Turn;
 use alloc::vec::Vec;
 use crate::picture::shrunk;
 

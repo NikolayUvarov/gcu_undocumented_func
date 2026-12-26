@@ -3,7 +3,8 @@
 use crate::containers::whole;
 use crate::doc::*;
 use crate::editing::{Editor, Place};
-use crate::rows::{Inks, Laid, Numbers, Sheet};
+use crate::containers::Numbers;
+use crate::rows::{Inks, Laid, Sheet};
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;

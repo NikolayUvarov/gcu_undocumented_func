@@ -16,6 +16,29 @@ impl List {
     pub fn of(item: &Item) -> Self { if item.ticked.is_some() { List::Boxes } else if item.from.is_some() { List::Numbers } else { List::Bullets } }
 }
 
+/// The numbers of the items, which take the whole document to be known.
+#[derive(Default)]
+pub struct Numbers { items: BTreeMap<Id, u32>, /** The largest one of each list. */ lists: BTreeMap<Id, u32> }
+
+impl Numbers {
+    pub fn new(document: &Document) -> Self {
+        let mut numbers = Self::default();
+        let mut before: &[Frame] = &[];
+        for paragraph in &document.paragraphs {
+            for frame in &paragraph.within[shared(before, &paragraph.within)..] {
+                let Frame::Item(Item { list, item, from: Some(from), .. }) = frame else { continue };
+                let last = numbers.lists.entry(*list).and_modify(|last| *last = last.saturating_add(1)).or_insert(*from);
+                numbers.items.insert(*item, *last);
+            }
+            before = &paragraph.within;
+        }
+        numbers
+    }
+    pub fn of(&self, item: Id) -> Option<u32> { self.items.get(&item).copied() }
+    /// The figures of a list's largest number.
+    pub fn widest(&self, list: Id) -> usize { self.lists.get(&list).map_or(1, |last| last.checked_ilog10().unwrap_or(0) as usize + 1) }
+}
+
 /// Whether a paragraph is the first one of its container at `depth`.
 pub fn begins(paragraphs: &[Paragraph], nth: usize, depth: usize) -> bool { nth.checked_sub(1).is_none_or(|before| shared(&paragraphs[before].within, &paragraphs[nth].within) <= depth) }
 
