@@ -80,7 +80,17 @@ The rules are those of `.odt` files:
 - **A row in which all words and all ends were put in or taken out by one hand** gets `w:ins` or `w:del` of its own in `w:trPr`, so that
   Word and LibreOffice take it away as a whole.
 
-A new file has A4 pages, Calibri at 11 points, and styles under the names Word gives its own.
+**The paper** (258-APP-0354) is what `w:pgSz` and `w:pgMar` of a section say, the gutter added to the left margin:
+
+- A document here has one paper, and a file may have several sections. The one that most of the text is on counts, the first of them if
+  two have as much. Sizes within 0.3 mm of a named one are that one.
+- A section that says no size is on Letter, one that says no margins has an inch on all sides, as in LibreOffice. A paper that leaves no
+  room for text is not taken: the document is on A4 then.
+- **Another paper** is written into each section that had the old one: only the numbers that are others now, with `w:orient`, and without the
+  printer's number of the old size (`w:code`). Sections with other sheets, columns, headers and footers stay as they are.
+- A file without a section gets one at its end.
+
+A new file has the document's paper, Calibri at 11 points, and styles under the names Word gives its own.
 
 A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
 opened.

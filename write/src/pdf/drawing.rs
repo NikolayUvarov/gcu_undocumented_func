@@ -93,11 +93,11 @@ impl<'a, 'f> Drawing<'a, 'f> {
         for (nth, (y, piece)) in page.pieces.iter().enumerate() { self.piece(&mut to, sheet.left, sheet.top + y, piece, nth < page.again)?; }
         if let Some(y) = page.line { to.fill(sheet.left, sheet.top + y, sheet.wide() / 3, POINT / 2, BAR); }
         for (y, piece) in &page.notes { self.piece(&mut to, sheet.left, sheet.top + y, piece, false)?; }
-        if self.numbered {
+        if let Some(down) = sheet.number().filter(|_| self.numbered) {
             let (text, way) = (format!("{}", page.number), Way { size: NUMBER, ..Way::default() });
             let chars: Vec<char> = text.chars().collect();
             let wide = self.fonts.set(&chars, &|_| way).1;
-            self.words(&mut to, &chars, way, (sheet.width - wide) / 2, sheet.height - sheet.bottom / 2, None);
+            self.words(&mut to, &chars, way, (sheet.width - wide) / 2, down, None);
         }
         to.ends();
         let mut under = String::new();

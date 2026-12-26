@@ -8,6 +8,7 @@ use crate::doc::*;
 use crate::inline::{self, address, entity, Context};
 use crate::layers::{parted, steps, Layer, Step};
 use crate::settled::{apart, parts, settled, siblings, simple, Sibling, Sort};
+use crate::paper::Paper;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -100,8 +101,9 @@ impl<'a> Writer<'a> {
         let mut blocks = siblings(&of.paragraphs, 0..of.paragraphs.len(), 0);
         let matter = blocks.first().filter(|_| of.paragraphs[0].kind == Kind::Matter).cloned();
         if matter.is_some() { blocks.remove(0); }
-        let stays = of.own == self.source.own && of.recording == self.source.recording;
-        let ours = format!("write: {FORMAT}{}", if of.recording { " recording" } else { "" });
+        let stays = of.own == self.source.own && of.recording == self.source.recording && of.paper == self.source.paper;
+        let mut ours = format!("write: {FORMAT}{}", if of.recording { " recording" } else { "" });
+        if of.paper != Paper::default() { ours.push(' '); ours.push_str(&of.paper.said()); }
         let begins = self.source.blocks.first().map_or(0, |block| block.whole.start);
         for block in &blocks { if let Some(at) = self.whole(&block.range) { let nths = self.defined(&self.source.blocks[at].whole); self.said[nths].fill(true); } }
         match &matter {

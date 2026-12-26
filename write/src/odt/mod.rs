@@ -2,6 +2,7 @@
 //! calls: tested on the host by tests/write_odt_host.rs.
 mod blank;
 pub mod changes;
+mod layouts;
 pub mod package;
 mod reading;
 pub mod remarks;

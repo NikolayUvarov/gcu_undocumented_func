@@ -15,6 +15,7 @@ use crate::tables::Cells;
 use crate::view::View;
 use crate::kept::Keeping;
 use crate::paged::{Held, Size, CELL};
+use crate::paper::{millimetres, number, numbers, Paper, NAMED};
 use crate::pictures::{carried, led, Album, Part, Pictures};
 use crate::review::{Saying, Talk, Talks, REVIEW};
 use crate::settings::Settings;
@@ -56,7 +57,7 @@ const INSERT: [&str; 7] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  
 const WORDS: [&str; 10] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours", "All looks  F2", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 15] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Begins a page", "What the code is in"];
 const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual"];
-const VIEW: [&str; 14] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place"];
+const VIEW: [&str; 15] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place", "The paper and its margins"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "", "", "Save as", "Comment", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
 const HELP: [&str; 26] = [
@@ -93,7 +94,7 @@ const COLOURS: [(&str, [u8; 3]); 9] = [("Black", [0, 0, 0]), ("Grey", [0x80, 0x8
 const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Asked { SaveAs, WebPage, Paper, Link, Image, Table, Looks, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
+pub(crate) enum Asked { SaveAs, WebPage, Paper, /** The size of the sheet and its margins (258-APP-0354). */ Sheet, Link, Image, Table, Looks, Info, Find, Replace, /** What a comment says (258-APP-0346). */ Words(Saying), /** Who makes the changes that are recorded (258-APP-0348). */ Name }
 pub(crate) enum Dialog { Help, Form(Asked, Form), /** A word that is in no dictionary (258-APP-0345). */ Spelling(Misspelt, Going), Kinds(ListState), /** All that is said in a comment, and all comments (258-APP-0346). */ Talk(Talk), Comments(Vec<(Id, Place, String)>, ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
     /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
@@ -278,6 +279,7 @@ impl Screen {
         out += &format!(" UNDO={}/{}{}", done, undone, if self.editor.modified() { " CHANGED" } else { "" });
         out += &page;
         out += &self.talks_in_words();
+        if self.editor.document.paper != Paper::default() { out += &format!(" PAPER={} MARGINS={}", self.editor.document.paper.size("x"), self.editor.document.paper.sides(",")); }
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
         if self.menu.open { out += &format!(" MENU={}", ITEMS[self.menu.menu][self.menu.item]); }
         if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Talk(_) => " DIALOG=COMMENT", Dialog::Comments(..) => " DIALOG=COMMENTS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Left(..) => " DIALOG=LEFT", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED", Dialog::Spelling(..) => " DIALOG=SPELLING" }; }
@@ -478,8 +480,9 @@ impl Screen {
                 return Outcome::Redraw;
             }
             (6, 12) => { self.dialog = Some(Dialog::Help); return Outcome::Redraw; }
+            (6, 14) => return self.ask(Asked::Sheet),
             (7, item) => return self.review(item),
-            _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
+            _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } lines.push(format!("Paper: {}", self.editor.document.paper.told())); self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
         };
         self.told(done)
     }
@@ -531,6 +534,12 @@ impl Screen {
             Asked::SaveAs => Form::new("Save as").text("The file, .docx, .odt or .md; a copy, .pdf or .html:", &if self.file.path.is_empty() || self.borrowed() { own(files::end(self.file.format)) } else { self.file.path.clone() }),
             Asked::WebPage => Form::new("A copy as a web page").text("The file, .html:", &own(".html")),
             Asked::Paper => Form::new("A copy as PDF").text("The file, .pdf:", &own(".pdf")),
+            Asked::Sheet => {
+                let paper = editor.document.paper;
+                let names: Vec<String> = NAMED.iter().map(|(name, wide, high)| format!("{name}  {} x {}", millimetres(*wide), millimetres(*high))).chain([String::from("another one")]).collect();
+                let at = paper.name().and_then(|(name, _)| NAMED.iter().position(|(other, ..)| *other == name)).unwrap_or(NAMED.len());
+                Form::new("The paper and its margins").pick("Its size, mm", names, at).tick("On its side", paper.wide > paper.high).text("Another size, width x height in mm:", &paper.size(" x ")).text("Margins, mm: above, right, below, left; or one for all", &paper.sides(", "))
+            }
             Asked::Link => {
                 let (to, title) = editor.link().and_then(|(id, ..)| match editor.document.get(id) { Some(Thing::Link { to, title }) => Some((to.clone(), title.clone())), _ => None }).unwrap_or_default();
                 Form::new("Link").note(String::from("Without an address the link goes and its words stay")).text("Where it leads:", &to).text("A title, shown when it is pointed at:", &title)
@@ -596,6 +605,25 @@ impl Screen {
                 })
             }
             Asked::Info => self.editor.info(form.typed(0)),
+            Asked::Sheet => {
+                let was = self.editor.document.paper;
+                let mut paper = was;
+                if form.typed(2).trim() != was.size(" x ") {
+                    let Some(&[wide, high]) = numbers(form.typed(2)).as_deref() else { wrong!("a size is two numbers, as 210 x 297") };
+                    (paper.wide, paper.high) = (wide, high);
+                } else {
+                    if let Some(&(_, wide, high)) = NAMED.get(form.picked(0)) { (paper.wide, paper.high) = (wide, high); }
+                    if form.ticked(1) != (paper.wide > paper.high) { (paper.wide, paper.high) = (paper.high, paper.wide); }
+                }
+                // Two numbers are no margins: 15,5 is one of them.
+                let Some(margins) = Paper::margined(form.typed(3)).or_else(|| number(form.typed(3).trim()).map(|one| [one; 4])) else { wrong!("margins are four numbers, or one") };
+                paper.margins = margins;
+                let Some(paper) = paper.sound() else { wrong!("25.4 mm of text each way; no side over 1200 mm") };
+                let docx = self.editor.document.source.format == Format::Docx;
+                let done = self.editor.turned(paper, &|kept| if docx && kept.what == "section" { crate::docx::section::papered(&kept.file, &was, &paper) } else { None });
+                if paper != was { self.say(true, format!("The paper: {}", paper.told())); }
+                done
+            }
             Asked::Find | Asked::Replace => {
                 let to = usize::from(asked == Asked::Replace);
                 let query = Query { text: String::from(form.typed(0)), case: form.ticked(1 + to), words: form.ticked(2 + to), regular: form.ticked(3 + to) };

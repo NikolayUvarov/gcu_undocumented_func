@@ -12818,7 +12818,7 @@ def write_odt_check(args):
         try:
             said = keys(b"write data/their.odt\n", "[WRITE] READY ")
             # The file asks for changes to be recorded: whose they are is asked.
-            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 FILE=data/their.odt DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
@@ -12836,7 +12836,7 @@ def write_odt_check(args):
             screen = screen_text(vm)
             vm.serial(enter=False)
             for words in ("copy.md has no place for:", "headers and footers of pages"): assert any(canon(words) in line for line in screen), (words, screen)
-            keys(b"\r", " RECORDING FILE=data/their.odt SAID=A copy in copy.md: ")
+            keys(b"\r", " RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 FILE=data/their.odt SAID=A copy in copy.md: ")
             assert "The document itself is in their.odt" in vm.log
             keys(f4, "FILE=data/their.odt SAID=Saved ")
             # A file that is long to read: stopped by Esc over the document, which stays. A fast machine may be done before.
@@ -12950,7 +12950,7 @@ def write_docx_check(args):
             keys(f10, "[CALC] DONE")
             time.sleep(.5)
             said = keys(down + f4, "[WRITE] READY ", timeout=40)
-            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title, middle UNDO=0/0 COMMENTS=1 CHANGES=1 RECORDING PAPER=210x297 MARGINS=25.3,20.3,20.3,20.3 FILE=data/word/their.docx DIALOG=FORM SAID=A change was recorded in it: Alt+G shows it. What you do is recorded as changes. Kept, not shown: headers and footers of pages" in said, said
             keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
             time.sleep(.5)
             screen = screen_text(vm)
@@ -13007,12 +13007,12 @@ def write_docx_check(args):
         for name in ("new.docx", "again.docx"):
             ours = part(name)
             text, leads = (ours.read(name).decode() for name in ("word/document.xml", "word/_rels/document.xml.rels"))
-            assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and re.search("<w:b/>.*?</w:rPr><w:t>more</w:t>", text) and re.findall(r'<wp:extent cx="(\d+)" cy="(\d+)"', text) == [("1828800", "914400"), ("2969895", "1484947")] and 'Target="/word/media/pic.png"/>' in leads and ours.read("word/media/pic.png") == picture, (name, text, leads)
+            assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and re.search("<w:b/>.*?</w:rPr><w:t>more</w:t>", text) and re.findall(r'<wp:extent cx="(\d+)" cy="(\d+)"', text) == [("1828800", "914400"), ("2970000", "1485000")] and 'Target="/word/media/pic.png"/>' in leads and ours.read("word/media/pic.png") == picture, (name, text, leads)
         raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         assert b"![A square](plain-pictures/pic.png) and **more**, ![half](plain-pictures/pic.png){width=50%}" in raw("plain.md") and raw("plain-pictures/pic.png") == picture, raw("plain.md")
         ours = part("new.odt")
         text = ours.read("content.xml").decode()
-        assert ">more</text:span>" in text and re.findall(r'svg:width="([^"]+)" svg:height="([^"]+)"(?: style:rel-width="([^"]+)")?', text) == [("2.0000in", "1.0000in", ""), ("3.3466in", "1.6733in", "50%")] and 'xlink:href="Pictures/pic.png"' in text and ours.read("Pictures/pic.png") == picture, text
+        assert ">more</text:span>" in text and re.findall(r'svg:width="([^"]+)" svg:height="([^"]+)"(?: style:rel-width="([^"]+)")?', text) == [("2.0000in", "1.0000in", ""), ("3.2480in", "1.6240in", "50%")] and 'xlink:href="Pictures/pic.png"' in text and ours.read("Pictures/pic.png") == picture, text
     print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text saved as .docx and as .odt with its picture in them, that .odt as .docx (258-APP-0350), and as Markdown with the picture beside it (258-APP-0351), half as wide as the text in each where it was that (258-APP-0352); "
         f"one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
 
@@ -13144,6 +13144,96 @@ Words **of weight**, *leant*, a [link](other.htm) and a note[^1].
         ours = zipfile.ZipFile(io.BytesIO(raw("web/page.docx")))
         assert ours.testzip() is None and sorted(ours.read(name) for name in ours.namelist() if name.startswith("word/media/")) == sorted((beside, inside)) and b">of weight<" in ours.read("word/document.xml"), ours.namelist()
     print(f"PASS: write's web pages (258-APP-0353): one with a style sheet, a table, a note, a list and two pictures read by a worker and left as it was, saved as Markdown with its picture beside it and as .docx with both in it, one in Windows-1251 opened by a link of it, and one of {len(large) / 1e6:.1f} MB opened in {opened:.1f} s", flush=True)
+
+
+def write_paper_check(args):
+    """258-APP-0354: a document has its own paper in `write`: that of a `.docx` and an `.odt` file which LibreOffice wrote is
+    changed in the dialog and saved with everything else of the file as it was, and a Markdown text says its own in its first
+    lines. The pages on the screen and in a PDF file are as large."""
+    if not raw_tools():
+        print("SKIP: write's check of the paper needs mkfs.fat and mtools", flush=True)
+        return
+    theirs = {end: (ROOT / f"tests/data/write/libreoffice.{end}").read_bytes() for end in ("docx", "odt")}
+    text = b"# A card\n\n" + b"Words that go on. " * 90 + b"\n"
+    sheet, ground = b"\xff\xff\xff", b"\xc9\xcc\xd1"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-paper-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/a.docx": theirs["docx"], "data/a.odt": theirs["odt"], "data/card.md": text})
+        down, copy, over = b"\x1b[B", b"\x1b[14;2~", b"\x7f" * 40
+        paper = b"\x1b[20~" + b"\x1b[D" * 2 + down * 14 + b"\r"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        try:
+            keys(b"write data/a.docx\n", "MARGINS=25.3,20.3,20.3,20.3 FILE=data/a.docx", timeout=40)
+            keys(b"Eve\r", "SAID=Your changes and comments are Eve's from now on")
+            for name in ("a.docx", "a.odt"):
+                if name == "a.odt":
+                    keys(b"\x1bOR", "DIALOG=OPEN")
+                    keys(b"a.odt\r", "MARGINS=25.3,20.3,20.3,20.3 FILE=data/a.odt", timeout=40)
+                # The next size, A5, on its side, and one number for all margins; first one that leaves no room for text.
+                keys(paper, "DIALOG=FORM")
+                vm.send_bytes(b"\x1b[C" + down + b" " + down * 2 + over + b"70\r")
+                for _ in range(20):
+                    time.sleep(.3)
+                    said = screen_text(vm)
+                    if any(canon("25.4 mm of text each way") in line for line in said): break
+                else: raise AssertionError(said)
+                vm.serial(enter=False)
+                vm.collect(); vm.output = ""
+                keys(over + b"15,5\r", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 FILE=data/{name} SAID=Not recorded as a change. The paper: A5 on its side, ")
+                keys(b"\x1bOS", f"PAPER=210x148 MARGINS=15.5,15.5,15.5,15.5 FILE=data/{name} SAID=Saved ")
+            # A size of its own, seen as pages.
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"card.md\r", "PARAGRAPHS OF data/card.md")
+            keys(paper, "DIALOG=FORM")
+            keys(down * 2 + over + b"100 x 150" + down + over + b"10, 12, 20, 14\r", "CHANGED PAPER=100x150 MARGINS=10,12,20,14 FILE=data/card.md SAID=The paper: 100 ")
+            seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            rows = seen.rows(0, 16, 1272, 752)
+            vm.keep("write-paper", vm.screenshot())
+            left = (1272 - 378) // 2
+            assert rows[400][:(left - 3) * 3] == ground * (left - 3) and rows[400][(left + 381) * 3:] == ground * (1272 - left - 381), "a sheet of 100 mm on the desk"
+            assert rows[400][(left + 2) * 3:(left + 50) * 3] == sheet * 48 and rows[400][(left + 336) * 3:(left + 376) * 3] == sheet * 40, "its margins"
+            assert any(row[(left + 54) * 3:(left + 332) * 3] != sheet * 278 for row in rows[380:420]), "its text"
+            top = next(at for at, row in enumerate(rows) if row[(left + 180) * 3:][:3] == sheet)
+            foot = next(at for at in range(top, 752) if rows[at][(left + 180) * 3:][:3] == ground)
+            assert abs(foot - top - 567) < 5, f"a sheet of 150 mm, not {foot - top} points"
+            keys(b"\x1bOS", "SAID=Saved ")
+            keys(copy, "DIALOG=SAVEAS")
+            keys(over + b"card.pdf\r", "SAID=A copy in card.pdf: 2 pages, ")
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-paper.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert raw("card.md").startswith(b"---\nwrite: 2 paper=100x150 margins=10,12,20,14\n---\n\n# A card\n"), raw("card.md")[:80]
+        held = b"".join(zlib.decompress(body[1]) for body in re.finditer(rb"/Type/ObjStm[^\n]*?>>\s*stream\r?\n(.*?)\s*endstream", raw("card.pdf"), re.S))
+        box = re.search(rb"/MediaBox\[0 0 ([\d.]+) ([\d.]+)\]", held)
+        assert abs(float(box[1]) - 283.46) < .1 and abs(float(box[2]) - 425.2) < .1, box
+        # Another paper in every section or layout that had the old one, and nothing else.
+        for name, inside, size, sides in (
+                ("docx", "word/document.xml", r'<w:pgSz w:w="11906" w:h="8391" w:orient="landscape"/>', r'(?=[^>]*w:left="879")(?=[^>]*w:right="879")(?=[^>]*w:top="879")(?=[^>]*w:bottom="879")'),
+                ("odt", "styles.xml", None, None)):
+            before, after = (zipfile.ZipFile(io.BytesIO(file)) for file in (theirs[name], raw(f"a.{name}")))
+            parts = [part for part in before.namelist() if part != "Thumbnails/thumbnail.png"]
+            assert after.testzip() is None and sorted(parts) == sorted(after.namelist()), after.namelist()
+            for part in parts:
+                if part not in (inside, "content.xml", "meta.xml", "META-INF/manifest.xml") and not part.startswith("docProps/"): assert before.read(part) == after.read(part), part
+            old, new = (file.read(inside).decode() for file in (before, after))
+            if name == "docx":
+                assert new.count(size) == old.count("<w:sectPr>") == 3 and len(re.findall(r"<w:pgMar" + sides, new)) == 3, re.findall("<w:pg[SM][^>]*>", new)
+                away = lambda text: re.sub(r"<w:pg(Sz|Mar)[^>]*>", "", text[text.index("<w:body>"):])
+            else:
+                layout = re.search(r"<style:page-layout-properties[^>]*>", new)[0]
+                # Its width is what the height of an A5 sheet is, and stays; its header is in the margin above.
+                assert all(f' {word}"' in layout for word in ('fo:page-width="8.2701in', 'fo:page-height="148mm', 'style:print-orientation="landscape', 'fo:margin-top="10.5mm', 'fo:margin-bottom="15.5mm', 'fo:margin-left="15.5mm')), layout
+                away = lambda text: re.sub(r"<style:page-layout-properties[^>]*>", "", text)
+                assert len({(text := file.read("content.xml"))[text.index(b"<office:body>"):] for file in (before, after)}) == 1, "the text itself"
+            assert away(old) == away(new), "the rest of the file"
+    print("PASS: write's documents have their own paper: that of a .docx and an .odt file changed with the rest as it was, a size of its own in a Markdown text, on the screen's pages and in a PDF file")
 
 
 def write_pdf_check(args):
@@ -36572,6 +36662,7 @@ def main():
             write_odt_check(args)
             write_docx_check(args)
             write_web_check(args)
+            write_paper_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)

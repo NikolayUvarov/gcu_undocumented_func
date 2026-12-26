@@ -30,6 +30,7 @@ pub mod office;
 pub mod packed;
 pub mod paged;
 pub mod pages;
+pub mod paper;
 pub mod pdf;
 pub mod pictures;
 pub mod review;

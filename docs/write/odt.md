@@ -77,6 +77,17 @@ counted, so `write` does not show it either: what is in it belongs to the item b
 A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
 opened. The style stays with the paragraph.
 
+**The paper** (258-APP-0354) is that of the kind of pages (`style:master-page`) that the first paragraph is on, by its style or as `Standard`:
+the size and the margins of its `style:page-layout` in `styles.xml`. A first page of a kind that another one follows (`style:next-style-name`)
+is passed over, for the text goes on on the other. Kinds of pages that begin further on in the text are not looked at.
+
+- **A header or a footer takes room from the text:** it stands within the margins, and the text begins below it. `write` does not show
+  them, so what they take is a part of the margin above or below: their least height, or a line for each of
+  their paragraphs and the space beside it if that is more. A paragraph of two lines takes more, and the text would begin lower in LibreOffice.
+- **Another paper** is written into the layouts that had the old one. What a header takes is taken off the margin first. If the margin is
+  smaller than that, or the file has no layout, the list before the save says so.
+- `write` keeps 0.1 mm. A size or a margin that is the same after that keeps the file's own words, as `8.2701in`.
+
 ## 3. Pictures
 
 What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`), for `.odt` files and for `.docx` files alike:
@@ -95,8 +106,9 @@ What a document shows goes into its file (258-APP-0350, `write/src/pictures.rs`)
   512 KiB of a picture tell its size; if they do not, it has its width in hundredths.
 - **A picture whose width is not changed** keeps its frame as the file has it. Another width changes both sides, in the relation they
   have in the file, and leaves the rest of the frame.
-- **In a file of the other kind** it has the same part of the text's width, and so is larger or smaller where the sheet of that file
-  is. A picture that was cropped or stretched is whole there, in its own proportions.
+- **When the paper becomes another one** (258-APP-0354) it keeps its part of the text's width, so it grows or shrinks with the text. One that
+  says no width stays as large as its dots make it. Word and LibreOffice leave its size as it is.
+- **In a file of the other kind** it has the same part of the text's width. A picture that was cropped or stretched is whole there, in its own proportions.
 - **A photo whose camera was held otherwise** is decoded, turned and packed again (JPEG, quality 95): LibreOffice does not look at
   that note of a camera in a document.
 - **What stays an address:** a picture on the net, one that is not found, one of more than 32 MiB, or one that would make the file

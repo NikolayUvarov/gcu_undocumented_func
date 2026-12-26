@@ -38,6 +38,7 @@ Part of [258](../issues/258-wysiwyg-document-editor.md): its plan has HTML as a 
 - **Real pages:** 712 public pages and documentation, and 4214 made of this repository's texts by pandoc and by `write`: none breaks the reader, each is the same after another round, and the words are lxml's but for the numbers of notes and what styles hide.
 - **The other host tests** of `write`, `read`, `calc`, `edit` and `fm` pass, compiled as CI does.
 - **QEMU** (TCG, 4 CPUs): `write_web_check`: a page with a style sheet, a table, a note, a list, a form and two pictures is opened, saved as Markdown and as `.docx`, and is byte for byte as it was; its link leads to a page in Windows-1251; a page of 3.6 MB opens in 7.1 s.
+- **The other checks of `write`** in QEMU pass with this program (recording, changes, pages, unsaved text, PDF, `.odt`, `.docx`, spelling, comments, `write_check`), and so do `read_check`, `read_book_check`, `read_epub_check`, `read_page_check`, `read_fonts_check`, `calc_files_check`, `calc_text_check` and `edit_encodings_check`, whose programs share `mind::css` and Windows-1252.
 - **Built** for x86-64 and AArch64, `init` and `clock` too, which have no heap.
 
 **Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; a real machine.

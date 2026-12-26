@@ -63,11 +63,11 @@ impl Easel<'_, '_> {
         }
         for word in wrong { self.wave(word); }
         if let Some(y) = page.line { self.thin(sheet.left, sheet.top + y, sheet.wide() / 3, POINT / 2, self.paper.colour(BAR, None)); }
-        if numbered {
+        if let Some(down) = sheet.number().filter(|_| numbered) {
             let way = Way { size: NUMBER, ..Way::default() };
             let chars: Vec<char> = format!("{}", page.number).chars().collect();
             let wide = self.fonts.set(&chars, &|_| way).1;
-            self.words(&chars, way, (sheet.width - wide) / 2, sheet.height - sheet.bottom / 2);
+            self.words(&chars, way, (sheet.width - wide) / 2, down);
         }
     }
 

@@ -54,7 +54,7 @@ impl<'a> Paper<'a> {
     pub fn write(&self, name: &str, when: When, sink: &mut Sink) -> Result<(usize, u64), String> {
         let document = self.document;
         let size = |from: &str| self.size(from);
-        let set = Setting::new(document, Sheet::default(), &size);
+        let set = Setting::new(document, Sheet::of(&document.paper), &size);
         let load = |from: &str| document.source.picture(from, usize::MAX).or_else(|| (self.load)(from, usize::MAX));
         let places = places(document);
         let heads: Vec<(u8, String, usize)> = document.paragraphs.iter().enumerate().filter_map(|(nth, p)| match p.kind { Kind::Heading(level) => Some((level, crate::clip::words(document, p).replace('\n', " "), nth)), _ => None }).filter(|head| !head.1.trim().is_empty()).collect();

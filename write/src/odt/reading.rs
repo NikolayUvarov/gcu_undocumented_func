@@ -38,7 +38,9 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let named = usual(text(files.read("styles.xml")?.unwrap_or_default())?, &SPACES);
     let mut document = parsed(content, &named, &manifest, &|name| files.has(name))?;
     super::remarks::gather(&mut document);
-    document.widened(&files, super::styles::width(&named), stated);
+    document.paper = super::layouts::most(&document.source.text, &named).unwrap_or_default();
+    document.source.paper = document.paper;
+    document.widened(&files, document.paper.text(), stated);
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
 }

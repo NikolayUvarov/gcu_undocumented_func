@@ -3,7 +3,8 @@
 //! else then is written with less of the file's own.
 use super::blank::{self, SPACES};
 use super::package::packed;
-use super::styles::{inches, width, Dress, Family, Level, Parts, Styles};
+use super::layouts::papered;
+use super::styles::{inches, Dress, Family, Level, Parts, Styles};
 use super::remarks::gather;
 use super::changes::{fits, folded, linked, named as names_in, regions, Folded, Taken};
 use super::{placed, reading};
@@ -12,6 +13,7 @@ use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, first, put, spaced, text as written, usual, value, Attributes};
 use crate::office::{fitted_beside, heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG};
+use crate::paper::Paper;
 use crate::pictures::{Heads, Load, Pictures, Sizes, ROOMLESS};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -39,6 +41,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
         Some(old) => (document.source.text.as_str(), old.read("styles.xml")?.and_then(|bytes| String::from_utf8(bytes).ok()).map(|text| usual(text, &SPACES)).unwrap_or_else(|| blank::STYLES.into())),
         None => (blank::CONTENT, blank::STYLES.into()),
     };
+    let (named, missing) = papered(named, &if ours { document.source.paper } else { Paper::default() }, &document.paper);
     let manifest = old.as_ref().map(|old| old.read("META-INF/manifest.xml")).transpose()?.flatten().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default();
     let there: BTreeSet<String> = old.iter().flat_map(|old| old.archive.entries()).map(|entry| entry.name.into()).collect();
     let pictures = Pictures::of(document, Format::Odt, "Pictures/", &there, &|id, from| document.originals.get(&id).is_some_and(|raw| matches!(reading::image(raw, &|name| there.contains(name)), Some(Thing::Image { from: old, .. }) if old == from)), load);
@@ -46,7 +49,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     let mut fitted = fitted_beside(document, Format::Odt, &BTreeSet::new(), &pictures.names);
     let has = |name: &str| there.contains(name) || pictures.has(name);
     let heads = Heads::new(old.as_ref());
-    let sizes = Sizes { put: &pictures, heads: &heads, load, text: width(&named) };
+    let sizes = Sizes { put: &pictures, heads: &heads, load, text: document.paper.text(), turned: document.paper.text() != document.source.paper.text() };
     let mut styles = Styles::default();
     styles.read(&named, false);
     styles.read(content, true);
@@ -96,6 +99,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, load: Lo
     };
     let mut left = fitted.left;
     if text.len() > LARGEST { leave(&mut left, LONG); }
+    if let Some(what) = missing { leave(&mut left, what); }
     if ours {
         let raw: BTreeSet<usize> = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).collect();
         let there: BTreeSet<usize> = document.paragraphs.iter().filter_map(|p| p.origin.map(|origin| origin.block)).collect();
@@ -736,7 +740,7 @@ impl<'a> Writer<'a> {
             if let Some(tag) = frame { own = told(raw[tag.tag.clone()].trim_start_matches("<draw:frame").trim_end_matches('>')); }
             if let (Some(old), Some(found)) = (reading::image(raw, self.has), find(raw, "draw:image")) {
                 if matches!(&old, Thing::Image { from: old, .. } if old == from) {
-                    same = self.sizes.part(reading::stated(raw), from) == width;
+                    same = self.sizes.part(reading::stated(raw), from) == width && !(width > 0 && self.sizes.turned);
                     if same && old == *image { self.out.push_str(raw); return; }
                     inside.push_str(&raw[found.whole]);
                 }

@@ -30,10 +30,10 @@ pub fn spaces(strict: bool) -> &'static Spaces { if strict { &SPACES[9..14] } el
 pub struct Names { pub main: String, pub styles: String, pub numbering: String, pub settings: String, pub notes: [String; 2], pub remarks: [String; 4] }
 
 /// The parts beside the text; one that is not there is empty. `parts`: where the text, its footnotes and its endnotes are, which
-/// stand one after another; `strict`: the names are those of the standard's strict form; `width`: that of the text, in twentieths
-/// of a point; `all`: the names of all parts.
+/// stand one after another; `strict`: the names are those of the standard's strict form; `all`: the
+/// names of all parts.
 #[derive(Clone, Debug, Default)]
-pub struct Texts { pub names: Names, pub parts: [Range<usize>; 3], pub styles: String, pub numbering: String, pub settings: String, pub relations: [String; 3], pub remarks: Parts, pub strict: bool, pub width: u32, pub all: BTreeSet<String> }
+pub struct Texts { pub names: Names, pub parts: [Range<usize>; 3], pub styles: String, pub numbering: String, pub settings: String, pub relations: [String; 3], pub remarks: Parts, pub strict: bool, pub all: BTreeSet<String> }
 
 /// Programs a file has of its own.
 pub fn program(name: &str) -> bool { let name = name.rsplit('/').next().unwrap_or(name); name.starts_with("vba") && (name.ends_with(".bin") || name.ends_with(".xml")) }
@@ -68,15 +68,6 @@ pub fn relations(xml: &str, part: &str) -> Relations {
     all
 }
 
-/// The width of the text on its pages, by what is said of the last section.
-fn width(text: &str) -> u32 {
-    let last = |name: &str| text.rfind(name).and_then(|at| first(&text[at..]));
-    let number = |tag: &mind::xml::Tag, name: &str| said(tag, name).and_then(|number| number.parse::<u32>().ok());
-    let whole = last("<w:pgSz").and_then(|tag| number(&tag, "w")).unwrap_or(11906);
-    let sides = last("<w:pgMar").map_or(2880, |tag| number(&tag, "left").unwrap_or(1440).saturating_add(number(&tag, "right").unwrap_or(1440)));
-    whole.saturating_sub(sides).clamp(1000, 40_000)
-}
-
 impl Texts {
     /// The text itself and what is beside it.
     pub fn read(files: &Files) -> Result<(String, Texts), &'static str> {
@@ -105,7 +96,7 @@ impl Texts {
     /// What a new file has.
     pub fn blank() -> Texts {
         let of = |name: &str| format!("word/{name}.xml");
-        Texts { names: Names { main: of("document"), styles: of("styles"), settings: of("settings"), ..Names::default() }, styles: blank::STYLES.into(), settings: blank::SETTINGS.into(), relations: [blank::RELATIONS.into(), String::new(), String::new()], width: width(blank::TAIL), ..Texts::default() }
+        Texts { names: Names { main: of("document"), styles: of("styles"), settings: of("settings"), ..Names::default() }, styles: blank::STYLES.into(), settings: blank::SETTINGS.into(), relations: [blank::RELATIONS.into(), String::new(), String::new()], ..Texts::default() }
     }
     fn named(files: &Files) -> Result<Names, &'static str> {
         let root = relations(&part(files, "_rels/.rels")?, "");
@@ -122,7 +113,7 @@ impl Texts {
         let of = |name: &str| if name.is_empty() { Ok(String::new()) } else { part(files, &related(name)) };
         let relations = [of(&names.main)?, of(&names.notes[0])?, of(&names.notes[1])?];
         let read = |name: &str| part(files, name).map(|text| usual(text, &SPACES));
-        Ok(Texts { styles: read(&names.styles)?, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, width: width(&content[parts[0].clone()]), all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
+        Ok(Texts { styles: read(&names.styles)?, numbering: read(&names.numbering)?, settings: read(&names.settings).unwrap_or_default(), remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
     }
 
     /// Whether changes are to be recorded.

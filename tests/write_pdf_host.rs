@@ -77,6 +77,8 @@ mod clip;
 mod comments;
 #[path = "../write/src/containers.rs"]
 mod containers;
+#[path = "../write/src/paper.rs"]
+mod paper;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]
@@ -112,7 +114,7 @@ mod office;
 #[path = "../write/src/pages/mod.rs"]
 mod pages;
 #[path = "../write/src/pdf/mod.rs"]
-mod paper;
+mod printed;
 #[path = "../read/src/pdf/mod.rs"]
 mod pdf;
 #[path = "write_random.rs"]
@@ -141,8 +143,8 @@ fn beside(path: &str) -> impl Fn(&str, usize) -> Option<Vec<u8>> {
     move |from: &str, most: usize| std::fs::read(dir.join(from)).ok().map(|mut bytes| { bytes.truncate(most); bytes })
 }
 /// The file made of a document, how many pages it has, and what is not in it.
-fn made(document: &Document, load: paper::Load) -> (Vec<u8>, usize, Left) {
-    let paper = paper::Paper::new(document, load);
+fn made(document: &Document, load: printed::Load) -> (Vec<u8>, usize, Left) {
+    let paper = printed::Paper::new(document, load);
     let mut out = Vec::new();
     let (pages, bytes) = paper.write("sample", Some(((2026, 12, 26), 3661)), &mut |part| { out.extend_from_slice(part); Ok(()) }).unwrap();
     assert_eq!(bytes, out.len() as u64);
@@ -150,8 +152,8 @@ fn made(document: &Document, load: paper::Load) -> (Vec<u8>, usize, Left) {
 }
 
 /// The words that pages show of a document, a paragraph a line, without the signs of items and notes.
-fn words_of(document: &Document, load: paper::Load) -> String {
-    let paper = paper::Paper::new(document, load);
+fn words_of(document: &Document, load: printed::Load) -> String {
+    let paper = printed::Paper::new(document, load);
     let size = |from: &str| paper.size(from);
     let set = pages::Setting::new(document, pages::Sheet::default(), &size);
     let mut out = String::new();
@@ -366,8 +368,9 @@ fn unlike(document: &Document) -> Option<String> {
     let bare = |text: &str| text.chars().filter(|&c| !c.is_whitespace() && !shape::unseen(c)).collect::<String>();
     let (words, wanted) = (bare(&told.said), bare(&words_of(document, &cat)));
     if words != wanted { return Some(format!("{words:?}, not {wanted:?}")); }
-    let sheet = pages::Sheet::default();
+    let sheet = pages::Sheet::of(&document.paper);
     let point = |n: i32| n as f32 / pages::POINT as f32;
+    if let Some(page) = told.book.pages.iter().find(|page| { let (wide, high) = page.size(); (wide as f32 - point(sheet.width)).abs() > 0.01 || (high as f32 - point(sheet.height)).abs() > 0.01 }) { return Some(format!("a sheet of {:?} points on {:?}", page.size(), document.paper)); }
     // A list or a table in one of several columns may be left with less room than a letter takes.
     let deep = document.paragraphs.iter().any(|p| p.within.iter().position(|frame| matches!(frame, Frame::Cell(_))).is_some_and(|at| at + 1 < p.within.len()));
     for (nth, page) in told.book.pages.iter().enumerate() {
@@ -376,7 +379,7 @@ fn unlike(document: &Document) -> Option<String> {
             let (left, right) = (point(sheet.left) - 0.1, point(sheet.width - sheet.right) + if deep { 12.0 } else { 2.5 });
             // A letter at a line's end stands a little nearer to the space after it than its width says; that of a mark over a
             // letter is not its own.
-            if !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < point(sheet.top) - 1.0 || y > point(sheet.height) - 20.0) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
+            if !letter.c.is_whitespace() && !matches!(letter.c, '\u{300}'..='\u{36F}') && (x < left || end > right || y < point(sheet.top) - 1.0 || y > point(sheet.number().unwrap_or(sheet.height - sheet.bottom)) + 0.1) { return Some(format!("{:?} on page {} at {x}..{end}, {y}", letter.c, nth + 1)); }
         }
     }
     None
@@ -385,11 +388,12 @@ fn unlike(document: &Document) -> Option<String> {
 /// Documents of dice become pages that have all of their words in their order, and nothing outside of the margins.
 #[test]
 fn any_document_becomes_pages() {
-    for seed in 0..random::rounds(400) {
+    // The last two: a row with a large picture below its table's head, and one in a note that goes on over leaf.
+    for seed in (0..random::rounds(400)).chain([2982, 4137]) {
         let document = random::any(seed);
         if let Some(why) = wrong(&document) {
             let least = random::least(document, |document| wrong(document).is_some());
-            panic!("{seed}: {why}\n{}\n{:?}", random::all(&least).join("\n"), wrong(&least));
+            panic!("{seed}: {why} on {}\n{}\n{:?}", least.paper.told(), random::all(&least).join("\n"), wrong(&least));
         }
     }
 }
@@ -457,7 +461,7 @@ fn a_long_document_goes_over_pages() {
 #[test]
 fn a_file_that_cannot_be_written() {
     let (document, _) = files::read(ALL.as_bytes()).unwrap();
-    let paper = paper::Paper::new(&document, &|_, _| Some(CAT.to_vec()));
+    let paper = printed::Paper::new(&document, &|_, _| Some(CAT.to_vec()));
     let (_, whole) = paper.write("sample", None, &mut |_| Ok(())).unwrap();
     for most in [0, 1, 100, whole / 2, whole - 1] {
         let mut had = 0;
@@ -466,7 +470,7 @@ fn a_file_that_cannot_be_written() {
     }
     // One picture that is gone since it was seen first.
     let load = |_: &str, most: usize| (most < usize::MAX).then(|| CAT.to_vec());
-    let paper = paper::Paper::new(&document, &load);
+    let paper = printed::Paper::new(&document, &load);
     let gone = paper.write("sample", None, &mut |_| Ok(())).unwrap_err();
     assert!(gone.starts_with("p.png cannot be read"), "{gone}");
 }

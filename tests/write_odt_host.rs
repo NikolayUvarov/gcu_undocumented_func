@@ -58,6 +58,8 @@ mod clip;
 mod comments;
 #[path = "../write/src/containers.rs"]
 mod containers;
+#[path = "../write/src/paper.rs"]
+mod paper;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]

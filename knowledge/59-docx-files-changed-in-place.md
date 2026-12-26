@@ -21,6 +21,17 @@ What [258-APP-0342](../issues-done/258-APP-0342-word-texts-both-ways.done) learn
 - **Two lists in one place are one list** if they have the same `w:numId`. A new list needs a new `w:num`, with `w:startOverride` if it shares its scheme.
 - **What a paragraph is** follows from the style's name, not its identifier. A German file says `berschrift1` and `heading 1`. New styles therefore have the names of Word's own (`w:name`, 17.7.4.9).
 
+## Sheets and sections
+
+In 1973 files that could be read, and in LibreOffice 24.2.7's PDF files of them (2026-12-26, [258-APP-0354](../issues-done/258-APP-0354-the-documents-own-paper.done)):
+
+- **1767 files have one section, 36 none, 170 more than one.** 68 have sheets of different sizes or margins, and in 64 of those the first is not the last. So neither end of the file tells what a document is on. The paper that most of its text is on, counted by letters, is what one would call its own; counted by paragraphs it was another one in 17 files.
+- **Sizes:** A4 in 827, Letter in 677, A6 on its side in 133. **Margins:** 25.4 mm on all sides in 514, 25 mm in 410, 20 mm in 193. 11 sections have no `w:pgSz`, 16 no `w:pgMar`. **LibreOffice takes Letter and an inch then,** also where there is no section at all: so are its pages of 36 files that name no size.
+- **6 sections have a gutter** (`w:gutter`), which is added to the left margin. **5 have a margin below nothing:** as wide as it says, but a high header does not move the text down from there (17.6.11).
+- **A4 is 11906 × 16838 twentieths of a point,** and 11907, 11909 and 11900 were met for it.
+- **`w:orient` is only what a printer is told.** The width and the height are those of the sheet as it is seen. `w:code`, a printer's number of the size, is wrong once the size is another one.
+- **Checked:** the paper read is the size of LibreOffice's pages in 396 of 399 files, one for each paper and up to three; the other three have sheets of several sizes. Of 1971 files changed to 200 × 260 mm, 1969 have nothing that the schema refuses and did not refuse before; in the other two the order of a section's parts was wrong already. In 271 of 282 of these LibreOffice has such pages alone, in the other 11 those of the sections with another sheet too.
+
 ## Comments
 
 In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done)):

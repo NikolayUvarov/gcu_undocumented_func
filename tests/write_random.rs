@@ -1,5 +1,6 @@
 //! Documents made of dice, and what the host tests of `write` ask of documents (tests/write_host.rs, write_odt_host.rs, write_docx_host.rs).
 use crate::doc::*;
+use crate::paper::{Paper, NAMED};
 
 /// Numbers that come out the same each time.
 pub struct Dice(pub u64);
@@ -149,11 +150,22 @@ pub fn commented(dice: &mut Dice, document: &mut Document) {
     }
 }
 
+/// Paper of any size with any margins.
+pub fn sheet(seed: u64) -> Paper {
+    let mut dice = Dice(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) | 1);
+    let (_, wide, high) = NAMED[dice.roll(NAMED.len())];
+    let mut paper = Paper { wide, high, margins: [0; 4].map(|_| dice.roll(500) as u16) };
+    if dice.roll(3) == 0 { paper.margins = [dice.roll(400) as u16; 4]; }
+    match dice.roll(4) { 0 => (paper.wide, paper.high) = (high, wide), 1 => (paper.wide, paper.high) = (1300 + dice.roll(9000) as u16, 1300 + dice.roll(9000) as u16), _ => {} }
+    paper.sound().unwrap_or_default()
+}
+
 /// A document of dice, with what only such files have.
 pub fn any(seed: u64) -> Document {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let own = seed % 4 != 0;
     let mut document = Document { own, recording: seed % 5 == 0, ..Document::default() };
+    if own && seed % 7 == 0 { document.paper = sheet(seed); }
     let notes: Vec<Id> = (0..dice.roll(3)).map(|nth| document.thing(Thing::Note(format!("n{nth}")))).collect();
     grown(&mut dice, &mut document, &[], own, &notes, 0);
     for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], own, &notes, 1); }

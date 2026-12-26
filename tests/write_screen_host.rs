@@ -102,6 +102,8 @@ mod containers;
 #[path = "../write/src/desk/mod.rs"]
 #[allow(unused_imports)]
 mod desk;
+#[path = "../write/src/paper.rs"]
+mod paper;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/pictures.rs"]
@@ -160,6 +162,8 @@ mod talks;
 mod reviews;
 #[path = "write_pictured.rs"]
 mod pictured;
+#[path = "write_papers.rs"]
+mod papers;
 #[path = "write_random.rs"]
 mod random;
 #[path = "../write/src/tables.rs"]
@@ -190,7 +194,7 @@ fn open(text: &str) -> Screen {
 /// A file as the program opens it.
 fn opens(screen: &mut Screen, bytes: &[u8], path: &str) {
     let (mut document, charset) = files::read_named(bytes, files::Named::of(path)).unwrap();
-    if document.source.format == Format::Odt { document.source.package = bytes.to_vec(); }
+    if document.source.format != Format::Markdown { document.source.package = bytes.to_vec(); }
     let said = files::told(&document, charset);
     screen.opened(document.clone(), File { path: path.into(), format: document.source.format, ..File::default() }, said);
 }
@@ -1538,7 +1542,7 @@ fn what_a_file_does_not_hold_is_told_of() {
     assert!(s.status().contains("DIALOG=LEFT"));
     assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:b.md".into(), sure: false });
     let text = std::str::from_utf8(s.bytes()).unwrap().to_string();
-    assert!(text.starts_with("---\nwrite: 2 recording\n---\n\n{.title}\nA sample\n\n# The first part\n\n[New ]{.insertion author=\"Eve\"}Words, "), "{text}");
+    assert!(text.starts_with("---\nwrite: 2 recording paper=A4 margins=25.3,20.3,20.3,20.3\n---\n\n{.title}\nA sample\n\n# The first part\n\n[New ]{.insertion author=\"Eve\"}Words, "), "{text}");
     assert!(text.contains("and a field: 1/2/26.") && !text.contains(OBJECT));
     s.saved(Ok(text.len()));
     assert!(s.status().ends_with(&format!("FILE=ram:a.odt SAID=A copy in b.md: {} bytes. The document itself is in a.odt", text.len())), "{}", s.status());

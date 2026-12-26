@@ -173,7 +173,7 @@ impl Document {
 
 /// How large the pictures in a file that is written are: those that go into it, those of the file it came from, and those beside it.
 #[derive(Clone, Copy)]
-pub struct Sizes<'a> { pub put: &'a Pictures, pub heads: &'a Heads<'a>, pub load: Load<'a>, /** The text's width, in inches. */ pub text: f32 }
+pub struct Sizes<'a> { pub put: &'a Pictures, pub heads: &'a Heads<'a>, pub load: Load<'a>, /** The text's width, in inches. */ pub text: f32, /** The file the document came from has another one. */ pub turned: bool }
 impl Sizes<'_> {
     fn of(&self, from: &str) -> Option<(u32, u32)> { self.put.sizes.get(from).copied().or_else(|| self.heads.size(from)).or_else(|| if away(from) { None } else { size(&(self.load)(from, HEAD)?) }) }
     /// The width that a document that was read has for what its file says.

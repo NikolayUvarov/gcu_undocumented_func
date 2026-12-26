@@ -2,12 +2,13 @@
 //! so that what was not saved comes back as it was. No system calls: tested on the host by tests/write_host.rs.
 use crate::doc::*;
 use crate::editing::Place;
+use crate::paper::Paper;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 5;
+pub const FORM: u32 = 6;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -15,10 +16,13 @@ pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u6
 fn align(align: Align) -> u8 { match align { Align::Own => 0, Align::Left => 1, Align::Centre => 2, Align::Right => 3, Align::Both => 4 } }
 fn aligned(n: u8) -> Option<Align> { [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both].get(usize::from(n)).copied() }
 
+pub(crate) fn papered(out: &mut Vec<u8>, paper: &Paper) { for n in [paper.wide, paper.high].into_iter().chain(paper.margins) { number(out, u64::from(n)); } }
+
 /// The document and where the cursor is.
 pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
     let mut out = Vec::with_capacity(document.paragraphs.iter().map(|p| p.rich.text.len() + 24).sum());
     out.push(u8::from(document.own) | u8::from(document.recording) << 1);
+    papered(&mut out, &document.paper);
     for n in [document.last as usize, cursor.paragraph, cursor.at, document.things.len()] { number(&mut out, n as u64); }
     for thing in &document.things {
         match thing {
@@ -91,6 +95,7 @@ impl<'a> Reader<'a> {
     pub fn small<T: TryFrom<u64>>(&mut self) -> Option<T> { T::try_from(self.number()?).ok() }
     // How many of something there are, of which each takes so many bytes at least.
     pub fn count(&mut self, bytes: usize) -> Option<usize> { self.small().filter(|count| *count <= self.bytes.len() / bytes) }
+    pub fn paper(&mut self) -> Option<Paper> { Paper { wide: self.small()?, high: self.small()?, margins: [self.small()?, self.small()?, self.small()?, self.small()?] }.sound() }
     pub fn text(&mut self) -> Option<String> {
         let len = self.count(1)?;
         let (text, rest) = self.bytes.split_at(len);
@@ -106,6 +111,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
     let mut from = Reader { bytes };
     let first = from.byte().filter(|&first| first < 4)?;
     let (own, recording) = (first & 1 > 0, first & 2 > 0);
+    let paper = from.paper()?;
     let (last, cursor, count) = (from.small()?, Place { paragraph: from.small()?, at: from.small()? }, from.count(2)?);
     let mut things = Vec::with_capacity(count);
     for _ in 0..count {
@@ -173,5 +179,5 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
         paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, info, origin, face, end });
     }
     if !from.bytes.is_empty() || !paragraphs.get(cursor.paragraph).is_some_and(|p: &Paragraph| p.text().is_char_boundary(cursor.at)) { return None; }
-    Some((Document { paragraphs, things, own, recording, last, containers, originals, comments, ..Document::default() }, cursor))
+    Some((Document { paragraphs, things, own, recording, paper, last, containers, originals, comments, ..Document::default() }, cursor))
 }

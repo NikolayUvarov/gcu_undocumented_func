@@ -68,16 +68,16 @@ impl Fitted {
 
 /// What is told of only once for each container.
 #[derive(Default)]
-struct Tells<'a> { to: Format, names: Option<&'a BTreeMap<Id, String>>, left: Left, met: BTreeSet<(&'static str, Id)>, widths: BTreeMap<Id, u8> }
+struct Tells<'a> { to: Format, /** The document came from such a file. */ ours: bool, names: Option<&'a BTreeMap<Id, String>>, left: Left, met: BTreeSet<(&'static str, Id)>, widths: BTreeMap<Id, u8> }
 impl Tells<'_> { fn once(&mut self, what: &'static str, id: Id) { if self.met.insert((what, id)) { leave(&mut self.left, what); } } }
 
 /// `to`: the kind of file.
 pub fn fitted(document: &Document, to: Format) -> Fitted { fitted_beside(document, to, &BTreeSet::new(), &BTreeMap::new()) }
 /// `taken`: the names of all comments the file has; `names`: those of the pictures it gets, by the things they are.
 pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, names: &BTreeMap<Id, String>) -> Fitted {
-    let mut told = Tells { to, names: Some(names), ..Tells::default() };
     let ours = document.source.format == to;
-    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, ..Document::default() };
+    let mut told = Tells { to, ours, names: Some(names), ..Tells::default() };
+    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, containers: document.containers.clone(), originals: document.originals.clone(), comments: document.comments.clone(), recording: document.recording, paper: document.paper, ..Document::default() };
     if !ours {
         other = other.loosened(false);
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }
@@ -89,9 +89,16 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>, 
     let said = remarks(document, &mut other, &mut told, taken);
     // What the file itself has without its end stays so while nobody changes it.
     let along = |pair: &[Option<(usize, usize)>]| matches!(pair, [Some(a), Some(b)] if a < b);
-    let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block, origin.nth))).collect::<Vec<_>>().windows(2).all(along) && intact(&other.paragraphs, &document.source.blocks, to).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
+    // Among other margins a picture has another part of the text's width than its file says.
+    let turned = ours && document.paper.text() != document.source.paper.text();
+    let intact = |other: &Document| {
+        let mut all = intact(&other.paragraphs, &document.source.blocks, to);
+        if turned { for paragraph in &other.paragraphs { if let Some(origin) = paragraph.origin { if paragraph.rich.runs.iter().any(|run| matches!(other.get(run.look.object), Some(Thing::Image { .. }))) { all.remove(&origin.block); } } } }
+        all
+    };
+    let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block, origin.nth))).collect::<Vec<_>>().windows(2).all(along) && intact(&other).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
     if to == Format::Docx && !whole { fields(&mut other, &mut told); sections(&mut other, &mut told); pages(&mut other); }
-    let mut intact = if ours { intact(&other.paragraphs, &document.source.blocks, to) } else { BTreeSet::new() };
+    let mut intact = if ours { intact(&other) } else { BTreeSet::new() };
     if to == Format::Odt { crate::odt::changes::linked(&document.source.blocks, other.paragraphs.iter().filter(|p| noted(p).is_none()), &mut intact); }
     let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block));
     if to == Format::Odt { sections(&mut other, &mut told); }
@@ -343,7 +350,9 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                     }
                     Some(Thing::Image { from, words, title, .. }) => {
                         let name = told.names.and_then(|names| names.get(&look.object));
-                        let (from, mut words, mut title) = (name.map_or_else(|| address(from), String::clone), clean(words), clean(title));
+                        // A name that the file itself has stays as it is there, with its spaces.
+                        let from = if let Some(name) = name { name.clone() } else if told.ours && document.originals.contains_key(&look.object) && from.chars().all(sayable) { from.clone() } else { address(from) };
+                        let (mut words, mut title) = (clean(words), clean(title));
                         // Words of a picture that has only a title are that title there.
                         if docx && words.is_empty() { core::mem::swap(&mut words, &mut title); }
                         let image = Thing::Image { from: if docx && name.is_none() && !document.originals.contains_key(&look.object) { plain(&from) } else { from }, words, title, width: 0 };

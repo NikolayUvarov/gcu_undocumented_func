@@ -3,6 +3,7 @@
 use crate::attributes::{self, Attributes};
 use crate::doc::*;
 use crate::inline::{self, blank, folded, Context};
+use crate::paper::Paper;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -470,22 +471,40 @@ fn columns(line: &str) -> Option<Vec<Align>> {
     }).collect()
 }
 
-/// The lines a file begins with that say what it is, and what follows them; the version, if they are of our own format, and
-/// whether changes are recorded.
-fn matter(text: &str) -> Option<(usize, Option<(u32, bool)>)> {
+/// What a file of our own format says of itself: its version, whether changes are recorded, and its paper.
+#[derive(Clone, Copy, Default)]
+struct Own { version: u32, recording: bool, paper: Paper }
+fn own(line: &str) -> Option<Own> {
+    let mut words = line.split_ascii_whitespace();
+    let mut own = Own { version: words.next()?.parse().ok()?, ..Own::default() };
+    for word in words {
+        match word.split_once('=') {
+            None if word == "recording" => own.recording = true,
+            Some(("paper", size)) => (own.paper.wide, own.paper.high) = Paper::sized(size)?,
+            Some(("margins", sides)) => own.paper.margins = Paper::margined(sides)?,
+            _ => return None,
+        }
+    }
+    own.paper = own.paper.sound()?;
+    Some(own)
+}
+
+/// The lines a file begins with that say what it is, and what follows them; and what is said there if they are of our own
+/// format.
+fn matter(text: &str) -> Option<(usize, Option<Own>)> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
     if first.trim_end() != "---" { return None; }
-    let (mut at, mut own, mut said) = (first.len(), None, false);
+    let (mut at, mut ours, mut said) = (first.len(), None, false);
     for line in lines {
         at += line.len();
         let words = line.trim_end();
-        if words == "---" || words == "..." { return said.then_some((at, own)); }
+        if words == "---" || words == "..." { return said.then_some((at, ours)); }
         if words.starts_with([' ', '\t', '#', '-']) || words.is_empty() { if words.is_empty() && !said { return None; } continue; }
         let (name, value) = words.split_once(':')?;
         if name.is_empty() || name.contains([' ', '\t', '*', '[', '`']) || !(value.is_empty() || value.starts_with(' ')) { return None; }
         said = true;
-        if name == "write" { let (version, more) = value.trim().split_once(' ').unwrap_or((value.trim(), "")); own = version.parse().ok().filter(|_| matches!(more, "" | "recording")).map(|version| (version, !more.is_empty())); }
+        if name == "write" { ours = own(value); }
     }
     None
 }
@@ -495,7 +514,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     let text = if text.contains('\0') { text.replace('\0', "\u{FFFD}") } else { text.to_string() };
     let head = matter(&text);
     let own = head.and_then(|(_, own)| own);
-    if let Some(version) = own.map(|(version, _)| version).filter(|&version| version != FORMAT) { return Err(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT {FORMAT}")); }
+    if let Some(version) = own.map(|own| own.version).filter(|&version| version != FORMAT) { return Err(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT {FORMAT}")); }
     let begins = head.map_or(0, |(end, _)| end);
     let mut reader = Reader::new(own.is_some());
     // Where each line begins; a line ends with LF, CR LF or CR.
@@ -511,13 +530,13 @@ pub fn read(text: &str) -> Result<Document, String> {
     reader.number += 1;
     while reader.tip != 0 { let tip = reader.tip; reader.finish(tip, reader.number - 1); }
     starts.push(text.len());
-    let mut document = Document { own: own.is_some(), recording: own.is_some_and(|(_, recording)| recording), ..Document::default() };
+    let mut document = Document { own: own.is_some(), recording: own.is_some_and(|own| own.recording), paper: own.map_or(Paper::default(), |own| own.paper), ..Document::default() };
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
     crate::comments::from_markdown(&mut document);
     crate::changes::from_markdown(&mut document);
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
     for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
-    (document.source.own, document.source.recording) = (document.own, document.recording);
+    (document.source.own, document.source.recording, document.source.paper) = (document.own, document.recording, document.paper);
     document.source.text = text;
     Ok(document)
 }

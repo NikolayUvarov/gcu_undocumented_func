@@ -408,8 +408,8 @@ fn a_markdown_text_has_its_pictures_beside_it() {
 /// A web page is opened, and what is made of it is a document of its own (258-APP-0353).
 #[test]
 fn a_page_becomes_a_document() {
-    // What it takes for the text's width is a new sheet's.
-    assert!((crate::web::TEXT - crate::pages::Sheet::default().wide() as f32 / 1024.0 / 72.0).abs() < 0.001);
+    // What it takes for the text's width is that of its pages.
+    assert!((crate::paper::Paper::default().text() - crate::pages::Sheet::default().wide() as f32 / 1024.0 / 72.0).abs() < 0.001);
     let data = mime::base64_encode(CAT);
     let page = format!("<!DOCTYPE html><html><head><title>t</title></head><body><h1>Кот</h1><p>One <img src=\"p.png\" width=\"312\"> two <img src=\"data:image/png;base64,{data}\" alt=\"it\"> <a href=\"b.htm#x\">b</a><form><button>c</button></form></body></html>");
     puts("ram:w/p.png", CAT);
@@ -476,7 +476,7 @@ fn sides(file: &[u8]) -> Vec<(u32, u32)> {
     xml.match_indices(tag).map(|(at, _)| { let tag = &xml[at..at + xml[at..].find('>').unwrap()]; (side(tag, wide), side(tag, high)) }).collect()
 }
 
-/// The picture has 40 by 24 dots; the text of our own files is 6.693 inches wide in .odt files and 6.496 in .docx files.
+/// The picture has 40 by 24 dots; the text of our own files is 6.496 inches wide.
 #[test]
 fn pictures_are_as_large_as_the_file_says() {
     let mut s = begun("One ![a](p.png) two.\n");
@@ -495,8 +495,8 @@ fn pictures_are_as_large_as_the_file_says() {
         format!("{}{}{}", text[..from].replacen("<w:document ", "<w:document xmlns:v=\"urn:schemas-microsoft-com:vml\" ", 1), shape.replace("ID", id), &text[to..])
     });
     // What the file says, and what the document has for it. The part of its own is 6 in both.
-    for (file, name, width) in [(odt_of("svg:width=\"5cm\" svg:height=\"4cm\""), "a.odt", 29), (odt_of("svg:width=\"0.43in\" svg:height=\"1cm\""), "a.odt", 0), (odt_of("svg:width=\"90cm\" svg:height=\"9cm\""), "a.odt", 100), (odt_of("svg:width=\"1pt\" svg:height=\"1pt\""), "a.odt", 1),
-        (odt_of("svg:width=\"5cm\" style:rel-width=\"6%\""), "a.odt", 6), (odt_of("svg:width=\"5cm\" style:rel-width=\"scale\""), "a.odt", 29), (odt_of(""), "a.odt", 0),
+    for (file, name, width) in [(odt_of("svg:width=\"5cm\" svg:height=\"4cm\""), "a.odt", 30), (odt_of("svg:width=\"0.43in\" svg:height=\"1cm\""), "a.odt", 0), (odt_of("svg:width=\"90cm\" svg:height=\"9cm\""), "a.odt", 100), (odt_of("svg:width=\"1pt\" svg:height=\"1pt\""), "a.odt", 1),
+        (odt_of("svg:width=\"5cm\" style:rel-width=\"6%\""), "a.odt", 6), (odt_of("svg:width=\"5cm\" style:rel-width=\"scale\""), "a.odt", 30), (odt_of(""), "a.odt", 0),
         (docx_of(1_800_000, 1_440_000), "a.docx", 30), (docx_of(390_000, 9525), "a.docx", 0), (docx_of(90_000_000, 9525), "a.docx", 100), (docx_of(0, 0), "a.docx", 0), (old.clone(), "a.docx", 31)] {
         let mut s = opened(&file, &format!("ram:{name}"));
         assert_eq!(widths(&s.editor.document), [width], "{name}");
@@ -530,21 +530,44 @@ fn pictures_are_as_large_as_the_file_says() {
         file
     };
     let (one, two) = (odt_of("svg:width=\"5cm\" svg:height=\"4cm\""), docx_of(1_800_000, 1_440_000));
-    assert!(words(&changed(&one, "a.odt", "b", 29), "content.xml").contains("svg:width=\"5cm\" svg:height=\"4cm\"><draw:image"));
+    assert!(words(&changed(&one, "a.odt", "b", 30), "content.xml").contains("svg:width=\"5cm\" svg:height=\"4cm\"><draw:image"));
     assert!(words(&changed(&two, "a.docx", "b", 30), "word/document.xml").contains("cx=\"1800000\" cy=\"1440000\""));
-    assert_eq!(sides(&changed(&one, "a.odt", "a", 50)), [(3347, 2677)]);
+    assert_eq!(sides(&changed(&one, "a.odt", "a", 50)), [(3248, 2598)]);
     assert_eq!(sides(&changed(&two, "a.docx", "a", 50)), [(3248, 2598)]);
     // As large as its dots say again.
     assert_eq!(sides(&changed(&one, "a.odt", "a", 0)), [(417, 333)]);
     assert_eq!(sides(&changed(&two, "a.docx", "a", 0)), [(417, 333)]);
     let half = words(&changed(&old, "a.docx", "a", 50), "word/document.xml");
-    assert!(half.contains("style=\"position:absolute;z-index:1;width:233.85pt;height:116.92pt\""), "{half}");
+    assert!(half.contains("style=\"position:absolute;z-index:1;width:233.86pt;height:116.93pt\""), "{half}");
     // One picture in three widths is three of them.
     let mut s = begun("---\nwrite: 2\n---\n\n![a](p.png) ![a](p.png){width=20%} ![a](p.png){width=70%} ![a](p.png){width=20%}\n");
     for name in ["c.odt", "c.docx", "d.odt"] {
         let file = saved(&mut s, name);
         assert_eq!((widths(&s.editor.document), widths(&opened(&file, &format!("ram:{name}")).editor.document), parts(&file).len()), (vec![0, 20, 70, 20], vec![0, 20, 70, 20], 1), "{name}");
         s = opened(&file, &format!("ram:{name}"));
+    }
+}
+
+/// Of another text's width a picture takes the same part, and one of its own size stays so (258-APP-0354).
+#[test]
+fn a_picture_goes_with_its_text() {
+    let mut s = begun("---\nwrite: 2\n---\n\n![a](p.png) ![a](p.png){width=50%}\n\nTwo\n");
+    for name in ["a.odt", "a.docx"] {
+        let was = saved(&mut s, name);
+        assert_eq!(sides(&was), [(417, 250), (3248, 1949)], "{name}");
+        // 100 mm of text, then what it was.
+        let mut o = opened(&was, &format!("ram:{name}"));
+        let docx = name == "a.docx";
+        let old = o.editor.document.paper;
+        let new = crate::paper::Paper { margins: [200, 550, 200, 550], ..old };
+        let turned = |o: &mut Screen, from: crate::paper::Paper, to: crate::paper::Paper| o.editor.turned(to, &|kept| if docx { crate::docx::section::papered(&kept.file, &from, &to) } else { None }).unwrap();
+        turned(&mut o, old, new);
+        let now = again(&mut o);
+        assert_eq!(sides(&now), [(417, 250), (1969, 1181)], "{name}");
+        let mut o = opened(&now, &format!("ram:{name}"));
+        assert_eq!((widths(&o.editor.document), o.editor.document.paper), (vec![0, 50], new), "{name}");
+        turned(&mut o, new, old);
+        assert_eq!(sides(&again(&mut o)), sides(&was), "{name}");
     }
 }
 
@@ -650,4 +673,33 @@ fn files_go_over() {
         }
     }
     println!("{all} files with {shown_in_all} pictures, {gone} of them not there and told of; {sized} of a width of their own, {other} between that and none");
+}
+
+/// A part whose name has a space is the same one after its paragraph was changed (258-APP-0354).
+#[test]
+fn a_name_with_a_space_stays() {
+    for (name, inside) in [("a.odt", "content.xml"), ("a.docx", "word/_rels/document.xml.rels")] {
+        let made = saved(&mut begun("One ![a](p.png) two.\n"), name);
+        let was = parts(&made)[0].clone();
+        let spaced = was.replace(".png", " 1.png");
+        let files = Files::open(&made, 1 << 26, "").unwrap();
+        let mut out = crate::deflate::Archive::new(None);
+        for entry in files.archive.entries() {
+            let mut bytes = files.read(entry.name).unwrap().unwrap();
+            if entry.name == inside || entry.name.ends_with("manifest.xml") { bytes = String::from_utf8(bytes).unwrap().replace(".png\"", " 1.png\"").into_bytes(); }
+            out.file(if entry.name == was { &spaced } else { entry.name }, entry.name != "mimetype");
+            out.write(&bytes);
+        }
+        let mut s = opened(&out.finish(), &format!("ram:{name}"));
+        let from = shown(&s.editor.document);
+        assert!(from[0].ends_with(" 1.png") && s.editor.document.source.picture(&from[0], 9).is_some(), "{from:?}");
+        // Another word, and another width, for which the frame is made anew.
+        for step in 0..2 {
+            s.key(key(KEY_HOME, MOD_CTRL));
+            if step == 0 { typed(&mut s, "Some "); } else { for _ in 0..9 { s.key(key(KEY_RIGHT, 0)); } s.editor.set_image(Thing::Image { from: from[0].clone(), words: "b".into(), title: String::new(), width: 40 }).unwrap(); }
+            let file = again(&mut s);
+            let other = opened(&file, &format!("ram:{name}")).editor.document;
+            assert_eq!((shown(&other), parts(&file)), (from.clone(), vec![spaced.clone()]), "{name} {step}");
+        }
+    }
 }

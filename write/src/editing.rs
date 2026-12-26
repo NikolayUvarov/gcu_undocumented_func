@@ -4,6 +4,7 @@
 use crate::changes::plain;
 use crate::containers::{adopted, begins, whole, List};
 use crate::doc::*;
+use crate::paper::Paper;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -19,8 +20,8 @@ pub struct Selected { pub cursor: Place, pub anchor: Option<Place> }
 
 /// A stretch of paragraphs that was replaced; `step`: what is taken back at once.
 struct Change { first: usize, was: Vec<Paragraph>, now: usize, step: u64, before: Selected, after: Selected, /** The document's states before and after it. */ states: (u64, u64), /** What was another one instead of paragraphs. */ other: Option<Other> }
-/// A comment, or that there was none, and whether changes are recorded.
-enum Other { Said(Id, Option<Comment>), Recording(bool) }
+/// A comment, or that there was none; whether changes are recorded; the paper.
+enum Other { Said(Id, Option<Comment>), Recording(bool), Paper(Paper) }
 
 /// What goes on as one step while nothing else comes between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,10 +280,35 @@ impl Editor {
     pub(crate) fn told_to_record(&mut self, on: bool) {
         if self.document.recording == on { return; }
         self.document.recording = on;
+        self.other(Other::Recording(!on));
+    }
+    /// The document is for another paper.
+    pub(crate) fn told_paper(&mut self, paper: Paper) {
+        let was = core::mem::replace(&mut self.document.paper, paper);
+        if was != paper { self.other(Other::Paper(was)); }
+    }
+    /// Another paper for the document; `section`: what a section kept from its file says then, if it is one that had the old one.
+    pub fn turned(&mut self, paper: Paper, section: &dyn Fn(&Kept) -> Option<String>) -> Done {
+        self.step(|editor| {
+            let document = &editor.document;
+            let kept = |p: &Paragraph| match document.get(p.rich.runs.last()?.look.object) { Some(Thing::Kept(kept)) => section(kept).map(|file| Thing::Kept(Kept { file, ..kept.clone() })), _ => None };
+            let sections: Vec<(usize, Thing)> = document.paragraphs.iter().enumerate().filter_map(|(nth, p)| Some((nth, kept(p)?))).collect();
+            for (nth, thing) in sections {
+                let object = editor.document.thing(thing);
+                let mut paragraph = editor.document.paragraphs[nth].clone();
+                if let Some(run) = paragraph.rich.runs.last_mut() { run.look.object = object; }
+                editor.lay(nth..nth + 1, alloc::vec![paragraph]);
+            }
+            editor.missed |= editor.document.recording && editor.document.paper != paper;
+            editor.told_paper(paper);
+            Ok(())
+        })
+    }
+    fn other(&mut self, was: Other) {
         let states = (self.state, self.version + 1);
         (self.version, self.undone, self.state) = (states.1, Vec::new(), states.1);
         self.notes_change(states.1, 0, 0, 0);
-        self.kept_back(Change { first: 0, was: Vec::new(), now: 0, step: self.step, before: self.selected, after: self.selected, states, other: Some(Other::Recording(!on)) });
+        self.kept_back(Change { first: 0, was: Vec::new(), now: 0, step: self.step, before: self.selected, after: self.selected, states, other: Some(was) });
     }
 
     /// The same document as it was when it was left, not saved, in the place of what the file has: one step. A paragraph that
@@ -292,7 +318,7 @@ impl Editor {
             let document = &mut editor.document;
             // From another state of the file its styles may be others.
             let same = other.things.starts_with(&document.things) && other.last >= document.last;
-            let Document { mut paragraphs, mut things, last, own, recording, mut containers, mut originals, mut comments, .. } = if same { other } else { other.loosened(true) };
+            let Document { mut paragraphs, mut things, last, own, recording, paper, mut containers, mut originals, mut comments, .. } = if same { other } else { other.loosened(true) };
             if same { (document.things, document.last) = (things, last); document.containers.append(&mut containers); document.originals.append(&mut originals); } else {
                 // The numbers are given anew.
                 let (more, from) = (document.last, document.things.len() as Id);
@@ -319,6 +345,7 @@ impl Editor {
             editor.lay(all, paragraphs);
             for (id, comment) in comments { editor.tell(id, Some(comment)); }
             editor.told_to_record(recording);
+            editor.told_paper(paper);
             editor.gone.clear();
             (editor.selected, editor.typing) = (Selected { cursor, anchor: None }, None);
             Ok(())
@@ -350,6 +377,7 @@ impl Editor {
             let other = change.other.map(|other| match other {
                 Other::Said(id, comment) => Other::Said(id, match comment { Some(comment) => self.document.comments.insert(id, comment), None => self.document.comments.remove(&id) }),
                 Other::Recording(on) => Other::Recording(core::mem::replace(&mut self.document.recording, on)),
+                Other::Paper(paper) => Other::Paper(core::mem::replace(&mut self.document.paper, paper)),
             });
             let was: Vec<Paragraph> = self.document.paragraphs.splice(change.first..change.first + change.now, change.was).collect();
             self.notes_change(self.version + 1, change.first, change.now, now);

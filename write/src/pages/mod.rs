@@ -9,6 +9,7 @@ pub mod text;
 use crate::changes::Hands;
 use crate::doc::*;
 use crate::containers::Numbers;
+use crate::paper::Paper;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use core::ops::Range;
@@ -25,15 +26,19 @@ pub struct Sheet { pub width: i32, pub height: i32, pub left: i32, pub right: i3
 /// 20ths of a point, as Word's files have them.
 pub const fn twips(n: i32) -> i32 { (n as i64 * POINT as i64 / 20) as i32 }
 
-impl Default for Sheet {
-    /// A4 with the margins of a new `.docx` file.
-    fn default() -> Self { Self { width: twips(11906), height: twips(16838), left: twips(1418), right: twips(1134), top: twips(1134), bottom: twips(1134) } }
-}
+impl Default for Sheet { fn default() -> Self { Self::of(&Paper::default()) } }
 
 impl Sheet {
+    pub fn of(paper: &Paper) -> Self {
+        let length = |tenths: u16| (i64::from(tenths) * 72 * i64::from(POINT) / 254) as i32;
+        let [top, right, bottom, left] = paper.margins.map(length);
+        Self { width: length(paper.wide), height: length(paper.high), left, right, top, bottom }
+    }
     /// The room of the text.
     pub fn wide(&self) -> i32 { (self.width - self.left - self.right).max(POINT * 36) }
     pub fn high(&self) -> i32 { (self.height - self.top - self.bottom).max(POINT * 36) }
+    /// Where the line of a page's number is, in the middle of the margin below; none on a margin with no room for it.
+    pub fn number(&self) -> Option<i32> { (self.bottom >= POINT * i32::from(NUMBER) / 8).then_some(self.height - self.bottom / 2) }
 }
 
 pub const INK: u32 = 0;
