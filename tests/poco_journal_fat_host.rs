@@ -10,6 +10,10 @@ pub mod fs { pub use crate::fat::Error; }
 #[path = "../effector/src/update.rs"] mod update;
 #[path = "../effector/src/trial_journal.rs"] mod trial_journal;
 
+#[path = "../vfs_server/src/disk.rs"] mod disk;
+include!("vfs_test_device.rs");
+
+use disk::{Disk, Io};
 use fat::{Node, Sectors, Volume, SECTOR};
 use session::{Accepted, Command, Final, Id, Record, Session, Time, RECORDS_MAX};
 use trial_journal::{Error, Files, Gate, Name};
@@ -68,8 +72,8 @@ impl Sectors for Image {
     fn writable(&self) -> bool { true }
 }
 
-struct Card {
-    v: Volume<Image>,
+struct Card<T: Sectors = Image> {
+    v: Volume<T>,
     dir: Node,
     opened: bool,
 }
@@ -81,7 +85,9 @@ impl Card {
         let dir = v.lookup(&v.root(), "effector").unwrap();
         Self { v, dir, opened: false }
     }
+}
 
+impl<T: Sectors> Card<T> {
     fn create_new(&mut self) -> fat::Result<Node> {
         match self.v.find(&self.dir, "journal.new") {
             Ok(entry) => {
@@ -95,7 +101,7 @@ impl Card {
     }
 }
 
-impl Files for Card {
+impl<T: Sectors> Files for Card<T> {
     fn read(&mut self, name: Name, max: usize) -> Result<Option<Vec<u8>>, Error> {
         let node = match self.v.find(&self.dir, name.as_str()) {
             Ok(entry) => entry.node,
@@ -232,4 +238,88 @@ fn same_boot_recovers_all_five_temporary_open_faults() {
         assert_eq!(recovered.journal().filter(|(_, done)| *done).count(), 63);
         assert_eq!(recovered.journal().last(), Some((store.record, false)));
     }
+}
+
+// Cross the FAT16 and sector cache boundary with the agent still running (100005-MOB-0092).
+fn cached_open(fault: Fault, slow: bool, swapped: bool, acknowledged: bool) {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let device = block::Device(trace.clone(), full().v.disk.sectors.into_flattened());
+    let disk = Disk::new(Io::Whole(device)).unwrap();
+    let mut v = Volume::mount(disk).ok().unwrap();
+    v.disk.mounted();
+    let dir = v.lookup(&v.root(), "effector").unwrap();
+    let mut card = Card { v, dir, opened: false };
+    let mut gate = Gate::new(false);
+    let mut s = gate.restore(&mut card, "bench", 0).unwrap();
+    let heartbeat = s.heartbeat(0).unwrap().unwrap();
+    s.heartbeat_done(heartbeat, session::Outcome::Accepted, 0, 0).unwrap();
+    let store = next(&mut s);
+    {
+        let mut t = trace.borrow_mut();
+        *t = Trace::default();
+        match fault {
+            Fault::Write(lba) => t.fail_write = Some(lba as u64),
+            Fault::Flush => t.fail_flush = true,
+            Fault::Read(_) => unreachable!(),
+        }
+        t.slow = slow;
+    }
+    assert_eq!(gate.rewrite(&mut card, &s), Err(Error::Replace(trial_journal::Step::OpenNew, fat::Error::Io)));
+    assert_eq!(s.stored(store, false), Err(session::Error::Journal));
+    assert!(!gate.writable());
+    if acknowledged {
+        let ack = s.next_ack(Time { monotonic_ms: 2, unix_seconds: Some(101) }).unwrap().unwrap();
+        assert_eq!(ack.record, store.record);
+        s.ack_done(ack, session::Outcome::Accepted, 3, 0).unwrap();
+    }
+    *trace.borrow_mut() = Trace { changed: swapped, ..Trace::default() };
+    if slow {
+        assert!(gate.recover_open(&mut card, &mut s, 8, 8).is_err());
+        assert!(trace.borrow().writes.is_empty() && !gate.writable() && s.journal_failed());
+        time::sleep(10_001);
+    }
+    let recovered = gate.recover_open(&mut card, &mut s, 8, 8);
+    if swapped {
+        assert!(recovered.is_err() && trace.borrow().writes.is_empty() && s.journal_failed() && !gate.writable());
+        return;
+    }
+    assert_eq!(recovered, Ok(true));
+    assert!(!s.journal_failed() && gate.writable());
+    assert!(trace.borrow().flushes > 0);
+    let now = Time { monotonic_ms: 20_000, unix_seconds: Some(121) };
+    let pending = s.next_ack(now).unwrap().map(|a| a.record);
+    assert_eq!(pending, (!acknowledged).then_some(store.record));
+    // Discard every cache line before checking the committed bytes.
+    card.v.disk.discard();
+    let mut v = Volume::mount(card.v.disk).ok().unwrap();
+    assert!(!v.left_dirty() && v.check().unwrap().clean());
+    let dir = v.lookup(&v.root(), "effector").unwrap();
+    let mut remount = Card { v, dir, opened: false };
+    let mut restored = Gate::new(false).restore(&mut remount, "bench", 0).unwrap();
+    assert_eq!(encoded(&restored), encoded(&s));
+    assert_eq!(restored.journal().filter(|(_, done)| *done).count(), RECORDS_MAX - usize::from(!acknowledged));
+    assert_eq!(restored.journal().last(), Some((store.record, acknowledged)));
+    let redelivery = Command { id: "next", agent_id: "bench", action: "health", program: "", payload: "{}", expires_unix: Some(200) };
+    assert_eq!(restored.dispatch(redelivery, now, |_| panic!("executed twice")), Ok(Accepted::Replay));
+}
+
+#[test]
+fn cached_journal_recovers_a_failed_fat_copy_before_or_after_ack() {
+    let (first, second) = full().v.disk.copies();
+    for lba in [first, second] {
+        for slow in [false, true] {
+            for ack in [false, true] { cached_open(Fault::Write(lba), slow, false, ack); }
+        }
+    }
+}
+
+#[test]
+fn cached_journal_recovers_a_failed_drive_flush() {
+    for ack in [false, true] { cached_open(Fault::Flush, false, false, ack); }
+}
+
+#[test]
+fn cached_journal_keeps_another_medium_closed() {
+    let (first, _) = full().v.disk.copies();
+    for ack in [false, true] { cached_open(Fault::Write(first), true, true, ack); }
 }
