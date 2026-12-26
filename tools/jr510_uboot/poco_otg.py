@@ -133,6 +133,71 @@ def monitor(text):
     return "candidate only, repeat independently. Five samples at seconds " + ",".join(map(str, transitions))
 
 
+RING = re.compile(rb"\[ *([0-9]{1,12})\.([0-9]{3})\] (.*)")
+BOOT = re.compile(rb"effector\([0-9]+\) EFFECTOR: BOOT ID (mind-boot-[1-9][0-9]*) \(NATIVE CONTRACT 1\.6\)")
+PIN = re.compile(rb"nvt_ts\(([1-9][0-9]*)\) \[NVT_TS\] PASSIVE GPIO61 (.*)")
+LEVEL = re.compile(rb"(Low|High|Output|Unstable) \(USB ROLE UNCHANGED\)")
+WINDOW = re.compile(rb"(WINDOW|END) ([0-9]{1,12}) MS LOW ([0-9]{1,5}) HIGH ([0-9]{1,5}) OUTPUT ([0-9]{1,5}) UNSTABLE ([0-9]{1,5}) GAPS ([0-9]{1,5})")
+
+
+def observer(data, boot):
+    """Describe a single boot's passive observer, never infer attachment or authorize VBUS."""
+    require(re.fullmatch(r"mind-boot-[1-9][0-9]*", boot), "expected a persistent boot ID")
+    seen = ended = False
+    pid = level = None
+    previous, changes, elapsed, samples = -1, 0, 0, 0
+    windows = 0
+    rows = []
+    for line in data.splitlines():
+        event = RING.fullmatch(line)
+        require(event, "need raw timestamped ring records")
+        ms = int(event[1]) * 1000 + int(event[2])
+        require(previous <= ms, "ring time moved backwards")
+        previous = ms
+        source = event[3]
+        if source.startswith(b"effector(") and b" EFFECTOR: BOOT ID " in source:
+            identity = BOOT.fullmatch(source)
+            require(identity and identity[1] == boot.encode("ascii"), "different or invalid boot")
+            seen = True
+        if not source.startswith(b"nvt_ts(") or b"PASSIVE GPIO61" not in source:
+            continue
+        pin = PIN.fullmatch(source)
+        require(pin and not ended, "invalid observer record or data after END")
+        require(pid is None or pid == pin[1], "observer restarted")
+        pid = pin[1]
+        value = LEVEL.fullmatch(pin[2])
+        if value:
+            require(value[1] != level and changes < 32, "repeated level or too many reports")
+            level = value[1]
+            changes += 1
+            rows.append(f"{ms} ms  {level.decode('ascii')}")
+            continue
+        window = WINDOW.fullmatch(pin[2])
+        require(window, "invalid observer counts")
+        ended = window[1] == b"END"
+        duration, low, high, output, unstable, gaps = map(int, window.groups()[1:])
+        elapsed += duration
+        total = low + high + output + unstable
+        samples += total
+        require(samples <= 12000 and gaps <= total <= duration // 100 + 1, "impossible sample counts")
+        require(ended or (duration >= 30000 and total and elapsed < 1200000 and changes < 32),
+                "invalid observation interval")
+        windows += 1
+        require(windows <= 40 and elapsed <= ms, "inconsistent observation time")
+        if not total or gaps or output or unstable:
+            quality = "inconclusive"
+        elif low and high:
+            quality = "mixed inputs"
+        else:
+            quality = "low samples only" if low else "high samples only"
+        rows.append(f"{ms} ms  {window[1].decode('ascii')} {duration} ms  low {low} high {high} "
+                    f"output {output} unstable {unstable} gaps {gaps}  {quality}")
+    require(seen, "missing expected boot ID")
+    require(windows, "no passive observer summary in this ring")
+    rows.append(("END seen" if ended else "partial trace") + ". Observations only. No USB role or power decision.")
+    return "\n".join(rows)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="mode", required=True)
@@ -140,10 +205,18 @@ def main():
     board.add_argument("images", type=Path)
     board.add_argument("indices", help="androidboot.dtbo_idx value only")
     sub.add_parser("monitor", help="check a tagged 60 s passive trace").add_argument("trace", type=Path)
+    ring = sub.add_parser("observer", help="summarize MIND GPIO61 records from a raw boot ring")
+    ring.add_argument("trace", type=Path)
+    ring.add_argument("--boot", required=True, help="expected Effector boot ID")
     args = cli.parse_args()
     try:
         if args.mode == "board":
             print(inspect(args.images, args.indices))
+        elif args.mode == "observer":
+            with args.trace.open("rb") as f:
+                data = f.read(1048577)
+            require(len(data) <= 1048576, "ring too large")
+            print(observer(data, args.boot))
         else:
             with args.trace.open("rb") as f:
                 data = f.read(8193)
