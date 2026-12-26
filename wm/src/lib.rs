@@ -3,12 +3,13 @@
 #![no_std]
 extern crate alloc;
 
-pub use mind::{abi, bmp, jpegdec, keys, png, tui};
+pub use mind::{abi, bmp, jpegdec, keys, png, tui, window};
 
 pub mod aquarium;
 pub mod background;
 pub mod bands;
 pub mod cellpaint;
+pub mod closing;
 pub mod damage;
 pub mod desk;
 pub mod keyboard;

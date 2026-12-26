@@ -71,8 +71,9 @@ if [[ "${1:-}" == --fixtures ]]; then
     # The stand-in radio for the station (550-NET-0018).
     (cd "$ROOT/tests/wlansim" && cargo build --release --target "$TARGET")
     cp "$ROOT/tests/wlansim/target/$TARGET/release/wlansim" "$OUT/fixture-wlansim.elf"
-    # The shell suite's console programs: a secret line (000-APP-0126) and a write through a read-only store scope (311-APP-0121).
-    for stub in secret storewrite clip updread; do
+    # The shell suite's console programs: a secret line (000-APP-0126) and a write through a read-only store scope (311-APP-0121);
+    # the wm suite's window whose program says its size late (000-APP-0302).
+    for stub in secret storewrite clip updread latewin; do
         (cd "$ROOT/tests/${stub}_stub" && cargo build --release --target "$TARGET")
         cp "$ROOT/tests/${stub}_stub/target/$TARGET/release/${stub}_stub" "$OUT/fixture-$stub.elf"
     done

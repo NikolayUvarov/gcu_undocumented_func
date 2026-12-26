@@ -1,0 +1,50 @@
+# 267-APP-0336 — `gallery` reads pictures and videos in a worker that has their bytes alone — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services; sight) · **Constitution:** MC-3.1, MC-3.4, MC-5.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+A step of [267](../issues/267-camera-and-gallery.md), after [259-APP-0335](259-APP-0335-files-read-in-a-worker.done) did the same for `calc`.
+
+## Problem
+
+- `gallery` decoded JPEG, PNG and BMP files and videos, anyone's, in the task that holds the directories of the photos, the trash, the window and the sound. A mistake in a decoder was one in `gallery` itself.
+- It decoded in its own loop: while a large picture was read, no key was answered.
+
+## Plan
+
+- **A worker reads each file:** it gets the file's bytes, read only, and the room for its answer, and answers with dots and with what the file says of itself.
+- **A video** is too large to be lent whole, and has many pictures: one worker reads its index and then a frame at a time, and asks `gallery` for the pieces of the file it needs.
+- **What it answers is checked** as the file would be.
+- **Nothing waits for a picture:** the next file is a key away while one is read.
+
+## Acceptance criteria
+
+- [x] Thumbnails, single pictures, larger readings of them and videos are read by workers alone. What `gallery` keeps of its own (its thumbnails) it still reads itself.
+- [x] Pictures and frames are the same dot by dot as without a worker.
+- [x] A damaged answer is refused or harmless.
+- [x] While a picture is read, the next one is shown; a worker that ends before its time leaves the picture and `gallery` as they were.
+- [x] A video plays at its rate as before.
+
+## Resolution
+
+- **`mind::apart`** has grown for it: a worker answers several questions, each about bytes of its own; it can ask for pieces of a file (64 KiB at most); the room of one answer serves the next.
+- **`gallery/src/wire.rs`:** pictures, a camera's words and a video's index as bytes and back, with every size, place and count checked.
+- **`gallery/src/reading.rs`:** the worker's side. The decoders are those of `libmind`, which take the room for their dots from outside now (`picture::room`, `picture::draw`), so nothing is copied.
+- **`mind::movie`:** the index of a video as numbers and back (`packed`, `unpacked`).
+- **The view:** a picture that is not there within 0.3 s is said to be read; the one shown before stays until there are dots to show. An enlarged picture keeps its rougher dots until sharper ones come.
+- **Found on the way:** a progressive JPEG read by the eighth its first scans give could need a row more than the room for it, when its size is no multiple of eight.
+
+**Tested here** (2026-12-25, x86-64), together with [266-APP-0337](266-APP-0337-read-reads-in-a-worker.done):
+- On the host: `gallery_host` 15, `movie_host` 6, `play_host` 32 pass. Among them: the worker's answers against the decoders', 100 000 damaged ones.
+- In QEMU (4 CPUs): `gallery_check`, `gallery_film_check`, `camera_app_check` and the new `gallery_reading_check`. In the last one a PNG of 12 megapixels is read in 3.2 s; left while it is read, the next picture is there after 0.7 s at most; its worker killed, the picture and `gallery` stay.
+- By hand in QEMU, within `gallery`'s 224 MiB: JPEGs of 24 megapixels in 1.1 s, progressive in 2.3 s and with whole colours in 4.0 s; a progressive one of 50 megapixels in 0.3 s, by the eighth its first scans give.
+- `gallery`, `camera`, `calc` and two programs without a heap are built for x86-64 and AArch64.
+
+**Not run:** AArch64 in QEMU, a real machine, a finger on a phone.
+
+**Known limits:**
+- The worker is a copy of `gallery`: what it holds is bounded, not what it may compute.
+- `camera` looks at the photos it wrote itself without a worker; `wm`'s background picture is read in `wm`.
+
+## Related
+
+- [267](../issues/267-camera-and-gallery.md), [259-APP-0335](259-APP-0335-files-read-in-a-worker.done), [266-APP-0337](266-APP-0337-read-reads-in-a-worker.done), [000-KRN-0448](../issues/000-KRN-0448-one-worker-for-a-program-that-asks.md)

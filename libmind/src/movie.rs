@@ -10,6 +10,8 @@ const HEADER: usize = 1 << 20;
 const MOST: usize = 1 << 21;
 /// Entries of the index read at a time.
 const ENTRIES: usize = 4096;
+/// Why a sound is not played.
+const MUTE: [&str; 4] = ["its sound is not PCM", "its sound has more than two channels", "its sound has an impossible rate", "its sound is not packed as PCM is"];
 
 /// Bytes of the file: where they begin and how many.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +22,13 @@ pub struct Piece { pub at: u32, pub len: u32 }
 pub struct Track { pub rate: u32, pub channels: usize, pub bits: usize, pub pieces: Vec<Piece>, /** The sample each piece begins with. */ starts: Vec<u64>, samples: u64 }
 
 impl Track {
+    fn new(rate: u32, channels: usize, bits: usize) -> Result<Self, &'static str> {
+        if ![8, 16, 24].contains(&bits) { return Err(MUTE[0]); }
+        if !(1..=2).contains(&channels) { return Err(MUTE[1]); }
+        if !(4000..=192_000).contains(&rate) { return Err(MUTE[2]); }
+        Ok(Self { rate, channels, bits, pieces: Vec::new(), starts: Vec::new(), samples: 0 })
+    }
+
     /// Bytes of one sample of every channel.
     pub fn block(&self) -> usize { self.channels * self.bits / 8 }
     /// The samples of each channel there are.
@@ -146,12 +155,43 @@ impl Movie {
         }
         let Some((video, head, format)) = video else { return Err(if other { "a video that is not Motion JPEG" } else { "an AVI file with no video in it" }) };
         let (width, height) = (word(format, 4) as usize, (word(format, 8) as i32).unsigned_abs() as usize);
-        if width == 0 || height == 0 || width > 16_384 || height > 16_384 { return Err("a video of an impossible size"); }
         let (scale, rate) = match (word(head, 20), word(head, 24)) { (0, _) | (_, 0) => (micros, 1_000_000), stated => stated };
+        let (sound, track) = match sound { Some((number, track)) => (Some(number), Some(track)), None => (None, None) };
+        Ok((Self { sound: track, mute, ..Self::new((width, height), rate, scale)? }, Streams { video, sound }))
+    }
+
+    fn new((width, height): (usize, usize), rate: u32, scale: u32) -> Result<Self, &'static str> {
+        if width == 0 || height == 0 || width > 16_384 || height > 16_384 { return Err("a video of an impossible size"); }
         // From a frame in ten seconds to a thousand in one.
         if scale == 0 || rate as u64 * 10 < scale as u64 || rate as u64 > scale as u64 * 1000 { return Err("a video of an impossible rate"); }
-        let (sound, track) = match sound { Some((number, track)) => (Some(number), Some(track)), None => (None, None) };
-        Ok((Self { width, height, rate, scale, frames: Vec::new(), sound: track, mute, whole: false }, Streams { video, sound }))
+        Ok(Self { width, height, rate, scale, frames: Vec::new(), sound: None, mute: None, whole: false })
+    }
+
+    /// The bytes one is told in, from the worker that opened it (267-APP-0336).
+    pub fn packed(&self) -> Vec<u8> {
+        let (rate, channels, bits, sounds) = self.sound.as_ref().map_or((0, 0, 0, &[][..]), |sound| (sound.rate, sound.channels, sound.bits, &sound.pieces[..]));
+        let mute = self.mute.map_or(0, |why| 1 + MUTE.iter().position(|&one| one == why).unwrap_or(0));
+        let head = [self.width as u32, self.height as u32, self.rate, self.scale, self.whole as u32, mute as u32, self.frames.len() as u32, rate, channels as u32, bits as u32, sounds.len() as u32];
+        let mut out = Vec::with_capacity((head.len() + 2 * (self.frames.len() + sounds.len())) * 4);
+        for value in head.into_iter().chain(self.frames.iter().chain(sounds).flat_map(|piece| [piece.at, piece.len])) { out.extend_from_slice(&value.to_le_bytes()); }
+        out
+    }
+
+    /// The one told in `bytes`, if there can be such a one: they are trusted no more than a file.
+    pub fn unpacked(bytes: &[u8]) -> Option<Self> {
+        let (head, rest) = bytes.split_at_checked(11 * 4)?;
+        let head = |i: usize| word(head, i * 4);
+        let (frames, sounds) = (head(6) as usize, head(10) as usize);
+        if frames > MOST || sounds > MOST || rest.len() != (frames + sounds) * 8 { return None; }
+        let mut movie = Self::new((head(0) as usize, head(1) as usize), head(2), head(3)).ok()?;
+        (movie.whole, movie.mute) = (head(4) != 0, (head(5) as usize).checked_sub(1).and_then(|why| MUTE.get(why).copied()));
+        if head(7) != 0 { movie.sound = Some(Track::new(head(7), head(8) as usize, head(9) as usize).ok()?); }
+        for (i, piece) in rest.chunks_exact(8).enumerate() {
+            let piece = Piece { at: word(piece, 0), len: word(piece, 4) };
+            piece.at.checked_add(piece.len)?;
+            movie.add(if i < frames { Of::Frame } else { Of::Sound }, piece);
+        }
+        movie.frames.iter().any(|frame| frame.len > 0).then_some(movie)
     }
 
     // The sound as WAVEFORMATEX describes it.
@@ -159,11 +199,10 @@ impl Movie {
         // WAVE_FORMAT_EXTENSIBLE has the kind of its samples further on.
         let kind = match half(format, 0) { 0xFFFE => half(format, 24), kind => kind };
         let (channels, rate, bits) = (half(format, 2) as usize, word(format, 4), half(format, 14) as usize);
-        if kind != 1 || ![8, 16, 24].contains(&bits) { return Err("its sound is not PCM"); }
-        if !(1..=2).contains(&channels) { return Err("its sound has more than two channels"); }
-        if !(4000..=192_000).contains(&rate) { return Err("its sound has an impossible rate"); }
-        if half(format, 12) as usize != channels * bits / 8 { return Err("its sound is not packed as PCM is"); }
-        Ok(Track { rate, channels, bits, pieces: Vec::new(), starts: Vec::new(), samples: 0 })
+        if kind != 1 { return Err(MUTE[0]); }
+        let track = Track::new(rate, channels, bits)?;
+        if half(format, 12) as usize != track.block() { return Err(MUTE[3]); }
+        Ok(track)
     }
 
     fn add(&mut self, of: Of, piece: Piece) {

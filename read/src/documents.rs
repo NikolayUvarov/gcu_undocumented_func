@@ -4,9 +4,10 @@
 //! by tests/read_host.rs.
 use crate::archive::Files;
 use crate::compound::Parts;
-use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone};
+use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone, Typeface};
 use crate::charset::{self, Charset};
-use crate::css::Sheets;
+use crate::css::{Sheets, FONTS};
+use crate::embedded::{self, Hidden};
 use crate::flow::{add, sized, titled, About, TITLE};
 use crate::xhtml::{self, has, typed, Sheet, State, Walk};
 use alloc::format;
@@ -85,6 +86,10 @@ pub struct Documents {
     chapters: Vec<Chapter>,
     contents: Vec<Entry>,
     sheets: Sheets,
+    /// The fonts its sheets bring, the files each may be in, and those files that are hidden.
+    fonts: Vec<Typeface>,
+    files: Vec<Vec<String>>,
+    pub hidden: Hidden,
     ids: Vec<Id>,
     names: Vec<u8>,
     pub damaged: usize,
@@ -155,7 +160,7 @@ impl Documents {
         book
     }
     fn empty(format: &'static str, most: usize) -> Self {
-        Self { format, source: Source::Nothing, most, about: About::default(), description: String::new(), cover: None, described: false, flowing: false, documents: Vec::new(), chapters: Vec::new(), contents: Vec::new(), sheets: Sheets::default(), ids: Vec::new(), names: Vec::new(), damaged: 0, remark: String::new(), kept: RefCell::default() }
+        Self { format, source: Source::Nothing, most, about: About::default(), description: String::new(), cover: None, described: false, flowing: false, documents: Vec::new(), chapters: Vec::new(), contents: Vec::new(), sheets: Sheets::default(), fonts: Vec::new(), files: Vec::new(), hidden: Hidden::default(), ids: Vec::new(), names: Vec::new(), damaged: 0, remark: String::new(), kept: RefCell::default() }
     }
     // There is a chapter always, and what is linked to is found by its name.
     fn sorted(&mut self) {
@@ -187,13 +192,14 @@ impl Documents {
         let mut active = Vec::new();
         for sheet in head.into_iter().take(SHEETS) {
             match sheet {
-                Sheet::Own(from, to) => active.push(self.sheets.add(&bytes[from..to])),
+                Sheet::Own(from, to) => { active.push(self.sheets.add(&bytes[from..to])); self.bring(path); }
                 Sheet::Linked(at) => {
                     let Some(Event::Start(tag)) = Reader::within(&bytes, at, body).next() else { continue };
                     let Some(path) = tag.attribute("href").and_then(|link| inside(path, link)) else { continue };
                     if let Some(known) = linked.iter().find(|one| one.0 == path) { active.push(known.1); continue; }
                     let Some(text) = whole(files, &path, SHEET) else { continue };
                     let sheet = self.sheets.add(&text);
+                    self.bring(&path);
                     linked.push((path, sheet));
                     active.push(sheet);
                 }
@@ -201,6 +207,16 @@ impl Documents {
         }
         self.go_through(path, &bytes, body, active);
         Ok(())
+    }
+
+    // The fonts of the sheet in `path` added last; those known already are not taken twice.
+    fn bring(&mut self, path: &str) {
+        for one in core::mem::take(&mut self.sheets.brought) {
+            let files: Vec<String> = one.files.iter().filter_map(|link| inside(path, link)).collect();
+            if files.is_empty() || self.fonts.len() == FONTS || self.fonts.iter().zip(&self.files).any(|known| *known.0 == one.face && *known.1 == files) { continue; }
+            self.fonts.push(one.face);
+            self.files.push(files);
+        }
     }
 
     // A document once from end to end: where its chapters begin, its titles, and what in it may be linked to.
@@ -441,6 +457,16 @@ impl Book for Documents {
     fn picture(&self, link: usize) -> Option<Vec<u8>> {
         let path = self.pictured(link, true)?;
         self.files()?.read(&path, self.most)
+    }
+    fn fonts(&self) -> &[Typeface] { &self.fonts }
+    fn font(&self, nth: usize) -> Result<Vec<u8>, &'static str> {
+        let (mut why, files) = ("is not in the book", self.files());
+        for path in self.files.get(nth).into_iter().flatten() {
+            let Some(bytes) = files.as_ref().and_then(|files| files.read(path, embedded::LARGEST + 1)) else { continue };
+            if bytes.len() > embedded::LARGEST { why = "is larger than 8 MB"; continue; }
+            match self.hidden.font(path, bytes) { Ok(font) => return Ok(font), Err(not) => why = not }
+        }
+        Err(why)
     }
     fn format(&self) -> &'static str { self.format }
     fn remark(&self) -> &str { &self.remark }

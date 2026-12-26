@@ -1,8 +1,9 @@
 //! File viewer core (the `view` program, F3 in `fm`): UTF-8 text with or without wrapping and a hex dump, search,
 //! go to a line/offset/percentage. The file is read on demand through a 64 KiB window, never loaded whole.
-use super::widgets::{fkey_bar, input_dialog, message, Edit, InputLine, KeyBars};
+use super::widgets::{fkey_bar, input_dialog, message, Buttons, Edit, InputLine, KeyBars};
 use super::{Grid, Rect, Style, Theme};
-use crate::keys::{Code, Key};
+use crate::abi::KEY_ESC;
+use crate::keys::{event, Code, Key};
 use core::fmt::Write;
 
 /// Where the bytes come from (a VFS file in the system, memory in tests).
@@ -59,6 +60,7 @@ pub struct Viewer<'b, S: Source> {
     name: [u8; NAME_MAX], name_len: usize,
     query: [u8; 128], query_len: usize, found: Option<(u64, usize)>,
     prompt: Option<(Prompt, InputLine)>, note: Option<&'static str>, help: bool,
+    foot: Buttons, // the open prompt's, as they were drawn
     line_mark: (u64, u64), // (offset, number of the line starting there): line numbers are counted from the nearest known point
     /// The modifiers held (MOD_*, `mind::input::modifiers`): the key bar shows what the keys do with them.
     pub modifiers: u8,
@@ -71,7 +73,7 @@ impl<'b, S: Source> Viewer<'b, S> {
         while !name.is_char_boundary(len) { len -= 1; }
         bytes[..len].copy_from_slice(&name.as_bytes()[..len]);
         Self { cache: Cache::new(source, buf), mode: Mode::Text, wrap: true, top: 0, left: 0, width: 80, height: 24, name: bytes, name_len: len,
-               query: [0; 128], query_len: 0, found: None, prompt: None, note: None, help: false, line_mark: (0, 1), modifiers: 0 }
+               query: [0; 128], query_len: 0, found: None, prompt: None, note: None, help: false, foot: Buttons::default(), line_mark: (0, 1), modifiers: 0 }
     }
     pub fn top(&self) -> u64 { self.top }
     /// The line a copy takes (000-APP-0032): the one holding the text found, else the top row's, without its line end;
@@ -222,6 +224,9 @@ impl<'b, S: Source> Viewer<'b, S> {
         match target { Some(offset) => { self.jump(offset); self.note = None; } None => self.note = Some("Неверное значение / Bad value") }
     }
 
+    /// The key a press at a cell stands for: a button of the open prompt; the help is closed by a press anywhere.
+    pub fn button(&self, x: usize, y: usize) -> Option<Key> { if self.help { Some(Key(event(KEY_ESC, 0, 0))) } else { self.foot.answer(x, y) } }
+
     /// Handles a key; the caller redraws afterwards.
     pub fn key(&mut self, key: Key) -> Action {
         if self.help { self.help = false; return Action::None; }
@@ -357,11 +362,12 @@ impl<'b, S: Source> Viewer<'b, S> {
             message(grid, "view", &["↑ ↓ PgUp PgDn Пробел Home End — прокрутка", "← → — сдвиг строки без переноса", "F2 — перенос, F4 — hex/текст",
                                     "F5 — строка, смещение (0x…, hex) или N%", "F7 — поиск, Shift+F7 — дальше", "Esc, F3, F10 — выход"], &["OK"], 0, theme);
         }
-        match self.prompt.as_mut() {
-            Some((Prompt::Search, line)) => Some(input_dialog(grid, "Поиск / Search", "Текст:", line, 50, theme)),
-            Some((Prompt::Goto, line)) => Some(input_dialog(grid, "Переход / Go to", "Строка, 0x смещение или N%:", line, 50, theme)),
-            None => None,
-        }
+        self.foot = Buttons::default();
+        let (kind, line) = self.prompt.as_mut()?;
+        let (title, prompt) = match kind { Prompt::Search => ("Поиск / Search", "Текст:"), Prompt::Goto => ("Переход / Go to", "Строка, 0x смещение или N%:") };
+        let (cursor, foot) = input_dialog(grid, title, prompt, line, 50, theme);
+        self.foot = foot;
+        Some(cursor)
     }
 }
 

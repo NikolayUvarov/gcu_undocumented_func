@@ -2,11 +2,11 @@
 
 **Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-5.1, MC-12.1, MC-12.3
 
-A mend of [the core](259-APP-0288-the-core-of-a-spreadsheet.done) of [259](../issues/259-spreadsheet.md), found by the random changes of the next step's test.
+A mend of [the core](259-APP-0288-the-core-of-a-spreadsheet.done) of [259](259-spreadsheet.done), found by the random changes of the next step's test.
 
 ## Problem
 
-- **Some circles never ended.** [259](../issues/259-spreadsheet.md) says that a circle is `#CIRC!` on its cells, "never a hang". A sheet of 16 cells, eleven of them `SUBTOTAL` over areas that meet, had `calc` compute for ever once its rows were sorted. In other books a cell inside a circle showed a number.
+- **Some circles never ended.** [259](259-spreadsheet.done) says that a circle is `#CIRC!` on its cells, "never a hang". A sheet of 16 cells, eleven of them `SUBTOTAL` over areas that meet, had `calc` compute for ever once its rows were sorted. In other books a cell inside a circle showed a number.
 - **A formula filled to the right was slow.** What depends on a change was looked up among all formulas, once for each cell found. Formulas one under another count as one there; beside each other each counts. With 12 000 different formulas in 60 columns and 200 rows a change took 1.9 s, with a row of 16 384 formulas 2.1 s.
 
 ## Plan

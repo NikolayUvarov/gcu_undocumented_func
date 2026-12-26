@@ -1,0 +1,52 @@
+# 266-APP-0337 — `read` reads and draws a text in a worker that has nothing else — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-3.4, MC-5.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+After [259-APP-0335](259-APP-0335-files-read-in-a-worker.done) (`calc`) and [267-APP-0336](267-APP-0336-gallery-reads-files-in-a-worker.done) (`gallery`), the last of the three that read other people's files.
+
+## Problem
+
+- `read` has the largest readers of all: archives, XML, web pages, Word's old format, PDF with its fonts, pictures and locks. All of them ran in the task that holds the files, the window and the records of every text read.
+- A book is not one answer. It is read on as its pages are turned, and drawn from what was read: `calc`'s way, a whole answer checked once, does not fit it.
+
+## Plan
+
+- **The worker is the reader:** it reads the text, lays out its pages, draws them and knows what the keys mean, for as long as the text is open.
+- **The program is a small one around it:** it has the files, the window, the keys, the pointer's arrow, the records and the log, and does what the worker asks for, if it may.
+- **A worker for each text,** and one for the list of those read before: none sees another text.
+
+## Acceptance criteria
+
+- [x] Every text is read and drawn by a worker that has its bytes, its record and the dots of the window, and no other capability than the endpoint to `read`.
+- [x] Pages are the same dot by dot as before.
+- [x] What the worker tells to keep is kept under its own text's name alone, and only if it is a record.
+- [x] A worker that ends before its time takes nothing along: `read` says so, and the text opens where it was left.
+- [x] A text that is long to read can be stopped by a key and by a press.
+
+## Resolution
+
+- **`mind::apart`:** `Worker` (started with what it is lent, asked for its next call, stopped and waited for when dropped) and `Lent` (bytes taken back when dropped), out of `Reader`, which now stands on them; `given` and `given_room` for the worker.
+- **`read/src/wire.rs`:** the nine calls a worker makes and the four events it is told, in two words each, and words in a room of 256 KiB. The program copies them before it looks at them.
+- **`read/src/desk.rs`:** the worker's place: a canvas over the room lent for the dots, the events, the log.
+- **`read/src/host.rs`:** the program.
+  - The path of a record and the time it was read are the program's own; the rest is taken only as `keep` reads it back.
+  - A line for the log is one line, however it was written, and begins with `[READ]`.
+  - The window at a new size: a new room for the dots. The one before is taken back only when the worker has shown something in the new one.
+  - A worker that asks for nothing for a second is said to be at work, over the bottom line of the screen. Esc or a press there stops it. The same holds while the text's bytes are read from the disk, 256 KiB at a time.
+- **The canvas of `gallery`,** which `camera` and `read` share, is parted into the frame drawn into and the screen it is put on.
+- **A PDF file's bytes** are read where they lie: they are held once, by the program.
+
+**Tested here** (2026-12-25, x86-64):
+- On the host: `read_host` 43, `pdf_host` 8, `pdf_page_host` 14, `pdf_text_host` 5, `read_sheets_host` 13 pass.
+- In QEMU (4 CPUs): the nine checks of `read` from before (texts, FB2, EPUB, DOCX, DOC, pages in fonts, a book's own fonts, PDF pages and their text, their screens the same dot by dot as those the host makes) and the new `read_worker_check`. There the worker is killed from the shell as a text is read. A text of 31 MiB is stopped by Esc as its bytes are read, 1.1 s after the key. A book of 29 MiB is stopped by a press as its worker reads it, after 0.3 s.
+- `read`, `gallery`, `camera`, `calc` and two programs without a heap are built for x86-64 and AArch64.
+
+**Not run:** AArch64 in QEMU, a real machine, a finger on a phone.
+
+**Known limits:**
+- The dots are the worker's: a text that has taken over its reader can draw what it likes in `read`'s window, as a page could before. It cannot draw outside of it, read a file or a key typed elsewhere, or reach the clipboard or the network.
+- What the worker computes is not bounded, only its memory, which comes out of `read`'s own.
+
+## Related
+
+- [266](266-a-reader-for-texts-and-books.done), [259-APP-0335](259-APP-0335-files-read-in-a-worker.done), [267-APP-0336](267-APP-0336-gallery-reads-files-in-a-worker.done), [000-KRN-0448](../issues/000-KRN-0448-one-worker-for-a-program-that-asks.md)

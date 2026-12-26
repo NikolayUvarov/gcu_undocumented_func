@@ -2,7 +2,7 @@
 
 **Type:** library (`libmind`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-24) · **Blocked by:** — · **Roadmap:** track G · **Constitution:** MC-3.13, MC-5.1
 
-**Asked by:** APP, 2026-12-24 (`issues/requests-KRN.md`), for [259](259-spreadsheet.md).
+**Asked by:** APP, 2026-12-24 (`issues/requests-KRN.md`), for [259](../issues-done/259-spreadsheet.done).
 
 ## Problem
 
@@ -24,7 +24,7 @@ Not in this task: arenas given back to the kernel. As before, a program keeps th
 - [x] `tests/heap_host.rs`: small objects go on past the first arenas until the source refuses, none overlaps another or is overwritten, and a freed one is used again; runs in 300 arenas are found, freed and found again; every size up to 2048 at every alignment keeps the alignment.
 - [x] `calc` opens a table of 100 000 rows and 400 000 cells in QEMU, and it fails without the change.
 - [x] The groups that run many programs pass on both architectures.
-- [ ] APP adds a sheet of 100 000 rows to the `edit` suite.
+- [x] APP adds a sheet of 100 000 rows to the `edit` suite: `calc_large_check` opens one with 400 000 different texts (APP's 6ad493e31).
 
 ## Progress
 
@@ -38,4 +38,4 @@ Not in this task: arenas given back to the kernel. As before, a program keeps th
 
 ## Related
 
-[052](../issues-done/052-program-heap.done), [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done), [259](259-spreadsheet.md)
+[052](../issues-done/052-program-heap.done), [264-KRN-0357](../issues-done/264-KRN-0357-more-mappings-private-file-mappings-and-protections.done), [259](../issues-done/259-spreadsheet.done)

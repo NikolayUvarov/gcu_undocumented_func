@@ -1,7 +1,7 @@
 # 000-KRN-0437 — More letters in MIND Mono 16 — done
 **Type:** fonts, tests · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-24) · **Blocked by:** — · **Roadmap:** G / 000 · **Constitution:** MC-12.3
 
-**Asked by:** APP, for [266](../issues/266-a-reader-for-texts-and-books.md) (`issues/requests-KRN.md`, 2026-12-24)
+**Asked by:** APP, for [266](266-a-reader-for-texts-and-books.done) (`issues/requests-KRN.md`, 2026-12-24)
 
 ## Problem
 
@@ -61,4 +61,4 @@ Landed in round 257 (`main` 13f6ae31f665, 2026-12-24). The font has every letter
 
 ## Related
 
-[266](../issues/266-a-reader-for-texts-and-books.md) (the reader that shows the books), [fonts/README.md](../fonts/README.md) (the font's source and licence).
+[266](266-a-reader-for-texts-and-books.done) (the reader that shows the books), [fonts/README.md](../fonts/README.md) (the font's source and licence).

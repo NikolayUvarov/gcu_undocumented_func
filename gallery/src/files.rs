@@ -5,6 +5,7 @@ use crate::{names, shelf};
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
+use mind::apart::Bytes;
 use mind::abi::{CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_STOREFS, SLOT_VFS};
 use mind::fs::{self, Dir};
 use mind::ipc::Endpoint;
@@ -80,15 +81,16 @@ pub fn days(name: &str) -> Option<u32> {
 
 fn failed(error: fs::Error) -> String { match error { fs::Error::NotFound => String::from("no such file"), fs::Error::Denied | fs::Error::ReadOnly => String::from("this place is only read"), error => format!("{:?}", error) } }
 
-/// The whole of a file.
-pub fn bytes(path: &str) -> Result<Vec<u8>, String> {
-    let file = fs::File::open(path).map_err(failed)?;
+/// A file to be read a piece at a time.
+pub fn open(path: &str) -> Result<fs::File, String> { fs::File::open(path).map_err(failed) }
+
+/// The whole of a file, as a worker can be lent it.
+pub fn bytes(path: &str) -> Result<Bytes, String> {
+    let file = open(path)?;
     if file.size() > LARGEST { return Err(format!("larger than {} MB", LARGEST >> 20)); }
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(file.size()).map_err(|_| String::from("not enough memory for the file"))?;
-    bytes.resize(file.size(), 0);
-    let got = file.read_at(0, &mut bytes).map_err(failed)?;
-    if got < bytes.len() { return Err(String::from("ends before its size")); }
+    let mut bytes = Bytes::new(file.size()).ok_or("not enough memory for the file")?;
+    let got = file.read_at(0, bytes.as_mut_slice()).map_err(failed)?;
+    if got < file.size() { return Err(String::from("ends before its size")); }
     Ok(bytes)
 }
 

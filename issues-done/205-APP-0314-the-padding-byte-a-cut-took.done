@@ -1,0 +1,18 @@
+# 205-APP-0314 — `camera -f` writes the padding byte that a cut took — done
+
+**Type:** fix, tools (`libmind/`, `camera/`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-12.1, MC-12.3
+
+LNK's report (`APP/2026-12-25T0251Z-LNK-…` and `0331Z` on `internal-dev-messages`): "x86: keys, shell, tools" failed in `camera_sound_check` in two runs of two under TCG, on `main` e586c2da8 with LNK's `linuxrt`; the suite `cameras` alone passed five times of five there.
+
+## Problem
+
+- **What happened:** `REPAIRED data/cut.avi: … THE CHUNKS WHOLE IN 1275736 OF 1275735 BYTES`: more bytes than the file has.
+- **Why:** a chunk of an odd length has a padding byte after it, and `camera` writes it by itself after the data. `avi::scan` takes a chunk as whole once its data are there, which is right, as nothing of the picture or the sound is missing. A program killed between the data and that byte leaves a file one byte shorter than its chunks' end.
+- **What followed:** the index was written one byte past the file's end. The byte between was not written by `camera`: whatever the file system puts there.
+
+## Resolution
+
+- **`avi::Index::rest`** gives what makes a cut file whole and where it is written: the missing padding byte, a zero, and the index after it. `camera -f` and the repair at `camera`'s start write that.
+- **The line** names the bytes that were there.
+- **Tested here (2026-12-25, x86-64):** `tests/jpeg_host.rs` cuts a file with and without sound at each byte from its first chunk to the last, and compares the repaired one with the whole one byte for byte. `camera`, `gallery` and `record` build for both architectures without warnings. In QEMU the whole suites `cameras`, `shell`, `tablet` and `edit` pass on the kernel of round 258, on one tree with 257-APP-0315.
+- **Not run:** the cut at exactly that byte in QEMU, as it depends on the moment the program is killed.

@@ -1,0 +1,55 @@
+# 259-APP-0335 — `calc` reads files in a worker that has their bytes alone — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-25) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-3.4, MC-5.1, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The last step of [259](259-spreadsheet.done), and APP's part of [000-KRN-0448](../issues/000-KRN-0448-one-worker-for-a-program-that-asks.md).
+
+## Problem
+
+- `calc` read `.ods`, `.xlsx` and CSV files, mostly other people's, in the task that holds the file's directory, the clipboard and its window. A mistake in a reader was one in `calc` itself.
+- A large file could not be stopped while it was read, and nothing showed that it was.
+
+## Plan
+
+- **A worker reads:** a copy of `calc` with the file's bytes, read only, and an endpoint to answer on. It makes the book, writes it into memory the program gives for it, and ends.
+- **What it answers is a file too:** the program looks at it when the worker has ended, and checks every number, size, tree and text in it.
+- **Reading that takes long** is shown, and can be stopped.
+- **For other programs as well:** the worker's part apart from `calc`, in `libmind`.
+
+## Acceptance criteria
+
+- [x] Every way `calc` opens a file goes through the worker: the command line, the list, the dialog of texts, scripts.
+- [x] A book is the same through the worker as without it, over all spreadsheets collected for 259.
+- [x] A damaged answer does no harm, and none gives a book that breaks `calc`'s bounds.
+- [x] Reading is stopped by a key and by a press; `calc` goes on with the sheet it had, and can read again.
+- [x] A worker that ends before its time leaves the sheet as well.
+- [x] A million cells still open in the memory `calc` has.
+
+## Resolution
+
+- **`mind::apart`** (`libmind/src/apart.rs`): `Bytes`, `serve` for the worker, `Reader` for the program. The worker says how long its answer is, gets room for it once, fills it and ends with a code of its own; anything else is no answer. A `Reader` that is dropped stops its worker and waits for its end, so that the next has its place.
+- **`calc/src/wire.rs`:** a book as bytes and back. Counts, places, colours, kinds, the depth of formulas and the numbers of a function's arguments are checked against what `calc` itself allows.
+- **`calc/src/reading.rs` and `waiting.rs`:** after half a second a dialog says which file is read and for how long. Esc or a press on its button stops it, and so does closing the window.
+- **A file named to `calc` in a `wm` window** that cannot be opened: the window stays and says why, where it closed at once before. In the console the line is printed, as it was.
+- **A formula has at most 4 percent signs in a row**, so that the depth of its tree has a bound the answer can be checked against.
+- **The shell** no longer says of a program that asks for a worker that nothing is known of what it asks.
+- **An `.ods` file of a version after 1.x** is named among what is not shown.
+
+**Tested here** (2026-12-25, x86-64):
+- On the host: `calc_host` 26, `calc_files_host` 31, `calc_screen_host` 30, `calc_chart_host` 14 pass. Among them: books of every kind over the wire, 7500 damaged answers and 2000 cut ones, the deepest formula.
+- 5600 spreadsheets of the corpora, each read with a decimal point and a decimal comma: 11 294 books with 5 834 048 cells came over the same to the last bit, 16 files were refused in the same words. The longest answer has 4.3 MB, for 500 000 cells.
+- In QEMU (TCG, 4 CPUs): the nine checks of `calc` in the `edit` suite pass. `calc_large_check` stops the reading of 200 000 formulas in 0.1 s, before there is a sheet and over one, and kills a worker from the shell: `calc` says that its reader broke off and opens the file after that.
+- Tables of 1 000 000 numbers and of 400 000, 600 000 and 1 000 000 different texts open with 320 MiB, in 5 to 9 s.
+- In a `wm` window a file that is no table is refused in the window.
+- `calc`, `shell` and two programs without a heap are built for x86-64 and AArch64.
+
+**Not run:** AArch64 in QEMU, a real machine, a press on the button by a finger on a phone.
+
+**Known limits:**
+- The worker is a copy of `calc`: what it holds is bounded, not what it may compute. Its memory comes out of `calc`'s own, so a file that needs all of it is refused.
+- Writing a file is done in `calc` itself; what is written is its own book.
+- `read` and `gallery` still read files in the program itself.
+
+## Related
+
+- [259](259-spreadsheet.done), [259-APP-0291](259-APP-0291-calc-opens-and-saves-files.done), [259-APP-0299](259-APP-0299-large-sheets-in-the-system.done), [262-KRN-0163](262-KRN-0163-workers-on-several-cpus.done)

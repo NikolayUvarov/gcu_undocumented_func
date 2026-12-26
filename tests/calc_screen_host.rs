@@ -6,6 +6,12 @@ extern crate alloc;
 mod abi;
 #[path = "../calc/src/book.rs"]
 mod book;
+#[path = "../calc/src/column.rs"]
+mod column;
+#[path = "../calc/src/chart.rs"]
+mod chart;
+#[path = "../calc/src/charting.rs"]
+mod charting;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
 #[path = "../libmind/src/chooser.rs"]
@@ -56,10 +62,14 @@ mod keys;
 mod number_styles;
 #[path = "../calc/src/ods.rs"]
 mod ods;
+#[path = "../calc/src/ods_charts.rs"]
+mod ods_charts;
 #[path = "../calc/src/package.rs"]
 mod package;
 #[path = "../calc/src/xlsx.rs"]
 mod xlsx;
+#[path = "../calc/src/xlsx_charts.rs"]
+mod xlsx_charts;
 #[path = "../calc/src/xlsx_filters.rs"]
 mod xlsx_filters;
 #[path = "../calc/src/xlsx_rules.rs"]
@@ -74,12 +84,16 @@ mod screen;
 mod script;
 #[path = "../calc/src/sieve.rs"]
 mod sieve;
+#[path = "../calc/src/text_form.rs"]
+mod text_form;
 #[path = "../libmind/src/tui/mod.rs"]
 mod tui;
 #[path = "../libmind/src/util.rs"]
 mod util;
 #[path = "../calc/src/value.rs"]
 mod value;
+#[path = "../calc/src/waiting.rs"]
+mod waiting;
 #[path = "../calc/src/work.rs"]
 mod work;
 #[path = "../libmind/src/xml.rs"]
@@ -361,7 +375,7 @@ fn sheets_names_and_looks() {
     goto(&mut s, "A1:A2");
     press(&mut s, f(9));
     for _ in 0..2 { press(&mut s, KEY_RIGHT); }
-    press(&mut s, KEY_UP);
+    for _ in 0..2 { press(&mut s, KEY_UP); }
     typed(&mut s, "\ncosts\n");
     goto(&mut s, "C1");
     typed(&mut s, "=SUM(costs)*2\n");
@@ -571,6 +585,7 @@ fn leaving() {
 
 fn menu(screen: &mut Screen, menu: usize, item: usize) -> Outcome { screen.menu.open = true; (screen.menu.menu, screen.menu.item) = (menu, item); enter(screen) }
 fn enter(screen: &mut Screen) -> Outcome { screen.key(Key(event(KEY_ENTER, '\n' as u32, 0))) }
+fn first(bytes: &[u8], reading: csv::Reading, locale: Locale) -> Result<files::Parsed, String> { files::first(bytes, locale, reading, text_form::SHOWN as u32).map_err(String::from) }
 /// The program's part of an answer: files in memory.
 fn disk(screen: &mut Screen, disk: &mut BTreeMap<String, Vec<u8>>, mut outcome: Outcome) -> Outcome {
     if let Outcome::Save { path, sure } = outcome {
@@ -581,7 +596,10 @@ fn disk(screen: &mut Screen, disk: &mut BTreeMap<String, Vec<u8>>, mut outcome: 
         outcome = screen.saved(Ok(len));
     }
     match outcome {
-        Outcome::Open(path) => match disk.get(&path).map(|bytes| files::open(bytes, &path, false, Locale::default())) { Some(Ok(opened)) => screen.opened(opened), Some(Err(why)) => screen.refused(why.into()), None => screen.refused("none".into()) },
+        Outcome::Open(path) => match disk.get(&path).map(|bytes| files::open(bytes, &path, false, Locale::default(), Default::default())) { Some(Ok(opened)) => screen.opened(opened), Some(Err(why)) => screen.refused(why.into()), None => screen.refused("none".into()) },
+        Outcome::Read(path) => match disk.get(&path) { Some(bytes) => screen.text(first(bytes, screen.reading(), screen.work.book.locale)), None => screen.refused("none".into()) },
+        Outcome::First(reading) => { let rows = first(&disk[&screen.file.path], reading, screen.work.book.locale); screen.first(rows); }
+        Outcome::ReadSo(reading) => match files::open(&disk[&screen.file.path], &screen.file.path, screen.file.read_only, screen.work.book.locale, reading) { Ok(opened) => screen.opened(opened), Err(why) => screen.refused(why.into()) },
         Outcome::List(dir) => screen.listed(&dir, disk.keys().filter_map(|path| path.strip_prefix(&dir)).map(|name| chooser::Entry { name: name.trim_start_matches('/').into(), dir: false }).collect()),
         other => return other,
     }
@@ -711,10 +729,10 @@ fn files_are_opened_and_saved() {
     assert!(matches!(outcome, Outcome::Save { sure: true, .. }), "{}", s.status());
     disk(&mut s, &mut files, outcome);
     assert!(s.status().contains("SAID=Saved") && xlsx::is(&files["ram:theirs.xlsm"]));
-    let opened = files::open(&files["ram:theirs.xlsm"], "ram:theirs.xlsm", false, Locale::default()).unwrap();
+    let opened = files::open(&files["ram:theirs.xlsm"], "ram:theirs.xlsm", false, Locale::default(), Default::default()).unwrap();
     assert_eq!((opened.book.shown(at("B2")).0, opened.book.shown(at("A1")).0, opened.file.kind), ("77".into(), was, files::Kind::Xlsx(xlsx::Sort { macros: true, template: false })));
     // Under a name of another kind it is what its bytes say.
-    assert_eq!(files::open(&files["ram:theirs.xlsm"], "ram:theirs.ods", false, Locale::default()).unwrap().file.kind, files::Kind::Xlsx(xlsx::Sort::default()));
+    assert_eq!(files::open(&files["ram:theirs.xlsm"], "ram:theirs.ods", false, Locale::default(), Default::default()).unwrap().file.kind, files::Kind::Xlsx(xlsx::Sort::default()));
     disk(&mut s, &mut files, Outcome::Open("ram:theirs.ods".into()));
     // What is no table.
     let locked: Vec<u8> = b"\xD0\xCF\x11\xE0 and more ".iter().copied().chain("EncryptedPackage".bytes().flat_map(|b| [b, 0])).chain([0; 9]).collect();
@@ -735,6 +753,86 @@ fn files_are_opened_and_saved() {
     let outcome = enter(&mut s);
     disk(&mut s, &mut files, outcome);
     assert_eq!(String::from_utf8(files["ram:win.csv"].clone()).unwrap(), "Чай;1,5\r\nКофе;2,25\r\nСахар;3,5\r\n");
+}
+
+#[test]
+fn a_text_is_read_another_way() {
+    let (mut s, mut files) = (new(), BTreeMap::new());
+    s.root = "ram:".into();
+    let another = |s: &mut Screen, files: &mut BTreeMap<String, Vec<u8>>| { press(s, f(9)); for _ in 0..5 { press(s, KEY_DOWN); } let outcome = enter(s); disk(s, files, outcome) };
+    // A key in the dialog, whose rows the program reads.
+    let go = |s: &mut Screen, files: &mut BTreeMap<String, Vec<u8>>, code: u16| { let outcome = press(s, code); disk(s, files, outcome) };
+    let sign = |s: &mut Screen, files: &mut BTreeMap<String, Vec<u8>>, c: char| { let outcome = s.key(letter(c, 0)); disk(s, files, outcome) };
+    // Only a text has another way.
+    another(&mut s, &mut files);
+    assert!(s.status().contains("WRONG=only a text, such as a .csv file"), "{}", s.status());
+    // KOI8-R that was taken for Windows-1251, bars for semicolons, and the other order of dates.
+    files.insert("ram:odd.csv".into(), b"\xEB\xCF\xC6\xC5~1,5~3/4/2026\n\xFE\xC1\xCA~2,25~24/12/2026\n".to_vec());
+    disk(&mut s, &mut files, Outcome::Open("ram:odd.csv".into()));
+    assert!(s.status().contains("Another way: File, How the text is read"), "{}", s.status());
+    another(&mut s, &mut files);
+    assert!(s.status().ends_with("DIALOG=TEXT") && seen(&mut s, "How the text is read") && seen(&mut s, "◄ KOI8-R"), "{}", s.status());
+    // Down to the sign, which is the one once it is typed; the rows under it follow.
+    go(&mut s, &mut files, KEY_DOWN);
+    sign(&mut s, &mut files, '~');
+    assert!(seen(&mut s, "◄ the sign below") && seen(&mut s, "Кофе│1,5 │2026-03-04"), "{:#?}", draw(&mut s, 80, 25).0);
+    for _ in 0..2 { go(&mut s, &mut files, KEY_DOWN); }
+    go(&mut s, &mut files, KEY_RIGHT);
+    assert!(seen(&mut s, "Кофе│ 1.5│2026-03-04") && seen(&mut s, "Чай │2.25│24/12/2026"), "{:#?}", draw(&mut s, 80, 25).0);
+    go(&mut s, &mut files, KEY_DOWN);
+    go(&mut s, &mut files, KEY_RIGHT);
+    assert!(seen(&mut s, "Кофе│ 1.5│2026-04-03") && seen(&mut s, "Чай │2.25│2026-12-24"), "{:#?}", draw(&mut s, 80, 25).0);
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
+    assert!(s.status().contains("SHOWN=Кофе") && s.status().contains("SAID=Text parted by the sign ~, in KOI8-R"), "{}", s.status());
+    assert_eq!((*s.work.book.value(at("B2"))).clone(), Value::Number(2.25));
+    // It is written with the same signs, in UTF-8; the dialog knows how it was read, and how it is written since.
+    goto(&mut s, "B1");
+    typed(&mut s, "7.5\n");
+    press(&mut s, f(4));
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
+    assert_eq!(String::from_utf8(files["ram:odd.csv"].clone()).unwrap(), "Кофе~7,5~2026-04-03\nЧай~2,25~2026-12-24\n");
+    another(&mut s, &mut files);
+    for words in ["◄ the sign below", "◄ UTF-8", "◄ 1,5", "◄ 24/12/2026", "Кофе│ 7.5│2026-04-03"].map(|words| words.replace("◄ UTF-8", "  UTF-8")) { assert!(seen(&mut s, &words), "{words}: {:#?}", draw(&mut s, 80, 25).0); }
+    // The mouse: the right half of a line is the next choice; the sheet stays till Enter.
+    let (lines, ..) = draw(&mut s, 80, 25);
+    let y = lines.iter().position(|line| line.contains("Encoding")).unwrap();
+    let outcome = s.pointer(50, y, POINTER_LEFT, 0, 0);
+    assert!(matches!(outcome, Outcome::First(_)));
+    disk(&mut s, &mut files, outcome);
+    s.pointer(50, y, 0, 0, 0);
+    assert!(seen(&mut s, "UTF-16 LE"));
+    // What cannot be read so stays in the dialog and says why.
+    go(&mut s, &mut files, KEY_UP);
+    go(&mut s, &mut files, KEY_BACKSPACE);
+    assert!(seen(&mut s, "type the sign between the cells"), "{:#?}", draw(&mut s, 80, 25).0);
+    let outcome = enter(&mut s);
+    disk(&mut s, &mut files, outcome);
+    assert!(s.status().contains("DIALOG=TEXT"), "{}", s.status());
+    sign(&mut s, &mut files, '"');
+    assert!(seen(&mut s, "quotes are around a cell"));
+    go(&mut s, &mut files, KEY_ESC);
+    assert!(s.status().contains("AT=B2 SELECTED=B2 SHOWN=2.25") && !s.status().contains("DIALOG="), "{}", s.status());
+    // A changed book is asked about first.
+    typed(&mut s, "9\n");
+    another(&mut s, &mut files);
+    assert!(s.status().contains("DIALOG=UNSAVED"), "{}", s.status());
+    press(&mut s, KEY_RIGHT);
+    let outcome = enter(&mut s);
+    assert_eq!(outcome, Outcome::Read("ram:odd.csv".into()));
+    disk(&mut s, &mut files, outcome);
+    assert!(s.status().contains("DIALOG=TEXT") && s.work.modified());
+    let outcome = enter(&mut s);
+    assert!(matches!(outcome, Outcome::ReadSo(_)));
+    disk(&mut s, &mut files, outcome);
+    assert!(!s.work.modified() && !s.status().contains("DIALOG="), "{}", s.status());
+    // A workbook has no such things to say.
+    let refused = files::open(&std::fs::read("tests/data/calc/libreoffice.ods").unwrap(), "a.csv", false, Locale::default(), csv::Reading { comma: Some(true), ..Default::default() });
+    assert!(refused.err().unwrap().contains("a workbook and no text"));
+    // It is drawn wherever there is little room.
+    another(&mut s, &mut files);
+    for (cols, rows) in [(80, 25), (40, 12), (45, 60), (20, 6), (1, 1), (200, 60)] { draw(&mut s, cols, rows); }
 }
 
 /// All there is in a book, for comparing.
@@ -802,7 +900,7 @@ fn looks_of_cells() {
     typed(&mut s, "7\n");
     assert_eq!((shown(&s, "B2"), face(&s, "B2")), ("7.00".into(), "right, red on light yellow".into()));
     goto(&mut s, "B2");
-    menu(&mut s, 4, 9);
+    menu(&mut s, 4, 10);
     assert_eq!((shown(&s, "B2"), face(&s, "B2")), ("7".into(), "".into()));
     ctrl(&mut s, 'u');
     menu(&mut s, 4, 3);
@@ -821,7 +919,7 @@ fn looks_of_cells() {
     typed(&mut s, " ");
     press(&mut s, KEY_ESC);
     assert_eq!(s.work.steps(), steps);
-    assert_eq!(files::lost(&s.work.book, 0, files::Kind::Text(csv::Manner::of(Locale::default()))), ["how cells look: colours, bold letters, places"]);
+    assert_eq!(files::lost(&s.work.book, 0, files::Kind::Text(csv::Manner::of(Locale::default()))), ["how cells look: colours, bold letters, places, lines"]);
 }
 
 /// The colours of signs can be read on what is behind them, whatever a file says.
@@ -845,7 +943,7 @@ fn colours_that_can_be_read() {
 fn undo_against_what_was() {
     let mut state = 11u64;
     let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
-    let mut did = [0; 18];
+    let mut did = [0; 19];
     for _ in 0..90 {
         let mut work = Work::new(Book::new("Sheet1", Locale::default()));
         let mut before = vec![everything(&work.book)];
@@ -857,7 +955,7 @@ fn undo_against_what_was() {
             let steps = work.steps().0;
             // Whole rows are not filled: 16 384 cells at each step would make this long.
             let part = work.place.whole == Whole::No;
-            let which = dice(18) as usize;
+            let which = dice(19) as usize;
             match which {
                 0 | 1 => { let text = ["7", "2026-12-24", "Item 1", "", "12%"][dice(5) as usize]; let _ = work.enter(text, part && dice(3) == 0); }
                 2 | 3 => { let text = format!("={}{}{}:{}{})+{}", ["SUM(", "SUBTOTAL(9,", "SUBTOTAL(103,"][dice(3) as usize], column_name(dice(5) as u32), dice(8) + 1, column_name(dice(5) as u32), dice(8) + 1, dice(9)); let _ = work.enter(&text, part && dice(3) == 0); }
@@ -880,6 +978,14 @@ fn undo_against_what_was() {
                     }
                 }
                 16 => { let colour = [None, Some(0xFFFF00), Some(0x123456)][dice(3) as usize]; let _ = match dice(4) { 0 => work.as_usual(), 1 => work.face(|face| face.bold = !face.bold), 2 => work.face(|face| face.ground = colour), _ => work.face(|face| face.side = Side::Middle) }; }
+                17 => {
+                    let cells = Area { sheet, columns: (from.column, from.column + dice(4) as u32), rows: (from.row, from.row + dice(6) as u32) };
+                    if work.look().charts.len() > 3 { work.relook("no chart", |look| { look.charts.remove(1); }); } else {
+                        let mut new = charting::new(&work);
+                        new.show(chart::Table::guess(cells, &work.book)).unwrap();
+                        work.relook("a chart", |look| look.charts.push(std::rc::Rc::new(new)));
+                    }
+                }
                 _ => work.relook("test", |look| { look.widths.insert(dice(5) as u32, dice(20) as u16); look.hidden.insert(dice(9) as u32); }),
             }
             if work.steps().0 > steps { did[which] += 1; before.push(everything(&work.book)); }
@@ -1052,6 +1158,117 @@ fn looks_of_lines() {
     assert!(!s.work.look().is_lined() && s.work.book.cells() == 0);
 }
 
+/// Lines around cells (259-APP-0306): any of them, against a model that knows the line at each edge of the first cells and
+/// of some far off. An edge between two cells is one, and what was set last is there.
+#[test]
+fn lines_around_cells() {
+    use cell_styles::{line_at, Edge, EDGES};
+    let mut state = 5u64;
+    let mut dice = |sides: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % sides };
+    let (columns, rows): (Vec<u32>, Vec<u32>) = ((0..9).chain([100, 101, COLUMNS - 1]).collect(), (0..14).chain([1000, 1001, ROWS - 1]).collect());
+    type Edges = BTreeMap<(bool, u32, u32), String>;
+    // The line above the cell or to the left of it, by the cell's place; the last line of the sheet is after its last cell.
+    let edge_of = |column: u32, row: u32, edge: Edge| match edge { Edge::Above => (true, column, row), Edge::Below => (true, column, row + 1), Edge::Left => (false, column, row), Edge::Right => (false, column + 1, row) };
+    let mut did = [[0; 9]; 4];
+    for round in 0..120 {
+        let mut book = Book::new("One", Locale::default());
+        // Some books' usual cells have lines themselves.
+        if round % 3 == 2 { book.set_usual(Face::default(), vec![(0, "0.74pt solid #112233".into())]); }
+        let usual = if round % 3 == 2 { format!("{:?}", line_at(&Face::default(), &book.usual, Edge::Above)) } else { "None".into() };
+        let mut work = Work::new(book);
+        let mut model = Edges::new();
+        let mut before = Vec::new();
+        for step in 0..30 {
+            let from = At { sheet: 0, column: dice(6) as u32, row: dice(9) as u32 };
+            let whole = match dice(8) { 0 => Whole::Columns, 1 => Whole::Rows, 2 if dice(4) == 0 => Whole::All, _ => Whole::No };
+            work.place = Place { anchor: (dice(3) > 0).then(|| At { sheet: 0, column: from.column + dice(3) as u32, row: from.row + dice(4) as u32 }), whole, ..Place::at(from) };
+            let area = work.place.area();
+            let (places, line) = (dice(9) as usize, cell_styles::LINES_OFFERED.get(dice(8) as usize).map(|(_, line)| format!("{line} #{:06x}", [0, 0xC00000, 0x1234AB][dice(3) as usize])));
+            before.push(everything(&work.book));
+            let steps = work.steps().0;
+            let done = work.lines(work::PLACES[places].1, line.as_deref());
+            if done.is_err() { assert!(work.steps().0 == steps && before.pop().as_ref() == Some(&everything(&work.book)), "step {step}"); }
+            let seen = {
+                let mut face = Face::default();
+                cell_styles::set_lines(&mut face.kept, &Vec::new(), &EDGES, line.as_deref());
+                format!("{:?}", line_at(&face, &Vec::new(), Edge::Left))
+            };
+            if done.is_ok() {
+                did[match whole { Whole::No => 0, Whole::Columns => 1, Whole::Rows => 2, Whole::All => 3 }][places] += 1;
+                for &column in &columns { for &row in &rows { if area.has(At { sheet: 0, column, row }) { for edge in EDGES {
+                    let outer = match edge { Edge::Above => row == area.rows.0, Edge::Below => row == area.rows.1, Edge::Left => column == area.columns.0, Edge::Right => column == area.columns.1 };
+                    let (flat, named) = (matches!(edge, Edge::Above | Edge::Below), match edge { Edge::Above => 5, Edge::Below => 6, Edge::Left => 7, Edge::Right => 8 });
+                    if match places { 0 => true, 1 => outer, 2 => !outer, 3 => !outer && flat, 4 => !outer && !flat, named_place => outer && named_place == named } { model.insert(edge_of(column, row, edge), seen.clone()); }
+                } } } }
+            }
+            // Both cells of an edge are asked, and the stronger of their lines is what is seen.
+            for &column in &columns { for &row in &rows { for edge in EDGES {
+                // Nothing is at the sheet's end but the border of its last cell.
+                if row == ROWS - 1 && edge == Edge::Below || column == COLUMNS - 1 && edge == Edge::Right { continue; }
+                let at = At { sheet: 0, column, row };
+                let other = match edge { Edge::Above => row.checked_sub(1).map(|row| (At { row, ..at }, Edge::Below)), Edge::Below => Some((At { row: row + 1, ..at }, Edge::Above)), Edge::Left => column.checked_sub(1).map(|column| (At { column, ..at }, Edge::Right)), Edge::Right => Some((At { column: column + 1, ..at }, Edge::Left)) };
+                let is = |(at, edge): (At, Edge)| line_at(&work.book.style(at).face, &work.book.usual, edge);
+                let there = format!("{:?}", is((at, edge)).max(other.and_then(is)));
+                let known = model.get(&edge_of(column, row, edge)).unwrap_or(&usual);
+                // Whole columns begin at the sheet's edge: a line between their cells does not keep the one there.
+                if &there != known { assert!(places == 2 || places == 3 || places == 4, "round {round} step {step}: {places} {whole:?} {area:?} {line:?}: {edge:?} of {at:?} is {there}, not {known}, {done:?}"); assert!(matches!(whole, Whole::Columns | Whole::Rows | Whole::All) && (row == 0 && edge == Edge::Above || column == 0 && edge == Edge::Left), "round {round} step {step}: {places} {whole:?} {area:?} {line:?}: {edge:?} of {at:?} is {there}, not {known}"); model.insert(edge_of(column, row, edge), there); }
+            } } }
+            // What is kept is in order, each once, and nothing of it says what the usual cell has.
+            for style in work.book.styles() { assert!(style.face.kept.windows(2).all(|two| two[0].0 < two[1].0), "{:?}", style.face.kept); }
+        }
+        for before in before.iter().rev() { work.undo().unwrap(); assert_eq!(&everything(&work.book), before); }
+        assert!(work.undo().is_none());
+    }
+    println!("{did:?}");
+    assert!(did[..3].iter().flatten().filter(|&&count| count > 5).count() >= 25, "{did:?}");
+}
+
+/// The same from the menu, and how lines are drawn: below a row in its blanks, between columns in the place of the sheet's own.
+#[test]
+fn lines_are_drawn() {
+    let mut s = new();
+    typed(&mut s, "Name\tPrice\nTea\t1.5\nMilk\t2\n");
+    let picture = |s: &mut Screen| draw(s, 80, 25).0[2..8].iter().map(|line| line.chars().take(41).collect::<String>()).collect::<Vec<_>>();
+    goto(&mut s, "A1:B3");
+    menu(&mut s, 4, 4);
+    assert!(s.status().contains("DIALOG=FORM") && seen(&mut s, "Lines of A1:B3") && seen(&mut s, "around each cell") && seen(&mut s, "│▁▁▁▁▁▁│"));
+    enter(&mut s);
+    assert!(s.status().contains("LOOK=lines around"), "{}", s.status());
+    goto(&mut s, "E9");
+    assert_eq!(picture(&mut s), ["    ▁▁▁▁A▁▁▁▁▁│▁▁▁▁B▁▁▁▁▁│    C     │    ", "  1 Name▁▁▁▁▁▁│Price▁▁▁▁▁│          │    ", "  2 Tea▁▁▁▁▁▁▁│▁▁▁▁▁▁▁1.5│          │    ", "  3 Milk▁▁▁▁▁▁│▁▁▁▁▁▁▁▁▁2│          │    ", "  4           │          │          │    ", "  5           │          │          │    "]);
+    let cell_at = |s: &mut Screen, x: usize, y: usize| { let (_, cells, _) = draw(s, 80, 25); cells[y * 80 + x] };
+    let theme = &tui::CLASSIC;
+    // Black is for white paper: it is bright here, and as it is said on a light ground.
+    assert_eq!((cell_at(&mut s, 9, 4).ch, cell_at(&mut s, 9, 4).style), ('▁', tui::Style::new(theme.directory.fg, theme.panel.bg)));
+    goto(&mut s, "A1:B3");
+    s.work.face(|face| face.ground = Some(0xFFF2CC)).unwrap();
+    goto(&mut s, "E9");
+    assert_eq!((cell_at(&mut s, 9, 4).ch, cell_at(&mut s, 9, 4).style), ('▁', tui::Style::new(0, 0xFFF2CC)));
+    // Another of another colour below them all: the form offers what was chosen last.
+    let lined = |s: &mut Screen, name: &str, keys: &str| { goto(s, name); menu(s, 4, 4); for part in keys.split('/') { typed(s, part); press(s, KEY_DOWN); } enter(s) };
+    lined(&mut s, "A3:B3", "bbbb/d/r");
+    assert!(s.status().contains("LOOK=on light yellow, lines around") && s.work.book.style(at("A3")).face.kept.iter().any(|(_, value)| &**value == "1.76pt double-thin #c00000"), "{:?}", s.work.book.style(at("A3")).face);
+    // And the same for the next cells by Enter alone; a medium one between columns.
+    goto(&mut s, "C1");
+    menu(&mut s, 4, 4);
+    assert!(seen(&mut s, "below") && seen(&mut s, "double") && seen(&mut s, "red") && seen(&mut s, "║‗‗‗‗‗‗║"));
+    enter(&mut s);
+    lined(&mut s, "C2:D4", "bbb/m/b");
+    // None at all inside of the first ones: the text goes on over the line that was there.
+    lined(&mut s, "A1:B2", "bb/n/");
+    lined(&mut s, "C5", "aa/ddd/");
+    goto(&mut s, "E9");
+    println!("{}", picture(&mut s).join("\n"));
+    let red = cell_at(&mut s, 9, 5);
+    assert_eq!((red.ch, red.style), ('‗', tui::Style::new(0xC00000, 0xFFF2CC)));
+    // One at a time is undone, and nothing between the cells of a single one is said to be so.
+    let steps = s.work.steps().0;
+    ctrl(&mut s, 'u');
+    assert_eq!(s.work.steps(), (steps - 1, 1));
+    lined(&mut s, "C9", "bb/t/");
+    assert!(s.status().contains("DIALOG=FORM") && seen(&mut s, "nothing is between them: select more cells"));
+}
+
 /// Formats by conditions (259-APP-0296) as from the menu and the dialogs: a new one, its cells as they are drawn, another
 /// before it, changed, moved, taken away, and each step undone.
 #[test]
@@ -1061,7 +1278,7 @@ fn formats_by_conditions() {
     let bg = |s: &mut Screen, row: usize| draw(s, 80, 25).1[(row + 2) * 80 + 6].style.bg;
     let plain = tui::CLASSIC.panel.bg;
     goto(&mut s, "A1:A5");
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     assert!(s.status().contains("DIALOG=RULES") && seen(&mut s, "A new one for A1:A5"), "{}", s.status());
     enter(&mut s);
     assert!(s.status().contains("DIALOG=CONDITIONS") && seen(&mut s, "it is more than"));
@@ -1084,7 +1301,7 @@ fn formats_by_conditions() {
 
     // A formula, relative to the first cell; the new one goes before the other.
     goto(&mut s, "A1:A5");
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     press(&mut s, KEY_HOME);
     enter(&mut s);
     let formula = ruling::ALL.iter().position(|(_, which)| *which == ruling::Which::Formula).unwrap();
@@ -1099,7 +1316,7 @@ fn formats_by_conditions() {
     goto(&mut s, "A5");
     assert!(s.status().contains(" WORN=bold, red on light red"), "{}", s.status());
     // The list opens at the first that is for the cell; Alt+Down puts it after the other, Del takes it away.
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     assert!(seen(&mut s, "it is more than 10") && seen(&mut s, "A1>A$1"));
     s.key(key(KEY_DOWN, MOD_ALT));
     assert_eq!(words(&s), ["A1:A5 it is more than 10", "A1:A5 =A1>A$1"]);
@@ -1121,7 +1338,7 @@ fn formats_by_conditions() {
     typed(&mut s, "A1:A3 A2:A5 C1\n");
     assert_eq!(words(&s), ["A1:A5 C1 it is more than =B1+4"]);
     // A formula typed is that of the cell the form names, though the rule begins with another one now.
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     enter(&mut s);
     assert!(seen(&mut s, "(formulas as A1 has them)"));
     ctrl(&mut s, 'y');
@@ -1147,11 +1364,11 @@ fn formats_by_conditions() {
     goto(&mut s, "E9");
     assert!(s.status().contains(" WORN="), "{}", s.status());
     // "As usual" takes it from these cells only.
-    menu(&mut s, 4, 9);
+    menu(&mut s, 4, 10);
     assert_eq!(words(&s), ["A1:A6 C1 it is more than =B1+4"]);
     // Taken away by the form.
     goto(&mut s, "A1");
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     enter(&mut s);
     for _ in 0..6 { press(&mut s, KEY_DOWN); }
     typed(&mut s, " \n");
@@ -1164,7 +1381,7 @@ fn formats_by_conditions() {
         s.pointer(x, y, POINTER_LEFT, 0, 0);
         s.pointer(x, y, 0, 0, 0);
     };
-    menu(&mut s, 4, 4);
+    menu(&mut s, 4, 5);
     tap(&mut s, "A new one for A1");
     if s.status().contains("DIALOG=RULES") { tap(&mut s, "A new one for A1"); }
     assert!(s.status().contains("DIALOG=CONDITIONS"), "{}", s.status());
@@ -1188,7 +1405,7 @@ fn colours_bars_and_signs_are_drawn() {
     let which = |words: &str| ruling::ALL.iter().find(|(other, _)| *other == words).unwrap().1;
     for (cells, words) in [("B1:B4", "colours: white to blue"), ("A1:A4", "bars, as long as the number is large"), ("C1:C4", "arrows before the numbers")] {
         goto(&mut s, cells);
-        menu(&mut s, 4, 4);
+        menu(&mut s, 4, 5);
         press(&mut s, KEY_HOME);
         enter(&mut s);
         for _ in 0..ruling::ALL.iter().position(|(_, other)| *other == which(words)).unwrap() { press(&mut s, KEY_DOWN); }
@@ -1212,7 +1429,7 @@ fn colours_bars_and_signs_are_drawn() {
     // The numbers are not shown: the bars and signs still are.
     for name in ["A1", "C1"] {
         goto(&mut s, name);
-        menu(&mut s, 4, 4);
+        menu(&mut s, 4, 5);
         enter(&mut s);
         typed(&mut s, " \n");
         press(&mut s, KEY_ESC);
@@ -1224,7 +1441,7 @@ fn colours_bars_and_signs_are_drawn() {
     // Another book has nothing of what was worked out for this one.
     let mut other = new();
     for plain in [false, true] {
-        let mut opened = files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "x.ods", false, Locale::default()).unwrap();
+        let mut opened = files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "x.ods", false, Locale::default(), Default::default()).unwrap();
         // One rule left, that goes for no cell.
         if plain { let mut look = opened.book.sheet(0).unwrap().look.clone(); look.rules.drain(..40); opened.book.set_look(0, look); }
         other.opened(opened);
@@ -1406,7 +1623,8 @@ fn any_keys_on_any_screen() {
         let mut s = Screen::new(Work::new(Book::new("Sheet1", Locale::default())));
         s.system = round % 2 == 0;
         // Every kind of format by a condition to go about in.
-        if round % 4 == 1 { s.opened(files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "rules.ods", false, Locale::default()).unwrap()); }
+        if round % 4 == 2 { s.opened(files::open(&std::fs::read("tests/data/calc/charts.ods").unwrap(), "charts.ods", false, Locale::default(), Default::default()).unwrap()); }
+        if round % 4 == 1 { s.opened(files::open(&std::fs::read("tests/data/calc/rules.ods").unwrap(), "rules.ods", false, Locale::default(), Default::default()).unwrap()); }
         let (mut cols, mut rows) = (80, 25);
         for _ in 0..1500 {
             if dice(50) == 0 { (cols, rows) = [(80, 25), (160, 50), (1, 1), (20, 6), (12, 9), (300, 4), (45, 80)][dice(7) as usize]; }
@@ -1414,17 +1632,18 @@ fn any_keys_on_any_screen() {
             s.modifiers = mods;
             let outcome = match dice(10) {
                 0..=2 => { let code = codes[dice(codes.len() as u64) as usize]; s.key(Key(event(code, 0, mods))) }
-                3 => s.key(key(f(1 + dice(10) as u16), mods)),
+                3 => s.key(key(f(1 + dice(11) as u16), mods)),
                 4 | 5 => { let c = ['1', '=', 'A', '2', '+', '(', ')', ':', 'S', 'U', 'c', 'v', 'x', 'd', 'r', 'u', 'y', 'a', ' ', '"', '\'', '.', 'ж', 'l', 'b'][dice(25) as usize]; s.key(letter(c, mods)) }
                 6 => { typed(&mut s, ["=SUM(A1:B9)*2\n", "12\n", "=B2\t", "text\n", "=Sheet1!C:C\n"][dice(5) as usize]); Outcome::Redraw }
-                7 if dice(8) == 0 => { press(&mut s, KEY_ESC); menu(&mut s, 4, 4) }
+                7 if dice(8) == 0 => { press(&mut s, KEY_ESC); if dice(2) == 0 { menu(&mut s, 4, 5) } else { menu(&mut s, 2, 9) } }
                 7 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, POINTER_LEFT, 0, 0),
                 8 => s.pointer(dice(cols as u64) as usize, dice(rows as u64) as usize, if dice(2) == 0 { POINTER_LEFT } else { 0 }, 0, 0),
                 _ => s.pointer(1, 1, 0, dice(7) as i32 - 3, dice(5) as i32 - 2),
             };
             match &outcome {
+                Outcome::Chart(id) => s.show_chart(*id),
                 Outcome::List(dir) => s.listed(dir, vec![chooser::Entry { name: "a.csv".into(), dir: false }, chooser::Entry { name: "d".into(), dir: true }]),
-                Outcome::Open(path) => s.opened(files::open(b"1;2\n3;4\n", path, dice(2) == 0, Locale::default()).unwrap()),
+                Outcome::Open(path) => s.opened(files::open(b"1;2\n3;4\n", path, dice(2) == 0, Locale::default(), Default::default()).unwrap()),
                 Outcome::Save { path, sure } => if !sure && dice(2) == 0 { s.exists(path.clone()); } else { let bytes = s.bytes(None).len(); s.saved(if dice(3) == 0 { Err("no".into()) } else { Ok(bytes) }); },
                 _ => {}
             }
@@ -1437,13 +1656,131 @@ fn any_keys_on_any_screen() {
     }
 }
 
+/// Charts by keys and a press: a new one, its form, the list, one as text, and what files do not have (259-APP-0300).
+#[test]
+fn charts_are_made_and_shown() {
+    let mut s = new();
+    typed(&mut s, "Month\tNorth\tSouth\nJan\t120\t80\nFeb\t150\t95\nMar\t90\t-30\n");
+    goto(&mut s, "B3");
+    // Of the table around the cursor; what is not said is seen from the cells.
+    press(&mut s, f(11));
+    assert!(s.status().contains("DIALOG=FORM"), "{}", s.status());
+    let (lines, ..) = draw(&mut s, 80, 25);
+    for text in ["A new chart", "◄", "Columns", "A1:C4", "[x] The first row has names", "[x] The first column has names", "[ ] Each row is a series", "Title:", "Under it:", "At its side:", "The scale:"] { assert!(text == "◄" || lines.iter().any(|line| line.contains(text)), "{text}: {lines:#?}"); }
+    // Bars, with a title.
+    press(&mut s, KEY_RIGHT);
+    for _ in 0..6 { press(&mut s, KEY_DOWN); }
+    typed(&mut s, "Sales");
+    let Outcome::Chart(id) = enter(&mut s) else { panic!("{}", s.status()) };
+    let of = |s: &Screen, id: u32| { let (_, chart) = s.work.book.chart(id).unwrap(); (chart.name.clone(), chart.title.clone(), chart.kind, chart.table().map(|table| area_name(table.cells)), chart.place.cell) };
+    assert_eq!(of(&s, id), ("Chart 1".into(), "Sales".into(), chart::Kind::Bars, Some("A1:C4".into()), Some((4, 0))));
+    assert_eq!((s.work.steps(), s.status().contains("DIALOG")), ((13, 0), false));
+    // Where it can have no window it is lines of text, as long as there are any.
+    s.show_chart(id);
+    let (lines, ..) = draw(&mut s, 80, 25);
+    assert!(lines.iter().any(|line| line.contains("Sales")) && lines.iter().any(|line| line.contains("Jan") && line.contains("███▍ 120")) && lines.iter().any(|line| line.contains("South") && line.contains("█ -30")), "{lines:#?}");
+    let (lines, ..) = draw(&mut s, 80, 14);
+    assert!(lines.iter().any(|line| line.contains("Up, Down: the rest")) && !lines.iter().any(|line| line.contains("Mar ")), "{lines:#?}");
+    press(&mut s, KEY_END);
+    assert!(draw(&mut s, 80, 14).0.iter().any(|line| line.contains("Mar ")));
+    s.pointer(40, 6, 0, -3, 0);
+    assert!(draw(&mut s, 80, 14).0.iter().any(|line| line.contains("Feb ")));
+    press(&mut s, KEY_ESC);
+    // The list, once there is one: the chart is chosen; the line above it makes another one, under it on the sheet.
+    draw(&mut s, 80, 25);
+    s.key(key(f(5), MOD_SHIFT));
+    assert!(s.status().contains("DIALOG=CHARTS") && seen(&mut s, "Bars") && seen(&mut s, "A new one"));
+    assert_eq!(enter(&mut s), Outcome::Chart(id));
+    press(&mut s, f(11));
+    press(&mut s, KEY_UP);
+    enter(&mut s);
+    assert!(seen(&mut s, "A new chart"));
+    for _ in 0..3 { press(&mut s, KEY_RIGHT); }
+    let Outcome::Chart(second) = enter(&mut s) else { panic!() };
+    assert_eq!(of(&s, second), ("Chart 2".into(), "".into(), chart::Kind::Pie, Some("A1:C4".into()), Some((4, 20))));
+    // Changed by F2 in the list: other cells, and what is wrong stays in the form.
+    press(&mut s, f(11));
+    press(&mut s, KEY_DOWN);
+    press(&mut s, f(2));
+    assert!(seen(&mut s, " Chart 2 "), "{:#?}", draw(&mut s, 80, 25).0);
+    for _ in 0..2 { press(&mut s, KEY_DOWN); }
+    for _ in 0..5 { press(&mut s, KEY_BACKSPACE); }
+    assert_eq!(enter(&mut s), Outcome::Redraw);
+    assert!(seen(&mut s, "which cells it shows is needed"));
+    typed(&mut s, "nowhere\n");
+    assert!(seen(&mut s, "neither cells nor a name"));
+    for _ in 0..7 { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, "a1:b4");
+    for _ in 0..7 { press(&mut s, KEY_DOWN); }
+    typed(&mut s, "10; 5");
+    enter(&mut s);
+    assert!(seen(&mut s, "ends before it begins"));
+    for _ in 0..5 { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, "-5; ; 2.5");
+    assert_eq!(enter(&mut s), Outcome::Chart(second));
+    let bounds = |s: &Screen| s.work.book.chart(second).unwrap().1.bounds;
+    assert_eq!((of(&s, second).3.as_deref(), bounds(&s)), (Some("A1:B4"), chart::Bounds { from: Some(-5.0), to: None, step: Some(2.5) }));
+    // Nothing changed: no step; and a press on the list goes to it, another one shows it (000-APP-0304).
+    let steps = s.work.steps();
+    press(&mut s, f(11));
+    press(&mut s, KEY_DOWN);
+    press(&mut s, f(2));
+    assert!(seen(&mut s, "-5; ; 2.5"));
+    assert_eq!((enter(&mut s), s.work.steps()), (Outcome::Chart(second), steps));
+    press(&mut s, f(11));
+    let (lines, ..) = draw(&mut s, 80, 25);
+    let row = lines.iter().position(|line| line.contains("Chart 2")).unwrap();
+    assert_eq!((s.pointer(20, row, POINTER_LEFT, 0, 0), s.status().contains("DIALOG=CHARTS")), (Outcome::Redraw, true));
+    s.pointer(20, row, 0, 0, 0);
+    assert_eq!(s.pointer(20, row, POINTER_LEFT, 0, 0), Outcome::Chart(second));
+    s.pointer(20, row, 0, 0, 0);
+    // Taken away, back, and what the files have.
+    press(&mut s, f(11));
+    press(&mut s, KEY_DELETE);
+    press(&mut s, KEY_DELETE);
+    assert!(s.work.look().charts.is_empty() && seen(&mut s, "Ctrl+U brings it back"));
+    ctrl(&mut s, 'u');
+    ctrl(&mut s, 'u');
+    assert_eq!(s.work.look().charts.len(), 2);
+    assert_eq!(files::lost(&s.work.book, 0, files::Kind::Ods), Vec::<String>::new());
+    let kind = |path: &str| files::kind_of(path, Locale::default()).unwrap();
+    assert!(files::lost(&s.work.book, 0, kind("a.csv")).contains(&"2 charts".into()));
+    assert_eq!(files::lost(&s.work.book, 0, kind("a.xlsx")), Vec::<String>::new());
+    for path in ["a.xlsx", "a.ods"] {
+        s.file.kind = kind(path);
+        let opened = files::open(&s.bytes(None), path, false, Locale::default(), Default::default()).unwrap();
+        assert_eq!(opened.said, "With 2 charts: F11 on their sheet");
+        s.opened(opened);
+        assert_eq!(s.work.look().charts.len(), 2);
+    }
+    assert_eq!(s.work.look().charts.iter().map(|chart| chart.called()).collect::<Vec<_>>(), ["Sales", "Chart 2"]);
+    // Points have x before them without being told so.
+    let mut s = new();
+    typed(&mut s, "0\t5\n1\t6\n2\t8\n");
+    goto(&mut s, "A1:B3");
+    press(&mut s, f(11));
+    press(&mut s, KEY_END);
+    let Outcome::Chart(id) = enter(&mut s) else { panic!() };
+    let (_, chart) = s.work.book.chart(id).unwrap();
+    assert_eq!((chart.kind, chart.names, chart.series.len()), (chart::Kind::Points, Some(area("A1:A3")), 1));
+    // A chart whose sheet is taken out cannot be written: it is told.
+    s.key(key(f(6), 0));
+    let sheet = s.work.book.add_sheet("Two").unwrap();
+    s.work.place = Place::at(At { sheet, column: 0, row: 0 });
+    let far = (**s.work.book.chart(id).unwrap().1).clone();
+    s.work.relook("a chart", |look| look.charts.push(std::rc::Rc::new(far)));
+    s.work.place = Place::at(At { sheet: 0, column: 0, row: 0 });
+    s.work.remove_sheet().unwrap();
+    assert_eq!(files::lost(&s.work.book, sheet, files::Kind::Ods), ["a chart whose cells are gone"]);
+}
+
 #[test]
 fn what_a_script_asks_for() {
     use script::{Job, What};
     let job = |arguments: &str| script::read(arguments).expect(arguments);
     for none in ["", "data/costs.ods", "data/", "data/--line.ods", "data/a--line b"] { assert_eq!(script::read(none), None, "{none}: with a screen"); }
     let values = |words: &[&str]| What::Values(words.iter().map(|&word| word.into()).collect());
-    let of = |file: &str, sheet: Option<&str>, what: What| Ok(Job { file: file.into(), sheet: sheet.map(Into::into), what });
+    let of = |file: &str, sheet: Option<&str>, what: What| Ok(Job { file: file.into(), sheet: sheet.map(Into::into), what, reading: Default::default() });
     assert_eq!(job("data/costs.ods --line B3"), of("data/costs.ods", None, values(&["B3"])));
     assert_eq!(job("data/my costs.ods  --line  B3 Sheet2!A1:C4   Total "), of("data/my costs.ods", None, values(&["B3", "Sheet2!A1:C4", "Total"])));
     assert_eq!(job("a.ods --line 'My sheet'!A1 'It''s, that'!B2 C3"), of("a.ods", None, values(&["'My sheet'!A1", "'It''s, that'!B2", "C3"])));
@@ -1451,6 +1788,8 @@ fn what_a_script_asks_for() {
     assert_eq!(job("a.ods --line \"=IF(A1>2; \"\"yes\"\"; 0)\" B1"), of("a.ods", None, values(&["=IF(A1>2; \"yes\"; 0)", "B1"])), "one in quotes to where they close");
     assert_eq!(job("a.ods --line --sheet \"My sheet\" B1"), of("a.ods", Some("My sheet"), values(&["B1"])));
     assert_eq!(job("a.ods --line --sheets"), of("a.ods", None, What::Sheets));
+    assert_eq!(job("a.ods --line --charts"), of("a.ods", None, What::Charts));
+    assert_eq!(job("a.ods --line --sheet Main --chart \"Sales by month\""), of("a.ods", Some("Main"), What::Chart("Sales by month".into())));
     let manner = csv::Manner { separator: ',', comma: false, mark: false, returns: false };
     assert_eq!(job("a.ods --line --to CSV --sheet Main"), of("a.ods", Some("Main"), What::Print(manner)));
     assert_eq!(job("a.ods --line --to tsv"), of("a.ods", None, What::Print(csv::Manner { separator: '\t', ..manner })));
@@ -1462,10 +1801,15 @@ fn what_a_script_asks_for() {
     assert_eq!(saved("ram:a.csv --line --to b.ods").0, "ram:b.ods");
     assert_eq!(saved("ram:a.csv --line --to ram:x/b.ods").0, "ram:x/b.ods");
     assert_eq!(saved("a.csv --line --to b.ods").0, "b.ods");
+    let reading = |arguments: &str| job(arguments).unwrap().reading;
+    assert_eq!(reading("a.csv --line --separator semicolon --encoding cp866 --decimal comma --dates day B3"), csv::Reading { separator: Some(';'), charset: Some(charset::Charset::Cp866), comma: Some(true), day_first: Some(true) });
+    assert_eq!(reading("a.csv --line --to b.ods --separator ~ --decimal point"), csv::Reading { separator: Some('~'), comma: Some(false), ..Default::default() });
+    assert_eq!(["tab", "bar", "space", ",", "\" \""].map(|word| reading(&format!("a.csv --line --separator {word} B3")).separator.unwrap()), ['\t', '|', ' ', ',', ' ']);
     for (wrong, why) in [
+        ("a.csv --line --separator", "--separator takes"), ("a.csv --line --separator ab B1", "--separator takes"), ("a.csv --line --separator \"\"\"\" B1", "--separator takes"), ("a.csv --line --encoding latin1 B1", "takes one of UTF-8, UTF-16 LE"), ("a.csv --line --decimal dot B1", "point or comma"), ("a.csv --line --dates year B1", "month or day"),
         ("--line B3", "the file comes before"), ("data/ --line B3", "the file comes before"), ("a.ods --line", "nothing is asked"), ("a.ods --line --sheet X", "nothing is asked"), ("a.ods --line --sheet", "one name"),
         ("a.ods --line --to", "--to takes"), ("a.ods --line --to b.pdf", "ends with"), ("a.ods --line --to a.ods", "another file"), ("data/a.ods --line --to DATA/A.ODS", "another file"), ("a.ods --line --to csv B3", "values go without"),
-        ("a.ods --line --sheets --to csv", "--to is not known, or not with"), ("a.ods --line --eval B3", "--eval is not known"), ("a.ods --line \"B3", "not closed"), ("a.ods --line 'B3", "not closed"),
+        ("a.ods --line --chart", "--chart takes"), ("a.ods --line --sheets --to csv", "--to is not known, or not with"), ("a.ods --line --eval B3", "--eval is not known"), ("a.ods --line \"B3", "not closed"), ("a.ods --line 'B3", "not closed"),
     ] { let said = job(wrong).expect_err(wrong); assert!(said.contains(why) && said.contains("usage: calc FILE --line"), "{wrong}: {said}"); }
 
     let mut book = Book::new("Main", Locale::default());
@@ -1494,7 +1838,166 @@ fn what_a_script_asks_for() {
     assert!(told(main, &["Sheet9!A1"]).unwrap_err().contains("is no cell"));
     assert!(told(main, &["=SUM(1"]).unwrap_err().starts_with("=SUM(1: "));
     assert_eq!(script::sheets(&book), "Main\nMy sheet\n");
+    let mut pie = chart::Chart { name: "Chart 1".into(), kind: chart::Kind::Pie, title: "All of it".into(), ..Default::default() };
+    pie.show(chart::Table { cells: Area { sheet: main, columns: (0, 1), rows: (0, 1) }, titled: false, named: true, by_rows: false }).unwrap();
+    book.sheet_mut(main).unwrap().look.charts.push(std::rc::Rc::new(pie));
+    assert_eq!((script::charts(&book, None).as_str(), script::charts(&book, Some(other)).as_str()), ("Main\tChart 1\tPie\tAll of it\n", ""));
+    let bars = script::chart(&book, None, "all OF it").unwrap();
+    assert!(bars.starts_with("All of it\nTea ") && bars.contains("  88.2 %\n") && script::chart(&book, None, "chart 1").as_ref() == Ok(&bars), "{bars}");
+    assert_eq!(script::chart(&book, Some(other), "Chart 1"), Err("there is no chart Chart 1".into()));
     assert_eq!((script::sheet_of(&book, None), script::sheet_of(&book, Some("MY sheet"))), (Ok(main), Ok(other)));
     assert_eq!(script::sheet_of(&book, Some("Third")), Err("there is no sheet Third".into()));
     assert_eq!(String::from_utf8(csv::write(&book, main, manner)).unwrap(), "Tea,2.5,2026-12-24\n\"two\twords\nhere\",0.3333333333333333,2026-12-25,#DIV/0!\n\n,0.12\n");
+}
+
+// A press on words of the screen, the lowest of them, and the button let go.
+/// While a worker reads a file it is said which, and a press or Esc stops it.
+#[test]
+fn a_file_that_takes_long_can_be_stopped() {
+    let mut s = new();
+    let mut cells = vec![Cell::BLANK; 80 * 25];
+    let mut waiting = waiting::Waiting::default();
+    for (name, shown) in [("a.ods", "a.ods is being read".to_string()), (&*format!("{}таблица.xlsx", "x".repeat(300)), format!("…{}таблица.xlsx is being read", "x".repeat(35)))] {
+        let mut grid = Grid::new(&mut cells, 80, 25);
+        s.draw(&mut grid, &CLASSIC);
+        waiting.draw(&mut grid, name, 12, &CLASSIC);
+        let lines: Vec<String> = cells.chunks(80).map(|row| row.iter().map(|cell| cell.ch).collect()).collect();
+        for words in [&*shown, "12 s", "[ Esc: stop ]"] { assert!(lines.iter().any(|line| line.contains(words)), "{words}: {lines:#?}"); }
+        let y = lines.iter().position(|line| line.contains("Esc: stop")).unwrap();
+        let x = lines[y][..lines[y].find("Esc: stop").unwrap()].chars().count();
+        assert!(waiting.press(x, y) && !waiting.press(x, y - 1) && !waiting.press(2, y));
+    }
+    assert!(waiting.key(key(KEY_ESC, 0)) && !waiting.key(key(KEY_ENTER, 0)) && !waiting.key(letter('q', 0)));
+}
+
+fn on(s: &mut Screen, words: &str) -> Outcome {
+    let (screen, ..) = draw(s, 80, 25);
+    let (x, y) = screen.iter().enumerate().rev().find_map(|(y, line)| line.find(words).map(|at| (line[..at].chars().count() + 1, y))).unwrap_or_else(|| panic!("no {words}: {screen:#?}"));
+    let outcome = s.pointer(x, y, POINTER_LEFT, 0, 0);
+    s.pointer(x, y, 0, 0, 0);
+    outcome
+}
+
+#[test]
+fn dialogs_are_answered_by_the_mouse() {
+    // 000-APP-0304. A changed book: each answer, and a press beside them that is none.
+    let changed = || { let mut s = new(); typed(&mut s, "1\n"); press(&mut s, f(10)); s };
+    let mut s = changed();
+    on(&mut s, "[ Cancel ]");
+    assert!(!s.status().contains("DIALOG"));
+    assert_eq!(on(&mut changed(), "[ Do not save ]"), Outcome::Quit);
+    let mut s = changed();
+    on(&mut s, "[ Save ]");
+    assert!(s.status().contains("DIALOG=SAVEAS"), "a name is asked for: {}", s.status());
+    let mut s = changed();
+    draw(&mut s, 80, 25);
+    assert_eq!((s.pointer(2, 3, POINTER_LEFT, 0, 0), s.status().contains("DIALOG")), (Outcome::Ignored, true));
+    // A form: its fields and its buttons.
+    let mut s = new();
+    typed(&mut s, "5\n12\n-4\n");
+    press(&mut s, f(5));
+    typed(&mut s, "C7");
+    on(&mut s, "[ OK ]");
+    assert_eq!(selected(&s), "C7");
+    press(&mut s, f(5));
+    typed(&mut s, "D9");
+    on(&mut s, "[ Cancel ]");
+    assert_eq!((selected(&s).as_str(), s.status().contains("DIALOG")), ("C7", false));
+    // Formats: a press takes one, or the one that was typed is taken, or none.
+    goto(&mut s, "A1");
+    menu(&mut s, 4, 0);
+    assert!(s.status().contains("DIALOG=FORMATS"), "{}", s.status());
+    on(&mut s, "[ Cancel ]");
+    assert_eq!(shown(&s, "A1"), "5");
+    menu(&mut s, 4, 0);
+    typed(&mut s, "0.000");
+    on(&mut s, "[ OK ]");
+    assert_eq!(shown(&s, "A1"), "5.000");
+    // Conditions: the kinds, back and on; one that was made is gone to, then changed or taken away.
+    goto(&mut s, "A1:A3");
+    menu(&mut s, 4, 5);
+    on(&mut s, "A new one for A1:A3");
+    assert!(s.status().contains("DIALOG=CONDITIONS"), "the row the list begins at is taken at once: {}", s.status());
+    on(&mut s, "Esc: back");
+    on(&mut s, "Enter: change");
+    on(&mut s, "Enter: take it");
+    assert!(s.status().contains("DIALOG=FORM"), "{}", s.status());
+    typed(&mut s, "3");
+    on(&mut s, "[ OK ]");
+    menu(&mut s, 4, 5);
+    on(&mut s, "Esc: close");
+    assert!(!s.status().contains("DIALOG"));
+    menu(&mut s, 4, 5);
+    on(&mut s, "A new one for");
+    assert!(s.status().contains("DIALOG=RULES"), "gone to: {}", s.status());
+    on(&mut s, "more than 3");
+    assert!(s.status().contains("DIALOG=RULES"), "gone to: {}", s.status());
+    on(&mut s, "more than 3");
+    assert!(s.status().contains("DIALOG=FORM"), "and changed: {}", s.status());
+    on(&mut s, "[ Cancel ]");
+    menu(&mut s, 4, 5);
+    on(&mut s, "Del: remove");
+    assert!(!seen(&mut s, "more than 3"));
+    // The file to open: none.
+    s.listed("ram:", vec![chooser::Entry { name: "a.csv".into(), dir: false }]);
+    on(&mut s, "[ Cancel ]");
+    assert!(!s.status().contains("DIALOG"), "{}", s.status());
+    // How a text is read.
+    let mut files = BTreeMap::from([(String::from("ram:t.csv"), b"a~b\n1~2\n".to_vec())]);
+    disk(&mut s, &mut files, Outcome::Open("ram:t.csv".into()));
+    let ask = |s: &mut Screen, files: &mut BTreeMap<String, Vec<u8>>| { let outcome = menu(s, 0, 5); disk(s, files, outcome); assert!(s.status().contains("DIALOG=TEXT"), "{}", s.status()); };
+    ask(&mut s, &mut files);
+    on(&mut s, "[ Leave it as it is ]");
+    assert_eq!((shown(&s, "A1").as_str(), s.status().contains("DIALOG")), ("a~b", false));
+    ask(&mut s, &mut files);
+    on(&mut s, "Another sign:");
+    let outcome = s.key(letter('~', 0));
+    disk(&mut s, &mut files, outcome);
+    let outcome = on(&mut s, "[ Read it so ]");
+    disk(&mut s, &mut files, outcome);
+    assert_eq!((shown(&s, "B2").as_str(), s.status().contains("DIALOG")), ("2", false));
+    // A filter's conditions and its ticks.
+    let mut s = new();
+    typed(&mut s, "Name\nTea\nMilk\nTea\n");
+    goto(&mut s, "A1");
+    menu(&mut s, 5, 3);
+    menu(&mut s, 5, 4);
+    assert!(s.status().contains("DIALOG=FILTER"), "{}", s.status());
+    on(&mut s, "] Milk");
+    on(&mut s, "[ OK ]");
+    draw(&mut s, 80, 25);
+    assert_eq!(s.laid_rows(3), [0, 1, 3]);
+    menu(&mut s, 5, 4);
+    on(&mut s, "] Tea");
+    on(&mut s, "[ Cancel ]");
+    draw(&mut s, 80, 25);
+    assert_eq!(s.laid_rows(3), [0, 1, 3]);
+}
+
+#[test]
+fn a_closed_window_asks_about_a_changed_book() {
+    // Nothing to ask about: it ends, whatever is open.
+    for open in [0, 1, 3, 7, 9] { let mut s = new(); if open > 0 { press(&mut s, f(open)); } assert_eq!(s.closes(), Outcome::Quit, "F{open}"); }
+    // Changed, or a cell is being typed: the question F10 asks, over whatever was open.
+    for (text, open) in [("1\n", 0), ("1", 0), ("1\n", 1), ("1\n", 7), ("1\n", 9)] {
+        let mut s = new();
+        typed(&mut s, text);
+        if open > 0 { press(&mut s, f(open)); }
+        assert_eq!((s.closes(), s.waits()), (Outcome::Redraw, true));
+        assert!(s.status().contains("DIALOG=UNSAVED") && self::text(&s, "A1") == "1", "{}", s.status());
+        // Closed again: the same question, the answer chosen stays.
+        press(&mut s, KEY_RIGHT);
+        assert_eq!(s.closes(), Outcome::Redraw);
+        assert_eq!(enter(&mut s), Outcome::Quit);
+        let mut s = new();
+        typed(&mut s, text);
+        s.closes();
+        assert_eq!((press(&mut s, KEY_ESC), s.waits(), self::text(&s, "A1").as_str()), (Outcome::Redraw, false, "1"));
+        assert_eq!((s.closes(), s.waits()), (Outcome::Redraw, true));
+    }
+    // What was typed cannot be taken: it is shown, and the program stays.
+    let mut s = new();
+    typed(&mut s, "=1+");
+    assert_eq!(s.closes(), Outcome::Redraw);
+    assert!(!s.waits() && seen(&mut s, "=1+"));
 }

@@ -14,6 +14,8 @@ mod tui;
 mod model;
 #[path = "../monitor/src/text.rs"]
 mod text;
+#[path = "../monitor/src/touch.rs"]
+mod touch;
 #[path = "../monitor/src/top.rs"]
 mod top;
 #[path = "../monitor/src/memmap.rs"]
@@ -319,12 +321,12 @@ fn stop_and_restart_through_init() {
 #[test]
 fn columns_fit_the_screen() {
     for width in [40, 60, 79, 100, 159] {
-        let columns = top::Top::columns(width);
+        let columns = top::Top::columns(width, "%CPU");
         let used: usize = columns.iter().map(|c| c.1 + 1).sum();
         assert!(used <= width || columns.len() <= 5, "{} {:?}", width, columns);
         for name in ["PID", "NAME", "%CPU"] { assert!(columns.iter().any(|c| c.0 == name), "{} lacks {}", width, name); }
     }
-    assert_eq!(top::Top::columns(159).len(), 14);
+    assert_eq!(top::Top::columns(159, "%CPU").len(), 14);
 }
 
 #[test]
@@ -739,4 +741,212 @@ fn load_graphs_line_up() {
             assert_eq!(ends.len(), 1, "{}x{}: the labels over the border at {} end at {:?}\n{}", cols, rows, border, ends, shown());
         }
     }
+}
+
+// A press on words of the screen, the lowest of them, and the button let go: what the press did, else what the end of it did.
+fn on(tool: &mut dyn Tool, source: &mut Fake, size: (usize, usize), words: &str) -> Flow {
+    let screen = draw(tool, size.0, size.1);
+    let (x, y) = screen.iter().enumerate().rev().find_map(|(y, line)| line.find(words).map(|at| (line[..at].chars().count(), y))).unwrap_or_else(|| panic!("no {words}: {screen:#?}"));
+    press(tool, source, x, y)
+}
+
+fn press(tool: &mut dyn Tool, source: &mut Fake, x: usize, y: usize) -> Flow {
+    let down = tool.pointer(x, y, true, 0, source);
+    let up = tool.pointer(x, y, false, 0, source);
+    if down == Flow::Ignored { up } else { down }
+}
+
+const WIDE: (usize, usize) = (120, 30);
+const PHONE: (usize, usize) = (45, 51);
+
+#[test]
+fn top_is_used_by_presses_alone() {
+    // 000-APP-0305, on a desk's screen and on a phone's.
+    for size in [WIDE, PHONE] {
+        let mut source = system();
+        source.lifecycle = true;
+        let mut top = top::Top::new();
+        top.refresh(&mut source).unwrap();
+        // A line is gone to, then opened; a press anywhere closes the window over it.
+        assert_eq!(on(&mut top, &mut source, size, "busy"), Flow::Redraw);
+        assert_eq!((top.selected_pid(), top.details.is_none()), (Some(12), true));
+        on(&mut top, &mut source, size, "busy");
+        assert_eq!(top.details.as_ref().map(|d| d.task.pid), Some(12));
+        draw(&mut top, size.0, size.1);
+        assert_eq!((press(&mut top, &mut source, 1, 1), top.details.is_none()), (Flow::Redraw, true));
+        // The titles sort, the words at the foot do what they say.
+        for (title, sort) in [("PID", top::Sort::Pid), ("MEM", top::Sort::Memory), ("%CPU", top::Sort::Cpu), ("TIME", top::Sort::Time)] {
+            // A narrow screen has not all the titles; the word at the foot goes from one to the next.
+            let head = |top: &mut top::Top| draw(top, size.0, size.1).into_iter().enumerate().find(|(_, line)| line.contains("PID ")).unwrap();
+            let (y, line) = head(&mut top);
+            if let Some(x) = line.find(title) { press(&mut top, &mut source, x + title.len() - 1, y); }
+            else { assert_eq!(size, PHONE); while top.sort != sort { on(&mut top, &mut source, size, "o sort"); } }
+            assert!(head(&mut top).1.contains(title), "the column it is sorted by is there");
+            assert_eq!(top.sort, sort, "{title}");
+        }
+        on(&mut top, &mut source, size, "t tree");
+        on(&mut top, &mut source, size, "S services");
+        assert_eq!((top.tree, top.hide_services, top.rows().len()), (true, true, 2));
+        on(&mut top, &mut source, size, "S services");
+        on(&mut top, &mut source, size, "+ slower");
+        assert_eq!(top.interval_ms(), 2000);
+        on(&mut top, &mut source, size, "- faster");
+        on(&mut top, &mut source, size, "Enter details");
+        assert!(top.details.is_some());
+        draw(&mut top, size.0, size.1);
+        press(&mut top, &mut source, 1, 1);
+        // A program stopped: asked for, given up, asked for again. What came of it is taken away by a press.
+        if top.selected_pid() != Some(12) { on(&mut top, &mut source, size, "busy"); }
+        on(&mut top, &mut source, size, "k stop");
+        assert!(top.confirm.is_some());
+        draw(&mut top, size.0, size.1);
+        assert_eq!((press(&mut top, &mut source, 0, 0), top.confirm.is_some()), (Flow::Ignored, true), "beside the buttons");
+        on(&mut top, &mut source, size, "[ Cancel ]");
+        assert!(top.confirm.is_none() && source.stopped.is_empty());
+        on(&mut top, &mut source, size, "k stop");
+        assert_eq!(on(&mut top, &mut source, size, "[ Stop ]"), Flow::Refresh);
+        assert_eq!(source.stopped, [12]);
+        top.refresh(&mut source).unwrap();
+        on(&mut top, &mut source, size, "busy (PID 12) stopped");
+        assert!(top.notice.is_none());
+        assert_eq!(on(&mut top, &mut source, size, "q quit"), Flow::Quit);
+    }
+}
+
+#[test]
+fn lists_go_by_the_wheel_and_by_a_drag() {
+    let mut source = system();
+    source.tasks = (1..=60).map(|pid| task(pid, 0, &format!("task{pid:02}"), false)).collect();
+    let mut top = top::Top::new();
+    top.sort = top::Sort::Pid;
+    top.refresh(&mut source).unwrap();
+    draw(&mut top, 120, 30);
+    let height = top.list().unwrap().2;
+    // The wheel moves the list; the line chosen stays on the screen.
+    assert_eq!(top.pointer(5, 15, false, 1, &mut source), Flow::Redraw);
+    assert_eq!((top.list.top, top.list.selected, top.selected_pid()), (3, 3, Some(4)));
+    // A drag upwards goes on in the list, and is no press on the line where it ends or began.
+    draw(&mut top, 120, 30);
+    let first = 30 - 1 - height;
+    top.pointer(5, first + 10, true, 0, &mut source);
+    assert_eq!(top.list.selected, 13, "the line pressed");
+    for y in (first + 2..first + 10).rev() { top.pointer(5, y, true, 0, &mut source); draw(&mut top, 120, 30); }
+    assert_eq!((top.pointer(5, first + 2, false, 0, &mut source), top.list.top, top.list.selected), (Flow::Ignored, 11, 13));
+    assert!(top.details.is_none());
+    // Past the ends it stays.
+    for _ in 0..40 { top.pointer(5, 15, false, 1, &mut source); }
+    assert_eq!((top.list.top, top.selected_pid()), (60 - height, Some(60 - height as u64 + 1)));
+    for _ in 0..40 { top.pointer(5, 15, false, -1, &mut source); }
+    assert_eq!((top.list.top, top.list.selected), (0, height - 1));
+    // Tasks that come and go between the press and its end do not change what is opened.
+    draw(&mut top, 120, 30);
+    press(&mut top, &mut source, 5, first + 4);
+    assert_eq!(top.selected_pid(), Some(5));
+    draw(&mut top, 120, 30);
+    top.pointer(5, first + 4, true, 0, &mut source);
+    source.tasks.remove(0);
+    top.refresh(&mut source).unwrap();
+    draw(&mut top, 120, 30);
+    top.pointer(5, first + 4, false, 0, &mut source);
+    assert_eq!(top.details.as_ref().map(|d| d.task.pid), Some(5));
+    // An empty list takes presses and the wheel.
+    let mut empty = top::Top::new();
+    draw(&mut empty, 80, 25);
+    for y in 0..24 { for x in 0..60 { press(&mut empty, &mut source, x, y); } }
+    empty.pointer(3, 12, false, 1, &mut source);
+}
+
+#[test]
+fn the_other_monitors_are_used_by_presses() {
+    for size in [WIDE, PHONE] {
+        let mut source = system();
+        source.ranges = (0..80).map(|i| Range { start: i * 0x20_0000, bytes: 0x10_0000, kind: 7, detail: 0 }).collect();
+        source.endpoints = (0..5).map(|i| EndpointInfo { index: i, server: 5, holders: 2, messages: i as u64 * 10, senders: 5 - i, ..EndpointInfo::default() }).collect();
+        // memmap: every view by its title, a task by its line, the bar and the ranges by their words.
+        let mut map = memmap::Memmap::new();
+        map.refresh(&mut source).unwrap();
+        for (title, view) in [("4 Quotas", memmap::View::Quotas), ("2 Kernel", memmap::View::Arena), ("3 Process", memmap::View::Process)] { on(&mut map, &mut source, size, title); assert_eq!(map.view, view); }
+        source.vmap_requests.clear();
+        on(&mut map, &mut source, size, "12 busy");
+        assert_eq!((source.vmap_requests.as_slice(), map.procs.selected), ([12].as_slice(), 3));
+        on(&mut map, &mut source, size, "Tab/1-4 view");
+        assert_eq!(map.view, memmap::View::Quotas);
+        on(&mut map, &mut source, size, "1 Physical");
+        on(&mut map, &mut source, size, "m merge/raw");
+        on(&mut map, &mut source, size, "z zoom to RAM");
+        assert_eq!((map.merged, map.zoom), (false, true));
+        on(&mut map, &mut source, size, "PgDn");
+        assert!(map.list.selected > 5);
+        assert_eq!(on(&mut map, &mut source, size, "q quit"), Flow::Quit);
+        // ipc: sorted by the titles of its columns, an endpoint's holders, the graph of waits.
+        let mut ipc = ipc::Ipc::new();
+        ipc.refresh(&mut source).unwrap();
+        on(&mut ipc, &mut source, size, "QUEUE");
+        assert_eq!(ipc.sort, ipc::Sort::Queue);
+        if size == WIDE { on(&mut ipc, &mut source, size, "MESSAGES"); assert_eq!(ipc.sort, ipc::Sort::Messages); }
+        on(&mut ipc, &mut source, size, "  EP  SERVER");
+        assert_eq!(ipc.sort, ipc::Sort::Index);
+        on(&mut ipc, &mut source, size, "   3  loader");
+        assert!(ipc.holders.is_none());
+        on(&mut ipc, &mut source, size, "   3  loader");
+        assert_eq!(ipc.holders.as_ref().map(|h| h.0), Some(3));
+        on(&mut ipc, &mut source, size, "Server:");
+        assert!(ipc.holders.is_none());
+        on(&mut ipc, &mut source, size, "Enter holders");
+        on(&mut ipc, &mut source, size, "Server:");
+        on(&mut ipc, &mut source, size, "2 Waits");
+        assert_eq!((ipc.view, ipc.holders.is_none()), (ipc::View::Waits, true));
+        // caps: another task, what a revoke removes.
+        let entry = |node, parent, pid, slot| AuthorityEntry { node, parent, pid, slot, kind: CAP_KIND_ENDPOINT as u32, rights: CAP_WRITE as u32, ..AuthorityEntry::default() };
+        source.authority = Some(vec![entry(1, 0, 1, 1), entry(2, 1, 5, 1), entry(3, 1, 7, 2), entry(4, 0, 1, 2)]);
+        let mut caps = caps::Caps::new(1);
+        caps.refresh(&mut source).unwrap();
+        on(&mut caps, &mut source, size, "slot  2");
+        on(&mut caps, &mut source, size, "slot  1");
+        on(&mut caps, &mut source, size, "slot  1");
+        assert_eq!(caps.revoke.as_ref().map(|r| r.1.len()), Some(2));
+        on(&mut caps, &mut source, size, "A revoke removes");
+        assert!(caps.revoke.is_none());
+        on(&mut caps, &mut source, size, "→ task");
+        assert_eq!(caps.pid, 5);
+        on(&mut caps, &mut source, size, "← task");
+        on(&mut caps, &mut source, size, "2 Tree");
+        assert_eq!((caps.pid, caps.view), (1, caps::View::Tree));
+        // load and hw: their words, and hw's report by a drag.
+        let mut load = load::LoadView::new();
+        load.refresh(&mut source).unwrap();
+        on(&mut load, &mut source, size, "2 10 min");
+        on(&mut load, &mut source, size, "c per CPU/total");
+        assert_eq!((load.slow, load.total), (true, true));
+        assert_eq!(on(&mut load, &mut source, size, "q quit"), Flow::Quit);
+        let mut hw = hw::Hw::new(hw::Local::default());
+        hw.refresh(&mut source).unwrap();
+        draw(&mut hw, size.0, 15);
+        hw.pointer(5, 9, true, 0, &mut source);
+        hw.pointer(5, 4, true, 0, &mut source);
+        hw.pointer(5, 4, false, 0, &mut source);
+        assert_eq!(hw.top, 5);
+        on(&mut hw, &mut source, (size.0, 15), "PgUp");
+        assert_eq!(hw.top, 0);
+        on(&mut hw, &mut source, (size.0, 15), "Tab next section");
+        assert!(hw.top > 0);
+    }
+}
+
+#[test]
+fn the_words_at_the_foot_take_the_lines_they_need() {
+    let mut source = system();
+    let mut top = top::Top::new();
+    top.refresh(&mut source).unwrap();
+    let last = |top: &mut top::Top, cols: usize, rows: usize| draw(top, cols, rows).pop().unwrap();
+    assert_eq!(last(&mut top, 120, 30).trim_end(), " o sort (P/M/N/T)  S services  t tree  Enter details  k stop  r restart  + slower  - faster  q quit");
+    // Narrower: on further lines, with nothing cut.
+    for cols in 32..100 {
+        let screen = draw(&mut top, cols, 40).join("\n");
+        for word in ["S services", "t tree", "Enter details", "k stop", "r restart", "+ slower", "- faster", "q quit"] { assert!(screen.contains(word), "{word} at {cols}"); }
+    }
+    // A low screen keeps its lines for the tasks.
+    let screen = draw(&mut top, 45, 11);
+    assert!(screen[9].contains("busy") || screen[9].contains("loader"), "{screen:#?}");
+    assert!(screen[10].contains("o sort"));
 }

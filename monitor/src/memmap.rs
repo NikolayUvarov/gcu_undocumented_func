@@ -4,6 +4,7 @@ use crate::abi::*;
 use crate::keys::{Code, Key};
 use crate::model::*;
 use crate::text;
+use crate::touch::{Does, Places, Word};
 use crate::tui::widgets::ListState;
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::format;
@@ -13,7 +14,10 @@ use alloc::vec::Vec;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View { Physical, Arena, Process, Quotas }
 
-const VIEWS: [(View, &str); 4] = [(View::Physical, "1 Physical"), (View::Arena, "2 Kernel arena"), (View::Process, "3 Process"), (View::Quotas, "4 Quotas")];
+const VIEWS: [View; 4] = [View::Physical, View::Arena, View::Process, View::Quotas];
+const TITLES: [&str; 4] = ["1 Physical", "2 Kernel arena", "3 Process", "4 Quotas"];
+const WORDS: [Word; 7] = [("Tab/1-4 view", Does::Key(KEY_TAB)), ("↑↓ move", Does::Nothing), ("PgUp", Does::Key(KEY_PAGE_UP)), ("PgDn", Does::Key(KEY_PAGE_DOWN)), ("m merge/raw", Does::Types('m')),
+    ("z zoom to RAM", Does::Types('z')), ("q quit", Does::Types('q'))];
 const GIB4: u64 = 4 << 30;
 
 /// Colour of a physical range kind on the bar.
@@ -69,6 +73,7 @@ pub struct Memmap {
     pub list: ListState,
     pub procs: ListState,
     height: usize,
+    places: Places,
 }
 
 impl Default for Memmap { fn default() -> Self { Self::new() } }
@@ -76,10 +81,13 @@ impl Default for Memmap { fn default() -> Self { Self::new() } }
 impl Memmap {
     pub fn new() -> Self {
         Self { view: View::Physical, ranges: Vec::new(), memory: Memory::default(), tasks: Vec::new(), regions: Vec::new(), regions_pid: 0, merged: true, zoom: false,
-               list: ListState::default(), procs: ListState::default(), height: 10 }
+               list: ListState::default(), procs: ListState::default(), height: 10, places: Places::default() }
     }
 
     pub fn shown_ranges(&self) -> Vec<Range> { if self.merged { merge(&self.ranges) } else { let mut r = self.ranges.clone(); r.sort_by_key(|r| r.start); r } }
+
+    // Lines of the view's list.
+    fn len(&self) -> usize { match self.view { View::Physical => self.shown_ranges().len(), View::Quotas | View::Process => self.tasks.len(), View::Arena => 0 } }
 
     fn process_pid(&self) -> Option<u64> { self.tasks.get(self.procs.selected).map(|t| t.pid) }
 
@@ -90,20 +98,8 @@ impl Memmap {
         }
     }
 
-    fn tabs(&self, grid: &mut Grid, theme: &Theme) {
+    fn physical(&mut self, grid: &mut Grid, bottom: usize, theme: &Theme) {
         let w = grid.cols;
-        grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
-        grid.text(1, 0, "memmap", theme.status);
-        let mut x = 9;
-        for (view, title) in VIEWS {
-            let style = if view == self.view { theme.menu_selected } else { theme.status };
-            grid.text(x, 0, &format!(" {} ", title), style);
-            x += title.chars().count() + 3;
-        }
-    }
-
-    fn physical(&mut self, grid: &mut Grid, theme: &Theme) {
-        let (w, h) = (grid.cols, grid.rows);
         let ram_top = self.ranges.iter().filter(|r| r.kind < PHYS_PLATFORM && matches!(r.kind, 1..=7)).map(|r| r.end()).max().unwrap_or(GIB4);
         let top = if self.zoom { ram_top.max(1) } else { GIB4 };
         grid.text(1, 2, &format!("Physical address space 0–{} ({}; z: {})", text::size(top), if self.zoom { "RAM" } else { "first 4 GiB" }, if self.zoom { "0–4G" } else { "RAM only" }), theme.header);
@@ -140,8 +136,9 @@ impl Memmap {
         grid.text(1, head, "  START          END                 SIZE  KIND", theme.menu);
         grid.text_right(w - 1, head, if self.merged { "merged (m: raw)" } else { "raw (m: merge)" }, theme.menu);
         let shown = self.shown_ranges();
-        self.height = h.saturating_sub(head + 2);
+        self.height = bottom.saturating_sub(head + 1);
         self.list.scroll(shown.len(), self.height);
+        self.places.list(Rect::new(0, head + 1, w, self.height), self.list.top);
         for (i, r) in shown.iter().enumerate().skip(self.list.top).take(self.height) {
             let row = head + 1 + i - self.list.top;
             let style = if i == self.list.selected { theme.selected } else if r.kind >= PHYS_PLATFORM { theme.accent } else { theme.panel };
@@ -200,12 +197,13 @@ impl Memmap {
         grid.text(1, y, &format!("Tasks {}, endpoints {}", m.tasks, m.endpoints), theme.panel); // no fixed count of either (issue 171)
     }
 
-    fn process(&mut self, grid: &mut Grid, theme: &Theme) {
-        let (w, h) = (grid.cols, grid.rows);
+    fn process(&mut self, grid: &mut Grid, bottom: usize, theme: &Theme) {
+        let w = grid.cols;
         let left = 24.min(w / 3);
-        grid.frame_titled(Rect::new(0, 1, left, h - 2), crate::tui::Line::Single, "Tasks", theme.frame, theme.header);
-        self.height = h.saturating_sub(4);
+        grid.frame_titled(Rect::new(0, 1, left, bottom - 1), crate::tui::Line::Single, "Tasks", theme.frame, theme.header);
+        self.height = bottom.saturating_sub(3);
         self.procs.scroll(self.tasks.len(), self.height);
+        self.places.list(Rect::new(1, 2, left - 2, self.height), self.procs.top);
         for (i, t) in self.tasks.iter().enumerate().skip(self.procs.top).take(self.height) {
             let style = if i == self.procs.selected { theme.selected } else if t.service() { theme.dim } else { theme.panel };
             grid.text_padded(1, 2 + i - self.procs.top, &format!("{:>4} {}", t.pid, t.name), left - 2, style);
@@ -216,12 +214,13 @@ impl Memmap {
         grid.fill(Rect::new(x, 3, w - x, 1), ' ', theme.menu);
         grid.text(x + 1, 3, "START                   SIZE  RIGHTS KIND", theme.menu);
         let mut y = 4;
-        for r in self.regions.iter().take(h.saturating_sub(8)) {
+        let shown = bottom.saturating_sub(7);
+        for r in self.regions.iter().take(shown) {
             let style = if matches!(r.kind, REGION_SHARED | REGION_DEVICE) { theme.accent } else { theme.panel };
             grid.text(x + 1, y, &format!("{:#018x} {:>9}  {}    {}", r.start, text::size(r.bytes), text::rights(r.flags), text::region_kind(r.kind)), style);
             y += 1;
         }
-        if self.regions.len() > h.saturating_sub(8) { grid.text(x + 1, y, &format!("… {} more", self.regions.len() - h.saturating_sub(8)), theme.dim); y += 1; }
+        if self.regions.len() > shown { grid.text(x + 1, y, &format!("… {} more", self.regions.len() - shown), theme.dim); y += 1; }
         let mapped: u64 = self.regions.iter().filter(|r| r.kind != REGION_GUARD).map(|r| r.bytes).sum();
         let heap: u64 = self.regions.iter().filter(|r| r.kind == REGION_HEAP).map(|r| r.bytes).sum();
         let shared: u64 = self.regions.iter().filter(|r| r.kind == REGION_SHARED).map(|r| r.bytes).sum();
@@ -230,15 +229,16 @@ impl Memmap {
                                           text::size(shared), text::size(SHARED_MAX_BYTES as u64)), theme.panel);
     }
 
-    fn quotas(&mut self, grid: &mut Grid, theme: &Theme) {
-        let (w, h) = (grid.cols, grid.rows);
+    fn quotas(&mut self, grid: &mut Grid, bottom: usize, theme: &Theme) {
+        let w = grid.cols;
         grid.text(1, 2, "Task and endpoint quotas by spawner (MC-3.13): a child's reservation comes from its spawner", theme.header);
         grid.fill(Rect::new(0, 3, w, 1), ' ', theme.menu);
         grid.text(1, 3, "PID  NAME                    TASKS    ENDPOINTS  CAPS", theme.menu);
         let tasks: Vec<&Task> = self.tasks.iter().collect();
         let rows = tree(&tasks, &|a, b| a.pid.cmp(&b.pid));
-        self.height = h.saturating_sub(5);
+        self.height = bottom.saturating_sub(4);
         self.list.scroll(rows.len(), self.height);
+        self.places.list(Rect::new(0, 4, w, self.height), self.list.top);
         for (i, &(t, depth)) in rows.iter().enumerate().skip(self.list.top).take(self.height) {
             let y = 4 + i - self.list.top;
             let style = if i == self.list.selected { theme.selected } else if t.service() { theme.dim } else { theme.panel };
@@ -265,32 +265,31 @@ impl Tool for Memmap {
     }
 
     fn draw(&mut self, grid: &mut Grid, theme: &Theme) {
-        let (w, h) = (grid.cols, grid.rows);
         grid.clear(theme.panel);
-        self.tabs(grid, theme);
-        match self.view { View::Physical => self.physical(grid, theme), View::Arena => self.arena(grid, theme), View::Process => self.process(grid, theme), View::Quotas => self.quotas(grid, theme) }
-        grid.fill(Rect::new(0, h - 1, w, 1), ' ', theme.status);
-        grid.text(1, h - 1, "Tab/1-4 view  ↑↓ PgUp PgDn move  m merge/raw  z zoom to RAM  q quit", theme.status);
+        self.places.begin();
+        self.places.tabs(grid, "memmap", &TITLES, VIEWS.iter().position(|&v| v == self.view).unwrap_or(0), theme);
+        let bottom = grid.rows - Places::foot_lines(grid, &WORDS);
+        match self.view { View::Physical => self.physical(grid, bottom, theme), View::Arena => self.arena(grid, theme), View::Process => self.process(grid, bottom, theme), View::Quotas => self.quotas(grid, bottom, theme) }
+        self.places.foot(grid, &WORDS, None, theme);
     }
 
     fn key(&mut self, key: Key, source: &mut dyn Source) -> Flow {
-        let index = VIEWS.iter().position(|v| v.0 == self.view).unwrap_or(0);
+        let index = VIEWS.iter().position(|v| *v == self.view).unwrap_or(0);
         let switch = |this: &mut Self, view: View, source: &mut dyn Source| { this.view = view; this.list = ListState::default(); if view == View::Process { this.load_regions(source); } Flow::Redraw };
         match key.code() {
             Code::Esc | Code::F(10) => return Flow::Quit,
-            Code::Tab => return switch(self, VIEWS[(index + if key.shift() { 3 } else { 1 }) % 4].0, source),
+            Code::Tab => return switch(self, VIEWS[(index + if key.shift() { 3 } else { 1 }) % 4], source),
             _ => {}
         }
         let moved = match self.view {
-            View::Physical => { let len = self.shown_ranges().len(); self.list.key(key, len, self.height) }
-            View::Quotas => self.list.key(key, self.tasks.len(), self.height),
+            View::Physical | View::Quotas => { let len = self.len(); self.list.key(key, len, self.height) }
             View::Process => { let moved = self.procs.key(key, self.tasks.len(), self.height); if moved { self.load_regions(source); } moved }
             View::Arena => false,
         };
         if moved { return Flow::Redraw; }
         match key.latin() {
             Some('q') | Some('Q') => Flow::Quit,
-            Some(digit @ '1'..='4') => switch(self, VIEWS[digit as usize - '1' as usize].0, source),
+            Some(digit @ '1'..='4') => switch(self, VIEWS[digit as usize - '1' as usize], source),
             Some('m') | Some('M') => { self.merged = !self.merged; self.list = ListState::default(); Flow::Redraw }
             Some('z') | Some('Z') => { self.zoom = !self.zoom; Flow::Redraw }
             _ => Flow::Ignored,
@@ -298,6 +297,10 @@ impl Tool for Memmap {
     }
 
     fn interval_ms(&self) -> u64 { 2000 }
+
+    fn places(&mut self) -> &mut Places { &mut self.places }
+    fn list(&mut self) -> Option<(&mut ListState, usize, usize)> { let len = self.len(); Some((if self.view == View::Process { &mut self.procs } else { &mut self.list }, len, self.height)) }
+    fn chosen(&mut self, source: &mut dyn Source) { if self.view == View::Process { self.load_regions(source); } }
 
     fn status(&self) -> String {
         let view = match self.view { View::Physical => "PHYSICAL", View::Arena => "ARENA", View::Process => "PROCESS", View::Quotas => "QUOTAS" };

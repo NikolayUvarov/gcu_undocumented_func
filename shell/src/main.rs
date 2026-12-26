@@ -940,8 +940,11 @@ impl Shell {
 
     // A program's arguments with their paths taken from the current directory (see `start_with`).
     fn program_args(&self, args: &str, file_first: bool) -> String {
-        if self.cwd.is_empty() { return String::from(args); }
         args.split(' ').enumerate().map(|(i, word)| {
+            // `a.rs:12:5` (257-APP-0320) is no volume's when there is such a file; `/` keeps the next reader from taking it for one.
+            let placed = mind::path::place(word).filter(|&(file, ..)| i == 0 && file_first && mind::path::relative(file)).map(|(file, ..)| (self.path(file), &word[file.len()..]));
+            if let Some((file, place)) = placed.filter(|(file, _)| mind::fs::metadata(file).is_ok()) { return alloc::format!("{}{}{}", if file.contains(['/', ':']) { "" } else { "/" }, file, place); }
+            if self.cwd.is_empty() { return String::from(word); }
             if !mind::path::relative(word) { return String::from(word); }
             let full = self.path(word);
             if (i == 0 && file_first) || mind::fs::metadata(&full).is_ok() { full } else { String::from(word) }
@@ -1197,7 +1200,8 @@ impl Shell {
         };
         if let Some((badge, copy)) = nn { self.nn.lent(badge, pid, copy); }
         if let Some(badge) = network { net::bind(badge, pid); }
-        if more != 0 {
+        // A worker of its own it has from the loader (more::WORKER, 000-KRN-0448): nothing is lent for it.
+        if more & !mind::process::more::WORKER.0 != 0 {
             let said = if bench_asked { bench_refused.unwrap_or("BENCH CLIENT LENT") } else { "NOTHING KNOWN HERE" };
             self.note(format_args!("{} PID {} ASKS IN ITS SECOND WORD {:#x}: {}", name.to_ascii_uppercase(), pid, more, said));
         }

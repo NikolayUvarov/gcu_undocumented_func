@@ -3,6 +3,7 @@
 use crate::buttons::{self, Buttons};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::{Deref, DerefMut};
 use mind::abi::BootInfo;
 use mind::gfx::Screen;
 use mind::tui::{Cell, Grid, Style};
@@ -27,7 +28,12 @@ const ARROW_WIDTH: usize = 12;
 // A cell a dialog did not draw.
 const CLEAR: Cell = Cell { ch: '\u{FFFF}', style: Style { fg: 0, bg: 0 } };
 
-pub struct Canvas { fb: *mut u32, stride: usize, pub width: usize, pub height: usize, back: Vec<u32>, windowed: bool, arrow: Option<(usize, usize)> }
+/// What is drawn into: dots in memory, the program's own or lent to it.
+pub struct Frame { dots: *mut u32, pub width: usize, pub height: usize, _own: Vec<u32> }
+
+pub struct Canvas { pub frame: Frame, fb: *mut u32, stride: usize, windowed: bool, arrow: Option<(usize, usize)> }
+impl Deref for Canvas { type Target = Frame; fn deref(&self) -> &Frame { &self.frame } }
+impl DerefMut for Canvas { fn deref_mut(&mut self) -> &mut Frame { &mut self.frame } }
 
 impl Canvas {
     /// The program's screen, or its window, which asks for `size`.
@@ -37,35 +43,33 @@ impl Canvas {
         let windowed = mind::windowed::active();
         if !windowed { mind::input::pointer_area((info.width, info.height), 0, 0, info.width, info.height); }
         mind::input::pointer(true);
-        Some(Self { fb: info.fb_ptr, stride: info.stride, width: info.width, height: info.height, back: vec![GROUND; info.width * info.height], windowed, arrow: None })
+        Some(Self { frame: Frame::new(info.width, info.height), fb: info.fb_ptr, stride: info.stride, windowed, arrow: None })
     }
 
     /// Takes the size the window's manager asked for; whether everything is to be drawn again.
     pub fn resized(&mut self) -> bool {
         let Some(info) = mind::windowed::pixels_resized() else { return false };
-        (self.fb, self.stride, self.width, self.height) = (info.fb_ptr, info.stride, info.width, info.height);
-        self.back = vec![GROUND; self.width * self.height];
+        (self.fb, self.stride, self.frame) = (info.fb_ptr, info.stride, Frame::new(info.width, info.height));
         true
     }
 
     /// The title of the window.
     pub fn title(&self, title: &str) { if let Some(surface) = mind::windowed::surface() { surface.set_title(title); } }
 
-    /// The frame drawn into.
-    pub fn screen(&mut self) -> Screen { unsafe { Screen::at(self.back.as_mut_ptr(), self.width, self.height, self.width) } }
-    pub fn pixels(&mut self) -> &mut [u32] { &mut self.back }
+    /// The screen itself: what is drawn there is gone when that part of the frame is shown.
+    pub fn glass(&self) -> Screen { unsafe { Screen::at(self.fb, self.width, self.height, self.stride) } }
 
     /// Puts a part of the frame on the screen.
     pub fn show(&mut self, x: usize, y: usize, w: usize, h: usize) {
         let (right, bottom) = ((x + w).min(self.width), (y + h).min(self.height));
         if x >= right { return; }
-        for y in y..bottom { unsafe { core::ptr::copy_nonoverlapping(self.back.as_ptr().add(y * self.width + x), self.fb.add(y * self.stride + x), right - x) } }
+        for y in y..bottom { unsafe { core::ptr::copy_nonoverlapping(self.dots.add(y * self.width + x), self.fb.add(y * self.stride + x), right - x) } }
         if let Some(at) = self.arrow { if at.0 < right && at.0 + ARROW_WIDTH > x && at.1 < bottom && at.1 + ARROW.len() > y { self.draw_arrow(at); } }
     }
     pub fn show_all(&mut self) { self.show(0, 0, self.width, self.height); }
 
     fn draw_arrow(&self, (x, y): (usize, usize)) {
-        let screen = unsafe { Screen::at(self.fb, self.width, self.height, self.stride) };
+        let screen = self.glass();
         for (row, (edge, inside)) in ARROW.into_iter().enumerate() {
             for column in 0..ARROW_WIDTH {
                 let bit = 0x8000 >> column;
@@ -84,6 +88,16 @@ impl Canvas {
 
     /// The pixel a pointer's event is at.
     pub fn at(&self, pointer: &mind::input::Pointer) -> (usize, usize) { if self.windowed { (pointer.x, pointer.y) } else { mind::input::pointer_pixel().unwrap_or((pointer.x, pointer.y)) } }
+}
+
+impl Frame {
+    pub fn new(width: usize, height: usize) -> Self { let mut own = vec![GROUND; width * height]; Self { dots: own.as_mut_ptr(), width, height, _own: own } }
+    /// One of `width` × `height` dots from `dots` on, which stay there and are nobody else's to hold for as long as it lives.
+    #[allow(dead_code)]
+    pub unsafe fn at(dots: *mut u32, width: usize, height: usize) -> Self { Self { dots, width, height, _own: Vec::new() } }
+
+    pub fn screen(&mut self) -> Screen { unsafe { Screen::at(self.dots, self.width, self.height, self.width) } }
+    pub fn pixels(&mut self) -> &mut [u32] { unsafe { core::slice::from_raw_parts_mut(self.dots, self.width * self.height) } }
 
     /// A text no wider than `width` pixels, its end left out when it is; returns the pixels it took.
     pub fn text(&mut self, x: usize, y: usize, width: usize, text: &str, colour: u32) -> usize {
