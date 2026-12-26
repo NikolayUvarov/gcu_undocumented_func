@@ -1,0 +1,53 @@
+# 258-APP-0353 — `write` opens web pages — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.3, MC-11.5, MC-11.11, MC-12.1
+
+Part of [258](../issues/258-wysiwyg-document-editor.md): its plan has HTML as a kind of file that is made and read.
+
+## Problem
+
+`write` could make a web page of a document, but not open one. A page saved from the net, or a document that another program gave out as `.html`, could only be seen in `edit` with its tags. Word, LibreOffice, Google Docs, pandoc and GitHub all write such pages.
+
+## Plan
+
+- A page is read into a document: headings, paragraphs, lists, tables, quotes, code, links, pictures, notes, looks of words by tags and by the page's own styles.
+- The page itself is never written: a save is a new file. What is not in the document is told.
+- Pages with tags nobody ended, broken ones and hostile ones are read in bounded time and memory, by the worker that has the file's bytes alone.
+- The encoding is the one the page names.
+
+## Acceptance criteria
+
+- [x] `.html`, `.htm` and `.xhtml` files open as documents, and also pages under another name, told by their first bytes.
+- [x] A page that `write` made is read again as the same document, but for what a page does not say.
+- [x] Notes and lists of pages in the manner of pandoc, GitHub, LibreOffice, Word and Google Docs are notes and lists.
+- [x] F4 asks for a name, and the page's bytes stay.
+- [x] Pictures within a page go into the file that is saved, or beside a Markdown text.
+- [x] What is left out is said.
+- [x] Host tests with random damage and hostile pages, and a check in QEMU.
+
+## Resolution
+
+- **The reader** is `write/src/web`: `tags.rs` cuts a page into words and tags, `walk.rs` goes through it once, `grid.rs` puts tables together, `notes.rs` and `lists.rs` find the notes and lists of other programs. What becomes of what is in [docs/write/web.md](../docs/write/web.md).
+- **Styles** are read by the module that `read` has for books. It is now `mind::css`, with colours, alignment and spaces added, and both programs use it.
+- **The encoding** Windows-1252 was added to `mind::charset`. It is never guessed. `edit`, `read` and `calc` can choose it by hand, too.
+- **Saving:** F4 on a page asks for a name and offers `NAME.md`; a copy over the page itself is asked about first. A link in a document to another page is followed with F11.
+- **What was learned** about pages of other programs is in [knowledge/61](../knowledge/61-web-pages-as-documents.md).
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:** `tests/write_web_host.rs`, 11 tests: what each element becomes, tables, notes and lists of five programs, encodings, 60 000 random documents written as pages and read again, 2 060 000 damaged pages, the worker's answers damaged 20 000 times, 50 kinds of hostile pages (at 2 MB each 3.6 s at most). `write_screen_host` has one test more, of a page opened, followed and saved.
+- **Real pages:** 712 public pages and documentation, and 4214 made of this repository's texts by pandoc and by `write`: none breaks the reader, each is the same after another round, and the words are lxml's but for the numbers of notes and what styles hide.
+- **The other host tests** of `write`, `read`, `calc`, `edit` and `fm` pass, compiled as CI does.
+- **QEMU** (TCG, 4 CPUs): `write_web_check`: a page with a style sheet, a table, a note, a list, a form and two pictures is opened, saved as Markdown and as `.docx`, and is byte for byte as it was; its link leads to a page in Windows-1251; a page of 3.6 MB opens in 7.1 s.
+- **Built** for x86-64 and AArch64, `init` and `clock` too, which have no heap.
+
+**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; a real machine.
+
+**Known limits:**
+- Styles in files of their own are not looked for, nor are rules within `@media`. Margins, fonts and sizes of words are not in a document.
+- Pages of Word and Google Docs were tested by samples written in their manner, not by files those programs made.
+- Tables that put things beside each other are told by a table within them, by their role or by having one cell. Others are shown as tables.
+- A page in a multi-byte encoding other than UTF-8 and UTF-16 (Shift-JIS, GBK) is not decoded.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0338](258-APP-0338-a-document-and-its-file.done), [258-APP-0351](258-APP-0351-pictures-go-along.done), [266-APP-0278](266-APP-0278-read-shows-epub-books.done), [257-APP-0322](257-APP-0322-encodings-in-edit.done)

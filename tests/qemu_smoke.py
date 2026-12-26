@@ -13071,6 +13071,103 @@ def write_book(count):
     return ("\n\n".join(chapters) + "\n\nThe very last words.\n").encode()
 
 
+def write_web_check(args):
+    """258-APP-0353: `write` opens web pages, read by a worker: one with a table, a note, a list and pictures beside it and in
+    it, which stays as it is when F4 saves a Markdown text of it with the pictures, and a `.docx`; one in Windows-1251 that a
+    link of the first leads to; and one of 4 MB."""
+    if not raw_tools():
+        print("SKIP: write's check of web pages needs mkfs.fat and mtools", flush=True)
+        return
+    def chunk(kind, data): return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    def square(grey): return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 192, 96, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + bytes([grey]) * 192) * 96)) + chunk(b"IEND", b"")
+    beside, inside = square(0x80), square(0x40)
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Not shown</title>
+<style>.big {{ font-weight: bold }} .gone {{ display: none }}</style><script>document.write("<p>never</p>")</script></head>
+<body><nav class="gone">menu</nav><h1>A page</h1>
+<p>Words <span class="big">of weight</span>, <i>leant</i>, a <a href="other.htm">link</a> and a note<a href="#fn1" id="r1" role="doc-noteref"><sup>1</sup></a>.</p>
+<p><img src="pic.png" alt="Beside" width="312"> <img src="data:image/png;base64,{base64.b64encode(inside).decode()}" alt="Inside"></p>
+<ul><li>one<ol><li>inner</ol><li>two</ul>
+<table><tr><th>Name<th>Price<tr><td>Tea<td align="right">2.50</table>
+<form><input name="q"><button>Go</button></form>
+<section role="doc-endnotes"><hr><ol><li id="fn1">At the end. <a href="#r1" role="doc-backlink">↩</a></li></ol></section></body></html>
+""".encode()
+    other = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1251\"></head><body><p>Привет, мир".encode("cp1251")
+    count = 40_000
+    large = b"<!DOCTYPE html><title>L</title>" + b"".join(b"<p>Paragraph <b>%d</b> of a page that is large, with <a href=\"#p%d\">a link</a>.</p>\n" % (n, n) for n in range(count))
+    with tempfile.TemporaryDirectory(prefix="smoke-write-web-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/web/page.html": page, "data/web/pic.png": beside, "data/web/other.htm": other, "data/large.html": large})
+        f3, f4, f10, f11, save = b"\x1bOR", b"\x1bOS", b"\x1b[21~", b"\x1b[23~", b"\x1b[14;2~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        try:
+            said = keys(b"write data/web/page.html\n", "[WRITE] READY ", timeout=40)
+            assert said.rstrip().endswith("FILE=data/web/page.html SAID=A web page, which stays as it is: F4 saves a document. Not in it: controls of forms (2)"), said
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: page.html", "Words of weight, leant, a link and a note", "Beside", "Inside", "inner", "Name", "Tea", "2.50", "At the end."):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            for words in ("menu", "never", "Not shown", "Go", "font-weight"): assert not any(re.search(rf"\b{words}\b", line) for line in screen[2:-3]), (words, screen)
+            # Nothing was typed, and F4 asks for a name of its own.
+            keys(f4, "DIALOG=SAVEAS")
+            keys(b"\r", " FILE=data/web/page.md SAID=Saved ")
+            keys(save, "DIALOG=SAVEAS")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"page.docx\r", " bytes, 2 pictures put in it")
+            # The link of the page leads to another one.
+            keys(f3, "DIALOG=OPEN")
+            keys(b"page.html\r", "PARAGRAPHS OF data/web/page.html")
+            keys(b"\x1b[B" + b"\x1b[C" * 26, "AT=26/")
+            said = keys(f11, "PARAGRAPH=1/1 ", timeout=40)
+            assert said.rstrip().endswith("FILE=data/web/other.htm SAID=A web page in Windows-1251, which stays as it is: F4 saves a document"), said
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            assert any(canon("ривет, мир") in line for line in screen), screen  # Under the cursor is no letter.
+            vm.send_bytes(f10)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            began = time.monotonic()
+            keys(b"write data/large.html\n", f"[WRITE] READY PARAGRAPH=1/{count} ", timeout=120)
+            opened = time.monotonic() - began
+            keys(b"\x1b[1;5F", f"PARAGRAPH={count}/{count} ")
+            vm.send_bytes(f10)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-web.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert raw("web/page.html") == page and raw("web/other.htm") == other
+        text = raw("web/page.md").decode()
+        assert text == """---
+write: 2
+---
+
+# A page
+
+Words **of weight**, *leant*, a [link](other.htm) and a note[^1].
+
+![Beside](pic.png){width=50%} ![Inside](page-pictures/picture-1.png)
+
+- one
+  1. inner
+- two
+
+| Name | Price |
+| --- | ---: |
+| Tea | 2.50 |
+
+[^1]: At the end.
+""", text
+        assert raw("web/page-pictures/picture-1.png") == inside
+        ours = zipfile.ZipFile(io.BytesIO(raw("web/page.docx")))
+        assert ours.testzip() is None and sorted(ours.read(name) for name in ours.namelist() if name.startswith("word/media/")) == sorted((beside, inside)) and b">of weight<" in ours.read("word/document.xml"), ours.namelist()
+    print(f"PASS: write's web pages (258-APP-0353): one with a style sheet, a table, a note, a list and two pictures read by a worker and left as it was, saved as Markdown with its picture beside it and as .docx with both in it, one in Windows-1251 opened by a link of it, and one of {len(large) / 1e6:.1f} MB opened in {opened:.1f} s", flush=True)
+
+
 def write_pdf_check(args):
     """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
     photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
@@ -36535,6 +36632,7 @@ def main():
             write_kept_check(args)
             write_odt_check(args)
             write_docx_check(args)
+            write_web_check(args)
             write_pdf_check(args)
             write_desk_check(args)
             write_spelling_check(args)

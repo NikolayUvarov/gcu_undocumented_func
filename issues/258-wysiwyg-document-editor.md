@@ -75,6 +75,7 @@
 | [258-APP-0350](../issues-done/258-APP-0350-pictures-go-into-the-files.done) | pictures inside the `.odt` and `.docx` files that are saved, and along from one kind into the other | done (2026-12-26) |
 | [258-APP-0351](../issues-done/258-APP-0351-pictures-go-along.done) | pictures along in a copy into another document, and beside a Markdown text | done (2026-12-26) |
 | [258-APP-0352](../issues-done/258-APP-0352-pictures-as-large-as-their-file-says.done) | pictures as large as their file says | done (2026-12-26) |
+| [258-APP-0353](../issues-done/258-APP-0353-web-pages-opened.done) | web pages opened as documents | done (2026-12-26) |
 
 ## Acceptance criteria
 

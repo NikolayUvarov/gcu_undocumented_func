@@ -6,7 +6,6 @@ use crate::archive::Files;
 use crate::compound::Parts;
 use crate::book::{Block, Book, Entry, Look, Place, Span, Target, Tone};
 use crate::charset::{self, Charset};
-use crate::css::{Sheets, FONTS};
 use crate::embedded::{self, Hidden};
 use crate::flow::{add, sized, titled, About, TITLE};
 use crate::xhtml::{self, has, typed, Sheet, State, Walk};
@@ -15,6 +14,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use mind::css::{Sheets, FONTS};
 use mind::faces::Typeface;
 use mind::html;
 use mind::xml::{self, local, Event, Reader, Tag};
@@ -214,8 +214,9 @@ impl Documents {
     fn bring(&mut self, path: &str) {
         for one in core::mem::take(&mut self.sheets.brought) {
             let files: Vec<String> = one.files.iter().filter_map(|link| inside(path, link)).collect();
-            if files.is_empty() || self.fonts.len() == FONTS || self.fonts.iter().zip(&self.files).any(|known| *known.0 == one.face && *known.1 == files) { continue; }
-            self.fonts.push(one.face);
+            let face = Typeface { family: one.family, weight: one.weight, slanted: one.slanted };
+            if files.is_empty() || self.fonts.len() == FONTS || self.fonts.iter().zip(&self.files).any(|known| *known.0 == face && *known.1 == files) { continue; }
+            self.fonts.push(face);
             self.files.push(files);
         }
     }

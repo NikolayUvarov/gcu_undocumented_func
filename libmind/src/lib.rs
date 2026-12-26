@@ -190,6 +190,8 @@ pub mod alac; // Apple Lossless decoded from an MP4 file in memory for the audio
 #[cfg(feature = "alloc")]
 pub mod xml; // a bounded reader of XML for the books `read` shows (266-APP-0275)
 #[cfg(feature = "alloc")]
+pub mod css; // what style sheets say, for the books of `read` and the web pages `write` opens (258-APP-0353)
+#[cfg(feature = "alloc")]
 pub mod package; // ZIP archives of XML documents, for the files of `write` (258-APP-0341)
 #[cfg(feature = "alloc")]
 pub mod numbers; // the numbers of a document's lists, for `read` and `write` (266-APP-0279, 258-APP-0342)

@@ -40,5 +40,6 @@ pub mod settled;
 pub mod spelling;
 pub mod tables;
 pub mod view;
+pub mod web;
 pub mod wire;
 pub mod writing;

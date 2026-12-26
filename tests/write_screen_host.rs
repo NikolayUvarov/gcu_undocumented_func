@@ -19,6 +19,8 @@ mod breaking;
 mod cff;
 #[path = "../libmind/src/charset.rs"]
 mod charset;
+#[path = "../libmind/src/css.rs"]
+mod css;
 #[path = "../libmind/src/chooser.rs"]
 mod chooser;
 #[path = "../libmind/src/deflate.rs"]
@@ -110,6 +112,8 @@ mod docx;
 mod editing;
 #[path = "../write/src/files.rs"]
 mod files;
+#[path = "../write/src/web/mod.rs"]
+mod web;
 #[path = "../write/src/find.rs"]
 mod find;
 #[path = "../write/src/hypertext.rs"]
@@ -185,7 +189,7 @@ fn open(text: &str) -> Screen {
 }
 /// A file as the program opens it.
 fn opens(screen: &mut Screen, bytes: &[u8], path: &str) {
-    let (mut document, charset) = files::read(bytes).unwrap();
+    let (mut document, charset) = files::read_named(bytes, files::Named::of(path)).unwrap();
     if document.source.format == Format::Odt { document.source.package = bytes.to_vec(); }
     let said = files::told(&document, charset);
     screen.opened(document.clone(), File { path: path.into(), format: document.source.format, ..File::default() }, said);
