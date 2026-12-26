@@ -263,6 +263,26 @@ class Update(unittest.TestCase):
                              ["collect_logs", "health_check"])
             self.assertIsNone(client.last_ring_id)
 
+    def test_only_known_journal_fields_are_reported_during_recovery(self):
+        for detail, expected in (
+            ("REWRITE: Replace(OpenNew, Io)", "REWRITE/OpenNew/Io"),
+            ("REWRITE: Replace(OpenNew, NotFound)", "REWRITE/OpenNew/NotFound"),
+            ("RECOVERY: Replace(FlushNew, Io)", "RECOVERY/FlushNew/Io"),
+            ("RECOVERY: Replace(OpenNew, NotFoundExtra)", "RECOVERY/OpenNew"),
+            ("RECOVERY: Replace(RemoveOld, private)", "RECOVERY/RemoveOld"),
+            ("RECOVERY: Journal(Conflict)", "RECOVERY/Journal(Conflict)"),
+            ("RECOVERY: Journal(ConflictExtra)", "RECOVERY"),
+            ("RECOVERY: Bounds", "RECOVERY/Bounds"),
+            ("RECOVERY: Io", "RECOVERY/Io"),
+            ("RECOVERY: private", "RECOVERY"),
+            ("other: private", "unknown step"),
+        ):
+            line = f"unhealthy: private; the agent's journal cannot be written ({detail}): private"
+            with self.subTest(detail=detail):
+                result = dict(error="journal", exit_code=1, stdout=line)
+                self.assertEqual(ota.journal_step(result), expected)
+                self.assertIsNone(ota.journal_step(dict(result, stdout="healthy: " + line)))
+
     def test_failure_does_not_import_health_from_another_boot_or_endpoint(self):
         client = object.__new__(ota.Client)
         client.agent = "bench"
