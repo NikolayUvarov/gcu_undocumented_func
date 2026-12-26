@@ -10,8 +10,8 @@ healthy VFS with the same PID could not restore normal service.
 
 ## Plan
 
-Retain the evicted record until the replacement is durable. On an I/O
-failure opening the temporary file, wait for the VFS quiet period and
+Retain the evicted record until the replacement is durable. On an `Io` or
+`NotFound` error opening the temporary file, wait for the VFS quiet period and
 check the same running VFS and the complete prior history. Persist the
 in-memory result and its current ACK state without rerunning an action.
 Keep the existing degraded path until a verified replacement succeeds.

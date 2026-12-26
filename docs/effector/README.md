@@ -207,7 +207,7 @@ is not in CI.
   On an ordinary boot, a readable journal whose maintenance fails still supplies
   its saved answers. Heartbeat and the existing unjournaled command/refusal/reboot
   path continue; appends, done lines and artifact removal stay disabled until
-  recovery on another start. For a runtime I/O failure opening `journal.new`
+  recovery on another start. For an `Io` or `NotFound` error opening `journal.new` at runtime
   during eviction, a [verified retry on the same boot](protocol.md) can
   restore command handling (100005-MOB-0092). The command itself never
   runs again during this retry.
