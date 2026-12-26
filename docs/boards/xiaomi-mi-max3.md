@@ -2357,6 +2357,15 @@ reader records whether these observations agree in order. Missing
 early text, duplicate records and conflicting values cannot establish
 agreement. These are source expectations and synthetic cases only.
 
+The 2026-12-26 synthetic checks in
+`python3 -B tools/nitrogen_probe/test_previous_console.py` include a
+reservation followed by another Linux banner before the attachment.
+The earlier reader could match those lines across the boundary. Compare
+`stock_sequence`, `kernel_banners` and `uptime_regressions` in addition
+to the isolated attachment. The stock sequence is a conservative host
+filter. Neither an unstamped gap nor a matching banner identifies a
+specific physical boot. No new handset report was collected.
+
 ### Boot display cross-check, 2026-12-25
 
 On the stock nitrogen tree at index 56 (SHA-256 `549885ab…` above),

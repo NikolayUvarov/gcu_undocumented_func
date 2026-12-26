@@ -1181,8 +1181,15 @@ and its device copy after the check. Keep only the summary.
 access denial. `reservation_lines` counts Xiaomi's early reservation
 messages in the same console. `reservation_agrees` also requires a
 unique address and size line followed by zero record and ftrace sizes
-before the attachment. A missing early line leaves this check unresolved.
-Even a matching layout and a bootloader restart line
+before the attachment. A second Linux banner, a decrease in recognized
+kernel timestamps or a restart splitting those lines prevents agreement.
+The attachment count by itself is independent of the sequence.
+
+`stock_sequence` requires the exact stock Linux banner before both
+reservation lines and one explicit bootloader restart after attachment.
+`kernel_banners` and `uptime_regressions` are counts. Unstamped lines
+cannot establish continuity. A missing early line leaves the sequence
+unresolved. Even a complete sequence and a bootloader restart line
 need independent boot identity and timing checks before inferring
 survival over the specific RAM trial. This command authorizes no write.
 Run `python3 -B tools/nitrogen_probe/test_previous_console.py` on synthetic
