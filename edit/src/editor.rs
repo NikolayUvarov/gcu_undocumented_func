@@ -19,7 +19,8 @@ use crate::keys::{self, Code, Key};
 use crate::places::{last_run, within, Place, Placer};
 use crate::regex::{Regex, Replacement};
 use crate::settings::{Setter, Settings, ROWS};
-use crate::spelling::{Asked, Checker, Spelled};
+use crate::misspelt::{self, Asked};
+use crate::spelling::{Checker, Going};
 use crate::tui::widgets::{dialog, fkey_at, fkey_bar, buttons_key, input_dialog, message, Buttons, Edit, InputLine, KeyBars, ListState, MenuAction, MenuBar};
 use crate::tui::{Grid, Rect, Style, Theme, DARK};
 use crate::versions::{Version, Versions, Wish};
@@ -61,7 +62,7 @@ pub enum Dialog { Find(Finder), Ask(Asking), Goto(InputLine), SaveAs(InputLine, 
                   /** The settings, and the keys with one waited for (257-APP-0316). */ Settings(usize), Keys(ListState, bool),
                   /** How many times a macro is played, the name for it, and those that have one (257-APP-0317). */ Times(InputLine), Name(InputLine), Macros(ListState),
                   /** The functions, types and headings of the file shown (257-APP-0319). */ Outline(Outline),
-                  /** A word that is not in the dictionaries (257-APP-0321). */ Spelling(Asked),
+                  /** A word that is not in the dictionaries (257-APP-0321). */ Spelling(Asked, Going),
                   /** The encodings and the text in each (257-APP-0322); a character that the file's one lacks, what is saved and then done, and the
                   button chosen. */ Encoding(ListState, Vec<u8>), Lacking(Lacking, String, Then, usize),
                   /** Asked before a text goes (257-APP-0312): the file, how it is on the disk, and the button chosen. */ Sure(Question, String, Stamp, Then, usize) }
@@ -1089,7 +1090,7 @@ impl Editor {
                 _ => { list.key(key, self.settings.macros.len(), height); true }
             },
             Dialog::Outline(outline) => match outline.key(key, height) { To::Stay => true, To::Leave => false, To::Line(line) => { self.go_to(line, 0); false } },
-            Dialog::Spelling(asked) => match asked.key(key, height) { Spelled::Stay => true, Spelled::Leave => false, done => { self.spelled(asked, done); false } },
+            Dialog::Spelling(asked, going) => match asked.key(key) { misspelt::Told::Stay => true, misspelt::Told::Leave => false, done => { self.spelled(asked, *going, done); false } },
             Dialog::Choose(chooser) => match chooser.key(key) { Chosen::Nothing => true, Chosen::Cancel => false, chosen => return self.chosen(chosen) },
         };
         if keep && self.dialog.is_none() { self.dialog = Some(dialog); }
@@ -1119,7 +1120,7 @@ impl Editor {
             Dialog::Keys(_, false) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             Dialog::Macros(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_DELETE, 0), (KEY_ESC, 0)]),
             Dialog::Outline(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_ESC, 0)]),
-            Dialog::Spelling(_) => foot.keyed(x, y, &[(KEY_ENTER, 0), (KEY_F1 + 6, 0), (KEY_F1 + 7, 0), (KEY_F1 + 1, 0), (KEY_ESC, 0)]),
+            Dialog::Spelling(..) => None,
             Dialog::Settings(_) => foot.keyed(x, y, &[(KEY_ESC, 0), (KEY_RIGHT, 0)]),
             // Read, and closed by a press anywhere.
             Dialog::Help => Some(Key(keys::event(KEY_ESC, 0, 0))),
@@ -1140,7 +1141,12 @@ impl Editor {
             Some(Dialog::Keys(list, false)) => (list, commands::all().count() + self.settings.macros.len()),
             Some(Dialog::Macros(list)) => (list, self.settings.macros.len()),
             Some(Dialog::Outline(outline)) => (&mut outline.list, outline.shown.len()),
-            Some(Dialog::Spelling(asked)) => (&mut asked.list, asked.meant.len()),
+            Some(Dialog::Spelling(asked, going)) => {
+                let (told, going) = (asked.pointer(x, y, pressed, wheel), *going);
+                let Some(told) = told else { return Outcome::Ignored };
+                if told != misspelt::Told::Stay { if let Some(Dialog::Spelling(asked, _)) = self.dialog.take() { self.spelled(&asked, going, told); } }
+                return Outcome::Redraw;
+            }
             // A press on a setting turns it.
             Some(Dialog::Settings(row)) => {
                 if !pressed || !rows.contains(x, y) { return Outcome::Ignored; }
@@ -1159,7 +1165,6 @@ impl Editor {
         if wheel != 0 && len > 0 {
             let to = (list.selected as i64 + 3 * wheel as i64).clamp(0, len as i64 - 1) as usize;
             list.select(to, len, rows.h);
-            if let Some(Dialog::Spelling(asked)) = &mut self.dialog { asked.take(); }
             return Outcome::Redraw;
         }
         let row = list.top + y.saturating_sub(rows.y);
@@ -1172,7 +1177,6 @@ impl Editor {
             Some(Dialog::Versions(mut versions, _)) => { self.wish(versions.swap_remove(row), Wish::Beside); Outcome::Redraw }
             Some(Dialog::Encoding(..)) => { self.read_so(charset::ALL[row]); Outcome::Redraw }
             Some(Dialog::Outline(outline)) => { if let Some(line) = outline.line() { self.go_to(line, 0); } Outcome::Redraw }
-            Some(Dialog::Spelling(mut asked)) => { asked.take(); self.spelled(&asked, Spelled::Change); Outcome::Redraw }
             Some(Dialog::Macros(_)) => { let name = self.settings.macros[row].name.clone(); self.play_named(&name); Outcome::Redraw }
             _ => { self.show(row); Outcome::Redraw }
         }
@@ -1535,22 +1539,7 @@ impl Editor {
                 }
                 Some((column, inner.y))
             }
-            Dialog::Spelling(asked) => {
-                let height = rows(asked.meant.len());
-                let inner = dialog(grid, "Not in the dictionaries", 76, height + 8, theme);
-                let mut x = inner.x + 1;
-                for (part, style) in asked.around.iter().zip([theme.dialog, theme.error, theme.dialog]) { x += grid.text_max(x, inner.y, part, inner.right().saturating_sub(x), style); }
-                let column = asked.line.draw(grid, inner.x + 1, inner.y + 2, inner.w.saturating_sub(2), theme.input);
-                self.rows = Rect::new(inner.x, inner.y + 4, inner.w, inner.h.saturating_sub(6).min(height));
-                self.foot = Buttons::words(grid, inner.x + 1, inner.bottom().saturating_sub(1), inner.w.saturating_sub(2), &["Enter: change it", "F7: skip", "F8: skip all", "F2: my word", "Esc: close"], theme.dialog);
-                asked.list.scroll(asked.meant.len(), self.rows.h);
-                for row in 0..self.rows.h {
-                    let index = asked.list.top + row;
-                    let text = asked.meant.get(index).map_or(String::from(if asked.meant.is_empty() { " Nothing like it is known: write it above" } else { "" }), |one| format!(" {}", one));
-                    grid.text_padded(inner.x, self.rows.y + row, &text, inner.w, if index == asked.list.selected && !asked.meant.is_empty() { theme.selected } else { theme.dialog });
-                }
-                Some((column, inner.y + 2))
-            }
+            Dialog::Spelling(asked, _) => asked.draw(grid, theme),
             Dialog::Macros(list) => {
                 let macros = &self.settings.macros;
                 let height = rows(macros.len());
@@ -1707,7 +1696,7 @@ impl Editor {
     /// One line of state for the log after each key (tests follow it).
     pub fn status(&self) -> String {
         let dialog = match self.dialog { None => "NONE", Some(Dialog::Find(ref finder)) => match finder.purpose { Purpose::Find => "FIND", Purpose::Replace => "REPLACE", Purpose::Across => "ACROSS" }, Some(Dialog::Found) => "FOUND", Some(Dialog::Ask(_)) => "ASK", Some(Dialog::Goto(_)) => "GOTO", Some(Dialog::SaveAs(..)) => "SAVEAS",
-                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Settings(_)) => "SETTINGS", Some(Dialog::Keys(_, false)) => "KEYS", Some(Dialog::Keys(_, true)) => "NEWKEY", Some(Dialog::Times(_)) => "TIMES", Some(Dialog::Name(_)) => "NAME", Some(Dialog::Macros(_)) => "MACROS", Some(Dialog::Outline(_)) => "OUTLINE", Some(Dialog::Spelling(_)) => "SPELLING", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED", Some(Dialog::Places(..)) => "PLACES", Some(Dialog::Versions(..)) => "VERSIONS",
+                                         Some(Dialog::Unsaved(..)) => "UNSAVED", Some(Dialog::Help) => "HELP", Some(Dialog::Settings(_)) => "SETTINGS", Some(Dialog::Keys(_, false)) => "KEYS", Some(Dialog::Keys(_, true)) => "NEWKEY", Some(Dialog::Times(_)) => "TIMES", Some(Dialog::Name(_)) => "NAME", Some(Dialog::Macros(_)) => "MACROS", Some(Dialog::Outline(_)) => "OUTLINE", Some(Dialog::Spelling(..)) => "SPELLING", Some(Dialog::Files(_)) => "FILES", Some(Dialog::Choose(_)) => "OPEN", Some(Dialog::Kept(..)) => "KEPT", Some(Dialog::NotSaved(..)) => "NOTSAVED", Some(Dialog::Places(..)) => "PLACES", Some(Dialog::Versions(..)) => "VERSIONS",
                                          Some(Dialog::Sure(Question::Changed, ..)) => "CHANGED", Some(Dialog::Encoding(..)) => "ENCODING", Some(Dialog::Lacking(..)) => "LACKING", Some(Dialog::Sure(Question::Exists, ..)) => "EXISTS", Some(Dialog::Sure(Question::Loses, ..)) => "LOSES" };
         let file = self.file();
         let (place, lines) = match file.hex {
@@ -1716,7 +1705,7 @@ impl Editor {
         };
         let mut status = format!("{} BYTES={}{} MODIFIED={} DIALOG={} MENU={}", place, file.buffer.len(), lines, file.buffer.modified() as u8, dialog, self.menu.open as u8);
         if let Some(Dialog::Outline(outline)) = &self.dialog { status += &format!(" PLACE={}/{}", (outline.list.selected + 1).min(outline.shown.len()), outline.shown.len()); }
-        if let Some(Dialog::Spelling(asked)) = &self.dialog { status += &format!(" WORD={} PLACE={}/{}", asked.around[1], (asked.list.selected + 1).min(asked.meant.len()), asked.meant.len()); }
+        if let Some(Dialog::Spelling(asked, _)) = &self.dialog { status += &format!(" {}", asked.status()); }
         if let (Some(Dialog::Found), Some(across)) = (&self.dialog, &self.across) { status += &format!(" PLACE={}/{} SEARCHED={} STATE={}", (across.list.selected + 1).min(across.places.len()), across.places.len(), across.searched, match across.state { State::Running => "RUNNING", State::Done => "DONE", State::Stopped => "STOPPED", State::Full => "FULL" }); }
         if self.recording() { status += " MACRO=RECORDING"; } else if self.playing() { status += " MACRO=PLAYING"; }
         if self.settings.wrap && file.hex.is_none() { status += " WRAP=1"; }

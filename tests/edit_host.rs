@@ -68,6 +68,8 @@ mod sha256;
 mod unsaved;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
+#[path = "../libmind/src/misspelt.rs"]
+mod misspelt;
 #[path = "../libmind/src/spell.rs"]
 mod spell;
 #[path = "../edit/src/spelling.rs"]
@@ -5241,11 +5243,14 @@ fn a_line_and_a_character_to_go_to() {
 
 #[test]
 fn words_that_are_looked_up() {
-    let all = |text: &str| { let mut found = Vec::new(); spelling::words(text.as_bytes(), |at, word| { assert_eq!(&text[at..at + word.len()], word); found.push(String::from(word)); }); found.join(" ") };
+    let all = |text: &str| { let mut found = Vec::new(); spell::words(text.as_bytes(), |at, word| { assert_eq!(&text[at..at + word.len()], word); found.push(String::from(word)); }); found.join(" ") };
     assert_eq!(all("The first line, and (the second) \"one\": don't stop."), "The first line and the second one don't stop");
     assert_eq!(all("Пишется слово — «ещё одно», кое-как, по-русски; и/или нет!"), "Пишется слово ещё одно кое как по русски и или нет");
     // The marks of stress are of the word, the marks of Markdown are not.
     assert_eq!(all("за\u{301}мок _слово_ **word** *одно*"), "за\u{301}мок слово word одно");
+    assert_eq!(all("a pre-war Pre-war, pre-1.0 and pre - de"), "a war war and pre de");
+    // So are those that make `й` and `ё` of other letters, as a Mac names files.
+    assert_eq!(all("мои\u{306} е\u{308}ж"), "мои\u{306} е\u{308}ж");
     // Names of a program and what else is written for one.
     assert_eq!(all("a camelCase and snake_case HTTPServer x86 utf8 mp3 10-го v2 call(it) obj.field a::b $HOME #tag --option -rf key=value .txt `code`"), "a and it");
     assert_eq!(all("see https://example.org/a/b or mail me@example.org or www.example.org at docs/tools/README.md, C:\\dir"), "see or mail or at");
@@ -5254,7 +5259,7 @@ fn words_that_are_looked_up() {
     // What is not a text: bytes that are no characters, and more in a row than anyone reads.
     assert_eq!(all(&"abc,".repeat(100)), "");
     let mut found = 0;
-    spelling::words(b"one \xFF\xFEtwo three\r\n\r\nfour", |at, word| { found += 1; assert!(matches!((at, word), (0, "one") | (10, "three") | (19, "four")), "{} {}", at, word); });
+    spell::words(b"one \xFF\xFEtwo three\r\n\r\nfour", |at, word| { found += 1; assert!(matches!((at, word), (0, "one") | (10, "three") | (19, "four")), "{} {}", at, word); });
     assert_eq!(found, 3);
 }
 
@@ -5272,7 +5277,7 @@ fn unknown_words_of_a_part_are_those_of_the_whole() {
         for _ in 0..random(if round % 10 == 0 { 4000 } else { 60 }) { line += words[random(words.len())]; line += if random(9) == 0 { "" } else { " " }; if random(40) == 0 { line += &"xqz".repeat(random(120)); line.push(' '); } }
         let file = document::Document::new(line.clone().into_bytes(), "a.txt", false);
         let mut whole = Vec::new();
-        spelling::words(line.as_bytes(), |at, word| if !speller.knows(word) { whole.push((at, at + word.len())); });
+        spell::words(line.as_bytes(), |at, word| if !speller.knows(word) { whole.push((at, at + word.len())); });
         for _ in 0..20 {
             let from = random(line.len() + 1);
             let to = from + random(line.len() - from + 1).min(300);

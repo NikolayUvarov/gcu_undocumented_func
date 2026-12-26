@@ -1,6 +1,6 @@
-# The words `edit` checks the spelling with (257-APP-0321)
+# The words `edit` and `write` check the spelling with (257-APP-0321, 258-APP-0345)
 
-`ru.words` and `en.words` are lists of Russian and English words, embedded in `edit.elf` and `fm.elf` and read where they lie by `mind::spell` (`libmind/src/spell.rs`). **They are modified versions of the dictionaries below,** made by `scripts/spell_words.py`.
+`ru.words` and `en.words` are lists of Russian and English words, embedded in `edit.elf`, `fm.elf` and `write.elf` and read where they lie by `mind::spell` (`libmind/src/spell.rs`). **They are modified versions of the dictionaries below,** made by `scripts/spell_words.py`.
 
 ## Sources
 

@@ -11,6 +11,7 @@ use crate::doc::*;
 use crate::editing::{Editor, Place};
 use crate::pages::flow::unseen;
 use crate::pages::{Known, Setting, Sheet, POINT};
+use crate::spelling::Spelling;
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -84,7 +85,7 @@ pub struct Desk {
 
 // All that makes one picture of a desk another one than the last.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Drawn { version: u64, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, numbered: bool, night: bool, caret: bool }
+struct Drawn { version: u64, cursor: Place, selection: Option<(Place, Place)>, top: (usize, i32), origin: Option<usize>, left: i32, scale: Scale, size: (i32, i32), sizing: Option<i32>, numbered: bool, night: bool, caret: bool, words: Option<(u32, Option<Place>)> }
 
 /// A page on the screen: which one, and where its sheet's upper left corner is.
 pub(crate) struct Seen { pub(crate) nth: usize, pub(crate) x: i32, pub(crate) y: i32, pub(crate) leaf: Rc<Leaf> }
@@ -557,12 +558,14 @@ impl Desk {
 
     fn numbered(&self) -> bool { self.near.is_none() && self.main.count() > 1 }
     /// Whether it is to be drawn again: something is another one than at the last call.
-    pub fn changed(&mut self, editor: &Editor, night: bool, caret: bool) -> bool {
-        let now = Some(Drawn { version: editor.version, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, numbered: self.numbered(), night, caret });
+    pub fn changed(&mut self, editor: &Editor, night: bool, caret: bool, words: Option<&Spelling>) -> bool {
+        let words = words.map(|words| (words.stamp, editor.typing_at()));
+        let now = Some(Drawn { version: editor.version, cursor: editor.cursor(), selection: editor.selection(), top: self.top, origin: self.near.as_ref().map(|near| near.origin), left: self.left(), scale: self.scale, size: self.size, sizing: self.sizing, numbered: self.numbered(), night, caret, words });
         core::mem::replace(&mut self.drawn, now) != now
     }
-    /// Draws what is seen. `cursor`: whether it is to be seen too.
-    pub fn draw(&mut self, editor: &Editor, to: &mut Dots, paper: Paper, cursor: bool) {
+    /// Draws what is seen. `cursor`: whether it is to be seen too; `words`: what is known of the words, if those that are not
+    /// known are marked.
+    pub fn draw(&mut self, editor: &Editor, to: &mut Dots, paper: Paper, cursor: bool, mut words: Option<&mut Spelling>) {
         to.dots.fill(paper.ground);
         let selection = editor.selection();
         let chosen = self.chosen(editor);
@@ -574,8 +577,17 @@ impl Desk {
                 if let (Some((from, to)), None) = (selection, chosen) {
                     for spot in &seen.leaf.spots { if let Some((left, right)) = spot.selected(from, to, &mut desk.fonts) { marks.push((left, spot.y, right - left, spot.high)); } }
                 }
+                let mut wrong = Vec::new();
+                if let Some(words) = &mut words {
+                    for spot in &seen.leaf.spots {
+                        let y = seen.y + desk.scale.px(spot.y);
+                        if spot.line.is_none() || y >= desk.size.1 || y + desk.scale.px(spot.high) <= 0 { continue; }
+                        let held = spot.held_bytes();
+                        wrong.extend(words.marked(editor, spot.paragraph, held.start, held.end).iter().filter_map(|word| spot.under(word, &mut desk.fonts)));
+                    }
+                }
                 let mut easel = Easel { to: &mut *to, fonts: &mut desk.fonts, shelf: &mut desk.shelf, set, scale: desk.scale, paper, left: seen.x, top: seen.y };
-                easel.page(&seen.leaf.page, &marks, numbered);
+                easel.page(&seen.leaf.page, &marks, &wrong, numbered);
                 if let Some((_, caret)) = caret.filter(|(page, _)| *page == seen.nth) { easel.cursor(caret); }
                 if let Some(chosen) = chosen.filter(|chosen| chosen.page == seen.nth) {
                     let [x, y, wide, high] = chosen.frame;

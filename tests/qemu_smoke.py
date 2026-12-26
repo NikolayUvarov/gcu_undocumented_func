@@ -12614,7 +12614,7 @@ def write_kept_check(args):
         fsck_volume(image, start, sectors)
         read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
         assert read("data/diary.md") == b"# Diary\n\nyesterday\n\ntoday **dug**\n\n**and slept**\n", read("data/diary.md")
-        assert read("system/own/write/settings") == b"colours = night\nwidth = whole\ntexts = kept\n"
+        assert read("system/own/write/settings") == b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\n"
         rest = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system/own/write"], env=MTOOLS_ENV, capture_output=True, text=True).stdout.split()
         assert not [name for name in rest if name.endswith(".kept")], rest
     print("PASS: write's documents not saved (258-APP-0340): put back after the program was killed and after the machine went off, one whose file is out of reach offered in a new document, one without a name thrown away; night colours and the whole width kept; a file changed by another program asked about before it is written over", flush=True)
@@ -14442,6 +14442,83 @@ def write_desk_check(args):
         width = re.search(r"\(pic\.png\)\{width=(\d+)%\}", text)
         assert width and 25 <= int(width[1]) <= 28, text
     print(f"PASS: write's pages (258-APP-0344): a letter as its sheets in a window of wm and on the screen, typed in; the picture made {width[1]} % of the text's width by its handle; {count[1]} pages of a long one counted, its end seen in {at_end:.1f} s", flush=True)
+
+
+def write_spelling_check(args):
+    """258-APP-0345: words that no dictionary has in a document of `write`: marked in the text and under the letters of its
+    pages, gone through one after another by keys and the mouse, a word of the user's own known at the next start, and the
+    marks switched off."""
+    if not raw_tools():
+        print("SKIP: write's check of its spelling needs mkfs.fat and mtools", flush=True)
+        return
+    ground, red = b"\xff\xc4\xbe", b"\xe0\x20\x20"
+    # The last one is of another language.
+    text = ("# Моя ашибка\n\nA line wiht **teh** word qwrtz, `codee` and qwrtz.\n\nMost of a document tells what language it is in, so there are more words here than there are in the line of another one, and all of them are known.\n\n- [ ] an itme\n\n"
+            "Alle Menschen sind frei und gleich an Würde und Rechten geboren.\n")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-spelling-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/sp.md": text.encode()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        right, down, home = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H"
+        def marked(colour, top=16, rows=752):
+            # How many cells of the text, or dots of a page, are of this colour.
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, top, 1272, rows) for at in range(0, 1272 * 3, 3))
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/sp.md\n", "[WRITE] READY ")
+            vm.keep("write-spelling", vm.screenshot())
+            # Cells of 8 by 16 dots without those of their letters: ашибка, wiht, teh, qwrtz twice, itme.
+            cells = sum(len(word) for word in ("ашибка", "wiht", "teh", "qwrtz", "qwrtz", "itme"))
+            assert cells * 128 * .6 < marked(ground) < cells * 128, (cells, marked(ground))
+            said = seen.asked(b"\x1b[1;2P", " DIALOG=SPELLING WORD=ашибка PLACE=1/")
+            vm.keep("write-spelling-asked", vm.screenshot())
+            seen.asked(b"\r", " WORD=wiht PLACE=1/")
+            # Another word is typed over the one offered.
+            seen.asked(b"\x7f" * 8 + b"with\r", " WORD=teh PLACE=1/")
+            seen.asked(b"\r", " WORD=qwrtz PLACE=")
+            # One of the user's own; the mouse says so.
+            screen = screen_text(vm)
+            row, column = next((at, line.index(canon("F2: my word"))) for at, line in enumerate(screen) if canon("F2: my word") in line)
+            vm.serial(enter=False)
+            since = len(vm.log)
+            seen.click(column * 8 + 20, row * 16 + 8)
+            vm.logged(" WORD=itme PLACE=1/", since)
+            vm.logged("[WRITE] SETTINGS WRITTEN", since)
+            seen.asked(b"\r", "SAID=All words are gone through, 4 changed")
+            assert marked(ground) == 0
+            # Typed at the beginning: marked once it is left, on the pages with a line under it.
+            seen.asked(home + b"Oen", " AT=3/")
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            assert marked(red) == 0
+            seen.asked(b" ", " AT=4/")
+            dots = marked(red)
+            vm.keep("write-spelling-page", vm.screenshot())
+            assert 20 < dots < 200, dots
+            # Switched off, and on again.
+            seen.asked(b"\x1b[20~" + right * 6 + down * 10 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            assert marked(red) == 0
+            seen.asked(b"\x1b[20~" + right * 6 + down * 10 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            assert marked(red) == dots
+            seen.asked(b"\x1b[1;2P", " WORD=Oen PLACE=1/")
+            seen.asked(b"\x1b[1;2P", "SAID=All words are gone through")
+            seen.asked(b"\x1bOS", " BYTES TO data/sp.md")
+            left()
+            # The user's own word is known the next time.
+            seen.asked(b"write data/sp.md\n", "[WRITE] READY ")
+            seen.asked(b"\x1b[1;2P", " WORD=Oen PLACE=1/")
+            seen.asked(b"\x1b[18~", "SAID=All words are gone through")
+            left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-spelling.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
+        assert read("data/sp.md") == text.replace("Моя ашибка", "Oen Моя ошибка").replace("wiht **teh**", "with **the**").replace("itme", "item"), read("data/sp.md")
+        assert read("system/own/write/settings") == "colours = paper\nwidth = narrow\ntexts = kept\nspelling = marked\nview = pages\nwords = qwrtz\n", read("system/own/write/settings")
+    print("PASS: write's spelling (258-APP-0345): words that no dictionary has marked in the text and on the pages, a German sentence not; changed one after another with their looks kept, one made the user's own by the mouse and known at the next start; the marks switched off and on")
 
 
 def gallery_check(args):
@@ -35729,6 +35806,7 @@ def main():
             write_docx_check(args)
             write_pdf_check(args)
             write_desk_check(args)
+            write_spelling_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)

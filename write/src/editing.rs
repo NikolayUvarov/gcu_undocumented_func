@@ -156,6 +156,8 @@ impl Editor {
         (Place { at: from, ..place }, Place { at: to, ..place })
     }
 
+    /// Where the word that is typed goes on, while nothing else was done since its last letter.
+    pub fn typing_at(&self) -> Option<Place> { (self.how != How::Other && self.left == self.selected && self.selected.anchor.is_none()).then_some(self.selected.cursor) }
     /// The look of what would be typed here.
     pub fn look(&self) -> Look {
         let (paragraph, at) = (self.here(), self.selected.cursor.at);

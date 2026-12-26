@@ -6,7 +6,7 @@ use crate::editor::{Editor, Outcome, Then};
 use crate::kept::{saved, Kept, Own};
 use crate::keys::{Code, Key};
 use crate::macros::{self, Named};
-use crate::spelling::small;
+use crate::spell::small;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;

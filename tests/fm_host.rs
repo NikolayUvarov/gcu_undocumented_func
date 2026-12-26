@@ -66,6 +66,8 @@ mod versions;
 mod watch;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
+#[path = "../libmind/src/misspelt.rs"]
+mod misspelt;
 #[path = "../libmind/src/spell.rs"]
 mod spell;
 #[path = "../edit/src/spelling.rs"]

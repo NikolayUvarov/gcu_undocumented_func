@@ -65,6 +65,10 @@ mod regex;
 mod sha256;
 #[path = "../libmind/src/shape.rs"]
 mod shape;
+#[path = "../libmind/src/misspelt.rs"]
+mod misspelt;
+#[path = "../libmind/src/spell.rs"]
+mod spell;
 #[path = "../libmind/src/tui/mod.rs"]
 mod tui;
 #[path = "../libmind/src/unsaved.rs"]
@@ -126,6 +130,14 @@ mod screen;
 mod settings;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/spelling.rs"]
+mod spelling;
+#[path = "../write/src/checking.rs"]
+mod checking;
+#[path = "write_acts.rs"]
+mod acts;
+#[path = "write_random.rs"]
+mod random;
 #[path = "../write/src/tables.rs"]
 mod tables;
 #[path = "../write/src/view.rs"]
@@ -647,7 +659,7 @@ fn sheets(s: &mut Screen, cols: usize, rows: usize) -> (Vec<u32>, usize, bool) {
 fn caret(s: &mut Screen) -> Option<(usize, usize)> {
     let (_, _, w, h) = { draw(s, 100, 40); s.area_dots() };
     let desk = s.desk.as_mut().unwrap();
-    let mut make = |cursor| { let mut dots = vec![0; w * h]; desk.draw(&s.editor, &mut faces::Dots { dots: &mut dots, width: w, height: h }, desk::drawing::DAY, cursor); dots };
+    let mut make = |cursor| { let mut dots = vec![0; w * h]; desk.draw(&s.editor, &mut faces::Dots { dots: &mut dots, width: w, height: h }, desk::drawing::DAY, cursor, None); dots };
     let (with, without) = (make(true), make(false));
     let at: Vec<usize> = (0..w * h).filter(|&at| with[at] != without[at]).collect();
     Some((at.first()? % w, at[at.len() / 2] / w))
@@ -1153,6 +1165,244 @@ fn a_file_changed_since_is_told_of() {
     assert_eq!(text(&s), "# other\n\nwords [with](a.link)\n");
 }
 
+// --- Spelling (258-APP-0345) ---
+
+/// The words marked on the screen, as they stand there.
+fn wrong(s: &mut Screen, cols: usize, rows: usize) -> Vec<String> {
+    let ground = s.view.inks.wrong;
+    let (_, cells, _) = draw(s, cols, rows);
+    cells.chunks(cols).flat_map(|row| row.split(|cell| cell.style.bg != ground).filter(|part| !part.is_empty()).map(|part| part.iter().map(|cell| cell.ch).collect::<String>())).collect()
+}
+/// The word asked about, and what is offered first in its place.
+fn asked(s: &mut Screen) -> (String, String) {
+    let status = s.status();
+    let word = status.split(" WORD=").nth(1).unwrap_or_else(|| panic!("{status}")).split(' ').next().unwrap().to_string();
+    assert!(status.contains("DIALOG=SPELLING") && chosen(s) == word, "{status} and {:?}", chosen(s));
+    let rows = draw(s, 100, 40).0;
+    let line = rows.iter().position(|row| row.contains("Not in the dictionaries")).unwrap();
+    // Two rows below what stands around the word is the line for the new one.
+    (word, rows[line + 3].split('║').nth(1).unwrap().trim().to_string())
+}
+const SPELL: &str = "# Превет\n\nThis is teh *text* wiht `codee` and [a lnik](https://exampel.org/teh).\n\n```rust\nlet teh = 1;\n```\n\n<div>teh</div>\n\n- слово или слвоо[^1]\n\n| hedaer | good |\n|---|---|\n| cell | celll |\n\n[^1]: A noet here.\n";
+
+#[test]
+fn words_that_are_not_known_are_marked() {
+    let mut s = open(SPELL);
+    assert_eq!(wrong(&mut s, 80, 40), ["Превет", "teh", "wiht", "lnik", "слвоо", "hedaer", "celll", "noet"]);
+    // The letters keep their colour; so it is on a dark ground.
+    menu(&mut s, "View", "Paper / night");
+    assert_eq!(wrong(&mut s, 80, 40).len(), 8);
+    // What is selected is seen to be.
+    s.key(letter('a', MOD_CTRL));
+    assert!(wrong(&mut s, 80, 40).is_empty());
+    menu(&mut s, "View", "Unknown words");
+    has(&mut s, "are no longer marked");
+    press(&mut s, KEY_LEFT);
+    assert!(wrong(&mut s, 80, 40).is_empty() && s.settings.text().contains("spelling = not-marked\n"));
+    menu(&mut s, "View", "Unknown words");
+    // One that is typed is marked once it is left.
+    let mut s = open("");
+    typed(&mut s, "Helo");
+    assert!(wrong(&mut s, 80, 25).is_empty());
+    typed(&mut s, " ");
+    assert_eq!(wrong(&mut s, 80, 25), ["Helo"]);
+    press(&mut s, KEY_BACKSPACE);
+    assert!(wrong(&mut s, 80, 25).is_empty());
+    press(&mut s, KEY_LEFT);
+    assert_eq!(wrong(&mut s, 80, 25), ["Helo"]);
+    press(&mut s, KEY_RIGHT);
+    typed(&mut s, "\n");
+    assert_eq!(wrong(&mut s, 80, 25), ["Helo"]);
+    // Lines that go on, a line's end of the user's own, a picture and a note's sign part words; a hyphen that is not seen does not.
+    let s = &mut open("teh\\\nwrod![x](a.png)noet[^1]сло\u{AD}во and teh\nwrod\n\n[^1]: n\n");
+    assert_eq!(wrong(s, 80, 25), ["teh", "wrod", "noet", "teh", "wrod"]);
+}
+
+#[test]
+fn words_of_other_languages_are_not_marked() {
+    for (text, marked) in [
+        ("Alle Menschen sind frei und gleich an Würde und Rechten geboren. Sie sind mit Vernunft und Gewissen begabt und sollen einander im Geist der Brüderlichkeit begegnen.", 0),
+        ("Tous les êtres humains naissent libres et égaux en dignité et en droits. Ils sont doués de raison et de conscience et doivent agir les uns envers les autres.", 0),
+        ("Alle mennesker er født frie og med samme menneskeverd og menneskerettigheter. De er utstyrt med fornuft og samvittighet og bør handle mot hverandre i brorskapets ånd.", 0),
+        ("Всі люди народжуються вільними і рівними у своїй гідності та правах. Вони наділені розумом і совістю.", 0),
+        // The Russian words beside those of another language are judged, and so is a text with many mistakes.
+        ("Он сказал: «Alle Menschen sind frei und gleich an Würde und Rechten geboren, sie sind mit Vernunft und Gewissen begabt» и ушол.", 1),
+        ("Превет, как дила? Я вчера хадил в кино и сматрел новый фильм, очинь мне понравился, хотя конец был немного скучный.", 5),
+        ("Всички хора се раждат свободни и равни по достойнство и права. Те са надарени с разум и съвест и следва да се отнасят помежду си в дух на братство. Всеки човек има право на живот, свобода и лична сигурност.", 0),
+    ] { assert_eq!(wrong(&mut open(text), 80, 25).len(), marked, "{text}"); }
+    // What is too short to tell by itself is of the language of the whole, which is looked at again as it is written.
+    let german = "# Alle Menschen\n\n- frei\n- gleich\n\n| Würde | Rechte |\n|---|---|\n| Vernunft | Gewissen |\n\nSie sollen einander im Geist der Brüderlichkeit begegnen.\n";
+    assert_eq!(wrong(&mut open(german), 80, 40), [""; 0]);
+    assert_eq!(wrong(&mut open("# Права людини\n\nВсі люди народжуються вільними і рівними у своїй гідності та правах.\n"), 80, 40), [""; 0]);
+    assert_eq!(wrong(&mut open("# Gewissen\n\nThe words of this one are of another language than the heading that is over it.\n"), 80, 40), ["Gewissen"]);
+    let mut s = open("");
+    typed(&mut s, "Alle Menschen sind frei ");
+    assert_eq!(wrong(&mut s, 80, 40).len(), 4);
+    typed(&mut s, "und gleich an Rechten geboren, sie sind mit Vernunft und Gewissen begabt\nBrüder\nfrei\n");
+    assert_eq!(wrong(&mut s, 80, 40), [""; 0]);
+    s.key(key(f(1), MOD_SHIFT));
+    has(&mut s, "All words are gone through");
+}
+
+#[test]
+fn the_spelling_is_gone_through() {
+    let shift_f1 = || key(f(1), MOD_SHIFT);
+    let mut s = open(SPELL);
+    s.key(shift_f1());
+    assert_eq!(asked(&mut s), ("Превет".into(), "Привет".into()));
+    press(&mut s, KEY_ENTER);
+    assert_eq!((asked(&mut s), text(&s).starts_with("# Привет\n")), (("teh".into(), "the".into()), true));
+    // Another word than those offered is typed.
+    for _ in 0..3 { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, "that");
+    press(&mut s, KEY_ENTER);
+    assert_eq!(asked(&mut s).0, "wiht");
+    press(&mut s, f(7));
+    assert_eq!(asked(&mut s).0, "lnik");
+    // A word of the user's own is known from then on, and kept.
+    press(&mut s, f(2));
+    assert_eq!((asked(&mut s).0, s.settings.text().ends_with("\nwords = lnik\n")), ("слвоо".into(), true));
+    press(&mut s, f(8));
+    assert_eq!(asked(&mut s).0, "hedaer");
+    press(&mut s, KEY_ESC);
+    assert_eq!(wrong(&mut s, 80, 40), ["wiht", "celll", "noet"]);
+    assert!(text(&s).contains("This is that *text* wiht `codee` and [a lnik](https://exampel.org/teh)."), "{}", text(&s));
+    // From the word at the cursor on, round the end of the document to where it began.
+    s.key(shift_f1());
+    assert_eq!(asked(&mut s).0, "hedaer");
+    for word in ["celll", "noet", "wiht"] { press(&mut s, f(7)); assert_eq!(asked(&mut s).0, word); }
+    press(&mut s, f(7));
+    has(&mut s, "All words are gone through");
+    assert!(!s.waits());
+    // Each change is a step of its own.
+    for _ in 0..2 { s.key(letter('u', MOD_CTRL)); }
+    assert!(text(&s).starts_with("# Превет\n\nThis is teh *text*"));
+}
+
+#[test]
+fn a_changed_word_keeps_its_looks() {
+    let change = |text_: &str, new: &str| {
+        let mut s = open(text_);
+        s.key(key(f(1), MOD_SHIFT));
+        asked(&mut s);
+        for _ in 0..40 { press(&mut s, KEY_BACKSPACE); }
+        typed(&mut s, new);
+        press(&mut s, KEY_ENTER);
+        has(&mut s, "All words are gone through, 1 changed");
+        text(&s)
+    };
+    assert_eq!(change("a **wr**od here\n", "word"), "a **wor**d here\n");
+    assert_eq!(change("a **wrod** here\n", "word"), "a **word** here\n");
+    assert_eq!(change("a **helo** here\n", "helos"), "a **helos** here\n");
+    assert_eq!(change("a **helo** here\n", "a helo"), "a **a helo** here\n");
+    assert_eq!(change("a [helo](/u) here\n", "hello"), "a [hello](/u) here\n");
+    assert_eq!(change("a helo here\n", ""), "a  here\n");
+}
+
+#[test]
+fn the_mouse_in_the_dialog_of_a_word() {
+    let mut s = open("This is teh text and wiht it\n");
+    s.key(key(f(1), MOD_SHIFT));
+    let click = |s: &mut Screen, (x, y): (usize, usize)| { s.pointer(x, y, POINTER_LEFT, 0); s.pointer(x, y, 0, 0); };
+    let at = |s: &mut Screen, words: &str| { let rows = draw(s, 100, 40).0; rows.iter().enumerate().rev().find_map(|(y, row)| Some((row.find(words).map(|at| row[..at].chars().count())?, y))).unwrap_or_else(|| panic!("no {words}")) };
+    let to = at(&mut s, "F7: skip");
+    click(&mut s, to);
+    assert_eq!(asked(&mut s), ("wiht".into(), "whit".into()));
+    // The wheel goes along what is offered, a press takes it.
+    s.pointer(50, 20, 0, 1);
+    let second = asked(&mut s).1;
+    assert_ne!(second, "whit");
+    let to = at(&mut s, " with ");
+    click(&mut s, to);
+    has(&mut s, "All words are gone through, 1 changed");
+    assert_eq!(text(&s), "This is teh text and with it\n");
+}
+
+#[test]
+fn a_long_document_is_gone_through_and_stopped() {
+    // A paragraph of many parts, each word of it that is not known once.
+    let mut s = open(&format!("{}\n\nlast\n", "слово и ещё слвоо, ".repeat(2000)));
+    s.key(key(f(1), MOD_SHIFT));
+    let mut at = Vec::new();
+    while s.waits() { at.push(s.editor.selection().unwrap().0.at); press(&mut s, f(7)); }
+    assert_eq!(at.len(), 2000);
+    assert!(at.windows(2).all(|two| two[1] - two[0] == "слово и ещё слвоо, ".len()));
+    s.stop = || true;
+    s.key(key(f(1), MOD_SHIFT));
+    assert!(!s.waits() && s.status().contains("WRONG=Stopped"), "{}", s.status());
+}
+
+/// After whatever is done to it the marks of a document are those made anew, and going through it comes to each once.
+#[test]
+fn marks_stay_right_in_any_document() {
+    let seeds: Vec<u64> = std::env::var("MIND_SEED").map_or((1..=std::env::var("MIND_ROUNDS").map_or(300, |rounds| rounds.parse().unwrap())).collect(), |seed| vec![seed.parse().unwrap()]);
+    for seed in seeds {
+        let mut dice = random::Dice(seed);
+        let words = ["слвоо", "слово", "teh", "the", "Würde", "x86", "wrod,", "«привет»", "a_b", "и\u{306}", "helo", "gut", "und"];
+        let mut e = editing::Editor::new(random::any(seed));
+        let mut spelling = spelling::Spelling::default();
+        let mut clip = None;
+        let all = |e: &editing::Editor, spelling: &mut spelling::Spelling| -> Vec<(usize, core::ops::Range<usize>)> { (0..e.document.paragraphs.len()).flat_map(|nth| spelling.marked(e, nth, 0, usize::MAX).into_iter().map(move |word| (nth, word))).collect() };
+        for _ in 0..12 {
+            if dice.roll(2) == 0 { for _ in 0..1 + dice.roll(4) { let _ = acts::types(&mut e, dice.one(&words)); let _ = acts::types(&mut e, " "); } }
+            let did = acts::acts(&mut dice, &mut e, &mut clip);
+            // What language the whole is in is looked at only now and then.
+            let mut anew = spelling::Spelling::default();
+            for one in [&mut spelling, &mut anew] { one.look(&e.document, e.version); }
+            let (marks, anew) = (all(&e, &mut spelling), all(&e, &mut anew));
+            assert_eq!(marks, anew, "seed {seed}: {did}");
+            // Of a part of a paragraph those that are partly in it.
+            let nth = dice.roll(e.document.paragraphs.len());
+            let len = e.document.paragraphs[nth].text().len();
+            let from = dice.roll(len + 1);
+            let to = from + dice.roll(len - from + 1);
+            let expected: Vec<_> = anew.iter().filter(|(own, word)| *own == nth && from < to && word.start < to && word.end > from).map(|(_, word)| word.clone()).collect();
+            assert_eq!(spelling.marked(&e, nth, from, to), expected, "seed {seed}: {nth}, {from}..{to}");
+        }
+        let place = { let nth = dice.roll(e.document.paragraphs.len()); { let text = e.document.paragraphs[nth].text(); Place { paragraph: nth, at: text.char_indices().map(|(at, _)| at).chain([text.len()]).nth(dice.roll(text.chars().count() + 1)).unwrap() } } };
+        let from = e.word_at(place).0;
+        let order: Vec<Place> = all(&editing::Editor::new(e.document.clone()), &mut spelling::Spelling::default()).into_iter().map(|(paragraph, word)| Place { paragraph, at: word.start }).collect();
+        let expected: Vec<Place> = order.iter().filter(|place| **place >= from).chain(order.iter().filter(|place| **place < from)).copied().collect();
+        let mut s = Screen::new(Document::default());
+        s.editor = e;
+        // Each is asked about once, and once more from the same place when all are changed.
+        for change in [false, true] {
+            s.editor.go(place, false);
+            s.key(key(f(1), MOD_SHIFT));
+            let mut came: Vec<Place> = Vec::new();
+            while s.waits() {
+                came.push(s.editor.selection().unwrap().0);
+                assert!(came.len() < 2000, "seed {seed}: no end");
+                press(&mut s, if change { KEY_ENTER } else { f(7) });
+            }
+            if !change { assert_eq!(came, expected, "seed {seed} from {from:?}"); }
+            let falls = came.windows(2).filter(|two| two[1] <= two[0]).count();
+            assert!(falls <= 1 && (falls == 0 || came.last() < came.first()), "seed {seed}: {came:?}");
+        }
+    }
+}
+
+/// The words of the files in the list MIND_FILES that are not known (the first of each, or MIND_ALL), and how long it takes.
+#[test]
+#[ignore]
+fn unknown_words() {
+    let (mut all, mut files) = (0, 0);
+    let clock = std::time::Instant::now();
+    for path in std::fs::read_to_string(std::env::var("MIND_FILES").unwrap()).unwrap().lines() {
+        let Some((mut document, _)) = std::fs::read(path).ok().and_then(|bytes| files::read(&bytes).ok()) else { continue };
+        document.source.package.clear();
+        let mut s = Screen::new(Document::default());
+        s.opened(document, File::default(), String::new());
+        let clock = std::time::Instant::now();
+        let bytes: usize = s.editor.document.paragraphs.iter().map(|p| p.text().len()).sum();
+        let mut words: Vec<String> = Vec::new();
+        for nth in 0..s.editor.document.paragraphs.len() { let marked = s.spelling.marked(&s.editor, nth, 0, usize::MAX); words.extend(marked.into_iter().map(|word| s.editor.document.paragraphs[nth].text()[word].to_string())); }
+        (all, files) = (all + words.len(), files + 1);
+        println!("{path}: {bytes} bytes, {} words in {:?}: {}", words.len(), clock.elapsed(), words[..words.len().min(if std::env::var("MIND_ALL").is_ok() { usize::MAX } else { 12 })].join(" "));
+    }
+    println!("{all} words in {files} files, {:?}", clock.elapsed());
+}
+
 #[test]
 fn how_the_user_has_it_stays() {
     let mut own = Disk::default();
@@ -1165,17 +1415,17 @@ fn how_the_user_has_it_stays() {
     let night = wide(&mut s);
     assert_ne!(paper, night);
     assert_eq!(keep(&mut s, 0, &mut own).told, ["SETTINGS WRITTEN"]);
-    assert_eq!(own.files["settings"], b"colours = night\nwidth = whole\ntexts = kept\n");
+    assert_eq!(own.files["settings"], b"colours = night\nwidth = whole\ntexts = kept\nspelling = marked\n");
     let mut s = run("text", "ram:a.md", 2);
     assert!(keep(&mut s, 0, &mut own).shown);
-    assert_eq!((wide(&mut s), &s.settings), (night, &settings::Settings { night: true, wide: true, texts: true, pages: None }));
+    assert_eq!((wide(&mut s), &s.settings), (night, &settings::Settings { night: true, wide: true, texts: true, ..Default::default() }));
     // Another document has them too. A line that says nothing is left out.
     s.key(letter('n', MOD_CTRL));
     assert_eq!(wide(&mut s), night);
     own.files.insert("settings".into(), b"# mine\n width=whole \ncolours = pink\n".to_vec());
     let mut s = run("text", "ram:a.md", 3);
     assert_eq!(keep(&mut s, 0, &mut own).told, ["SETTINGS: LINE 3 LEFT OUT"]);
-    assert_eq!(s.settings, settings::Settings { night: false, wide: true, texts: true, pages: None });
+    assert_eq!(s.settings, settings::Settings { night: false, wide: true, texts: true, ..Default::default() });
     // On a full disk it holds until the program is left; that is said once.
     own.room = Some(0);
     for said in [true, false] {

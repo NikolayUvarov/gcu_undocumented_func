@@ -212,6 +212,8 @@ pub mod picture; // a JPEG or PNG shrunk and drawn in cells, for play's covers a
 #[cfg(feature = "alloc")]
 pub mod spell; // Russian and English words, and what may have been meant by one that is not known (257-APP-0321)
 #[cfg(feature = "alloc")]
+pub mod misspelt; // the dialog over such a word, in `edit` and `write` (258-APP-0345)
+#[cfg(feature = "alloc")]
 pub mod html; // safe HTML-to-text reducer and link extractor for mail and www (261-COM-0004)
 #[cfg(feature = "alloc")]
 pub mod mime; // RFC 5322, MIME, RFC 2047/2231 and format=flowed (261-COM-0004)

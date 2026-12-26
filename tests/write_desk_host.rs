@@ -53,6 +53,8 @@ mod raster;
 mod sha256;
 #[path = "../libmind/src/shape.rs"]
 mod shape;
+#[path = "../libmind/src/spell.rs"]
+mod spell;
 #[path = "../libmind/src/xml.rs"]
 mod xml;
 #[path = "../libmind/src/zip.rs"]
@@ -83,6 +85,8 @@ mod layers;
 mod packed;
 #[path = "../write/src/settled.rs"]
 mod settled;
+#[path = "../write/src/spelling.rs"]
+mod spelling;
 #[path = "../write/src/tables.rs"]
 mod tables;
 #[path = "../write/src/wire.rs"]
@@ -126,10 +130,11 @@ fn seeds(usual: u64) -> std::ops::RangeInclusive<u64> {
 fn read(from: &str, most: usize) -> Option<Vec<u8>> { std::fs::read(from).ok().map(|mut bytes| { bytes.truncate(most); bytes }) }
 
 /// The dots of a desk of this size.
-fn drawn(desk: &mut Desk, editor: &Editor, (width, height): (usize, usize), paper: desk::drawing::Paper) -> Vec<u32> {
+fn drawn(desk: &mut Desk, editor: &Editor, size: (usize, usize), paper: desk::drawing::Paper) -> Vec<u32> { marked(desk, editor, size, paper, None) }
+fn marked(desk: &mut Desk, editor: &Editor, (width, height): (usize, usize), paper: desk::drawing::Paper, words: Option<&mut spelling::Spelling>) -> Vec<u32> {
     let mut dots = vec![0; width * height];
     desk.fit(editor, (width, height));
-    desk.draw(editor, &mut Dots { dots: &mut dots, width, height }, paper, true);
+    desk.draw(editor, &mut Dots { dots: &mut dots, width, height }, paper, true, words);
     dots
 }
 fn saved(path: &str, dots: &[u32], width: usize) {
@@ -159,7 +164,7 @@ fn shown() {
     desk.fit(&editor, size);
     if let Some(part) = var("MIND_PART") { desk.part(&editor, part.parse().unwrap(), 100); }
     let start = std::time::Instant::now();
-    let dots = drawn(&mut desk, &editor, size, if var("MIND_NIGHT").is_some() { NIGHT } else { DAY });
+    let dots = marked(&mut desk, &editor, size, if var("MIND_NIGHT").is_some() { NIGHT } else { DAY }, Some(&mut spelling::Spelling::default()));
     println!("{}%, page {:?}, drawn in {:?}", desk.percent(), desk.number(&editor), start.elapsed());
     saved(&var("MIND_TO").unwrap(), &dots, size.0);
 }
@@ -429,7 +434,7 @@ fn anything_is_done_to_a_desk() {
         let mut dice = Dice(seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1);
         let mut editor = if dice.roll(3) == 0 { Editor::new(long(60 + dice.roll(600))) } else { editor(seed) };
         let mut desk = if dice.roll(4) == 0 { Desk::new(&editor, nothing, String::new()) } else { small(&editor) };
-        let (mut clip, mut size) = (None, (400, 300));
+        let (mut clip, mut size, mut words) = (None, (400, 300), spelling::Spelling::default());
         for step in 0..12 {
             match dice.roll(9) {
                 0 => size = (1 + dice.roll(900), 1 + dice.roll(500)),
@@ -442,7 +447,7 @@ fn anything_is_done_to_a_desk() {
                 7 => { for _ in 0..dice.roll(40) { if desk.works(&editor).is_none() { break; } } }
                 _ => { acts::acts(&mut dice, &mut editor, &mut clip); desk.follow = true; }
             }
-            let dots = drawn(&mut desk, &editor, size, if seed % 2 == 0 { NIGHT } else { DAY });
+            let dots = marked(&mut desk, &editor, size, if seed % 2 == 0 { NIGHT } else { DAY }, (seed % 4 != 0).then_some(&mut words));
             assert_eq!(dots.len(), size.0 * size.1);
             if !desk.follow || size.0 < 60 || size.1 < 60 { continue; }
             let cursor = editor.cursor();
@@ -533,4 +538,54 @@ fn pictures_are_drawn_and_sized() {
     editor.go(Place { paragraph: 2, at: after - 3 }, false);
     editor.go(Place { paragraph: 2, at: after }, true);
     assert!(desk.chosen(&editor).is_none());
+}
+
+/// Under each word that is in no dictionary goes a line, as wide as the word; it is part of what makes a picture another one.
+#[test]
+fn unknown_words_have_a_line_under_them() {
+    let text = "one wrod and many words that go on to the next line of the text, where another wrod and teh stand.\n\n| a tabel | b |\n|---|---|\n| good | baad |\n\n`codee` слвоо[^1]\n\n[^1]: A noet.\n";
+    let size = (1600, 2100);
+    for zoom in [50, 100, 175] {
+        let mut e = Editor::new(files::read(text.as_bytes()).unwrap().0);
+        let mut words = spelling::Spelling::default();
+        let mut desk = Desk::new(&e, nothing, String::new());
+        desk.zoom = Zoom::Of(zoom);
+        for paper in [DAY, NIGHT] {
+            let without = drawn(&mut desk, &e, size, paper);
+            let with = marked(&mut desk, &e, size, paper, Some(&mut words));
+            let red: Vec<(usize, usize)> = (0..with.len()).filter(|&at| with[at] != without[at]).map(|at| (at % size.0, at / size.0)).collect();
+            assert!(red.iter().all(|&(x, y)| with[y * size.0 + x] == paper.wrong));
+            // Parted by what is between the words.
+            let mut lines: Vec<(usize, usize, usize, usize)> = Vec::new();
+            for &(x, y) in &red {
+                match lines.iter_mut().find(|line| x + 6 > line.0 && x < line.1 + 6 && y < line.3 + 4) { Some(line) => *line = (line.0.min(x), line.1.max(x), line.2, y), None => lines.push((x, x, y, y)) }
+            }
+            // Where the desk itself has these words.
+            let mut wanted: Vec<(usize, usize)> = Vec::new();
+            for (nth, word) in (0..e.document.paragraphs.len()).flat_map(|nth| spelling::Spelling::default().marked(&e, nth, 0, usize::MAX).into_iter().map(move |word| (nth, word))).collect::<Vec<_>>() {
+                e.go(Place { paragraph: nth, at: word.start }, false);
+                e.go(Place { paragraph: nth, at: word.end }, true);
+                let chosen = drawn(&mut desk, &e, size, paper);
+                let columns: Vec<usize> = (0..chosen.len()).filter(|&at| chosen[at] == paper.selected).map(|at| at % size.0).collect();
+                wanted.push((*columns.iter().min().unwrap(), *columns.iter().max().unwrap()));
+            }
+            assert_eq!((lines.len(), wanted.len()), (7, 7), "{zoom}: {lines:?}");
+            for wanted in wanted { assert!(lines.iter().any(|line| line.0.abs_diff(wanted.0) <= 2 && line.1.abs_diff(wanted.1) <= 3 && line.3 - line.2 == 3 * (zoom as usize / 100).max(1) - 1), "{zoom}: {wanted:?} of {lines:?}"); }
+            e.go(Place::default(), false);
+        }
+        // The picture is another one when a word is known, and when one that is typed is left.
+        desk.fit(&e, size);
+        desk.changed(&e, false, true, Some(&words));
+        assert!(!desk.changed(&e, false, true, Some(&words)));
+        assert!(desk.changed(&e, false, true, None) && desk.changed(&e, false, true, Some(&words)));
+        words.own(&["wrod".to_string()]);
+        assert!(desk.changed(&e, false, true, Some(&words)));
+        assert_eq!(words.marked(&e, 0, 0, usize::MAX).len(), 1);
+        e.typed('x').unwrap();
+        assert!(desk.changed(&e, false, true, Some(&words)));
+        assert_eq!(words.marked(&e, 0, 0, usize::MAX).len(), 1);
+        e.go(Place { paragraph: 0, at: 9 }, false);
+        assert!(desk.changed(&e, false, true, Some(&words)));
+        assert_eq!(words.marked(&e, 0, 0, usize::MAX).len(), 2);
+    }
 }
