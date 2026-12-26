@@ -19,6 +19,7 @@ mod fw;
 mod nvt;
 mod report;
 mod ssi;
+mod usb_id;
 
 use args::{args, Pinned};
 use nvt::{Map, Nvt};
@@ -109,6 +110,9 @@ fn main(_info: &'static BootInfo) {
     let observe = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-power8")
         && a.lv && a.cs == 65 && a.irq == 9 && gpio_regs.len() >= ssi::gpio_span(69);
     let mut step = 0;
+    let mut observer = option_env!("MIND_POCO_USB_ID").and_then(|selected| {
+        usb_id::Observer::start(Some(selected), a.lv, a.cs, a.irq, gpio_regs.len(), mind::time::uptime_ms())
+    });
     let gpio_span = ssi::gpio_span(a.cs).max(ssi::gpio_span(a.irq));
     if ssi_regs.len() < ssi::SPAN || gpio_regs.len() < gpio_span { mind::println!("{} ITS PAGES ARE {} AND {} BYTES, FEWER THAN {} AND {}", TAG, ssi_regs.len(), gpio_regs.len(), ssi::SPAN, gpio_span); return; }
     let (clock_hz, whence) = match a.clock_hz { Some(hz) => (hz, "FROM ITS ARGUMENT"), None => (args::DEFAULT_CLOCK_HZ, "ASSUMED: NO ARGUMENT") };
@@ -157,6 +161,11 @@ fn main(_info: &'static BootInfo) {
         if observe && step < ssi::PANEL_TIMES.len() {
             if let Some([dir, out, pin]) = nvt.spi.0.panel_lines(mind::time::uptime_ms(), &mut step) {
                 mind::println!("{} PANEL ENP ENN RESET (BITS 0..2) DIR {} OUT {} PIN {}", TAG, dir, out, pin);
+            }
+        }
+        if let Some(observer) = observer.as_mut() {
+            if let Some(level) = observer.sample(mind::time::uptime_ms(), &mut nvt.spi.0.bus) {
+                mind::println!("{} PASSIVE GPIO61 {:?} (USB ROLE UNCHANGED)", TAG, level);
             }
         }
         if let Err(e) = nvt.read_here(map.event_buf, &mut buffer) {
