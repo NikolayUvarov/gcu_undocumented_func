@@ -3,7 +3,7 @@
 //! tests/write_host.rs.
 use crate::containers::{adopted, begins, whole, List};
 use crate::doc::*;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -28,6 +28,8 @@ pub type Done = Result<(), &'static str>;
 
 /// The steps kept.
 pub const STEPS: usize = 1000;
+/// The changes whose places are remembered for what shows the document.
+const CHANGES: usize = 64;
 /// How much of the text they may hold.
 const WEIGHT: usize = 32 << 20;
 
@@ -48,6 +50,8 @@ pub struct Editor {
     left: Selected,
     // Notes that the step took paragraphs of.
     gone: Vec<Id>,
+    // The last changes of the document: its version after each, the first paragraph changed, how many there were and how many there are now.
+    changes: VecDeque<(u64, usize, usize, usize)>,
 }
 
 /// A paragraph's text that nobody types into: it is kept as it is.
@@ -95,7 +99,7 @@ impl Editor {
         // What the file says of itself is not where one begins.
         let first = document.paragraphs.iter().position(|p| !matches!(p.kind, Kind::Matter | Kind::Kept)).unwrap_or(0);
         let selected = Selected { cursor: Place { paragraph: first, at: 0 }, anchor: None };
-        Self { document, selected, typing: None, done: Vec::new(), undone: Vec::new(), version: 0, state: 0, saved: 0, step: 0, how: How::Other, left: selected, gone: Vec::new() }
+        Self { document, selected, typing: None, done: Vec::new(), undone: Vec::new(), version: 0, state: 0, saved: 0, step: 0, how: How::Other, left: selected, gone: Vec::new(), changes: VecDeque::new() }
     }
 
     // --- Where one is ---
@@ -130,7 +134,7 @@ impl Editor {
     pub fn select(&mut self, from: Place, to: Place) { self.go(from, false); self.go(to, true); }
     /// All but what the file says of itself.
     pub fn select_all(&mut self) { let (from, end) = (self.start(), self.end()); self.select(from, end); }
-    fn start(&self) -> Place { Place { paragraph: usize::from(self.document.paragraphs[0].kind == Kind::Matter && self.document.paragraphs.len() > 1), at: 0 } }
+    pub fn start(&self) -> Place { Place { paragraph: usize::from(self.document.paragraphs[0].kind == Kind::Matter && self.document.paragraphs.len() > 1), at: 0 } }
 
     /// The place a character or a word away.
     pub fn beside(&self, from: Place, back: bool, word: bool) -> Place {
@@ -218,6 +222,7 @@ impl Editor {
         let was: Vec<Paragraph> = self.document.paragraphs.splice(range.clone(), by).collect();
         for paragraph in &was { if let Some(Frame::Note(id)) = paragraph.within.first() { if self.gone.last() != Some(id) { self.gone.push(*id); } } }
         (self.version, self.undone) = (state, Vec::new());
+        self.notes_change(state, first, range.len(), now);
         let states = (self.state, state);
         self.state = state;
         // Within what the step has changed already, only its size is another one.
@@ -275,6 +280,15 @@ impl Editor {
         let count = |changes: &[Change]| changes.windows(2).filter(|pair| pair[0].step != pair[1].step).count() + usize::from(!changes.is_empty());
         (count(&self.done), count(&self.undone))
     }
+    fn notes_change(&mut self, version: u64, first: usize, was: usize, now: usize) { if self.changes.len() == CHANGES { self.changes.pop_front(); } self.changes.push_back((version, first, was, now)); }
+    /// The paragraphs among which all is that was changed since a version; none: it is not known.
+    pub fn changed_since(&self, version: u64) -> Option<Range<usize>> {
+        if self.changes.len() == CHANGES && self.changes[0].0 > version { return None; }
+        self.changes.iter().filter(|change| change.0 > version).fold(None, |all: Option<Range<usize>>, &(_, first, was, now)| Some(match all {
+            None => first..first + now,
+            Some(all) => all.start.min(first)..(first + now).max(if all.end >= first + was { all.end - was + now } else { 0 }),
+        }))
+    }
     pub fn modified(&self) -> bool { self.state != self.saved }
     pub fn is_saved(&mut self) { self.saved = self.state; }
 
@@ -284,6 +298,7 @@ impl Editor {
         while let Some(change) = (if again { &mut self.undone } else { &mut self.done }).pop_if(|change| change.step == step) {
             let now = change.was.len();
             let was: Vec<Paragraph> = self.document.paragraphs.splice(change.first..change.first + change.now, change.was).collect();
+            self.notes_change(self.version + 1, change.first, change.now, now);
             self.selected = if again { change.after } else { change.before };
             self.state = if again { change.states.1 } else { change.states.0 };
             (if again { &mut self.done } else { &mut self.undone }).push(Change { first: change.first, was, now, ..change });

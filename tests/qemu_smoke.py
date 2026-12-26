@@ -12582,8 +12582,8 @@ def write_kept_check(args):
         try:
             keys(b"write data/diary.md\n", "[WRITE] READY PARAGRAPH=1/2 ")
             # The page as the user has it: night, and the whole width.
-            keys(f9 + right * 6 + down * 2 + b"\r", "[WRITE] SETTINGS WRITTEN")
-            keys(f9 + right * 6 + down * 3 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(f9 + right * 6 + down * 8 + b"\r", "[WRITE] SETTINGS WRITTEN")
+            keys(f9 + right * 6 + down * 9 + b"\r", "[WRITE] SETTINGS WRITTEN")
             keys(end + b"\rtoday \x02dug", "PARAGRAPH=3/3 AT=9/9 KIND=Text LOOK=bold ")
             status_line(vm, " BYTES OF data/diary.md IN ")
             killed()
@@ -12852,15 +12852,8 @@ def write_docx_check(args):
         f"one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
 
 
-def write_pdf_check(args):
-    """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
-    photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
-    What a file will not have is told first; a file that is there is asked about; the document itself stays as it was."""
-    if not raw_tools():
-        print("SKIP: write's check of PDF files needs mkfs.fat and mtools", flush=True)
-        return
-    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
-    ours = """---
+# A letter with a picture, a photo that was taken sideways, a table, a note and links on two pages.
+WRITE_LETTER = """---
 write: 1
 ---
 
@@ -12882,11 +12875,26 @@ Words of the first page with [a link](https://example.org/x) and a note.[^n]
 
 [^n]: At the foot of the page.
 """.encode()
+
+
+def write_book(count):
+    """A text of so many chapters, each a heading and 18 paragraphs of different lengths."""
     some = "the pages of a long book go on and on, один за другим, пока не кончатся слова и строки, with a word that is **bold** or *leant* here".split(" ")
-    chapters = [f"# Chapter {n}\n\n" + "\n\n".join(" ".join(some[(n * 7 + part * 11 + at * (part % 5 + 1) + at * at // 9) % len(some)] for at in range(20 + (n * 37 + part * 61) % 140)) for part in range(18)) for n in range(1, 101)]
-    long = ("\n\n".join(chapters) + "\n\nThe very last words.\n").encode()
+    chapters = [f"# Chapter {n}\n\n" + "\n\n".join(" ".join(some[(n * 7 + part * 11 + at * (part % 5 + 1) + at * at // 9) % len(some)] for at in range(20 + (n * 37 + part * 61) % 140)) for part in range(18)) for n in range(1, count + 1)]
+    return ("\n\n".join(chapters) + "\n\nThe very last words.\n").encode()
+
+
+def write_pdf_check(args):
+    """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
+    photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
+    What a file will not have is told first; a file that is there is asked about; the document itself stays as it was."""
+    if not raw_tools():
+        print("SKIP: write's check of PDF files needs mkfs.fat and mtools", flush=True)
+        return
+    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    long = write_book(100)
     with tempfile.TemporaryDirectory(prefix="smoke-write-pdf-", dir=ROOT / IMAGE) as temp:
-        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": ours, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": long, "data/less.md": b"<div>\n\nWords, ![gone](none.png)\n"})
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": long, "data/less.md": b"<div>\n\nWords, ![gone](none.png)\n"})
         save, over = b"\x1b[14;2~", b"\x7f" * 40
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
         def keys(data, wanted, timeout=20):
@@ -12972,7 +12980,7 @@ Words of the first page with [a link](https://example.org/x) and a note.[^n]
             assert text.count(b"/Type/Page/") == count and b"/Type/Pages/Count %d/" % count in text, (count, text.count(b"/Type/Page/"))
             if name == "ours": assert data.count(b"/DCTDecode") == 1 and data.count(b"/SMask") <= 1 and b"/URI(https://example.org/x)" in text and b"/Lang(en)" in text, text[:3000]
         own = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
-        assert own == ours
+        assert own == WRITE_LETTER
     print(f"PASS: write's PDF files (258-APP-0343): a letter with pictures, a table, a note and links on two pages, opened in read with its headings and words; what a file will not have told first, one that is there asked about; {len(long) >> 10} KiB of text on {pages} pages made in {took:.1f} s, each of its objects where its list says", flush=True)
 
 
@@ -14328,6 +14336,138 @@ class Painted:
         for down in (True, False):
             self.vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
             time.sleep(.2)
+
+
+def write_desk_check(args):
+    """258-APP-0344: a document in `write` as its pages: in a window of `wm`, which begins with them, and on the screen, where
+    Ctrl+P shows them. They are typed in; a press puts the cursor into the text or takes a picture, whose handle makes it
+    larger; they are drawn larger and smaller; a menu over them leaves them as they were; those of a long document are counted
+    while nothing else is done, and its end is there at once."""
+    if not raw_tools():
+        print("SKIP: write's check of its pages needs mkfs.fat and mtools", flush=True)
+        return
+    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    sheet, ground = b"\xff\xff\xff", b"\xc9\xcc\xd1"
+    colours = lambda rows: {row[at:at + 3] for row in rows for at in range(0, len(row), 3)}
+    with tempfile.TemporaryDirectory(prefix="smoke-write-desk-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": WRITE_LETTER, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": write_book(30)})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def press(keys, line=None, timeout=30):
+            since = len(vm.log)
+            for key in keys:
+                vm.hmp(f"sendkey {key}")
+                time.sleep(.12)
+            vm.serial(enter=False)
+            if line:
+                vm.logged(line, since, timeout=timeout)
+            time.sleep(.5)
+            vm.collect()
+        def drag(a, b):
+            vm.tablet_at(*a)
+            time.sleep(.2)
+            for down, to in ((True, b), (False, b)):
+                vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+                time.sleep(.2)
+                vm.tablet_at(*to)
+                time.sleep(.2)
+        try:
+            # In a window the pages are there from the beginning, as wide as the quarter of the screen that wm gives it.
+            vm.send("wm\n")
+            vm.expect("[WM] READY", timeout=180)
+            press(["alt-r", *({" ": "spc", "/": "slash", ".": "dot"}.get(c, c) for c in "write data/ours.md"), "ret"], "[WM] PIXELS ")
+            window = re.search(r'\[WM\] WINDOW (\d+) PID \d+ PIXELS 800X592 "write" AT (\d+),(\d+) 80X24', vm.log)
+            assert window and f"[WM] PIXELS {window[1]} 624X352" in vm.log, vm.log[-2000:]
+            number, left, top = window[1], (int(window[2]) + 1) * 8, (int(window[3]) + 1) * 16
+            time.sleep(2)
+            page = lambda: seen.rows(left, top + 16, 616, 304)
+            first = page()
+            vm.keep("write-desk-window", vm.screenshot())
+            assert first[4][:3] == ground and first[280] == sheet * 616, "a sheet as wide as its window"
+            assert len(colours(row[15 * 3:52 * 3] for row in first[167:188])) > 300, "the picture"
+            press(["x"])
+            typed = page()
+            assert first[89:110] != typed[89:110] and first[120:] == typed[120:], "a letter typed into the heading"
+            # Its frame made larger: more of the desk, and the key bar at the foot.
+            press(["alt-ret"], f"[WM] PIXELS {number} ")
+            time.sleep(1)
+            wider = seen.rows(8, 32, 1256, 720)
+            assert wider[400][:3] == ground and wider[400][-60:-57] == ground and wider[400][628 * 3:][:3] == sheet, "the window at its new size"
+            vm.keep("write-desk-wide", vm.screenshot())
+            # Closed, it asks about what was typed, and is left.
+            press(["alt-w"], f"[WM] CLOSE {number}")
+            assert any("not saved" in row or "Save" in row for row in screen_text(vm)), screen_text(vm)
+            press(["right", "ret"], f"GONE {number}")
+            press(["alt-q"], "SHELL RESUMED.")
+            vm.output = ""
+
+            # On the screen the text is first.
+            seen.asked(b"write data/ours.md\n", "[WRITE] READY ")
+            said = seen.asked(b"\x10", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            page = lambda: seen.rows(0, 16, 1272, 752)
+            first = page()
+            assert first[400][:237 * 3] == ground * 237 and first[400][240 * 3:1032 * 3] == sheet * 792 and first[400][1035 * 3:] == ground * 237, "a sheet on the desk"
+            assert len(colours(row[334 * 3:374 * 3] for row in first[175:199])) > 300, "the picture"
+            vm.keep("write-desk", vm.screenshot())
+            # A menu is over the pages, and they are whole when it is closed.
+            seen.asked(b"\x1b[20~", "MENU=")
+            assert page() != first
+            seen.asked(b"\x1b", "[WRITE] ")
+            assert page() == first, "the pages under the menu"
+            # The mouse: into the heading, on its second press the word; the arrow is where it was put.
+            since = len(vm.log)
+            seen.click(395, 16 + 105)
+            vm.logged("BUTTONS=1", since)
+            vm.logged(" AT=", since)
+            seen.click(395, 16 + 105)
+            vm.logged("SELECTED=", since)
+            time.sleep(.5)
+            taken = page()
+            assert b"\xb4\xd5\xfe" in colours(taken[90:120]) and taken[105][395 * 3:][:3] == b"\0\0\0", "what is selected, and the arrow"
+            # The picture is taken by a press, and its lower right handle makes it four times as wide.
+            since = len(vm.log)
+            seen.click(354, 16 + 187)
+            vm.logged("SELECTED=", since)
+            time.sleep(.5)
+            since = len(vm.log)
+            drag((374, 16 + 199), (374 + 121, 16 + 230))
+            vm.logged(" UNDO=1/0 CHANGED ", since)
+            time.sleep(.5)
+            larger = page()
+            assert len(colours(row[334 * 3:490 * 3] for row in larger[165:255])) > 2000, len(colours(row[334 * 3:490 * 3] for row in larger[165:255]))
+            vm.keep("write-desk-picture", vm.screenshot())
+            seen.asked(b"\x1bOS", " BYTES TO data/ours.md")
+            press(["ctrl-equal"], "ZOOM=110 ")
+            press(["ctrl-minus", "ctrl-minus"], "ZOOM=90 ")
+            # A long one: its pages are counted meanwhile, and its end is seen at once.
+            seen.asked(b"\x1bOR", "DIALOG=OPEN")
+            since = len(vm.log)
+            seen.asked(b"long.md\r", "FILE=data/long.md")
+            began = time.monotonic()
+            seen.asked(b"\x1b[1;5F", " PAGE=")
+            at_end = time.monotonic() - began
+            for _ in range(600):
+                count = re.search(r"PAGE=(\d+)/(\d+) FILE=data/long\.md", vm.log[since:])
+                if count:
+                    break
+                time.sleep(.1)
+                vm.collect()
+            assert count and count[1] == count[2] and int(count[1]) > 30, vm.log[since:][-3000:]
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+            # The next time they are seen at once.
+            seen.asked(b"write data/ours.md\n", "VIEW=PAGES ZOOM=100 PAGE=1/2")
+            vm.send_bytes(b"\x1b[21~")
+            vm.expect("EXITED. SHELL RESUMED.")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-desk.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        text = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout.decode()
+        width = re.search(r"\(pic\.png\)\{width=(\d+)%\}", text)
+        assert width and 25 <= int(width[1]) <= 28, text
+    print(f"PASS: write's pages (258-APP-0344): a letter as its sheets in a window of wm and on the screen, typed in; the picture made {width[1]} % of the text's width by its handle; {count[1]} pages of a long one counted, its end seen in {at_end:.1f} s", flush=True)
 
 
 def gallery_check(args):
@@ -35844,6 +35984,7 @@ def main():
             write_odt_check(args)
             write_docx_check(args)
             write_pdf_check(args)
+            write_desk_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)

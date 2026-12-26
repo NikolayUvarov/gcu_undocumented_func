@@ -105,7 +105,7 @@ impl Screen {
             Answer::Restore => {
                 let Some((document, cursor)) = contents(own, &offer).and_then(|bytes| unpack(&bytes)) else { self.say(false, "It can no longer be read"); return format!("NOT READ: {name}") };
                 self.editor.restore(document, cursor);
-                self.view.follow = true;
+                self.follows(true);
                 // Its record goes on being this document's.
                 self.keeping.records.taken(&offer, self.editor.version, own);
                 self.say(true, if self.file.path.is_empty() { "What was not saved is back" } else { "What was not saved is back; Ctrl+U shows the file as it is" });
@@ -141,6 +141,6 @@ impl Screen {
         change(&mut self.settings);
         self.keeping.due = true;
         self.view.recolour(&INKS[usize::from(self.settings.night)]);
-        self.view.follow = true;
+        self.follows(true);
     }
 }

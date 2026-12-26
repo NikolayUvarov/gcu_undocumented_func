@@ -47,7 +47,9 @@ The sixth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-AP
   - By hand, once: 3.3 MB of Markdown become 880 pages in 14 s, 28 MB of a `.docx` 6518 pages in 102 s. The same on the host: 1.1 s and 8.3 s.
 - **Built** for x86-64 and AArch64: `write`, `read`, `gallery`, `camera`, `wm`, and `init` and `clock`, which have no heap.
 
-**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; the files in Acrobat; paper; a real machine.
+**Afterwards (2026-12-26),** an image of the commit d08770c9a (x86-64, QEMU with TCG, 4 CPUs), the suites `edit,wm,tablet`: `edit` passed whole. `wm` stopped in its check of the shell's window: of `poweroff` typed there a key was missing, while programs were being compiled on the same machine; `tablet` did not run then. The same words were typed 104 times more in that window, none was missing. The cause is not known.
+
+**Not run:** "host tests" with this commit; the suite `tablet` with it; AArch64 in QEMU; the files in Acrobat; paper; a real machine.
 
 **Known limits:**
 - The sheet is A4 with margins of our own. A document's own sheet, margins and fonts are not taken, and cannot be chosen.

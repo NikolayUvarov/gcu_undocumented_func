@@ -1,0 +1,64 @@
+# The document of `write` seen as its pages
+
+Design page of the graphical view of the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with
+[258-APP-0344](../../issues-done/258-APP-0344-the-pages-on-the-screen.done). What is said here is what `write/src/desk`,
+`write/src/paged.rs` and `write/src/glass.rs` do and `tests/write_desk_host.rs` and `tests/write_screen_host.rs` check on the host.
+How the program is used is in [docs/tools](../tools/README.md), section 4.23. How a document becomes pages is in
+[pdf.md](pdf.md), section 1: the screen and the file have the same ones, since the same code makes them.
+
+## 1. What is seen
+
+- **The pages lie one under another** on a ground of another colour, with their margins, fonts, pictures, notes and numbers.
+- **The size:** 25 to 400 % (at 100 % an inch is 96 dots), or fitted: the text as wide as the screen, but no larger than at 100 %
+  (this is how it begins), the sheet as wide as the screen, or a whole sheet.
+- **Menus, dialogs and the lines above and below stay cells** of the screen's font. The program draws the pages into memory and copies
+  them to where the cells are left clear. Nothing is drawn while nothing changed.
+- **At night** the paper is dark and the letters are light. A colour chosen in the document stays, and a dark one is made lighter
+  until it can be read.
+- **What paper does not have is not seen here either:** comments, shapes, marks, HTML, what the file says of itself. The line below the
+  page names what is at the cursor. If a key takes such a thing out, alone or with what is selected, `write` says so: it would go in
+  silence otherwise. The text view shows them as grey words, such as `[comment: …]`.
+
+## 2. Which pages are made
+
+A long document has thousands of pages, and a key may change where each of them ends.
+
+- **A page is made when it is seen.** How things stood at the beginning of a page is kept, for 64 pages at most, evenly over the
+  document. A page is made again from the nearest one.
+- **After a change** the pages before it stay. The others are made again as they are seen.
+- **A far place is seen at once.** If the pages are not made that far, some are begun about 12 000 characters before it. Until the
+  others come there, their numbers are not known: the line above says no number rather than a wrong one. When they have come,
+  the page seen may end elsewhere than it did, and the line looked at stays where it was.
+- **While nothing is typed,** the other pages are made one by one, so that their count is known.
+
+## 3. Where the cursor is
+
+- A press is told by the letter that is nearest on the line, a line by its height. A place between two letters that are drawn
+  as one sign (`ffi`) is a part of that sign.
+- **Up and Down** go to the next line of the page and keep to the place across it. In a table they stay in the column of cells, and
+  go from the last row out of it. Notes come after the text of their page.
+- What is not seen has places in the text all the same. The cursor passes them one by one, and stands where the next letter does.
+
+## 4. Pictures
+
+- They are read from beside the document or out of its file, made as small as they are seen, and kept, 8 million dots in all.
+- A press selects one. Its corners then make it larger or smaller; its height follows. The line below says how much of the
+  text's width it has, and that is what the document keeps, in whole percents. It is one step to undo. A key pressed meanwhile gives it up.
+- `write` reads the pictures itself, not its worker (MC-11.11), as it does for a PDF: see [pdf.md](pdf.md), section 3.
+
+## 5. What it does not have
+
+- **Rulers.** The document has no indents and no tab stops of its own, so there is nothing a ruler could move.
+- **An endless sheet** without pages. The text view is one.
+- Pictures beside the text, the document's own sheet and margins, fonts to choose: the pages have none of them.
+
+## 6. How it is checked
+
+- **On the host,** with documents of dice:
+  - the cursor is where a press on it puts it;
+  - moves go over all lines, down and up;
+  - pages made after changes are those of a document set anew;
+  - what is drawn after any step is what is drawn at once, dot by dot;
+  - and the whole screen with keys, the mouse and the wheel at any size.
+- **In QEMU,** `write_desk_check` of the suite `edit`: the pages in a window of `wm` and on the console, their colours, a menu over them,
+  a press, a picture made larger, a long document counted.

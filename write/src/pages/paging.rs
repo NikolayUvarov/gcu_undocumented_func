@@ -2,7 +2,6 @@
 //! notes that its text names. No system calls: tested on the host by tests/write_pdf_host.rs.
 use super::flow::{Flow, Piece, Place, What};
 use super::*;
-use alloc::boxed::Box;
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use mind::faces::Fonts;
@@ -15,24 +14,30 @@ const APART: i32 = 12 * POINT;
 #[derive(Default)]
 pub struct Page { pub number: usize, pub pieces: Vec<(i32, Piece)>, pub again: usize, pub notes: Vec<(i32, Piece)>, /** Where the line above the notes is. */ pub line: Option<i32> }
 
+#[derive(Clone)]
 pub struct Pager { flow: Flow, /** What was made and is not on a page yet. */ held: VecDeque<Piece>, /** What is left of notes the page before had no room for. */ owed: VecDeque<Piece>, /** The notes that are at the foot of a page already, in their order. */ told: Vec<Id>, known: BTreeSet<Id>, number: usize }
 
 fn high(pieces: &[Piece]) -> i32 { pieces.iter().map(|piece| piece.high).sum() }
 fn foot(notes: &[Piece]) -> i32 { if notes.is_empty() { 0 } else { high(notes) + APART } }
-// What of a table's rows there is no room for, if some of it can stand here.
-fn parted(piece: &mut Piece, left: i32) -> Option<Piece> {
-    let What::Rows(band) = &mut piece.what else { return None };
-    let rest = band.part(left)?;
-    piece.high = band.high();
-    let holds = core::mem::replace(&mut piece.holds, false);
-    Some(Piece { high: rest.high(), what: What::Rows(Box::new(rest)), sides: piece.sides.clone(), signs: Vec::new(), holds, notes: Vec::new() })
-}
 
 impl Pager {
-    pub fn new(set: &Setting) -> Self {
-        let place = Place { range: 0..set.document.paragraphs.len(), depth: 0, x: 0, wide: set.sheet.wide(), small: false, align: Align::Own };
+    pub fn new(set: &Setting) -> Self { Self::from(set, 0) }
+    /// One that begins with this paragraph, as if there were none before it.
+    pub fn from(set: &Setting, first: usize) -> Self {
+        let place = Place { range: first..set.document.paragraphs.len(), depth: 0, x: 0, wide: set.sheet.wide(), small: false, align: Align::Own };
         Self { flow: Flow::new(place), held: VecDeque::new(), owed: VecDeque::new(), told: Vec::new(), known: BTreeSet::new(), number: 0 }
     }
+
+    /// What it has taken of the document but for the notes: the paragraphs before this one.
+    pub fn used(&self) -> usize { self.flow.used() }
+    /// Whether the next page may begin with the rest of a row.
+    pub fn goes_on(&self) -> bool { self.held.front().is_some_and(|piece| matches!(piece.what, What::Rows(_))) }
+    /// Whether a part of a note is left for the next page.
+    pub fn owes(&self) -> bool { !self.owed.is_empty() }
+    /// The notes that what is made and not on a page yet names: for one of them the last page may have had no room.
+    pub fn names(&self) -> Vec<Id> { self.held.iter().flat_map(Piece::named).collect() }
+    /// The notes that are on pages, in their order.
+    pub fn told(&self) -> &[Id] { &self.told }
 
     fn pull(&mut self, set: &Setting, fonts: &mut Fonts) -> Option<Piece> { self.held.pop_front().or_else(|| self.flow.next(set, fonts)) }
 
@@ -61,6 +66,7 @@ impl Pager {
     /// The next page.
     pub fn next(&mut self, set: &Setting, fonts: &mut Fonts) -> Option<Page> {
         let room = set.sheet.high();
+        self.flow.ends(set.document.paragraphs.len());
         let mut page = Page { number: self.number + 1, ..Page::default() };
         let mut over = false;
         // Notes that go on take half of the page at most while there is text.
@@ -70,9 +76,9 @@ impl Pager {
         while let Some(mut next) = self.owed.pop_front() {
             let left = most - foot(&notes) - if notes.is_empty() { APART } else { 0 };
             if next.high > left {
-                let rest = if next.high > room / 3 { parted(&mut next, left) } else { None };
+                let rest = if next.high > room / 3 { next.part(left) } else { None };
                 if rest.is_none() && !notes.is_empty() { self.owed.push_front(next); break; }
-                if let Some(rest) = rest { self.owed.push_front(rest); notes.push(next); break; }
+                if let Some(rest) = rest { if let Some(rest) = rest { self.owed.push_front(rest); } notes.push(next); break; }
             }
             notes.push(next);
         }
@@ -115,8 +121,12 @@ impl Pager {
             }
             // Rows that are higher than a third of a page are parted, and so are those no page has room for.
             if piece.high > room / 3 || !begun {
-                if let Some(rest) = parted(&mut piece, left) {
-                    self.held.push_front(rest);
+                let whole = if begun && piece.holds { Some(piece.clone()) } else { None };
+                let rest = piece.part(left);
+                // A table's head goes over leaf with what follows it, and as it was, if but the room below its words has no place.
+                if let (Some(None), Some(whole)) = (&rest, whole) { self.held.push_front(whole); break; }
+                if let Some(rest) = rest {
+                    if let Some(rest) = rest { self.held.push_front(rest); }
                     used += piece.high;
                     let (more, ids) = self.notes(set, &piece, fonts);
                     self.tells(ids);

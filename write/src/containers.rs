@@ -35,6 +35,8 @@ impl Numbers {
         numbers
     }
     pub fn of(&self, item: Id) -> Option<u32> { self.items.get(&item).copied() }
+    /// The lists of these numbers that are of other widths there.
+    pub fn otherwise(&self, other: &Self) -> Vec<Id> { self.lists.keys().copied().filter(|&list| self.widest(list) != other.widest(list)).collect() }
     /// The figures of a list's largest number.
     pub fn widest(&self, list: Id) -> usize { self.lists.get(&list).map_or(1, |last| last.checked_ilog10().unwrap_or(0) as usize + 1) }
 }
@@ -386,4 +388,10 @@ impl Editor {
         if let Some(to) = mark { self.go(to, false); }
         mark.is_some()
     }
+}
+
+/// The paragraph that a paragraph's block begins with: a table is one.
+pub fn first(document: &Document, nth: usize) -> usize {
+    let within = &document.paragraphs[nth].within;
+    within.iter().position(|frame| matches!(frame, Frame::Cell(_))).map_or(nth, |depth| whole(&document.paragraphs, nth, depth).start)
 }

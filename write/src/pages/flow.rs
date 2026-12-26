@@ -39,7 +39,7 @@ pub enum What {
     Space,
     /** What follows begins a page. */ Page,
     /** A line of a paragraph, whose left edge is at `x`. */ Line { text: Rc<Text>, nth: usize, x: i32 },
-    Rule { x: i32, wide: i32 },
+    /** The paragraph that is a line across the page. */ Rule { nth: usize, x: i32, wide: i32 },
     /** Rows of a table that belong together. */ Rows(Box<Band>),
 }
 
@@ -57,6 +57,7 @@ impl Piece {
 #[derive(Clone, Debug)]
 pub struct Place { pub range: Range<usize>, pub depth: usize, pub x: i32, pub wide: i32, pub small: bool, /** How lines stand that do not say it themselves. */ pub align: Align }
 
+#[derive(Clone)]
 pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed> }
 
 /// A paragraph's place within its containers.
@@ -105,6 +106,12 @@ pub fn unseen(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Ht
 
 impl Flow {
     pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, ready: VecDeque::new(), signs: Vec::new() } }
+
+    /// What it has taken of the document: the paragraphs before this one.
+    pub fn used(&self) -> usize { self.table.as_ref().map_or(self.at, Table::end) }
+
+    /// The document has so many paragraphs now.
+    pub fn ends(&mut self, count: usize) { self.place.range.end = count; }
 
     /// All there is, without the room after it: a cell's or a note's.
     pub fn whole(set: &Setting, place: Place, fonts: &mut Fonts) -> Vec<Piece> {
@@ -172,7 +179,7 @@ impl Flow {
         let mut signs = core::mem::take(&mut self.signs);
         if paragraph.kind == Kind::Rule {
             let (up, down) = lead(style.size);
-            self.ready.push_back(Piece { high: up + down, what: What::Rule { x, wide }, sides, signs, holds: false, notes: Vec::new() });
+            self.ready.push_back(Piece { high: up + down, what: What::Rule { nth, x, wide }, sides, signs, holds: false, notes: Vec::new() });
             return;
         }
         let align = if paragraph.align == Align::Own { self.place.align } else { paragraph.align };

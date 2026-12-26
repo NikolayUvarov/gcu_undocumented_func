@@ -48,25 +48,32 @@ impl Band {
     }
 
     /// Parts it where `room` ends: it keeps what fits, and the rest is given; none if nothing of it does.
-    pub fn part(&mut self, room: i32) -> Option<Band> {
+    fn part(&mut self, room: i32) -> Option<Band> {
         let (mut whole, mut y) = (0, 0);
         while whole < self.rows.len() && y + self.rows[whole] <= room { y += self.rows[whole]; whole += 1; }
         if whole == self.rows.len() { return None; }
-        // Between two rows, or within the first.
-        let (cut, y, begins) = if whole > 0 { (whole, y, whole) } else { (1, room, 0) };
-        let (mut first, mut rest, mut any) = (Vec::new(), Vec::new(), whole > 0);
+        // Between two rows, or within the one that ends below: of rows that cells join the first ones may have no text of theirs.
+        if whole > 0 { if let Some(rest) = self.cut(whole, y, whole) { return Some(rest); } }
+        self.cut(whole + 1, room, whole)
+    }
+    // Rows before `cut` stay, down to `y`, and those from `begins` on go on in the rest; none if there would be no text above.
+    // A rest that has no cells: only room below their text was cut off.
+    fn cut(&mut self, cut: usize, y: i32, begins: usize) -> Option<Band> {
+        let (mut first, mut rest, mut any, mut left) = (Vec::new(), Vec::new(), false, false);
         for mut cell in self.cells.iter().cloned() {
-            if cell.row >= cut { cell.row -= begins; rest.push(cell); continue; }
-            if cell.row + cell.down <= begins { first.push(cell); continue; }
+            if cell.row >= cut { cell.row -= begins; rest.push(cell); left = true; continue; }
+            let shows = |cell: &Boxed| cell.pieces.iter().any(|piece| !matches!(piece.what, What::Space));
+            if cell.row + cell.down <= begins { any |= shows(&cell); first.push(cell); continue; }
             let own = y - self.rows[..cell.row].iter().sum::<i32>() - 2 * ABOVE;
             let other = parted(&mut cell.pieces, own);
-            any |= cell.pieces.iter().any(|piece| !matches!(piece.what, What::Space));
-            let down = if whole > 0 { cell.row + cell.down - whole } else { cell.down };
-            rest.push(Boxed { row: 0, down, pieces: other, ..cell });
+            any |= shows(&cell);
+            left |= !other.is_empty();
+            rest.push(Boxed { row: cell.row.saturating_sub(begins), down: cell.row + cell.down - begins.max(cell.row), pieces: other, ..cell });
             cell.down = cut - cell.row;
             first.push(cell);
         }
         if !any { return None; }
+        if !left { rest.clear(); }
         let mut other = Band { rows: alloc::vec![0; self.rows.len() - begins], cells: rest, head: self.head, heads: self.heads.clone() };
         (self.rows, self.cells) = (alloc::vec![0; cut], first);
         self.settle();
@@ -81,24 +88,35 @@ fn parted(pieces: &mut Vec<Piece>, room: i32) -> Vec<Piece> {
     while at < pieces.len() && y + pieces[at].high <= room { y += pieces[at].high; at += 1; }
     if at == pieces.len() { return Vec::new(); }
     // A table within the cell is parted too.
-    if let What::Rows(band) = &mut pieces[at].what {
-        if let Some(rest) = band.part(room - y) {
-            pieces[at].high = band.high();
-            let other = Piece { high: rest.high(), what: What::Rows(Box::new(rest)), sides: pieces[at].sides.clone(), signs: Vec::new(), holds: pieces[at].holds, notes: Vec::new() };
-            let mut after = pieces.split_off(at + 1);
-            after.insert(0, other);
-            return after;
-        }
-    }
-    let kept = (0..at).rev().find(|&nth| !pieces[nth].holds).map_or(0, |nth| nth + 1);
-    let mut after = pieces.split_off(if kept > 0 { kept } else { at });
+    let rest = pieces[at].part(room - y);
+    let mut after = if let Some(rest) = rest {
+        let after = pieces.split_off(at + 1);
+        if let Some(rest) = rest { return core::iter::once(rest).chain(after).collect(); }
+        after
+    } else {
+        let kept = (0..at).rev().find(|&nth| !pieces[nth].holds).map_or(0, |nth| nth + 1);
+        pieces.split_off(if kept > 0 { kept } else { at })
+    };
     let spaces = after.iter().take_while(|piece| matches!(piece.what, What::Space)).count();
     after.drain(..spaces);
     after
 }
 
+impl Piece {
+    /// Parts a table's rows where `room` ends, if some of them can stand there: gives what goes over leaf, if there is any.
+    pub fn part(&mut self, room: i32) -> Option<Option<Piece>> {
+        let What::Rows(band) = &mut self.what else { return None };
+        let rest = band.part(room)?;
+        self.high = band.high();
+        if rest.cells.is_empty() { return Some(None); }
+        let holds = core::mem::replace(&mut self.holds, false);
+        Some(Some(Piece { high: rest.high(), what: What::Rows(Box::new(rest)), sides: self.sides.clone(), signs: Vec::new(), holds, notes: Vec::new() }))
+    }
+}
+
 /// A table that is set row by row.
-pub struct Table { cells: Vec<(Cell, Range<usize>)>, at: usize, depth: usize, /** The columns' edges. */ edges: Vec<i32>, sides: Vec<Side>, small: bool, heads: Option<Rc<Vec<Piece>>>, begun: Vec<Piece>, end: usize }
+#[derive(Clone)]
+pub struct Table { cells: Rc<[(Cell, Range<usize>)]>, at: usize, depth: usize, /** The columns' edges. */ edges: Rc<[i32]>, sides: Vec<Side>, small: bool, heads: Option<Rc<Vec<Piece>>>, begun: Vec<Piece>, end: usize }
 
 fn cells(set: &Setting, range: Range<usize>, depth: usize) -> (Vec<(Cell, Range<usize>)>, usize) {
     let paragraphs = &set.document.paragraphs;
@@ -156,7 +174,7 @@ impl Table {
         let (cells, end) = cells(set, range, depth);
         let widths = shared_out(&columns(set, &cells, depth, wide, small, fonts), wide);
         let edges = core::iter::once(x).chain(widths.iter().scan(x, |x, wide| { *x += wide; Some(*x) })).collect();
-        Self { cells, at: 0, depth, edges, sides: sides.to_vec(), small, heads: None, begun: Vec::new(), end }
+        Self { cells: cells.into(), at: 0, depth, edges, sides: sides.to_vec(), small, heads: None, begun: Vec::new(), end }
     }
     pub fn end(&self) -> usize { self.end }
 

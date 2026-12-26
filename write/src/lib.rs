@@ -10,6 +10,8 @@ pub mod attributes;
 pub mod blocks;
 pub mod clip;
 pub mod containers;
+pub mod desk;
+pub mod paged;
 pub mod doc;
 pub mod docx;
 pub mod editing;

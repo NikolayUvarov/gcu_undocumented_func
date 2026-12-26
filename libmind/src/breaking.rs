@@ -3,6 +3,7 @@
 //! make the next one good. Whole numbers only. For `read` and `write`. No system calls: tested on the host by tests/read_page_host.rs.
 use crate::faces::{Set, PIXEL};
 use crate::hyphen::Hyphens;
+use crate::shape::mark;
 use alloc::vec::Vec;
 
 /// A place a word may be broken at that the text itself gives; it is shown only there.
@@ -83,13 +84,16 @@ pub struct Room { pub first: i32, pub other: i32 }
 impl Room { fn of(&self, from: usize) -> i32 { if from == 0 { self.first } else { self.other } } }
 
 /// Places are added where a word without any is wider than a line.
-pub fn sure(cuts: Vec<Cut>, m: &Measured, room: Room) -> Vec<Cut> {
-    let (room, length) = (room.first.min(room.other).max(1), m.x.len() - 1);
+pub fn sure(text: &[char], cuts: Vec<Cut>, m: &Measured, room: Room) -> Vec<Cut> {
+    let (room, length) = (room.first.min(room.other).max(1), text.len());
     let (mut all, mut from) = (Vec::with_capacity(cuts.len() + 1), 0);
     for cut in cuts.into_iter().chain([Cut { end: length, next: length, hyphen: false }]) {
         while m.width(from, cut) > room && from + 1 < cut.end {
             let fits = m.x[from..cut.end].partition_point(|&x| x - m.x[from] <= room);
-            let end = (from + fits.saturating_sub(1)).clamp(from + 1, cut.end - 1);
+            let mut end = (from + fits.saturating_sub(1)).clamp(from + 1, cut.end - 1);
+            // A mark stays with the letter before it.
+            while end < cut.end && mark(text[end]) { end += 1; }
+            if end == cut.end { break; }
             all.push(Cut { end, next: end, hyphen: false });
             from = end;
         }
@@ -154,7 +158,7 @@ pub fn even(cuts: &[Cut], m: &Measured, room: Room) -> Vec<Cut> {
 
 /// The lines of a paragraph that is spread to both edges: with its words whole if they are good so, else broken by the rules.
 pub fn spread(text: &[char], hyphens: &Hyphens, m: &Measured, room: Room) -> Vec<Cut> {
-    let places = |words: Words| sure(cuts(text, hyphens, words), m, room);
+    let places = |words: Words| sure(text, cuts(text, hyphens, words), m, room);
     let ruled = |words: Words, most: u64| best(&places(words), m, room, most);
     ruled(Words::Whole, FAIR).or_else(|| ruled(Words::Ruled, POOR)).or_else(|| ruled(Words::Parted, u64::MAX)).unwrap_or_else(|| filled(&places(Words::Parted), m, room))
 }

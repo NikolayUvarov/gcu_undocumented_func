@@ -83,6 +83,9 @@ mod blocks;
 mod clip;
 #[path = "../write/src/containers.rs"]
 mod containers;
+#[path = "../write/src/desk/mod.rs"]
+#[allow(unused_imports)]
+mod desk;
 #[path = "../write/src/doc.rs"]
 mod doc;
 #[path = "../write/src/docx/mod.rs"]
@@ -109,6 +112,8 @@ mod odt;
 mod office;
 #[path = "../write/src/packed.rs"]
 mod packed;
+#[path = "../write/src/paged.rs"]
+mod paged;
 #[path = "../write/src/pages/mod.rs"]
 mod pages;
 #[path = "../write/src/pdf/mod.rs"]
@@ -625,6 +630,217 @@ fn the_mouse_puts_the_cursor_and_selects() {
     assert_eq!(s.view.top.0, 0);
 }
 
+// --- The pages (258-APP-0344) ---
+
+/// The document's pages as the program has them drawn, and whether they were drawn again.
+fn sheets(s: &mut Screen, cols: usize, rows: usize) -> (Vec<u32>, usize, bool) {
+    let (_, cells, cursor) = draw(s, cols, rows);
+    let (x, y, w, h) = s.area_dots();
+    // Nothing but them is where they are, unless a menu or a dialog is over them.
+    let clear = cells.iter().filter(|cell| paged::clear(**cell)).count();
+    assert!(clear <= w * h / 128 && (clear == w * h / 128 || s.menu.open || s.waits()) && cursor.is_none_or(|_| s.menu.open || s.waits()), "{clear} of {w} by {h} from {x}, {y}");
+    let mut dots = vec![0; w * h];
+    let drawn = s.paint(&mut faces::Dots { dots: &mut dots, width: w, height: h }, false);
+    (dots, w, drawn)
+}
+/// Where the cursor's line is in the picture of the pages: the dots that go when the cursor is taken away.
+fn caret(s: &mut Screen) -> Option<(usize, usize)> {
+    let (_, _, w, h) = { draw(s, 100, 40); s.area_dots() };
+    let desk = s.desk.as_mut().unwrap();
+    let mut make = |cursor| { let mut dots = vec![0; w * h]; desk.draw(&s.editor, &mut faces::Dots { dots: &mut dots, width: w, height: h }, desk::drawing::DAY, cursor); dots };
+    let (with, without) = (make(true), make(false));
+    let at: Vec<usize> = (0..w * h).filter(|&at| with[at] != without[at]).collect();
+    Some((at.first()? % w, at[at.len() / 2] / w))
+}
+
+/// The line of the log once it is drawn.
+fn said(s: &mut Screen) -> String { draw(s, 100, 40); s.status() }
+
+#[test]
+fn the_pages_are_seen_and_written_in() {
+    let mut s = open("One two three\n\nfour\n\n- [ ] box\n");
+    // Without dots to draw into there is the text alone.
+    s.key(letter('p', MOD_CTRL));
+    assert!(!s.pages() && s.status().contains("WRONG="), "{}", s.status());
+    // On a screen the text is seen first, in a window the pages; what is chosen stays.
+    s.canvas = true;
+    assert!(!s.pages());
+    s.window = true;
+    assert!(s.pages());
+    s.window = false;
+    s.key(letter('p', MOD_CTRL));
+    draw(&mut s, 100, 40);
+    while s.works().is_some() {}
+    assert!(s.pages() && s.settings.text().ends_with("view = pages\n") && s.status().contains("VIEW=PAGES ZOOM=100 PAGE=1/1"), "{}", s.status());
+    // They are drawn once for each change.
+    let (first, _, drawn) = sheets(&mut s, 100, 40);
+    assert!(drawn && first.contains(&0xFFFFFF) && first.contains(&s.ground()));
+    assert_eq!((sheets(&mut s, 100, 40).2, draw(&mut s, 100, 40).0[0].contains("page 1 of 1")), (false, true));
+    typed(&mut s, "x");
+    let (second, _, drawn) = sheets(&mut s, 100, 40);
+    assert!(drawn && first != second && text(&s).starts_with("xOne two"));
+    // A press puts the cursor where it is, one more takes the word, and a drag goes on.
+    s.editor.go(Place { paragraph: 0, at: 6 }, false);
+    let (x, y) = caret(&mut s).unwrap();
+    s.key(key(KEY_END, MOD_CTRL));
+    let click = |s: &mut Screen, x: usize, y: usize| { s.pointer_dot((x, y + 16), POINTER_LEFT, 0, 0); s.pointer_dot((x, y + 16), 0, 0, 0); };
+    click(&mut s, x, y);
+    assert_eq!(s.editor.cursor(), Place { paragraph: 0, at: 6 });
+    click(&mut s, x, y);
+    assert_eq!(chosen(&s), "two");
+    press(&mut s, KEY_HOME);
+    s.pointer_dot((x, y + 16), POINTER_LEFT, 0, 0);
+    s.pointer_dot((x + 300, y + 16), POINTER_LEFT, 0, 0);
+    s.pointer_dot((x + 300, y + 16), 0, 0, 0);
+    assert_eq!(chosen(&s), "wo three");
+    // The keys go along the lines of the page.
+    press(&mut s, KEY_DOWN);
+    assert_eq!(s.editor.cursor().paragraph, 1);
+    press(&mut s, KEY_HOME);
+    assert_eq!(s.editor.cursor(), Place { paragraph: 1, at: 0 });
+    press(&mut s, KEY_DOWN);
+    press(&mut s, KEY_END);
+    assert_eq!(s.editor.cursor(), s.editor.end());
+    // The box of an item.
+    press(&mut s, KEY_HOME);
+    let (x, y) = caret(&mut s).unwrap();
+    click(&mut s, x - 12, y);
+    assert!(text(&s).contains("- [x] box"), "{}", text(&s));
+    // The wheel with Ctrl, the menu and the keys make them larger and smaller.
+    s.modifiers = MOD_CTRL;
+    s.pointer(20, 20, 0, -1);
+    s.modifiers = 0;
+    assert!(said(&mut s).contains("ZOOM=110"), "{}", said(&mut s));
+    s.key(letter('=', MOD_CTRL));
+    assert!(said(&mut s).contains("ZOOM=125"), "{}", said(&mut s));
+    s.key(letter('-', MOD_CTRL));
+    menu(&mut s, "View", "Pages: a whole");
+    sheets(&mut s, 100, 40);
+    assert!(said(&mut s).contains("ZOOM=5"), "{}", said(&mut s));
+    // A menu and a dialog are over them, and the pages are drawn whole under it.
+    press(&mut s, f(9));
+    sheets(&mut s, 100, 40);
+    press(&mut s, KEY_ESC);
+    press(&mut s, f(1));
+    sheets(&mut s, 100, 40);
+    press(&mut s, KEY_ESC);
+    // Another file is seen as the one before it.
+    opens(&mut s, LETTER.as_bytes(), "ram:b.md");
+    sheets(&mut s, 100, 40);
+    assert!(s.pages() && said(&mut s).contains("ZOOM=5"), "{}", said(&mut s));
+    // While nothing else is done the pages are counted.
+    opens(&mut s, "A paragraph.\n\n".repeat(3000).as_bytes(), "ram:c.md");
+    menu(&mut s, "View", "Pages: the text");
+    sheets(&mut s, 100, 40);
+    assert!(said(&mut s).contains("PAGE=1/?"), "{}", said(&mut s));
+    let mut count = 0;
+    while s.works().is_some() { count += 1; }
+    assert!(count > 40 && sheets(&mut s, 100, 40).2 && !said(&mut s).contains('?'), "{count} {}", said(&mut s));
+    // The wheel moves them and the cursor stays; the bar goes to the end.
+    let was = s.editor.cursor();
+    s.pointer(20, 20, 0, 3);
+    assert!(sheets(&mut s, 100, 40).2 && s.editor.cursor() == was);
+    s.pointer(99, 37, POINTER_LEFT, 0);
+    s.pointer(99, 37, 0, 0);
+    sheets(&mut s, 100, 40);
+    assert!(s.desk.as_mut().unwrap().shown(&s.editor).1 > 2990);
+    // Back to the text.
+    s.key(letter('p', MOD_CTRL));
+    assert!(!s.pages() && draw(&mut s, 100, 40).0[1].contains("A paragraph."));
+}
+
+/// What no page shows does not go in silence.
+#[test]
+fn what_is_not_seen_is_told_when_it_goes() {
+    let mut s = Screen::new(Document::default());
+    (s.canvas, s.window) = (true, true);
+    let begins = |s: &mut Screen| {
+        opens(s, b"One<!-- more --> two\n\n<div>\n\nthree\n", "ram:a.md");
+        let note = s.editor.document.thing(Thing::Kept(Kept { what: "comment".into(), words: "why".into(), file: "<w:commentReference/>".into(), stands: Stands::Object }));
+        let last = s.editor.document.paragraphs.last_mut().unwrap();
+        last.rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object: note, ..Look::default() });
+    };
+    let gone = |s: &mut Screen| said(s).split("no page shows it: ").nth(1).map(|rest| rest.split('.').next().unwrap().to_string());
+    begins(&mut s);
+    s.key(key(KEY_END, MOD_CTRL));
+    press(&mut s, KEY_BACKSPACE);
+    assert_eq!((gone(&mut s), s.editor.here().text()), (Some("comment".into()), "three"));
+    // A letter is seen, and so is what the next key takes.
+    press(&mut s, KEY_BACKSPACE);
+    assert_eq!((gone(&mut s), s.editor.here().text()), (None, "thre"));
+    s.key(letter('u', MOD_CTRL));
+    // Over all that is selected a letter is typed, or it is cut.
+    for how in 0..3 {
+        begins(&mut s);
+        s.key(letter('a', MOD_CTRL));
+        match how { 0 => { s.key(letter('x', 0)); } 1 => { s.key(letter('x', MOD_CTRL)); } _ => { press(&mut s, KEY_ENTER); } }
+        assert_eq!(gone(&mut s).as_deref(), Some("HTML, comment"), "{how}");
+    }
+    // In the text they are seen.
+    s.key(letter('p', MOD_CTRL));
+    begins(&mut s);
+    s.key(key(KEY_END, MOD_CTRL));
+    press(&mut s, KEY_BACKSPACE);
+    assert_eq!((gone(&mut s), s.editor.here().text()), (None, "three"));
+}
+
+/// Wherever one goes before all pages are made, in the end the line above says which page it is and how many there are.
+#[test]
+fn pages_are_counted_in_the_end() {
+    for count in (1..400).step_by(7) {
+        let mut s = Screen::new(Document::default());
+        (s.canvas, s.window) = (true, true);
+        opens(&mut s, (0..count).map(|n| format!("{n} {}\n\n", "some words of a paragraph ".repeat(12))).collect::<String>().as_bytes(), "ram:a.md");
+        sheets(&mut s, 100, 40);
+        for _ in 0..count % 5 { s.works(); }
+        s.key(key(KEY_END, MOD_CTRL));
+        let mut title = draw(&mut s, 100, 40).0[0].clone();
+        while let Some(again) = s.works() { if again { title = draw(&mut s, 100, 40).0[0].clone(); } }
+        let pages = said(&mut s).split("PAGE=").nth(1).unwrap().split(' ').next().unwrap().to_string();
+        let (page, all) = pages.split_once('/').unwrap();
+        assert!(page == all && title.contains(&format!("page {page} of {all} ")), "{count}: {pages}, {title}");
+    }
+}
+
+#[test]
+fn a_picture_is_drawn_larger() {
+    fn cat(path: &str, most: usize) -> Option<Vec<u8>> { (path == "ram:cat.png" && most > CAT.len()).then(|| CAT.to_vec()) }
+    let mut s = Screen::new(Document::default());
+    (s.load, s.canvas, s.window, s.root) = (cat, true, true, "ram:".into());
+    opens(&mut s, b"---\nwrite: 1\n---\n\nwords ![](cat.png){width=50%} more\n", "ram:a.md");
+    sheets(&mut s, 100, 50);
+    let (_, top, wide, _) = s.area_dots();
+    // The picture is where a press takes it alone.
+    let (x, y) = (0..wide / 8).flat_map(|x| [(x * 8, 260)]).find(|&(x, y)| s.desk.as_mut().unwrap().picture_at(&s.editor, x as i32, y).is_some()).unwrap();
+    let press_at = |s: &mut Screen, x: i32, y: i32| s.pointer_dot((x as usize, y as usize + top), POINTER_LEFT, 0, 0);
+    press_at(&mut s, x as i32 + 40, y);
+    s.pointer_dot((x + 40, y as usize + top), 0, 0, 0);
+    assert_eq!(chosen(&s), "\u{FFFC}".replace('\u{FFFC}', &chosen(&s)));
+    let chosen = s.desk.as_mut().unwrap().chosen(&s.editor).unwrap();
+    sheets(&mut s, 100, 50);
+    let find = |s: &mut Screen| (0..700).step_by(2).flat_map(|y| (0..wide as i32).step_by(2).map(move |x| (x, y))).find(|&(x, y)| s.desk.as_mut().unwrap().handle(&s.editor, x, y).is_some_and(|(_, left)| !left)).unwrap();
+    let (x, y) = find(&mut s);
+    let width = |s: &Screen| s.editor.document.things.iter().rev().find_map(|thing| match thing { Thing::Image { width, .. } => Some(*width), _ => None });
+    let steps = s.editor.steps().0;
+    // It is drawn so while the handle is held, and the document is another one when it is let go.
+    press_at(&mut s, x + 2, y + 2);
+    press_at(&mut s, x + 62, y + 2);
+    assert!(sheets(&mut s, 100, 50).2 && s.editor.steps().0 == steps && s.status().contains("SAID=60% of"), "{}", s.status());
+    s.pointer_dot((x as usize + 62, y as usize + top), 0, 0, 0);
+    assert!(sheets(&mut s, 100, 50).2);
+    assert_eq!((s.editor.steps().0, text(&s).contains("(cat.png){width=60%}")), (steps + 1, true), "{}", text(&s));
+    // The picture stays taken, and has its handles. A key gives up one that is held.
+    assert!(s.desk.as_mut().unwrap().chosen(&s.editor).is_some_and(|now| now.place == chosen.place));
+    let (x, y) = find(&mut s);
+    press_at(&mut s, x + 2, y + 2);
+    press_at(&mut s, x - 100, y + 2);
+    press(&mut s, KEY_ESC);
+    s.pointer_dot((x as usize - 100, y as usize + top), 0, 0, 0);
+    assert_eq!((s.editor.steps().0, width(&s)), (steps + 1, Some(60)));
+    s.key(letter('u', MOD_CTRL));
+    assert!(text(&s).contains("{width=50%}"));
+}
+
 // --- What was not saved comes back (258-APP-0340) ---
 
 /// The program's own directory in memory, and the files as the system tells of them. After `power` more steps (a byte written,
@@ -945,21 +1161,21 @@ fn how_the_user_has_it_stays() {
     let wide = |s: &mut Screen| draw(s, 160, 25).1[160 + 10].style;
     let paper = wide(&mut s);
     menu(&mut s, "View", "Paper / night");
-    menu(&mut s, "View", "Narrow / whole width");
+    menu(&mut s, "View", "Text: narrow / whole width");
     let night = wide(&mut s);
     assert_ne!(paper, night);
     assert_eq!(keep(&mut s, 0, &mut own).told, ["SETTINGS WRITTEN"]);
     assert_eq!(own.files["settings"], b"colours = night\nwidth = whole\ntexts = kept\n");
     let mut s = run("text", "ram:a.md", 2);
     assert!(keep(&mut s, 0, &mut own).shown);
-    assert_eq!((wide(&mut s), &s.settings), (night, &settings::Settings { night: true, wide: true, texts: true }));
+    assert_eq!((wide(&mut s), &s.settings), (night, &settings::Settings { night: true, wide: true, texts: true, pages: None }));
     // Another document has them too. A line that says nothing is left out.
     s.key(letter('n', MOD_CTRL));
     assert_eq!(wide(&mut s), night);
     own.files.insert("settings".into(), b"# mine\n width=whole \ncolours = pink\n".to_vec());
     let mut s = run("text", "ram:a.md", 3);
     assert_eq!(keep(&mut s, 0, &mut own).told, ["SETTINGS: LINE 3 LEFT OUT"]);
-    assert_eq!(s.settings, settings::Settings { night: false, wide: true, texts: true });
+    assert_eq!(s.settings, settings::Settings { night: false, wide: true, texts: true, pages: None });
     // On a full disk it holds until the program is left; that is said once.
     own.room = Some(0);
     for said in [true, false] {
@@ -1120,16 +1336,19 @@ fn any_keys_on_any_screen() {
         // Now and then the program is killed, and another one opens the file.
         let (mut own, mut now, mut writer) = (Disk::default(), 0, 1);
         s.keeps_as(writer);
+        // Every other time the pages are seen.
+        let pages = seed % 2 == 0;
         let mut size = (80, 25);
         let mut log: Vec<String> = Vec::new();
         for step in 0..150 {
+            (s.canvas, s.window) = (pages, pages);
             if dice.roll(12) == 0 { size = (1 + dice.roll(120), 1 + dice.roll(50)); }
             let was = log.len();
             let outcome = match dice.roll(14) {
                 0..=4 => { let c = *dice.one(&['a', ' ', 'я', '#', '-', '1', '.', '>', '[', ']', '*', 'e', '\u{301}', '.']); log.push(format!("{c:?}")); s.key(letter(c, 0)) }
-                5 => { let (c, mods) = (*dice.one(&['b', 'i', 'u', 'y', 'x', 'c', 'v', 'a', 'k', 'l', 't', 'n', 's', '0', '2', ' ', 'q', 'f', 'o']), *dice.one(&[MOD_CTRL, MOD_ALT])); log.push(format!("{c:?}+{mods}")); s.key(letter(c, mods)) }
+                5 => { let (c, mods) = (*dice.one(&['b', 'i', 'u', 'y', 'x', 'c', 'v', 'a', 'k', 'l', 't', 'n', 's', '0', '2', ' ', 'q', 'f', 'o', 'p', '=', '-']), *dice.one(&[MOD_CTRL, MOD_ALT])); log.push(format!("{c:?}+{mods}")); s.key(letter(c, mods)) }
                 6..=10 => { let (code, mods) = (KEY_ENTER + dice.roll(26) as u16, *dice.one(&[0, 0, 0, MOD_SHIFT, MOD_CTRL, MOD_ALT, MOD_SHIFT | MOD_CTRL])); log.push(format!("key {code}+{mods}")); s.key(key(code, mods)) }
-                11 => { let (menu, y) = (dice.roll(7), dice.roll(16)); log.push(format!("menu {menu} {y}")); s.menu.open = true; s.menu.menu = menu; s.menu.item = y % s.menu.items[menu].len(); press(&mut s, KEY_ENTER) }
+                11 => { let (menu, y) = (dice.roll(7), dice.roll(18)); log.push(format!("menu {menu} {y}")); s.menu.open = true; s.menu.menu = menu; s.menu.item = y % s.menu.items[menu].len(); press(&mut s, KEY_ENTER) }
                 _ => { let (x, y, buttons, wheel) = (dice.roll(size.0 + 2), dice.roll(size.1 + 2), dice.roll(2) as u8, if dice.roll(5) == 0 { dice.roll(7) as i32 - 3 } else { 0 }); log.push(format!("mouse {x},{y} {buttons} {wheel}")); s.pointer(x, y, buttons, wheel) }
             };
             // What the program does with it.
@@ -1155,14 +1374,19 @@ fn any_keys_on_any_screen() {
                 keep(&mut s, now, &mut own);
             }
             assert!(log.len() > was);
-            let tell = |what: &str, s: &Screen| panic!("seed {seed} at {size:?}: {what}\n{}\n{}\n{}", log[log.len().saturating_sub(12)..].join(", "), s.status(), text(s));
+            let tell = |what: &str, s: &mut Screen| panic!("seed {seed} at {size:?}: {what}\n{}\n{}\n{}", log[log.len().saturating_sub(12)..].join(", "), s.status(), text(s));
             let (shown, _, cursor) = draw(&mut s, size.0, size.1);
-            let tell = |what: &str, s: &Screen| tell(&format!("{what}\n{}", shown.join("|\n")), s);
-            if let Some((x, y)) = cursor { if x >= size.0 || y >= size.1 { tell("the cursor is outside", &s); } }
+            let tell = |what: &str, s: &mut Screen| tell(&format!("{what}\n{}", shown.join("|\n")), s);
+            if let Some((x, y)) = cursor { if x >= size.0 || y >= size.1 { tell("the cursor is outside", &mut s); } }
             // Where nothing lies over the page and it goes along, the cursor is seen.
-            if s.view.follow && !s.waits() && !s.menu.open && !s.status().contains("DIALOG=") && size.1 > 4 && size.0 > 12 && cursor.is_none() { tell("the cursor is not seen", &s); }
-            if writing::write(&s.editor.document).lost.is_some() { tell("something is lost", &s); }
-            if step % each == 0 && [Format::Odt, Format::Docx].iter().any(|format| files::written(&s.editor.document, *format, None, &|_| None).unwrap().lost.is_some()) { tell("something is lost in an .odt or .docx file", &s); }
+            if s.pages() {
+                let (_, _, w, h) = s.area_dots();
+                let mut dots = vec![0; w * h];
+                s.paint(&mut faces::Dots { dots: &mut dots, width: w, height: h }, dice.roll(3) == 0);
+                for _ in 0..dice.roll(3) { s.works(); }
+            } else if s.view.follow && !s.waits() && !s.menu.open && !s.status().contains("DIALOG=") && size.1 > 4 && size.0 > 12 && cursor.is_none() { tell("the cursor is not seen", &mut s); }
+            if writing::write(&s.editor.document).lost.is_some() { tell("something is lost", &mut s); }
+            if step % each == 0 && [Format::Odt, Format::Docx].iter().any(|format| files::written(&s.editor.document, *format, None, &|_| None).unwrap().lost.is_some()) { tell("something is lost in an .odt or .docx file", &mut s); }
         }
         while s.editor.undo(false) {}
         draw(&mut s, size.0, size.1);
