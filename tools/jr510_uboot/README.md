@@ -138,7 +138,11 @@ the server. No update request follows that refusal.
 
 If the source ring fails with `io` or `journal`, the tool requests one
 health check on the same idle boot. It can name the failed journal step
-without copying the agent's status text. Even a healthy answer leaves
+without copying the agent's status text. For example,
+`REWRITE/OpenNew/NotFound` and `REWRITE/OpenNew/Io` differ in the
+reported error. `RECOVERY/Journal(Conflict)` means that the previous
+history did not match. Preserve both histories and inspect locally.
+A diagnostic is never permission to resume an upload. Even a healthy answer leaves
 the failed check unresolved. The tool never restarts the phone to recover.
 
 After a verified upload with `--via wifi`, an idle handset can miss a

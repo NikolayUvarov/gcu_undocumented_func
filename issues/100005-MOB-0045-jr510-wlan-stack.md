@@ -402,6 +402,8 @@ found a journal failure while the phone still answered heartbeats.
 After the approved restart the phone passed the USB source check on
 the same slot. The operator now diagnoses a refused source collection
 with at most one same-boot health check and never retries the update.
+The operator distinguishes the two observed open errors and the new
+recovery gate's history conflict without reproducing remote status text.
 
 ## Acceptance criteria
 

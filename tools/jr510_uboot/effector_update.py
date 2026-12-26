@@ -176,11 +176,19 @@ def journal_step(result):
     if not isinstance(line, str) or not line.startswith("unhealthy:"):
         return None
     # Never echo arbitrary text from the remote health response.
-    failure = re.search(r"the agent's journal cannot be written \((OPEN|HEADER|WRITE|FLUSH|STARTUP MAINTENANCE|REWRITE): ", line)
+    failure = re.search(r"the agent's journal cannot be written \((OPEN|HEADER|WRITE|FLUSH|STARTUP MAINTENANCE|REWRITE|RECOVERY): ", line)
     if not failure:
         return "unknown step"
-    step = re.match(r"Replace\((OpenNew|WriteNew|ShortWrite|FlushNew|RemoveOld|Promote), ", line[failure.end():])
-    return failure[1] + ("/" + step[1] if step else "")
+    detail = line[failure.end():]
+    step = re.match(r"Replace\((OpenNew|WriteNew|ShortWrite|FlushNew|RemoveOld|Promote), ", detail)
+    if step:
+        cause = re.match(r"(Io|NotFound)\)\)(?:$|:)", detail[step.end():])
+        return failure[1] + "/" + step[1] + ("/" + cause[1] if cause else "")
+    if failure[1] == "RECOVERY":
+        cause = re.match(r"(Io|Bounds|Journal\(Conflict\))\)(?:$|:)", detail)
+        if cause:
+            return "RECOVERY/" + cause[1]
+    return failure[1]
 
 
 class Client:
