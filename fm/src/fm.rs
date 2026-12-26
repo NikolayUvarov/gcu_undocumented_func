@@ -696,11 +696,14 @@ impl<'b> Fm<'b> {
             });
         } else if (entry.is_sound() || entry.is_text() || entry.is_picture() || entry.is_table() || entry.is_document()) && !Self::in_store(&path, disk) {
             let program = if entry.is_sound() { "play" } else if entry.is_picture() { "gallery" } else if entry.is_table() { "calc" } else if entry.is_document() { "write" } else { "read" };
-            self.notice = Some(match disk.run(program, &path) {
-                Ok(started) => started.text(program),
-                Err(error) => format!("Cannot start {}: {}", program, error),
-            });
+            self.starts(program, &path, disk);
         } else { self.view(&path, disk); }
+    }
+    fn starts(&mut self, program: &str, path: &str, disk: &mut dyn Disk) {
+        self.notice = Some(match disk.run(program, path) {
+            Ok(started) => started.text(program),
+            Err(error) => format!("Cannot start {}: {}", program, error),
+        });
     }
 
     // On `store:` or a volume storefs serves, which programs fm starts get no client of.
@@ -1139,7 +1142,11 @@ impl<'b> Fm<'b> {
             }
             Code::F(4) if key.shift() => { self.command(1, 2, disk); return Outcome::Redraw; }
             Code::F(4) => {
-                match self.current_path() { Some((path, entry)) if !entry.dir => self.edit(&path, false, disk), _ => self.notice = Some(String::from("F4 edits a file; Shift+F4 makes a new one")) }
+                match self.current_path() {
+                    Some((path, entry)) if entry.is_edited() && !Self::in_store(&path, disk) => self.starts("write", &path, disk),
+                    Some((path, entry)) if !entry.dir => self.edit(&path, false, disk),
+                    _ => self.notice = Some(String::from("F4 edits a file; Shift+F4 makes a new one")),
+                }
                 return Outcome::Redraw;
             }
             Code::F(5) => { self.ask_target(Op::Copy); return Outcome::Redraw; }
@@ -1308,7 +1315,7 @@ impl<'b> Fm<'b> {
             if entry.is_program() { lines.push((String::from("  a program: Enter starts it"), false)); }
             if entry.is_script() { lines.push((String::from("  a script: Enter runs it in the shell's window, asked there"), false)); }
             if entry.is_sound() { lines.push((String::from("  a sound: Enter plays it"), false)); }
-            if entry.is_text() { lines.push((String::from("  a text or a book: Enter opens it in read"), false)); }
+            if entry.is_text() { lines.push((String::from(if entry.is_edited() { "  a document: Enter opens it in read, F4 in write" } else { "  a text or a book: Enter opens it in read" }), false)); }
             if entry.is_picture() { lines.push((String::from("  a picture or a video: Enter shows it in gallery"), false)); }
             if entry.is_table() { lines.push((String::from("  a table: Enter opens it in calc"), false)); }
             if entry.is_document() { lines.push((String::from("  a document: Enter opens it in write"), false)); }

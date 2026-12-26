@@ -1,15 +1,15 @@
-//! The file a document is in (258-APP-0339, 258-APP-0341): what can be opened, in what encoding, and what a file of another
+//! The file a document is in (258-APP-0339, 258-APP-0341, 258-APP-0342): what can be opened, in what encoding, and what a file of another
 //! kind does not hold. No system calls: tested on the host by tests/write_screen_host.rs.
 use crate::doc::*;
 use crate::editing::{weight, ROOM};
-use crate::{blocks, odt, writing};
+use crate::{blocks, docx, odt, office, writing};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::charset::{self, Charset};
 use mind::package;
 
-/// The longest text that is opened; an archive is `odt::LIMIT` at most.
+/// The longest text that is opened; an archive is `office::LIMIT` at most.
 pub const LIMIT: usize = 8 << 20;
 
 /// The date and the second of the day that a file is written with.
@@ -19,18 +19,23 @@ pub type When = Option<((u32, u32, u32), u32)>;
 pub fn name_of(path: &str) -> &str { path.rsplit(['/', ':']).next().unwrap_or(path) }
 
 /// How long a file may be that begins so.
-pub fn limit(head: &[u8]) -> usize { if package::is(head) { odt::LIMIT } else { LIMIT } }
+pub fn limit(head: &[u8]) -> usize { if package::is(head) { office::LIMIT } else { LIMIT } }
 
-/// A template is not written over: what is made of it gets a name of its own.
-pub fn template(path: &str) -> bool { path.to_ascii_lowercase().ends_with(".ott") }
+/// A template, or a document with programs that would not be in it any more, is not written over: what is made of it gets a
+/// name of its own.
+pub fn template(path: &str) -> bool { let path = path.to_ascii_lowercase(); [".ott", ".dotx", ".dotm", ".docm"].iter().any(|end| path.ends_with(end)) }
+
+/// How the names of such files end.
+pub fn end(format: Format) -> &'static str { match format { Format::Markdown => ".md", Format::Odt => ".odt", Format::Docx => ".docx" } }
 
 /// The kind of file a name asks for; whatever says nothing else is Markdown.
 pub fn kind_of(path: &str) -> Result<Format, &'static str> {
     let name = name_of(path).to_ascii_lowercase();
     match name.rfind('.').map_or("", |dot| &name[dot + 1..]) {
         "odt" => Ok(Format::Odt),
+        "docx" => Ok(Format::Docx),
         "html" | "htm" | "xhtml" => Err("a web page is made with File, A copy as a web page"),
-        "ott" | "fodt" | "doc" | "docx" | "docm" | "dotx" | "rtf" | "pdf" | "epub" | "fb2" | "ods" | "odp" | "xlsx" | "pptx" | "zip" => Err("write saves .md and .odt files"),
+        "ott" | "fodt" | "doc" | "dot" | "docm" | "dotx" | "dotm" | "rtf" | "pdf" | "epub" | "fb2" | "ods" | "odp" | "xlsx" | "pptx" | "zip" => Err("write saves .docx, .odt and .md files"),
         _ => Ok(Format::Markdown),
     }
 }
@@ -45,11 +50,17 @@ pub fn read(bytes: &[u8]) -> Result<(Document, Option<Charset>), String> {
 fn document(bytes: &[u8]) -> Result<(Document, Option<Charset>), String> {
     if bytes.len() > limit(bytes) { return Err(format!("larger than {} MiB", limit(bytes) >> 20)); }
     if package::is(bytes) {
-        let files = package::Files::open(bytes, odt::LARGEST, "this is an archive that is not whole")?;
-        if files.has("word/document.xml") { return Err(String::from("this is a .docx file: `read` shows those")); }
-        if !files.has("content.xml") { return Err(String::from("this is an archive and no .odt file")); }
-        return Ok((odt::read(bytes)?, None));
+        let files = package::Files::open(bytes, office::LARGEST, "this is an archive that is not whole")?;
+        // Each says itself what it is.
+        let read = if files.has("content.xml") { odt::read(bytes) } else if files.has("[Content_Types].xml") { docx::read(bytes) } else { Err("this is an archive and no .odt or .docx file") };
+        return Ok((read?, None));
     }
+    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        // A .docx file with a password is within a file like the old ones, under this name.
+        let locked = bytes.windows(32).any(|part| part.iter().step_by(2).eq(b"EncryptedPackage") && part.iter().skip(1).step_by(2).all(|&b| b == 0));
+        return Err(String::from(if locked { "the file is locked with a password" } else { "this is an old Word file, .doc: `read` shows those" }));
+    }
+    if bytes.starts_with(b"{\\rtf") { return Err(String::from("this is an .rtf file, which write does not read")); }
     if bytes.starts_with(b"%PDF") { return Err(String::from("this is a PDF file: `read` shows those")); }
     if let Some((charset, _, text)) = charset::other(bytes) { return Ok((blocks::read(&text)?, Some(charset))); }
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
@@ -69,20 +80,28 @@ pub fn in_words(left: &Left) -> Vec<String> { left.iter().map(|(what, count)| if
 /// A document as a file of one kind.
 pub struct Written { pub bytes: Vec<u8>, /** What the file has not of it. */ pub left: Left, /** The first paragraph that would be read otherwise. */ pub lost: Option<usize> }
 
-pub fn written(document: &Document, format: Format, when: When) -> Result<Written, &'static str> {
+/// `size`: how large a picture is, by its address in the document.
+pub fn written(document: &Document, format: Format, when: When, size: docx::Size) -> Result<Written, &'static str> {
     room(document)?;
     match format {
         Format::Odt => {
-            let odt::Written { bytes, mut left, lost } = odt::write(document, when)?;
+            let office::Written { bytes, mut left, lost } = odt::write(document, when)?;
             // What came out of another file that is not at hand.
             if document.source.format != Format::Odt { left.extend(unsaid(document)); }
+            Ok(Written { bytes, left, lost })
+        }
+        Format::Docx => {
+            let office::Written { bytes, mut left, lost } = docx::write(document, when, size)?;
+            if document.source.format != Format::Docx { left.extend(unsaid(document)); }
             Ok(Written { bytes, left, lost })
         }
         Format::Markdown => {
             let writing::Written { text, lost } = writing::write(document);
             // What has no words there is gone, and the numbers after it are others.
             let lost = lost.map(|nth| document.paragraphs.iter().enumerate().filter(|(_, p)| !document.unsaid(p)).nth(nth).map_or(0, |(nth, _)| nth));
-            Ok(Written { bytes: text.into_bytes(), left: unsaid(document), lost })
+            let mut left = unsaid(document);
+            if text.len() > LIMIT { leave(&mut left, office::LONG); }
+            Ok(Written { bytes: text.into_bytes(), left, lost })
         }
     }
 }
@@ -96,15 +115,19 @@ fn room(document: &Document) -> Result<(), &'static str> {
 
 /// What Markdown has not of a document out of another file.
 fn unsaid(document: &Document) -> Left {
-    let ours = document.source.format == Format::Odt;
-    let mut left = if ours { document.source.beside.clone() } else { Left::new() };
-    let archive = if ours { package::Files::open(&document.source.package, odt::LARGEST, "").ok() } else { None };
+    let (format, packed) = (document.source.format, !document.source.package.is_empty());
+    let mut left = if format != Format::Markdown { document.source.beside.clone() } else { Left::new() };
+    let archive = if packed { package::Files::open(&document.source.package, office::LARGEST, "").ok() } else { None };
     for run in document.paragraphs.iter().flat_map(|p| &p.rich.runs) {
         let what = match document.get(run.look.object) {
             Some(Thing::Image { from, .. }) if archive.as_ref().is_some_and(|files| files.has(from)) => "pictures that are inside of the file",
             Some(Thing::Kept(kept)) => match &*kept.what {
                 // Changes are told of already, and places say nothing.
-                "change" | "place" | "end of the section" => continue,
+                "change" | "place" | "end of the section" | "end of the control" => continue,
+                // Its words stand in the text.
+                "control" if format == Format::Docx => "controls, whose words stay",
+                "page break" | "column break" => "breaks of pages and columns within a paragraph",
+                "sign" => "signs of fonts of their own", "words with their reading" => "readings over words", "hidden words" => "hidden words", "note" => "notes within notes",
                 "field" => "fields, which become their words",
                 "section" => "sections, whose paragraphs stay",
                 "comment" => if kept.stands == Stands::Mark { continue } else { "comments" },

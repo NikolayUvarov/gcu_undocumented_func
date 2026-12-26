@@ -1,0 +1,40 @@
+//! Office Open XML texts, `.docx` (258-APP-0342): read, and written so that what nobody changed stays as the file has it. No
+//! system calls: tested on the host by tests/write_docx_host.rs.
+mod blank;
+mod fields;
+mod numbering;
+mod package;
+pub mod reading;
+mod styles;
+mod writing;
+
+use crate::doc::Document;
+use crate::office::LARGEST;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use mind::numbers::Numbers;
+use mind::package::Files;
+use styles::Styles;
+
+pub use writing::write;
+
+/// What a part leads to: the last word of the relation's kind, and a part's name or an address outside of the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relation { pub kind: String, /** The whole of it. */ pub of: String, pub to: String, pub outside: bool }
+/// By their names.
+pub type Relations = BTreeMap<String, Relation>;
+
+/// What the other parts of a file say of its text: the styles, the lists, where the text, its footnotes and its endnotes lead
+/// to, and the comments.
+#[derive(Default)]
+pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; 3], pub comments: BTreeMap<String, String> }
+
+/// How large a picture outside of the file is, by the address the document has.
+pub type Size<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
+
+/// The document in a file's bytes, without the file itself.
+pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
+    let files = Files::open(bytes, LARGEST, "this is no whole .docx file")?;
+    let (content, texts) = package::Texts::read(&files)?;
+    reading::parsed(content, &texts.parts, &texts.around())
+}

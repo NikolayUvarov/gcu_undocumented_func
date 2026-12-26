@@ -1,5 +1,6 @@
 //! The numbers of a document's lists as a word processor counts them (266-APP-0279): levels within levels, each with its
-//! way of writing a number and the text around it. No system calls: tested on the host by tests/read_host.rs.
+//! way of writing a number and the text around it. For `read` and `write`. No system calls: tested on the host by
+//! tests/read_host.rs.
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -53,9 +54,9 @@ fn roman(number: u32) -> String {
 
 /// A level of a list. In `text` a `%1` stands for the number of the first level, and so on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Level { pub start: u32, pub form: Form, pub text: String, /** It begins anew after a level up to this one, from 1; 0: never. */ pub restart: Option<u32>, /** The paragraphs of this style are of it. */ pub style: String, /** Its numbers are all written as decimal ones. */ pub legal: bool }
+pub struct Level { pub start: u32, pub form: Form, pub text: String, /** It begins anew after a level up to this one, from 1; 0: never. */ pub restart: Option<u32>, /** The paragraphs of this style are of it. */ pub style: String, /** Its numbers are all written as decimal ones. */ pub legal: bool, /** Where its words begin, in twentieths of a point. */ pub left: Option<i32> }
 
-impl Default for Level { fn default() -> Self { Self { start: 1, form: Form::Decimal, text: String::new(), restart: None, style: String::new(), legal: false } } }
+impl Default for Level { fn default() -> Self { Self { start: 1, form: Form::Decimal, text: String::new(), restart: None, style: String::new(), legal: false, left: None } } }
 
 /// A way of numbering, which lists share, and its numbers so far.
 #[derive(Clone, Debug, Default)]
@@ -68,7 +69,7 @@ pub struct List { pub id: u32, pub scheme: u32, pub starts: [Option<u32>; LEVELS
 impl Scheme { pub fn new(id: u32) -> Self { Self { id, levels: alloc::vec![Level::default(); LEVELS], ..Self::default() } } }
 impl List { pub fn new(id: u32) -> Self { Self { id, ..Self::default() } } }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Numbers { pub schemes: Vec<Scheme>, pub lists: Vec<List> }
 
 /// What stands before a paragraph of a list.
@@ -76,8 +77,10 @@ pub struct Numbers { pub schemes: Vec<Scheme>, pub lists: Vec<List> }
 pub enum Mark { Bullet, Text(String) }
 
 impl Numbers {
+    // They stand in the order of their numbers nearly always.
+    fn list(&self, id: u32) -> Option<usize> { self.lists.binary_search_by_key(&id, |list| list.id).ok().or_else(|| self.lists.iter().position(|list| list.id == id)) }
     fn scheme(&self, id: u32) -> Option<usize> {
-        let at = self.schemes.iter().position(|scheme| scheme.id == id)?;
+        let at = self.schemes.binary_search_by_key(&id, |scheme| scheme.id).ok().or_else(|| self.schemes.iter().position(|scheme| scheme.id == id))?;
         let link = &self.schemes[at].link;
         if link.is_empty() { return Some(at); }
         self.schemes.iter().position(|scheme| scheme.named == *link).or(Some(at))
@@ -85,14 +88,22 @@ impl Numbers {
 
     /// The level of a list that the paragraphs of a style are of.
     pub fn level_of(&self, list: u32, style: &str) -> Option<usize> {
-        let list = self.lists.iter().find(|one| one.id == list)?;
+        let list = &self.lists[self.list(list)?];
         self.schemes[self.scheme(list.scheme)?].levels.iter().position(|level| !style.is_empty() && level.style == style)
     }
+
+    /// A level of a list as it is there.
+    pub fn level(&self, list: u32, level: usize) -> Option<&Level> {
+        let list = &self.lists[self.list(list)?];
+        list.levels.iter().find(|one| one.0 == level).map(|one| &one.1).or(self.schemes[self.scheme(list.scheme)?].levels.get(level))
+    }
+    /// The number a list has come to at a level.
+    pub fn now(&self, list: u32, level: usize) -> Option<u32> { *self.schemes[self.scheme(self.lists[self.list(list)?].scheme)?].now.get(level)? }
 
     /// The next paragraph of a list at `level`: its mark, if it has one.
     pub fn next(&mut self, list: u32, level: usize) -> Option<Mark> {
         let level = level.min(LEVELS - 1);
-        let at = self.lists.iter().position(|one| one.id == list)?;
+        let at = self.list(list)?;
         let scheme = self.scheme(self.lists[at].scheme)?;
         let (list, scheme) = (&mut self.lists[at], &mut self.schemes[scheme]);
         // A list with a beginning of its own begins there once.

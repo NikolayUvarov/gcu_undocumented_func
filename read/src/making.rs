@@ -4,7 +4,7 @@
 use crate::book::Align;
 use crate::documents::PAGE;
 use crate::flow::hidden;
-use crate::numbers::Mark;
+use mind::numbers::Mark;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;

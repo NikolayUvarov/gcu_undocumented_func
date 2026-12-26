@@ -24,7 +24,7 @@ use write::files;
 use write::screen::{self, Outcome, Screen};
 
 // A document takes 32 MiB at most (editing::ROOM), five times that while it is written with a copy of all of it kept and all
-// of it changed; what else can be undone as much, and an .odt file up to 48 MiB with the 32 MiB of its text beside it.
+// of it changed; what else can be undone as much, and an .odt or .docx file up to 48 MiB with the 32 MiB of its text beside it.
 mind::request!(REQUEST_FILE | REQUEST_CLIPBOARD | REQUEST_OWN, memory: 384, more: more::WORKER);
 mind::entry!(main);
 
@@ -57,6 +57,15 @@ fn save(path: &str, bytes: &[u8]) -> Result<usize, String> {
     if bytes.len() > limit { return Err(format!("it would be larger than the {} MiB write reads", limit >> 20)); }
     staged::write(path, |file| file.write_at(0, bytes).map(drop))?;
     Ok(bytes.len())
+}
+
+// How large a picture beside the document is: its first bytes say so, after what a camera wrote into them.
+fn picture(path: &str) -> Option<(u32, u32)> {
+    let file = File::open(path).ok()?;
+    let mut head = alloc::vec![0; file.size().min(512 << 10)];
+    let got = file.read_at(0, &mut head).ok()?;
+    let (_, (w, h)) = mind::picture::size(&head[..got])?;
+    Some((w as u32, h as u32))
 }
 
 // The local date and the second of the day, for what a file says of itself.
@@ -95,7 +104,7 @@ fn next(screen: &mut Screen, own: &mut Option<Directory>) -> Option<Came> {
 
 fn main(info: &'static mind::BootInfo) {
     reading::serve();
-    mind::about!("write — an editor of documents: headings, lists, tables, notes, links and words in their looks, seen as they are and kept as OpenDocument texts, .odt, or Markdown, .md.\nUsage: write [file.odt | file.md | directory/]   (without either: a new document on ram:)\nKeys: F1 help, F2 looks, F3 open, F4 save (Shift+F4: under another name), F5 headings, F6 kind of paragraph, F7 find, Ctrl+F7 replace, F8 link, F9 menu, F10 quit; Ctrl+B bold, Ctrl+I italic, Ctrl+L list, Ctrl+U undo.\nIn the shell `write FILE TEXT` is a command of its own: it puts a line of text in a file.");
+    mind::about!("write — an editor of documents: headings, lists, tables, notes, links and words in their looks, seen as they are and kept as .docx, as Word has them, .odt, OpenDocument, or .md, Markdown.\nUsage: write [file.docx | file.odt | file.md | directory/]   (without either: a new document on ram:)\nKeys: F1 help, F2 looks, F3 open, F4 save (Shift+F4: under another name), F5 headings, F6 kind of paragraph, F7 find, Ctrl+F7 replace, F8 link, F9 menu, F10 quit; Ctrl+B bold, Ctrl+I italic, Ctrl+L list, Ctrl+U undo.\nIn the shell `write FILE TEXT` is a command of its own: it puts a line of text in a file.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
@@ -117,6 +126,7 @@ fn main(info: &'static mind::BootInfo) {
     if let Some(opened) = first { screen.opened(opened.document, opened.file, opened.said); }
     if let Some(error) = refused { screen.refused(error); }
     if named.ends_with('/') { match list(root) { Ok(names) => screen.listed(root, names), Err(error) => screen.refused(error) } }
+    screen.pictures = picture;
     screen.system = mind::clipboard::client().is_some();
     let mut own = Directory::open();
     screen.keeps_as(Directory::writer());

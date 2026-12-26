@@ -1,4 +1,4 @@
-//! Documents made of dice, for the host tests of `write`'s files (tests/write_host.rs, tests/write_odt_host.rs).
+//! Documents made of dice, and what the host tests of `write` ask of documents (tests/write_host.rs, write_odt_host.rs, write_docx_host.rs).
 use crate::doc::*;
 
 /// Numbers that come out the same each time.
@@ -69,4 +69,83 @@ pub fn grown(dice: &mut Dice, document: &mut Document, within: &[Frame], own: bo
     }
 }
 
+/// A document of dice, with what only such files have.
+pub fn any(seed: u64) -> Document {
+    let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let own = seed % 4 != 0;
+    let mut document = Document { own, ..Document::default() };
+    let notes: Vec<Id> = (0..dice.roll(3)).map(|nth| document.thing(Thing::Note(format!("n{nth}")))).collect();
+    grown(&mut dice, &mut document, &[], own, &notes, 0);
+    for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], own, &notes, 1); }
+    if own { for paragraph in &mut document.paragraphs { match dice.roll(12) { 0 => paragraph.align = Align::Both, 1 => paragraph.page = true, _ => {} } } }
+    // Links that lead to headings.
+    let heads: Vec<String> = document.paragraphs.iter().filter(|p| matches!(p.kind, Kind::Heading(_))).map(|p| slug(&p.text().replace(OBJECT, ""))).collect();
+    if !heads.is_empty() { for thing in &mut document.things { if let Thing::Link { to, .. } = thing { if to == "#sec|t" && dice.roll(3) > 0 { *to = format!("#{}", dice.one(&heads)); } } } }
+    // Things in the letters of programs, which Markdown has no signs for.
+    for run in document.paragraphs.iter_mut().flat_map(|p| &mut p.rich.runs) { if run.look.object != 0 && dice.roll(5) == 0 { run.look.marks |= CODE; } }
+    document
+}
+
 pub fn rounds(few: u64) -> u64 { std::env::var("MIND_ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(few) }
+
+/// A paragraph in a few words.
+pub fn said(document: &Document, nth: usize) -> String {
+    let Some(p) = document.paragraphs.get(nth) else { return "nothing".into() };
+    let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}", c.row, c.column, c.table, c.down, c.across, c.head, c.align) }).collect();
+    let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}", &p.rich.text[range], if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
+    format!("{:?} {:?} page {} [{}] {}", p.kind, p.align, p.page, within.join(", "), words.join(" | "))
+}
+
+/// The paragraphs of a document in few words each.
+pub fn all(document: &Document) -> Vec<String> { (0..document.paragraphs.len()).map(|nth| said(document, nth)).collect() }
+
+/// The fewest paragraphs that still lose something say more.
+pub fn least(mut document: Document, bad: impl Fn(&Document) -> bool) -> Document {
+    let mut nth = 0;
+    while nth < document.paragraphs.len() {
+        let mut less = document.clone();
+        less.paragraphs.remove(nth);
+        less.paragraphs = crate::tables::filled(less.paragraphs, 0);
+        if less.paragraphs.len() < document.paragraphs.len() && !less.paragraphs.is_empty() && bad(&less) { document = less; } else { nth += 1; }
+    }
+    document
+}
+
+/// Changes of dice in a document: words added, paragraphs taken away, put twice or elsewhere.
+pub fn changed(document: &mut Document, dice: &mut Dice) {
+    for _ in 0..1 + dice.roll(4) {
+        let at = dice.roll(document.paragraphs.len());
+        let fixed = document.alone(&document.paragraphs[at]).is_some();
+        match dice.roll(6) {
+            0..=2 if !fixed => { let p = &mut document.paragraphs[at]; if p.kind != Kind::Rule { let look = p.rich.runs.last().map_or(Look::default(), |run| Look { object: 0, ..run.look }); p.rich.push(" new", look); p.origin = None; } }
+            3 if document.paragraphs.len() > 1 => { document.paragraphs.remove(at); }
+            4 => { let mut copy = document.paragraphs[at].clone(); copy.origin = None; document.paragraphs.insert(at + 1, copy); }
+            5 => { let to = dice.roll(document.paragraphs.len()); document.paragraphs.swap(at, to); }
+            _ => {}
+        }
+    }
+    // As the editor keeps it.
+    let (mut paragraphs, mut last) = (core::mem::take(&mut document.paragraphs), document.last);
+    crate::containers::mended(&mut paragraphs, &mut last, &mut document.containers);
+    (document.paragraphs, document.last) = (crate::tables::filled(paragraphs, 0), last);
+}
+
+/// The tags of a text, of which some are gone, twice there, or say something else.
+pub fn broken(dice: &mut Dice, text: &str) -> String {
+    let mut text = text.to_string();
+    for _ in 0..1 + dice.roll(3) {
+        // Whole tags, mostly: other things end the reading at once.
+        let tags: Vec<(usize, usize)> = text.match_indices('<').filter_map(|(at, _)| text[at..].find('>').map(|end| (at, at + end + 1))).collect();
+        let ((a, b), (c, d)) = (tags[dice.roll(tags.len())], tags[dice.roll(tags.len())]);
+        match dice.roll(6) {
+            0 => text.replace_range(a..b, ""),
+            1 => { let tag = text[c..d].to_string(); text.insert_str(a, &tag); }
+            2 => { let tag = text[c..d].to_string(); text.replace_range(a..b, &tag); }
+            3 if b <= c => { let more = text[a..d].to_string(); text.insert_str(d, &more); }
+            4 => { let tag = text[a..b].replace(|c: char| c.is_ascii_digit(), ["9999999999", "-1", "0", "x"][dice.roll(4)]); text.replace_range(a..b, &tag); }
+            _ => { let tag = text[a..b].replace("=\"", ["=\"&#0;", "='", " \"", "=\"&lt;"][dice.roll(4)]); text.replace_range(a..b, &tag); }
+        }
+        if text.len() > 200_000 { break; }
+    }
+    text
+}

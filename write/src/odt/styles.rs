@@ -1,18 +1,13 @@
 //! The styles of an OpenDocument text: what each gives a paragraph or words, and how the file has it, so that a style can be
 //! written anew with one thing changed.
 use crate::doc::*;
+use crate::office::xml::{attributes, value, Attributes};
+use crate::office::{colour, mono, Says};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::package::{owned, said};
 use mind::xml::{local, Event, Reader, Tag};
-
-/// Attributes by their names with the prefixes, values as they are written.
-pub type Attributes = Vec<(String, String)>;
-pub fn attributes(tag: &Tag) -> Attributes { tag.attributes().map(|(name, value)| (String::from_utf8_lossy(name).into(), String::from_utf8_lossy(value).into())).collect() }
-pub fn value<'a>(of: &'a Attributes, name: &str) -> Option<&'a str> { of.iter().find(|(other, _)| other == name).map(|(_, value)| value.as_str()) }
-pub fn put(of: &mut Attributes, name: &str, value: &str) { match of.iter_mut().find(|(other, _)| other == name) { Some((_, old)) => *old = value.into(), None => of.push((name.into(), value.into())) } }
-pub fn text(of: &Attributes) -> String { let mut out = String::new(); for (name, value) in of { let quote = if value.contains('"') { '\'' } else { '"' }; out.extend([" ", name, "="]); out.push(quote); out += value; out.push(quote); } out }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family { Paragraph, Text, Table }
@@ -21,14 +16,6 @@ pub enum Family { Paragraph, Text, Table }
 /// its words, and everything else.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Parts { pub own: Attributes, pub block: Attributes, pub inside: String, pub words: Attributes, pub within: String, pub rest: String }
-
-/// What is said of how words look; `off`: marks that they do not have.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Says { pub on: u8, pub off: u8, pub colour: Option<Option<[u8; 3]>>, pub behind: Option<Option<[u8; 3]>> }
-impl Says {
-    /// With what another one says over it.
-    pub fn with(self, over: Says) -> Says { Says { on: self.on & !over.off | over.on, off: self.off & !over.on | over.off, colour: over.colour.or(self.colour), behind: over.behind.or(self.behind) } }
-}
 
 /// What a paragraph is by its style. Of a style with a name only what it is for is said: how it looks is its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,9 +40,6 @@ pub struct Styles {
     fixed: BTreeSet<String>,
 }
 
-const MONO: [&str; 9] = ["courier", "mono", "consolas", "menlo", "typewriter", "terminal", "fixed", "lucida console", "inconsolata"];
-fn mono(name: &str) -> bool { let name = name.to_ascii_lowercase(); MONO.iter().any(|one| name.contains(one)) }
-
 /// A style's name as it is meant: `Text_20_body` is `text body`.
 pub fn meant(name: &str) -> String {
     let (mut out, mut left) = (String::new(), name);
@@ -66,12 +50,6 @@ pub fn meant(name: &str) -> String {
     }
     out.push_str(left);
     out.replace('_', " ").to_lowercase()
-}
-
-pub fn colour(text: &str) -> Option<[u8; 3]> {
-    let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6 && hex.is_ascii())?;
-    let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
-    Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
 /// The number a length such as `0.5in` begins with.

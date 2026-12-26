@@ -118,7 +118,7 @@ mod looks;
 #[path = "../read/src/making.rs"]
 mod making;
 #[allow(dead_code)]
-#[path = "../read/src/numbers.rs"]
+#[path = "../libmind/src/numbers.rs"]
 mod numbers;
 #[allow(dead_code)]
 #[path = "../read/src/page.rs"]
