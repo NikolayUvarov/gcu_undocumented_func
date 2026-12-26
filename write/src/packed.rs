@@ -2,14 +2,15 @@
 //! so that what was not saved comes back as it was. No system calls: tested on the host by tests/write_host.rs.
 use crate::doc::*;
 use crate::editing::Place;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 1;
+pub const FORM: u32 = 2;
 
-fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
-fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
+pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
+pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
 
 fn align(align: Align) -> u8 { match align { Align::Own => 0, Align::Left => 1, Align::Centre => 2, Align::Right => 3, Align::Both => 4 } }
 fn aligned(n: u8) -> Option<Align> { [Align::Own, Align::Left, Align::Centre, Align::Right, Align::Both].get(usize::from(n)).copied() }
@@ -25,14 +26,21 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             Thing::Image { from, words, title, width } => { out.extend([1, *width]); for one in [from, words, title] { text(&mut out, one); } }
             Thing::Note(name) => { out.push(2); text(&mut out, name); }
             Thing::Tag(tag) => { out.push(3); text(&mut out, tag); }
+            Thing::Style(names) => { out.push(4); text(&mut out, names); }
+            Thing::Kept(kept) => { out.push(5 + kept.stands as u8); for one in [&kept.what, &kept.words, &kept.file] { text(&mut out, one); } }
         }
+    }
+    for map in [&document.containers, &document.originals] {
+        number(&mut out, map.len() as u64);
+        for (id, said) in map { number(&mut out, u64::from(*id)); text(&mut out, said); }
     }
     number(&mut out, document.paragraphs.len() as u64);
     for p in &document.paragraphs {
-        out.push(match p.kind { Kind::Body => 0, Kind::Title => 1, Kind::Code => 2, Kind::Rule => 3, Kind::Html => 4, Kind::Matter => 5, Kind::Heading(level) => 8 | level });
-        out.push(align(p.align) | u8::from(p.page) << 3 | u8::from(!p.info.is_empty()) << 4 | u8::from(p.origin.is_some()) << 5);
+        out.push(match p.kind { Kind::Body => 0, Kind::Title => 1, Kind::Code => 2, Kind::Rule => 3, Kind::Html => 4, Kind::Matter => 5, Kind::Kept => 6, Kind::Heading(level) => 8 | level });
+        out.push(align(p.align) | u8::from(p.page) << 3 | u8::from(!p.info.is_empty()) << 4 | u8::from(p.origin.is_some()) << 5 | u8::from(p.face != 0) << 6);
         if !p.info.is_empty() { text(&mut out, &p.info); }
         if let Some(origin) = p.origin { number(&mut out, origin.block as u64); number(&mut out, origin.nth as u64); }
+        if p.face != 0 { number(&mut out, u64::from(p.face)); }
         number(&mut out, p.within.len() as u64);
         for frame in &p.within {
             match frame {
@@ -44,7 +52,7 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
                 }
                 Frame::Cell(cell) => {
                     out.extend([3, align(cell.align) | u8::from(cell.head) << 3]);
-                    for n in [cell.table, cell.row, u32::from(cell.column), u32::from(cell.down), u32::from(cell.across)] { number(&mut out, u64::from(n)); }
+                    for n in [cell.table, cell.row, u32::from(cell.column), u32::from(cell.down), u32::from(cell.across), cell.face] { number(&mut out, u64::from(n)); }
                 }
             }
         }
@@ -52,32 +60,33 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
         number(&mut out, p.rich.runs.len() as u64);
         for Run { len, look } in &p.rich.runs {
             number(&mut out, *len as u64);
-            out.extend([look.marks, u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3]);
+            out.extend([look.marks, u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4]);
             for colour in [look.colour, look.behind].into_iter().flatten() { out.extend(colour); }
-            for id in [look.link, look.object] { if id != 0 { number(&mut out, u64::from(id)); } }
+            for id in [look.link, look.object, look.face] { if id != 0 { number(&mut out, u64::from(id)); } }
         }
     }
     out
 }
 
-struct Reader<'a> { bytes: &'a [u8] }
+pub(crate) struct Reader<'a> { pub bytes: &'a [u8] }
 
 impl<'a> Reader<'a> {
-    fn byte(&mut self) -> Option<u8> { let (&first, rest) = self.bytes.split_first()?; self.bytes = rest; Some(first) }
-    fn number(&mut self) -> Option<u64> {
+    pub fn byte(&mut self) -> Option<u8> { let (&first, rest) = self.bytes.split_first()?; self.bytes = rest; Some(first) }
+    pub fn number(&mut self) -> Option<u64> {
         let mut n = 0;
         for shift in (0..64).step_by(7) { let byte = self.byte()?; n |= u64::from(byte & 127) << shift; if byte < 128 { return Some(n); } }
         None
     }
-    fn small<T: TryFrom<u64>>(&mut self) -> Option<T> { T::try_from(self.number()?).ok() }
+    pub fn small<T: TryFrom<u64>>(&mut self) -> Option<T> { T::try_from(self.number()?).ok() }
     // How many of something there are, of which each takes so many bytes at least.
-    fn count(&mut self, bytes: usize) -> Option<usize> { self.small().filter(|count| *count <= self.bytes.len() / bytes) }
-    fn text(&mut self) -> Option<String> {
+    pub fn count(&mut self, bytes: usize) -> Option<usize> { self.small().filter(|count| *count <= self.bytes.len() / bytes) }
+    pub fn text(&mut self) -> Option<String> {
         let len = self.count(1)?;
         let (text, rest) = self.bytes.split_at(len);
         self.bytes = rest;
         core::str::from_utf8(text).ok().map(String::from)
     }
+    fn map(&mut self) -> Option<BTreeMap<Id, String>> { (0..self.count(2)?).map(|_| Some((self.small()?, self.text()?))).collect() }
     fn colour(&mut self, there: bool) -> Option<Option<[u8; 3]>> { if there { Some(Some([self.byte()?, self.byte()?, self.byte()?])) } else { Some(None) } }
 }
 
@@ -93,18 +102,23 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             1 => { let width = from.byte()?; Thing::Image { from: from.text()?, words: from.text()?, title: from.text()?, width } }
             2 => Thing::Note(from.text()?),
             3 => Thing::Tag(from.text()?),
+            4 => Thing::Style(from.text()?),
+            stands @ 5..=8 => Thing::Kept(Kept { what: from.text()?, words: from.text()?, file: from.text()?, stands: [Stands::Words, Stands::Mark, Stands::Object, Stands::Block][usize::from(stands) - 5] }),
             _ => return None,
         });
     }
+    let (containers, originals) = (from.map()?, from.map()?);
     let thing = |id: Id| (id as usize).checked_sub(1).and_then(|at| things.get(at));
+    let style = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Style(_)))).then_some(id);
     let count = from.count(5)?;
     let mut paragraphs = Vec::with_capacity(count);
     for _ in 0..count {
-        let kind = match from.byte()? { 0 => Kind::Body, 1 => Kind::Title, 2 => Kind::Code, 3 => Kind::Rule, 4 => Kind::Html, 5 => Kind::Matter, level @ 9..=14 => Kind::Heading(level & 7), _ => return None };
+        let kind = match from.byte()? { 0 => Kind::Body, 1 => Kind::Title, 2 => Kind::Code, 3 => Kind::Rule, 4 => Kind::Html, 5 => Kind::Matter, 6 => Kind::Kept, level @ 9..=14 => Kind::Heading(level & 7), _ => return None };
         let flags = from.byte()?;
         let (align, page) = (aligned(flags & 7)?, flags & 8 != 0);
         let info = if flags & 16 != 0 { from.text()? } else { String::new() };
         let origin = if flags & 32 != 0 { Some(Origin { block: from.small()?, nth: from.small()? }) } else { None };
+        let face = if flags & 64 != 0 { style(from.small()?)? } else { 0 };
         let frames = from.count(2)?;
         let mut within = Vec::with_capacity(frames);
         for _ in 0..frames {
@@ -116,7 +130,7 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
                     let (list, item) = (from.small()?, from.small()?);
                     Frame::Item(Item { list, item, from: if flags & 1 != 0 { Some(from.small()?) } else { None }, loose: flags & 2 != 0, ticked: match flags >> 2 { 0 => None, 1 => Some(false), 2 => Some(true), _ => return None } })
                 }
-                3 => { let flags = from.byte()?; Frame::Cell(Cell { table: from.small()?, row: from.small()?, column: from.small()?, down: from.small()?, across: from.small()?, head: flags & 8 != 0, align: aligned(flags & 7)? }) }
+                3 => { let flags = from.byte()?; Frame::Cell(Cell { table: from.small()?, row: from.small()?, column: from.small()?, down: from.small()?, across: from.small()?, face: style(from.small()?)?, head: flags & 8 != 0, align: aligned(flags & 7)? }) }
                 _ => return None,
             });
         }
@@ -128,13 +142,13 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             at = at.checked_add(len).filter(|&at| text.is_char_boundary(at))?;
             let (marks, flags) = (from.byte()?, from.byte()?);
             let (colour, behind) = (from.colour(flags & 1 != 0)?, from.colour(flags & 2 != 0)?);
-            let (link, object) = (if flags & 4 != 0 { from.small()? } else { 0 }, if flags & 8 != 0 { from.small()? } else { 0 });
+            let (link, object, face) = (if flags & 4 != 0 { from.small()? } else { 0 }, if flags & 8 != 0 { from.small()? } else { 0 }, if flags & 16 != 0 { style(from.small()?)? } else { 0 });
             if [link, object].iter().any(|&id| id != 0 && thing(id).is_none()) { return None; }
-            runs.push(Run { len, look: Look { marks, colour, behind, link, object } });
+            runs.push(Run { len, look: Look { marks, colour, behind, link, object, face } });
         }
         if at != text.len() { return None; }
-        paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, info, origin });
+        paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, info, origin, face });
     }
     if !from.bytes.is_empty() || !paragraphs.get(cursor.paragraph).is_some_and(|p: &Paragraph| p.text().is_char_boundary(cursor.at)) { return None; }
-    Some((Document { paragraphs, things, own, last, ..Document::default() }, cursor))
+    Some((Document { paragraphs, things, own, last, containers, originals, ..Document::default() }, cursor))
 }

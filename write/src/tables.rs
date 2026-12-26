@@ -21,7 +21,7 @@ struct Table { range: Range<usize>, depth: usize, around: Vec<Frame>, cells: Vec
 impl Table {
     fn size(&self) -> (u32, u16) { self.cells.iter().fold((0, 0), |(rows, columns), (cell, _)| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across))) }
     fn heads(&self) -> u32 { (0..).take_while(|&row| self.cells.iter().any(|(cell, _)| cell.row == row && cell.head)).count() as u32 }
-    fn new(&self, row: u32, column: u16, align: Align) -> (Cell, Vec<Paragraph>) { (Cell { table: self.cells[0].0.table, row, column, down: 1, across: 1, head: false, align }, alloc::vec![Paragraph::default()]) }
+    fn new(&self, row: u32, column: u16, align: Align) -> (Cell, Vec<Paragraph>) { (Cell { table: self.cells[0].0.table, row, column, down: 1, across: 1, head: false, align, face: 0 }, alloc::vec![Paragraph::default()]) }
     /// How a column's words stand.
     fn align(&self, column: u16) -> Align { self.cells.iter().rev().find(|(cell, _)| cell.column == column).map_or(Align::Own, |(cell, _)| cell.align) }
     /// The paragraphs of all cells, one after another.
@@ -36,6 +36,24 @@ impl Table {
     }
 }
 
+/// Whether the cells of a table stand in their order and take every place of it once.
+pub fn full(cells: &[Cell]) -> bool {
+    let (rows, columns) = cells.iter().fold((0, 0), |(rows, columns), cell| (rows.max(u64::from(cell.row) + u64::from(cell.down)), columns.max(usize::from(cell.column) + usize::from(cell.across))));
+    // Until which row each column is taken, and the first place that may be free.
+    let (mut until, mut row, mut column) = (alloc::vec![0u64; columns], 0, 0);
+    for cell in cells {
+        loop {
+            while column < columns && until[column] > row { column += 1; }
+            if column < columns { break; }
+            (row, column) = (row + 1, 0);
+        }
+        if (u64::from(cell.row), usize::from(cell.column)) != (row, column) || cell.down == 0 || cell.across == 0 { return false; }
+        for until in &mut until[column..column + usize::from(cell.across)] { if *until > row { return false; } *until = row + u64::from(cell.down); }
+        column += usize::from(cell.across);
+    }
+    until.iter().all(|&until| until == rows)
+}
+
 /// Paragraphs copied out of a document, in which tables lack the cells that were not copied: rows and columns with none go,
 /// and the others get empty cells.
 pub fn filled(paragraphs: Vec<Paragraph>, depth: usize) -> Vec<Paragraph> {
@@ -46,14 +64,14 @@ pub fn filled(paragraphs: Vec<Paragraph>, depth: usize) -> Vec<Paragraph> {
         let mut same = alloc::vec![first];
         while let Some(next) = rest.next_if(|next| next.within.get(depth).is_some_and(|other| if matches!(frame, Frame::Cell(_)) { other.akin(&frame) } else { other.joins(&frame) })) { same.push(next); }
         let Frame::Cell(Cell { table, .. }) = frame else { all.extend(filled(same, depth + 1)); continue };
-        let cell = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own } };
+        let cell = |p: &Paragraph| match p.within.get(depth) { Some(Frame::Cell(cell)) => *cell, _ => Cell { table, row: 0, column: 0, down: 1, across: 1, head: false, align: Align::Own, face: 0 } };
         let (row, column) = same.iter().map(cell).fold((u32::MAX, u16::MAX), |(row, column), cell| (row.min(cell.row), column.min(cell.column)));
         let (mut holes, mut heads) = (BTreeSet::new(), BTreeSet::new());
         let end = same.iter().map(cell).fold((0, 0), |(rows, columns), cell| (rows.max(cell.row + u32::from(cell.down)), columns.max(cell.column + cell.across)));
         for row in row..end.0 { for column in column..end.1 { holes.insert((row, column)); } }
         for cell in same.iter().map(cell) { for row in cell.row..cell.row + u32::from(cell.down) { for column in cell.column..cell.column + cell.across { holes.remove(&(row, column)); } } if cell.head { heads.insert(cell.row); } }
         let around = same[0].within[..depth].to_vec();
-        same.extend(holes.into_iter().map(|(row, column)| Paragraph { within: around.iter().copied().chain([Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: heads.contains(&row), align: Align::Own })]).collect(), ..Paragraph::default() }));
+        same.extend(holes.into_iter().map(|(row, column)| Paragraph { within: around.iter().copied().chain([Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: heads.contains(&row), align: Align::Own, face: 0 })]).collect(), ..Paragraph::default() }));
         same.sort_by_key(|p| { let cell = cell(p); (cell.row, cell.column) });
         for paragraph in &mut same { if let Some(Frame::Cell(cell)) = paragraph.within.get_mut(depth) { (cell.row, cell.column) = (cell.row - row, cell.column - column); } }
         // What stands within a cell, the same way.
@@ -116,7 +134,7 @@ impl Editor {
             let mut by = Vec::new();
             for row in 0..rows as u32 { for column in 0..columns as u16 {
                 let mut within = here.within.clone();
-                within.push(Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: head && row == 0, align: Align::Own }));
+                within.push(Frame::Cell(Cell { table, row, column, down: 1, across: 1, head: head && row == 0, align: Align::Own, face: 0 }));
                 by.push(Paragraph { within, ..Paragraph::default() });
             } }
             let empty = here.text().is_empty() && here.kind == Kind::Body && !here.page;

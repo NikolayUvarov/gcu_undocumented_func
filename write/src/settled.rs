@@ -25,7 +25,7 @@ pub fn siblings(paragraphs: &[Paragraph], range: Range<usize>, depth: usize) -> 
         let frame = first.within.get(depth);
         let end = frame.map_or(at + 1, |frame| at + paragraphs[at..range.end].iter().take_while(|p| p.within.get(depth).is_some_and(|other| other.akin(frame))).count());
         let sort = match frame {
-            None => match first.kind { Kind::Body | Kind::Title => Sort::Body, Kind::Heading(_) => Sort::Heading, Kind::Code => Sort::Code, Kind::Rule => Sort::Rule, Kind::Html | Kind::Matter => Sort::Html },
+            None => match first.kind { Kind::Body | Kind::Title => Sort::Body, Kind::Heading(_) => Sort::Heading, Kind::Code => Sort::Code, Kind::Rule => Sort::Rule, Kind::Html | Kind::Matter | Kind::Kept => Sort::Html },
             Some(Frame::Quote(_)) => Sort::Quote,
             Some(Frame::Note(_)) => Sort::Note,
             Some(Frame::Cell(_)) => Sort::Table,
@@ -148,7 +148,10 @@ fn rich(document: &Document, rich: &Rich, one: bool) -> Rich {
 
 /// The document so.
 pub fn settled(document: &Document) -> Document {
-    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), own: document.own || own(document), last: document.last, ..Document::default() };
+    let mut other = Document { paragraphs: document.paragraphs.clone(), things: document.things.clone(), last: document.last, ..Document::default() };
+    // Markdown has no place for another file's things.
+    if document.things.iter().any(|thing| matches!(thing, Thing::Style(_) | Thing::Kept(_))) { other = other.loosened(false); }
+    other.own = document.own || own(&other);
     // An empty paragraph at the end, where one would go on typing, is not a part of the file.
     while other.paragraphs.last().is_some_and(|p| *p == Paragraph::default()) { other.paragraphs.pop(); }
     let count = other.paragraphs.len();

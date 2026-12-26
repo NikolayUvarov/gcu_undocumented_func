@@ -694,8 +694,8 @@ impl<'b> Fm<'b> {
                 },
                 Err(why) => why,
             });
-        } else if (entry.is_sound() || entry.is_text() || entry.is_picture() || entry.is_table()) && !Self::in_store(&path, disk) {
-            let program = if entry.is_sound() { "play" } else if entry.is_picture() { "gallery" } else if entry.is_table() { "calc" } else { "read" };
+        } else if (entry.is_sound() || entry.is_text() || entry.is_picture() || entry.is_table() || entry.is_document()) && !Self::in_store(&path, disk) {
+            let program = if entry.is_sound() { "play" } else if entry.is_picture() { "gallery" } else if entry.is_table() { "calc" } else if entry.is_document() { "write" } else { "read" };
             self.notice = Some(match disk.run(program, &path) {
                 Ok(started) => started.text(program),
                 Err(error) => format!("Cannot start {}: {}", program, error),
@@ -1311,6 +1311,7 @@ impl<'b> Fm<'b> {
             if entry.is_text() { lines.push((String::from("  a text or a book: Enter opens it in read"), false)); }
             if entry.is_picture() { lines.push((String::from("  a picture or a video: Enter shows it in gallery"), false)); }
             if entry.is_table() { lines.push((String::from("  a table: Enter opens it in calc"), false)); }
+            if entry.is_document() { lines.push((String::from("  a document: Enter opens it in write"), false)); }
         }
         for (i, (text, head)) in lines.iter().enumerate().take(inner.h) {
             grid.text_max(inner.x + 1, inner.y + i, text, inner.w.saturating_sub(2), if *head { theme.header } else { theme.panel });

@@ -1,0 +1,79 @@
+# OpenDocument texts in `write`
+
+Design page of `.odt` files in the document editor ([258](../../issues/258-wysiwyg-document-editor.md)), written with
+[258-APP-0341](../../issues-done/258-APP-0341-opendocument-texts-both-ways.done). It says how a file of another program's is read,
+changed and saved without spoiling it, and what `write` does with what it does not know. What is said here is what `write/src/odt`
+does and `tests/write_odt_host.rs` checks on the host. How the program is used is in [docs/tools](../tools/README.md),
+section 4.23; how a document is held in memory is in [format.md](format.md), section 3.
+
+The format is [OpenDocument 1.3](https://docs.oasis-open.org/office/OpenDocument/v1.3/) (ISO/IEC 26300 is its version 1.2): a ZIP
+archive with the text in `content.xml`, the styles that have names in `styles.xml`, pictures and the rest beside them.
+
+## 1. What somebody else wrote stays
+
+An `.odt` file says far more than `write` can show. So the file is not turned into a document and back:
+
+- **Every block of the text is known with the bytes it takes** (a paragraph, a list, a table, a section's beginning). A block whose
+  paragraphs were not changed is written as those bytes. A text that nobody changed is written as a whole as it was.
+- **A paragraph that was changed keeps its style's name.** If it got a look the style does not have, a new style is made: a copy of
+  the old one with that one thing changed.
+- **All other parts of the archive stay as they are:** `styles.xml` with at most the named styles that were needed added to it,
+  settings, pictures, objects, scripts.
+- **What would no longer be true goes:** the picture of the first page, signatures, the counts of words and pages. `meta.xml` gets
+  the date and the program's name.
+
+**What `write` does not edit is kept as a thing in the text:** a comment, a field, a frame, a formula, a table of contents, a mark of
+a tracked change. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
+character, or as one paragraph where it stands between paragraphs, like the two ends of a section.
+
+## 2. What a document is there
+
+| In `write` | In the file |
+|---|---|
+| a title, headings, text, a quote, a program's text | `text:p` and `text:h` with the styles `Title`, `Heading 1`…, `Text body`, `Quotations`, `Preformatted Text`, or any whose parent is one of them |
+| a program's text of several lines | one paragraph for each line, as LibreOffice's own style is meant |
+| a rule | an empty paragraph of the style `Horizontal Line` |
+| a page's beginning | `fo:break-before="page"` in the paragraph's style |
+| strong, slanted, struck, underlined, raised, lowered, colours | `text:span` with an automatic style |
+| code in a line | a span in the style `Source Text`, or in a font whose letters are all of one width |
+| a list with boxes | items that begin with ☐ or ☒, which is how Pandoc writes them; ☑ is read too |
+| a loose list | room below its paragraphs |
+| a table's head | `table:table-header-rows` |
+| a link's title | `office:name`: LibreOffice keeps no other |
+
+A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
+opened. The style stays with the paragraph.
+
+## 3. Saving
+
+1. The document is made to fit the file: what an `.odt` file cannot say is changed into the nearest thing it can, and counted.
+   This is what "X has no place for" lists before a save (MC-11.5).
+2. Its blocks are written: the untouched ones as bytes, the others anew.
+3. **What was written is read again and compared** with what was meant. If a block differs, it is written once more with less of the
+   file's own: first anew with its styles, then with styles that say everything themselves. If a paragraph still differs, the
+   program goes to it and asks.
+4. The parts are packed. `mimetype` comes first and is not packed, as the format asks.
+
+Before that, `write` asks for the memory all this takes at once. If there is none, it says so and does not begin: a program that runs
+out of memory ends, and the document with it.
+
+**What an `.odt` file has no place for:** the language of a program's text, blocks and tags of HTML, a Markdown file's own first
+lines, a second mark of one note, a note that nothing points to.
+
+**What Markdown has no place for,** when such a document is saved there: everything of section 1 that is kept as a thing, pictures
+that are inside of the file, tracked changes, headers and footers, styles.
+
+## 4. Reading apart
+
+The file is somebody else's, so a worker reads it (MC-11.11): a copy of `write` with the file's bytes, read only, and nothing else.
+It opens the archive, reads the XML and answers with a document in bytes (`write/src/wire.rs`).
+
+`write` takes the answer for data from outside. It checks every number, range, depth and reference in it, so that no answer gives
+a document that breaks a bound of the program: blocks follow one another, paragraphs point at blocks that are there, a list, cell or
+note stands in one place, a table has all of its cells.
+
+**Bounds:** a file of 48 MiB, 32 MiB for one part unpacked, 32 MiB for the document in memory, 128 containers in one another,
+200 000 cells in a table.
+
+**What is refused by its name:** a file with a password, a workbook (which `calc` opens), other kinds of OpenDocument files, an
+archive whose names lead out of it or stand twice, a file that ends early.

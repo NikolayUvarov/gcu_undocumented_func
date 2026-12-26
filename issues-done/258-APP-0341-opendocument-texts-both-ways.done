@@ -1,0 +1,63 @@
+# 258-APP-0341 — `write`: OpenDocument texts, `.odt`, both ways, read by a worker — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-3.4, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The fourth part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0340](258-APP-0340-documents-not-saved-come-back.done), and `write`'s part of [000-KRN-0448](../issues/000-KRN-0448-one-worker-for-a-program-that-asks.md).
+
+## Problem
+
+- `write` opened Markdown and other plain texts only. The documents people have are `.odt` and `.docx` files.
+- An `.odt` file holds far more than `write` shows. Read into a document and written out again, it would lose what `write` does not know, without a word.
+- A file from outside was read in the task that has the file's directory, the clipboard and the window.
+
+## Plan
+
+- **The file's bytes are kept:** what nobody changed is written as it was, and a changed paragraph with the style it has there.
+- **What `write` does not edit** stands in the text as a thing that is kept.
+- **What a file has no place for** is told before it is saved, for `.odt` and for Markdown.
+- **What was written is read again** and compared, as for Markdown.
+- **A worker reads files of both kinds,** as `calc`'s does. The part of waiting for it that both programs need goes to `libmind`.
+
+## Acceptance criteria
+
+- [x] A file of LibreOffice's opened and saved is the same but for the date and the program's name, and with one paragraph changed everything around that is the same byte for byte.
+- [x] LibreOffice opens what is written, and finds the same text in it.
+- [x] What is lost on a save is listed first, and can be refused.
+- [x] A damaged file, a damaged answer of the worker and a killed worker leave the document that was open.
+- [x] Reading takes Esc.
+
+## Resolution
+
+- **`write/src/odt/`:** the format. How it is read, changed and written is in [docs/write/odt.md](../docs/write/odt.md).
+- **`write/src/wire.rs`, `reading.rs`:** a document as the worker's answer, looked through as data from outside.
+- **`write/src/files.rs`, `screen.rs`:** two kinds of files, the list of what is lost, copies beside the document's own file, templates. How it is used is in [docs/tools](../docs/tools/README.md), section 4.23.
+- **`libmind`:** `package` (archives of XML documents), and `waiting` and `waited` (a worker's answer waited for, with a dialog that stops it), which were `calc`'s own.
+- **`fm`:** Enter on `.odt` and `.ott` opens `write`. A `.md` file is still shown in `fm` itself.
+- **Bounds:** a document takes at most 32 MiB in memory, not 48 as before, and `write` may take 384 MiB, not 320. With the old numbers `write` ran out of memory and ended when a large document was saved after all of it had been changed.
+- **Memory before a save:** `write` asks for all it needs at once and refuses to save if there is none. Before that, a program that ran out of memory in the middle of a save ended, with what had been typed since its last record.
+- What was learned about the format and about LibreOffice: [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md).
+
+**Tested here** (2026-12-25, x86-64):
+- **On the host:**
+  - `tests/write_odt_host.rs`, new, 8 tests: any document written and read again (20 000 random ones), any changes to files (60 000), damaged files (20 000), damaged answers of the worker (20 000).
+  - 362 files of ten packages, not in the repository: all are left as they were when nothing is changed, all are written anew without a loss, and 1086 random changes to them are saved without one.
+  - LibreOffice 24.2.7 finds the same text in 352 of 357 of those written anew; the five others are explained in the knowledge page.
+  - `tests/write_screen_host.rs` (18), with random keys that save as `.odt` too (1200 rounds of 150 steps); `write_host` 18, `calc_screen_host` 30, `fm_host` 36.
+- **In QEMU** (TCG, 4 CPUs):
+  - `write_odt_check`, new: LibreOffice's file opened, shown, changed and saved, looked at on the host; the list of losses and a copy as Markdown; a new file; the reading of a long one stopped, and its worker killed from the shell; one of 110 000 paragraphs changed and saved.
+  - `write_check`, `write_kept_check` and `calc_large_check` pass with these programs.
+  - By hand, once: 28 MB of text in 9000 paragraphs opens in 3 s; with all of it made bold it is saved in 6.5 s on a machine of 1 GiB, and refused for want of memory on one of 512 MiB.
+- **Built** for x86-64 and AArch64: `write`, `calc`, `fm`, `edit`, and `init` and `clock`, which have no heap.
+
+**Not run:** AArch64 in QEMU; the files in Word or OpenOffice; a real machine.
+
+**Known limits:**
+- What is kept (comments, fields, frames, formulas) is not opened or changed.
+- Fonts, sizes and margins of a style are not shown.
+- Archives with absolute names, which appy makes, are refused, as `mind::zip` does for all.
+- The worker is a copy of `write`: what it holds is bounded, not what it may compute. Its memory comes out of `write`'s own.
+- Writing is done in `write` itself.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0338](258-APP-0338-a-document-and-its-file.done), [258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done), [259-APP-0335](259-APP-0335-files-read-in-a-worker.done)

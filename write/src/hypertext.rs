@@ -73,6 +73,7 @@ impl<'a> Html<'a> {
                 self.out.push_str(&format!("<sup><a href=\"#note-{nth}\">{nth}</a></sup>"));
             }
             Some(Thing::Tag(tag)) if self.tags => self.out.push_str(tag),
+            Some(Thing::Kept(kept)) if kept.stands == Stands::Words => self.out.push_str(&escaped(&kept.words)),
             _ => {}
         }
     }
@@ -127,7 +128,7 @@ impl<'a> Html<'a> {
         if paragraph.page { if !style.is_empty() { style.push(';'); } style.push_str("break-before:page"); }
         if !style.is_empty() { style = format!(" style=\"{style}\""); }
         let name = match paragraph.kind {
-            Kind::Matter => return,
+            Kind::Matter | Kind::Kept => return,
             Kind::Html => { if self.tags { self.out.push_str(paragraph.text()); self.out.push('\n'); } return; }
             Kind::Rule => { self.out.push_str("<hr />\n"); return; }
             Kind::Code => {
@@ -153,6 +154,7 @@ impl<'a> Html<'a> {
         for (nth, paragraph) in paragraphs.iter().enumerate() {
             self.frames(open, &paragraph.within);
             open = &paragraph.within;
+            if self.document.alone(paragraph).is_some() { continue; }
             let with = |other: Option<&Paragraph>| other.is_some_and(|other| shared(&other.within, open) == open.len());
             let only = !with(nth.checked_sub(1).and_then(|nth| paragraphs.get(nth))) && !with(paragraphs.get(nth + 1));
             if only && paragraph.kind == Kind::Body && paragraph.text().is_empty() && !open.is_empty() { continue; }

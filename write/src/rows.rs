@@ -109,7 +109,7 @@ impl Sheet<'_> {
             Kind::Heading(1 | 2) => Style::new(inks.head, inks.paper),
             Kind::Heading(_) => Style::new(inks.low_head, inks.paper),
             Kind::Code => Style::new(inks.code, inks.code_paper),
-            Kind::Html | Kind::Matter => Style::new(inks.signs, inks.paper),
+            Kind::Html | Kind::Matter | Kind::Kept => Style::new(inks.signs, inks.paper),
             _ => Style::new(inks.text, inks.paper),
         }
     }
@@ -144,6 +144,17 @@ impl Sheet<'_> {
                     let mut short: String = tag.chars().take(24).collect();
                     if short.len() < tag.len() { short.push('…'); }
                     shown(&mut all, &short, Style::new(inks.signs, style.bg), range.start);
+                    continue;
+                }
+                Some(Thing::Kept(kept)) => {
+                    match kept.stands {
+                        Stands::Words => shown(&mut all, if kept.words.is_empty() { "[]" } else { &kept.words }, Style::new(style.fg, inks.code_paper), range.start),
+                        Stands::Mark => shown(&mut all, "▏", Style::new(inks.signs, style.bg), range.start),
+                        Stands::Object | Stands::Block => {
+                            let words = if kept.words.is_empty() { format!("[{}]", kept.what) } else { format!("[{}: {}]", kept.what, kept.words) };
+                            shown(&mut all, &words, Style::new(inks.signs, inks.code_paper), range.start);
+                        }
+                    }
                     continue;
                 }
                 _ => {}
@@ -427,6 +438,3 @@ fn shares(wants: &[usize], least: &[usize], needs: &[usize], room: usize) -> Vec
 pub fn outline(document: &Document) -> Vec<(u8, String, usize)> {
     document.paragraphs.iter().enumerate().filter_map(|(nth, p)| { let level = match p.kind { Kind::Title => 0, Kind::Heading(level) => level, _ => return None }; Some((level, crate::clip::words(document, p).replace('\n', " "), nth)) }).collect()
 }
-
-/// The name that a link to a heading gives it: its words in small letters, with `-` between them.
-pub fn slug(words: &str) -> String { words.trim().chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).map(|c| if c == ' ' { '-' } else { c }).collect() }

@@ -92,7 +92,7 @@ mod tui;
 mod util;
 #[path = "../calc/src/value.rs"]
 mod value;
-#[path = "../calc/src/waiting.rs"]
+#[path = "../libmind/src/waiting.rs"]
 mod waiting;
 #[path = "../calc/src/work.rs"]
 mod work;
@@ -1860,7 +1860,7 @@ fn a_file_that_takes_long_can_be_stopped() {
     for (name, shown) in [("a.ods", "a.ods is being read".to_string()), (&*format!("{}таблица.xlsx", "x".repeat(300)), format!("…{}таблица.xlsx is being read", "x".repeat(35)))] {
         let mut grid = Grid::new(&mut cells, 80, 25);
         s.draw(&mut grid, &CLASSIC);
-        waiting.draw(&mut grid, name, 12, &CLASSIC);
+        waiting.draw(&mut grid, "calc", name, 12, &CLASSIC);
         let lines: Vec<String> = cells.chunks(80).map(|row| row.iter().map(|cell| cell.ch).collect()).collect();
         for words in [&*shown, "12 s", "[ Esc: stop ]"] { assert!(lines.iter().any(|line| line.contains(words)), "{words}: {lines:#?}"); }
         let y = lines.iter().position(|line| line.contains("Esc: stop")).unwrap();

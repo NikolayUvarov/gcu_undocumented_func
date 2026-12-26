@@ -4,6 +4,7 @@ use crate::doc::*;
 use crate::editing::{Done, Editor, Place};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -54,9 +55,15 @@ pub fn adopted(paragraphs: &[Paragraph], last: usize, frames: &[Frame], by: &mut
 
 /// Containers that now stand in two places get numbers of their own, a numbered list goes on from where it was parted, and all
 /// items of a list say the same of it.
-pub fn mended(paragraphs: &mut [Paragraph], last: &mut Id) {
+pub fn mended(paragraphs: &mut [Paragraph], last: &mut Id, said: &mut BTreeMap<Id, String>) {
     let (mut seen, mut counts) = (BTreeSet::new(), BTreeMap::new());
-    let mut number = |seen: &mut BTreeSet<(u8, Id)>, what: u8, id: Id| if seen.insert((what, id)) { id } else { *last += 1; *last };
+    let mut number = |seen: &mut BTreeSet<(u8, Id)>, what: u8, id: Id| {
+        if seen.insert((what, id)) { return id; }
+        *last += 1;
+        // Both parts are what the file says of the whole.
+        if let Some(whole) = said.get(&id).cloned() { said.insert(*last, whole); }
+        *last
+    };
     let mut open: Vec<(Frame, Frame)> = Vec::new();
     for paragraph in paragraphs {
         let was = core::mem::take(&mut paragraph.within);
@@ -88,6 +95,36 @@ pub fn mended(paragraphs: &mut [Paragraph], last: &mut Id) {
         open = was.into_iter().zip(now.iter().copied()).collect();
         paragraph.within = now;
     }
+}
+
+/// The most containers that stand in one another.
+const DEEPEST: usize = 128;
+
+/// Whether the containers of a document that another process answered with are such as this one makes them: each in one place
+/// under a number of its own, and tables whose cells take every place once.
+pub fn sound(document: &Document) -> bool {
+    let all = &document.paragraphs;
+    all.iter().all(|p| p.within.len() <= DEEPEST) && stand(all, 0, document.last, &mut BTreeSet::new())
+}
+fn stand(all: &[Paragraph], depth: usize, last: Id, seen: &mut BTreeSet<(u8, Id)>) -> bool {
+    let mut rest = all;
+    while let Some(first) = rest.first() {
+        let Some(frame) = first.within.get(depth) else { rest = &rest[1..]; continue };
+        let count = |of: &[Paragraph], one: &dyn Fn(&Frame) -> bool| of.iter().take_while(|p| p.within.get(depth).is_some_and(one)).count();
+        let (mut parts, after) = rest.split_at(count(rest, &|other| other.akin(frame)));
+        rest = after;
+        let (what, id) = match *frame { Frame::Item(item) => (0, item.list), Frame::Cell(cell) => (2, cell.table), Frame::Quote(id) => (3, id), Frame::Note(id) => (4, id) };
+        if (what != 4 && id > last) || !seen.insert((what, id)) { return false; }
+        let mut cells = Vec::new();
+        while let Some(own) = parts.first().map(|p| p.within[depth]) {
+            let (part, others) = parts.split_at(count(parts, &|other| other.joins(&own)));
+            match own { Frame::Item(item) => if item.item > last || !seen.insert((1, item.item)) { return false; }, Frame::Cell(cell) => cells.push(cell), _ => {} }
+            if !stand(part, depth + 1, last, seen) { return false; }
+            parts = others;
+        }
+        if !cells.is_empty() && !crate::tables::full(&cells) { return false; }
+    }
+    true
 }
 
 // The item at `depth` that a paragraph is in goes one level out, or leaves its list.
@@ -136,7 +173,7 @@ impl Editor {
         let mut by = self.document.paragraphs[region.clone()].to_vec();
         let (selected, mut last) = (self.selected, self.document.last);
         change(&mut by, range.start - region.start..range.end - region.start, &mut last)?;
-        mended(&mut by, &mut last);
+        mended(&mut by, &mut last, &mut self.document.containers);
         self.document.last = last;
         self.put(region, by);
         self.selected = selected;
@@ -147,7 +184,7 @@ impl Editor {
     pub(crate) fn mend(&mut self, range: Range<usize>) {
         let region = self.region(range);
         let (mut by, mut last, selected) = (self.document.paragraphs[region.clone()].to_vec(), self.document.last, self.selected);
-        mended(&mut by, &mut last);
+        mended(&mut by, &mut last, &mut self.document.containers);
         self.document.last = last;
         self.put(region, by);
         self.selected = selected;
@@ -159,7 +196,7 @@ impl Editor {
     pub(crate) fn listed(&mut self, kind: List, from: u32) -> Done {
         self.contained(self.lines(), |all, range, last| {
             let item = |p: &Paragraph| match p.within.last() { Some(Frame::Item(item)) => Some(*item), _ => None };
-            if all[range.clone()].iter().any(|p| p.kind == Kind::Matter) { return Err("What a file says of itself stands in no list"); }
+            if all[range.clone()].iter().any(|p| matches!(p.kind, Kind::Matter | Kind::Kept)) { return Err("What is kept as the file has it stands in no list"); }
             if all[range.clone()].iter().all(|p| item(p).is_some_and(|item| List::of(&item) == kind)) {
                 // From the last one: what goes out takes what follows it along.
                 for nth in range.rev() { if let Some(depth) = all[nth].within.len().checked_sub(1) { if item(&all[nth]).is_some() && (begins(all, nth, depth)) { outward(all, nth, depth); } } }
@@ -254,7 +291,7 @@ impl Editor {
     pub fn quote(&mut self) -> Done { self.step(|editor| editor.quoted()) }
     pub(crate) fn quoted(&mut self) -> Done {
         self.contained(self.lines(), |all, range, last| {
-            if all[range.clone()].iter().any(|p| p.kind == Kind::Matter) { return Err("What a file says of itself stands in no quote"); }
+            if all[range.clone()].iter().any(|p| matches!(p.kind, Kind::Matter | Kind::Kept)) { return Err("What is kept as the file has it stands in no quote"); }
             let depths: Vec<Option<usize>> = all[range.clone()].iter().map(|p| p.within.iter().rposition(|frame| matches!(frame, Frame::Quote(_)))).collect();
             if depths.iter().all(Option::is_some) {
                 let mut out: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -289,7 +326,7 @@ impl Editor {
         self.step(|editor| {
             editor.erase_selected()?;
             let here = editor.here();
-            if here.raw() || here.kind == Kind::Rule { return Err("A note's mark stands in a text"); }
+            if here.raw() || matches!(here.kind, Kind::Rule | Kind::Kept) { return Err("A note's mark stands in a text"); }
             if here.within.iter().any(|frame| matches!(frame, Frame::Note(_))) { return Err("A note has no notes"); }
             let taken: BTreeSet<&str> = editor.document.things.iter().filter_map(|thing| match thing { Thing::Note(name) => Some(name.as_str()), _ => None }).collect();
             let name = (1..).map(|n| format!("{n}")).find(|name| !taken.contains(name.as_str())).unwrap_or_default();

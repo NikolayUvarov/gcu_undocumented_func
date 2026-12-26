@@ -13,6 +13,8 @@ mod cff;
 mod charset;
 #[path = "../libmind/src/chooser.rs"]
 mod chooser;
+#[path = "../libmind/src/deflate.rs"]
+mod deflate;
 #[path = "../libmind/src/form.rs"]
 mod form;
 #[path = "../libmind/src/fs/volumes.rs"]
@@ -25,6 +27,8 @@ mod inflate;
 mod keys;
 #[path = "../libmind/src/opentype.rs"]
 mod opentype;
+#[path = "../libmind/src/package.rs"]
+mod package;
 #[path = "../libmind/src/path.rs"]
 mod path;
 #[path = "../libmind/src/regex.rs"]
@@ -39,6 +43,10 @@ mod tui;
 mod unsaved;
 #[path = "../libmind/src/util.rs"]
 mod util;
+#[path = "../libmind/src/xml.rs"]
+mod xml;
+#[path = "../libmind/src/zip.rs"]
+mod zip;
 #[path = "../write/src/attributes.rs"]
 mod attributes;
 #[path = "../write/src/blocks.rs"]
@@ -63,6 +71,9 @@ mod inline;
 mod kept;
 #[path = "../write/src/layers.rs"]
 mod layers;
+#[path = "../write/src/odt/mod.rs"]
+#[allow(unused_imports)]
+mod odt;
 #[path = "../write/src/packed.rs"]
 mod packed;
 #[path = "../write/src/rows.rs"]
@@ -96,6 +107,16 @@ fn open(text: &str) -> Screen {
     draw(&mut screen, 80, 25);
     screen
 }
+/// A file as the program opens it.
+fn opens(screen: &mut Screen, bytes: &[u8], path: &str) {
+    let (mut document, charset) = files::read(bytes).unwrap();
+    if document.source.format == Format::Odt { document.source.package = bytes.to_vec(); }
+    let said = files::told(&document, charset);
+    screen.opened(document.clone(), File { path: path.into(), format: document.source.format, ..File::default() }, said);
+}
+/// The text LibreOffice wrote (tests/data/write).
+const SAMPLE: &[u8] = include_bytes!("data/write/libreoffice.odt");
+fn sample() -> Screen { let mut screen = Screen::new(Document::default()); screen.root = "ram:".into(); opens(&mut screen, SAMPLE, "ram:a.odt"); draw(&mut screen, 80, 25); screen }
 fn draw(screen: &mut Screen, cols: usize, rows: usize) -> (Vec<String>, Vec<Shown>, Option<(usize, usize)>) {
     let mut cells = vec![Shown::BLANK; cols * rows];
     let cursor = { let mut grid = Grid::new(&mut cells, cols, rows); screen.draw(&mut grid, &CLASSIC) };
@@ -885,6 +906,131 @@ fn how_the_user_has_it_stays() {
     assert_eq!((keep(&mut s, 122_000, &mut own).told.len(), own.records().len()), (1, 1));
 }
 
+#[test]
+fn files_of_libreoffice_are_changed_and_saved() {
+    let mut s = sample();
+    assert!(s.status().ends_with("FILE=ram:a.odt SAID=Kept, not shown: tracked changes, headers and footers of pages, paragraphs with fonts, sizes or margins of their own"), "{}", s.status());
+    // What nobody changed goes back as it was.
+    assert_eq!(press(&mut s, f(4)), Outcome::Save { path: "ram:a.odt".into(), sure: true });
+    let same = |s: &Screen| { let again = files::read(s.bytes()).unwrap().0; assert!(again.same(&s.editor.document), "{:?}", again.differs(&s.editor.document)); again };
+    assert_eq!(same(&s).source.text, s.editor.document.source.text);
+    s.saved(Ok(1));
+    // What stands between paragraphs takes no letter, no list and no picture, and goes as a whole.
+    let place = |s: &Screen, words: &str| Place { paragraph: s.editor.document.paragraphs.iter().position(|p| p.text().contains(words)).unwrap_or_else(|| panic!("no {words}")), at: 0 };
+    let section = s.editor.document.paragraphs.iter().position(|p| p.kind == Kind::Kept).unwrap();
+    s.editor.go(Place { paragraph: section, at: 0 }, false);
+    assert!(s.status().contains("KIND=Kept as the file has it LOOK=section"), "{}", s.status());
+    let count = s.editor.document.paragraphs.len();
+    for (menus, item) in [("Paragraph", "Numbered"), ("Paragraph", "Quote"), ("Insert", "Line across"), ("Insert", "Footnote")] { menu(&mut s, menus, item); assert!(s.status().contains("WRONG="), "{item}: {}", s.status()); }
+    typed(&mut s, "x");
+    assert!(s.status().contains("WRONG=") && !s.editor.modified(), "{}", s.status());
+    typed(&mut s, "\n");
+    assert_eq!((s.editor.document.paragraphs.len(), s.editor.document.alone(&s.editor.document.paragraphs[section]).unwrap().words.as_str()), (count + 1, "Columns"));
+    s.key(letter('u', MOD_CTRL));
+    // The words of a comment are told, but not in the log.
+    let at = place(&s, "In the middle");
+    s.editor.go(Place { at: 13, ..at }, false);
+    assert!(s.status().contains("comment") && !s.status().contains("Is it?"));
+    menu(&mut s, "View", "About");
+    has(&mut s, "comment: A: Is it?");
+    press(&mut s, KEY_ESC);
+    // A place that a link names is gone to; a copy of it is no second one.
+    let last = s.editor.document.paragraphs.len() - 2;
+    s.editor.go(Place { paragraph: last, at: 0 }, false);
+    s.editor.go(Place { paragraph: last, at: 4 }, true);
+    s.editor.set_link("#first", "").unwrap();
+    s.editor.go(Place { paragraph: last, at: 2 }, false);
+    press(&mut s, f(11));
+    assert!(s.status().contains("PARAGRAPH=2/"), "{}", s.status());
+    for code in [KEY_HOME, KEY_END] { s.key(key(code, if code == KEY_END { MOD_SHIFT } else { 0 })); }
+    s.key(letter('c', MOD_CTRL));
+    s.key(key(KEY_END, MOD_CTRL));
+    s.key(letter('v', MOD_CTRL));
+    let marks = |s: &Screen| s.editor.document.paragraphs.iter().map(|p| p.text().matches(OBJECT).count()).sum::<usize>();
+    assert_eq!(marks(&s), marks(&sample()));
+    // Cut and put elsewhere it is the same place; put there twice it is only once.
+    s.key(letter('u', MOD_CTRL));
+    for code in [KEY_HOME, KEY_END] { let to = place(&s, "The first part"); if code == KEY_HOME { s.editor.go(to, false); } s.key(key(code, if code == KEY_END { MOD_SHIFT } else { 0 })); }
+    s.key(letter('x', MOD_CTRL));
+    assert_eq!(marks(&s), marks(&sample()) - 2);
+    for _ in 0..2 { s.key(letter('v', MOD_CTRL)); assert_eq!(marks(&s), marks(&sample())); }
+    press(&mut s, f(4));
+    let again = same(&s);
+    assert!(again.source.text.contains("<text:a ") && again.source.text.contains("xlink:href=\"#first\""));
+    s.saved(Ok(1));
+    assert!(!s.editor.modified());
+}
+
+#[test]
+fn what_a_file_does_not_hold_is_told_of() {
+    // Another name with another end is a copy where it does not hold all of it; the document stays in its own file.
+    let mut s = sample();
+    let named = |s: &mut Screen, name: &str| { press(s, f(9)); press(s, KEY_ESC); s.key(key(f(4), MOD_SHIFT)); for _ in 0..60 { s.key(key(KEY_BACKSPACE, 0)); } typed(s, name); press(s, KEY_ENTER) };
+    s.editor.go(Place { paragraph: 2, at: 0 }, false);
+    typed(&mut s, "New ");
+    assert_eq!(named(&mut s, "b.md"), Outcome::Redraw);
+    let shown = draw(&mut s, 100, 30).0.join("\n");
+    for line in ["b.md has no place for:", "tracked changes", "headers and footers of pages", "fields, which become their words (2)", "comments", "frames", "sections, whose paragraphs stay"] { assert!(shown.contains(line), "{line}\n{shown}"); }
+    assert!(s.status().contains("DIALOG=LEFT"));
+    assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:b.md".into(), sure: false });
+    let text = std::str::from_utf8(s.bytes()).unwrap().to_string();
+    assert!(text.starts_with("---\nwrite: 1\n---\n\n{.title}\nA sample\n\n# The first part\n\nNew Words, "), "{text}");
+    assert!(text.contains("and a field: 1/2/26.") && !text.contains(OBJECT));
+    s.saved(Ok(text.len()));
+    assert!(s.status().ends_with(&format!("FILE=ram:a.odt SAID=A copy in b.md: {} bytes. The document itself is in a.odt", text.len())), "{}", s.status());
+    assert!(s.editor.modified());
+    // What follows a copy still asks for the document itself.
+    press(&mut s, f(10));
+    assert!(s.status().contains("DIALOG=UNSAVED"));
+    press(&mut s, KEY_ESC);
+    // Kinds of files that are not written.
+    for (name, why) in [("c.docx", "write saves .md and .odt files"), ("c.html", "a web page is made with")] { assert_eq!(named(&mut s, name), Outcome::Redraw); has(&mut s, why); press(&mut s, KEY_ESC); }
+    // A Markdown file goes whole into an .odt file, which is the document's from then on.
+    let mut s = open("# H\n\n- one\n- *two*\n\n| a | b |\n|---|---|\n| c | d |\n");
+    assert_eq!(named(&mut s, "b.odt"), Outcome::Save { path: "ram:b.odt".into(), sure: false });
+    s.now = Some(((2026, 12, 25), 3600));
+    let whole = |s: &Screen| { let again = files::read(s.bytes()).unwrap().0; assert!(again.source.format == Format::Odt && again.same(&s.editor.document), "{:?}", again.differs(&s.editor.document)); };
+    whole(&s);
+    s.saved(Ok(5000));
+    assert!(s.status().ends_with("FILE=ram:b.odt SAID=Saved 5000 bytes"), "{}", s.status());
+    // What such a file has no place for is asked about once for each kind.
+    s.key(key(KEY_END, MOD_CTRL));
+    s.editor.paste(&files::read(b"```rust\nfn a() {}\n```\n").unwrap().0).unwrap();
+    assert_eq!(press(&mut s, f(4)), Outcome::Redraw);
+    has(&mut s, "the languages of programs' texts");
+    press(&mut s, KEY_ESC);
+    assert!(!s.waits());
+    press(&mut s, f(4));
+    assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:b.odt".into(), sure: true });
+    s.saved(Ok(5000));
+    typed(&mut s, "x");
+    assert_eq!(press(&mut s, f(4)), Outcome::Save { path: "ram:b.odt".into(), sure: true });
+    s.saved(Ok(5000));
+    s.key(key(KEY_HOME, MOD_CTRL));
+    s.editor.paste(&files::read(b"<div>\n").unwrap().0).unwrap();
+    press(&mut s, f(4));
+    has(&mut s, "blocks of HTML, which become a program's text");
+    press(&mut s, KEY_RIGHT);
+    press(&mut s, KEY_ENTER);
+    assert!(s.status().contains("DIALOG=SAVEAS"));
+    // A template gets a name of its own, and a new file its kind by its name.
+    let mut s = Screen::new(Document::default());
+    s.root = "ram:".into();
+    opens(&mut s, SAMPLE, "ram:t.ott");
+    assert_eq!(press(&mut s, f(4)), Outcome::Redraw);
+    assert!(s.status().contains("DIALOG=SAVEAS"));
+    assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:t.odt".into(), sure: false });
+    s.saved(Ok(5));
+    assert!(s.status().contains("FILE=ram:t.odt"));
+    let kinds = ["a.odt", "A.ODT", "a.md", "a", "notes.txt", "x.y"].map(|name| files::kind_of(name).unwrap());
+    assert_eq!(kinds, [Format::Odt, Format::Odt, Format::Markdown, Format::Markdown, Format::Markdown, Format::Markdown]);
+    // Other archives are named, and none of them ends the program.
+    let archive = |name: &str| { let mut out = deflate::Archive::new(None); out.file(name, true); out.write(b"<a/>"); out.finish() };
+    assert_eq!(files::read(&archive("word/document.xml")).err().unwrap(), "this is a .docx file: `read` shows those");
+    assert_eq!(files::read(&archive("other")).err().unwrap(), "this is an archive and no .odt file");
+    assert_eq!(files::read(b"PK\x03\x04 broken").err().unwrap(), "this is an archive that is not whole");
+}
+
 struct Dice(u64);
 impl Dice {
     fn roll(&mut self, sides: usize) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0 >> 11) as usize % sides }
@@ -895,15 +1041,17 @@ impl Dice {
 fn any_keys_on_any_screen() {
     let rounds = std::env::var("MIND_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(400);
     let first = std::env::var("MIND_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
+    // Each step is written into an .odt file only when the seed is named: it takes long.
+    let each = if std::env::var("MIND_SEED").is_ok() { 1 } else { 15 };
     for seed in first..first + rounds {
         let mut dice = Dice((seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let mut s = open(*dice.one(&[LETTER, "", "a\n\nb"]));
+        let mut s = match dice.roll(5) { 0 | 1 => sample(), 2 => open(""), 3 => open("a\n\nb"), _ => open(LETTER) };
         // Now and then the program is killed, and another one opens the file.
         let (mut own, mut now, mut writer) = (Disk::default(), 0, 1);
         s.keeps_as(writer);
         let mut size = (80, 25);
         let mut log: Vec<String> = Vec::new();
-        for _ in 0..150 {
+        for step in 0..150 {
             if dice.roll(12) == 0 { size = (1 + dice.roll(120), 1 + dice.roll(50)); }
             let was = log.len();
             let outcome = match dice.roll(14) {
@@ -932,8 +1080,7 @@ fn any_keys_on_any_screen() {
                 log.push("killed".into());
                 writer += 1;
                 own.open = None;
-                let text = if dice.roll(2) == 0 { LETTER } else { "other" };
-                s = run(text, *dice.one(&["", "ram:a.md"]), writer);
+                s = match dice.roll(4) { 0 | 1 => { let mut s = sample(); s.keeps_as(writer); s } 2 => run(LETTER, "ram:a.md", writer), _ => run("other", *dice.one(&["", "ram:a.md"]), writer) };
                 keep(&mut s, now, &mut own);
             }
             assert!(log.len() > was);
@@ -944,6 +1091,7 @@ fn any_keys_on_any_screen() {
             // Where nothing lies over the page and it goes along, the cursor is seen.
             if s.view.follow && !s.waits() && !s.menu.open && !s.status().contains("DIALOG=") && size.1 > 4 && size.0 > 12 && cursor.is_none() { tell("the cursor is not seen", &s); }
             if writing::write(&s.editor.document).lost.is_some() { tell("something is lost", &s); }
+            if step % each == 0 && files::written(&s.editor.document, Format::Odt, None).unwrap().lost.is_some() { tell("something is lost in an .odt file", &s); }
         }
         while s.editor.undo(false) {}
         draw(&mut s, size.0, size.1);

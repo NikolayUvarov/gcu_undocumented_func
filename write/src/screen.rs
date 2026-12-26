@@ -4,7 +4,7 @@ use crate::clip;
 use crate::containers::List;
 use crate::doc::*;
 use crate::editing::{Done, Editor, Place};
-use crate::files::name_of;
+use crate::files::{self, name_of, When};
 use crate::find::{self, Query};
 use crate::rows::{self, INKS, NOWHERE};
 use crate::settled;
@@ -12,12 +12,11 @@ use crate::tables::Cells;
 use crate::view::View;
 use crate::kept::Keeping;
 use crate::settings::Settings;
-use crate::{blocks, hypertext, writing};
+use crate::{blocks, hypertext, odt, writing};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use mind::abi::{KEY_ENTER, KEY_F1, MOD_CTRL, MOD_SHIFT, POINTER_LEFT};
-use mind::charset::Charset;
 use mind::chooser::{join, parent, same, Chooser, Chosen, Entry};
 use mind::form::{Form, Told};
 use mind::keys::{self, Code, Key};
@@ -40,7 +39,7 @@ pub(crate) enum Then { Stay, Quit, New, Open(String) }
 
 /// The file the document is in.
 #[derive(Clone, Debug, Default)]
-pub struct File { pub path: String, pub read_only: bool, /** How it was when it was read or written; none: not asked yet. */ pub stamp: Option<Stamp> }
+pub struct File { pub path: String, pub format: Format, pub read_only: bool, /** How it was when it was read or written; none: not asked yet. */ pub stamp: Option<Stamp> }
 
 const TITLES: [&str; 7] = ["File", "Edit", "Insert", "Words", "Paragraph", "Table", "View"];
 const FILE: [&str; 7] = ["New  Ctrl+N", "Open  F3", "Save  F4", "Save as  Shift+F4", "A copy as a web page", "Not saved last time", "Quit  F10"];
@@ -69,9 +68,9 @@ const HELP: [&str; 20] = [
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
     "The mouse: a press puts the cursor, a drag selects, one more press on the same",
     "place takes the word, then the paragraph; a press on a box ticks it",
-    "The file is Markdown. What Markdown has no signs for (underlined, colours,",
-    "a page's beginning, joined cells) is written in signs of write's own",
-    "",
+    "Files are .odt, as LibreOffice has them, or Markdown, .md. What Markdown has no",
+    "signs for (underlined, colours, joined cells) is written in write's own signs.",
+    "What is grey in an .odt file is kept as it is; F9, View, About says what it is",
     "Esc closes this.",
 ];
 const KINDS: [(&str, Kind); 9] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Code, line by line", Kind::Code)];
@@ -83,7 +82,7 @@ const ALIGNS: [Align; 5] = [Align::Own, Align::Left, Align::Centre, Align::Right
 pub(crate) enum Asked { SaveAs, WebPage, Link, Image, Table, Looks, Info, Find, Replace }
 pub(crate) enum Dialog { Help, Form(Asked, Form), Kinds(ListState), /** The headings that hold what was typed. */ Heads(Vec<(u8, String, usize)>, ListState), Choose(Chooser),
     /** What was not saved, and the button chosen; all there is of it (258-APP-0340). */ Kept(Offer, usize), NotSaved(Vec<Offer>, ListState), /** Another program changed this file since. */ Changed(String, usize),
-    /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
+    /** The document has changed: save it, not, or stay. */ Unsaved(usize), /** This path is there already. */ Over(String, usize), /** This paragraph is not in the file as it is here. */ Lost(String, bool, usize, usize), /** What the file has no place for. */ Left(String, bool, Left, usize), /** A few lines to be read. */ Told(&'static str, Vec<String>) }
 
 /// A replacement that asks at each place; the match is selected.
 struct Asking { regex: Regex, with: Replacement, done: usize, button: usize, /** Where it ends, in bytes from the end of the paragraph there. */ last: Option<(usize, usize)> }
@@ -111,9 +110,13 @@ pub struct Screen {
     query: Query,
     with: String,
     then: Then,
-    // The path the document is being written to, and whether as a web page, which is not its own file.
-    saving: Option<(String, bool)>,
-    written: String,
+    saving: Option<Saving>,
+    written: Vec<u8>,
+    // What the file has no place for, to be asked about, and what it was agreed to.
+    leaves: Left,
+    agreed: Vec<String>,
+    /// The time files are written with.
+    pub now: When,
     pub settings: Settings,
     pub(crate) keeping: Keeping,
     pub modifiers: u8,
@@ -128,6 +131,9 @@ pub struct Screen {
     foot: Buttons,
 }
 
+/// Where the document is being written to.
+struct Saving { path: String, /** None: as a web page. */ format: Option<Format>, /** It is no file of the document's own. */ copy: bool }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum How { Looks, Words, Markdown }
 
@@ -139,7 +145,7 @@ impl Screen {
     pub fn new(document: Document) -> Self {
         let editor = Editor::new(document);
         let view = View::new(&editor.document, &INKS[0]);
-        Self { view, editor, file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: String::new(), settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
+        Self { view, editor, file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: Vec::new(), leaves: Left::new(), agreed: Vec::new(), now: None, settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
     }
 
     pub(crate) fn say(&mut self, good: bool, what: impl Into<String>) { self.notice = Some((good, what.into())); }
@@ -161,6 +167,7 @@ impl Screen {
             Kind::Rule => String::from("Line across the page"),
             Kind::Html => String::from("HTML, kept as it is"),
             Kind::Matter => String::from("What the file says of itself, kept as it is"),
+            Kind::Kept => String::from("Kept as the file has it"),
         }
     }
     // What the paragraph here is, and what it stands in.
@@ -193,7 +200,13 @@ impl Screen {
         if let Some(colour) = look.behind { all.push(format!("on {}", colour_name(colour))); }
         if let Some((id, ..)) = self.editor.link() { if let Some(Thing::Link { to, .. }) = self.editor.document.get(id) { all.push(if log { String::from("link") } else { format!("link to {}", single(to)) }); } }
         if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, .. }) = self.editor.document.get(id) { all.push(if *width > 0 { format!("picture {} of {width}%", single(from)) } else { format!("picture {}", single(from)) }); } }
+        if let Some(kept) = self.kept_here() { all.push(if log || kept.words.is_empty() { kept.what.clone() } else { format!("{}: {}", kept.what, single(&kept.words)) }); }
         all.join(", ")
+    }
+    // What the file has here and nothing changes: at the cursor, or before it.
+    fn kept_here(&self) -> Option<&Kept> {
+        let (rich, at) = (&self.editor.here().rich, self.editor.cursor().at);
+        [Some(at), at.checked_sub(OBJECT.len_utf8())].into_iter().flatten().filter(|&at| rich.text.get(at..).is_some_and(|text| text.starts_with(OBJECT))).find_map(|at| if let Some(Thing::Kept(kept)) = self.editor.document.get(rich.look(at).object) { Some(kept) } else { None })
     }
 
     /// What is going on, in a line, for the log: places and sizes, and none of the document's words.
@@ -208,7 +221,7 @@ impl Screen {
         out += &format!(" UNDO={}/{}{}", done, undone, if self.editor.modified() { " CHANGED" } else { "" });
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
         if self.menu.open { out += &format!(" MENU={}", ITEMS[self.menu.menu][self.menu.item]); }
-        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED" }; }
+        if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Left(..) => " DIALOG=LEFT", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED" }; }
         if self.asking.is_some() { out += " DIALOG=REPLACE"; }
         if let Some((good, notice)) = &self.notice { out += &format!(" {}={}", if *good { "SAID" } else { "WRONG" }, notice); }
         out
@@ -222,7 +235,8 @@ impl Screen {
         if cut { let done = self.editor.erase(true, false); if done.is_err() { return self.told(done); } self.view.follow = true; }
         let fits = text.len() <= crate::CLIPBOARD;
         self.say(true, format!("{}{}", if cut { "Cut" } else if markdown { "Copied as Markdown" } else { "Copied" }, if self.system && !fits { "; too much for the clipboard, so here only" } else { "" }));
-        self.clip = Some(taken);
+        // Copied, a place's name would be there twice.
+        self.clip = Some(if cut { taken } else { taken.unmarked() });
         self.clip_text = fits.then(|| text.clone());
         if self.system && fits { Outcome::Copy(text) } else { Outcome::Redraw }
     }
@@ -241,6 +255,7 @@ impl Screen {
         let Some(clip) = clip else { return self.say(false, "Nothing was copied") };
         // Into a program's text or one word after another it goes as it is.
         let done = self.editor.paste(&clip);
+        if own && done.is_ok() { self.clip = self.clip.take().map(Document::unmarked); }
         self.told(done);
     }
 
@@ -392,7 +407,7 @@ impl Screen {
     }
 
     fn count(&mut self) {
-        let count = |document: &Document| document.paragraphs.iter().filter(|p| !matches!(p.kind, Kind::Html | Kind::Matter)).fold((0, 0, 0), |(paragraphs, words, chars), p| { let (w, c) = rows::counted(p.text()); (paragraphs + usize::from(c > 0), words + w, chars + c) });
+        let count = |document: &Document| document.paragraphs.iter().filter(|p| !matches!(p.kind, Kind::Html | Kind::Matter | Kind::Kept)).fold((0, 0, 0), |(paragraphs, words, chars), p| { let (w, c) = rows::counted(p.text()); (paragraphs + usize::from(c > 0), words + w, chars + c) });
         let (paragraphs, words, chars) = count(&self.editor.document);
         let mut lines = alloc::vec![format!("The document: {words} words, {chars} characters, {paragraphs} paragraphs")];
         if let Some(taken) = self.editor.taken() { let (paragraphs, words, chars) = count(&taken); lines.push(format!("Selected: {words} words, {chars} characters, {paragraphs} paragraphs")); }
@@ -413,10 +428,16 @@ impl Screen {
         let Some(Thing::Link { to, .. }) = self.editor.link().and_then(|(id, ..)| self.editor.document.get(id)).cloned() else { self.say(false, "There is no link or note here"); return Outcome::Redraw };
         let (file, part) = to.split_once('#').map_or((to.as_str(), ""), |(file, part)| (file, part));
         if file.is_empty() {
-            let wanted = part.to_lowercase();
-            return match rows::outline(&self.editor.document).into_iter().find(|(_, words, _)| rows::slug(words) == wanted) { Some((.., paragraph)) => self.go(Place { paragraph, at: 0 }, false), None => { self.say(false, "There is no such heading here"); Outcome::Redraw } };
+            // A name the file gives a place, or the words of a heading.
+            let named = format!(" text:name=\"{}\"", odt::package::escaped(part));
+            let place = self.editor.document.paragraphs.iter().enumerate().find_map(|(paragraph, p)| p.rich.spans().find(|(_, look)| matches!(self.editor.document.get(look.object), Some(Thing::Kept(kept)) if kept.what == "place" && kept.file.contains(&named))).map(|(range, _)| Place { paragraph, at: range.start }));
+            if let Some(place) = place { return self.go(place, false); }
+            // LibreOffice's own way to name a heading: its number and its words.
+            let part = part.replace("%20", " ");
+            let wanted = part.strip_suffix("|outline").map_or_else(|| part.to_lowercase(), |words| slug(words.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')));
+            return match rows::outline(&self.editor.document).into_iter().find(|(_, words, _)| slug(words) == wanted) { Some((.., paragraph)) => self.go(Place { paragraph, at: 0 }, false), None => { self.say(false, "There is no such heading here"); Outcome::Redraw } };
         }
-        if !file.contains(':') && [".md", ".markdown", ".txt"].iter().any(|end| file.to_lowercase().ends_with(end)) {
+        if !file.contains(':') && [".md", ".markdown", ".txt", ".odt"].iter().any(|end| file.to_lowercase().ends_with(end)) {
             let path = path::resolve(parent(&self.file.path), &file.replace("%20", " "));
             return self.then(Then::Open(path));
         }
@@ -428,7 +449,7 @@ impl Screen {
         let editor = &self.editor;
         let own = |end: &str| { let path = &self.file.path; if path.is_empty() { join(&self.root, &format!("document{end}")) } else { let from = path.len() - name_of(path).len(); format!("{}{end}", path[from..].rfind('.').filter(|&at| at > 0).map_or(path.as_str(), |at| &path[..from + at])) } };
         let form = match asked {
-            Asked::SaveAs => Form::new("Save as").text("The file, .md:", &if self.file.path.is_empty() { own(".md") } else { self.file.path.clone() }),
+            Asked::SaveAs => Form::new("Save as").text("The file, .odt or .md:", &if self.file.path.is_empty() { own(".md") } else if files::template(&self.file.path) { own(".odt") } else { self.file.path.clone() }),
             Asked::WebPage => Form::new("A copy as a web page").text("The file, .html:", &own(".html")),
             Asked::Link => {
                 let (to, title) = editor.link().and_then(|(id, ..)| match editor.document.get(id) { Some(Thing::Link { to, title }) => Some((to.clone(), title.clone())), _ => None }).unwrap_or_default();
@@ -532,17 +553,32 @@ impl Screen {
         Outcome::Redraw
     }
 
+    // Whether there is no file that it can be saved to without a name.
+    fn without_file(&self) -> bool { self.file.path.is_empty() || self.file.read_only || files::template(&self.file.path) }
     fn save(&mut self) -> Outcome {
-        if self.file.path.is_empty() || self.file.read_only { return self.ask(Asked::SaveAs); }
-        self.save_to(self.file.path.clone(), false, true)
+        if self.without_file() { return self.ask(Asked::SaveAs); }
+        self.save_to(self.file.path.clone(), Some(self.file.format), true)
     }
-    fn save_to(&mut self, path: String, page: bool, sure: bool) -> Outcome {
-        self.saving = Some((path.clone(), page));
-        if page { self.written = hypertext::page(&self.editor.document, name_of(&path)); return Outcome::Save { path, sure }; }
-        let written = writing::write(&self.editor.document);
-        self.written = written.text;
+    // A file of another name that does not hold all of the document is a copy: the document stays with its own.
+    fn save_to(&mut self, path: String, format: Option<Format>, sure: bool) -> Outcome {
+        self.leaves = Left::new();
+        let Some(as_file) = format else {
+            self.written = hypertext::page(&self.editor.document, name_of(&path)).into_bytes();
+            self.saving = Some(Saving { path: path.clone(), format, copy: true });
+            return Outcome::Save { path, sure };
+        };
+        let written = match files::written(&self.editor.document, as_file, self.now) { Ok(written) => written, Err(why) => { self.gives_up(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; } };
+        self.saving = Some(Saving { path: path.clone(), format, copy: !sure && !self.without_file() && !written.left.is_empty() });
+        (self.written, self.leaves) = (written.bytes, written.left);
+        if sure { let agreed = &self.agreed; self.leaves.retain(|(what, _)| !agreed.contains(what)); }
         if let Some(lost) = written.lost { self.dialog = Some(Dialog::Lost(path, sure, lost, 1)); return Outcome::Redraw; }
-        Outcome::Save { path, sure }
+        self.offered(path, sure)
+    }
+    // It is written once it was agreed to what the file has no place for.
+    fn offered(&mut self, path: String, sure: bool) -> Outcome {
+        if self.leaves.is_empty() { return Outcome::Save { path, sure }; }
+        self.dialog = Some(Dialog::Left(path, sure, core::mem::take(&mut self.leaves), 0));
+        Outcome::Redraw
     }
     // The name typed for the file.
     fn save_as(&mut self, page: bool, mut form: Form) -> Outcome {
@@ -550,14 +586,21 @@ impl Screen {
         let dir = if self.file.path.is_empty() { &self.root } else { parent(&self.file.path) };
         let mut path = if typed.contains([':', '/']) { String::from(typed) } else { join(dir, typed) };
         let name = name_of(&path);
+        let odt = self.file.format == Format::Odt;
         if name.is_empty() { form.wrong = Some(String::from("the file needs a name")); self.dialog = Some(Dialog::Form(if page { Asked::WebPage } else { Asked::SaveAs }, form)); return Outcome::Redraw; }
-        if !name.contains('.') { path.push_str(if page { ".html" } else { ".md" }); }
+        if !name.contains('.') { path.push_str(if page { ".html" } else if odt { ".odt" } else { ".md" }); }
         let own = !self.file.path.is_empty() && same(&path, &self.file.path);
         if page && own { form.wrong = Some(String::from("the document itself is in that file")); self.dialog = Some(Dialog::Form(Asked::WebPage, form)); return Outcome::Redraw; }
-        self.save_to(path, page, own)
+        // Under a wrong name it is still what it is.
+        let format = if own && !files::template(&path) { Ok(self.file.format) } else { files::kind_of(&path) };
+        match format {
+            _ if page => self.save_to(path, None, false),
+            Ok(format) => self.save_to(path, Some(format), own),
+            Err(why) => { form.wrong = Some(String::from(why)); self.dialog = Some(Dialog::Form(Asked::SaveAs, form)); Outcome::Redraw }
+        }
     }
     /// What is written for [`Outcome::Save`].
-    pub fn bytes(&self) -> &[u8] { self.written.as_bytes() }
+    pub fn bytes(&self) -> &[u8] { &self.written }
     /// There is such a file already, and it was not said that it may go.
     pub fn exists(&mut self, path: String) { self.dialog = Some(Dialog::Over(path, 1)); }
     /// Whether the file `path`, as it is `now` on the disk, is asked about before it is written over: it is another one, or
@@ -575,15 +618,20 @@ impl Screen {
     /// The file was written, or not.
     pub fn saved(&mut self, result: Result<usize, String>) -> Outcome {
         let then = core::mem::replace(&mut self.then, Then::Stay);
-        self.written = String::new();
-        let Some((path, page)) = self.saving.take() else { return Outcome::Redraw };
+        self.written = Vec::new();
+        let Some(Saving { path, format, copy }) = self.saving.take() else { return Outcome::Redraw };
         let bytes = match result { Ok(bytes) => bytes, Err(why) => { self.takes_nothing(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; } };
-        if page { self.say(true, format!("A copy in {}: {bytes} bytes", name_of(&path))); return self.go_on(then); }
+        let Some(format) = format.filter(|_| !copy) else {
+            let own = match format { None => String::new(), Some(_) => format!(". The document itself is in {}", self.title()) };
+            self.say(true, format!("A copy in {}: {bytes} bytes{own}", name_of(&path)));
+            // What was to follow waits for the document itself.
+            return if let Then::Stay = then { Outcome::Redraw } else { self.then(then) };
+        };
         self.editor.is_saved();
-        self.file = File { path, read_only: false, stamp: None };
+        self.file = File { path, format, read_only: false, stamp: None };
         let document = &self.editor.document;
         // The first time its file gets signs that only this program knows.
-        let own = !document.source.own && settled::own(document);
+        let own = format == Format::Markdown && !document.source.own && settled::own(document);
         self.say(true, format!("Saved {bytes} bytes{}", if own { ", with write's own signs for what Markdown has none for" } else { "" }));
         self.editor.document.source.own |= own;
         self.go_on(then)
@@ -595,6 +643,9 @@ impl Screen {
     /// Another document is shown, with nothing to undo.
     pub fn opened(&mut self, document: Document, file: File, said: String) {
         self.editor = Editor::new(document);
+        // What only the file before it can say is nothing here.
+        self.clip = self.clip.take().map(|clip| clip.loosened(false));
+        self.agreed = Vec::new();
         self.view = View::new(&self.editor.document, self.view.inks);
         self.file = file;
         (self.dialog, self.notice, self.asking, self.then, self.saving, self.drag) = (None, None, None, Then::Stay, None, Drag::No);
@@ -603,8 +654,6 @@ impl Screen {
     }
     /// It could not be done, and why.
     pub fn refused(&mut self, why: String) { (self.dialog, self.then) = (None, Then::Stay); self.takes_without_file(); self.say(false, why); }
-    /// What is said of a file read in another encoding.
-    pub fn from_other(charset: Charset) -> String { format!("Read as {}; it is saved in UTF-8", charset.name()) }
 
     // --- Keys ---
 
@@ -729,15 +778,21 @@ impl Screen {
             },
             Some(Dialog::Over(path, mut selected)) => match buttons_key(key, &mut selected, 3) {
                 Some(Some(0)) => return Outcome::Save { path, sure: true },
-                Some(Some(1)) => { let page = self.saving.as_ref().is_some_and(|(_, page)| *page); return self.ask(if page { Asked::WebPage } else { Asked::SaveAs }); }
+                Some(Some(1)) => { let page = self.saving.as_ref().is_some_and(|saving| saving.format.is_none()); return self.ask(if page { Asked::WebPage } else { Asked::SaveAs }); }
                 Some(_) => self.gives_up(),
                 None => self.dialog = Some(Dialog::Over(path, selected)),
             },
             Some(Dialog::Lost(path, sure, lost, mut selected)) => match buttons_key(key, &mut selected, 3) {
-                Some(Some(0)) => return Outcome::Save { path, sure },
+                Some(Some(0)) => return self.offered(path, sure),
                 Some(Some(1)) => { self.gives_up(); return self.go(Place { paragraph: lost, at: 0 }, false); }
                 Some(_) => self.gives_up(),
                 None => self.dialog = Some(Dialog::Lost(path, sure, lost, selected)),
+            },
+            Some(Dialog::Left(path, sure, left, mut selected)) => match buttons_key(key, &mut selected, 3) {
+                Some(Some(0)) => { if self.saving.as_ref().is_some_and(|saving| !saving.copy) { self.agreed.extend(left.into_iter().map(|(what, _)| what)); } return Outcome::Save { path, sure }; }
+                Some(Some(1)) => return self.ask(Asked::SaveAs),
+                Some(_) => self.gives_up(),
+                None => self.dialog = Some(Dialog::Left(path, sure, left, selected)),
             },
         }
         Outcome::Redraw
@@ -810,7 +865,7 @@ impl Screen {
     fn dialog_pointer(&mut self, x: usize, y: usize, pressed: bool, wheel: i32) -> Outcome {
         let foot = self.foot;
         if pressed {
-            let key = match self.dialog.as_mut() { Some(Dialog::Unsaved(selected) | Dialog::Over(_, selected) | Dialog::Lost(.., selected) | Dialog::Kept(_, selected) | Dialog::Changed(_, selected)) => foot.choose(x, y, selected), Some(Dialog::Choose(_)) | None => None, Some(_) => foot.answer(x, y) };
+            let key = match self.dialog.as_mut() { Some(Dialog::Unsaved(selected) | Dialog::Over(_, selected) | Dialog::Lost(.., selected) | Dialog::Left(.., selected) | Dialog::Kept(_, selected) | Dialog::Changed(_, selected)) => foot.choose(x, y, selected), Some(Dialog::Choose(_)) | None => None, Some(_) => foot.answer(x, y) };
             if let Some(key) = key { return self.dialog_key(key); }
         }
         let rows = self.list;
@@ -975,6 +1030,17 @@ impl Screen {
             Dialog::Changed(path, selected) => { self.foot = message(grid, "The file is another one now", &[&format!("Another program changed {} since it was read here.", name_of(path)), "Write over it?"], &["Write over it", "Another name", "Cancel"], *selected, theme); None }
             Dialog::Unsaved(selected) => { self.foot = message(grid, "Not saved yet", &[&format!("{title} has changed. Save it?")], &["Save", "Don't save", "Cancel"], *selected, theme); None }
             Dialog::Over(path, selected) => { self.foot = message(grid, "There is such a file", &[&format!("{} is there already", name_of(path)), "Write over it?"], &["Write over it", "Another name", "Cancel"], *selected, theme); None }
+            Dialog::Left(path, _, left, selected) => {
+                let left = files::in_words(left);
+                let shown = rows(left.len(), 12);
+                let head = format!("{} has no place for:", name_of(path));
+                let more = if left.len() > shown { format!("and {} more", left.len() - shown + 1) } else { String::new() };
+                let mut lines: Vec<&str> = alloc::vec![&head];
+                lines.extend(left.iter().take(if more.is_empty() { shown } else { shown - 1 }).map(String::as_str));
+                if !more.is_empty() { lines.push(&more); }
+                self.foot = message(grid, "Not all of it goes into the file", &lines, &["Save it so", "Another name", "Cancel"], *selected, theme);
+                None
+            }
             Dialog::Lost(_, _, nth, selected) => { self.foot = message(grid, "Not all of it can be saved", &[&format!("Paragraph {} would be read otherwise than it is here:", *nth + 1), &lost], &["Save anyway", "Go there", "Cancel"], *selected, theme); None }
         }
     }

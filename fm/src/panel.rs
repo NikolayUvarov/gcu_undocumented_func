@@ -43,6 +43,8 @@ impl Entry {
     }
     /// A table `calc` opens (259-APP-0291, 259-APP-0297).
     pub fn is_table(&self) -> bool { !self.dir && ["ods", "xlsx", "xlsm", "xltx", "xltm", "csv", "tsv"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
+    /// A document `write` opens (258-APP-0341); a `.md` file is as often a program's, and is viewed here.
+    pub fn is_document(&self) -> bool { !self.dir && ["odt", "ott"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
     /// A picture or a video `gallery` shows (267-APP-0281, 267-APP-0283; `gallery/src/names.rs` has the same names).
     pub fn is_picture(&self) -> bool { !self.dir && ["jpg", "jpeg", "png", "bmp", "avi"].iter().any(|kind| self.extension().eq_ignore_ascii_case(kind)) }
 }

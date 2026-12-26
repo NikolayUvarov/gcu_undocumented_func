@@ -2,7 +2,7 @@
 //! put into another one; the system's clipboard gets its words.
 use crate::containers::{adopted, List};
 use crate::doc::*;
-use crate::editing::{weight, Done, Editor, Place, Selected, ROOM};
+use crate::editing::{fixed, weight, Done, Editor, Place, Selected, ROOM};
 use crate::tables::filled;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -38,7 +38,8 @@ pub fn words(document: &Document, paragraph: &Paragraph) -> String {
         match document.get(look.object) {
             Some(Thing::Image { words, .. }) => out.push_str(words),
             Some(Thing::Note(name)) => out += &format!("[{name}]"),
-            Some(Thing::Tag(_)) => {}
+            Some(Thing::Kept(kept)) if kept.stands == Stands::Words => out.push_str(&kept.words),
+            Some(Thing::Tag(_) | Thing::Kept(_)) => {}
             _ => out.extend(paragraph.rich.text[range].chars().map(|c| match c { HARD => '\n', SOFT => ' ', c => c })),
         }
     }
@@ -66,10 +67,10 @@ impl Editor {
             paragraph.within.drain(..common);
             (paragraph.origin, paragraph.page) = (None, paragraph.page && nth > 0);
             // Words out of a heading or a block are words.
-            if one && (part || !matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Code)) { *paragraph = Paragraph { rich: core::mem::take(&mut paragraph.rich), ..Paragraph::default() }; }
-            if part && matches!(paragraph.kind, Kind::Html | Kind::Matter) { *paragraph = Paragraph { rich: Rich::plain(&paragraph.rich.text), within: core::mem::take(&mut paragraph.within), ..Paragraph::default() }; }
+            if one && (part || !(fixed(paragraph) || paragraph.kind == Kind::Code)) { *paragraph = Paragraph { rich: core::mem::take(&mut paragraph.rich), ..Paragraph::default() }; }
+            if part && fixed(paragraph) { *paragraph = Paragraph { rich: Rich::plain(&paragraph.rich.text), within: core::mem::take(&mut paragraph.within), ..Paragraph::default() }; }
         }
-        Some(Document { paragraphs: filled(paragraphs, 0), things: self.document.things.clone(), last: self.document.last, ..Document::default() })
+        Some(Document { paragraphs: filled(paragraphs, 0), things: self.document.things.clone(), last: self.document.last, containers: self.document.containers.clone(), originals: self.document.originals.clone(), ..Document::default() })
     }
 
     /// A copy put in at the cursor, in the place of what is selected.
@@ -90,19 +91,22 @@ impl Editor {
             let mut rich = Rich::default();
             for (range, look) in paragraph.rich.spans() {
                 let mut look = look;
-                for id in [&mut look.link, &mut look.object] {
+                for id in [&mut look.link, &mut look.object, &mut look.face] {
                     let Some(thing) = clip.get(*id) else { *id = 0; continue };
                     let document = &mut self.document;
                     *id = *things.entry(*id).or_insert_with(|| match thing {
                         // A note's mark leads to the note of its name, if there is one here.
                         Thing::Note(_) => document.things.iter().position(|other| other == thing).map(|at| at as Id + 1).filter(|&id| document.paragraphs.iter().any(|p| p.within.first() == Some(&Frame::Note(id)))).unwrap_or(0),
-                        _ => document.things.iter().rposition(|other| other == thing).map_or_else(|| document.thing(thing.clone()), |at| at as Id + 1),
+                        _ => document.things.iter().rposition(|other| other == thing).map_or_else(|| { let new = document.thing(thing.clone()); if let Some(said) = clip.originals.get(id) { document.originals.insert(new, said.clone()); } new }, |at| at as Id + 1),
                     });
                 }
                 if look.object == 0 && paragraph.rich.text[range.clone()].contains(OBJECT) { continue; }
                 rich.push(&paragraph.rich.text[range], look);
             }
             paragraph.rich = rich;
+            let mut style = |id: Id| clip.get(id).map_or(0, |thing| *things.entry(id).or_insert_with(|| self.document.things.iter().rposition(|other| other == thing).map_or_else(|| self.document.thing(thing.clone()), |at| at as Id + 1)));
+            paragraph.face = style(paragraph.face);
+            for frame in &mut paragraph.within { if let Frame::Cell(cell) = frame { cell.face = style(cell.face); } }
             let mut number = |id: Id| *ids.entry(id).or_insert_with(|| self.document.number());
             // A note is not copied as one: its words are.
             paragraph.within.retain(|frame| !matches!(frame, Frame::Note(_)));
@@ -110,6 +114,7 @@ impl Editor {
                 match frame { Frame::Quote(id) => *id = number(*id), Frame::Item(item) => (item.list, item.item) = (number(item.list), number(item.item)), Frame::Cell(cell) => cell.table = number(cell.table), Frame::Note(_) => {} }
             }
         }
+        for (old, new) in ids { if let Some(said) = clip.containers.get(&old) { self.document.containers.insert(new, said.clone()); } }
         paragraphs
     }
 
@@ -117,7 +122,7 @@ impl Editor {
         let Place { paragraph: nth, at } = self.selected.cursor;
         let here = self.here().clone();
         let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page;
-        if matches!(here.kind, Kind::Html | Kind::Matter) { return Err("This is kept as the file has it"); }
+        if fixed(&here) { return Err("This is kept as the file has it"); }
         if here.kind == Kind::Code {
             let clip = Document { paragraphs: by, things: self.document.things.clone(), ..Document::default() };
             let text = plain(&clip);
@@ -189,7 +194,7 @@ impl Editor {
             let Some((_, from, end)) = link else { return if selected.is_some() { self.looks(|look| look.link = 0) } else { Err("A link needs an address") } };
             return self.on(from, end, |look| look.link = 0);
         }
-        if self.here().raw() { return Err("A program's text has no links"); }
+        if self.here().raw() || fixed(self.here()) { return Err("A program's text has no links"); }
         let id = self.document.thing(Thing::Link { to: String::from(to), title: String::from(title.trim()) });
         if selected.is_some() { return self.looks(|look| look.link = id); }
         if let Some((_, from, end)) = link { return self.on(from, end, |look| look.link = id); }
@@ -220,8 +225,10 @@ impl Editor {
         let old = self.image();
         self.step(|editor| {
             let id = editor.document.thing(image);
-            if let Some((place, _)) = old {
+            if let Some((place, old)) = old {
                 let was = editor.selected;
+                // Its frame stays what the file has.
+                if let Some(said) = editor.document.originals.get(&old).cloned() { editor.document.originals.insert(id, said); }
                 let mut other = editor.document.paragraphs[place.paragraph].clone();
                 other.rich.dress(place.at..place.at + OBJECT.len_utf8(), |look| look.object = id);
                 editor.put(place.paragraph..place.paragraph + 1, alloc::vec![other]);
@@ -229,7 +236,7 @@ impl Editor {
                 return Ok(());
             }
             editor.erase_selected()?;
-            if editor.here().raw() || editor.here().kind == Kind::Rule { return Err("A picture stands in a text"); }
+            if editor.here().raw() || editor.here().kind == Kind::Rule || fixed(editor.here()) { return Err("A picture stands in a text"); }
             editor.object(id);
             Ok(())
         })

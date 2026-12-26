@@ -12537,7 +12537,7 @@ def write_check(vm):
     keys(b"\r", "FILE=data/note.md")
     assert "OPENED 1 PARAGRAPHS OF data/note.md" in vm.log
     keys(end + f11, "PARAGRAPH=1/12 AT=0/6 KIND=Heading 1 UNDO=0/0 FILE=data/letter.md")
-    keys(f3 + b"their.o\r", "WRONG=data/their.ods: this is an archive")
+    keys(f3 + b"their.o\r", "WRONG=data/their.ods: this is a workbook, which calc opens")
     # A copy as a web page, and the way out with a change that is not wanted.
     keys(f9 + down * 4 + b"\r\r", "FILE=data/letter.md SAID=A copy in letter.html: ")
     keys(b"x", "CHANGED")
@@ -12644,6 +12644,120 @@ def write_kept_check(args):
         rest = subprocess.run(["mdir", "-b", "-i", f"{image}@@{start * 512}", "::/system/own/write"], env=MTOOLS_ENV, capture_output=True, text=True).stdout.split()
         assert not [name for name in rest if name.endswith(".kept")], rest
     print("PASS: write's documents not saved (258-APP-0340): put back after the program was killed and after the machine went off, one whose file is out of reach offered in a new document, one without a name thrown away; night colours and the whole width kept; a file changed by another program asked about before it is written over", flush=True)
+
+
+def write_odt_check(args):
+    """258-APP-0341: `write` opens an OpenDocument text that LibreOffice wrote, read by a worker, changes a paragraph of it and
+    saves it with everything else as it was; what a Markdown copy has no place for is told first; and the reading of a large
+    file is stopped by Esc, and loses only itself when its worker is killed."""
+    theirs = (ROOT / "tests/data/write/libreoffice.odt").read_bytes()
+    before = zipfile.ZipFile(io.BytesIO(theirs))
+    count, old = 110_000, before.read("content.xml").decode()
+    def of(body):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as book:
+            book.writestr("mimetype", before.read("mimetype"), compress_type=zipfile.ZIP_STORED)
+            for name in ("styles.xml", "META-INF/manifest.xml"): book.writestr(name, before.read(name))
+            book.writestr("content.xml", old[:old.index("<text:h ")] + body + old[old.rindex("</office:text>"):])
+        return packed.getvalue()
+    large = of("".join(f'<text:p text:style-name="Text_20_body">a{n}</text:p>' for n in range(count)))
+    # Much to read, and little to show for it.
+    slow = of("<text:p>" + "<text:soft-page-break/>" * 1_400_000 + "slow</text:p>")
+    with tempfile.TemporaryDirectory(prefix="smoke-write-odt-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/their.odt": theirs, "data/large.odt": large, "data/slow.odt": slow})
+        right, down, home, end = b"\x1b[C", b"\x1b[B", b"\x1b[1;5H", b"\x1b[1;5F"
+        f3, f4, f10 = b"\x1bOR", b"\x1bOS", b"\x1b[21~"
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            said = keys(b"write data/their.odt\n", "[WRITE] READY ")
+            assert "PARAGRAPH=1/21 AT=0/8 KIND=Title UNDO=0/0 FILE=data/their.odt SAID=Kept, not shown: tracked changes" in said, said
+            time.sleep(.5)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("write: their.odt", " sample", "The first part", "bold ones", "a link", "[comment: ", "[section: Columns]", "The first in two columns.", "across two", "Said by somebody.", "The end, on page"):
+                assert any(canon(words) in line for line in screen), (words, screen)
+            # A word at the end of the second paragraph, and one bold.
+            keys(down + down + b"\x1b[F" + b" Ours \x02too", "PARAGRAPH=3/21 ")
+            assert "LOOK=bold " in status_line(vm, "LOOK=bold ")
+            # Markdown has no place for all of it, which is said before the copy; the document stays in its own file.
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"copy.md\r", "DIALOG=LEFT")
+            time.sleep(.3)
+            screen = screen_text(vm)
+            vm.serial(enter=False)
+            for words in ("copy.md has no place for:", "tracked changes", "headers and footers of pages", "comments"): assert any(canon(words) in line for line in screen), (words, screen)
+            keys(b"\r", "CHANGED FILE=data/their.odt SAID=A copy in copy.md: ")
+            assert "The document itself is in their.odt" in vm.log
+            keys(f4, "FILE=data/their.odt SAID=Saved ")
+            # A file that is long to read: stopped by Esc over the document, which stays. A fast machine may be done before.
+            def begun():
+                keys(f3, "DIALOG=OPEN")
+                line = keys(b"slow\r", "[WRITE] ", timeout=60)
+                while not re.match(r"\[WRITE\] (READING|OPENED)", line): line = status_line(vm, "[WRITE] ", timeout=60)
+                return "READING" in line
+            stopped, lost = None, False
+            if begun():
+                began = time.monotonic()
+                keys(b"\x1b", "FILE=data/their.odt WRONG=data/slow.odt: reading it was stopped", timeout=60)
+                stopped = time.monotonic() - began
+                # Its worker killed: that is said, and the document is there.
+                if begun():
+                    pid, worker = (int(re.findall(ask, vm.log)[-1]) for ask in (r"STARTED PID=(\d+) NAME=write", r"READING slow.odt FOR \d+ S BY PID=(\d+)"))
+                    assert pid != worker
+                    vm.send_bytes(b"\x1a")
+                    require(vm.expect("MIND> "), "MIND> ")
+                    lost = "KILLED PID=" in vm.command(f"kill {worker}", raw=True)
+                    told = ""
+                    for _ in range(60):
+                        told += vm.command(f"logs {pid}", raw=True)  # each line once
+                        if ("FILE=data/their.odt WRONG=data/slow.odt: its reader broke off: it is damaged, or too large" if lost else "PARAGRAPHS OF data/slow.odt") in told: break
+                        time.sleep(.5)
+                    else: raise AssertionError(told[-2000:])
+                    vm.send(f"fg {pid}\n", raw=True)
+                    status_line(vm, "FOREGROUND PID=")
+            keys(f3, "DIALOG=OPEN")
+            keys(b"large\r", f"[WRITE] OPENED {count + 1} PARAGRAPHS OF data/large.odt", timeout=120)
+            began = time.monotonic()
+            keys(end + b"!", f"PARAGRAPH={count + 1}/{count + 1} ")
+            keys(f4, "[WRITE] SAVED ", timeout=120)
+            saved = time.monotonic() - began
+            left(f10)
+            # A new one is written whole.
+            keys(b"write data/new.odt\n", "SAID=A new file")
+            keys(b"# Ours\r- one\r\r\rand \x02more", "PARAGRAPH=3/3 ")
+            keys(f4, "[WRITE] SAVED ")
+            left(f10)
+            shown = vm.command("cat data/copy.md").replace("\r", "")
+            assert "{.title}\nA sample\n\n# The first part\n" in shown and " Ours **too**" in shown, shown[:2000]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-odt.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        part = lambda name: zipfile.ZipFile(io.BytesIO(subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout))
+        after = part("their.odt")
+        assert after.testzip() is None and [(i.filename, i.compress_type) for i in after.infolist()][0] == ("mimetype", zipfile.ZIP_STORED), after.infolist()
+        for name in before.namelist():
+            if name.endswith("/") or name.startswith("Thumbnails/") or name in ("meta.xml", "content.xml", "META-INF/manifest.xml"): continue
+            assert after.read(name) == before.read(name), name
+        # One paragraph is another one, and what stands around it is byte for byte what it was.
+        old, new = (text[text.index("<office:text"):] for text in (old, after.read("content.xml").decode()))
+        head, tail = (next(at for at, (a, b) in enumerate(zip(*both)) if a != b) for both in ((old, new), (old[::-1], new[::-1])))
+        assert "The first part</" in new[:head].replace('<text:bookmark-end text:name="first"/>', "") and new[-tail:].count("In the middle<") == 1 and "Ours " in new[head:-tail] and len(new) - head - tail < 1500, new[head:-tail]
+        with zipfile.ZipFile(io.BytesIO(large)) as book: were = book.read("content.xml").decode()
+        assert part("large.odt").read("content.xml").decode() == were.replace(f"a{count - 1}<", f"a{count - 1}!<")
+        ours = part("new.odt")
+        text = ours.read("content.xml").decode()
+        assert ours.read("mimetype") == b"application/vnd.oasis.opendocument.text" and text.count("<text:list ") == 1 and ">Ours</text:h>" in text and ">more</text:span>" in text, text
+    print("PASS: write's OpenDocument texts (258-APP-0341): one of LibreOffice's opened by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, what a Markdown copy has no place for told first, a new one written; the reading of a long one "
+        + ("was over before it could be stopped" if stopped is None else f"stopped in {stopped:.1f} s" + (" and its killed worker told of" if lost else "") + ", with the document as it was") + f"; one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
 
 
 def edit_suite(args):
@@ -35511,6 +35625,7 @@ def main():
             edit_window_check(args)
             edit_power_check(args)
             write_kept_check(args)
+            write_odt_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)

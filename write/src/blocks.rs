@@ -563,7 +563,7 @@ impl<'a, 'b> Flat<'a, 'b> {
 
     fn add(&mut self, kind: Kind, rich: Rich, info: String, attributes: &Attributes) {
         let kind = if attributes.title && kind == Kind::Body { Kind::Title } else { kind };
-        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, info, origin: None });
+        self.document.paragraphs.push(Paragraph { kind, rich, within: self.within.clone(), align: attributes.align, page: attributes.page, info, origin: None, face: 0 });
     }
 
     fn inside(&mut self, frame: Frame, children: &[usize]) {
@@ -627,7 +627,7 @@ impl<'a, 'b> Flat<'a, 'b> {
                         let text = cells.get(column).copied().unwrap_or("");
                         let text = if text.contains("\\|") { text.replace("\\|", "|") } else { text.to_string() };
                         let rich = self.words(&text);
-                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align }));
+                        self.within.push(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down: 1, across: 1, head: nth == 0, align: *align, face: 0 }));
                         self.add(Kind::Body, rich, String::new(), &if (nth, column) == (0, 0) { node.attributes.clone() } else { Attributes::default() });
                         self.within.pop();
                     }
@@ -658,7 +658,7 @@ impl<'a, 'b> Flat<'a, 'b> {
                 let down = attributes.down.max(1).min((rows.len() - nth).min(u16::MAX as usize) as u16);
                 if taken.len() < column + across { taken.resize(column + across, 0); }
                 taken[column..column + across].fill(down);
-                self.inside(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align }), &self.nodes[cell].children);
+                self.inside(Frame::Cell(Cell { table, row: nth as u32, column: column as u16, down, across: across as u16, head, align: attributes.align, face: 0 }), &self.nodes[cell].children);
                 any = true;
                 column += across;
             }
