@@ -17,6 +17,64 @@ def trace():
     return lines + [otg.END]
 
 
+class Observer(unittest.TestCase):
+    boot = "mind-boot-12"
+    header = b"[   10.441] effector(36) EFFECTOR: BOOT ID mind-boot-12 (NATIVE CONTRACT 1.6)"
+    prefix = b"nvt_ts(31) [NVT_TS] PASSIVE GPIO61 "
+    window = b"WINDOW 30012 MS LOW 0 HIGH 277 OUTPUT 0 UNSTABLE 0 GAPS 0"
+    end = b"END 5781 MS LOW 40 HIGH 10 OUTPUT 0 UNSTABLE 0 GAPS 1"
+
+    def measure(self, *records):
+        return otg.observer(b"\n".join(self.header if row is None else
+                            b"[%5d.000] " % row[0] + self.prefix + row[1] for row in records), self.boot)
+
+    def test_quiet_window_and_bounded_output(self):
+        ring = b"\n".join((b"[    8.000] " + self.prefix + b"High (USB ROLE UNCHANGED)",
+                            self.header, b"[   14.000] shell(103) user input \xff",
+                            b"[   37.000] " + self.prefix + self.window))
+        result = otg.observer(ring, self.boot)
+        self.assertIn("8000 ms  High", result)
+        self.assertIn("high samples only", result)
+        self.assertIn("partial trace", result)
+        self.assertNotIn("user input", result)
+        self.assertIn("low samples only", self.measure(None, (37, self.window.replace(b"0 HIGH 277", b"277 HIGH 0"))))
+
+    def test_transition_and_inconclusive_last_interval(self):
+        result = self.measure(None, (37, self.window), (42, b"Low (USB ROLE UNCHANGED)"), (43, self.end))
+        self.assertIn("42000 ms  Low", result)
+        self.assertIn("gaps 1  inconclusive", result)
+        self.assertIn("END seen", result)
+        self.assertIn("mixed inputs", self.measure(None, (43, self.end[:-1] + b"0")))
+
+    def test_output_unstable_and_empty_do_not_report_stability(self):
+        for field in (b"OUTPUT", b"UNSTABLE"):
+            self.assertIn("inconclusive", self.measure(None, (37, self.window.replace(field+b" 0", field+b" 1"))))
+        self.assertIn("inconclusive", self.measure(None, (1207, b"END 1200000 MS LOW 0 HIGH 0 OUTPUT 0 UNSTABLE 0 GAPS 0")))
+
+    def test_wrong_boot_pid_or_time(self):
+        trace = b"\n".join((self.header, b"[   37.000] " + self.prefix + self.window))
+        for data in (trace.splitlines()[1], trace + b"\n" + self.header,
+                     trace.replace(b"12 (NATIVE", b"13 (NATIVE"),
+                     trace + b"\n[   49.000] " + self.header.split(b"] ")[1].replace(b"12 ", b"13 "),
+                     trace + b"\n[   43.000] " + self.prefix.replace(b"31", b"32") + self.end):
+            with self.assertRaises(ValueError):
+                otg.observer(data, self.boot)
+
+    def test_malformed_and_impossible_summaries(self):
+        for row in (self.window[:-1], self.window.replace(b"277", b"302"),
+                    self.window.replace(b"30012", b"29000"), self.window+b"1 extra",
+                    self.window.replace(b"277", b"0"), self.end[:-1] + b"51"):
+            with self.assertRaises(ValueError):
+                self.measure(None, (37, row))
+
+    def test_missing_summaries_and_repeated_data(self):
+        level = b"High (USB ROLE UNCHANGED)"
+        for rows in ((), ((11, level),), ((11, level), (12, level), (37, self.window)),
+                     ((37, self.window), (43, self.end), (44, level))):
+            with self.assertRaises(ValueError):
+                self.measure(None, *rows)
+
+
 class Passive(unittest.TestCase):
     def reject(self, lines):
         with self.assertRaises(ValueError):

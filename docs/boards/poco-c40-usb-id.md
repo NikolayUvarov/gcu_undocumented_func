@@ -131,3 +131,23 @@ release. With the explicit build guard at 977a1d3ce, the marker
 `PASSIVE GPIO61` is absent from both standard releases and present
 in both opt-in releases (aarch64-unknown-none-softfloat and
 x86_64-unknown-none). The traces in these tests are synthetic.
+
+### Reading the diagnostic ring on the host
+
+For the optional MIND observer, save one raw timestamped ring locally.
+Use its expected Effector boot ID from the live endpoint. Run
+`python3 -B tools/jr510_uboot/poco_otg.py observer "$PRIVATE_DIR/ring.log" --boot "$BOOT_ID"`.
+A loader countdown goes through the separate `monitor` subcommand.
+
+The output lists only uptime, debounced levels, counts and interval
+quality. Note the attachment times on the same clock. Compare a full
+interval with the port empty, one in each orientation on battery and
+one after removal. Record reconnecting the PC separately. A gap, output
+direction, unstable reading or an empty final interval makes that
+interval inconclusive. Single-level reports describe sampled values only.
+
+The tool checks the expected boot marker, observer PID, timestamps and
+the count bounds of [the sampler](../../nvt_ts/src/usb_id.rs). A missing
+marker or summary calls for another capture. END means the observer
+stopped. It does not certify that the ring retained all earlier records.
+The log cannot establish a USB role or authorize power.

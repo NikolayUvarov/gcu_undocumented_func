@@ -945,9 +945,10 @@ probe on the owner's RGFRUXM images.
 ```sh
 python3 -B tools/jr510_uboot/poco_otg.py board "$ROM/images" 6,14,17
 python3 -B tools/jr510_uboot/poco_otg.py monitor "$PRIVATE_DIR/passive.txt"
+python3 -B tools/jr510_uboot/poco_otg.py observer "$PRIVATE_DIR/ring.log" --boot "$BOOT_ID"
 ```
 
 The board check verifies both image hashes and applies all three overlays
 in a temporary directory. It reports how the stock PHY and charger manager
-refer to the ID input. Neither check switches the port or supplies power.
+refer to the ID input. No check switches the port or supplies power.
 For the monitor input and limits see [the board note](../../docs/boards/poco-c40-usb-id.md).
