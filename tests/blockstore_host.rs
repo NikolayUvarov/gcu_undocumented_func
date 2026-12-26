@@ -4536,3 +4536,101 @@ fn a_sector_with_one_byte_set_anywhere_is_not_blank() {
         }
     }
 }
+
+extern crate alloc;
+#[path = "../updater/src/kept.rs"]
+mod kept;
+
+// A directory can still name a blob after the store has rejected its damaged record (100005-UPD-0064).
+#[test]
+fn retained_payload_missing_after_a_mount() {
+    fn payload(store: &mut impl dag::Blocks, data: &[u8]) -> kept::Blob {
+        let mut builder = Box::new(dag::Builder::new());
+        builder.write(store, data).unwrap();
+        let (cid, size) = builder.finish(store).unwrap();
+        kept::Blob { cid, size, digest: sha256::digest(data) }
+    }
+    let release = |version| kept::Release {
+        keys_file: b"keys", channel: "stable", channel_file: b"channel", version,
+        arch: "aarch64", manifest: b"fixture", signature: &[7; 64],
+    };
+    for len in [100, dag::CHUNK * 3 + 123] {
+        for lost_again in [false, true] {
+            let mut medium = Memory::new(4096);
+            let mut buffer = Box::new([0u8; dag::CHUNK]);
+            let mut builder = Box::new(dag::Builder::new());
+            let input: Vec<_> = (0..len).map(|i| ((i * 17 + i / dag::CHUNK) % 251) as u8).collect();
+            let (at, damaged, good, previous, old, old_pin, new);
+            {
+                let mut room = Room::new(256);
+                let mut s = mount(&mut medium, &mut room).unwrap();
+                at = s.stats().used;
+                damaged = payload(&mut s, &input);
+                good = payload(&mut s, b"surviving");
+                let healthy = kept::put(&mut s, &mut builder, &release(127), &[good], &mut buffer).unwrap();
+                old = kept::put(&mut s, &mut builder, &release(128), &[damaged], &mut buffer).unwrap();
+                previous = s.pin(&healthy, OWNER).unwrap();
+                old_pin = s.pin(&old, OWNER).unwrap();
+            }
+            medium.flip(at, 100);
+            {
+                let mut room = Room::new(256);
+                let mut s = mount(&mut medium, &mut room).unwrap();
+                assert_eq!(s.stats().corrupt, 1);
+                let mut listed = Vec::new();
+                kept::blobs(&mut s, &old, &mut buffer, &mut 1000, |b| listed.push(b)).unwrap();
+                assert_eq!(listed, [damaged]);
+                listed.push(good);
+                let (mut attempts, mut reads) = (0, Vec::new());
+                new = kept::pin_with_retry(&mut s, &mut listed, true, |s, blobs| {
+                    attempts += 1;
+                    assert_eq!(s.pins(OWNER).count(), 2);
+                    let root = kept::put(s, &mut builder, &release(129), blobs, &mut buffer).unwrap();
+                    s.pin(&root, OWNER).map(|_| root)
+                }, |e| *e == Error::Incomplete, |s, i| {
+                    reads.push(i);
+                    // Model a second loss by returning the CID while its record remains absent.
+                    Ok(match i {
+                        0 if lost_again => damaged,
+                        0 => payload(s, &input),
+                        1 => payload(s, b"surviving"),
+                        _ => unreachable!(),
+                    })
+                });
+                assert_eq!(attempts, 2);
+                assert_eq!(reads, [0, 1]);
+                assert_eq!(listed, [damaged, good]);
+            }
+            let mut room = Room::new(256);
+            let mut s = mount(&mut medium, &mut room).unwrap();
+            assert!(s.pins(OWNER).any(|p| p.id == old_pin && p.root() == old));
+            let healthy = s.pins(OWNER).find(|p| p.id == previous).unwrap().root();
+            assert_eq!(s.pins(OWNER).count(), if lost_again { 2 } else { 3 });
+            for (root, version) in [(healthy, 127), (old, 128)].into_iter().chain(new.map(|root| (root, 129))) {
+                assert!(s.pins(OWNER).any(|p| p.root() == root));
+                assert_eq!(kept::version(&mut s, &root, "aarch64", &mut buffer), Ok(version));
+                let walk = s.walk(&root, |s, c| if s.has(c) { Ok(()) } else { Err(dag::Error::NotFound) });
+                if lost_again && root == old {
+                    assert_eq!(walk, Err(Error::Incomplete));
+                    continue;
+                }
+                walk.unwrap();
+                let mut found = Vec::new();
+                kept::blobs(&mut s, &root, &mut buffer, &mut 1000, |b| found.push(b)).unwrap();
+                assert_eq!(found.contains(&damaged), version != 127);
+                assert_eq!(found.contains(&good), version != 128);
+                for blob in found {
+                    let mut bytes = vec![0; blob.size as usize];
+                    let mut offset = 0;
+                    while offset < bytes.len() {
+                        let n = dag::read_at(&mut s, &blob.cid, offset as u64, &mut bytes[offset..], &mut buffer).unwrap();
+                        assert_ne!(n, 0);
+                        offset += n;
+                    }
+                    assert_eq!(sha256::digest(&bytes), blob.digest);
+                }
+            }
+            if lost_again { assert_eq!(new, Err(Error::Incomplete)); } else { new.unwrap(); }
+        }
+    }
+}
