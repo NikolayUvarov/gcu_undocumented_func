@@ -1,6 +1,6 @@
 # POCO C40 USB adapter detection
 
-2026-12-20 · frost, JR510, BOE bench · [100005-MOB-0074](../../issues/100005-MOB-0074-poco-otg.md) · MC-3.1, MC-12.1, MC-12.3
+2026-12-26 · frost, JR510, BOE bench · [100005-MOB-0074](../../issues/100005-MOB-0074-poco-otg.md) · MC-3.1, MC-12.1, MC-12.3
 
 **GPIO61 has yet to distinguish a passive adapter from an empty port on this handset.** On 17 December, loader `28484865a` selected the PC role with a mouse attached before power-up in either USB-C orientation. The operator saw no mouse light or input. The same adapter and mouse worked both ways on another Android handset. [MOB-0074](../../issues/100005-MOB-0074-poco-otg.md) also records a zero *before configuring the pad* in both PC and OTG runs. Neither observation identifies a reliable host signal. Keep source power off on ambiguous input.
 
@@ -37,9 +37,48 @@ Use the owner's local ROM for inspection only. Keep images, device trees and ext
 2. Read all 19 big-endian table entries, 32 bytes each from offset 32. The first two words are length and byte offset. Parse each FDT relative to its own start, including unaligned offsets. Use the root board ID, independently of the panel ID.
 3. Resolve `usb_id` and `jcm` via overlay symbols and the PHY target via `/__fixups__/usb_phy`. Check that `gpio` fixes the first cell of `id-gpio` and the next cells are 61,0. Follow `pinctrl-0` to the ID pad. For each local fixup, compare the cell at the given byte offset to the ID phandle. Expect two references at byte offset 4 for each of entries 16 and 5, zero for entries 4, 6, 8 and 7. This excludes numeric coincidences and commented-out links.
 
+## Replaying the bootloader selection, 2026-12-26
+
+The [12 December first-light probe](../../issues-done/100005-MOB-0027-poco-c40-first-light.done#progress-2026-12-12-the-probe-ran-on-the-phone-from-boot_a)
+recorded `androidboot.dtbo_idx=6,14,17` in the bootloader's tree. Using
+the two verified images above, run the [host checker](../../tools/jr510_uboot/README.md#poco-c40-usb-id-on-the-development-host).
+The result on LEG9 using `fdtoverlay` and `fdtget` was as follows.
+
+```
+board=0x0d panel=2 svc=3 GPIO61 declared, device chargers only, no ID consumer
+```
+
+After applying all three overlays, `id-gpio` contained cells 0x30,61,0.
+The first cell matched the GPIO controller. Both the PHY and the charger
+manager had only `usb-dev-extcons` naming 4-006b and 4-003b. The panel and
+service overlays did not add a host source. With index 5 in place of 6 as
+an offline control, the second `extcon` cell at both consumers matched the
+GPIO61 provider (0x39e). The control does not identify a board to flash.
+
+This reconstructs the recorded selection against this ROM. It cannot
+establish a live wire, a working adapter detector or that a later loader
+used those same bytes. Charger presence alone cannot distinguish an
+unpowered passive adapter from an empty port. An ambiguous ID stays
+ineligible for sourcing power.
+
+## Passive transcript
+
+For the proposed loader monitor at 7906796e8, preserve its exact banner,
+all 60 lines and the closing line. Prefix each sample with one stable
+condition and a space, in order
+`empty a empty b empty mouse-a empty mouse-b empty`. Letters identify
+adapter orientations. For unsettled samples **between** stages use
+`change`. Keep five or more consecutive samples per settled interval.
+The checker validates the external power indicators during changes too.
+One example of a tagged sample is
+`empty USB 60  ID up/open/up 101  PON 00  08 00  0A 00`.
+The tags are operator observations. A passing run only identifies a
+candidate for independent repetition. No physical monitor trace has
+yet been verified.
+
 ## Next physical checks
 
-1. Identify the active board using the stock bootloader's DTBO selection or an existing merged Android tree from **this** handset. Keep the panel index separate. Record the loader revision. The signed application slot alone cannot attest to which monitor the loader contains.
+1. Check the next bootloader selection against the recorded 6,14,17 or inspect a merged Android tree from **this** handset. Keep the panel index separate. Record the loader revision. The signed application slot alone cannot attest to which monitor the loader contains.
 2. After the Wi-Fi run, start on battery with the port empty. Attach nothing until a reviewed monitor that inhibits source power is positively identified. The diagnostic design in `7906796e8`, `tools/jr510_uboot/files/board/jlq/jr510/sd_otg.h`, temporarily changes input bias. Its presence on the phone has not been verified. Do not substitute the earlier Volume Up host request. Abort on a missing monitor banner, invalid sample, external power or boost indication. Remove the adapter before the countdown ends.
 3. Film one continuous 60-s countdown. Record an empty port, the passive adapter alone in each orientation, then adapter with mouse in each orientation. Return to empty between attachments. Keep each settled condition for at least five complete samples. Retain the timestamps, ID with pull-up, bias removed and pull-up restored, PON and charger registers 08 and 0A. No charger, powered hub or PC cable during this comparison.
 4. Flag a candidate signal only if both biased readings stay high when empty, both stay low with the adapter in either orientation, and removal restores high. A change confined to the unbiased sample, a constant high, or a transient is inconclusive. Repeat a positive result in an independent run. If no stable transition exists, verify the board's CC-to-ID circuit or another hardware role indication before considering host power.
