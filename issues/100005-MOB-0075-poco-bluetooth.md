@@ -48,3 +48,8 @@ connect PIO to BLT's H4 framing for a single identity request. The host
 fixture covers fragmented traffic, bad line conditions, CTS, stale and
 unrelated answers, and outright silence. The native identity, patch
 selection, pairing and input criteria remain open.
+
+[Overlay replay](../docs/boards/poco-c40-bluetooth.md#board-0x0d-after-the-stock-overlays-2026-12-26)
+resolves UART1 and four PM6125 providers on the selected 0x0d tree.
+The power owner must preserve the audio codec's L9 votes as well as
+the ICNSS votes on L16, L17 and L23. No hardware grant is implied.
