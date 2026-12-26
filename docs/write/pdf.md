@@ -46,14 +46,15 @@ the tree of what the parts are.
 
 `write` lists this before it makes the file, and asks (MC-11.5): Save it so, Another name or Cancel.
 
-- What an `.odt` or `.docx` file has and `write` does not edit: frames, charts, formulas, headers and footers, tracked
-  changes, fonts and margins of paragraphs.
+- What an `.odt` or `.docx` file has and `write` does not edit: frames, charts, formulas, headers and footers, fonts and margins
+  of paragraphs.
 - Blocks and tags of HTML that have no look here.
 - Pictures that are not found or are of another kind, such as an interlaced PNG or an SVG. Their words stand in their place.
 - Letters that no font here has: they are a box.
 - **The order of Hebrew and Arabic words.** Such letters are set from left to right, which is wrong, and Arabic ones are not joined.
 
-Comments are not in it either. That is said when the file is made, without a question.
+Comments are not in it either. That is said when the file is made, without a question. Of a text with recorded changes
+(258-APP-0347) the file has what it is once all of them are accepted.
 
 **Pictures beside the document are read by `write` itself,** not by its worker (MC-11.11): of a JPEG the head, of a PNG its parts, and one
 with alpha or a BMP is unpacked. The code is Rust with its bounds checked, and a damaged picture is white where it breaks off.

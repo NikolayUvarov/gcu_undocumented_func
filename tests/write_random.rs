@@ -92,6 +92,29 @@ pub fn talks(document: &Document) -> Vec<String> {
     ids.into_iter().map(|id| { let one = &document.comments[&id]; format!("{:?}{} {}", of(id), if one.done { " settled" } else { "" }, one.said.iter().map(|r| format!("[{} {} {:?}]", r.who, r.when, r.words)).collect::<Vec<_>>().join("")) }).collect()
 }
 
+/// What dice did to the words of a document and to the ends of its paragraphs. `moved`: some of it was moved.
+pub fn tracked(dice: &mut Dice, document: &mut Document, moved: bool) {
+    let hand = |dice: &mut Dice| Hand { who: dice.one(&["Ann", "", "Анна \"А\" & |Б|", "x\\"]).to_string(), when: dice.one(&["", "2026-12-26T10:00:00", "1999-01-02T03:04:05"]).to_string(), moved: moved && dice.roll(4) == 0 };
+    let ids: Vec<Id> = (0..1 + dice.roll(4)).map(|_| { let what = dice.roll(5); let change = Change { came: (what != 1 && what != 3).then(|| hand(dice)), gone: (what == 1 || what >= 3).then(|| hand(dice)) }; document.thing(Thing::Change(change)) }).collect();
+    let mut left = 0;
+    let mut now = 0;
+    for nth in 0..document.paragraphs.len() {
+        let p = &document.paragraphs[nth];
+        if p.raw() || p.kind == Kind::Rule || document.alone(p).is_some() { left = 0; continue; }
+        let was = std::mem::take(&mut document.paragraphs[nth].rich);
+        let mut rich = Rich::default();
+        for (range, look) in was.spans() { for c in was.text[range].chars() {
+            if left == 0 { (left, now) = (1 + dice.roll(12), if dice.roll(2) == 0 { 0 } else { *dice.one(&ids) }); }
+            left -= 1;
+            // A place is of nobody.
+            let change = if matches!(document.get(look.object), Some(Thing::Spot(_))) { 0 } else { now };
+            rich.push(c.encode_utf8(&mut [0; 4]), Look { change, ..look });
+        } }
+        document.paragraphs[nth].rich = rich;
+        document.paragraphs[nth].end = if dice.roll(3) == 0 { *dice.one(&ids) } else { 0 };
+    }
+}
+
 /// Remarks of dice.
 pub fn remark(dice: &mut Dice) -> Remark { Remark::new(*dice.one(&["Ann", "", "Анна \"А\" & |Б|", "x\\", "&amp; </b>", "'"]), *dice.one(&["", "2026-12-26T10:00:00", "1999-01-02T03:04:05"]), &words(dice, 5).replace('\t', "\n")) }
 
@@ -141,6 +164,7 @@ pub fn any(seed: u64) -> Document {
     // Things in the letters of programs, which Markdown has no signs for.
     for run in document.paragraphs.iter_mut().flat_map(|p| &mut p.rich.runs) { if run.look.object != 0 && dice.roll(5) == 0 { run.look.marks |= CODE; } }
     if own { commented(&mut dice, &mut document); }
+    if own && dice.roll(3) == 0 { tracked(&mut dice, &mut document, false); }
     document
 }
 
@@ -150,9 +174,11 @@ pub fn rounds(few: u64) -> u64 { std::env::var("MIND_ROUNDS").ok().and_then(|rou
 pub fn said(document: &Document, nth: usize) -> String {
     let Some(p) = document.paragraphs.get(nth) else { return "nothing".into() };
     let within: Vec<String> = p.within.iter().map(|frame| match frame { Frame::Quote(id) => format!("quote {id}"), Frame::Note(id) => format!("note {id}"), Frame::Item(i) => format!("item {} of {} from {:?} loose {} ticked {:?}", i.item, i.list, i.from, i.loose, i.ticked), Frame::Cell(c) => format!("cell {}:{} of {} {}x{} head {} {:?}", c.row, c.column, c.table, c.down, c.across, c.head, c.align) }).collect();
-    let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}{}", &p.rich.text[range], if look.said != 0 { format!(" said {:?}", document.said(look.said).iter().map(|id| document.comments.get(id).map(|c| c.said.iter().map(|r| r.words.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>()) } else { String::new() }, if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
-    format!("{:?} {:?} page {} [{}] {}", p.kind, p.align, p.page, within.join(", "), words.join(" | "))
+    let words: Vec<String> = p.rich.spans().map(|(range, look)| format!("{:?}{}{}{}{}{}{}{}", &p.rich.text[range], done(document, look.change), if look.said != 0 { format!(" said {:?}", document.said(look.said).iter().map(|id| document.comments.get(id).map(|c| c.said.iter().map(|r| r.words.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>()) } else { String::new() }, if look.marks > 0 { format!(" {:x}", look.marks) } else { String::new() }, look.colour.map_or(String::new(), |c| format!(" ink {c:?}")), look.behind.map_or(String::new(), |c| format!(" on {c:?}")), document.get(look.link).map_or(String::new(), |t| format!(" {t:?}")), document.get(look.object).map_or(String::new(), |t| format!(" {t:?}")))).collect();
+    format!("{:?} {:?} page {} [{}] {}{}", p.kind, p.align, p.page, within.join(", "), words.join(" | "), if p.end == 0 { String::new() } else { format!(" end{}", done(document, p.end)) })
 }
+/// Who put something in and took it out: ` +Ann -Bob`.
+fn done(document: &Document, id: Id) -> String { document.change(id).map_or(String::new(), |change| [(" +", &change.came), (" -", &change.gone)].iter().filter_map(|(sign, hand)| hand.as_ref().map(|hand| format!("{sign}{}{}", hand.who, if hand.moved { " moved" } else { "" }))).collect()) }
 
 /// The paragraphs of a document in few words each.
 pub fn all(document: &Document) -> Vec<String> { (0..document.paragraphs.len()).map(|nth| said(document, nth)).collect() }

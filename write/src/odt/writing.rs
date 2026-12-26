@@ -5,7 +5,9 @@ use super::blank::{self, SPACES};
 use super::package::packed;
 use super::styles::{Dress, Family, Level, Parts, Styles};
 use super::remarks::gather;
+use super::changes::{fits, folded, linked, named as names_in, regions, Folded, Taken};
 use super::{fitted, placed, reading};
+use crate::changes::{any, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, put, spaced, text as written, usual, value, Attributes};
@@ -21,15 +23,15 @@ use mind::xml::{Event, Reader};
 
 /// How a block is written: as the file has it, anew with its styles, or with styles that say all themselves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Way { Raw, Kept, Strict }
+pub enum Way { Raw, Kept, Strict }
 
-struct Group { range: Range<usize>, block: usize, way: Way }
+pub struct Group { pub range: Range<usize>, pub block: usize, pub way: Way }
 
 /// How often it is tried with one block written otherwise, before all are.
 const TRIES: usize = 6;
 
 pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Result<Written, &'static str> {
-    let fitted = fitted(document);
+    let mut fitted = fitted(document);
     let ours = document.source.format == Format::Odt && !document.source.package.is_empty();
     let old = if ours { Some(Files::open(&document.source.package, LARGEST, "the file it was read from is damaged")?) } else { None };
     let (content, named) = match &old {
@@ -42,15 +44,20 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
     styles.read(&named, false);
     styles.read(content, true);
     styles.offer(blank::STYLES);
-    let own = (!fitted.told.is_empty()).then(|| fitted.wanted());
-    let wanted = own.as_ref().unwrap_or(&fitted.document);
+    let mut own = (!fitted.told.is_empty()).then(|| fitted.wanted());
+    // What was taken out stands beside the text there.
+    let changed = any(&fitted.document);
     let mut groups = groups(&fitted, ours);
     let mut tries = 0;
     let (text, styled, lost) = loop {
-        let mut writer = Writer::new(document, &fitted, &styles, &has);
+        let wanted = own.as_ref().unwrap_or(&fitted.document);
+        let folded = changed.then(|| folded(&fitted, &groups, content));
+        let (of, all, taken) = match &folded { Some(Folded { of, groups, regions, .. }) => (of, &groups[..], &regions[..]), None => (&fitted, &groups[..], &[][..]) };
+        let mut writer = Writer::new(document, of, &styles, &has);
+        if let Some(folded) = &folded { writer.beside = folded.lists.clone(); }
         // A text nobody changed is the file's own as a whole.
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty();
-        let (text, styled) = if same { (String::from(content), named.clone()) } else { let text = writer.whole(content, &groups); (text, writer.named(&spaced(named.clone(), &SPACES))) };
+        let (text, styled) = if same { (String::from(content), named.clone()) } else { let text = writer.whole(content, all, taken); (text, writer.named(&spaced(named.clone(), &SPACES))) };
         let again = reading::parsed(text, &styled, &manifest, &has).map(|mut again| { gather(&mut again); again });
         // What cannot even be read is written anew whole.
         let differs = match &again { Ok(again) => wanted.differs(again), Err(_) => Some(usize::MAX) };
@@ -61,7 +68,22 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
         // A note's paragraph is of the block that refers to it.
         let at = fitted.notes.iter().find(|(_, range)| range.contains(&at)).and_then(|(id, _)| fitted.document.paragraphs[..fitted.body].iter().position(|p| p.rich.runs.iter().any(|run| run.look.object == *id))).unwrap_or(at);
         match groups.iter_mut().find(|group| group.range.contains(&at)) {
-            Some(group) if tries <= TRIES && group.way != Way::Strict => group.way = if group.way == Way::Raw { Way::Kept } else { Way::Strict },
+            Some(group) if tries <= TRIES && group.way != Way::Strict => {
+                let block = group.block;
+                let raw = group.way == Way::Raw;
+                group.way = if raw { Way::Kept } else { Way::Strict };
+                // So are those that what was done goes on from or to.
+                if raw && changed {
+                    let mut intact = core::mem::take(&mut fitted.intact);
+                    intact.remove(&block);
+                    linked(&document.source.blocks, fitted.document.paragraphs[..fitted.body].iter(), &mut intact);
+                    for group in groups.iter_mut().filter(|group| group.way == Way::Raw && !intact.contains(&group.block)) { group.way = Way::Kept; }
+                    let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block));
+                    for range in core::iter::once(0..fitted.body).chain(fitted.notes.values().cloned()) { fits(&mut fitted.document, range, &kept, &mut fitted.left); }
+                    fitted.intact = intact;
+                    if own.is_some() { own = Some(fitted.wanted()); }
+                }
+            }
             _ => for group in &mut groups { group.way = Way::Strict; },
         }
     };
@@ -78,7 +100,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
 }
 
 /// The blocks of the text: those as the file has them, and the others by what holds them together.
-fn groups(fitted: &Fitted, ours: bool) -> Vec<Group> {
+pub fn groups(fitted: &Fitted, ours: bool) -> Vec<Group> {
     let (mut groups, all) = (Vec::new(), &fitted.document.paragraphs[..fitted.body]);
     let raw = |p: &Paragraph| p.origin.filter(|origin| fitted.intact.contains(&origin.block));
     let mut at = 0;
@@ -124,6 +146,11 @@ struct Writer<'a> {
     tables: usize,
     /// The last paragraph of a list, after which there is room whatever its items say.
     tail: Option<usize>,
+    /// What was taken out is being written.
+    away: bool,
+    /// Lists that go on beside the text, and those that were named there.
+    beside: BTreeMap<Id, (usize, String)>,
+    told: BTreeSet<Id>,
     /// The rows of the table's head are being written.
     head: bool,
     /// The names of elements that are there already.
@@ -146,16 +173,15 @@ fn told(raw: &str) -> Attributes {
 
 impl<'a> Writer<'a> {
     fn new(document: &'a Document, of: &'a Fitted, styles: &'a Styles, has: Has<'a>) -> Self {
-        Self { source: &document.source, ours: document.source.format == Format::Odt, of, styles, has, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, head: false, ids: BTreeSet::new() }
+        Self { source: &document.source, ours: document.source.format == Format::Odt, of, styles, has, way: Way::Kept, out: String::new(), gap: true, made: BTreeMap::new(), lists: BTreeMap::new(), more: String::new(), needed: BTreeSet::new(), paragraphs: BTreeMap::new(), words: BTreeMap::new(), dresses: BTreeMap::new(), tables: 1, tail: None, away: false, beside: BTreeMap::new(), told: BTreeSet::new(), head: false, ids: BTreeSet::new() }
     }
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
 
     // --- The document ---
 
-    fn whole(&mut self, content: &str, groups: &[Group]) -> String {
+    fn whole(&mut self, content: &str, groups: &[Group], taken: &[Taken]) -> String {
         let Some(body) = find(content, "office:text") else { return content.into() };
         self.out.reserve_exact(self.about(content, groups));
-        for range in &self.source.ahead { if self.ours { self.out.push_str(&content[range.clone()]); } }
         for group in groups.iter().filter(|group| group.way == Way::Raw) {
             for (at, name) in content[self.source.blocks[group.block].bytes.clone()].match_indices("xml:id=\"") { let id = &content[self.source.blocks[group.block].bytes.start + at + name.len()..]; self.ids.insert(id[..id.find('"').unwrap_or(0)].into()); }
         }
@@ -181,12 +207,49 @@ impl<'a> Writer<'a> {
         }
         let inside = if body.empty { content[body.tag.clone()].trim_end_matches('>').trim_end_matches('/').len() + body.tag.start..body.tag.end } else { body.inside };
         let head = [&content[..inside.start], if body.empty { ">" } else { "" }].concat();
-        // Put before what is there: a large text is held once only.
         let mut text = core::mem::take(&mut self.out);
+        // Put before what is there: a large text is held once only.
+        text.insert_str(0, &self.ahead(content, &text, taken));
         text.insert_str(0, &spaced(added(&head, "office:automatic-styles", "office:body", &self.more), &SPACES));
         if body.empty { text.push_str("</office:text>"); }
         text.push_str(&content[inside.end..]);
         text
+    }
+    // What stands before all blocks, with what was done to the text as it is now.
+    fn ahead(&mut self, content: &str, text: &str, taken: &[Taken]) -> String {
+        const DONE: &str = "<text:tracked-changes";
+        let (mut out, mut there) = (String::new(), false);
+        let done = |out: &mut String, writer: &mut Self, old: Option<&str>| {
+            let begins = old.map_or("<text:tracked-changes text:track-changes=\"false\">".into(), |old| format!("{}>", old[..old.find('>').unwrap_or(old.len())].trim_end_matches('/')));
+            let was = old.map(|old| regions(old, 0..old.len())).unwrap_or_default();
+            // Of what the file has that stays whose marks are still there.
+            let mut kept: BTreeSet<&str> = BTreeSet::new();
+            let mut next: Vec<&str> = names_in(text, "<text:change").collect();
+            while let (Some(name), Some(old)) = (next.pop(), old) { if let Some(region) = was.get(name).filter(|_| kept.insert(name)) { next.extend(names_in(&old[region.whole.clone()], "<text:change")); } }
+            out.push_str(&begins);
+            if let Some(old) = old { let mut all: Vec<_> = was.iter().filter(|(name, _)| kept.contains(name.as_str())).map(|(_, region)| region.whole.clone()).collect(); all.sort_by_key(|range| range.start); for range in all { out.push_str(&old[range]); } }
+            for one in taken { writer.taken(one, out); }
+            out.push_str("</text:tracked-changes>");
+        };
+        for range in &self.source.ahead {
+            if !self.ours { break; }
+            let raw = &content[range.clone()];
+            if raw.starts_with(DONE) { there = true; done(&mut out, self, Some(raw)); } else { if !there && !taken.is_empty() && !raw.starts_with("<office:forms") && !self.source.ahead.iter().any(|range| content[range.clone()].starts_with(DONE)) { there = true; done(&mut out, self, None); } out.push_str(raw); }
+        }
+        if !there && !taken.is_empty() { done(&mut out, self, None); }
+        out
+    }
+    fn taken(&mut self, one: &Taken, out: &mut String) {
+        let info = |hand: &Hand| format!("<office:change-info xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:creator>{}</dc:creator><dc:date>{}</dc:date></office:change-info>", escaped(&hand.who), if hand.when.is_empty() { super::changes::NEVER } else { &hand.when });
+        let _ = write!(out, "<text:changed-region xml:id=\"{0}\" text:id=\"{0}\">", one.name);
+        if let Some(hand) = &one.change.gone {
+            (self.way, self.tail, self.away) = (one.way, None, true);
+            self.blocks(one.range.clone(), 0, Place::Body, None, None);
+            self.away = false;
+            let _ = write!(out, "<text:deletion>{}{}</text:deletion>", info(hand), core::mem::take(&mut self.out));
+        }
+        if let Some(hand) = &one.change.came { let _ = write!(out, "<text:insertion>{}</text:insertion>", info(hand)); }
+        out.push_str("</text:changed-region>");
     }
     // About how long the document will be, so that it is not moved while it grows.
     fn about(&self, content: &str, groups: &[Group]) -> usize {
@@ -283,19 +346,23 @@ impl<'a> Writer<'a> {
         let new = own.is_empty();
         drop(&mut own, &["text:continue-numbering", "text:continue-list"]);
         if value(&own, "xml:id").is_some_and(|id| !self.ids.insert(id.into())) { drop(&mut own, &["xml:id"]); }
+        // What was taken out of it stands before the text there, and has the name.
+        let beside = self.beside.get(&first.list).cloned();
+        if self.away { drop(&mut own, &["xml:id"]); }
+        if let Some((_, name)) = &beside { put(&mut own, if self.away && self.told.insert(first.list) { "xml:id" } else { "text:continue-list" }, name); }
         let mut style = String::from(value(&own, "text:style-name").filter(|name| !name.is_empty()).unwrap_or(around));
         let known = |writer: &Self, style: &str| match writer.styles.list(style) { Some(levels) => levels.get(level).or(levels.last()).copied(), None => writer.lists.iter().find(|(_, name)| *name == style).map(|(&numbered, _)| Level { numbered, start: 1 }) };
         let fits = match known(self, &style) { Some(found) => found.numbered == first.from.is_some(), None => first.from.is_none() && !new };
         if !fits { style = self.listed(first.from.is_some()); put(&mut own, "text:style-name", &style); }
         let start = known(self, &style).map_or(1, |level| level.start);
         let _ = write!(self.out, "<text:list{}>", written(&own));
-        if level == 0 { let last = range.end - 1; self.tail = Some(last).filter(|_| spoken(self.paragraph(last), depth) && (range.start..last).any(|at| spoken(self.paragraph(at), depth))); }
+        if level == 0 && !self.away { let last = range.end - 1; self.tail = Some(last).filter(|_| spoken(self.paragraph(last), depth) && (range.start..last).any(|at| spoken(self.paragraph(at), depth))); }
         let mut at = range.start;
         while at < range.end {
             let frame = self.paragraph(at).within[depth];
             let end = at + (at..range.end).take_while(|&other| self.paragraph(other).within[depth].joins(&frame)).count();
             // LibreOffice goes on with the numbers of a list of another style around it, if nothing is said.
-            match first.from.filter(|from| at == range.start && (*from != start || level > 0 && style != around)) { Some(from) => { let _ = write!(self.out, "<text:list-item text:start-value=\"{from}\">"); } None => self.out.push_str("<text:list-item>") }
+            match first.from.filter(|from| at == range.start && beside.as_ref().is_none_or(|(begins, _)| range.contains(begins)) && (*from != start || level > 0 && style != around)) { Some(from) => { let _ = write!(self.out, "<text:list-item text:start-value=\"{from}\">"); } None => self.out.push_str("<text:list-item>") }
             self.blocks(at..end, depth + 1, place, Some((&style, level)), None);
             self.out.push_str("</text:list-item>");
             at = end;
@@ -610,7 +677,7 @@ impl<'a> Writer<'a> {
         let raw = of.document.originals.get(&id).map(String::as_str);
         match of.document.get(id) {
             // After it a space is said in a way that no program takes for one with a space before it.
-            Some(Thing::Kept(kept)) => { self.out.push_str(&kept.file); self.gap |= kept.what != COMMENT; return; }
+            Some(Thing::Kept(kept)) => { self.out.push_str(&kept.file); self.gap |= kept.what != COMMENT && kept.what != CHANGE; return; }
             Some(image @ Thing::Image { .. }) => self.picture(image, raw),
             Some(Thing::Note(name)) => {
                 match raw {

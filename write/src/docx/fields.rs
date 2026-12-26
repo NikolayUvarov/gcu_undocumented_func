@@ -87,15 +87,15 @@ pub fn find(text: &str, part: Range<usize>) -> Fields {
                         }
                         continue;
                     }
-                    b"w:instrText" if !tag.empty => {
+                    b"w:instrText" | b"w:delInstrText" if !tag.empty => {
                         let mut says = String::new();
-                        while let Some(event) = reader.next() { match event { Event::Text(text) => unescape(core::str::from_utf8(text).unwrap_or(""), &mut says), Event::Data(text) => says.push_str(core::str::from_utf8(text).unwrap_or("")), Event::End(b"w:instrText") => break, _ => {} } }
+                        while let Some(event) = reader.next() { match event { Event::Text(text) => unescape(core::str::from_utf8(text).unwrap_or(""), &mut says), Event::Data(text) => says.push_str(core::str::from_utf8(text).unwrap_or("")), Event::End(b"w:instrText" | b"w:delInstrText") => break, _ => {} } }
                         if let Some(field) = fields.last_mut().filter(|field| field.gives.is_none()) { field.says.push_str(&says); }
                         first = false;
                         continue;
                     }
                     b"w:drawing" | b"w:pict" | b"w:object" | b"mc:AlternateContent" | b"w:footnoteReference" | b"w:endnoteReference" | b"w:commentReference" => { first = false; for field in &mut fields { field.rich = true; } if let Some(last) = paragraphs.last_mut() { last.1 += 1; } }
-                    b"w:t" | b"w:tab" | b"w:br" | b"w:sym" | b"w:cr" => { first = false; if let Some(last) = paragraphs.last_mut() { last.1 += 1; } }
+                    b"w:t" | b"w:delText" | b"w:tab" | b"w:br" | b"w:sym" | b"w:cr" => { first = false; if let Some(last) = paragraphs.last_mut() { last.1 += 1; } }
                     _ => if around == run { first = false; },
                 }
                 if !tag.empty { open.push(at.start); }

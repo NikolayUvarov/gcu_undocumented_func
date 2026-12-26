@@ -3,6 +3,7 @@
 use super::fields::{stretch, Fields, Place};
 use super::styles::{inside, Dress, Words};
 use super::{fields, Around, Relation, Relations};
+use crate::changes::{hand, Changes};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{children, first, past};
@@ -31,7 +32,7 @@ const NEAR: i32 = 30;
 pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Result<Document, &'static str> {
     let mut reader = Reader {
         xml: Xml::within(content.as_bytes(), parts[0].start, parts[0].end), text: &content, around, part: 0, end: parts[0].end, damaged: 0, document: Document::default(), within: Vec::new(), rich: Rich::default(),
-        fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), linked: Vec::new(), notes: Vec::new(),
+        fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), linked: Vec::new(), notes: Vec::new(), changes: Changes::default(),
         page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, spaces: false, waiting: Vec::new(), there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
     };
     reader.whole()?;
@@ -47,7 +48,10 @@ pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Re
     }
     let mut beside = Left::new();
     for _ in around.relations[0].values().filter(|one| matches!(one.kind.as_str(), "header" | "footer")) { leave(&mut beside, "headers and footers of pages"); }
-    if ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:rPrChange ", "<w:pPrChange "].iter().any(|one| content.contains(one)) { leave(&mut beside, "tracked changes"); }
+    for (names, what) in [(&["<w:rPrChange ", "<w:pPrChange ", "<w:sectPrChange "][..], "changes of how words and paragraphs look, made by hands that are told"), (&["<w:tblPrChange ", "<w:tblGridChange ", "<w:trPrChange ", "<w:tcPrChange ", "<w:cellIns ", "<w:cellDel ", "<w:cellMerge "][..], "changes of tables, made by hands that are told")] { if names.iter().any(|one| content.contains(one)) { leave(&mut beside, what); } }
+    let inside = |file: &str| ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo "].iter().any(|one| file.contains(one));
+    let kept = if inside(&content) { document.things.iter().filter(|thing| matches!(thing, Thing::Kept(kept) if inside(&kept.file))).count() } else { 0 };
+    if kept > 0 { beside.push(("changes in contents, pictures and other things that are kept as they are".into(), kept)); }
     if odd > 0 { beside.push(("paragraphs with fonts, sizes or margins of their own".into(), odd)); }
     (document.source.format, document.source.beside, document.source.text) = (Format::Docx, beside, content);
     document.source.ahead.extend([parts[1].clone(), parts[2].clone()]);
@@ -55,9 +59,9 @@ pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Re
 }
 
 /// What is around words: elements they stand in that say something of them alone, as the file has the beginning of each, with a
-/// `\0` before it; and a link.
+/// `\0` before it; a link; and what was done to them.
 #[derive(Clone, Default)]
-struct Pen { wraps: String, link: Id }
+struct Pen { wraps: String, link: Id, change: Id }
 
 /// An item that paragraphs may still belong to.
 struct Open { list: Id, item: Id, number: u32, level: usize, left: i32, next: Option<u32> }
@@ -80,6 +84,8 @@ struct Reader<'a> {
     /// What was found out about paragraphs and words already, by what the file says of them.
     dresses: BTreeMap<String, (Id, Dress)>,
     looks: BTreeMap<(String, String), (Id, Words, bool)>,
+    /// What was done to words and ends of paragraphs.
+    changes: Changes,
     /// Links made of fields: where each ends.
     linked: Vec<(usize, Id)>,
     /// The notes met: which part each is in, its name there, and its thing.
@@ -107,9 +113,16 @@ struct Reader<'a> {
 fn number<T: core::str::FromStr>(tag: &Tag, name: &str) -> Option<T> { said(tag, name)?.trim().parse().ok() }
 
 /// Elements around words that a document here has no place for, and which say nothing that is seen.
-fn wrap(name: &[u8]) -> bool { matches!(name, b"w:ins" | b"w:moveTo" | b"w:smartTag" | b"w:customXml" | b"w:dir" | b"w:bdo") }
+fn wrap(name: &[u8]) -> bool { matches!(name, b"w:smartTag" | b"w:customXml" | b"w:dir" | b"w:bdo") }
 /// Marks of places that may stand between paragraphs too.
 fn mark(name: &[u8]) -> bool { name.ends_with(b"RangeStart") || name.ends_with(b"RangeEnd") || matches!(name, b"w:bookmarkStart" | b"w:bookmarkEnd" | b"w:permStart" | b"w:permEnd" | b"w:proofErr" | b"w:ins" | b"w:del" | b"w:moveFrom" | b"w:moveTo") }
+
+/// What an element says was done to what is in it; `true`: that was put in.
+fn done(name: &[u8]) -> Option<(bool, bool)> { match name { b"w:ins" => Some((true, false)), b"w:moveTo" => Some((true, true)), b"w:del" => Some((false, false)), b"w:moveFrom" => Some((false, true)), _ => None } }
+/// Something out of words that were taken out, as it stands among others, and there again: a picture has its words in both ways.
+fn drawn(file: &str) -> bool { ["<w:drawing", "<w:pict", "<w:object", "<mc:AlternateContent"].iter().any(|one| file.contains(one)) }
+pub fn undeleted(file: &str) -> String { if drawn(file) { file.into() } else { file.replace("w:delInstrText", "w:instrText").replace("w:delText", "w:t") } }
+pub fn deleted(file: &str) -> String { if drawn(file) { file.into() } else { file.replace("<w:t>", "<w:delText>").replace("<w:t ", "<w:delText ").replace("</w:t>", "</w:delText>").replace("w:instrText", "w:delInstrText") } }
 
 fn comments(name: &[u8]) -> bool { name.starts_with(b"w:commentRange") }
 
@@ -195,7 +208,7 @@ impl<'a> Reader<'a> {
         let (block, before) = match blocks.last_mut().filter(|_| goes) {
             // More of a program's text, or the page that the block before ends begins here.
             Some(last) => { last.bytes.end = bytes.end; last.whole.end = bytes.end; let before = last.paragraphs; last.paragraphs += count; (blocks.len() - 1, before) }
-            None => { blocks.push(Block { whole: bytes.clone(), bytes, paragraphs: count, bullet: 0 }); (blocks.len() - 1, 0) }
+            None => { blocks.push(Block { whole: bytes.clone(), bytes, paragraphs: count, bullet: 0, along: false, joined: false }); (blocks.len() - 1, 0) }
         };
         for (nth, paragraph) in self.document.paragraphs[first..].iter_mut().enumerate() { paragraph.origin = Some(Origin { block, nth: before + nth }); }
         self.document.source.fragile.extend(self.fragile.drain(..).map(|what| (block, what)));
@@ -337,14 +350,23 @@ impl<'a> Reader<'a> {
     }
 
     fn paragraph(&mut self, tag: Tag<'a>, deep: usize) -> Done {
-        let (mut raw, mut section) = (String::new(), None);
+        let (mut raw, mut section, mut end) = (String::new(), None, Change::default());
         for object in core::mem::take(&mut self.waiting) { self.rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..Look::default() }); }
         if !tag.empty {
             loop {
                 match self.next()? {
                     Event::Start(own) if own.name == b"w:pPr" => {
                         let bytes = self.skip(own)?;
-                        for (name, whole) in children(inside(&self.text[bytes])) { if name == "w:sectPr" { section = Some(whole); } else { raw.push_str(whole); } }
+                        for (name, whole) in children(inside(&self.text[bytes])) {
+                            if name == "w:sectPr" { section = Some(whole); continue; }
+                            if name != "w:rPr" { raw.push_str(whole); continue; }
+                            // What was done to its end is said of the end's look.
+                            let mut look = String::new();
+                            for (name, whole) in children(inside(whole)) {
+                                match (done(name.as_bytes()), first(whole)) { (Some((came, moved)), Some(tag)) => { let hand = hand(&owned(&tag, "author"), &owned(&tag, "date"), moved); *if came { &mut end.came } else { &mut end.gone } = Some(hand); } _ => look.push_str(whole) }
+                            }
+                            if !look.is_empty() { raw.push_str(&format!("<w:rPr>{look}</w:rPr>")); }
+                        }
                     }
                     Event::Start(other) => self.word(other, &Pen::default(), deep + 1)?,
                     Event::End(end) => if end == tag.name { break; } else { return Err(DAMAGED); },
@@ -356,6 +378,7 @@ impl<'a> Reader<'a> {
         if let Some((sign, gap @ None)) = &mut self.sign { if !sign.is_empty() { *gap = Some(String::new()); } }
         if let Some(raw) = section { self.object("section", String::new(), raw, Stands::Object, &Pen::default()); }
         let mut rich = core::mem::take(&mut self.rich);
+        let end = self.changes.id(&mut self.document, end);
         let (face, dress) = self.dress(&raw);
         self.odd += usize::from(core::mem::take(&mut self.strange) || dress.odd);
         let mut kind = dress.kind;
@@ -372,7 +395,8 @@ impl<'a> Reader<'a> {
         let align = if matches!(kind, Kind::Code | Kind::Rule) { Align::Own } else { dress.align };
         if kind == Kind::Code {
             if rich.runs.iter().any(|run| !Look { marks: run.look.marks & !CODE, ..run.look }.plain()) { self.fragile("looks and objects in a program's text"); }
-            let line: String = rich.text.chars().filter(|c| *c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect();
+            if end != 0 || rich.runs.iter().any(|run| run.look.change != 0) { self.fragile("changes in a program's text, which is shown as if they were accepted"); }
+            let line: String = rich.spans().filter(|(_, look)| !self.document.gone(look.change)).flat_map(|(range, _)| rich.text[range].chars()).filter(|c| *c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect();
             let more = self.code && !page;
             match self.document.paragraphs.last_mut().filter(|last| more && last.within == within) {
                 Some(last) => { last.rich.text.push('\n'); last.rich.text.push_str(&line); let len = last.rich.text.len(); last.rich.runs = alloc::vec![Run { len, look: Look::default() }]; self.coded = true; }
@@ -388,7 +412,7 @@ impl<'a> Reader<'a> {
             let id = last.unwrap_or_else(|| self.document.number());
             within.push(Frame::Quote(id));
         }
-        self.document.paragraphs.push(Paragraph { kind, rich, within, align, page, face, ..Paragraph::default() });
+        self.document.paragraphs.push(Paragraph { kind, rich, within, align, page, face, end, ..Paragraph::default() });
         self.page = ends;
         Ok(())
     }
@@ -587,16 +611,18 @@ impl<'a> Reader<'a> {
         };
         self.strange |= words.odd;
         let link = if pen.link != 0 { pen.link } else { self.linked.last().map_or(0, |(_, id)| *id) };
-        (Look { marks: words.says.on, colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), link, object: 0, face, said: 0 }, hidden)
+        (Look { marks: words.says.on, colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), link, object: 0, face, said: 0, change: pen.change }, hidden)
     }
     // Where something leads to is said by the part it is in.
     fn led(&mut self, object: Id, file: &str) { if self.part != 0 && file.contains(" r:") { self.document.originals.insert(object, format!("{}", self.part)); } }
     // Something kept that stands among runs.
     fn object(&mut self, what: &str, words: String, file: &str, stands: Stands, pen: &Pen) {
+        let undone = if self.document.gone(pen.change) { undeleted(file) } else { String::new() };
+        let file = if undone.is_empty() { file } else { &undone };
         let object = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands }));
         self.led(object, file);
         let (look, _) = self.looked("", pen);
-        self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, link: look.link, face: look.face, ..Look::default() });
+        self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, link: look.link, face: look.face, change: look.change, ..Look::default() });
     }
     fn push(&mut self, text: &str, look: Look) {
         if let Some((sign, gap)) = &mut self.sign {
@@ -627,6 +653,18 @@ impl<'a> Reader<'a> {
                 self.document.originals.insert(link, self.text[from..self.xml.at()].into());
                 return self.words(tag.name, &Pen { link, ..pen.clone() }, deep + 1);
             }
+            name if !tag.empty && done(name).is_some() => {
+                let (came, moved) = done(name).unwrap_or_default();
+                let hand = hand(&owned(&tag, "author"), &owned(&tag, "date"), moved);
+                let mut change = self.document.change(pen.change).cloned().unwrap_or_default();
+                *if came { &mut change.came } else { &mut change.gone } = Some(hand);
+                let change = self.changes.id(&mut self.document, change);
+                let before = self.rich.text.len();
+                self.words(name, &Pen { change, ..pen.clone() }, deep + 1)?;
+                // One without words in it is a place.
+                if self.rich.text.len() == before { let raw = &self.text[from..self.xml.at()]; self.object("place", String::new(), raw, Stands::Mark, pen); }
+                return Ok(());
+            }
             name if wrap(name) => {
                 if tag.empty { return Ok(()); }
                 // What is said of it is of its beginning.
@@ -634,7 +672,7 @@ impl<'a> Reader<'a> {
                 if let Some(Event::Start(own)) = core::iter::from_fn(|| ahead.next()).find(|event| !matches!(event, Event::Text(_))) { if matches!(own.name, b"w:smartTagPr" | b"w:customXmlPr") { self.next()?; while self.xml.start != ahead.start { self.next()?; } self.skip(own)?; } }
                 let wraps = format!("{}\0{}", pen.wraps, &self.text[from..self.xml.at()]);
                 let before = self.rich.text.len();
-                self.words(name, &Pen { wraps, link: pen.link }, deep + 1)?;
+                self.words(name, &Pen { wraps, ..pen.clone() }, deep + 1)?;
                 // One without words in it is a place.
                 if self.rich.text.len() == before { let raw = &self.text[from..self.xml.at()]; self.object("place", String::new(), raw, Stands::Mark, pen); }
                 return Ok(());
@@ -654,7 +692,7 @@ impl<'a> Reader<'a> {
                 let words = plain(raw, usize::MAX);
                 let Some(to) = begins.filter(|_| !words.is_empty()) else { let stands = if words.is_empty() { Stands::Mark } else { Stands::Words }; self.object("control", words, raw, stands, pen); return Ok(()); };
                 self.jump(from + to);
-                self.words(b"w:sdtContent", &Pen { wraps: format!("{}\0{}", pen.wraps, &raw[..to]), link: pen.link }, deep + 1)?;
+                self.words(b"w:sdtContent", &Pen { wraps: format!("{}\0{}", pen.wraps, &raw[..to]), ..pen.clone() }, deep + 1)?;
                 self.jump(whole.end);
                 return Ok(());
             }
@@ -741,10 +779,11 @@ impl<'a> Reader<'a> {
                 continue;
             }
             match tag.name {
-                b"w:t" => {
+                b"w:t" | b"w:delText" if tag.name == b"w:t" || self.document.gone(look.change) => {
+                    let name = tag.name;
                     let kept = self.spaces || said(&tag, "space") == Some("preserve");
                     let mut text = String::new();
-                    if !tag.empty { loop { match self.next()? { Event::Text(part) => unescape(core::str::from_utf8(part).map_err(|_| DAMAGED)?, &mut text), Event::Data(part) => text.push_str(core::str::from_utf8(part).map_err(|_| DAMAGED)?), Event::End(b"w:t") => break, _ => return Err(DAMAGED) } } }
+                    if !tag.empty { loop { match self.next()? { Event::Text(part) => unescape(core::str::from_utf8(part).map_err(|_| DAMAGED)?, &mut text), Event::Data(part) => text.push_str(core::str::from_utf8(part).map_err(|_| DAMAGED)?), Event::End(end) if end == name => break, _ => return Err(DAMAGED) } } }
                     let text: String = if kept { &text[..] } else { text.trim_matches([' ', '\t', '\n', '\r']) }.chars().filter(|c| *c != '\r').map(|c| match c { '\n' => ' ', OBJECT => '\u{FFFD}', c => c }).collect();
                     self.push(&text, look);
                 }
@@ -792,7 +831,7 @@ impl<'a> Reader<'a> {
                     self.kept("words with their reading", plain(base, usize::MAX), raw, Stands::Words, look);
                 }
                 name => {
-                    let what = match name { b"w:instrText" | b"w:pgNum" | b"w:dayShort" | b"w:dayLong" | b"w:monthShort" | b"w:monthLong" | b"w:yearShort" | b"w:yearLong" => "field", b"w:delText" | b"w:delInstrText" => "change", b"w:ptab" => "tab", _ => "something else" };
+                    let what = match name { b"w:delInstrText" if self.document.gone(look.change) => "field", b"w:instrText" | b"w:pgNum" | b"w:dayShort" | b"w:dayLong" | b"w:monthShort" | b"w:monthLong" | b"w:yearShort" | b"w:yearLong" => "field", b"w:delText" | b"w:delInstrText" => "change", b"w:ptab" => "tab", _ => "something else" };
                     let bytes = self.skip(tag)?;
                     let raw = &self.text[bytes];
                     self.kept(what, String::new(), raw, Stands::Mark, look);
@@ -803,6 +842,8 @@ impl<'a> Reader<'a> {
     // Something kept that stands in a run.
     fn kept(&mut self, what: &str, words: String, file: &str, stands: Stands, look: Look) {
         let stands = if stands == Stands::Words && words.is_empty() { Stands::Mark } else { stands };
+        let undone = if self.document.gone(look.change) { undeleted(file) } else { String::new() };
+        let file = if undone.is_empty() { file } else { &undone };
         let object = self.document.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands }));
         self.led(object, file);
         self.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..look });
@@ -826,7 +867,7 @@ impl<'a> Reader<'a> {
             (Some(gives), _) if field.given() && (field.rich || !field.whole()) => { let file = stretch(self.text, &begins, &gives); self.object("field", String::new(), &file, Stands::Mark, pen); Ok(Some(gives)) }
             (gives, Some(ends)) if field.whole() => {
                 let file = stretch(self.text, &begins, &ends);
-                let words = gives.map_or(String::new(), |gives| plain(&self.text[gives.at.end..ends.at.start], usize::MAX));
+                let words = gives.map_or(String::new(), |gives| { let given = &self.text[gives.at.end..ends.at.start]; if self.document.gone(pen.change) { plain(&undeleted(given), usize::MAX) } else { plain(given, usize::MAX) } });
                 let stands = if words.is_empty() { Stands::Mark } else { Stands::Words };
                 self.object("field", words, &file, stands, pen);
                 Ok(Some(ends))

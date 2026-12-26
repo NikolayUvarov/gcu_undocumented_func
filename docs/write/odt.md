@@ -22,8 +22,7 @@ An `.odt` file says far more than `write` can show. So the file is not turned in
 - **What would no longer be true goes:** the picture of the first page, signatures, the counts of words and pages. `meta.xml` gets
   the date and the program's name.
 
-**What `write` does not edit is kept as a thing in the text:** a field, a frame, a formula, a table of contents, a mark of
-a tracked change. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
+**What `write` does not edit is kept as a thing in the text:** a field, a frame, a formula, a table of contents. It holds the file's own words of XML and is shown as grey words. It is moved, copied and deleted as one
 character, or as one paragraph where it stands between paragraphs, like the two ends of a section.
 
 ## 2. What a document is there
@@ -44,7 +43,23 @@ character, or as one paragraph where it stands between paragraphs, like the two 
 | an answer | an annotation with `loext:parent-name`, on the same words |
 | a settled comment | `loext:resolved="true"` |
 
+| words that were put in | `text:change-start` and `text:change-end` around them, and a `text:changed-region` in `text:tracked-changes` with who and when |
+| words that were taken out | `text:change` where they were; they themselves stand in the region, with the ends of paragraphs among them |
+
 The two attributes of `loext` are LibreOffice's own. A comment's bytes stay unless it was changed (258-APP-0346).
+
+**Changes that were recorded** (258-APP-0347). An `.odt` file has what was taken out beside its text, other files have it in the text.
+`write` shows it in its place, so it is put there when the file is read and folded up again when it is written:
+
+- Paragraphs that were taken out have their own styles in the region. The one in the text has the style of the first of them if words
+  of it are left before the mark, else that of the last.
+- A list that stands partly in a region is tied to its parts by names (`xml:id`, `text:continue-list`), so that its numbers go on.
+- A region stays as it was as long as nothing in it is changed or settled. A date is needed in each: one without is written as
+  1970-01-01T00:00:00 and read as none.
+- **Told before a save, as an `.odt` file has no place for it:** changes of the ends of cells and of whole rows, ends of paragraphs that
+  were taken out before a table, contents or a program's text, and items of lists that go on after such an end. That words were
+  moved is not kept.
+- Changes of looks (`text:format-change`) are kept as they are and are not shown. They go when all changes are accepted.
 
 A paragraph whose style has a font, a size or margins of its own is shown without them, and `write` says so once when the file is
 opened. The style stays with the paragraph.
@@ -66,7 +81,7 @@ out of memory ends, and the document with it.
 lines, a second mark of one note, a note that nothing points to.
 
 **What Markdown has no place for,** when such a document is saved there: everything of section 1 that is kept as a thing, pictures
-that are inside of the file, tracked changes, headers and footers, styles.
+that are inside of the file, headers and footers, styles.
 
 ## 4. Reading apart
 

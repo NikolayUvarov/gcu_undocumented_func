@@ -2,6 +2,7 @@
 //! one way. What was written is read again, and told where it does not say what the document does.
 use crate::attributes::{self, Attributes};
 use crate::blocks::{self, FORMAT};
+use crate::changes;
 use crate::comments::{braces, into_markdown, COMMENT};
 use crate::doc::*;
 use crate::inline::{self, address, entity, Context};
@@ -220,7 +221,7 @@ impl<'a> Writer<'a> {
         self.dress(paragraph);
         match paragraph.kind {
             Kind::Body | Kind::Title => {
-                let mut text = words(of, &paragraph.rich, Place::Body);
+                let mut text = ended(of, paragraph, words(of, &paragraph.rich, Place::Body));
                 if let Some(ticked) = ticked { text = format!("{} {text}", if ticked { "[x]" } else { "[ ]" }).trim_end_matches(space).to_string(); }
                 // Alone in its container it is the container that is empty.
                 let depth = paragraph.within.len();
@@ -230,7 +231,7 @@ impl<'a> Writer<'a> {
                 if text.is_empty() { return; }
                 for line in text.split('\n') { self.line(line); }
             }
-            Kind::Heading(level) => { let text = words(of, &paragraph.rich, Place::Heading); self.line(format!("{} {text}", "#".repeat(usize::from(level.clamp(1, 6)))).trim_end_matches(space)); }
+            Kind::Heading(level) => { let text = ended(of, paragraph, words(of, &paragraph.rich, Place::Heading)); self.line(format!("{} {text}", "#".repeat(usize::from(level.clamp(1, 6)))).trim_end_matches(space)); }
             Kind::Rule => {
                 // Not what a list's marker or the file's first lines could be taken for.
                 let sign = if self.lead.is_some() || matches!(paragraph.within.last(), Some(Frame::Item(_))) { "___" } else if self.out.is_empty() { "***" } else { "---" };
@@ -257,7 +258,7 @@ impl<'a> Writer<'a> {
             if of.paragraphs[range.start].page { self.line("{page-break}"); }
             let columns = range.clone().take_while(|&at| cell(at).row == 0).count();
             for (nth, first) in range.clone().step_by(columns).enumerate() {
-                let cells: Vec<String> = (first..first + columns).map(|at| words(of, &of.paragraphs[at].rich, Place::Cell)).collect();
+                let cells: Vec<String> = (first..first + columns).map(|at| ended(of, &of.paragraphs[at], words(of, &of.paragraphs[at].rich, Place::Cell))).collect();
                 self.line(&format!("| {} |", cells.join(" | ")));
                 if nth == 0 {
                     let signs: Vec<&str> = (first..first + columns).map(|at| match cell(at).align { Align::Left => ":---", Align::Centre => ":---:", Align::Right => "---:", _ => "---" }).collect();
@@ -305,13 +306,21 @@ fn words(of: &Document, rich: &Rich, place: Place) -> String {
     first.unwrap_or_default()
 }
 
+/// A paragraph's text, and what was done to its end after it.
+fn ended(of: &Document, paragraph: &Paragraph, mut text: String) -> String {
+    let Some(change) = of.change(paragraph.end) else { return text };
+    // Else it would be a picture.
+    if text.ends_with('!') { text.insert(text.len() - 1, '\\'); }
+    text + &changes::braces(change, true)
+}
+
 /// A document of one paragraph, with the things it names alone: most have none, and a document may have many.
 fn alone(of: &Document, rich: &Rich) -> Document {
     let mut small = Document { own: of.own, ..Document::default() };
     let mut met: BTreeMap<Id, Id> = BTreeMap::new();
     let mut paragraph = Paragraph { rich: rich.clone(), ..Paragraph::default() };
     for run in &mut paragraph.rich.runs {
-        for id in [&mut run.look.link, &mut run.look.object] { if let Some(thing) = of.get(*id) { *id = *met.entry(*id).or_insert_with(|| small.thing(thing.clone())); } }
+        for id in [&mut run.look.link, &mut run.look.object, &mut run.look.change] { if let Some(thing) = of.get(*id) { *id = *met.entry(*id).or_insert_with(|| small.thing(thing.clone())); } }
     }
     small.paragraphs.push(paragraph);
     small
@@ -412,7 +421,13 @@ impl<'a> Emit<'a> {
     }
 
     fn open(&mut self, layer: Layer, apart: bool) {
-        let mark = match layer { Layer::Mark(mark) if mark & (STRONG | EMPHASIS | STRUCK) != 0 => mark, _ => { if apart { self.put("["); } if apart { self.brackets += 1; } return; } };
+        let mark = match layer { Layer::Mark(mark) if mark & (STRONG | EMPHASIS | STRUCK) != 0 => mark, _ => {
+            // One of what was put in and taken out again stands in the other.
+            let count = match layer { Layer::Change(id) => self.of.change(id).map_or(0, Change::count), _ => usize::from(apart) };
+            for _ in 0..count { self.put("["); }
+            self.brackets += count;
+            return;
+        } };
         let mut sign = match mark { STRUCK => b'~', EMPHASIS => self.way.slanted, _ => b'*' };
         // Signs beside signs of the same kind would be taken for one row.
         if sign != b'~' && self.closed == Some(sign) { sign = if sign == b'*' { b'_' } else { b'*' }; }
@@ -441,6 +456,7 @@ impl<'a> Emit<'a> {
         for layer in closes {
             match layer {
                 Layer::Link(id) => { let text = match self.of.get(*id) { Some(Thing::Link { to, title: more }) => format!("]({}{})", destination(to, cell), title(more, cell)), _ => "]()".into() }; self.put(&text); return; }
+                Layer::Change(id) => { let Some(change) = self.of.change(*id) else { return }; self.brackets = (self.brackets + 1).saturating_sub(change.count()); self.put(&changes::braces(change, false)); return; }
                 Layer::Mark(mark) => given.marks |= mark,
                 Layer::Colour(colour) => given.colour = Some(*colour),
                 Layer::Behind(colour) => given.behind = Some(*colour),
@@ -596,7 +612,7 @@ fn flat(rich: &Rich) -> Vec<Step> {
 /// For each step that ends words in brackets, all they are ended with at once; nothing for one that another ends, and for one
 /// that begins with another.
 fn joined(steps: &[Step]) -> Vec<Option<Vec<Layer>>> {
-    let ours = |layer: &Layer| !matches!(layer, Layer::Mark(STRONG | EMPHASIS | STRUCK) | Layer::Link(_));
+    let ours = |layer: &Layer| !matches!(layer, Layer::Mark(STRONG | EMPHASIS | STRUCK) | Layer::Link(_) | Layer::Change(_));
     let mut out = alloc::vec![None; steps.len()];
     let mut mates = alloc::vec![0; steps.len()];
     let mut open = Vec::new();

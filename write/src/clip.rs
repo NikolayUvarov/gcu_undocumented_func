@@ -1,5 +1,6 @@
 //! What is copied and put in elsewhere, links and pictures (258-APP-0339). A copy is a document of its own, so that it can be
 //! put into another one; the system's clipboard gets its words.
+use crate::changes::{accepted, any};
 use crate::comments::{spot, standing};
 use crate::containers::{adopted, List};
 use crate::doc::*;
@@ -35,7 +36,8 @@ pub fn plain(document: &Document) -> String {
 pub fn words(document: &Document, paragraph: &Paragraph) -> String {
     if paragraph.raw() { return paragraph.rich.text.clone(); }
     let mut out = String::new();
-    for (range, look) in paragraph.rich.spans() {
+    // What was taken out is not said.
+    for (range, look) in paragraph.rich.spans().filter(|(_, look)| document.change(look.change).is_none_or(|change| change.gone.is_none())) {
         match document.get(look.object) {
             Some(Thing::Image { words, .. }) => out.push_str(words),
             Some(Thing::Note(name)) => out += &format!("[{name}]"),
@@ -72,11 +74,13 @@ impl Editor {
             if part && fixed(paragraph) { *paragraph = Paragraph { rich: Rich::plain(&paragraph.rich.text), within: core::mem::take(&mut paragraph.within), ..Paragraph::default() }; }
         }
         let whole = standing(&self.document).into_iter().filter(|(_, extent)| from <= extent.from && extent.to <= to).filter_map(|(id, _)| Some((id, self.document.comments.get(&id)?.clone()))).collect();
-        Some(Document { paragraphs: filled(paragraphs, 0), comments: whole, things: self.document.things.clone(), last: self.document.last, containers: self.document.containers.clone(), originals: self.document.originals.clone(), ..Document::default() })
+        // What was taken out stays where it is, and what was put in is words like others.
+        Some(accepted(Document { paragraphs: filled(paragraphs, 0), comments: whole, things: self.document.things.clone(), last: self.document.last, containers: self.document.containers.clone(), originals: self.document.originals.clone(), ..Document::default() }))
     }
 
     /// A copy put in at the cursor, in the place of what is selected.
     pub fn paste(&mut self, clip: &Document) -> Done {
+        if any(clip) { return self.paste(&accepted(clip.clone())); }
         if weight(&self.document.paragraphs) + weight(&clip.paragraphs) > ROOM { return Err("There is no room for so much text"); }
         if clip.paragraphs.is_empty() { return Err("There is nothing to put in"); }
         self.step(|editor| { editor.erase_selected()?; let by = editor.imported(clip); editor.pasted(by) })
@@ -163,7 +167,7 @@ impl Editor {
             }
         }
         let (mut head, mut tail) = (here.clone(), here.clone());
-        head.rich = here.rich.part(0..at);
+        (head.rich, head.end) = (here.rich.part(0..at), 0);
         tail.rich = here.rich.part(at..here.text().len());
         tail.page = false;
         let mut all = Vec::with_capacity(by.len() + 2);
@@ -177,7 +181,7 @@ impl Editor {
         all.extend(by.into_iter().map(|(_, p)| p));
         let mut to = Place { paragraph: nth + all.len() - 1, at: all.last().map_or(0, |p| p.text().len()) };
         if here.kind != Kind::Rule && !tail.text().is_empty() {
-            if words { if let Some(last) = all.last_mut() { last.rich.append(&tail.rich); } } else { all.push(tail); to = Place { paragraph: nth + all.len() - 1, at: 0 }; }
+            if words { if let Some(last) = all.last_mut() { last.rich.append(&tail.rich); last.end = tail.end; } } else { all.push(tail); to = Place { paragraph: nth + all.len() - 1, at: 0 }; }
         }
         let frames = all.last().map(|p| p.within.clone()).unwrap_or_default();
         let end = adopted(&self.document.paragraphs, nth, &frames, &mut all);

@@ -1,6 +1,7 @@
 //! The words of a block of Markdown read into text with looks, as CommonMark 0.31.2 says (258-APP-0338): each step goes
 //! forward, so that no text takes longer than its length allows.
 use crate::attributes;
+use crate::changes::{hand, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::hypertext;
@@ -14,6 +15,16 @@ use mind::html::whatwg::decode_char_ref;
 pub struct Context<'a> { pub definitions: &'a [(String, String, String, usize)], pub known: &'a BTreeMap<String, usize>, pub notes: BTreeMap<String, Id>, pub own: bool }
 
 pub fn blank(text: &str) -> bool { text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r')) }
+
+/// Whether nothing comes in a paragraph's text but what is said of its end.
+fn last(mut text: &str) -> bool {
+    for _ in 0..4 {
+        if blank(text) { return true; }
+        let Some(next) = text.strip_prefix("[]").and_then(|rest| attributes::done(rest).filter(|(done, _)| done.ends).map(|(_, used)| &rest[used..])) else { return false };
+        text = next;
+    }
+    false
+}
 
 /// A name as names of links are compared.
 pub fn folded(name: &str) -> String {
@@ -216,7 +227,8 @@ struct Piece { from: usize, to: usize, sign: u8, signs: usize, code: bool, objec
 /// A run of `*`, `_` or `~`.
 struct Signs { piece: usize, sign: u8, count: usize, opens: bool, closes: bool, before: usize, after: usize, gone: bool }
 struct Bracket { piece: usize, /** Where its text begins. */ at: usize, image: bool, signs: usize }
-struct Span { from: usize, to: usize, marks: u8, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, link: Id }
+#[derive(Default)]
+struct Span { from: usize, to: usize, marks: u8, colour: Option<[u8; 3]>, behind: Option<[u8; 3]>, link: Id, /** Whether words were put in or taken out, and by whom. */ done: Option<(bool, usize)> }
 
 const NONE: usize = usize::MAX;
 
@@ -234,6 +246,8 @@ struct Reader<'a, 'b> {
     /// How many of the first brackets can no longer begin a link, as one was found within them.
     dead: usize,
     spans: Vec<Span>,
+    /// Who changed something here, each once.
+    hands: BTreeMap<Hand, usize>,
     /// The last place each length of a row of backticks is met at.
     ticks: Option<BTreeMap<usize, usize>>,
     /// What was looked for to the end and not found: the ends of `<!--`, `<?`, `<!X` and `<![CDATA[`.
@@ -243,7 +257,7 @@ struct Reader<'a, 'b> {
 /// The words of a block.
 pub fn read(text: &str, context: &Context, document: &mut Document) -> Rich {
     let text = text.trim_matches([' ', '\t', '\n', '\r']);
-    let mut reader = Reader { text, at: 0, context, document, out: String::with_capacity(text.len()), pieces: Vec::new(), signs: Vec::new(), last: NONE, brackets: Vec::new(), dead: 0, spans: Vec::new(), ticks: None, never: [false; 4] };
+    let mut reader = Reader { text, at: 0, context, document, out: String::with_capacity(text.len()), pieces: Vec::new(), signs: Vec::new(), last: NONE, brackets: Vec::new(), dead: 0, spans: Vec::new(), hands: BTreeMap::new(), ticks: None, never: [false; 4] };
     while reader.at < text.len() { reader.step(); }
     reader.match_signs(NONE);
     reader.finish()
@@ -391,7 +405,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let used = if sign == b'~' { whole } else if self.pieces[from].signs >= 2 && self.pieces[to].signs >= 2 { 2 } else { 1 };
             self.pieces[from].signs -= used;
             self.pieces[to].signs -= used;
-            self.spans.push(Span { from: from + 1, to, marks: if sign == b'~' { STRUCK } else if used == 2 { STRONG } else { EMPHASIS }, colour: None, behind: None, link: 0 });
+            self.spans.push(Span { from: from + 1, to, marks: if sign == b'~' { STRUCK } else if used == 2 { STRONG } else { EMPHASIS }, ..Span::default() });
             while self.signs[closer].before != opener { let between = self.signs[closer].before; self.drop_signs(between); }
             if self.pieces[from].signs == 0 { self.drop_signs(opener); }
             if self.pieces[to].signs == 0 { let next = self.signs[closer].after; self.drop_signs(closer); closer = next; }
@@ -449,10 +463,20 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.object(Thing::Kept(Kept { what: COMMENT.into(), words, file: text[bracket.at - 1..end + used].into(), stands: Stands::Mark }));
                 return 1 + used;
             }
+            if let Some((given, used)) = attributes::done(&text[end..]).filter(|(given, used)| !given.ends || end == bracket.at + 1 && last(&text[end + used..])) {
+                self.match_signs(bracket.signs);
+                if given.ends { self.cut(&bracket); self.object(Thing::Kept(Kept { what: CHANGE.into(), words: String::new(), file: text[end..end + used].into(), stands: Stands::Mark })); return 1 + used; }
+                self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
+                let count = self.hands.len();
+                let hand = *self.hands.entry(hand(&given.author, &given.date, false)).or_insert(count);
+                self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), done: Some((given.gone, hand)), ..Span::default() });
+                self.seal();
+                return 1 + used;
+            }
             if let Some((given, used)) = attributes::read(&text[end..]).filter(|(given, _)| given.marks != 0 || given.colour.is_some() || given.behind.is_some()) {
                 self.match_signs(bracket.signs);
                 self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
-                self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), marks: given.marks, colour: given.colour, behind: given.behind, link: 0 });
+                self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), marks: given.marks, colour: given.colour, behind: given.behind, ..Span::default() });
                 self.seal();
                 return 1 + used;
             }
@@ -474,7 +498,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         } else {
             self.pieces[bracket.piece].to = self.pieces[bracket.piece].from;
             let link = self.document.thing(Thing::Link { to, title });
-            self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), marks: 0, colour: None, behind: None, link });
+            self.spans.push(Span { from: bracket.piece + 1, to: self.pieces.len(), link, ..Span::default() });
             self.dead = self.brackets.len();
             self.seal();
         }
@@ -509,7 +533,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             self.out.push_str(words);
             self.pieces.push(Piece { from, to: self.out.len(), sign: 0, signs: 0, code: false, object: 0 });
             let link = self.document.thing(Thing::Link { to, title: String::new() });
-            self.spans.push(Span { from: first, to: first + 1, marks: 0, colour: None, behind: None, link });
+            self.spans.push(Span { from: first, to: first + 1, link, ..Span::default() });
             self.seal();
             return words.len() + 2;
         }
@@ -534,6 +558,8 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     fn finish(self) -> Rich {
+        let hands: BTreeMap<usize, Hand> = self.hands.into_iter().map(|(hand, nth)| (nth, hand)).collect();
+        let mut changes = Changes::default();
         // How many spans of each kind begin and end before each piece.
         let count = self.pieces.len() + 1;
         let mut marks = [(); 8].map(|_| Vec::new());
@@ -542,10 +568,10 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut links = alloc::vec![0 as Id; count];
         for span in self.spans.iter().filter(|span| span.link != 0) { links[span.from..span.to].fill(span.link); }
         // The outer spans were found last; those within one another are held open, each with what it has of the outer ones.
-        let mut coloured: Vec<&Span> = self.spans.iter().rev().filter(|span| (span.colour.is_some() || span.behind.is_some()) && span.from < span.to).collect();
+        let mut coloured: Vec<&Span> = self.spans.iter().rev().filter(|span| (span.colour.is_some() || span.behind.is_some() || span.done.is_some()) && span.from < span.to).collect();
         coloured.sort_by_key(|span| span.from);
         let mut coloured = coloured.into_iter().peekable();
-        let mut held: Vec<(usize, Option<[u8; 3]>, Option<[u8; 3]>)> = Vec::new();
+        let mut held: Vec<(usize, Option<[u8; 3]>, Option<[u8; 3]>, [Option<usize>; 2])> = Vec::new();
         let mut open = [0; 8];
         let mut rich = Rich::default();
         for (nth, piece) in self.pieces.iter().enumerate() {
@@ -553,8 +579,15 @@ impl<'a, 'b> Reader<'a, 'b> {
             for (bit, turns) in marks.iter().enumerate() { if let Some(turn) = turns.get(nth) { open[bit] += turn; } if open[bit] > 0 { look.marks |= 1 << bit; } }
             if piece.code { look.marks |= CODE; }
             while held.last().is_some_and(|&(to, ..)| to <= nth) { held.pop(); }
-            while let Some(span) = coloured.next_if(|span| span.from == nth) { let (_, colour, behind) = held.last().copied().unwrap_or_default(); held.push((span.to, span.colour.or(colour), span.behind.or(behind))); }
-            if let Some(&(_, colour, behind)) = held.last() { (look.colour, look.behind) = (colour, behind); }
+            while let Some(span) = coloured.next_if(|span| span.from == nth) {
+                let (_, colour, behind, mut done) = held.last().copied().unwrap_or_default();
+                if let Some((gone, hand)) = span.done { done[usize::from(gone)] = Some(hand); }
+                held.push((span.to, span.colour.or(colour), span.behind.or(behind), done));
+            }
+            if let Some(&(_, colour, behind, done)) = held.last() {
+                (look.colour, look.behind) = (colour, behind);
+                if done != [None; 2] { let [came, gone] = done.map(|hand| hands.get(&hand?).cloned()); look.change = changes.id(self.document, Change { came, gone }); }
+            }
             for _ in 0..piece.signs { rich.push(match piece.sign { b'*' => "*", b'_' => "_", _ => "~" }, look); }
             rich.push(&self.out[piece.from..piece.to], look);
         }

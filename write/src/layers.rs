@@ -5,21 +5,22 @@ use core::ops::Range;
 
 /// One look, or a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layer { Link(Id), Mark(u8), Colour([u8; 3]), Behind([u8; 3]) }
+pub enum Layer { Link(Id), /** What was done to them. */ Change(Id), Mark(u8), Colour([u8; 3]), Behind([u8; 3]) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step { Open(Layer), Close(Layer), Words(Range<usize>, Look) }
 
 /// The kinds of looks, `CODE` apart, which is said of the words themselves.
-const KINDS: usize = 9;
+const KINDS: usize = 10;
 const MARKS: [u8; 6] = [STRUCK, STRONG, EMPHASIS, UNDERLINE, RAISED, LOWERED];
 
 fn layer(look: &Look, kind: usize) -> Option<Layer> {
     match kind {
         0 => (look.link != 0).then_some(Layer::Link(look.link)),
-        1 => look.colour.map(Layer::Colour),
-        2 => look.behind.map(Layer::Behind),
-        _ => (look.marks & MARKS[kind - 3] != 0).then_some(Layer::Mark(MARKS[kind - 3])),
+        1 => (look.change != 0).then_some(Layer::Change(look.change)),
+        2 => look.colour.map(Layer::Colour),
+        3 => look.behind.map(Layer::Behind),
+        _ => (look.marks & MARKS[kind - 4] != 0).then_some(Layer::Mark(MARKS[kind - 4])),
     }
 }
 

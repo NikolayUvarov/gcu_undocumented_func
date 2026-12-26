@@ -14793,6 +14793,98 @@ def write_comments_check(args):
     print("PASS: write's comments (258-APP-0346): one made from the menu and one by a key, an answer, the cards beside the text and its pages, words marked and those of a settled one not, a press on a card, all that is said, and the same comments read again from Markdown, .docx and .odt files", flush=True)
 
 
+def write_changes_check(args):
+    """258-APP-0347: changes that were recorded in a Word text, in `write`: seen in the text and on the pages in colours of their
+    own, gone through and accepted or taken back one after another, by keys and from the menu, brought back by an undo, and kept
+    with their hands in Markdown, .docx and .odt files; a PDF file has the text as if all of it was accepted."""
+    if not raw_tools():
+        print("SKIP: write's check of changes needs mkfs.fat and mtools", flush=True)
+        return
+    def hand(kind, who, nth): return f'<w:{kind} w:id="{nth}" w:author="{who}" w:date="2026-12-24T10:00:00Z"/>'
+    def run(text, kind="", who="", nth=0):
+        words = f'<w:r><w:{"delText" if kind == "del" else "t"} xml:space="preserve">{text}</w:{"delText" if kind == "del" else "t"}></w:r>'
+        return hand(kind, who, nth)[:-2] + f">{words}</w:{kind}>" if kind else words
+    body = (f'<w:p>{run("The beds get ")}{run("early ", "ins", "Ann", 901)}{run("tomatoes")}{run(" and slugs", "del", "Bob", 902)}{run(" this year.")}</w:p>'
+            f'<w:p><w:pPr><w:rPr>{hand("del", "Bob", 903)}</w:rPr></w:pPr>{run("One of two")}</w:p><w:p>{run(" paragraphs.")}</w:p>'
+            f'<w:p>{run("Beans ")}{run("in March", "del", "Ann", 904)}{run("in April", "ins", "Ann", 905)}{run(".")}</w:p>')
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        out.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        out.writestr("word/document.xml", f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>')
+    came, gone, brown, blue = b"\xd3\xeb\xc8", b"\xeb\xc8\xc1", b"\xa8\x55\x00", b"\x1d\x5f\xad"
+    with tempfile.TemporaryDirectory(prefix="smoke-write-changes-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/plan.docx": packed.getvalue()})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, tablet=True)
+        seen = Painted(vm)
+        def marked(colour):
+            return sum(row[at:at + 3] == colour for row in seen.rows(0, 16, 1272, 752) for at in range(0, 1272 * 3, 3))
+        def key(name, line):
+            # A serial line has no Alt with a letter.
+            since = len(vm.log)
+            vm.hmp(f"sendkey {name}")
+            vm.logged(line, since)
+            vm.serial(enter=False)
+        def has(*words):
+            screen = "\n".join(screen_text(vm))
+            vm.serial(enter=False)
+            for one in words: assert canon(one) in screen, (one, screen)
+        def left():
+            vm.send_bytes(b"\x1b[21~")
+            require(vm.expect("EXITED. SHELL RESUMED."), "[WRITE] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        try:
+            seen.asked(b"write data/plan.docx\n", "SAID=6 changes were recorded in it")
+            has("The beds get early tomatoes and slugs this year.", "One of two¶", "Beans in Marchin April.")
+            # Cells of 8 by 16 dots without those of their letters: 6 and 8 of them, and 10, 1 and 8.
+            assert 14 * 128 * .6 < marked(came) < 14 * 128 and 19 * 128 * .6 < marked(gone) < 19 * 128, (marked(came), marked(gone))
+            vm.keep("write-changes", vm.screenshot())
+            key("alt-g", " CHANGES=6 CHANGE=1 IN ")
+            has("Ann put this in, 24 Dec 2026")
+            key("alt-y", " CHANGES=5 CHANGE=1 OUT ")
+            has("The beds get early tomatoes and slugs this year.", "Accepted. Bob took this out")
+            key("alt-z", " CHANGES=4 CHANGE=1 OUT ")
+            has("The beds get early tomatoes and slugs this year.")
+            # The end of a paragraph, from the menu: one paragraph is left of two.
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 12 + b"\r", " CHANGES=3 ")
+            has("One of two paragraphs.")
+            seen.asked(b"\x15", " CHANGES=4 ")
+            has("One of two¶")
+            # On the pages.
+            seen.asked(b"\x10", "VIEW=PAGES ")
+            assert marked(brown) > 20 and marked(blue) > 20, (marked(brown), marked(blue))
+            vm.keep("write-changes-page", vm.screenshot())
+            for name in ("plan.md", "plan.odt", "plan.pdf", "again.docx", "done.docx"):
+                seen.asked(b"\x1b[14;2~", "DIALOG=SAVEAS")
+                seen.asked(b"\x7f" * 40 + name.encode() + b"\r", f" BYTES TO data/{name}")
+            # All of them at once.
+            key("alt-g", " CHANGE=")
+            seen.asked(b"\x1b[20~\x1b[D" + b"\x1b[B" * 14 + b"\r", "SAID=4 changes are accepted")
+            assert marked(brown) == marked(blue) == 0
+            seen.asked(b"\x1bOS", " BYTES TO data/done.docx")
+            left()
+            for name in ("plan.md", "plan.odt", "again.docx"):
+                seen.asked(f"write data/{name}\n".encode(), "SAID=4 changes were recorded in it")
+                key("alt-g", " CHANGES=4 CHANGE=1 OUT ")
+                has("Bob took this out, 24 Dec 2026")
+                left()
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-changes.log").write_text(vm.log)
+        assert "slugs" not in vm.log, "what was taken out is not in the log"
+        fsck_volume(image, start, sectors)
+        read = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        def body_of(name):
+            with zipfile.ZipFile(io.BytesIO(read(name))) as word: return word.read("word/document.xml").decode()
+        plan = body_of("data/done.docx")
+        assert not re.search(r"<w:(ins|del)\b|delText", plan) and "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", plan)) == "The beds get early tomatoes and slugs this year.One of two paragraphs.Beans in April.", plan
+        assert '[in March]{.deletion author="Ann" date="2026-12-24T10:00:00Z"}[in April]{.insertion author="Ann" date="2026-12-24T10:00:00Z"}' in read("data/plan.md").decode()
+        with zipfile.ZipFile(io.BytesIO(read("data/plan.odt"))) as odt: content = odt.read("content.xml").decode()
+        assert content.count("<text:deletion>") == 3 and content.count("<text:insertion>") == 1 and "in March" in content, content
+        assert read("data/plan.pdf").startswith(b"%PDF-") and body_of("data/again.docx").count("delText ") + body_of("data/again.docx").count("delText>") >= 2
+    print("PASS: write's changes (258-APP-0347): those of a Word text seen in the text and on its pages, one accepted and one taken back by keys, the end of a paragraph from the menu and brought back, all accepted, and the same ones read again from Markdown, .odt and .docx files", flush=True)
+
+
 def gallery_check(args):
     """267-APP-0281: gallery on a disk with pictures of several days: the grid's order and headings, thumbnails in their own
     pixels and upright, one picture at its full size compared pixel for pixel, moved by keys and a drag, the next one, a
@@ -36271,6 +36363,7 @@ def main():
             write_desk_check(args)
             write_spelling_check(args)
             write_comments_check(args)
+            write_changes_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)

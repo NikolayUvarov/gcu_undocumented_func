@@ -3,7 +3,7 @@
 //! with less of the file's own.
 use super::blank;
 use super::package::{packed, program, spaces, Leads, Texts};
-use super::reading::{image, noted, parsed};
+use super::reading::{deleted, image, noted, parsed};
 use super::styles::{inside, marker, Dress, Family, Styles};
 use super::{numbering, remarks, Around, Size};
 use crate::comments::{gathered, COMMENT};
@@ -31,6 +31,8 @@ const TRIES: usize = 12;
 const NEAR: i32 = 30;
 /// How far the sign of an item stands before its words.
 const HANGING: i32 = 360;
+/// The numbers of new changes come after this one: those of the file are small.
+const TURNS: usize = 1_000_000;
 /// The room after a paragraph that has some.
 const ROOM: &str = "140";
 
@@ -91,7 +93,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, size: Si
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
     let (content, parts, leads, styled, numbered, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), size, fresh: &fresh, marks: &marks, part: 0, way: Way::Kept, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0 };
+        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), size, fresh: &fresh, marks: &marks, part: 0, way: Way::Kept, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0, turns: 0 };
         // A text nobody changed is the file's own as a whole.
         let same = ours && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -232,10 +234,20 @@ struct Writer<'a> {
     frames: BTreeMap<String, String>,
     looks: BTreeMap<String, String>,
     pictures: usize,
+    /// How many times it is told that something was put in or taken out.
+    turns: usize,
 }
 
 /// What a run says of its words, in an element of its own.
 fn around(name: &str, inside: &str) -> String { if inside.is_empty() { String::new() } else { format!("<{name}>{inside}</{name}>") } }
+
+/// What tells who did something, without a number of its own.
+fn hand(what: &str, hand: &Hand) -> String { let when = if hand.when.is_empty() { String::new() } else { format!(" w:date=\"{}Z\"", hand.when) }; format!("<w:{what} w:author=\"{}\"{when}>", escaped(&hand.who)) }
+/// How what was done to words is told around them, or to a paragraph's end in its look: what was put in first.
+fn done(change: &Change) -> Vec<String> {
+    let came = change.came.as_ref().map(|one| hand(if one.moved { "moveTo" } else { "ins" }, one));
+    came.into_iter().chain(change.gone.as_ref().map(|one| hand(if one.moved { "moveFrom" } else { "del" }, one))).collect()
+}
 
 /// Words, with what stands for some of them.
 pub fn say(out: &mut String, text: &str) {
@@ -397,6 +409,16 @@ impl<'a> Writer<'a> {
         let mut own = self.framed(face, &want);
         if begins { let left = self.styles.dress(&own, &self.numbers).left; if let Some(item) = mine.last() { self.lefts.insert(item.item, left); } }
         if let Some(raw) = here.rich.runs.last().and_then(|run| of.document.get(run.look.object)).and_then(|thing| match thing { Thing::Kept(kept) if kept.what == "section" => Some(&kept.file), _ => None }) { let mut all = told(&own); put(&mut all, "w:sectPr", &PARAGRAPH, raw.clone()); own = joined(&all); }
+        if let Some(change) = of.document.change(here.end) {
+            // What was done to its end is said first of the end's look.
+            let mut all = told(&own);
+            let look = all.iter().find(|(name, _)| name == "w:rPr").map_or(String::new(), |(_, whole)| inside(whole).into());
+            let before = core::mem::take(&mut self.out);
+            for step in done(change) { self.begin(&format!("{}/>", step.strip_suffix('>').unwrap_or(&step))); }
+            let said = core::mem::replace(&mut self.out, before);
+            put(&mut all, "w:rPr", &PARAGRAPH, format!("<w:rPr>{said}{look}</w:rPr>"));
+            own = joined(&all);
+        }
         self.out.push_str("<w:p>");
         self.out.push_str(&around("w:pPr", &own));
         if place == Place::Note && at + 1 >= depth && matches!(here.within.first(), Some(Frame::Note(_))) && !before.is_some_and(|before| before.within.first() == here.within.first()) { self.sign(here); }
@@ -658,29 +680,30 @@ impl<'a> Writer<'a> {
     }
 
     fn rich(&mut self, rich: &Rich) {
-        // The elements around runs that are open: how each begins, and how it ends.
+        // The elements around runs that are open: how each begins, and how it ends; those of changes get numbers.
         let mut open: Vec<(String, String)> = Vec::new();
         // Where the run of a note stands whose sign is in the words after it.
         let mut signed: Option<Range<usize>> = None;
         for (range, look) in rich.spans() {
             let mut face = self.face(look.face).split('\0');
             let raw = face.next().unwrap_or("");
-            // A link stands in controls, and what was put in later in a link.
+            // A link stands in controls, and what was put in or taken out in a link.
             let steps: Vec<&str> = face.collect();
-            let outside = steps.iter().take_while(|step| !step.starts_with("<w:ins") && !step.starts_with("<w:moveTo")).count();
             let (link, new) = self.link(look.link);
             let mut around: Vec<(String, String)> = steps.iter().map(|step| (String::from(*step), closing(step))).collect();
-            if !link.is_empty() { around.insert(outside, (link, "</w:hyperlink>".into())); }
+            if !link.is_empty() { around.push((link, "</w:hyperlink>".into())); }
+            let gone = self.of.document.gone(look.change);
+            if let Some(change) = self.of.document.change(look.change) { around.extend(done(change).into_iter().map(|step| { let ends = closing(&step); (step, ends) })); }
             let along = open.iter().zip(&around).take_while(|(a, b)| a == b).count();
             for (_, end) in open.drain(along..).rev() { self.out.push_str(&end); }
-            for step in around.drain(along..) { self.out.push_str(&step.0); open.push(step); }
+            for step in around.drain(along..) { self.begin(&step.0); open.push(step); }
             let mut from = self.out.len();
             if look.object != 0 { for _ in rich.text[range].chars() { self.object(&look, raw, new); } }
             else {
                 let own = self.looked(raw, &look, new);
                 self.out.push_str("<w:r>");
                 self.out.push_str(&self::around("w:rPr", &own));
-                say(&mut self.out, &rich.text[range]);
+                if gone { let mut words = String::new(); say(&mut words, &rich.text[range]); self.out.push_str(&deleted(&words)); } else { say(&mut self.out, &rich.text[range]); }
                 self.out.push_str("</w:r>");
             }
             // The two are one run, else LibreOffice gives the note a number too.
@@ -692,6 +715,13 @@ impl<'a> Writer<'a> {
             if self.out[from..].contains(" w:customMarkFollows=") { signed = Some(from..self.out.len()); }
         }
         for (_, end) in open.drain(..).rev() { self.out.push_str(&end); }
+    }
+
+    // The beginning of an element around runs: one that tells of a change has a number.
+    fn begin(&mut self, step: &str) {
+        let Some(name) = ["<w:ins", "<w:del", "<w:moveTo", "<w:moveFrom"].iter().find(|name| step.strip_prefix(**name).is_some_and(|rest| rest.starts_with(' '))) else { self.out.push_str(step); return };
+        self.turns += 1;
+        let _ = write!(self.out, "{name} w:id=\"{}\"{}", TURNS + self.turns, &step[name.len()..]);
     }
 
     // How a link begins, and whether it is new; nothing for none.
@@ -725,14 +755,14 @@ impl<'a> Writer<'a> {
         let original = of.document.originals.get(&look.object).map(String::as_str);
         let inner = match of.document.get(look.object) {
             Some(Thing::Kept(kept)) if kept.what == "section" => return,
-            Some(Thing::Kept(kept)) if among(&kept.file) => { self.out.push_str(&kept.file); return; }
+            Some(Thing::Kept(kept)) if among(&kept.file) => { if of.document.gone(look.change) { self.out.push_str(&deleted(&kept.file)); } else { self.out.push_str(&kept.file); } return; }
             // The sign of a new comment has the look of such signs.
             Some(Thing::Kept(kept)) if kept.what == COMMENT && !raw.contains("<w:rStyle ") && (self.way == Way::Strict || !remarks::sign(kept).is_some_and(|(name, _)| self.marks.contains(name.as_str()))) => {
                 let id = self.need(Family::Words, "annotation reference");
                 self.out.extend(["<w:r><w:rPr><w:rStyle w:val=\"", &escaped(&id), "\"/></w:rPr>", &kept.file, "</w:r>"]);
                 return;
             }
-            Some(Thing::Kept(kept)) => kept.file.clone(),
+            Some(Thing::Kept(kept)) => if of.document.gone(look.change) { deleted(&kept.file) } else { kept.file.clone() },
             Some(image @ Thing::Image { .. }) => self.picture(look.object, image, original),
             Some(Thing::Note(_)) => {
                 let (part, name) = self.place(look.object);

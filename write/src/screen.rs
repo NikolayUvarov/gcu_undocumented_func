@@ -58,7 +58,7 @@ const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before
 const VIEW: [&str; 14] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Unknown words: marked / not", "Not saved: kept / not kept", "Keys  F1", "About this place"];
 const ITEMS: [&[&str]; 8] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW, &REVIEW];
 const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["Spelling", "", "", "Save as", "Comment", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 23] = [
+const HELP: [&str; 24] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -74,6 +74,7 @@ const HELP: [&str; 23] = [
     "F7 find, Shift+F7 next, Alt+F7 before, Ctrl+F7 replace. F5: the headings",
     "Shift+F1: goes through the words that no dictionary has; F9, View: marks them",
     "Alt+K: a comment, or all that is said in the one here. Alt+A answers, Alt+J: the next",
+    "Alt+G: the next change that was recorded. Alt+Y accepts it, Alt+Z takes it back",
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
     "Ctrl+P: the pages as on paper, or the text. Ctrl and +, -, the wheel: their size",
     "A picture on its page is taken by a press and made larger by its corners",
@@ -247,7 +248,7 @@ impl Screen {
         if let Some((id, ..)) = self.editor.link() { if let Some(Thing::Link { to, .. }) = self.editor.document.get(id) { all.push(if log { String::from("link") } else { format!("link to {}", single(to)) }); } }
         if let Some((_, id)) = self.editor.image() { if let Some(Thing::Image { from, width, .. }) = self.editor.document.get(id) { all.push(if *width > 0 { format!("picture {} of {width}%", single(from)) } else { format!("picture {}", single(from)) }); } }
         if let Some(kept) = self.kept_here() { all.push(if log || kept.words.is_empty() { kept.what.clone() } else { format!("{}: {}", kept.what, single(&kept.words)) }); }
-        if !log { all.extend(self.talk_here()); }
+        if !log { all.extend(self.change_in_words()); all.extend(self.talk_here()); }
         all.join(", ")
     }
     // What the file has here and nothing changes: at the cursor, or before it.
@@ -282,6 +283,7 @@ impl Screen {
 
     fn copy(&mut self, cut: bool, markdown: bool) -> Outcome {
         let Some(taken) = self.editor.taken() else { self.say(false, "Nothing is selected"); return Outcome::Redraw };
+        if !cut && self.editor.selection().is_some_and(|(from, to)| from < to) && taken.paragraphs.iter().all(|p| p.text().is_empty() && !p.raw()) && crate::changes::any(&self.editor.document) { self.say(false, "What is selected was taken out: nothing of it is copied"); return Outcome::Redraw; }
         // Copied, a comment and a place's name would be there twice.
         let taken = if cut { taken } else { taken.unmarked() };
         let text = if markdown { writing::piece(&taken) } else { clip::plain(&taken) };
@@ -473,7 +475,7 @@ impl Screen {
 
     fn count(&mut self) {
         let count = |document: &Document| document.paragraphs.iter().filter(|p| !matches!(p.kind, Kind::Html | Kind::Matter | Kind::Kept)).fold((0, 0, 0), |(paragraphs, words, chars), p| { let (w, c) = rows::counted(p.text()); (paragraphs + usize::from(c > 0), words + w, chars + c) });
-        let (paragraphs, words, chars) = count(&self.editor.document);
+        let (paragraphs, words, chars) = count(&crate::changes::clean(&self.editor.document));
         let mut lines = alloc::vec![format!("The document: {words} words, {chars} characters, {paragraphs} paragraphs")];
         if let Some(taken) = self.editor.taken() { let (paragraphs, words, chars) = count(&taken); lines.push(format!("Selected: {words} words, {chars} characters, {paragraphs} paragraphs")); }
         self.dialog = Some(Dialog::Told("Words", lines));
@@ -640,7 +642,7 @@ impl Screen {
         };
         let written = match written {
             Ok(Some(written)) => written,
-            Ok(None) => { self.leaves = pdf::Paper::new(&self.editor.document, &|from, most| self.picture(from, most)).left; return self.offered(path, sure); }
+            Ok(None) => { self.leaves = pdf::Paper::new(&crate::changes::clean(&self.editor.document), &|from, most| self.picture(from, most)).left; return self.offered(path, sure); }
             Err(why) => { self.saving = None; self.gives_up(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; }
         };
         self.saving = Some(Saving { path: path.clone(), shape, copy: !sure && !self.without_file() && !written.left.is_empty() });
@@ -687,7 +689,7 @@ impl Screen {
         if let Some(Saving { path, shape: As::Paper, .. }) = &self.saving {
             let load = |from: &str, most: usize| self.picture(from, most);
             let name = name_of(path);
-            let (pages, bytes) = pdf::Paper::new(&self.editor.document, &load).write(name.rsplit_once('.').map_or(name, |name| name.0), self.now, sink)?;
+            let (pages, bytes) = pdf::Paper::new(&crate::changes::clean(&self.editor.document), &load).write(name.rsplit_once('.').map_or(name, |name| name.0), self.now, sink)?;
             self.sheets = pages;
             return Ok(bytes as usize);
         }
@@ -718,7 +720,7 @@ impl Screen {
         let bytes = match result { Ok(bytes) => bytes, Err(why) => { self.takes_nothing(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; } };
         let As::Document(format) = shape else {
             let pages = match (shape, self.sheets) { (As::Paper, 1) => String::from("1 page, "), (As::Paper, pages) => format!("{pages} pages, "), _ => String::new() };
-            let without = if self.talks().is_empty() { "" } else { ", without the comments" };
+            let without = match (self.talks().is_empty(), crate::changes::any(&self.editor.document)) { (true, false) => "", (false, false) => ", without the comments", (true, true) => ", as if all changes were accepted", _ => ", as if all changes were accepted, without the comments" };
             return self.copied(then, format!("A copy in {}: {pages}{bytes} bytes{without}", name_of(&path)));
         };
         if copy { return self.copied(then, format!("A copy in {}: {bytes} bytes. The document itself is in {}", name_of(&path), self.title())); }
@@ -840,7 +842,7 @@ impl Screen {
                 return self.command(menu, item);
             }
             Code::Char if alt => {
-                let (menu, item) = match key.letter() { Some('u') => (3, 2), Some('s') => (3, 3), Some('c') => (3, 4), Some('n') => (2, 3), Some('l') => (4, 2), Some('b') => (4, 3), Some('x') => (4, 4), Some('q') => (4, 5), Some('k') => (7, 0), Some('a') => (7, 1), Some('d') => (7, 3), Some('j') => (7, if shift { 6 } else { 5 }), _ => return Outcome::Ignored };
+                let (menu, item) = match key.letter() { Some('u') => (3, 2), Some('s') => (3, 3), Some('c') => (3, 4), Some('n') => (2, 3), Some('l') => (4, 2), Some('b') => (4, 3), Some('x') => (4, 4), Some('q') => (4, 5), Some('k') => (7, 0), Some('a') => (7, 1), Some('d') => (7, 3), Some('j') => (7, if shift { 6 } else { 5 }), Some('g') => (7, if shift { 11 } else { 10 }), Some('y') => (7, 12), Some('z') => (7, 13), _ => return Outcome::Ignored };
                 return self.command(menu, item);
             }
             Code::Char => match key.text() { Some(c) => self.editor.typed(c), None => return Outcome::Ignored },

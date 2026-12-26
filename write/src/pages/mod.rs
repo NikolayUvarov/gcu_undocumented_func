@@ -6,6 +6,7 @@ pub mod paging;
 pub mod table;
 pub mod text;
 
+use crate::changes::Hands;
 use crate::doc::*;
 use crate::containers::Numbers;
 use alloc::collections::BTreeMap;
@@ -77,17 +78,18 @@ pub type Notes = BTreeMap<Id, (u32, Range<usize>)>;
 
 /// What of a document is known before it is set. It is made once for each change of the document.
 #[derive(Clone)]
-pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens> }
+pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens>, /** Who changed something. */ pub hands: Rc<Hands> }
 
 /// A document that is set, and what of it is known before.
-pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens> }
+pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens>, pub hands: Rc<Hands> }
 
 impl Known {
-    pub fn new(document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: Rc::new(Hyphens::new()) } }
+    pub fn new(document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: Rc::new(Hyphens::new()), hands: Rc::new(hands(document, Hands::default())) } }
     /// The same of the document as it is now.
-    pub fn again(&self, document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: self.hyphens.clone() } }
+    pub fn again(&self, document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: self.hyphens.clone(), hands: Rc::new(hands(document, (*self.hands).clone())) } }
 }
 
+fn hands(document: &Document, mut hands: Hands) -> Hands { hands.follow(document); hands }
 fn notes(document: &Document) -> Notes {
     let paragraphs = &document.paragraphs;
     let own = |paragraph: &Paragraph| match paragraph.within.first() { Some(Frame::Note(id)) => Some(*id), _ => None };
@@ -117,7 +119,7 @@ fn notes(document: &Document) -> Notes {
 
 impl<'a> Setting<'a> {
     pub fn new(document: &'a Document, sheet: Sheet, size: Size<'a>) -> Self { Self::of(document, sheet, size, Known::new(document)) }
-    pub fn of(document: &'a Document, sheet: Sheet, size: Size<'a>, known: Known) -> Self { let Known { numbers, notes, hyphens } = known; Self { document, sheet, size, numbers, notes, hyphens } }
+    pub fn of(document: &'a Document, sheet: Sheet, size: Size<'a>, known: Known) -> Self { let Known { numbers, notes, hyphens, hands } = known; Self { document, sheet, size, numbers, notes, hyphens, hands } }
 
     /// The parts of the document that are pages' text: all but the notes.
     pub fn is_note(&self, nth: usize) -> bool { matches!(self.document.paragraphs[nth].within.first(), Some(Frame::Note(_))) }

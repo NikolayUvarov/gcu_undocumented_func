@@ -37,7 +37,7 @@ fn intact(all: &[Paragraph], blocks: &[Block], to: Format) -> BTreeSet<usize> {
         let note = !flat && noted(paragraph).is_some();
         let along = nth == 0 || note || at > 0 && all[at - 1].origin == Some(Origin { block, nth: nth - 1 });
         // Another item or cell beside it makes the block another one.
-        let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.origin.is_none_or(|origin| origin.block != block) && matches!((paragraph.within.first(), other.within.first()), (Some(a @ (Frame::Item(_) | Frame::Cell(_))), Some(b)) if a.akin(b) && !(flat && matches!(a, Frame::Item(_)))));
+        let beside = |other: Option<&Paragraph>| other.is_some_and(|other| other.origin.is_none_or(|origin| origin.block != block && !blocks.get(block.min(origin.block)).is_some_and(|block| block.joined)) && matches!((paragraph.within.first(), other.within.first()), (Some(a @ (Frame::Item(_) | Frame::Cell(_))), Some(b)) if a.akin(b) && !(flat && matches!(a, Frame::Item(_)))));
         if *count != nth || !along || (!note && (beside(at.checked_sub(1).map(|at| &all[at])) || beside(all.get(at + 1)))) { *count = usize::MAX; } else { *count += 1; }
     }
     // Nor is a block one whose note has something new in it.
@@ -82,12 +82,15 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>) 
         other = other.loosened(false);
         for paragraph in &mut other.paragraphs { paragraph.origin = None; }
     }
+    // Only the file they were read from can say that words were moved.
+    if to != Format::Docx || !ours { for thing in &mut other.things { if let Thing::Change(change) = thing { for hand in [&mut change.came, &mut change.gone].into_iter().flatten() { hand.moved = false; } } } }
     let said = remarks(document, &mut other, &mut told, taken);
     // What the file itself has without its end stays so while nobody changes it.
     let along = |pair: &[Option<(usize, usize)>]| matches!(pair, [Some(a), Some(b)] if a < b);
     let whole = ours && other.paragraphs.iter().all(|p| p.origin.is_some()) && other.paragraphs.iter().filter(|p| noted(p).is_none()).map(|p| p.origin.map(|origin| (origin.block, origin.nth))).collect::<Vec<_>>().windows(2).all(along) && intact(&other.paragraphs, &document.source.blocks, to).len() == document.source.blocks.iter().filter(|block| block.paragraphs > 0).count();
     if to == Format::Docx && !whole { fields(&mut other, &mut told); sections(&mut other, &mut told); pages(&mut other); }
-    let intact = if ours { intact(&other.paragraphs, &document.source.blocks, to) } else { BTreeSet::new() };
+    let mut intact = if ours { intact(&other.paragraphs, &document.source.blocks, to) } else { BTreeSet::new() };
+    if to == Format::Odt { crate::odt::changes::linked(&document.source.blocks, other.paragraphs.iter().filter(|p| noted(p).is_none()), &mut intact); }
     let kept = |p: &Paragraph| p.origin.is_some_and(|origin| intact.contains(&origin.block));
     if to == Format::Odt { sections(&mut other, &mut told); }
     if !ours { places(&mut other, to); }
@@ -115,6 +118,7 @@ pub fn fitted_beside(document: &Document, to: Format, taken: &BTreeSet<String>) 
     }
     mended(&mut paragraphs, &mut other.last, &mut other.containers);
     other.paragraphs = paragraphs;
+    if to == Format::Odt { for range in core::iter::once(0..count).chain(stretches.values().cloned()) { crate::odt::changes::fits(&mut other, range, &kept, &mut told.left); } }
     Fitted { document: other, told: said, to, left: told.left, intact, body: count, notes: stretches, widths: told.widths }
 }
 
@@ -295,10 +299,10 @@ fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Tells) 
     }
     if !paragraph.info.is_empty() { paragraph.info.clear(); leave(&mut told.left, "the languages of programs' texts"); }
     match paragraph.kind {
-        Kind::Rule => (paragraph.rich, paragraph.align) = (Rich::default(), Align::Own),
+        Kind::Rule => (paragraph.rich, paragraph.align, paragraph.end) = (Rich::default(), Align::Own, 0),
         Kind::Code => {
             let text: String = paragraph.rich.text.chars().filter(|c| sayable(*c) && *c != OBJECT && *c != '\r').map(|c| if c == HARD { '\n' } else { c }).collect();
-            (paragraph.rich, paragraph.align) = (Rich::plain(&text), Align::Own);
+            (paragraph.rich, paragraph.align, paragraph.end) = (Rich::plain(&text), Align::Own, 0);
         }
         _ => if document.alone(paragraph).is_none() {
             paragraph.rich = rich(document, &paragraph.rich, told);
@@ -306,7 +310,7 @@ fn worded(document: &mut Document, paragraph: &mut Paragraph, told: &mut Tells) 
                 let at = paragraph.rich.text.len().saturating_sub(OBJECT.len_utf8());
                 if paragraph.rich.runs.last().is_some_and(|run| matches!(document.get(run.look.object), Some(Thing::Kept(kept)) if kept.what == "section")) { paragraph.rich = without(&paragraph.rich, at); leave(&mut told.left, "sections that end in tables or notes"); }
             }
-        },
+        } else { paragraph.end = 0; },
     }
     true
 }
@@ -344,7 +348,7 @@ fn rich(document: &mut Document, from: &Rich, told: &mut Tells) -> Rich {
                         if docx && width > 0 { told.widths.insert(look.object, width); }
                     }
                     Some(Thing::Kept(kept)) if docx && kept.what == "section" => { if section.replace(look.object).is_some() { leave(&mut told.left, "sections that end where others do"); } continue; }
-                    Some(Thing::Kept(kept)) if docx && unlooked(kept) => look = Look { object: look.object, link: look.link, face: look.face, ..Look::default() },
+                    Some(Thing::Kept(kept)) if docx && unlooked(kept) => look = Look { object: look.object, link: look.link, face: look.face, change: look.change, ..Look::default() },
                     Some(Thing::Note(_)) if docx => look.marks &= !RAISED,
                     Some(Thing::Note(_) | Thing::Kept(_)) => {}
                     Some(_) => { look.object = 0; c = '\u{FFFD}'; }

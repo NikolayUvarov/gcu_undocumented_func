@@ -30,7 +30,7 @@ pub fn put(read: &Result<Read, String>) -> Vec<u8> {
     number(&mut out, source.fragile.len() as u64);
     for (block, what) in &source.fragile { number(&mut out, *block as u64); text(&mut out, what); }
     number(&mut out, source.blocks.len() as u64);
-    for block in &source.blocks { range(&mut out, &block.bytes); range(&mut out, &block.whole); number(&mut out, block.paragraphs as u64); out.push(block.bullet); }
+    for block in &source.blocks { range(&mut out, &block.bytes); range(&mut out, &block.whole); number(&mut out, block.paragraphs as u64); out.push(block.bullet); out.push(u8::from(block.along) | u8::from(block.joined) << 1); }
     number(&mut out, source.definitions.len() as u64);
     for one in &source.definitions { for said in [&one.name, &one.to, &one.title] { text(&mut out, said); } range(&mut out, &one.bytes); }
     number(&mut out, source.marks.len() as u64);
@@ -76,7 +76,8 @@ fn document(from: &mut Reader) -> Option<Read> {
         let (bytes, whole) = (range(from)?, range(from)?);
         if whole.start < last || bytes.start < whole.start || bytes.end > whole.end { return None; }
         last = whole.end;
-        Some(Block { bytes, whole, paragraphs: from.small()?, bullet: from.byte().filter(u8::is_ascii)? })
+        let (paragraphs, bullet, goes) = (from.small()?, from.byte().filter(u8::is_ascii)?, from.byte()?);
+        Some(Block { bytes, whole, paragraphs, bullet, along: goes & 1 > 0, joined: goes & 2 > 0 })
     }).collect::<Option<Vec<Block>>>()?;
     let mut last = 0;
     let definitions = (0..from.count(5)?).map(|_| {

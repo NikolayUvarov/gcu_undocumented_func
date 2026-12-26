@@ -42,6 +42,15 @@ Pandoc 3.1.3 with `--track-changes=all`, both ways between Markdown and `.docx` 
 - **A comment of several paragraphs** is written with `\` and a line end. A `<br>` in a table's cell is lost on the way to `.docx`.
 - **Bounds of our own:** a file with 1.28 MB of marks that never end, or that all overlap, is read in 16 to 227 ms on the host and saved in 0.5 to 6.4 s.
 
+## Recorded changes: Pandoc's signs
+
+Pandoc 3.1.3 with `--track-changes=all` (2026-12-26, [258-APP-0347](../issues-done/258-APP-0347-tracked-changes-in-write.done)):
+
+- **The signs** are `[words]{.insertion author="…" date="…"}`, `[words]{.deletion …}`, and at a paragraph's end `[]{.paragraph-insertion …}` or `[]{.paragraph-deletion …}`.
+- **Both ways:** the marks of words go into a `.docx` file and come back. Those of paragraphs' ends are read from one, and left out when one is made from Markdown.
+- **Words put in and taken out again** come from a `.docx` file as put in only: Pandoc does not look at a `w:del` within a `w:ins`.
+- **Two signs on one stretch** are written one within the other, `[[words]{.deletion …}]{.insertion …}`.
+
 ## Time
 
 - **Naive reading is quadratic** in many places: rows of `[`, of backticks of different lengths, `<` without `>`, `*a **a *a …`, thousands of definitions of one name, nested `<b>`. Each needs its own bound: the last place looked for in vain is remembered, the openers that cannot match are dropped, the names are sorted.

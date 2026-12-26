@@ -26,7 +26,7 @@ pub const OBJECT: char = '\u{FFFC}';
 
 /// How a stretch of text looks, and what it belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id }
+pub struct Look { pub marks: u8, pub colour: Option<[u8; 3]>, pub behind: Option<[u8; 3]>, /** The thing that is its link. */ pub link: Id, /** The thing an `OBJECT` is. */ pub object: Id, /** The styles its file gives it: a `Thing::Style`. */ pub face: Id, /** The comments it has: a `Thing::Said`. */ pub said: Id, /** What was done to it and is not settled yet: a `Thing::Change`. */ pub change: Id }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run { pub len: usize, pub look: Look }
@@ -42,7 +42,16 @@ pub enum Thing {
     /** What the file has and a document here has not, kept as it is. */ Kept(Kept),
     /** The comments a stretch of the text has, by their numbers. */ Said(Vec<Id>),
     /** The place of a comment that no words have. */ Spot(Id),
+    /** What was done to words, or to a paragraph's end, and is not settled yet. */ Change(Change),
 }
+
+/// Who changed something, and when, as `2026-12-26T10:00:00`, or nothing; `moved`: from here to another place, or from there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Hand { pub who: String, pub when: String, pub moved: bool }
+/// Who put something in, and who took it out; at least one of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Change { pub came: Option<Hand>, pub gone: Option<Hand> }
+impl Change { /** How many things were done: one, or both. */ pub fn count(&self) -> usize { usize::from(self.came.is_some()) + usize::from(self.gone.is_some()) } }
 
 /// What somebody said: `when` as `2026-12-26T10:00:00`, or nothing; `words`: `\n` between their paragraphs. `name` and `file`: how the file it was read from calls it and has it, while nobody changed it.
 #[derive(Clone, Debug, Default)]
@@ -104,6 +113,8 @@ pub struct Paragraph {
     pub origin: Option<Origin>,
     /// The style its file gives it: a `Thing::Style`.
     pub face: Id,
+    /// What was done to its end, a `Thing::Change`: without the end the next paragraph goes on in it.
+    pub end: Id,
 }
 
 /// A name for links written once in the file: `[name]: to "title"`.
@@ -112,7 +123,7 @@ pub struct Definition { pub name: String, pub to: String, pub title: String, /**
 
 /// A block of the file: its bytes, and the paragraphs it was read as.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Block { pub bytes: Range<usize>, /** With the empty lines and the definitions after it. */ pub whole: Range<usize>, pub paragraphs: usize, /** The character a list's items begin with. */ pub bullet: u8 }
+pub struct Block { pub bytes: Range<usize>, /** With the empty lines and the definitions after it. */ pub whole: Range<usize>, pub paragraphs: usize, /** The character a list's items begin with. */ pub bullet: u8, /** What was done to its last words goes on after it. */ pub along: bool, /** Its last list goes on in the next one. */ pub joined: bool }
 
 /// What a document's file is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,9 +163,9 @@ pub struct Document {
 
 impl Look {
     /// Whether it is that of plain text, whatever style the file gives it and whatever is said of it.
-    pub fn plain(&self) -> bool { Look { face: 0, said: 0, ..*self } == Look::default() }
-    /// One with nothing but what the text has of its place: its link, the object it is, and what is said of it.
-    pub fn bare(&self) -> Look { Look { link: self.link, object: self.object, said: self.said, ..Look::default() } }
+    pub fn plain(&self) -> bool { Look { face: 0, said: 0, change: 0, ..*self } == Look::default() }
+    /// One with nothing but what the text has of its place: its link, the object it is, what is said of it and what was done to it.
+    pub fn bare(&self) -> Look { Look { link: self.link, object: self.object, said: self.said, change: self.change, ..Look::default() } }
 }
 
 impl Rich {
@@ -266,6 +277,10 @@ impl Document {
     pub fn alone(&self, paragraph: &Paragraph) -> Option<&Kept> {
         match self.get(paragraph.rich.look(0).object) { Some(Thing::Kept(kept)) if paragraph.kind == Kind::Kept => Some(kept), _ => None }
     }
+    /// What was done to words with this number.
+    pub fn change(&self, id: Id) -> Option<&Change> { match self.get(id) { Some(Thing::Change(change)) if id != 0 => Some(change), _ => None } }
+    /// Whether they were taken out.
+    pub fn gone(&self, id: Id) -> bool { id != 0 && self.change(id).is_some_and(|change| change.gone.is_some()) }
     /// Whether nothing is left of a paragraph without what only its own file can say.
     pub fn unsaid(&self, paragraph: &Paragraph) -> bool {
         paragraph.within.is_empty() && !paragraph.rich.runs.is_empty() && paragraph.rich.runs.iter().all(|run| matches!(self.get(run.look.object), Some(Thing::Kept(kept)) if kept.stands != Stands::Words || kept.words.is_empty()))
@@ -343,7 +358,7 @@ impl Document {
             (Frame::Cell(a), Frame::Cell(b)) => pairs.met(a.table, b.table) && Cell { table: 0, face: 0, ..a } == Cell { table: 0, face: 0, ..b },
             _ => false,
         });
-        frames && (a.kind, a.align, a.page, &a.info, &a.rich.text) == (b.kind, b.align, b.page, &b.info, &b.rich.text) && self.dressed(&a.rich).eq(other.dressed(&b.rich)) && self.said_alike(&a.rich, other, &b.rich, pairs)
+        frames && (a.end == 0 && b.end == 0 || self.change(a.end) == other.change(b.end)) && (a.kind, a.align, a.page, &a.info, &a.rich.text) == (b.kind, b.align, b.page, &b.info, &b.rich.text) && self.dressed(&a.rich).eq(other.dressed(&b.rich)) && self.said_alike(&a.rich, other, &b.rich, pairs)
     }
 
     /// Whether two texts have the same comments at the same places.
@@ -367,12 +382,12 @@ impl Document {
     pub fn said(&self, id: Id) -> &[Id] { match self.get(id) { Some(Thing::Said(said)) => said, _ => &[] } }
 
     /// A text's looks with the things themselves; what is not seen on a space is left out.
-    fn dressed<'a>(&'a self, rich: &'a Rich) -> impl Iterator<Item = (char, Look, Option<&'a Thing>, Option<&'a Thing>)> + 'a {
+    fn dressed<'a>(&'a self, rich: &'a Rich) -> impl Iterator<Item = (char, Look, [Option<&'a Thing>; 3])> + 'a {
         rich.spans().flat_map(move |(range, look)| {
-            let (link, object) = (self.get(look.link), self.get(look.object));
+            let things = [self.get(look.link), self.get(look.object).map(spotless), self.get(look.change)];
             rich.text[range].chars().map(move |c| {
                 let unseen = if c.is_whitespace() && look.marks & CODE == 0 { STRONG | EMPHASIS } else { 0 };
-                (c, Look { marks: look.marks & !unseen, link: 0, object: 0, face: 0, said: 0, ..look }, link, object.map(spotless))
+                (c, Look { marks: look.marks & !unseen, link: 0, object: 0, face: 0, said: 0, change: 0, ..look }, things)
             })
         })
     }

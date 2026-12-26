@@ -1,6 +1,7 @@
-//! Comments on the screen (258-APP-0346): the menu Review, the dialog with all that is said in one, the list of them, and the
+//! Comments and changes on the screen (258-APP-0346, 0347): the menu Review, the dialog with all that is said in one, the list of them, and the
 //! cards beside the text or its pages. No system calls: tested on the host by tests/write_screen_host.rs.
-use crate::cards::{self, card, cut, head, line, stacked, whole, Row, Said};
+use crate::cards::{self, card, cut, did, head, line, stacked, whole, Row, Said};
+use crate::changes::{stretches, Hands, Stretch};
 use crate::comments::{standing, tidy, Extent};
 use crate::doc::*;
 use crate::editing::Place;
@@ -14,7 +15,7 @@ use mind::tui::widgets::{buttons_key, dialog, Buttons, ListState};
 use mind::tui::{Grid, Rect, Style, Theme};
 
 /// The items of the menu.
-pub const REVIEW: [&str; 10] = ["Comment  Alt+K", "Answer  Alt+A", "Change its words", "Settled / open again  Alt+D", "Take it out", "Next comment  Alt+J", "Comment before  Alt+Shift+J", "All comments  Shift+F5", "Take all out", "Beside the text: shown / not"];
+pub const REVIEW: [&str; 16] = ["Comment  Alt+K", "Answer  Alt+A", "Change its words", "Settled / open again  Alt+D", "Take it out", "Next comment  Alt+J", "Comment before  Alt+Shift+J", "All comments  Shift+F5", "Take all out", "Beside the text: shown / not", "Next change  Alt+G", "Change before  Alt+Shift+G", "Accept the change  Alt+Y", "Take the change back  Alt+Z", "Accept all changes", "Take all changes back"];
 
 /// What a dialog's words are for: a new comment, an answer to one, or other words for a remark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,8 +26,11 @@ pub(crate) enum Saying { New, Answer(Id), Words(Id, usize) }
 pub(crate) struct Talks {
     version: Option<u64>,
     all: Vec<(Id, Extent)>,
-    // Who says something, in the order they are met: each has a colour.
+    // Who changed something and who says something, in the order they are met: each has a colour.
     who: Vec<String>,
+    hands: Hands,
+    // What was put in and taken out.
+    changes: Vec<Stretch>,
     // The one that was gone to and where that is: others may begin there too.
     gone: Option<(Id, Place)>,
     // Where the cards were drawn.
@@ -81,7 +85,9 @@ impl Screen {
     fn talks_now(&mut self) {
         if self.talks.version == Some(self.editor.version) { return; }
         let all = standing(&self.editor.document);
-        let mut who: Vec<String> = Vec::new();
+        self.talks.hands.follow(&self.editor.document);
+        self.talks.changes = stretches(&self.editor.document);
+        let mut who = self.talks.hands.who.clone();
         for (id, _) in &all { for remark in self.editor.document.comments.get(id).map_or(&[][..], |comment| &comment.said) { if !who.contains(&remark.who) && who.len() < 64 { who.push(remark.who.clone()); } } }
         (self.talks.version, self.talks.all, self.talks.who) = (Some(self.editor.version), all, who);
     }
@@ -97,14 +103,21 @@ impl Screen {
     pub(crate) fn talks_in_words(&mut self) -> String {
         self.talks_now();
         let all = &self.talks.all;
-        if all.is_empty() { return String::new(); }
-        let mut out = format!(" COMMENTS={}", all.len());
+        let mut out = if all.is_empty() { String::new() } else { format!(" COMMENTS={}", all.len()) };
         if let Some((id, comment)) = self.talking().and_then(|id| Some((id, self.remarks(id)?))) {
             out += &format!(" COMMENT={} REMARKS={}{}", all.iter().position(|one| one.0 == id).map_or(0, |at| at + 1), comment.said.len(), if comment.done { " SETTLED" } else { "" });
         }
         if let Some(Dialog::Talk(talk)) = &self.dialog { out += &format!(" REMARK={}", talk.nth + 1); }
+        if !self.talks.changes.is_empty() { out += &format!(" CHANGES={}", self.talks.changes.len()); }
+        if let Some((here, change)) = self.changed_here() {
+            out += &format!(" CHANGE={} {}", self.talks.changes.iter().position(|one| one.from == here.from).map_or(0, |at| at + 1), match (&change.came, &change.gone) { (Some(_), Some(_)) => "IN+OUT", (Some(_), None) => "IN", _ => "OUT" });
+        }
         out
     }
+    // What was done to the words at the cursor.
+    fn changed_here(&self) -> Option<(Stretch, &Change)> { let here = self.editor.change_here()?; Some((here, self.editor.document.change(here.id)?)) }
+    /// The same for a person.
+    pub(crate) fn change_in_words(&self) -> Option<String> { self.changed_here().map(|(_, change)| did(change, self.now)) }
     /// The comment at the cursor in a few words, where no card says it.
     pub(crate) fn talk_here(&self) -> Option<String> {
         if !self.talks.cards.is_empty() { return None; }
@@ -132,6 +145,14 @@ impl Screen {
                 self.say(true, if self.settings.comments { "Comments stand beside the text, if there is room" } else { "Comments are no longer shown beside the text" });
                 return Outcome::Redraw;
             }
+            10 | 11 => { self.steps_to(item == 11, ""); return Outcome::Redraw; }
+            12 | 13 => { self.settles_change(item == 12); return Outcome::Redraw; }
+            14 | 15 => {
+                let done = self.editor.settle_all(item == 14);
+                self.follows(true);
+                match done { Ok(count) => self.say(true, format!("{} Ctrl+U brings {} back", match (count, item) { (1, 14) => String::from("The change is accepted."), (1, _) => String::from("The change is taken back."), (_, 14) => format!("{count} changes are accepted."), _ => format!("{count} changes are taken back.") }, if count == 1 { "it" } else { "them" })), Err(why) => self.say(false, why) }
+                return Outcome::Redraw;
+            }
             _ => {}
         }
         let Some((id, count)) = self.talking().and_then(|id| Some((id, self.remarks(id)?.said.len()))) else { self.say(false, "There is no comment here"); return Outcome::Redraw };
@@ -143,6 +164,24 @@ impl Screen {
             3 => { self.settles(id); Outcome::Redraw }
             _ => self.does(id, 0, Does::TakeOut),
         }
+    }
+
+    // The next change is selected, or the one before; `before`: what is said first.
+    fn steps_to(&mut self, back: bool, before: &str) {
+        let Some((one, over)) = self.editor.change_beside(back) else { return self.say(before != "", if before.is_empty() { "There are no changes".into() } else { format!("{before} There are no more") }) };
+        self.editor.select(one.from, self.editor.placed(one.to));
+        self.follows(true);
+        let what = self.editor.document.change(one.id).map_or(String::new(), |change| did(change, self.now));
+        let over = match (over, back) { (false, _) => "", (true, true) => "From the end on: ", (true, false) => "From the beginning on: " };
+        self.say(true, format!("{before}{}{over}{what}", if before.is_empty() { "" } else { " " }));
+    }
+    // What is at the cursor or selected is accepted or taken back, and the next one is shown.
+    fn settles_change(&mut self, accept: bool) {
+        let count = match self.editor.settle_change(accept) { Ok(count) => count, Err(why) => return self.say(false, why) };
+        self.follows(true);
+        let done = if accept { "accepted" } else { "taken back" };
+        if count > 1 { return self.say(true, format!("{count} changes are {done}. Ctrl+U brings them back")); }
+        self.steps_to(false, if accept { "Accepted." } else { "Taken back." });
     }
 
     fn settles(&mut self, id: Id) {
