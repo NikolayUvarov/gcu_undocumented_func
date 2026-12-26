@@ -1,0 +1,33 @@
+# 100005-MOB-0092 — Resume the POCO agent after a temporary I/O error opening journal.new
+
+**Type:** recovery · **Owner:** MOB, delegated EFF blocker · **Priority:** P1 · **Status:** in progress · **Blocked by:** EFF review and handset evidence · **Roadmap:** H / 100005, 801 S5 · **Constitution:** MC-6.6, MC-10.6, MC-12.1, MC-12.3
+
+## Problem
+
+A142 reported `REWRITE: Replace(OpenNew, Io)` before removing the old
+journal. Both the file gate and the session latched failure. A later
+healthy VFS with the same PID could not restore normal service.
+
+## Plan
+
+Retain the evicted record until the replacement is durable. On an I/O
+failure opening the temporary file, wait for the VFS quiet period and
+check the same running VFS and the complete prior history. Persist the
+in-memory result and its current ACK state without rerunning an action.
+Keep the existing degraded path until a verified replacement succeeds.
+
+## Acceptance criteria
+
+- [ ] A temporary failed open with 64 records recovers without a restart,
+  both before and after the ACK, with no duplicate action or lost result.
+- [ ] Refuse missing, corrupt or different history, ambiguous promotion,
+  unconfirmed trials, unknown VFS identity and non-recoverable errors.
+- [ ] Check FAT16 remount, session and Effector regressions and both builds.
+- [ ] Exercise the paired release on POCO, distinguishing normal service
+  from a live fault followed by a recovery on the same boot.
+
+## Related
+
+[0089](100005-MOB-0089-poco-journal.md), [0079](100005-MOB-0079-poco-card-recovery.md),
+[801-EFF-0032](801-EFF-0032-a-failed-journal-or-audit-write-never-stops-the-command-path.md),
+[EFF review](requests-EFF.md#poco-rewrite-recovery-2026-12-26).

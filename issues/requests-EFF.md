@@ -318,3 +318,10 @@ The agent had been started again at about 890 s, and `tls` had refused the serve
 
 **Asked:** that the check looks at the mark itself, not at the log: its grey in a screenshot, or the state `effector_gw` tells. APP
 has not changed the check, nor the budget, which is KRN's.
+
+## POCO rewrite recovery, 2026-12-26
+
+Please review [100005-MOB-0092](100005-MOB-0092-poco-journal-recovery.md)
+on the delegated MOB branch. Limit recovery to a failed open before
+replacement on the same service instance, verify both histories and
+retain the existing ACK rules for degraded operation.
