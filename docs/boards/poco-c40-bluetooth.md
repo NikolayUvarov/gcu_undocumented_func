@@ -45,3 +45,19 @@ These checks cannot infer that the phone supports the selected UART mode.
 Reproduce on Linux with `rustc --edition=2021 --test tests/jr510_nodes_host.rs -o /tmp/frost-nodes && /tmp/frost-nodes`
 and `cargo test --manifest-path bt_host/Cargo.toml --test jr510_h4`.
 The UART model and its version bytes are synthetic.
+
+### Request and receive boundaries
+
+At 9ee25247b, the diagnostic refuses ready input while waiting for CTS
+or sending the command, an all-ones modem register and a divisor-bank
+switch before a FIFO read. A successful version reply must leave no
+unfinished H4 frame or queued byte at that poll. This checks the
+observed byte stream only. Later arrivals are outside the measurement.
+
+The LEG9 Linux run of `cargo test --offline --locked` in bt_host
+passed 77 tests including all eight in [the JR510 model](../../bt_host/tests/jr510_h4.rs).
+The model delivers the 15-byte reply as a burst and one byte at a time.
+A partial event, partial ACL, duplicate reply or noise after the burst
+was refused. The resource and HCI host suites passed 15 and 8 tests.
+Both AArch64 and x86-64 release builds of bt_hci passed. The activation
+conditions above still apply.
