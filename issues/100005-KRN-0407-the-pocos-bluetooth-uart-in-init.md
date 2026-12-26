@@ -1,6 +1,6 @@
 # 100005-KRN-0407 — The POCO C40's Bluetooth UART in `init`
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it with BLT, delegated (2026-12-16) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** BLT's UART transport for `bt_hci` · **Roadmap:** H / 100005, 700 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it with BLT, delegated (2026-12-16) · **Priority:** P1 · **Status:** binding staged (2026-12-26) · **Blocked by:** WCN power operation and UART1 handoff · **Roadmap:** H / 100005, 700 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -34,3 +34,12 @@ KRN's decisions of 2026-12-16:
 
 - [100005-MOB-0075](100005-MOB-0075-poco-bluetooth.md), BLT's request in `issues/requests-BLT.md`, [700](700-bluetooth.md).
 - [100005-KRN-0406](100005-KRN-0406-init-changes-the-pocos-usb-role-live.md).
+
+## Progress, 2026-12-26
+
+The [binding and probe](../docs/boards/poco-c40-bluetooth.md) accept
+only UART1's private page and interrupt. Init requests the power decision
+once. Its production answer is refusal until the WCN owner provides the
+required call. No platform or service ABI changed. A positive grant can
+only be exercised by the synthetic model at this stage. Full QEMU and
+handset criteria remain open.

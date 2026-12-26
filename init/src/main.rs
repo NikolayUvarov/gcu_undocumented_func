@@ -39,6 +39,7 @@ mod dwc3_platform;
 mod a733_usb;
 #[path = "../../common/jr510_nodes.rs"]
 mod jr510_nodes;
+mod jr510_bt;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
 #[path = "../../common/sunxi_twi_nodes.rs"]
@@ -1649,14 +1650,24 @@ impl Init {
             // A USB Bluetooth controller's HCI driver (700-KRN-0176, for 700-BLT-0001): usb_host's client badged for the
             // wireless controller interface alone, as usb_serial's is for converters, and a reader for its patch.
             "bt_hci" => {
-                if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
-                grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_BLUETOOTH)?, CLIENT);
-                // A reader's client of vfs_server for the controller's patch and configuration in data/firmware/rtl_bt/.
-                if self.running(service_index("vfs_server")) { grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT); }
-                // The input privilege, as usb_hid's, for a Bluetooth keyboard's and mouse's reports (700-KRN-0280, for 700-BLT-0008).
-                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
-                // audio_gw's client badged for its sink, so that headphones play the machine's output (700-KRN-0284, for 700-DRV-0110).
-                if self.running(service_index("audio_gw")) { grants.add(SLOT_AUDIO, self.badged(&mut minted, "audio_gw", mind::audio::BADGE_SINK)?, CLIENT); }
+                if let Some(uart) = self.nodes.jr510_bt {
+                    // Neither the station nor the PMIC service offers a Bluetooth power lease yet.
+                    let Some(devices) = uart.grants(|| false) else {
+                        mind::println!("[INIT] JR510 BLUETOOTH: NO WCN POWER GRANT (MC-3.1)");
+                        return Err(Error::NotFound);
+                    };
+                    for (slot, kind, node, index) in devices { grants.add(slot, minted.mint(kind, node, index)?, 0); }
+                    let _ = core::fmt::Write::write_str(&mut args, jr510_bt::PROBE);
+                } else {
+                    if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
+                    grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_BLUETOOTH)?, CLIENT);
+                    // A reader's client of vfs_server for the controller's patch and configuration in data/firmware/rtl_bt/.
+                    if self.running(service_index("vfs_server")) { grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT); }
+                    // The input privilege, as usb_hid's, for a Bluetooth keyboard's and mouse's reports (700-KRN-0280, for 700-BLT-0008).
+                    grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                    // audio_gw's client badged for its sink, so that headphones play the machine's output (700-KRN-0284, for 700-DRV-0110).
+                    if self.running(service_index("audio_gw")) { grants.add(SLOT_AUDIO, self.badged(&mut minted, "audio_gw", mind::audio::BADGE_SINK)?, CLIENT); }
+                }
             }
             "bcm_wifi" => {
                 // The MacBook Pro's Broadcom BCM4331 (14E4:4331), or a Broadcom network controller of class 02:80:00: BAR0 only (550-KRN-0059).
@@ -2620,7 +2631,8 @@ impl Init {
             }
         }
         let (mut scopes, mut taken) = ([0usize; 3], 0);
-        for &(child, badge, dir, writable, make) in scopes_of(name) {
+        let scopes_for_start = if name == "bt_hci" && self.nodes.jr510_bt.is_some() { &[][..] } else { scopes_of(name) };
+        for &(child, badge, dir, writable, make) in scopes_for_start {
             if grants.count >= SPAWN_GRANTS_MAX { break; }
             let dir = if dir == LINK_DIR { self.link_dir() } else if dir == MSGD_STATE_DIR && self.live() { LIVE_MSGD_STATE_DIR } else { dir };
             match self.scope(badge, dir, writable, make) {

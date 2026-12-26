@@ -119,6 +119,58 @@ fn the_emmc_host_is_never_lent_whatever_names_it() {
     assert_eq!((found.never, found.refused_count), (0, 0));
 }
 
+#[path = "../init/src/jr510_bt.rs"] mod bt;
+#[path = "fdt_edit.rs"] mod bt_edit;
+
+fn bt_tree() -> Vec<u8> {
+    let mut w = Writer::default();
+    w.begin("").text("compatible", ROOT).cells("#address-cells", &[2]).cells("#size-cells", &[2]).cells("interrupt-parent", &[1]);
+    w.begin("gic").text("compatible", "arm,gic-v3").prop("interrupt-controller", &[]).cells("#interrupt-cells", &[3])
+        .cells("phandle", &[1]).cells("reg", &[0,0x30800000,0,65536,0,0x30840000,0,0x100000]).end();
+    w.begin("serial@3450f000").text("compatible", "ns16550a").cells("reg", &[0,0x3450f000,0,4096]).cells("interrupts", &[0,47,4]).end();
+    w.begin("uart@30704000").text("compatible", "jlq,jlq-uart").text("status", "okay")
+        .cells("reg", &[0,0x30704000,0,4096]).cells("interrupts", &[0,45,4]).cells("fifo_size", &[16])
+        .prop("support_mctrl", &[]).prop("support_qcom_bt", &[]).prop("mind,bt-pio-ready", &[]).end();
+    w.end(); w.finish()
+}
+
+fn bt_port(blob: &[u8]) -> Option<bt::Uart> {
+    let tree = fdt::Tree::open(blob).unwrap();
+    let mut table = nodes::Nodes::new();
+    fdt::devices(&tree, |d| {
+        table.add(d.compatible, if d.console { abi::NODE_CONSOLE } else { 0 }, &d.regs[..d.reg_count], &d.lines[..d.line_count]);
+    });
+    bt::find(&tree, table.as_bytes())
+}
+
+#[test]
+fn uart1_power_refusal_lends_nothing_and_consent_lends_only_the_page_and_spi() {
+    let port = bt_port(&bt_tree()).unwrap();
+    let mut calls = 0;
+    assert_eq!(port.grants(|| { calls += 1; false }), None);
+    assert_eq!(calls, 1);
+    assert_eq!(port.grants(|| true).unwrap(), [
+        (abi::SLOT_DEV0, abi::PLATFORM_MMIO, 1, 0),
+        (abi::SLOT_IRQ, abi::PLATFORM_NODE_IRQ, 1, 0),
+    ]);
+}
+
+#[test]
+fn uart1_no_implicit_grant_from_a_vendor_tree_or_a_console() {
+    use bt_edit::{cells, edit, text, Edit::*};
+    let u = "uart@30704000";
+    for change in [
+        Set("", "compatible", text("other")), Set(u, "status", text("disabled")),
+        Drop(u, "support_mctrl"), Drop(u, "support_qcom_bt"), Drop(u, "mind,bt-pio-ready"),
+        Set(u, "rx_use_dma", vec![]), Set(u, "tx_use_dma", vec![]),
+        Set(u, "reg", cells(&[0,0x30704000,0,4096,0,0x34510510,0,4])),
+        Set(u, "interrupts", cells(&[0,115,4])), Set(u, "interrupts", cells(&[0,45,1])),
+        Child("", "chosen", vec![("stdout-path", text("/uart@30704000"))]),
+        Set("serial@3450f000", "reg", cells(&[0,0x30704ff0,0,4])),
+        Set("serial@3450f000", "interrupts", cells(&[0,45,4])),
+    ] { assert!(bt_port(&edit(&bt_tree(), &[change])).is_none()); }
+}
+
 #[test]
 fn a_foreign_root_binds_nothing() {
     let found = discover(&tree("xiaomi,frost", &[spmi(), dwc2(), sd()]));

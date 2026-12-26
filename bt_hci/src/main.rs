@@ -19,6 +19,7 @@
 
 use bt_host::devices::PairAsks;
 use bt_host::buf::Addr;
+mod jr510;
 use bt_host::driver::{self, Bring, Firmware, Next, Port, PortError};
 use bt_host::stack::{Stack, Up};
 use bt_host::uart::{Channel, H4};
@@ -231,8 +232,37 @@ fn write_keys(stack: &Stack) -> bool {
     }).is_ok()
 }
 
+struct Uart1(mind::dev::Mmio);
+
+impl jr510::Uart for Uart1 {
+    fn read32(&mut self, offset: usize) -> u32 { self.0.read32(offset) }
+    fn transmit(&mut self, byte: u8) { self.0.write32(0, byte as u32) }
+    fn now(&mut self) -> u64 { now() }
+    fn wait_ms(&mut self, ms: u64) { let _ = mind::time::sleep(ms as usize); }
+}
+
+fn jr510_probe() -> ! {
+    use mind::abi::{CAP_KIND_MMIO, CAP_KIND_IRQ, SLOT_IRQ};
+    if !cfg!(target_arch = "aarch64") || mind::dev::cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO
+        || mind::dev::cap_info(SLOT_IRQ).0 != CAP_KIND_IRQ {
+        say(format_args!("JR510 UART1 GRANTS MISSING (MC-3.1)"));
+        idle()
+    }
+    let Some(page) = mind::dev::Mmio::map(SLOT_DEV0).ok().filter(|m| m.len() == 4096) else {
+        say(format_args!("JR510 UART1 PAGE UNAVAILABLE"));
+        idle()
+    };
+    match jr510::version(Uart1(page)) {
+        Ok(v) => say(format_args!("JR510 UART1 HCI {} REV {} LMP {} COMPANY {} SUBVERSION {}",
+            v.hci, v.hci_rev, v.lmp, v.manufacturer, v.lmp_subver)),
+        Err(e) => say(format_args!("JR510 UART1 VERSION FAILED: {:?}", e)),
+    }
+    idle()
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
+    if mind::process::args_str().split_whitespace().any(|w| w == "jr510-bt-version") { jr510_probe(); }
     let uart = mind::process::args_str().split_whitespace().any(|w| w == UART);
     if uart && mind::dev::cap_info(SLOT_DEV0).0 == CAP_KIND_CONSOLE {
         say(format_args!("CONTROLLER ON A UART: THE KERNEL'S BYTE CHANNEL, H4 (100004-BLT-0016)"));
