@@ -1,0 +1,42 @@
+//! What a user does to a document, made of dice, for the host tests of `write` (tests/write_host.rs, write_desk_host.rs).
+use crate::containers::List;
+use crate::doc::*;
+use crate::editing::{Done, Editor, Place};
+use crate::random::Dice;
+use crate::tables::Cells;
+
+pub fn types(editor: &mut Editor, text: &str) -> Done { for c in text.chars() { if c == '\n' { editor.enter()?; } else { editor.typed(c)?; } } Ok(()) }
+
+pub fn acts(dice: &mut Dice, e: &mut Editor, clip: &mut Option<Document>) -> &'static str {
+    if dice.roll(3) == 0 { let paragraph = dice.roll(e.document.paragraphs.len()); let at = dice.roll(e.document.paragraphs[paragraph].text().len() + 1); let select = dice.roll(2) == 0; e.go(Place { paragraph, at }, select); }
+    let _ = match dice.roll(40) {
+        0..=4 => { let _ = types(e, dice.one(&["word", " ", "- ", "# ", "1. ", "> ", "[ ] ", "[x] ", "a\nb", "---\n", "```\n", "\n"])); return "type"; }
+        5 | 6 => { let _ = e.enter(); return "enter"; }
+        7 => { let _ = e.another(); return "another"; }
+        8 => { let _ = e.line_end(); return "line end"; }
+        9..=12 => { let _ = e.erase(true, dice.roll(3) == 0); return "backspace"; }
+        13 | 14 => { let _ = e.erase(false, dice.roll(3) == 0); return "delete"; }
+        15 => { let _ = e.mark(*dice.one(&[STRONG, EMPHASIS, CODE, STRUCK, UNDERLINE, RAISED, LOWERED])); return "mark"; }
+        16 => { let _ = e.looks(|look| look.colour = Some([1, 2, 3])); return "colour"; }
+        17 => { let _ = e.kind(*dice.one(&[Kind::Body, Kind::Title, Kind::Heading(2)])); return "kind"; }
+        18 => { let _ = e.code(); return "code"; }
+        19 => { let _ = e.align(*dice.one(&[Align::Own, Align::Centre])); return "align"; }
+        20 => { let _ = e.page(); return "page"; }
+        21 => { let _ = e.rule(); return "rule"; }
+        22..=24 => { let _ = e.list(*dice.one(&[List::Bullets, List::Numbers, List::Boxes])); return "list"; }
+        25 | 26 => { let _ = e.indent(false); return "indent"; }
+        27 => { let _ = e.indent(true); return "outdent"; }
+        28 => { let _ = e.quote(); return "quote"; }
+        29 => { let _ = e.tick(); return "tick"; }
+        30 => { let _ = e.note(); return "note"; }
+        31 => { e.follow_note(); return "follow"; }
+        32 => { let _ = e.insert_table(1 + dice.roll(3), 1 + dice.roll(3), dice.roll(2) == 0); return "table"; }
+        33 | 34 => { let what = *dice.one(&[Cells::Above, Cells::Below, Cells::Before, Cells::After, Cells::RowsOut, Cells::ColumnsOut, Cells::Out, Cells::Join, Cells::Part, Cells::Head]); let _ = e.change_table(what); return ["above", "below", "before", "after", "rows out", "columns out", "table out", "join", "part", "head"][what as usize]; }
+        35 => { let _ = e.align_columns(Align::Right); return "columns"; }
+        36 => { e.next_cell(dice.roll(2) == 0); return "next cell"; }
+        37 => if let Some(taken) = e.taken() { *clip = Some(taken); return "copy"; },
+        38 => if let Some(clip) = clip { let _ = e.paste(clip); return "paste"; },
+        _ => { if dice.roll(2) == 0 { let _ = e.set_link("/u", ""); } else { let _ = e.set_image(Thing::Image { from: "p".into(), words: "w".into(), title: String::new(), width: 0 }); } return "link"; }
+    };
+    "nothing"
+}

@@ -115,7 +115,7 @@ pub fn lay(blocks: &[Block], length: usize, (width, rows): (usize, usize), size:
             let (flowing, long) = (block.look == Look::Text && block.align == Align::Own, room >= size as usize * 12);
             let spread = flowing && long && !block.aside;
             let made = if spread { breaking::spread(body, hyphens, &m, of_line) } else {
-                let whole = sure(cuts(body, hyphens, if flowing && !long { Words::Parted } else { Words::Whole }), &m, of_line);
+                let whole = sure(body, cuts(body, hyphens, if flowing && !long { Words::Parted } else { Words::Whole }), &m, of_line);
                 if titled || block.align == Align::Middle { even(&whole, &m, of_line) } else { filled(&whole, &m, of_line) }
             };
             let (mut from, count) = (0, made.len());

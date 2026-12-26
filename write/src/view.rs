@@ -1,9 +1,8 @@
 //! Which rows of a document are on the screen, and moves along them (258-APP-0339). Only what is seen is laid out, and once
 //! for each change. No system calls: tested on the host by tests/write_screen_host.rs.
-use crate::containers::whole;
 use crate::doc::*;
 use crate::editing::{Editor, Place};
-use crate::containers::Numbers;
+use crate::containers::{first, Numbers};
 use crate::rows::{Inks, Laid, Sheet};
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -26,12 +25,6 @@ pub struct View {
     wished: Option<(Place, usize)>,
     /// How many cells of a table wider than the page are left of it.
     pub shift: (usize, usize),
-}
-
-/// The paragraph that a paragraph's block begins with: a table is one.
-pub fn first(document: &Document, nth: usize) -> usize {
-    let within = &document.paragraphs[nth].within;
-    within.iter().position(|frame| matches!(frame, Frame::Cell(_))).map_or(nth, |depth| whole(&document.paragraphs, nth, depth).start)
 }
 
 impl View {

@@ -1,0 +1,536 @@
+//! Host tests of `write`'s sheets on the screen (write/src/desk, 258-APP-0344): the pages are those of the PDF file however
+//! they are asked for and whatever was changed, a cursor stands where a press finds it, and moves go over all of the text.
+//! Run: rustc --edition=2021 -O -C debug-assertions=on --test tests/write_desk_host.rs -o <out> && <out>
+#![allow(dead_code)]
+extern crate alloc;
+extern crate self as mind;
+
+#[path = "../common/font16.rs"]
+mod font16;
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
+#[path = "../libmind/src/breaking.rs"]
+mod breaking;
+#[path = "../libmind/src/cff.rs"]
+mod cff;
+#[path = "../libmind/src/charset.rs"]
+mod charset;
+#[path = "../libmind/src/deflate.rs"]
+mod deflate;
+#[path = "../libmind/src/exif.rs"]
+mod exif;
+#[path = "../libmind/src/faces.rs"]
+mod faces;
+#[path = "../libmind/src/html.rs"]
+mod html;
+#[path = "../libmind/src/hyphen.rs"]
+mod hyphen;
+#[path = "../libmind/src/inflate.rs"]
+mod inflate;
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
+#[path = "../libmind/src/letters.rs"]
+mod letters;
+#[path = "../libmind/src/md5.rs"]
+mod md5;
+#[path = "../libmind/src/numbers.rs"]
+mod numbers;
+#[path = "../libmind/src/opentype.rs"]
+mod opentype;
+#[path = "../libmind/src/package.rs"]
+mod package;
+#[path = "../libmind/src/path.rs"]
+mod path;
+#[path = "../libmind/src/picture.rs"]
+mod picture;
+#[path = "../libmind/src/png.rs"]
+mod png;
+#[path = "../libmind/src/raster.rs"]
+mod raster;
+#[path = "../libmind/src/sha256.rs"]
+mod sha256;
+#[path = "../libmind/src/shape.rs"]
+mod shape;
+#[path = "../libmind/src/xml.rs"]
+mod xml;
+#[path = "../libmind/src/zip.rs"]
+mod zip;
+#[path = "../libmind/src/voice"]
+mod voice { pub mod math; }
+#[path = "../write/src/attributes.rs"]
+mod attributes;
+#[path = "../write/src/blocks.rs"]
+mod blocks;
+#[path = "../write/src/clip.rs"]
+mod clip;
+#[path = "../write/src/containers.rs"]
+mod containers;
+#[path = "../write/src/doc.rs"]
+mod doc;
+#[path = "../write/src/editing.rs"]
+mod editing;
+#[path = "../write/src/files.rs"]
+mod files;
+#[path = "../write/src/hypertext.rs"]
+mod hypertext;
+#[path = "../write/src/inline.rs"]
+mod inline;
+#[path = "../write/src/layers.rs"]
+mod layers;
+#[path = "../write/src/packed.rs"]
+mod packed;
+#[path = "../write/src/settled.rs"]
+mod settled;
+#[path = "../write/src/tables.rs"]
+mod tables;
+#[path = "../write/src/wire.rs"]
+mod wire;
+#[path = "../write/src/writing.rs"]
+mod writing;
+#[path = "../write/src/desk/mod.rs"]
+mod desk;
+#[path = "../write/src/docx/mod.rs"]
+mod docx;
+#[path = "../write/src/odt/mod.rs"]
+mod odt;
+#[path = "../write/src/office/mod.rs"]
+mod office;
+#[path = "../write/src/pages/mod.rs"]
+mod pages;
+#[path = "../write/src/pdf/mod.rs"]
+mod pdf;
+#[path = "write_acts.rs"]
+mod acts;
+#[path = "write_random.rs"]
+mod random;
+
+use desk::drawing::{DAY, NIGHT};
+use desk::leaves::Run;
+use desk::{Desk, Zoom};
+use editing::{Editor, Place};
+use pages::flow::{Piece, What};
+use pages::paging::{Page, Pager};
+use pages::{Setting, Sheet, POINT};
+use random::Dice;
+use mind::faces::Dots;
+
+fn nothing(_: &str, _: usize) -> Option<Vec<u8>> { None }
+/// So many random documents, those of MIND_ROUNDS, or those of MIND_SEED: one, or from one to another, such as 5-90.
+fn seeds(usual: u64) -> std::ops::RangeInclusive<u64> {
+    let Ok(seed) = std::env::var("MIND_SEED") else { return 1..=random::rounds(usual) };
+    let (from, to) = seed.split_once('-').unwrap_or((&seed, &seed));
+    from.parse().unwrap()..=to.parse().unwrap()
+}
+fn read(from: &str, most: usize) -> Option<Vec<u8>> { std::fs::read(from).ok().map(|mut bytes| { bytes.truncate(most); bytes }) }
+
+/// The dots of a desk of this size.
+fn drawn(desk: &mut Desk, editor: &Editor, (width, height): (usize, usize), paper: desk::drawing::Paper) -> Vec<u32> {
+    let mut dots = vec![0; width * height];
+    desk.fit(editor, (width, height));
+    desk.draw(editor, &mut Dots { dots: &mut dots, width, height }, paper, true);
+    dots
+}
+fn saved(path: &str, dots: &[u32], width: usize) {
+    let mut out = format!("P6\n{width} {}\n255\n", dots.len() / width).into_bytes();
+    for dot in dots { out.extend_from_slice(&dot.to_be_bytes()[1..]); }
+    std::fs::write(path, out).unwrap();
+}
+
+/// A picture of a document: MIND_FILE, MIND_TO, MIND_SIZE=1024x768, MIND_ZOOM, MIND_PART=0..100, MIND_AT=paragraph,at,
+/// MIND_TOO=paragraph,at (selected from there), MIND_NIGHT.
+#[test]
+#[ignore]
+fn shown() {
+    let var = |name: &str| std::env::var(name).ok();
+    let path = var("MIND_FILE").unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let (mut document, _) = files::read(&bytes).unwrap();
+    if package::is(&bytes) { document.source.package = bytes; }
+    let two = |text: String, by: char| { let (a, b) = text.split_once(by).unwrap(); (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()) };
+    let size = two(var("MIND_SIZE").unwrap_or("1024x768".into()), 'x');
+    let mut editor = Editor::new(document);
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let mut desk = Desk::new(&editor, read, dir.into());
+    match var("MIND_ZOOM").as_deref() { None => {} Some("wide") => desk.zoom = Zoom::Wide, Some("whole") => desk.zoom = Zoom::Whole, Some(of) => desk.zoom = Zoom::Of(of.parse().unwrap()) }
+    if let Some(at) = var("MIND_AT") { let (paragraph, at) = two(at, ','); editor.go(Place { paragraph, at }, false); }
+    if let Some(at) = var("MIND_TOO") { let (paragraph, at) = two(at, ','); editor.go(Place { paragraph, at }, true); }
+    desk.fit(&editor, size);
+    if let Some(part) = var("MIND_PART") { desk.part(&editor, part.parse().unwrap(), 100); }
+    let start = std::time::Instant::now();
+    let dots = drawn(&mut desk, &editor, size, if var("MIND_NIGHT").is_some() { NIGHT } else { DAY });
+    println!("{}%, page {:?}, drawn in {:?}", desk.percent(), desk.number(&editor), start.elapsed());
+    saved(&var("MIND_TO").unwrap(), &dots, size.0);
+}
+
+/// Sheets so small that a few words take several.
+const SMALL: Sheet = Sheet { width: 260 * POINT, height: 170 * POINT, left: 30 * POINT, right: 25 * POINT, top: 24 * POINT, bottom: 24 * POINT };
+
+/// All that is on a page, in words.
+fn said(page: &Page) -> String {
+    fn of(out: &mut String, (y, piece): &(i32, Piece), depth: usize) {
+        out.push_str(&format!("\n{:depth$}{y}+{} {:?} {:?}", "", piece.high, piece.sides, piece.signs));
+        match &piece.what {
+            What::Space | What::Page => {}
+            What::Rule { nth, x, wide } => out.push_str(&format!(" rule {nth} {x} {wide}")),
+            What::Line { text, nth, x } => { let line = &text.lines[*nth]; out.push_str(&format!(" {} {x}+{} {} {} {:?}", text.paragraph, line.x, line.wide, line.up, text.chars[line.from..line.to].iter().collect::<String>())); }
+            What::Rows(band) => for cell in &band.cells { out.push_str(&format!("\n{:depth$} cell {:?} {} {}", "", band.span(cell), cell.x, cell.wide)); for (y, piece) in cell.placed() { one(out, y, piece, depth + 2); } },
+        }
+    }
+    fn one(out: &mut String, y: i32, piece: &Piece, depth: usize) { of(out, &(y, piece.clone()), depth) }
+    let mut out = format!("page {} {} {:?}", page.number, page.again, page.line);
+    for piece in &page.pieces { of(&mut out, piece, 1); }
+    out.push_str("\nnotes");
+    for piece in &page.notes { of(&mut out, piece, 1); }
+    out
+}
+fn editor(seed: u64) -> Editor { Editor::new(random::any(seed)) }
+fn small(editor: &Editor) -> Desk { let mut desk = Desk::new(editor, nothing, String::new()); desk.sheet = SMALL; desk.main = desk.with(&editor.document, |_, set| Run::new(set, 0)); desk }
+
+/// The pages made in one go, as the PDF file has them.
+fn pages_of(editor: &Editor, sheet: Sheet) -> Vec<String> {
+    let none = |_: &str| None;
+    let set = Setting::new(&editor.document, sheet, &none);
+    let (mut pager, mut fonts, mut all) = (Pager::new(&set), faces::Fonts::new(), Vec::new());
+    while let Some(page) = pager.next(&set, &mut fonts) { all.push(said(&page)); }
+    all
+}
+
+/// However the document was changed and whichever pages were asked for before, they are those made in one go.
+#[test]
+fn pages_after_changes_are_those_made_anew() {
+    for seed in seeds(300) {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut editor = editor(seed);
+        let mut desk = small(&editor);
+        let (mut clip, mut log) = (None, Vec::new());
+        for step in 0..14 {
+            match dice.roll(8) { 0 => { editor.undo(false); log.push("undo"); } 1 => { editor.undo(true); log.push("redo"); } _ => log.push(acts::acts(&mut dice, &mut editor, &mut clip)) }
+            // Some changes come between two looks at it.
+            if dice.roll(3) == 0 { continue; }
+            desk.follow = dice.roll(2) == 0;
+            desk.fit(&editor, (300, 100 + dice.roll(400)));
+            for _ in 0..dice.roll(4) { desk.works(&editor); }
+            for _ in 0..dice.roll(3) { let nth = dice.roll(desk.main.count() + 2); desk.with(&editor.document, |desk, set| desk.leaf(nth, set).is_some()); }
+            if dice.roll(3) > 0 { continue; }
+            let wanted = pages_of(&editor, SMALL);
+            let mut nths: Vec<usize> = (0..wanted.len() + 1).collect();
+            for at in 0..nths.len() { let other = dice.roll(nths.len()); nths.swap(at, other); }
+            for nth in nths {
+                let found = desk.with(&editor.document, |desk, set| desk.main.leaf(nth, set, &mut desk.fonts).map(|leaf| said(&leaf.page)));
+                assert_eq!(found.as_ref(), wanted.get(nth), "seed {seed}, step {step}, page {nth}: {log:?}");
+            }
+            assert!(desk.main.complete && desk.main.count() == wanted.len());
+        }
+    }
+}
+
+/// Each line of the text and of the notes is on the pages once, in its place among those of its paragraph. The head of a
+/// table that only lacked the room below its words was put on two of them, and the notes it names were too (seed 150450).
+#[test]
+fn each_line_is_on_the_pages_once() {
+    for seed in seeds(1500).chain([150450]) {
+        let editor = editor(seed);
+        let mut desk = small(&editor);
+        let mut lines: std::collections::BTreeMap<usize, (usize, usize)> = Default::default();
+        desk.with(&editor.document, |desk, set| {
+            let mut nth = 0;
+            while let Some(leaf) = desk.main.leaf(nth, set, &mut desk.fonts) {
+                for spot in &leaf.spots {
+                    let (line, of) = spot.line.as_ref().map_or((0, 1), |(text, line)| (*line, text.lines.len()));
+                    let next = lines.entry(spot.paragraph).or_insert((0, of));
+                    assert_eq!((line, of), *next, "seed {seed}, page {nth}: a line of the paragraph {}", spot.paragraph);
+                    next.0 += 1;
+                }
+                nth += 1;
+            }
+        });
+        for (paragraph, (seen, of)) in lines { assert_eq!(seen, of, "seed {seed}: lines of the paragraph {paragraph}"); }
+        for place in places(&editor) { assert!(desk.with(&editor.document, |desk, set| desk.caret(set, place)).is_some(), "seed {seed}: {place:?} is on no page"); }
+    }
+}
+
+/// The places of the text that are on pages, in their order.
+fn places(editor: &Editor) -> Vec<Place> {
+    let none = |_: &str| None;
+    let set = Setting::new(&editor.document, SMALL, &none);
+    let shown = |nth: usize| !pages::flow::unseen(&editor.document.paragraphs[nth]) && !set.is_note(nth);
+    (0..editor.document.paragraphs.len()).filter(|&nth| shown(nth)).flat_map(|paragraph| {
+        let text = editor.document.paragraphs[paragraph].text();
+        let mut at = Some(0);
+        std::iter::from_fn(move || { let now = at?; at = (now < text.len()).then(|| editing::after(text, now)); Some(Place { paragraph, at: now }) })
+    }).collect()
+}
+
+/// A press where the cursor stands puts it there again, and it goes along its line as the text does.
+#[test]
+fn a_cursor_is_where_a_press_puts_it() {
+    for seed in seeds(400) {
+        let editor = editor(seed);
+        let mut desk = small(&editor);
+        desk.with(&editor.document, |desk, set| {
+            let mut last: Option<(Place, usize, usize, i32)> = None;
+            for place in places(&editor) {
+                let of = || format!("seed {seed}, {place:?} of {:?}", editor.document.paragraphs[place.paragraph].text());
+                let (page, nth) = desk.main.find(place, set, &mut desk.fonts).unwrap_or_else(|| panic!("no line: {}", of()));
+                let leaf = desk.main.leaf(page, set, &mut desk.fonts).unwrap();
+                let spot = &leaf.spots[nth];
+                assert_eq!((spot.paragraph, spot.covers(place.at)), (place.paragraph, true), "{}", of());
+                let caret = spot.caret(place.at, &mut desk.fonts);
+                assert!(caret.x >= spot.x && caret.top < caret.bottom, "{caret:?}: {}", of());
+                // There, or where nothing is between them: at a line's end, among signs that are drawn over one another.
+                let found = spot.place(caret.x, &mut desk.fonts);
+                assert!(found == place || spot.covers(found.at) && (spot.caret(found.at, &mut desk.fonts).x - caret.x).abs() <= 8 || found == spot.last(), "{found:?} for {caret:?}: {}", of());
+                if let Some((before, _, _, x)) = last.filter(|last| (last.0.paragraph, last.1, last.2) == (place.paragraph, page, nth)) { assert!(caret.x >= x, "{} after {before:?}: {}", caret.x, of()); }
+                last = Some((place, page, nth, caret.x));
+                // The ends of its line are on it.
+                let ends = (spot.first(), spot.last());
+                assert!(ends.0 <= place && ends.0 <= ends.1 && spot.covers(ends.0.at) && spot.covers(ends.1.at), "{ends:?}: {}", of());
+            }
+        });
+    }
+}
+
+/// Moves by lines and by screens go over all of the document and come back, and the cursor stays on the screen.
+#[test]
+fn moves_go_over_all_lines() {
+    for seed in seeds(400).chain([182242, 192657]) {
+        let mut editor = editor(seed);
+        let mut desk = small(&editor);
+        let all = places(&editor);
+        let (Some(&first), Some(&last)) = (all.first(), all.last()) else { continue };
+        let size = (320, 60 + seed as usize % 300);
+        let lines = desk.with(&editor.document, |desk, set| { while desk.main.more(set, &mut desk.fonts) {} (0..desk.main.count()).map(|nth| desk.leaf(nth, set).unwrap().spots.len()).sum::<usize>() });
+        for by_screens in [false, true] {
+            editor.go(first, false);
+            for down in [true, false] {
+                let mut steps = 0;
+                loop {
+                    desk.follow = true;
+                    desk.fit(&editor, size);
+                    let cursor = editor.cursor();
+                    let seen = desk.with(&editor.document, |desk, set| desk.caret(set, cursor)).map(|(page, caret)| (page as i32 - desk.top.0 as i32) * desk.step() - desk.top.1 + desk.scale.px((caret.top + caret.bottom) / 2));
+                    assert!(seen.is_some_and(|y| (0..size.1 as i32).contains(&y)), "seed {seed}: {cursor:?} is seen at {seen:?}");
+                    let next = if by_screens { desk.turned(&editor, down) } else { desk.along(&editor, down) };
+                    if next == cursor { break; }
+                    editor.go(next, false);
+                    steps += 1;
+                    assert!(steps <= lines + 2, "seed {seed}: {steps} steps over {lines} lines, down {down}, now at {next:?}");
+                }
+                // On the first or the last line, notes being after all.
+                let (cursor, end) = (editor.cursor(), if down { last } else { first });
+                let same = desk.with(&editor.document, |desk, set| { if set.is_note(cursor.paragraph) { return down; } let (a, b) = (desk.reach(set, cursor), desk.reach(set, end)); let page = |at: Option<(usize, usize)>| at.map(|at| at.0); if down { page(a) >= page(b) } else { page(a) <= page(b) } });
+                assert!(same, "seed {seed}: ended at {cursor:?}, not {end:?}, down {down}, by screens {by_screens}");
+            }
+        }
+    }
+}
+
+/// What a random document is: MIND_SEED.
+#[test]
+#[ignore]
+fn seeded() {
+    let editor = editor(std::env::var("MIND_SEED").unwrap().parse().unwrap());
+    println!("{}", random::all(&editor.document).join("\n"));
+    println!("{}", pages_of(&editor, SMALL).join("\n"));
+}
+
+/// The way down over a random document and up again: MIND_SEED, MIND_SCREENS.
+#[test]
+#[ignore]
+fn walked() {
+    let mut editor = editor(std::env::var("MIND_SEED").unwrap().parse().unwrap());
+    let mut desk = small(&editor);
+    editor.go(places(&editor)[0], false);
+    for down in [true, false] {
+        for _ in 0..200 {
+            desk.follow = true;
+            desk.fit(&editor, (320, 60 + std::env::var("MIND_SEED").unwrap().parse::<usize>().unwrap() % 300));
+            let cursor = editor.cursor();
+            let line = desk.with(&editor.document, |desk, set| { let (page, nth) = desk.reach(set, cursor)?; let leaf = desk.leaf(page, set)?; let spot = &leaf.spots[nth]; Some(format!("page {page} spot {nth} y {} x {}..{} {} {:?}..{:?}", spot.y, spot.from, spot.to, spot.note, spot.first(), spot.last())) });
+            println!("{cursor:?} {line:?} {:?}", desk.top);
+            let next = if std::env::var("MIND_SCREENS").is_ok() { desk.turned(&editor, down) } else { desk.along(&editor, down) };
+            if next == cursor { println!("ended"); break; }
+            editor.go(next, false);
+        }
+    }
+}
+
+/// A document of so many paragraphs, with a table, a list, notes and headings here and there.
+fn long(count: usize) -> doc::Document {
+    let mut text = String::new();
+    for nth in 0..count {
+        text.push_str(&match nth % 40 {
+            7 => format!("# Part {nth}\n\n"),
+            13 => format!("| Name | Price |\n|---|---|\n{}\n", (0..12).map(|row| format!("| Thing {row} | {nth} |\n")).collect::<String>()),
+            21 => format!("1. one of {nth}\n2. two\n3. three\n\n"),
+            30 => format!("Named here[^n{nth}] once.\n\n[^n{nth}]: The note of {nth}, of some words.\n\n"),
+            _ => format!("Paragraph {nth} has some words, so that it takes a line or two of a page.\n\n"),
+        });
+    }
+    files::read(text.as_bytes()).unwrap().0
+}
+/// The first line that is seen, and how far down it is.
+fn top_line(desk: &mut Desk, editor: &Editor) -> (Place, i32) { desk.with(&editor.document, |desk, set| desk.held(set).unwrap()) }
+
+/// A far place is seen before the pages up to it are made, and stays where it is on the screen once they are.
+#[test]
+fn far_places_are_seen_at_once() {
+    let mut editor = Editor::new(long(3000));
+    let mut desk = small(&editor);
+    let size = (360, 300);
+    let all = pages_of(&editor, SMALL).len();
+    assert!(all > 800, "{all}");
+    desk.fit(&editor, size);
+    assert_eq!(desk.number(&editor), (Some(1), None));
+    let made = desk.main.count();
+    // The document's end, some way up and down, and a change there.
+    for (nth, place) in [editor.end(), Place { paragraph: editor.document.paragraphs.len() / 2, at: 3 }].into_iter().enumerate() {
+        editor.go(place, false);
+        desk.follow = true;
+        desk.fit(&editor, size);
+        assert!(desk.near.is_some() && desk.main.count() <= made + 80, "{}", desk.main.count());
+        assert_eq!(desk.number(&editor), (None, None));
+        for _ in 0..200 { let was = editor.cursor(); let next = desk.along(&editor, nth == 1); assert_ne!(next, was); editor.go(next, false); desk.fit(&editor, size); }
+        acts::types(&mut editor, "New words").unwrap();
+        desk.fit(&editor, size);
+        // Up over the first of the pages begun there.
+        let origin = desk.near.as_ref().unwrap().origin;
+        let mut steps = 0;
+        while desk.near.as_ref().is_some_and(|near| near.origin == origin) { assert!(desk.scroll(&editor, -200)); steps += 1; assert!(steps < 2000); }
+        let (before, y) = top_line(&mut desk, &editor);
+        assert!(before.paragraph <= origin && (0..size.1 as i32).contains(&y), "{before:?} at {y}, {origin}");
+    }
+    // While pages are made the screen stands.
+    let was = top_line(&mut desk, &editor);
+    let dots = drawn(&mut desk, &editor, size, DAY);
+    let mut steps = 0;
+    while let Some(other) = desk.works(&editor) {
+        steps += 1;
+        if other { let now = top_line(&mut desk, &editor); assert_eq!(now, was); assert!(desk.near.is_none()); }
+        assert!(steps < 2 * all);
+    }
+    assert!(desk.near.is_none() && desk.main.complete);
+    let count = pages_of(&editor, SMALL).len();
+    assert_eq!(desk.number(&editor).1, Some(count));
+    // The pages may be parted elsewhere now; the line that was first is where it was.
+    assert_eq!(top_line(&mut desk, &editor), was);
+    assert_ne!(dots, vec![0; dots.len()]);
+    // So many states are kept, and any page is made from one of them.
+    for nth in [count - 1, 0, count / 2, count / 3] { let set = pages_of(&editor, SMALL)[nth].clone(); assert_eq!(desk.with(&editor.document, |desk, own| said(&desk.leaf(nth, own).unwrap().page)), set); }
+}
+
+/// Any size, zoom, wheel, press and change: the screen is drawn, the cursor is on it when it is followed, and a press on a
+/// letter is that letter's place.
+#[test]
+fn anything_is_done_to_a_desk() {
+    for seed in seeds(300) {
+        let mut dice = Dice(seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1);
+        let mut editor = if dice.roll(3) == 0 { Editor::new(long(60 + dice.roll(600))) } else { editor(seed) };
+        let mut desk = if dice.roll(4) == 0 { Desk::new(&editor, nothing, String::new()) } else { small(&editor) };
+        let (mut clip, mut size) = (None, (400, 300));
+        for step in 0..12 {
+            match dice.roll(9) {
+                0 => size = (1 + dice.roll(900), 1 + dice.roll(500)),
+                1 => desk.zoom = *dice.one(&[Zoom::Text, Zoom::Wide, Zoom::Whole, Zoom::Of(25), Zoom::Of(170), Zoom::Of(400)]),
+                2 => desk.zoomed(dice.roll(2) == 0),
+                3 => { let by = dice.roll(4000) as i32 - 2000; desk.scroll(&editor, by); }
+                4 => desk.part(&editor, dice.roll(101), 100),
+                5 => { let (x, y) = (dice.roll(size.0 + 40) as i32 - 20, dice.roll(size.1 + 40) as i32 - 20); if let Some(place) = desk.place(&editor, x, y) { editor.go(place, dice.roll(2) == 0); desk.follow = true; } desk.box_at(&editor, x, y); desk.picture_at(&editor, x, y); }
+                6 => { let next = match dice.roll(4) { 0 => desk.along(&editor, true), 1 => desk.along(&editor, false), 2 => desk.turned(&editor, dice.roll(2) == 0), _ => desk.edge(&editor, dice.roll(2) == 0) }; editor.go(next, dice.roll(2) == 0); desk.follow = true; }
+                7 => { for _ in 0..dice.roll(40) { if desk.works(&editor).is_none() { break; } } }
+                _ => { acts::acts(&mut dice, &mut editor, &mut clip); desk.follow = true; }
+            }
+            let dots = drawn(&mut desk, &editor, size, if seed % 2 == 0 { NIGHT } else { DAY });
+            assert_eq!(dots.len(), size.0 * size.1);
+            if !desk.follow || size.0 < 60 || size.1 < 60 { continue; }
+            let cursor = editor.cursor();
+            // A column can be narrower than what is before the text in it: that is over the next one then.
+            let shown = desk.with(&editor.document, |desk, set| {
+                let (page, caret) = desk.caret(set, Desk::seen_place(set.document, cursor))?; let seen = desk.seen(set).into_iter().find(|seen| seen.nth == page)?; Some((seen.x + desk.scale.px(caret.x), seen.y + desk.scale.px((caret.top + caret.bottom) / 2), caret, !seen.leaf.spots.iter().any(|spot| spot.paragraph == cursor.paragraph && spot.covers(cursor.at) && caret.x >= spot.to)))
+            });
+            // Between a letter and its mark a press puts it before both.
+            let within = editor.document.paragraphs[cursor.paragraph].text()[cursor.at..].chars().next().is_some_and(shape::mark);
+            let Some((x, y, caret, held)) = shown else {
+                // A note that nothing names is on no page.
+                assert!(desk.with(&editor.document, |desk, set| desk.caret(set, Desk::seen_place(set.document, cursor)).is_none()), "seed {seed} step {step}: the cursor is not seen");
+                continue;
+            };
+            let high = desk.scale.px(caret.bottom - caret.top);
+            assert!((-1..=size.0 as i32).contains(&x) && (0..size.1 as i32).contains(&y) || high > size.1 as i32 / 2, "seed {seed} step {step}: the cursor at {x}, {y} of {size:?}");
+            let place = desk.place(&editor, x, y).unwrap();
+            let other = desk.with(&editor.document, |desk, set| desk.caret(set, place)).unwrap();
+            assert!((desk.scale.px(other.1.x) - desk.scale.px(caret.x)).abs() <= 1 + desk.scale.px(2 * POINT) || !held || within || !(0..size.1 as i32).contains(&y), "seed {seed} step {step}: {place:?} pressed for {cursor:?} at {x}, {y} of {size:?}, {:?} and {caret:?}, {:?}, {} %", other.1, desk.top, desk.percent());
+        }
+    }
+}
+
+/// A picture of 200 × 100 dots, all of one colour, but the first eighth of its lines.
+fn plain(from: &str, most: usize) -> Option<Vec<u8>> {
+    if from != "docs/p.bmp" { return None; }
+    let (width, height) = (200u32, 100u32);
+    let mut out = b"BM".to_vec();
+    for part in [54 + width * height * 3, 0, 54, 40, width, height] { out.extend_from_slice(&part.to_le_bytes()); }
+    out.extend_from_slice(&[1, 0, 24, 0]);
+    out.extend_from_slice(&[0; 24]);
+    // Lines go from the last to the first, colours blue, green, red.
+    for row in (0..height).rev() { for _ in 0..width { out.extend_from_slice(if row < 13 { &[0, 160, 0] } else { &[30, 20, 200] }); } }
+    out.truncate(most);
+    Some(out)
+}
+
+/// A picture is drawn, selected by a press on it and given another size by one of its corners.
+#[test]
+fn pictures_are_drawn_and_sized() {
+    let (red, green) = (0xC8141E, 0x00A000);
+    let document = files::read(b"---\nwrite: 1\n---\n\nBefore.\n\n![words](p.bmp){width=50%}\n\nAfter it. ![none](q.bmp)\n").unwrap().0;
+    let mut editor = Editor::new(document);
+    let mut desk = Desk::new(&editor, plain, "docs".into());
+    let size = (900, 700);
+    for zoom in [Zoom::Of(100), Zoom::Of(50), Zoom::Of(200), Zoom::Wide] {
+        desk.zoom = zoom;
+        editor.go(Place { paragraph: 0, at: 0 }, false);
+        desk.follow = true;
+        let dots = drawn(&mut desk, &editor, size, DAY);
+        let of = |colour: u32| dots.iter().enumerate().filter(|(_, dot)| **dot == colour).map(|(nth, _)| (nth % size.0, nth / size.0)).collect::<Vec<_>>();
+        let (body, head) = (of(red), of(green));
+        assert!(!body.is_empty() && !head.is_empty(), "{zoom:?}");
+        let (left, right) = (body.iter().map(|at| at.0).min().unwrap(), body.iter().map(|at| at.0).max().unwrap());
+        let (top, bottom) = (head.iter().map(|at| at.1).min().unwrap(), body.iter().map(|at| at.1).max().unwrap());
+        // Half as wide as the text, half as high as that.
+        let wide = desk.scale.px(desk.sheet.wide()) as usize / 2;
+        assert!((right - left + 1).abs_diff(wide) <= 2 && (bottom - top + 1).abs_diff(wide / 2) <= 2, "{zoom:?}: {left}..{right} {top}..{bottom} for {wide}");
+        // A press on it.
+        assert_eq!(desk.picture_at(&editor, left as i32 - 4, top as i32 + 4), None);
+        let place = desk.picture_at(&editor, (left + right) as i32 / 2, (top + bottom) as i32 / 2).unwrap();
+        assert_eq!(place, Place { paragraph: 1, at: 0 });
+        assert_eq!(desk.handle(&editor, right as i32, bottom as i32).map(|_| ()), None);
+        editor.go(place, false);
+        editor.go(Place { at: 3, ..place }, true);
+        assert!(desk.chosen(&editor).is_some());
+        assert_eq!(desk.handle(&editor, (left + right) as i32 / 2, bottom as i32).map(|_| ()), None);
+        for (x, y, first) in [(left, top, true), (left, bottom, true), (right, top, false), (right, bottom, false)] {
+            let (chosen, left) = desk.handle(&editor, x as i32 + 3, y as i32 - 3).unwrap();
+            assert_eq!(left, first);
+            assert_eq!(desk.sized(&chosen, 0, left), 50);
+            // A fifth of the text's width to the outside, and far to each side.
+            let by = desk.scale.px(desk.sheet.wide()) / 5 * if left { -1 } else { 1 };
+            assert!(desk.sized(&chosen, by, left).abs_diff(70) <= 1);
+            assert_eq!((desk.sized(&chosen, by * 90, left), desk.sized(&chosen, -by * 90, left)), (100, 1));
+        }
+        // The handles are seen, and a frame of the size it is being given.
+        let before = dots;
+        let after = drawn(&mut desk, &editor, size, DAY);
+        assert_ne!(before[top * size.0 + left - 4], after[top * size.0 + left - 4]);
+        desk.sizing = Some(desk.scale.back(wide as i32 / 2));
+        assert_ne!(after, drawn(&mut desk, &editor, size, DAY));
+        desk.sizing = None;
+        assert_eq!(after, drawn(&mut desk, &editor, size, DAY));
+    }
+    // Of a picture that is not there its words are seen, and it is one place.
+    let after = editor.document.paragraphs[2].text().len();
+    editor.go(Place { paragraph: 2, at: after - 3 }, false);
+    editor.go(Place { paragraph: 2, at: after }, true);
+    assert!(desk.chosen(&editor).is_none());
+}

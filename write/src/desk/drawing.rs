@@ -1,0 +1,193 @@
+//! Sheets drawn in dots (258-APP-0344): what stands behind and beside the words, the words, what of them is selected, and the
+//! cursor; as the PDF file of the document has them. No system calls: tested on the host by tests/write_desk_host.rs.
+use super::pictures::Shelf;
+use super::spots::Caret;
+use super::Scale;
+use crate::doc::*;
+use crate::editing::Place;
+use crate::pages::flow::{Piece, Sign, Signed, What};
+use crate::pages::paging::Page;
+use crate::pages::text::{Line, Text};
+use crate::pages::{lead, Setting, Style, BAR, INK, LINK, NUMBER, POINT, SHADE};
+use alloc::format;
+use alloc::vec::Vec;
+use mind::faces::{mixed, stretched, Dots, Fonts, Set, Shape, Way, PIXEL};
+
+/// The colours of the paper and of what is around it; those of the text are changed for a dark one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paper { pub night: bool, pub sheet: u32, pub ground: u32, pub edge: u32, pub selected: u32, pub cursor: u32 }
+pub const DAY: Paper = Paper { night: false, sheet: 0xFF_FFFF, ground: 0xC9_CCD1, edge: 0x9A_9FA8, selected: 0xB4_D5FE, cursor: 0 };
+pub const NIGHT: Paper = Paper { night: true, sheet: 0x1B_2028, ground: 0x0B_0E12, edge: 0x3A_424E, selected: 0x26_4F78, cursor: 0xFF_FFFF };
+
+fn bright(colour: u32) -> u32 { ((colour >> 16 & 255) * 299 + (colour >> 8 & 255) * 587 + (colour & 255) * 114) / 1000 }
+
+impl Paper {
+    /// A colour of the page as it is on this paper; `behind`: a colour the document has there.
+    pub fn colour(&self, colour: u32, behind: Option<u32>) -> u32 {
+        if !self.night { return colour; }
+        match (colour, behind) {
+            (_, Some(_)) => colour,
+            (INK, _) => 0xD0_D7DE, (LINK, _) => 0x79_B8FF, (SHADE, _) => 0x2A_313B, (BAR, _) => 0x6E_7681,
+            // A dark one is made lighter until it can be read.
+            _ => (0..8).map(|part| mixed(colour, 0xFF_FFFF, part * 32)).find(|&colour| bright(colour) >= 110).unwrap_or(0xD0_D7DE),
+        }
+    }
+}
+
+/// What a page is drawn on: `left` and `top` are the sheet's corner among the dots.
+pub struct Easel<'a, 'd> { pub to: &'a mut Dots<'d>, pub fonts: &'a mut Fonts, pub shelf: &'a mut Shelf, pub set: &'a Setting<'a>, pub scale: Scale, pub paper: Paper, pub left: i32, pub top: i32 }
+
+impl Easel<'_, '_> {
+    // A box in the lengths of a page: beside or below another one there is no seam.
+    fn fill(&mut self, x: i32, y: i32, wide: i32, high: i32, colour: u32) {
+        let (x0, x1, y0, y1) = (self.scale.px(x), self.scale.px(x + wide), self.scale.px(y), self.scale.px(y + high));
+        self.to.fill(self.left + x0, self.top + y0, x1 - x0, y1 - y0, colour);
+    }
+    // A line that is always seen.
+    fn thin(&mut self, x: i32, y: i32, wide: i32, thick: i32, colour: u32) {
+        let (x0, x1) = (self.scale.px(x), self.scale.px(x + wide));
+        self.to.fill(self.left + x0, self.top + self.scale.px(y), x1 - x0, self.scale.px(thick).max(1), colour);
+    }
+
+    /// The sheet and all that is on it. `numbered`: with its number at the foot.
+    pub fn page(&mut self, page: &Page, selection: &[(i32, i32, i32, i32)], numbered: bool) {
+        let sheet = self.set.sheet;
+        let (wide, high) = (self.scale.px(sheet.width), self.scale.px(sheet.height));
+        self.to.fill(self.left - 1, self.top - 1, wide + 2, high + 2, self.paper.edge);
+        self.to.fill(self.left, self.top, wide, high, self.paper.sheet);
+        for under in [true, false] {
+            if !under { for &(x, y, wide, high) in selection { self.fill(x, y, wide, high, self.paper.selected); } }
+            for (y, piece) in &page.pieces { self.piece(sheet.left, sheet.top + y, piece, under); }
+            for (y, piece) in &page.notes { self.piece(sheet.left, sheet.top + y, piece, under); }
+        }
+        if let Some(y) = page.line { self.thin(sheet.left, sheet.top + y, sheet.wide() / 3, POINT / 2, self.paper.colour(BAR, None)); }
+        if numbered {
+            let way = Way { size: NUMBER, ..Way::default() };
+            let chars: Vec<char> = format!("{}", page.number).chars().collect();
+            let wide = self.fonts.set(&chars, &|_| way).1;
+            self.words(&chars, way, (sheet.width - wide) / 2, sheet.height - sheet.bottom / 2);
+        }
+    }
+
+    // What is behind the words, or the words.
+    fn piece(&mut self, left: i32, y: i32, piece: &Piece, under: bool) {
+        // Nothing of it is seen.
+        if self.top + self.scale.px(y + piece.high) < 0 || self.top + self.scale.px(y) >= self.to.height as i32 { return; }
+        if under { for side in &piece.sides { self.fill(left + side.x, y, side.wide, piece.high, self.paper.colour(side.colour, None)); } } else {
+            let line = match &piece.what { What::Line { text, nth, .. } => text.lines[*nth].up, _ => lead(Style::of(Kind::Body, false).size).0 };
+            for sign in &piece.signs { self.sign(left, y + line, sign); }
+        }
+        match &piece.what {
+            What::Space | What::Page => {}
+            What::Rule { x, wide, .. } => if !under { self.thin(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, self.paper.colour(BAR, None)); },
+            What::Line { text, nth, x } => self.line(text, &text.lines[*nth], left + x, y + text.lines[*nth].up, under),
+            What::Rows(band) => for cell in &band.cells {
+                let (down, high) = band.span(cell);
+                if under && cell.cell.head { self.fill(left + cell.x, y + down, cell.wide, high, self.paper.colour(SHADE, None)); }
+                for (own, piece) in cell.placed() { self.piece(left, y + down + own, piece, under); }
+                if under { continue; }
+                let (x0, x1) = (self.left + self.scale.px(left + cell.x), self.left + self.scale.px(left + cell.x + cell.wide));
+                let (y0, y1) = (self.top + self.scale.px(y + down), self.top + self.scale.px(y + down + high));
+                let bar = self.paper.colour(BAR, None);
+                for (x, y, wide, high) in [(x0, y0, x1 - x0 + 1, 1), (x0, y1, x1 - x0 + 1, 1), (x0, y0, 1, y1 - y0 + 1), (x1, y0, 1, y1 - y0 + 1)] { self.to.fill(x, y, wide, high, bar); }
+            },
+        }
+    }
+
+    fn sign(&mut self, left: i32, y: i32, sign: &Signed) {
+        let mut way = Way { size: Style::of(Kind::Body, false).size, ..Way::default() };
+        let mut up = 0;
+        let chars: Vec<char> = match &sign.sign {
+            Sign::Bullet(ch) => alloc::vec![*ch],
+            Sign::Box(ticked) => alloc::vec![if *ticked { '☑' } else { '☐' }],
+            Sign::Number(text) => text.chars().collect(),
+            Sign::Note(text) => { (way.size, up) = (way.size * 5 / 8, way.size as i32 * PIXEL * 27 / 100); text.chars().collect() }
+        };
+        self.words(&chars, way, left + sign.x, y - up);
+    }
+    // Some words by themselves.
+    fn words(&mut self, chars: &[char], way: Way, x: i32, y: i32) {
+        let ink = self.paper.colour(INK, None);
+        for set in self.fonts.set(chars, &|_| way).0 { self.glyph(&set, x + set.x, y - set.up, ink); }
+    }
+    fn glyph(&mut self, set: &Set, x: i32, y: i32, ink: u32) {
+        let size = self.scale.fine(set.size as i32 * PIXEL) as u32;
+        self.fonts.draw_of(self.to, set.shape, size, self.left * PIXEL + self.scale.fine(x), self.top + self.scale.px(y), ink);
+    }
+
+    fn line(&mut self, text: &Text, line: &Line, x: i32, y: i32, under: bool) {
+        let (_, sets) = text.glyphs(line, self.fonts);
+        let x = x + line.x;
+        let mut nth = 0;
+        while nth < sets.len() {
+            let at = line.from + sets[nth].at;
+            let dress = text.dress(at.min(line.to.saturating_sub(1)));
+            // Those that look the same.
+            let ends = text.dressed(at);
+            let count = sets[nth..].iter().take_while(|set| line.from + set.at < ends.max(at + 1)).count();
+            let run = &sets[nth..nth + count];
+            nth += count;
+            let end = run.last().map_or(0, |set| set.x + set.advance);
+            let (from, wide) = (x + run[0].x, end - run[0].x);
+            let em = dress.way.size as i32 * PIXEL;
+            if under {
+                let (up, below) = lead(if dress.up != 0 { dress.way.size * 8 / 5 } else { dress.way.size });
+                if let Some(colour) = dress.behind { self.fill(from, y - up, wide, up + below, colour); }
+                continue;
+            }
+            let ink = self.paper.colour(dress.ink, dress.behind);
+            let stands = y - dress.up;
+            for set in run {
+                let at = line.from + set.at;
+                if let Some(picture) = text.pictures.iter().find(|picture| picture.at == at) { self.picture(picture.thing, x + set.x, y - picture.high, picture.wide, picture.high); continue; }
+                match set.shape {
+                    // Lines and blocks of a program's text touch one another.
+                    Shape::Cell(ch) if text.fixed => {
+                        let joins = matches!(ch, '\u{2500}'..='\u{259F}');
+                        let (x0, x1) = (self.scale.px(x + set.x), self.scale.px(x + set.x + set.advance));
+                        let (y0, y1) = if joins { (self.scale.px(y - line.up), self.scale.px(y + line.down)) } else { let high = set.advance * 2; (self.scale.px(y - high * 3 / 4), self.scale.px(y + high / 4)) };
+                        let mask = stretched(ch, (x1 - x0).max(1) as usize, (y1 - y0).max(1) as usize);
+                        self.to.lay(&mask, self.left + x0, self.top + y0 - mask.top, ink);
+                    }
+                    _ => self.glyph(set, x + set.x, stands - set.up, ink),
+                }
+            }
+            if dress.under { self.thin(from, stands + em / 9, wide, em / 16, ink); }
+            if dress.struck { self.thin(from, stands - em * 27 / 100, wide, em / 16, ink); }
+        }
+    }
+
+    fn picture(&mut self, thing: Id, x: i32, y: i32, wide: i32, high: i32) {
+        let document = self.set.document;
+        let Some(Thing::Image { from, .. }) = document.get(thing) else { return };
+        let (x0, x1, y0, y1) = (self.scale.px(x), self.scale.px(x + wide), self.scale.px(y), self.scale.px(y + high));
+        // One that is not seen is not read.
+        if self.top + y1 < 0 || self.top + y0 >= self.to.height as i32 { return; }
+        let place = (self.left + x0, self.top + y0, x1 - x0, y1 - y0);
+        if !self.shelf.draw(self.to, document, from, place, self.paper.sheet) { self.fill(x, y, wide, high, self.paper.colour(SHADE, None)); }
+    }
+
+    /// The cursor.
+    pub fn cursor(&mut self, caret: Caret) {
+        let (top, bottom) = (self.scale.px(caret.top), self.scale.px(caret.bottom));
+        self.to.fill(self.left + self.scale.px(caret.x) - 1, self.top + top, 2, bottom - top, self.paper.cursor);
+    }
+    /// A box around a picture, with a handle at each corner.
+    pub fn handles(&mut self, [x, y, wide, high]: [i32; 4]) {
+        let (x0, x1, y0, y1) = (self.left + self.scale.px(x), self.left + self.scale.px(x + wide), self.top + self.scale.px(y), self.top + self.scale.px(y + high));
+        let colour = self.paper.colour(LINK, None);
+        for (x, y, wide, high) in [(x0 - 1, y0 - 1, x1 - x0 + 2, 1), (x0 - 1, y1, x1 - x0 + 2, 1), (x0 - 1, y0 - 1, 1, y1 - y0 + 2), (x1, y0 - 1, 1, y1 - y0 + 2)] { self.to.fill(x, y, wide, high, colour); }
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            let half = super::HANDLE / 2;
+            self.to.fill(x - half, y - half, 2 * half, 2 * half, colour);
+            self.to.fill(x - half + 1, y - half + 1, 2 * half - 2, 2 * half - 2, self.paper.sheet);
+        }
+    }
+}
+
+/// Whether a place is within a selection's picture alone: the one picture that is selected.
+pub fn alone(document: &Document, from: Place, to: Place) -> Option<Id> {
+    if from.paragraph != to.paragraph || from.at + OBJECT.len_utf8() != to.at { return None; }
+    let id = document.paragraphs[from.paragraph].rich.look(from.at).object;
+    matches!(document.get(id), Some(Thing::Image { .. })).then_some(id)
+}

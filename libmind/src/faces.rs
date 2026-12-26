@@ -89,7 +89,7 @@ pub fn mixed(under: u32, over: u32, part: u32) -> u32 {
 }
 
 pub struct Fonts {
-    shapers: Vec<Shaper>, masks: BTreeMap<(Shape, u16, u8), Mask>, held: usize, raster: Raster,
+    shapers: Vec<Shaper>, masks: BTreeMap<(Shape, u32, u8), Mask>, held: usize, raster: Raster,
     /// Whether the book's own fonts are used; what they are, their bytes that are held, and for a face of a family which of
     /// them come first, each leant or made heavy if it has to be.
     own: bool, files: Vec<(Typeface, State)>, bytes: usize, order: BTreeMap<(u32, Face), Vec<(usize, bool, bool)>>,
@@ -234,32 +234,46 @@ impl Fonts {
 
     /// Draws a glyph of a line that begins at `x` (parts of a pixel) and stands on row `y`.
     pub fn draw(&mut self, to: &mut Dots, set: &Set, x: i32, y: i32, colour: u32) {
-        if set.shape == Shape::Nothing { return; }
-        let x = x + set.x + PIXEL / PLACES / 2;
+        self.draw_of(to, set.shape, set.size as u32 * PIXEL as u32, x + set.x, y - (set.up + PIXEL / 2).div_euclid(PIXEL), colour);
+    }
+    /// The same of any size, which is in parts of a pixel as `x` is.
+    pub fn draw_of(&mut self, to: &mut Dots, shape: Shape, size: u32, x: i32, y: i32, colour: u32) {
+        if shape == Shape::Nothing { return; }
+        let x = x + PIXEL / PLACES / 2;
         let place = (x & (PIXEL - 1)) / (PIXEL / PLACES);
-        let key = (set.shape, set.size, place as u8);
+        let key = (shape, size, place as u8);
         if !self.masks.contains_key(&key) {
-            let mask = self.mask(set.shape, set.size, place * (PIXEL / PLACES));
+            let mask = self.mask(shape, size, place * (PIXEL / PLACES));
             if self.held + mask.cover.len() > HELD { self.masks.clear(); self.held = 0; }
             self.held += mask.cover.len();
             self.masks.insert(key, mask);
         }
-        to.lay(&self.masks[&key], x.div_euclid(PIXEL), y - (set.up + PIXEL / 2).div_euclid(PIXEL), colour);
+        to.lay(&self.masks[&key], x.div_euclid(PIXEL), y, colour);
     }
 
-    fn mask(&mut self, shape: Shape, size: u16, left: i32) -> Mask {
+    fn mask(&mut self, shape: Shape, size: u32, left: i32) -> Mask {
         match shape {
             Shape::Glyph(letters, glyph) => {
                 let font = self.shapers[letters.font as usize].font();
-                let scale = Scale { left, ..Scale::new(size as i32 * PIXEL, font.units()) }.fitted(font.measures().x_height);
+                let scale = Scale { left, ..Scale::new(size as i32, font.units()) }.fitted(font.measures().x_height);
                 self.raster.again(scale);
                 // A bold letter is made of two, the second a little to the right.
                 for aside in [0, font.units() as i32 * UNIT / 30].into_iter().take(1 + letters.heavy as usize) {
                     if !font.outline(glyph, &mut Made { to: &mut self.raster, aside, leant: letters.leant }) { return Mask::default(); }
                 }
-                self.raster.fill(4 * size as usize + 4, 4 * size as usize + 4, Rule::NonZero).unwrap_or_default()
+                let most = (4 * size / PIXEL as u32 + 8) as usize;
+                self.raster.fill(most, most, Rule::NonZero).unwrap_or_default()
             }
-            Shape::Cell(ch) => stretched(font16::glyph(ch), size),
+            Shape::Cell(ch) if outline(ch).is_some() => {
+                self.raster.again(Scale { left, ..Scale::new(size as i32 * 9 / 16, 80) });
+                for part in outline(ch).unwrap_or_default() {
+                    for (nth, &(x, y)) in part.iter().enumerate() { if nth == 0 { self.raster.move_to(x * UNIT, y * UNIT) } else { self.raster.line_to(x * UNIT, y * UNIT) } }
+                    self.raster.close();
+                }
+                let most = (4 * size / PIXEL as u32 + 8) as usize;
+                self.raster.fill(most, most, Rule::NonZero).unwrap_or_default()
+            }
+            Shape::Cell(ch) => { let (width, height) = cell(((size + PIXEL as u32 / 2) / PIXEL as u32) as u16); stretched(ch, width, height) }
             Shape::Nothing => Mask::default(),
         }
     }
@@ -282,12 +296,27 @@ impl Pen for Made<'_> {
     fn close(&mut self) { self.to.close(); }
 }
 
+/// The outline of a sign that no font here has, or that the system's font has in few dots: corners in tenths of the dots of a
+/// cell of that font, from the line it stands on up.
+pub fn outline(ch: char) -> Option<&'static [&'static [(i32, i32)]]> {
+    const BOX: &[(i32, i32)] = &[(4, -6), (76, -6), (76, 66), (4, 66)];
+    const WITHIN: &[(i32, i32)] = &[(10, 60), (70, 60), (70, 0), (10, 0)];
+    Some(match ch {
+        '☐' => &[BOX, WITHIN],
+        '☑' => &[BOX, WITHIN, &[(16, 25), (35, 4), (67, 47), (60, 53), (35, 18), (23, 31)]],
+        '☒' => &[BOX, WITHIN, &[(15, 11), (21, 5), (65, 49), (59, 55)], &[(59, 5), (65, 11), (21, 55), (15, 49)]],
+        '✓' | '✔' => &[&[(6, 30), (30, 2), (74, 70), (64, 76), (29, 22), (15, 39)]],
+        '✗' | '✘' => &[&[(9, 9), (18, 0), (71, 63), (62, 72)], &[(62, 0), (71, 9), (18, 72), (9, 63)]],
+        _ => return None,
+    })
+}
+
 // The pixels a character of the system's font takes among letters of a size.
 fn cell(size: u16) -> (usize, usize) { let width = (size as usize * 9 / 16).max(4); (width, 2 * width) }
 
-// A glyph of the system's font in so many pixels: the share of each that is lit, told at 16 of its points.
-fn stretched(glyph: &[u8; 16], size: u16) -> Mask {
-    let (width, height) = cell(size);
+/// A glyph of the system's font in so many pixels: the share of each that is lit, told at 16 of its points.
+pub fn stretched(ch: char, width: usize, height: usize) -> Mask {
+    let glyph = font16::glyph(ch);
     let lit = |x: usize, y: usize| glyph[y * 16 / (4 * height)] >> (7 - x * 8 / (4 * width)) & 1;
     let cover = (0..width * height).map(|at| { let (x, y) = (at % width * 4, at / width * 4); ((0..16).map(|i| lit(x + i % 4, y + i / 4) as u32).sum::<u32>() * 255 / 16) as u8 }).collect();
     // Its letters stand on the twelfth of its rows.

@@ -6,7 +6,7 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::faces::Fonts;
+use mind::faces::{outline, Fonts};
 use mind::font16;
 use mind::letters::{FILES, NAMES};
 use mind::opentype::Font;
@@ -18,10 +18,8 @@ struct Part { all: Vec<(u16, String)>, one: BTreeMap<(u16, u32), u16>, more: BTr
 #[derive(Default)]
 pub struct Letters { parts: [Part; FILES.len()], cells: Vec<char>, places: BTreeMap<char, usize> }
 
-/// Boxes to be ticked, which no font here has.
-pub const BOXES: [char; 3] = ['☐', '☑', '☒'];
 /// Whether nothing here shows a character but the sign for that.
-pub fn missing(ch: char) -> bool { !font16::has(ch) && !BOXES.contains(&ch) }
+pub fn missing(ch: char) -> bool { !font16::has(ch) && outline(ch).is_none() }
 
 /// How far the next glyph is, in thousandths of the size.
 pub fn width(font: &Font, glyph: u16) -> i64 { let units = font.units() as i64; (font.advance(glyph) as i64 * 1000 + units / 2) / units }
@@ -156,14 +154,12 @@ pub fn cut(font: &Font, glyphs: &[u16]) -> Vec<u8> {
 // What draws a character of the system's font: its rows go from 12 above the line to 4 below it.
 fn shape(ch: char) -> String {
     let mut out = String::new();
-    if let Some(ticked) = BOXES.iter().position(|&one| one == ch) {
-        out.push_str(".4 -.6 7.2 7.2 re 1 0 6 6 re f*\n");
-        out.push_str(["", "1.6 2.5 m 3.5 .4 l 6.7 4.7 l 6 5.3 l 3.5 1.8 l 2.3 3.1 l f\n", "1.5 1.1 m 2.1 .5 l 6.5 4.9 l 5.9 5.5 l f 5.9 .5 m 6.5 1.1 l 2.1 5.5 l 1.5 4.9 l f\n"][ticked]);
+    if let Some(parts) = outline(ch) {
+        let part = |n: i32| format!("{}{}.{}", if n < 0 { "-" } else { "" }, n.abs() / 10, n.abs() % 10);
+        for corners in parts { for (nth, &(x, y)) in corners.iter().enumerate() { out.push_str(&format!("{} {} {}\n", part(x), part(y), if nth == 0 { "m" } else { "l" })); } }
+        out.push_str("f\n");
         return out;
     }
-    // The system's font has these in few dots.
-    let own = match ch { '✓' | '✔' => ".6 3 m 3 .2 l 7.4 7 l 6.4 7.6 l 2.9 2.2 l 1.5 3.9 l f\n", '✗' | '✘' => ".9 .9 m 1.8 0 l 7.1 6.3 l 6.2 7.2 l f 6.2 0 m 7.1 .9 l 1.8 7.2 l .9 6.3 l f\n", _ => "" };
-    if !own.is_empty() { return own.into(); }
     let glyph = font16::glyph(ch);
     // Dots beside one another are one box, and so are the same ones in rows one below another.
     let mut boxes: Vec<(u32, u32, usize, usize)> = Vec::new();

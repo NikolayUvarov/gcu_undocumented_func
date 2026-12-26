@@ -17,6 +17,7 @@ pub mod glyph_scale;
 pub mod nodes; // the platform's nodes as PLATFORM_NODES hands them out (100000-KRN-0171)
 
 pub mod apart; // a file read by a worker that has nothing but its bytes (259-APP-0335)
+pub mod arrow; // the pointer on a program's own screen
 pub mod assertion;
 pub mod audio;
 pub mod battery;

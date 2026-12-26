@@ -1,0 +1,64 @@
+# 258-APP-0344 — `write`: the pages on the screen — done
+
+**Type:** task, tools · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-3.4, MC-11.3, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+The seventh part of [258](../issues/258-wysiwyg-document-editor.md), after [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done): its stage 3, the graphical view.
+
+## Problem
+
+- `write` shows a document in the cells of the screen's font. Where a page ends, how large a heading is and what a picture looks like was seen only in the PDF made of it.
+- A picture's size could be given only as a number.
+
+## Plan
+
+- **The same pages as the PDF's,** made by the same code, on the screen: edited there with the same keys, with the cursor and what is selected in dots.
+- **Sizes** from 25 to 400 % and fitted ones; pictures made larger and smaller by their corners.
+- **A long document at once:** only the pages that are seen are made, the others when nothing else is to be done.
+- **Menus and dialogs** stay as they are, over the pages. The text view stays, and a key goes from one to the other.
+
+## Acceptance criteria
+
+- [x] The pages on the screen are those of the PDF, whatever was changed before.
+- [x] In any document the cursor is where a press puts it, and moves go over all lines, down and up.
+- [x] A picture gets another size by its corner, in one step that can be undone.
+- [x] In the system the pages are seen in a `wm` window and on the console, edited, saved, and those of a long document counted.
+
+## Resolution
+
+- **`write/src/desk/`:** the pages as they are asked for, the cursor's places on them, pictures, drawing. **`write/src/paged.rs`:** the screen with them: sizes, the mouse, handles. **`write/src/glass.rs`:** the window of dots, or the console. How they work: [docs/write/pages.md](../docs/write/pages.md).
+- **`write`:** the menu View has the pages or the text (Ctrl+P, Ctrl+F5), larger, smaller, the text's width, the sheet's width, a whole sheet. In a `wm` window it begins with the pages, on the console with the text; what was chosen last stays.
+- **What no page shows** (comments, shapes, HTML) is told when it is taken out with the words around it. In the text such things are seen.
+- **`libmind`:** `faces::Fonts::draw_of` draws a glyph at any size; `arrow` is the mouse's arrow, which `gallery` had for itself; `waited` shows its dialog over a screen of dots too. `Terminal` was not changed.
+- **Left out, and why:**
+  - rulers: the document has no indents or tab stops that they could move;
+  - an endless sheet without pages: the text view is one.
+- **Faults found by it:**
+  - a row of a table that ended with nothing but room below its text made a page without a word in the PDF;
+  - the notes that a table's head names were in the PDF twice, if on the page before only the room below the head's words was missing, about once in 60 000 random documents of small pages. A test now looks that each line is on the pages once;
+  - when a word too long for its line was broken, a combining mark (`й` written as two characters) could begin the next line. So it was in the PDF and in `read`;
+  - `☑` and `☐` came from the screen's font in cells. They are drawn as outlines now, in `read` too.
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:**
+  - `tests/write_desk_host.rs`, new, 7 tests: any document (300 to 1500 random ones each; in a longer run 100 000 for the first, the second, the moves and the steps): each line is on the pages once; pages after changes are those made anew; a press on the cursor puts it there again; moves by lines and screens go over all of it and back; any steps, sizes and presses. Far places in long documents. Pictures.
+  - `tests/write_screen_host.rs` 22, four of them new: the pages in the whole screen, their count, a picture's handles, what is told of things not seen. `tests/read_page_host.rs` 15, with marks and ligatures broken over lines.
+  - The PDF files of the 4360 samples of 0343 made again with this page code and checked with qpdf, poppler, MuPDF and PDFium: no fault.
+  - `write_pdf_host` 6, with 20 000 random documents too, `write_host` 18, `write_odt_host` 8, `write_docx_host` 12, `read_host` 43, `read_sheets_host` 13, `pdf_host` 8, `pdf_page_host` 14, `pdf_text_host` 5, `image_host` 14, `gallery_host` 15, `camera_host` 18, `wm_host` 97, `fm_host` 36, `edit_host` 138, `calc_screen_host` 30.
+- **In QEMU** (TCG, 4 CPUs):
+  - `write_desk_check`, new: the pages in a window of `wm`, typed in, made as large as the screen, closed with its question; on the console the colours of the sheet, the desk and a picture, a menu over them and away again dot by dot, presses, a picture drawn larger by its corner and saved so, sizes by the keys, 64 pages of a long document counted. The picture of the console is that of the host dot by dot (compared once by hand).
+  - `write`'s other checks: `write_check`, `write_kept_check`, `write_odt_check`, `write_docx_check`, `write_pdf_check`.
+  - The programs whose modules changed: `read_check`, `read_worker_check`, `read_book_check`, `read_epub_check`, `read_docx_check`, `read_fonts_check`, `read_page_check`, `read_sheets_check`, `read_words_check`, `gallery_check`, `gallery_reading_check`, `gallery_film_check`, `camera_app_check`. All passed; the last two not at first, while long tests on the host had all four CPUs (the sound and the pictures apart by 61 frames; a photo that was still there when it was looked for), and again without these.
+- **Built** for x86-64 and AArch64: `write`, `read`, `gallery`, `camera`, `wm`, and `init` and `clock`, which have no heap.
+
+**Not run:** the whole suites and "host tests" with this commit; AArch64 in QEMU; a real machine, a mouse or a finger on one.
+
+**Known limits:**
+- A window that `wm` opens takes a free quarter of the screen, whatever size it asks for: on 1280 × 800 the pages begin small there, and Alt+Enter makes it as large as the screen.
+- The sheet is A4 with margins of our own, as in the PDF.
+- A table is laid out whole after a change in it, as in the text view.
+- While pages before a far place are not made, that page's number is not known, and none is shown.
+- Comments are not seen beside the page: that is the next part.
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [258-APP-0339](258-APP-0339-write-a-program-with-its-text-view.done), [258-APP-0343](258-APP-0343-pdf-with-the-fonts-in-it.done), [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.done), [267-APP-0281](267-APP-0281-gallery-shows-the-pictures-on-the-disk.done)

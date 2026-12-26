@@ -9,6 +9,7 @@ pub mod text;
 use crate::doc::*;
 use crate::containers::Numbers;
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use core::ops::Range;
 use mind::faces::{Face, PIXEL};
 use mind::hyphen::Hyphens;
@@ -39,6 +40,8 @@ pub const LINK: u32 = 0x05_63C1;
 /// Behind a program's text and a table's head, and the bar beside a quote and the lines of a table.
 pub const SHADE: u32 = 0xF2_F2F2;
 pub const BAR: u32 = 0xA0_A0A0;
+/// The size of a page's number.
+pub const NUMBER: u16 = 9 * 16;
 
 /// How a paragraph is set: the size of its letters (16ths of a point), its face, and the room above and below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,36 +72,52 @@ pub fn lead(size: u16) -> (i32, i32) { let em = size as i32 * PIXEL; (em * 1064 
 /// How large a picture is, by its address in the document.
 pub type Size<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
 
+/// The number of each note that is named, and its paragraphs.
+pub type Notes = BTreeMap<Id, (u32, Range<usize>)>;
+
+/// What of a document is known before it is set. It is made once for each change of the document.
+#[derive(Clone)]
+pub struct Known { pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens> }
+
 /// A document that is set, and what of it is known before.
-pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub numbers: Numbers, /** The number of each note that is named, and its paragraphs. */ pub notes: BTreeMap<Id, (u32, Range<usize>)>, pub size: Size<'a>, pub hyphens: Hyphens }
+pub struct Setting<'a> { pub document: &'a Document, pub sheet: Sheet, pub size: Size<'a>, pub numbers: Rc<Numbers>, pub notes: Rc<Notes>, pub hyphens: Rc<Hyphens> }
+
+impl Known {
+    pub fn new(document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: Rc::new(Hyphens::new()) } }
+    /// The same of the document as it is now.
+    pub fn again(&self, document: &Document) -> Self { Self { numbers: Rc::new(Numbers::new(document)), notes: Rc::new(notes(document)), hyphens: self.hyphens.clone() } }
+}
+
+fn notes(document: &Document) -> Notes {
+    let paragraphs = &document.paragraphs;
+    let own = |paragraph: &Paragraph| match paragraph.within.first() { Some(Frame::Note(id)) => Some(*id), _ => None };
+    let mut ranges: BTreeMap<Id, Range<usize>> = BTreeMap::new();
+    let mut at = 0;
+    while at < paragraphs.len() {
+        let id = own(&paragraphs[at]);
+        let end = at + paragraphs[at..].iter().take_while(|p| own(p) == id).count();
+        if let Some(id) = id { ranges.entry(id).or_insert(at..end); }
+        at = end;
+    }
+    // They are numbered as they are named, those that notes name after the others.
+    let (mut notes, mut order) = (BTreeMap::new(), alloc::vec::Vec::new());
+    let mut named = |range: Range<usize>, order: &mut alloc::vec::Vec<Range<usize>>, within: bool| {
+        for paragraph in paragraphs[range].iter().filter(|p| within || own(p).is_none()) {
+            for id in paragraph.rich.runs.iter().map(|run| run.look.object).filter(|&id| matches!(document.get(id), Some(Thing::Note(_)))) {
+                let (next, range) = (notes.len() as u32 + 1, ranges.get(&id).cloned().unwrap_or(0..0));
+                notes.entry(id).or_insert_with(|| { order.push(range.clone()); (next, range) });
+            }
+        }
+    };
+    named(0..paragraphs.len(), &mut order, false);
+    let mut nth = 0;
+    while nth < order.len() { let range = order[nth].clone(); named(range, &mut order, true); nth += 1; }
+    notes
+}
 
 impl<'a> Setting<'a> {
-    pub fn new(document: &'a Document, sheet: Sheet, size: Size<'a>) -> Self {
-        let paragraphs = &document.paragraphs;
-        let own = |paragraph: &Paragraph| match paragraph.within.first() { Some(Frame::Note(id)) => Some(*id), _ => None };
-        let mut ranges: BTreeMap<Id, Range<usize>> = BTreeMap::new();
-        let mut at = 0;
-        while at < paragraphs.len() {
-            let id = own(&paragraphs[at]);
-            let end = at + paragraphs[at..].iter().take_while(|p| own(p) == id).count();
-            if let Some(id) = id { ranges.entry(id).or_insert(at..end); }
-            at = end;
-        }
-        // They are numbered as they are named, those that notes name after the others.
-        let (mut notes, mut order) = (BTreeMap::new(), alloc::vec::Vec::new());
-        let mut named = |range: Range<usize>, order: &mut alloc::vec::Vec<Range<usize>>, within: bool| {
-            for paragraph in paragraphs[range].iter().filter(|p| within || own(p).is_none()) {
-                for id in paragraph.rich.runs.iter().map(|run| run.look.object).filter(|&id| matches!(document.get(id), Some(Thing::Note(_)))) {
-                    let (next, range) = (notes.len() as u32 + 1, ranges.get(&id).cloned().unwrap_or(0..0));
-                    notes.entry(id).or_insert_with(|| { order.push(range.clone()); (next, range) });
-                }
-            }
-        };
-        named(0..paragraphs.len(), &mut order, false);
-        let mut nth = 0;
-        while nth < order.len() { let range = order[nth].clone(); named(range, &mut order, true); nth += 1; }
-        Self { document, sheet, numbers: Numbers::new(document), notes, size, hyphens: Hyphens::new() }
-    }
+    pub fn new(document: &'a Document, sheet: Sheet, size: Size<'a>) -> Self { Self::of(document, sheet, size, Known::new(document)) }
+    pub fn of(document: &'a Document, sheet: Sheet, size: Size<'a>, known: Known) -> Self { let Known { numbers, notes, hyphens } = known; Self { document, sheet, size, numbers, notes, hyphens } }
 
     /// The parts of the document that are pages' text: all but the notes.
     pub fn is_note(&self, nth: usize) -> bool { matches!(self.document.paragraphs[nth].within.first(), Some(Frame::Note(_))) }

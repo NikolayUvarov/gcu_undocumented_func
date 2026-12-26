@@ -4,6 +4,7 @@
 // (`REQUEST_FILE`), as `edit` does: a client confined to the file's directory (`ram:` without a file), and for the clipboard;
 // for a directory of its own, where what was not saved is kept; and for a worker, which reads the files.
 extern crate alloc;
+mod glass;
 mod reading;
 use alloc::format;
 use alloc::string::String;
@@ -16,11 +17,13 @@ use mind::input::{Input, Key, Pointer};
 use mind::ipc::Endpoint;
 use mind::own::{self, Directory};
 use mind::staged::{self, describe};
-use mind::tui::{Terminal, CLASSIC};
+use mind::tui::{Grid, CLASSIC};
 use mind::unsaved::Kept;
 use mind::waited::Seen;
+use glass::Glass;
 use write::doc::Document;
 use write::files;
+use write::paged::CELL;
 use write::screen::{self, Outcome, Screen};
 
 // A document takes 32 MiB at most (editing::ROOM), five times that while it is written with a copy of all of it kept and all
@@ -90,17 +93,26 @@ fn keep(screen: &mut Screen, own: &mut Option<Directory>) -> Kept {
     kept
 }
 
-// None: something else is to be drawn again.
-fn next(screen: &mut Screen, own: &mut Option<Directory>) -> Option<Came> {
+// So long pages are made while nothing else is done before it is looked what is to be kept.
+const WORKS_MS: usize = 500;
+
+// None: something else is to be drawn again, and what `says` has is to be told then.
+fn next(screen: &mut Screen, own: &mut Option<Directory>, says: &mut Option<&'static str>) -> Option<Came> {
+    let mut since = mind::time::uptime_ms();
     loop {
         while let Some(input) = mind::input::read_input() {
             match input { Input::Key(event) => if let Some(key) = Key::from_event(event.to_word()) { return Some(Came::Key(key)); }, Input::Pointer(pointer) => return Some(Came::Pointer(pointer)) }
         }
         if mind::windowed::closing() { return Some(Came::Close); }
         if mind::input::modifiers() != screen.modifiers || mind::windowed::resize_pending() { return None; }
+        // The pages of a long document are made one by one while the user does nothing.
+        let works = screen.works();
+        if works == Some(true) { *says = Some(""); return None; }
+        if works.is_some() && mind::time::uptime_ms().saturating_sub(since) < WORKS_MS { continue; }
+        since = mind::time::uptime_ms();
         let kept = keep(screen, own);
         if kept.shown { return None; }
-        if kept.again != Some(0) { mind::time::sleep(kept.again.map_or(1000, |ms| ms.min(1000))); }
+        if works.is_none() && kept.again != Some(0) { mind::time::sleep(kept.again.map_or(1000, |ms| ms.min(1000))); }
     }
 }
 
@@ -111,9 +123,12 @@ fn main(info: &'static mind::BootInfo) {
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { fs::use_scope(Endpoint(SLOT_FILE), root); }
-    let (mut term, mut refused) = (None, None);
+    // In a window it is there from the beginning; on the screen a file that is not read at once shows itself.
+    let (mut glass, mut term, mut refused, mut closed) = (if mind::windowed::requested() { Glass::open(info) } else { None }, None, None, false);
     let first = if named.is_empty() || named.ends_with('/') { None } else {
-        match load(named, Seen::Late(&mut term, info)) { Ok(opened) => Some(opened), Err(error) => {
+        let mut below = |grid: &mut Grid| grid.clear(CLASSIC.panel);
+        let seen = match &mut glass { Some(glass) => Seen::Over(&mut glass.term, &mut below, &mut closed), None => Seen::Late(&mut term, info) };
+        match load(named, seen) { Ok(opened) => Some(opened), Err(error) => {
                 mind::println!("[WRITE] CANNOT OPEN {}", error);
                 // In a console that is said; a window says why there is nothing in it.
                 if !mind::windowed::requested() && !mind::windowed::active() { return; }
@@ -122,8 +137,10 @@ fn main(info: &'static mind::BootInfo) {
             }
         }
     };
-    let Some(mut term) = term.or_else(|| Terminal::open(info, "write")) else { return };
+    let Some(mut glass) = glass.or_else(|| term.map(|term| Glass::with(term, info, false))).or_else(|| Glass::open(info)) else { return };
+    glass.again();
     let mut screen = Screen::new(Document::default());
+    (screen.canvas, screen.window) = (true, glass.windowed());
     screen.root = String::from(root);
     if let Some(opened) = first { screen.opened(opened.document, opened.file, opened.said); }
     if let Some(error) = refused { screen.refused(error); }
@@ -134,28 +151,37 @@ fn main(info: &'static mind::BootInfo) {
     screen.keeps_as(Directory::writer());
     // The settings are read, and what was not saved last time is looked for.
     keep(&mut screen, &mut own);
-    mind::println!("[WRITE] READY {}", screen.status());
     mind::input::pointer(true);
-    term.show_pointer(true);
     // A closed window does not end it before it asked about a changed document.
     mind::windowed::closes_itself();
-    let mut closed = false;
+    // The state is told once it is on the screen: where the pages are is known then.
+    let mut says = Some("READY ");
     loop {
         if closed && !screen.waits() { closed = false; mind::windowed::stays(); mind::println!("[WRITE] STAYS"); }
         screen.modifiers = mind::input::modifiers();
         screen.now = now();
-        let cursor = { let mut grid = term.grid(); screen.draw(&mut grid, &CLASSIC) };
-        term.set_cursor(cursor);
-        term.present();
+        glass.resized();
+        let cursor = screen.draw(&mut glass.term.grid(), &CLASSIC);
+        glass.term.set_cursor(cursor);
+        // Without memory for the pages the text is seen.
+        if !glass.present(&mut screen) { screen.canvas = false; continue; }
+        if let Some(word) = says.take() {
+            mind::println!("[WRITE] {}{}", word, screen.status());
+            // A record of the document is offered before the next key.
+            if screen.asks_kept() { keep(&mut screen, &mut own); continue; }
+        }
         // Shift, Ctrl or Alt going down or up changes the key bar: drawn again.
-        let Some(input) = next(&mut screen, &mut own) else { continue };
+        let Some(input) = next(&mut screen, &mut own, &mut says) else { continue };
         let outcome = match input {
             Came::Close => { closed = true; mind::println!("[WRITE] ITS WINDOW IS CLOSED"); screen.closes() }
             Came::Key(key) => screen.key(key),
-            Came::Pointer(p) => match screen.pointer(p.x, p.y, p.buttons, p.wheel) {
-                Outcome::Ignored => continue, // moves of the mouse are not logged
-                outcome => { mind::println!("[WRITE] POINTER {},{} BUTTONS={} WHEEL={}", p.x, p.y, p.buttons, p.wheel); outcome }
-            },
+            Came::Pointer(p) => {
+                let (x, y) = glass.at(&p);
+                match screen.pointer_dot((x, y), p.buttons, p.wheel, p.across) {
+                    Outcome::Ignored => continue, // moves of the mouse are not logged
+                    outcome => { mind::println!("[WRITE] POINTER {},{} BUTTONS={} WHEEL={}", x / CELL.0, y / CELL.1, p.buttons, p.wheel); outcome }
+                }
+            }
         };
         let after = match outcome {
             Outcome::Save { path, sure } => {
@@ -170,7 +196,7 @@ fn main(info: &'static mind::BootInfo) {
         // What was to follow a saved document: another one, or the end.
         match after {
             Outcome::Quit => break,
-            Outcome::Open(path) => match load(&path, Seen::Over(&mut term, &mut |grid| { screen.draw(grid, &CLASSIC); }, &mut closed)) {
+            Outcome::Open(path) => match { glass.lends(); let opened = load(&path, Seen::Over(&mut glass.term, &mut |grid| { screen.draw(grid, &CLASSIC); }, &mut closed)); glass.again(); opened } {
                 Ok(opened) => { mind::println!("[WRITE] OPENED {} PARAGRAPHS OF {} RO={}", opened.document.paragraphs.len(), path, opened.file.read_only as u8); screen.opened(opened.document, opened.file, opened.said); }
                 Err(error) => { mind::println!("[WRITE] CANNOT OPEN {}", error); screen.refused(error); }
             },
@@ -190,9 +216,7 @@ fn main(info: &'static mind::BootInfo) {
         }
         let file = &mut screen.file;
         if file.stamp.is_none() && !file.path.is_empty() { file.stamp = own::stamp(&file.path); }
-        mind::println!("[WRITE] {}", screen.status());
-        // A record of the document is offered before the next key.
-        if screen.asks_kept() { keep(&mut screen, &mut own); }
+        says = Some("");
     }
     if let Some(own) = &mut own { screen.leave(own); }
     mind::println!("[WRITE] DONE");

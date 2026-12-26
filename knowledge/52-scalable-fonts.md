@@ -44,6 +44,8 @@ The code is the project's own, from [Microsoft's OpenType specification](https:/
 - **A bound on how bad a line counts is a mistake.** With the badness cut off at 10 000, a line of one space grown by 58 of its widths cost no more than one grown by 2.3 of its width, and such lines came where a neighbour could have taken a word. Without the bound the worst is three widths, and a line that would need more is left unspread.
 - **Words with a hyphen of their own** (`научно-техническая`) are broken elsewhere only when nothing else gives a line.
 - **Letters beside a space may stand nearer than the space is wide:** PT Serif kerns pairs with it. A line's width is that of its glyphs as set, never the sum of the letters' own.
+- **No width does not mean a mark** (258-APP-0344). A word too long for its line is broken anywhere, but not before a combining mark (`й` written as `и` and U+0306). Looking for letters without a width of their own finds the marks, and also the second letter of a ligature: PT Serif's `fi` is one glyph, all of its width is the `f`'s, and lines were then kept too long. Marks are told by their characters (`mind::shape::mark`).
+- **One set of lines for every size** (258-APP-0344). `write` sets a page once, in 1/1024 of a point, and draws it at 25 to 400 %: each glyph at its place rounded to a quarter of a pixel. The lines end where they do on paper, at any size. Setting the text anew for each size in whole pixels would not keep them there.
 
 ## The fonts of an EPUB book
 

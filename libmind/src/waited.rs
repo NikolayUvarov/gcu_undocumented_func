@@ -37,7 +37,7 @@ impl Program {
             if passed < LATE_MS || matches!(seen, Seen::No) { continue; }
             // The terminal may be of another size since.
             let seconds = passed / 1000;
-            if drawn != Some(seconds) || crate::windowed::resize_pending() { self.show(&mut seen, &mut waiting, name, seconds, reader.pid()); drawn = Some(seconds); }
+            if drawn != Some(seconds) || resizes(&seen) { self.show(&mut seen, &mut waiting, name, seconds, reader.pid()); drawn = Some(seconds); }
             if stopped(&waiting, &mut seen) { return Err(String::from("reading it was stopped")); }
         }
     }
@@ -69,13 +69,24 @@ impl Program {
         waiting.draw(&mut term.grid(), self.name, name, seconds, &CLASSIC);
         term.set_cursor(None);
         term.present();
+        // A window of dots does not say itself that it changed.
+        crate::windowed::flush();
         crate::println!("[{}] READING {} FOR {} S BY PID={}", self.log, name, seconds, pid);
     }
 }
 
+// The terminal, and where its first cell is if it is one in a window of dots (258-APP-0344).
+fn dotted(seen: &Seen) -> Option<(usize, usize)> {
+    let term = match seen { Seen::No => return None, Seen::Late(term, _) => term.as_ref()?, Seen::Over(term, ..) => term };
+    term.screen().filter(|_| crate::windowed::active()).map(|(_, x, y)| (x, y))
+}
+// Whether the window is to be another size and its terminal takes it; one of dots waits for its program.
+fn resizes(seen: &Seen) -> bool { crate::windowed::resize_pending() && dotted(seen).is_none() }
+
 fn stopped(waiting: &Waiting, seen: &mut Seen) -> bool {
+    let cell = |x: usize, y: usize| dotted(seen).map_or((x, y), |(x0, y0)| (x.saturating_sub(x0) / 8, y.saturating_sub(y0) / 16));
     while let Some(input) = crate::input::read_input() {
-        if match input { Input::Key(event) => Key::from_event(event.to_word()).is_some_and(|key| waiting.key(key)), Input::Pointer(p) => p.buttons != 0 && waiting.press(p.x, p.y) } { return true; }
+        if match input { Input::Key(event) => Key::from_event(event.to_word()).is_some_and(|key| waiting.key(key)), Input::Pointer(p) => p.buttons != 0 && { let (x, y) = cell(p.x, p.y); waiting.press(x, y) } } { return true; }
     }
     if let Seen::Over(_, _, closed) = seen { if crate::windowed::closing() { **closed = true; } return **closed; }
     false

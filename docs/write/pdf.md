@@ -10,7 +10,8 @@ makes such files and does not open them: `read` does. A PDF file is always a cop
 
 ## 1. Pages
 
-`write/src/pages` knows nothing of PDF: it puts a document on sheets, in parts of a point, and the graphical view is to use it too.
+`write/src/pages` knows nothing of PDF: it puts a document on sheets, in parts of a point. The screen shows the same pages
+([pages.md](pages.md)).
 
 - **The sheet** is A4 with the margins of a new `.docx` file: 25 mm at the left, 20 mm at the other sides. A document's own sheet and
   margins are not taken yet.

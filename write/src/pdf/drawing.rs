@@ -10,15 +10,13 @@ use crate::hypertext::{harmless, plain};
 use crate::pages::flow::{Piece, Sign, Signed, What};
 use crate::pages::paging::Page;
 use crate::pages::text::{Dress, Line, Text};
-use crate::pages::{lead, Setting, Style, BAR, INK, POINT, SHADE};
+use crate::pages::{lead, Setting, Style, BAR, INK, NUMBER, POINT, SHADE};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::faces::{Fonts, Set, Shape, Way, PIXEL};
 
-/// The size of a page's number.
-const NUMBER: u16 = 9 * 16;
 /// How thick the lines of tables are, in hundredths of a point.
 const THIN: i64 = 50;
 
@@ -137,7 +135,7 @@ impl<'a, 'f> Drawing<'a, 'f> {
         for sign in &piece.signs { self.sign(to, left, y + line, sign, again); }
         match &piece.what {
             What::Space | What::Page => {}
-            What::Rule { x, wide } => to.fill(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, BAR),
+            What::Rule { x, wide, .. } => to.fill(left + x, y + piece.high / 2, *wide, POINT * 3 / 4, BAR),
             What::Line { text, nth, x } => {
                 if *nth == 0 && !again && self.wanted.contains(&text.paragraph) { self.spots.entry(text.paragraph).or_insert(Spot { page: to.number, y: (y - POINT * 6).max(0) }); }
                 self.line(to, text, &text.lines[*nth], left + x, y + text.lines[*nth].up, again)?;

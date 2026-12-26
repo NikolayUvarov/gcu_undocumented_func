@@ -1,0 +1,182 @@
+//! Where on a page the text is (258-APP-0344): its lines with the bytes each holds, the place at a point, and where a cursor
+//! stands. Lengths are those of `pages`, from the sheet's upper left corner. No system calls: tested on the host by
+//! tests/write_desk_host.rs.
+use crate::doc::*;
+use crate::editing::Place;
+use crate::pages::flow::{Of, Piece, Sign, What};
+use crate::pages::paging::Page;
+use crate::pages::text::{Line, Text};
+use crate::pages::{lead, Setting, POINT};
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use mind::faces::{Fonts, Set};
+use mind::shape::mark;
+
+/// A line of a paragraph, or the one across a page. A press between `from` and `to` and between `above` and `below` is one
+/// on it.
+pub struct Spot { pub paragraph: usize, pub line: Option<(Rc<Text>, usize)>, pub x: i32, pub y: i32, pub high: i32, pub from: i32, pub to: i32, pub above: i32, pub below: i32, pub note: bool }
+
+/// The box of an item that can be ticked, and the paragraph it is before.
+pub struct Boxed { pub paragraph: usize, pub x: i32, pub y: i32, pub high: i32 }
+
+/// A page with its lines.
+pub struct Leaf { pub page: Page, pub spots: Vec<Spot>, pub boxes: Vec<Boxed> }
+
+/// How wide a box is with the room after it.
+const BOX: i32 = 14 * POINT;
+
+impl Leaf {
+    pub fn new(set: &Setting, page: Page) -> Self {
+        let mut leaf = Self { page: Page::default(), spots: Vec::new(), boxes: Vec::new() };
+        let (left, top) = (set.sheet.left, set.sheet.top);
+        let room = (left, set.sheet.width - set.sheet.right);
+        for (y, piece) in page.pieces.iter().skip(page.again) { leaf.add(piece, left, top + y, room, false); }
+        for (y, piece) in &page.notes { leaf.add(piece, left, top + y, room, true); }
+        leaf.page = page;
+        leaf
+    }
+
+    fn add(&mut self, piece: &Piece, left: i32, y: i32, (from, to): (i32, i32), note: bool) {
+        let (paragraph, line, x) = match &piece.what {
+            What::Space | What::Page => return,
+            What::Rule { nth, x, .. } => (*nth, None, left + x),
+            What::Line { text, nth, x } => (text.paragraph, Some((text.clone(), *nth)), left + x),
+            What::Rows(band) => {
+                for cell in &band.cells {
+                    let (down, high) = band.span(cell);
+                    let first = self.spots.len();
+                    for (own, piece) in cell.placed() { self.add(piece, left, y + down + own, (left + cell.x, left + cell.x + cell.wide), note); }
+                    // All of the cell is its lines'.
+                    if let Some(spot) = self.spots.get_mut(first) { spot.above = y + down; }
+                    if self.spots.len() > first { if let Some(spot) = self.spots.last_mut() { spot.below = y + down + high; } }
+                }
+                return;
+            }
+        };
+        for sign in &piece.signs { if let (Sign::Box(_), Of::Item(_)) = (&sign.sign, sign.of) { self.boxes.push(Boxed { paragraph, x: left + sign.x, y, high: piece.high }); } }
+        self.spots.push(Spot { paragraph, line, x, y, high: piece.high, from, to, above: y, below: y + piece.high, note });
+    }
+
+    /// The line a place of the text is on: one in a note, or one that is not.
+    pub fn spot_of(&self, place: Place, note: bool) -> Option<usize> { self.spots.iter().position(|spot| spot.note == note && spot.paragraph == place.paragraph && spot.covers(place.at)) }
+
+    /// The line at a point, or the one nearest to it.
+    pub fn spot_at(&self, x: i32, y: i32) -> Option<usize> {
+        let far = |at: i32, from: i32, to: i32| if at < from { from - at } else { (at - to + 1).max(0) };
+        (0..self.spots.len()).min_by_key(|&nth| { let spot = &self.spots[nth]; (far(y, spot.above, spot.below), far(x, spot.from, spot.to)) })
+    }
+    /// The box at a point.
+    pub fn box_at(&self, x: i32, y: i32) -> Option<usize> { self.boxes.iter().find(|one| (one.x - POINT..one.x + BOX).contains(&x) && (one.y..one.y + one.high).contains(&y)).map(|one| one.paragraph) }
+}
+
+/// Where a cursor stands: how far from the sheet's left edge, and from where to where it goes down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caret { pub x: i32, pub top: i32, pub bottom: i32 }
+
+impl Spot {
+    fn own(&self) -> Option<(&Text, &Line, bool)> { let (text, nth) = self.line.as_ref()?; Some((text, &text.lines[*nth], *nth + 1 == text.lines.len())) }
+    // The byte a character of the paragraph is at.
+    fn byte(text: &Text, at: usize) -> usize { text.at.get(at).map_or(text.bytes, |&at| at as usize) }
+
+    // The same, but of what is not seen before it.
+    fn begins(text: &Text, from: usize) -> usize { text.begins.binary_search_by_key(&from, |own| own.0).map_or_else(|_| Self::byte(text, from), |own| text.begins[own].1 as usize) }
+
+    /// The first byte of the paragraph that is on this line, and the first one that is not.
+    fn bytes(&self) -> (usize, usize) {
+        let Some((text, nth)) = &self.line else { return (0, usize::MAX) };
+        (if *nth == 0 { 0 } else { Self::begins(text, text.lines[*nth].from) }, text.lines.get(*nth + 1).map_or(usize::MAX, |next| Self::begins(text, next.from)))
+    }
+    /// Whether it holds a place: a line within the words of a picture that is not there has none of its own.
+    pub fn held(&self) -> bool { let (from, to) = self.bytes(); from < to }
+    pub fn covers(&self, at: usize) -> bool { let (from, to) = self.bytes(); (from..to).contains(&at) }
+    pub fn first(&self) -> Place { Place { paragraph: self.paragraph, at: self.bytes().0 } }
+
+    /// The last place on the line: the paragraph's end, before the space that parts it from the next one, after its last letter
+    /// if something unseen follows it, or before that letter.
+    pub fn last(&self) -> Place {
+        let at = self.own().map_or(0, |(text, line, last)| {
+            if last { return text.bytes; }
+            let (first, next) = self.bytes();
+            let end = Self::byte(text, line.to);
+            if (line.spaced || line.to == line.from || text.chars.get(line.to) == Some(&'\n')) && end < next { return end; }
+            let Some(at) = (line.from..line.to).rev().find(|&at| !mark(text.chars[at]) && Self::byte(text, at) < next) else { return first };
+            let after = Self::begins(text, (at + 1..line.to).find(|&at| !mark(text.chars[at])).unwrap_or(line.to));
+            if after < next { after } else { Self::byte(text, at).max(first) }
+        });
+        Place { paragraph: self.paragraph, at }
+    }
+
+    // How far from the line's beginning the character `at` of the paragraph is.
+    fn far(&self, text: &Text, line: &Line, sets: &[Set], at: usize, fonts: &mut Fonts) -> i32 {
+        let end = |sets: &[Set]| sets.last().map_or(0, |set| set.x + set.advance);
+        if at >= line.to {
+            // The hyphen is no letter of the text, and the spaces at a line's end are not on it.
+            let own = &sets[..sets.partition_point(|set| set.at < line.to - line.from)];
+            let more: i32 = (line.to..at).map(|at| fonts.width(' ', text.dress(at).way)).sum();
+            let own = end(own);
+            return own + more.min((self.to - self.x - line.x - own).max(0));
+        }
+        let at = at.saturating_sub(line.from);
+        let next = sets.partition_point(|set| set.at <= at);
+        let Some(own) = next.checked_sub(1).map(|own| sets[own].at) else { return 0 };
+        let first = &sets[sets.partition_point(|set| set.at < own)];
+        // Letters that are one glyph share it.
+        let (ends, count) = sets.get(next).map_or((end(sets), line.to - line.from - own), |next| (next.x, next.at - own));
+        first.x + ((ends - first.x) as i64 * (at - own) as i64 / count.max(1) as i64) as i32
+    }
+
+    /// Where the cursor stands at a byte of the paragraph.
+    pub fn caret(&self, at: usize, fonts: &mut Fonts) -> Caret {
+        let Some((text, line, _)) = self.own() else { return Caret { x: self.x, top: self.y, bottom: self.y + self.high } };
+        let nth = text.at.partition_point(|&byte| (byte as usize) < at);
+        let (_, sets) = text.glyphs(line, fonts);
+        let x = self.far(text, line, &sets, nth, fonts);
+        // As high as the letter before it, or the one after.
+        let dress = text.dress(nth.saturating_sub(1).max(line.from).min(line.to.max(line.from + 1) - 1));
+        let (up, down) = lead(dress.way.size);
+        let stands = self.y + line.up - dress.up;
+        Caret { x: self.x + line.x + x, top: stands - up * 8 / 10, bottom: stands + down * 8 / 10 }
+    }
+
+    /// The place nearest to a point of the line.
+    pub fn place(&self, x: i32, fonts: &mut Fonts) -> Place {
+        let Some((text, line, last)) = self.own() else { return Place { paragraph: self.paragraph, at: 0 } };
+        let (_, sets) = text.glyphs(line, fonts);
+        // Of several spaces at the line's end all but the last have places on it.
+        let spaces = if last || !line.spaced { 0 } else { text.chars[line.to..].iter().take_while(|&&ch| ch == ' ').count() };
+        let x = x - self.x - line.x;
+        // The words of a picture that is not there are one place.
+        let own = |at: usize| at == line.from || !mark(text.chars[at]) && text.at[at] != text.at[at - 1];
+        let near = (line.from..line.to + spaces.max(1)).filter(|&at| at == line.to || own(at)).min_by_key(|&at| (self.far(text, line, &sets, at, fonts) - x).abs()).unwrap_or(line.from);
+        let (first, next) = self.bytes();
+        let at = if near == line.from { first } else { Self::byte(text, near) };
+        if near == line.to || at >= next { self.last() } else { Place { paragraph: self.paragraph, at } }
+    }
+
+    /// The stretch of the line that is selected, if some of it is between these places.
+    pub fn selected(&self, from: Place, to: Place, fonts: &mut Fonts) -> Option<(i32, i32)> {
+        if self.paragraph < from.paragraph || self.paragraph > to.paragraph { return None; }
+        let (first, next) = self.bytes();
+        let start = if self.paragraph == from.paragraph { from.at.max(first) } else { first };
+        let (text, line, last) = match self.own() { Some(own) => own, None => return Some((self.x, self.to)) };
+        let end = if self.paragraph == to.paragraph { to.at } else { usize::MAX };
+        if start >= next || end < first { return None; }
+        let (_, sets) = text.glyphs(line, fonts);
+        let nth = |at: usize| text.at.partition_point(|&byte| (byte as usize) < at);
+        let left = self.far(text, line, &sets, nth(start), fonts);
+        // The end of a paragraph is seen to be selected too.
+        let right = if end >= next { self.far(text, line, &sets, line.to, fonts) + if last { 4 * POINT } else { 0 } } else { self.far(text, line, &sets, nth(end), fonts) };
+        (right > left).then_some((self.x + line.x + left, (self.x + line.x + right).min(self.to)))
+    }
+
+    /// The pictures on the line: each with its thing, its byte and its box (x, y, how wide, how high).
+    pub fn pictures(&self, fonts: &mut Fonts) -> Vec<(Id, usize, [i32; 4])> {
+        let Some((text, line, _)) = self.own() else { return Vec::new() };
+        if !text.pictures.iter().any(|picture| (line.from..line.to).contains(&picture.at)) { return Vec::new(); }
+        let (_, sets) = text.glyphs(line, fonts);
+        text.pictures.iter().filter(|picture| (line.from..line.to).contains(&picture.at)).map(|picture| {
+            let x = self.x + line.x + self.far(text, line, &sets, picture.at, fonts);
+            (picture.thing, Self::byte(text, picture.at), [x, self.y + line.up - picture.high, picture.wide, picture.high])
+        }).collect()
+    }
+}

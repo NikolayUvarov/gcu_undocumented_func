@@ -2,6 +2,7 @@
 //! the clipboard with an [`Outcome`]. No system calls: tested on the host by tests/write_screen_host.rs.
 use crate::clip;
 use crate::containers::List;
+use crate::desk::{Desk, Zoom};
 use crate::doc::*;
 use crate::editing::{Done, Editor, Place};
 use crate::files::{self, name_of, When};
@@ -11,6 +12,7 @@ use crate::settled;
 use crate::tables::Cells;
 use crate::view::View;
 use crate::kept::Keeping;
+use crate::paged::{Held, Size, CELL};
 use crate::settings::Settings;
 use crate::{blocks, hypertext, office, pdf, writing};
 use alloc::format;
@@ -48,10 +50,10 @@ const INSERT: [&str; 7] = ["Link  F8", "Picture  Shift+F8", "Table", "Footnote  
 const WORDS: [&str; 10] = ["Bold  Ctrl+B", "Italic  Ctrl+I", "Underlined  Alt+U", "Struck  Alt+S", "Code  Alt+C", "Raised", "Lowered", "Colours", "All looks  F2", "Plain again  Ctrl+Space"];
 const PARAGRAPH: [&str; 15] = ["Kind  F6", "List with bullets  Ctrl+L", "Numbered list  Alt+L", "List with boxes  Alt+B", "Tick the box  Alt+X", "Quote  Alt+Q", "Under the item before  Tab", "Out again  Shift+Tab", "As the page has it", "Left", "Middle", "Right", "From edge to edge", "Begins a page", "What the code is in"];
 const TABLE: [&str; 15] = ["New table", "Row above", "Row below", "Column before", "Column after", "Take rows out", "Take columns out", "Take the table out", "Join the cells selected", "Part the cell again", "A head or none", "Column: left", "Column: middle", "Column: right", "Column: as usual"];
-const VIEW: [&str; 7] = ["Headings  F5", "Follow the link or note  F11", "Paper / night", "Narrow / whole width", "Not saved: kept / not kept", "Keys  F1", "About this place"];
+const VIEW: [&str; 13] = ["Headings  F5", "Follow the link or note  F11", "Pages / text  Ctrl+P", "Pages larger  Ctrl +", "Pages smaller  Ctrl -", "Pages: the text's width", "Pages: the sheet's width", "Pages: a whole sheet", "Paper / night", "Text: narrow / whole width", "Not saved: kept / not kept", "Keys  F1", "About this place"];
 const ITEMS: [&[&str]; 7] = [&FILE, &EDIT, &INSERT, &WORDS, &PARAGRAPH, &TABLE, &VIEW];
-const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["", "", "", "Save as", "", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
-const HELP: [&str; 20] = [
+const KEYS: KeyBars<'static> = KeyBars { plain: ["Help", "Looks", "Open", "Save", "Heads", "Kind", "Find", "Link", "Menu", "Quit"], shift: ["", "", "", "Save as", "", "", "Next", "Picture", "", ""], ctrl: ["", "", "", "", "Pages", "", "Replace", "", "", ""], alt: ["", "", "", "", "", "", "Before", "", "", ""] };
+const HELP: [&str; 21] = [
     "Type as on paper. Enter: a new paragraph. Shift+Enter: a new line in the same one",
     "At the beginning of a line and a space after: # to ###### a heading, - or * a",
     "list, 1. a numbered one, [ ] a box, > a quote. Enter in an empty item ends the list",
@@ -66,12 +68,13 @@ const HELP: [&str; 20] = [
     "F8: a link. Shift+F8: a picture. Alt+N: a footnote. F11: go where a link leads",
     "F7 find, Shift+F7 next, Alt+F7 before, Ctrl+F7 replace. F5: the headings",
     "F3 open, F4 save, Shift+F4 under another name. F9: menu. F10: quit",
+    "Ctrl+P: the pages as on paper, or the text. Ctrl and +, -, the wheel: their size",
+    "A picture on its page is taken by a press and made larger by its corners",
     "The mouse: a press puts the cursor, a drag selects, one more press on the same",
     "place takes the word, then the paragraph; a press on a box ticks it",
     "Files are .docx, as Word has them, .odt, or Markdown, .md. What Markdown has no",
     "signs for (underlined, colours, joined cells) is written in write's own signs.",
     "What is grey in such a file is kept as it is; F9, View, About says what it is",
-    "Esc closes this.",
 ];
 const KINDS: [(&str, Kind); 9] = [("Text", Kind::Body), ("Title", Kind::Title), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Heading 3", Kind::Heading(3)), ("Heading 4", Kind::Heading(4)), ("Heading 5", Kind::Heading(5)), ("Heading 6", Kind::Heading(6)), ("Code, line by line", Kind::Code)];
 const MARKS: [(&str, u8); 7] = [("Bold", STRONG), ("Italic", EMPHASIS), ("Underlined", UNDERLINE), ("Struck", STRUCK), ("Code", CODE), ("Raised", RAISED), ("Lowered", LOWERED)];
@@ -88,17 +91,26 @@ pub(crate) enum Dialog { Help, Form(Asked, Form), Kinds(ListState), /** The head
 struct Asking { regex: Regex, with: Replacement, done: usize, button: usize, /** Where it ends, in bytes from the end of the paragraph there. */ last: Option<(usize, usize)> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Drag { No, Text, Bar }
+enum Drag { No, Text, Bar, /** A picture's handle. */ Handle }
 
 pub struct Screen {
     pub editor: Editor,
     pub view: View,
+    /// The document as its pages, once they were seen (258-APP-0344); the program has dots to draw them into; it is in a window, where they are seen if nothing else was chosen.
+    pub desk: Option<Desk>,
+    pub canvas: bool,
+    pub window: bool,
+    pub(crate) zoom: Zoom,
+    pub(crate) held: Option<Held>,
+    // The cells the pages are seen in, and the dot the mouse is at.
+    pub(crate) area: Rect,
+    pub(crate) dot: (usize, usize),
     pub file: File,
     /// The directory the program's files are in; it can go no higher.
     pub root: String,
     pub(crate) dialog: Option<Dialog>,
     pub menu: MenuBar<'static>,
-    notice: Option<(bool, String)>,
+    pub(crate) notice: Option<(bool, String)>,
     asking: Option<Asking>,
     clip: Option<Document>,
     // What of it the clipboard got.
@@ -163,13 +175,17 @@ impl Screen {
     pub fn new(document: Document) -> Self {
         let editor = Editor::new(document);
         let view = View::new(&editor.document, &INKS[0]);
-        Self { view, editor, file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: Vec::new(), sheets: 0, leaves: Left::new(), agreed: Vec::new(), now: None, load: |_, _| None, settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
+        Self { view, editor, desk: None, canvas: false, window: false, zoom: Zoom::Text, held: None, area: Rect::new(0, 0, 0, 0), dot: (0, 0), file: File::default(), root: String::new(), dialog: None, menu: MenuBar::new(&TITLES, &ITEMS), notice: None, asking: None, clip: None, clip_text: None, paste: How::Looks, system: false, query: Query::default(), with: String::new(), then: Then::Stay, saving: None, written: Vec::new(), sheets: 0, leaves: Left::new(), agreed: Vec::new(), now: None, load: |_, _| None, settings: Settings::default(), keeping: Keeping::default(), modifiers: 0, buttons: 0, drag: Drag::No, presses: (0, Place::default()), size: (0, 0), text: Rect::default(), list: Rect::default(), foot: Buttons::default() }
     }
 
     pub(crate) fn say(&mut self, good: bool, what: impl Into<String>) { self.notice = Some((good, what.into())); }
     // After a change the cursor is seen, and what stood in its way is said.
-    fn told(&mut self, done: Done) -> Outcome { self.view.follow = true; if let Err(why) = done { self.say(false, why); } Outcome::Redraw }
-    fn go(&mut self, to: Place, select: bool) -> Outcome { self.editor.go(to, select); self.view.follow = true; Outcome::Redraw }
+    pub(crate) fn told(&mut self, done: Done) -> Outcome { self.follows(true); if let Err(why) = done { self.say(false, why); } Outcome::Redraw }
+    /// Whether it is asked what to do with a word that was found: the cursor is not seen then.
+    pub(crate) fn asks(&self) -> bool { self.asking.is_some() }
+    /// The screen goes where the cursor is; or it stays where it is.
+    pub(crate) fn follows(&mut self, on: bool) { self.view.follow = on; if let Some(desk) = &mut self.desk { desk.follow = on; } }
+    fn go(&mut self, to: Place, select: bool) -> Outcome { self.editor.go(to, select); self.follows(true); Outcome::Redraw }
 
     /// What the document is called.
     fn title(&self) -> &str { if self.file.path.is_empty() { "a new document" } else { name_of(&self.file.path) } }
@@ -209,7 +225,7 @@ impl Screen {
         }
         words
     }
-    fn view_number(&self, item: Id) -> String { self.view.number(item).map_or(String::from(", in a numbered list"), |number| format!(", item {number}")) }
+    fn view_number(&self, item: Id) -> String { self.desk.as_ref().filter(|_| self.pages()).map_or_else(|| self.view.number(item), |desk| desk.item(item)).map_or(String::from(", in a numbered list"), |number| format!(", item {number}")) }
     // The looks of what is selected or typed here.
     fn look_in_words(&self, log: bool) -> String {
         let mut all: Vec<String> = MARKS.iter().filter(|(_, mark)| self.editor.marked(*mark)).map(|(name, _)| name.to_lowercase()).collect();
@@ -228,7 +244,8 @@ impl Screen {
     }
 
     /// What is going on, in a line, for the log: places and sizes, and none of the document's words.
-    pub fn status(&self) -> String {
+    pub fn status(&mut self) -> String {
+        let page = if self.pages() { format!(" {}", self.page_in_words(true)) } else { String::new() };
         let (document, cursor) = (&self.editor.document, self.editor.cursor());
         let text = self.editor.here().text();
         let mut out = format!("PARAGRAPH={}/{} AT={}/{} KIND={}", cursor.paragraph + 1, document.paragraphs.len(), text[..cursor.at].chars().count(), text.chars().count(), self.place_in_words());
@@ -237,6 +254,7 @@ impl Screen {
         if let Some((from, to)) = self.editor.selection() { out += &format!(" SELECTED={}:{}-{}:{}", from.paragraph + 1, from.at, to.paragraph + 1, to.at); }
         let (done, undone) = self.editor.steps();
         out += &format!(" UNDO={}/{}{}", done, undone, if self.editor.modified() { " CHANGED" } else { "" });
+        out += &page;
         if !self.file.path.is_empty() { out += &format!(" FILE={}", self.file.path); }
         if self.menu.open { out += &format!(" MENU={}", ITEMS[self.menu.menu][self.menu.item]); }
         if let Some(dialog) = &self.dialog { out += match dialog { Dialog::Help => " DIALOG=HELP", Dialog::Form(Asked::SaveAs, _) => " DIALOG=SAVEAS", Dialog::Form(..) => " DIALOG=FORM", Dialog::Kinds(_) => " DIALOG=KINDS", Dialog::Heads(..) => " DIALOG=HEADINGS", Dialog::Choose(_) => " DIALOG=OPEN", Dialog::Unsaved(_) => " DIALOG=UNSAVED", Dialog::Over(..) => " DIALOG=OVERWRITE", Dialog::Lost(..) => " DIALOG=LOST", Dialog::Left(..) => " DIALOG=LEFT", Dialog::Told(..) => " DIALOG=TOLD", Dialog::Kept(..) => " DIALOG=KEPT", Dialog::NotSaved(..) => " DIALOG=NOTSAVED", Dialog::Changed(..) => " DIALOG=CHANGED" }; }
@@ -250,9 +268,10 @@ impl Screen {
     fn copy(&mut self, cut: bool, markdown: bool) -> Outcome {
         let Some(taken) = self.editor.taken() else { self.say(false, "Nothing is selected"); return Outcome::Redraw };
         let text = if markdown { writing::piece(&taken) } else { clip::plain(&taken) };
-        if cut { let done = self.editor.erase(true, false); if done.is_err() { return self.told(done); } self.view.follow = true; }
+        let unseen = if cut { self.unseen_beside(None, false) } else { None };
+        if cut { let done = self.editor.erase(true, false); if done.is_err() { return self.told(done); } self.follows(true); }
         let fits = text.len() <= crate::CLIPBOARD;
-        self.say(true, format!("{}{}", if cut { "Cut" } else if markdown { "Copied as Markdown" } else { "Copied" }, if self.system && !fits { "; too much for the clipboard, so here only" } else { "" }));
+        if let Some(unseen) = unseen { self.say(true, unseen); } else { self.say(true, format!("{}{}", if cut { "Cut" } else if markdown { "Copied as Markdown" } else { "Copied" }, if self.system && !fits { "; too much for the clipboard, so here only" } else { "" })); }
         // Copied, a place's name would be there twice.
         self.clip = Some(if cut { taken } else { taken.unmarked() });
         self.clip_text = fits.then(|| text.clone());
@@ -272,7 +291,9 @@ impl Screen {
         };
         let Some(clip) = clip else { return self.say(false, "Nothing was copied") };
         // Into a program's text or one word after another it goes as it is.
+        let unseen = self.unseen_beside(None, false);
         let done = self.editor.paste(&clip);
+        if let (Some(unseen), Ok(())) = (unseen, done) { self.say(true, unseen); }
         if own && done.is_ok() { self.clip = self.clip.take().map(Document::unmarked); }
         self.told(done);
     }
@@ -295,7 +316,7 @@ impl Screen {
         let (cursor, selection) = (self.editor.cursor(), self.editor.selection());
         let from = selection.map_or(cursor, |(from, to)| if back { from } else { to });
         match find::find(&self.editor.document, &regex, from, back) {
-            Some((from, to, over)) => { self.editor.select(from, to); self.view.follow = true; if over { self.say(true, if back { "Found from the end on" } else { "Found from the beginning on" }); } }
+            Some((from, to, over)) => { self.editor.select(from, to); self.follows(true); if over { self.say(true, if back { "Found from the end on" } else { "Found from the beginning on" }); } }
             None => self.say(false, "It is not in the document"),
         }
         Outcome::Redraw
@@ -335,7 +356,7 @@ impl Screen {
             find::replaced(&self.editor.document, &asking.regex, &asking.with, here, to).into_iter().next().map(|(nth, range, _)| (nth, range))
         }));
         match next {
-            Some((paragraph, range)) => { self.editor.select(Place { paragraph, at: range.start }, Place { paragraph, at: range.end }); self.view.follow = true; }
+            Some((paragraph, range)) => { self.editor.select(Place { paragraph, at: range.start }, Place { paragraph, at: range.end }); self.follows(true); }
             None => { let done = asking.done; self.asking = None; let at = self.editor.cursor(); self.editor.go(at, false); if done > 0 { self.say(true, format!("Replaced {done}")); } else { self.say(false, "There are no more places"); } }
         }
     }
@@ -412,14 +433,16 @@ impl Screen {
             (5, _) => editor.align_columns([Align::Left, Align::Centre, Align::Right, Align::Own][item - 11]),
             (6, 0) => { self.heads(); return Outcome::Redraw; }
             (6, 1) => return self.follow(),
-            (6, 2) => { self.setting(|settings| settings.night = !settings.night); return Outcome::Redraw; }
-            (6, 3) => { self.setting(|settings| settings.wide = !settings.wide); return Outcome::Redraw; }
-            (6, 4) => {
+            (6, 2) => return self.turns_view(),
+            (6, 3..=7) => return self.zooms([Size::Larger, Size::Smaller, Size::Of(Zoom::Text), Size::Of(Zoom::Wide), Size::Of(Zoom::Whole)][item - 3]),
+            (6, 8) => { self.setting(|settings| settings.night = !settings.night); return Outcome::Redraw; }
+            (6, 9) => { self.setting(|settings| (settings.wide, settings.pages) = (!settings.wide, if settings.pages.is_some() { Some(false) } else { None })); return Outcome::Redraw; }
+            (6, 10) => {
                 self.setting(|settings| settings.texts = !settings.texts);
                 self.say(true, if self.settings.texts { "What is not saved is kept for a crash" } else { "What is not saved is no longer kept for a crash" });
                 return Outcome::Redraw;
             }
-            (6, 5) => { self.dialog = Some(Dialog::Help); return Outcome::Redraw; }
+            (6, 11) => { self.dialog = Some(Dialog::Help); return Outcome::Redraw; }
             _ => { let mut lines = alloc::vec![self.place_in_words()]; let look = self.look_in_words(false); if !look.is_empty() { lines.push(look); } self.dialog = Some(Dialog::Told("Here", lines)); return Outcome::Redraw; }
         };
         self.told(done)
@@ -442,7 +465,7 @@ impl Screen {
     }
     // Where a link leads: a heading here, another document, or an address for the clipboard.
     fn follow(&mut self) -> Outcome {
-        self.view.follow = true;
+        self.follows(true);
         if self.editor.follow_note() { return Outcome::Redraw; }
         let Some(Thing::Link { to, .. }) = self.editor.link().and_then(|(id, ..)| self.editor.document.get(id)).cloned() else { self.say(false, "There is no link or note here"); return Outcome::Redraw };
         let (file, part) = to.split_once('#').map_or((to.as_str(), ""), |(file, part)| (file, part));
@@ -465,7 +488,7 @@ impl Screen {
         if self.system { (self.clip, self.clip_text) = (None, None); Outcome::Copy(to) } else { Outcome::Redraw }
     }
 
-    fn ask(&mut self, asked: Asked) -> Outcome {
+    pub(crate) fn ask(&mut self, asked: Asked) -> Outcome {
         let editor = &self.editor;
         let own = |end: &str| { let path = &self.file.path; if path.is_empty() { join(&self.root, &format!("document{end}")) } else { let from = path.len() - name_of(path).len(); format!("{}{end}", path[from..].rfind('.').filter(|&at| at > 0).map_or(path.as_str(), |at| &path[..from + at])) } };
         let form = match asked {
@@ -693,6 +716,7 @@ impl Screen {
         self.clip = self.clip.take().map(|clip| clip.loosened(false));
         self.agreed = Vec::new();
         self.view = View::new(&self.editor.document, self.view.inks);
+        (self.desk, self.held) = (None, None);
         self.file = file;
         (self.dialog, self.notice, self.asking, self.then, self.saving, self.drag) = (None, None, None, Then::Stay, None, Drag::No);
         self.begins_keeping();
@@ -705,6 +729,8 @@ impl Screen {
 
     pub fn key(&mut self, key: Key) -> Outcome {
         self.presses.0 = 0;
+        // A key while a picture's handle is held leaves the picture as it was.
+        if self.held.is_some() { self.drag = Drag::No; self.leaves_handle(false); }
         if self.asking.is_some() { return self.answer_place(key); }
         if self.dialog.is_some() { return self.dialog_key(key); }
         if self.menu.open {
@@ -715,11 +741,23 @@ impl Screen {
         self.notice = None;
         let (shift, ctrl, alt) = (key.shift(), key.ctrl(), key.alt());
         let cursor = self.editor.cursor();
+        let unseen = match key.code() {
+            Code::Backspace | Code::Delete if !alt => self.unseen_beside(Some(key.code() == Code::Backspace), ctrl),
+            Code::Enter => self.unseen_beside(None, false),
+            Code::Char if !ctrl && !alt => self.unseen_beside(None, false),
+            _ => None,
+        };
         let done = match key.code() {
             Code::Left | Code::Right => {
                 let back = key.code() == Code::Left;
                 // Without Shift the cursor goes to the end of what was selected.
                 let to = match self.editor.selection() { Some((from, to)) if !shift && !ctrl => if back { from } else { to }, _ => self.editor.beside(cursor, back, ctrl) };
+                return self.go(to, shift);
+            }
+            Code::Up | Code::Down | Code::PageUp | Code::PageDown if self.pages() => {
+                let Some(desk) = &mut self.desk else { return Outcome::Ignored };
+                let down = matches!(key.code(), Code::Down | Code::PageDown);
+                let to = if matches!(key.code(), Code::Up | Code::Down) { desk.along(&self.editor, down) } else { desk.turned(&self.editor, down) };
                 return self.go(to, shift);
             }
             Code::Up | Code::Down | Code::PageUp | Code::PageDown => {
@@ -730,8 +768,8 @@ impl Screen {
                 let to = self.view.along(&self.editor, by);
                 return self.go(to, shift);
             }
-            Code::Home => { let to = if ctrl { Place::default() } else { self.view.edge(&self.editor, false) }; return self.go(to, shift); }
-            Code::End => { let to = if ctrl { self.editor.end() } else { self.view.edge(&self.editor, true) }; return self.go(to, shift); }
+            Code::Home => { let to = if ctrl { Place::default() } else { self.edge(false) }; return self.go(to, shift); }
+            Code::End => { let to = if ctrl { self.editor.end() } else { self.edge(true) }; return self.go(to, shift); }
             Code::Enter if ctrl => self.editor.new_page(),
             Code::Enter if alt => self.editor.another(),
             Code::Enter if shift => self.editor.line_end(),
@@ -745,11 +783,11 @@ impl Screen {
             Code::Backspace => self.editor.erase(true, ctrl),
             Code::Delete => self.editor.erase(false, ctrl),
             Code::Esc => { self.editor.go(cursor, false); return Outcome::Redraw; }
-            Code::F(1) => return self.command(6, 5),
+            Code::F(1) => return self.command(6, 11),
             Code::F(2) => return self.command(3, 8),
             Code::F(3) => return self.command(0, 1),
             Code::F(4) => return self.command(0, if shift { 3 } else { 2 }),
-            Code::F(5) => return self.command(6, 0),
+            Code::F(5) => return self.command(6, if ctrl { 2 } else { 0 }),
             Code::F(6) => return self.command(4, 0),
             Code::F(7) => return self.command(1, if ctrl { 12 } else if shift { 10 } else if alt { 11 } else { 9 }),
             Code::F(8) => return self.command(2, usize::from(shift)),
@@ -760,7 +798,7 @@ impl Screen {
                 let (menu, item) = match key.letter() {
                     Some('n') => (0, 0), Some('o') => (0, 1), Some('s') => (0, 2),
                     Some('u') => (1, 0), Some('y') => (1, 1), Some('x') => (1, 2), Some('c') => (1, 3), Some('v') => (1, 4), Some('a') => (1, 8), Some('f') => (1, 9),
-                    Some('k') => (2, 0), Some('b') => (3, 0), Some('i') => (3, 1), Some(' ') => (3, 9), Some('l') => (4, 1),
+                    Some('k') => (2, 0), Some('b') => (3, 0), Some('i') => (3, 1), Some(' ') => (3, 9), Some('l') => (4, 1), Some('p') => (6, 2), Some('=' | '+') => (6, 3), Some('-' | '_') => (6, 4),
                     Some('t') => return { let done = self.editor.kind(Kind::Title); self.told(done) },
                     Some('0') => return { let done = if self.editor.here().kind == Kind::Body { Ok(()) } else { self.editor.kind(Kind::Body) }; self.told(done) },
                     Some(digit @ '1'..='6') => return { let done = self.editor.kind(Kind::Heading(digit as u8 - b'0')); self.told(done) },
@@ -775,8 +813,12 @@ impl Screen {
             Code::Char => match key.text() { Some(c) => self.editor.typed(c), None => return Outcome::Ignored },
             _ => return Outcome::Ignored,
         };
+        if let (Some(unseen), Ok(())) = (unseen, done) { self.say(true, unseen); }
         self.told(done)
     }
+
+    // The first or the last place of the line the cursor is on.
+    fn edge(&mut self, end: bool) -> Place { if self.pages() { if let Some(desk) = &mut self.desk { return desk.edge(&self.editor, end); } } self.view.edge(&self.editor, end) }
 
     fn dialog_key(&mut self, key: Key) -> Outcome {
         let height = self.list.h;
@@ -847,44 +889,53 @@ impl Screen {
     // --- The mouse ---
 
     /// The mouse at a cell with these buttons down, and how far its wheel turned.
-    pub fn pointer(&mut self, x: usize, y: usize, buttons: u8, wheel: i32) -> Outcome {
+    pub fn pointer(&mut self, x: usize, y: usize, buttons: u8, wheel: i32) -> Outcome { self.pointer_dot((x * CELL.0 + CELL.0 / 2, y * CELL.1 + CELL.1 / 2), buttons, wheel, 0) }
+    pub(crate) fn points(&mut self, x: usize, y: usize, buttons: u8, wheel: i32, across: i32) -> Outcome {
         let held = buttons & POINTER_LEFT != 0;
         let pressed = held && self.buttons & POINTER_LEFT == 0;
         self.buttons = buttons;
-        if !held { self.drag = Drag::No; }
+        if !held { self.drag = Drag::No; if let Some(outcome) = self.leaves_handle(true) { return outcome; } }
+        if self.drag == Drag::Handle { return self.draws_handle(); }
         if self.asking.is_some() { return match self.foot.at(x, y).filter(|_| pressed) { Some(at) => { if let Some(asking) = &mut self.asking { asking.button = at; } self.answer_place(Key(keys::event(KEY_ENTER, 0, 0))) } None => Outcome::Ignored }; }
         if self.dialog.is_some() { return self.dialog_pointer(x, y, pressed, wheel); }
         if self.menu.open {
             let before = (self.menu.menu, self.menu.item);
             return match self.menu.pointer(x, y, 0, pressed) { Some(MenuAction::Chosen(menu, item)) => self.command(menu, item), Some(MenuAction::None) if (self.menu.menu, self.menu.item) == before => Outcome::Ignored, _ => Outcome::Redraw };
         }
+        if self.pages() && (wheel != 0 || across != 0) { return self.wheels(wheel, across); }
         if wheel != 0 { return if self.view.scroll(&self.editor, 3 * wheel as i64) { Outcome::Redraw } else { Outcome::Ignored }; }
         if !held { return Outcome::Ignored; }
         let (width, height) = self.size;
+        let pages = self.pages();
         let page = Rect::new(0, 1, width, height.saturating_sub(3).max(1));
         if pressed && y + 1 == height { return Key::from_event(keys::event(KEY_F1 + fkey_at(width, x) - 1, 0, self.modifiers)).map_or(Outcome::Ignored, |key| self.key(key)); }
         if pressed && y == 0 { (self.menu.open, self.menu.menu, self.menu.item) = (true, 0, 0); return Outcome::Redraw; }
         if (pressed && x + 1 == width && page.contains(x, y)) || self.drag == Drag::Bar {
             self.drag = Drag::Bar;
-            self.view.part(&self.editor, y.saturating_sub(page.y), page.h.saturating_sub(1));
+            let (nth, of) = (y.saturating_sub(page.y), page.h.saturating_sub(1));
+            match &mut self.desk { Some(desk) if pages => desk.part(&self.editor, nth, of), _ => self.view.part(&self.editor, nth, of) }
             return Outcome::Redraw;
         }
         if !pressed && self.drag != Drag::Text { return Outcome::Ignored; }
         if pressed && !page.contains(x, y) { return Outcome::Ignored; }
         // A drag over the edge takes the page along.
-        if !pressed && (y < page.y || y >= page.bottom()) { self.view.scroll(&self.editor, if y < page.y { -1 } else { 1 }); }
+        if !pressed && (y < page.y || y >= page.bottom()) {
+            let down = y >= page.bottom();
+            match &mut self.desk { Some(desk) if pages => { let by = desk.line(); desk.scroll(&self.editor, if down { by } else { -by }); } _ => { self.view.scroll(&self.editor, if down { 1 } else { -1 }); } }
+        }
         let (cell, row) = (x.saturating_sub(self.text.x), y.clamp(page.y, page.bottom() - 1) - page.y);
-        if pressed { self.notice = None; if self.press_box(x, row) { return Outcome::Redraw; } }
-        let Some(to) = self.view.place(&self.editor.document, cell, row) else { return Outcome::Ignored };
+        if pressed {
+            self.notice = None;
+            if pages { if let Some(outcome) = self.press_sheet() { if self.held.is_some() { self.drag = Drag::Handle; } return outcome; } } else if self.press_box(x, row) { return Outcome::Redraw; }
+        }
+        let Some(to) = (if pages { self.sheet_place() } else { self.view.place(&self.editor.document, cell, row) }) else { return Outcome::Ignored };
         if !pressed {
             if self.presses.0 > 1 || to == self.editor.cursor() { return Outcome::Ignored; }
-            let follow = self.view.follow;
             self.editor.go(to, true);
-            self.view.follow = follow;
             return Outcome::Redraw;
         }
         self.drag = Drag::Text;
-        self.view.follow = false;
+        self.follows(false);
         if self.modifiers & MOD_SHIFT != 0 { self.editor.go(to, true); return Outcome::Redraw; }
         self.presses = if self.presses.1 == to { (self.presses.0 % 3 + 1, to) } else { (1, to) };
         match self.presses.0 {
@@ -947,8 +998,7 @@ impl Screen {
         let most = w.saturating_sub(2 * margin + 1).max(1);
         let width = if self.settings.wide { most } else { most.min(80) };
         self.text = Rect::new(margin + (most - width) / 2, page.y, width, page.h);
-        self.view.fit(&self.editor, width, page.h);
-        let cursor = self.draw_page(grid, page, margin);
+        let cursor = if self.pages() { self.draw_sheets(grid, page); None } else { self.view.fit(&self.editor, width, page.h); self.draw_page(grid, page, margin) };
         self.draw_top(grid, theme);
         self.draw_place(grid, h.saturating_sub(2), theme);
         fkey_bar(grid, h.saturating_sub(1), KEYS.labels(self.modifiers), theme);
@@ -1001,7 +1051,7 @@ impl Screen {
         let w = grid.cols;
         grid.fill(Rect::new(0, 0, w, 1), ' ', theme.status);
         let used = grid.text_max(1, 0, &format!("write: {}{}{}", self.title(), if self.editor.modified() { " *" } else { "" }, if self.file.read_only { " (read only)" } else { "" }), w.saturating_sub(2), theme.status);
-        let state = format!("{} of {} ", self.editor.cursor().paragraph + 1, self.editor.document.paragraphs.len());
+        let state = if self.pages() { self.page_in_words(false) } else { format!("{} of {} ", self.editor.cursor().paragraph + 1, self.editor.document.paragraphs.len()) };
         if state.len() + used + 4 <= w { grid.text_right(w, 0, &state, theme.status); }
     }
     // The line above the keys: what is here, or what was said, or the question of a replacement.
