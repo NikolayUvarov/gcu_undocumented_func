@@ -7,7 +7,7 @@ use super::{address, DOCUMENT};
 use crate::changes::{caged, unseen, Changes, CHANGE};
 use crate::comments::COMMENT;
 use crate::doc::*;
-use crate::office::xml::{attributes, put, text as written, usual, value};
+use crate::office::xml::{attributes, put, text as written, usual, value, Attributes};
 use crate::office::{boxed, narrowed, spaced, Has, Says, BOXES, LARGEST};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -48,7 +48,7 @@ pub fn parsed(content: String, named: &str, manifest: &str, has: Has) -> Result<
     styles.read(&content, true);
     let mut reader = Reader {
         xml: Xml::new(content.as_bytes()), text: &content, styles: &styles, has, document: Document::default(), within: Vec::new(), notes: Vec::new(), rich: Rich::default(), gap: true,
-        met: BTreeMap::new(), dresses: BTreeMap::new(), kinds: kinds(manifest), numbered: BTreeMap::new(), quote: None, code: false, coded: false, note: false, fragile: Vec::new(), odd: 0,
+        met: BTreeMap::new(), dresses: BTreeMap::new(), kinds: kinds(manifest), numbered: BTreeMap::new(), deepest: 0, bare: Vec::new(), spare: 4 << 20, away: false, torn: false, quote: None, code: false, coded: false, note: false, fragile: Vec::new(), odd: 0,
         regions: BTreeMap::new(), ends: BTreeSet::new(), open: Vec::new(), came: 0, splits: Vec::new(), changes: Changes::default(), removed: BTreeSet::new(), lists: BTreeMap::new(), known: BTreeMap::new(), near: BTreeSet::new(), signs: BTreeMap::new(),
     };
     reader.whole()?;
@@ -123,6 +123,14 @@ struct Reader<'a> {
     kinds: BTreeMap<String, String>,
     /// The last number of the lists with a style, by its name and the level, and of the lists with a name of their own.
     numbered: BTreeMap<(String, usize), u32>,
+    /// The deepest level among those; the lists around that are only there for the level, by what they say.
+    deepest: usize,
+    bare: Vec<String>,
+    /// How many bytes the lists within may still say of them.
+    spare: usize,
+    /// What was taken out is being read; a list that something was taken out of.
+    away: bool,
+    torn: bool,
     /// The quote the paragraph before stood in; whether it was a program's text that may go on, and the one before a block so.
     quote: Option<Id>,
     code: bool,
@@ -286,7 +294,7 @@ impl<'a> Reader<'a> {
     fn element(&mut self, tag: Tag<'a>, deep: usize) -> Done {
         match local(tag.name) {
             b"p" | b"h" => return self.paragraph(tag, deep),
-            b"list" => { (self.quote, self.code) = (None, false); return self.list(tag, "", 0, deep); }
+            b"list" => { (self.quote, self.code) = (None, false); return self.list(tag, "", 0, deep, false); }
             b"table" => { (self.quote, self.code) = (None, false); return self.table(tag, deep); }
             b"soft-page-break" => return self.skip(tag).map(drop),
             b"change" | b"change-start" | b"change-end" if self.marked(&tag) => return self.mark(tag, false, deep),
@@ -420,11 +428,13 @@ impl<'a> Reader<'a> {
         let put = around.3.last().and_then(|split| split.last.as_ref().or(split.between.last()).or(split.first.as_ref()));
         let near = before.last().into_iter().chain(put).flat_map(|p| &p.within).chain(&around.1).filter_map(|frame| if let Frame::Item(item) = frame { Some(item.list) } else { None }).collect();
         let near = core::mem::replace(&mut self.near, near);
+        let (bare, away) = (core::mem::take(&mut self.bare), core::mem::replace(&mut self.away, true));
         while let Some(event) = self.xml.next() { match event { Event::Start(tag) => self.element(tag, deep + 1)?, Event::End(_) => return Err(DAMAGED), _ => {} } }
         if self.xml.damaged > 0 { return Err(DAMAGED); }
         let mut all = core::mem::replace(self.to(), before);
         (self.xml, self.within, self.rich, self.splits) = around;
         (self.quote, self.code, self.coded, self.gap, self.came, self.open, self.numbered) = state;
+        (self.bare, self.away) = (bare, away);
         let mut known: BTreeMap<Id, Id> = BTreeMap::new();
         let mut done = |reader: &mut Self, id: Id| -> Id {
             if let Some(&known) = known.get(&id) { return known; }
@@ -596,7 +606,8 @@ impl<'a> Reader<'a> {
 
     // --- Lists ---
 
-    fn list(&mut self, tag: Tag<'a>, around: &str, level: usize, deep: usize) -> Done {
+    // `along`: it goes on with the numbers of its level, as it is there for the level alone or stands in such a one.
+    fn list(&mut self, tag: Tag<'a>, around: &str, level: usize, deep: usize, along: bool) -> Done {
         if deep > DEEP { return Err("the file is nested too deep"); }
         if tag.empty { return Ok(()); }
         let own = owned(&tag, "style-name");
@@ -604,15 +615,23 @@ impl<'a> Reader<'a> {
         let of = |styles: &Styles, name: &str| styles.list(name).and_then(|levels| levels.get(level).or(levels.last())).copied();
         let signed = of(self.styles, &style);
         let mut list = self.document.number();
-        self.document.containers.insert(list, String::from(written(&attributes(&tag)).trim_start()));
+        // Those around it that have no items of their own stand before what it says itself.
+        let around: String = core::mem::take(&mut self.bare).iter().map(|one| format!("{one}\0")).collect();
+        self.spare = self.spare.saturating_sub(around.len());
+        let raw = |own: &Attributes| format!("{around}{}", written(own).trim_start());
+        self.document.containers.insert(list, raw(&attributes(&tag)));
         // One that goes on beside the text.
         let key = ["continue-list", "id"].iter().map(|name| owned(&tag, name)).find(|name| self.lists.contains_key(name));
-        let goes = key.is_none() && said(&tag, "continue-numbering") == Some("true") || key.is_none() && said(&tag, "continue-list").is_some();
+        let goes = key.is_none() && (along || said(&tag, "continue-numbering") == Some("true") || said(&tag, "continue-list").is_some());
+        if !goes { self.forget(&style, level); }
         let before = said(&tag, "continue-list").and_then(|name| self.numbered.get(&(format!("#{name}"), 0))).or(self.numbered.get(&(style.clone(), level))).copied();
         let mut next = signed.filter(|level| level.numbered).map(|level| if goes { before.map_or(level.start, |last| last.saturating_add(1)) } else { level.start });
         // What was taken out of its beginning says its number.
         if let Some(start) = key.as_ref().and_then(|key| self.lists[key]).filter(|_| next.is_some()) { next = Some(start); }
         let mut from = next;
+        // Whether an item of its level has a number already, in it or in the one it goes on from; and its last one.
+        let mut counted = goes && before.is_some();
+        let mut item_before: Option<Item> = None;
         let name = owned(&tag, "id");
         let mut first = self.to().len();
         let (depth, mut begun) = (self.within.len(), false);
@@ -624,6 +643,22 @@ impl<'a> Reader<'a> {
             match self.xml.next().ok_or(DAMAGED)? {
                 Event::Start(item) if matches!(local(item.name), b"list-item" | b"list-header") => {
                     if local(item.name) == b"list-header" { self.fragile("paragraphs of a list without a sign"); }
+                    // After words that were taken out it may be one of the items there, unless it says whether it goes on.
+                    if !self.away && !self.torn && key.is_none() && (before.is_none() || said(&tag, "continue-numbering").is_some()) && !item.empty && self.document.containers.get(&list).map_or(0, String::len) < self.spare && self.holds_a_list() {
+                        // An item for the level alone: what is in it is of the item before, or stands in none.
+                        let own = item_before.filter(|own| self.to_last(depth).is_some_and(|last| last.joins(&Frame::Item(*own))));
+                        if let Some(own) = own { self.within.push(Frame::Item(own)); } else { self.bare = raw(&attributes(&tag)).split('\0').map(String::from).collect(); }
+                        self.items(item.name, &style, level, deep + 1, Some(goes || counted))?;
+                        self.bare.clear();
+                        if own.is_some() { self.within.pop(); }
+                        // It takes the first number, if nothing has that yet.
+                        if !core::mem::replace(&mut counted, true) { next = next.map(|next| next.saturating_add(1)); }
+                        if item_before.is_none() { (from, first) = (next, self.to().len()); }
+                        (self.quote, self.code) = (self.quoted(depth), false);
+                        continue;
+                    }
+                    self.forget(&style, level);
+                    counted = true;
                     // So do signs of its own.
                     let wanted = said(&item, "style-override").filter(|name| !name.is_empty()).map_or(style.clone(), String::from);
                     if wanted != now {
@@ -632,7 +667,7 @@ impl<'a> Reader<'a> {
                         if self.to().len() > first { list = self.document.number(); lists.push(list); }
                         let mut own = attributes(&tag);
                         put(&mut own, "text:style-name", &wanted);
-                        self.document.containers.insert(list, String::from(written(&own).trim_start()));
+                        self.document.containers.insert(list, raw(&own));
                         now = wanted;
                     }
                     // A number of its own begins another list.
@@ -658,24 +693,28 @@ impl<'a> Reader<'a> {
                     let id = self.document.number();
                     self.within.push(Frame::Item(Item { list, item: id, from, loose: false, ticked: None }));
                     let begins = self.to().len();
-                    if !item.empty { self.items(item.name, &style, level, deep + 1)?; }
+                    if !item.empty {
+                        let torn = self.torn;
+                        self.torn |= key.is_some();
+                        self.items(item.name, &style, level, deep + 1, None)?;
+                        self.torn = torn;
+                    }
                     if self.to().len() == begins { let within = self.within.clone(); let end = self.came; self.add(Paragraph { within, end, ..Paragraph::default() }); }
                     // Something else that was taken out of it makes the rest another list.
-                    if let Some(Frame::Item(item)) = self.within.pop() { if item.list != list { (list, from) = (item.list, item.from); lists.push(list); } }
+                    if let Some(Frame::Item(item)) = self.within.pop() { if item.list != list { (list, from) = (item.list, item.from); lists.push(list); } item_before = Some(item); }
                     if let Some(next) = &mut next { *next = next.saturating_add(1); }
                 }
                 Event::Start(other) => { self.fragile("something else in a list"); self.skip(other)?; }
                 Event::End(end) => if end == tag.name { break; } else { return Err(DAMAGED); },
                 _ => {}
             }
-            // A quote that was taken out after a list may go on.
-            self.quote = match self.to().last().map(|p| p.within.clone()) { Some(within) if within.len() == depth + 1 && !self.regions.is_empty() => match within[depth] { Frame::Quote(id) => Some(id), _ => None }, _ => None };
-            self.code = false;
+            (self.quote, self.code) = (self.quoted(depth), false);
         }
         if let Some(next) = next {
             let last = next.saturating_sub(1);
             if !name.is_empty() { self.numbered.insert((format!("#{name}"), 0), last); }
             self.numbered.insert((style, level), last);
+            self.deepest = self.deepest.max(level);
         }
         let depth = self.within.len();
         let mut read = core::mem::take(self.to());
@@ -685,12 +724,46 @@ impl<'a> Reader<'a> {
         Ok(())
     }
     fn apart(&self, p: &Paragraph) -> bool { (p.face as usize).checked_sub(1).and_then(|at| self.document.things.get(at)).and_then(|thing| match thing { Thing::Style(name) => self.dresses.get(name), _ => None }).is_some_and(|dress| dress.apart) }
-    fn items(&mut self, name: &'a [u8], style: &str, level: usize, deep: usize) -> Done {
+    // A quote that was taken out after a list may go on.
+    fn quoted(&self, depth: usize) -> Option<Id> {
+        self.document_last().filter(|p| p.within.len() == depth + 1 && !self.regions.is_empty()).and_then(|p| if let Frame::Quote(id) = p.within[depth] { Some(id) } else { None })
+    }
+    // The numbers of the levels below begin anew.
+    fn forget(&mut self, style: &str, level: usize) {
+        if self.deepest <= level { return; }
+        let below: Vec<(String, usize)> = self.numbered.range((String::from(style), level + 1)..=(String::from(style), usize::MAX)).map(|(key, _)| key.clone()).collect();
+        for key in below { self.numbered.remove(&key); }
+    }
+    // Whether the item that was begun has a list before anything else.
+    fn holds_a_list(&self) -> bool {
+        let mut xml = Xml::within(self.text.as_bytes(), self.xml.at(), self.text.len());
+        while let Some(event) = xml.next() {
+            match event {
+                Event::Start(tag) if local(tag.name) == b"list" => return !tag.empty,
+                Event::Start(tag) if tag.empty && local(tag.name) == b"soft-page-break" => {}
+                Event::Text(text) if text.iter().all(u8::is_ascii_whitespace) => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+    // `bare`: they are of an item for the level alone, whose first list goes on with its numbers or not.
+    fn items(&mut self, name: &'a [u8], style: &str, level: usize, deep: usize, mut bare: Option<bool>) -> Done {
+        let around = self.bare.clone();
         loop {
             match self.xml.next().ok_or(DAMAGED)? {
-                Event::Start(tag) if local(tag.name) == b"list" => { (self.quote, self.code) = (None, false); self.list(tag, style, level + 1, deep + 1)?; }
+                Event::Start(tag) if local(tag.name) == b"list" => {
+                    (self.quote, self.code) = (None, false);
+                    if around.iter().map(|one| one.len() + 1).sum::<usize>() < self.spare { self.bare.clone_from(&around); } else { self.fragile("something else in a list"); }
+                    let along = bare.as_mut().is_some_and(core::mem::take);
+                    self.list(tag, style, level + 1, deep + 1, along)?;
+                }
                 Event::Start(tag) if local(tag.name) == b"number" => { self.skip(tag)?; }
-                Event::Start(tag) => self.element(tag, deep + 1)?,
+                Event::Start(tag) => {
+                    self.bare.clear();
+                    if !around.is_empty() { self.fragile("something else in a list"); }
+                    self.element(tag, deep + 1)?;
+                }
                 Event::End(end) => return if end == name { Ok(()) } else { Err(DAMAGED) },
                 _ => {}
             }
@@ -951,6 +1024,7 @@ impl<'a> Reader<'a> {
         let around = (self.quote, self.code, self.gap, core::mem::take(&mut self.came), core::mem::take(&mut self.open), core::mem::take(&mut self.splits));
         let first = self.notes.len();
         self.note = true;
+        let torn = core::mem::take(&mut self.torn);
         loop {
             match self.xml.next().ok_or(DAMAGED)? {
                 Event::Start(body) if local(body.name) == b"note-body" => { file = self.text[begins..self.xml.start].into(); if !body.empty { (self.quote, self.code) = (None, false); let rich = core::mem::take(&mut self.rich); self.content(body.name, deep)?; self.rich = rich; } }
@@ -961,6 +1035,7 @@ impl<'a> Reader<'a> {
         }
         if self.notes.len() == first { self.notes.push(Paragraph { within: alloc::vec![Frame::Note(id)], ..Paragraph::default() }); }
         self.note = false;
+        self.torn = torn;
         self.within = within;
         (self.quote, self.code, self.gap, self.came, self.open, self.splits) = around;
         // Notes are known by their numbers, as they stand.

@@ -12,6 +12,19 @@ What [258-APP-0341](../issues-done/258-APP-0341-opendocument-texts-both-ways.don
 - **Space.** Several spaces, tabs and ends of lines in a row are one space, across the marks of changes, bookmarks and spans too. So a space at a paragraph's beginning, or after something that is no letter, has to be written as `<text:s/>`.
 - **A list may go on after a paragraph:** `text:continue-numbering`, `text:continue-list` and `text:start-value` all say so, and LibreOffice writes `text:style-override` on an item when a list in another one is of another kind. A numbered list inside of a list of another style goes on with the numbers of the one before it, in LibreOffice, unless its first item says `text:start-value="1"`.
 
+## Lists that are there for their level alone
+
+After a plain paragraph LibreOffice writes a list that goes on at its second level as an outer item with nothing but the inner list in it, and `text:continue-numbering="true"` on the outer list. How LibreOffice 24.2.7 counts such lists was seen from the plain text it makes of 15 small texts (2026-12-26, [258-APP-0349](../issues-done/258-APP-0349-inner-lists-of-odt-files-that-go-on.done); they are the cases of `inner_lists_go_on` in `tests/write_odt_host.rs`):
+
+- **An item that begins with a list shows no sign.** It is not counted if an item of its level was counted before, in its list or in the one that goes on. If none was, it takes the first number: the next item is 2.
+- **The inner list goes on with the numbers of its level**, across plain paragraphs if the outer list goes on, and after an item with words in the same list. It begins at 1 again if an item of a higher level came between. A second list in the same item begins at 1.
+- **Without effect:** `text:start-value` on such an outer item, and `text:continue-numbering` on an inner list whose outer one does not go on.
+- **A paragraph after the inner list** in such an item has no number.
+- **An empty `<text:list-item/>`** is not counted at all. `write` shows an empty paragraph with a number there.
+- **A level the list's style does not have** gets numbers (`1.`) in LibreOffice. `write` takes the last level the style has.
+- **How often:** 15 of 442 files have such items: 11 of the 362 samples and 4 of the 80 that LibreOffice made of `.docx` documents.
+- **Checked:** the numbers of paragraphs in 441 files are those of LibreOffice's text (one it does not open), but for headings' own numbers in 3 files, a level without a style in 2, and lists with something taken out in 2, where LibreOffice counts the items taken out as well.
+
 ## What LibreOffice does with a file it reads and saves
 
 - **A link's title** is kept only from `office:name`. `office:title`, which the schema has too, is dropped. Pandoc writes `office:name`.
@@ -47,7 +60,7 @@ In LibreOffice 24.2.7 (2026-12-26, [258-APP-0347](../issues-done/258-APP-0347-tr
 - **Which style the paragraph in the text has:** that of the region's first piece, if words of it are left before the mark; else that of the last one.
 - **Words put in and taken out again** are one region with a `text:deletion` and a `text:insertion`.
 - **A list from the region to the text** goes on with its numbers only if its parts are tied: the first one gets an `xml:id`, the others name it in `text:continue-list`. Without that the numbers begin again after the mark.
-- **Numbers that go on after a plain paragraph** are written by LibreOffice as a list with an outer item that has nothing but the inner list, and `text:continue-numbering`. `write` takes that outer item for one of its own and shows its number. That is a fault of its own, not of changes: 258-APP-0349.
+- **Numbers that go on after a plain paragraph** are written by LibreOffice as a list with an outer item that has nothing but the inner list, and `text:continue-numbering`: see the lists above. `write` took that outer item for one of its own until 258-APP-0349.
 - **`text:track-changes`** says whether changes are recorded from now on; without it they are. LibreOffice turned a text with a bare `<text:tracked-changes>` into a `.docx` file with `w:trackRevisions`. It took the element with nothing in it as well: of 100 documents of `write` it had the switch as the file says in all, 18 of them without any change (2026-12-26, [258-APP-0348](../issues-done/258-APP-0348-changes-recorded-while-editing.done)).
 - **Text that was taken out has fields of its own.** A `text:date` or `text:creator` within a region's paragraph is not that of the change: only those within `office:change-info` are. `write` had taken them for it until 258-APP-0348.
 - **Moved words** get `loext:move-id`, which nothing here reads.

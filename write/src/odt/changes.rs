@@ -128,9 +128,12 @@ pub fn rooms(document: &Document, all: &mut [Paragraph], depth: usize, apart: im
 
 /// The style that a list's attributes name.
 pub fn styled(raw: &str) -> Option<String> {
-    let tag = format!("<x {raw}/>");
-    let Some(Event::Start(tag)) = Xml::new(tag.as_bytes()).next() else { return None };
-    Some(owned(&tag, "style-name")).filter(|name| !name.is_empty())
+    // One that has none has that of the list around it.
+    raw.rsplit('\0').find_map(|raw| {
+        let tag = format!("<x {raw}/>");
+        let Some(Event::Start(tag)) = Xml::new(tag.as_bytes()).next() else { return None };
+        Some(owned(&tag, "style-name")).filter(|name| !name.is_empty())
+    })
 }
 
 /// An item is ticked if one of its paragraphs says so.
@@ -154,7 +157,8 @@ fn items(document: &mut Document, range: Range<usize>, kept: &dyn Fn(&Paragraph)
         if end > at + 1 && !kept(&document.paragraphs[own]) {
             let of = document.paragraphs[own].within.clone();
             // A page that begins with a table begins with its first words.
-            let table = matches!(document.paragraphs[at].within.first(), Some(Frame::Cell(_))) && !(at > range.start && document.paragraphs[at - 1].within.first().is_some_and(|before| before.akin(&of[0])));
+            let before = at.checked_sub(1).filter(|&before| before >= range.start).map_or(&[][..], |before| &document.paragraphs[before].within);
+            let table = document.paragraphs[at].within.iter().zip(&of).enumerate().any(|(depth, (frame, own))| matches!(frame, Frame::Cell(_)) && frame.akin(own) && !before.get(depth).is_some_and(|before| before.akin(own)));
             if own > at && table && core::mem::take(&mut document.paragraphs[own].page) { document.paragraphs[at].page = true; }
             let other = |p: &Paragraph, depth: usize| match (p.within.get(depth), of.get(depth)) { (Some(Frame::Item(item)), Some(Frame::Item(own))) => (item.item != own.item).then_some(item.item), (Some(Frame::Item(item)), _) => Some(item.item), _ => None };
             for (inside, after) in [(end - 1, true), (at, false)] {

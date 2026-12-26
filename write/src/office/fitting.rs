@@ -476,7 +476,7 @@ fn level(mut paragraphs: Vec<Paragraph>, to: Format, told: &mut Tells, kept: &im
             paragraph.within.retain(|frame| match frame { Frame::Item(item) => { levels += 1; if levels > LEVELS { told.once("levels of lists after the ninth", item.list); } levels <= LEVELS } _ => true });
         }
     }
-    if to == Format::Docx { paragraphs = signed(paragraphs, kept); }
+    paragraphs = if to == Format::Docx { signed(paragraphs, kept) } else { spoken_for(paragraphs, kept) };
     // Quoted paragraphs side by side are of one quote.
     for at in 1..paragraphs.len() {
         let (before, here) = paragraphs.split_at_mut(at);
@@ -504,6 +504,21 @@ fn level(mut paragraphs: Vec<Paragraph>, to: Format, told: &mut Tells, kept: &im
 
 /// How many levels of lists a `.docx` file has.
 const LEVELS: usize = 9;
+
+/// An item that begins with a list gets a paragraph without words: in an `.odt` file it would be there for the level alone, and
+/// have no sign.
+fn spoken_for(paragraphs: Vec<Paragraph>, kept: &impl Fn(&Paragraph) -> bool) -> Vec<Paragraph> {
+    let mut all: Vec<Paragraph> = Vec::with_capacity(paragraphs.len());
+    for paragraph in paragraphs {
+        if !kept(&paragraph) {
+            for depth in all.last().map_or(0, |before| shared(&before.within, &paragraph.within))..paragraph.within.len().saturating_sub(1) {
+                if let [Frame::Item(_), Frame::Item(_)] = paragraph.within[depth..depth + 2] { all.push(Paragraph { within: paragraph.within[..=depth].to_vec(), ..Paragraph::default() }); }
+            }
+        }
+        all.push(paragraph);
+    }
+    all
+}
 
 /// Paragraphs that a `.docx` file has to have: one without words where an item, or a cell after a table, has none that can say
 /// so, and between two tables, which would be one.

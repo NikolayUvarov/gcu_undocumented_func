@@ -1,0 +1,50 @@
+# 258-APP-0349 — `write`: the numbers of inner lists that go on in `.odt` files — done
+
+**Type:** defect · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** done (2026-12-26) · **Blocked by:** — · **Roadmap:** track G (user services) · **Constitution:** MC-11.5, MC-12.1
+
+Found by [258-APP-0347](258-APP-0347-tracked-changes-in-write.done) on 2026-12-26; it was there since [258-APP-0341](258-APP-0341-opendocument-texts-both-ways.done) and has nothing to do with changes.
+
+## Problem
+
+After a plain paragraph LibreOffice writes a list that goes on at its second level so:
+
+```xml
+<text:list text:continue-numbering="true"><text:list-item><text:list><text:list-item><text:p>…
+```
+
+The outer item holds the inner list and nothing else: LibreOffice gives it no number of its own, and the inner numbers go on. `write` takes it for an item: it shows its sign and a number, begins the inner list at 1 (`2. 1. text`), and writes that when the list is written anew. Of 80 files that LibreOffice made, at least two have such lists (`0017.odt`, `0070.odt` of the sample of 0347). An untouched list stays as it was in the file.
+
+## Plan
+
+- A list whose first item says nothing and begins with a list, and that goes on, gives its inner list the last number of that level; the outer item is not counted and shows no sign.
+- The same when it is written, so that LibreOffice counts as before.
+
+## Acceptance criteria
+
+- [x] The numbers of such lists are those LibreOffice shows, in both views, and stay so in a file written anew.
+- [x] Documents of dice still go through both files without a loss.
+
+## Resolution
+
+- **Reading** (`write/src/odt/reading.rs`): an item that begins with a list has no sign and is not counted. What is in it belongs to the item before it in the same list, or stands in the inner list alone, which goes on with the numbers of its level unless an item of a higher level came between. What the outer lists say of themselves stays with the inner one, 4 MiB for a file at most.
+- **Writing** (`write/src/odt/writing.rs`): the outer lists are written around it again, so that LibreOffice counts as before.
+- **Fitting** (`write/src/office/fitting.rs`): an item of `write`'s own that begins with a list gets an empty paragraph before it in an `.odt` file. LibreOffice showed no sign for it until now.
+- **Mended on the way** (258-APP-0347): a page that begins with a table within another table, whose first words were taken out, was written so that it began one paragraph earlier than meant. Two of 54 000 documents of dice had it.
+- How LibreOffice counts such lists is in [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md), and what `write` does in [odt.md](../docs/write/odt.md).
+
+**Tested here** (2026-12-26, x86-64):
+- **On the host:** `tests/write_odt_host.rs` 16, two of them new: 15 lists with the numbers LibreOffice 24.2.7 gives them, each paragraph of them written anew alone and all together; and an outer list with much to say. The documents of dice have such lists now: 54 000 went through without a loss but for the two named above, which the test has as its own since. `write_docx_host` 18, `write_host` 20, `write_changes_host` 17, `write_comments_host` 7, `write_screen_host` 51.
+- **LibreOffice 24.2.7** shows the wanted numbers in all 94 files that the first of these tests writes.
+- **Real files:** 1086 of 1086 random changes in 362 `.odt` files, and 5907 of 5913 in `.docx` files as before, without a loss. The numbers in 441 files are those of LibreOffice but for the limits below and headings' own numbers in 3 files, which `write` does not show.
+- **Built** for x86-64 and AArch64.
+
+**Not run:** anything in QEMU, the whole suites and "host tests" with this commit; AArch64 in QEMU; our files in Word or OpenOffice; a real machine.
+
+**Known limits:**
+- Within what was taken out, and in a list that something was taken out of, an item that begins with a list is still shown with a sign of its own. LibreOffice also counts items that were taken out; `write` counts those that are partly there once (2 of the 442 files).
+- An empty item is an empty paragraph with a number; LibreOffice does not count it.
+- A level that the list's style does not have gets the sign of the last one it has; LibreOffice numbers it (2 of the 442 files).
+
+## Related
+
+- [258](../issues/258-wysiwyg-document-editor.md), [knowledge/58](../knowledge/58-opendocument-texts-changed-in-place.md)
