@@ -53,3 +53,8 @@ selection, pairing and input criteria remain open.
 resolves UART1 and four PM6125 providers on the selected 0x0d tree.
 The power owner must preserve the audio codec's L9 votes as well as
 the ICNSS votes on L16, L17 and L23. No hardware grant is implied.
+
+[The B145 power acknowledgements](../docs/boards/poco-c40-bluetooth.md#observed-votes-during-the-b145-usb-boot)
+cover three of the four shared Bluetooth rails. L9 remains unverified.
+Model checks now cover late readiness, a late version and a failed DATA
+read during the version reply. The physical handoff remains disabled.

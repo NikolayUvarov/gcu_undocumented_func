@@ -112,3 +112,21 @@ both DMA directions. The serial clock gate 0x38 takes pll_comm_8d
 These are declarations. The live clock rate, divisor, flow control,
 pin mux and controller identity still need a hardware check before
 the loader may advertise the reduced PIO handoff.
+
+### Observed votes during the B145 USB boot
+
+On 2026-12-26 the B145 ring (SHA-256
+`2c407e16553f3a06538d45479ba17efbbc1b0bc0ec0367e90073cd0a5813caf6`)
+reported 11 acknowledged JR510 RPM votes at 2.166 s and the L12/L18
+display acknowledgement at 2.167 s. At package revision `074a188af`,
+`wcn_wifi/src/power.rs` requests L8, L16, L17 and L23 in its main list.
+L9 is absent. This log establishes neither the voltage on L9 nor a
+power grant for Bluetooth. The shared resources and UART still need a
+coordinated handoff.
+
+The JR510 model in `bt_host/tests/jr510_h4.rs` simulates a scheduling
+delay while waiting for CTS and while consuming the last version byte.
+The adapter checks elapsed time before transmission and before accepting
+a complete reply. A simulated all-ones DATA word is treated as a failed
+read. A zero-extended 0xff byte is valid. These are host fault tests.
+No UART transaction took place on B145.

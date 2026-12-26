@@ -13,6 +13,12 @@ const CTS: u32 = 0x10;
 const EMPTY: u32 = 0x20;
 const READY: u32 = 1;
 const ERRORS: u32 = 0x9e;
+const TX_MS: u64 = 100;
+const RX_MS: u64 = 2_000;
+
+fn expired(start: u64, now: u64, limit: u64) -> bool {
+    !matches!(now.checked_sub(start), Some(ms) if ms < limit)
+}
 
 pub trait Uart {
     fn read32(&mut self, offset: usize) -> u32;
@@ -33,22 +39,23 @@ impl<U: Uart> Pio<U> {
 impl<U: Uart> Channel for Pio<U> {
     fn write(&mut self, bytes: &[u8]) -> Result<(), PortError> {
         let since = self.0.now();
-        let mut remaining = 100;
+        let mut remaining = TX_MS;
         for &byte in bytes {
             loop {
                 if self.0.read32(LCR) != 3 { return Err(PortError::Failed); }
                 // The reply cannot start before the last byte of this one command leaves the host.
                 let status = self.status()?;
                 if status & READY != 0 { return Err(PortError::Failed); }
+                if remaining == 0 || expired(since, self.0.now(), TX_MS) { return Err(PortError::Failed); }
                 if status & EMPTY != 0 {
                     let modem = self.0.read32(MSR);
                     if modem == u32::MAX { return Err(PortError::Failed); }
                     if modem & CTS != 0 { break; }
                 }
-                if remaining == 0 || self.0.now().saturating_sub(since) >= 100 { return Err(PortError::Failed); }
                 remaining -= 1;
                 self.0.wait_ms(1);
             }
+            if expired(since, self.0.now(), TX_MS) { return Err(PortError::Failed); }
             self.0.transmit(byte);
         }
         Ok(())
@@ -59,7 +66,9 @@ impl<U: Uart> Channel for Pio<U> {
             if self.status()? & READY == 0 { break; }
             // With DLAB set, DATA would read the divisor instead of the receive FIFO.
             if self.0.read32(LCR) != 3 { return Err(PortError::Failed); }
-            *byte = self.0.read32(DATA) as u8;
+            let value = self.0.read32(DATA);
+            if value == u32::MAX { return Err(PortError::Failed); }
+            *byte = value as u8;
             count += 1;
         }
         Ok(count)
@@ -84,7 +93,8 @@ pub fn version(mut uart: impl Uart) -> Result<hci::Version, Error> {
     let n = hci::command(hci::READ_LOCAL_VERSION, &[], &mut packet);
     port.command(&packet[..n]).map_err(|_| Error::Line)?;
     let start = port.now();
-    for _ in 0..2_000 {
+    for _ in 0..RX_MS {
+        if expired(start, port.now(), RX_MS) { break; }
         let mut answer = None;
         port.events(&mut |p| {
             answer = Some(match p {
@@ -96,9 +106,10 @@ pub fn version(mut uart: impl Uart) -> Result<hci::Version, Error> {
         if port.losses() != (0, 0, 0, 0) || !port.acl.is_empty() { return Err(Error::Reply); }
         if let Some(result) = answer {
             if port.deframer.open() || port.channel.status().map_err(|_| Error::Line)? & READY != 0 { return Err(Error::Reply); }
+            if expired(start, port.now(), RX_MS) { break; }
             return result;
         }
-        if port.now().saturating_sub(start) >= 2_000 { break; }
+        if expired(start, port.now(), RX_MS) { break; }
         port.sleep(1);
     }
     Err(Error::Timeout)
