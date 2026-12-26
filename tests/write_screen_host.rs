@@ -7,6 +7,12 @@ extern crate self as mind;
 
 #[path = "../common/abi.rs"]
 mod abi;
+#[path = "../common/font16.rs"]
+mod font16;
+#[path = "../libmind/src/bmp.rs"]
+mod bmp;
+#[path = "../libmind/src/breaking.rs"]
+mod breaking;
 #[path = "../libmind/src/cff.rs"]
 mod cff;
 #[path = "../libmind/src/charset.rs"]
@@ -15,16 +21,30 @@ mod charset;
 mod chooser;
 #[path = "../libmind/src/deflate.rs"]
 mod deflate;
+#[path = "../libmind/src/exif.rs"]
+mod exif;
+#[path = "../libmind/src/faces.rs"]
+mod faces;
 #[path = "../libmind/src/form.rs"]
 mod form;
 #[path = "../libmind/src/fs/volumes.rs"]
 mod fs;
 #[path = "../libmind/src/html.rs"]
 mod html;
+#[path = "../libmind/src/hyphen.rs"]
+mod hyphen;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
+#[path = "../libmind/src/jpeg.rs"]
+mod jpeg;
+#[path = "../libmind/src/jpegdec.rs"]
+mod jpegdec;
 #[path = "../libmind/src/keys.rs"]
 mod keys;
+#[path = "../libmind/src/letters.rs"]
+mod letters;
+#[path = "../libmind/src/md5.rs"]
+mod md5;
 #[path = "../libmind/src/numbers.rs"]
 mod numbers;
 #[path = "../libmind/src/opentype.rs"]
@@ -33,6 +53,12 @@ mod opentype;
 mod package;
 #[path = "../libmind/src/path.rs"]
 mod path;
+#[path = "../libmind/src/picture.rs"]
+mod picture;
+#[path = "../libmind/src/png.rs"]
+mod png;
+#[path = "../libmind/src/raster.rs"]
+mod raster;
 #[path = "../libmind/src/regex.rs"]
 mod regex;
 #[path = "../libmind/src/sha256.rs"]
@@ -83,6 +109,10 @@ mod odt;
 mod office;
 #[path = "../write/src/packed.rs"]
 mod packed;
+#[path = "../write/src/pages/mod.rs"]
+mod pages;
+#[path = "../write/src/pdf/mod.rs"]
+mod pdf;
 #[path = "../write/src/rows.rs"]
 mod rows;
 #[path = "../write/src/screen.rs"]
@@ -95,6 +125,8 @@ mod settled;
 mod tables;
 #[path = "../write/src/view.rs"]
 mod view;
+#[path = "../write/src/wire.rs"]
+mod wire;
 #[path = "../write/src/writing.rs"]
 mod writing;
 const CLIPBOARD: usize = 65536;
@@ -121,6 +153,8 @@ fn opens(screen: &mut Screen, bytes: &[u8], path: &str) {
     let said = files::told(&document, charset);
     screen.opened(document.clone(), File { path: path.into(), format: document.source.format, ..File::default() }, said);
 }
+/// A picture of 40 by 24 dots.
+const CAT: &[u8] = include_bytes!("data/images/rgba.png");
 /// The text LibreOffice wrote (tests/data/write).
 const SAMPLE: &[u8] = include_bytes!("data/write/libreoffice.odt");
 fn sample() -> Screen { let mut screen = Screen::new(Document::default()); screen.root = "ram:".into(); opens(&mut screen, SAMPLE, "ram:a.odt"); draw(&mut screen, 80, 25); screen }
@@ -147,6 +181,8 @@ fn menu(screen: &mut Screen, title: &str, item: &str) -> Outcome {
     for _ in 0..screen.menu.items[of].iter().position(|name| name.starts_with(item)).unwrap_or_else(|| panic!("no {item}")) { press(screen, KEY_DOWN); }
     press(screen, KEY_ENTER)
 }
+/// Saves the document under a name typed for it.
+fn named(s: &mut Screen, name: &str) -> Outcome { press(s, f(9)); press(s, KEY_ESC); s.key(key(f(4), MOD_SHIFT)); for _ in 0..60 { s.key(key(KEY_BACKSPACE, 0)); } typed(s, name); press(s, KEY_ENTER) }
 /// The rows of the page without what is beside it.
 fn page(screen: &mut Screen, cols: usize, rows: usize) -> Vec<String> { draw(screen, cols, rows).0[1..rows - 2].iter().map(|row| row.trim_end().to_string()).collect() }
 
@@ -504,6 +540,35 @@ fn files_are_opened_saved_and_asked_about() {
     assert!(s.bytes().starts_with(b"<!DOCTYPE html>"));
     s.saved(Ok(1));
     assert!(s.status().contains("FILE=ram:docs/letter.md SAID=A copy in letter.html"), "{}", s.status());
+    // Pages of it: what they have not is told first, and the file is made while it is written.
+    s.load = |path, most| if path == "ram:docs/a cat.png" { Some(CAT[..CAT.len().min(most)].to_vec()) } else { None };
+    s.editor.set_image(Thing::Image { from: "a%20cat.png".into(), words: "a cat".into(), title: String::new(), width: 0 }).unwrap();
+    menu(&mut s, "File", "A copy as PDF");
+    has(&mut s, "ram:docs/letter.pdf");
+    assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:docs/letter.pdf".into(), sure: false });
+    // One of that name is there: another name is asked for, and it is still pages that are wanted.
+    assert!(s.asks_first("ram:docs/letter.pdf", false, Some(Some(Default::default()))));
+    press(&mut s, KEY_ENTER);
+    has(&mut s, "A copy as PDF");
+    s.key(key(KEY_END, 0));
+    for _ in 0.."letter.pdf".len() { press(&mut s, KEY_BACKSPACE); }
+    typed(&mut s, "other");
+    assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:docs/other.pdf".into(), sure: false });
+    let mut out = Vec::new();
+    let result = s.write(&mut |part| { out.extend_from_slice(part); Ok(()) });
+    assert!(out.starts_with(b"%PDF-1.7") && out.ends_with(b"%%EOF\n") && result == Ok(out.len()) && String::from_utf8_lossy(&out).contains("/Subtype/Image"));
+    s.saved(result);
+    assert!(s.status().contains(&format!("FILE=ram:docs/letter.md SAID=A copy in other.pdf: 1 page, {} bytes", out.len())), "{}", s.status());
+    // Save as takes the names of both, and pages that lack something ask.
+    s.editor.set_image(Thing::Image { from: "no.png".into(), words: "none".into(), title: String::new(), width: 0 }).unwrap();
+    assert_eq!(named(&mut s, "p.pdf"), Outcome::Redraw);
+    for words in ["Not all of it goes into the file", "p.pdf has no place for:", "pictures that were not found, whose words stay"] { has(&mut s, words); }
+    assert_eq!(press(&mut s, KEY_ENTER), Outcome::Save { path: "ram:docs/p.pdf".into(), sure: false });
+    s.saved(Err("no room".into()));
+    assert!(s.status().contains("WRONG=Not saved: no room"), "{}", s.status());
+    assert_eq!(named(&mut s, "p.htm"), Outcome::Save { path: "ram:docs/p.htm".into(), sure: false });
+    s.saved(Ok(1));
+    s.editor.undo(false);
     // One that is read only is saved elsewhere.
     s.file.read_only = true;
     press(&mut s, f(4));
@@ -972,7 +1037,6 @@ fn files_of_libreoffice_are_changed_and_saved() {
 fn what_a_file_does_not_hold_is_told_of() {
     // Another name with another end is a copy where it does not hold all of it; the document stays in its own file.
     let mut s = sample();
-    let named = |s: &mut Screen, name: &str| { press(s, f(9)); press(s, KEY_ESC); s.key(key(f(4), MOD_SHIFT)); for _ in 0..60 { s.key(key(KEY_BACKSPACE, 0)); } typed(s, name); press(s, KEY_ENTER) };
     s.editor.go(Place { paragraph: 2, at: 0 }, false);
     typed(&mut s, "New ");
     assert_eq!(named(&mut s, "b.md"), Outcome::Redraw);
@@ -991,7 +1055,7 @@ fn what_a_file_does_not_hold_is_told_of() {
     assert!(s.status().contains("DIALOG=UNSAVED"));
     press(&mut s, KEY_ESC);
     // Kinds of files that are not written.
-    for (name, why) in [("c.rtf", "write saves .docx, .odt and .md files"), ("c.html", "a web page is made with")] { assert_eq!(named(&mut s, name), Outcome::Redraw); has(&mut s, why); press(&mut s, KEY_ESC); }
+    for (name, why) in [("c.rtf", "write saves .docx, .odt and .md files"), ("c.epub", "write saves")] { assert_eq!(named(&mut s, name), Outcome::Redraw); has(&mut s, why); press(&mut s, KEY_ESC); }
     // A Markdown file goes whole into an .odt file, which is the document's from then on.
     let mut s = open("# H\n\n- one\n- *two*\n\n| a | b |\n|---|---|\n| c | d |\n");
     assert_eq!(named(&mut s, "b.odt"), Outcome::Save { path: "ram:b.odt".into(), sure: false });

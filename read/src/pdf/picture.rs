@@ -154,6 +154,7 @@ pub fn read(file: &File, dict: &Dict, data: Unpacked, space: &dyn Fn(&Value) -> 
         if matches!(*own, Space::Pattern(_)) { return Err("a picture of patterns"); }
         let count = own.count();
         let wide = (size.0 * count * bits).div_ceil(8);
+        let (key, deep) = if bits == 16 { (None, key) } else { (key, None) };
         let mut dots = Dots::new(own, bits, &decode, key);
         let mut one = alloc::vec![0u32; count];
         lines(file, &data, size, wide, &mut |line| {
@@ -161,7 +162,13 @@ pub fn read(file: &File, dict: &Dict, data: Unpacked, space: &dyn Fn(&Value) -> 
             match bits {
                 8 => for x in 0..size.0 { for (c, to) in one.iter_mut().enumerate() { *to = line.get(x * count + c).copied().unwrap_or(0) as u32; } row.push(dots.look(&one)); },
                 // Of two bytes the first is what can be seen.
-                16 => for x in 0..size.0 { for (c, to) in one.iter_mut().enumerate() { *to = line.get(2 * (x * count + c)).copied().unwrap_or(0) as u32; } row.push(dots.look(&one)); },
+                16 => for x in 0..size.0 {
+                    let byte = |c: usize, low: usize| line.get(2 * (x * count + c) + low).copied().unwrap_or(0) as u32;
+                    // What is clear is told of all 16 bits; of the colours 8 are enough.
+                    let clear = deep.as_ref().is_some_and(|key| key.len() >= 2 * count && key.chunks_exact(2).take(count).enumerate().all(|(c, two)| (two[0]..=two[1]).contains(&(byte(c, 0) << 8 | byte(c, 1)))));
+                    for (c, to) in one.iter_mut().enumerate() { *to = byte(c, 0); }
+                    row.push(if clear { 0 } else { dots.look(&one) });
+                },
                 _ => {
                     let mut at = 0;
                     for _ in 0..size.0 { for to in one.iter_mut() { *to = line.get(at / 8).map_or(0, |byte| byte >> (8 - bits - at % 8)) as u32 & ((1 << bits) - 1); at += bits; } row.push(dots.look(&one)); }

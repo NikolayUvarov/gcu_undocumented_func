@@ -52,20 +52,22 @@ fn load(path: &str, seen: Seen) -> Result<Opened, String> {
     Ok(Opened { file: screen::File { path: String::from(path), format: document.source.format, read_only, stamp }, document, said })
 }
 
-fn save(path: &str, bytes: &[u8]) -> Result<usize, String> {
-    let limit = files::limit(bytes);
-    if bytes.len() > limit { return Err(format!("it would be larger than the {} MiB write reads", limit >> 20)); }
-    staged::write(path, |file| file.write_at(0, bytes).map(drop))?;
-    Ok(bytes.len())
+fn save(path: &str, screen: &mut Screen) -> Result<usize, String> {
+    let mut bytes = 0;
+    staged::replace(path, |file| screen.write(&mut |part| file.write(part).map(drop).map_err(describe)).map(|written| bytes = written)).map_err(|(why, _)| why)?;
+    Ok(bytes)
 }
 
-// How large a picture beside the document is: its first bytes say so, after what a camera wrote into them.
-fn picture(path: &str) -> Option<(u32, u32)> {
+// A picture beside the document, or so many of its first bytes; one that there is no memory for is none.
+fn picture(path: &str, most: usize) -> Option<Vec<u8>> {
     let file = File::open(path).ok()?;
-    let mut head = alloc::vec![0; file.size().min(512 << 10)];
-    let got = file.read_at(0, &mut head).ok()?;
-    let (_, (w, h)) = mind::picture::size(&head[..got])?;
-    Some((w as u32, h as u32))
+    let size = file.size().min(most);
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).ok()?;
+    bytes.resize(size, 0);
+    let got = file.read_at(0, &mut bytes).ok()?;
+    bytes.truncate(got);
+    Some(bytes)
 }
 
 // The local date and the second of the day, for what a file says of itself.
@@ -104,7 +106,7 @@ fn next(screen: &mut Screen, own: &mut Option<Directory>) -> Option<Came> {
 
 fn main(info: &'static mind::BootInfo) {
     reading::serve();
-    mind::about!("write — an editor of documents: headings, lists, tables, notes, links and words in their looks, seen as they are and kept as .docx, as Word has them, .odt, OpenDocument, or .md, Markdown.\nUsage: write [file.docx | file.odt | file.md | directory/]   (without either: a new document on ram:)\nKeys: F1 help, F2 looks, F3 open, F4 save (Shift+F4: under another name), F5 headings, F6 kind of paragraph, F7 find, Ctrl+F7 replace, F8 link, F9 menu, F10 quit; Ctrl+B bold, Ctrl+I italic, Ctrl+L list, Ctrl+U undo.\nIn the shell `write FILE TEXT` is a command of its own: it puts a line of text in a file.");
+    mind::about!("write — an editor of documents: headings, lists, tables, notes, links and words in their looks, seen as they are and kept as .docx, as Word has them, .odt, OpenDocument, or .md, Markdown, with copies as .pdf and .html.\nUsage: write [file.docx | file.odt | file.md | directory/]   (without either: a new document on ram:)\nKeys: F1 help, F2 looks, F3 open, F4 save (Shift+F4: under another name), F5 headings, F6 kind of paragraph, F7 find, Ctrl+F7 replace, F8 link, F9 menu, F10 quit; Ctrl+B bold, Ctrl+I italic, Ctrl+L list, Ctrl+U undo.\nIn the shell `write FILE TEXT` is a command of its own: it puts a line of text in a file.");
     let named = mind::process::args_str().trim();
     // The client's root is the file's directory, or the directory named.
     let root = if named.is_empty() { "ram:" } else { parent(named) };
@@ -126,7 +128,7 @@ fn main(info: &'static mind::BootInfo) {
     if let Some(opened) = first { screen.opened(opened.document, opened.file, opened.said); }
     if let Some(error) = refused { screen.refused(error); }
     if named.ends_with('/') { match list(root) { Ok(names) => screen.listed(root, names), Err(error) => screen.refused(error) } }
-    screen.pictures = picture;
+    screen.load = picture;
     screen.system = mind::clipboard::client().is_some();
     let mut own = Directory::open();
     screen.keeps_as(Directory::writer());
@@ -158,7 +160,7 @@ fn main(info: &'static mind::BootInfo) {
         let after = match outcome {
             Outcome::Save { path, sure } => {
                 if screen.asks_first(&path, sure, own::stamp(&path)) { Outcome::Redraw } else {
-                    let result = save(&path, screen.bytes());
+                    let result = save(&path, &mut screen);
                     match &result { Ok(bytes) => mind::println!("[WRITE] SAVED {} BYTES TO {}", bytes, path), Err(error) => mind::println!("[WRITE] NOT SAVED {}", error) }
                     screen.saved(result)
                 }

@@ -108,7 +108,7 @@ pub fn written(document: &Document, format: Format, when: When, size: docx::Size
 
 // It is written, and read again to be compared, only where there is the memory for all of that: a program that runs out of it
 // ends, and the document with it.
-fn room(document: &Document) -> Result<(), &'static str> {
+pub fn room(document: &Document) -> Result<(), &'static str> {
     let need = 3 * weight(&document.paragraphs) + 2 * document.source.text.len();
     Vec::<u8>::new().try_reserve_exact(need).map_err(|_| "there is no memory to write it; end other programs, and try again")
 }
@@ -121,23 +121,46 @@ fn unsaid(document: &Document) -> Left {
     for run in document.paragraphs.iter().flat_map(|p| &p.rich.runs) {
         let what = match document.get(run.look.object) {
             Some(Thing::Image { from, .. }) if archive.as_ref().is_some_and(|files| files.has(from)) => "pictures that are inside of the file",
-            Some(Thing::Kept(kept)) => match &*kept.what {
-                // Changes are told of already, and places say nothing.
-                "change" | "place" | "end of the section" | "end of the control" => continue,
-                // Its words stand in the text.
-                "control" if format == Format::Docx => "controls, whose words stay",
-                "page break" | "column break" => "breaks of pages and columns within a paragraph",
-                "sign" => "signs of fonts of their own", "words with their reading" => "readings over words", "hidden words" => "hidden words", "note" => "notes within notes",
-                "field" => "fields, which become their words",
-                "section" => "sections, whose paragraphs stay",
-                "comment" => if kept.stands == Stands::Mark { continue } else { "comments" },
-                "frame" => "frames", "shape" | "shapes" => "shapes", "control" => "controls", "formula" => "formulas", "chart" => "charts", "sheet" => "sheets", "object" => "objects",
-                "contents" => "a table of contents", "index" => "an index", "bibliography" => "a bibliography", "table" => "tables without cells",
-                _ => "things without a name here",
-            },
+            Some(Thing::Kept(kept)) => match named(kept, format) { Some(what) => what, None => continue },
             _ => continue,
         };
         leave(&mut left, what);
+    }
+    left
+}
+
+// What a thing kept out of another file is called; none if nothing is to be said of it.
+fn named(kept: &Kept, format: Format) -> Option<&'static str> {
+    Some(match &*kept.what {
+        // Changes are told of already, and places say nothing.
+        "change" | "place" | "end of the section" | "end of the control" => return None,
+        // Its words stand in the text.
+        "control" if format == Format::Docx => "controls, whose words stay",
+        "page break" | "column break" => "breaks of pages and columns within a paragraph",
+        "sign" => "signs of fonts of their own", "words with their reading" => "readings over words", "hidden words" => "hidden words", "note" => "notes within notes",
+        "field" => "fields, which become their words",
+        "section" => "sections, whose paragraphs stay",
+        "comment" => if kept.stands == Stands::Mark { return None } else { "comments" },
+        "frame" => "frames", "shape" | "shapes" => "shapes", "control" => "controls", "formula" => "formulas", "chart" => "charts", "sheet" => "sheets", "object" => "objects",
+        "contents" => "a table of contents", "index" => "an index", "bibliography" => "a bibliography", "table" => "tables without cells",
+        _ => "things without a name here",
+    })
+}
+
+/// What of a document its pages have not.
+pub fn unshown(document: &Document) -> Left {
+    let mut left = if document.source.format != Format::Markdown { document.source.beside.clone() } else { Left::new() };
+    for paragraph in &document.paragraphs {
+        let text = paragraph.text().trim();
+        if paragraph.kind == Kind::Html && !(text.starts_with("<!--") && text.ends_with("-->")) { leave(&mut left, "blocks of HTML"); }
+        for run in &paragraph.rich.runs {
+            let what = match document.get(run.look.object) {
+                Some(Thing::Tag(tag)) if does(tag).is_none() && !tag.starts_with("<!--") => "tags of HTML",
+                Some(Thing::Kept(kept)) if kept.stands != Stands::Words => match named(kept, document.source.format) { Some(what) => what, None => continue },
+                _ => continue,
+            };
+            leave(&mut left, what);
+        }
     }
     left
 }

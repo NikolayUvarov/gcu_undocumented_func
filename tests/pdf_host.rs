@@ -33,7 +33,8 @@ mod jpegdec;
 #[allow(dead_code)]
 #[path = "../libmind/src/voice"]
 mod voice { pub mod math; }
-#[path = "../read/src/letters.rs"]
+#[allow(dead_code)]
+#[path = "../libmind/src/letters.rs"]
 mod letters;
 #[allow(dead_code)]
 #[path = "../read/src/pdf/mod.rs"]

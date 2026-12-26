@@ -1,0 +1,68 @@
+# PDF files of `write`
+
+Design page of how the document editor ([258](../../issues/258-wysiwyg-document-editor.md)) makes a PDF file, written with
+[258-APP-0343](../../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done). It says how a document becomes pages, what is in the
+file and what is not. What is said here is what `write/src/pages` and `write/src/pdf` do and `tests/write_pdf_host.rs` checks on the
+host. How the program is used is in [docs/tools](../tools/README.md), section 4.23.
+
+The format is PDF 1.7 ([ISO 32000-1:2008](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf)). `write`
+makes such files and does not open them: `read` does. A PDF file is always a copy, and the document stays with its own file.
+
+## 1. Pages
+
+`write/src/pages` knows nothing of PDF: it puts a document on sheets, in parts of a point, and the graphical view is to use it too.
+
+- **The sheet** is A4 with the margins of a new `.docx` file: 25 mm at the left, 20 mm at the other sides. A document's own sheet and
+  margins are not taken yet.
+- **The fonts** are PT Serif at 11 points for the text and PT Mono at 9.5 for programs. Letters they do not have come from Arimo, and
+  the rest from the screen's font.
+- **Lines** go on until a word has no room (`mind::breaking`). In a paragraph whose both sides are even, they are chosen for the
+  paragraph as a whole, and Russian and English words are broken with hyphens, as in `read`.
+- **Tables** get columns as wide as their words need, within the page. A row that a page has no room for goes to the next one. One
+  that is higher than a third of a page is parted. The table's head stands on each of its pages.
+- **Notes** stand at the foot of the page that names them first, under a short line. A long one goes on over leaf.
+- **What stands together:** a heading with what follows it, and the first two and the last two lines of a paragraph.
+- **A page's number** is at its foot, if there are two pages or more.
+
+## 2. What is in the file
+
+| Part | How |
+|---|---|
+| fonts | of each font only the glyphs that are used (TrueType within a Type 0 font). Each has the text it stands for, so that words can be found and copied |
+| letters only the screen's font has | a font of drawn shapes (Type 3), with their texts too |
+| words | lines of glyphs with their places. The hyphen that breaks a word at a line's end is a soft one (U+00AD) in the text, so that a program can join the word again |
+| pictures | a JPEG as its file is, with the turn its camera wrote down; a PNG as it is packed, or packed anew if it has alpha; a BMP packed anew |
+| links | an address on the network, or a place in the document. One that would run a program (`javascript:` and the like) stays words |
+| the list of headings | each under the one before it of a higher level, with its place |
+| what each part is | a tree of headings, paragraphs, lists, tables, quotes, code, notes and pictures with their words (tagged PDF, ISO 32000-1, 14.8), in the document's order. A table's head on its later pages, page numbers and lines are marked as no part of the text |
+| about the file | the title (that of the document, its first heading, or the file's name), the day it was made, and Russian or English as its language if most small words are of one of them |
+
+Small objects are packed together, and the list of objects is a stream, as PDF has allowed since version 1.5. The file is written
+beside the old one while its pages are made, and then takes its place: what is held in memory is a page, the list of the objects and
+the tree of what the parts are.
+
+## 3. What is not in it
+
+`write` lists this before it makes the file, and asks (MC-11.5): Save it so, Another name or Cancel.
+
+- What an `.odt` or `.docx` file has and `write` does not edit: comments, frames, charts, formulas, headers and footers, tracked
+  changes, fonts and margins of paragraphs.
+- Blocks and tags of HTML that have no look here.
+- Pictures that are not found or are of another kind, such as an interlaced PNG or an SVG. Their words stand in their place.
+- Letters that no font here has: they are a box.
+- **The order of Hebrew and Arabic words.** Such letters are set from left to right, which is wrong, and Arabic ones are not joined.
+
+**Pictures beside the document are read by `write` itself,** not by its worker (MC-11.11): of a JPEG the head, of a PNG its parts, and one
+with alpha or a BMP is unpacked. The code is Rust with its bounds checked, and a damaged picture is white where it breaks off.
+
+**What is not claimed.** The file follows ISO 32000-1 as far as the checks below say. It is not a PDF/A or PDF/UA file and does not
+say that it is one. It is not signed and has no password.
+
+## 4. How it is checked
+
+- **On the host,** `tests/write_pdf_host.rs` reads each file back with `read`'s own PDF code: that every mark is of one element, that
+  the words by the tree are the document's in their order, that no letter stands outside of the margins, that links and headings lead
+  where they should, and that each kind of picture is the same dot by dot. Documents of dice go through the same.
+- **With other programs,** by hand: 4360 files made of samples in Markdown, `.docx` and `.odt`. The numbers are in
+  [knowledge/60](../../knowledge/60-pdf-files-written.md).
+- **In QEMU,** `write_pdf_check` of the suite `edit`: a file made there, opened by `read` there, and its list of objects checked.

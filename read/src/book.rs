@@ -3,6 +3,7 @@
 use crate::charset::Charset;
 use alloc::string::String;
 use alloc::vec::Vec;
+use mind::faces::Typeface;
 
 /// A place: a chapter and a character of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,11 +20,6 @@ pub enum Align { #[default] Own, Middle, Right }
 /// How some of a block's characters are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone { Strong, Emphasis, Code, Struck, /** A family of the book's own fonts, by the number of its name. */ Family(u32), /** What `Book::follow` is asked for. */ Link(usize) }
-
-/// What a font a book brings is said to be: the number of its family's name, how bold it is (400: plain), and whether it is
-/// slanted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Typeface { pub family: u32, pub weight: u16, pub slanted: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span { pub from: usize, pub to: usize, pub tone: Tone }

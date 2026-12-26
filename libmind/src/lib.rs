@@ -193,9 +193,19 @@ pub mod package; // ZIP archives of XML documents, for the files of `write` (258
 #[cfg(feature = "alloc")]
 pub mod numbers; // the numbers of a document's lists, for `read` and `write` (266-APP-0279, 258-APP-0342)
 #[cfg(feature = "alloc")]
+pub mod letters; // the fonts the system brings, for the pages of `read` and `write` (258-APP-0343)
+#[cfg(feature = "alloc")]
+pub mod faces; // glyphs of a page's letters in their places and as dots, for `read` and `write` (266-APP-0325)
+#[cfg(feature = "alloc")]
+pub mod hyphen; // where a Russian or English word may be broken, for `read` and `write` (266-APP-0274)
+#[cfg(feature = "alloc")]
+pub mod breaking; // where a paragraph's lines end, for `read` and `write` (266-APP-0325)
+#[cfg(feature = "alloc")]
 pub mod waiting; // the dialog over a program that waits for its worker (259-APP-0335)
 #[cfg(feature = "alloc")]
 pub mod waited; // a worker's answer waited for with that dialog, in `calc` and `write` (258-APP-0341)
+#[cfg(feature = "alloc")]
+pub mod exif; // how a camera held a JPEG's picture, when and which, for `gallery` and `write` (267-APP-0281)
 #[cfg(feature = "alloc")]
 pub mod picture; // a JPEG or PNG shrunk and drawn in cells, for play's covers and read's books (268-APP-0264, 266-APP-0276)
 #[cfg(feature = "alloc")]

@@ -1,0 +1,248 @@
+//! A paragraph as lines of a width (258-APP-0343): its characters with their looks, pictures among them, where its lines end,
+//! and the glyphs of each. No system calls: tested on the host by tests/write_pdf_host.rs.
+use super::*;
+use alloc::vec::Vec;
+use mind::breaking::{cuts, even, filled, spread, sure, wide, Cut, Measured, Room, Words};
+use mind::faces::{Fonts, Set, Shape, Way};
+use mind::picture;
+
+/// A line whose spaces would grow by more than so many times their width is not spread.
+const SPREAD: i64 = 3;
+/// So many characters are measured at once: the places of more of them would not fit into a number.
+const LONG: usize = 20_000;
+/// The narrowest a picture gets in a table's column.
+const NARROW: i32 = 48 * POINT;
+
+/// How a character is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dress { pub way: Way, /** How far above the line it stands. */ pub up: i32, pub ink: u32, pub behind: Option<u32>, pub under: bool, pub struck: bool, pub link: Id }
+
+/// A picture among the characters: which it is of them, its own size here, and the thing it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown { pub at: usize, pub wide: i32, pub high: i32, pub thing: Id }
+
+/// Characters `from..to` on a line, `x` from the paragraph's left edge; `wide`: the room its words are spread over, 0 as they
+/// are; `spaced`: a space parts it from the next one; `up` and `down`: how far it goes from where its letters stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line { pub from: usize, pub to: usize, pub x: i32, pub wide: i32, pub hyphen: bool, pub spaced: bool, pub up: i32, pub down: i32 }
+
+/// A paragraph's characters, which are not all of those in the document: `at` says at which byte of its text each stands.
+pub struct Text { pub paragraph: usize, pub style: Style, pub fixed: bool, pub chars: Vec<char>, pub at: Vec<u32>, dresses: Vec<(usize, Dress)>, pub pictures: Vec<Shown>, /** The notes named, and by which character. */ pub notes: Vec<(usize, Id)>, pub lines: Vec<Line>, /** The glyphs its lines were made of. */ sets: Vec<Set> }
+
+impl Text {
+    /// `room`: how wide it may be, which a picture is made to fit in.
+    pub fn new(set: &Setting, nth: usize, small: bool, room: i32) -> Self {
+        let paragraph = &set.document.paragraphs[nth];
+        let style = Style::of(paragraph.kind, small);
+        let count = paragraph.text().len();
+        let mut text = Self { paragraph: nth, style, fixed: paragraph.kind == Kind::Code, chars: Vec::with_capacity(count), at: Vec::with_capacity(count), dresses: Vec::new(), pictures: Vec::new(), notes: Vec::new(), lines: Vec::new(), sets: Vec::new() };
+        let mut tags = 0;
+        for (range, mut look) in paragraph.rich.spans() {
+            look.marks |= tags;
+            let from = text.chars.len();
+            let mut dress = text.dress_of(look);
+            let at = range.start as u32;
+            match set.document.get(look.object) {
+                Some(Thing::Image { from, words, width, .. }) => match (set.size)(from).filter(|&(w, h)| w > 0 && h > 0) {
+                    Some(own) => text.picture(own, *width, look.object, at, set, room),
+                    None => { text.push(if words.is_empty() { from } else { words }, at); dress.ink = BAR; }
+                },
+                Some(Thing::Note(_)) => {
+                    text.notes.push((text.chars.len(), look.object));
+                    text.push(&alloc::format!("{}", set.notes.get(&look.object).map_or(0, |note| note.0)), at);
+                    dress = text.raised(dress);
+                }
+                Some(Thing::Kept(kept)) if kept.stands == Stands::Words => text.push(&kept.words, at),
+                Some(Thing::Tag(tag)) => match does(tag) { Some(Does::Break) => text.add(HARD, at), Some(Does::Begins(mark)) => tags |= mark, Some(Does::Ends(mark)) => tags &= !mark, None => {} },
+                // What a page has no place for: comments, shapes.
+                Some(Thing::Kept(_)) => {}
+                _ => for (nth, c) in paragraph.rich.text[range.clone()].char_indices() { text.add(c, at + nth as u32); },
+            }
+            let to = text.chars.len();
+            if to > from { match text.dresses.last_mut() { Some(last) if last.1 == dress => last.0 = to, _ => text.dresses.push((to, dress)) } }
+        }
+        text
+    }
+
+    fn dress_of(&self, look: Look) -> Dress {
+        let has = |mark| look.marks & mark != 0;
+        let rgb = |c: [u8; 3]| u32::from_be_bytes([0, c[0], c[1], c[2]]);
+        let mut face = self.style.face;
+        if has(STRONG) { face = face.bold(); }
+        if has(EMPHASIS) { face = face.slanted(); }
+        let mut size = self.style.size;
+        if has(CODE) { (face, size) = (Face::Mono, size * 7 / 8); }
+        let ink = look.colour.map_or(if look.link != 0 { LINK } else { INK }, rgb);
+        let dress = Dress { way: Way { face, size, ..Way::default() }, up: 0, ink, behind: look.behind.map(rgb), under: has(UNDERLINE) || look.link != 0, struck: has(STRUCK), link: look.link };
+        if has(RAISED) { self.raised(dress) } else if has(LOWERED) { Dress { up: -(self.style.size as i32 * PIXEL * 14 / 100), ..self.raised(dress) } } else { dress }
+    }
+    fn raised(&self, dress: Dress) -> Dress { Dress { way: Way { size: dress.way.size * 5 / 8, ..dress.way }, up: self.style.size as i32 * PIXEL * 33 / 100, ..dress } }
+
+    fn push(&mut self, words: &str, at: u32) { for c in words.chars() { self.add(c, at); } }
+    fn add(&mut self, c: char, at: u32) {
+        match c {
+            '\n' if self.fixed => {}
+            // To the next of its columns, which are 4 wide.
+            '\t' if self.fixed => {
+                let column = self.chars.iter().rev().take_while(|&&c| c != '\n').count();
+                for _ in 1..4 - column % 4 { self.chars.push(' '); self.at.push(at); }
+            }
+            _ => {}
+        }
+        let c = match c { '\n' if self.fixed => '\n', SOFT => ' ', HARD => '\n', '\t' if self.fixed => ' ', '\t' => '\u{2003}', OBJECT => return, c if c.is_control() => return, c => c };
+        self.chars.push(c);
+        self.at.push(at);
+    }
+
+    // A picture has 96 dots an inch, unless the document says how much of the text's width it takes.
+    fn picture(&mut self, (w, h): (u32, u32), width: u8, thing: Id, at: u32, set: &Setting, room: i32) {
+        let own = (w as i64 * POINT as i64 * 3 / 4, h as i64 * POINT as i64 * 3 / 4);
+        let own = if width > 0 { let wide = set.sheet.wide() as i64 * width as i64 / 100; (wide, own.1 * wide / own.0.max(1)) } else { own };
+        // It is no higher than a page with a line of text on it.
+        let most = (room.max(1) as usize, (set.sheet.high() - 2 * self.style.size as i32 * PIXEL).max(POINT) as usize);
+        let (wide, high) = picture::shrunk((own.0.max(1) as usize, own.1.max(1) as usize), most);
+        self.pictures.push(Shown { at: self.chars.len(), wide: wide as i32, high: high as i32, thing });
+        self.chars.push(OBJECT);
+        self.at.push(at);
+    }
+
+    pub fn dress(&self, at: usize) -> Dress {
+        let nth = self.dresses.partition_point(|&(end, _)| end <= at).min(self.dresses.len().saturating_sub(1));
+        self.dresses.get(nth).map_or_else(|| self.dress_of(Look::default()), |&(_, dress)| dress)
+    }
+    /// The characters around `at` that are set as it is.
+    pub fn dressed(&self, at: usize) -> usize { self.dresses.get(self.dresses.partition_point(|&(end, _)| end <= at)).map_or(self.chars.len(), |&(end, _)| end) }
+
+    // The glyphs of some characters in their places from the first one on.
+    fn set(&self, range: Range<usize>, fonts: &mut Fonts) -> (Vec<Set>, i32) {
+        let (mut sets, width) = fonts.set(&self.chars[range.clone()], &|i| self.dress(range.start + i).way);
+        if self.pictures.is_empty() { return (sets, width); }
+        let mut more = 0;
+        for set in &mut sets {
+            set.x += more;
+            let Some(picture) = self.pictures.iter().find(|picture| picture.at == range.start + set.at) else { continue };
+            more += picture.wide - set.advance;
+            (set.advance, set.shape) = (picture.wide, Shape::Nothing);
+        }
+        (sets, width + more)
+    }
+
+    // The parts between the ends that the writer gave to lines.
+    fn parts(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let mut from = 0;
+        self.chars.split(|&c| c == '\n').map(move |part| { let own = from..from + part.len(); from = own.end + 1; own })
+    }
+    fn plain(&self) -> Way { Way { face: self.style.face, size: self.style.size, ..Way::default() } }
+    fn measured(&self, range: Range<usize>, fonts: &mut Fonts) -> (Measured, Vec<Set>) {
+        let sets = self.set(range.clone(), fonts).0;
+        (Measured::new(&self.chars[range], &sets, fonts.width(' ', self.plain()), fonts.width('-', self.plain())), sets)
+    }
+
+    /// The least width it can be set in without words that are parted, and the one its lines need to be whole.
+    pub fn widths(&self, set: &Setting, fonts: &mut Fonts) -> (i32, i32) {
+        let (mut least, mut most) = (0, 0);
+        for part in self.parts() {
+            let mut whole = 0i32;
+            for range in part.clone().step_by(LONG).map(|from| from..(from + LONG).min(part.end)) {
+                let m = self.measured(range.clone(), fonts).0;
+                whole = whole.saturating_add(m.x[range.len()]);
+                let mut from = 0;
+                for cut in cuts(&self.chars[range.clone()], &set.hyphens, Words::Whole).into_iter().chain([Cut { end: range.len(), next: range.len(), hyphen: false }]) { least = least.max(m.width(from, cut)); from = cut.next; }
+            }
+            most = most.max(whole);
+        }
+        // A picture is made smaller before a word is parted.
+        for picture in &self.pictures { if picture.wide == least { least = least.min(NARROW); } }
+        (least, most)
+    }
+
+    /// Makes its lines, `room` wide.
+    pub fn lay(&mut self, set: &Setting, room: i32, align: Align, fonts: &mut Fonts) {
+        let (up, down) = lead(self.style.size);
+        let (mut lines, mut kept) = (Vec::new(), Vec::new());
+        for part in self.parts() {
+            if self.fixed {
+                let range = part;
+                let cells = (room / fonts.width('0', self.plain()).max(1)).max(1) as usize;
+                let mut from = range.start;
+                loop {
+                    let to = (from + cells).min(range.end);
+                    // At the last space that fits, else where the room ends.
+                    let to = if to < range.end { self.chars[from..to].iter().rposition(|&c| c == ' ').map_or(to, |at| from + at + 1) } else { to };
+                    lines.push(Line { from, to, x: 0, wide: 0, hyphen: false, spaced: false, up, down });
+                    from = to;
+                    if from >= range.end { break; }
+                }
+                self.ends(&mut lines, range.end);
+                continue;
+            }
+            let mut range = part.start..part.end.min(part.start + LONG);
+            loop {
+                let (m, sets) = self.measured(range.clone(), fonts);
+                kept.extend(sets.into_iter().map(|set| Set { at: range.start + set.at, ..set }));
+                let (chars, of) = (&self.chars[range.clone()], Room { first: room, other: room });
+                let made = match align {
+                    Align::Both => spread(chars, &set.hyphens, &m, of),
+                    Align::Centre => even(&sure(cuts(chars, &set.hyphens, Words::Whole), &m, of), &m, of),
+                    _ => filled(&sure(cuts(chars, &set.hyphens, Words::Whole), &m, of), &m, of),
+                };
+                let (mut from, count) = (0, made.len());
+                for (nth, cut) in made.into_iter().enumerate() {
+                    let used = m.width(from, cut);
+                    let gaps = (m.spaces[cut.end] - m.spaces[from]) as i64;
+                    let both = align == Align::Both && (nth + 1 < count && (room - used) as i64 <= gaps * m.space as i64 * SPREAD || used > room);
+                    let x = match align { Align::Centre => (room - used).max(0) / 2, Align::Right => (room - used).max(0), _ => 0 };
+                    let high = self.pictures.iter().filter(|picture| (range.start + from..range.start + cut.end).contains(&picture.at)).map(|picture| picture.high).max().unwrap_or(0);
+                    lines.push(Line { from: range.start + from, to: range.start + cut.end, x, wide: if both { room } else { 0 }, hyphen: cut.hyphen, spaced: cut.next > cut.end && !cut.hyphen, up: up.max(high), down });
+                    from = cut.next;
+                }
+                if range.end == part.end { self.ends(&mut lines, part.end); break; }
+                // The last line goes on with what follows.
+                let last = if count > 1 { lines.pop() } else { None };
+                let from = last.map_or(range.end, |line: Line| line.from);
+                kept.truncate(kept.partition_point(|set: &Set| set.at < from));
+                range = from..part.end.min(from + LONG);
+            }
+        }
+        (self.lines, self.sets) = (lines, kept);
+    }
+
+    // Where the writer ended a line there is an end of words too.
+    fn ends(&self, lines: &mut [Line], at: usize) { if at < self.chars.len() { if let Some(line) = lines.last_mut() { line.spaced = true; } } }
+
+    /// The characters of a line, with a hyphen if one ends it, and their glyphs from the line's beginning on.
+    pub fn glyphs(&self, line: &Line, fonts: &mut Fonts) -> (Vec<char>, Vec<Set>) {
+        let mut chars = self.chars[line.from..line.to].to_vec();
+        // The glyphs are known already, but where a line parts letters that are one glyph together.
+        let (first, last) = (self.sets.partition_point(|set| set.at < line.from), self.sets.partition_point(|set| set.at < line.to));
+        let known = &self.sets[first..last];
+        let whole = known.first().is_some_and(|set| set.at == line.from) && (self.chars.get(line.to).is_none_or(|&c| c == '\n') || self.sets.get(last).is_some_and(|set| set.at == line.to));
+        let (mut sets, mut width) = if whole {
+            let from = known[0].x;
+            let sets: Vec<Set> = known.iter().map(|set| Set { at: set.at - line.from, x: set.x - from, ..*set }).collect();
+            let width = known.iter().map(|set| set.advance).sum();
+            (sets, width)
+        } else { self.set(line.from..line.to, fonts) };
+        if self.fixed {
+            // A program keeps its columns, whatever font a character is of.
+            let cell = fonts.width('0', self.plain());
+            for set in &mut sets { (set.x, set.advance) = (set.at as i32 * cell, cell); }
+            return (chars, sets);
+        }
+        if line.hyphen {
+            let way = self.dress(line.to.saturating_sub(1).max(line.from)).way;
+            let (hyphen, wide) = fonts.set(&['-'], &|_| way);
+            sets.extend(hyphen.into_iter().map(|set| Set { at: chars.len(), x: width + set.x, ..set }));
+            width += wide;
+            chars.push('\u{AD}');
+        }
+        let count = chars.iter().filter(|&&c| wide(c)).count() as i64;
+        if line.wide == 0 || count == 0 { return (chars, sets); }
+        let (left, mut before) = ((line.wide - width) as i64, 0);
+        for set in &mut sets {
+            set.x += (left * before / count) as i32;
+            if wide(chars[set.at]) { before += 1; set.advance += (left * before / count - left * (before - 1) / count) as i32; }
+        }
+        (chars, sets)
+    }
+}

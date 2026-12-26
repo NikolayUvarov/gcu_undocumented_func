@@ -12589,7 +12589,7 @@ def write_kept_check(args):
         try:
             # Without a file: the list has it, and `write` was given `ram:` only, so it goes into a new document.
             keys(b"write\n", "SAID=A document was not saved last time: Menu, File, Not saved")
-            keys(f9 + down * 5 + b"\r", "DIALOG=NOTSAVED")
+            keys(f9 + down * 6 + b"\r", "DIALOG=NOTSAVED")
             keys(b"\r", "DIALOG=KEPT WRONG=data/diary.md: ")
             keys(b"\x1b", "[WRITE] LEFT ")
             keys(b"no name", "AT=7/7 ")
@@ -12824,6 +12824,130 @@ def write_docx_check(args):
         assert ">more</text:span>" in part("new.odt").read("content.xml").decode()
     print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text with a picture of its own size saved as .docx and as .odt; "
         f"one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
+
+
+def write_pdf_check(args):
+    """258-APP-0343: `write` makes PDF files with their fonts in them, and `read` opens them: a short one with a picture, a
+    photo that was taken sideways, a table, a note and links, and one of hundreds of pages, which is written as it is made.
+    What a file will not have is told first; a file that is there is asked about; the document itself stays as it was."""
+    if not raw_tools():
+        print("SKIP: write's check of PDF files needs mkfs.fat and mtools", flush=True)
+        return
+    photo, picture = ((ROOT / "tests/data/images" / name).read_bytes() for name in ("exif.jpg", "rgba.png"))
+    ours = """---
+write: 1
+---
+
+# A letter
+
+Words of the first page with [a link](https://example.org/x) and a note.[^n]
+
+![A square](pic.png) and ![A photo](photo.jpg)
+
+| Name | Price |
+|---|---|
+| Tea | 2.50 |
+
+{page-break}
+## Вторая часть
+
+- one
+- [the first part](#a-letter)
+
+[^n]: At the foot of the page.
+""".encode()
+    some = "the pages of a long book go on and on, один за другим, пока не кончатся слова и строки, with a word that is **bold** or *leant* here".split(" ")
+    chapters = [f"# Chapter {n}\n\n" + "\n\n".join(" ".join(some[(n * 7 + part * 11 + at * (part % 5 + 1) + at * at // 9) % len(some)] for at in range(20 + (n * 37 + part * 61) % 140)) for part in range(18)) for n in range(1, 101)]
+    long = ("\n\n".join(chapters) + "\n\nThe very last words.\n").encode()
+    with tempfile.TemporaryDirectory(prefix="smoke-write-pdf-", dir=ROOT / IMAGE) as temp:
+        image, start, sectors = raw_fat_image(Path(temp), extra={"data/ours.md": ours, "data/pic.png": picture, "data/photo.jpg": photo, "data/long.md": long, "data/less.md": b"<div>\n\nWords, ![gone](none.png)\n"})
+        save, over = b"\x1b[14;2~", b"\x7f" * 40
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        def keys(data, wanted, timeout=20):
+            vm.send_bytes(data)
+            return status_line(vm, wanted, timeout=timeout)
+        def left(data, program="WRITE"):
+            vm.send_bytes(data)
+            require(vm.expect("EXITED. SHELL RESUMED."), f"[{program}] DONE")
+            time.sleep(.1); vm.collect(); vm.output = ""
+        def told(data, line, timeout=40):
+            since = len(vm.log)
+            vm.send_bytes(data)
+            vm.logged(line, since, timeout=timeout)
+        try:
+            keys(b"write data/ours.md\n", "[WRITE] READY ")
+            keys(b"X", "UNDO=1/0")
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"ours.pdf\r", "UNDO=1/0 CHANGED FILE=data/ours.md SAID=A copy in ours.pdf: 2 pages, ")
+            # A file that is there is written over only when that is said; then the document's own changes go away with it.
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"ours.pdf\r", "DIALOG=OVERWRITE")
+            keys(b"\x1b", "UNDO=1/0 CHANGED FILE=data/ours.md")
+            keys(b"\x15", "UNDO=0/1 FILE=data/ours.md")
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"less.md\r", "FILE=data/less.md")
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            keys(b"less.pdf\r", "DIALOG=LEFT")
+            keys(b"\x1b", "FILE=data/less.md")
+            keys(b"\x1bOR", "DIALOG=OPEN")
+            keys(b"long.md\r", "FILE=data/long.md", timeout=60)
+            keys(save, "DIALOG=")
+            vm.send_bytes(over)
+            began = time.monotonic()
+            said = keys(b"long.pdf\r", "SAID=A copy in long.pdf: ", timeout=180)
+            took = time.monotonic() - began
+            pages = int(re.search(r"long\.pdf: (\d+) pages", said).group(1))
+            left(b"\x1b[21~")
+            shown = vm.command("ls data").upper()
+            assert "OURS.PDF" in shown and "LESS.PDF" not in shown, shown
+            # In the reader: how many pages and headings, words of the second page, the link back, and the last page of the long one.
+            told(b"read data/ours.pdf\n", " BYTES, PDF, 2 PAGES, 2 IN THE CONTENTS, 0 MARKS")
+            vm.logged("[READ] PAGE 1: ", 0, timeout=40)
+            time.sleep(1)
+            vm.keep("write-pdf", vm.screenshot())
+            told("/первая часть\r".encode(), "[READ] NOT FOUND")
+            told("/\x19вторая часть\r".encode(), "[READ] FOUND ON PAGE 2:")
+            told("/\x19foot of the page\r".encode(), "[READ] FOUND ON PAGE 1:")
+            left(b"q", "READ")
+            vm.serial(enter=False)
+            told(b"read data/long.pdf\n", f" BYTES, PDF, {pages} PAGES, 100 IN THE CONTENTS, 0 MARKS")
+            told(f"g{pages}\r".encode(), f"[READ] AT PAGE {pages}:0, ")
+            told(b"/very last words\r", f"[READ] FOUND ON PAGE {pages}:")
+            left(b"q", "READ")
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / "mind-core-write-pdf.log").write_text(vm.log)
+        fsck_volume(image, start, sectors)
+        for name, count in (("ours", 2), ("long", pages)):
+            data = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}.pdf"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+            assert data.startswith(b"%PDF-1.7\n") and data.endswith(b"%%EOF\n"), data[:20]
+            # Each object is where the list says, and what is packed can be unpacked.
+            at = int(data[data.rindex(b"startxref"):].split()[1])
+            def stream(at):
+                head, body = data[at:].split(b"stream\n", 1)
+                size = int(re.search(rb"/Length (\d+)", head).group(1))
+                return head, body[:size]
+            head, places = stream(at)
+            assert b"/Type/XRef" in head and b"/W[1 4 2]" in head, head
+            places = zlib.decompress(places)
+            rows = [struct.unpack(">BIH", places[n:n + 7]) for n in range(0, len(places), 7)]
+            assert int(re.search(rb"/Size (\d+)", head).group(1)) == len(rows)
+            text = b""
+            for number, (kind, where, _) in enumerate(rows):
+                if kind == 1:
+                    assert data[where:].startswith(b"%d 0 obj" % number), (number, where)
+                    own, body = stream(where)
+                    if b"/DCTDecode" in own: assert body == photo
+                    elif b"/FlateDecode" in own: zlib.decompress(body)
+                    if b"/Type/ObjStm" in own: text += zlib.decompress(body)
+            assert text.count(b"/Type/Page/") == count and b"/Type/Pages/Count %d/" % count in text, (count, text.count(b"/Type/Page/"))
+            if name == "ours": assert data.count(b"/DCTDecode") == 1 and data.count(b"/SMask") <= 1 and b"/URI(https://example.org/x)" in text and b"/Lang(en)" in text, text[:3000]
+        own = subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", "::/data/ours.md"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert own == ours
+    print(f"PASS: write's PDF files (258-APP-0343): a letter with pictures, a table, a note and links on two pages, opened in read with its headings and words; what a file will not have told first, one that is there asked about; {len(long) >> 10} KiB of text on {pages} pages made in {took:.1f} s, each of its objects where its list says", flush=True)
 
 
 def edit_suite(args):
@@ -35463,6 +35587,7 @@ def main():
             write_kept_check(args)
             write_odt_check(args)
             write_docx_check(args)
+            write_pdf_check(args)
             calc_large_check(args)
             read_check(args)
             read_worker_check(args)

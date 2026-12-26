@@ -65,8 +65,8 @@
 | [258-APP-0340](../issues-done/258-APP-0340-documents-not-saved-come-back.done) | text that was not saved comes back, and the page's colours and width are kept | done (2026-12-25) |
 | [258-APP-0341](../issues-done/258-APP-0341-opendocument-texts-both-ways.done) | `.odt` both ways, files read by a worker with their bytes alone ([000-KRN-0448](000-KRN-0448-one-worker-for-a-program-that-asks.md)) | done (2026-12-26) |
 | [258-APP-0342](../issues-done/258-APP-0342-word-texts-both-ways.done) | `.docx` both ways, and F4 on a document in `fm` | done (2026-12-26) |
-| — | PDF with the fonts in it | next |
-| — | the graphical view | |
+| [258-APP-0343](../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done) | a document as pages, and PDF with its fonts in it | done (2026-12-26) |
+| — | the graphical view | next |
 | — | comments, tracked changes, counts, spelling | |
 
 ## Acceptance criteria

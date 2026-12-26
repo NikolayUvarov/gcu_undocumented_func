@@ -1,6 +1,6 @@
 # Where words of English may be broken (266-APP-0274)
 
-`hyph-en-us.tex` holds TeX's hyphenation patterns and exceptions for American English, as the hyph-utf8 package has them. `read` embeds the file whole and reads it when it starts (`read/src/hyphen.rs`). Russian words are broken by rules of our own, so no Russian patterns are here.
+`hyph-en-us.tex` holds TeX's hyphenation patterns and exceptions for American English, as the hyph-utf8 package has them. `read` and `write` embed the file whole and read it when they need it (`libmind/src/hyphen.rs`). Russian words are broken by rules of our own, so no Russian patterns are here.
 
 - **Source:** https://mirrors.ctan.org/language/hyph-utf8/tex/patterns/tex/hyph-en-us.tex, fetched on 2026-12-24
 - **Version:** 2005-05-30, as its header says

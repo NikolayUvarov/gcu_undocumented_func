@@ -10,13 +10,13 @@ use super::pages::four;
 use super::shape::Matrix;
 use super::type1::Type1;
 use super::value::{Dict, Stream, Value};
-use crate::letters;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 use mind::cff::Cff;
+use mind::letters;
 use mind::opentype::{Font, Pen, UNIT};
 
 /// The largest font that is read, unpacked.

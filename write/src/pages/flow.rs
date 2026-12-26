@@ -1,0 +1,217 @@
+//! What stands one below another (258-APP-0343): lines of paragraphs with the room between them, beside them what they stand
+//! in, and the rows of tables. They are made as they are asked for, so that a long document is never set as a whole. No system
+//! calls: tested on the host by tests/write_pdf_host.rs.
+use super::table::{Band, Table};
+use super::text::Text;
+use super::*;
+use crate::containers::{begins, List};
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use mind::faces::Fonts;
+
+/// How far a quote and an item are set in.
+const QUOTE: i32 = 14 * POINT;
+const ITEM: i32 = 24 * POINT;
+const NOTE: i32 = 14 * POINT;
+/// The room between a program's text and the end of its shade.
+const PAD: i32 = 5 * POINT;
+
+/// A stripe behind a piece, as high as the piece is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Side { pub x: i32, pub wide: i32, pub colour: u32 }
+
+/// What a sign begins: the numbers of items and of notes are not of one row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Of { Item(Id), Note(Id) }
+
+/// What an item or a note begins with, before its first line: where it is, and which of them it is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signed { pub x: i32, pub sign: Sign, pub of: Of }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sign { Bullet(char), Number(String), Box(bool), Note(String) }
+
+#[derive(Clone)]
+pub enum What {
+    Space,
+    /** What follows begins a page. */ Page,
+    /** A line of a paragraph, whose left edge is at `x`. */ Line { text: Rc<Text>, nth: usize, x: i32 },
+    Rule { x: i32, wide: i32 },
+    /** Rows of a table that belong together. */ Rows(Box<Band>),
+}
+
+/// `holds`: the next one is to stand on the same page.
+#[derive(Clone)]
+pub struct Piece { pub high: i32, pub what: What, pub sides: Vec<Side>, pub signs: Vec<Signed>, pub holds: bool, pub notes: Vec<Id> }
+
+impl Piece {
+    pub fn space(high: i32, sides: Vec<Side>, holds: bool) -> Self { Self { high, what: What::Space, sides, signs: Vec::new(), holds, notes: Vec::new() } }
+    /// The notes its words name.
+    pub fn named(&self) -> Vec<Id> { if let What::Rows(band) = &self.what { band.notes() } else { self.notes.clone() } }
+}
+
+/// Where paragraphs stand: from `x` on, so wide; the paragraphs `range`, of whose containers `depth` are around all of them.
+#[derive(Clone, Debug)]
+pub struct Place { pub range: Range<usize>, pub depth: usize, pub x: i32, pub wide: i32, pub small: bool, /** How lines stand that do not say it themselves. */ pub align: Align }
+
+pub struct Flow { place: Place, /** The next paragraph. */ at: usize, /** The one before it that is seen, the room below it, and whether it holds the next. */ before: Option<(usize, i32, bool)>, table: Option<Table>, ready: VecDeque<Piece>, /** Signs whose line is still to come. */ signs: Vec<Signed> }
+
+/// A paragraph's place within its containers.
+struct Inner { x: i32, wide: i32, sides: Vec<Side>, signs: Vec<Signed>, /** Which of its containers is a cell. */ cell: Option<usize> }
+
+/// How far an item's text is from the item's edge.
+fn step(set: &Setting, item: &Item, small: bool) -> i32 {
+    let digits = if List::of(item) == List::Numbers { set.numbers.widest(item.list) } else { 1 };
+    // A figure is 0.57 of an em wide, and a point and a space follow; a quarter is before them.
+    let own = (digits as i32 * 9 + 10) * POINT;
+    if small { own.max(ITEM) * 3 / 4 } else { own.max(ITEM) }
+}
+
+/// The containers of a paragraph from `depth` on, down to a table's cell.
+fn inner(set: &Setting, nth: usize, place: &Place) -> Inner {
+    let paragraphs = &set.document.paragraphs;
+    let within = &paragraphs[nth].within;
+    let mut inner = Inner { x: place.x, wide: place.wide, sides: Vec::new(), signs: Vec::new(), cell: None };
+    let mut lists = 0;
+    for (depth, frame) in within.iter().enumerate().skip(place.depth) {
+        let begins = begins(paragraphs, nth, depth);
+        let step = match frame {
+            Frame::Quote(_) => { inner.sides.push(Side { x: inner.x, wide: 3 * POINT / 2, colour: BAR }); QUOTE }
+            Frame::Item(item) => {
+                let step = step(set, item, place.small);
+                let sign = match List::of(item) {
+                    List::Bullets => Sign::Bullet(['•', '○', '▪'][lists % 3]),
+                    List::Boxes => Sign::Box(item.ticked == Some(true)),
+                    List::Numbers => Sign::Number(format!("{}.", set.numbers.of(item.item).unwrap_or(0))),
+                };
+                if begins { inner.signs.push(Signed { x: inner.x + step / 4, sign, of: Of::Item(item.item) }); }
+                lists += 1;
+                step
+            }
+            Frame::Note(id) => { if begins { inner.signs.push(Signed { x: inner.x, sign: Sign::Note(format!("{}", set.notes.get(id).map_or(0, |note| note.0))), of: Of::Note(*id) }); } NOTE }
+            Frame::Cell(_) => { inner.cell = Some(depth); break; }
+        };
+        inner.x += step;
+        inner.wide = (inner.wide - step).max(12 * POINT);
+    }
+    inner
+}
+
+/// What of a paragraph's kind is not on paper.
+pub fn unseen(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
+
+impl Flow {
+    pub fn new(place: Place) -> Self { Self { at: place.range.start, place, before: None, table: None, ready: VecDeque::new(), signs: Vec::new() } }
+
+    /// All there is, without the room after it: a cell's or a note's.
+    pub fn whole(set: &Setting, place: Place, fonts: &mut Fonts) -> Vec<Piece> {
+        let mut flow = Self::new(place);
+        let mut all = Vec::new();
+        while let Some(piece) = flow.next(set, fonts) { if !matches!(piece.what, What::Page) { all.push(piece); } }
+        all
+    }
+
+    pub fn next(&mut self, set: &Setting, fonts: &mut Fonts) -> Option<Piece> {
+        loop {
+            if let Some(piece) = self.ready.pop_front() { return Some(piece); }
+            if let Some(table) = &mut self.table {
+                if let Some(mut piece) = table.next(set, fonts) { piece.signs = core::mem::take(&mut self.signs); return Some(piece); }
+                self.at = table.end();
+                self.before = Some((self.at - 1, 8 * POINT, false));
+                self.table = None;
+                continue;
+            }
+            if self.at >= self.place.range.end { return None; }
+            self.paragraph(set, fonts);
+        }
+    }
+
+    // The room before a paragraph; in a list whose items stand close there is none.
+    fn space(&mut self, set: &Setting, nth: usize, above: i32, inner: &Inner) {
+        let Some((before, below, holds)) = self.before else { return };
+        let (a, b) = (&set.document.paragraphs[before].within, &set.document.paragraphs[nth].within);
+        let same = shared(a, b);
+        let list = |frames: &[Frame]| match frames.get(same) { Some(Frame::Item(item)) => Some(*item), _ => None };
+        let close = match (list(a), list(b)) {
+            (Some(a), Some(b)) => a.list == b.list && !a.loose,
+            // Within one item, or a list that begins in one.
+            _ => a[..same].iter().rev().find_map(|frame| match frame { Frame::Item(item) => Some(!item.loose), Frame::Cell(_) | Frame::Note(_) => Some(false), _ => None }).unwrap_or(false),
+        };
+        let high = if close { above.min(below) / 4 } else { above.max(below) };
+        // The bars of the quotes both stand in go on.
+        let quotes = |frames: &[Frame]| frames.iter().skip(self.place.depth).filter(|frame| matches!(frame, Frame::Quote(_))).count();
+        let sides = inner.sides[..quotes(&b[..same]).min(inner.sides.len())].to_vec();
+        if high > 0 { self.ready.push_back(Piece::space(high, sides, holds)); }
+    }
+
+    fn paragraph(&mut self, set: &Setting, fonts: &mut Fonts) {
+        let nth = self.at;
+        let paragraph = &set.document.paragraphs[nth];
+        // Notes stand at the foot of the page they are named on.
+        if !self.place.small && set.is_note(nth) { self.at += 1; return; }
+        let mut inner = inner(set, nth, &self.place);
+        self.signs.append(&mut inner.signs);
+        let page = |all: &mut VecDeque<Piece>| if paragraph.page { all.push_back(Piece { what: What::Page, ..Piece::space(0, Vec::new(), false) }) };
+        if let Some(depth) = inner.cell {
+            page(&mut self.ready);
+            self.space(set, nth, 0, &inner);
+            self.table = Some(Table::new(set, nth..self.place.range.end, depth, &inner.sides, inner.x, inner.wide, self.place.small, fonts));
+            return;
+        }
+        self.at += 1;
+        if unseen(paragraph) { return; }
+        page(&mut self.ready);
+        let style = Style::of(paragraph.kind, self.place.small);
+        self.space(set, nth, style.before, &inner);
+        let heading = matches!(paragraph.kind, Kind::Heading(_));
+        self.before = Some((nth, style.after, heading));
+        let Inner { x, wide, sides, .. } = inner;
+        let mut signs = core::mem::take(&mut self.signs);
+        if paragraph.kind == Kind::Rule {
+            let (up, down) = lead(style.size);
+            self.ready.push_back(Piece { high: up + down, what: What::Rule { x, wide }, sides, signs, holds: false, notes: Vec::new() });
+            return;
+        }
+        let align = if paragraph.align == Align::Own { self.place.align } else { paragraph.align };
+        let mut shaded = sides.clone();
+        let (left, room) = if paragraph.kind == Kind::Code { shaded.push(Side { x, wide, colour: SHADE }); (x + PAD, (wide - 2 * PAD).max(POINT)) } else { (x, wide) };
+        let mut text = Text::new(set, nth, self.place.small, room);
+        text.lay(set, room, align, fonts);
+        let text = Rc::new(text);
+        let count = text.lines.len();
+        if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded.clone(), true)); }
+        for (nth, line) in text.lines.iter().enumerate() {
+            // Neither the first line nor the last one stands alone on a page.
+            let holds = heading || count > 1 && (nth == 0 || nth + 2 == count);
+            let notes = text.notes.iter().filter(|note| (line.from..line.to).contains(&note.0)).map(|note| note.1).collect();
+            self.ready.push_back(Piece { high: line.up + line.down, what: What::Line { text: text.clone(), nth, x: left }, sides: shaded.clone(), signs: core::mem::take(&mut signs), holds, notes });
+        }
+        if paragraph.kind == Kind::Code { self.ready.push_back(Piece::space(PAD, shaded, false)); }
+    }
+}
+
+/// The least width that some paragraphs of a cell can stand in, and the one they need to be on whole lines.
+pub fn widths(set: &Setting, place: &Place, fonts: &mut Fonts) -> (i32, i32) {
+    let (mut least, mut most, mut at) = (0, 0, place.range.start);
+    while at < place.range.end {
+        let inner = inner(set, at, place);
+        let aside = inner.x - place.x;
+        let own = if let Some(depth) = inner.cell {
+            let (end, own) = Table::widths(set, at..place.range.end, depth, inner.wide, place.small, fonts);
+            at = end;
+            own
+        } else {
+            let paragraph = &set.document.paragraphs[at];
+            at += 1;
+            if unseen(paragraph) { continue; }
+            let text = Text::new(set, at - 1, place.small, inner.wide);
+            let own = text.widths(set, fonts);
+            if paragraph.kind == Kind::Code { (own.0.min(own.1) + 2 * PAD, own.1 + 2 * PAD) } else { own }
+        };
+        (least, most) = (least.max(own.0 + aside), most.max(own.1 + aside));
+    }
+    (least, most)
+}

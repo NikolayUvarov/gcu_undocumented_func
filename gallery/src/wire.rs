@@ -1,9 +1,8 @@
 //! What a worker is asked of a picture or a video, and how it answers (267-APP-0336). An answer is trusted no more than the
 //! file it was made of: what it says is checked before anything is shown of it. No system calls: tests/gallery_host.rs.
-use crate::exif::{self, Exif};
+use crate::exif::{self, Exif, Turn};
 use crate::movie::Movie;
 use crate::picture::{draw, room, Drawn};
-use crate::turn::Turn;
 use alloc::string::String;
 use alloc::vec::Vec;
 
