@@ -681,3 +681,24 @@ fn gpio61_reports_the_end_once_for_either_limit_even_without_a_transition() {
     assert_eq!(o.summary(1_200_000), None);
     assert_eq!(o.poll(9600, |_| panic!("past cap")), None);
 }
+
+#[test]
+fn gpio61_does_not_hide_a_stall_at_the_time_limit() {
+    use usb_id::{Observer, Summary};
+    let mut o = Observer::start(Some("gpio61"), true, 65, 9, 4096, 0).unwrap();
+    for t in [0, 100, 200] { o.poll(t, |_| 0); }
+    assert_eq!(o.poll(1_200_000, |_| panic!("expired")), None);
+    assert_eq!(o.summary(1_200_000), Some(Summary { elapsed_ms: 1_200_000,
+        finished: true, low: 3, gaps: 1, ..Summary::default() }));
+    assert_eq!(o.summary(1_200_001), None);
+}
+
+#[test]
+fn gpio61_distinguishes_a_missed_period_from_a_normal_final_tick() {
+    use usb_id::Observer;
+    for (last, gaps) in [(1_199_900, 1), (1_199_800, 2)] {
+        let mut o = Observer::start(Some("gpio61"), true, 65, 9, 4096, 0).unwrap();
+        o.poll(last, |_| 0);
+        assert_eq!(o.summary(1_200_000).unwrap().gaps, gaps);
+    }
+}

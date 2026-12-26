@@ -51,6 +51,19 @@ class Observer(unittest.TestCase):
             self.assertIn("inconclusive", self.measure(None, (37, self.window.replace(field+b" 0", field+b" 1"))))
         self.assertIn("inconclusive", self.measure(None, (1207, b"END 1200000 MS LOW 0 HIGH 0 OUTPUT 0 UNSTABLE 0 GAPS 0")))
 
+    def test_sparse_and_short_windows_do_not_qualify(self):
+        for row in (self.window.replace(b"277", b"3"),
+                    b"END 200 MS LOW 2 HIGH 0 OUTPUT 0 UNSTABLE 0 GAPS 0",
+                    b"END 1200000 MS LOW 1 HIGH 0 OUTPUT 0 UNSTABLE 0 GAPS 2"):
+            self.assertIn("inconclusive", self.measure(None, (1207, row)))
+
+    def test_each_report_needs_a_sample_in_its_own_window(self):
+        low = b"Low (USB ROLE UNCHANGED)"
+        with self.assertRaisesRegex(ValueError, "absent"):
+            self.measure(None, (24, low), (37, self.window))
+        self.assertIn("high samples only", self.measure(None, (24, low),
+                      (37, self.window.replace(b"LOW 0", b"LOW 3")), (67, self.window)))
+
     def test_wrong_boot_pid_or_time(self):
         trace = b"\n".join((self.header, b"[   37.000] " + self.prefix + self.window))
         for data in (trace.splitlines()[1], trace + b"\n" + self.header,
