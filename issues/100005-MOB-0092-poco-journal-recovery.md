@@ -1,4 +1,4 @@
-# 100005-MOB-0092 — Resume the POCO agent after a temporary I/O error opening journal.new
+# 100005-MOB-0092 — Resume the POCO agent after a temporary failure opening journal.new
 
 **Type:** recovery · **Owner:** MOB, delegated EFF blocker · **Priority:** P1 · **Status:** in progress · **Blocked by:** EFF review and handset evidence · **Roadmap:** H / 100005, 801 S5 · **Constitution:** MC-6.6, MC-10.6, MC-12.1, MC-12.3
 
@@ -18,13 +18,20 @@ Keep the existing degraded path until a verified replacement succeeds.
 
 ## Acceptance criteria
 
-- [ ] A temporary failed open with 64 records recovers without a restart,
+- [x] A temporary failed open with 64 records recovers without a restart,
   both before and after the ACK, with no duplicate action or lost result.
-- [ ] Refuse missing, corrupt or different history, ambiguous promotion,
+- [x] Refuse missing, corrupt or different history, ambiguous promotion,
   unconfirmed trials, unknown VFS identity and non-recoverable errors.
-- [ ] Check FAT16 remount, session and Effector regressions and both builds.
+- [x] Check FAT16 remount, session and Effector regressions and both builds.
 - [ ] Exercise the paired release on POCO, distinguishing normal service
   from a live fault followed by a recovery on the same boot.
+
+## Progress on 2026-12-26
+
+[Observations, reproduction and limits](../docs/boards/poco-c40-recovery.md).
+Both open errors are covered at af9da52a2. The paired 186116b02 package
+passed host and emulator checks. Old A142 continued to report the same
+boot after accepting a delayed restart. Physical recovery is pending.
 
 ## Related
 

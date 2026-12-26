@@ -1,0 +1,77 @@
+# POCO C40 command journal recovery
+
+2026-12-26 UTC · frost SD56 · [100005-MOB-0092](../../issues/100005-MOB-0092-poco-journal-recovery.md)
+
+## Observations on the enrolled A142 phone
+
+The earlier [A142 failure](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/df80d55b68b411d31386969176c0e0a95e56a8bd/docs/boards/poco-c40-station.md#a142-source-checks-and-agent-journal-failure-2026-12-26-utc)
+was `REWRITE: Replace(OpenNew, Io)`. A later transfer on the same
+release (709ef2324) failed differently. The post-upload USB ring
+SHA-256 was `79d1c875735988b4b30e48d62f5fbe4f7d50dd05896c3b427847e5244198d0cf`.
+The last available ring preceded the incident. It contains no VFS
+drive-return or timeout line that identifies a physical cause.
+
+| UTC | Effector result |
+| --- | --- |
+| 11:26:45–11:28:13 | Signed 143 transfer to the agent on A142 failed with `io`. No new slot was confirmed. |
+| 11:29:02 | The ring operation failed with `journal`. |
+| 11:29:34 | Health reported 5564 s up, 30 services and `REWRITE: Replace(OpenNew, NotFound)`. |
+| 11:34:01 | The enabled delayed exec reboot was accepted. |
+| 11:39:36, 12:06:58 | Same boot, 6174 then 7808 s up, still `OpenNew, NotFound`. |
+
+The health result at 11:29:34 has SHA-256
+`40943aeaa051b8c7210133fb211032ce91f495f19dd5188e20fad9f289cf36f1`
+over the result object encoded as sorted compact JSON. No credentials,
+device identifiers or command contents are required in the repository.
+
+`MODE_CREATE` covers the file. [VFS](../../vfs_server/src/main.rs)
+resolves the parent with creation disabled. A missing directory can
+therefore return `NotFound` even when creating the file. The health
+message alone does not identify the missing component. In
+[effector_gw](../../effector_gw/src/main.rs) the request is answered
+before the delay and the call to init. [init](../../init/src/main.rs)
+checks the owner's policy again. The later decision was unavailable.
+Verify a changed boot number and uptime rather than inferring restart
+from the accepted command.
+
+## Recovery check on the host
+
+At af9da52a2, the [gate](../../effector/src/trial_journal.rs) and
+[session](../../effector/src/session.rs) retain the displaced record during a
+runtime rewrite. The caller waits one ten-second VFS interval and checks
+the service PID. Only a temporary `Io` or `NotFound` opening the new file
+can qualify. Read all prior records and ACK flags, require an exact match,
+then write, flush and reread the replacement before removing the original.
+Read it again under its final name. No dispatch, policy change or automatic
+reboot occurs during the retry. A changed history or an uncertain promotion
+keeps the gate closed.
+
+Reproduce using `rustc --edition=2021 --test tests/effector_trial_journal_host.rs -o /tmp/poco-gate && /tmp/poco-gate`
+and the same command with `tests/poco_journal_fat_host.rs`. All 208 tests
+in 19 host suites passed, including 18 gate cases and three FAT16 cases.
+The five [injected FAT faults](poco-c40-journal.md) now also recover without
+a restart on restored storage. The replacement survived a remount with
+63 previous results acknowledged and the new one pending. A missing
+parent, substituted history, changed PID, trial and stopping state are
+separate negative controls. Both AArch64 and x86_64 release builds passed.
+
+## Paired candidate, not deployment evidence
+
+The initial package 143 contained only the `Io` recovery path. Failure
+occurred on A142, before the new code could run. The replacement package
+144 (186116b02) covers both open errors and the JR510 CMD12 fix (1d2329105).
+Only the agent, SD service and build identity in init changed from 142.
+The later shared VFS cache change is separate from this package.
+
+- Package size 42597855, SHA-256 `71f472305cadfa04ef966fabbe7d6e56ae9b0cfeb4f45840332d06b8c3c312d8`.
+- Manifest SHA-256 `6f47a596b29e0d4b8cb78ba8da49106785c8fa30e9447cc8192b3072e2bac3fd`.
+- Repacking twice produced the same bytes. Both route validators accepted
+  the package and 13 modified payloads with valid ZIP CRCs were refused.
+- 295 tests passed in 25 host suites on the paired branch. AAVMF started
+  B144 on trial and returned to A142 both after exhausted tries and after
+  a changed agent binary. The emulated volume passed fsck.
+
+Neither the emulator nor the FAT fixture establishes a successful
+recovery on physical media. Retain the original boot ring, the first
+error, the same boot's restoration line and the next successful command
+before claiming a live recovery. Do not remove a mounted card to trigger it.
