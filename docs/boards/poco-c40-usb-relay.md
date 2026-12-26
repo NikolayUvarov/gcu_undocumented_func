@@ -67,3 +67,19 @@ returned a ring through 129256.596 s with SHA-256
 The ring had no early boot record. No slot version can be inferred
 from this ring. There was no usable Wi-Fi fallback during the gap.
 A real Windows inventory timeout has not been induced on the phone.
+
+### B129 retry bound (2026-12-24)
+
+With the cable attached and only the Windows relay paused for 95 s,
+the SD56 POCO used card 2 throughout [360,420) s of uptime. In that
+minute on B129 (42b0ed653), WCN reported 3,212 busy replies, 28 within
+the same millisecond as the preceding one. Thus at most 0.872% of
+those replies could be avoided by suppressing repeat offers in that
+millisecond on the recorded trace. This does not measure CPU savings.
+There were 82 completed posts (32 ACK, 50 no ACK), mean 160.293 ms,
+maximum 347.041 ms and zero unanswered stack calls. Two A130 trials
+lost a transmit completion before a full wireless minute elapsed.
+
+[Trial conditions and private log hashes at 1eb287b12](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/1eb287b12/docs/boards/poco-c40-wifi.md#b129-paired-timing-baseline-2026-12-24-utc).
+Full B129 log SHA-256
+`3fb7d07fa5fa5df1bfcd11009125bf00e2b9af11199ef1845d34c0c2898ade23`.
