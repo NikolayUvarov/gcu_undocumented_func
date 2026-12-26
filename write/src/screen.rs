@@ -15,7 +15,7 @@ use crate::tables::Cells;
 use crate::view::View;
 use crate::kept::Keeping;
 use crate::paged::{Held, Size, CELL};
-use crate::pictures::Album;
+use crate::pictures::{carried, led, Album, Part, Pictures};
 use crate::review::{Saying, Talk, Talks, REVIEW};
 use crate::settings::Settings;
 use crate::spelling::Spelling;
@@ -136,8 +136,8 @@ pub struct Screen {
     then: Then,
     saving: Option<Saving>,
     written: Vec<u8>,
-    // The pictures that are in what is written, and how many stay beside it.
-    putting: (Album, usize),
+    // The pictures that are in what is written, how many stay beside it, and those that get files there.
+    putting: Putting,
     // How many pages the last PDF file has.
     sheets: usize,
     // What the file has no place for, to be asked about, and what it was agreed to.
@@ -177,6 +177,9 @@ impl As {
     }
     fn end(self) -> &'static str { match self { As::Document(format) => files::end(format), As::Page => ".html", As::Paper => ".pdf" } }
 }
+
+#[derive(Default)]
+struct Putting { album: Album, outside: usize, beside: Vec<Part> }
 
 /// Where the document is being written to.
 struct Saving { path: String, shape: As, /** It is no file of the document's own. */ copy: bool }
@@ -640,12 +643,16 @@ impl Screen {
     }
     // A file of another name that does not hold all of the document is a copy: the document stays with its own.
     fn save_to(&mut self, path: String, shape: As, sure: bool) -> Outcome {
-        self.leaves = Left::new();
+        (self.leaves, self.putting) = (Left::new(), Putting::default());
         self.saving = Some(Saving { path: path.clone(), shape, copy: true });
         let written = match shape {
-            As::Page => { let hypertext::Page { text, left } = hypertext::page(&self.editor.document, name_of(&path)); (self.written, self.leaves) = (text.into_bytes(), left); return self.offered(path, sure); }
+            As::Page => { let hypertext::Page { text, left } = hypertext::page(&self.editor.document, name_of(&path), &|from| led(self.put(from), parent(&self.file.path), parent(&path))); (self.written, self.leaves) = (text.into_bytes(), left); return self.offered(path, sure); }
             // The file itself is made while it is written.
             As::Paper => files::room(&self.editor.document).map(|()| None),
+            As::Document(Format::Markdown) => files::room(&self.editor.document).map(|()| {
+                let load = |path: &str, most: usize| (self.load)(path, most).or_else(|| if path.contains("%20") { (self.load)(&path.replace("%20", " "), most) } else { None });
+                Some(files::marked(&self.editor.document, Pictures::beside(&self.editor.document, &path, (&self.file.path, self.file.format), &load)))
+            }),
             As::Document(format) => files::written(&self.editor.document, format, self.now, &|from, most| self.picture(from, most)).map(Some),
         };
         let written = match written {
@@ -654,15 +661,23 @@ impl Screen {
             Err(why) => { self.saving = None; self.gives_up(); self.say(false, format!("Not saved: {why}")); return Outcome::Redraw; }
         };
         self.saving = Some(Saving { path: path.clone(), shape, copy: !sure && !self.without_file() && !written.left.is_empty() });
-        (self.written, self.leaves, self.putting) = (written.bytes, written.left, (written.album, written.outside));
+        (self.written, self.leaves, self.putting) = (written.bytes, written.left, Putting { album: written.album, outside: written.outside, beside: written.beside });
         if sure { let agreed = &self.agreed; self.leaves.retain(|(what, _)| !agreed.contains(what)); }
         if let Some(lost) = written.lost { self.dialog = Some(Dialog::Lost(path, sure, lost, 1)); return Outcome::Redraw; }
         self.offered(path, sure)
     }
-    // A picture beside the document, or so many of its first bytes.
-    fn picture(&self, from: &str, most: usize) -> Option<Vec<u8>> {
+    /// A picture beside the document, or so many of its first bytes.
+    pub fn picture(&self, from: &str, most: usize) -> Option<Vec<u8>> {
+        let from = self.put(from);
         let load = |from: &str| (self.load)(&path::resolve(parent(&self.file.path), from), most);
         load(from).or_else(|| if from.contains("%20") { load(&from.replace("%20", " ")) } else { None })
+    }
+    // Where the document's Markdown text leads for a picture.
+    fn put<'a>(&'a self, from: &'a str) -> &'a str { self.editor.document.source.put(from, self.file.format) }
+    /// The files that are written before that of [`Outcome::Save`]: pictures beside a Markdown text.
+    pub fn beside(&self) -> impl Iterator<Item = (String, &[u8])> {
+        let dir = self.saving.as_ref().map_or("", |saving| parent(&saving.path));
+        self.putting.beside.iter().map(move |part| (path::resolve(dir, &part.name), part.bytes.as_slice()))
     }
     // It is written once it was agreed to what the file has no place for.
     fn offered(&mut self, path: String, sure: bool) -> Outcome {
@@ -733,26 +748,28 @@ impl Screen {
             let without = match (self.talks().is_empty(), crate::changes::any(&self.editor.document)) { (true, false) => "", (false, false) => ", without the comments", (true, true) => ", as if all changes were accepted", _ => ", as if all changes were accepted, without the comments" };
             return self.copied(then, format!("A copy in {}: {pages}{bytes} bytes{without}", name_of(&path)));
         };
-        if copy { return self.copied(then, format!("A copy in {}: {bytes} bytes. The document itself is in {}", name_of(&path), self.title())); }
+        let beside = match put.beside.as_slice() { [] => String::new(), [one, rest @ ..] => format!(", {} in {}", if rest.is_empty() { String::from("1 picture") } else { format!("{} pictures", rest.len() + 1) }, one.name.split('/').next().unwrap_or_default()) };
+        if copy { return self.copied(then, format!("A copy in {}: {bytes} bytes{beside}. The document itself is in {}", name_of(&path), self.title())); }
         self.editor.is_saved();
         self.file = File { path, format, read_only: false, stamp: None };
         let said = self.puts(put);
         let document = &self.editor.document;
         // The first time its file gets signs that only this program knows.
         let own = format == Format::Markdown && !document.source.own && settled::own(document);
-        self.say(true, format!("Saved {bytes} bytes{said}{}", if own { ", with write's own signs for what Markdown has none for" } else { "" }));
+        self.say(true, format!("Saved {bytes} bytes{said}{beside}{}", if own { ", with write's own signs for what Markdown has none for" } else { "" }));
         self.editor.document.source.own |= own;
         self.go_on(then)
     }
 
     // The document has the pictures that went into its file; what is said of them.
-    fn puts(&mut self, (album, outside): (Album, usize)) -> String {
+    fn puts(&mut self, Putting { album, outside, .. }: Putting) -> String {
         let source = &mut self.editor.document.source;
-        let new = album.keys().filter(|from| source.album.get(*from).is_none_or(|taken| taken.name.is_empty())).count();
+        let new = if self.file.format == Format::Markdown { 0 } else { album.keys().filter(|from| source.album.get(*from).is_none_or(|taken| taken.name.is_empty())).count() };
         let many = |count: usize| if count == 1 { String::from("1 picture") } else { format!("{count} pictures") };
         let said = match (new, outside) { (0, 0) => String::new(), (new, 0) => format!(", {} put in it", many(new)), (0, outside) => format!(", {} left beside it", many(outside)), (new, outside) => format!(", {} put in it, {outside} left beside it", many(new)) };
+        let any = !album.is_empty();
         source.keeps(album);
-        if new > 0 { if let Some(desk) = &mut self.desk { desk.shelf.renew(); } }
+        if any { if let Some(desk) = &mut self.desk { desk.shelf.renew(); } }
         said
     }
 
@@ -764,6 +781,8 @@ impl Screen {
     fn chosen(&mut self, chosen: Chosen) -> Outcome { match chosen { Chosen::List(dir) => Outcome::List(dir), Chosen::Open(path) => self.then(Then::Open(path)), Chosen::Nothing | Chosen::Cancel => Outcome::Redraw } }
     /// Another document is shown, with nothing to undo.
     pub fn opened(&mut self, document: Document, file: File, said: String) {
+        // What was copied brings its pictures along.
+        self.clip = self.clip.take().map(|clip| carried(clip, &self.editor.document.source, (&self.file.path, self.file.format), &file.path));
         self.editor = Editor::new(document);
         self.spelling.forget();
         // What only the file before it can say is nothing here.

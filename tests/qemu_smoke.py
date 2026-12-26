@@ -12934,7 +12934,8 @@ def write_odt_check(args):
 def write_docx_check(args):
     """258-APP-0342: `write`, started by `fm`'s F4, opens a Word text that LibreOffice wrote, read by a worker, changes a
     paragraph of it and saves it with everything else as it was, as `calc` saves a table fm opened; a new one has a picture in it, as large as
-    the picture's file is, and the same document is saved as `.odt` and that one as `.docx` (258-APP-0350); a large one is changed and saved."""
+    the picture's file is, and the same document is saved as `.odt` and that one as `.docx` (258-APP-0350)
+    and as Markdown (258-APP-0351); a large one is changed and saved."""
     theirs = (ROOT / "tests/data/write/libreoffice.docx").read_bytes()
     before = zipfile.ZipFile(io.BytesIO(theirs))
     count, old = 110_000, before.read("word/document.xml").decode()
@@ -12997,6 +12998,10 @@ def write_docx_check(args):
             keys(b"\x1b[14;2~", "DIALOG=")
             vm.send_bytes(b"\x7f" * 40)
             keys(b"again.docx\r", " bytes, 1 picture put in it")
+            # Out of the file again, beside a Markdown text.
+            keys(b"\x1b[14;2~", "DIALOG=")
+            vm.send_bytes(b"\x7f" * 40)
+            keys(b"plain.md\r", " bytes, 1 picture in plain-pictures")
             keys(f3, "DIALOG=OPEN")
             keys(b"large\r", f"[WRITE] OPENED {count} PARAGRAPHS OF data/large.docx", timeout=120)
             began = time.monotonic()
@@ -13025,10 +13030,12 @@ def write_docx_check(args):
             ours = part(name)
             text, leads = (ours.read(name).decode() for name in ("word/document.xml", "word/_rels/document.xml.rels"))
             assert '<w:pStyle w:val="Heading1"/>' in text and "<w:numPr>" in text and re.search("<w:b/>.*?</w:rPr><w:t>more</w:t>", text) and 'cx="1828800" cy="914400"' in text and 'Target="/word/media/pic.png"/>' in leads and ours.read("word/media/pic.png") == picture, (name, text, leads)
+        raw = lambda name: subprocess.run(["mtype", "-i", f"{image}@@{start * 512}", f"::/data/{name}"], env=MTOOLS_ENV, check=True, capture_output=True).stdout
+        assert b"(plain-pictures/pic.png)" in raw("plain.md") and raw("plain-pictures/pic.png") == picture, raw("plain.md")
         ours = part("new.odt")
         text = ours.read("content.xml").decode()
         assert ">more</text:span>" in text and 'svg:width="2.0000in" svg:height="1.0000in"' in text and 'xlink:href="Pictures/pic.png"' in text and ours.read("Pictures/pic.png") == picture, text
-    print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text saved as .docx and as .odt with its picture in them, and that .odt as .docx (258-APP-0350); "
+    print("PASS: write's Word texts (258-APP-0342): one of LibreOffice's opened by F4 in fm, read by a worker and shown, a paragraph changed and the rest of the file byte for byte as it was, a Markdown text saved as .docx and as .odt with its picture in them, that .odt as .docx (258-APP-0350), and as Markdown with the picture beside it (258-APP-0351); "
         f"one of 110 000 paragraphs changed and saved in {saved:.1f} s", flush=True)
 
 

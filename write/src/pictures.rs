@@ -1,5 +1,5 @@
 //! The pictures of a document as files (258-APP-0350): what they are, which of them a file takes into itself and under what
-//! names, and those that a document has from files it is no longer in. No system calls: tested on the host by
+//! names, which are put beside a Markdown text, and those that a document has from other files (258-APP-0351). No system calls: tested on the host by
 //! tests/write_screen_host.rs (tests/write_pictured.rs).
 use crate::doc::*;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use mind::exif::{self, Turn};
 use mind::jpeg::Encoder;
 use mind::package::{owned, Files};
-use mind::picture;
+use mind::{path, picture};
 use mind::xml::{local, Event, Reader};
 
 /// Gives a picture beside the document by its address there, or so many of its first bytes.
@@ -42,7 +42,8 @@ pub fn kind(head: &[u8]) -> Option<Kind> {
         [b'G', b'I', b'F', b'8', ..] => ("gif", "image/gif", false),
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => ("webp", "image/webp", false),
         [b'I', b'I', b'*', 0, ..] | [b'M', b'M', 0, b'*', ..] => ("tif", "image/tiff", true),
-        [0xD7, 0xCD, 0xC6, 0x9A, ..] => ("wmf", "image/x-wmf", true),
+        // With the head that says how large it is, or without.
+        [0xD7, 0xCD, 0xC6, 0x9A, ..] | [1 | 2, 0, 9, 0, 0, 1 | 3, ..] => ("wmf", "image/x-wmf", true),
         [1, 0, 0, 0, ..] if head.get(40..44) == Some(b" EMF") => ("emf", "image/x-emf", true),
         _ if mind::bmp::size(head).is_some() => ("bmp", "image/bmp", true),
         _ if drawn(head).is_some() => ("svg", "image/svg+xml", true),
@@ -52,7 +53,7 @@ pub fn kind(head: &[u8]) -> Option<Kind> {
 }
 impl Kind {
     /// Whether programs that open such a file show it there.
-    fn fits(&self, to: Format) -> bool { match to { Format::Odt => true, Format::Docx => !matches!(self.end, "svg" | "webp"), Format::Markdown => false } }
+    fn fits(&self, to: Format) -> bool { match to { Format::Odt => true, Format::Docx => !matches!(self.end, "svg" | "webp"), Format::Markdown => true } }
     /// Whether browsers show it.
     fn on_a_page(&self) -> bool { !matches!(self.end, "tif" | "wmf" | "emf") }
 }
@@ -97,6 +98,7 @@ pub fn size(head: &[u8]) -> Option<(u32, u32)> {
             let dots = |from: i64, to: i64| u32::try_from((to - from) * 96 / 2540).unwrap_or(0).min(100_000);
             known(dots(edge(0)?, edge(2)?), dots(edge(1)?, edge(3)?))
         }
+        "wmf" if head[0] != 0xD7 => None,
         "wmf" => {
             let edge = |nth: usize| Some(i64::from(i16::from_le_bytes(head.get(6 + 2 * nth..8 + 2 * nth)?.try_into().ok()?)));
             let inch = i64::from(short(14)?).max(1);
@@ -125,9 +127,9 @@ pub fn size(head: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// A picture that a file has of its own: its name there, and its bytes unless they are in the file the document came from.
-/// Without a name the file it was saved to last has it not.
+/// Without a name the file it was saved to last has it not. `brought`: it came out of another document, and is no file.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Taken { pub name: String, pub bytes: Option<Rc<Vec<u8>>> }
+pub struct Taken { pub name: String, pub bytes: Option<Rc<Vec<u8>>>, pub brought: bool }
 /// Such pictures by their addresses in the document.
 pub type Album = BTreeMap<String, Taken>;
 
@@ -145,13 +147,70 @@ impl Source {
         out.extend_from_slice(part);
         Some(out)
     }
+    /// Where the document's file, one of this kind, leads for a picture that is beside it.
+    pub fn put<'a>(&'a self, from: &'a str, format: Format) -> &'a str { self.album.get(from).filter(|taken| format == Format::Markdown && !taken.name.is_empty()).map_or(from, |taken| &taken.name) }
     /// The file the document was saved to has these pictures.
     pub fn keeps(&mut self, album: Album) {
         for taken in self.album.values_mut() { taken.name.clear(); }
         self.album.extend(album);
-        let held = |album: &Album| album.values().filter_map(|taken| taken.bytes.as_ref()).map(|bytes| bytes.len()).sum::<usize>();
         if held(&self.album) > KEPT { self.album.retain(|_, taken| !taken.name.is_empty()); }
     }
+}
+fn held(album: &Album) -> usize { album.values().filter_map(|taken| taken.bytes.as_ref()).map(|bytes| bytes.len()).sum() }
+
+// The directory a file is in.
+fn parent(path: &str) -> &str { path.rfind(['/', ':']).map_or("", |at| path[..at + 1].trim_end_matches('/')) }
+
+/// An address in a document as it leads from another directory; `was`: that of the document, `dir`: the other one.
+pub fn led(address: &str, was: &str, dir: &str) -> String {
+    if was == dir || away(address) || !path::relative(address) { return address.into(); }
+    let whole = path::resolve(was, address);
+    let parts = |path: &str| -> (String, Vec<String>) { let (volume, rest) = path.split_once(':').unwrap_or(("", path)); (volume.to_ascii_lowercase(), rest.split('/').filter(|part| !part.is_empty()).map(String::from).collect()) };
+    let ((here, from), (there, to)) = (parts(dir), parts(&whole));
+    // The boot disk has no name: its paths begin with `/`.
+    if here != there { return if there.is_empty() { format!("/{whole}") } else { whole }; }
+    let common = from.iter().zip(&to[..to.len().saturating_sub(1)]).take_while(|(a, b)| a == b).count();
+    let mut out = "../".repeat(from.len() - common);
+    out += &to[common..].join("/");
+    out
+}
+
+/// What was copied, once another document is there instead of the one it is from: with the pictures that only that one had, and
+/// with addresses that lead from the other's directory. `was`: its file, and of what kind; `to`: that of the other.
+pub fn carried(mut clip: Document, source: &Source, was: (&str, Format), to: &str) -> Document {
+    let (old, dir) = (parent(was.0), parent(to));
+    let mut shown: BTreeSet<Id> = clip.paragraphs.iter().flat_map(|p| &p.rich.runs).flat_map(|run| [run.look.object, run.look.link]).collect();
+    shown.remove(&0);
+    for id in shown {
+        let Some(thing) = clip.things.get_mut(id as usize - 1) else { continue };
+        match thing {
+            Thing::Image { from, .. } if !clip.source.album.contains_key(from) => match source.picture(from, LARGEST + 1) {
+                Some(bytes) if held(&clip.source.album) + bytes.len() <= KEPT => { clip.source.album.insert(from.clone(), Taken { name: String::new(), bytes: Some(Rc::new(bytes)), brought: true }); }
+                // Nothing leads to it from there.
+                Some(_) => from.clear(),
+                None => *from = led(source.put(from, was.1), old, dir),
+            },
+            Thing::Link { to, .. } => *to = led(to, old, dir),
+            _ => {}
+        }
+    }
+    clip
+}
+
+impl Document {
+    /// A picture out of another document gets an address here that no other one has.
+    pub fn receives(&mut self, from: &str, taken: &Taken) -> String {
+        let Some(bytes) = &taken.bytes else { return from.into() };
+        if self.source.picture(from, usize::MAX).as_ref() == Some(&**bytes) { return from.into(); }
+        if let Some((address, _)) = self.source.album.iter().find(|(_, other)| other.brought && other.bytes.as_ref() == Some(bytes)) { return address.clone(); }
+        let mut met: BTreeSet<String> = self.things.iter().filter_map(|thing| match thing { Thing::Image { from, .. } => Some(from.to_ascii_lowercase()), _ => None }).chain(self.source.album.keys().map(|from| from.to_ascii_lowercase())).collect();
+        if let Ok(files) = Files::open(&self.source.package, LARGEST, "") { met.extend(files.archive.entries().map(|entry| entry.name.to_ascii_lowercase())); }
+        let address = named(from, "", kind(bytes).map_or("bin", |kind| kind.end), &mut met);
+        self.source.album.insert(address.clone(), Taken { name: String::new(), bytes: Some(bytes.clone()), brought: true });
+        address
+    }
+    /// Whether there is room for the pictures that a copy brings.
+    pub fn has_room(&self, clip: &Document) -> bool { held(&self.source.album) + held(&clip.source.album) <= 2 * KEPT }
 }
 
 /// A part of a file that is new there.
@@ -163,14 +222,62 @@ impl Part { pub fn packed(&self) -> bool { self.kind.packed } }
 #[derive(Default)]
 pub struct Pictures { pub names: BTreeMap<Id, String>, pub parts: Vec<Part>, pub album: Album, sizes: BTreeMap<String, (u32, u32)>, pub outside: usize, pub lost: usize }
 
+/// The pictures a document shows, by the things they are.
+fn shown(document: &Document) -> BTreeMap<Id, &str> { document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { from, .. }) => Some((run.look.object, from.as_str())), _ => None }).collect() }
+
 impl Pictures {
+    /// None: so many are lost.
+    pub fn without(lost: usize) -> Pictures { Pictures { lost, ..Pictures::default() } }
+    /// Those of a document that is saved as the Markdown text `to`: what only it has gets a file in a directory beside the text,
+    /// and the others are led to from there. `was`: its file until now, and of what kind; `load`: gives files by their paths.
+    pub fn beside(document: &Document, to: &str, was: (&str, Format), load: Load) -> Pictures {
+        let source = &document.source;
+        let mut out = Pictures::default();
+        let archive = if source.package.is_empty() { None } else { Files::open(&source.package, LARGEST, "").ok() };
+        let (dir, old) = (parent(to), parent(was.0));
+        let name = &to[to.rfind(['/', ':']).map_or(0, |at| at + 1)..];
+        let folder = format!("{}-pictures/", name.rsplit_once('.').map_or(name, |(stem, _)| stem).replace(' ', "-"));
+        let (mut taken, mut room) = (BTreeSet::new(), KEPT);
+        for (id, from) in shown(document) {
+            if let Some(met) = out.album.get(from) { out.names.insert(id, met.name.clone()); continue; }
+            if from.trim().is_empty() { continue; }
+            let inside = archive.as_ref().is_some_and(|files| files.has(from));
+            let known = source.album.get(from);
+            // Where its file is, if it has one.
+            let link = source.put(from, was.1);
+            let put = link != from;
+            let only = inside || known.is_some_and(|taken| taken.brought);
+            if put || !only {
+                if away(link) { continue; }
+                let there = |bytes: Option<&Rc<Vec<u8>>>| bytes.map_or_else(|| load(&path::resolve(old, link), 1).is_some(), |bytes| load(&path::resolve(old, link), bytes.len() + 1).as_ref() == Some(&**bytes));
+                // A file of that name that is another picture is not the one that the document shows.
+                if known.is_none_or(|taken| there(taken.bytes.as_ref().filter(|_| !put))) {
+                    let name = led(link, old, dir);
+                    if name != from { out.names.insert(id, name.clone()); out.album.insert(from.into(), Taken { name, bytes: known.and_then(|taken| taken.bytes.clone()), brought: only }); }
+                    continue;
+                }
+            }
+            let bytes = known.and_then(|taken| taken.bytes.clone()).or_else(|| archive.as_ref()?.read(from).ok().flatten().map(Rc::new));
+            let Some((bytes, kind)) = bytes.and_then(|bytes| { let kind = kind(&bytes)?; Some((bytes, kind)) }).filter(|(bytes, _)| bytes.len() <= LARGEST.min(room)) else { out.lost += 1; continue };
+            room -= bytes.len();
+            // The next name if there is another file of that one.
+            let (name, there) = loop {
+                let name = named(from, &folder, kind.end, &mut taken);
+                match load(&path::resolve(dir, &name), bytes.len() + 1) { None => break (name, false), Some(other) if other == *bytes => break (name, true), _ => {} }
+            };
+            out.names.insert(id, name.clone());
+            out.album.insert(from.into(), Taken { name: name.clone(), bytes: (!inside).then(|| bytes.clone()), brought: only });
+            if !there { out.parts.push(Part { name, kind, bytes }); }
+        }
+        out
+    }
     /// Those of a document that is saved. `folder`: where a file of this kind has them; `there`: the names it has already; `own`:
     /// whether the file has a picture as this thing says.
     pub fn of(document: &Document, to: Format, folder: &str, there: &BTreeSet<String>, own: &dyn Fn(Id, &str) -> bool, load: Load) -> Pictures {
         let source = &document.source;
         let ours = source.format == to;
         let mut out = Pictures::default();
-        let shown: BTreeMap<Id, &str> = document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter_map(|run| match document.get(run.look.object) { Some(Thing::Image { from, .. }) => Some((run.look.object, from.as_str())), _ => None }).collect();
+        let shown = shown(document);
         // No picture gets the address of another one.
         let mut taken: BTreeSet<String> = there.iter().map(|name| name.to_ascii_lowercase()).chain(shown.values().map(|from| from.to_ascii_lowercase())).collect();
         let archive = if source.package.is_empty() || ours { None } else { Files::open(&source.package, LARGEST, "").ok() };
@@ -190,7 +297,7 @@ impl Pictures {
                 None => load(from, HEAD).filter(|head| kind(head).is_some_and(|kind| kind.fits(to))).and_then(|_| load(from, LARGEST + 1)).map(Rc::new),
             };
             let Some(kind) = got.as_ref().and_then(|bytes| kind(bytes)).filter(|kind| kind.fits(to) && got.as_ref().is_some_and(|bytes| bytes.len() <= LARGEST.min(room))) else {
-                if inside { out.lost += 1; } else if !away(from) { out.outside += 1; }
+                if inside || known.is_some_and(|taken| taken.brought) { out.lost += 1; } else if !away(from) { out.outside += 1; }
                 continue;
             };
             if !inside && known.is_none() { got = got.map(|bytes| turned(&bytes).map_or(bytes, Rc::new)); }
@@ -200,7 +307,7 @@ impl Pictures {
             if let Some(size) = size(&bytes) { out.sizes.insert(name.clone(), size); }
             out.names.insert(id, name.clone());
             met.insert(from, Some(name.clone()));
-            out.album.insert(from.into(), Taken { name: name.clone(), bytes: (!inside).then(|| bytes.clone()) });
+            out.album.insert(from.into(), Taken { name: name.clone(), bytes: (!inside).then(|| bytes.clone()), brought: known.is_some_and(|taken| taken.brought) });
             out.parts.push(Part { name, kind, bytes });
         }
         out

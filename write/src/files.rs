@@ -2,7 +2,7 @@
 //! kind does not hold. No system calls: tested on the host by tests/write_screen_host.rs.
 use crate::doc::*;
 use crate::editing::{weight, ROOM};
-use crate::pictures::{Album, Load, ROOMLESS};
+use crate::pictures::{Album, Load, Part, Pictures, ROOMLESS};
 use crate::{blocks, docx, odt, office, writing};
 use alloc::format;
 use alloc::string::String;
@@ -81,7 +81,7 @@ pub fn in_words(left: &Left) -> Vec<String> { left.iter().map(|(what, count)| if
 
 /// A document as a file of one kind.
 #[derive(Default)]
-pub struct Written { pub bytes: Vec<u8>, /** What the file has not of it. */ pub left: Left, /** The first paragraph that would be read otherwise. */ pub lost: Option<usize>, /** The pictures it has in it that its document came without. */ pub album: Album, /** How many stay beside it. */ pub outside: usize }
+pub struct Written { pub bytes: Vec<u8>, /** What the file has not of it. */ pub left: Left, /** The first paragraph that would be read otherwise. */ pub lost: Option<usize>, /** The pictures it has in it that its document came without. */ pub album: Album, /** How many stay beside it. */ pub outside: usize, /** Pictures that get files beside it. */ pub beside: Vec<Part> }
 
 /// `load`: gives the pictures beside the document.
 pub fn written(document: &Document, format: Format, when: When, load: Load) -> Result<Written, &'static str> {
@@ -90,19 +90,33 @@ pub fn written(document: &Document, format: Format, when: When, load: Load) -> R
         Format::Odt | Format::Docx => {
             let office::Written { bytes, mut left, lost, album, outside, gone } = if format == Format::Odt { odt::write(document, when, load)? } else { docx::write(document, when, load)? };
             // What came out of another file that is not at hand.
-            if document.source.format != format { left.extend(unsaid(document, gone)); }
-            Ok(Written { bytes, left, lost, album, outside })
+            if document.source.format != format { left.extend(unsaid(document)); }
+            if gone > 0 { left.push((String::from(GONE), gone)); }
+            Ok(Written { bytes, left, lost, album, outside, ..Written::default() })
         }
-        Format::Markdown => {
-            let writing::Written { text, lost } = writing::write(document);
-            // What has no words there is gone, and the numbers after it are others.
-            let lost = lost.map(|nth| document.paragraphs.iter().enumerate().filter(|(_, p)| !document.unsaid(p)).nth(nth).map_or(0, |(nth, _)| nth));
-            let mut left = unsaid(document, inside(document));
-            if text.len() > LIMIT { leave(&mut left, office::LONG); }
-            Ok(Written { bytes: text.into_bytes(), left, lost, ..Written::default() })
-        }
+        Format::Markdown => Ok(marked(document, Pictures::without(inside(document)))),
     }
 }
+
+/// A document as a Markdown text, with its pictures where they are then ([`Pictures::beside`]).
+pub fn marked(document: &Document, pictures: Pictures) -> Written {
+    let Pictures { names, parts: beside, album, lost: gone, .. } = pictures;
+    let mut other = None;
+    if !names.is_empty() {
+        let mut led = document.clone();
+        for paragraph in &mut led.paragraphs { if paragraph.rich.runs.iter().any(|run| names.contains_key(&run.look.object)) { paragraph.origin = None; } }
+        for (id, name) in names { if let Some(Thing::Image { from, .. }) = led.things.get_mut(id as usize - 1) { *from = name; } }
+        other = Some(led);
+    }
+    let writing::Written { text, lost } = writing::write(other.as_ref().unwrap_or(document));
+    // What has no words there is gone, and the numbers after it are others.
+    let lost = lost.map(|nth| document.paragraphs.iter().enumerate().filter(|(_, p)| !document.unsaid(p)).nth(nth).map_or(0, |(nth, _)| nth));
+    let mut left = unsaid(document);
+    if gone > 0 { left.push((String::from(GONE), gone)); }
+    if text.len() > LIMIT { leave(&mut left, office::LONG); }
+    Written { bytes: text.into_bytes(), left, lost, album, beside, ..Written::default() }
+}
+const GONE: &str = "pictures that are inside of the document";
 
 // It is written, and read again to be compared, only where there is the memory for all of that: a program that runs out of it
 // ends, and the document with it.
@@ -118,11 +132,10 @@ fn inside(document: &Document) -> usize {
     document.paragraphs.iter().flat_map(|p| &p.rich.runs).filter(|run| matches!(document.get(run.look.object), Some(Thing::Image { from, .. }) if files.has(from))).count()
 }
 
-/// What another kind of file has not of a document; `pictures`: how many it cannot have.
-fn unsaid(document: &Document, pictures: usize) -> Left {
+/// What another kind of file has not of a document.
+fn unsaid(document: &Document) -> Left {
     let format = document.source.format;
     let mut left = if format != Format::Markdown { document.source.beside.clone() } else { Left::new() };
-    if pictures > 0 { left.push((String::from("pictures that are inside of the file"), pictures)); }
     for run in document.paragraphs.iter().flat_map(|p| &p.rich.runs) {
         let what = match document.get(run.look.object) {
             Some(Thing::Kept(kept)) => match named(kept, format) { Some(what) => what, None => continue },

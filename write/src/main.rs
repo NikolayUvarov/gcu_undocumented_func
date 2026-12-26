@@ -57,6 +57,11 @@ fn load(path: &str, seen: Seen) -> Result<Opened, String> {
 
 fn save(path: &str, screen: &mut Screen) -> Result<usize, String> {
     let mut bytes = 0;
+    for (path, picture) in screen.beside() {
+        if let Err(error) = fs::mkdir(mind::chooser::parent(&path)) { if error != fs::Error::Exists { return Err(format!("the pictures' directory: {}", describe(error))); } }
+        staged::write(&path, |file| file.write(picture).map(drop)).map_err(|why| format!("{path}: {why}"))?;
+        mind::println!("[WRITE] PICTURE {} BYTES TO {}", picture.len(), path);
+    }
     staged::replace(path, |file| screen.write(&mut |part| file.write(part).map(drop).map_err(describe)).map(|written| bytes = written)).map_err(|(why, _)| why)?;
     Ok(bytes)
 }
