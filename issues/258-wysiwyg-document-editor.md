@@ -68,7 +68,8 @@
 | [258-APP-0343](../issues-done/258-APP-0343-pdf-with-the-fonts-in-it.done) | a document as pages, and PDF with its fonts in it | done (2026-12-26) |
 | [258-APP-0344](../issues-done/258-APP-0344-the-pages-on-the-screen.done) | the graphical view: the PDF's pages on the screen, edited there, with sizes and pictures drawn larger (no rulers: there are no indents to move) | done (2026-12-26) |
 | [258-APP-0345](../issues-done/258-APP-0345-spelling-in-write.done) | spelling, with `edit`'s dictionaries, marked in the text and on the pages | done (2026-12-26) |
-| — | comments, tracked changes | next |
+| [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done) | comments with answers, beside the text and the pages, in all three kinds of files | done (2026-12-26) |
+| 258-APP-0347 | tracked changes: seen, accepted or rejected, and made while editing | next |
 
 ## Acceptance criteria
 

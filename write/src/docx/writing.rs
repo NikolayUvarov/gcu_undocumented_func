@@ -5,10 +5,11 @@ use super::blank;
 use super::package::{packed, program, spaces, Leads, Texts};
 use super::reading::{image, noted, parsed};
 use super::styles::{inside, marker, Dress, Family, Styles};
-use super::{numbering, Around, Size};
+use super::{numbering, remarks, Around, Size};
+use crate::comments::{gathered, COMMENT};
 use crate::doc::*;
 use crate::office::xml::{added, children, closing, escape, escaped, find, first, ordered, spaced};
-use crate::office::{among, fitted, heads, spoken, Fitted, Written, BOXES, LARGEST, LONG};
+use crate::office::{among, fitted_beside, heads, spoken, Fitted, Written, BOXES, LARGEST, LONG};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -70,20 +71,27 @@ struct Want {
 enum Place { Body, Cell, Note }
 
 pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, size: Size) -> Result<Written, &'static str> {
-    let mut fitted = fitted(document, Format::Docx);
     let ours = document.source.format == Format::Docx && !document.source.package.is_empty() && document.source.ahead.len() == 4;
     let old = if ours { Some(Files::open(&document.source.package, LARGEST, "the file it was read from is damaged")?) } else { None };
     let texts = match &old { Some(old) => Texts::beside(old, &document.source.text, [document.source.ahead[2].clone(), document.source.ahead[3].clone()])?, None => Texts::blank() };
     let around = texts.around();
+    let mut fitted = fitted_beside(document, Format::Docx, &around.comments);
     let mut leads = Leads::new(&around.relations, texts.strict);
     carried(&mut fitted, &around, &mut leads);
     let styles = Styles::with(&texts.styles, blank::STYLES);
+    // The comments, and the document as it is to be read again.
+    let sheets = [(Family::Paragraph, "annotation text"), (Family::Words, "annotation reference")].map(|(family, name)| (family, styles.named(family, name).map_or(String::new(), String::from)));
+    let marks: BTreeSet<&str> = document.source.marks.iter().filter(|_| ours).map(|mark| mark.name.as_str()).collect();
+    let remarks = remarks::written(&texts.remarks, &fitted.told, &marks, &[sheets[0].1.clone(), sheets[1].1.clone()], texts.strict, &document.source.text);
+    let sheets: BTreeSet<(Family, String)> = sheets.into_iter().filter(|sheet| remarks.comments != texts.remarks.comments && styles.offers.contains_key(sheet)).collect();
+    let own = (!fitted.told.is_empty()).then(|| fitted.wanted());
+    let wanted = own.as_ref().unwrap_or(&fitted.document);
     let mut groups = groups(&fitted, ours);
     // The lists whose numbers are said anew.
     let mut fresh: BTreeSet<Id> = BTreeSet::new();
     let (mut tries, mut before) = (0, None);
     let (content, parts, leads, styled, numbered, lost) = loop {
-        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), size, fresh: &fresh, part: 0, way: Way::Kept, out: String::new(), needed: BTreeSet::new(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0 };
+        let mut writer = Writer { document, texts: &texts, of: &fitted, styles: &styles, numbers: around.numbers.clone(), leads: leads.clone(), size, fresh: &fresh, marks: &marks, part: 0, way: Way::Kept, out: String::new(), needed: sheets.clone(), schemes: BTreeMap::new(), bullets: BTreeMap::new(), nums: BTreeMap::new(), scheme: String::new(), num: String::new(), lefts: BTreeMap::new(), noted: BTreeMap::new(), taken: BTreeSet::new(), frames: BTreeMap::new(), looks: BTreeMap::new(), pictures: 0 };
         // A text nobody changed is the file's own as a whole.
         let same = ours && groups.iter().all(|group| group.way == Way::Raw) && {
             // Notes stand in the document in the order of their signs.
@@ -93,10 +101,10 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, size: Si
         };
         let (content, parts) = if same { (document.source.text.clone(), texts.parts.clone()) } else { writer.whole(&groups) };
         let (styled, numbered) = (writer.styled(), writer.numbered());
-        let now = Around { styles: Styles::read(&styled), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: around.comments.clone() };
-        let again = parsed(content, &parts, &now);
+        let now = Around { styles: Styles::read(&styled), numbers: numbering::read(&numbered), relations: writer.leads.all.clone(), comments: remarks::names(&remarks) };
+        let again = parsed(content, &parts, &now).map(|mut again| { gathered(&mut again, remarks::told(&remarks), |_, kept| remarks::sign(kept)); again });
         let leads = writer.leads;
-        let unlike = match &again { Ok(again) => fitted.document.unlike(again), Err(_) => alloc::vec![usize::MAX] };
+        let unlike = match &again { Ok(again) => wanted.unlike(again), Err(_) => alloc::vec![usize::MAX] };
         let content = again.map(|again| again.source.text);
         let Some(&at) = unlike.first() else { break (content?, parts, leads, styled, numbered, None) };
         if tries > TRIES + 1 { break (content?, parts, leads, styled, numbered, Some(at)); }
@@ -126,7 +134,7 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>, size: Si
     }
     // Where that paragraph is in the document itself, which has its notes elsewhere.
     let lost = lost.map(|at| { let words = fitted.document.paragraphs.get(at).map_or("", |p| p.text()); document.paragraphs.iter().position(|p| p.text() == words).unwrap_or(0) });
-    Ok(Written { bytes: packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &leads, when)?, left, lost })
+    Ok(Written { bytes: packed(old.as_ref(), &texts, &content, &parts, &styled, &numbered, &remarks, &leads, when)?, left, lost })
 }
 
 /// The group a paragraph is in is written in another way, or the numbers of its lists are said anew; false: neither can be.
@@ -202,6 +210,8 @@ struct Writer<'a> {
     leads: Leads,
     size: Size<'a>,
     fresh: &'a BTreeSet<Id>,
+    /// The names of the comments the file has signs of.
+    marks: &'a BTreeSet<&'a str>,
     part: usize,
     way: Way,
     out: String,
@@ -226,6 +236,24 @@ struct Writer<'a> {
 
 /// What a run says of its words, in an element of its own.
 fn around(name: &str, inside: &str) -> String { if inside.is_empty() { String::new() } else { format!("<{name}>{inside}</{name}>") } }
+
+/// Words, with what stands for some of them.
+pub fn say(out: &mut String, text: &str) {
+    let special = |c: char| matches!(c, '\t' | HARD | '\u{2011}' | '\u{AD}');
+    let mut left = text;
+    while let Some(c) = left.chars().next() {
+        if special(c) {
+            out.push_str(match c { '\t' => "<w:tab/>", HARD => "<w:br/>", '\u{2011}' => "<w:noBreakHyphen/>", _ => "<w:softHyphen/>" });
+            left = &left[c.len_utf8()..];
+            continue;
+        }
+        let (words, rest) = left.split_at(left.find(special).unwrap_or(left.len()));
+        out.push_str(if words.starts_with(' ') || words.ends_with(' ') { "<w:t xml:space=\"preserve\">" } else { "<w:t>" });
+        escape(words, out);
+        out.push_str("</w:t>");
+        left = rest;
+    }
+}
 
 impl<'a> Writer<'a> {
     fn paragraph(&self, at: usize) -> &'a Paragraph { &self.of.document.paragraphs[at] }
@@ -375,7 +403,7 @@ impl<'a> Writer<'a> {
         if let Some(Item { ticked: Some(ticked), .. }) = mine.last() { if begins && spoken(here, depth + mine.len() - 1) { let _ = write!(self.out, "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>", if *ticked { BOXES[1] } else { BOXES[0] }); } }
         if code {
             let text = here.rich.text.as_str();
-            if !text.is_empty() { self.out.push_str("<w:r>"); for (nth, line) in text.split('\n').enumerate() { if nth > 0 { self.out.push_str("<w:br/>"); } self.say(line); } self.out.push_str("</w:r>"); }
+            if !text.is_empty() { self.out.push_str("<w:r>"); for (nth, line) in text.split('\n').enumerate() { if nth > 0 { self.out.push_str("<w:br/>"); } say(&mut self.out, line); } self.out.push_str("</w:r>"); }
         } else { self.rich(&here.rich); }
         self.out.push_str("</w:p>");
     }
@@ -646,20 +674,20 @@ impl<'a> Writer<'a> {
             let along = open.iter().zip(&around).take_while(|(a, b)| a == b).count();
             for (_, end) in open.drain(along..).rev() { self.out.push_str(&end); }
             for step in around.drain(along..) { self.out.push_str(&step.0); open.push(step); }
-            let from = self.out.len();
+            let mut from = self.out.len();
             if look.object != 0 { for _ in rich.text[range].chars() { self.object(&look, raw, new); } }
             else {
                 let own = self.looked(raw, &look, new);
                 self.out.push_str("<w:r>");
                 self.out.push_str(&self::around("w:rPr", &own));
-                self.say(&rich.text[range]);
+                say(&mut self.out, &rich.text[range]);
                 self.out.push_str("</w:r>");
             }
             // The two are one run, else LibreOffice gives the note a number too.
             if let Some(before) = signed.take().filter(|before| before.end == from) {
                 let run = &self.out[before.clone()];
                 let head = run.find("</w:rPr>").filter(|_| run.starts_with("<w:r><w:rPr>")).map_or(5, |at| at + 8);
-                if self.out[from..].starts_with(&run[..head]) && (head > 5 || !self.out[from..].starts_with("<w:r><w:rPr")) { self.out.replace_range(from - 6..from + head, ""); }
+                if self.out[from..].starts_with(&run[..head]) && (head > 5 || !self.out[from..].starts_with("<w:r><w:rPr")) { from -= 6; self.out.replace_range(from..from + 6 + head, ""); }
             }
             if self.out[from..].contains(" w:customMarkFollows=") { signed = Some(from..self.out.len()); }
         }
@@ -692,29 +720,18 @@ impl<'a> Writer<'a> {
     }
 
     // The characters of a run.
-    fn say(&mut self, text: &str) {
-        let special = |c: char| matches!(c, '\t' | HARD | '\u{2011}' | '\u{AD}');
-        let mut left = text;
-        while let Some(c) = left.chars().next() {
-            if special(c) {
-                self.out.push_str(match c { '\t' => "<w:tab/>", HARD => "<w:br/>", '\u{2011}' => "<w:noBreakHyphen/>", _ => "<w:softHyphen/>" });
-                left = &left[c.len_utf8()..];
-                continue;
-            }
-            let (words, rest) = left.split_at(left.find(special).unwrap_or(left.len()));
-            self.out.push_str(if words.starts_with(' ') || words.ends_with(' ') { "<w:t xml:space=\"preserve\">" } else { "<w:t>" });
-            escape(words, &mut self.out);
-            self.out.push_str("</w:t>");
-            left = rest;
-        }
-    }
-
     fn object(&mut self, look: &Look, raw: &str, link: bool) {
         let of = self.of;
         let original = of.document.originals.get(&look.object).map(String::as_str);
         let inner = match of.document.get(look.object) {
             Some(Thing::Kept(kept)) if kept.what == "section" => return,
             Some(Thing::Kept(kept)) if among(&kept.file) => { self.out.push_str(&kept.file); return; }
+            // The sign of a new comment has the look of such signs.
+            Some(Thing::Kept(kept)) if kept.what == COMMENT && !raw.contains("<w:rStyle ") && (self.way == Way::Strict || !remarks::sign(kept).is_some_and(|(name, _)| self.marks.contains(name.as_str()))) => {
+                let id = self.need(Family::Words, "annotation reference");
+                self.out.extend(["<w:r><w:rPr><w:rStyle w:val=\"", &escaped(&id), "\"/></w:rPr>", &kept.file, "</w:r>"]);
+                return;
+            }
             Some(Thing::Kept(kept)) => kept.file.clone(),
             Some(image @ Thing::Image { .. }) => self.picture(look.object, image, original),
             Some(Thing::Note(_)) => {
@@ -769,7 +786,7 @@ impl<'a> Writer<'a> {
         self.out.push_str(&sign);
         // A space after the sign is no part of the words.
         let gap = if gap.is_empty() && here.rich.text.starts_with([' ', '\t']) { " " } else { gap };
-        if !gap.is_empty() { self.out.push_str("<w:r>"); self.say(gap); self.out.push_str("</w:r>"); }
+        if !gap.is_empty() { self.out.push_str("<w:r>"); say(&mut self.out, gap); self.out.push_str("</w:r>"); }
     }
 
     // --- Pictures ---

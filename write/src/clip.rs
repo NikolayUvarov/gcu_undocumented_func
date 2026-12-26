@@ -1,5 +1,6 @@
 //! What is copied and put in elsewhere, links and pictures (258-APP-0339). A copy is a document of its own, so that it can be
 //! put into another one; the system's clipboard gets its words.
+use crate::comments::{spot, standing};
 use crate::containers::{adopted, List};
 use crate::doc::*;
 use crate::editing::{fixed, weight, Done, Editor, Place, Selected, ROOM};
@@ -39,7 +40,7 @@ pub fn words(document: &Document, paragraph: &Paragraph) -> String {
             Some(Thing::Image { words, .. }) => out.push_str(words),
             Some(Thing::Note(name)) => out += &format!("[{name}]"),
             Some(Thing::Kept(kept)) if kept.stands == Stands::Words => out.push_str(&kept.words),
-            Some(Thing::Tag(_) | Thing::Kept(_)) => {}
+            Some(Thing::Tag(_) | Thing::Kept(_) | Thing::Spot(_)) => {}
             _ => out.extend(paragraph.rich.text[range].chars().map(|c| match c { HARD => '\n', SOFT => ' ', c => c })),
         }
     }
@@ -54,7 +55,7 @@ pub fn from_text(text: &str) -> Document {
 }
 
 impl Editor {
-    /// What is selected, as a document of its own.
+    /// What is selected, as a document of its own, with the comments it has whole.
     pub fn taken(&self) -> Option<Document> {
         let (from, to) = self.selection()?;
         let mut paragraphs = self.document.paragraphs[from.paragraph..=to.paragraph].to_vec();
@@ -70,7 +71,8 @@ impl Editor {
             if one && (part || !(fixed(paragraph) || paragraph.kind == Kind::Code)) { *paragraph = Paragraph { rich: core::mem::take(&mut paragraph.rich), ..Paragraph::default() }; }
             if part && fixed(paragraph) { *paragraph = Paragraph { rich: Rich::plain(&paragraph.rich.text), within: core::mem::take(&mut paragraph.within), ..Paragraph::default() }; }
         }
-        Some(Document { paragraphs: filled(paragraphs, 0), things: self.document.things.clone(), last: self.document.last, containers: self.document.containers.clone(), originals: self.document.originals.clone(), ..Document::default() })
+        let whole = standing(&self.document).into_iter().filter(|(_, extent)| from <= extent.from && extent.to <= to).filter_map(|(id, _)| Some((id, self.document.comments.get(&id)?.clone()))).collect();
+        Some(Document { paragraphs: filled(paragraphs, 0), comments: whole, things: self.document.things.clone(), last: self.document.last, containers: self.document.containers.clone(), originals: self.document.originals.clone(), ..Document::default() })
     }
 
     /// A copy put in at the cursor, in the place of what is selected.
@@ -91,6 +93,13 @@ impl Editor {
             let mut rich = Rich::default();
             for (range, look) in paragraph.rich.spans() {
                 let mut look = look;
+                // Its comments are others now; those that it has not whole stay where they are.
+                let said: Vec<Id> = clip.said(look.said).iter().filter(|id| clip.comments.contains_key(id)).map(|id| *ids.entry(*id).or_insert_with(|| self.document.number())).collect();
+                look.said = self.document.say(said);
+                if let Some(id) = spot(clip, look.object) {
+                    if let Some(&id) = ids.get(&id).filter(|_| clip.comments.contains_key(&id)) { let object = self.document.thing(Thing::Spot(id)); rich.push(&paragraph.rich.text[range], Look { object, said: look.said, ..Look::default() }); }
+                    continue;
+                }
                 for id in [&mut look.link, &mut look.object, &mut look.face] {
                     let Some(thing) = clip.get(*id) else { *id = 0; continue };
                     let document = &mut self.document;
@@ -114,7 +123,10 @@ impl Editor {
                 match frame { Frame::Quote(id) => *id = number(*id), Frame::Item(item) => (item.list, item.item) = (number(item.list), number(item.item)), Frame::Cell(cell) => cell.table = number(cell.table), Frame::Note(_) => {} }
             }
         }
-        for (old, new) in ids { if let Some(said) = clip.containers.get(&old) { self.document.containers.insert(new, said.clone()); } }
+        for (old, new) in ids {
+            if let Some(said) = clip.containers.get(&old) { self.document.containers.insert(new, said.clone()); }
+            if let Some(comment) = clip.comments.get(&old) { let said = comment.said.iter().map(|one| Remark::new(&one.who, &one.when, &one.words)).collect(); self.document.comments.insert(new, Comment { said, done: comment.done }); }
+        }
         paragraphs
     }
 
@@ -123,6 +135,9 @@ impl Editor {
         let here = self.here().clone();
         let bare = |p: &Paragraph| p.within.is_empty() && p.kind == Kind::Body && p.align == Align::Own && !p.page;
         if fixed(&here) { return Err("This is kept as the file has it"); }
+        // What is put in the midst of a comment's words is one of them.
+        let around = self.document.around(self.selected.cursor);
+        for paragraph in by.iter_mut().filter(|p| !p.raw() && !fixed(p)) { self.document.said_too(&mut paragraph.rich, &around); }
         if here.kind == Kind::Code {
             let clip = Document { paragraphs: by, things: self.document.things.clone(), ..Document::default() };
             let text = plain(&clip);

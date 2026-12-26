@@ -32,6 +32,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/clip.rs"]
 mod clip;
+#[path = "../write/src/comments.rs"]
+mod comments;
 #[path = "../write/src/containers.rs"]
 mod containers;
 #[path = "../write/src/doc.rs"]
@@ -99,11 +101,12 @@ fn a_file_of_libreoffice_is_read() {
     let bytes = std::fs::read(SAMPLE).unwrap();
     let document = opened(&bytes).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
-    assert!(kept("place", "") && kept("change", "") && kept("comment", "A: Is it?") && kept("frame", "In a frame") && kept("section", "Columns") && kept("field", "1/2/26"));
+    assert!(kept("place", "") && kept("change", "") && kept("frame", "In a frame") && kept("section", "Columns") && kept("field", "1/2/26"));
     assert_eq!(document.source.beside, [("tracked changes".to_string(), 1), ("headers and footers of pages".into(), 1), ("paragraphs with fonts, sizes or margins of their own".into(), 1)]);
     assert!(document.source.fragile.is_empty());
     // What only such files have is left out, for the rest to be looked at.
-    let plain = document.loosened(false);
+    assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);
+    let plain = bare(document.loosened(false));
     let lines: Vec<String> = all(&plain).into_iter().enumerate().filter(|(nth, _)| !matches!(nth, 1..=3)).map(|(_, line)| line).collect();
     assert_eq!(lines, [
         "Title Own page false [] \"A sample\"",
@@ -299,6 +302,64 @@ fn a_large_one() {
     timed("one word more", begun);
 }
 
+const ANN: &str = "<office:annotation office:name=\"a\" loext:resolved=\"false\"><dc:creator>Ann</dc:creator><dc:date>2026-01-02T03:04:05.120000000</dc:date><meta:creator-initials>A</meta:creator-initials><text:p>Is <text:span text:style-name=\"T1\">it</text:span>?</text:p><text:list><text:list-item><text:p>Really <text:s text:c=\"2\"/>&amp; so</text:p></text:list-item></text:list></office:annotation>";
+const BOB: &str = "<office:annotation office:name=\"b\" loext:parent-name=\"a\" loext:resolved=\"false\"><dc:creator>Bob</dc:creator><dc:date>2026-01-03T03:04:05</dc:date><text:p>Yes</text:p></office:annotation>";
+const CARL: &str = "<office:annotation><dc:date>0000-00-00T00:00:00</dc:date><text:p/></office:annotation>";
+/// The words of a file with a comment that has an answer, and with one at a place.
+fn discussed(body: &str) -> Vec<u8> {
+    let bytes = holding(body);
+    let content = part(&bytes, "content.xml").replacen("<office:document-content ", "<office:document-content xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" ", 1);
+    with(&bytes, &[("content.xml", &content)])
+}
+
+#[test]
+fn what_is_said_of_a_file_changes_only_there() {
+    // LibreOffice has the last one that begins first.
+    let bytes = discussed(&["<text:p text:style-name=\"Text_20_body\">One ", BOB, ANN, "two<office:annotation-end office:name=\"a\"/><office:annotation-end office:name=\"b\"/><office:annotation-end office:name=\"none\"/> three</text:p><text:p text:style-name=\"Text_20_body\">Fo", CARL, "ur</text:p>"].concat());
+    let document = opened(&bytes).unwrap();
+    let (first, second) = ("\"two\" [Ann 2026-01-02T03:04:05 \"Is it?\\nReally   & so\"][Bob 2026-01-03T03:04:05 \"Yes\"]", "\"\u{fffc}\" [  \"\"]");
+    assert_eq!(talks(&document), [first, second]);
+    let old = part(&bytes, "content.xml");
+    assert_eq!(part(&kept(&document).unwrap(), "content.xml"), old);
+    // An end without a beginning goes with the first change of its paragraph.
+    let old = old.replace("<office:annotation-end office:name=\"none\"/>", "");
+    let (id, other, eve) = (*document.comments.keys().next().unwrap(), *document.comments.keys().last().unwrap(), Remark::new("Eve", "2026-12-26T10:00:00", " No\nnever  so"));
+    let done = |change: &dyn Fn(&mut Editor)| -> (String, Vec<String>) { let mut editor = Editor::new(document.clone()); change(&mut editor); let now = kept(&editor.document).unwrap(); let again = odt::read(&now).unwrap(); assert_eq!(talks(&again), talks(&editor.document)); (part(&now, "content.xml"), talks(&again)) };
+    // Settled: that is said of each of them, and nothing else.
+    let (text, _) = done(&|editor| editor.settle(id, true).unwrap());
+    assert_eq!(text, old.replace("loext:resolved=\"false\"", "loext:resolved=\"true\""));
+    // Answered, after the answer that is there.
+    let new = "<office:annotation xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:name=\"comment1\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" loext:parent-name=\"a\"><dc:creator>Eve</dc:creator><dc:date>2026-12-26T10:00:00</dc:date><text:p><text:s/>No</text:p><text:p>never <text:s/>so</text:p></office:annotation>";
+    let (text, said) = done(&|editor| editor.answer(id, eve.clone()).unwrap());
+    assert_eq!(text, old.replace(ANN, &[ANN, new].concat()).replace("<office:annotation-end office:name=\"b\"/>", "<office:annotation-end office:name=\"b\"/><office:annotation-end office:name=\"comment1\"/>"));
+    assert_eq!(said, [&first.replace("\"Yes\"]", "\"Yes\"][Eve 2026-12-26T10:00:00 \" No\\nnever  so\"]"), second]);
+    // Other words, and an answer to one that had no name.
+    let (text, _) = done(&|editor| editor.reword(id, 1, "Yes!", "2026-12-26T10:00:00").unwrap());
+    assert!(text.contains(ANN) && text.contains(CARL) && !text.contains(BOB) && text.contains("office:name=\"b\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" loext:parent-name=\"a\"><dc:creator>Bob</dc:creator>"), "{text}");
+    let (text, _) = done(&|editor| editor.answer(other, eve.clone()).unwrap());
+    assert!(text.contains(ANN) && text.contains(BOB) && text.contains(&["Fo", &CARL.replace("<office:annotation>", "<office:annotation office:name=\"comment1\">"), &new.replace("comment1", "comment2").replace("\"a\"", "\"comment1\""), "ur"].concat()), "{text}");
+    // Taken out, and all of them.
+    let (text, said) = done(&|editor| assert_eq!(editor.uncomment(Some(id)), 1));
+    assert!(!text.contains("Ann") && !text.contains("Bob") && !text.contains("annotation-end") && text.contains(CARL), "{text}");
+    assert_eq!(said, [second]);
+    let (text, _) = done(&|editor| assert_eq!(editor.uncomment(None), 2));
+    assert!(!text.contains("office:annotation"), "{text}");
+}
+
+/// Over blocks and cells, in a note, and names that two of them have.
+#[test]
+fn comments_stand_where_they_stood() {
+    let one = |body: &str| { let document = opened(&discussed(body)).unwrap(); let same = odt::write(&document, None).unwrap(); assert!(same.lost.is_none()); assert_eq!(part(&same.bytes, "content.xml"), document.source.text); let mut anew = document.clone(); for p in &mut anew.paragraphs { p.origin = None; } let anew = odt::write(&anew, None).unwrap(); assert!(anew.lost.is_none()); assert_eq!(talks(&odt::read(&anew.bytes).unwrap()), talks(&document)); talks(&document) };
+    let said = "[Ann 2026-01-02T03:04:05 \"Is it?\\nReally   & so\"]";
+    let end = "<office:annotation-end office:name=\"a\"/>";
+    assert_eq!(one(&["<text:p>a", ANN, "b</text:p><text:p>c</text:p><text:p>d", end, "e</text:p>"].concat()), [format!("\"b/c/d\" {said}")]);
+    assert_eq!(one(&["<table:table><table:table-column table:number-columns-repeated=\"2\"/><table:table-row><table:table-cell><text:p>", ANN, "a</text:p></table:table-cell><table:table-cell><text:p>b", end, "</text:p></table:table-cell></table:table-row></table:table>"].concat()), [format!("\"a/b\" {said}")]);
+    assert_eq!(one(&["<text:p>a<text:note text:id=\"n\" text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body><text:p>In ", ANN, "it", end, "</text:p></text:note-body></text:note></text:p>"].concat()), [format!("\"it\" {said}")]);
+    let place = format!("\"\u{fffc}\" {said}");
+    assert_eq!(one(&["<text:p>a", ANN, "b", ANN, "c</text:p>"].concat()), [place.clone(), place.clone()]);
+    assert_eq!(one(&["<text:p>a", ANN, end, "b</text:p>"].concat()), [place]);
+}
+
 #[test]
 fn any_document_is_written_and_read_again() {
     let mut bad = 0;
@@ -310,7 +371,7 @@ fn any_document_is_written_and_read_again() {
             if bad > 3 { continue; }
             let document = least(document, |document| odt::write(document, None).unwrap().lost.is_some());
             let written = odt::write(&document, None).unwrap();
-            let (wanted, nth) = (odt::fitted(&document).document, written.lost.unwrap());
+            let (wanted, nth) = (odt::fitted(&document).wanted(), written.lost.unwrap());
             let content = part(&written.bytes, "content.xml");
             println!("SEED {seed} paragraph {nth}\n{}\nWANT {:?}\nGOT  {:?}\n", &content[content.find("<office:text").unwrap()..], wanted.paragraphs.get(nth), odt::read(&written.bytes).unwrap().paragraphs.get(nth));
             continue;
@@ -330,12 +391,34 @@ fn any_document_is_written_and_read_again() {
     assert_eq!(bad, 0, "documents that lost something");
 }
 
+/// Every comment comes back, on the words it was on.
+#[test]
+fn comments_of_dice_come_back() {
+    let mut met = 0;
+    for seed in 1..=rounds(1200) {
+        let mut document = any(seed);
+        // A comment stays in the text or in the note it begins in.
+        comments::storied(&mut document, |_| false);
+        let written = odt::write(&document, None).unwrap();
+        let again = odt::read(&written.bytes).unwrap();
+        // Notes without a sign are left out, a second sign becomes a number, and that is told.
+        if written.left.iter().any(|(what, _)| what.contains("note")) { continue; }
+        // Without the signs of things and spaces, of which not all have a place there.
+        let [mut was, mut now] = [&document, &again].map(|document| talks(document).iter().map(|talk| talk.replace('\u{FFFC}', "").replace("\\n", " ").replace([' ', '/'], "")).collect::<Vec<_>>());
+        met += was.len();
+        was.sort();
+        now.sort();
+        assert_eq!(now, was, "seed {seed}\n{:?}\n{}\n{}", written.left, all(&document).join("\n"), all(&again).join("\n"));
+    }
+    assert!(met > 300 || rounds(1200) < 1200, "{met}");
+}
+
 /// What was changed is there, and the blocks nobody touched are the file's own; a section without its other end goes, of two signs of one note one, a program's text beside another says where it ends, and the second part of a list where it goes on.
 fn kept(document: &Document) -> Result<Vec<u8>, String> {
     let fitted = odt::fitted(document);
     let written = odt::write(document, None).map_err(String::from)?;
     let content = part(&written.bytes, "content.xml");
-    if let Some(nth) = written.lost { let other = odt::read(&written.bytes)?; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", fitted.document.paragraphs.len(), other.paragraphs.len(), said(&fitted.document, nth), said(&other, nth))); }
+    if let Some(nth) = written.lost { let wanted = fitted.wanted(); let other = odt::read(&written.bytes)?; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", wanted.paragraphs.len(), other.paragraphs.len(), said(&wanted, nth), said(&other, nth))); }
     let twice = fitted.left.iter().any(|(what, _)| what.starts_with("second signs"));
     for &block in fitted.intact.iter().filter(|_| !twice) { let bytes = &document.source.text[document.source.blocks[block].bytes.clone()]; if !content.contains(bytes) && !bytes.contains("\"Preformatted_20_Text\"") && !bytes.starts_with("<text:section") && !bytes.starts_with("<text:list") && !bytes.starts_with("</") { return Err(format!("block {block} is another one: {bytes}")); } }
     Ok(written.bytes)
@@ -381,9 +464,11 @@ fn files_are_left_as_they_were_and_written_anew() {
         let mut anew = document.clone();
         for paragraph in &mut anew.paragraphs { paragraph.origin = None; }
         let written = odt::write(&anew, None).unwrap();
+        let (was, now) = (talks(&document), talks(&odt::read(&written.bytes).unwrap()));
+        if was != now { println!("{path}: its comments\n  WANT {was:?}\n  GOT  {now:?}"); }
         let took = begun.elapsed().as_millis();
         if took > 2000 { println!("{path}: {took} ms"); }
-        match written.lost { None => good += 1, Some(nth) => { let (one, other) = (odt::fitted(&anew).document, odt::read(&written.bytes).unwrap()); println!("{path}: paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", one.paragraphs.len(), other.paragraphs.len(), said(&one, nth), said(&other, nth)); } }
+        match written.lost { None => good += 1, Some(nth) => { let (one, other) = (odt::fitted(&anew).wanted(), odt::read(&written.bytes).unwrap()); println!("{path}: paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", one.paragraphs.len(), other.paragraphs.len(), said(&one, nth), said(&other, nth)); } }
         if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/{all:04}_{}", path.rsplit('/').next().unwrap()), &written.bytes).unwrap(); }
     }
     for (kind, count) in kinds { println!("{count:6} {kind}"); }
@@ -417,7 +502,7 @@ fn against() {
         };
         // Without the places other programs put in, and styles.
         let plain = |mut document: Document| { for thing in &mut document.things { if let Thing::Image { from: to, .. } | Thing::Link { to, .. } = thing { *to = to.trim_start_matches("../a/").trim_start_matches("../").replace("%5C%3C&amp%3B", "\\<&amp;"); } } document.source = Source::default(); for p in &mut document.paragraphs { p.origin = None; } theirs(odt::fitted(&document.loosened(false)).document.loosened(false)) };
-        let (one, other) = (plain(odt::fitted(&read(a)).document), plain(read(b)));
+        let (one, other) = (plain(odt::fitted(&read(a)).wanted()), plain(read(b)));
         // Nor has it items that begin with a list, or columns that no cell has for itself.
         let first = |at: usize| (0..one.paragraphs[at].within.len()).any(|depth| matches!(one.paragraphs[at].within[depth..], [Frame::Item(_), Frame::Item(_), ..]) && (at == 0 || shared(&one.paragraphs[at - 1].within, &one.paragraphs[at].within) <= depth));
         if (0..one.paragraphs.len()).any(first) || one.paragraphs.iter().any(|p| p.within.iter().any(|frame| matches!(frame, Frame::Cell(cell) if cell.across > 1))) { continue; }

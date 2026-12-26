@@ -25,6 +25,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/clip.rs"]
 mod clip;
+#[path = "../write/src/comments.rs"]
+mod comments;
 #[path = "../write/src/containers.rs"]
 mod containers;
 #[path = "../write/src/doc.rs"]
@@ -128,7 +130,7 @@ fn tables_and_notes_are_read() {
     assert!(page.contains("<li id=\"note-1\"><p>Other.</p>\n</li>\n<li id=\"note-2\"><p>First.</p>\n<p>Its second.</p>"), "{page}");
 }
 
-const OWN: &str = "---\nwrite: 1\nauthor: A\n---\n\n{.title}\nReport\n\n{align=center page-break}\nIn the [middle]{.underline color=#c00000}, H[2]{.sub}O and [x]{background=#ffff00}[y]{.super}.\n\n![A lake](lake.jpg){width=50%}\n\n::: table\n::: row head\n::: cell align=center across=2\nBoth\n::: row\n::: cell down=2\n- one\n- two\n::: cell\nright\n::: row\n::: cell\nbelow\n:::\n\nEnd.\n";
+const OWN: &str = "---\nwrite: 2\nauthor: A\n---\n\n{.title}\nReport\n\n{align=center page-break}\nIn the [middle]{.underline color=#c00000}, H[2]{.sub}O and [x]{background=#ffff00}[y]{.super}.\n\n![A lake](lake.jpg){width=50%}\n\n::: table\n::: row head\n::: cell align=center across=2\nBoth\n::: row\n::: cell down=2\n- one\n- two\n::: cell\nright\n::: row\n::: cell\nbelow\n:::\n\nEnd.\n";
 
 #[test]
 fn a_file_of_our_own_says_more() {
@@ -159,7 +161,7 @@ fn a_file_of_our_own_says_more() {
 
 #[test]
 fn another_version_is_refused_by_its_number() {
-    assert_eq!(blocks::read("---\nwrite: 2\n---\n\na\n").err().as_deref(), Some("WRITTEN IN FORMAT 2; THIS PROGRAM READS FORMAT 1"));
+    for version in [1, 3] { assert_eq!(blocks::read(&format!("---\nwrite: {version}\n---\n\na\n")).err(), Some(format!("WRITTEN IN FORMAT {version}; THIS PROGRAM READS FORMAT 2"))); }
     // Not a head at all, or one that says nothing of us.
     for text in ["---\n\nwrite: 2\n---\n", "a\n\n---\nwrite: 2\n---\n", "---\ntitle: write\n---\na\n"] { assert!(!read(text).own, "{text:?}"); }
 }
@@ -170,13 +172,13 @@ fn a_document_that_needs_it_becomes_one_of_our_own() {
     document.paragraphs[1].rich.dress(0..3, |look| look.marks |= UNDERLINE);
     document.paragraphs[1].origin = None;
     let written = writing::write(&document);
-    assert_eq!((written.text.as_str(), written.lost), ("---\nwrite: 1\n---\n\nOne\n\n[a]: /u\n\n[Two]{.underline} [a](/u)\n", None));
+    assert_eq!((written.text.as_str(), written.lost), ("---\nwrite: 2\n---\n\nOne\n\n[a]: /u\n\n[Two]{.underline} [a](/u)\n", None));
     // What stood as text and would now mean something is written anew.
     let mut document = read("{.title}\nTop\n\n* a\n\nOne\n");
     document.paragraphs[2].align = Align::Right;
     document.paragraphs[2].origin = None;
     let written = writing::write(&document);
-    assert_eq!((written.text.as_str(), written.lost), ("---\nwrite: 1\n---\n\n\\{.title}\nTop\n\n- a\n\n{align=right}\nOne\n", None));
+    assert_eq!((written.text.as_str(), written.lost), ("---\nwrite: 2\n---\n\n\\{.title}\nTop\n\n- a\n\n{align=right}\nOne\n", None));
 }
 
 #[test]
@@ -219,6 +221,7 @@ fn any_document_is_written_and_read_again() {
         let notes: Vec<Id> = (0..dice.roll(3)).map(|nth| document.thing(Thing::Note(format!("n{nth}")))).collect();
         grown(&mut dice, &mut document, &[], own, &notes, 0);
         for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], own, &notes, 1); }
+        if own { commented(&mut dice, &mut document); }
         let written = writing::write(&document);
         if written.lost.is_some() {
             bad += 1;
@@ -242,7 +245,7 @@ fn any_text_is_read_and_left_as_it_was() {
     let mut bad = 0;
     for seed in 1..=rounds(2000) {
         let mut dice = Dice(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
-        let mut text = if seed % 3 == 0 { String::from("---\nwrite: 1\n---\n") } else { String::new() };
+        let mut text = if seed % 3 == 0 { String::from("---\nwrite: 2\n---\n") } else { String::new() };
         for _ in 0..dice.roll(12) {
             text.push_str(["", "", "> ", "- ", "  ", "    ", "1. ", "[^n]: ", "[a]: "][dice.roll(9)]);
             text.push_str(&words(&mut dice, 5));
@@ -271,7 +274,7 @@ fn any_text_is_read_and_left_as_it_was() {
 
 /// A text of our format with `¦` where the cursor is and `‹` where the selection began.
 fn editor(text: &str) -> Editor {
-    let mut document = read(&format!("---\nwrite: 1\n---\n{text}"));
+    let mut document = read(&format!("---\nwrite: 2\n---\n{text}"));
     let mut places = [None; 2];
     for (which, sign) in ["¦", "‹"].into_iter().enumerate() {
         for (nth, paragraph) in document.paragraphs.iter_mut().enumerate() {
@@ -302,7 +305,7 @@ fn seen(editor: &Editor) -> String {
         mark.push(sign, Look { object: 0, ..look });
         rich.replace(place.at..place.at, &mark);
     }
-    writing::piece(&document).trim_start_matches("---\nwrite: 1\n---\n\n").trim_end().to_string()
+    writing::piece(&document).trim_start_matches("---\nwrite: 2\n---\n\n").trim_end().to_string()
 }
 #[track_caller]
 fn turns(before: &str, what: impl FnOnce(&mut Editor) -> Done, after: &str) {
@@ -501,6 +504,7 @@ fn any_changes_leave_a_document_whole_and_are_taken_back() {
         let notes: Vec<Id> = (0..dice.roll(2)).map(|nth| document.thing(Thing::Note(format!("n{nth}")))).collect();
         if dice.roll(3) > 0 { grown(&mut dice, &mut document, &[], true, &notes, 0); }
         for &note in &notes { grown(&mut dice, &mut document, &[Frame::Note(note)], true, &notes, 1); }
+        if !document.paragraphs.is_empty() { commented(&mut dice, &mut document); }
         // As it is read, with where each paragraph stands in the file.
         let text = writing::write(&document).text;
         let mut one = Editor::new(read(&text));
@@ -537,16 +541,16 @@ fn comes_back(dice: &mut Dice, seed: u64, one: &Editor, text: &str) {
     let bytes = packed::pack(&one.document, one.selected.cursor);
     let back = || packed::unpack(&bytes).unwrap_or_else(|| panic!("seed {seed}: not read"));
     let (kept, cursor) = back();
-    assert_eq!((&kept.paragraphs, &kept.things, kept.own, kept.last, cursor), (&one.document.paragraphs, &one.document.things, one.document.own, one.document.last, one.selected.cursor), "seed {seed}");
+    assert_eq!((&kept.paragraphs, &kept.things, &kept.comments, kept.own, kept.last, cursor), (&one.document.paragraphs, &one.document.things, &one.document.comments, one.document.own, one.document.last, one.selected.cursor), "seed {seed}");
     let wanted = writing::write(&one.document).text;
     let mut same = Editor::new(read(text));
-    let was = same.document.paragraphs.clone();
+    let (was, said) = (same.document.paragraphs.clone(), same.document.comments.clone());
     same.restore(kept, cursor);
     assert_eq!((&same.document.paragraphs, writing::write(&same.document).text, same.selected.cursor), (&one.document.paragraphs, wanted, cursor), "seed {seed}");
-    assert_eq!(same.modified(), one.document.paragraphs != was);
+    assert_eq!(same.modified(), one.document.paragraphs != was || one.document.comments != said, "seed {seed}");
     same.undo(false);
     assert_eq!((&same.document.paragraphs, writing::write(&same.document).text.as_str()), (&was, text), "seed {seed}");
-    let other = format!("{}\n\n[a link](x) and a note[^n0].\n\n[^n0]: Of it.\n\n- {}", if dice.roll(2) == 0 { text } else { "---\nwrite: 1\n---\n" }, words(dice, 4).replace('\n', " "));
+    let other = format!("{}\n\n[a link](x) and a note[^n0].\n\n[^n0]: Of it.\n\n- {}", if dice.roll(2) == 0 { text } else { "---\nwrite: 2\n---\n" }, words(dice, 4).replace('\n', " "));
     let mut changed = Editor::new(read(&other));
     let was = changed.document.paragraphs.clone();
     let (kept, cursor) = back();
@@ -600,11 +604,16 @@ fn hostile_texts_are_read_in_a_time_that_grows_with_them() {
         ("table", Box::new(|n| "|a|b|\n|-|-|\n".to_string() + &"|a|b|\n".repeat(n / 6))),
         ("wide table", Box::new(|n| "|a".repeat(200) + "|\n" + &"|-".repeat(200) + "|\n" + &"|\n".repeat(n / 2))),
         ("table lines without one", Box::new(|n| "a|b\n".repeat(n / 4))),
-        ("table of blocks", Box::new(|n| "---\nwrite: 1\n---\n".to_string() + &"::: table\n::: cell\na\n".repeat(n / 22))),
-        ("cells of blocks", Box::new(|n| "---\nwrite: 1\n---\n::: table\n".to_string() + &"::: cell down=60000 across=3\n".repeat(n / 29))),
-        ("braces", Box::new(|n| "---\nwrite: 1\n---\n".to_string() + &"[a]{.super ".repeat(n / 11))),
-        ("words in braces", Box::new(|n| "---\nwrite: 1\n---\n".to_string() + &"[".repeat(n / 8) + "a" + &"]{.sub}".repeat(n / 8))),
-        ("colours in turn", Box::new(|n| "---\nwrite: 1\n---\n".to_string() + &"[a]{color=#102030}".repeat(n / 18))),
+        ("table of blocks", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &"::: table\n::: cell\na\n".repeat(n / 22))),
+        ("cells of blocks", Box::new(|n| "---\nwrite: 2\n---\n::: table\n".to_string() + &"::: cell down=60000 across=3\n".repeat(n / 29))),
+        ("braces", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &"[a]{.super ".repeat(n / 11))),
+        ("words in braces", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &"[".repeat(n / 8) + "a" + &"]{.sub}".repeat(n / 8))),
+        ("colours in turn", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &"[a]{color=#102030}".repeat(n / 18))),
+        ("comments in turn", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &(0..n / 70).map(|nth| format!("[a]{{.comment-start id=\"{nth}\"}}b[]{{.comment-end id=\"{nth}\"}}")).collect::<String>())),
+        ("comments over one another", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &(0..n / 70).map(|nth| format!("[a]{{.comment-start id=\"{nth}\"}}b")).collect::<String>() + &(0..n / 70).map(|nth| format!("c[]{{.comment-end id=\"{nth}\"}}")).collect::<String>())),
+        ("answers to answers", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &(0..n / 50).map(|nth| format!("[a]{{.comment-start id=\"{nth}\" parent=\"{}\"}}b", nth + 1)).collect::<String>())),
+        ("comments begun", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &"[a]{.comment-start id=\"".repeat(n / 24))),
+        ("comments of one name", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &"[a]{.comment-start id=1}\n\nb\n\n[]{.comment-end id=1}".repeat(n / 53))),
         ("addresses of letters", Box::new(|n| "<a@".repeat(n / 6) + &"b".repeat(n / 2))),
         ("destinations", Box::new(|n| "[a](<b".repeat(n / 6))),
         ("titles", Box::new(|n| "[a](b \"".repeat(n / 7))),
@@ -621,7 +630,7 @@ fn hostile_texts_are_read_in_a_time_that_grows_with_them() {
         ("spaces in turn", Box::new(|n| "a **".repeat(n / 4))),
         ("numbers", Box::new(|n| "&#1;".repeat(n / 4))),
         ("strong words and links", Box::new(|n| "**a** [b](c)\n\n".repeat(n / 14))),
-        ("coloured words", Box::new(|n| "---\nwrite: 1\n---\n".to_string() + &"[".repeat(n / 16) + "a" + &"]{color=#102030}".repeat(n / 16))),
+        ("coloured words", Box::new(|n| "---\nwrite: 2\n---\n".to_string() + &"[".repeat(n / 16) + "a" + &"]{color=#102030}".repeat(n / 16))),
         ("lines", Box::new(|n| "a\n".repeat(n / 2))),
         ("paragraphs", Box::new(|n| "a\n\n".repeat(n / 3))),
         ("empty lines", Box::new(|n| "\n".repeat(n))),

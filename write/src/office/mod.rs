@@ -3,7 +3,7 @@
 mod fitting;
 pub mod xml;
 
-pub use fitting::{beginning, ending, fitted, heads, without, Fitted};
+pub use fitting::{beginning, ending, fitted, fitted_beside, heads, without, Fitted};
 
 use crate::doc::*;
 use alloc::vec::Vec;

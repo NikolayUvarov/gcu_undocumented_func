@@ -1,5 +1,5 @@
 //! The parts of a `.docx` file: found by the relations between them, not by their names, and written again with a changed text.
-use super::reading::plain;
+use super::remarks::Parts;
 use super::styles::Styles;
 use super::{blank, numbering, Around, Relation, Relations};
 use crate::office::xml::{added, escaped, first, past, usual, Spaces};
@@ -24,15 +24,15 @@ pub const SPACES: [(&str, &str); 15] = [
 /// Those a new part or a changed one needs.
 pub fn spaces(strict: bool) -> &'static Spaces { if strict { &SPACES[9..14] } else { &SPACES[..5] } }
 
-/// The names of the parts: the text, its styles and its lists, the notes, and the comments.
+/// The names of the parts: the text, its styles and its lists, the notes, and those with comments.
 #[derive(Clone, Debug, Default)]
-pub struct Names { pub main: String, pub styles: String, pub numbering: String, pub notes: [String; 2], pub comments: String }
+pub struct Names { pub main: String, pub styles: String, pub numbering: String, pub notes: [String; 2], pub remarks: [String; 4] }
 
 /// The parts beside the text; one that is not there is empty. `parts`: where the text, its footnotes and its endnotes are, which
 /// stand one after another; `strict`: the names are those of the standard's strict form; `width`: that of the text, in twentieths
 /// of a point; `all`: the names of all parts.
 #[derive(Clone, Debug, Default)]
-pub struct Texts { pub names: Names, pub parts: [Range<usize>; 3], pub styles: String, pub numbering: String, pub relations: [String; 3], pub comments: String, pub strict: bool, pub width: u32, pub all: BTreeSet<String> }
+pub struct Texts { pub names: Names, pub parts: [Range<usize>; 3], pub styles: String, pub numbering: String, pub relations: [String; 3], pub remarks: Parts, pub strict: bool, pub width: u32, pub all: BTreeSet<String> }
 
 /// Programs a file has of its own.
 pub fn program(name: &str) -> bool { let name = name.rsplit('/').next().unwrap_or(name); name.starts_with("vba") && (name.ends_with(".bin") || name.ends_with(".xml")) }
@@ -113,7 +113,7 @@ impl Texts {
         let mut kinds: BTreeMap<String, String> = BTreeMap::new();
         for relation in relations(&part(files, &related(&names.main))?, &names.main).into_values().filter(|one| !one.outside) { kinds.entry(relation.kind).or_insert(relation.to); }
         let mut of = |kind: &str| kinds.remove(kind).filter(|name| files.has(name)).unwrap_or_default();
-        (names.styles, names.numbering, names.notes, names.comments) = (of("styles"), of("numbering"), [of("footnotes"), of("endnotes")], of("comments"));
+        (names.styles, names.numbering, names.notes, names.remarks) = (of("styles"), of("numbering"), [of("footnotes"), of("endnotes")], ["comments", "commentsExtended", "commentsIds", "commentsExtensible"].map(&mut of));
         Ok(names)
     }
     fn around_it(files: &Files, names: Names, content: &str, parts: [Range<usize>; 3]) -> Result<Texts, &'static str> {
@@ -121,28 +121,14 @@ impl Texts {
         let of = |name: &str| if name.is_empty() { Ok(String::new()) } else { part(files, &related(name)) };
         let relations = [of(&names.main)?, of(&names.notes[0])?, of(&names.notes[1])?];
         let read = |name: &str| part(files, name).map(|text| usual(text, &SPACES));
-        Ok(Texts { styles: read(&names.styles)?, numbering: read(&names.numbering)?, comments: read(&names.comments)?, relations, strict, width: width(&content[parts[0].clone()]), all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
+        Ok(Texts { styles: read(&names.styles)?, numbering: read(&names.numbering)?, remarks: Parts { comments: read(&names.remarks[0])?, extended: read(&names.remarks[1])?, ids: read(&names.remarks[2])?, extensible: read(&names.remarks[3])? }, relations, strict, width: width(&content[parts[0].clone()]), all: files.archive.entries().map(|entry| entry.name.into()).collect(), parts, names })
     }
 
     /// What they say of the text.
     pub fn around(&self) -> Around {
         let of = |nth: usize, name: &str| relations(&self.relations[nth], name);
-        Around { styles: Styles::read(&self.styles), numbers: numbering::read(&self.numbering), relations: [of(0, &self.names.main), of(1, &self.names.notes[0]), of(2, &self.names.notes[1])], comments: comments(&self.comments) }
+        Around { styles: Styles::read(&self.styles), numbers: numbering::read(&self.numbering), relations: [of(0, &self.names.main), of(1, &self.names.notes[0]), of(2, &self.names.notes[1])], comments: super::remarks::names(&self.remarks) }
     }
-}
-
-/// The comments by their names: who made each, and what it says.
-fn comments(xml: &str) -> BTreeMap<String, String> {
-    let (mut all, mut reader) = (BTreeMap::new(), Reader::new(xml.as_bytes()));
-    while let Some(event) = reader.next() {
-        let Event::Start(tag) = event else { continue };
-        if tag.name != b"w:comment" || tag.empty { continue; }
-        let from = reader.at();
-        past(&mut reader, tag.name);
-        let (author, words) = (owned(&tag, "author"), plain(&xml[from..reader.at()], 1000));
-        all.insert(owned(&tag, "id"), if author.is_empty() { words } else { format!("{author}: {words}") });
-    }
-    all
 }
 
 const KINDS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
@@ -187,7 +173,7 @@ fn longer(old: &str, more: impl Fn(&str) -> String) -> String {
     added(old, &name, "", &more)
 }
 /// A list without the elements that are to go, and with others as they are to be: `None` leaves one as it is.
-fn sifted(old: &str, element: &[u8], mut say: impl FnMut(&mind::xml::Tag, &str) -> Option<String>) -> String {
+pub fn sifted(old: &str, element: &[u8], mut say: impl FnMut(&mind::xml::Tag, &str) -> Option<String>) -> String {
     let (mut out, mut from, mut reader) = (String::with_capacity(old.len()), 0, Reader::new(old.as_bytes()));
     while let Some(event) = reader.next() {
         let Event::Start(tag) = event else { continue };
@@ -222,7 +208,7 @@ fn core(old: &str, when: Option<((u32, u32, u32), u32)>, new: bool) -> String {
 
 /// The archive: `old` with another text, or a new one.
 #[allow(clippy::too_many_arguments)]
-pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<usize>; 3], styles: &str, numbering: &str, leads: &Leads, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
+pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<usize>; 3], styles: &str, numbering: &str, remarks: &Parts, leads: &Leads, when: Option<((u32, u32, u32), u32)>) -> Result<Vec<u8>, &'static str> {
     let of = |name: &str, blank: &str| -> Result<String, &'static str> { match old { Some(old) => part(old, name), None => Ok(blank.into()) } };
     let folder = texts.names.main.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"));
     // The names of parts the file has not yet.
@@ -233,6 +219,8 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
     give(&mut names.numbering, "numbering", !numbering.is_empty());
     give(&mut names.notes[0], "footnotes", !parts[1].is_empty());
     give(&mut names.notes[1], "endnotes", !parts[2].is_empty());
+    give(&mut names.remarks[0], "comments", !remarks.comments.is_empty());
+    give(&mut names.remarks[1], "commentsExtended", !remarks.extended.is_empty());
     // Programs, a picture of the old text, and who signed that do not go along.
     let root = of("_rels/.rels", blank::ROOT)?;
     let mut gone: BTreeSet<String> = texts.all.iter().filter(|name| program(name) || name.rsplit('/').next().is_some_and(|last| last.strip_suffix(".rels").is_some_and(program)) || name.starts_with("_xmlsignatures/")).cloned().collect();
@@ -243,7 +231,7 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
     for (nth, name) in [&names.main, &names.notes[0], &names.notes[1]].into_iter().enumerate() {
         if name.is_empty() { continue; }
         let mut more: Vec<(String, Relation)> = leads.new[nth].clone();
-        if nth == 0 { for (kind, name) in &new { more.push((format!("rIdP{kind}"), Relation { kind: (*kind).into(), of: format!("{kinds}{kind}"), to: name.clone(), outside: false })); } }
+        if nth == 0 { for (kind, name) in &new { more.push((format!("rIdP{kind}"), Relation { kind: (*kind).into(), of: if *kind == "commentsExtended" { "http://schemas.microsoft.com/office/2011/relationships/commentsExtended".into() } else { format!("{kinds}{kind}") }, to: name.clone(), outside: false })); } }
         if more.is_empty() && texts.relations[nth].is_empty() { continue; }
         let was = if texts.relations[nth].is_empty() { blank::NONE } else { &texts.relations[nth] };
         let xml = longer(&clean(was, name), |space| more.iter().map(|(id, one)| format!("<{space}Relationship Id=\"{}\" Type=\"{}\" Target=\"{}{}\"{}/>", escaped(id), escaped(&one.of), if one.outside { "" } else { "/" }, escaped(&one.to), if one.outside { " TargetMode=\"External\"" } else { "" })).collect());
@@ -276,7 +264,7 @@ pub fn packed(old: Option<&Files>, texts: &Texts, content: &str, parts: &[Range<
     texts_there.extend(related_ones);
     let mut out = Archive::new(when);
     let mut met: BTreeSet<String> = gone;
-    let long = [(&names.styles, styles), (&names.numbering, numbering), (&names.main, &content[parts[0].clone()]), (&names.notes[0], &content[parts[1].clone()]), (&names.notes[1], &content[parts[2].clone()])];
+    let long = [(&names.styles, styles), (&names.numbering, numbering), (&names.main, &content[parts[0].clone()]), (&names.notes[0], &content[parts[1].clone()]), (&names.notes[1], &content[parts[2].clone()]), (&names.remarks[0], &remarks.comments), (&names.remarks[1], &remarks.extended), (&names.remarks[2], &remarks.ids), (&names.remarks[3], &remarks.extensible)];
     for (name, text) in texts_there.iter().map(|(name, text)| (name, text.as_str())).chain(long) {
         if name.is_empty() || text.is_empty() || !met.insert(name.clone()) { continue; }
         out.file(name, true);

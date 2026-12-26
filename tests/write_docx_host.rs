@@ -32,6 +32,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/clip.rs"]
 mod clip;
+#[path = "../write/src/comments.rs"]
+mod comments;
 #[path = "../write/src/containers.rs"]
 mod containers;
 #[path = "../write/src/doc.rs"]
@@ -65,6 +67,7 @@ mod wire;
 #[path = "../write/src/writing.rs"]
 mod writing;
 
+use editing::{Editor, Place};
 use doc::*;
 use random::*;
 
@@ -103,10 +106,11 @@ const SAMPLE: &str = "tests/data/write/libreoffice.docx";
 fn a_file_of_libreoffice_is_read() {
     let document = opened(&std::fs::read(SAMPLE).unwrap()).unwrap();
     let kept = |what: &str, words: &str| document.things.iter().any(|thing| matches!(thing, Thing::Kept(kept) if kept.what == what && kept.words == words));
-    assert!(kept("place", "") && kept("comment", "A: Is it?") && kept("frame", "In a frame") && kept("section", "") && kept("field", "1/2/26"));
+    assert!(kept("place", "") && kept("frame", "In a frame") && kept("section", "") && kept("field", "1/2/26"));
     assert_eq!(document.source.beside, [("headers and footers of pages".to_string(), 1), ("tracked changes".into(), 1), ("paragraphs with fonts, sizes or margins of their own".into(), 16)]);
     assert!(document.source.fragile.is_empty());
-    let plain = document.loosened(false);
+    assert_eq!(talks(&document), ["\"\u{fffc}\" [A 2026-01-02T03:04:05 \"Is it?\"]"]);
+    let plain = bare(document.loosened(false));
     let lines: Vec<String> = all(&plain).into_iter().enumerate().filter(|(nth, _)| *nth != 2).map(|(_, line)| line).collect();
     assert_eq!(lines, [
         "Title Centre page false [] \"A sample\"",
@@ -168,6 +172,88 @@ fn what_changes_is_written_with_what_the_file_has() {
     }
 }
 
+/// A file with a comment that has an answer, and one that nothing in the text leads to.
+fn discussed() -> Vec<u8> {
+    let space = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"w14\"";
+    let bytes = holding("<w:p><w:r><w:t xml:space=\"preserve\">One </w:t></w:r><w:commentRangeStart w:id=\"3\"/><w:commentRangeStart w:id=\"4\"/><w:commentRangeStart w:id=\"77\"/><w:r><w:t>two</w:t></w:r><w:commentRangeEnd w:id=\"3\"/><w:r><w:commentReference w:id=\"3\"/></w:r><w:commentRangeEnd w:id=\"4\"/><w:r><w:rPr><w:i/></w:rPr><w:commentReference w:id=\"4\"/></w:r><w:r><w:t xml:space=\"preserve\"> three</w:t></w:r></w:p><w:p><w:r><w:t>Four</w:t></w:r></w:p>");
+    let (types, relations) = (part(&bytes, "[Content_Types].xml"), part(&bytes, "word/_rels/document.xml.rels"));
+    let kinds = [("comments", "comments", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"), ("commentsExtended", "commentsExtended", "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"), ("commentsIds", "commentsIds", "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds")];
+    let types = types.replace("</Types>", &(kinds.map(|(name, kind, _)| format!("<Override PartName=\"/word/{name}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/>")).concat() + "</Types>"));
+    let relations = relations.replace("</Relationships>", &(kinds.map(|(name, _, of)| format!("<Relationship Id=\"rId{name}\" Type=\"{of}\" Target=\"{name}.xml\"/>")).concat() + "</Relationships>"));
+    with(&bytes, &[
+        ("[Content_Types].xml", &types), ("word/_rels/document.xml.rels", &relations),
+        ("word/comments.xml", &format!("<w:comments {space}>{ANN}{BOB}{CARL}</w:comments>")),
+        ("word/commentsExtended.xml", "<w15:commentsEx xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\"><w15:commentEx w15:paraId=\"0000000A\" w15:done=\"0\"/><w15:commentEx w15:paraId=\"0000000B\" w15:paraIdParent=\"0000000A\" w15:done=\"0\"/><w15:commentEx w15:paraId=\"0000000C\" w15:done=\"0\"/></w15:commentsEx>"),
+        ("word/commentsIds.xml", "<w16cid:commentsIds xmlns:w16cid=\"http://schemas.microsoft.com/office/word/2016/wordml/cid\"><w16cid:commentId w16cid:paraId=\"0000000A\" w16cid:durableId=\"1000000A\"/><w16cid:commentId w16cid:paraId=\"0000000B\" w16cid:durableId=\"1000000B\"/><w16cid:commentId w16cid:paraId=\"0000000C\" w16cid:durableId=\"1000000C\"/></w16cid:commentsIds>"),
+    ])
+}
+const ANN: &str = "<w:comment w:id=\"3\" w:author=\"Ann\" w:date=\"2026-01-02T03:04:05Z\" w:initials=\"A\"><w:p><w:r><w:annotationRef/></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Is it?</w:t></w:r></w:p><w:p w14:paraId=\"0000000A\"><w:r><w:t>Really &amp; so</w:t></w:r></w:p></w:comment>";
+const BOB: &str = "<w:comment w:id=\"4\" w:author=\"Bob\" w:date=\"2026-01-03T03:04:05Z\" w:initials=\"B\"><w:p w14:paraId=\"0000000B\"><w:r><w:t>Yes</w:t></w:r></w:p></w:comment>";
+const CARL: &str = "<w:comment w:id=\"9\" w:author=\"Carl\" w:initials=\"C\"><w:p w14:paraId=\"0000000C\"><w:r><w:t>Nowhere</w:t></w:r></w:p></w:comment>";
+
+#[test]
+fn what_is_said_of_a_file_changes_only_there() {
+    let bytes = discussed();
+    let document = opened(&bytes).unwrap();
+    assert_eq!(talks(&document), ["\"two\" [Ann 2026-01-02T03:04:05 \"Is it?\\nReally & so\"][Bob 2026-01-03T03:04:05 \"Yes\"]"]);
+    let parts = ["word/document.xml", "word/styles.xml", "word/comments.xml", "word/commentsExtended.xml", "word/commentsIds.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"];
+    let changes = |document: Document| -> (Vec<u8>, Vec<&str>) { let now = kept(&document).unwrap(); let other = parts.into_iter().filter(|name| part(&now, name) != part(&bytes, name)).collect(); (now, other) };
+    assert_eq!(changes(document.clone()).1, [""; 0]);
+    let (id, eve) = (*document.comments.keys().next().unwrap(), Remark::new("Eve", "2026-12-26T10:00:00", "No\nnever"));
+    let done = |change: &dyn Fn(&mut Editor)| { let mut editor = Editor::new(document.clone()); change(&mut editor); changes(editor.document) };
+    // Settled: that is said of the first of them.
+    let (now, other) = done(&|editor| editor.settle(id, true).unwrap());
+    assert_eq!(other, ["word/commentsExtended.xml"]);
+    assert_eq!(part(&now, "word/commentsExtended.xml"), part(&bytes, "word/commentsExtended.xml").replacen("done=\"0\"", "done=\"1\"", 1).replace("0000000A\" w15:done=\"0\"", "0000000A\" w15:done=\"1\""));
+    assert!(docx::read(&now).unwrap().comments.values().all(|comment| comment.done));
+    // Answered: the others are the file's own.
+    let (now, other) = done(&|editor| editor.answer(id, eve.clone()).unwrap());
+    assert_eq!(other, ["word/document.xml", "word/comments.xml", "word/commentsExtended.xml"]);
+    let text = part(&now, "word/comments.xml");
+    assert!(text.contains(&[ANN, BOB, CARL, "<w:comment w:id=\"10\" w:author=\"Eve\" w:date=\"2026-12-26T10:00:00Z\" w:initials=\"E\"><w:p>"].concat()), "{text}");
+    assert!(part(&now, "word/document.xml").contains("<w:commentReference w:id=\"4\"/></w:r><w:commentRangeEnd w:id=\"10\"/><w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"10\"/></w:r><w:r><w:t xml:space=\"preserve\"> three"), "{}", part(&now, "word/document.xml"));
+    assert_eq!(talks(&docx::read(&now).unwrap()), ["\"two\" [Ann 2026-01-02T03:04:05 \"Is it?\\nReally & so\"][Bob 2026-01-03T03:04:05 \"Yes\"][Eve 2026-12-26T10:00:00 \"No\\nnever\"]"]);
+    // Other words: the same comment, by its names.
+    let (now, other) = done(&|editor| editor.reword(id, 1, "Yes!", "2026-12-26T10:00:00").unwrap());
+    assert_eq!(other, ["word/comments.xml"]);
+    let text = part(&now, "word/comments.xml");
+    assert!(text.contains(ANN) && text.contains(CARL) && text.contains("<w:comment w:id=\"4\" w:author=\"Bob\" w:date=\"2026-12-26T10:00:00Z\" w:initials=\"B\"><w:p w14:paraId=\"0000000B\">"), "{text}");
+    // Taken out: the one nothing leads to stays.
+    let (now, other) = done(&|editor| assert_eq!(editor.uncomment(Some(id)), 1));
+    assert_eq!(other, ["word/document.xml", "word/comments.xml", "word/commentsExtended.xml", "word/commentsIds.xml"]);
+    let (text, names) = (part(&now, "word/comments.xml"), part(&now, "word/commentsIds.xml") + &part(&now, "word/commentsExtended.xml"));
+    assert!(!text.contains("Ann") && !text.contains("Bob") && text.contains(CARL) && !names.contains("0000000A") && !names.contains("0000000B") && names.contains("0000000C"), "{text} {names}");
+    let text = part(&now, "word/document.xml");
+    assert!(!text.contains("\"3\"/>") && !text.contains("\"4\"/>") && text.contains("<w:p><w:r><w:t>Four</w:t></w:r></w:p>"), "{text}");
+    // A word more beside them, and a new one where the file has none.
+    let (now, other) = done(&|editor| { editor.go(Place { paragraph: 1, at: 2 }, false); editor.typed('x').unwrap(); });
+    assert_eq!(other, ["word/document.xml"]);
+    assert_eq!(talks(&docx::read(&now).unwrap()), talks(&document));
+    let mut editor = Editor::new(opened(&holding("<w:p><w:r><w:t>Four</w:t></w:r></w:p>")).unwrap());
+    editor.comment(eve.clone()).unwrap();
+    let now = kept(&editor.document).unwrap();
+    assert_eq!(talks(&docx::read(&now).unwrap()), ["\"Four\" [Eve 2026-12-26T10:00:00 \"No\\nnever\"]"]);
+    assert!(part(&now, "word/_rels/document.xml.rels").contains("Target=\"/word/comments.xml\"") && part(&now, "[Content_Types].xml").contains("/word/comments.xml") && !package::Files::open(&now, 1 << 26, "broken").unwrap().has("word/commentsExtended.xml"));
+}
+
+/// Marks between the blocks of a text belong to the paragraphs beside them.
+#[test]
+fn comments_stand_over_blocks() {
+    // The answer has no marks of its own there.
+    let bytes = discussed();
+    let ends = "<w:commentRangeEnd w:id=\"3\"/><w:r><w:commentReference w:id=\"3\"/></w:r>";
+    let body = |text: &str| { let old = part(&bytes, "word/document.xml"); with(&bytes, &[("word/document.xml", &[&old[..old.find("<w:body>").unwrap() + 8], text, &old[old.rfind("<w:sectPr").unwrap()..]].concat())]) };
+    let one = |text: &str| { let document = opened(&body(text)).unwrap(); let same = made(&document); assert!(same.lost.is_none()); assert_eq!(part(&same.bytes, "word/document.xml"), document.source.text); let mut anew = document.clone(); for p in &mut anew.paragraphs { p.origin = None; } let anew = made(&anew); assert!(anew.lost.is_none()); assert_eq!(talks(&docx::read(&anew.bytes).unwrap()), talks(&document)); talks(&document) };
+    let p = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let said = "[Ann 2026-01-02T03:04:05 \"Is it?\\nReally & so\"][Bob 2026-01-03T03:04:05 \"Yes\"]";
+    assert_eq!(one(&[&p("a"), "<w:commentRangeStart w:id=\"3\"/>", &p("b"), &p("c"), "<w:commentRangeEnd w:id=\"3\"/><w:p><w:r><w:commentReference w:id=\"3\"/></w:r><w:r><w:t>d</w:t></w:r></w:p>"].concat()), [format!("\"b/c\" {said}")]);
+    assert_eq!(one(&["<w:p><w:r><w:t>a</w:t></w:r><w:commentRangeStart w:id=\"3\"/></w:p>", &p("b"), &format!("<w:p><w:r><w:t>c</w:t></w:r>{ends}</w:p>")].concat()), [format!("\"b/c\" {said}")]);
+    // Over the cells of a table, in a link, and one that is only a place.
+    assert_eq!(one(&["<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"1\"/><w:gridCol w:w=\"1\"/></w:tblGrid><w:tr><w:tc><w:p><w:commentRangeStart w:id=\"3\"/><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r>", ends, "</w:p></w:tc></w:tr></w:tbl>", &p("c")].concat()), [format!("\"a/b\" {said}")]);
+    assert_eq!(one(&format!("<w:p><w:hyperlink w:anchor=\"x\"><w:r><w:t>a</w:t></w:r><w:commentRangeStart w:id=\"3\"/><w:r><w:t>b</w:t></w:r></w:hyperlink><w:r><w:t>c</w:t></w:r>{ends}</w:p>")), [format!("\"bc\" {said}")]);
+    assert_eq!(one("<w:p><w:r><w:t>a</w:t></w:r><w:r><w:commentReference w:id=\"3\"/></w:r><w:r><w:t>b</w:t></w:r></w:p>"), [format!("\"\u{fffc}\" {said}")]);
+}
+
 #[test]
 fn a_document_of_ours_says_what_it_leaves_out() {
     let text = "---\ntitle: A\n---\n\n# Head\n\nA [link](#head) and [^1] twice[^1].\n\n```rust\nx\n```\n\n<div>\n\n> - a\n\n1. one\n\n   | t |\n   |---|\n\n   more\n2. two\n\n[^1]: Note\n\n    | a |\n    |---|\n    | b |\n";
@@ -191,7 +277,7 @@ fn a_document_of_ours_says_what_it_leaves_out() {
 
 #[test]
 fn a_picture_is_as_large_as_it_is() {
-    let document = blocks::read("---\nwrite: 1\n---\n\n![a](p.png) and ![b](wide.png){width=50%} and ![c](none.png)\n").unwrap();
+    let document = blocks::read("---\nwrite: 2\n---\n\n![a](p.png) and ![b](wide.png){width=50%} and ![c](none.png)\n").unwrap();
     let written = docx::write(&document, None, &|path| match path { "p.png" => Some((96, 48)), "wide.png" => Some((5000, 2500)), _ => None }).unwrap();
     let xml = part(&written.bytes, "word/document.xml");
     // An inch, half of the text's 6.496 inches, and 400 dots.
@@ -225,12 +311,14 @@ fn files_of_other_programs() {
     let page = "<w:r><w:br w:type=\"page\"/></w:r>";
     let pages = ["<w:p>", page, &run("a"), "</w:p><w:p>", &run("b"), page, "</w:p><w:p>", &run("c"), "</w:p><w:p><w:pPr><w:pageBreakBefore/></w:pPr>", &run("d"), "</w:p>"].concat();
     assert_eq!(plain(&pages).iter().map(|line| line.contains("page true")).collect::<Vec<_>>(), [true, false, true, true]);
-    // A sign of a note that is its own stands in the note's run.
+    // A sign of a note that is its own stands in the note's run, whatever letter it is.
     let sample = std::fs::read(SAMPLE).unwrap();
-    let own = part(&sample, "word/document.xml").replace("<w:footnoteReference w:id=\"2\"/></w:r>", "<w:footnoteReference w:customMarkFollows=\"1\" w:id=\"2\"/><w:t>*</w:t></w:r>");
-    let mut document = opened(&with(&sample, &[("word/document.xml", &own)])).unwrap();
-    for paragraph in &mut document.paragraphs { paragraph.origin = None; }
-    assert!(part(&kept(&document).unwrap(), "word/document.xml").contains("w:id=\"2\"/><w:t>*</w:t></w:r>"));
+    for sign in ["*", "\u{2020}"] {
+        let own = part(&sample, "word/document.xml").replace("<w:footnoteReference w:id=\"2\"/></w:r>", &format!("<w:footnoteReference w:customMarkFollows=\"1\" w:id=\"2\"/><w:t>{sign}</w:t></w:r>"));
+        let mut document = opened(&with(&sample, &[("word/document.xml", &own)])).unwrap();
+        for paragraph in &mut document.paragraphs { paragraph.origin = None; }
+        assert!(part(&kept(&document).unwrap(), "word/document.xml").contains(&format!("w:id=\"2\"/><w:t>{sign}</w:t></w:r>")));
+    }
 }
 
 #[test]
@@ -366,7 +454,7 @@ fn any_document_is_written_and_read_again() {
             if bad > 3 { continue; }
             let document = least(document, |document| made(document).lost.is_some());
             let written = made(&document);
-            let (wanted, again) = (office::fitted(&document, Format::Docx).document, docx::read(&written.bytes).unwrap());
+            let (wanted, again) = (office::fitted(&document, Format::Docx).wanted(), docx::read(&written.bytes).unwrap());
             let nth = wanted.differs(&again).unwrap_or(0);
             let content = part(&written.bytes, "word/document.xml");
             println!("SEED {seed} paragraph {nth}\n{}\nWANT {}\n     {:?}\nGOT  {}\n     {:?}\n", &content[content.find("<w:body").unwrap()..], if nth < wanted.paragraphs.len() { said(&wanted, nth) } else { String::new() }, wanted.paragraphs.get(nth), if nth < again.paragraphs.len() { said(&again, nth) } else { String::new() }, again.paragraphs.get(nth));
@@ -385,11 +473,33 @@ fn any_document_is_written_and_read_again() {
     assert_eq!(bad, 0, "documents that lost something");
 }
 
+/// Every comment comes back, on the words it was on.
+#[test]
+fn comments_of_dice_come_back() {
+    let mut met = 0;
+    for seed in 1..=rounds(1200) {
+        let mut document = any(seed);
+        // A comment stays in the text or in the note it begins in.
+        comments::storied(&mut document, |_| false);
+        let written = made(&document);
+        let again = docx::read(&written.bytes).unwrap();
+        // Notes without a sign are left out, a second sign becomes a number, and that is told.
+        if written.left.iter().any(|(what, _)| what.contains("note")) { continue; }
+        // Without the signs of things and spaces, of which not all have a place there.
+        let [mut was, mut now] = [&document, &again].map(|document| talks(document).iter().map(|talk| talk.replace('\u{FFFC}', "").replace("\\n", " ").replace([' ', '/'], "")).collect::<Vec<_>>());
+        met += was.len();
+        was.sort();
+        now.sort();
+        assert_eq!(now, was, "seed {seed}\n{:?}\n{}\n{}", written.left, all(&document).join("\n"), all(&again).join("\n"));
+    }
+    assert!(met > 300 || rounds(1200) < 1200, "{met}");
+}
+
 /// What was changed is there, and the blocks nobody touched are the file's own.
 fn kept(document: &Document) -> Result<Vec<u8>, String> {
     let fitted = office::fitted(document, Format::Docx);
     let written = docx::write(document, None, NONE).map_err(String::from)?;
-    if written.lost.is_some() { let other = docx::read(&written.bytes)?; let nth = fitted.document.differs(&other).unwrap_or(0); let of = |document: &Document| if nth < document.paragraphs.len() { said(document, nth) } else { "none".into() }; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", fitted.document.paragraphs.len(), other.paragraphs.len(), of(&fitted.document), of(&other))); }
+    if written.lost.is_some() { let other = docx::read(&written.bytes)?; let wanted = fitted.wanted(); let nth = wanted.differs(&other).unwrap_or(0); let of = |document: &Document| if nth < document.paragraphs.len() { said(document, nth) } else { "none".into() }; return Err(format!("paragraph {nth} of {}/{}\n  WANT {}\n  GOT  {}", wanted.paragraphs.len(), other.paragraphs.len(), of(&wanted), of(&other))); }
     let names = ["word/document.xml", "word/footnotes.xml", "word/endnotes.xml"];
     let files = package::Files::open(&written.bytes, 1 << 26, "broken").unwrap();
     let content: String = names.iter().filter_map(|name| files.read(name).ok()?).map(|bytes| String::from_utf8(bytes).unwrap()).collect();
@@ -417,7 +527,7 @@ fn files_are_changed() {
             // MIND_ROUND: one of them, which is written with the whole of what is wanted.
             if let Ok(only) = std::env::var("MIND_ROUND") {
                 if only.parse() != Ok(round) { continue; }
-                for (nth, line) in self::all(&office::fitted(&other, Format::Docx).document).iter().enumerate() { println!("{nth:4} {}", line.chars().take(260).collect::<String>()); }
+                for (nth, line) in self::all(&office::fitted(&other, Format::Docx).wanted()).iter().enumerate() { println!("{nth:4} {}", line.chars().take(260).collect::<String>()); }
                 let bytes = docx::write(&other, None, NONE).unwrap().bytes;
                 println!("--- {}", part(&bytes, "word/document.xml"));
                 for (nth, line) in self::all(&docx::read(&bytes).unwrap()).iter().enumerate() { println!("{nth:4} {}", line.chars().take(260).collect::<String>()); }
@@ -454,8 +564,10 @@ fn files_are_left_as_they_were_and_written_anew() {
             for paragraph in &mut anew.paragraphs { paragraph.origin = None; }
             let written = docx::write(&anew, None, NONE).unwrap();
             if let Ok(to) = std::env::var("MIND_TO") { std::fs::write(format!("{to}/{nth:04}.docx"), &written.bytes).unwrap(); }
+            let (was, now) = (talks(&document), talks(&docx::read(&written.bytes).unwrap()));
+            if was != now { println!("{path}: its comments\n  WANT {was:?}\n  GOT  {now:?}"); }
             if written.lost.is_some() {
-                let (one, other) = (office::fitted(&anew, Format::Docx).document, docx::read(&written.bytes).unwrap());
+                let (one, other) = (office::fitted(&anew, Format::Docx).wanted(), docx::read(&written.bytes).unwrap());
                 let at = one.differs(&other).unwrap_or(0);
                 let of = |document: &Document| if at < document.paragraphs.len() { said(document, at) } else { "none".into() };
                 println!("{path}: paragraph {at} of {}/{}\n  WANT {}\n  GOT  {}", one.paragraphs.len(), other.paragraphs.len(), of(&one), of(&other));
@@ -535,7 +647,7 @@ fn turned() {
     let written = made(&document);
     println!("left {:?}\nlost {:?}", written.left, written.lost);
     if written.lost.is_some() {
-        let (wanted, again) = (office::fitted(&document, Format::Docx).document, docx::read(&written.bytes).unwrap());
+        let (wanted, again) = (office::fitted(&document, Format::Docx).wanted(), docx::read(&written.bytes).unwrap());
         for nth in wanted.unlike(&again).into_iter().take(3) { println!("WANT {}\nGOT  {}", said(&wanted, nth), said(&again, nth)); }
     }
     std::fs::write(std::env::var("MIND_TO").unwrap(), &written.bytes).unwrap();

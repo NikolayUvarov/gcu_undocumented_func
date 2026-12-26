@@ -5,12 +5,14 @@ mod fields;
 mod numbering;
 mod package;
 pub mod reading;
+pub mod remarks;
 mod styles;
 mod writing;
 
+use crate::comments::gathered;
 use crate::doc::Document;
 use crate::office::LARGEST;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use mind::numbers::Numbers;
 use mind::package::Files;
@@ -25,9 +27,9 @@ pub struct Relation { pub kind: String, /** The whole of it. */ pub of: String, 
 pub type Relations = BTreeMap<String, Relation>;
 
 /// What the other parts of a file say of its text: the styles, the lists, where the text, its footnotes and its endnotes lead
-/// to, and the comments.
+/// to, and the names of the comments.
 #[derive(Default)]
-pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; 3], pub comments: BTreeMap<String, String> }
+pub struct Around { pub styles: Styles, pub numbers: Numbers, pub relations: [Relations; 3], pub comments: BTreeSet<String> }
 
 /// How large a picture outside of the file is, by the address the document has.
 pub type Size<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
@@ -36,5 +38,7 @@ pub type Size<'a> = &'a dyn Fn(&str) -> Option<(u32, u32)>;
 pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let files = Files::open(bytes, LARGEST, "this is no whole .docx file")?;
     let (content, texts) = package::Texts::read(&files)?;
-    reading::parsed(content, &texts.parts, &texts.around())
+    let mut document = reading::parsed(content, &texts.parts, &texts.around())?;
+    gathered(&mut document, remarks::told(&texts.remarks), |_, kept| remarks::sign(kept));
+    Ok(document)
 }

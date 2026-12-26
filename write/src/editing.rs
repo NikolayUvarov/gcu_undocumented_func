@@ -17,7 +17,7 @@ pub struct Place { pub paragraph: usize, pub at: usize }
 pub struct Selected { pub cursor: Place, pub anchor: Option<Place> }
 
 /// A stretch of paragraphs that was replaced; `step`: what is taken back at once.
-struct Change { first: usize, was: Vec<Paragraph>, now: usize, step: u64, before: Selected, after: Selected, /** The document's states before and after it. */ states: (u64, u64) }
+struct Change { first: usize, was: Vec<Paragraph>, now: usize, step: u64, before: Selected, after: Selected, /** The document's states before and after it. */ states: (u64, u64), /** A comment that was another one, or none, instead of paragraphs. */ said: Option<(Id, Option<Comment>)> }
 
 /// What goes on as one step while nothing else comes between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +58,12 @@ pub struct Editor {
 pub fn fixed(paragraph: &Paragraph) -> bool { matches!(paragraph.kind, Kind::Html | Kind::Matter | Kind::Kept) }
 /// A text as lines of a program's.
 fn bare(text: &str) -> String { text.chars().filter(|&c| c != OBJECT).map(|c| if c == HARD { '\n' } else { c }).collect() }
+/// Whether two paragraphs differ in nothing but what is said of them.
+fn unspoken(a: &Paragraph, b: &Paragraph) -> bool {
+    if a == b { return true; }
+    let quiet = |p: &Paragraph| { let mut rich = p.rich.clone(); rich.dress(0..p.rich.text.len(), |look| look.said = 0); rich };
+    a.rich.text == b.rich.text && quiet(a) == quiet(b) && (a.kind, &a.within, a.align, a.page, &a.info, a.face) == (b.kind, &b.within, b.align, b.page, &b.info, b.face)
+}
 /// What the paragraphs of a document may take of the memory: written, it is there three times, and once more in a copy.
 pub const ROOM: usize = 32 << 20;
 /// About how much memory paragraphs take.
@@ -166,10 +172,12 @@ impl Editor {
         if paragraph.text().is_empty() { return Look::default(); }
         let next = paragraph.rich.look(at);
         let look = if at > 0 { paragraph.rich.look(before(paragraph.text(), at)) } else { next };
-        // A link goes on only inside of itself.
+        // A link goes on only inside of itself, and so do comments.
         let link = if at > 0 && at < paragraph.text().len() && look.link == next.link { look.link } else { 0 };
         let look = if look.object != 0 { Look { marks: look.marks, face: look.face, ..Look::default() } } else { look };
-        Look { link, object: 0, ..look }
+        let around = self.document.around(self.selected.cursor);
+        let said = if around.is_empty() { 0 } else { self.document.things.iter().position(|thing| matches!(thing, Thing::Said(said) if *said == around)).map_or(0, |at| at as Id + 1) };
+        Look { link, object: 0, said, ..look }
     }
 
     // --- Steps ---
@@ -212,7 +220,7 @@ impl Editor {
     pub(crate) fn put(&mut self, range: Range<usize>, mut by: Vec<Paragraph>) {
         let old = &self.document.paragraphs[range.clone()];
         let was: BTreeMap<(usize, usize), &Paragraph> = old.iter().filter_map(|p| p.origin.map(|origin| ((origin.block, origin.nth), p))).collect();
-        for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block, origin.nth)) != Some(&&*paragraph) { paragraph.origin = None; } } }
+        for paragraph in &mut by { if let Some(origin) = paragraph.origin { if was.get(&(origin.block, origin.nth)).is_none_or(|was| !unspoken(was, paragraph)) { paragraph.origin = None; } } }
         let head = old.iter().zip(&by).take_while(|(a, b)| a == b).count();
         let tail = old[head..].iter().rev().zip(by[head..].iter().rev()).take_while(|(a, b)| a == b).count();
         let range = range.start + head..range.end - tail;
@@ -228,12 +236,16 @@ impl Editor {
         let states = (self.state, state);
         self.state = state;
         // Within what the step has changed already, only its size is another one.
-        if let Some(change) = self.done.last_mut().filter(|change| change.step == self.step && change.first <= first && range.end <= change.first + change.now) {
+        if let Some(change) = self.done.last_mut().filter(|change| change.step == self.step && change.said.is_none() && change.first <= first && range.end <= change.first + change.now) {
             change.now = change.now - range.len() + now;
             change.states.1 = state;
             return;
         }
-        self.done.push(Change { first, was, now, step: self.step, before: self.selected, after: self.selected, states });
+        self.kept_back(Change { first, was, now, step: self.step, before: self.selected, after: self.selected, states, said: None });
+    }
+    // A change remembered; the oldest ones go when they are too many.
+    fn kept_back(&mut self, change: Change) {
+        self.done.push(change);
         let mut all: usize = self.done.iter().map(|change| weight(&change.was)).sum();
         let mut steps = self.steps().0;
         while (all > WEIGHT || steps > STEPS) && self.done[0].step != self.step {
@@ -243,6 +255,16 @@ impl Editor {
         }
     }
 
+    /// A comment becomes another one.
+    pub(crate) fn tell(&mut self, id: Id, comment: Option<Comment>) {
+        if self.document.comments.get(&id) == comment.as_ref() { return; }
+        let was = match comment { Some(comment) => self.document.comments.insert(id, comment), None => self.document.comments.remove(&id) };
+        let states = (self.state, self.version + 1);
+        (self.version, self.undone, self.state) = (states.1, Vec::new(), states.1);
+        self.notes_change(states.1, 0, 0, 0);
+        self.kept_back(Change { first: 0, was: Vec::new(), now: 0, step: self.step, before: self.selected, after: self.selected, states, said: Some((id, was)) });
+    }
+
     /// The same document as it was when it was left, not saved, in the place of what the file has: one step. A paragraph that
     /// is as the file has it stays the file's.
     pub fn restore(&mut self, other: Document, cursor: Place) {
@@ -250,7 +272,7 @@ impl Editor {
             let document = &mut editor.document;
             // From another state of the file its styles may be others.
             let same = other.things.starts_with(&document.things) && other.last >= document.last;
-            let Document { mut paragraphs, mut things, last, own, mut containers, mut originals, .. } = if same { other } else { other.loosened(true) };
+            let Document { mut paragraphs, mut things, last, own, mut containers, mut originals, mut comments, .. } = if same { other } else { other.loosened(true) };
             if same { (document.things, document.last) = (things, last); document.containers.append(&mut containers); document.originals.append(&mut originals); } else {
                 // The numbers are given anew.
                 let (more, from) = (document.last, document.things.len() as Id);
@@ -259,18 +281,22 @@ impl Editor {
                     Thing::Note(_) => document.things.iter().position(|one| one == thing).map_or(from + nth as Id + 1, |at| at as Id + 1),
                     _ => from + nth as Id + 1,
                 }).collect();
+                for thing in &mut things { match thing { Thing::Said(said) => for id in said { *id += more; }, Thing::Spot(id) => *id += more, _ => {} } }
                 document.things.append(&mut things);
                 document.last += last;
+                // How another state of the file has a comment says nothing of this one.
+                comments = comments.into_iter().map(|(id, mut comment)| { for remark in &mut comment.said { (remark.name, remark.file) = (String::new(), String::new()); } (id + more, comment) }).collect();
                 let thing = |id: &mut Id| if *id != 0 { *id = ids[*id as usize - 1]; };
                 for paragraph in &mut paragraphs {
                     paragraph.origin = None;
-                    for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); }
+                    for run in &mut paragraph.rich.runs { thing(&mut run.look.link); thing(&mut run.look.object); thing(&mut run.look.said); }
                     for frame in &mut paragraph.within { match frame { Frame::Quote(id) => *id += more, Frame::Item(item) => { item.list += more; item.item += more; } Frame::Cell(cell) => cell.table += more, Frame::Note(id) => thing(id) } }
                 }
             }
             document.own |= own;
             let all = 0..document.paragraphs.len();
             editor.put(all, paragraphs);
+            for (id, comment) in comments { editor.tell(id, Some(comment)); }
             editor.gone.clear();
             (editor.selected, editor.typing) = (Selected { cursor, anchor: None }, None);
             Ok(())
@@ -299,11 +325,12 @@ impl Editor {
         let Some(step) = (if again { &self.undone } else { &self.done }).last().map(|change| change.step) else { return false };
         while let Some(change) = (if again { &mut self.undone } else { &mut self.done }).pop_if(|change| change.step == step) {
             let now = change.was.len();
+            let said = change.said.map(|(id, comment)| (id, match comment { Some(comment) => self.document.comments.insert(id, comment), None => self.document.comments.remove(&id) }));
             let was: Vec<Paragraph> = self.document.paragraphs.splice(change.first..change.first + change.now, change.was).collect();
             self.notes_change(self.version + 1, change.first, change.now, now);
             self.selected = if again { change.after } else { change.before };
             self.state = if again { change.states.1 } else { change.states.0 };
-            (if again { &mut self.done } else { &mut self.undone }).push(Change { first: change.first, was, now, ..change });
+            (if again { &mut self.done } else { &mut self.undone }).push(Change { first: change.first, was, now, said, step: change.step, before: change.before, after: change.after, states: change.states });
         }
         self.version += 1;
         (self.typing, self.how) = (None, How::Other);
@@ -335,6 +362,8 @@ impl Editor {
         }
         let Place { paragraph, at } = self.selected.cursor;
         let look = self.look();
+        let around = if self.here().raw() { Vec::new() } else { self.document.around(self.selected.cursor) };
+        let look = Look { said: self.document.say(around), ..look };
         let mut other = self.here().clone();
         let mut words = Rich::default();
         words.push(text, look);

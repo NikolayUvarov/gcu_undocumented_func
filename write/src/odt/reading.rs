@@ -3,6 +3,7 @@
 use super::blank::SPACES;
 use super::styles::{Dress, Family, Styles};
 use super::{address, DOCUMENT};
+use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{attributes, put, text as written, usual, value};
 use crate::office::{boxed, narrowed, spaced, Has, Says, LARGEST};
@@ -33,6 +34,7 @@ pub fn read(bytes: &[u8]) -> Result<Document, &'static str> {
     let content = usual(text(files.read("content.xml")?.ok_or("this is no .odt file")?)?, &SPACES);
     let named = usual(text(files.read("styles.xml")?.unwrap_or_default())?, &SPACES);
     let mut document = parsed(content, &named, &manifest, &|name| files.has(name))?;
+    super::remarks::gather(&mut document);
     if files.archive.entries().any(|entry| entry.name.starts_with("Basic/") || entry.name.starts_with("Scripts/")) { leave(&mut document.source.beside, "programs of its own"); }
     Ok(document)
 }
@@ -511,7 +513,7 @@ impl<'a> Reader<'a> {
     fn push(&mut self, text: &str, pen: &Pen, object: Id) {
         if text.is_empty() { return; }
         let face = self.style(&pen.names);
-        self.rich.push(text, Look { marks: pen.says.on, colour: pen.says.colour.flatten(), behind: pen.says.behind.flatten(), link: pen.link, object, face });
+        self.rich.push(text, Look { marks: pen.says.on, colour: pen.says.colour.flatten(), behind: pen.says.behind.flatten(), link: pen.link, object, face, said: 0 });
     }
     fn thing(&mut self, thing: Thing, pen: &Pen) -> Id {
         let id = self.document.thing(thing);
@@ -582,15 +584,14 @@ impl<'a> Reader<'a> {
         let (what, stands) = match name {
             b"bookmark" | b"bookmark-start" | b"bookmark-end" | b"reference-mark" | b"reference-mark-start" | b"reference-mark-end" => ("place", Stands::Mark),
             b"change" | b"change-start" | b"change-end" => ("change", Stands::Mark),
-            b"annotation-end" => ("comment", Stands::Mark),
-            b"annotation" => ("comment", Stands::Object),
+            b"annotation" | b"annotation-end" => (COMMENT, Stands::Mark),
             _ if name.ends_with(b"-mark") || name.ends_with(b"-mark-start") || name.ends_with(b"-mark-end") => if words.is_empty() { ("place", Stands::Mark) } else { ("field", Stands::Words) },
             other => match shape(other) { Some(what) => (what, Stands::Object), None if tag.name.starts_with(b"text:") || tag.name.starts_with(b"loext:") || tag.name.starts_with(b"presentation:") => ("field", if words.is_empty() { Stands::Mark } else { Stands::Words }), None => ("something else", Stands::Object) },
         };
         // The words of a field are the text's, whole.
-        let words = if stands == Stands::Words { plain(file, usize::MAX) } else { words };
+        let words = if stands == Stands::Words { plain(file, usize::MAX) } else if what == COMMENT { String::new() } else { words };
         // A mark is not a letter: spaces around it are one.
-        let gap = self.gap && stands == Stands::Mark;
+        let gap = self.gap && stands == Stands::Mark && name != b"annotation";
         self.thing(Thing::Kept(Kept { what: what.into(), words, file: file.into(), stands }), pen);
         self.gap = gap;
         Ok(())

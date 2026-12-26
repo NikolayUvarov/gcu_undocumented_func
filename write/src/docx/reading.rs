@@ -3,6 +3,7 @@
 use super::fields::{stretch, Fields, Place};
 use super::styles::{inside, Dress, Words};
 use super::{fields, Around, Relation, Relations};
+use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{children, first, past};
 use crate::office::{beginning, boxed, ending, narrowed, spaced, without};
@@ -31,7 +32,7 @@ pub fn parsed(content: String, parts: &[Range<usize>; 3], around: &Around) -> Re
     let mut reader = Reader {
         xml: Xml::within(content.as_bytes(), parts[0].start, parts[0].end), text: &content, around, part: 0, end: parts[0].end, damaged: 0, document: Document::default(), within: Vec::new(), rich: Rich::default(),
         fields: fields::find(&content, parts[0].clone()), numbers: around.numbers.clone(), lists: Vec::new(), dresses: BTreeMap::new(), looks: BTreeMap::new(), linked: Vec::new(), notes: Vec::new(),
-        page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, spaces: false, there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
+        page: None, code: false, coded: false, sign: None, fragile: Vec::new(), odd: 0, strange: false, spaces: false, waiting: Vec::new(), there: [noted(&content, parts[1].clone()), noted(&content, parts[2].clone())], met: BTreeSet::new(),
     };
     reader.whole()?;
     reader.foot(parts)?;
@@ -99,6 +100,8 @@ struct Reader<'a> {
     strange: bool,
     /// Spaces at the ends of all texts are theirs.
     spaces: bool,
+    /// Marks of comments that stood between paragraphs, for the next one.
+    waiting: Vec<Id>,
 }
 
 fn number<T: core::str::FromStr>(tag: &Tag, name: &str) -> Option<T> { said(tag, name)?.trim().parse().ok() }
@@ -107,6 +110,8 @@ fn number<T: core::str::FromStr>(tag: &Tag, name: &str) -> Option<T> { said(tag,
 fn wrap(name: &[u8]) -> bool { matches!(name, b"w:ins" | b"w:moveTo" | b"w:smartTag" | b"w:customXml" | b"w:dir" | b"w:bdo") }
 /// Marks of places that may stand between paragraphs too.
 fn mark(name: &[u8]) -> bool { name.ends_with(b"RangeStart") || name.ends_with(b"RangeEnd") || matches!(name, b"w:bookmarkStart" | b"w:bookmarkEnd" | b"w:permStart" | b"w:permEnd" | b"w:proofErr" | b"w:ins" | b"w:del" | b"w:moveFrom" | b"w:moveTo") }
+
+fn comments(name: &[u8]) -> bool { name.starts_with(b"w:commentRange") }
 
 impl<'a> Reader<'a> {
     fn next(&mut self) -> Done<Event<'a>> { self.xml.next().ok_or(DAMAGED) }
@@ -126,6 +131,8 @@ impl<'a> Reader<'a> {
         self.document.source.ahead.push(0..self.xml.at());
         // The elements around blocks, and where what is said of the last section begins.
         let (mut open, mut tail): (Vec<&[u8]>, Option<usize>) = (Vec::new(), None);
+        // From where on what stood before the next block is of that block.
+        let mut ahead: Option<usize> = None;
         loop {
             let first = self.document.paragraphs.len();
             let event = self.next()?;
@@ -134,20 +141,50 @@ impl<'a> Reader<'a> {
             match event {
                 Event::Start(tag) if tag.name == b"w:sectPr" => { self.skip(tag)?; tail = Some(from); continue; }
                 Event::Start(tag) if matches!(tag.name, b"w:sdt" | b"w:customXml") => { let name = tag.name; if open.len() > DEEP { return Err("the file is nested too deep"); } if self.control(tag)? { open.push(name); } }
-                Event::Start(tag) if mark(tag.name) => { self.skip(tag)?; self.code = false; }
+                Event::Start(tag) if comments(tag.name) => {
+                    self.code = false;
+                    if self.beside(tag, 0)? { self.longer(self.xml.at()); } else if !self.waiting.is_empty() { ahead = ahead.or(Some(from)); } else if ahead.is_none() { self.block(first, from..self.xml.at(), false); }
+                    continue;
+                }
+                Event::Start(tag) if mark(tag.name) => { self.skip(tag)?; self.code = false; if ahead.is_some() { self.fragile("places between the paragraphs"); continue; } }
                 Event::Start(tag) => self.element(tag, 0)?,
-                Event::End(b"w:body") if open.is_empty() => break,
+                Event::End(b"w:body") if open.is_empty() => { if ahead.is_some() { self.stay(0); self.longer(tail.unwrap_or(from)); } break; }
                 Event::End(name) => { self.uncontrol(name, open.pop())?; }
                 _ => continue,
             }
             tail = None;
-            self.block(first, from..self.xml.at(), waits);
+            self.block(first, ahead.take().unwrap_or(from)..self.xml.at(), waits);
         }
         self.unpage();
         let tail = tail.unwrap_or(self.xml.start);
         self.document.source.ahead.push(tail..self.end);
         if self.xml.damaged + self.damaged > 0 { return Err(DAMAGED); }
         Ok(())
+    }
+
+    // The mark of a comment between paragraphs: where words end it stands at the end of the paragraph before it, if there is one
+    // from `first` on, and where they begin in the next one. Whether it found its place.
+    fn beside(&mut self, tag: Tag<'a>, first: usize) -> Done<bool> {
+        let (ends, known) = (tag.name == b"w:commentRangeEnd", self.around.comments.contains(&owned(&tag, "id")));
+        let bytes = self.skip(tag)?;
+        if !known { return Ok(false); }
+        let object = self.document.thing(Thing::Kept(Kept { what: COMMENT.into(), words: String::new(), file: self.text[bytes].into(), stands: Stands::Mark }));
+        self.waiting.push(object);
+        Ok(ends && self.stay(first))
+    }
+    // The marks that wait go to the end of the last paragraph, if it is one from `first` on that has words.
+    fn stay(&mut self, first: usize) -> bool {
+        let count = self.document.paragraphs.len();
+        let Some(last) = self.document.paragraphs.last_mut().filter(|last| count > first && !last.raw() && !matches!(last.kind, Kind::Kept | Kind::Rule)) else { return false };
+        for object in self.waiting.drain(..) { last.rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..Look::default() }); }
+        true
+    }
+    // The last block with paragraphs goes on until here.
+    fn longer(&mut self, to: usize) {
+        let blocks = &mut self.document.source.blocks;
+        let Some(last) = blocks.iter().rposition(|block| block.paragraphs > 0) else { return };
+        if blocks.len() > last + 1 { blocks.truncate(last + 1); self.document.source.fragile.push((last, "places between the paragraphs".into())); }
+        (blocks[last].bytes.end, blocks[last].whole.end) = (to, to);
     }
 
     // The paragraphs from `first` on were read of one block. `waits`: the one before it ended a page.
@@ -251,6 +288,7 @@ impl<'a> Reader<'a> {
     /// What stands in an element until its end.
     fn content(&mut self, name: &'a [u8], deep: usize) -> Done {
         if deep > DEEP { return Err("the file is nested too deep"); }
+        let first = self.document.paragraphs.len();
         loop {
             match self.next()? {
                 Event::Start(tag) if matches!(tag.name, b"w:sdt" | b"w:customXml") => {
@@ -260,9 +298,11 @@ impl<'a> Reader<'a> {
                     self.content(inner, deep + 1)?;
                     self.uncontrol(inner, Some(around))?;
                 }
+                Event::Start(tag) if comments(tag.name) => { self.beside(tag, first)?; }
                 Event::Start(tag) if mark(tag.name) => { if tag.name != b"w:proofErr" { self.fragile("places between the paragraphs of a cell or a note"); } self.skip(tag)?; }
                 Event::Start(tag) => self.element(tag, deep + 1)?,
-                Event::End(end) => return if end == name { Ok(()) } else { Err(DAMAGED) },
+                Event::End(end) if end == name => { if !self.waiting.is_empty() { self.stay(first); } return Ok(()); }
+                Event::End(_) => return Err(DAMAGED),
                 _ => {}
             }
         }
@@ -298,6 +338,7 @@ impl<'a> Reader<'a> {
 
     fn paragraph(&mut self, tag: Tag<'a>, deep: usize) -> Done {
         let (mut raw, mut section) = (String::new(), None);
+        for object in core::mem::take(&mut self.waiting) { self.rich.push(OBJECT.encode_utf8(&mut [0; 4]), Look { object, ..Look::default() }); }
         if !tag.empty {
             loop {
                 match self.next()? {
@@ -546,7 +587,7 @@ impl<'a> Reader<'a> {
         };
         self.strange |= words.odd;
         let link = if pen.link != 0 { pen.link } else { self.linked.last().map_or(0, |(_, id)| *id) };
-        (Look { marks: words.says.on, colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), link, object: 0, face }, hidden)
+        (Look { marks: words.says.on, colour: words.says.colour.flatten(), behind: words.says.behind.flatten(), link, object: 0, face, said: 0 }, hidden)
     }
     // Where something leads to is said by the part it is in.
     fn led(&mut self, object: Id, file: &str) { if self.part != 0 && file.contains(" r:") { self.document.originals.insert(object, format!("{}", self.part)); } }
@@ -603,6 +644,7 @@ impl<'a> Reader<'a> {
                 return self.words(tag.name, &Pen { link, ..pen.clone() }, deep + 1);
             }
             b"w:proofErr" => { self.skip(tag)?; return Ok(()); }
+            name if comments(name) && !self.around.comments.contains(&owned(&tag, "id")) => { self.skip(tag)?; return Ok(()); }
             // It stands in no run, where Word would not put it.
             b"w:br" if matches!(said(&tag, "type"), None | Some("textWrapping")) => { self.skip(tag)?; let (look, _) = self.looked("", pen); self.push(HARD.encode_utf8(&mut [0; 4]), look); return Ok(()); }
             b"w:sdt" => {
@@ -624,7 +666,7 @@ impl<'a> Reader<'a> {
         let (what, stands) = match name {
             b"w:del" | b"w:moveFrom" => ("change", Stands::Mark),
             b"w:bookmarkStart" | b"w:bookmarkEnd" | b"w:permStart" | b"w:permEnd" => ("place", Stands::Mark),
-            _ if name.starts_with(b"w:commentRange") => ("comment", Stands::Mark),
+            _ if comments(name) => (COMMENT, Stands::Mark),
             _ if mark(name) => ("change", Stands::Mark),
             b"w:fldSimple" => ("field", Stands::Words),
             _ if name.starts_with(b"m:") => ("formula", Stands::Object),
@@ -728,10 +770,9 @@ impl<'a> Reader<'a> {
                     self.kept("sign", String::from(words), raw, Stands::Words, look);
                 }
                 b"w:commentReference" => {
-                    let words = self.around.comments.get(&owned(&tag, "id")).cloned().unwrap_or_default();
+                    let known = self.around.comments.contains(&owned(&tag, "id"));
                     let bytes = self.skip(tag)?;
-                    let raw = &self.text[bytes];
-                    self.kept("comment", words, raw, Stands::Object, look);
+                    if known { let raw = &self.text[bytes]; self.kept(COMMENT, String::new(), raw, Stands::Mark, look); }
                 }
                 b"w:drawing" | b"w:pict" | b"w:object" | b"mc:AlternateContent" => {
                     let bytes = self.skip(tag)?;

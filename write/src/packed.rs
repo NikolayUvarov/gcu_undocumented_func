@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The edition of this form; a record of another one is not read.
-pub const FORM: u32 = 2;
+pub const FORM: u32 = 3;
 
 pub(crate) fn number(out: &mut Vec<u8>, mut n: u64) { while n > 127 { out.push(n as u8 | 128); n >>= 7; } out.push(n as u8); }
 pub(crate) fn text(out: &mut Vec<u8>, text: &str) { number(out, text.len() as u64); out.extend_from_slice(text.as_bytes()); }
@@ -27,12 +27,21 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
             Thing::Note(name) => { out.push(2); text(&mut out, name); }
             Thing::Tag(tag) => { out.push(3); text(&mut out, tag); }
             Thing::Style(names) => { out.push(4); text(&mut out, names); }
+            Thing::Said(said) => { out.push(9); number(&mut out, said.len() as u64); for id in said { number(&mut out, u64::from(*id)); } }
+            Thing::Spot(id) => { out.push(10); number(&mut out, u64::from(*id)); }
             Thing::Kept(kept) => { out.push(5 + kept.stands as u8); for one in [&kept.what, &kept.words, &kept.file] { text(&mut out, one); } }
         }
     }
     for map in [&document.containers, &document.originals] {
         number(&mut out, map.len() as u64);
         for (id, said) in map { number(&mut out, u64::from(*id)); text(&mut out, said); }
+    }
+    number(&mut out, document.comments.len() as u64);
+    for (id, comment) in &document.comments {
+        number(&mut out, u64::from(*id));
+        out.push(u8::from(comment.done));
+        number(&mut out, comment.said.len() as u64);
+        for one in &comment.said { for said in [&one.who, &one.when, &one.words, &one.name, &one.file] { text(&mut out, said); } }
     }
     number(&mut out, document.paragraphs.len() as u64);
     for p in &document.paragraphs {
@@ -60,9 +69,9 @@ pub fn pack(document: &Document, cursor: Place) -> Vec<u8> {
         number(&mut out, p.rich.runs.len() as u64);
         for Run { len, look } in &p.rich.runs {
             number(&mut out, *len as u64);
-            out.extend([look.marks, u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4]);
+            out.extend([look.marks, u8::from(look.colour.is_some()) | u8::from(look.behind.is_some()) << 1 | u8::from(look.link != 0) << 2 | u8::from(look.object != 0) << 3 | u8::from(look.face != 0) << 4 | u8::from(look.said != 0) << 5]);
             for colour in [look.colour, look.behind].into_iter().flatten() { out.extend(colour); }
-            for id in [look.link, look.object, look.face] { if id != 0 { number(&mut out, u64::from(id)); } }
+            for id in [look.link, look.object, look.face, look.said] { if id != 0 { number(&mut out, u64::from(id)); } }
         }
     }
     out
@@ -104,10 +113,17 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             3 => Thing::Tag(from.text()?),
             4 => Thing::Style(from.text()?),
             stands @ 5..=8 => Thing::Kept(Kept { what: from.text()?, words: from.text()?, file: from.text()?, stands: [Stands::Words, Stands::Mark, Stands::Object, Stands::Block][usize::from(stands) - 5] }),
+            9 => { let count = from.count(1).filter(|&count| count > 0)?; Thing::Said((0..count).map(|_| from.small()).collect::<Option<Vec<Id>>>().filter(|said| said.is_sorted_by(|a, b| a < b))?) }
+            10 => Thing::Spot(from.small()?),
             _ => return None,
         });
     }
     let (containers, originals) = (from.map()?, from.map()?);
+    let comments = (0..from.count(8)?).map(|_| {
+        let (id, done, count) = (from.small()?, from.byte()? != 0, from.count(5).filter(|&count| count > 0)?);
+        let said = (0..count).map(|_| Some(Remark { who: from.text()?, when: from.text()?, words: from.text()?, name: from.text()?, file: from.text()? })).collect::<Option<Vec<Remark>>>()?;
+        Some((id, Comment { said, done }))
+    }).collect::<Option<BTreeMap<Id, Comment>>>()?;
     let thing = |id: Id| (id as usize).checked_sub(1).and_then(|at| things.get(at));
     let style = |id: Id| (id == 0 || matches!(thing(id), Some(Thing::Style(_)))).then_some(id);
     let count = from.count(5)?;
@@ -143,12 +159,13 @@ pub fn unpack(bytes: &[u8]) -> Option<(Document, Place)> {
             let (marks, flags) = (from.byte()?, from.byte()?);
             let (colour, behind) = (from.colour(flags & 1 != 0)?, from.colour(flags & 2 != 0)?);
             let (link, object, face) = (if flags & 4 != 0 { from.small()? } else { 0 }, if flags & 8 != 0 { from.small()? } else { 0 }, if flags & 16 != 0 { style(from.small()?)? } else { 0 });
+            let said = if flags & 32 != 0 { from.small().filter(|&id| matches!(thing(id), Some(Thing::Said(_))))? } else { 0 };
             if [link, object].iter().any(|&id| id != 0 && thing(id).is_none()) { return None; }
-            runs.push(Run { len, look: Look { marks, colour, behind, link, object, face } });
+            runs.push(Run { len, look: Look { marks, colour, behind, link, object, face, said } });
         }
         if at != text.len() { return None; }
         paragraphs.push(Paragraph { kind, rich: Rich { text, runs }, within, align, page, info, origin, face });
     }
     if !from.bytes.is_empty() || !paragraphs.get(cursor.paragraph).is_some_and(|p: &Paragraph| p.text().is_char_boundary(cursor.at)) { return None; }
-    Some((Document { paragraphs, things, own, last, containers, originals, ..Document::default() }, cursor))
+    Some((Document { paragraphs, things, own, last, containers, originals, comments, ..Document::default() }, cursor))
 }

@@ -4,7 +4,9 @@
 use super::blank::{self, SPACES};
 use super::package::packed;
 use super::styles::{Dress, Family, Level, Parts, Styles};
+use super::remarks::gather;
 use super::{fitted, placed, reading};
+use crate::comments::COMMENT;
 use crate::doc::*;
 use crate::office::xml::{added, attributes, escape, escaped, find, put, spaced, text as written, usual, value, Attributes};
 use crate::office::{heads, spoken, Fitted, Has, Says, Written, BOXES, LARGEST, LONG};
@@ -40,6 +42,8 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
     styles.read(&named, false);
     styles.read(content, true);
     styles.offer(blank::STYLES);
+    let own = (!fitted.told.is_empty()).then(|| fitted.wanted());
+    let wanted = own.as_ref().unwrap_or(&fitted.document);
     let mut groups = groups(&fitted, ours);
     let mut tries = 0;
     let (text, styled, lost) = loop {
@@ -47,9 +51,9 @@ pub fn write(document: &Document, when: Option<((u32, u32, u32), u32)>) -> Resul
         // A text nobody changed is the file's own as a whole.
         let same = groups.iter().filter(|group| group.way == Way::Raw).map(|group| group.block).eq(document.source.blocks.iter().enumerate().filter(|(_, block)| block.paragraphs > 0).map(|(nth, _)| nth)) && groups.iter().all(|group| group.way == Way::Raw) && !groups.is_empty();
         let (text, styled) = if same { (String::from(content), named.clone()) } else { let text = writer.whole(content, &groups); (text, writer.named(&spaced(named.clone(), &SPACES))) };
-        let again = reading::parsed(text, &styled, &manifest, &has);
+        let again = reading::parsed(text, &styled, &manifest, &has).map(|mut again| { gather(&mut again); again });
         // What cannot even be read is written anew whole.
-        let differs = match &again { Ok(again) => fitted.document.differs(again), Err(_) => Some(usize::MAX) };
+        let differs = match &again { Ok(again) => wanted.differs(again), Err(_) => Some(usize::MAX) };
         let text = again.map(|again| again.source.text);
         let Some(at) = differs else { break (text?, styled, None) };
         if groups.iter().all(|group| group.way == Way::Strict) { break (text?, styled, Some(at)); }
@@ -606,7 +610,7 @@ impl<'a> Writer<'a> {
         let raw = of.document.originals.get(&id).map(String::as_str);
         match of.document.get(id) {
             // After it a space is said in a way that no program takes for one with a space before it.
-            Some(Thing::Kept(kept)) => { self.out.push_str(&kept.file); self.gap = true; return; }
+            Some(Thing::Kept(kept)) => { self.out.push_str(&kept.file); self.gap |= kept.what != COMMENT; return; }
             Some(image @ Thing::Image { .. }) => self.picture(image, raw),
             Some(Thing::Note(name)) => {
                 match raw {

@@ -132,15 +132,14 @@ fn unsaid(document: &Document) -> Left {
 // What a thing kept out of another file is called; none if nothing is to be said of it.
 fn named(kept: &Kept, format: Format) -> Option<&'static str> {
     Some(match &*kept.what {
-        // Changes are told of already, and places say nothing.
-        "change" | "place" | "end of the section" | "end of the control" => return None,
+        // Changes are told of already; places, and an end of a comment that there is not, say nothing.
+        "change" | "place" | "comment" | "end of the section" | "end of the control" => return None,
         // Its words stand in the text.
         "control" if format == Format::Docx => "controls, whose words stay",
         "page break" | "column break" => "breaks of pages and columns within a paragraph",
         "sign" => "signs of fonts of their own", "words with their reading" => "readings over words", "hidden words" => "hidden words", "note" => "notes within notes",
         "field" => "fields, which become their words",
         "section" => "sections, whose paragraphs stay",
-        "comment" => if kept.stands == Stands::Mark { return None } else { "comments" },
         "frame" => "frames", "shape" | "shapes" => "shapes", "control" => "controls", "formula" => "formulas", "chart" => "charts", "sheet" => "sheets", "object" => "objects",
         "contents" => "a table of contents", "index" => "an index", "bibliography" => "a bibliography", "table" => "tables without cells",
         _ => "things without a name here",

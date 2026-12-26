@@ -1,7 +1,7 @@
 //! `write`'s screen while the document is seen as its pages (258-APP-0344): the desk is drawn into dots that the program
 //! gives, under the menus and the dialogs, which stay cells. No system calls: tested on the host by tests/write_screen_host.rs.
 use crate::desk::drawing::{Paper, DAY, NIGHT};
-use crate::desk::{Chosen, Desk, Zoom};
+use crate::desk::{Chosen, Desk, Talks, Zoom};
 use crate::doc::*;
 use crate::editing::Place;
 use crate::screen::{Asked, Outcome, Screen};
@@ -46,15 +46,21 @@ impl Screen {
     /// Leaves the cells of the page to the pages.
     pub(crate) fn draw_sheets(&mut self, grid: &mut Grid, page: Rect) {
         let inks = self.view.inks;
-        let page = Rect::new(page.x, page.y, page.w.saturating_sub(1).max(1), page.h);
+        let (strip, bar) = (self.strip(page.w), page.right().saturating_sub(1));
+        let page = Rect::new(page.x, page.y, page.w.saturating_sub(1 + strip).max(1), page.h);
         self.area = page;
         self.lays((page.w * CELL.0, page.h * CELL.1));
         grid.fill(page, ' ', Style::new(MARK, self.ground()));
+        let all = self.talks().to_vec();
+        let lines = self.desk.as_mut().map_or(Vec::new(), |desk| if strip > 0 { desk.lines_of(&self.editor, &all) } else { Vec::new() });
+        let seen: Vec<(Id, usize)> = lines.iter().map(|(id, y)| (*id, *y as usize / CELL.1)).collect();
+        let thread = self.draw_cards(grid, Rect::new(page.right(), page.y, strip, page.h), &seen, Style::new(inks.signs, self.ground())).map(|(row, hue)| ((row - page.y) * CELL.1 + CELL.1 / 2, hue));
+        self.sheet_talks = Talks { tints: self.tints(), thread };
         let Some(desk) = &mut self.desk else { return };
         // How far one is, in the last column.
         let (count, (first, last)) = (self.editor.document.paragraphs.len(), desk.shown(&self.editor));
         let (from, to) = (page.h * first / count, (page.h * last).div_ceil(count));
-        for y in 0..page.h { grid.put(page.right(), page.y + y, ' ', Style::new(inks.signs, if last - first < count && (from..to.max(from + 1)).contains(&y) { inks.signs } else { inks.desk })); }
+        for y in 0..page.h { grid.put(bar, page.y + y, ' ', Style::new(inks.signs, if last - first < count && (from..to.max(from + 1)).contains(&y) { inks.signs } else { inks.desk })); }
     }
 
     /// Where the pages are, in dots from the screen's first cell: its corner and its size.
@@ -65,8 +71,8 @@ impl Screen {
         let (night, caret, paper) = (self.settings.night, !self.asks(), self.paper());
         let Some(desk) = &mut self.desk else { return false };
         let mut words = if self.settings.spelling { Some(&mut self.spelling) } else { None };
-        let changed = desk.changed(&self.editor, night, caret, words.as_deref());
-        if changed || anew { desk.draw(&self.editor, to, paper, caret, words.as_deref_mut()); }
+        let changed = desk.changed(&self.editor, night, caret, words.as_deref(), &self.sheet_talks);
+        if changed || anew { desk.draw(&self.editor, to, paper, caret, words.as_deref_mut(), &self.sheet_talks); }
         changed || anew
     }
 

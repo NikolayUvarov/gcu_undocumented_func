@@ -126,7 +126,7 @@ impl Screen {
             kept.shown |= settings != self.settings;
             self.settings = settings;
             self.spelling.own(&self.settings.words);
-            self.view.recolour(&INKS[usize::from(self.settings.night)]);
+            self.view.recolour(&INKS[usize::from(self.settings.night)], self.settings.comments);
         }
         if !core::mem::take(&mut self.keeping.due) { return; }
         match own.put(NAME, self.settings.text().as_bytes()) {
@@ -141,7 +141,7 @@ impl Screen {
     pub(crate) fn setting(&mut self, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings);
         self.keeping.due = true;
-        self.view.recolour(&INKS[usize::from(self.settings.night)]);
+        self.view.recolour(&INKS[usize::from(self.settings.night)], self.settings.comments);
         self.follows(true);
     }
 }

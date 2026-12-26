@@ -42,7 +42,10 @@ impl<'a> Html<'a> {
 
     fn words(&mut self, rich: &Rich) {
         let document = self.document;
+        // Code goes on where nothing but what is said of it changes.
+        let mut code = false;
         for step in steps(rich) {
+            let goes_on = core::mem::take(&mut code);
             match step {
                 Step::Open(Layer::Mark(mark)) => self.out.push_str(&format!("<{}>", tag(mark))),
                 Step::Close(Layer::Mark(mark)) => self.out.push_str(&format!("</{}>", tag(mark))),
@@ -58,7 +61,10 @@ impl<'a> Html<'a> {
                     let text = &rich.text[range];
                     if look.object != 0 { for _ in text.chars() { self.object(look.object); } continue; }
                     let text = escaped(text).replace(HARD, "<br />\n");
-                    if look.marks & CODE != 0 { self.out.push_str(&format!("<code>{text}</code>")); } else { self.out.push_str(&text); }
+                    if look.marks & CODE == 0 { self.out.push_str(&text); continue; }
+                    if goes_on { self.out.truncate(self.out.len() - "</code>".len()); } else { self.out.push_str("<code>"); }
+                    self.out.push_str(&format!("{text}</code>"));
+                    code = true;
                 }
             }
         }

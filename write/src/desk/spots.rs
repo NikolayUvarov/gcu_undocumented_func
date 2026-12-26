@@ -174,6 +174,12 @@ impl Spot {
         (right > left).then_some((self.x + line.x + left, (self.x + line.x + right).min(self.to)))
     }
 
+    /// Whether some of the words between two places are on the line.
+    pub fn has(&self, from: Place, to: Place) -> bool {
+        if self.paragraph < from.paragraph || self.paragraph > to.paragraph { return false; }
+        let (first, next) = self.bytes();
+        (self.paragraph > from.paragraph || from.at < next) && (self.paragraph < to.paragraph || to.at > first)
+    }
     /// The bytes of the paragraph that are on the line.
     pub fn held_bytes(&self) -> Range<usize> { let (from, to) = self.bytes(); from..to }
     /// Where a line under a word goes, if some of the word is on this line: from where to where, how far down the letters

@@ -21,6 +21,19 @@ What [258-APP-0342](../issues-done/258-APP-0342-word-texts-both-ways.done) learn
 - **Two lists in one place are one list** if they have the same `w:numId`. A new list needs a new `w:num`, with `w:startOverride` if it shares its scheme.
 - **What a paragraph is** follows from the style's name, not its identifier. A German file says `berschrift1` and `heading 1`. New styles therefore have the names of Word's own (`w:name`, 17.7.4.9).
 
+## Comments
+
+In the files and in LibreOffice 24.2.7 (2026-12-26, [258-APP-0346](../issues-done/258-APP-0346-comments-in-write.done)):
+
+- **In the files:** 30 of the 1986 have a part with comments, 78 in all. 43 have a range and a sign, 21 the sign alone, 14 stand in the part and nowhere in the text. 24 have no date. One has a table in it, eight files have bold or slanted words in them.
+- **The part has any name:** two files call it something else than `word/comments.xml`. Its relation tells.
+- **Ranges** stand within one paragraph but for one, whose end stands between paragraphs. They overlap in three files. The sign (`w:commentReference`) follows the range's end in 40 of 43.
+- **No file has a comment's mark in a note, a header or a footer.** LibreOffice refuses to open a file with a `w:commentRangeStart` in a footnote at all. So a comment on a note's words goes to the note's sign in the text.
+- **Answers and settled comments** are in `commentsExtended.xml` (7 files; one has an answer), which names a comment by the `w14:paraId` of its **last** paragraph. Two more parts, `commentsIds.xml` (5 files) and `commentsExtensible.xml` (1 file), go by the same number.
+- **ECMA-376's schema** does not have `w14:paraId`. A part that uses it has to name `w14` in `mc:Ignorable`, as Word's do. Everything else in 200 random files of ours is valid by the schema.
+- **LibreOffice reads** the answers and what is settled, but writes no `w15:paraIdParent`. It takes a comment on a place with answers right only if it has a range with nothing in it. A range from one cell of a table to another may take the comment along with it.
+- **Checked:** 360 comments of 200 random documents were the same in LibreOffice from our `.odt` and our `.docx` files, by names, dates, words, answers and what is settled, but for the ranges between cells.
+
 ## What LibreOffice does with a file
 
 - **Its text of a file written anew** is that of the original in 1926 of 1969. In 24 of the others only spaces differ. For 6 there was no text to compare with. The remaining 13:

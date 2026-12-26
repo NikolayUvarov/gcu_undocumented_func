@@ -9,7 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 /// The format's version, which a file of `write`'s own names in its first lines.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// Containers within one another; what is deeper is text.
 pub const DEEPEST: usize = 32;
 /// The most columns of a table, and the most cells of all the tables.
@@ -512,6 +512,7 @@ pub fn read(text: &str) -> Result<Document, String> {
     starts.push(text.len());
     let mut document = Document { own: own.is_some(), ..Document::default() };
     Flat::new(&reader, &mut document).all(&text[..begins], &starts);
+    crate::comments::from_markdown(&mut document);
     document.source.definitions = reader.definitions.iter().zip(&reader.lines).map(|((name, to, title, line), lines)| Definition { name: name.clone(), to: to.clone(), title: title.clone(), bytes: starts[line - 1]..starts[(line - 1 + lines).min(starts.len() - 1)] }).collect();
     for paragraph in &mut document.paragraphs { paragraph.rich.text.shrink_to_fit(); paragraph.rich.runs.shrink_to_fit(); paragraph.within.shrink_to_fit(); }
     document.source.own = document.own;

@@ -129,7 +129,7 @@ const DEEPEST: usize = 128;
 /// under a number of its own, and tables whose cells take every place once.
 pub fn sound(document: &Document) -> bool {
     let all = &document.paragraphs;
-    all.iter().all(|p| p.within.len() <= DEEPEST) && stand(all, 0, document.last, &mut BTreeSet::new())
+    all.iter().all(|p| p.within.len() <= DEEPEST) && document.comments.keys().all(|&id| id <= document.last) && stand(all, 0, document.last, &mut BTreeSet::new())
 }
 fn stand(all: &[Paragraph], depth: usize, last: Id, seen: &mut BTreeSet<(u8, Id)>) -> bool {
     let mut rest = all;
@@ -368,7 +368,8 @@ impl Editor {
         let mut other = self.here().clone();
         let mut mark = Rich::default();
         let mut bytes = [0; 4];
-        mark.push(OBJECT.encode_utf8(&mut bytes), Look { object: id, ..Look::default() });
+        let around = self.document.around(self.selected.cursor);
+        mark.push(OBJECT.encode_utf8(&mut bytes), Look { object: id, said: self.document.say(around), ..Look::default() });
         other.rich.replace(at..at, &mark);
         self.put(paragraph..paragraph + 1, alloc::vec![other]);
         self.put_cursor(paragraph, at + OBJECT.len_utf8());

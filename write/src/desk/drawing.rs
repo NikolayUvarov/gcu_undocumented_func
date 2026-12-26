@@ -15,9 +15,9 @@ use mind::faces::{mixed, stretched, Dots, Fonts, Set, Shape, Way, PIXEL};
 
 /// The colours of the paper and of what is around it; those of the text are changed for a dark one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Paper { pub night: bool, pub sheet: u32, pub ground: u32, pub edge: u32, pub selected: u32, pub cursor: u32, /** Under a word that is not known. */ pub wrong: u32 }
-pub const DAY: Paper = Paper { night: false, sheet: 0xFF_FFFF, ground: 0xC9_CCD1, edge: 0x9A_9FA8, selected: 0xB4_D5FE, cursor: 0, wrong: 0xE0_2020 };
-pub const NIGHT: Paper = Paper { night: true, sheet: 0x1B_2028, ground: 0x0B_0E12, edge: 0x3A_424E, selected: 0x26_4F78, cursor: 0xFF_FFFF, wrong: 0xFF_6B6B };
+pub struct Paper { pub night: bool, pub sheet: u32, pub ground: u32, pub edge: u32, pub selected: u32, pub cursor: u32, /** Under a word that is not known. */ pub wrong: u32, /** Behind words with a comment, behind those of the one the cursor is at, and the sign of its place. */ pub said: u32, pub saying: u32, pub spot: u32 }
+pub const DAY: Paper = Paper { night: false, sheet: 0xFF_FFFF, ground: 0xC9_CCD1, edge: 0x9A_9FA8, selected: 0xB4_D5FE, cursor: 0, wrong: 0xE0_2020, said: 0xFF_F0B8, saying: 0xFF_DA6E, spot: 0xD0_7A00 };
+pub const NIGHT: Paper = Paper { night: true, sheet: 0x1B_2028, ground: 0x0B_0E12, edge: 0x3A_424E, selected: 0x26_4F78, cursor: 0xFF_FFFF, wrong: 0xFF_6B6B, said: 0x4A_4020, saying: 0x6A_551A, spot: 0xF6_AD55 };
 
 fn bright(colour: u32) -> u32 { ((colour >> 16 & 255) * 299 + (colour >> 8 & 255) * 587 + (colour & 255) * 114) / 1000 }
 
@@ -49,14 +49,15 @@ impl Easel<'_, '_> {
         self.to.fill(self.left + x0, self.top + self.scale.px(y), x1 - x0, self.scale.px(thick).max(1), colour);
     }
 
-    /// The sheet and all that is on it; `wrong`: the words that are not known. `numbered`: with its number at the foot.
-    pub fn page(&mut self, page: &Page, selection: &[(i32, i32, i32, i32)], wrong: &[Under], numbered: bool) {
+    /// The sheet and all that is on it; `grounds`: what lies under the words, with its colour, as what is selected; `wrong`: the
+    /// words that are not known. `numbered`: with its number at the foot.
+    pub fn page(&mut self, page: &Page, grounds: &[([i32; 4], u32)], wrong: &[Under], numbered: bool) {
         let sheet = self.set.sheet;
         let (wide, high) = (self.scale.px(sheet.width), self.scale.px(sheet.height));
         self.to.fill(self.left - 1, self.top - 1, wide + 2, high + 2, self.paper.edge);
         self.to.fill(self.left, self.top, wide, high, self.paper.sheet);
         for under in [true, false] {
-            if !under { for &(x, y, wide, high) in selection { self.fill(x, y, wide, high, self.paper.selected); } }
+            if !under { for &([x, y, wide, high], colour) in grounds { self.fill(x, y, wide, high, colour); } }
             for (y, piece) in &page.pieces { self.piece(sheet.left, sheet.top + y, piece, under); }
             for (y, piece) in &page.notes { self.piece(sheet.left, sheet.top + y, piece, under); }
         }
@@ -180,6 +181,16 @@ impl Easel<'_, '_> {
     pub fn cursor(&mut self, caret: Caret) {
         let (top, bottom) = (self.scale.px(caret.top), self.scale.px(caret.bottom));
         self.to.fill(self.left + self.scale.px(caret.x) - 1, self.top + top, 2, bottom - top, self.paper.cursor);
+    }
+    /// The sign of a place with a comment: a corner that points at it from above.
+    pub fn spot(&mut self, at: Caret) {
+        let (x, y) = (self.left + self.scale.px(at.x), self.top + self.scale.px(at.top));
+        for line in 0..5 { self.to.fill(x - 4 + line, y - 2 + line, 9 - 2 * line, 1, self.paper.spot); }
+    }
+    /// A line from the sheet's right edge to the end of the dots, where the card of a comment is.
+    pub fn thread(&mut self, y: i32, colour: u32) {
+        let right = self.left + self.scale.px(self.set.sheet.width);
+        self.to.fill(right, y, self.to.width as i32 - right, 1, colour);
     }
     /// A box around a picture, with a handle at each corner.
     pub fn handles(&mut self, [x, y, wide, high]: [i32; 4]) {

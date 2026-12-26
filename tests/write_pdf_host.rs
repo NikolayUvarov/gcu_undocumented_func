@@ -63,6 +63,8 @@ mod attributes;
 mod blocks;
 #[path = "../write/src/clip.rs"]
 mod clip;
+#[path = "../write/src/comments.rs"]
+mod comments;
 #[path = "../write/src/containers.rs"]
 mod containers;
 #[path = "../write/src/doc.rs"]
@@ -239,7 +241,7 @@ impl Told {
     }
 }
 
-const ALL: &str = "---\nwrite: 1\n---\n# Страница и её части
+const ALL: &str = "---\nwrite: 2\n---\n# Страница и её части
 
 The **first** paragraph is *long* enough to be broken into several lines, so that the ends of the lines, the hyphens and the spaces between its words can be looked at: a [link that goes over the end of a line](https://example.org/a%20b?c=\"d\"&e=ю) and one [to a part](#another-part), <u>an old</u> tag.
 

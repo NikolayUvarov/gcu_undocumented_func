@@ -55,8 +55,8 @@ impl Text {
                 }
                 Some(Thing::Kept(kept)) if kept.stands == Stands::Words => text.push(&kept.words, at),
                 Some(Thing::Tag(tag)) => match does(tag) { Some(Does::Break) => text.add(HARD, at), Some(Does::Begins(mark)) => tags |= mark, Some(Does::Ends(mark)) => tags &= !mark, None => {} },
-                // What a page has no place for: comments, shapes.
-                Some(Thing::Kept(_)) => {}
+                // What a page has no place for: shapes, places of comments.
+                Some(Thing::Kept(_) | Thing::Spot(_)) => {}
                 _ => for (nth, c) in paragraph.rich.text[range.clone()].char_indices() { text.add(c, at + nth as u32); },
             }
             let to = text.chars.len();

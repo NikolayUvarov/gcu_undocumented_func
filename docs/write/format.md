@@ -37,13 +37,13 @@ A file whose first lines are
 
 ```markdown
 ---
-write: 1
+write: 2
 ---
 ```
 
 may also say what is below. The number is the format's version (MC-4.1): a file with another one is refused, with a message that
-names both. Other lines may stand between the two `---` and are kept. Without `write: 1` the same signs are plain text, so a file
-of somebody else's is never read otherwise than its author meant.
+names both. Version 2 added comments. Other lines may stand between the two `---` and are kept. Without `write: 2` the same signs are
+plain text, so a file of somebody else's is never read otherwise than its author meant.
 
 | What | How it is written |
 |---|---|
@@ -51,6 +51,7 @@ of somebody else's is never read otherwise than its author meant.
 | Words' looks | `[words]{.underline}`, `.super`, `.sub`, `.strong`, `.emphasis`, `.struck`, `color=#c00000`, `background=#ffff00` |
 | A picture's width | `![words](file){width=50%}`, of the text's width |
 | A table whose cells hold blocks, or are merged | lines beginning with `:::` (below) |
+| A comment | `[what is said]{.comment-start id="1" author="Ann" date="2026-12-26T10:00:00"}` before the words it is on, `[]{.comment-end id="1"}` after them |
 
 ```markdown
 ::: table
@@ -73,10 +74,21 @@ Below the second.
 
 A line of braces that holds anything else is text, and so is one with no block on the very next line.
 
+**Comments** (258-APP-0346) have the signs that Pandoc has for them, so it makes comments of a `.docx` file from ours and back
+(`--track-changes=all`). `write` adds two that Pandoc reads and does not use:
+
+- `parent="1"` makes a comment an answer to that one, on the same words;
+- `.done` says that it is settled.
+
+A comment may begin in one paragraph and end in another, and two may overlap. One whose end stands right after it is on the place
+alone, and so is one that never ends. Line ends in what is said are written as in any paragraph, `\` and a new line, and in a table's
+cell as `<br>`. An end without a beginning is not shown, and goes with the first change of its paragraph. The looks of the words said
+(bold ones, a link) stay in the file, but `write` does not show them, and they go when those words are changed.
+
 The signs were chosen so that such a file stays readable elsewhere: the words in brackets and the braces are those of Pandoc's
 [bracketed spans](https://pandoc.org/MANUAL.html#divs-and-spans), and a reader without them shows them beside the words.
 
-**A document becomes one of ours by itself** when it is given a look Markdown has no signs for: `write: 1` is added at its next
+**A document becomes one of ours by itself** when it is given a look Markdown has no signs for: `write: 2` is added at its next
 save, and what stood in it as text and would now mean something gets a `\`.
 
 ## 3. A document in memory
@@ -88,6 +100,9 @@ A document is a row of paragraphs, not a tree. Each paragraph has
   quote or cell when the same number is there;
 - its text, with the look of each stretch: strong, slanted, struck, code, underlined, raised, lowered, a colour, a colour behind, a
   link. A picture, a note's mark and a tag of HTML are one character each that refers to the thing.
+- the comments that are on a stretch, as a part of its look. So editing the words needs nothing more: what is typed among them has
+  the comment, and one whose last word is taken out is gone. A comment on a place is one character of its own. A file's marks
+  of where comments begin and end are taken out of the text when it is read, and put in again when it is written.
 
 **Why not a tree.** What an editor does most is change a stretch of text that may begin in a list and end in a table. In a row that
 is a stretch of paragraphs replaced by others, and the step back is the stretch that was there. A tree would need its nodes split
