@@ -137,3 +137,33 @@ Neither the emulator nor the FAT fixture establishes a successful
 recovery on physical media. Retain the original boot ring, the first
 error, the same boot's restoration line and the next successful command
 before claiming a live recovery. Do not remove a mounted card to trigger it.
+
+## Replay on the restored volume, 2026-12-26
+
+The restored 504 MiB partition before the B145 trial had two FATs of
+252 sectors each and a journal with 64 acknowledged results. A local
+adapter on LEG9 ran the four `cached_journal_` tests from
+`tests/poco_journal_fat_host.rs` at `03c114ea3`. The production FAT,
+cache, session, journal and gate sources match `074a188af`. For each
+case the adapter loaded a fresh copy in memory, resolved
+`system/effector`, took the FAT addresses from the volume header and
+used the synthetic bench session with a wall clock after record expiry.
+All writes were to RAM. The source digest stayed unchanged.
+
+- Eight cases failed a write to either FAT, with and without a delay,
+  before or after acknowledgement. Two failed a drive flush.
+- Two hid the directory. A missing directory and a replacement journal
+  with a different oldest result both blocked writes. Restoring the
+  original directory allowed retry.
+- Two simulated a different medium during recovery. Both blocked writes.
+
+All 12 recoverable cases kept the session. After discarding the cache
+and mounting again, the file matched the 64 expected results and their
+acknowledgements. Redelivery did not run the action again. The public
+test uses synthetic records and a smaller volume. No partition or
+enrolment data are required to run it.
+
+The handset on USB separately returned healthy at 52, 705 and 1,530
+seconds on the same B145 boot. No fault was injected on the phone.
+A second card and an independent reader were unavailable. Do not infer
+a durable hardware fix from the replay.
