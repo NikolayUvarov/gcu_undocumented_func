@@ -18,6 +18,9 @@ drive-return or timeout line that identifies a physical cause.
 | 11:29:34 | Health reported 5564 s up, 30 services and `REWRITE: Replace(OpenNew, NotFound)`. |
 | 11:34:01 | The enabled delayed exec reboot was accepted. |
 | 11:39:36, 12:06:58 | Same boot, 6174 then 7808 s up, still `OpenNew, NotFound`. |
+| 12:17:46 | Same boot, 8454 s up. No pending trial. |
+| 12:18:13 | A second owner-enabled delayed restart was accepted and marked completed. |
+| 12:21:43 | The boot ID was unchanged, uptime reached 8694 s and health still returned the open error. |
 
 The health result at 11:29:34 has SHA-256
 `40943aeaa051b8c7210133fb211032ce91f495f19dd5188e20fad9f289cf36f1`
@@ -55,7 +58,7 @@ a restart on restored storage. The replacement survived a remount with
 parent, substituted history, changed PID, trial and stopping state are
 separate negative controls. Both AArch64 and x86_64 release builds passed.
 
-## Paired candidate, not deployment evidence
+## Earlier paired candidates
 
 The initial package 143 contained only the `Io` recovery path. Failure
 occurred on A142, before the new code could run. The replacement package
@@ -70,6 +73,42 @@ The later shared VFS cache change is separate from this package.
 - 295 tests passed in 25 host suites on the paired branch. AAVMF started
   B144 on trial and returned to A142 both after exhausted tries and after
   a changed agent binary. The emulated volume passed fsck.
+
+## The cache and journal together
+
+At 873303b4a run `rustc --edition=2021 --test tests/poco_journal_fat_host.rs -o /tmp/poco-fat && /tmp/poco-fat`
+and repeat for `tests/vfs_cache_host.rs`. All six journal and seven cache
+tests passed on the Linux x86-64 development host. The three cached tests
+run twelve cases. They use the production FAT16, VFS sector cache, agent
+session and journal gate above [a controlled device](../../tests/vfs_test_device.rs).
+A successful heartbeat registers the session before ACK processing.
+
+- Fail a write to either copy of the FAT, immediately or taking 1100
+  simulated milliseconds. A slow failure blocks an early retry. Allow the
+  same device back after 10001 ms, or present a different one. Also fail
+  the device flush independently. Run each case before and after the ACK.
+- With the same medium, after discarding the sector cache the remounted
+  journal matched the expected 64 results including the last ACK state.
+  A redelivery returned the saved result without invoking the action.
+  With the changed medium the gate stayed closed and no write reached it.
+
+## B145 for the SD56 bench
+
+The paired branch at 074a188af adds the reviewed disk code from daa5a9cc4
+to the prior agent and SD changes. B144 was retired before deployment.
+The A142 parent is 709ef2324. The changed executables are effector,
+sunxi_mmc, vfs_server and init. The agent session, gate and disk sources
+match the integration tests above. The bench uses test signing keys.
+
+- 302 tests passed in 26 host suites. Two packs produced the same
+  42597951 bytes with SHA-256
+  `8c43410da61e8b4b46b716b01b4b18a378cef44ff3c9941655bcd4e70f2b3aa4`.
+  Manifest SHA-256 was
+  `0ad599dc2fc19f52bc4ac658aa4b04123978743076876d38a0bf4ae792a62222`.
+- USB and Wi-Fi validation accepted the package offline. All 14 changed
+  payloads with recomputed ZIP CRCs were rejected. AAVMF started B145
+  on trial. Exhausted tries and a modified agent both returned to A142.
+  The emulated volume passed fsck.
 
 Neither the emulator nor the FAT fixture establishes a successful
 recovery on physical media. Retain the original boot ring, the first
